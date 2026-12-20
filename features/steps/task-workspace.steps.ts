@@ -2,7 +2,28 @@ import { Given, Then, When } from '@cucumber/cucumber';
 import { okValue } from '../support/driver.ts';
 import type { ThreadbearWorld } from '../support/world.ts';
 
-type Label = { label: string };
+type Label = { label: string; x: number; y: number };
+
+// Only visible rows have labels. Wheel over a row, since the filters and
+// the thread panels on either side scroll independently.
+async function scrollTaskList(world: ThreadbearWorld, target?: string) {
+  await world.until(target ?? 'the top of Tasks', async () => {
+    const labels = JSON.parse(await world.app.do({ cmd: 'labels' })) as Label[];
+    if (target && labels.some(item => item.label === target)) return true;
+    const row = labels.find(item => item.label.startsWith('Open task '));
+    if (!row) return false;
+    await world.app.do({ cmd: 'point', x: row.x, y: row.y, scrollY: target ? -4 : 100 });
+    return !target;
+  });
+}
+
+When('I scroll down in Tasks to {string}', async function (this: ThreadbearWorld, target: string) {
+  await scrollTaskList(this, target);
+});
+
+When('I scroll back to the top of Tasks', async function (this: ThreadbearWorld) {
+  await scrollTaskList(this);
+});
 
 When('I click Save task in the New task dialog', async function (this: ThreadbearWorld) {
   // The dialog slides in independently of the panels. Click just once,
@@ -10,7 +31,7 @@ When('I click Save task in the New task dialog', async function (this: Threadbea
   const tip = 'Save without starting a thread';
   let previous: string | undefined;
   await this.until('Save task to stop moving', async () => {
-    const labels = JSON.parse(await this.app.do({ cmd: 'labels' })) as (Label & { x: number; y: number })[];
+    const labels = JSON.parse(await this.app.do({ cmd: 'labels' })) as Label[];
     const save = labels.find(item => item.label === tip);
     const point = save && `${save.x},${save.y}`;
     const settled = point !== undefined && point === previous;
@@ -138,6 +159,10 @@ When('I right-click the view {string} in Tasks and choose {string}', async funct
 // parent's quiet line on the Tasks page.
 Given('nobody has touched the task {string} for {int} days', async function (this: ThreadbearWorld, title: string, daysAgo: number) {
   await this.app.do({ cmd: 'mock', method: 'taskTouched', params: { title, daysAgo } });
+});
+
+Given('the runner takes a second to save the tick', async function (this: ThreadbearWorld) {
+  okValue(await this.app.do({ cmd: 'mock', method: 'slow', params: { closingMs: 1000 } }));
 });
 
 async function finishTurn(world: ThreadbearWorld, threadId: string | undefined, next: string[]) {

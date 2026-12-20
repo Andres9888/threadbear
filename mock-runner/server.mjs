@@ -1046,8 +1046,9 @@ let pendingRestart;
 // threads.create and threads.update that long before they're handled, as
 // a stalled event loop does; `queueMs` answers threads.send at once but
 // starts its turn (and its user.message) that much later, as a message
-// queued behind a running turn is. Both 0 by default.
-let slow = { ms: 0, queueMs: 0 };
+// queued behind a running turn is. closingMs delays a tick so an archive
+// can finish before the tick arrives. All 0 by default.
+let slow = { ms: 0, queueMs: 0, closingMs: 0 };
 // The runner's own update (protocol "Runner updates"), set by mock.updates.
 let updates = { state: 'idle', oldRunners: [] };
 
@@ -1152,6 +1153,9 @@ async function handle(client, { id, method, params = {} }) {
     // Not the specs' own mock.* calls: they set up a scenario in order, and a
     // real runner never sees them.
     if (jitter > 0 && method !== 'hello' && !method.startsWith('mock.')) await new Promise((resolve) => setTimeout(resolve, Math.random() * jitter));
+    if (slow.closingMs > 0 && method === 'tasks.update' && params?.closing === true) {
+      await new Promise((resolve) => setTimeout(resolve, slow.closingMs));
+    }
     if (slow.ms > 0 && ['threads.send', 'threads.create', 'threads.update'].includes(method)) {
       await new Promise((resolve) => setTimeout(resolve, slow.ms));
     }
@@ -3099,7 +3103,7 @@ async function dispatch(client, method, p) {
       return { ok: true };
     }
     case 'mock.slow': {
-      slow = { ms: Math.max(0, Number(p.ms ?? 0)), queueMs: Math.max(0, Number(p.queueMs ?? 0)) };
+      slow = { ms: Math.max(0, Number(p.ms ?? 0)), queueMs: Math.max(0, Number(p.queueMs ?? 0)), closingMs: Math.max(0, Number(p.closingMs ?? 0)) };
       return slow;
     }
     case 'mock.restartPending': {

@@ -84,8 +84,10 @@ Feature: Tasks across projects
     And the task "Pick a sidebar layout for tasks" appears before "Make uploads resume after a crash" in Tasks
     When I press the control "Choose which tasks show"
     And I choose "Subtasks as their own rows" in the menu
+    And I scroll down in Tasks to "Open task Retry with backoff"
     Then the thread has 1 task control named "Open task Retry with backoff"
-    When I press the control "Group tasks"
+    When I scroll back to the top of Tasks
+    And I press the control "Group tasks"
     And I choose "No grouping" in the menu
     And I press the control "Sort tasks"
     And I choose "Newest added" in the menu
@@ -224,6 +226,7 @@ Feature: Tasks across projects
     And I type "high priority with no due date" where the cursor is
     And I press Return
     Then the thread has 1 task control named "Open task Make uploads resume after a crash"
+    And the thread has 1 task control named "Priority is: make it is not"
     When I press the control "Priority is: make it is not"
     Then the thread has 0 task controls named "Open task Make uploads resume after a crash"
     And the thread has 1 task control named "Open task Relay keys"
@@ -336,6 +339,16 @@ Feature: Tasks across projects
     And the task "Relay keys" is done with 0 linked threads
 
   @projects.tasks @task-workspace
+  Scenario: A tick still closes a task if I archive before the runner saves it
+    When I open the thread "Tidy the imports in the uploader"
+    And the agent there finishes my task "Relay keys"
+    Then the card offers the follow-up "[ ] Close #5 Relay keys"
+    Given the runner takes a second to save the tick
+    When I press the control "The agent says this is finished. Tick to close the task now"
+    And I archive the open thread
+    Then the task "Relay keys" is done with 0 linked threads
+
+  @projects.tasks @task-workspace
   Scenario: Unfold a task in place, with its quiet subtasks sunk into one line
     Given nobody has touched the task "Retry with backoff" for 20 days
     When I click "Tasks" in the activity bar
@@ -344,7 +357,9 @@ Feature: Tasks across projects
     When I press the control "Show subtasks of Make uploads resume after a crash"
     Then the thread has 1 task control named "Open task Resume from the last good chunk"
     And the thread has 0 task controls named "Open task Retry with backoff"
-    When I press the control "Show 1 quiet subtask of Make uploads resume after a crash"
+    When I scroll down in Tasks to "Show 1 quiet subtask of Make uploads resume after a crash"
+    And I press the control "Show 1 quiet subtask of Make uploads resume after a crash"
+    And I scroll down in Tasks to "Open task Retry with backoff"
     Then the thread has 1 task control named "Open task Retry with backoff"
     When I press the control "Hide subtasks of Make uploads resume after a crash"
     Then the thread has 0 task controls named "Open task Resume from the last good chunk"
