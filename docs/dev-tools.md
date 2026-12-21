@@ -746,8 +746,10 @@ rollback covers a release that doesn't come up.
   tries again later, keeping the release it has: an update nobody is
   watching never runs the suite on this Mac (the fork-aware council, 20 Dec
   2026). Mike, 9 Nov: six updates that morning each ran the whole unit
-  suite on his M5 for ten minutes. With no check host they run in the clone
-  as before.
+  suite on his M5 for ten minutes. While it waits, the Updates panel and
+  `tb status` name the hosts it's waiting for and when it gives up
+  (`hostWait`); before 21 Dec they said up to date. With no check host they
+  run in the clone as before.
 - A commit that `tb land` checked on a check host isn't checked a second
   time. Main only moves to a commit a landing's check passed, and that
   check leaves a line in `threadbear-land-times.log`

@@ -112,7 +112,19 @@ export type UpdateStatus = {
   // can't follow GitHub's, GitHub's been out of reach for a while, or the
   // runner has been hours behind. Goes in the heartbeat too (sync.ts).
   followProblem?: string;
+  // idle, while main's build waits for a check host (docs/protocol/updates.md,
+  // "Runner updates"): since when, when it stops waiting and fails, and the
+  // hosts runner.json names, as deploy.mjs reads them (checkHostsFrom).
+  hostWait?: { since: string; until: string; hosts: string[] };
 };
+
+// The check hosts runner.json names, as deploy-steps.mjs's checkHostsFrom
+// reads them for the update's checks.
+function checkHostNames(home: string): string[] {
+  const json = readJsonSync<{ checkHost?: unknown; checkHosts?: unknown }>(path.join(home, 'runner.json'));
+  const h = Array.isArray(json?.checkHosts) ? json.checkHosts : [json?.checkHost];
+  return h.filter((x): x is string => typeof x === 'string' && /^[A-Za-z0-9][A-Za-z0-9._@-]*$/.test(x));
+}
 
 // tree is what a release of main would hold (RELEASE_PATHS); buildTree is
 // the whole of runner/ (tests, scripts, configs too), everything a build
@@ -798,6 +810,10 @@ export class RunnerUpdater {
     if (this.launcherKey) out.launcherKey = this.launcherKey;
     if (this.followsOrigin) out.followsOrigin = true;
     if (this.followProblem) out.followProblem = this.followProblem;
+    const since = this.slept?.hostsSince;
+    if (this.state === 'idle' && since !== undefined) {
+      out.hostWait = { since: new Date(since).toISOString(), until: new Date(since + MACHINE_WAIT_MS).toISOString(), hosts: checkHostNames(this.deps.home) };
+    }
     if (this.state !== 'off') out.logFile = updateLogPath(this.deps.home);
     return out;
   }

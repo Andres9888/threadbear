@@ -15,6 +15,11 @@ type RunnerUpdates = {
   commit?: string       // main's short commit it last saw or is building
   subject?: string      // that commit's subject line
   reason?: string       // off: why; failed: what went wrong
+  // idle, but main's build is waiting for a check host to run its checks
+  // (none was reachable or free): since when, when it gives up and fails
+  // (6 hours on), and the hosts named in runner.json, if any. Left out
+  // otherwise, and by runners before 21 Dec 2026, which showed this as idle.
+  hostWait?: { since: string; until: string; hosts: string[] }
   // Runners that handed over and are still finishing turns (Handovers).
   oldRunners: { version: string; threads: string[] }[]
   // The LaunchAgent is behind main in a way only install-runner.sh fixes:

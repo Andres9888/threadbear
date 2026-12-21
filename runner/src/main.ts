@@ -1936,6 +1936,7 @@ async function main(): Promise<void> {
     if (u.commit) out.commit = u.commit.slice(0, 7);
     if (u.subject) out.subject = u.subject;
     if (u.reason) out.reason = u.reason;
+    if (u.hostWait) out.hostWait = u.hostWait;
     if (u.launcherChanged) out.launcherChanged = true;
     if (u.launcherReason) out.launcherReason = u.launcherReason;
     if (u.checkout) out.checkout = u.checkout;

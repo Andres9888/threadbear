@@ -877,8 +877,10 @@ test('a build whose check host could not run the checks is tried again for hours
   const failures: UpdateFailure[] = [];
   const h = harness({}, { onFailed: (f) => (failures.push(f), true) });
   h.deployResult = { ok: false, error: 'No check host has room', transient: true, unavailable: true };
+  fs.writeFileSync(path.join(h.home, 'runner.json'), JSON.stringify({ checkHosts: ['cloud', 'tinker-desk', 'bad host'] }));
   h.u.start();
   h.main = { ...h.main, buildTree: 'B1' };
+  assert.equal(h.u.status().hostWait, undefined);
   // More than the few tries a sleep gets: a host off for a while. Time moves
   // on without firing the updater's own timer, so only these checks build.
   let now = h.clock.now();
@@ -889,6 +891,9 @@ test('a build whose check host could not run the checks is tried again for hours
     now += CHECK_INTERVAL_MS;
   }
   assert.equal(failures.length, 0);
+  // Updates says it's waiting, and for which hosts, not that it's up to date.
+  const first = Date.parse(h.u.status().hostWait!.since);
+  assert.deepEqual(h.u.status().hostWait, { since: new Date(first).toISOString(), until: new Date(first + MACHINE_WAIT_MS).toISOString(), hosts: ['cloud', 'tinker-desk'] });
   // A sleep, or another deploy running, in the middle of it ends nothing
   // (Codex's and Gemini's reviews, 21 Dec 2026).
   h.deployResult = { ok: false, error: "The Mac slept during Unit tests, so it's tried again later", transient: true, slept: true };
@@ -903,6 +908,7 @@ test('a build whose check host could not run the checks is tried again for hours
   await h.u.check();
   assert.equal(h.u.status().state, 'failed');
   assert.match(failures[0]!.error, /no check host could run the checks in 7 tries over 6 hours/);
+  assert.equal(h.u.status().hostWait, undefined);
 });
 
 test('a commit the Mac slept through every build of is marked failed after a few tries', async () => {
@@ -1502,4 +1508,13 @@ test('beforeBuild runs ahead of deploy and its failure does not stop the build',
   });
   await h.u.check();
   assert.deepEqual(order, ['before', 'deploy']);
+});
+
+test("tb status names the check hosts main's build is waiting for", async () => {
+  const { hostWaitWords } = await import('../../src/tb-dev.ts');
+  const w = { since: '2026-12-21T01:12:00.000Z', until: '2026-12-21T07:12:00.000Z' };
+  assert.match(hostWaitWords({ ...w, hosts: ['cloud', 'tinker-desk'] }, '301f86584abc'), /^waiting for cloud or tinker-desk to check main at 301f865 \(neither has been free since .+; it keeps trying until .+, then says the update failed\)$/);
+  assert.match(hostWaitWords({ ...w, hosts: ['cloud'] }), /^waiting for cloud to check main \(it hasn't been free since /);
+  assert.match(hostWaitWords({ ...w, hosts: ['a', 'b', 'c'] }), /^waiting for a, b or c to check main \(none has been free since /);
+  assert.match(hostWaitWords({ ...w, hosts: [] }), /^waiting for a check host to check main \(none has been free since /);
 });

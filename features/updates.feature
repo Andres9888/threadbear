@@ -15,6 +15,14 @@ Feature: The Updates panel
     And the Updates panel lists "Codex 0.165.0 is held back because the app-server protocol changed (automatic) [Update anyway] [Go back to 0.163.0]"
     And the Updates panel lists "  Missing: thread/backgroundTerminals/list"
 
+  # It said "The runner is up to date" for up to 6 hours while no check host
+  # could take main's checks, before 21 Dec 2026.
+  @updates.panel
+  Scenario: It says when the runner is waiting for a test machine, naming them
+    When the runner is waiting for cloud and tinker-desk to check main at "301f865"
+    And I open the Updates panel
+    Then the Updates panel lists "The runner hasn't moved to main at 301f865 yet: cloud and tinker-desk haven't been free to check it since 9:12 am. It keeps trying until 3:12 pm, then says the update failed."
+
   @updates.panel
   Scenario: Update installs a CLI's new version, saying so while it runs
     When I open the Updates panel

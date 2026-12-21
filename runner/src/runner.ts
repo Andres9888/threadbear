@@ -245,6 +245,8 @@ export type RunnerUpdates = {
   commit?: string;
   subject?: string;
   reason?: string;
+  // idle while main's build waits for a check host (update.ts).
+  hostWait?: { since: string; until: string; hosts: string[] };
   oldRunners: { version: string; threads: string[] }[];
   launcherChanged?: true;
   launcherReason?: string;
