@@ -196,12 +196,16 @@ export function memoryBackend(root = CONVEX) {
       const preds: ((r: Row) => boolean)[] = [];
       let order: string[] = [];
       let desc = false;
+      // As Convex orders values, a field not set comes before every value
+      // (then null): a range below a value takes those rows too, one above
+      // it doesn't.
+      const unset = (v: unknown) => v === undefined || v === null;
       const range = {
         eq: (f: string, x: unknown) => (preds.push((r) => get(r, f) === x), range),
-        gt: (f: string, x: any) => (preds.push((r) => get(r, f) !== undefined && get(r, f) > x), range),
-        gte: (f: string, x: any) => (preds.push((r) => get(r, f) !== undefined && get(r, f) >= x), range),
-        lt: (f: string, x: any) => (preds.push((r) => get(r, f) !== undefined && get(r, f) < x), range),
-        lte: (f: string, x: any) => (preds.push((r) => get(r, f) !== undefined && get(r, f) <= x), range),
+        gt: (f: string, x: any) => (preds.push((r) => !unset(get(r, f)) && get(r, f) > x), range),
+        gte: (f: string, x: any) => (preds.push((r) => !unset(get(r, f)) && get(r, f) >= x), range),
+        lt: (f: string, x: any) => (preds.push((r) => unset(get(r, f)) || get(r, f) < x), range),
+        lte: (f: string, x: any) => (preds.push((r) => unset(get(r, f)) || get(r, f) <= x), range),
       };
       const rows = () => {
         const out = all(table).filter((r) => preds.every((p) => p(r)));
