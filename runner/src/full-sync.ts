@@ -90,7 +90,7 @@ type ThreadState = {
 };
 const SAFE_JOBS = 500;
 // Why a read of a job not seen to start safely stays on the runner.
-export const EARLIER_JOB = 'output of an earlier command';
+const EARLIER_JOB = 'output of an earlier command';
 
 function bytes(s: string): number {
   return Buffer.byteLength(s, 'utf8');
