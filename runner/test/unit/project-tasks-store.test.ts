@@ -2272,6 +2272,8 @@ test('`current` is read as strictly as a view the model writes: anything off is 
   ]) assert.equal(typeof readCurrentView(bad), 'string', JSON.stringify(bad));
   // A name of 40 characters counts characters, as the saved list's limit does, not UTF-16 units.
   assert.equal(typeof readCurrentView({ name: '🐻'.repeat(21), filter: { all: [] } }), 'object');
+  assert.equal(typeof readCurrentView({ name: 'A', filter: { all: [{ field: 'title', op: 'is', values: ['🔥'.repeat(150)] }] } }), 'object');
+  assert.equal(readViewAnswer({ name: 'a'.repeat(39) + '🔥🔥', filter: { all: [] }, group: 'status' }, 'x', { projects: [], lists: [], tags: [] }).view?.name, 'a'.repeat(39) + '🔥');
 
   // Spreading a group into its filter never pushes conditions past the 12:
   // three same-way groups of five echoed back with only the sort changed keep

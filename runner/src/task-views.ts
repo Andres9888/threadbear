@@ -180,7 +180,7 @@ const isRecord = (v: unknown): v is Record<string, unknown> => Boolean(v) && typ
 // A value as this runner knows it, or undefined when the field doesn't take it.
 function readValue(field: string, raw: string, ctx: ViewContext, projectIds: ReadonlySet<string>): string | undefined {
   const v = raw.trim();
-  if (!v || v.length > VALUE_MAX) return undefined;
+  if (!v || [...v].length > VALUE_MAX) return undefined;
   const fixed = FIXED_VALUES[field];
   if (fixed) return fixed.includes(v) ? v : undefined;
   switch (field) {
@@ -215,10 +215,12 @@ function readClause(raw: unknown, ctx: ViewContext, projectIds: ReadonlySet<stri
 function readName(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   let name = raw.replace(/\s+/g, ' ').trim().replace(/^["'“‘]+|["'”’]+$/g, '').replace(/[.。]+$/, '').trim();
-  if (name.length > NAME_MAX) {
-    const cut = name.slice(0, NAME_MAX + 1);
+  // Counted in characters, as the saved list's limit is, so an emoji is never cut in half.
+  const chars = [...name];
+  if (chars.length > NAME_MAX) {
+    const cut = chars.slice(0, NAME_MAX + 1).join('');
     const space = cut.lastIndexOf(' ');
-    name = (space > 0 ? cut.slice(0, space) : cut.slice(0, NAME_MAX)).replace(/[,;:\s]+$/, '');
+    name = (space > 0 ? cut.slice(0, space) : chars.slice(0, NAME_MAX).join('')).replace(/[,;:\s]+$/, '');
   }
   return name || undefined;
 }
