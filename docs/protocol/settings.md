@@ -153,7 +153,15 @@ where it installs (Antigravity: `~/.local/bin/agy`, `agy` on the PATH on a Mac, 
   judge each login by the group of the model a turn there would run (on
   another provider, the one a move or a new thread gives it; a schedule's
   fallback waits for whichever group is back first). Either group coming
-  back counts a login a turn ran dry back. A model list that couldn't be
+  back counts a login a turn ran dry back. `agy` says a turn ran out in
+  its reply, not as an error: "Usage Limit Reached ..." as a turn's whole
+  reply, or, for the Claude and GPT group, "⚠ Third-party quota reached.
+  ... Resets in 77h19m34s." as the whole reply or all of it after the
+  turn's last tool work (`usageLimitReply`, `harnessLimitBanner` in
+  `runner/src/adapters/acp/connection.ts`). Either ends the turn `failed`
+  with `errorKind: "usageLimit"`; "Third-party" names the Claude and GPT
+  group whatever model the turn was on, and the window held is the one the
+  words name ("5-hour", or the weekly for a reset more than 5 hours off). A model list that couldn't be
   read is tried again 5 minutes on, and read again when the install
   changes (an `agy` signed in where a `.par` ran, or updated in place).
   Remaining fractions are rounded down. `plan` is session/new's `_meta.antigravity.tier.name`

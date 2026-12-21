@@ -2468,6 +2468,28 @@ test('Antigravity: zero-tool Usage Limit Reached assistant reply fails with usag
   assert.equal(res5?.errorKind, 'usageLimit');
 });
 
+test('Antigravity: its Third-party quota banner after tool work fails the turn with usageLimit, the reset kept', { timeout: 5000 }, async () => {
+  const r1 = agy({ mode: 'full' });
+  await turn(r1, r1.start(), 'third_party_quota_after_tool');
+  const res1 = results(r1.outputs)[0];
+  assert.equal(res1?.outcome, 'failed');
+  assert.equal(res1?.errorKind, 'usageLimit');
+  assert.equal(res1?.error, 'opencode-main is out of its Claude and GPT quota on Antigravity, so Antigravity stopped partway through (Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 77h19m34s).');
+
+  const r2 = agy({ mode: 'full' });
+  await turn(r2, r2.start(), 'third_party_quota_reply');
+  const res2 = results(r2.outputs)[0];
+  assert.equal(res2?.errorKind, 'usageLimit');
+  assert.match(res2?.error ?? '', /stopped before doing anything \(Third-party quota reached\..*Resets in 77h19m34s\)/);
+
+  // The model saying it in its own words after tool work is its answer.
+  const r3 = agy({ mode: 'full' });
+  await turn(r3, r3.start(), 'third_party_quota_quoted');
+  const res3 = results(r3.outputs)[0];
+  assert.equal(res3?.outcome, 'completed');
+  assert.equal(res3?.errorKind, undefined);
+});
+
 test('Antigravity: a tool introduced by a permission request after quota can show recovery', { timeout: 5000 }, async () => {
   const r = agy({ mode: 'ask' });
   await turn(r, r.start(), 'quota_new_permission');

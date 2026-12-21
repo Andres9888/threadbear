@@ -71,18 +71,27 @@ function claudeModelLimit(account: Account, model: string | undefined, now: numb
 // 0% for that group (its tightest, the 5-hour on a tie), until the reset the
 // message names, else the window's own, else UNKNOWN_WAIT_MS. Undefined
 // anywhere else, where the whole login ran dry (markRanDry).
+// Antigravity's own words for its Claude and GPT quota ("⚠ Third-party quota
+// reached. ... Resets in 77h19m34s.", 21 Dec 2026) name the group whatever
+// model the turn was thought to be on.
+const ANTIGRAVITY_THIRD_PARTY_LIMIT = /\bthird-party (?:quota|usage limit) reached\b/i;
+
 function antigravityGroupLimit(account: Account, model: string | undefined, now: number, message: string): { group: AntigravityModelGroup; window: UsageWindow; room: number } | undefined {
-  const group = antigravityModelGroup(account, model);
+  const group = antigravityRunsBothGroups(account) && ANTIGRAVITY_THIRD_PARTY_LIMIT.test(message) ? 'claude_gpt' : antigravityModelGroup(account, model);
   if (!group) return undefined;
   const windows = antigravityGroupWindows(account, group);
   const effective = (w: UsageWindow) => (w.resetsAt && Date.parse(w.resetsAt) <= now ? 100 : w.remainingPercent);
   const isFiveHour = (w: UsageWindow) => w.kind === 'five_hour' || /^5-hour\b/i.test(w.title);
-  const target = [...windows].sort((a, b) => effective(a) - effective(b) || Number(isFiveHour(b)) - Number(isFiveHour(a)))[0] ?? {
+  const resetIn = message ? parseResetIn(message) : undefined;
+  // Which window the words name: "5-hour third-party usage limit", or a
+  // reset further off than 5 hours (77h on 21 Dec), which only the weekly has.
+  const named = /\b5-hour\b[^.]{0,40}\blimit\b/i.test(message) ? windows.find(isFiveHour)
+    : resetIn !== undefined && resetIn > 5 * 3600_000 ? windows.find((w) => !isFiveHour(w)) : undefined;
+  const target = named ?? [...windows].sort((a, b) => effective(a) - effective(b) || Number(isFiveHour(b)) - Number(isFiveHour(a)))[0] ?? {
     kind: group === 'gemini' ? ('five_hour' as const) : ('other' as const),
     title: group === 'gemini' ? '5-hour' : '5-hour Claude and GPT',
     remainingPercent: 0,
   };
-  const resetIn = message ? parseResetIn(message) : undefined;
   const targetEnd = target.resetsAt ? Date.parse(target.resetsAt) : NaN;
   const resetsAt = resetIn !== undefined
     ? new Date(now + resetIn).toISOString()
@@ -139,11 +148,18 @@ export const poolsPart = {
   },
 
   // A small-model call found this login out of room: the same as a turn
-  // that did. A Claude model-specific limit (e.g. Opus/Fable) exhausts only
-  // that model window instead of blocking the whole login.
+  // that did. A Claude model-specific limit (e.g. Opus/Fable), or
+  // Antigravity's Claude and GPT quota, exhausts only that model window or
+  // group instead of blocking the whole login.
   noteRanDry(this: Runner, accountId: string, message = ''): void {
     const account = this.safeAccounts().find((a) => a.id === accountId);
     if (!account) return;
+    const groupDry = antigravityGroupLimit(account, undefined, this.clock.now(), message);
+    if (groupDry) {
+      this.recordAntigravityGroupDry(account.id, groupDry);
+      this.armRoomTimer();
+      return;
+    }
     const modelOnly = claudeModelLimit(account, undefined, this.clock.now(), message);
     if (modelOnly) {
       this.recordClaudeModelDry(account.id, modelOnly);

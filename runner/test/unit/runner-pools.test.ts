@@ -1814,6 +1814,81 @@ test('a refused Codex login marks signedOut, moves its pool thread to another lo
   assert.deepEqual(h.signInLog.slice(logBefore), [], 'local command must not call noteWorked');
 });
 
+test('Antigravity\'s Third-party quota banner puts its Claude and GPT quota out until the reset, moves the Claude thread and leaves Gemini running there', async () => {
+  const agyModels = [modelChoice('gemini-4-neon', 'gemini-4-neon'), modelChoice('claude-opus-5-5', 'claude-opus-5-5')];
+  const DAY = 24 * 60 * MIN;
+  // What the ACP adapter makes of the banner (acp-adapter.test.ts).
+  const said = 'antigravity-main is out of its Claude and GPT quota on Antigravity, so Antigravity stopped partway through (Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 77h19m34s).';
+  // Logins whose usage comes from a real UsageStore, with room in both
+  // groups, as antigravity-main's reading had when the turn started (21 Dec 2026).
+  const harness = (ids: string[], gemini: number[]) => {
+    const dir = tmpDir();
+    const adapter = new FakeAdapter('antigravity');
+    const bases = ids.map((id) => listedLogin(id, 'antigravity', agyModels));
+    let store!: UsageStore;
+    const fake = new FakeAccounts(bases);
+    fake.list = () => bases.map((b) => ({ ...b, usage: store.usageFor(b) }));
+    fake.get = (id) => fake.list().find((a) => a.id === id);
+    const h = makeHarness(tmpDir(), { pools: [{ id: 'main', title: 'Main', accountIds: ids }] }, { accounts: fake, adapters: { antigravity: adapter } });
+    store = new UsageStore({ limitsFile: path.join(dir, 'limits.json'), dataDir: dir, clock: h.clock, log: nullLogger });
+    ids.forEach((id, i) => store.record(id, {
+      windows: [
+        { kind: 'five_hour', title: '5-hour', remainingPercent: gemini[i]!, resetsAt: new Date(START + 2 * 60 * MIN).toISOString() },
+        { kind: 'weekly', title: 'Weekly', remainingPercent: gemini[i]!, resetsAt: new Date(START + 6 * DAY).toISOString() },
+        { kind: 'weekly_model', title: 'Weekly Claude and GPT', remainingPercent: gemini[i]!, resetsAt: new Date(START + 6 * DAY).toISOString() },
+        { kind: 'other', title: '5-hour Claude and GPT', remainingPercent: gemini[i]! },
+      ],
+      blocked: false,
+      aside: ['Weekly Claude and GPT', '5-hour Claude and GPT'],
+    }));
+    (h.runner as unknown as { usage: UsageStore }).usage = store;
+    return { h, adapter, store, bases };
+  };
+
+  // Another login in the pool has Claude room: the thread moves there on its
+  // own model and carries on.
+  const { h, adapter, store, bases } = harness(['antigravity-main', 'antigravity-2'], [93, 50]);
+  const { thread } = h.runner.create({ text: 'Write the intro script', poolId: 'main', model: 'claude-opus-5-5' });
+  assert.equal(h.runner.get(thread.id).accountId, 'antigravity-main');
+  adapter.last.init();
+  adapter.last.result('failed', undefined, said, { errorKind: 'usageLimit' });
+  await tick();
+  const resetAt = h.clock.now() + (77 * 60 + 19) * MIN + 34_000;
+  assert.equal(h.runner.groupDry.get('antigravity-main')?.get('claude_gpt')?.until, resetAt, 'Claude and GPT quota out until the reset the banner names');
+  assert.equal(h.runner.groupDry.get('antigravity-main')?.has('gemini'), false);
+  assert.equal(h.runner.ranDry.has('antigravity-main'), false, 'the login as a whole is not out');
+  const usage = store.usageFor(bases[0]!);
+  assert.equal(usage?.blocked, undefined);
+  assert.deepEqual(usage?.windows.find((w) => w.title === 'Weekly Claude and GPT'), { kind: 'weekly_model', title: 'Weekly Claude and GPT', remainingPercent: 0, resetsAt: new Date(resetAt).toISOString() }, 'Usage shows the Claude and GPT quota out until then');
+  assert.equal(usage?.windows.find((w) => w.title === 'Weekly')?.remainingPercent, 93, 'and Gemini\'s as it was');
+  const moved = h.runner.get(thread.id);
+  assert.equal(moved.accountId, 'antigravity-2', 'the Claude thread moves to a login with room');
+  assert.equal(adapter.last.opts.model, 'claude-opus-5-5');
+  assert.ok(adapter.last.sent[0].text.endsWith(CARRY_ON_MOVED), 'and carries on there');
+  // A Claude turn isn't sent to antigravity-main while its quota is out,
+  // though it has the more room...
+  const { thread: again } = h.runner.create({ text: 'Another Opus job', poolId: 'main', model: 'claude-opus-5-5' });
+  assert.equal(again.accountId, 'antigravity-2');
+  assert.equal(adapter.last.opts.model, 'claude-opus-5-5');
+  // ...but a Gemini turn still runs there.
+  const { thread: gem } = h.runner.create({ text: 'A Gemini job', poolId: 'main', model: 'gemini-4-neon' });
+  assert.equal(gem.accountId, 'antigravity-main');
+  assert.equal(adapter.last.opts.model, 'gemini-4-neon');
+
+  // With no other login with Claude room, the pool's model fallback carries
+  // on in Gemini on the same login (docs/protocol/settings.md, "Where it
+  // moves"), never Claude there.
+  const solo = harness(['antigravity-main'], [93]);
+  const { thread: t2 } = solo.h.runner.create({ text: 'Write the intro script', poolId: 'main', model: 'claude-opus-5-5' });
+  solo.adapter.last.init();
+  solo.adapter.last.result('failed', undefined, said, { errorKind: 'usageLimit' });
+  await tick();
+  assert.equal(solo.h.runner.ranDry.has('antigravity-main'), false);
+  assert.equal(solo.h.runner.get(t2.id).accountId, 'antigravity-main');
+  assert.equal(solo.adapter.last.opts.model, 'gemini-4-neon');
+  assert.ok(solo.adapter.last.sent[0].text.endsWith(CARRY_ON_MOVED));
+});
+
 test('Antigravity usageLimit with relative reset time blocks for that duration and fails over in the pool', async () => {
   const agy: Account = { id: 'antigravity-main', provider: 'antigravity', title: 'Gemini', configDir: '/tmp/agy' };
   const claudeAdapter = new FakeAdapter('claude');
