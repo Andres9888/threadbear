@@ -250,8 +250,8 @@ class NotesTest {
 
     /**
      * Every card the runner sends for shared/cases/note-cards.json reads
-     * back to the kind, headline and box the runner meant, and only an Out
-     * of note offers Move to….
+     * back to the kind, headline and box the runner meant, and only an amber
+     * Out of note offers Move to….
      */
     @Test fun theSharedNoteCardsReadBack() {
         val cases = (parseJson(java.io.File("../../shared/cases/note-cards.json").readText()) as JsonObject).arr("cases")!!.map { it as JsonObject }
@@ -275,7 +275,9 @@ class NotesTest {
             val v = NoteView.of(m)
             assertEquals(expect.str("full") ?: input.trim(), v.full, name)
             val offered = NoteButton.of(v, 1, thread("a", 1), null, BackendApi.SHOULD_HAVE_SHOWN, NOW, canPickModel = true)
-            assertEquals(input.startsWith("Out of "), NoteButton.MOVE_TO in offered, name)
+            // A usage limit's card is amber; "Out of disk space: ..." isn't one.
+            val outOf = input.startsWith("Out of ") && expect.bool("warning") == true
+            assertEquals(outOf, NoteButton.MOVE_TO in offered, name)
         }
     }
 }
