@@ -335,6 +335,21 @@ export const Checklist = () => (
     <path d="M9.5 5h8M9.5 11.5h8M3 16.5h14.5" />
   </svg>
 );
+// A Done card follow-up's Start it in a new thread: "plus.rectangle".
+export const PlusRect = () => (
+  <svg {...base}>
+    <rect x="2" y="3" width="12" height="10" rx="2" />
+    <path d="M8 5.6v4.8M5.6 8h4.8" />
+  </svg>
+);
+// Its Ask what this means: "questionmark.circle".
+export const Question = () => (
+  <svg {...base}>
+    <circle cx="8" cy="8" r="6.2" />
+    <path d="M6.2 6.3a1.9 1.9 0 1 1 2.6 1.7c-.5.3-.8.6-.8 1.2" />
+    <path d="M8 11.4v.1" />
+  </svg>
+);
 // The icons of Threadbear's own notes (note-pill.tsx), as the Mac's SF Symbols.
 // A schedule: "calendar.badge.clock".
 export const CalendarClock = () => (

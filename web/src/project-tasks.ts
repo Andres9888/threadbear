@@ -186,6 +186,26 @@ export function followUpNotes(count: number, notes: readonly unknown[] | undefin
   });
 }
 
+// Start it in a new thread on a Done card's follow-up (phone:carryOn, API
+// 164): a backend before it has no such mutation, so the item shows only
+// from 164.
+export const CARRY_ON_API_VERSION = 164;
+export const canCarryOn = (apiVersion: number | undefined) => apiVersion !== undefined && apiVersion >= CARRY_ON_API_VERSION;
+
+// The message a Done card sends, as the Mac's (desktop/core composer.rs
+// follow_up_message): the ticked rows (one on its own, several as a list),
+// then the ones to explain as a question (one quoted, several as a list),
+// then anything else typed, each part a blank line apart.
+export function followUpMessage(follow: readonly string[], explain: readonly string[], extra: string): string {
+  const parts: string[] = [];
+  if (follow.length) parts.push(follow.length === 1 ? follow[0]! : follow.map((f) => `- ${f}`).join('\n'));
+  if (explain.length === 1) parts.push(`What do you mean by "${explain[0]}"? Please explain.`);
+  else if (explain.length) parts.push(`What do you mean by these? Please explain.\n${explain.map((f) => `- ${f}`).join('\n')}`);
+  const more = extra.trim();
+  if (more) parts.push(more);
+  return parts.join('\n\n');
+}
+
 // Save as task's details for a follow-up, as link words: why it was
 // suggested when the title holds the whole row, the whole row then why when
 // the title had to be cut, and the whole row when there's no why.

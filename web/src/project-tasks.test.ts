@@ -1,7 +1,7 @@
 // node --test web/src/project-tasks.test.ts
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { canAddTasks, canSaveFollowUps, cleanTitle, followUpDetails, followUpNotes, followUpTitle, grouped, isPending, nextState, ownerLabel, statusOf, threadLive, withAdding, withTicks, type ProjectTask, type ThreadLive } from './project-tasks.ts';
+import { canAddTasks, canCarryOn, canSaveFollowUps, cleanTitle, followUpDetails, followUpMessage, followUpNotes, followUpTitle, grouped, isPending, nextState, ownerLabel, statusOf, threadLive, withAdding, withTicks, type ProjectTask, type ThreadLive } from './project-tasks.ts';
 import type { ThreadRow } from './sections.ts';
 
 let n = 0;
@@ -180,4 +180,20 @@ test('Save as task needs a backend with createTask details and threadId (API 147
   assert.equal(canSaveFollowUps(undefined), false);
   assert.equal(canSaveFollowUps(146), false);
   assert.equal(canSaveFollowUps(147), true);
+});
+
+test('Start it in a new thread needs a backend with phone:carryOn (API 164)', () => {
+  assert.equal(canCarryOn(undefined), false);
+  assert.equal(canCarryOn(163), false);
+  assert.equal(canCarryOn(164), true);
+});
+
+// The same message the Mac sends (desktop/core composer.rs follow_up_messages).
+test('a Done card sends ticked rows, then the ones to explain as a question, then what was typed', () => {
+  assert.equal(followUpMessage(['Fix the logo'], [], ''), 'Fix the logo');
+  assert.equal(followUpMessage(['A', 'B'], ['C'], 'and hurry'), '- A\n- B\n\nWhat do you mean by "C"? Please explain.\n\nand hurry');
+  assert.equal(followUpMessage([], ['C'], ''), 'What do you mean by "C"? Please explain.');
+  assert.equal(followUpMessage([], ['A', 'B'], '  thanks  '), 'What do you mean by these? Please explain.\n- A\n- B\n\nthanks');
+  assert.equal(followUpMessage(['A'], [], 'now'), 'A\n\nnow');
+  assert.equal(followUpMessage([], [], 'just this'), 'just this');
 });

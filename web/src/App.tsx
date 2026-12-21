@@ -20,8 +20,9 @@ import { CommandNote, useCommand } from './command-state';
 import { CouncilStageBar } from './council-bar-view';
 import { doneTaskRows, type TaskTick } from './done-tasks';
 import { DoneTasksStrip } from './done-tasks-view';
-import { followUpNotes } from './project-tasks';
-import { SaveTaskButton, SaveTaskDialog, savedLine, useSaveFollowUp, type Saved } from './save-task-dialog';
+import { canCarryOn, followUpMessage, followUpNotes } from './project-tasks';
+import { SaveTaskDialog, savedLine, useSaveFollowUp, type Saved } from './save-task-dialog';
+import { FollowUpRow } from './follow-up-row';
 import { STOP_HOLD_MS, unqueued } from './command';
 import { holdStop, releaseStop, stopHeldFor } from './stop-hold';
 import { withFailed, withoutSent } from './composer-draft';
@@ -514,8 +515,9 @@ function bookedWhen(at: string): string {
   return d.toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
 }
 
-// What the composer sent, to put back if it fails.
-type Draft = { text: string; picks: { card?: number; by: Record<number, number> }; ticked: { seq?: number; set: Set<number> } };
+// What the composer sent, to put back if it fails. ticked and explained:
+// the Done card's rows to carry on and to ask about, for its last message.
+type Draft = { text: string; picks: { card?: number; by: Record<number, number> }; ticked: { seq?: number; set: Set<number> }; explained: { seq?: number; set: Set<number> } };
 
 function Dock({ token, thread: t, lastSeq, onArchive, archiving, linkTo }: { token: string; thread: Row; lastSeq?: number; onArchive: () => void; archiving: boolean; linkTo: (id: string) => string }) {
   const send = useMutation(api.phone.send);
@@ -568,6 +570,7 @@ function Dock({ token, thread: t, lastSeq, onArchive, archiving, linkTo }: { tok
   const asksRef = useRef<HTMLElement>(null);
   const focusPageRef = useRef(false);
   const [ticked, setTicked] = useState<Draft['ticked']>({ set: new Set() });
+  const [explained, setExplained] = useState<Draft['explained']>({ set: new Set() });
   // The composer keeps what's typed and picked until the backend has the
   // message, and gets it back if it fails later: its words above whatever
   // is there now (composer-draft.ts), its picks and ticks only where there
@@ -577,6 +580,7 @@ function Dock({ token, thread: t, lastSeq, onArchive, archiving, linkTo }: { tok
       setText((cur) => withoutSent(cur, d.text));
       setPicks((cur) => (cur === d.picks ? { by: {} } : cur));
       setTicked((cur) => (cur === d.ticked ? { set: new Set() } : cur));
+      setExplained((cur) => (cur === d.explained ? { set: new Set() } : cur));
     },
     onFailed: (_error, d, queued) => {
       // Never queued: it was never taken out of the composer.
@@ -584,6 +588,7 @@ function Dock({ token, thread: t, lastSeq, onArchive, archiving, linkTo }: { tok
       setText((cur) => withFailed(cur, d.text));
       setPicks((cur) => (Object.values(cur.by).some((n) => n >= 0) ? cur : d.picks));
       setTicked((cur) => (cur.set.size ? cur : d.ticked));
+      setExplained((cur) => (cur.set.size ? cur : d.explained));
     },
   });
   const holding = unqueued(sending.state);
@@ -596,6 +601,9 @@ function Dock({ token, thread: t, lastSeq, onArchive, archiving, linkTo }: { tok
   const saveFollowUp = useSaveFollowUp(token, t.runnerId, t.threadId);
   const [saving, setSaving] = useState<{ seq?: number; index: number }>();
   const [saved, setSaved] = useState<{ seq?: number; rows: Record<number, Saved> }>({ rows: {} });
+  // Start it in a new thread on a follow-up row, from a backend with phone:carryOn.
+  const me = useQuery(api.phone.me, { token });
+  const carryOnOk = canCarryOn(me?.apiVersion);
   const asks = !busy(t) && !t.pendingApproval ? (t.asks ?? []) : [];
   const by = picks.card === t.asksSeq ? picks.by : {};
   const paged = isPaged(asks);
@@ -642,14 +650,16 @@ function Dock({ token, thread: t, lastSeq, onArchive, archiving, linkTo }: { tok
   const tickOnItsWay = taskCmd.state.kind === 'idle' || taskCmd.state.kind === 'failed' ? undefined : taskCmd.state.payload;
   const closes = doneTaskRows(finished ? t.doneTasks : undefined, tickOnItsWay);
   const tick = (key: string, on: boolean, change: { taskClosing: { taskId: string; on: boolean } }) => void taskCmd.run(() => update({ token, threadId: t.threadId, change }), { key, on });
-  const follow = ticked.seq === lastSeq ? [...ticked.set].sort().map((i) => next[i]).filter((x): x is string => !!x) : [];
+  const rowsOf = (set: { seq?: number; set: Set<number> }) => (set.seq === lastSeq ? [...set.set].sort((a, b) => a - b).map((i) => next[i]).filter((x): x is string => !!x) : []);
+  const follow = rowsOf(ticked);
+  const explain = rowsOf(explained);
 
   const submit = async () => {
     const answers = asks.flatMap((a, i) => (by[i] !== undefined && choices(a)[by[i]!] !== undefined ? [{ index: i, action: a.action, answer: choices(a)[by[i]!]! }] : []));
     const extra = text.trim();
-    const body = follow.length ? followUpMessage(follow, extra) : answers.length ? answerMessage(asks.length, answers, extra) : extra;
+    const body = follow.length || explain.length ? followUpMessage(follow, explain, extra) : answers.length ? answerMessage(asks.length, answers, extra) : extra;
     if (!body) return;
-    await sending.run(() => send({ token, threadId: t.threadId, text: body, ...(answers.length ? { answers: answers.map(({ action, answer }) => ({ action, answer })) } : {}) }), { text, picks, ticked }, { again: true });
+    await sending.run(() => send({ token, threadId: t.threadId, text: body, ...(answers.length ? { answers: answers.map(({ action, answer }) => ({ action, answer })) } : {}) }), { text, picks, ticked, explained }, { again: true });
   };
 
   const card = t.pendingApproval ? (
@@ -773,35 +783,36 @@ function Dock({ token, thread: t, lastSeq, onArchive, archiving, linkTo }: { tok
             <div className="loose-label">{pickOne ? 'Or pick one' : 'Or carry on'}</div>
             {next.map((n, i) => {
               const on = ticked.seq === lastSeq && ticked.set.has(i);
-              const suggested = pickOne && t.nextSuggested === i;
-              return (
-                // Save as task is a button of its own beside the row's, so
-                // it never ticks the row.
-                <div key={i} className="choice-row">
-                  <button
-                    className={`choice ${on ? 'on' : ''}`}
-                    disabled={holding}
-                    onClick={() => {
-                      const set = new Set(ticked.seq === lastSeq ? ticked.set : []);
-                      if (on) set.delete(i);
-                      else {
-                        if (pickOne) set.clear();
-                        set.add(i);
-                      }
-                      setTicked({ seq: lastSeq, set });
-                    }}
-                  >
-                    <span className={pickOne ? 'radio' : 'radio check'} />
-                    <span>
-                      {linkWords(n)}
-                      {suggested ? <span className="pick"><span className="star" aria-hidden>★</span> Recommended</span> : null}
-                      {notes[i] ? <span className="desc">{linkWords(notes[i])}</span> : null}
-                      {saved.seq === lastSeq && saved.rows[i] ? <span className="desc">{savedLine(saved.rows[i])}</span> : null}
-                    </span>
-                  </button>
-                  {saveFollowUp ? <SaveTaskButton onClick={() => setSaving({ seq: lastSeq, index: i })} /> : null}
-                </div>
-              );
+              const row = {
+                words: linkWords(n),
+                note: notes[i] ? linkWords(notes[i]) : undefined,
+                saved: saved.seq === lastSeq && saved.rows[i] ? savedLine(saved.rows[i]) : undefined,
+                suggested: pickOne && t.nextSuggested === i,
+                pickOne,
+                on,
+                explained: explained.seq === lastSeq && explained.set.has(i),
+                disabled: holding,
+                onTick: () => {
+                  const set = new Set(ticked.seq === lastSeq ? ticked.set : []);
+                  if (on) set.delete(i);
+                  else {
+                    if (pickOne) set.clear();
+                    set.add(i);
+                  }
+                  setTicked({ seq: lastSeq, set });
+                },
+                onExplain: () => {
+                  const set = new Set(explained.seq === lastSeq ? explained.set : []);
+                  if (!set.delete(i)) set.add(i);
+                  setExplained({ seq: lastSeq, set });
+                },
+                ...(saveFollowUp ? { onSave: () => setSaving({ seq: lastSeq, index: i }) } : {}),
+              };
+              // Keyed on the row's words, not the card's seq: the note the
+              // runner adds when one is started mustn't take its "Started a
+              // new thread" away, but another card's rows start afresh.
+              const key = `${i}:${n}`;
+              return carryOnOk ? <CarryOnRow key={key} token={token} threadId={t.threadId} index={i} text={n} linkTo={linkTo} row={row} /> : <FollowUpRow key={key} {...row} />;
             })}
           </div>
         );
@@ -810,7 +821,7 @@ function Dock({ token, thread: t, lastSeq, onArchive, archiving, linkTo }: { tok
   ) : null;
   const savingText = saveFollowUp && saving && saving.seq === lastSeq ? next[saving.index] : undefined;
 
-  const ready = !!text.trim() || Object.values(by).some((n) => n >= 0) || follow.length > 0;
+  const ready = !!text.trim() || Object.values(by).some((n) => n >= 0) || follow.length > 0 || explain.length > 0;
   return (
     <>
     {sending.watch}
@@ -890,12 +901,26 @@ function answerMessage(count: number, answers: { index: number; action: string; 
   return parts.join('\n\n');
 }
 
-// Ticked follow-ups (Decisions.followUpMessage): one on its own, several as
-// a list, then anything else typed.
-function followUpMessage(follow: string[], extra: string): string {
-  let body = follow.length === 1 ? follow[0]! : follow.map((f) => `- ${f}`).join('\n');
-  if (extra) body += `\n\n${extra}`;
-  return body;
+// A Done card's follow-up row with Start it in a new thread (phone:carryOn):
+// its own command, so two rows can be started at once. It stays done, so the
+// row keeps "Started a new thread" with the thread to open, and Mike stays on
+// this thread; starting it again goes from there (`again`, as the composer's
+// next message does: the item takes no clicks while one is on its way).
+function CarryOnRow({ token, threadId, index, text, linkTo, row }: { token: string; threadId: string; index: number; text: string; linkTo: (id: string) => string; row: Omit<Parameters<typeof FollowUpRow>[0], 'carryOn'> }) {
+  const carryOn = useMutation(api.phone.carryOn);
+  const cmd = useCommand(token, { keepDone: true });
+  return (
+    <FollowUpRow
+      {...row}
+      carryOn={{
+        state: cmd.state,
+        ...(cmd.state.kind === 'done' ? { started: cmd.state.threadId ?? '' } : {}),
+        run: () => void cmd.run(() => carryOn({ token, threadId, index, text }), undefined, { again: true }),
+        dismiss: cmd.dismiss,
+        open: (id) => go(linkTo(id)),
+      }}
+    />
+  );
 }
 
 // Keyed on the approval, so a new one starts with nothing pressed. Once its
