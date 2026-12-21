@@ -20,7 +20,7 @@ import { CommandNote, useCommand } from './command-state';
 import { CouncilStageBar } from './council-bar-view';
 import { doneTaskRows, type TaskTick } from './done-tasks';
 import { DoneTasksStrip } from './done-tasks-view';
-import { canCarryOn, followUpMessage, followUpNotes } from './project-tasks';
+import { canCarryOn, followUpMessage, followUpNotes, mayCarryOnFrom, withoutRow } from './project-tasks';
 import { SaveTaskDialog, savedLine, useSaveFollowUp, type Saved } from './save-task-dialog';
 import { FollowUpRow } from './follow-up-row';
 import { STOP_HOLD_MS, unqueued } from './command';
@@ -604,9 +604,11 @@ function Dock({ token, thread: t, cardSeq, onArchive, archiving, linkTo }: { tok
   const saveFollowUp = useSaveFollowUp(token, t.runnerId, t.threadId);
   const [saving, setSaving] = useState<{ seq?: number; index: number }>();
   const [saved, setSaved] = useState<{ seq?: number; rows: Record<number, Saved> }>({ rows: {} });
-  // Start it in a new thread on a follow-up row, from a backend with phone:carryOn.
+  // Start it in a new thread on a follow-up row, from a backend with
+  // phone:carryOn, on a runner that isn't one thread's box.
   const me = useQuery(api.phone.me, { token });
-  const carryOnOk = canCarryOn(me?.apiVersion);
+  const runners = useLiveQuery(api.phone.runners, canCarryOn(me?.apiVersion) ? { token } : 'skip');
+  const carryOnOk = canCarryOn(me?.apiVersion) && mayCarryOnFrom(runners, t.runnerId);
   const asks = !busy(t) && !t.pendingApproval ? (t.asks ?? []) : [];
   const by = picks.card === t.asksSeq ? picks.by : {};
   const paged = isPaged(asks);
@@ -815,7 +817,13 @@ function Dock({ token, thread: t, cardSeq, onArchive, archiving, linkTo }: { tok
               // the note a start adds keeps "Started a new thread") and the
               // row's words, so another card's rows start afresh.
               const key = `${cardSeq}:${i}:${n}`;
-              return carryOnOk ? <CarryOnRow key={key} token={token} threadId={t.threadId} index={i} text={n} linkTo={linkTo} row={row} /> : <FollowUpRow key={key} {...row} />;
+              // Once started, the row comes off what the next message sends,
+              // so two agents don't do the same work.
+              const started = () => {
+                setTicked((cur) => withoutRow(cur, i));
+                setExplained((cur) => withoutRow(cur, i));
+              };
+              return carryOnOk ? <CarryOnRow key={key} token={token} threadId={t.threadId} index={i} text={n} linkTo={linkTo} row={row} onStarted={started} /> : <FollowUpRow key={key} {...row} />;
             })}
           </div>
         );
@@ -906,19 +914,18 @@ function answerMessage(count: number, answers: { index: number; action: string; 
 
 // A Done card's follow-up row with Start it in a new thread (phone:carryOn):
 // its own command, so two rows can be started at once. It stays done, so the
-// row keeps "Started a new thread" with the thread to open, and Mike stays on
-// this thread; starting it again goes from there (`again`, as the composer's
-// next message does: the item takes no clicks while one is on its way).
-function CarryOnRow({ token, threadId, index, text, linkTo, row }: { token: string; threadId: string; index: number; text: string; linkTo: (id: string) => string; row: Omit<Parameters<typeof FollowUpRow>[0], 'carryOn'> }) {
+// row keeps "Started a new thread" and its menu opens that thread rather than
+// starting another; Mike stays on this thread. onStarted: once, when it's done.
+function CarryOnRow({ token, threadId, index, text, linkTo, row, onStarted }: { token: string; threadId: string; index: number; text: string; linkTo: (id: string) => string; row: Omit<Parameters<typeof FollowUpRow>[0], 'carryOn'>; onStarted: () => void }) {
   const carryOn = useMutation(api.phone.carryOn);
-  const cmd = useCommand(token, { keepDone: true });
+  const cmd = useCommand(token, { keepDone: true, onDone: onStarted });
   return (
     <FollowUpRow
       {...row}
       carryOn={{
         state: cmd.state,
         ...(cmd.state.kind === 'done' ? { started: cmd.state.threadId ?? '' } : {}),
-        run: () => void cmd.run(() => carryOn({ token, threadId, index, text }), undefined, { again: true }),
+        run: () => void cmd.run(() => carryOn({ token, threadId, index, text }), undefined),
         dismiss: cmd.dismiss,
         open: (id) => go(linkTo(id)),
       }}

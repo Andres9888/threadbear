@@ -15,7 +15,7 @@ import { idle, type CommandState } from './command';
 import { doneTaskRows, type DoneTasks, type TaskTick } from './done-tasks';
 import { DoneTasksStrip } from './done-tasks-view';
 import { FollowUpRow } from './follow-up-row';
-import { followUpMessage } from './project-tasks';
+import { followUpMessage, withoutRow } from './project-tasks';
 import { SaveTaskDialog, savedLine, type Saved } from './save-task-dialog';
 import './styles.css';
 
@@ -50,8 +50,9 @@ const pickOne = params.get('pick') === '1';
 const menu = params.get('menu');
 
 // Start it in a new thread for one row, as phone:carryOn would go: on its
-// way, then done with the new thread (or refused).
-function useFakeCarryOn(i: number) {
+// way, then done with the new thread (or refused), when the row comes off
+// the ticks and asks as on the real card.
+function useFakeCarryOn(i: number, onStarted: () => void) {
   const [state, setState] = useState<CommandState<unknown>>(idle);
   const [started, setStarted] = useState<string | undefined>(indexes('started').has(i) ? 'fake-thread' : undefined);
   const run = async () => {
@@ -66,12 +67,13 @@ function useFakeCarryOn(i: number) {
     }
     setState(idle);
     setStarted('fake-thread');
+    onStarted();
   };
   return { state, ...(started !== undefined ? { started } : {}), run: () => void run(), dismiss: () => setState(idle), open: () => alert('Would open the new thread') };
 }
 
-function Row({ i, row }: { i: number; row: Omit<Parameters<typeof FollowUpRow>[0], 'carryOn'> }) {
-  const carryOn = useFakeCarryOn(i);
+function Row({ i, row, onStarted }: { i: number; row: Omit<Parameters<typeof FollowUpRow>[0], 'carryOn'>; onStarted: () => void }) {
+  const carryOn = useFakeCarryOn(i, onStarted);
   return <FollowUpRow {...row} carryOn={carryOn} />;
 }
 
@@ -108,6 +110,10 @@ function Card() {
             <Row
               key={n}
               i={i}
+              onStarted={() => {
+                setTicked((cur) => withoutRow({ set: cur }, i).set);
+                setExplained((cur) => withoutRow({ set: cur }, i).set);
+              }}
               row={{
                 words: words(n),
                 note: notes[i] || undefined,

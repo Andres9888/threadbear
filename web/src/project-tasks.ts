@@ -192,6 +192,24 @@ export function followUpNotes(count: number, notes: readonly unknown[] | undefin
 export const CARRY_ON_API_VERSION = 164;
 export const canCarryOn = (apiVersion: number | undefined) => apiVersion !== undefined && apiVersion >= CARRY_ON_API_VERSION;
 
+// A thread's runner may start one from it: not one thread's box on a
+// virtual runner (phone:carryOn refuses those). Reads runner rows' `box`,
+// which Convex doesn't send yet (absent is not a box); nothing until the
+// runners have loaded.
+export function mayCarryOnFrom(runners: readonly { runnerId: string; box?: boolean }[] | undefined, runnerId: string | undefined): boolean {
+  return !!runners && !!runnerId && !runners.some((r) => r.runnerId === runnerId && r.box === true);
+}
+
+// A Done card's ticked or asked-about rows without one: a row started in a
+// new thread isn't sent again with the next message. The same object when
+// it wasn't there.
+export function withoutRow<M extends { seq?: number; set: ReadonlySet<number> }>(marks: M, index: number): M {
+  if (!marks.set.has(index)) return marks;
+  const set = new Set(marks.set);
+  set.delete(index);
+  return { ...marks, set };
+}
+
 // The message a Done card sends, as the Mac's (desktop/core composer.rs
 // follow_up_message): the ticked rows (one on its own, several as a list),
 // then the ones to explain as a question (one quoted, several as a list),

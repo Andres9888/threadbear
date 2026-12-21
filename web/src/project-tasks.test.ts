@@ -1,7 +1,7 @@
 // node --test web/src/project-tasks.test.ts
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { canAddTasks, canCarryOn, canSaveFollowUps, cleanTitle, followUpDetails, followUpMessage, followUpNotes, followUpTitle, grouped, isPending, nextState, ownerLabel, statusOf, threadLive, withAdding, withTicks, type ProjectTask, type ThreadLive } from './project-tasks.ts';
+import { canAddTasks, canCarryOn, mayCarryOnFrom, withoutRow, canSaveFollowUps, cleanTitle, followUpDetails, followUpMessage, followUpNotes, followUpTitle, grouped, isPending, nextState, ownerLabel, statusOf, threadLive, withAdding, withTicks, type ProjectTask, type ThreadLive } from './project-tasks.ts';
 import type { ThreadRow } from './sections.ts';
 
 let n = 0;
@@ -196,4 +196,24 @@ test('a Done card sends ticked rows, then the ones to explain as a question, the
   assert.equal(followUpMessage([], ['A', 'B'], '  thanks  '), 'What do you mean by these? Please explain.\n- A\n- B\n\nthanks');
   assert.equal(followUpMessage(['A'], [], 'now'), 'A\n\nnow');
   assert.equal(followUpMessage([], [], 'just this'), 'just this');
+});
+
+test("Start it in a new thread is hidden for a box on a virtual runner, and until the runners load", () => {
+  const runners = [{ runnerId: 'mac' }, { runnerId: 'box1', box: true }, { runnerId: 'old', box: false }];
+  assert.equal(mayCarryOnFrom(runners, 'mac'), true);
+  assert.equal(mayCarryOnFrom(runners, 'old'), true);
+  assert.equal(mayCarryOnFrom(runners, 'box1'), false);
+  // A runner not listed isn't known to be a box.
+  assert.equal(mayCarryOnFrom(runners, 'gone'), true);
+  assert.equal(mayCarryOnFrom(undefined, 'mac'), false);
+  assert.equal(mayCarryOnFrom(runners, undefined), false);
+});
+
+test('a row started in a new thread comes off the ticks and asks, the others stay', () => {
+  const ticked = { seq: 7, set: new Set([0, 2]) };
+  const after = withoutRow(ticked, 2);
+  assert.deepEqual([...after.set], [0]);
+  assert.equal(after.seq, 7);
+  assert.deepEqual([...ticked.set], [0, 2]);
+  assert.equal(withoutRow(ticked, 1), ticked);
 });

@@ -96,10 +96,10 @@ export function MenuChoice({ icon, label, note, on, pick, toggle, tip, disabled 
 
 // A menu row that does something once: its icon (a spinner while `busy`,
 // taking no clicks), its words, and the tick column kept empty so it lines
-// up with MenuChoice rows beside it.
-export function MenuAction({ icon, label, title, busy, run }: { icon: ReactNode; label: string; title?: string; busy?: boolean; run: () => void }) {
+// up with MenuChoice rows beside it. `disabled`: takes no clicks, no spinner.
+export function MenuAction({ icon, label, title, busy, disabled, run }: { icon: ReactNode; label: string; title?: string; busy?: boolean; disabled?: boolean; run: () => void }) {
   return (
-    <button className="menu-choice" role="menuitem" title={title ?? label} disabled={busy} aria-busy={busy} onClick={run}>
+    <button className="menu-choice" role="menuitem" title={title ?? label} disabled={busy || disabled} aria-busy={busy} onClick={run}>
       {busy ? <span className="spinner" /> : icon}
       <span className="menu-label">{label}</span>
       <span className="menu-tick" />

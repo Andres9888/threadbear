@@ -75,12 +75,25 @@ export function FollowUpRow({ words, note, saved, suggested, pickOne, on, explai
                 close();
               }}
             />
-            {carryOn ? (
+            {carryOn?.started ? (
+              // Started: the item opens that thread rather than starting another.
+              <MenuAction
+                icon={<Icon.TurnDownRight />}
+                label="Open the new thread"
+                title="Open the thread this was started in"
+                run={() => {
+                  carryOn.open(carryOn.started!);
+                  close();
+                }}
+              />
+            ) : carryOn ? (
               <MenuAction
                 icon={<Icon.PlusRect />}
                 label="Start it in a new thread"
-                title={starting ? 'Starting a new thread' : 'Start a new thread with this, and stay here'}
+                // Started but the runner didn't say which thread: it takes no more clicks.
+                title={starting ? 'Starting a new thread' : carryOn.started !== undefined ? 'Already started in a new thread' : 'Start a new thread with this, and stay here'}
                 busy={starting}
+                disabled={carryOn.started !== undefined}
                 run={() => {
                   carryOn.run();
                   close();
