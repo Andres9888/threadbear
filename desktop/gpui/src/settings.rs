@@ -179,6 +179,7 @@ pub struct Saved {
     /// The corner chevron uses no row space. The retired sendLaterArrow
     /// preference was for the separate button beside Send.
     pub send_menu_arrow: Option<bool>,
+    pub open_next_decision_after_send: Option<bool>,
     /// `newThreadUsage`: Settings > Appearance > Message box's Show usage on
     /// the new thread page. None is shown; off leaves only the message box
     /// there, no login cards or bottom stats strip (Andres, 13 Dec).

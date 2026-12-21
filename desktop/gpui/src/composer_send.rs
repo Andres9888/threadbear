@@ -68,6 +68,24 @@ impl SendOnce {
 }
 
 impl Composer {
+    pub(crate) fn send_fast_once(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.input.read(cx).focus_handle(cx).is_focused(window) {
+            return;
+        }
+        if let Some(choice) = self
+            .send_choices(cx)
+            .into_iter()
+            .find(|c| matches!(c, SendOnce::Fast(_)))
+        {
+            self.send_with_option(Some(choice), window, cx);
+        } else if let Some(app) = self.app.upgrade() {
+            app.update(cx, |app, cx| app.show_error(
+                "Send fast once needs a draft in an idle local thread and a model that supports fast mode.".into(),
+                cx,
+            ));
+        }
+    }
+
     /// Only a fresh, local turn. Never offer paid speed on Stop, an edit,
     /// a command, or a follow-up going into a turn already in progress.
     pub(crate) fn send_choices(&self, cx: &App) -> Vec<SendOnce> {

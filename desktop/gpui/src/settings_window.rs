@@ -1192,6 +1192,7 @@ impl SettingsWindow {
     ) -> Vec<AnyElement> {
         let Some(settings) = settings else {
             return vec![
+                self.decisions_section(None, cx),
                 self.quitting_section(None, cx),
                 plain_note(&waiting_text(&self.app, cx), cx),
             ];
@@ -1206,6 +1207,7 @@ impl SettingsWindow {
         if let Some(emails) = self.emails_section(settings, None, cx) {
             sections.push(emails);
         }
+        sections.push(self.decisions_section(None, cx));
         sections.push(self.quitting_section(None, cx));
         if let Some(updates) = self.updates_section(settings, None, cx) {
             sections.push(updates);
@@ -2295,6 +2297,44 @@ impl SettingsWindow {
                 row("Show the corner arrow on Send", switch, cx),
                 row("Show usage on the new thread page", usage, cx),
             ],
+            cx,
+        )
+    }
+
+    fn decisions_section(
+        &mut self,
+        crumb: Option<SearchCrumb>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let on = self
+            .app
+            .upgrade()
+            .is_some_and(|a| a.read(cx).settings.saved.open_next_decision_after_send == Some(true));
+        let label = "Open next decision after sending";
+        let tip = "Open the next thread that needs your decision as soon as a new request or decision reply sends.";
+        let switch = self.switch(
+            "settings-open-next-decision",
+            on,
+            label,
+            cx,
+            |this, on, cx| {
+                this.app
+                    .update(cx, |app, cx| {
+                        app.settings.saved.open_next_decision_after_send = Some(on);
+                        app.save_settings_soon(cx);
+                        cx.notify();
+                    })
+                    .ok();
+                cx.refresh_windows();
+            },
+        );
+        section_in(
+            "settings-decisions",
+            "Decisions",
+            tip,
+            "change it for you.",
+            crumb,
+            vec![row(label, switch, cx)],
             cx,
         )
     }

@@ -1458,6 +1458,7 @@ impl ThreadPane {
                 images: Vec::new(),
                 answers: answers.unwrap_or(Value::Null),
                 send_once: None,
+                advance_from: None,
             },
             None,
             WeakEntity::new_invalid(),
@@ -1523,6 +1524,7 @@ impl ThreadPane {
             images,
             answers,
             send_once,
+            advance_from,
         } = message;
         // Sending moves on from whatever went wrong before; a send that
         // fails says so again.
@@ -1622,6 +1624,7 @@ impl ThreadPane {
                 Event::decode(v).is_some_and(|e| probe.is_landed_by(&e))
             }),
         };
+        let mut advance_from = advance_from.filter(|_| ticket.was_idle && !holding);
         let client = self.client.clone();
         // Its place among this runner's requests, from the click (`Place`).
         let place = (!remote).then(|| client.place(&thread_id));
@@ -1648,6 +1651,9 @@ impl ThreadPane {
                 match step {
                     // Held for the new runner, or going now: the bubble's note.
                     SendStep::Progress(p) => {
+                        if p == Progress::Held {
+                            advance_from = None;
+                        }
                         let event = OutboxEvent::Progress {
                             id: pending_id.clone(),
                             still_to_go: p == Progress::Held,
@@ -1688,6 +1694,29 @@ impl ThreadPane {
             // back after a crash (Codex's review, 21 Nov). Off the end of
             // the transcript if it failed.
             cx.update(|cx| show_outbox_in(&app, &thread_id, cx));
+            if let (Some(from), Ok(Some(value))) = (advance_from, &res) {
+                if value.get("held").and_then(Value::as_bool) != Some(true) {
+                    cx.update(|cx| {
+                        let Some(state) = app.upgrade() else { return };
+                        let handle = state.read(cx).main_window;
+                        let _ = handle.update(cx, |_, window, cx| {
+                            let draft_started = composer.upgrade().is_some_and(|c| {
+                                let c = c.read(cx);
+                                c.has_draft(cx) || c.can_send(cx)
+                            });
+                            state.update(cx, |app, cx| {
+                                if !draft_started
+                                    && app.place() == from
+                                    && app.settings.saved.open_next_decision_after_send
+                                        == Some(true)
+                                {
+                                    app.open_next_decision(window, cx);
+                                }
+                            });
+                        });
+                    });
+                }
+            }
             let (Some(draft), Err(e)) = (effects.gave_back, res) else {
                 return;
             };

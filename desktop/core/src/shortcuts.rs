@@ -183,6 +183,8 @@ pub enum ShortcutCommand {
     Back,
     Forward,
     NextInboxThread,
+    NextDecision,
+    SendFastOnce,
     /// ⌘K: the box for opening any thread, panel, project or page by name
     /// (open_anything.rs). The GPUI app's own; the Swift app keeps the line
     /// in the file without knowing it.
@@ -234,17 +236,19 @@ pub enum ShortcutCommand {
 }
 
 impl ShortcutCommand {
-    pub const ALL: [ShortcutCommand; 36] = [
+    pub const ALL: [ShortcutCommand; 38] = [
         Self::NewThread,
         Self::NewTask,
         Self::NewTab,
         Self::Archive,
         Self::Hibernate,
         Self::Stop,
+        Self::SendFastOnce,
         Self::CopyTranscript,
         Self::Back,
         Self::Forward,
         Self::NextInboxThread,
+        Self::NextDecision,
         Self::OpenAnything,
         Self::OpenAnythingAlso,
         Self::OpenAnythingPalette,
@@ -285,6 +289,8 @@ impl ShortcutCommand {
             Self::Back => "back",
             Self::Forward => "forward",
             Self::NextInboxThread => "nextInboxThread",
+            Self::NextDecision => "nextDecision",
+            Self::SendFastOnce => "sendFastOnce",
             Self::OpenAnything => "openAnything",
             Self::OpenAnythingAlso => "openAnythingAlso",
             Self::OpenAnythingPalette => "openAnythingPalette",
@@ -330,6 +336,8 @@ impl ShortcutCommand {
             Self::Back => "Back",
             Self::Forward => "Forward",
             Self::NextInboxThread => "Next Inbox Thread",
+            Self::NextDecision => "Next Decision",
+            Self::SendFastOnce => "Send fast once",
             Self::OpenAnything => "Open Anything",
             Self::OpenAnythingAlso => "Open Anything (second key)",
             Self::OpenAnythingPalette => "Open Anything (third key)",
@@ -398,7 +406,9 @@ impl ShortcutCommand {
             Self::AttachFiles => Some(ShortcutKey::with("a", false, false, true)),
             // Every editor's and browser's key for finding words.
             Self::FindInThread => Some(ShortcutKey::new("f")),
-            Self::Hibernate
+            Self::NextDecision
+            | Self::SendFastOnce
+            | Self::Hibernate
             | Self::ShowHibernating
             | Self::ShowArchived
             | Self::ResetPanelLayout => None,
@@ -583,7 +593,8 @@ mod tests {
             unique.len(),
             "two commands can't start on one key"
         );
-        assert_eq!(ShortcutCommand::ALL.len(), 36);
+        assert_eq!(ShortcutCommand::SendFastOnce.default_key(), None);
+        assert_eq!(ShortcutCommand::NextDecision.default_key(), None);
         assert_eq!(
             ShortcutCommand::NewTask.default_key(),
             Some(key("cmd+shift+n"))

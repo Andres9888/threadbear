@@ -45,6 +45,39 @@ Feature: Getting around the app
     And I press "down" with "cmd,opt"
     Then the second thread in the Inbox is open
 
+  @nav.nextdecision
+  Scenario: A custom shortcut opens the next decision with auto-advance off
+    When I open the thread "Morning brief"
+    And shortcuts.json gives "nextDecision" the key "cmd+y"
+    Then the "Go" menu has "Next Decision" on "⌘Y"
+    When I press "y" with "cmd"
+    Then the open thread is "Ship the beta to TestFlight"
+    And the card in the composer says "Needs you"
+
+  @nav.nextdecision
+  Scenario: An accepted request opens the next decision when the setting is on
+    When I open the thread "Morning brief"
+    And I open Settings on "general"
+    And I press "Open next decision after sending" in Settings
+    And I close the Settings window
+    And I send "Check the updated links"
+    Then the open thread is "Ship the beta to TestFlight"
+    When I press Return
+    Then the card in the composer says "Needs you"
+    And the box shows no picked answers
+
+  @nav.nextdecision
+  Scenario: Sending a Needs you answer can advance to the next decision
+    When I open the thread "Morning brief"
+    And the agent there finishes a long reply that asks for a decision
+    And I open Settings on "general"
+    And I press "Open next decision after sending" in Settings
+    And I close the Settings window
+    And I pick answer 2 of ask 1 on the card
+    And I send my picks
+    Then the open thread is "Ship the beta to TestFlight"
+    And the card in the composer says "Needs you"
+
   @nav.shortcuts
   Scenario: A key changed in shortcuts.json shows in the menu straight away
     When I open the thread "Morning brief"

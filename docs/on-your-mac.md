@@ -127,6 +127,8 @@ output cannot renew image work. Rejected oversized output imports no images.
   `./threadbear setup` installs the Mac app under its old name, and it
   renames itself the same way. The GPUI app saves the last time picked in
   the Hibernate calendar in `desktop-settings.json` in the data folder.
+  The **Open next decision after sending** switch saves there as
+  `openNextDecisionAfterSend`.
   It keeps its window and panel layout and the Tasks page's saved views in
   `desktop-settings.json` and `gpui-prefs.json` (with Convex sync on and a
   backend of API 158 or later, the saved views also go to your Convex

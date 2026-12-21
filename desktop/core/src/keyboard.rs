@@ -56,9 +56,9 @@ pub fn group(command: ShortcutCommand) -> Group {
     use ShortcutCommand::*;
     match command {
         NewThread | NewTask | NewTab | Archive | Hibernate | Stop | CopyTranscript
-        | AttachFiles => Group::Threads,
+        | AttachFiles | SendFastOnce => Group::Threads,
         FindInThread => Group::Edit,
-        Back | Forward | NextInboxThread | OpenAnything | OpenAnythingAlso
+        Back | Forward | NextInboxThread | NextDecision | OpenAnything | OpenAnythingAlso
         | OpenAnythingPalette | FocusMessageBox | ShowInbox | ShowScheduled | ShowProjects
         | ShowLibrarian | ShowRecipes | ShowLivePages | ShowHibernating | ShowArchived
         | Settings => Group::Go,
@@ -445,6 +445,8 @@ pub fn look(recorder: &Recorder, command: ShortcutCommand, bindings: &ShortcutBi
 pub fn cap_tip(command: ShortcutCommand, bindings: &ShortcutBindings) -> String {
     match (bindings.key(command), twin(bindings, command)) {
         (Some(key), Some(other)) => format!("{} is also {}", key.display(), other.title()),
+        _ if command == ShortcutCommand::SendFastOnce =>
+            "Click, then press the new keys. Fast sends can spend paid Claude credits or use more Codex quota.".to_owned(),
         _ => "Click, then press the new keys".to_owned(),
     }
 }
@@ -538,6 +540,7 @@ mod tests {
                 "Archive",
                 "Hibernate",
                 "Stop",
+                "Send fast once",
                 "Copy Transcript as Markdown",
                 "Attach Images or Markdown"
             ]

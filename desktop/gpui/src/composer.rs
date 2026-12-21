@@ -174,6 +174,7 @@ pub(crate) struct OutgoingMessage {
     pub images: Vec<ImageRef>,
     pub answers: Value,
     pub send_once: Option<crate::composer_send::SendOnce>,
+    pub advance_from: Option<crate::shell::NavPlace>,
 }
 
 /// What a refused send gives back: the words and pictures, and the picks that
@@ -966,6 +967,17 @@ impl Composer {
             as_sent: None,
         };
         let is_command = text.trim_start().starts_with('/');
+        let advance_from = self.app.upgrade().and_then(|app| {
+            let app = app.read(cx);
+            let place = app.place();
+            (!is_command
+                && !place.home
+                && place.project.is_none()
+                && place.thread.as_deref() == Some(thread.as_str())
+                && window.window_handle() == app.main_window
+                && app.settings.saved.open_next_decision_after_send == Some(true))
+            .then_some(place)
+        });
         pane.update(cx, |p, cx| {
             p.send_message(
                 OutgoingMessage {
@@ -973,6 +985,7 @@ impl Composer {
                     images: images_to_send,
                     answers,
                     send_once,
+                    advance_from,
                 },
                 Some(restore),
                 composer,

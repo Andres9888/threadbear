@@ -12,6 +12,7 @@ pub enum SettingsSection {
     Usage,
     Sleep,
     Emails,
+    Decisions,
     Quitting,
     Updates,
     Appearance,
@@ -40,11 +41,12 @@ pub enum SettingsSection {
 }
 
 impl SettingsSection {
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::NewThreads,
         Self::Usage,
         Self::Sleep,
         Self::Emails,
+        Self::Decisions,
         Self::Quitting,
         Self::Updates,
         Self::Appearance,
@@ -79,6 +81,7 @@ impl SettingsSection {
             | Self::Usage
             | Self::Sleep
             | Self::Emails
+            | Self::Decisions
             | Self::Quitting
             | Self::Updates => "general",
             Self::Appearance | Self::Panels | Self::MessageBox => "appearance",
@@ -102,6 +105,7 @@ impl SettingsSection {
             Self::Usage => "Usage",
             Self::Sleep => "Sleep",
             Self::Emails => "Emails",
+            Self::Decisions => "Decisions",
             Self::Quitting => "Quitting",
             Self::Updates => "Updates from Mike",
             Self::Appearance => "Appearance",
@@ -142,6 +146,7 @@ impl SettingsSection {
             Self::Emails => {
                 "general emails mail hold held auto outside content prompt injection safety send post ask first"
             }
+            Self::Decisions => "general decisions open next decision after sending switch advance needs you",
             Self::Quitting => "general quitting ask before quitting quit confirm cmd+q close app",
             Self::Updates => "general updates from mike bring them in releases fork upstream",
             Self::Appearance => {

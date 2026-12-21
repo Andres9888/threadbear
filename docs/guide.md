@@ -3285,6 +3285,17 @@ instead. If another command already has the key, it asks whether to give it to
 this one, which leaves the other with no key. Keys that something else needs,
 like ⌘C for Copy or ⌘← for moving the cursor, can't be used.
 
+**Send fast once** and **Next Decision** start without shortcuts. Send fast once
+uses the existing one-message speed boost when the message box has focus and
+the Send menu offers it. It can spend paid Claude credits or use more Codex
+quota. Next Decision opens the next thread in your Inbox with an unanswered
+Needs you question. You can also choose it from the Go menu.
+
+In Settings > General, turn on **Open next decision after sending** to go
+there automatically when the runner accepts a new request or a Needs you
+reply, without waiting for the agent. If there is no other decision waiting,
+the app stays on the thread.
+
 The keys you've changed are in `shortcuts.json` in Threadbear's data folder, so
 you can ask an agent to change them too, and a change to the file shows straight
 away. It holds only what you've changed, by the names below, and `null` means no
@@ -3308,6 +3319,8 @@ key:
 - Back: `back`, ⌘[
 - Forward: `forward`, ⌘]
 - Next Inbox Thread: `nextInboxThread`, ⌥⌘↓
+- Next Decision: `nextDecision`, no default
+- Send fast once: `sendFastOnce`, no default
 - Open Anything: `openAnything`, ⌘K, `openAnythingAlso`, ⌘P, and `openAnythingPalette`, ⇧⌘P
 - Go to Message Box: `focusMessageBox`, ⌘L, puts the cursor in the open thread's message box
 - Show Inbox: `showInbox`, ⌘1

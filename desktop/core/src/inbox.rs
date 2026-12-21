@@ -1067,6 +1067,28 @@ pub fn wakes(schedules: &[crate::highlights::Schedule]) -> HashMap<String, Wake>
     soonest
 }
 
+/// Next open Needs you question in sidebar order, wrapping once. The caller
+/// supplies the visible rows and leaves out threads with a send in flight.
+pub fn next_decision<'a>(
+    rows: &[&'a ThreadSummary],
+    current: Option<&str>,
+    now_ms: i64,
+) -> Option<&'a str> {
+    let start = current
+        .and_then(|id| rows.iter().position(|t| t.id == id))
+        .map_or(0, |i| i + 1);
+    rows[start..]
+        .iter()
+        .chain(&rows[..start])
+        .find(|t| {
+            Some(t.id.as_str()) != current
+                && !t.snoozed(now_ms)
+                && t.waiting_on_mike()
+                && t.asks.as_ref().is_some_and(|asks| !asks.is_empty())
+        })
+        .map(|t| t.id.as_str())
+}
+
 /// `ThreadSections.needsYouCount`: the threads waiting on Mike, for the Dock
 /// badge, without sorting anything: one in the Inbox, or starred and awake,
 /// that wants him (`wants_you`).
@@ -1669,6 +1691,30 @@ pub fn parse_ms(iso: &str) -> Option<i64> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn next_decision_follows_visible_order_wraps_and_skips_ineligible_threads() {
+        let ask = |n| {
+            thread(
+                n,
+                json!({ "needs": "you", "needsYou": true,
+            "asks": [{"action": "Which one?"}] }),
+            )
+        };
+        let first = ask(1);
+        let ordinary = thread(2, json!({"needsYou": true}));
+        let last = ask(3);
+        let asleep = thread(
+            4,
+            json!({"needs": "you", "needsYou": true,
+            "asks": [{"action": "Which one?"}], "snoozedUntil": "2038-01-01T00:00:00Z"}),
+        );
+        let rows = [&first, &ordinary, &last, &asleep];
+        assert_eq!(next_decision(&rows, Some("t1"), now()), Some("t3"));
+        assert_eq!(next_decision(&rows, Some("t3"), now()), Some("t1"));
+        assert_eq!(next_decision(&rows, Some("missing"), now()), Some("t1"));
+        assert_eq!(next_decision(&[&first, &ordinary], Some("t1"), now()), None);
+    }
 
     #[test]
     fn grouping_keeps_the_sort_and_puts_no_project_last_unless_it_needs_you() {

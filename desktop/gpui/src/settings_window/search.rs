@@ -91,6 +91,9 @@ impl SettingsWindow {
                 titles.push(SettingsSection::Emails.title().to_owned());
             }
         }
+        if rules::matches_section(SettingsSection::Decisions, query, &[]) {
+            titles.push(SettingsSection::Decisions.title().to_owned());
+        }
         if rules::matches_section(SettingsSection::Quitting, query, &[]) {
             titles.push(SettingsSection::Quitting.title().to_owned());
         }
@@ -245,6 +248,9 @@ impl SettingsWindow {
         }
         if rules::matches_section(SettingsSection::Quitting, query, &[]) {
             out.push(self.quitting_section(Some(self.crumb(Tab::General, cx)), cx));
+        }
+        if rules::matches_section(SettingsSection::Decisions, query, &[]) {
+            out.push(self.decisions_section(Some(self.crumb(Tab::General, cx)), cx));
         }
         if let Some(s) = settings {
             if s.bring_in_supported

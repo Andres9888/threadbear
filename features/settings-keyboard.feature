@@ -12,6 +12,8 @@ Feature: Settings › Keyboard
     Then Settings lists "New Thread: ⌘N" under Keyboard
     And Settings lists "Next Inbox Thread: ⌥⌘↓" under Keyboard
     And Settings lists "Hibernate: none" under Keyboard
+    And Settings lists "Send fast once: none" under Keyboard
+    And Settings lists "Next Decision: none" under Keyboard
 
   @settings.keyboard
   Scenario: Pressing a free key gives it to the command, and to its menu item

@@ -458,6 +458,8 @@ actions!(
         GoBack,
         GoForward,
         NextInboxThread,
+        NextDecision,
+        SendFastOnce,
         OpenAnything,
         OpenAnythingAlso,
         OpenAnythingPalette,
@@ -561,6 +563,16 @@ commands!(
         CopyTranscript,
         CopyTranscript,
         Some(ShortcutCommand::CopyTranscript)
+    ),
+    (
+        SendFastOnce,
+        SendFastOnce,
+        Some(ShortcutCommand::SendFastOnce)
+    ),
+    (
+        NextDecision,
+        NextDecision,
+        Some(ShortcutCommand::NextDecision)
     ),
     (Back, GoBack, Some(ShortcutCommand::Back)),
     (Forward, GoForward, Some(ShortcutCommand::Forward)),
@@ -1262,6 +1274,23 @@ impl Threadbear {
             Command::Back => self.go_back(window, cx),
             Command::Forward => self.go_forward(window, cx),
             Command::NextInboxThread => self.next_inbox_thread(window, cx),
+            Command::NextDecision => {
+                if !self.open_next_decision(window, cx) {
+                    crate::composer_answers::beep();
+                }
+            }
+            Command::SendFastOnce => {
+                let composer = self
+                    .focused_panel_pane(window, cx)
+                    .map(|pane| pane.read(cx).composer.clone())
+                    .or_else(|| self.composer(cx));
+                if let Some(composer) = composer {
+                    // The composer reads this app again to check which model can go fast.
+                    window.defer(cx, move |window, cx| {
+                        composer.update(cx, |c, cx| c.send_fast_once(window, cx));
+                    });
+                }
+            }
             Command::FocusMessageBox => {
                 if self.pane.is_none() {
                     self.new_thread.reveal_caret = true;
@@ -1757,6 +1786,41 @@ impl Threadbear {
         // Down the Inbox: in from below, as the down arrow (open_motion.rs).
         self.opening.next = Some(crate::open_motion::Opening::Step(1));
         self.open(next, window, cx);
+    }
+
+    pub(crate) fn open_next_decision(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let now = crate::now_ms();
+        let sections = self.shown_sections(cx, now);
+        let rows: Vec<_> = sections
+            .iter()
+            .filter(|s| s.key == "starred" || s.key == "inbox")
+            .flat_map(|s| &s.rows)
+            .filter(|t| !crate::thread::sending_now(&t.id, cx))
+            .map(|t| t.as_ref())
+            .collect();
+        let Some(next) =
+            threadbear_core::inbox::next_decision(&rows, self.selected.as_deref(), now)
+        else {
+            return false;
+        };
+        let next = next.to_owned();
+        self.inbox_end_note = None;
+        if self.folded.contains("inbox") {
+            self.set_section_folded("inbox", false, false, cx);
+        }
+        self.reveal_thread(&next, cx);
+        self.open(next.clone(), window, cx);
+        if let Some(pane) = self.pane_for(&next, cx) {
+            pane.update(cx, |p, cx| p.scroll_to_open_card(cx));
+        }
+        // A repeated Return must not reach the new composer's card.
+        self.root_focus.focus(window, cx);
+        crate::web_panels::keyboard_to_app(window);
+        true
     }
 
     pub(crate) fn show_inbox_end(&mut self, empty: bool, cx: &mut Context<Self>) {
@@ -2299,6 +2363,7 @@ impl Threadbear {
                     item("Forward", Command::Forward).enabled(self.can_go_forward()),
                     Separator,
                     item("Next Inbox Thread", Command::NextInboxThread),
+                    item("Next Decision", Command::NextDecision),
                     Separator,
                     item("Open Anything…", Command::OpenAnything),
                     item("Go to Message Box", Command::FocusMessageBox),
@@ -2317,6 +2382,7 @@ impl Threadbear {
                         items: self.hibernate_menu_items(),
                     },
                     item("Stop", Command::Stop).enabled(busy),
+                    item("Send fast once", Command::SendFastOnce),
                     item("Attach Images or Markdown…", Command::AttachFiles)
                         .enabled(self.composer(cx).is_some()),
                     Separator,

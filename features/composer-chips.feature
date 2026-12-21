@@ -292,6 +292,25 @@ Feature: The chips under the message box
     Then the runner received "And the line?" at "ordinary" speed
 
   @composer.schedulefromsend
+  Scenario: A custom key sends one message fast with an eligible model
+    When I type "Which file is it?" in the composer
+    And I pick "Opus 5.5" from the "model" menu
+    And shortcuts.json gives "sendFastOnce" the key "cmd+y"
+    Then the "Thread" menu has "Send fast once" on "⌘Y"
+    When I press "l" with "cmd"
+    And I press "y" with "cmd"
+    Then the runner received "Which file is it?" at "claude" speed
+
+  @composer.schedulefromsend
+  Scenario: The fast key keeps the draft when the model has no fast option
+    When I type "Which file is it?" in the composer
+    And shortcuts.json gives "sendFastOnce" the key "cmd+y"
+    Then the "Thread" menu has "Send fast once" on "⌘Y"
+    When I press "y" with "cmd"
+    Then the composer says "Which file is it?"
+    And the transcript doesn't show my message "Which file is it?"
+
+  @composer.schedulefromsend
   Scenario: The corner arrow on Send offers quick times to send the message later
     When I open the Send menu from the corner arrow
     Then the Send menu offers "Send tomorrow at 9 am…" and a time for when tokens reset
