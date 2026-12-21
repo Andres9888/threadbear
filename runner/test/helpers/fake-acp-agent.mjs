@@ -816,6 +816,16 @@ async function agyPrompt(id, p, s, word, rest) {
     send({ id, result: { stopReason: 'end_turn' } });
     return;
   }
+  else if (word === 'third_party_quota_bare') {
+    // The same two banners with no newline around them, each its own message.
+    const toolCallId = `call-${Math.random().toString(36).slice(2)}`;
+    update(p.sessionId, { sessionUpdate: 'tool_call', toolCallId, title: 'read', kind: 'read', status: 'in_progress', rawInput: { path: 'x.txt' } });
+    update(p.sessionId, { sessionUpdate: 'tool_call_update', toolCallId, status: 'completed', content: [{ type: 'text', text: 'ok' }] });
+    update(p.sessionId, { sessionUpdate: 'agent_message_chunk', messageId: 'm1', content: { type: 'text', text: '⚠️ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 77h19m37s.' } });
+    update(p.sessionId, { sessionUpdate: 'agent_message_chunk', messageId: 'm2', content: { type: 'text', text: '⚠️ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 77h19m34s.' } });
+    send({ id, result: { stopReason: 'end_turn' } });
+    return;
+  }
   else if (word === 'third_party_quota_after_tool' || word === 'third_party_quota_reply' || word === 'third_party_quota_quoted') {
     // Antigravity 1.6.1 on a login whose Claude and GPT quota ran out mid-turn
     // (21 Dec 2026): a tool ran, then the banner twice, a few seconds apart,

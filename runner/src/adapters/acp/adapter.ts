@@ -729,6 +729,9 @@ type Turn = {
   // USAGE_LIMIT_REPLY_MAX.
   textSinceTool?: string;
   textSinceToolOverflow?: boolean;
+  // The text item the last delta was in: a new one starts a new line, as
+  // separate messages can come with no newline between them.
+  textItem?: string;
 };
 function noteToolWork(turn: Turn): void {
   turn.hadToolActivity = true;
@@ -1280,8 +1283,10 @@ export class AcpSession implements AgentSession {
         if (o.kind === 'event' && (o.event.type === 'tool.call' || o.event.type === 'tool.result' || o.event.type === 'edit.diff' || o.event.type === 'plan.updated')) {
           noteToolWork(this.turn);
         } else if (o.kind === 'delta' && o.delta.type === 'assistant.text.delta') {
+          const text = this.turn.textItem !== undefined && this.turn.textItem !== o.delta.itemId ? `\n${o.delta.text}` : o.delta.text;
+          this.turn.textItem = o.delta.itemId;
           if (!this.turn.assistantTextOverflow) {
-            const next = (this.turn.assistantText ?? '') + o.delta.text;
+            const next = (this.turn.assistantText ?? '') + text;
             if (next.length > USAGE_LIMIT_REPLY_MAX) {
               this.turn.assistantTextOverflow = true;
               this.turn.assistantText = undefined;
@@ -1290,7 +1295,7 @@ export class AcpSession implements AgentSession {
             }
           }
           if (this.turn.hadToolActivity && !this.turn.textSinceToolOverflow) {
-            const tail = (this.turn.textSinceTool ?? '') + o.delta.text;
+            const tail = (this.turn.textSinceTool ?? '') + text;
             if (tail.length > USAGE_LIMIT_REPLY_MAX) {
               this.turn.textSinceToolOverflow = true;
               this.turn.textSinceTool = undefined;
@@ -2758,9 +2763,24 @@ export class AcpSession implements AgentSession {
   // Not in plan mode (the plan is the last text), nor when an unread
   // message is queued as the next prompt, nor
   // while OpenCode background shells or sub-agents are running or waking.
+  // A turn that ended on the agent's own usage-limit words: the whole reply
+  // of a turn with no tool work, or, on Antigravity after tool work, its
+  // warning banner after the last of it (its "⚠ Third-party quota reached.
+  // ... Resets in 77h19m34s." when its Claude and GPT quota ran out).
+  private limitReply(turn: Turn): { text: string; before: boolean } | undefined {
+    const before = !turn.hadToolActivity && !turn.assistantTextOverflow ? usageLimitReply(turn.assistantText) : undefined;
+    if (before) return { text: before, before: true };
+    if (!turn.hadToolActivity || turn.textSinceToolOverflow || this.deps.agent.provider !== 'antigravity') return undefined;
+    const after = harnessLimitBanner(turn.textSinceTool);
+    return after ? { text: after, before: false } : undefined;
+  }
+
   private owesEndTurn(turn: Turn, stop: string | undefined): boolean {
     if (turn.interrupted || turn.endTurnTaken || turn.unreadYield || turn.backgroundWork || this.grokTask) return false;
     if (turn.failure || turn.quota || this.mode === 'plan') return false;
+    // Out of usage: asking again only gets the same refusal, and its words
+    // could hide the first.
+    if (this.limitReply(turn)) return false;
     if (stop !== undefined && stop !== 'end_turn') return false;
     if (this.held.length > 0 || this.backgroundShells.size > 0 || this.backgroundSubagents.size > 0) return false;
     return this.ownTools.has('threadbear__end_turn');
@@ -3388,13 +3408,10 @@ export class AcpSession implements AgentSession {
       default: {
         if (turn.quota && !turn.interrupted) return { outcome: 'failed', durationMs, ...this.failureFor(turn) };
         if (!turn.interrupted) {
-          // The whole reply of a turn with no tool work, or, after tool
-          // work, a banner of the agent's own that ends the turn.
-          const before = !turn.hadToolActivity && !turn.assistantTextOverflow ? usageLimitReply(turn.assistantText) : undefined;
-          const limitText = before ?? (turn.hadToolActivity && !turn.textSinceToolOverflow ? harnessLimitBanner(turn.textSinceTool) : undefined);
+          const { text: limitText, before } = this.limitReply(turn) ?? {};
           if (limitText) {
             // Antigravity's Claude and GPT models have a quota of their own.
-            const thirdParty = /third-party/i.test(limitText);
+            const thirdParty = this.deps.agent.provider === 'antigravity' && /third-party/i.test(limitText);
             const name = thirdParty ? cliName(this.deps.agent.provider) : providerName(this.deps.agent.provider);
             const what = thirdParty ? `its Claude and GPT quota on ${name}` : `${name} usage`;
             return {

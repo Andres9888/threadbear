@@ -2468,7 +2468,7 @@ test('Antigravity: zero-tool Usage Limit Reached assistant reply fails with usag
   assert.equal(res5?.errorKind, 'usageLimit');
 });
 
-test('Antigravity: its Third-party quota banner after tool work fails the turn with usageLimit, the reset kept', { timeout: 5000 }, async () => {
+test('Antigravity: its Third-party quota banner after tool work fails the turn with usageLimit, the reset kept', { timeout: 15000 }, async () => {
   const r1 = agy({ mode: 'full' });
   await turn(r1, r1.start(), 'third_party_quota_after_tool');
   const res1 = results(r1.outputs)[0];
@@ -2481,6 +2481,21 @@ test('Antigravity: its Third-party quota banner after tool work fails the turn w
   const res2 = results(r2.outputs)[0];
   assert.equal(res2?.errorKind, 'usageLimit');
   assert.match(res2?.error ?? '', /stopped before doing anything \(Third-party quota reached\..*Resets in 77h19m34s\)/);
+
+  // Separate messages with no newline between them, on a session offered
+  // end_turn: no nudge to call it (which would only meet the same refusal).
+  const r4 = agy({ mode: 'full', toolsFor: () => [takenEndTurnTool()] });
+  await turn(r4, r4.start(), 'third_party_quota_bare');
+  const res4 = results(r4.outputs)[0];
+  assert.equal(res4?.errorKind, 'usageLimit');
+  assert.match(res4?.error ?? '', /partway through \(Third-party quota reached\..*Resets in 77h19m34s\)/);
+  assert.equal(r4.log().filter((l) => 'prompt' in l).length, 1, 'no end_turn nudge');
+  assert.ok(!r4.outputs.some((o) => o.kind === 'endTurnNudge'));
+
+  // Another ACP agent's reply in the same words after tool work is its answer.
+  const r5 = rig({ mode: 'full' });
+  await turn(r5, r5.start(), 'third_party_quota_after_tool');
+  assert.equal(results(r5.outputs)[0]?.outcome, 'completed');
 
   // The model saying it in its own words after tool work is its answer.
   const r3 = agy({ mode: 'full' });

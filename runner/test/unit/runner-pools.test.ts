@@ -1836,7 +1836,9 @@ test('Antigravity\'s Third-party quota banner puts its Claude and GPT quota out 
         { kind: 'five_hour', title: '5-hour', remainingPercent: gemini[i]!, resetsAt: new Date(START + 2 * 60 * MIN).toISOString() },
         { kind: 'weekly', title: 'Weekly', remainingPercent: gemini[i]!, resetsAt: new Date(START + 6 * DAY).toISOString() },
         { kind: 'weekly_model', title: 'Weekly Claude and GPT', remainingPercent: gemini[i]!, resetsAt: new Date(START + 6 * DAY).toISOString() },
-        { kind: 'other', title: '5-hour Claude and GPT', remainingPercent: gemini[i]! },
+        // Less room in the 5-hour than the weekly, so a reading with the
+        // 5-hour back is more room in the group than when it ran out.
+        { kind: 'other', title: '5-hour Claude and GPT', remainingPercent: gemini[i]! - 20 },
       ],
       blocked: false,
       aside: ['Weekly Claude and GPT', '5-hour Claude and GPT'],
@@ -1874,6 +1876,21 @@ test('Antigravity\'s Third-party quota banner puts its Claude and GPT quota out 
   const { thread: gem } = h.runner.create({ text: 'A Gemini job', poolId: 'main', model: 'gemini-4-neon' });
   assert.equal(gem.accountId, 'antigravity-main');
   assert.equal(adapter.last.opts.model, 'gemini-4-neon');
+  // A reading with the 5-hour Claude window back and the weekly as stale as
+  // before doesn't end the hold on the weekly.
+  h.runner.recordReading(store, 'antigravity-main', {
+    windows: [
+      { kind: 'five_hour', title: '5-hour', remainingPercent: 93, resetsAt: new Date(START + 2 * 60 * MIN).toISOString() },
+      { kind: 'weekly', title: 'Weekly', remainingPercent: 93, resetsAt: new Date(START + 6 * DAY).toISOString() },
+      { kind: 'weekly_model', title: 'Weekly Claude and GPT', remainingPercent: 93, resetsAt: new Date(START + 6 * DAY).toISOString() },
+      { kind: 'other', title: '5-hour Claude and GPT', remainingPercent: 100 },
+    ],
+    full: true,
+    blocked: false,
+    aside: ['Weekly Claude and GPT', '5-hour Claude and GPT'],
+  });
+  assert.equal(h.runner.groupDry.get('antigravity-main')?.get('claude_gpt')?.until, resetAt);
+  assert.equal(h.runner.create({ text: 'A third Opus job', poolId: 'main', model: 'claude-opus-5-5' }).thread.accountId, 'antigravity-2');
 
   // With no other login with Claude room, the pool's model fallback carries
   // on in Gemini on the same login (docs/protocol/settings.md, "Where it
@@ -1887,6 +1904,16 @@ test('Antigravity\'s Third-party quota banner puts its Claude and GPT quota out 
   assert.equal(solo.h.runner.get(t2.id).accountId, 'antigravity-main');
   assert.equal(solo.adapter.last.opts.model, 'gemini-4-neon');
   assert.ok(solo.adapter.last.sent[0].text.endsWith(CARRY_ON_MOVED));
+
+  // The same words on a turn sent on a Gemini model hold the whole login
+  // out, so it can't carry on in Gemini there into the same refusal.
+  const odd = harness(['antigravity-main'], [93]);
+  odd.h.runner.create({ text: 'A Gemini job', poolId: 'main', model: 'gemini-4-neon' });
+  odd.adapter.last.init();
+  odd.adapter.last.result('failed', undefined, said, { errorKind: 'usageLimit' });
+  await tick();
+  assert.equal(odd.h.runner.groupDry.has('antigravity-main'), false);
+  assert.equal(odd.h.runner.ranDry.get('antigravity-main'), odd.h.clock.now() + (77 * 60 + 19) * MIN + 34_000);
 });
 
 test('Antigravity usageLimit with relative reset time blocks for that duration and fails over in the pool', async () => {

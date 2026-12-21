@@ -72,32 +72,40 @@ function claudeModelLimit(account: Account, model: string | undefined, now: numb
 // message names, else the window's own, else UNKNOWN_WAIT_MS. Undefined
 // anywhere else, where the whole login ran dry (markRanDry).
 // Antigravity's own words for its Claude and GPT quota ("⚠ Third-party quota
-// reached. ... Resets in 77h19m34s.", 21 Dec 2026) name the group whatever
-// model the turn was thought to be on.
+// reached. ... Resets in 77h19m34s.", 21 Dec 2026) name that group when the
+// turn's model is unknown (a small job). On a Gemini model they're taken as
+// the whole login out, rather than marking Claude out and carrying on in
+// Gemini there into the same refusal.
 const ANTIGRAVITY_THIRD_PARTY_LIMIT = /\bthird-party (?:quota|usage limit) reached\b/i;
 
 function antigravityGroupLimit(account: Account, model: string | undefined, now: number, message: string): { group: AntigravityModelGroup; window: UsageWindow; room: number } | undefined {
-  const group = antigravityRunsBothGroups(account) && ANTIGRAVITY_THIRD_PARTY_LIMIT.test(message) ? 'claude_gpt' : antigravityModelGroup(account, model);
+  const thirdParty = antigravityRunsBothGroups(account) && ANTIGRAVITY_THIRD_PARTY_LIMIT.test(message);
+  const modelGroup = antigravityModelGroup(account, model);
+  if (thirdParty && modelGroup === 'gemini') return undefined;
+  const group = modelGroup ?? (thirdParty ? 'claude_gpt' : undefined);
   if (!group) return undefined;
   const windows = antigravityGroupWindows(account, group);
   const effective = (w: UsageWindow) => (w.resetsAt && Date.parse(w.resetsAt) <= now ? 100 : w.remainingPercent);
   const isFiveHour = (w: UsageWindow) => w.kind === 'five_hour' || /^5-hour\b/i.test(w.title);
   const resetIn = message ? parseResetIn(message) : undefined;
-  // Which window the words name: "5-hour third-party usage limit", or a
-  // reset further off than 5 hours (77h on 21 Dec), which only the weekly has.
-  const named = /\b5-hour\b[^.]{0,40}\blimit\b/i.test(message) ? windows.find(isFiveHour)
-    : resetIn !== undefined && resetIn > 5 * 3600_000 ? windows.find((w) => !isFiveHour(w)) : undefined;
+  // Which window the words name: "5-hour third-party usage limit",
+  // "Weekly third-party quota", or a reset further off than 5 hours (77h on
+  // 21 Dec), which only the weekly has.
+  const fiveHour = /\b5-hour (?:[\w-]+ ){0,3}(?:quota|limit)\b/i.test(message);
+  const weekly = !fiveHour && (/\bweekly (?:[\w-]+ ){0,3}(?:quota|limit)\b/i.test(message) || (resetIn !== undefined && resetIn > 5 * 3600_000));
+  const named = fiveHour ? windows.find(isFiveHour) : weekly ? windows.find((w) => !isFiveHour(w)) : undefined;
   const target = named ?? [...windows].sort((a, b) => effective(a) - effective(b) || Number(isFiveHour(b)) - Number(isFiveHour(a)))[0] ?? {
-    kind: group === 'gemini' ? ('five_hour' as const) : ('other' as const),
-    title: group === 'gemini' ? '5-hour' : '5-hour Claude and GPT',
+    kind: group === 'gemini' ? (weekly ? 'weekly' as const : 'five_hour' as const) : (weekly ? 'weekly_model' as const : 'other' as const),
+    title: `${weekly ? 'Weekly' : '5-hour'}${group === 'gemini' ? '' : ' Claude and GPT'}`,
     remainingPercent: 0,
   };
   const targetEnd = target.resetsAt ? Date.parse(target.resetsAt) : NaN;
   const resetsAt = resetIn !== undefined
     ? new Date(now + resetIn).toISOString()
     : Number.isFinite(targetEnd) && targetEnd > now ? target.resetsAt! : new Date(now + UNKNOWN_WAIT_MS).toISOString();
-  // The room it had, from the reading: none, and only the reset ends the hold.
-  const room = windows.length ? Math.min(...windows.map(effective)) : Infinity;
+  // The room it had, from the reading (the named window's, so another
+  // window coming back doesn't end the hold): none, and only the reset ends it.
+  const room = named ? effective(named) : windows.length ? Math.min(...windows.map(effective)) : Infinity;
   return { group, window: { kind: target.kind, title: target.title, remainingPercent: 0, resetsAt }, room };
 }
 
@@ -916,7 +924,7 @@ export const poolsPart = {
     const claudeModelDry = account?.provider === 'claude' && !shortLimit
       ? (groupDry?.kind === 'weekly_model' ? groupDry : (model ? exhaustedModelWindow(account, model, now) : undefined))
       : undefined;
-    const seen = account ? viewForModel(groupDry && groupDry.kind !== 'weekly_model' ? overlayWindow(account, groupDry) : account, model) : undefined;
+    const seen = account ? viewForModel(groupDry && (groupDry.kind !== 'weekly_model' || account.provider === 'antigravity') ? overlayWindow(account, groupDry) : account, model) : undefined;
     const claudeModelEnd = claudeModelDry?.resetsAt ? Date.parse(claudeModelDry.resetsAt) : NaN;
     const at = claudeModelDry && loginOk(account!)
       ? (Number.isFinite(claudeModelEnd) && claudeModelEnd > now ? claudeModelEnd : now + UNKNOWN_WAIT_MS)
