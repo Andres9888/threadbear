@@ -17,8 +17,8 @@ export const CLAUSES_MAX = 12;
 // Clauses in one "or" group.
 export const GROUP_MAX = 6;
 export const VALUES_MAX = 20;
-export const NAME_CHARS_MAX = 40;
-export const VALUE_CHARS_MAX = 200;
+const NAME_CHARS_MAX = 40;
+const VALUE_CHARS_MAX = 200;
 export const PROMPT_CHARS_MAX = 500;
 
 type Raw = Record<string, unknown>;
@@ -51,7 +51,7 @@ export const getFieldLabel = (field: ViewField) => FIELD_LABELS[field];
 
 // A field's fixed values, in menu order; undefined for those taken from the
 // tasks (list, project, tag) and for title text.
-export function findFixedValues(field: ViewField): string[] | undefined {
+function findFixedValues(field: ViewField): string[] | undefined {
   switch (field) {
     case 'status':
       return ['needsYou', 'doing', 'waiting', 'todo', 'done', 'dropped'];
@@ -133,7 +133,7 @@ const clip = (text: string, chars: number) => [...text].slice(0, chars).join('')
 
 // A name for the list: trimmed and at most 40 characters; undefined when
 // nothing's left.
-export function tidyName(name: string): string | undefined {
+function tidyName(name: string): string | undefined {
   const tidy = clip(name.trim(), NAME_CHARS_MAX).trim();
   return tidy || undefined;
 }
@@ -310,7 +310,7 @@ export type ParsedDraft = { name: string; filter: Raw & { all: unknown[] }; sort
 
 // The model's view as it's read: a name, a filter whose groups of one are
 // their clause, and a sort and grouping only when known.
-export function readParsedDraft(raw: unknown): ParsedDraft | undefined {
+function readParsedDraft(raw: unknown): ParsedDraft | undefined {
   if (!isObject(raw)) return undefined;
   const filter = isObject(raw.filter) ? raw.filter : {};
   const all = (Array.isArray(filter.all) ? filter.all : []).flatMap(tidyEntry);

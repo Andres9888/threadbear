@@ -18,7 +18,7 @@ import { NO_ANSWER, readParseReply, type ParseReply } from './task-view-edit';
 const parseViewMutation = makeFunctionReference<'mutation', { token: string; runnerId: string; text: string; current?: Record<string, unknown> }, Id<'commands'>>('phone:parseView');
 
 // How long the dialog waits for the Mac before saying so.
-export const PARSE_WAIT_MS = 60_000;
+const PARSE_WAIT_MS = 60_000;
 
 // Whether the Mac can read a sentence now: yes; offline; or too old to
 // answer one (it would never say). Even a yes waits PARSE_WAIT_MS at most.
