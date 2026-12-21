@@ -2046,6 +2046,7 @@ test("a saved view's sentence becomes a filter the model can't stretch past the 
   // Over the caps: 12 clauses of 20 values, a 40-character name cut at a word.
   answer = JSON.stringify({ name: 'A very long name for a view that keeps going on and on', filter: { all: Array.from({ length: 15 }, () => ({ field: 'title', op: 'is', values: Array.from({ length: 25 }, (_, i) => `w${i}`) })) } });
   const capped = (await parseView(deps, 'lots')).view!;
+  assert.ok('all' in capped.filter);
   assert.equal(capped.filter.all.length, 12);
   const first = capped.filter.all[0];
   assert.equal('values' in first ? first.values.length : 0, 20);
@@ -2088,16 +2089,84 @@ test('"or" between fields reads as a group inside all, checked like any clause, 
   assert.deepEqual(readViewAnswer({ name: 'W', filter: { all: [{ any: [due, urgent] }, weekend] } }, 'overdue or urgent, but only weekend ones', ctx).view?.filter, { all: [{ any: [due, urgent] }, weekend] });
   // Its clauses are checked as plain ones are, and a group keeps 6.
   const bad = { field: 'colour', op: 'is', values: ['red'] };
-  const checked = readViewAnswer({ name: 'U', filter: { all: [{ any: [bad, { ...urgent, values: ['urgent', 'critical'] }, due, ...Array.from({ length: 8 }, () => weekend)] }] } }, said, ctx).view?.filter.all[0];
-  assert.ok(checked && 'any' in checked);
+  const checkedFilter = readViewAnswer({ name: 'U', filter: { all: [{ any: [bad, { ...urgent, values: ['urgent', 'critical'] }, due, ...Array.from({ length: 8 }, () => weekend)] }] } }, said, ctx).view?.filter;
+  assert.ok(checkedFilter && 'all' in checkedFilter);
+  const checked = checkedFilter.all[0];
+  assert.ok('any' in checked);
   assert.deepEqual(checked.any.slice(0, 2), [urgent, due]);
   assert.equal(checked.any.length, 6);
   // One clause left is that clause; none, or not a list, is nothing; a group in a group doesn't hold up.
   assert.deepEqual(readViewAnswer({ name: 'U', filter: { all: [{ any: [urgent, { field: 'due', op: 'is', values: ['someday'] }] }, { any: 'x' }, { any: [{ any: [due, urgent] }] }, weekend] } }, said, ctx).view?.filter, { all: [urgent, weekend] });
-  // A whole filter of {"any": [...]} is read as that one group.
-  assert.deepEqual(readViewAnswer({ name: 'U', filter: { any: [due, urgent] } }, said, ctx).view?.filter, { all: [{ any: [due, urgent] }] });
+  // A whole filter of {"any": [...]} is an "or" filter, written with no `all`.
+  assert.deepEqual(readViewAnswer({ name: 'U', filter: { any: [due, urgent] } }, said, ctx).view?.filter, { any: [due, urgent] });
   // Nothing usable: no view.
   assert.deepEqual(readViewAnswer({ name: 'U', filter: { all: [{ any: ['x', { field: 'tag', op: 'is', values: ['cats'] }] }] }, unused: ['cats'] }, said, ctx), { unused: ['cats'], reason: 'Nothing in that could be made into a filter.' });
+});
+
+test('a mostly-"or" sentence reads as an any filter of and-groups; groups joining the filter\'s way are spread into it', () => {
+  const ctx = { projects: [{ id: 'p1', title: 'Threadbear' }], lists: listViewLists([]), tags: ['weekday', 'weekend'] };
+  const weekday = { field: 'tag', op: 'is', values: ['weekday'] };
+  const urgent = { field: 'priority', op: 'is', values: ['urgent'] };
+  const upNext = { field: 'list', op: 'is', values: ['Up next'] };
+  const bug = { field: 'kind', op: 'is', values: ['bug'] };
+  const said = 'tagged weekday, or urgent and on Up next';
+  const system = buildViewSystem(ctx);
+  assert.ok(system.includes('"tagged weekday, or urgent and on Up next" is any: [tag is [weekday], {"all": [priority is [urgent], list is [Up next]]}]'), 'the prompt shows an or filter of and-groups');
+  assert.match(system, /"has a due date" is due is \[any\]/, 'and how to say "has one"');
+  assert.match(system, /isNot \[none\]/);
+  // An "or" filter with an and-group, written with no `all` key.
+  const got = readViewAnswer({ name: 'Weekday or urgent next', filter: { any: [weekday, { all: [urgent, upNext] }] }, unused: [] }, said, ctx);
+  assert.deepEqual(got, { view: { name: 'Weekday or urgent next', filter: { any: [weekday, { all: [urgent, upNext] }] } }, unused: [] });
+  assert.ok(got.view && !('all' in got.view.filter));
+  // A non-empty any wins over an all beside it; an empty one is no "or".
+  assert.deepEqual(readViewAnswer({ name: 'U', filter: { all: [bug], any: [weekday, urgent] } }, said, ctx).view?.filter, { any: [weekday, urgent] });
+  assert.deepEqual(readViewAnswer({ name: 'U', filter: { all: [bug, urgent], any: [] } }, said, ctx).view?.filter, { all: [bug, urgent] });
+  // An and-group's clauses are checked like any; one left is that clause, a group in it doesn't hold up, and it keeps 6.
+  assert.deepEqual(readViewAnswer({ name: 'U', filter: { any: [weekday, { all: [urgent, { field: 'kind', op: 'is', values: ['epic'] }] }, { all: [bug, { any: [urgent, upNext] }] }] } }, said, ctx).view?.filter, { any: [weekday, urgent, bug] });
+  const six = readViewAnswer({ name: 'U', filter: { any: [weekday, { all: Array.from({ length: 8 }, (_, i) => ({ field: 'title', op: 'is', values: [`w${i}`] })) }] } }, said, ctx).view?.filter;
+  assert.ok(six && 'any' in six);
+  const group = six.any[1];
+  assert.ok('all' in group && group.all.length === 6);
+  // A group joining the same way as its filter is spread into it, and the 12 counts after.
+  assert.deepEqual(readViewAnswer({ name: 'U', filter: { any: [{ any: [weekday, urgent] }, { all: [bug, upNext] }] } }, said, ctx).view?.filter, { any: [weekday, urgent, { all: [bug, upNext] }] });
+  assert.deepEqual(readViewAnswer({ name: 'U', filter: { all: [{ all: [weekday, urgent] }, { any: [bug, upNext] }] } }, said, ctx).view?.filter, { all: [weekday, urgent, { any: [bug, upNext] }] });
+  const titles = (n: number, from = 0) => Array.from({ length: n }, (_, i) => ({ field: 'title', op: 'is', values: [`t${from + i}`] }));
+  const spread = readViewAnswer({ name: 'U', filter: { any: [...titles(10), { any: titles(4, 10) }] } }, said, ctx).view?.filter;
+  assert.ok(spread && 'any' in spread);
+  assert.deepEqual(spread.any, titles(12));
+  // An "or" of one entry is no "or": written as all, a lone and-group spread.
+  assert.deepEqual(readViewAnswer({ name: 'U', filter: { any: [weekday, { field: 'colour', op: 'is', values: ['red'] }] } }, said, ctx).view?.filter, { all: [weekday] });
+  assert.deepEqual(readViewAnswer({ name: 'U', filter: { any: [{ all: [urgent, upNext] }] } }, said, ctx).view?.filter, { all: [urgent, upNext] });
+  // Nothing usable in an "or" filter: no view.
+  assert.deepEqual(readViewAnswer({ name: 'U', filter: { any: [{ field: 'tag', op: 'is', values: ['cats'] }, { all: ['x'] }] } }, said, ctx), { unused: [], reason: 'Nothing in that could be made into a filter.' });
+});
+
+test('with `current` a change can switch the open view to "or", and a view that comes back the same either way is not read', async () => {
+  const ctx = { projects: [], lists: listViewLists([]), tags: ['weekday'] };
+  let answer = '';
+  const calls: { system?: string; prompt: string }[] = [];
+  const deps: ViewParseDeps = { generate: async (p) => (calls.push(p), { ok: true as const, value: answer, model: 'opus' }), log: nullLogger, context: () => ctx };
+  const weekday = { field: 'tag', op: 'is' as const, values: ['weekday'] };
+  const urgent = { field: 'priority', op: 'is' as const, values: ['urgent'] };
+  const upNext = { field: 'list', op: 'is' as const, values: ['Up next'] };
+  // A list only the view's and-group names still counts as known.
+  const someday = { field: 'list', op: 'is' as const, values: ['Someday'] };
+  const andLine = { name: 'Mine', filter: { all: [weekday, urgent] } };
+  answer = JSON.stringify({ name: 'Mine', filter: { any: [weekday, urgent] }, sort: null, group: null, unused: [] });
+  assert.deepEqual(await parseView(deps, 'make it any of them', andLine), { view: { name: 'Mine', filter: { any: [weekday, urgent] } }, unused: [], changed: true });
+  assert.match(calls[0].system ?? '', /"make it any of these"/);
+  // An "or" view in, with an and-group naming a list no task is on.
+  const orLine = { name: 'Either', filter: { any: [weekday, { all: [urgent, someday] }] } };
+  answer = JSON.stringify({ name: 'Either', filter: { any: [weekday, { all: [urgent, someday] }, upNext] } });
+  assert.deepEqual(await parseView(deps, 'or on up next', orLine), { view: { name: 'Either', filter: { any: [weekday, { all: [urgent, someday] }, upNext] } }, unused: [], changed: true });
+  assert.ok(calls[1].prompt.includes(JSON.stringify(orLine)));
+  assert.equal(calls[1].system, buildViewSystem({ ...ctx, lists: [...ctx.lists, 'Someday'] }, true));
+  // Back as it was, written either way round, is no change.
+  answer = JSON.stringify({ name: 'Either', filter: { all: [], any: [weekday, { all: [urgent, someday] }] } });
+  assert.deepEqual(await parseView(deps, 'hmm', orLine), { unused: [], reason: "That didn't change anything in this view.", changed: true });
+  // Switching back to "and" spreads the and-group into the line.
+  answer = JSON.stringify({ name: 'Either', filter: { all: [weekday, { all: [urgent, someday] }] } });
+  assert.deepEqual((await parseView(deps, 'make it all of them', orLine)).view?.filter, { all: [weekday, urgent, someday] });
 });
 
 test('with `current` the model changes the open view: it sees the view, keeps the name, and every reply says changed', async () => {
@@ -2166,6 +2235,14 @@ test('`current` is read as strictly as a view the model writes: anything off is 
     name: 'Mine', filter: { all: [{ any: [due, urgent] }, { field: 'project', op: 'isNot', values: ['p9'] }] }, group: 'none',
   });
   assert.deepEqual(readCurrentView({ name: 'Empty', filter: { all: [] }, sort: null }), { name: 'Empty', filter: { all: [] } });
+  // An "or" filter, an and-group in it, and an older writer's empty `all` beside it.
+  const orView = { name: 'Or', filter: { any: [due, { all: [urgent, { field: 'list', op: 'is', values: ['Someday'] }] }] } };
+  assert.deepEqual(readCurrentView(orView), orView);
+  assert.deepEqual(readCurrentView({ ...orView, filter: { ...orView.filter, all: [] } }), orView);
+  assert.deepEqual(readCurrentView({ name: 'A', filter: { all: [due], any: [] } }), { name: 'A', filter: { all: [due] } });
+  assert.deepEqual(readCurrentView({ name: 'A', filter: { any: [] } }), { name: 'A', filter: { all: [] } });
+  // A group joining the filter's way is on the wire too: read as it is.
+  assert.deepEqual(readCurrentView({ name: 'A', filter: { all: [{ all: [due, urgent] }] } }), { name: 'A', filter: { all: [{ all: [due, urgent] }] } });
   for (const bad of [
     undefined, 'view', [],
     { filter: { all: [] } },
@@ -2180,6 +2257,15 @@ test('`current` is read as strictly as a view the model writes: anything off is 
     { name: 'A', filter: { all: [{ any: [due] }] } },
     { name: 'A', filter: { all: [{ any: Array.from({ length: 7 }, () => due) }] } },
     { name: 'A', filter: { all: [{ any: [due, { any: [due, urgent] }] }] } },
+    { name: 'A', filter: { any: Array.from({ length: 13 }, () => due) } },
+    { name: 'A', filter: { any: [due, { field: 'colour', op: 'is', values: ['red'] }] } },
+    { name: 'A', filter: { any: [due, { all: [urgent] }] } },
+    { name: 'A', filter: { any: [due, { all: Array.from({ length: 7 }, () => urgent) }] } },
+    { name: 'A', filter: { any: [due, { all: [urgent, { all: [due, urgent] }] }] } },
+    { name: 'A', filter: { any: [due, { all: [urgent, { field: 'due', op: 'is', values: ['today', 'today'] }] }] } },
+    { name: 'A', filter: { any: [due, { all: [urgent, due], any: [urgent, due] }] } },
+    { name: 'A', filter: { any: [due], all: [urgent] } },
+    { name: 'A', filter: { any: 'x' } },
     { name: 'A', filter: { all: [] }, sort: 'size' },
     { name: 'A', filter: { all: [] }, group: 'tag' },
   ]) assert.equal(typeof readCurrentView(bad), 'string', JSON.stringify(bad));

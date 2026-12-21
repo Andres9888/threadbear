@@ -6,10 +6,10 @@
 // the website are separate packages, and every case in
 // shared/cases/task-views.json runs through it too, so the copies can't drift.
 //
-// What this version can't read is ignored when matching: an entry of
-// `filter.all` that is neither a clause nor an or-group, a clause with a
-// field or op it doesn't know, and a clause or group inside a group. A value
-// it doesn't know matches nothing.
+// What this version can't read is ignored when matching: an entry that is
+// neither a clause nor a group, a clause with a field or op it doesn't know,
+// a clause or group inside a group, and a group with nothing it can read. A
+// value it doesn't know matches nothing.
 import type { ProjectTask } from './project-tasks-store.ts';
 
 const FIELDS = ['status', 'list', 'priority', 'due', 'project', 'tag', 'kind', 'owner', 'addedBy', 'threads', 'title', 'added', 'changed'] as const;
@@ -19,8 +19,11 @@ type ViewClause = { field: ViewField; op: 'is' | 'isNot'; values: string[] };
 // The status the list shows, worked out from the task's threads (task-badge.ts statusOf).
 export type ShownStatus = 'needsYou' | 'doing' | 'waiting' | 'todo' | 'done' | 'dropped';
 
-// A view as the matcher reads it: the filter's entries as they came.
-export type MatchView = { builtin?: string; filter: { all: unknown[] } };
+// How a filter or a group joins: "all" (and, every entry holds) or "any" (or, one is enough).
+type Join = 'all' | 'any';
+
+// A view as the matcher reads it: how its filter joins, and the entries as they came.
+export type MatchView = { builtin?: string; filter: { join: Join; entries: unknown[] } };
 
 // When matching happens: now, and the offset from UTC that turns a time into
 // a local day, as the Mac's Clock.
@@ -30,14 +33,24 @@ const DAY_MS = 86_400_000;
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
+// A filter's or a group's entries and how they join: a non-empty `any` list
+// whatever `all` holds (an older writer can leave "all": [] beside it), else
+// `all`. undefined when neither is a list.
+function readJoin(raw: Record<string, unknown>): { join: Join; entries: unknown[] } | undefined {
+  if (Array.isArray(raw.any) && raw.any.length) return { join: 'any', entries: raw.any };
+  return Array.isArray(raw.all) ? { join: 'all', entries: raw.all } : undefined;
+}
+
 // A saved view's filter for matching, or undefined when the view can't be
 // read (as the Mac's serde would refuse it).
 export function readMatchView(raw: unknown): MatchView | undefined {
   if (!isObject(raw) || typeof raw.id !== 'string' || typeof raw.name !== 'string') return undefined;
   if (raw.builtin !== undefined && raw.builtin !== null && typeof raw.builtin !== 'string') return undefined;
   const filter = raw.filter === undefined ? {} : raw.filter;
-  if (!isObject(filter) || (filter.all !== undefined && !Array.isArray(filter.all))) return undefined;
-  return { ...(typeof raw.builtin === 'string' ? { builtin: raw.builtin } : {}), filter: { all: Array.isArray(filter.all) ? filter.all : [] } };
+  if (!isObject(filter)) return undefined;
+  const read = readJoin(filter);
+  if (read?.join !== 'any' && filter.all !== undefined && !Array.isArray(filter.all)) return undefined;
+  return { ...(typeof raw.builtin === 'string' ? { builtin: raw.builtin } : {}), filter: read ?? { join: 'all', entries: [] } };
 }
 
 function readClause(entry: unknown): ViewClause | undefined {
@@ -48,11 +61,13 @@ function readClause(entry: unknown): ViewClause | undefined {
   return { field: field as ViewField, op, values: values as string[] };
 }
 
-// An or-group's clauses, ignored ones left out; undefined when the entry
-// isn't a group. A clause comes first, as on the Mac.
-function readGroup(entry: unknown): ViewClause[] | undefined {
-  if (!isObject(entry) || readClause(entry) || !Array.isArray(entry.any)) return undefined;
-  return entry.any.map(readClause).filter((c) => c !== undefined);
+// A group's clauses, ignored ones (and groups inside it) left out, and how
+// they join; undefined when the entry isn't a group. A clause comes first,
+// as on the Mac.
+function readGroup(entry: unknown): { join: Join; clauses: ViewClause[] } | undefined {
+  if (!isObject(entry) || readClause(entry)) return undefined;
+  const read = readJoin(entry);
+  return read && { join: read.join, clauses: read.entries.map(readClause).filter((c) => c !== undefined) };
 }
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
@@ -182,17 +197,25 @@ function isPressing(t: ProjectTask, clock: ViewClock): boolean {
   return day !== undefined && day <= dayOfMs(clock.nowMs, clock);
 }
 
-// Whether a task shows in a view: every entry it can read holds, a group
-// when one of its clauses does. A filter with nothing it can read shows
-// every task.
+// Whether an entry holds, or undefined when it is ignored: a clause it
+// can't read, and a group with no clause it can (its others joined its way).
+function entryHolds(entry: unknown, t: ProjectTask, status: ShownStatus, clock: ViewClock): boolean | undefined {
+  const clause = readClause(entry);
+  if (clause) return holds(clause, t, status, clock);
+  const group = readGroup(entry);
+  if (!group?.clauses.length) return undefined;
+  const one = (c: ViewClause) => holds(c, t, status, clock);
+  return group.join === 'any' ? group.clauses.some(one) : group.clauses.every(one);
+}
+
+// Whether a task shows in a view: the entries it can read, joined the
+// filter's way (every one, or one is enough). A filter with nothing it can
+// read shows every task, whichever way it joins.
 export function matchesView(view: MatchView, task: ProjectTask, status: ShownStatus, now: ViewClock): boolean {
   if (view.builtin !== undefined) return view.builtin === 'pressing' && isPressing(task, now);
-  return view.filter.all.every((entry) => {
-    const clause = readClause(entry);
-    if (clause) return holds(clause, task, status, now);
-    const group = readGroup(entry);
-    return !group?.length || group.some((c) => holds(c, task, status, now));
-  });
+  const known = view.filter.entries.map((e) => entryHolds(e, task, status, now)).filter((h) => h !== undefined);
+  if (!known.length) return true;
+  return view.filter.join === 'any' ? known.some(Boolean) : known.every(Boolean);
 }
 
 // This machine's clock for matching: now, and the local offset from UTC then.
