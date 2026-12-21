@@ -539,6 +539,13 @@ public struct CarryOnTaken: Equatable, Sendable {
         return taken
     }
 
+    /// Whether a start's card is older than one of `cards` (each a reply's
+    /// seq, Turns.doneCardSeq): what it made is no longer worth keeping,
+    /// and must never replace a newer card's.
+    public static func isLate(_ card: Int?, after cards: [Int?]) -> Bool {
+        cards.contains { ($0 ?? .min) > (card ?? .min) }
+    }
+
     /// The start failed: the row back as it was. On a pick-one card a row
     /// picked meanwhile keeps it, as only one can be.
     public func restore(picked: inout Set<Int>, explained: inout Set<Int>, pickOne: Bool) {

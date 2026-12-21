@@ -71,6 +71,14 @@ struct CarryOnTests {
         #expect(empty == [2])
     }
 
+    @Test func aLateStartForAnOldCardNeverWipesANewerOnes() {
+        #expect(CarryOnTaken.isLate(7, after: [9]), "card 7's start lands after card 9's")
+        #expect(!CarryOnTaken.isLate(9, after: [7]), "the newer card's own")
+        #expect(!CarryOnTaken.isLate(9, after: [9, 7]))
+        #expect(!CarryOnTaken.isLate(9, after: []))
+        #expect(CarryOnTaken.isLate(nil, after: [3]))
+    }
+
     @Test func aNewCardsRowIsntAnOldOnesEvenWithTheSameWords() {
         let old = CommandKey.carryOn(threadId: "t", card: 7, index: 0, text: "Ship it")
         #expect(old != CommandKey.carryOn(threadId: "t", card: 9, index: 0, text: "Ship it"))

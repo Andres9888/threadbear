@@ -194,6 +194,9 @@ enum CarryOnState: Equatable {
     case starting
     /// The runner made it: the new thread's id, nil when it didn't say.
     case started(String?)
+    /// Sent, but nothing heard in time (the Mac asleep or offline): it may
+    /// still start, so it isn't offered again.
+    case waiting
 }
 
 /// Under a finished turn that needs nothing, as the Mac's Done card:
@@ -347,7 +350,9 @@ struct DoneCard: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(busy)
+                // Its start on its way (or maybe yet to go) took it off the
+                // next message: no tick back meanwhile.
+                .disabled(busy || carrying == .starting || carrying == .waiting)
                 .accessibilityAddTraits(ticked ? .isSelected : [])
                 followUpMenu(index, ticked: ticked, asking: asking, carrying: carrying)
             }
@@ -361,6 +366,11 @@ struct DoneCard: View {
                         ProgressView().controlSize(.mini)
                         Text("Starting a new thread").font(.caption).foregroundStyle(.secondary)
                     }
+                }
+            case .waiting:
+                HStack(spacing: 10) {
+                    tickMark(false).hidden()
+                    Text("Starts a new thread when the Mac is back").font(.caption).foregroundStyle(.secondary)
                 }
             case let .started(threadId):
                 HStack(spacing: 10) {
@@ -392,6 +402,7 @@ struct DoneCard: View {
             Toggle(isOn: Binding(get: { ticked }, set: { _ in toggleTick(index) })) {
                 Label("Add to my next message", systemImage: "arrowshape.turn.up.left")
             }
+            .disabled(carrying == .starting || carrying == .waiting)
             if case let .started(made?) = carrying {
                 // Started already: open it rather than start another.
                 Button { openThread(made) } label: {
@@ -413,6 +424,7 @@ struct DoneCard: View {
             Toggle(isOn: Binding(get: { asking }, set: { _ in toggleExplain(index) })) {
                 Label("Ask what this means", systemImage: "questionmark.circle")
             }
+            .disabled(carrying == .starting || carrying == .waiting)
         } label: {
             Image(systemName: "ellipsis")
                 .font(.subheadline.weight(.semibold))

@@ -1537,7 +1537,11 @@ final class AppModel {
             guard let self else { return }
             switch state {
             case let .done(_, result):
-                carriedOn = carriedOn.filter { $0.key.threadId != row.threadId || $0.key.card == row.card }
+                // Only older cards' go: a late one for an old card never
+                // wipes a newer card's, nor goes in over it.
+                let others = carriedOn.keys.filter { $0.threadId == row.threadId }.map(\.card)
+                guard !CarryOnTaken.isLate(row.card, after: others) else { break }
+                carriedOn = carriedOn.filter { $0.key.threadId != row.threadId || !CarryOnTaken.isLate($0.key.card, after: [row.card]) }
                 carriedOn[row] = .some(result?.threadId)
             case .failed:
                 failed?()
@@ -1554,7 +1558,11 @@ final class AppModel {
     func carryOnState(_ row: CarryOnRow) -> CarryOnState {
         // Made first: the command stays locked a moment after it's done.
         if let made = carriedOn[row] { return .started(made) }
-        if commands[row.key].locked { return .starting }
+        let command = commands[row.key]
+        if command.locked { return .starting }
+        // Timed out with the backend holding it: it may yet start, so no
+        // second start (and the row stays off the next message).
+        if case .timedOut(id: _?, taken: _) = command { return .waiting }
         return .none
     }
 
