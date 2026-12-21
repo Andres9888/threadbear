@@ -3080,7 +3080,7 @@ export function buildThreadbearTools(
         // Approval vouches only for the access shown (or explicitly raised
         // to), not any higher turn that starts while its card is waiting.
         if (current && id !== selfId) upd.controlCeiling = reasons.length ? higherOf(current.mode, higherOf(shownTarget.mode, upd.permissionMode ?? current.mode)) : current.mode;
-        return describe((await control.update(upd)).thread);
+        return describe((await control.update({ ...upd, agentThreadId: selfId })).thread);
       }),
     ),
     tool(
@@ -3150,7 +3150,7 @@ export function buildThreadbearTools(
         // Held back by outside content as the `then` was written (below: or since).
         const markBefore = (await control.get(selfId)).outside?.source;
         const current = await sameCaller(caller);
-        const t = (await control.update({ threadId: id, cwd, accountId, byAgent: true, ...(current && id !== selfId ? { controlCeiling: approved ? higherOf(current.mode, shownAccess ?? current.mode) : current.mode } : {}) })).thread;
+        const t = (await control.update({ threadId: id, cwd, accountId, byAgent: true, agentThreadId: selfId, ...(current && id !== selfId ? { controlCeiling: approved ? higherOf(current.mode, shownAccess ?? current.mode) : current.mode } : {}) })).thread;
         const self = id === selfId;
         if (then?.trim()) {
           // Written by a thread outside content holds back: it holds that one

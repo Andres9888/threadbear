@@ -2595,6 +2595,12 @@ pool you pick in Settings > Models (Claude, Codex, Grok or OpenCode); with
 none picked or no supported login in the pool, threads keep the first line
 of their first message as their title.
 
+If an agent changes a thread’s login or model, open **Login changed** or
+**Model changed** in the conversation to see what changed and when. On
+the same machine, the note also names the thread that asked for it.
+Your own picks don’t add a change note. Automatic switches show the
+pool and time in the note that explains the move.
+
 Logins are grouped into pools, one for Claude and one for Codex to begin
 with (Settings > Pools). Picking a model starts the thread on a login
 that offers it. A pool kept for certain folders is where new threads in

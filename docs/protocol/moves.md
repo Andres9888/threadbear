@@ -436,7 +436,16 @@ the mirror back as state. The Mac app doesn't use it.
   or that is a move to or from Hibernating or the archive (`isPlaceNote` in
   runner/src/place-notes.ts, the Mac's `is_place_note` list)
   (`role: "note"`, since backend API 78: a thread on another runner changed
-  login and nothing on the Mac said so, 13 Nov 2026). If a login is missing or
+  login and nothing on the Mac said so, 13 Nov 2026).
+  A `login` note also covers an agent changing the model. For an actual
+  change, even before a session starts, the runner names the agent's
+  thread when known and says when it happened. During handover,
+  `threads.update` can carry the originating `agentThreadId` alongside
+  `byAgent` for display only. A thread connection supplies its own identity.
+  Across machines, the relay passes just the agent attribution.
+  A pool switch adds the source and time to the existing note. Choosing
+  a login or model yourself adds no attribution note.
+  If a login is missing or
   a Codex login is refused, the runner adds a `loginNotice` to
   the `error` event. Only that runner-written notice goes up as a
   scrubbed note. The original error message stays local. The relay

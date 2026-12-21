@@ -3,6 +3,12 @@ import assert from 'node:assert/strict';
 import type { ThreadbearWorld } from '../support/world.ts';
 import type { Row } from '../support/driver.ts';
 
+Given('an agent changed the login in {string}', async function (this: ThreadbearWorld, title: string) {
+  const id = 'thread_login_change';
+  await this.app.do({ cmd: 'mock', method: 'thread', params: { id, title, loginChange: true } });
+  await this.until(`"${title}" in the sidebar`, (d) => this.thread(d, title));
+});
+
 Then('my message {string} comes before the reply {string}', async function (this: ThreadbearWorld, mine: string, reply: string) {
   const d = await this.app.dump();
   const a = d.transcript.rows.findIndex((r) => r.kind === 'user' && r.text.startsWith(mine));

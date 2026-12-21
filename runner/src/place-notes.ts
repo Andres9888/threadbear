@@ -31,6 +31,13 @@ export function shortWhen(t: number, timeZone: string): string {
   return `${day}, ${time}`;
 }
 
+// Keep the reason and the pool's timestamp together, including on a
+// scheduled thread that had to use a different login from the start.
+export function poolLoginNote(to: string, why: string, now: number): string {
+  const when = shortWhen(now, Intl.DateTimeFormat().resolvedOptions().timeZone);
+  return `Moved to ${to}: ${why} Switched by the pool on ${when}.`;
+}
+
 type Who = 'mike' | 'agent' | 'threadbear';
 
 function byWho(who: Who): string {

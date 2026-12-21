@@ -659,6 +659,10 @@ export class RpcServer {
     };
     try {
       params = this.gated(conn, msg.method, (msg.params ?? {}) as Record<string, unknown>);
+      // Use the caller we identified, including when forwarding to a draining runner.
+      if (msg.method === 'threads.update' && conn.caller !== undefined && (params.accountId !== undefined || params.model !== undefined || params.poolId !== undefined)) {
+        params = { ...params, byAgent: true, agentThreadId: conn.caller };
+      }
       result = this.dispatch(conn, msg.method, params);
       if (result instanceof Promise) result = result.finally(releaseHeld);
       else releaseHeld();
@@ -1021,6 +1025,7 @@ export class RpcServer {
         // older one says an agent's move as `unconfine: false` (the sandbox
         // experiment's, taken out 16 Nov 2026), which still counts.
         if (p.byAgent === true || p.unconfine === false) upd.byAgent = true;
+        if (upd.byAgent && typeof p.agentThreadId === 'string') upd.agentThreadId = conn.caller ?? p.agentThreadId;
         if (p.provider !== undefined && p.poolId !== undefined) {
           if (!isProvider(p.provider)) throw bad(`provider must be one of ${PROVIDERS.join(', ')}`);
           upd.provider = p.provider as Provider;

@@ -246,6 +246,23 @@ function inbox(t: string): View | undefined {
 }
 
 function login(t: string): View | undefined {
+  if (t.startsWith('Login changed by ') || t.startsWith('Model changed by ')) {
+    const [head, rest] = splitOnce(firstLine(t), ' by ')!;
+    const by = splitOnce(rest, ' on ');
+    const at = by && splitOnce(by[1], ': ');
+    const change = at && splitOnce(at[1], ' → ');
+    if (!by || !at || !change) return undefined;
+    const source = by[0];
+    const pool = source === 'the pool';
+    let who: string;
+    if (pool) who = 'Pool';
+    else if (source === 'this thread’s agent') who = 'This thread’s agent';
+    else if (source === 'an agent' || source.startsWith('an agent in thread ')) who = source.replace(/^an agent/, 'Agent');
+    else return undefined;
+    return view(head === 'Login changed' ? 'login' : 'model', false, head, pool ? 'by the pool' : 'by an agent', [
+      fact('From', change[0]), fact('To', change[1]), fact('Who', who), fact('When', at[0]),
+    ]);
+  }
   // "Moved to <login>: <old> hit its 5-hour limit, back at 6:10 pm."
   // (pools.ts moveLogin). Not a folder move ("Moved to <path>. The session
   // carries on there.") or the default folder's.
@@ -254,7 +271,8 @@ function login(t: string): View | undefined {
     if (rest.startsWith('Hibernating') || rest.startsWith('the default folder')) return undefined;
     const split = splitOnce(rest, ': ');
     if (!split) return undefined;
-    const [to, why] = split;
+    const [to, explanation] = split;
+    const [why, switched] = splitOnce(explanation, ' Switched by the pool on ') ?? [explanation, undefined];
     if (to.includes('/') || t.includes('The session carries on there')) return undefined;
     const hit = why.indexOf(' hit ');
     const from = hit >= 0 ? why.slice(0, hit) : '';
@@ -264,6 +282,7 @@ function login(t: string): View | undefined {
     if (from) facts.push(fact('From', from));
     facts.push(fact('To', to), fact('Why', reason));
     if (back !== undefined) facts.push(fact(`${from || 'Old login'} back`, back));
+    if (switched) facts.push(fact('Who', 'Pool'), fact('When', switched));
     return view('login', false, 'Switched login', `now ${to}`, facts);
   }
   const carrying = t.indexOf(' Carrying on at ');

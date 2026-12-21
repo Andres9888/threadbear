@@ -354,6 +354,9 @@ test("move_thread's `then` to another login isn't taken for Alex: the turn finis
   const r = await t.call('move_thread', { folder: '.', account: 'codex-main', then: 'Carry on with the tests' });
   assert.equal(r.error, false, r.text);
   await tick();
+  const changes = h.events(me.id).filter((e) => e.type === 'system.note' && e.login);
+  assert.equal(changes.length, 1);
+  assert.match(changes[0]!.text, /^Login changed by this thread’s agent on /);
   // As Alex's message it stopped the turn that sent it ("Stopped here so … can take over").
   assert.equal(s.interrupts, 0, 'the running turn is left alone');
   s.result();
@@ -490,6 +493,22 @@ test('list_accounts shows each login\'s provider, note, room left and models; cr
   assert.equal(moved.error, false, moved.text);
   assert.equal(h.runner.get(me.id).provider, 'codex');
   assert.equal(h.runner.get(me.id).model, 'gpt-6-luna');
+});
+
+test('an agent changing a model identifies its thread only when the model changes', async () => {
+  const h = makeHarness(undefined, {}, { accounts: new FakeAccounts(withCodex()) });
+  const { thread: agent } = start(h);
+  const { thread } = h.runner.create({ text: 'Review it', accountId: 'codex-main', model: 'gpt-6.1-sol' });
+  const change = () => tools(h, agent.id).call('update_thread', { threadId: thread.id, model: 'gpt-6-luna' });
+  const first = await change();
+  assert.equal(first.error, false, first.text);
+  await change();
+  h.runner.update({ threadId: thread.id, model: 'gpt-6.1-sol' });
+  h.runner.update({ threadId: thread.id, model: null, byAgent: true }); // same as this login’s default
+  const switches = h.events(thread.id).filter((e) => e.type === 'system.note' && e.login);
+  assert.equal(switches.length, 1);
+  assert.ok(switches[0]!.text.includes(`Model changed by an agent in thread ${agent.id.slice(0, 8)} on `));
+  assert.match(switches[0]!.text, /GPT-6.1-Sol → GPT-6-Luna/);
 });
 
 test('pools in the tools: list_accounts prints them, create_thread and update_thread take a pool, and a named model picks its provider', async () => {

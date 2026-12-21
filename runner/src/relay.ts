@@ -2206,7 +2206,9 @@ export class Relay {
         // runner's threads.update takes them together. A folder, pool or mode
         // change still isn't possible this way.
         const settings = ['accountId', 'model', 'effort', 'carryOn'] as const;
-        const known = new Set(['threadId', 'title', 'archived', 'verdict', 'archivedBy', 'starred', 'snoozedUntil', ...settings, 'byAgent', 'unconfine', 'why']);
+        // A local handover can name the agent's thread. The backend
+        // carries just the source (by: 'agent') to a different machine.
+        const known = new Set(['threadId', 'title', 'archived', 'verdict', 'archivedBy', 'starred', 'snoozedUntil', ...settings, 'byAgent', 'agentThreadId', 'unconfine', 'why']);
         // The backend's snooze command has no "or if inbox empties" yet: the app offers it only for this Mac's threads.
         if (p.wakeOnEmptyInbox === true) this.unsupported(w, 'Waking it when the Inbox empties');
         if (Object.keys(p).some((k) => !known.has(k) && p[k] !== undefined)) this.unsupported(w, 'Changing its folder, pool or mode');

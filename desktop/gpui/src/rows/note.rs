@@ -194,7 +194,7 @@ impl ThreadPane {
                 press: on_app(Rc::new(move |t, cx| t.should_have_shown(&id, cx))),
             });
         }
-        if view.kind == NoteKind::Login {
+        if view.kind == NoteKind::Login && view.detail.as_deref() != Some("by an agent") {
             buttons.push(NoteButton {
                 label: "Open Usage",
                 tip: "See how much room each login has left",
@@ -626,6 +626,7 @@ fn note_box(
         .child(match body {
             // A message: its own words, as a reply's.
             Some(body) => div().opacity(words).child(body),
+            None if view.full.is_empty() => div(),
             None => div()
                 .opacity(words)
                 .text_size(px(size::LABEL))

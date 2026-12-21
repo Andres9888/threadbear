@@ -77,3 +77,11 @@ fn notes_read_as_the_shared_note_cards() {
         assert_eq!(card(&note_view(input)), case["expect"], "{name}: {input}");
     }
 }
+
+#[test]
+fn the_switch_facts_leave_only_the_handoff_to_explain() {
+    let change = "Login changed by an agent on Mon 21 Dec, 8:15 am: Claude 1 → Claude 2.";
+    let handoff = "Opus takes over from your next message.";
+    assert!(note_view(change).full.is_empty());
+    assert_eq!(note_view(&format!("{change}\n{handoff}")).full, handoff);
+}

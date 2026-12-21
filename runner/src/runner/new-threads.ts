@@ -11,6 +11,7 @@ import type { ThreadRecord } from '../store.ts';
 import { expandHome, peekRunnerJson } from '../config.ts';
 import { isDirectory } from '../fsutil.ts';
 import { ceilingMode, higherMode, LOWERED_SINCE, raises } from '../access.ts';
+import { poolLoginNote } from '../place-notes.ts';
 import { standInFor } from '../pools.ts';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -353,7 +354,7 @@ export const newThreadsPart = {
       if (stand) {
         const title = (id: string) => accounts.find((a) => a.id === id)?.title ?? id;
         const ended = accounts.find((a) => a.id === accountId)?.planEnded;
-        loginNote = `Moved to ${title(stand.accountId)}: ${title(accountId)}${ended ? "'s plan has ended" : ' is signed out'}.`;
+        loginNote = poolLoginNote(title(stand.accountId), `${title(accountId)}${ended ? "'s plan has ended" : ' is signed out'}.`, this.clock.now());
         ({ poolId, accountId } = stand);
       }
     }

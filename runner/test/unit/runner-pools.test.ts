@@ -709,6 +709,9 @@ test('an agent move does not release a deferred prompt with an older message beh
   h.runner.send(thread.id, 'Queued earlier');
   h.runner.update({ threadId: thread.id, poolId: 'other', byAgent: true });
   assert.equal(h.adapter.sessions.length, 0);
+  const changes = notes(h, thread.id).filter(note => note.startsWith('Login changed by an agent on '));
+  assert.equal(changes.length, 1);
+  assert.match(changes[0]!, /first → second/);
   h.runner.send(thread.id, 'Go ahead');
   assert.equal(h.adapter.last.opts.account.id, 'second');
   assert.deepEqual(userMessages(h, thread.id).map(e => e.text), ['Weekly review']);
@@ -745,6 +748,7 @@ test('a scheduled start waits for both quotas before switching from an exhausted
   h.clock.advance(5 * MIN);
   await tick();
   assert.equal(h.adapter.last.opts.model, 'sonnet');
+  assert.match(notes(h, thread.id).at(-1)!, /^Model changed by the pool on .*: opus → sonnet/i);
   assert.match(notes(h, thread.id).at(-1)!, /opus is unavailable on first.*uses sonnet/i);
 });
 
@@ -1732,7 +1736,7 @@ test('a turn refused as signed out marks the login, moves the pool thread and ca
   assert.notEqual(s2, s);
   assert.equal(s2.opts.account.id, 'claude-3');
   assert.equal(s2.sent[0].text, CARRY_ON_SIGNED_OUT);
-  assert.equal(notes(h, thread.id)[0], 'Moved to three@example.com: main@example.com is signed out.');
+  assert.match(notes(h, thread.id)[0] ?? '', /^Moved to three@example\.com: main@example\.com is signed out\. Switched by the pool on .+\.$/);
   s2.init();
   s2.result();
   await tick();
@@ -1906,7 +1910,7 @@ test('a schedule pinned to a signed-out login runs on a pool holding it, and say
   assert.equal(thread.poolId, 'claude');
   assert.equal(h.adapter.last.opts.account.id, 'claude-3');
   const note = h.events(thread.id).find((e) => e.type === 'system.note' && e.login);
-  assert.equal(note?.text, 'Moved to three@example.com: main@example.com is signed out.');
+  assert.match(note?.text ?? '', /^Moved to three@example\.com: main@example\.com is signed out\. Switched by the pool on .+\.$/);
   // Alone in its pool (Convex work only): nowhere else to go, so it stays
   // pinned and its banner offers the sign-in.
   const alone = h.runner.create({ text: 'Daily brief', accountId: 'claude-2', origin: 'schedule', scheduleId: 's2' }).thread;
@@ -1933,7 +1937,7 @@ test('before a turn: a pool thread on a signed-out login moves first', async () 
   h.runner.send(thread.id, 'next');
   await tick();
   assert.equal(h.adapter.last.opts.account.id, 'claude-main');
-  assert.equal(notes(h, thread.id)[0], 'Moved to main@example.com: three@example.com is signed out.');
+  assert.match(notes(h, thread.id)[0] ?? '', /^Moved to main@example\.com: three@example\.com is signed out\. Switched by the pool on .+\.$/);
 });
 
 test('a carry-on that runs dry too moves on again while another login in the pool has room', async () => {
@@ -2354,7 +2358,7 @@ test('spill: with no Claude login left, a mixed pool moves the thread to Codex a
   const cx = h.codex.last;
   assert.equal(cx.opts.resume, false);
   assert.match(cx.sent[0].text, /^\[Threadbear handoff\][\s\S]*Half done\.[\s\S]*Carry on from where you left off\.$/);
-  assert.match(notes(h, thread.id)[0], /^Moved to Codex · main@example\.com: three@example\.com hit its 5-hour limit, back at .*\. It's on Codex now, with GPT-6-Luna and a summary of the thread so far\.$/);
+  assert.match(notes(h, thread.id)[0], /^Moved to Codex · main@example\.com: three@example\.com hit its 5-hour limit, back at .*\. It's on Codex now, with GPT-6-Luna and a summary of the thread so far\. Switched by the pool on .+\.$/);
   assert.equal(h.copies.length, 0, 'no transcript copy across providers');
   // Claude has room again later: the thread doesn't move back by itself.
   cx.init('019a-1', 'gpt-6-luna');

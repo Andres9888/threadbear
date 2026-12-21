@@ -118,16 +118,19 @@ test("the phone and the website get each note with the card the Mac draws it as"
   const { views, refused, backend: b, threadId } = await threeWays((p) => {
     p.say('Done.');
     p.endTurn({ needs: 'nothing' });
+    p.agentChangedModel();
     p.loginMoved();
     p.quietlyArchived('Only a status update.');
   });
   assert.deepEqual(refused, []);
-  assert.equal(views.here.notes.length, 2);
+  assert.equal(views.here.notes.length, 3);
+  assert.equal(noteCard(views.here.notes[0]!)?.headline, 'Model changed');
+  assert.ok(noteCard(views.here.notes[0]!)?.facts?.some(f => f.label === 'Who' && f.value === 'This thread’s agent'));
   const page = (await backendCall(b.ctx, load('phone').messages!, { token: 'phone-token', threadId, notes: true })) as { messages: { role: string; text: string; noteCard?: unknown }[] };
   const notes = page.messages.filter((m) => m.role === 'note');
   assert.deepEqual(notes.map((m) => m.text), views.here.notes);
   assert.deepEqual(notes.map((m) => m.noteCard), views.here.notes.map(noteCard));
-  assert.deepEqual(notes.map((m) => (m.noteCard as { kind: string }).kind), ['login', 'archive']);
+  assert.deepEqual(notes.map((m) => (m.noteCard as { kind: string }).kind), ['other', 'login', 'archive']);
   assert.equal(page.messages.some((m) => m.role !== 'note' && m.noteCard), false, 'only a note has a card');
   const relayed = (await backendCall(b.ctx, load('relay').remoteMessages!, { key: 'owner-key', threadId, notes: true })) as { messages: { role: string; text: string; noteCard?: unknown }[] };
   assert.deepEqual(relayed.messages.filter((m) => m.role === 'note').map((m) => m.noteCard), views.here.notes.map(noteCard));

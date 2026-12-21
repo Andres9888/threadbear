@@ -104,6 +104,7 @@ export type Play = {
   stopForHandover(): Promise<void>;
   /** The thread's login ran out and the runner moved it to another (runner/pools.ts moveLogin). */
   loginMoved(): void;
+  agentChangedModel(): void;
   loseCodexLogin(): Promise<void>;
   /** The thread's folder was deleted, so it moves to the default folder (runner.ts leaveMissingFolder). */
   folderDeleted(): void;
@@ -302,6 +303,9 @@ export async function playInto(post: Post, runner: { key: string; runnerId: stri
         await tick();
         accounts.base = before;
         h.runner.rescanAccounts();
+      },
+      agentChangedModel: () => {
+        h.runner.update({ threadId: thread.id, model: 'sonnet', byAgent: true, agentThreadId: thread.id });
       },
       loginMoved: () => {
         const st = h.runner.threads.get(thread.id)!;

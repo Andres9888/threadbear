@@ -204,7 +204,7 @@ import type { YearTokenAnswer, YearTokenParams } from './year-token-maker.ts';
 import { placeBucket, placeOf, type PlaceEvent } from './place.ts';
 import { reachedApi } from './net-wait.ts';
 import { allowed as waitMoveAllowed, waitStateOf, type WaitState } from './wait-state.ts';
-import { archivedNote, hibernatedNote, scheduledNote, unarchivedNote, unscheduledNote, wokenNote } from './place-notes.ts';
+import { archivedNote, hibernatedNote, scheduledNote, shortWhen, unarchivedNote, unscheduledNote, wokenNote } from './place-notes.ts';
 import { mainCheckoutPath, VAULT_VIEW_ACTIVE_MS, type RuleProposalNote, type VaultBrief } from './memory-vault.ts';
 import { unliteral, partialNote, pickButton, ruleAsks, ruleAskSettled, ruleBinding, ruleBindingHolds, ruleCarded, ruleNewsLine, rulePick, sameAsk, settleRuleAsk, unclearNote, type AskViews, type RuleAsk, type RuleProposalHost } from './rule-cards.ts';
 
@@ -5755,6 +5755,8 @@ export class Runner {
     // move it makes never starts a turn by itself, as the thread may have
     // more access than the agent (send_message asks for that).
     byAgent?: boolean;
+    // Display only, supplied by the tool or thread connection.
+    agentThreadId?: string;
     // With poolId: the provider picked in the menu (its column), for a
     // pool with logins of both. Else the model's, else the thread's own.
     provider?: Provider;
@@ -5848,6 +5850,9 @@ export class Runner {
       delete rec.waitingForRoom;
     } else if (pool) rec.poolId = pool.id;
     const cwdChanged = newCwd !== undefined && newCwd !== rec.cwd;
+    const previousLogin = rec.accountId;
+    const oldAccount = params.byAgent ? this.accounts.get(previousLogin) : undefined;
+    const previousModel = rec.model ?? oldAccount?.defaultModel;
     const fromCwd = rec.cwd;
     // The repo it was a worktree of, even once the worktree's gone.
     const fromMain = rec.worktree?.mainCheckout;
@@ -6070,16 +6075,31 @@ export class Runner {
       // them up: none outlives it (runner/outside.ts, holdPass).
       if (liftsOutside && rt.turn) delete rt.turn.holdPasses;
     }
-    if (nextTurn.length) {
-      this.emit(
-        st,
-        { type: 'system.note', text: `${joinWords(nextTurn)} ${nextTurn.length === 1 ? 'applies' : 'apply'} from the next turn. This turn carries on as it started.` },
-        rt.turn?.turnId,
-      );
-    }
-    // Who it was, for the line in the thread (place-notes.ts).
     const who = params.byAgent ? 'agent' as const : 'mike' as const;
     const noteZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const nextTurnText = nextTurn.length ? `${joinWords(nextTurn)} ${nextTurn.length === 1 ? 'applies' : 'apply'} from the next turn. This turn carries on as it started.` : '';
+    const selectedModel = rec.model ?? account?.defaultModel;
+    const agentSwitch = params.byAgent && (accountChanged || previousModel !== selectedModel);
+    if (agentSwitch) {
+      const source = params.agentThreadId;
+      const agent = !source ? 'an agent' : source === rec.id ? 'this thread’s agent' : `an agent in thread ${source.slice(0, 8)}`;
+      const when = shortWhen(this.clock.now(), noteZone);
+      const switchLabel = (id: string, login: Account | undefined, model: string | undefined) => {
+        const name = model && login ? modelTitle(login, model) : model ?? 'Default model';
+        if (!accountChanged) return name;
+        const title = login?.title && oldAccount?.title !== account?.title ? login.title : id;
+        return previousModel === selectedModel ? title : `${title} (${name})`;
+      };
+      const from = switchLabel(previousLogin, oldAccount, previousModel);
+      const to = switchLabel(rec.accountId, account, selectedModel);
+      const change = `${accountChanged ? 'Login' : 'Model'} changed by ${agent} on ${when}: ${from} → ${to}.`;
+      // Keep the existing handoff explanation on the same row.
+      const handoff = accountChanged && (rt.turn ? rt.session : rec.handoff) && !params.archived && !params.snoozedUntil
+        ? `${this.modelLabel(rec)} takes over from your next message${rt.turn ? ', which stops this turn' : ''}.` : '';
+      this.emit(st, { type: 'system.note', login: true, text: [change, handoff, nextTurnText].filter(Boolean).join('\n') }, rt.turn?.turnId);
+    } else if (nextTurnText) {
+      this.emit(st, { type: 'system.note', text: nextTurnText }, rt.turn?.turnId);
+    }
     if (params.snoozedUntil !== undefined && !params.noted) {
       if (params.snoozedUntil === null) {
         if (rec.snoozedUntil && !rec.archivedAt) this.emit(st, { type: 'system.note', text: wokenNote({ who, now: this.clock.now(), timeZone: noteZone }) });
@@ -6175,7 +6195,7 @@ export class Runner {
       this.settleHeldSoon(rec.startedBy.threadId);
     }
     if (params.carryOnAtReset !== undefined) this.setCarryOnAtReset(st, params.carryOnAtReset);
-    if (accountChanged && rt.turn && rt.session && !stop) {
+    if (!agentSwitch && accountChanged && rt.turn && rt.session && !stop) {
       // The turn carries on where it started; say so, or the picker reads
       // as if the new model were already doing the work.
       this.emit(st, { type: 'system.note', text: `${this.modelLabel(rec)} takes over from your next message, which stops this turn.` }, rt.turn.turnId);
@@ -6222,7 +6242,7 @@ export class Runner {
       delete rec.waitingForRoom;
       this.armRoomTimer();
     }
-    if (!carriesOn && accountChanged && !stop && !rt.turn && rec.handoff) {
+    if (!agentSwitch && !carriesOn && accountChanged && !stop && !rt.turn && rec.handoff) {
       // Idle, with a conversation to hand over: nothing runs until the
       // next message, so say so, or the picker reads as if the new model
       // had already picked up the thread.

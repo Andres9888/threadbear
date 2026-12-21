@@ -76,7 +76,7 @@ pub struct NoteView {
     pub headline: String,
     /// The quieter words after it: "until 11:37 am", "now claude-3".
     pub detail: Option<String>,
-    /// The note's whole sentence, for the box.
+    /// The explanation for the box. For a switch, the facts already say who changed what.
     pub full: String,
     /// What the sentence names, label over value in the box.
     pub facts: Vec<NoteFact>,
@@ -550,9 +550,55 @@ fn inbox(t: &str) -> Option<NoteView> {
     None
 }
 
+// Read only the first line. The next can explain a handoff or a fallback.
+fn switch_note(t: &str) -> Option<NoteView> {
+    let (head, rest) = first_line(t).split_once(" by ")?;
+    let kind = match head {
+        "Login changed" => NoteKind::Login,
+        "Model changed" => NoteKind::Model,
+        _ => return None,
+    };
+    let (source, rest) = rest.split_once(" on ")?;
+    let (when, change) = rest.split_once(": ")?;
+    let (from, to) = change.split_once(" → ")?;
+    let who = match source {
+        "the pool" => "Pool".to_owned(),
+        "this thread’s agent" => "This thread’s agent".to_owned(),
+        "an agent" => "Agent".to_owned(),
+        _ => format!(
+            "Agent in thread {}",
+            source.strip_prefix("an agent in thread ")?
+        ),
+    };
+    let detail = if source == "the pool" {
+        "by the pool"
+    } else {
+        "by an agent"
+    };
+    let explanation = t.split_once('\n').map_or("", |(_, extra)| extra.trim());
+    Some(with_facts(
+        view(
+            kind,
+            NoteTone::Info,
+            head,
+            Some(detail.to_owned()),
+            explanation,
+        ),
+        vec![
+            fact("From", from),
+            fact("To", to),
+            fact("Who", &who),
+            fact("When", when),
+        ],
+    ))
+}
+
 fn login(t: &str) -> Option<NoteView> {
     use NoteKind::Login;
     use NoteTone::*;
+    if t.starts_with("Login changed by ") || t.starts_with("Model changed by ") {
+        return switch_note(t);
+    }
     // "Moved to <login>: <old> hit its 5-hour limit, back at 6:10 pm."
     // (pools.ts `moveLogin`). Not a folder move ("Moved to <path>. The
     // session carries on there.") or the default folder's.
@@ -564,6 +610,9 @@ fn login(t: &str) -> Option<NoteView> {
         if to.contains('/') || t.contains("The session carries on there") {
             return None;
         }
+        let (why, switched) = why
+            .split_once(" Switched by the pool on ")
+            .map_or((why, None), |(reason, when)| (reason, Some(when)));
         let (from, reason) = match why.find(" hit ") {
             Some(at) => (&why[..at], &why[at + 1..]),
             None => ("", why),
@@ -584,6 +633,10 @@ fn login(t: &str) -> Option<NoteView> {
                 &format!("{} back", if from.is_empty() { "Old login" } else { from }),
                 back,
             ));
+        }
+        if let Some(when) = switched {
+            facts.push(fact("Who", "Pool"));
+            facts.push(fact("When", when));
         }
         return Some(with_facts(v, facts));
     }

@@ -459,7 +459,7 @@ test("a login or model change goes to the thread's runner as one update, once th
   assert.equal(thread.poolId, undefined, 'a login pick pins it before its sidebar row catches up');
   assert.equal(thread.model, 'claude-sonnet-5-5', 'and the model that runner applied, not the one asked for');
   // An agent's goes as one, so that runner keeps a sandboxed thread in.
-  const agent = h.relay.call(T, 'threads.update', { threadId: T, model: 'haiku', byAgent: true });
+  const agent = h.relay.call(T, 'threads.update', { threadId: T, model: 'haiku', byAgent: true, agentThreadId: '8a30a7b3' });
   await new Promise((r) => setImmediate(r));
   h.subs.get('relay:commandState')![1]!.onUpdate({ state: 'done' });
   await agent;

@@ -3341,6 +3341,10 @@ async function dispatch(client, method, p) {
         needsYou: false, createdAt: now, updatedAt: now, lastActivityAt: now, preview: '', lastSeq: 0, lastSeenSeq: 0,
       };
       threads.set(threadId, { summary, events: [], inProgress: new Map(), timers: [] });
+      if (p.loginChange) {
+        persist(threadId, { type: 'user.message', text: 'Why did my meeting appear twice?', images: [] });
+        persist(threadId, { type: 'system.note', text: 'Login changed by an agent in thread 8a30a7b3 on Mon 21 Dec, 8:15 am: Claude 1 → Claude 2.', login: true });
+      }
       broadcastSummary(threadId);
       return { thread: summary };
     }

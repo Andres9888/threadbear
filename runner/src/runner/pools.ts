@@ -6,6 +6,7 @@ import type { Runner } from '../runner.ts';
 import type { RunnerPart } from './part.ts';
 import type { Account, ImageRef, Pool, Provider, UsageWindow } from '../protocol.ts';
 import { ErrorCode, RpcError } from '../protocol.ts';
+import { poolLoginNote, shortWhen } from '../place-notes.ts';
 import { cutOut } from '../store.ts';
 import { accountRoom, MIN_ROOM_PERCENT, resetTime, type UsageReading } from '../usage.ts';
 import { DEFAULT_POOL_FOLDERS, peekRunnerJson, readRunnerJson, writeRunnerJson } from '../config.ts';
@@ -830,6 +831,7 @@ export const poolsPart = {
   // is a note in the transcript.
   moveLogin(this: Runner, st: ThreadState, to: Account, why: string): void {
     const { rec, rt } = st;
+    const previousModel = this.modelLabel(rec);
     const modelUnavailable = this.needsScheduledFallback(rec, to);
     const accountChanged = rec.accountId !== to.id;
     if (accountChanged) {
@@ -840,7 +842,7 @@ export const poolsPart = {
     // The app keeps this note on show by its shape, "Moved to <login>:
     // <why>" (is_login_note in desktop/core/src/reducer/row.rs), so Mike
     // sees a thread change login by itself. Reword it there too.
-    let note = accountChanged ? `Moved to ${to.title}: ${why}.` : `${why}.`;
+    let note = `${why}.`;
     const providerChanged = to.provider !== rec.provider;
     if (providerChanged) {
       rec.provider = to.provider;
@@ -866,6 +868,11 @@ export const poolsPart = {
       if (!rt.turn) this.releaseSession(st);
     }
     rec.updatedAt = this.isoNow();
+    if (accountChanged) note = poolLoginNote(to.title, note, this.clock.now());
+    else if (previousModel !== this.modelLabel(rec)) {
+      const when = shortWhen(this.clock.now(), Intl.DateTimeFormat().resolvedOptions().timeZone);
+      note = `Model changed by the pool on ${when}: ${previousModel} → ${this.modelLabel(rec)}.\n${note}`;
+    }
     this.emit(st, { type: 'system.note', text: note, login: true }, rt.turn?.turnId);
     this.markDirty(st);
   },

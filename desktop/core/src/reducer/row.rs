@@ -759,7 +759,10 @@ impl RowContent {
         let moved = text.starts_with("Moved to ")
             && text.contains(": ")
             && !text.contains("The session carries on there");
-        moved || text.contains(" Carrying on at ") || text.starts_with("Won't carry on by itself")
+        moved
+            || text.starts_with("Model changed by the pool on ")
+            || text.contains(" Carrying on at ")
+            || text.starts_with("Won't carry on by itself")
     }
 
     /// The note an early Stop leaves when it keeps Mike's message (and its
@@ -819,6 +822,8 @@ impl RowContent {
     /// to read it.
     pub fn is_standalone_note(&self) -> bool {
         self.is_wake_note()
+            // An agent switch doesn't mean a preceding usage limit was handled.
+            || matches!(self, RowContent::Note(text) if text.starts_with("Login changed by ") || text.starts_with("Model changed by "))
             || self.is_login_note()
             || self.is_saved_message_note()
             || self.is_place_note()

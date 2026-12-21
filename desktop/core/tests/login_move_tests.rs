@@ -154,6 +154,18 @@ fn the_note_takes_the_errors_place_as_it_arrives() {
     assert_eq!(ids(&model), ["u:1", "g:t:c1", "f:t1", "n:7"]);
 }
 
+#[test]
+fn an_agent_switch_stays_visible_without_hiding_an_unresolved_limit() {
+    for change in [
+        "Login changed by an agent in thread 8a30a7b3 on Mon 21 Dec, 8:15 am: Claude 1 → Claude 2.",
+        "Model changed by this thread’s agent on Mon 21 Dec, 8:15 am: Opus → Sonnet.",
+    ] {
+        let mut model = from_events(work_then_dry());
+        model.apply(vec![note(7, change)]);
+        assert_eq!(ids(&model), ["u:1", "g:t:c1", "e:5", "f:t1", "n:7"]);
+    }
+}
+
 /// Nothing in the pool had room: the thread waits, and the note says until
 /// when. The box over the message field has the buttons.
 #[test]

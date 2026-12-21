@@ -14,6 +14,15 @@ Feature: Reading a thread
     And my message "Uploads start again from zero" comes before the reply "Uploads now pick up"
 
   @transcript.workedfor
+  Scenario: An agent changing a login stays visible outside the folded work
+    Given an agent changed the login in "Fix the calendar sync"
+    When I open the thread "Fix the calendar sync"
+    Then the note starting "Login changed" shows the pill "Login changed by an agent"
+    When I open the note starting "Login changed"
+    Then the note starting "Login changed" is open and lists "Who"
+    And the note starting "Login changed" is open and lists "When"
+
+  @transcript.workedfor
   Scenario: What the agent did is folded into one line
     When I open the thread "Make uploads resume after a crash"
     Then the agent's work is folded into a line saying "Worked for 2m 14s"
