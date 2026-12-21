@@ -325,8 +325,9 @@ write stamps the row with Convex's time (`changedMs`, never sent out), and
 the runner asks again from 60 seconds before `newest` (a write's time is
 when it started, so one that started first can land second), so a change
 re-reads a row or two, not the whole list. `more` (more changed than one
-answer holds) sends it back to every task; twice in a row and it stays on
-every task until it restarts. It reads every task when it starts, which is
+answer holds) sends it back to every task; twice in a row, or on the answer
+of every task (more tasks than one answer holds), and it stays on every
+task until it restarts. It reads every task when it starts, which is
 how anything gone from Convex goes from its copy: only the runner deletes
 its tasks (the main key acting for it could too, which nothing does, and
 this runner wouldn't hear it until it restarts). Ids it deleted are ignored

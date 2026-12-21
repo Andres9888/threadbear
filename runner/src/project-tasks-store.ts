@@ -956,6 +956,13 @@ export class ProjectTaskStore {
         ask();
         return;
       }
+      // Every task didn't fit one answer (the main key keeps more than a
+      // runner key may): one beyond them shows up only when another goes, as
+      // the whole list re-read, so it stays on that, as before 160.
+      if (a.more === true && from === undefined && !whole) {
+        whole = true;
+        this.deps.log.warn("project tasks: more tasks than one answer holds; following the whole list until the runner restarts");
+      }
       this.heard(Array.isArray(a.tasks) ? (a.tasks as ProjectTask[]) : [], from !== undefined);
       if (whole) return;
       if (typeof a.newest === 'number' && Number.isFinite(a.newest) && (newest === undefined || a.newest > newest)) newest = a.newest;
@@ -1021,6 +1028,7 @@ export class ProjectTaskStore {
             this.pending.delete(r.id);
             if (now && now.state !== r.conflict.state) this.closing.delete(r.id);
             this.items.set(r.id, mergeLegacyMeta(withoutAutoFill(r.conflict), now, supportsMeta));
+            this.dropHeldUpTo(r.id, r.conflict.rev);
             projects.add(r.conflict.projectId);
             if (this.activityQueue.has(r.id)) this.pending.set(r.id,r.conflict.rev);
           } else if (now === sent && !this.activityQueue.has(r.id)) {
@@ -1142,6 +1150,14 @@ export class ProjectTaskStore {
     return true;
   }
 
+  // A conflict answer is Convex's copy of the task as that write found it:
+  // a copy heard meanwhile at its rev or older can be from before a scrub
+  // that kept the rev, so only a newer one is kept to replay. A change after
+  // the answer comes through the live query, as any does.
+  private dropHeldUpTo(id: string, rev: number): void {
+    if ((this.held.get(id)?.rev ?? Infinity) <= rev) this.held.delete(id);
+  }
+
   // Convex rows heard while a change here was on its way, once that change
   // has landed: any newer than what this copy now has goes in, as heard
   // would have taken it (`held`).
@@ -1214,6 +1230,7 @@ export class ProjectTaskStore {
             // Its state as Convex has it settles a note, as any change heard does.
             if (now && now.state !== r.conflict.state) this.closing.delete(r.id);
             this.items.set(r.id, mergeLegacyMeta(withoutAutoFill(r.conflict), now, supportsMeta));
+            this.dropHeldUpTo(r.id, r.conflict.rev);
             projects.add(r.conflict.projectId);
           } else if (r.rev !== undefined && now) {
             this.items.set(r.id, { ...now, rev: r.rev });

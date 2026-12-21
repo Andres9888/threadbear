@@ -5860,8 +5860,9 @@ export const projectTasks = query({
 // written at or after that time (`changedMs`), oldest first. `newest` is
 // the latest write time among those answered, for the runner to ask from
 // next (a little before it, as a write that started first can land
-// second); `more`, that the answer stopped at its bounds and there's more
-// from `newest` on. A live query of this re-runs only for the tasks in its
+// second); `more`, that the answer stopped at its bounds: with `since`,
+// there's more from `newest` on; without, not every task fit (only the main
+// key's can be that many), so the runner stays on every task. A live query of this re-runs only for the tasks in its
 // range, rather than reading the whole list again on every change, which
 // read about 350 KB a change on Mike's runner (Dec 2026). Tasks are deleted
 // only by their own runner (deleteProjectTasks), which knows; one that
@@ -5879,7 +5880,7 @@ export const projectTasksSince = query({
     const { page, all } = await takeBounded(rows, MAX_TASKS_PER_RUNNER, TASK_READ_BYTES);
     let newest: number | undefined;
     for (const t of page) if (t.changedMs !== undefined && (newest === undefined || t.changedMs > newest)) newest = t.changedMs;
-    return { tasks: page.map(storedTask), ...(newest !== undefined ? { newest } : {}), ...(since !== undefined && !all ? { more: true } : {}) };
+    return { tasks: page.map(storedTask), ...(newest !== undefined ? { newest } : {}), ...(!all ? { more: true } : {}) };
   },
 });
 

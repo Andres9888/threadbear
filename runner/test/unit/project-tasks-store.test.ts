@@ -20,7 +20,7 @@ type Put = { tasks: { task: ProjectTask; baseRev?: number }[]; adopt?: boolean }
 
 // A stand-in for Convex's projectTasks table, with putProjectTasks' rev rule
 // and, from API 160, each row's write time for sync:projectTasksSince.
-function fakeConvex(opts: { apiVersion?: number; page?: number } = {}) {
+function fakeConvex(opts: { apiVersion?: number; page?: number; wholeTruncated?: boolean } = {}) {
   const rows = new Map<string, ProjectTask>();
   const changed = new Map<string, number>();
   let now = 1_000_000;
@@ -47,7 +47,9 @@ function fakeConvex(opts: { apiVersion?: number; page?: number } = {}) {
     const tasks = more ? all.slice(0, opts.page) : all;
     const times = tasks.map((t) => changed.get(t.id)).filter((x): x is number => x !== undefined);
     answered.push(tasks.length);
-    return { tasks, ...(times.length ? { newest: Math.max(...times) } : {}), ...(more ? { more: true } : {}) };
+    // wholeTruncated: a whole read that stopped at its bounds (the main key's thousands).
+    const cut = more || (since === undefined && opts.wholeTruncated === true);
+    return { tasks, ...(times.length ? { newest: Math.max(...times) } : {}), ...(cut ? { more: true } : {}) };
   };
   const notify = () => [...listeners].forEach((l) => l.onUpdate(answer(l)));
   const source: TasksSource = {
@@ -469,6 +471,58 @@ test('a task deleted while the first upload is on its way is deleted in Convex t
   await settle();
   assert.equal(cx.rows.has(t.id), false);
   assert.equal(store.get(t.id), undefined);
+  store.stop();
+});
+
+test('a conflict answer at the same rev as a copy heard meanwhile wins: that copy can be from before a scrub that kept the rev', async () => {
+  const cx = fakeConvex({ apiVersion: 160 });
+  // Once armed, the next write waits before it reaches Convex. While paused,
+  // live answers wait too: the scrub's own comes after the write's answer.
+  let armed = false;
+  let go: (() => void) | undefined;
+  let paused: (() => void)[] | undefined;
+  const late: TasksSource = {
+    ...cx.source,
+    post: async (kind, fn, args) => {
+      if (armed && fn === 'sync:putProjectTasks') {
+        armed = false;
+        await new Promise<void>((r) => (go = r));
+      }
+      return cx.source.post(kind, fn, args);
+    },
+    subscribe: (fn, args, onUpdate, onError) => cx.source.subscribe(fn, args, (v) => (paused ? paused.push(() => onUpdate(v)) : onUpdate(v)), onError),
+  };
+  const { store, tasks: [a] } = await following(cx, 1, { source: late });
+  armed = true;
+  const flushed = (store.update(a!.id, { title: 'Mine' }), store.flush());
+  await settle();
+  // The phone's change, heard while this one waits; then Convex scrubs it, keeping its rev.
+  cx.write(bumped(cx, a!.id, { details: 'key hunter2' }));
+  cx.notify();
+  await settle();
+  paused = [];
+  cx.rows.set(a!.id, { ...cx.rows.get(a!.id)!, details: 'key [redacted]' });
+  go!();
+  await flushed;
+  await settle();
+  assert.equal(store.get(a!.id)?.details, 'key [redacted]', 'the answer wins over the copy heard before the scrub');
+  const waiting = paused;
+  paused = undefined;
+  waiting.forEach((f) => f());
+  await settle();
+  assert.equal(store.get(a!.id)?.details, 'key [redacted]');
+  store.stop();
+});
+
+test("more tasks than one whole read holds (the main key's thousands): it stays on the whole list, as before 160", async () => {
+  const cx = fakeConvex({ apiVersion: 160, wholeTruncated: true });
+  const { store, tasks: [a] } = await following(cx, 2);
+  assert.deepEqual([...new Set(cx.asked)], [undefined], 'never on to only what changed');
+  cx.write(bumped(cx, a!.id, { title: 'Heard on the whole list' }));
+  cx.notify();
+  await settle();
+  assert.equal(store.get(a!.id)?.title, 'Heard on the whole list');
+  assert.deepEqual([...new Set(cx.asked)], [undefined]);
   store.stop();
 });
 

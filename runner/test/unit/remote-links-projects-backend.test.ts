@@ -304,6 +304,19 @@ test('sync:projectTasksSince gives every task, then only those written since, wh
   assert.ok(old.every((x) => !('changedMs' in x)));
 });
 
+test("sync:projectTasksSince says when not every task fit a whole read, so the runner stays on the whole list (API 160)", async () => {
+  const s = await setup();
+  const task = (i: number) => ({ id: `t_${String(i).padStart(8, '0')}`, number: i + 1, projectId: 'p1', type: 'task', title: 'T', state: 'todo', threadIds: [], order: i, by: 'agent', rev: 1, createdAt: 'c', updatedAt: 'u', changedMs: 1 });
+  for (let i = 0; i < 4_001; i++) await s.ctx.db.insert('projectTasks', { runnerId: LAPTOP, ...task(i) });
+  const whole = (await call(s.ctx, sync.projectTasksSince, { key: OWNER, runnerId: LAPTOP })) as { tasks: unknown[]; more?: boolean };
+  assert.equal(whole.tasks.length, 4_000);
+  assert.equal(whole.more, true);
+  await s.ctx.db.delete('projectTasks', s.rows('projectTasks').find((r) => r.id === task(0).id)!._id);
+  const fits = (await call(s.ctx, sync.projectTasksSince, { key: OWNER, runnerId: LAPTOP })) as { tasks: unknown[]; more?: boolean };
+  assert.equal(fits.tasks.length, 4_000);
+  assert.equal(fits.more, undefined);
+});
+
 test('phone:projectTasks returns open and recently closed tasks even after 500+ older closed tasks', async () => {
   const s = await setup();
   const old = new Date(Date.now() - 40 * 24 * 3600_000).toISOString();
