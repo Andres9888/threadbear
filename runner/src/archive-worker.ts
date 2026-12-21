@@ -20,13 +20,13 @@ import path from 'node:path';
 import { parentPort, workerData } from 'node:worker_threads';
 import { ArchiveIndex, maskedEpoch, type BuildSnapshot, type Cut, type SpansCursor } from './archive-index.ts';
 import { Looks } from './archive-looks.ts';
-import { KnownValues, type Span } from './secret-values.ts';
+import { KnownValues, SecretCheckError, type Span } from './secret-values.ts';
 import { redactSecrets, SCRUB_RULES_VERSION } from './redaction.ts';
 import { packFiles } from './archive-format.ts';
 import { buildDir, SegmentBuild, type BuildResult, type BuildStep } from './archive-build.ts';
 import { plan, periodOf, stillPlanned } from './archive-periods.ts';
 import type { ArchiveReply, ArchiveRequest } from './archive-search.ts';
-import { failWords } from './archive-fail-words.ts';
+import { failWords, maskFailWords } from './archive-fail-words.ts';
 
 const SLICE_MS = 50;
 // A thread that failed is tried again after this, doubling each time, up to an hour.
@@ -184,11 +184,17 @@ function post(m: ArchiveReply): void {
   parentPort!.postMessage(m);
 }
 
+// Whatever fails in masking (the known values, the shape rules) throws
+// words of its own, never an error's message, which can quote a value (S1d).
 function scrub(text: string): string {
   if (!known) throw new Error('no secret values yet');
-  const masked = known.mask(text);
-  if (masked !== text) maskedSince = Math.max(maskedSince, maskedEpoch(text, masked, epochs, index!.valuesEpoch(), masksUpTo));
-  return redactSecrets(masked).text;
+  try {
+    const masked = known.mask(text);
+    if (masked !== text) maskedSince = Math.max(maskedSince, maskedEpoch(text, masked, epochs, index!.valuesEpoch(), masksUpTo));
+    return redactSecrets(masked).text;
+  } catch {
+    throw new SecretCheckError();
+  }
 }
 
 function maskedBy(): number {
@@ -199,7 +205,11 @@ function maskedBy(): number {
 
 function maskSpans(text: string, before: string, after: string): Span[] {
   if (!known) throw new Error('no secret values yet');
-  return known.maskSpans(text, before, after);
+  try {
+    return known.maskSpans(text, before, after);
+  } catch {
+    throw new SecretCheckError();
+  }
 }
 
 function pending(): number {
@@ -568,7 +578,8 @@ function answer(req: ArchiveRequest): unknown {
         const files = !c.blocks.length ? [] : packFiles({ rules: SCRUB_RULES_VERSION, threadId: req.threadId, fromSeq: c.fromSeq, toSeq: c.toSeq, ...(c.cut ? { cut: c.cut } : {}) }, c.blocks, req.maxFile);
         return { fromSeq: c.fromSeq, toSeq: c.toSeq, files, events: new Set(c.blocks.map((b) => b.seq)).size, chars: c.chars, full: c.full, rules: SCRUB_RULES_VERSION };
       } catch (e) {
-        return { fault: e instanceof Error ? e.message : String(e) };
+        // Masked as it goes: its own words, never a message that could hold a value (S1d).
+        return { fault: maskFailWords(e) };
       }
     }
     case 'catchUp':
@@ -717,7 +728,7 @@ async function pump(): Promise<void> {
       try {
         if (looks.step(SLICE_MS)) statusDue = true;
       } catch (e) {
-        post({ log: `looking for newly learned values failed: ${e instanceof Error ? e.message : String(e)}` });
+        post({ log: `looking for newly learned values failed: ${maskFailWords(e)}` });
         await sleep(RETRY_MS);
       }
       // With nothing live, low priority: as long asleep as it worked.

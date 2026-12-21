@@ -1650,6 +1650,66 @@ stops offering Agent Archive's thread search.
        and keeping only the shape rules' text with every known value a
        span, mapped back to main's text by alignment (each round found a
        leak at a blob's cut or in the mapping).
+   - S1d (22 Dec), a known value the regex engine won't compile, and no
+     value in an error (runner only, no API change, no FORMAT bump):
+     - The known values are one pattern (secret-values.ts). V8 refuses a
+       literal that starts with about 32,000 or more of one or two
+       characters repeated ("Regular expression too large", at its first
+       use, as V8 compiles lazily): `'a'` x 32,767, `'AB'` x 16,384,
+       `a` x 16,383 then `b` then `c` x 16,383. Neither the total of the
+       values nor one value's length alone does it (a random 100,000 is
+       fine). One such value (a secret-named variable in a repo's `.env`,
+       or an answer to ask_secret) made every mask throw: every event
+       withheld as "the secret check failed", every chunk a fault. And
+       the engine's message quotes the pattern, so every known value went
+       into the runner's log (the look's failure, archive-worker.ts) and
+       into a skipped thread's reason (archive-upload.ts `skip()`, the
+       upload's `skipReason` in `runner.status`).
+     - Now the pattern is compiled as it's made, inside a try (two execs
+       on one-byte text and two on two-byte: V8 compiles a pattern apart
+       for each, at its first use, and again to native code after it, so
+       'Ж' x 40,000 is refused only for text with a character past
+       Latin-1 in it, an em dash, even ASCII sliced from such a text). And
+       no probe is counted on: a part the engine
+       refuses as it matches is split there (as below) and the call made
+       again, at most twice as many tries as values, so a refusal costs
+       one try and masking never stops;
+       one the engine won't take is split in two, and each half again,
+       till each compiles, and a value that won't alone is looked for as
+       text (`findLiteral`: indexOf of its first part, the rest compared,
+       a run of whitespace in it matching any run, a short one only as a
+       whole word; one starting with whitespace skips a whole run of it
+       after a failed try there, so a long run costs one pass, not one
+       per space). Their matches are merged as the one pattern's would
+       be (`matchesOf`: leftmost, then the first value in the pattern's
+       order there, then on from its end), so a value masks the same
+       whichever way it's found; the test forces each value and every
+       value through the fallback and compares every public method with
+       the pattern's over a corpus of overlapping, nested, adjacent and
+       cut-off values, either side of a piece's edges, with two-byte text
+       and values (Cyrillic, emoji, lone surrogates), Unicode whitespace
+       (and U+180E, which isn't), regex metacharacters, and `_` or letters
+       past ASCII beside short whole-word values.
+     - When the pattern is in parts, the Scrubber's status says how many
+       values are looked for as text and how many patterns the rest are
+       in (`valuesAsText`, `valuePatterns`), and its log says so once per
+       change, in fixed words: a slower mask has its reason.
+     - Nothing KnownValues throws holds a value: `maskSpans` (and so
+       `mask` and `maskBetween`) throws only `SecretCheckError`, words of
+       its own with the code `ESECRETCHECK`. The worker's `scrub` and
+       `maskSpans` turn anything thrown in masking (the shape rules too)
+       into one. And the two places that said a masking failure's
+       message (the look's log line, a chunk's fault) say
+       `maskFailWords`: KnownValues' own words, an error's code, a
+       message only of the runner's own `Error`, else only its kind
+       (`SyntaxError`), never an engine's message.
+     - Not covered: `cutOff` (a value cut off at a text's end) compares
+       from every place in a text's last stretch, so a long value of one
+       repeated character against a long run of it costs the square of
+       its length (about 2.5 s for 30,000, as before S1d); and the
+       pattern's own scan of a low-period value against such text is as
+       slow. A real secret is random; a repo's `.env` could slow masking,
+       as it already could.
    - S2 (21 Dec), Convex clears a thread's archive text first (Convex
      only, no API or schema change; guard 9):
      - A thread removed (deleted, or pruned) is cleared

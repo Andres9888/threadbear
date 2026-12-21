@@ -4,6 +4,8 @@
 // Sentry's like-message limits, while different failures stay different.
 // The thread and the full error go alongside, never in these words.
 
+import { SecretCheckError } from './secret-values.ts';
+
 /**
  * The words for a failure: its errno code; for a `node:sqlite` error, which
  * always has the one code ERR_SQLITE_ERROR, that code and SQLite's own name
@@ -43,4 +45,22 @@ function stripPaths(text: string, paths: readonly string[] = []): string {
   // Quoted: whole, one that starts with a path of `paths` too.
   out = out.replace(/"(?:<path>|(?:[A-Za-z]:)?[\\/])[^"\n]*"/g, '"<path>"').replace(/'(?:<path>|(?:[A-Za-z]:)?[\\/])[^'\n]*'/g, "'<path>'");
   return out.replace(/(?<=^|[\s'"([])(?:[A-Za-z]:)?[\\/][^\s'",)\]]+/g, said);
+}
+
+/**
+ * The words for a failure that may have come from masking (a look for
+ * newly learned values, a chunk masked to go up), where an error's message
+ * can't be trusted: the engine's for a pattern it won't take quotes the
+ * pattern, every known value in it (S1d). KnownValues throws its own words
+ * (SecretCheckError) and the worker's scrub turns anything else into them,
+ * so this holds even if those miss one: only a message the runner wrote
+ * itself (an Error, not one of the engine's kinds), its code, or its kind.
+ */
+export function maskFailWords(e: unknown): string {
+  const err = e as { code?: unknown; errstr?: unknown; name?: unknown } | null | undefined;
+  if (e instanceof SecretCheckError) return e.message;
+  if (err?.code === 'ERR_SQLITE_ERROR') return typeof err.errstr === 'string' && err.errstr ? `${err.code}: ${err.errstr}` : err.code;
+  if (typeof err?.code === 'string') return err.code;
+  if (e instanceof Error && Object.getPrototypeOf(e) === Error.prototype) return e.message;
+  return typeof err?.name === 'string' && err.name ? err.name : 'unknown';
 }

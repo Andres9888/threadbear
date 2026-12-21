@@ -514,6 +514,13 @@ first. The lessons are Agent Archive's:
   like, unused until tool output goes up), values it knows
   (`runner/src/secret-values.ts`) and shapes (`runner/src/redaction.ts`, copied
   from Agent Archive with its tests).
+  The known values are one regex; a value the engine won't compile (a long
+  run of one or two characters at its start) splits it until each part
+  compiles (for one-byte and two-byte text, and again if the engine
+  refuses one as it matches), and that value is looked for as text, masked
+  the same. Masking
+  fails with words of its own (`SecretCheckError`), never the engine's
+  message, which quotes every value.
 - **Scrub on both ends.** An older runner sends what it sends, so the backend
   runs the same rules (`convex/redaction.ts`, a byte-identical copy a unit test
   keeps equal).
