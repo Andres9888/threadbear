@@ -1353,11 +1353,19 @@ function askedHosts(v: string | undefined): string[] {
 // THREADBEAR_CHECK_HOST when it's set (set and empty means none), or else
 // runner.json's checkHosts, or its checkHost.
 export function checkHostSet(env: NodeJS.ProcessEnv, json: { checkHost?: unknown; checkHosts?: unknown }): boolean {
-  // A split check's <linux>+<mac> pair counts as hosts too (check-remote.sh).
-  const named = (v: string): boolean => askedHosts(v.replace(/\+/g, ',')).length > 0;
-  if (env.THREADBEAR_CHECK_HOST !== undefined) return named(env.THREADBEAR_CHECK_HOST);
+  // In the environment, a split check's <linux>+<mac> pair counts too, as
+  // check-remote.sh takes it there. runner.json's entries are plain host
+  // names only, as check.sh reads them: one it would drop mustn't count
+  // here, or a group's check would run on this machine (Codex's and
+  // Gemini's reviews, 21 Dec 2026).
+  if (env.THREADBEAR_CHECK_HOST !== undefined) {
+    return env.THREADBEAR_CHECK_HOST.split(',').some((h) => {
+      const parts = h.trim().split('+');
+      return parts.length <= 2 && parts.every((p) => HOST_NAME.test(p));
+    });
+  }
   const h = Array.isArray(json.checkHosts) ? json.checkHosts : [json.checkHost];
-  return h.some((x) => typeof x === 'string' && named(x));
+  return h.some((x) => typeof x === 'string' && HOST_NAME.test(x));
 }
 // Where a check ran, as its "Checking on" line says: a host, or a split
 // check's <linux>+<mac> pair (scripts/check-remote.sh, split_run), which
@@ -1577,7 +1585,10 @@ export async function land(t: LandTarget, opts: LandOptions = {}): Promise<numbe
         // Re-verify the carried entry still exists and is carried right before
         // publishing so we never resurrect one dropped at CARRIED_MAX_FAILS.
         let inherited: Partial<Pick<QueueEntry, 'inCheckAt' | 'limit' | 'limitAt' | 'ordinaryAt' | 'carriedFails'>> = {};
-        if (inheritedFrom) {
+        // One with no check host is never in a group, so it carries no
+        // group's marks: carried, it would sit in the line with nobody to
+        // check it (Gemini's review).
+        if (inheritedFrom && !opts.checkHere) {
           const fresh = readEntry(common, inheritedFrom.id);
           if (fresh && isCarried(fresh)) {
             const kept = {
@@ -3208,7 +3219,6 @@ async function landLocked(
   // landing that broke the others' groups can't break one more.
   const alone = times.entryId ? readEntry(common, times.entryId)?.alone : undefined;
   if (alone) out(alone.why);
-  else if (opts.checkHere && !opts.dryRun) out('No check host is set, so this landing is checked by itself, on this machine.');
   // Once a failed group's landings have each been run alone (findBroken):
   // the ones that passed, which are all that go into this landing's checks
   // from then on. It's done once for each step that failed; a group that
@@ -3382,6 +3392,7 @@ async function landLocked(
         if (!(await back())) return fail(`Stopped after ${landLimits.maxRounds} check rounds, so nothing landed. ${stuck}`);
         return fail(`Stopped after ${landLimits.maxRounds} check rounds without landing, so ${MAIN} wasn't touched. Run tb land again.`);
       }
+      if (opts.checkHere && !opts.dryRun && !alone) out('No check host is set, so this landing is checked by itself, on this machine.');
       out(group.length
         ? `Running the check, together with ${together.join(', ')}: ${check}`
         : `Running the check: ${check}`);

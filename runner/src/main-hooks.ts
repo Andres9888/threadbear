@@ -14,6 +14,14 @@
 // the commit read: a landing that moved it since puts in its own, and an
 // older one mustn't put its hooks back over them (Codex's review).
 //
+// It only ever replaces a hook of ours that's already there, never adds
+// one: putting hooks into a repo is setup's (worktree-setup.sh), where the
+// repo's owner runs it. So a landing in some other repo that brings in a
+// marked installer and hooks, approved on a card that may not show them,
+// can't plant a hook git then runs for everyone (both reviews' second
+// round, 21 Dec 2026). Here it does what the next setup would do from the
+// new main anyway, only sooner.
+//
 // Never a reason to fail the landing: every failure is a line in its output.
 // Someone else's hook, a core.hooksPath, or a hooks folder or hook that is a
 // link is left alone without a word: setup says so, once.
@@ -50,41 +58,45 @@ export async function refreshMainHooks(mainCheckout: string, opts: { log: (line:
   // The owner's core.hooksPath, from any of their config files: not the
   // one untrustedGit sets on its own command line to run no hooks.
   const hooksPath = await untrustedGit(mainCheckout, ['config', '--show-origin', '--get-all', 'core.hooksPath']);
-  if (hooksPath.ok && hooksPath.stdout.split('\n').some((l) => l.trim() && !l.startsWith('command line:'))) return;
+  // (Exit 1 is git config's "not set".)
+  if (!hooksPath.ok && hooksPath.code !== 1) return;
+  if (hooksPath.stdout.split('\n').some((l) => l.trim() && !l.startsWith('command line:'))) return;
   const common = await untrustedGit(mainCheckout, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
   if (!common.ok || !common.stdout.trim()) return;
   const hooks = path.join(common.stdout.trim(), 'hooks');
-  if (fs.existsSync(hooks) && fs.lstatSync(hooks).isSymbolicLink()) return;
+  try {
+    if (!fs.lstatSync(hooks).isDirectory()) return;
+  } catch {
+    return;
+  }
 
   const wanted: { name: string; does: string; bytes: Buffer }[] = [];
   for (const [name, does] of HOOKS) {
     const bytes = await verifiedGitBlob(mainCheckout, `${commit}:${DIR}/${name}`);
     if (bytes && ours(name, bytes.toString('utf8'))) wanted.push({ name, does, bytes });
   }
-  // Read again just before writing: moved meanwhile, it's the later
-  // landing's to put in.
-  if ((await mainAt(mainCheckout)) !== commit) return;
   for (const { name, does, bytes } of wanted) {
     const hook = path.join(hooks, name);
+    const tmp = `${hook}.new.${process.pid}`;
     try {
-      let st: fs.Stats | undefined;
+      let st: fs.Stats;
       try {
         st = fs.lstatSync(hook);
       } catch {
-        // none yet
+        continue; // none there: setup's to put in
       }
-      if (st && (st.isSymbolicLink() || !st.isFile() || !ours(name, fs.readFileSync(hook, 'utf8')))) continue;
-      if (st && fs.readFileSync(hook).equals(bytes)) {
-        if (!(st.mode & 0o100)) fs.chmodSync(hook, st.mode | 0o111);
-        continue;
-      }
-      fs.mkdirSync(hooks, { recursive: true });
+      if (st.isSymbolicLink() || !st.isFile() || !ours(name, fs.readFileSync(hook, 'utf8'))) continue;
+      if (fs.readFileSync(hook).equals(bytes)) continue;
+      // Read again just before each write: moved meanwhile, it's the later
+      // landing's to put in, and this one's mustn't go back over it.
+      if ((await mainAt(mainCheckout)) !== commit) return;
       // Whole or not at all: git meanwhile runs the old one or the new.
-      const tmp = `${hook}.new.${process.pid}`;
-      fs.writeFileSync(tmp, bytes, { mode: 0o755 });
+      fs.rmSync(tmp, { force: true });
+      fs.writeFileSync(tmp, bytes, { mode: 0o755, flag: 'wx' });
       fs.renameSync(tmp, hook);
       opts.log(`${name}: ${does} is refused from here on (scripts/git-hooks/${name}); tb land is how main moves`);
     } catch (e) {
+      fs.rmSync(tmp, { force: true });
       opts.log(`Landed, but the ${name} git hook couldn't be brought up to main's: ${(e as Error).message}`);
     }
   }

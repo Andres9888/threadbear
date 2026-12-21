@@ -135,6 +135,12 @@ install() {
       return 1
     fi
     chmod +x "$tmp"
+    # Main moved since it was read: the landing or sync that moved it puts
+    # in its own hooks, and this older copy mustn't go back over them.
+    if [ -n "$MAIN_AT" ] && [ "$(git --no-replace-objects -C "$REPO" rev-parse -q --verify 'refs/heads/main^{commit}' 2>/dev/null || true)" != "$MAIN_AT" ]; then
+      rm -f "$tmp"
+      return 0
+    fi
     mv -f "$tmp" "$hook"
     echo "$name: $does is refused from here on (scripts/git-hooks/$name); tb land is how main moves"
   elif [ ! -x "$hook" ]; then

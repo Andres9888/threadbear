@@ -123,7 +123,12 @@ test('checkHostSet picks hosts as check.sh does', () => {
   assert.equal(checkHostSet({ THREADBEAR_CHECK_HOST: 'cloud' }, {}), true);
   // A split check's pair, as check-remote.sh takes it.
   assert.equal(checkHostSet({ THREADBEAR_CHECK_HOST: 'cloud+tinker-desk' }, {}), true);
-  assert.equal(checkHostSet({}, { checkHosts: ['cloud+tinker-desk'] }), true);
+  // runner.json's entries are plain names, as check.sh reads them.
+  assert.equal(checkHostSet({}, { checkHosts: ['cloud+tinker-desk'] }), false);
+  assert.equal(checkHostSet({}, { checkHost: 'cloud,tinker-desk' }), false);
+  assert.equal(checkHostSet({ THREADBEAR_CHECK_HOST: 'cloud+' }, {}), false);
+  assert.equal(checkHostSet({ THREADBEAR_CHECK_HOST: 'a+b+c' }, {}), false);
+  assert.equal(checkHostSet({ THREADBEAR_CHECK_HOST: 'cloud,tinker-desk' }, {}), true);
 });
 
 // A fork with no check host (the fork-aware council, 20 Dec 2026): a failed

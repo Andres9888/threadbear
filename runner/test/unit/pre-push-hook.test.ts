@@ -314,9 +314,16 @@ test('pre-push: a repo with no main at all installs its checkout\'s own hooks', 
 // brought in would run as the runner: Gemini's review, 21 Dec 2026), and
 // nothing at all in a repo whose main has no Threadbear installer.
 test('pre-push: after a landing, the hooks follow main, read from its commit, with nothing run', POSIX, async () => {
-  const { root, main, hook: installed } = repos();
+  const { root, main, install, hook: installed } = repos();
   const lines: string[] = [];
   const log = (l: string) => lines.push(l);
+  // Nothing installed yet: putting hooks in is setup's, never a landing's.
+  await refreshMainHooks(main, { log });
+  assert.ok(!fs.existsSync(installed), 'a landing adds no hook');
+  // Set up, then an older copy of ours in place, as before a hook change lands.
+  assert.equal(install().status, 0);
+  const older = fs.readFileSync(HOOK, 'utf8').replace(/^(# threadbear-pre-push) \d+$/m, '$1 1') + '# an older one\n';
+  fs.writeFileSync(installed, older, { mode: 0o755 });
   // main's own installer carries a payload: it must never run.
   const installer = path.join(main, 'scripts', 'git-hooks', 'install.sh');
   fs.appendFileSync(installer, `touch '${path.join(root, 'ran-mains-installer')}'\n`);
@@ -351,6 +358,12 @@ test('pre-push: after a landing, the hooks follow main, read from its commit, wi
   await refreshMainHooks(other, { log });
   assert.ok(!fs.existsSync(path.join(root, 'ran')));
   assert.ok(!fs.existsSync(path.join(other, '.git', 'hooks', 'pre-push')));
+  // Nor does a repo that lands a marked installer and hook get a hook.
+  fs.writeFileSync(path.join(other, 'scripts', 'git-hooks', 'install.sh'), fs.readFileSync(INSTALL, 'utf8'));
+  git(other, 'add', '.');
+  git(other, 'commit', '-q', '-m', 'a marked installer');
+  await refreshMainHooks(other, { log });
+  assert.ok(!fs.existsSync(path.join(other, '.git', 'hooks', 'pre-push')), 'a landing in another repo plants no hook');
 });
 
 // Codex's review, 10 Dec 2026: "ours" was any file with the hook's name in
