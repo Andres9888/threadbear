@@ -1810,7 +1810,7 @@ export const create = mutation({
   },
 });
 
-// The done card's "Start it in a new thread" on one follow-up row (API 164;
+// The done card's "Start it in a new thread" on one follow-up row (API 166;
 // docs/protocol/runners.md, "New threads there"): a `create` on the thread's
 // own runner, naming the thread, so it fails rather than runs once the thread
 // has moved. That runner's threads.carryOn checks the row against its own

@@ -224,7 +224,7 @@ Queries:
   picked for Mike once he's placed it.
   Since API 107 also `usagePools?` and `defaults?` (`{ poolId?, accountId?,
   models?, efforts? }`) for the mobile model picker.
-  Since API 164 also `box: true` on a virtual runner's box, which runs one
+  Since API 166 also `box: true` on a virtual runner's box, which runs one
   thread and starts none: the apps leave "Start it in a new thread" out of
   its threads' follow-up menus (`phone:carryOn` refuses it anyway).
 - `phone:wakes({ token })` (API 45) → `[{ scheduleId, threadId?, nextRunAt? }]`,
@@ -437,7 +437,7 @@ phone names must be one that has heartbeated (or `"any"`), else
   (`byOwner`) seen in the last 3 minutes, the one with the most threads (the
   Mac Mike works on), or `"any"`, which only the owner key takes, so it waits
   for that Mac (docs/protocol/keys.md, "Runner keys").
-- `phone:carryOn({ token, threadId, index, text })` (API 164): the done
+- `phone:carryOn({ token, threadId, index, text })` (API 166): the done
   card's "Start it in a new thread" on one follow-up row. Queues a `create`
   on the thread's own runner, naming the thread, with `text: ""` and
   `carryOn: { threadId, index, text }` (docs/protocol/runners.md, "New

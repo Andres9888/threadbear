@@ -192,7 +192,7 @@ public protocol Backend: Sendable {
     func create(text: String, runnerId: String?, cwd: String?, images: [String], videos: [PhoneVideoUpload], settings: NewThreadSettings) async throws -> String
     /// Starts done card follow-up `index` (its words `text`, which must still
     /// be that row) in a new thread of its own, on the thread's runner, login
-    /// and folder, pointing back at it (`phone:carryOn`, backend API 164,
+    /// and folder, pointing back at it (`phone:carryOn`, backend API 166,
     /// `BackendCompatibility.carryOnAPIVersion`). The command's result names
     /// the new thread; the thread itself stays as it is.
     func carryOn(threadId: String, index: Int, text: String) async throws -> String

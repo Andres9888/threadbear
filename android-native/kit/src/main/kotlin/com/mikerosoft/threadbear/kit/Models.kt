@@ -580,7 +580,7 @@ data class PhoneRunner(
 
         /**
          * Whether a done card's row can be started in a new thread from here:
-         * a backend with phone:carryOn (API 164), and the thread's runner
+         * a backend with phone:carryOn (API 166), and the thread's runner
          * listed and not a box on a virtual runner, which phone:carryOn
          * always refuses. Not until the runners have loaded, as the website.
          */
@@ -664,11 +664,11 @@ object BackendApi {
      */
     const val SHOULD_HAVE_SHOWN = 156
     /**
-     * From 164 `phone:carryOn({ threadId, index, text })` starts a done
+     * From 166 `phone:carryOn({ threadId, index, text })` starts a done
      * card's follow-up in a new thread of its own (a done card row's Start
      * it in a new thread). Older backends: no menu item.
      */
-    const val CARRY_ON = 164
+    const val CARRY_ON = 166
 }
 
 /** Synced model-picker favourites (`phone:starredModels`, `phone:setStarredModels`, API 116). */

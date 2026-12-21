@@ -310,7 +310,7 @@ function moveInfoArg(raw: unknown): Record<string, unknown> {
   return out;
 }
 
-// A follow-up started in a new thread (API 164; phone.ts carryOn too):
+// A follow-up started in a new thread (API 166; phone.ts carryOn too):
 // `{ threadId, index, text }`, the source thread, the row's place on its
 // card and the row's words, and nothing else.
 const CARRY_ON_TEXT_MAX = 2000;
@@ -415,7 +415,7 @@ export function commandArgs(kind: Kind, raw: unknown): Record<string, unknown> {
       if ((out.archive === true || out.unarchive === true) && typeof a.why === 'string' && a.why.trim()) out.why = a.why.trim().slice(0, 300);
       break;
     case 'create':
-      // A done-card follow-up started in a new thread (API 164): only the
+      // A done-card follow-up started in a new thread (API 166): only the
       // source thread, the row's place and its words, as the runner there
       // picks the rest from that thread (runner threads.carryOn). Its text
       // is empty, so a runner from before refuses it ("nothing to send").

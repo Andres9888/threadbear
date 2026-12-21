@@ -239,7 +239,7 @@ struct DoneCard: View {
     /// The rows Ask what this means is on for: sending asks the agent what
     /// they mean, as the Mac's ? on a row does.
     var explained: Binding<Set<Int>> = .constant([])
-    /// Start it in a new thread in each row's menu (backend API 164); nil
+    /// Start it in a new thread in each row's menu (backend API 166); nil
     /// leaves it out.
     var carryOn: ((Int) -> Void)? = nil
     /// Where Start it in a new thread is for each row.

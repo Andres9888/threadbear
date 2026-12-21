@@ -1168,7 +1168,7 @@ export type Schedule = {
 // docs/protocol/connection.md): the backend API that carries it to another
 // runner (a `create` with `carryOn`, and phone:carryOn), its refusal when the
 // row isn't on the card any more, and the longest row text a command takes.
-export const CARRY_ON_API_VERSION = 164;
+export const CARRY_ON_API_VERSION = 166;
 export const CARRY_ON_GONE = "That follow-up isn't on the card any more.";
 // A follow-up's thread still on a draining runner: refused as `busy` until it
 // has moved (round-two review, 21 Dec 2026), here, on a forward and from a phone.

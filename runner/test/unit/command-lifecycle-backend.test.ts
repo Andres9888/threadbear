@@ -666,7 +666,7 @@ test('private Fly usage checks cover boot, a crash without bye and delayed stops
 });
 
 // The done card's "Start it in a new thread" from the phone and the website
-// (API 164): a create naming the thread, on the runner that has it, with the
+// (API 166): a create naming the thread, on the runner that has it, with the
 // row only inside carryOn, and answered with the new thread once it's made.
 test('phone:carryOn queues a create with carryOn on the thread\'s runner, refuses a row not on its card, and gives back the new thread', async () => {
   const s = await setup();

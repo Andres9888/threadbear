@@ -182,10 +182,10 @@ test('Save as task needs a backend with createTask details and threadId (API 147
   assert.equal(canSaveFollowUps(147), true);
 });
 
-test('Start it in a new thread needs a backend with phone:carryOn (API 164)', () => {
+test('Start it in a new thread needs a backend with phone:carryOn (API 166)', () => {
   assert.equal(canCarryOn(undefined), false);
-  assert.equal(canCarryOn(163), false);
-  assert.equal(canCarryOn(164), true);
+  assert.equal(canCarryOn(165), false);
+  assert.equal(canCarryOn(166), true);
 });
 
 // The same message the Mac sends (desktop/core composer.rs follow_up_messages).

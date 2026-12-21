@@ -362,7 +362,7 @@ class ThreadViewModel(private val model: AppModel, val threadId: String) : ViewM
     fun keepCarriedFor(card: Int?) = carried.update { rows -> rows.filterKeys { it.card == card } }
 
     /**
-     * Starts a done card row in a new thread of its own (API 164), staying
+     * Starts a done card row in a new thread of its own (API 166), staying
      * here: the row's own words, which the runner checks are still on the
      * card. False if one for that row is already on its way. [failed] hears
      * a start that failed (not one that timed out, which may well have

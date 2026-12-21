@@ -1302,12 +1302,12 @@ public enum BackendCompatibility {
     /// phone:update's taskClosing takes `settle` (the user says it isn't).
     /// Older backends refuse settle, so the phone doesn't send it.
     public static let agentFinishedAPIVersion = 161
-    /// From 164 `phone:carryOn` starts a done card follow-up in a new thread
+    /// From 166 `phone:carryOn` starts a done card follow-up in a new thread
     /// of its own (Start it in a new thread in the row's menu). Older
     /// backends don't know it, so the phone doesn't offer it.
-    public static let carryOnAPIVersion = 164
+    public static let carryOnAPIVersion = 166
 
-    /// Whether a done card row offers Start it in a new thread: from 164,
+    /// Whether a done card row offers Start it in a new thread: from 166,
     /// and not on a thread's box on a virtual runner, which starts nothing
     /// new. Nor before the thread's runner is listed, as it may be a box.
     /// `fake` is the demo's sample threads.

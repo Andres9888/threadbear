@@ -22,7 +22,7 @@ class NewThreadBackendTest {
         assertEquals("\"mac-mini\"", args["runnerId"].toString())
     }
 
-    /** A done card's follow-up in a new thread (API 164): the thread, the row and its words, nothing else. */
+    /** A done card's follow-up in a new thread (API 166): the thread, the row and its words, nothing else. */
     @Test fun carryOnSendsTheRowItStarts() = runTest {
         val t = FakeTransport()
         assertEquals("cmd1", PhoneBackend(t, "tok").carryOn("t1", 2, "Draft the Slack message"))

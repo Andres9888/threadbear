@@ -159,7 +159,7 @@ class ModelsTest {
         assertEquals("M5", WaitingSends.offlineRunner("r", listOf(r), NOW.plusSeconds(200)))
     }
 
-    /** Start it in a new thread: from API 164, and never for a thread on a virtual runner's box. */
+    /** Start it in a new thread: from API 166, and never for a thread on a virtual runner's box. */
     @Test fun aBoxTakesNoCarryOn() {
         fun runner(extra: String) = PhoneRunner.read(obj("""{"runnerId":"r","name":"M5","lastSeenAt":0$extra}"""))
         val machine = runner("")
@@ -167,12 +167,12 @@ class ModelsTest {
         assertEquals(false, runner(""","box":"yes"""").box)
         val box = runner(""","box":true""")
         assertTrue(box.box)
-        assertTrue(PhoneRunner.takesCarryOn(164, "r", listOf(machine)))
-        assertTrue(!PhoneRunner.takesCarryOn(163, "r", listOf(machine)))
-        assertTrue(!PhoneRunner.takesCarryOn(164, "r", listOf(box)))
+        assertTrue(PhoneRunner.takesCarryOn(166, "r", listOf(machine)))
+        assertTrue(!PhoneRunner.takesCarryOn(165, "r", listOf(machine)))
+        assertTrue(!PhoneRunner.takesCarryOn(166, "r", listOf(box)))
         // Runners not loaded yet, or this one not among them: not offered.
-        assertTrue(!PhoneRunner.takesCarryOn(164, "r", emptyList()))
-        assertTrue(!PhoneRunner.takesCarryOn(164, "other", listOf(machine)))
+        assertTrue(!PhoneRunner.takesCarryOn(166, "r", emptyList()))
+        assertTrue(!PhoneRunner.takesCarryOn(166, "other", listOf(machine)))
     }
 
     @Test fun threadChangesAreWrittenAsTheBackendTakesThem() {

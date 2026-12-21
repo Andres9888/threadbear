@@ -1512,7 +1512,7 @@ final class AppModel {
         if started { UISelectionFeedbackGenerator().selectionChanged() }
     }
 
-    /// Start it in a new thread on done card follow-ups (`phone:carryOn`, API 164).
+    /// Start it in a new thread on done card follow-ups (`phone:carryOn`, API 166).
     /// Not on a thread's box on a virtual runner, which starts nothing new.
     func canCarryOn(_ thread: PhoneThread) -> Bool {
         BackendCompatibility.offersCarryOn(apiVersion: apiVersion, fake: isFake, runner: runners.first { $0.runnerId == thread.runnerId })

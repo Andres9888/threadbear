@@ -242,7 +242,7 @@ class PhoneBackend(
     }
 
     /**
-     * A done card's follow-up started in a new thread of its own (API 164):
+     * A done card's follow-up started in a new thread of its own (API 166):
      * `text` is the row's own words, `next[index]`, which the runner checks
      * are still on the card. A create command on the thread's runner, whose
      * result names the new thread.

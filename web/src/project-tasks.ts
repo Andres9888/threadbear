@@ -187,9 +187,9 @@ export function followUpNotes(count: number, notes: readonly unknown[] | undefin
 }
 
 // Start it in a new thread on a Done card's follow-up (phone:carryOn, API
-// 164): a backend before it has no such mutation, so the item shows only
-// from 164.
-export const CARRY_ON_API_VERSION = 164;
+// 166): a backend before it has no such mutation, so the item shows only
+// from 166.
+export const CARRY_ON_API_VERSION = 166;
 export const canCarryOn = (apiVersion: number | undefined) => apiVersion !== undefined && apiVersion >= CARRY_ON_API_VERSION;
 
 // A thread's runner may start one from it: not one thread's box on a

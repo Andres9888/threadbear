@@ -2,7 +2,7 @@
 // (follow-up-row.tsx) on sample rows with no backend
 // (web/done-card-fixture.html), for checking their layout on a wide and a
 // narrow window. It pretends the backend has Start it in a new thread (API
-// 164): a start takes a moment and comes back with a thread. A tick shows as
+// 166): a start takes a moment and comes back with a thread. A tick shows as
 // it would while on its way; a save takes a moment and comes back as #143.
 // ?dark=1 for the dark look (?dark=0 light, else the system's), ?menu=0 to open the first row's menu,
 // ?tick=0,2 and ?explain=1 for rows ticked and asked about, ?pick=1 for a

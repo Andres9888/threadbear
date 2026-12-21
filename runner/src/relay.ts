@@ -2473,7 +2473,7 @@ export class Relay {
         this.remoteReviews.set(key, answered);
         return { review: structuredClone(answered) };
       }
-      // The Done card's "Start it in a new thread" (backend API 164): a
+      // The Done card's "Start it in a new thread" (backend API 166): a
       // `create` naming the source thread, so it goes to the runner that has
       // it, which checks the row and picks everything from that thread. The
       // row's text sits in `carryOn`, so a runner from before refuses the

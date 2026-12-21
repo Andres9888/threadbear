@@ -415,7 +415,7 @@ only way the app opens another runner's thread.
   source thread (the command's `threadId`, so it goes to the runner that has
   it and fails `THREAD_ELSEWHERE` once it has moved) with `text: ""` and
   `carryOn: { threadId, index, text }`, `text` being the row's (backend API
-  164; `convex/relay.ts` and `phone:carryOn` keep only a thread id of at
+  166; `convex/relay.ts` and `phone:carryOn` keep only a thread id of at
   most 64 characters, a non-negative integer index and text of at most 2,000
   characters, with nothing else a create can carry). That runner runs it
   through its own `threads.carryOn`, which checks the row and picks the
@@ -426,10 +426,10 @@ only way the app opens another runner's thread.
   until it has moved. A virtual runner's box takes none: the main Mac and the backend refuse
   it before it's queued. An agent's mark (`by: "agent"`) is kept, so that
   runner refuses it. The row's text sits inside `carryOn` and the top-level text
-  is empty so that a runner from before 164, which doesn't know `carryOn`,
+  is empty so that a runner from before 166, which doesn't know `carryOn`,
   refuses the create ("nothing to send") rather than starting a plain thread
   from the row in its default folder. The main Mac sends one only to a
-  backend of 164 or later.
+  backend of 166 or later.
   `remoteThreads.logins { runnerId }` gives that runner's
   logins for the pickers, from the backend's `accounts` rows (no pools;
   `defaults.cwd` is the folder of its newest thread). Since API 101 it also

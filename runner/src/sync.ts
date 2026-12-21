@@ -1023,7 +1023,7 @@ export type CommandHost = {
   // Seen up to the last event it has.
   markSeen(threadId: string): unknown;
   create(p: { text: string; images?: ImageRef[]; videos?: PhoneVideoInput[]; cwd?: string; accountId?: string; poolId?: string; provider?: Provider; model?: string; effort?: EffortLevel; permissionMode?: PermissionMode; origin?: 'phone'; fromThread?: true; startedBy?: ThreadStartedBy; detached?: boolean; outside?: string }): { thread: ThreadSummary } | Promise<{ thread: ThreadSummary }>;
-  // The Done card's "Start it in a new thread" (threads.carryOn): a `create` with `carryOn` (API 164).
+  // The Done card's "Start it in a new thread" (threads.carryOn): a `create` with `carryOn` (API 166).
   startFollowUp?(p: { threadId: string; index: number; text: string; origin?: 'phone' }): Promise<{ thread: ThreadSummary }>;
   // Stops the thread's turn (a command from the main Mac, API 44).
   interrupt?(threadId: string, opts?: { byMike?: boolean }): unknown;
@@ -7022,7 +7022,7 @@ export class ConvexSync {
         return undefined;
       }
       case 'create': {
-        // A done-card follow-up started in a new thread (backend API 164;
+        // A done-card follow-up started in a new thread (backend API 166;
         // docs/protocol/runners.md, "New threads there"): through the same
         // threads.carryOn as the Mac app's, which checks the row is still
         // on the source's card and picks everything else from that thread.

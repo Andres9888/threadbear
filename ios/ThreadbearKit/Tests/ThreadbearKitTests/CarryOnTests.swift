@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import ThreadbearKit
 
-/// A done card follow-up's menu (backend API 164): Start it in a new thread
+/// A done card follow-up's menu (backend API 166): Start it in a new thread
 /// (`phone:carryOn`) and Ask what this means, which joins the message the
 /// card sends as the Mac's does.
 struct CarryOnTests {
@@ -21,14 +21,14 @@ struct CarryOnTests {
         ])
     }
 
-    @Test func theGateIs164() {
-        #expect(BackendCompatibility.carryOnAPIVersion == 164)
+    @Test func theGateIs166() {
+        #expect(BackendCompatibility.carryOnAPIVersion == 166)
         let mac = PhoneRunner(runnerId: "mac", name: "Mac", lastSeenAt: .now)
-        #expect(BackendCompatibility.offersCarryOn(apiVersion: 164, runner: mac))
-        #expect(!BackendCompatibility.offersCarryOn(apiVersion: 163, runner: mac))
+        #expect(BackendCompatibility.offersCarryOn(apiVersion: 166, runner: mac))
+        #expect(!BackendCompatibility.offersCarryOn(apiVersion: 165, runner: mac))
         #expect(!BackendCompatibility.offersCarryOn(apiVersion: nil, runner: mac))
         #expect(BackendCompatibility.offersCarryOn(apiVersion: nil, fake: true, runner: mac))
-        #expect(!BackendCompatibility.offersCarryOn(apiVersion: 164, runner: nil), "runners not loaded yet: it may be a box")
+        #expect(!BackendCompatibility.offersCarryOn(apiVersion: 166, runner: nil), "runners not loaded yet: it may be a box")
     }
 
     @Test func notOnAVirtualRunnersBox() throws {
@@ -36,8 +36,8 @@ struct CarryOnTests {
         let runners = try JSONDecoder().decode([PhoneRunner].self, from: Data(json.utf8))
         #expect(runners[0].box == true)
         #expect(runners[1].box == nil, "an older backend says nothing")
-        #expect(!BackendCompatibility.offersCarryOn(apiVersion: 164, runner: runners[0]))
-        #expect(BackendCompatibility.offersCarryOn(apiVersion: 164, runner: runners[1]))
+        #expect(!BackendCompatibility.offersCarryOn(apiVersion: 166, runner: runners[0]))
+        #expect(BackendCompatibility.offersCarryOn(apiVersion: 166, runner: runners[1]))
     }
 
     @Test func aRowComesOffTheNextMessageAsItsStartIsSent() {

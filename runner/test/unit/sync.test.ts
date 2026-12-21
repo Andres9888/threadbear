@@ -1433,7 +1433,7 @@ test('commands: a create from the phone can name its model and effort; an effort
 });
 
 // The Done card's "Start it in a new thread" from the phone, the website or
-// another Mac (API 164): a create naming its source thread, run through the
+// another Mac (API 166): a create naming its source thread, run through the
 // same threads.carryOn as the Mac app's, never as a plain create.
 test('commands: a create with carryOn starts the follow-up through threads.carryOn; a stale row, a mismatched or unreadable one, or an agent\'s makes nothing', async () => {
   const { h, sync, push, applied, calls } = setupFull();
