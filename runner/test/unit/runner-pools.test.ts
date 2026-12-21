@@ -750,7 +750,8 @@ test('a scheduled start waits for both quotas before switching from an exhausted
   await tick();
   assert.equal(h.adapter.last.opts.model, 'sonnet');
   // Its weekly Opus window is what ran out: the amber "Out of" note says so.
-  assert.equal(notes(h, thread.id).at(-1)!, 'Out of Opus: now on sonnet.\nfirst ran out of its weekly Opus allowance. The pool carried on with sonnet on the same login.\nModel: opus → sonnet.\nOpus back: Mon 26 Oct, 8:10 pm.');
+  const back = shortWhen(START + 10 * MIN, Intl.DateTimeFormat().resolvedOptions().timeZone);
+  assert.equal(notes(h, thread.id).at(-1)!, `Out of Opus: now on sonnet.\nfirst ran out of its weekly Opus allowance. The pool carried on with sonnet on the same login.\nModel: opus → sonnet.\nOpus back: ${back}.`);
 });
 
 test('deleting a schedule during a model probe prevents its first thread from starting', async (t) => {
