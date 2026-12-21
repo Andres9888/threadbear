@@ -134,7 +134,7 @@ export type RanOut = { what: string; said: string; back?: { label: string; at: n
 
 // A model's window or an `agy` group that ran out (window), or the whole
 // login (reason: "hit its 5-hour limit").
-export function ranOutOf(account: Account | undefined, loginTitle: string, model: string | undefined, o: { window?: UsageWindow; group?: AntigravityModelGroup; reason?: string; back?: number }): RanOut {
+function ranOutOf(account: Account | undefined, loginTitle: string, model: string | undefined, o: { window?: UsageWindow; group?: AntigravityModelGroup; reason?: string; back?: number }): RanOut {
   const end = o.back ?? (o.window?.resetsAt ? Date.parse(o.window.resetsAt) : NaN);
   const at = Number.isFinite(end) ? end : undefined;
   if (o.window && account) {
