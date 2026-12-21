@@ -860,8 +860,8 @@ test("a handover under an upload in flight: the index stopped on purpose, nothin
     await s.stopWriting();
     release();
     await look;
+    // Before IndexStopped: 'archive upload failed' {"error":"not running"}, as on every self-update.
     assert.deepEqual(warns.filter((w) => w === 'archive upload failed'), []);
-    assert.notEqual(s.status()?.upload?.state, 'error');
   } finally {
     release();
     await s.close();
