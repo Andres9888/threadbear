@@ -8,7 +8,7 @@ import path from 'node:path';
 import { tmpDir } from '../helpers/tmp.ts';
 import { KnownValues, looksRandom, parseEnvFile, REFRESH_MS, SecretCheckError, valuesOfSecretFile, valuesOfVariable } from '../../src/secret-values.ts';
 import { maskFailWords } from '../../src/archive-fail-words.ts';
-import { Scrubber } from '../../src/scrub.ts';
+import { Scrubber, splitLine } from '../../src/scrub.ts';
 import { HELD_BACK } from '../../src/redaction.ts';
 import { withholdPath, withholdReason } from '../../src/withhold.ts';
 
@@ -808,7 +808,74 @@ test('S1d: a value looked for as text that starts with whitespace, against a lon
   assert.equal(known.mask(text), text);
   // Quadratic took minutes (50,000 starts, each the whole run); this is milliseconds.
   assert.ok(performance.now() - started < 2000, `${performance.now() - started} ms`);
+  // What the one pattern would make of them (\s+ takes the whole run; a
+  // value cut off at the text's end), not only the same as another
+  // instance's, which this engine may also have put on the text search.
+  assert.equal(known.mask(`${' '.repeat(300)}${'a'.repeat(40_000)} b`), '[REDACTED] b');
+  assert.equal(known.mask(`x  ${'a'.repeat(40_000)}`), 'x[REDACTED]');
+  assert.equal(known.mask(`  ${'a'.repeat(39_999)}`), ' [REDACTED]');
   for (const t of [`${' '.repeat(300)}${'a'.repeat(40_000)} b`, `x  ${'a'.repeat(40_000)}`, `  ${'a'.repeat(39_999)}`]) assert.equal(known.mask(t), plain.mask(t));
+});
+
+test('S1d follow-up: a value refused for two-byte text only (as V8 refuses some) is found by the probe before any two-byte text, whatever this engine refuses', () => {
+  const V = 'ЖЯЖЯ-секрет-98765';
+  const plain = new KnownValues({ env: {}, folders: false });
+  const known = new KnownValues({ env: {}, folders: false, refuseOn: (vs, t) => vs.includes(V) && /[^\x00-\xff]/.test(t) });
+  for (const k of [plain, known]) k.adopt([V, 'Kq7Zm2Xw9Rt4Lp8Nv3Bc6Hj5', 'k3Y9pQ2m']);
+  assert.equal(known.mask('ascii only'), 'ascii only');
+  assert.equal(known.split?.literals, 1, 'split at the probe, before any two-byte text');
+  for (const t of [`— ${V} and Kq7Zm2Xw9Rt4Lp8Nv3Bc6Hj5 —`, `“k3Y9pQ2m” ${V}`, `${V}…`]) assert.equal(known.mask(t), plain.mask(t));
+  assert.equal(plain.split, undefined);
+});
+
+for (const where of ['as it matches', 'at its probe'] as const) {
+  test(`S1d follow-up: anything but the engine's refusal thrown ${where} (a stack run out) fails that call alone: nothing split, the next call one pattern again`, () => {
+    let boom = true;
+    const said: unknown[] = [];
+    const known = new KnownValues({
+      env: {},
+      folders: false,
+      refuseOn: (_vs, t) => (boom && (where === 'at its probe' ? t === '' : t.includes('deep')) ? new RangeError('Maximum call stack size exceeded') : false),
+      onSplit: (split) => said.push(split),
+    });
+    known.adopt(['Kq7Zm2Xw9Rt4Lp8Nv3Bc6Hj5', 'k3Y9pQ2m']);
+    assert.throws(() => known.mask('deep Kq7Zm2Xw9Rt4Lp8Nv3Bc6Hj5'), (e: Error) => e instanceof SecretCheckError);
+    assert.equal(known.split, undefined, 'not split for it');
+    boom = false;
+    assert.equal(known.mask('deep Kq7Zm2Xw9Rt4Lp8Nv3Bc6Hj5 k3Y9pQ2m'), 'deep [REDACTED] [REDACTED]');
+    assert.equal(known.split, undefined);
+    assert.deepEqual(said, []);
+  });
+}
+
+test('S1d follow-up: a split is said once for each change: not for each halving in one call, nor again for a matcher made anew with the same split; back in one pattern and split again, said again', () => {
+  const V = 'Zx9Qw3Er7Ty1Ui5Op2SECRET';
+  const values = [V, ...S1D_VALUES.slice(0, 15)];
+  const said: unknown[] = [];
+  // Refused at every exec of any pattern with V in it: four halvings in one call.
+  const known = new KnownValues({ env: {}, folders: false, refuseLater: (vs) => (vs.includes(V) ? 1 : undefined), onSplit: (split) => said.push(split) });
+  known.adopt(values);
+  assert.equal(known.mask(`a ${V} b`), 'a [REDACTED] b');
+  const split = known.split!;
+  assert.equal(split.literals, 1);
+  assert.deepEqual(said, [split], 'once for the call, as it ended');
+  // The values read again, the same (an unrelated .env written): a matcher made anew, split the same.
+  known.adopt(values);
+  known.mask(`a ${V} b`);
+  assert.deepEqual(known.split, split);
+  assert.deepEqual(said, [split]);
+  known.adopt(values.slice(1));
+  known.mask('a b');
+  assert.equal(known.split, undefined);
+  known.adopt(values);
+  known.mask(`a ${V} b`);
+  assert.deepEqual(said, [split, split]);
+});
+
+test("S1d follow-up: the Scrubber's line, when the pattern is split but nothing is looked for as text, doesn't say anything is", () => {
+  assert.doesNotMatch(splitLine({ groups: 2, literals: 0 }), /as text/);
+  assert.match(splitLine({ groups: 2, literals: 0 }), /several patterns/);
+  assert.match(splitLine({ groups: 1, literals: 1 }), /looked for as text/);
 });
 
 test("S1d: a pattern the engine refuses only as it matches (its probe passed) is split there and then: the call tried again, masked as the one pattern masks, and so from then on", () => {

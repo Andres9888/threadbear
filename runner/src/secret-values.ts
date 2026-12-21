@@ -202,12 +202,18 @@ export class KnownValues {
   // A test's stand-ins for the engine refusing a pattern (S1d): `refuse`,
   // true for a group of values to refuse as it's compiled; `refuseLater`,
   // the exec of a group's pattern (counting from 1) to refuse it at instead,
-  // as V8 does for two-byte text it hasn't compiled the pattern for yet.
+  // as V8 does for two-byte text it hasn't compiled the pattern for yet;
+  // `refuseOn`, at every exec (the probes too) of a group on a text, true
+  // to refuse it as too large, or an error to throw instead (any other is
+  // no refusal: a stack overflow, say).
   private refuse?: (values: readonly string[]) => boolean;
   private refuseLater?: (values: readonly string[]) => number | undefined;
-  // Told once a value set's pattern is in more than one part (S1d): how many
-  // values are looked for as text, and how many patterns the rest are in.
+  private refuseOn?: (values: readonly string[], text: string) => boolean | Error;
+  // Told when the split of the values' pattern changes (S1d): how many
+  // values are looked for as text, and how many patterns the rest are in;
+  // `said`, the split last told of (undefined: in one pattern).
   private onSplit?: (split: Split) => void;
+  private said?: Split;
   private starts = new Map<string, string[]>();
   private longest = 0;
   private refreshing?: Promise<void>;
@@ -219,10 +225,11 @@ export class KnownValues {
   private lookInFolders: boolean;
   private folderMs: number;
 
-  constructor(opts: { secretsDir?: string; answersDir?: string; env?: NodeJS.ProcessEnv; home?: string; now?: () => number; onError?: (what: string) => void; folders?: boolean; folderMs?: number; refuse?: (values: readonly string[]) => boolean; refuseLater?: (values: readonly string[]) => number | undefined; onSplit?: (split: Split) => void } = {}) {
+  constructor(opts: { secretsDir?: string; answersDir?: string; env?: NodeJS.ProcessEnv; home?: string; now?: () => number; onError?: (what: string) => void; folders?: boolean; folderMs?: number; refuse?: (values: readonly string[]) => boolean; refuseLater?: (values: readonly string[]) => number | undefined; refuseOn?: (values: readonly string[], text: string) => boolean | Error; onSplit?: (split: Split) => void } = {}) {
     this.secretsDir = opts.secretsDir;
     this.refuse = opts.refuse;
     this.refuseLater = opts.refuseLater;
+    this.refuseOn = opts.refuseOn;
     this.onSplit = opts.onSplit;
     this.answersDir = opts.answersDir;
     // Tests that check what's read, not how fast, give it longer: a busy
@@ -506,15 +513,15 @@ export class KnownValues {
         return { v, src: word ? `(?<![A-Za-z0-9])${lit}(?![A-Za-z0-9])` : lit, word };
       });
     if (!alts.length) return (this.pattern = null);
-    this.pattern = { units: this.units(alts), size: alts.length };
-    this.saySplit(this.pattern);
-    return this.pattern;
+    const m: Matcher = { units: this.units(alts), size: alts.length };
+    this.pattern = m;
+    return m;
   }
 
   // Halves of halves: as many tries as values the engine refuses times the depth, at most.
   private units(group: Alt[]): Unit[] {
     const re = this.compile(group);
-    if (re) return [{ re, alts: group, ...(this.refuseLater ? { failIn: this.refuseLater(group.map((a) => a.v)) } : {}) }];
+    if (re) return [{ re, alts: group, ...(this.refuseLater ? { failIn: this.refuseLater(group.map((a) => a.v)) } : {}), ...(this.refuseOn ? { failOn: this.failOn(group) } : {}) }];
     if (group.length === 1) return [literalOf(group[0]!)];
     const mid = group.length >> 1;
     return [...this.units(group.slice(0, mid)), ...this.units(group.slice(mid))];
@@ -526,20 +533,36 @@ export class KnownValues {
   // each at its first use, so both are tried (a value of 'Ж' x 40,000 is
   // only refused for two-byte text). Not counted on to be all: a refusal
   // when matching splits the pattern there and then (demote).
+  // Only the engine's refusal (a SyntaxError: "too large") is one: anything
+  // else (a RangeError, the stack run out) is thrown, failing this call
+  // alone (maskSpans), so nothing is split for it.
   private compile(group: Alt[]): RegExp | undefined {
     if (this.refuse?.(group.map((a) => a.v))) return undefined;
+    const failOn = this.refuseOn ? this.failOn(group) : undefined;
     try {
       const re = new RegExp(group.map((a) => a.src).join('|'), 'g');
       // Twice each: V8 compiles to bytecode at a pattern's first use and to
       // native code, which is bigger, at the next.
       for (const t of ['', '', '\u0100', '\u0100']) {
+        failOn?.(t);
         re.exec(t);
         re.lastIndex = 0;
       }
       return re;
-    } catch {
-      return undefined;
+    } catch (e) {
+      if (e instanceof SyntaxError) return undefined;
+      throw e;
     }
+  }
+
+  // refuseOn for one group: throws as the engine would on `text`.
+  private failOn(group: Alt[]): (text: string) => void {
+    const values = group.map((a) => a.v);
+    return (text) => {
+      const r = this.refuseOn!(values, text);
+      if (r === true) throw new SyntaxError('Regular expression too large');
+      if (r) throw r;
+    };
   }
 
   // A part of the pattern the engine refused as it matched: in its place,
@@ -550,14 +573,24 @@ export class KnownValues {
     const group = unit.alts;
     const mid = group.length >> 1;
     m.units.splice(at, 1, ...(group.length === 1 ? [literalOf(group[0]!)] : [...this.units(group.slice(0, mid)), ...this.units(group.slice(mid))]));
-    this.saySplit(m);
   }
 
-  private saySplit(m: Matcher): void {
-    const split = splitOf(m);
-    if (split && (split.groups !== m.said?.groups || split.literals !== m.said?.literals)) {
-      m.said = split;
+  // Told once a call is done (however many halvings it took), and only
+  // when the split differs from the one last told of by this KnownValues:
+  // the same split again (values changed elsewhere, a matcher made anew)
+  // isn't said again. Back in one pattern, nothing is said, and a split
+  // after that is.
+  private saySplit(): void {
+    // Not made (the call failed before it was): nothing new to tell.
+    if (this.pattern === undefined) return;
+    const split = this.split;
+    const was = this.said;
+    this.said = split;
+    if (!split || (split.groups === was?.groups && split.literals === was?.literals)) return;
+    try {
       this.onSplit?.(split);
+    } catch {
+      // Only words for the log: masking goes on.
     }
   }
 
@@ -602,6 +635,8 @@ export class KnownValues {
       }
     } catch {
       throw new SecretCheckError();
+    } finally {
+      this.saySplit();
     }
   }
 
@@ -685,10 +720,10 @@ type Alt = { v: string; src: string; word: boolean };
 // the engine won't take alone looked for as text, its runs of whitespace
 // (`parts` at odd places) matching any run of whitespace, as `\s+` does.
 type Literal = { parts: string[]; word: boolean };
-type Group = { re: RegExp; alts: Alt[]; failIn?: number };
+type Group = { re: RegExp; alts: Alt[]; failIn?: number; failOn?: (text: string) => void };
 type Unit = Group | Literal;
-// `size`: how many alternatives in all; `said`: the split last told of.
-type Matcher = { units: Unit[]; size: number; said?: Split };
+// `size`: how many alternatives in all.
+type Matcher = { units: Unit[]; size: number };
 export type Split = { groups: number; literals: number };
 
 function splitOf(m: Matcher): Split | undefined {
@@ -705,13 +740,16 @@ class Refused {
   }
 }
 
-// One exec of a part's pattern, its refusal said as Refused.
+// One exec of a part's pattern, its refusal (a SyntaxError, as compile)
+// said as Refused; anything else thrown as it is.
 function execOf(u: Group, text: string): RegExpExecArray | null {
   try {
     if (u.failIn !== undefined && --u.failIn <= 0) throw new SyntaxError('Regular expression too large');
+    u.failOn?.(text);
     return u.re.exec(text);
-  } catch {
-    throw new Refused(u);
+  } catch (e) {
+    if (e instanceof SyntaxError) throw new Refused(u);
+    throw e;
   }
 }
 

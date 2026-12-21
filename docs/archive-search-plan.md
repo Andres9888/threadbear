@@ -1685,7 +1685,11 @@ stops offering Agent Archive's thread search.
        no probe is counted on: a part the engine
        refuses as it matches is split there (as below) and the call made
        again, at most twice as many tries as values, so a refusal costs
-       one try and masking never stops;
+       one try and masking never stops. Only the engine's refusal (a
+       `SyntaxError`, "too large") counts, at the probe or as it matches:
+       anything else (a `RangeError`, the stack run out) fails that one
+       call with `SecretCheckError` and splits nothing, so it can't leave
+       every value on the slow path till the values change;
        one the engine won't take is split in two, and each half again,
        till each compiles, and a value that won't alone is looked for as
        text (`findLiteral`: indexOf of its first part, the rest compared,
@@ -1704,8 +1708,12 @@ stops offering Agent Archive's thread search.
        past ASCII beside short whole-word values.
      - When the pattern is in parts, the Scrubber's status says how many
        values are looked for as text and how many patterns the rest are
-       in (`valuesAsText`, `valuePatterns`), and its log says so once per
-       change, in fixed words: a slower mask has its reason.
+       in (`valuesAsText`, `valuePatterns`), and its log says so in fixed
+       words (that some are looked for as text only when they are), once
+       a call has split it however many times, and only when the split
+       differs from the last one that KnownValues told of (not again for
+       a pattern made anew from the same values): a slower mask has its
+       reason.
      - Nothing KnownValues throws holds a value: `maskSpans` (and so
        `mask` and `maskBetween`) throws only `SecretCheckError`, words of
        its own with the code `ESECRETCHECK`. The worker's `scrub` and
