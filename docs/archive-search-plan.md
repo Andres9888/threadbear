@@ -2025,6 +2025,52 @@ stops offering Agent Archive's thread search.
        holds only if the build that clears the dirt is the one that took
        the number, so a build thrown away leaves the period dirty for the
        next.
+   - S5 (22 Dec), the text-bounded snapshot (runner worker only, no API
+     change). Rule (d) goes; the invariant of section a replaces it (the
+     comment at the top of archive-build.ts says it, guard by guard):
+     - The snapshot takes, of each thread, its rows from its first own seq
+       to the lower of Convex's mark and what this index sent, and below
+       a `redo` (rows there may have changed since they went up; those
+       below haven't), in no hole (guard 1). Still left out whole: a
+       thread not read whole (`wholeFile`: its move-in note may be
+       further on), one with `again`, an excluded one, and a held one,
+       the main thread's `held` set sent in `buildStart` (guard 4). Not
+       left out any more: one with something pending (dirty, taken, live,
+       failed, in the backfill, urgent), or whose file isn't as read. A
+       thread being written to is built to what Convex holds of it.
+     - `builtRev` is the newest `rev` in `confirmed`, read in the
+       snapshot's transaction, in each segment's header (guard 6; it was
+       0).
+     - The end is `buildEnd` alone: finish if `buildMark` is unchanged
+       (guard 3). Gone: `buildSettle` and its flush, the end's private
+       sweep and values, `unsure` and the per-thread check
+       (`cleanForEnd`, the file's `asRead`), the retry that left threads
+       out (`leaveOut`, `BUILD_TRIES_MAX`). A period is tried at most
+       `BUILD_TRIES` (3) times, each ended by something changed under it.
+       Before the snapshot (`freshForBuild`) the values, a flush and the
+       private sweep stay.
+     - A period whose segment would pass `SEG_MAX_BYTES` (what Convex
+       takes in one put) isn't written: `tooBig`, said in `tb archive
+       build`'s lines, given up at once (it would be as big again), its
+       days left dirty. S7 splits such a period's span; a build splitting
+       a period into segments by time would break "one put is one segment
+       covering exactly its span" (section f, Decision 1) or change the
+       layout, so it isn't done here.
+     - A thread's first number in a build no longer spares that build's
+       period unless the period is dirty: a build asked for at a time
+       (`--at`) of a clean period, thrown away, would otherwise leave the
+       thread out of that period for good. Nothing between `buildStart`
+       and `buildRun` leaves a snapshot thread out, so the one that took
+       the number is the one that indexes it (or is thrown away whole).
+     - Nothing in a build clears dirt (S6's `buildDone` will, for a build
+       that was put).
+     - Accepted by the invariant, and said: a withhold, a rewind or a
+       value written but not yet read is built as Convex holds it (its
+       text went up before), until the read sets `redo` or drops rows
+       (which stops a build under way, guard 3) and the show step hides
+       it once the drop reaches Convex. A thread made private during a
+       build is in it until the next sweep's exclude reaches the worker
+       (which stops a build still under way).
    - Open for piece B (from A5): ~~each thread left out costs a full
      rebuild of its period, to settle before builds are scheduled (A6
      moves the file check to the snapshot; a thread written during the

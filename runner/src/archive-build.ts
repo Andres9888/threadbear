@@ -3,61 +3,60 @@
 // of the outline's "A build" (the hold, forgetGone and the snapshot are
 // ArchiveIndex.buildSnapshot; the nums are the runner's, archive:nums).
 //
-// THE RULE. A finished segment holds only words of text that
-//   (a) this runner scrubbed and uploaded itself: seqs from the thread's
-//       first own seq (firstOwnSeq: past a move-in note) up to what this
-//       index sent;
-//   (b) Convex still holds as far as this runner knows when the build
-//       ENDS: up to Convex's mark of it, in no hole of it;
-//   (c) was checked against every value known, and the private set, as
-//       the main thread knows them when the build ENDS;
-//   (d) is of a thread with nothing pending anywhere when the build of its
-//       period ENDS. The end CHECKS: it never reads a thread or applies a
-//       cut. At the snapshot one with something pending (unsure, failed,
-//       in the backfill, read for read_thread) is left out. Before the
-//       end the main thread posts what it heard (a flush) and the worker
-//       waits, up to about 10 s, till none of the snapshot's threads is
-//       live or urgent (buildSettle: ordinary reading does the work). Then
-//       the main thread sweeps for private threads, gets its values fresh,
-//       and with no wait between, sends them, `unsure` (dirty, held, or
-//       taken by a flush under way) and every thread's cuts, as buildEnd.
-//       The worker, reading no file and writing nothing, takes a snapshot
-//       thread as clean only if: it's listed, not unsure, in no queue
-//       (live, failed, backfill, urgent), read with the listed cuts, read
-//       whole, owing Convex no redo or again, and its file is as read
-//       (size, inode, mtime: an event, a withhold or move-in note among
-//       them, is in the file before the runner says so). Any not clean
-//       aborts the period, named, and its next try leaves it out (such a
-//       try isn't one of the three; eight at most); if all are, finish
-//       checks buildMark. An event written after the post is in the
-//       segment until the period's next build, as it would be in an
-//       upload; its period is dirty again. Pending never makes a build throw.
-// Anything else is left out or aborts the build (which is then run again,
-// ArchiveSearch.build); leaving text out is always allowed, as the next
-// build and the show step cover it. One mechanism holds it across the
-// build: ArchiveIndex.buildMark(), the values' epochs, the private set and
-// a count of every removal (a row deleted, Convex holding less), taken at
-// the snapshot and compared at the start of every slice and once more at
-// the end (finish), after the main thread has sent its values and swept
-// for private threads (ArchiveSearch.build). Text added meanwhile is not a
-// removal: the build is then an older view, still true, and its days stay
-// dirty. Piece B's upload relies on that last check: nothing of a build
-// goes anywhere before finish() has passed.
+// THE INVARIANT. A live segment holds no word that Convex's text for this
+// runner doesn't hold, at least as masked. Search shows a hit only while
+// that text is still there, unchanged since the segment was built (the
+// show step, piece C); a removal is hidden by it as soon as it reaches
+// Convex, and purged from the files by the period's next build. Its guards
+// here (the plan's section a numbers them):
+//   (1) The text bound, at the snapshot: of each thread, its rows from its
+//       first own seq (firstOwnSeq: past a move-in note) up to Convex's
+//       mark and no further than this index sent, below a `redo` (rows
+//       there may have changed since they went up; those below haven't),
+//       in no hole. Left out whole: a thread not read whole (its move-in
+//       note may be further on), one with `again` (its file rewritten),
+//       one excluded (its rows are gone) and a held one (4).
+//   (2) Rows are never less masked than Convex's copy (chunk writes its
+//       masking back, S1, and it survives a rebuild, S1b).
+//   (3) The build masks with the values known at the snapshot, and the
+//       whole of buildMark() (the values' epochs, the set gone, the private
+//       set, a count of every removal: a row deleted, Convex holding less)
+//       stops it on any change: checked at every slice and at finish. So
+//       nothing of a build goes anywhere unless nothing was taken away
+//       under it; text added meanwhile is not a removal (the build is then
+//       an older view, still true, and its days stay dirty).
+//   (4) A held thread (its folder's secrets unread, archive-search.ts) is
+//       left out at the snapshot.
+//   (5) Only what Convex holds as text: a piece chunk sends as a note
+//       (too big, or the rest of an event cut short) has no words here
+//       (pieceFate, shared with chunk).
+//   (6) builtRev, the newest `rev` in `confirmed` read in the snapshot's
+//       transaction, is in the segment's header: at least that of every
+//       stretch it takes, below that of anything sent after.
+// Nothing is pending at the end: a thread being read, written to, or
+// waiting in a queue is built as the snapshot has it, and whatever changes
+// it afterwards either takes something away (the end's check stops the
+// build) or adds to it (its days are dirty again).
+//
+// A period's segment may be at most SEG_MAX_BYTES (what Convex takes in a
+// put): one that would be more isn't written, and says so (`tooBig`), its
+// period left dirty; S7 splits such a period's span.
 //
 // Each period's segment is written into temporary files under the index's
 // folder (`build/`, the folder 0700, each file 0600), removed when the
 // build ends, however it ends, and at the worker's start. Steps 3, 6 and 7
 // (Convex's live segments, the upload, putSegments and recording the
-// periods clean) are piece B's: until then a finished build is thrown away
-// (or moved to --keep) and its days stay dirty. Only `tb archive build` and
-// tests start one: nothing schedules a build whose result goes nowhere.
+// periods clean) are piece B's S6: until then a finished build is thrown
+// away (or moved to --keep) and its days stay dirty. Nothing in a build
+// clears dirt. Only `tb archive build` and tests start one: nothing
+// schedules a build whose result goes nowhere.
 import fs from 'node:fs';
 import path from 'node:path';
 import { isLeftOutNote, newEvent, pieceFate, sentZ, type ArchiveIndex, type BuildSnapshot, type EventFates, type Hole } from './archive-index.ts';
 import { MAX_BLOCK, MAX_EVENT } from './archive-limits.ts';
 import { periodSpan, type Period } from './archive-periods.ts';
 import { keepFolder } from './archive-keep.ts';
-import { PART_BYTES } from './archive-segment.ts';
+import { PART_BYTES, SEG_MAX_BYTES, SegmentTooBig } from './archive-segment.ts';
 import { SegmentWriter, type SegmentStats } from './archive-segment-build.ts';
 import { SCRUB_RULES_VERSION } from './redaction.ts';
 import { applySpans, unionSpans } from './secret-values.ts';
@@ -72,15 +71,17 @@ type Out = { part: number; fd: number; inPart: number; buf: Uint8Array; used: nu
 // A build's result: of one period from the worker (buildEnd, with the most
 // the worker's heap and buffers held, `heapPeak`), or of every period from
 // archive-search.ts build(), with those it gave up on after BUILD_TRIES
-// (`gaveUp`) and its totals.
+// (`gaveUp`) and its totals. `tooBig`: its segment would pass
+// SEG_MAX_BYTES, so it isn't built, nor tried again.
 type BuildTotal = { built: number; empty: number; retried: number; aborted: number; ms: number; heapPeak: number };
 // `stale`: past a UTC midnight or a month end, no longer one of plan(now)'s
-// periods (stillPlanned), so not built and not tried again.
-export type GaveUp = { t0: number; t1: number | null; why: string; stale?: true };
-export type BuildResult = { buildSeq: number; periods: PeriodBuilt[]; kept?: string; heapPeak?: number; gaveUp?: GaveUp[]; total?: BuildTotal } | { aborted: string; leaveOut?: string[] } | { failed: string };
+// periods (stillPlanned), so not built and not tried again. `tooBig`: as
+// BuildResult's.
+export type GaveUp = { t0: number; t1: number | null; why: string; stale?: true; tooBig?: true };
+export type BuildResult = { buildSeq: number; periods: PeriodBuilt[]; kept?: string; heapPeak?: number; gaveUp?: GaveUp[]; total?: BuildTotal } | { aborted: string } | { failed: string } | { tooBig: string };
 // What step() says: more to do (undefined), every period written and the
 // final check still to come (finish), or how it ended.
-export type BuildStep = undefined | { ready: true } | { aborted: string } | { failed: string };
+export type BuildStep = undefined | { ready: true } | { aborted: string } | { failed: string } | { tooBig: string };
 
 const CHANGED = 'the secret values, the private threads or what Convex holds changed during the build';
 
@@ -113,12 +114,15 @@ export class SegmentBuild {
   private ev: EventFates = newEvent();
   private evAt = -1;
 
-  // What chunk is given (archive-limits.ts; a test gives both the same smaller ones).
+  // What chunk is given (archive-limits.ts; a test gives both the same
+  // smaller ones), and the most a segment may be (SEG_MAX_BYTES; a test's smaller).
   private limits: { maxBlock: number; maxEvent: number };
+  private maxSegment: number;
 
-  constructor(index: ArchiveIndex, snap: BuildSnapshot, o: { dir: string; runnerId: string; limits?: { maxBlock: number; maxEvent: number } }) {
+  constructor(index: ArchiveIndex, snap: BuildSnapshot, o: { dir: string; runnerId: string; limits?: { maxBlock: number; maxEvent: number }; maxSegment?: number }) {
     this.index = index;
     this.limits = o.limits ?? { maxBlock: MAX_BLOCK, maxEvent: MAX_EVENT };
+    this.maxSegment = o.maxSegment ?? SEG_MAX_BYTES;
     this.snap = snap;
     this.dir = o.dir;
     this.runnerId = o.runnerId;
@@ -138,7 +142,7 @@ export class SegmentBuild {
     if (this.over) return { failed: 'the build has ended' };
     const started = Date.now();
     try {
-      // The rule's one check: anything changed since the snapshot that could make what's built untrue.
+      // Guard 3: anything taken away since the snapshot, or the values changed.
       if (this.index.buildMark() !== this.snap.mark) return this.end({ aborted: CHANGED });
       const clean: number[] = [];
       try {
@@ -156,7 +160,7 @@ export class SegmentBuild {
             continue;
           }
           if (!this.writer) {
-            this.writer = new SegmentWriter({ runnerId: this.runnerId, rules: SCRUB_RULES_VERSION, t0: p.t0, t1: p.t1, builtRev: 0, buildSeq: this.snap.buildSeq });
+            this.writer = new SegmentWriter({ runnerId: this.runnerId, rules: SCRUB_RULES_VERSION, t0: p.t0, t1: p.t1, builtRev: this.snap.builtRev, buildSeq: this.snap.buildSeq, maxBytes: this.maxSegment });
             this.periodAt = Date.now();
             this.stats = { masked: 0, stamped: 0, noNum: 0 };
           }
@@ -183,7 +187,7 @@ export class SegmentBuild {
           const r = this.rows.pop()!;
           this.after = r.id;
           const seq = Math.floor((r.id % 2 ** 32) / 256);
-          // (a) and (b): this runner's own text, that Convex holds.
+          // Guard 1: this runner's own text, that Convex holds, unchanged since it went up.
           if (seq < t.from || seq > t.through || inHole(t.holes, seq) || !r.text) continue;
           // A new event: its fates from the start (an event's pieces are
           // consecutive rows, all in one period, as they share its time).
@@ -196,14 +200,14 @@ export class SegmentBuild {
           if (this.ev.cut) continue;
           const row = this.index.rowText(r.id);
           if (!row) continue;
-          // (5): only what goes up whole. A note of ours counts towards its
+          // Guard 5: only what goes up whole. A note of ours counts towards its
           // event's size as chunk sends it (it holds no value: as stored),
           // but has no words.
           if (isLeftOutNote(row.raw)) {
             pieceFate(this.ev, row.z.length, row.raw.length, this.limits.maxBlock, this.limits.maxEvent);
             continue;
           }
-          // (c): known clean of every value known, or masked now and stamped
+          // Guard 3: known clean of every value known, or masked now and stamped
           // clean if no value known now is in it. Its spans kept (S1, a
           // value masked as it went up and forgotten since) apply either way:
           // clean says only that none known now is in it.
@@ -227,16 +231,17 @@ export class SegmentBuild {
       }
       return undefined;
     } catch (e) {
+      // Too big for Convex to take: not tried again (it would be as big).
+      if (e instanceof SegmentTooBig) return this.end({ tooBig: `its segment would be too big for one put (${e.message}; S7 splits a period this big)` });
       return this.end({ failed: e instanceof Error ? e.message : String(e) });
     }
   }
 
   /**
-   * The end of a build whose every period is written (step said ready),
-   * called once the main thread has sent the values it knows now and
-   * swept for threads made private (ArchiveSearch.build): the rule's last
-   * check, then the result, its files moved to `keep` if asked. Piece B
-   * uploads only after this has passed.
+   * The end of a build whose every period is written (step said ready):
+   * guard 3's last check (finish if the mark is unchanged), then the
+   * result, its files moved to `keep` if asked. Piece B uploads only after
+   * this has passed. It reads no thread and writes nothing to the index.
    */
   finish(keep?: string): BuildResult {
     if (this.over || this.snap.periods[this.period]) return this.end({ failed: 'the build is not ready to end' });
@@ -376,6 +381,7 @@ function moveAll(from: string, to: string): true | string {
 export function formatBuild(r: BuildResult): string {
   if ('aborted' in r) return `archive build: stopped, ${r.aborted} (tried again as often as it may; try again)`;
   if ('failed' in r) return `archive build: failed, ${r.failed}`;
+  if ('tooBig' in r) return `archive build: not built, ${r.tooBig}`;
   const mib = (n: number) => `${(n / 1024 ** 2).toFixed(2)} MiB`;
   const spanOf = periodSpan;
   const lines = [`archive build ${r.buildSeq}: ${r.periods.length} period${r.periods.length === 1 ? '' : 's'}, nothing uploaded (piece B)${r.kept ? `, files kept in ${r.kept}` : ''}`];
@@ -391,7 +397,7 @@ export function formatBuild(r: BuildResult): string {
       `    ${p.masked} rows masked (${p.stamped} found clean), ${p.ms} ms`,
     );
   }
-  for (const g of r.gaveUp ?? []) lines.push(`  ${spanOf(g)}: not built, ${g.why}${g.stale ? '' : ' (changed under it three times, or tried eight; the next build tries again)'}`);
+  for (const g of r.gaveUp ?? []) lines.push(`  ${spanOf(g)}: not built, ${g.why}${g.stale || g.tooBig ? '' : ' (changed under it three times; the next build tries again)'}`);
   if (r.gaveUp?.some((g) => g.stale)) lines.push('  periods changed while it ran (a UTC midnight or a month end): run it again for them');
   if (r.kept) lines.push("  the kept files are as the build ended: anything withheld since isn't taken out of them");
   const t = r.total;

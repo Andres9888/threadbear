@@ -19,6 +19,7 @@ import {
   SEGMENT_FORMAT,
   SEGMENT_TOKENIZER,
   SegmentError,
+  SegmentTooBig,
   seedOf,
   cutToken,
   Tokens,
@@ -55,6 +56,9 @@ export type SegmentBuildOptions = {
   t1: number | null;
   builtRev: number;
   buildSeq: number;
+  // The most the segment may be (MAX_SEGMENT_BYTES if not given): past it,
+  // finishing throws SegmentTooBig.
+  maxBytes?: number;
   // For tests: the home slot of a term (the format's own otherwise), and the slots to start from.
   home?: (seed: number, term: Uint8Array, slots: number) => number;
   slots?: number;
@@ -186,7 +190,7 @@ export class SegmentWriter {
 
   private put(bytes: number[]): number {
     if (this.used + bytes.length > ARENA_BLOCK) {
-      if (this.bytes + ARENA_BLOCK > MAX_SEGMENT_BYTES) throw new SegmentError(`the period's postings are past ${MAX_SEGMENT_BYTES} bytes`);
+      if (this.bytes + ARENA_BLOCK > MAX_SEGMENT_BYTES) throw new SegmentTooBig(`the period's postings are past ${MAX_SEGMENT_BYTES} bytes`);
       this.arena.push(new Uint8Array(ARENA_BLOCK));
       this.used = 0;
     }
@@ -206,7 +210,7 @@ export class SegmentWriter {
   /**
    * The segment, given to `write` in order (front, dictionary, postings),
    * and what it came to. Throws SegmentError when the dictionary won't
-   * pack in MAX_REPACKS + 1 tries, or it's past MAX_SEGMENT_BYTES.
+   * pack in MAX_REPACKS + 1 tries, SegmentTooBig when it's past `maxBytes`.
    */
   finish(write: (bytes: Uint8Array) => void): Finished {
     const g = this.finishing(write);
@@ -291,7 +295,8 @@ export class SegmentWriter {
     if (!packed) throw new SegmentError(`the dictionary didn't pack in ${packings} tries`);
     const postingsStart = SLOT_BYTES * (slots + 2);
     const bytes = postingsStart + offset;
-    if (bytes > MAX_SEGMENT_BYTES) throw new SegmentError(`the segment would be ${bytes} bytes, past ${MAX_SEGMENT_BYTES}`);
+    const most = Math.min(this.o.maxBytes ?? MAX_SEGMENT_BYTES, MAX_SEGMENT_BYTES);
+    if (bytes > most) throw new SegmentTooBig(`the segment would be ${bytes} bytes, past ${most}`);
     const header: SegmentHeader = {
       format: SEGMENT_FORMAT,
       tokenizer: SEGMENT_TOKENIZER,

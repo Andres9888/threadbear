@@ -11,7 +11,7 @@ import { tmpDir } from '../helpers/tmp.ts';
 import { ArchiveIndex, isLeftOutNote, leftOutNote, type Confirm } from '../../src/archive-index.ts';
 import { MAX_BLOCK, MAX_EVENT } from '../../src/archive-limits.ts';
 import { buildDir, buildExit, formatBuild, SegmentBuild, type BuildResult, type PeriodBuilt } from '../../src/archive-build.ts';
-import { partsReader, SegmentReader, segmentTokens } from '../../src/archive-segment.ts';
+import { partsReader, SegmentReader, segmentTokens, SEG_MAX_BYTES } from '../../src/archive-segment.ts';
 import { firstOwnSeq } from '../../src/archive-format.ts';
 import { periodOf, periodSpan, plan, stillPlanned, UNDATED_END } from '../../src/archive-periods.ts';
 import { KnownValues } from '../../src/secret-values.ts';
@@ -81,6 +81,10 @@ function open(o: { values?: string[]; holdMs?: number; dbFile?: string; threadsD
 // As piece B records a put: every period clean (nothing else clears dirt).
 const clean = (index: ArchiveIndex) => index.db.exec('DELETE FROM dirt');
 const dirty = (index: ArchiveIndex) => index.dirtyPeriods().map((p) => new Date(p.t0).toISOString().slice(0, 10));
+// The day holding `ts` made dirty at dseq 0 (below any touch), as something touched before a build, and its dseq now.
+const plantDirt = (index: ArchiveIndex, ts: number) => index.db.prepare('INSERT OR REPLACE INTO dirt(day, dseq) VALUES (?, 0)').run(Math.floor(ts / 86_400_000));
+// Days of a period touched since (dseq above the planted 0).
+const touchedIn = (index: ArchiveIndex, p: { t0: number; t1: number | null }) => (index.db.prepare('SELECT count(*) AS c FROM dirt WHERE dseq > 0 AND day >= ? AND day < ?').get(Math.floor(p.t0 / 86_400_000), p.t1 === null ? Number.MAX_SAFE_INTEGER : Math.floor(p.t1 / 86_400_000)) as { c: number }).c;
 
 test("periods: undated before 2024, closed months, this month's closed week blocks, the open block, today; -5, 0 and the future land in undated, undated and today", () => {
   const p = plan(NOW);
@@ -239,14 +243,14 @@ type Built = { r: BuildResult; dir: string; keep: string; buildGen: number };
 // A build as the worker runs it, a slice of `sliceMs` at a time (0: one piece
 // of work a slice), `between` after each; the segments kept to read back.
 // `atEnd`: after the last slice, before the end's check (finish).
-function build(index: ArchiveIndex, dbFile: string, o: { at?: number; now?: number; nums?: Record<string, number>; sliceMs?: number; between?: (slice: number) => void; atEnd?: () => void; limits?: { maxBlock: number; maxEvent: number } } = {}): Built {
+function build(index: ArchiveIndex, dbFile: string, o: { at?: number; now?: number; nums?: Record<string, number>; sliceMs?: number; between?: (slice: number) => void; atEnd?: () => void; limits?: { maxBlock: number; maxEvent: number }; held?: string[]; maxSegment?: number } = {}): Built {
   const periods = o.at !== undefined ? [periodOf(plan(o.now ?? NOW), o.at)] : index.dirtyPeriods(o.now ?? NOW);
-  const snap = index.buildSnapshot(periods);
+  const snap = index.buildSnapshot(periods, new Set(o.held));
   if ('wait' in snap) throw new Error(`held for ${snap.wait} ms`);
   for (const p of snap.periods) for (const t of p.threads) t.num ??= (o.nums ?? NUMS)[t.id];
   const keep = path.join(tmpDir(), 'kept');
   const dir = buildDir(dbFile);
-  const b = new SegmentBuild(index, snap, { dir, runnerId: 'laptop000001', ...(o.limits ? { limits: o.limits } : {}) });
+  const b = new SegmentBuild(index, snap, { dir, runnerId: 'laptop000001', ...(o.limits ? { limits: o.limits } : {}), ...(o.maxSegment !== undefined ? { maxSegment: o.maxSegment } : {}) });
   for (let i = 0; ; i++) {
     const r = b.step(o.sliceMs ?? 1000);
     if (r && 'ready' in r) {
@@ -539,7 +543,7 @@ function partRead(o: ReturnType<typeof open>, id: string, lines: number): void {
   assert.equal(o.index.uploadState().find((x) => x.id === id)!.whole, false);
 }
 
-test('a thread only part read when the build starts is in no segment: its move-in note, a rewind or a withhold may be in the part not read', async () => {
+test('S5 (guard 1): a thread only part read when the build starts is in no segment: its move-in note (a part-read moved-in thread), a rewind or a withhold may be in the part not read', async () => {
   for (const what of ['moved in', 'rewound', 'withheld'] as const) {
     const o = open();
     new Thread(o.threadsDir, B).add(OCT, user('other words'));
@@ -571,7 +575,7 @@ test('a newer move-in note on a whole thread (moved away and back) between two s
   assert.ok('aborted' in r, JSON.stringify(r));
 });
 
-test('a thread with something owed to Convex (a rewind not dropped yet, a file read again) is in no segment until the upload has done it', async () => {
+test('S5: a thread owing Convex a redo (a rewind not dropped yet) has its rows below the redo built, unchanged since they went up; one read again (`again`) is in no segment until the upload has done it', async () => {
   for (const what of ['redo', 'again'] as const) {
     const o = busy();
     new Thread(o.threadsDir, B).add(OCT, user('other words'));
@@ -590,9 +594,14 @@ test('a thread with something owed to Convex (a rewind not dropped yet, a file r
     assert.ok(what === 'redo' ? st.redo !== undefined : st.again, what);
     const { r, keep } = build(o.index, o.dbFile);
     const seg = await reader(keep, OCT);
-    assert.deepEqual(await hits(seg, 'plain'), [], `${what}: its words`);
+    const plain = await hits(seg, 'plain');
+    if (what === 'redo') {
+      // Seqs 31 on are in November's period.
+      const nov = await hits(await reader(keep, Date.UTC(2026, 10, 1)), 'plain');
+      assert.deepEqual([...plain, ...nov], Array.from({ length: st.redo! - 1 }, (_, i) => `1:${i + 1}`), `redo ${st.redo}: every row below it`);
+    } else assert.deepEqual(plain, [], `${what}: its words`);
     assert.deepEqual(await hits(seg, 'other'), ['2:1'], `${what}: the other`);
-    assert.equal(periodsOf(r)[0]!.threads, 1, `${what}: threads`);
+    assert.equal(periodsOf(r)[0]!.threads, what === 'redo' ? 2 : 1, `${what}: threads`);
   }
 });
 
@@ -1073,9 +1082,13 @@ test("S4b: a thread's first number touches the days Convex holds of it but those
   // Left out of P's build with no number: nothing touched, P goes clean.
   index.noteNums([], { building: { ids: new Set([A]), periods: [P] } });
   assert.deepEqual(dirty(index), []);
-  // Numbered inside Q's build: P, built without it, is touched; Q, indexing it now, isn't.
+  // Numbered inside Q's build, Q dirty (so a build thrown away leaves it
+  // to the next): P, built without it, is touched; Q, indexing it now, isn't.
+  plantDirt(index, NOV);
   index.noteNums([{ threadId: A, num: 1 }], { building: { ids: new Set([A]), periods: [Q] } });
-  assert.deepEqual(dirty(index), ['2026-10-01']);
+  assert.deepEqual(dirty(index), ['2026-10-01', '2026-11-01']);
+  assert.equal(touchedIn(index, Q), 0, 'Q not touched');
+  assert.ok(touchedIn(index, P) > 0, 'P touched');
   clean(index);
   // The same number again: nothing.
   index.noteNums([{ threadId: A, num: 1 }]);
@@ -1106,8 +1119,24 @@ test("S4b: a thread's first number touches the days Convex holds of it but those
   catchUp(D);
   held(index, [{ id: D, through: 2, rev: 1 }]);
   clean(index);
+  plantDirt(index, LATE);
   index.noteNums([{ threadId: D, num: 4 }], { building: { ids: new Set([D]), periods: [R] } });
-  assert.deepEqual(dirty(index), ['2026-10-01']);
+  assert.equal(touchedIn(index, R), 0, 'R not touched');
+  assert.ok(touchedIn(index, P) > 0);
+});
+
+test("S5: a thread's first number in the build of a period that isn't dirty (a build asked for at a time) touches that period too: thrown away, nothing else would build it again", () => {
+  const { index, threadsDir, catchUp } = open();
+  const NOV = Date.UTC(2026, 10, 15);
+  const t = new Thread(threadsDir, A);
+  t.add(OCT4, user('alpha october'));
+  t.add(NOV, user('alpha november'));
+  catchUp(A);
+  held(index, [{ id: A, through: 2, rev: 1 }]);
+  const Q = periodOf(plan(NOW), NOV);
+  clean(index);
+  index.noteNums([{ threadId: A, num: 1 }], { building: { ids: new Set([A]), periods: [Q] } });
+  assert.deepEqual(dirty(index), ['2026-10-01', '2026-11-01']);
 });
 
 test("S4b: a moved-in thread's first number touches only the days of what this runner holds: not its earlier period's, the other runner's", () => {
@@ -1142,4 +1171,73 @@ test("S4b: a moved-in thread's first number touches only the days of what this r
   clean(index);
   index.noteNums([{ threadId: E, num: 5 }]);
   assert.deepEqual(dirty(index), ['2026-10-01']);
+});
+
+// ---- S5: the text-bounded snapshot (archive-build.ts, guards 1, 4 and 6; the size Convex takes)
+
+test('S5 (guard 1): rows from a `redo` on are in no segment though the index still holds them (a look found a value there, a cut made); those below are', async () => {
+  const o = busy();
+  // As a look that found a value at seq 20 leaves it: the rows kept, a redo owed from there.
+  o.index.db.exec(`UPDATE threads SET redo = 20 WHERE id = '${A}'`);
+  assert.equal((o.index.db.prepare('SELECT count(*) AS c FROM rows WHERE z IS NOT NULL').get() as { c: number }).c, 40, 'all still held');
+  const { keep } = build(o.index, o.dbFile);
+  const oct = await hits(await reader(keep, OCT), 'plain');
+  assert.deepEqual(oct, Array.from({ length: 19 }, (_, i) => `1:${i + 1}`));
+  assert.ok(!fs.existsSync(path.join(keep, `${Date.UTC(2026, 10, 1)}.0`)), 'November: all from the redo on, nothing');
+});
+
+test('S5 (guard 4): a held thread (its folder\'s secrets unread, as the main thread says) is in no segment; the rest of its period is', async () => {
+  const { index, threadsDir, catchUp, dbFile } = open();
+  new Thread(threadsDir, A).add(OCT, user('alpha held'));
+  new Thread(threadsDir, B).add(OCT, user('bravo plain'));
+  for (const id of [A, B]) catchUp(id);
+  held(index, [
+    { id: A, through: 1, rev: 1 },
+    { id: B, through: 1, rev: 1 },
+  ]);
+  const { r, keep } = build(index, dbFile, { held: [A] });
+  const seg = await reader(keep, OCT);
+  assert.deepEqual(await hits(seg, 'alpha'), []);
+  assert.deepEqual(await hits(seg, 'bravo'), ['2:1']);
+  assert.equal(periodsOf(r)[0]!.threads, 1);
+});
+
+test("S5 (guard 6): a segment's builtRev is the newest rev Convex gave any thread, as the snapshot was taken (0 with none)", async () => {
+  const { index, threadsDir, catchUp, dbFile } = open();
+  new Thread(threadsDir, A).add(OCT, user('alpha words'));
+  new Thread(threadsDir, B).add(OCT, user('bravo words'));
+  new Thread(threadsDir, C).add(Date.UTC(2026, 10, 15), user('charlie elsewhere'));
+  for (const id of [A, B, C]) catchUp(id);
+  held(index, [
+    { id: A, through: 1, rev: 4 },
+    { id: B, through: 1, rev: 9 },
+    { id: C, through: 1, rev: 17 },
+  ]);
+  const one = build(index, dbFile, { at: OCT });
+  assert.ok('periods' in one.r, JSON.stringify(one.r));
+  assert.equal((await reader(one.keep, OCT)).header.builtRev, 17, 'any thread: the period built holds only A and B');
+  const none = open();
+  new Thread(none.threadsDir, A).add(OCT, user('alpha words'));
+  none.catchUp(A);
+  none.index.noteSent(A, 1);
+  none.index.confirm([{ id: A, through: 1, rev: 0 }]);
+  const three = build(none.index, none.dbFile, { at: OCT });
+  assert.equal((await reader(three.keep, OCT)).header.builtRev, 0);
+});
+
+test("S5: a period whose segment would be more than Convex takes in a put (SEG_MAX_BYTES) isn't written: `tooBig`, its files gone, its days still dirty", () => {
+  const o = busy();
+  const big = build(o.index, o.dbFile, { maxSegment: 4096 });
+  assert.ok('tooBig' in big.r, JSON.stringify(big.r));
+  assert.match(big.r.tooBig, /too big for one put \(the segment would be \d+ bytes, past 4096; S7 splits/);
+  assert.ok(!fs.existsSync(big.dir) && !fs.existsSync(big.keep));
+  assert.deepEqual(dirty(o.index), ['2026-10-01', '2026-11-01']);
+  assert.match(formatBuild(big.r), /^archive build: not built, its segment would be too big/);
+  assert.equal(buildExit(big.r), 1);
+  // Under it, the same period is built; and left to itself the build takes SEG_MAX_BYTES.
+  const fits = build(o.index, o.dbFile);
+  assert.ok('periods' in fits.r && periodsOf(fits.r)[0]!.bytes > 4096);
+  const snap = o.index.buildSnapshot(o.index.dirtyPeriods(NOW));
+  assert.ok(!('wait' in snap));
+  assert.equal((new SegmentBuild(o.index, snap, { dir: buildDir(o.dbFile), runnerId: 'r' }) as unknown as { maxSegment: number }).maxSegment, SEG_MAX_BYTES);
 });

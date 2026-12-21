@@ -113,13 +113,20 @@ export type Confirm = { id: string; through: number; high?: number; rev?: number
 // masks with, what it must not run across (`mark`), and each period's
 // threads from the first seq this runner sent of them (`from`, past a
 // move-in note) up to what Convex holds of them (`through`, also no further
-// than this index built), with Convex's holes.
+// than this index built, and below a `redo`), with Convex's holes.
+// `builtRev`: the newest `rev` Convex gave any of this runner's threads
+// (confirmed) as the snapshot was taken: at least that of every stretch it
+// takes, below that of anything sent after (archive-build.ts, guard 6).
 type BuildThread = { n: number; id: string; from: number; through: number; holes: Hole[]; num?: number };
-export type BuildSnapshot = { buildGen: number; newestKnown: number; mark: string; buildSeq: number; periods: (Period & { threads: BuildThread[] })[] };
+export type BuildSnapshot = { buildGen: number; newestKnown: number; mark: string; buildSeq: number; builtRev: number; periods: (Period & { threads: BuildThread[] })[] };
 
 /** The UTC day a row's time is dirt for (dirt table): -1 for undated, before 2024. */
 function dirtDay(ts: number): number {
   return ts < UNDATED_END ? -1 : Math.floor(ts / 86_400_000);
+}
+// A period's dirt days, [from, to).
+function dirtRange(p: Period): [number, number] {
+  return [p.t0 === 0 ? -1 : dirtDay(p.t0), p.t1 === null ? Number.MAX_SAFE_INTEGER : p.t1 === UNDATED_END ? 0 : dirtDay(p.t1)];
 }
 export type Hit = { seq: number; ts: number; kind: string; tool?: string; snippet: string; cursor?: string };
 type ThreadHits = { threadId: string; hits: Hit[]; cursor?: string };
@@ -990,32 +997,6 @@ export class ArchiveIndex {
     const r = this.row(id);
     if (!r) return st.size > 0;
     return st.size !== r.size || String(st.ino) !== r.ino || st.mtimeMs !== r.mtime || r.cuts !== JSON.stringify(cuts);
-  }
-
-  /**
-   * Whether a build's end may take a thread's rows as they are
-   * (archive-worker.ts buildEnd): read whole, its file as it was read
-   * (its size, inode and mtime as needs() compares them: a last line half
-   * written, read past as far as it can be, is as read), with `cuts` (the
-   * runner's now, as it keys them: JSON of cutsOf), and owing Convex
-   * nothing (no `redo` or `again`, as buildSnapshot asks: a look can set a
-   * redo mid-build). Reads no file but its stat, and writes nothing.
-   */
-  cleanForEnd(id: string, cuts: string): boolean {
-    const r = this.read('SELECT cuts, ino, size, mtime, redo, again FROM threads WHERE id = ?').get(id) as { cuts: string; ino: string | null; size: number; mtime: number; redo: number | null; again: number } | undefined;
-    if (!r || !wholeFile(r.size) || r.redo !== null || r.again || (r.cuts || '[]') !== cuts) return false;
-    return this.asRead(id, r);
-  }
-
-  // Its file as it was read: there, and the size, inode and mtime recorded.
-  private asRead(id: string, r: { ino: string | null; size: number; mtime: number }): boolean {
-    let st: fs.Stats;
-    try {
-      st = fs.statSync(this.file(id));
-    } catch {
-      return false;
-    }
-    return st.size === r.size && String(st.ino) === r.ino && st.mtimeMs === r.mtime;
   }
 
   /** Takes a thread out: deleted, moved away or no longer this runner's. */
@@ -2006,41 +1987,41 @@ export class ArchiveIndex {
 
   /**
    * A build's steps 1 and 2: once nothing is held for (holdLeft) and gone
-   * values are forgotten, one read of `dseq`, the values' epoch and, for
-   * each period, its threads with what Convex holds of each and its num;
-   * then `buildSeq` goes up. `{ wait }`: held for that long yet.
+   * values are forgotten, one read of `dseq`, the values' epoch, the newest
+   * `rev` (builtRev) and, for each period, its threads with what Convex
+   * holds of each and its num; then `buildSeq` goes up. `held`: the main
+   * thread's held threads (their folder's secrets unread), left out.
+   * `{ wait }`: held for that long yet.
    */
-  buildSnapshot(periods: Period[], leaveOut: ReadonlySet<string> = new Set()): BuildSnapshot | { wait: number } {
-    const held = this.holdLeft();
-    if (held !== undefined) return { wait: held };
+  buildSnapshot(periods: Period[], held: ReadonlySet<string> = new Set()): BuildSnapshot | { wait: number } {
+    const hold = this.holdLeft();
+    if (hold !== undefined) return { wait: hold };
     this.forgetGone();
     this.db.exec('BEGIN');
     try {
       const meta = (key: string) => Number((this.read('SELECT value FROM meta WHERE key = ?').get(key) as { value: string }).value);
       const buildSeq = meta('buildSeq') + 1;
       this.write("UPDATE meta SET value = ? WHERE key = 'buildSeq'", String(buildSeq));
-      const snap: BuildSnapshot = { buildGen: this.gen, newestKnown: this.newestKnown, mark: this.buildMark(), buildSeq, periods: [] };
+      const builtRev = (this.read('SELECT coalesce(max(rev), 0) AS r FROM confirmed').get() as { r: number }).r;
+      const snap: BuildSnapshot = { buildGen: this.gen, newestKnown: this.newestKnown, mark: this.buildMark(), buildSeq, builtRev, periods: [] };
       for (const p of periods) {
         const ns = (this.read('SELECT DISTINCT id >> 32 AS n FROM rows WHERE ts >= ? AND ts < ?').all(p.t0 === 0 ? -Number.MAX_SAFE_INTEGER : p.t0, p.t1 ?? Number.MAX_SAFE_INTEGER) as { n: number }[]).map((r) => r.n);
         const threads: BuildThread[] = [];
         for (const n of ns) {
-          const t = this.read('SELECT t.id, t.sent, t.moved_in, t.size, t.ino, t.mtime, t.redo, t.again, c.through, c.holes, m.num FROM threads t LEFT JOIN confirmed c ON c.id = t.id LEFT JOIN nums m ON m.id = t.id WHERE t.n = ?').get(n) as { id: string; sent: number; moved_in: number; size: number; ino: string | null; mtime: number; redo: number | null; again: number; through: number | null; holes: string | null; num: number | null } | undefined;
-          // Nothing Convex holds of it (or more than this index ever built): nothing to index.
-          const through = Math.min(t?.through ?? -1, t?.sent ?? -1);
-          if (!t || through < 0) continue;
-          // Part read: its move-in note may be further on, and so may a
-          // rewind, cut or withhold of rows already in. Left out, as the
-          // upload leaves it. And one with something owed to Convex (a
-          // `redo` or `again` the upload hasn't dropped yet): what Convex
-          // holds of it isn't what the index holds now (rule (b)).
-          if (!wholeFile(t.size) || t.redo !== null || t.again) continue;
-          // Something still to read for it, in the worker or the main
-          // thread (the rule's (d), archive-build.ts): left out, as above.
-          if (leaveOut.has(t.id)) continue;
-          // Its file not as read (more written, replaced, gone): the end's
-          // check would leave it out and cost the period a try, so it's
-          // left out now. Only the file: the end checks the cuts.
-          if (!this.asRead(t.id, t)) continue;
+          const t = this.read('SELECT t.id, t.sent, t.moved_in, t.size, t.redo, t.again, c.through, c.holes, m.num FROM threads t LEFT JOIN confirmed c ON c.id = t.id LEFT JOIN nums m ON m.id = t.id WHERE t.n = ?').get(n) as { id: string; sent: number; moved_in: number; size: number; redo: number | null; again: number; through: number | null; holes: string | null; num: number | null } | undefined;
+          if (!t) continue;
+          // Guard 1: what Convex holds of it (its mark, and no more than
+          // this index sent), below a `redo` (rows from there may have
+          // changed since they went up; those below haven't). None: nothing
+          // to index.
+          const through = Math.min(t.through ?? -1, t.sent, t.redo === null ? Infinity : t.redo - 1);
+          if (through < 0) continue;
+          // Not read whole yet (its move-in note may be further on, so its
+          // rows from `from` may be another runner's), or its file rewritten
+          // (`again`: what Convex holds is not what the index holds): left
+          // out whole. So is a held thread (guard 4: its folder's values
+          // unread, so its rows may hold one unmasked).
+          if (!wholeFile(t.size) || t.again || held.has(t.id)) continue;
           threads.push({ n, id: t.id, from: firstOwnSeq(t.moved_in), through, holes: t.holes ? (JSON.parse(t.holes) as Hole[]) : [], ...(t.num !== null ? { num: t.num } : {}) });
         }
         snap.periods.push({ ...p, threads });
@@ -2059,7 +2040,10 @@ export class ArchiveIndex {
    * a thread by its number), so the days of what this runner holds of it
    * in Convex are touched, to be built again with it: all but those in
    * the period(s) of the build running (`building`: the threads it is
-   * given numbers for, and its periods), which indexes it with this one.
+   * given numbers for, and its periods), which indexes it with this one,
+   * if they are dirty (so that, thrown away, the build leaves them to the
+   * next, which has it too). Every thread of a snapshot is built with the
+   * number it gets here: nothing leaves one out after buildStart.
    * A thread Convex gives no number (it numbers every thread with a mark
    * of this runner's: one being cleared, or whose mark isn't ours) stays
    * out of its build and its period goes clean; if one ever comes, it
@@ -2087,7 +2071,17 @@ export class ArchiveIndex {
     const had = (this.read('SELECT num FROM nums WHERE id = ?').get(id) as { num: number } | undefined)?.num;
     if (had === num) return;
     this.write('INSERT OR REPLACE INTO nums(id, num) VALUES (?, ?)', id, num);
-    this.touchHeld(id, had === undefined && building?.ids.has(id) ? building.periods : []);
+    // Spared only where the period is dirty now: a build thrown away (S5
+    // clears no dirt; S6's buildDone only a build that's put) leaves it so,
+    // and its next build has the thread. A clean one (a build asked for at
+    // a time, `tb archive build --at`) is touched, as nothing else would
+    // build it again if this one is thrown away.
+    this.touchHeld(id, had === undefined && building?.ids.has(id) ? building.periods.filter((p) => this.isDirty(p)) : []);
+  }
+
+  // Whether any day of a period is dirty.
+  private isDirty(p: Period): boolean {
+    return this.read('SELECT 1 AS x FROM dirt WHERE day >= ? AND day < ? LIMIT 1').get(...dirtRange(p)) !== undefined;
   }
 
   // The days of what this runner holds in Convex of a thread (as clearRedo
@@ -2145,8 +2139,7 @@ export class ArchiveIndex {
    * a month end, with nothing touched since.)
    */
   dirtyPeriods(now = this.clock()): Period[] {
-    const any = this.read('SELECT 1 AS x FROM dirt WHERE day >= ? AND day < ? LIMIT 1');
-    return plan(now).filter((p) => any.get(p.t0 === 0 ? -1 : dirtDay(p.t0), p.t1 === null ? Number.MAX_SAFE_INTEGER : p.t1 === UNDATED_END ? 0 : dirtDay(p.t1)));
+    return plan(now).filter((p) => this.isDirty(p));
   }
 
   /**

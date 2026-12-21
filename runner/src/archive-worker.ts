@@ -73,14 +73,13 @@ let maskedSince = 0;
 // its slices once the runner has its nums (buildRun, then buildMore, each
 // answered when it's written, when it ended, or after RUN_CALL_MS with
 // `going`, so a call's time limit only ever ends a worker that has
-// stopped getting on), then, `ready`, a wait for its threads' ordinary
-// reading (buildSettle, `settle`) and the last check (buildEnd), once the
-// runner has sent what it heard, its values and swept for private threads.
-// buildCancel, or the index opening again, ends one. `stopped`: how it
-// ended between two calls, for the next. `ids`: the snapshot's threads.
-// `heapPeak`: the most this worker's heap and buffers held over its slices.
+// stopped getting on), then, `ready`, the last check (buildEnd: finish if
+// buildMark is unchanged; archive-build.ts, guard 3). buildCancel, or the
+// index opening again, ends one. `stopped`: how it ended between two calls,
+// for the next. `heapPeak`: the most this worker's heap and buffers held
+// over its slices.
 let snapshot: BuildSnapshot | undefined;
-let building: { build: SegmentBuild; ids: Set<string>; id?: number; since: number; answerMs: number; sliceMs: number; ready?: boolean; settle?: { id: number; until: number; timer: NodeJS.Timeout }; stopped?: BuildStep } | undefined;
+let building: { build: SegmentBuild; id?: number; since: number; answerMs: number; sliceMs: number; ready?: boolean; stopped?: BuildStep } | undefined;
 const RUN_CALL_MS = 20_000;
 let heapPeak = 0;
 function noteHeap(): void {
@@ -103,8 +102,8 @@ function masksUpTo(epoch: number): (text: string) => string {
 
 // The pass that keeps the spans of rows from before S1 (ArchiveIndex.spansNext),
 // a slice at a time, last of all: only when there's nothing else to do
-// (no urgent, live or backfill thread, look, or build, till it's ended:
-// its wait for its end included), so it never holds any of them up. Nothing of it is remembered but each thread's `spn`:
+// (no urgent, live or backfill thread, look, or build, till it's ended),
+// so it never holds any of them up. Nothing of it is remembered but each thread's `spn`:
 // stopped half way, a thread begins again next time. With none owing, asked
 // again every `spansAskMs` (a thread read since, or sent by a runner from
 // before S1, may owe it). A thread whose pass fails is passed over for a
@@ -221,20 +220,6 @@ function pending(): number {
 
 function stats() {
   return { pending: pending(), failed: failed.size, ...index!.stats() };
-}
-
-// Threads a build's snapshot leaves out (the rule's (d), archive-build.ts):
-// the main thread's `unsure` (heard and not yet sent, or held), and the
-// worker's failed, backfill and urgent ones. A live one isn't here, but one
-// whose file is ahead of what was read is left out by the snapshot itself
-// (asRead); one live and read to its file's end is built, and buildSettle
-// waits for whatever of it is still being read before the end.
-function pendingIds(unsure: Iterable<string>): Set<string> {
-  const ids = new Set(unsure);
-  for (const id of failed.keys()) ids.add(id);
-  for (const b of backfill) ids.add(b);
-  for (const u of urgent) ids.add(u.threadId);
-  return ids;
 }
 
 function fail(id: string, e: unknown): void {
@@ -487,7 +472,8 @@ function answer(req: ArchiveRequest): unknown {
       if (!known) throw new Error('no secret values yet');
       const period = { t0: req.t0, t1: req.t1 };
       if (!stillPlanned(period, Date.now())) return { stale: true };
-      const s = index.buildSnapshot([period], pendingIds(req.unsure));
+      // Guard 4: the main thread's held threads left out (archive-build.ts).
+      const s = index.buildSnapshot([period], new Set(req.held));
       if ('wait' in s) return s;
       snapshot = s;
       heapPeak = 0;
@@ -502,7 +488,7 @@ function answer(req: ArchiveRequest): unknown {
       // Numbered in its own build: its other periods touched, not this one's.
       // Still none: left out, and its period goes clean (noteNums).
       index.noteNums(req.nums, { building: { ids: new Set(snapshot.periods.flatMap((p) => p.threads.map((t) => t.id))), periods: snapshot.periods.map((p) => ({ t0: p.t0, t1: p.t1 })) } });
-      building = { build: new SegmentBuild(index, snapshot, { dir: buildDir(dbFile!), runnerId: req.runnerId }), ids: new Set(snapshot.periods.flatMap((p) => p.threads.map((t) => t.id))), id: req.id, since: Date.now(), answerMs: req.answerMs ?? RUN_CALL_MS, sliceMs: req.sliceMs ?? SLICE_MS };
+      building = { build: new SegmentBuild(index, snapshot, { dir: buildDir(dbFile!), runnerId: req.runnerId, ...(req.maxSegment !== undefined ? { maxSegment: req.maxSegment } : {}) }), id: req.id, since: Date.now(), answerMs: req.answerMs ?? RUN_CALL_MS, sliceMs: req.sliceMs ?? SLICE_MS };
       snapshot = undefined;
       return LATER;
     }
@@ -519,40 +505,14 @@ function answer(req: ArchiveRequest): unknown {
       building.since = Date.now();
       return LATER;
     }
-    case 'buildSettle': {
-      // Before the end: answered once none of the snapshot's threads is
-      // being read (live) or asked for (urgent), the pump reading them as
-      // it reads any, or at `settleMs` (settle). Not the backfill: that
-      // can sit behind older threads at half speed; the end leaves it out.
-      if (!building?.ready || building.stopped || building.settle) throw new Error('no build to settle');
-      // Its own timer too: the limit holds while the pump sleeps (a look
-      // that threw waits RETRY_MS) or is busy elsewhere.
-      building.settle = { id: req.id, until: Date.now() + req.settleMs, timer: setTimeout(() => settle(true), req.settleMs) };
-      settle();
-      return LATER;
-    }
     case 'buildEnd': {
-      // The rule's last check (SegmentBuild.finish), the runner's values,
-      // private sweep and `unsure` sent with it, and every thread's cuts as
-      // it keys them, all as it knew them as it posted this. It reads no
-      // file and writes nothing to the index: a snapshot thread is built
-      // only if nothing is pending for it (clean), and any that isn't
-      // aborts the period, named (`leaveOut`) so its next try leaves it
-      // out. Not clean: one the runner doesn't list (made private in its
-      // sweep, moved away before its drop came), unsure, in a queue here,
-      // read with other cuts, or not read to its file's end as it is now,
-      // or owing Convex a redo (cleanForEnd). Its next build has it.
-      if (!building?.ready || building.stopped || building.settle) throw new Error('no build to end');
+      // Guard 3's last check (SegmentBuild.finish): finished if nothing was
+      // taken away and no value changed since the snapshot. It reads no
+      // file and writes nothing to the index.
+      if (!building?.ready || building.stopped) throw new Error('no build to end');
       const b = building;
       building = undefined;
-      const unsure = new Set(req.unsure);
-      const queued = new Set([...live, ...failed.keys(), ...backfill, ...urgent.map((u) => u.threadId)]);
       try {
-        const leaveOut = [...b.ids].filter((id) => req.cuts[id] === undefined || unsure.has(id) || queued.has(id) || !index!.cleanForEnd(id, req.cuts[id]));
-        if (leaveOut.length) {
-          b.build.stop();
-          return { aborted: 'a thread it holds had something pending', leaveOut } satisfies BuildResult;
-        }
         const r = b.build.finish(req.keep);
         noteHeap();
         return 'periods' in r ? { ...r, heapPeak } : r;
@@ -599,10 +559,6 @@ function stopBuild(why: string): void {
   snapshot = undefined;
   if (!building) return;
   building.build.stop();
-  if (building.settle) {
-    clearTimeout(building.settle.timer);
-    post({ id: building.settle.id, ok: true, value: { aborted: why } satisfies BuildResult });
-  }
   if (building.id !== undefined) post({ id: building.id, ok: true, value: { aborted: why } satisfies BuildResult });
   building = undefined;
 }
@@ -616,25 +572,8 @@ parentPort?.on('message', (req: ArchiveRequest) => {
     reply = { id: req.id, ok: false, error: e instanceof Error ? e.message : String(e) };
   }
   if (reply) post(reply);
-  settle();
   wake?.();
 });
-
-// A build waiting to end (buildSettle) told so once none of its threads
-// is live or urgent, or at its limit; looked at each time the pump turns
-// or a message comes (a drop, an exclude, a failure takes one out).
-// `atLimit`: its timer, answered whatever the clock says (a timer can fire
-// a moment before Date.now() reaches `until`).
-function settle(atLimit = false): void {
-  const s = building?.settle;
-  if (!s) return;
-  const ids = building!.ids;
-  const busy = [...live, ...urgent.map((u) => u.threadId)].some((id) => ids.has(id));
-  if (busy && !atLimit && Date.now() < s.until) return;
-  clearTimeout(s.timer);
-  building!.settle = undefined;
-  post({ id: s.id, ok: true, value: { settled: !busy } });
-}
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 // Asleep till woken or `ms` on, its timer cleared either way: an idle
@@ -660,7 +599,6 @@ async function pump(): Promise<void> {
         // Asked again next time.
       }
     }
-    settle();
     const now = Date.now();
     for (const [id, f] of failed) if (f.due <= now) live.add(id);
     const scanning = ready && known ? looks.due() : false;
@@ -671,9 +609,8 @@ async function pump(): Promise<void> {
     const passing = passable && !busy ? spansDue() : false;
     if (!ready || !known || excluding.length || (!busy && !passing)) {
       // Woken for a thread due to be tried again, a parked look due to go
-      // on, a build's wait to end (buildSettle) at its limit, or the spans
-      // pass's next ask.
-      const nextDue = Math.min(...[...failed.values()].map((f) => f.due), looks.nextAt() ?? Infinity, building?.settle?.until ?? Infinity, passable ? spansAt : Infinity);
+      // on, or the spans pass's next ask.
+      const nextDue = Math.min(...[...failed.values()].map((f) => f.due), looks.nextAt() ?? Infinity, passable ? spansAt : Infinity);
       await sleepOrWake(Number.isFinite(nextDue) ? Math.max(10, nextDue - Date.now()) : Infinity);
       continue;
     }
