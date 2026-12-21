@@ -1052,7 +1052,6 @@ export class ProjectTaskStore {
             this.pending.delete(r.id);
             if (now && now.state !== r.conflict.state) this.closing.delete(r.id);
             this.items.set(r.id, mergeLegacyMeta(withoutAutoFill(r.conflict), now, supportsMeta));
-            this.dropHeldUpTo(r.id, r.conflict.rev);
             projects.add(r.conflict.projectId);
             if (this.activityQueue.has(r.id)) this.pending.set(r.id,r.conflict.rev);
           } else if (now === sent && !this.activityQueue.has(r.id)) {
@@ -1174,14 +1173,6 @@ export class ProjectTaskStore {
     return true;
   }
 
-  // A conflict answer is Convex's copy of the task as that write found it:
-  // a copy heard meanwhile at its rev or older can be from before a scrub
-  // that kept the rev, so only a newer one is kept to replay. A change after
-  // the answer comes through the live query, as any does.
-  private dropHeldUpTo(id: string, rev: number): void {
-    if ((this.held.get(id)?.rev ?? Infinity) <= rev) this.held.delete(id);
-  }
-
   // Convex rows heard while a change here was on its way, once that change
   // has landed: any newer than what this copy now has goes in, as heard
   // would have taken it (`held`).
@@ -1192,7 +1183,11 @@ export class ProjectTaskStore {
       this.held.delete(id);
       const now = this.items.get(id);
       // The same rev is Convex's copy of the change that landed, which can
-      // differ (its secrets scrubbed); an older one is from before it.
+      // differ (its secrets scrubbed); an older one is from before it. At the
+      // same rev it beats a conflict answer too: either can be the newer
+      // (a scrub keeps the rev), but the live query ends on the latest copy,
+      // so an answer newer than this one is heard again next, and one older
+      // never is.
       if (now && row.rev >= now.rev) rows.push(row);
     }
     if (rows.length) this.heard(rows, true);
@@ -1254,7 +1249,6 @@ export class ProjectTaskStore {
             // Its state as Convex has it settles a note, as any change heard does.
             if (now && now.state !== r.conflict.state) this.closing.delete(r.id);
             this.items.set(r.id, mergeLegacyMeta(withoutAutoFill(r.conflict), now, supportsMeta));
-            this.dropHeldUpTo(r.id, r.conflict.rev);
             projects.add(r.conflict.projectId);
           } else if (r.rev !== undefined && now) {
             this.items.set(r.id, { ...now, rev: r.rev });

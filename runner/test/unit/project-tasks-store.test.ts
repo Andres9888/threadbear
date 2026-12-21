@@ -474,7 +474,10 @@ test('a task deleted while the first upload is on its way is deleted in Convex t
   store.stop();
 });
 
-test('a conflict answer at the same rev as a copy heard meanwhile wins: that copy can be from before a scrub that kept the rev', async () => {
+// A copy heard while a write was out, at the rev of that write's conflict
+// answer: either can be the newer, as a scrub keeps the rev
+// (sync:scrubStoredBatch), and the task ends as Convex has it in both orders.
+test('a conflict answer newer than the copy heard meanwhile (a scrub between): the scrub, heard next, is kept', async () => {
   const cx = fakeConvex({ apiVersion: 160 });
   // Once armed, the next write waits before it reaches Convex. While paused,
   // live answers wait too: the scrub's own comes after the write's answer.
@@ -501,16 +504,38 @@ test('a conflict answer at the same rev as a copy heard meanwhile wins: that cop
   cx.notify();
   await settle();
   paused = [];
-  cx.rows.set(a!.id, { ...cx.rows.get(a!.id)!, details: 'key [redacted]' });
+  cx.write({ ...cx.rows.get(a!.id)!, details: 'key [redacted]' });
+  cx.notify();
   go!();
   await flushed;
   await settle();
-  assert.equal(store.get(a!.id)?.details, 'key [redacted]', 'the answer wins over the copy heard before the scrub');
   const waiting = paused;
   paused = undefined;
   waiting.forEach((f) => f());
   await settle();
   assert.equal(store.get(a!.id)?.details, 'key [redacted]');
+  store.stop();
+});
+
+test('a conflict answer older than the copy heard meanwhile (a scrub after the refusal, heard first): that copy is kept', async () => {
+  const cx = fakeConvex({ apiVersion: 160 });
+  const { ctl, source } = slowWrites(cx);
+  const { store, tasks: [a] } = await following(cx, 1, { source });
+  // The phone's change, not heard here yet: the write below is refused.
+  cx.write(bumped(cx, a!.id, { details: 'key hunter2' }));
+  ctl.armed = true;
+  const flushed = (store.update(a!.id, { title: 'Mine' }), store.flush());
+  await settle();
+  assert.ok(ctl.release, 'refused in Convex, its answer not back yet');
+  // Convex scrubs it, keeping its rev, and that's heard before the refusal; nothing after.
+  cx.write({ ...cx.rows.get(a!.id)!, details: 'key [redacted]' });
+  cx.notify();
+  await settle();
+  ctl.release!();
+  await flushed;
+  await settle();
+  assert.equal(store.get(a!.id)?.details, 'key [redacted]');
+  assert.equal(store.get(a!.id)?.rev, cx.rows.get(a!.id)?.rev);
   store.stop();
 });
 

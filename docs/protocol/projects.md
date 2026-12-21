@@ -332,8 +332,9 @@ how anything gone from Convex goes from its copy: only the runner deletes
 its tasks (the main key acting for it could too, which nothing does, and
 this runner wouldn't hear it until it restarts). Ids it deleted are ignored
 from then on, as an answer on its way can still hold one. A Convex row
-heard while its own change was on its way is taken once that lands, if
-newer. Until some row has a time it stays on every task. Against an older
+heard while its own change was on its way is taken once that lands unless
+it's older, even at the rev of a refused write's answer (a scrub keeps the
+rev): the live query ends on the latest copy. Until some row has a time it stays on every task. Against an older
 backend it follows `sync:projectTasks`, the whole list, and moves over on
 its next 30-second check once the backend reaches 160.
 
