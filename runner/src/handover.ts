@@ -1273,7 +1273,7 @@ export function phoneCommands(runner: Runner, remote?: Pick<Peers, 'owns' | 'cal
     markSeen: (id) => at(id, 'threads.markSeen', { seq: Number.MAX_SAFE_INTEGER }, () => runner.markSeen(id, runner.get(id).lastSeq)),
     create: (p) => runner.createAfterModelProbe(p),
     // A thread a draining runner still has: its threads.carryOn, over the local link.
-    startFollowUp: (p) => at(p.threadId, 'threads.carryOn', { index: p.index, text: p.text }, () => runner.startFollowUp(p)) as Promise<{ thread: ThreadSummary }>,
+    startFollowUp: (p) => at(p.threadId, 'threads.carryOn', { index: p.index, text: p.text, ...(p.origin ? { origin: p.origin } : {}) }, () => runner.startFollowUp(p)) as Promise<{ thread: ThreadSummary }>,
     share: (id, p) => at(id, 'threads.share', { ...p }, () => runner.share(id, p)),
     interrupt: (id, opts) => at(id, 'threads.interrupt', opts?.byMike === false ? { byAgent: true } : {}, () => runner.interrupt(id, { byMike: opts?.byMike !== false })),
     pressButton: (id, buttonId) => at(id, 'buttons.press', { buttonId }, () => runner.pressButton(id, buttonId)),

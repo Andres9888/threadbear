@@ -1203,6 +1203,9 @@ test("the phone's commands reach a thread a draining runner still has", async ()
   // The main Mac's tool note keeps why it woke the thread (reviews, 13 Dec 2026).
   await host.send(busy.id, 'CI is red', [], { origin: 'runner', wakeReason: 'CI failed', ceiling: 'ask' });
   assert.deepEqual(sent.pop()![1], { threadId: busy.id, text: 'CI is red', origin: 'runner', wakeReason: 'CI failed', ceiling: 'ask' });
+  // A done-card follow-up started in a new thread from the phone (API 164).
+  await host.startFollowUp!({ threadId: busy.id, index: 1, text: 'Ship it', origin: 'phone' });
+  assert.deepEqual(sent.pop(), ['threads.carryOn', { threadId: busy.id, index: 1, text: 'Ship it', origin: 'phone' }]);
   // The primary's own threads are done here.
   await host.update({ threadId: idle.id, title: 'Renamed' });
   assert.equal(b.runner.get(idle.id).title, 'Renamed');
