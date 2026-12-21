@@ -562,9 +562,14 @@ fn note_pill(view: &NoteView, parts: &PillParts, paint: &Paint, settled: f32) ->
                 .transform(turn),
         )
         .child(
+            // A detail gives way first. With none the headline shortens
+            // itself, or a long one pushed the time and arrow off the pill.
             div()
                 .relative()
-                .flex_none()
+                .map(|d| match view.detail {
+                    Some(_) => d.flex_none(),
+                    None => d.min_w_0().truncate(),
+                })
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(if warning { tint } else { paint.label })
                 .child(view.headline.clone())
