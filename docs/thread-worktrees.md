@@ -474,7 +474,10 @@ Three hooks in the shared `.git/hooks` stop main moving by hand:
   an edited file, and ours are replaced whenever the bytes differ: no
   version number decides. That happens at setup (`worktree-setup.sh`, through
   `scripts/git-hooks/install.sh`) and after every landing and every sync
-  of main.
+  of main. Editing a hook in your worktree changes nothing until it lands,
+  a hook main doesn't have yet isn't installed, and there's no number to
+  raise when you change one. To try a change first, run the hook directly
+  or in a test.
 - Someone else's hook (even one that calls ours), a `core.hooksPath`, or a
   hooks folder or hook that is a link is left alone, and setup says so once.
 - `git config threadbear.pushMainByHand true` in a checkout turns all three
