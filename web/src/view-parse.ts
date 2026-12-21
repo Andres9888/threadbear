@@ -6,16 +6,14 @@
 // stand a fake in (`ViewParser`). What's done with an answer is
 // task-view-edit.ts (readParseReply, judgeReply), tested there.
 import type { ConvexReactClient } from 'convex/react';
-import { makeFunctionReference } from 'convex/server';
-import type { Id } from '../../convex/_generated/dataModel';
+import { api } from '../../convex/_generated/api';
 import { followCommand } from './review-backend';
 import { isOnline } from './view-logic';
 import { NO_ANSWER, readParseReply, type ParseReply } from './task-view-edit';
 
 // phone:parseView({ token, runnerId, text, current? }), which queues the
-// command and returns its id, as phone:slashCommands does. Once the backend
-// has it, this is `api.phone.parseView` from convex/_generated/api.
-const parseViewMutation = makeFunctionReference<'mutation', { token: string; runnerId: string; text: string; current?: Record<string, unknown> }, Id<'commands'>>('phone:parseView');
+// command and returns its id, as phone:slashCommands does.
+const parseViewMutation = api.phone.parseView;
 
 // How long the dialog waits for the Mac before saying so.
 const PARSE_WAIT_MS = 60_000;
