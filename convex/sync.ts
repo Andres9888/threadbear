@@ -5744,14 +5744,16 @@ export const scrubStoredBatch = mutation({
       changed.push(String(_id));
       if (!apply) continue;
       const next = { ...scrubbed };
-      // So a Mac watching only what changed (threadIndexSince) hears of it.
+      // So a Mac watching only what changed (threadIndexSince,
+      // projectTasksSince) hears of it.
       if (table === 'threadIndex' || table === 'schedules') next.updatedMs = Date.now();
+      if (table === 'projectTasks') next.changedMs = Date.now();
       await ctx.db.replace(_id as any, next as any);
       if (table === 'eventBodies' && row.runnerId) await countBodyBytes(ctx, row.runnerId, docBytes(next) - docBytes(doc));
       // A task's count of bytes (taskUsage) goes with what it holds now.
       if (table === 'projectTasks' && row.runnerId) {
-        const { runnerId: _r, ...before } = doc;
-        const { runnerId: _n, ...after } = next;
+        const { runnerId: _r, changedMs: _rc, ...before } = doc;
+        const { runnerId: _n, changedMs: _nc, ...after } = next;
         await countTasks(ctx, row.runnerId, 0, taskBytes(after) - taskBytes(before));
       }
       // The list's copy of a title, or it keeps showing the old one.
@@ -5795,7 +5797,11 @@ export async function takeBounded<T>(q: AsyncIterable<T>, rows: number, bytes: n
   return { page, all: true, bytes: read };
 }
 export type TaskUsage = { id: Id<'runnerStorage'> | null; rows: number; bytes: number; full: boolean };
-export const storedTask = ({ _id, _creationTime, runnerId: _r, ...task }: Doc<'projectTasks'>) => task;
+export const storedTask = ({ _id, _creationTime, runnerId: _r, changedMs: _c, ...task }: Doc<'projectTasks'>) => task;
+// A task as a row, stamped with when it was written (API 160), which is how
+// sync:projectTasksSince finds it: every write to projectTasks goes through
+// this, or the runner following its changes never hears of that one.
+export const taskRow = (runnerId: string, task: ReturnType<typeof storedTask>) => ({ runnerId, ...task, changedMs: Date.now() });
 
 // A runner's task counts, if they're kept (null if not yet).
 export async function keptTaskUsage(ctx: QueryCtx, runnerId: string): Promise<TaskUsage | null> {
@@ -5846,6 +5852,34 @@ export const projectTasks = query({
       TASK_READ_BYTES,
     );
     return page.map(storedTask);
+  },
+});
+
+// API 160: what sync:projectTasks gives, but only what changed. Without
+// `since`, every task, as projectTasks reads them; with it, the tasks
+// written at or after that time (`changedMs`), oldest first. `newest` is
+// the latest write time among those answered, for the runner to ask from
+// next (a little before it, as a write that started first can land
+// second); `more`, that the answer stopped at its bounds and there's more
+// from `newest` on. A live query of this re-runs only for the tasks in its
+// range, rather than reading the whole list again on every change, which
+// read about 350 KB a change on Mike's runner (Dec 2026). Tasks are deleted
+// only by their own runner (deleteProjectTasks), which knows; one that
+// starts asks without `since` and so hears of anything else.
+export const projectTasksSince = query({
+  args: { key: v.string(), runnerId: v.string(), since: v.optional(v.number()) },
+  returns: v.object({ tasks: v.array(projectTask), newest: v.optional(v.number()), more: v.optional(v.boolean()) }),
+  handler: async (ctx, { key, runnerId, since }) => {
+    const caller = await runnerAuth(ctx, key, 'projectTasksSince');
+    await actAs(ctx, caller, runnerId);
+    const rows =
+      since === undefined
+        ? ctx.db.query('projectTasks').withIndex('by_runner_id', (q) => q.eq('runnerId', runnerId))
+        : ctx.db.query('projectTasks').withIndex('by_runner_changed', (q) => q.eq('runnerId', runnerId).gte('changedMs', since));
+    const { page, all } = await takeBounded(rows, MAX_TASKS_PER_RUNNER, TASK_READ_BYTES);
+    let newest: number | undefined;
+    for (const t of page) if (t.changedMs !== undefined && (newest === undefined || t.changedMs > newest)) newest = t.changedMs;
+    return { tasks: page.map(storedTask), ...(newest !== undefined ? { newest } : {}), ...(since !== undefined && !all ? { more: true } : {}) };
   },
 });
 
@@ -5981,14 +6015,14 @@ export const putProjectTasks = mutation({
         const next = { ...task, rev: stored.rev + 1 };
         const grew = taskBytes(next) - taskBytes(stored);
         if (!fits(0, grew) || (activity && !(await appendTaskActivity(ctx, runnerId, activity, caller.owner)))) { out.push({ id: task.id, full: true }); continue; }
-        await ctx.db.replace('projectTasks', row._id, { runnerId, ...next });
+        await ctx.db.replace('projectTasks', row._id, taskRow(runnerId, next));
         bytes += grew;
         out.push({ id: task.id, rev: next.rev });
       } else {
         const next = { ...task, rev: 1 };
         const size = taskBytes(next);
         if (!fits(1, size) || (activity && !(await appendTaskActivity(ctx, runnerId, activity, caller.owner)))) { out.push({ id: task.id, full: true }); continue; }
-        await ctx.db.insert('projectTasks', { runnerId, ...next });
+        await ctx.db.insert('projectTasks', taskRow(runnerId, next));
         rows++;
         bytes += size;
         out.push({ id: task.id, rev: 1 });

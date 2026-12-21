@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { tmpDir } from '../helpers/tmp.ts';
-import { ProjectTaskStore, answerParseView, drainTaskMethods, taskMethods, type ProjectTask, type TasksSource } from '../../src/project-tasks-store.ts';
+import { ProjectTaskStore, SINCE_OVERLAP_MS, answerParseView, drainTaskMethods, taskMethods, type ProjectTask, type TasksSource } from '../../src/project-tasks-store.ts';
 import { taskRouter } from '../../src/handover.ts';
 import { ErrorCode, RpcError } from '../../src/protocol.ts';
 import { taskLines } from '../../src/threadbear-mcp.ts';
@@ -18,14 +18,38 @@ import { buildViewSystem, listViewLists, parseView, readCurrentView, readViewAns
 
 type Put = { tasks: { task: ProjectTask; baseRev?: number }[]; adopt?: boolean };
 
-// A stand-in for Convex's projectTasks table, with putProjectTasks' rev rule.
-function fakeConvex(opts: { apiVersion?: number } = {}) {
+// A stand-in for Convex's projectTasks table, with putProjectTasks' rev rule
+// and, from API 160, each row's write time for sync:projectTasksSince.
+function fakeConvex(opts: { apiVersion?: number; page?: number } = {}) {
   const rows = new Map<string, ProjectTask>();
-  const listeners: ((v: unknown) => void)[] = [];
+  const changed = new Map<string, number>();
+  let now = 1_000_000;
+  // Twice the runner's overlap apart unless said, so it holds one write.
+  const stamp = (id: string, at?: number) => changed.set(id, at ?? (now += 2 * SINCE_OVERLAP_MS));
+  type Listener = { fn: string; args: Record<string, unknown>; onUpdate: (v: unknown) => void; onError: (e: Error) => void };
+  const listeners: Listener[] = [];
+  // Every subscription made, live or not, for answers and errors arriving late.
+  const every: Listener[] = [];
   const calls: Put[] = [];
   const deletes: string[][] = [];
+  // What the runner asked from (`since`), and how many tasks each answer held.
+  const asked: (number | undefined)[] = [];
+  const answered: number[] = [];
+  const subscribed: string[] = [];
   let failing = false;
-  const notify = () => listeners.forEach((l) => l([...rows.values()]));
+  const answer = (l: Listener) => {
+    if (l.fn !== 'sync:projectTasksSince') return [...rows.values()];
+    const since = l.args.since as number | undefined;
+    const time = (id: string) => changed.get(id) ?? -Infinity;
+    const all = [...rows.values()].filter((t) => since === undefined || time(t.id) >= since).sort((a, b) => time(a.id) - time(b.id));
+    // Bounded as takeBounded bounds it; a whole read never says more.
+    const more = since !== undefined && opts.page !== undefined && all.length > opts.page;
+    const tasks = more ? all.slice(0, opts.page) : all;
+    const times = tasks.map((t) => changed.get(t.id)).filter((x): x is number => x !== undefined);
+    answered.push(tasks.length);
+    return { tasks, ...(times.length ? { newest: Math.max(...times) } : {}), ...(more ? { more: true } : {}) };
+  };
+  const notify = () => [...listeners].forEach((l) => l.onUpdate(answer(l)));
   const source: TasksSource = {
     key: 'k',
     runnerId: 'r',
@@ -35,7 +59,7 @@ function fakeConvex(opts: { apiVersion?: number } = {}) {
         if (failing) throw new Error('offline');
         const ids = (args as unknown as { ids: string[] }).ids;
         deletes.push(ids);
-        for (const id of ids) rows.delete(id);
+        for (const id of ids) (rows.delete(id), changed.delete(id));
         queueMicrotask(notify);
         return ids;
       }
@@ -50,19 +74,32 @@ function fakeConvex(opts: { apiVersion?: number } = {}) {
         else {
           const rev = have ? have.rev + 1 : 1;
           rows.set(task.id, { ...task, rev });
+          stamp(task.id);
           out.push({ id: task.id, rev });
         }
       }
       queueMicrotask(notify);
       return out;
     },
-    subscribe: (_fn, _args, onUpdate) => {
-      listeners.push(onUpdate);
-      queueMicrotask(() => onUpdate([...rows.values()]));
-      return () => listeners.splice(listeners.indexOf(onUpdate), 1);
+    subscribe: (fn, args, onUpdate, onError) => {
+      const l: Listener = { fn, args, onUpdate, onError };
+      listeners.push(l);
+      every.push(l);
+      subscribed.push(fn);
+      if (fn === 'sync:projectTasksSince') asked.push(args.since as number | undefined);
+      queueMicrotask(() => listeners.includes(l) && onUpdate(answer(l)));
+      return () => {
+        const i = listeners.indexOf(l);
+        if (i >= 0) listeners.splice(i, 1);
+      };
     },
   };
-  return { rows, calls, deletes, source, notify, fail: (f: boolean) => (failing = f) };
+  // A write made elsewhere (the phone), at Convex's time `at` if given.
+  const write = (task: ProjectTask, at?: number) => {
+    rows.set(task.id, task);
+    stamp(task.id, at);
+  };
+  return { rows, changed, calls, deletes, source, notify, write, answer, asked, answered, subscribed, listeners, every, fail: (f: boolean) => (failing = f) };
 }
 
 function make(opts: { source?: () => TasksSource | undefined; home?: string; on?: boolean; workspace?: boolean } = {}) {
@@ -183,6 +220,321 @@ test('local tasks go up to Convex once, then changes follow it both ways', async
   cx.notify();
   await settle();
   assert.equal(store.get(early.id)?.state, 'done');
+  store.stop();
+});
+
+test('on a backend of 160 the runner reads every task once, then only the ones that changed', async () => {
+  const cx = fakeConvex({ apiVersion: 160 });
+  const { store } = make({ source: () => cx.source });
+  store.start();
+  await settle();
+  const made = ['One', 'Two', 'Three', 'Four', 'Five', 'Six'].map((title) => store.create({ projectId: 'p1', title, by: 'agent' }));
+  const [a, b] = made;
+  const c = made.at(-1);
+  await settle();
+  await store.flush();
+  await settle();
+  assert.equal(cx.asked[0], undefined, 'every task first');
+  assert.ok(!cx.subscribed.includes('sync:projectTasks'));
+  // Asked from a little before the newest write it heard.
+  assert.equal(cx.asked.at(-1), cx.changed.get(c!.id)! - SINCE_OVERLAP_MS);
+  // The phone ticks one off: heard, and the rest stay.
+  const answersBefore = cx.answered.length;
+  cx.write({ ...cx.rows.get(b!.id)!, state: 'done', closedAt: new Date().toISOString(), rev: cx.rows.get(b!.id)!.rev + 1 });
+  cx.notify();
+  await settle();
+  assert.equal(store.get(b!.id)?.state, 'done');
+  assert.deepEqual(store.list({ projectId: 'p1' }).map((t) => t.id).sort(), made.map((t) => t.id).sort());
+  assert.equal(cx.asked.at(-1), cx.changed.get(b!.id)! - SINCE_OVERLAP_MS);
+  // Every answer since held that task and at most the newest one already
+  // heard (inside the overlap), not the whole list of six.
+  assert.ok(cx.answered.slice(answersBefore).every((n) => n <= 2), String(cx.answered.slice(answersBefore)));
+  // One deleted here isn't brought back by a later answer.
+  store.remove(a!.id);
+  await settle();
+  cx.write({ ...cx.rows.get(c!.id)!, title: 'Three, renamed', rev: cx.rows.get(c!.id)!.rev + 1 });
+  cx.notify();
+  await settle();
+  assert.equal(store.get(a!.id), undefined);
+  assert.equal(store.get(c!.id)?.title, 'Three, renamed');
+  assert.equal(cx.listeners.length, 1, 'one live query at a time');
+  store.stop();
+  assert.equal(cx.listeners.length, 0);
+});
+
+test('a write that started before one the runner heard, and landed after it, is still heard', async () => {
+  const cx = fakeConvex({ apiVersion: 160 });
+  const { store } = make({ source: () => cx.source });
+  store.start();
+  const a = store.create({ projectId: 'p1', title: 'One', by: 'agent' });
+  const b = store.create({ projectId: 'p1', title: 'Two', by: 'agent' });
+  await settle();
+  await store.flush();
+  await settle();
+  cx.write({ ...cx.rows.get(b.id)!, title: 'Two, later', rev: cx.rows.get(b.id)!.rev + 1 });
+  cx.notify();
+  await settle();
+  // Its time is five seconds before the newest heard.
+  cx.write({ ...cx.rows.get(a.id)!, title: 'One, landed late', rev: cx.rows.get(a.id)!.rev + 1 }, cx.changed.get(b.id)! - 5_000);
+  cx.notify();
+  await settle();
+  assert.equal(store.get(a.id)?.title, 'One, landed late');
+  assert.equal(store.get(b.id)?.title, 'Two, later');
+  store.stop();
+});
+
+test('until a task in Convex has a write time (rows from before 160), the runner keeps reading the whole list', async () => {
+  const offline = make();
+  const old = offline.store.create({ projectId: 'p1', title: 'From before', by: 'agent' });
+  const cx = fakeConvex({ apiVersion: 160 });
+  cx.rows.set(old.id, old);
+  const { store } = make({ source: () => cx.source });
+  store.start();
+  await settle();
+  assert.equal(store.get(old.id)?.title, 'From before');
+  assert.deepEqual(cx.asked, [undefined]);
+  // The first write anywhere gives it a time to go on from.
+  cx.write({ ...old, title: 'Written since', rev: old.rev + 1 });
+  cx.notify();
+  await settle();
+  assert.equal(store.get(old.id)?.title, 'Written since');
+  assert.equal(cx.asked.at(-1), cx.changed.get(old.id)! - SINCE_OVERLAP_MS);
+  store.stop();
+});
+
+test('against a backend before 160 the runner follows the whole list, as before', async () => {
+  const cx = fakeConvex({ apiVersion: 159 });
+  const { store } = make({ source: () => cx.source });
+  store.start();
+  const t = store.create({ projectId: 'p1', title: 'One', by: 'agent' });
+  await settle();
+  await store.flush();
+  cx.write({ ...cx.rows.get(t.id)!, state: 'done', rev: cx.rows.get(t.id)!.rev + 1 });
+  cx.notify();
+  await settle();
+  assert.equal(store.get(t.id)?.state, 'done');
+  assert.deepEqual([...new Set(cx.subscribed)], ['sync:projectTasks']);
+  store.stop();
+});
+
+// Following what changed, with a store that has made `n` tasks and heard them back.
+async function following(cx: ReturnType<typeof fakeConvex>, n = 2, opts: { source?: TasksSource } = {}) {
+  const made = make({ source: () => opts.source ?? cx.source });
+  made.store.start();
+  const tasks = Array.from({ length: n }, (_, i) => made.store.create({ projectId: 'p1', title: `Task ${i + 1}`, by: 'agent' }));
+  await settle();
+  await made.store.flush();
+  await settle();
+  return { ...made, tasks };
+}
+const bumped = (cx: ReturnType<typeof fakeConvex>, id: string, change: Partial<ProjectTask>) => ({ ...cx.rows.get(id)!, ...change, rev: cx.rows.get(id)!.rev + 1 });
+
+test("a task deleted here isn't brought back by an answer that was on its way before Convex deleted it", async () => {
+  const cx = fakeConvex({ apiVersion: 160 });
+  const { store, tasks: [a, b] } = await following(cx);
+  // What the live query held just before the delete, arriving after it.
+  const stale = cx.answer(cx.listeners.at(-1)!);
+  store.remove(a!.id);
+  await settle();
+  assert.deepEqual(cx.deletes, [[a!.id]]);
+  cx.listeners.at(-1)!.onUpdate({ ...(stale as object), tasks: [cx.rows.get(b!.id) ?? b, { ...a!, rev: 9 }] });
+  await settle();
+  assert.equal(store.get(a!.id), undefined);
+  cx.write(bumped(cx, b!.id, { title: 'Two, renamed' }));
+  cx.notify();
+  await settle();
+  assert.equal(store.get(a!.id), undefined, 'and later answers, which never mention it, leave it gone');
+  assert.equal(store.get(b!.id)?.title, 'Two, renamed');
+  store.stop();
+});
+
+test("the phone's change heard while this runner's own change was on its way is taken once that lands, after the follow moved past it", async () => {
+  const cx = fakeConvex({ apiVersion: 160 });
+  // Once armed, the next write lands in Convex but its answer waits.
+  let armed = false;
+  let hold: (() => void) | undefined;
+  const slow: TasksSource = {
+    ...cx.source,
+    post: async (kind, fn, args) => {
+      const out = await cx.source.post(kind, fn, args);
+      if (armed && fn === 'sync:putProjectTasks') {
+        armed = false;
+        await new Promise<void>((r) => (hold = r));
+      }
+      return out;
+    },
+  };
+  const { store, tasks: [a, b] } = await following(cx, 2, { source: slow });
+  armed = true;
+  const flushed = (store.update(a!.id, { title: 'Mine' }), store.flush());
+  await settle();
+  assert.equal(cx.rows.get(a!.id)?.title, 'Mine', 'in Convex, its answer not back yet');
+  // The phone ticks it off; then a later write moves the follow past both.
+  cx.write(bumped(cx, a!.id, { state: 'done' }));
+  cx.notify();
+  await settle();
+  cx.write(bumped(cx, b!.id, { title: 'Later' }));
+  cx.notify();
+  await settle();
+  assert.ok(cx.asked.at(-1)! > cx.changed.get(a!.id)!, 'the follow has moved past it');
+  hold!();
+  await flushed;
+  await settle();
+  assert.equal(store.get(a!.id)?.state, 'done');
+  assert.equal(store.get(a!.id)?.title, 'Mine');
+  assert.equal(store.get(a!.id)?.rev, cx.rows.get(a!.id)?.rev);
+  store.stop();
+});
+
+// A source whose next write, once armed, lands in Convex but answers only when let go.
+function slowWrites(cx: ReturnType<typeof fakeConvex>, fnName = 'sync:putProjectTasks') {
+  const ctl = { armed: false, release: undefined as (() => void) | undefined };
+  const source: TasksSource = {
+    ...cx.source,
+    post: async (kind, fn, args) => {
+      const out = await cx.source.post(kind, fn, args);
+      if (ctl.armed && fn === fnName) {
+        ctl.armed = false;
+        await new Promise<void>((r) => (ctl.release = r));
+      }
+      return out;
+    },
+  };
+  return { ctl, source };
+}
+
+test("Convex's copy of a change that landed, heard while it was on its way, is taken even at the same rev (its secrets scrubbed)", async () => {
+  const cx = fakeConvex({ apiVersion: 160 });
+  const { ctl, source } = slowWrites(cx);
+  const { store, tasks: [a] } = await following(cx, 1, { source });
+  ctl.armed = true;
+  const flushed = (store.update(a!.id, { details: 'key hunter2' }), store.flush());
+  await settle();
+  // Convex keeps it scrubbed, at the rev the write gave it.
+  cx.write({ ...cx.rows.get(a!.id)!, details: 'key [redacted]' });
+  cx.notify();
+  await settle();
+  ctl.release!();
+  await flushed;
+  await settle();
+  assert.equal(store.get(a!.id)?.details, 'key [redacted]');
+  store.stop();
+});
+
+test('a task deleted while its write is on its way stays deleted, here and in Convex, and later writes still go', async () => {
+  const cx = fakeConvex({ apiVersion: 160 });
+  const { ctl, source } = slowWrites(cx);
+  const { store } = await following(cx, 1, { source });
+  ctl.armed = true;
+  const b = store.create({ projectId: 'p1', title: 'Short-lived', by: 'agent' });
+  const flushed = store.flush();
+  await settle();
+  assert.ok(cx.rows.has(b.id), 'in Convex, its answer not back yet');
+  store.remove(b.id);
+  await settle();
+  ctl.release!();
+  await flushed;
+  await settle();
+  await settle();
+  assert.equal(cx.rows.has(b.id), false, 'deleted in Convex after the write landed');
+  assert.equal(store.get(b.id), undefined);
+  const c = store.create({ projectId: 'p1', title: 'After', by: 'agent' });
+  await store.flush();
+  await settle();
+  assert.equal(cx.rows.get(c.id)?.title, 'After', 'writes still go');
+  store.stop();
+});
+
+test('a task deleted while the first upload is on its way is deleted in Convex too, not brought back', async () => {
+  const home = tmpDir();
+  const offline = make({ home });
+  const t = offline.store.create({ projectId: 'p1', title: 'Made offline', by: 'agent' });
+  const cx = fakeConvex({ apiVersion: 160 });
+  let release: (() => void) | undefined;
+  const slow: TasksSource = {
+    ...cx.source,
+    post: async (kind, fn, args) => {
+      const out = await cx.source.post(kind, fn, args);
+      if ((args as unknown as Put).adopt === true && !release) await new Promise<void>((r) => (release = r));
+      return out;
+    },
+  };
+  const { store } = make({ home, source: () => slow });
+  store.start();
+  await settle();
+  assert.ok(cx.rows.has(t.id), 'uploading');
+  store.remove(t.id);
+  release!();
+  await settle();
+  await settle();
+  assert.equal(cx.rows.has(t.id), false);
+  assert.equal(store.get(t.id), undefined);
+  store.stop();
+});
+
+test('more changed than one answer holds: every task again, and twice in a row the whole list from then on', async () => {
+  const cx = fakeConvex({ apiVersion: 160, page: 2 });
+  const { store, clock } = await following(cx, 1);
+  const burst = (n: number) => {
+    for (let i = 0; i < n; i++) {
+      const t = { ...[...cx.rows.values()][0]!, id: `t_burst${String(cx.rows.size).padStart(4, '0')}`, title: `Burst ${cx.rows.size}`, rev: 1 };
+      cx.write(t);
+    }
+    cx.notify();
+  };
+  burst(3);
+  await settle();
+  assert.equal(store.list({ projectId: 'p1' }).length, 4, 'all heard, through a whole read');
+  const sinceWhole = cx.asked.lastIndexOf(undefined);
+  assert.ok(sinceWhole > 0, 'a whole read after the answer that said more');
+  assert.notEqual(cx.asked.at(-1), undefined, 'then on from what that read heard');
+  // Long after, once more: the same again.
+  clock.advance(10 * SINCE_OVERLAP_MS);
+  burst(3);
+  await settle();
+  assert.notEqual(cx.asked.at(-1), undefined);
+  // And straight away again: the whole list from now on.
+  burst(3);
+  await settle();
+  assert.equal(cx.asked.at(-1), undefined);
+  const asks = cx.asked.length;
+  cx.write(bumped(cx, 't_burst0001', { title: 'Seen on the whole list' }));
+  cx.notify();
+  await settle();
+  assert.equal(store.get('t_burst0001')?.title, 'Seen on the whole list');
+  assert.equal(cx.asked.length, asks, 'no more asks');
+  assert.equal(store.list({ projectId: 'p1' }).length, 10);
+  store.stop();
+});
+
+test("an answer or error from a query that's been replaced is ignored", async () => {
+  const cx = fakeConvex({ apiVersion: 160 });
+  const { store, tasks: [a] } = await following(cx);
+  const old = cx.every[0]!;
+  assert.ok(!cx.listeners.includes(old), 'the first, whole read, is replaced');
+  old.onError(new Error('late'));
+  old.onUpdate({ tasks: [] });
+  await settle();
+  assert.equal(cx.listeners.length, 1, 'still following');
+  cx.write(bumped(cx, a!.id, { title: 'Still heard' }));
+  cx.notify();
+  await settle();
+  assert.equal(store.get(a!.id)?.title, 'Still heard');
+  store.stop();
+});
+
+test('a backend updated to 160 while the runner follows the whole list moves it over on the next tick', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const cx = fakeConvex({ apiVersion: 159 });
+  const { store } = make({ source: () => cx.source });
+  store.start();
+  await settle();
+  assert.deepEqual(cx.subscribed, ['sync:projectTasks']);
+  cx.source.apiVersion = 160;
+  t.mock.timers.tick(30_000);
+  await settle();
+  assert.equal(cx.subscribed.at(-1), 'sync:projectTasksSince');
+  assert.equal(cx.listeners.length, 1, 'the whole-list query dropped');
   store.stop();
 });
 

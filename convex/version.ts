@@ -785,4 +785,12 @@
 //    it, and phone:runners passes it on; phone:parseView refuses a runner
 //    without it (badArgs), so nothing waits on a runner from before. A
 //    runner sends the flag only to 159 or later, whose validator takes it.
-export const API_VERSION = 159;
+// 160: sync:projectTasksSince { key, runnerId, since? } answers { tasks,
+//    newest?, more? }: without `since` every task, as sync:projectTasks;
+//    with it only those written at or after `since`, oldest first. Each
+//    projectTasks row keeps Convex's time of its last write (`changedMs`,
+//    never sent out). A runner follows it from 60 s before `newest`,
+//    so a change re-reads only what changed rather than the whole list
+//    (docs/protocol/projects.md, "Tasks"). A runner asks only a backend of
+//    160 or later and keeps sync:projectTasks for older ones.
+export const API_VERSION = 160;

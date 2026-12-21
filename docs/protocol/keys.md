@@ -492,6 +492,7 @@ anyone's); "any runner" is any good key. Anything not sorted is owner only.
 | `setUserPrefs` | owner only | only the main Mac (and paired phones) changes Mike's cross-device preferences |
 | `taskActivity` | its own | read the latest 200 changes for a task or thread, then pass before for older changes |
 | `projectTasks` | its own | its own projects' tasks and open questions |
+| `projectTasksSince` | its own | the same, only those changed since a time (API 160) |
 | `putProjectTasks` | its own | writes its own projects' tasks, one rev at a time; a runner key's capped (Caps, above), a task past them answered `full` |
 | `deleteProjectTasks` | its own | deletes its own tasks for good, with their activity (API 146) |
 | `otherRunnersThreads` | owner only | other runners' sidebars |

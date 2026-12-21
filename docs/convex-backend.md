@@ -864,6 +864,16 @@ Backend changes (these deploy prod when they land on main; Mike said yes to
    once per runner by `sync:linkProjects`, a page at a time, which a
    heartbeat starts (`viewCounts.projectsLinked`). The "22 threads" on a
    project is still the runner's own count, sent on its project row.
+6. Done (API 160, 21 Dec 2026): project tasks follow the same pattern.
+   The runner's live query on `sync:projectTasks` read the whole list again
+   on every task change, about 350 KB a change and 40 to 60 MB a day on
+   Mike's runner. It now reads every task once per start, then follows
+   `sync:projectTasksSince` on an index of `changedMs` (Convex's time of
+   each row's last write), from 60 seconds before the newest write it has
+   heard. No tombstones: only a runner deletes its own tasks. Convex's
+   commit timestamps (`ctx.db.vars.commitTs`, in convex 1.49) would take
+   the overlap out of this, threadIndexSince and schedulesSince alike; not
+   used yet, as the value is an int64 the size counts' JSON can't hold.
 
 ### The restart cost (5 Nov 2026, API 37)
 

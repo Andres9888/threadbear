@@ -285,6 +285,7 @@ export const ACCESS: Record<string, Access> = {
   setUserPrefs: 'owner',
   // Project tasks (API 122): each runner its own projects' tasks.
   projectTasks: 'own',
+  projectTasksSince: 'own', // API 160: only what changed
   taskActivity: 'own',
   putProjectTasks: 'own',
   deleteProjectTasks: 'own',

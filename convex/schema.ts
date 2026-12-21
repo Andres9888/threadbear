@@ -1762,10 +1762,13 @@ export const appSchema = defineSchema({
     .index('by_runner_thread', ['runnerId', 'threadId']),
   // Each project's tasks and open questions (API 122), keyed like
   // projects by (runnerId, id). docs/protocol/projects.md, "Tasks".
-  projectTasks: defineTable({ runnerId: v.string(), ...projectTaskFields })
+  // `changedMs` (API 160): Convex's time at each write, so the runner
+  // follows only what changed (sync:projectTasksSince). Never sent out.
+  projectTasks: defineTable({ runnerId: v.string(), changedMs: v.optional(v.number()), ...projectTaskFields })
     .index('by_runner_closedAt', ['runnerId', 'closedAt'])
     .index('by_runner_id', ['runnerId', 'id'])
-    .index('by_runner_project_closedAt', ['runnerId', 'projectId', 'closedAt']),
+    .index('by_runner_project_closedAt', ['runnerId', 'projectId', 'closedAt'])
+    .index('by_runner_changed', ['runnerId', 'changedMs']),
 
   // One row: cross-device user preferences synced across Mac, iPhone and
   // Android (API 118): recent slash commands, last-used new-thread picker

@@ -318,6 +318,24 @@ read the same ones; the runner follows the table and keeps a copy in
 `tasks.json` in the data dir, which is the store itself with sync off or a
 backend before 122. The app only talks to its runner.
 
+From API 160 the runner follows only what changed: `sync:projectTasksSince
+{ key, runnerId, since? }` answers `{ tasks, newest?, more? }`, every task
+without `since`, else those written at or after it, oldest first. Every
+write stamps the row with Convex's time (`changedMs`, never sent out), and
+the runner asks again from 60 seconds before `newest` (a write's time is
+when it started, so one that started first can land second), so a change
+re-reads a row or two, not the whole list. `more` (more changed than one
+answer holds) sends it back to every task; twice in a row and it stays on
+every task until it restarts. It reads every task when it starts, which is
+how anything gone from Convex goes from its copy: only the runner deletes
+its tasks (the main key acting for it could too, which nothing does, and
+this runner wouldn't hear it until it restarts). Ids it deleted are ignored
+from then on, as an answer on its way can still hold one. A Convex row
+heard while its own change was on its way is taken once that lands, if
+newer. Until some row has a time it stays on every task. Against an older
+backend it follows `sync:projectTasks`, the whole list, and moves over on
+its next 30-second check once the backend reaches 160.
+
 An explicit task reference in a desktop message is ordinary Markdown text,
 `[#41 Short title](task:t_1234567890)`. The ID after `task:` is the task
 tool's full ID. Numbers alone can repeat across projects. Readers without

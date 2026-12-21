@@ -229,7 +229,8 @@ const SPEND_LIMIT_API_VERSION = 139;
 // API 158: userPrefs carries the Mac's saved task views (TASK_VIEWS_API_VERSION).
 // API 159: the website's `parseView` command, and the heartbeat's `parseView`
 // saying this runner answers it (PARSE_VIEW_API_VERSION).
-export const BACKEND_API_VERSION = 159;
+// API 160: sync:projectTasksSince, only the tasks that changed (TASK_SINCE_API_VERSION).
+export const BACKEND_API_VERSION = 160;
 // From this one the backend takes the archive's text files (archive:textUploadUrl,
 // the /archive/upload route, archive:addText; archive-upload.ts). Older, nothing uploads.
 const ARCHIVE_TEXT_API_VERSION = 151;
@@ -250,6 +251,9 @@ const TASK_BADGE_API_VERSION = 148;
 export const NOTE_CARD_API_VERSION = 149;
 export const TASK_WORKSPACE_API_VERSION = 141;
 export const TASK_DELETE_API_VERSION = 146;
+// From this one the runner follows only the tasks that changed
+// (sync:projectTasksSince, project-tasks-store.ts connect) rather than the whole list.
+export const TASK_SINCE_API_VERSION = 160;
 export const ARTIFACT_LIST_API_VERSION = 137;
 const HELD_CREATE_API_VERSION = 135;
 // API 131: optional Linear-style metadata (`list`, `priority`, `kind`, `links`) on projectTasks.

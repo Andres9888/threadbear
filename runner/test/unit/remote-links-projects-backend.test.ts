@@ -7,7 +7,7 @@
 // - Daybreak 141: a project is (runnerId, projectId). A runner that gives its
 //   own thread another runner's project id doesn't put that thread in the
 //   other runner's project.
-import { test } from 'node:test';
+import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { call, load, memoryBackend, THREAD_BASICS } from '../helpers/convex-memory.ts';
 import { createActivity } from '../../src/task-activity.ts';
@@ -251,6 +251,59 @@ test('the website adds a task to a project: numbered after the rest, as Mike\'s,
   await assert.rejects(call(s.ctx, phone.createTask, { token: s.token, runnerId: LAPTOP, projectId: 'p1', title: 'x', parentId: 't_missing01' }), /parent task is gone/);
 });
 
+test('sync:projectTasksSince gives every task, then only those written since, whoever wrote them (API 160)', async (t) => {
+  const s = await setup();
+  t.after(() => mock.timers.reset());
+  mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+  await s.ctx.db.insert('projects', { runnerId: LAPTOP, ...project('p1', 'One') });
+  const beat = { runnerId: LAPTOP, name: 'Laptop', version: '1', startedAt: new Date().toISOString(), draining: false, threadCount: 0 };
+  await call(s.ctx, sync.heartbeat, { key: OWNER, runner: { ...beat, taskWorkspace: true } });
+  const task = (id: string, number: number) => ({ id, number, projectId: 'p1', type: 'task', title: `Task ${number}`, state: 'todo', threadIds: [], order: number, by: 'agent', rev: 1, createdAt: 'c', updatedAt: 'u' });
+  // A row from before 160 has no write time: it's in the whole list only.
+  await s.ctx.db.insert('projectTasks', { runnerId: LAPTOP, ...task('t_aaaaold1', 9) });
+  await call(s.ctx, sync.putProjectTasks, { key: OWNER, runnerId: LAPTOP, tasks: [{ task: task('t_aaaaaa1', 1) }, { task: task('t_aaaaaa2', 2) }] });
+  type Answer = { tasks: Record<string, unknown>[]; newest?: number; more?: boolean };
+  const since = async (at?: number) => (await call(s.ctx, sync.projectTasksSince, { key: OWNER, runnerId: LAPTOP, ...(at !== undefined ? { since: at } : {}) })) as Answer;
+  const ids = (a: Answer) => a.tasks.map((x) => x.id).sort();
+
+  const all = await since();
+  assert.deepEqual(ids(all), ['t_aaaaaa1', 't_aaaaaa2', 't_aaaaold1']);
+  assert.equal(all.newest, 1_000_000);
+  assert.equal(all.more, undefined);
+  assert.ok(all.tasks.every((x) => !('changedMs' in x)), 'the write time stays in Convex');
+  assert.deepEqual((await since(1_000_001)).tasks, [], 'nothing written since');
+
+  // The phone ticks one off, a minute later: only that one is new.
+  mock.timers.tick(60_000);
+  assert.deepEqual(await call(s.ctx, phone.setTaskState, { token: s.token, runnerId: LAPTOP, taskId: 't_aaaaaa1', rev: 1, state: 'done' }), { rev: 2 });
+  const ticked = await since(1_000_001);
+  assert.deepEqual(ids(ticked), ['t_aaaaaa1']);
+  assert.equal(ticked.tasks[0]!.state, 'done');
+  assert.equal(ticked.newest, 1_060_000);
+
+  // The phone edits one and adds one; the runner writes one: each is heard,
+  // oldest first, and what came before isn't read again.
+  mock.timers.tick(60_000);
+  assert.deepEqual(await call(s.ctx, phone.updateTask, { token: s.token, runnerId: LAPTOP, taskId: 't_aaaaaa2', rev: 1, patch: { priority: 'high' } }), { rev: 2 });
+  mock.timers.tick(60_000);
+  const made = (await call(s.ctx, phone.createTask, { token: s.token, runnerId: LAPTOP, projectId: 'p1', title: 'From the phone' })) as { id: string };
+  mock.timers.tick(60_000);
+  await call(s.ctx, sync.putProjectTasks, { key: OWNER, runnerId: LAPTOP, tasks: [{ task: { ...task('t_aaaaold1', 9), title: 'Renamed' }, baseRev: 1 }] });
+  const later = await since(1_060_001);
+  assert.deepEqual(later.tasks.map((x) => x.id), ['t_aaaaaa2', made.id, 't_aaaaold1']);
+  assert.equal(later.newest, 1_240_000);
+  // The byte counts (taskUsage) never count the write time.
+  const stored = s.rows('projectTasks').filter((r) => r.runnerId === LAPTOP);
+  assert.ok(stored.every((r) => typeof r.changedMs === 'number'), 'every write stamps its row');
+
+  // Another runner's key reads only its own.
+  await assert.rejects(call(s.ctx, sync.projectTasksSince, { key: MINI_KEY, runnerId: LAPTOP }), /act as runner/);
+  // An older runner's whole list still comes, without the write time.
+  const old = (await call(s.ctx, sync.projectTasks, { key: OWNER, runnerId: LAPTOP })) as Record<string, unknown>[];
+  assert.equal(old.length, 4);
+  assert.ok(old.every((x) => !('changedMs' in x)));
+});
+
 test('phone:projectTasks returns open and recently closed tasks even after 500+ older closed tasks', async () => {
   const s = await setup();
   const old = new Date(Date.now() - 40 * 24 * 3600_000).toISOString();
@@ -456,7 +509,7 @@ test("phone:updateTask sets and clears a task's fields as the runner would, from
   const task = (id: string, extra: Record<string, unknown> = {}) => ({ id, number: 1, projectId: 'p1', projectIds: ['p1'], tags: [], list: 'Backlog', type: 'task', title: 'Plan the trip', state: 'todo', threadIds: [], order: 1, by: 'you', rev: 1, createdAt: at, updatedAt: at, ...extra });
   await call(s.ctx, sync.putProjectTasks, { key: OWNER, runnerId: LAPTOP, tasks: [{ task: task('t_plan000001') }, { task: task('t_other00001', { number: 2 }) }] });
   await call(s.ctx, phone.countTasksOf, { runnerId: LAPTOP });
-  const rowOf = (id: string) => { const { _id, _creationTime, runnerId: _r, ...t } = s.rows('projectTasks').find((r) => r.id === id)!; return t as Record<string, unknown> & { rev: number; state: string; closedAt?: string; updatedAt: string; projectIds?: string[]; autoFill?: string[] }; };
+  const rowOf = (id: string) => { const { _id, _creationTime, runnerId: _r, changedMs: _c, ...t } = s.rows('projectTasks').find((r) => r.id === id)!; return t as Record<string, unknown> & { rev: number; state: string; closedAt?: string; updatedAt: string; projectIds?: string[]; autoFill?: string[] }; };
   const update = (taskId: string, rev: number, patch: Record<string, unknown>) => call(s.ctx, phone.updateTask, { ...auth, taskId, rev, patch });
   const history = async (taskId: string) => ((await call(s.ctx, phone.taskActivity, { ...auth, taskId })).items as { kind: string; body: string; by: string }[]).map((i) => i.body);
   const written = () => JSON.stringify([s.rows('projectTasks'), s.rows('taskActivity'), s.rows('runnerStorage')]);
@@ -552,7 +605,7 @@ test("phone:updateTask sets and clears a task's fields as the runner would, from
   assert.equal((await history('t_plan000001')).at(-1), 'To do → Dropped · priority none → low');
 
   // Its runner's kept counts follow every row that grew or shrank.
-  const stored = s.rows('projectTasks').filter((r) => r.runnerId === LAPTOP).map(({ _id, _creationTime, runnerId: _r, ...t }) => t);
+  const stored = s.rows('projectTasks').filter((r) => r.runnerId === LAPTOP).map(({ _id, _creationTime, runnerId: _r, changedMs: _c, ...t }) => t);
   assert.deepEqual([usage().taskRows, usage().taskBytes], [stored.length, stored.reduce((n, t) => n + taskBytes(t), 0)]);
 
   // A field picked by hand leaves the row's autoFill, so the runner's model

@@ -14,7 +14,7 @@ import { checkPhoneToken, hasLiveKey, pageLimit, readRunnerOrder, readStarredMod
 import { API_VERSION } from './version';
 import { pushOff } from './pushHealth';
 import { imagesFrom, phoneImage, replyImagesFrom, siteUrl } from './share';
-import { commandStorageIds, countTasks, listTaskActivity, recordPhoneActivity, deleteIfUnused, endCommandFiles, eventBodyAnswer, finishedArgs, keptTaskUsage, MAX_FILES_PER_COMMAND, readEventBody, storedTask, takeBounded, TASK_READ_BYTES, taskUsage } from './sync';
+import { commandStorageIds, countTasks, listTaskActivity, recordPhoneActivity, deleteIfUnused, endCommandFiles, eventBodyAnswer, finishedArgs, keptTaskUsage, MAX_FILES_PER_COMMAND, readEventBody, storedTask, takeBounded, taskRow, TASK_READ_BYTES, taskUsage } from './sync';
 import { webLinksOnly, docBytes, holdReviewNumbers, holdThreadTimes, isReadableTime } from './runnerAccess';
 import { HEADS_MARK } from './projectHeads';
 import { describeTaskChanges, listTaskChanges } from '../runner/src/task-changes';
@@ -848,7 +848,7 @@ export const projectTasks = query({
           ).page.filter((t) => !t.closedAt || Date.parse(t.closedAt) >= since)
         : [];
     return [...open.page, ...closed]
-      .map(({ _id, _creationTime, runnerId: _r, ...task }) => task)
+      .map(storedTask)
       .sort((a, b) => a.order - b.order || a.number - b.number);
   },
 });
@@ -868,10 +868,9 @@ export const setTaskState = mutation({
     if (row.rev !== rev) return null;
     if (row.state === state) return { rev };
     const now = new Date().toISOString();
-    const { _id, _creationTime, closedAt: _c, ...rest } = row;
-    const next = { ...rest, state, updatedAt: now, ...(state === 'done' ? { closedAt: now } : {}), rev: rev + 1 };
+    const { closedAt: _c, ...rest } = storedTask(row);
+    const after = { ...rest, state, updatedAt: now, ...(state === 'done' ? { closedAt: now } : {}), rev: rev + 1 };
     // Its runner's count of task bytes (sync.ts taskUsage) keeps up.
-    const { runnerId: _r, ...after } = next;
     const grew = taskBytes(after) - taskBytes(storedTask(row));
     if (await hasTaskWorkspace(ctx, runnerId)) {
       const limits = limitKeys('taskState', me.id, SEND_LIMITS);
@@ -879,7 +878,7 @@ export const setTaskState = mutation({
       await recordPhoneActivity(ctx, runnerId, taskId, 'updated', state === 'done' ? 'Marked done' : 'Reopened');
       await countLimits(ctx, limits);
     }
-    await ctx.db.replace('projectTasks', _id, next);
+    await ctx.db.replace('projectTasks', row._id, taskRow(runnerId, after));
     await countTasks(ctx, runnerId, 0, grew);
     return { rev: rev + 1 };
   },
@@ -946,7 +945,7 @@ export const updateTask = mutation({
       const said = listTaskChanges(next, storedTask(was));
       if (workspace && said.length) await recordPhoneActivity(ctx, runnerId, next.id, 'updated', describeTaskChanges(said));
       grew += taskBytes(next) - taskBytes(storedTask(was));
-      await ctx.db.replace('projectTasks', was._id, { runnerId, ...next });
+      await ctx.db.replace('projectTasks', was._id, taskRow(runnerId, next));
     }
     if (workspace) await countLimits(ctx, limits);
     // Its runner's count of task bytes (sync.ts taskUsage) keeps up.
@@ -1289,7 +1288,7 @@ async function addTask(ctx: MutationCtx, limits: CountedLimit[], { runnerId, pro
   if (late) throw new ConvexError({ kind: 'badArgs', message: late });
   if (!used) await ctx.scheduler.runAfter(0, internal.phone.countTasksOf, { runnerId });
   await countLimits(ctx, limits);
-  await ctx.db.insert('projectTasks', { runnerId, ...task });
+  await ctx.db.insert('projectTasks', taskRow(runnerId, task));
   if (workspace) await recordPhoneActivity(ctx, runnerId, task.id, 'created', 'Created ' + task.title, threadId);
   await countTasks(ctx, runnerId, 1, taskBytes(task));
   return task;

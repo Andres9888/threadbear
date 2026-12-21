@@ -17,7 +17,7 @@ import type { Post, Subscribe } from './sync.ts';
 import { ErrorCode, RpcError } from './protocol.ts';
 import { atomicWriteFileSync, readJsonSync } from './fsutil.ts';
 import { badProjectTask, MAX_TASK_BYTES_PER_RUNNER, MAX_TASKS_PER_CALL, MAX_TASKS_PER_RUNNER, taskBytes, TASK_AUTO_FIELDS, TASK_KINDS, TASK_LINKS_MAX, TASK_LIST_MAX, TASK_NUMBER_MAX, TASK_OPTIONS_MAX, TASK_PRIORITIES, TASK_TEXT_MAX, TASK_THREADS_MAX, TASK_TITLE_MAX } from './project-task-limits.ts';
-import { PROJECT_TASK_METADATA_API_VERSION, TASK_DELETE_API_VERSION, TASK_WORKSPACE_API_VERSION } from './sync.ts';
+import { PROJECT_TASK_METADATA_API_VERSION, TASK_DELETE_API_VERSION, TASK_SINCE_API_VERSION, TASK_WORKSPACE_API_VERSION } from './sync.ts';
 
 export { TASK_KINDS, TASK_PRIORITIES, TASK_TITLE_MAX };
 // Who adds what (docs/protocol/task-workspace.md): the top level of the list is
@@ -189,6 +189,12 @@ const AUTO_FILL_HEARD_MS = 7 * 24 * 3600_000;
 // Done and dropped tasks stay listed this long after they close.
 const CLOSED_SHOWN_MS = 30 * 24 * 3600_000;
 const RETRY_MS = 30_000;
+// Following only what changed (sync:projectTasksSince), the runner asks from
+// this long before the newest write it has heard: a write's time is when it
+// started in Convex, so one that started first can land second (a mutation's
+// code may run a second, but its reads can wait on the database longer).
+// Re-reading what changed in that window costs a few rows a change.
+export const SINCE_OVERLAP_MS = 60_000;
 
 const isClosed = (t: Pick<ProjectTask, 'state'>): boolean => t.state === 'done' || t.state === 'dropped';
 const bad = (message: string): RpcError => new RpcError(ErrorCode.badParams, message);
@@ -249,6 +255,18 @@ export class ProjectTaskStore {
   private deleting = new Set<string>();
   private deletingNow?: Promise<void>;
   private unsubscribe?: () => void;
+  // Which query `unsubscribe` follows: the whole list (sync:projectTasks,
+  // before API 160) or only what changed (sync:projectTasksSince).
+  private following?: 'whole' | 'since';
+  // Deleted for good here and gone from Convex too (sync:deleteProjectTasks
+  // answered). An answer on its way before that can still hold one, and an
+  // answer of only what changed never says it's gone, so they're ignored for
+  // as long as this runs (a task id is never used again).
+  private gone = new Set<string>();
+  // Convex's copy of a task, heard while a change made here was on its way
+  // (heard keeps this copy meanwhile). Following only what changed, Convex
+  // may not send it again, so once the change lands a newer one is taken.
+  private held = new Map<string, ProjectTask>();
   private timer?: NodeJS.Timeout;
   private flushing?: Promise<void>;
   private frozen = false;
@@ -792,7 +810,7 @@ export class ProjectTaskStore {
     for (const t of gone) {
       // Convex may have it (or will, from a first upload part way): it goes
       // there too. One only ever made here just goes.
-      if (this.adopted || this.uploaded.has(t.id) || this.pending.get(t.id) !== undefined) this.deleting.add(t.id);
+      if (this.adopted || this.adopting !== undefined || this.uploaded.has(t.id) || this.pending.get(t.id) !== undefined) this.deleting.add(t.id);
       this.items.delete(t.id);
       this.pending.delete(t.id);
       this.uploaded.delete(t.id);
@@ -802,6 +820,7 @@ export class ProjectTaskStore {
       this.autoFilled.delete(t.id);
       this.autoFilling.delete(t.id);
       this.fillsHeard.delete(t.id);
+      this.held.delete(t.id);
     }
     this.save();
     this.publish([...new Set(gone.map((t) => t.projectId))]);
@@ -815,13 +834,15 @@ export class ProjectTaskStore {
     if (!src || !this.deleting.size || (src.apiVersion ?? 0) < TASK_DELETE_API_VERSION) return Promise.resolve();
     this.deletingNow ??= (async () => {
       try {
-        // After any write already on its way, which could put a row back.
-        await this.adopting?.catch(() => undefined);
-        await this.flushing;
         while (this.deleting.size && !this.frozen) {
+          // After any write already on its way, which could put a row back:
+          // before each call, as one can start while the last was out.
+          await this.adopting?.catch(() => undefined);
+          await this.flushing;
           const ids = [...this.deleting].slice(0, MAX_TASKS_PER_CALL);
+          if (!ids.length) break;
           await src.post('mutation', 'sync:deleteProjectTasks', { key: src.key, runnerId: src.runnerId, ids });
-          for (const id of ids) this.deleting.delete(id);
+          for (const id of ids) (this.deleting.delete(id), this.gone.add(id));
           this.save();
         }
       } catch (e) {
@@ -836,22 +857,120 @@ export class ProjectTaskStore {
   // ------------------------------------------------------------- Convex
 
   private connect(): void {
-    if (this.frozen || this.unsubscribe || !this.deps.on()) return;
+    if (this.frozen || !this.deps.on()) return;
     const src = this.deps.source();
+    // Following the whole list and the backend has since gone to 160 (it was
+    // deployed while this runner ran): over to following what changed.
+    if (this.unsubscribe && this.following === 'whole' && src && (src.apiVersion ?? 0) >= TASK_SINCE_API_VERSION) {
+      this.unsubscribe();
+      this.unsubscribe = undefined;
+    }
+    if (this.unsubscribe) return;
     if (!src || (!this.adopted && (src.apiVersion ?? 0) < TASK_WORKSPACE_API_VERSION && this.activityQueue.size)) return;
     void this.adopt(src).then(() => {
       if (this.unsubscribe || this.frozen) return;
-      this.unsubscribe = src.subscribe(
+      if ((src.apiVersion ?? 0) >= TASK_SINCE_API_VERSION) {
+        this.follow(src);
+        return;
+      }
+      let live = true;
+      let unsubscribe: (() => void) | undefined;
+      const stop = () => {
+        live = false;
+        unsubscribe?.();
+      };
+      this.unsubscribe = stop;
+      this.following = 'whole';
+      unsubscribe = src.subscribe(
         'sync:projectTasks',
         { key: src.key, runnerId: src.runnerId },
-        (rows) => this.heard(Array.isArray(rows) ? (rows as ProjectTask[]) : []),
+        (rows) => {
+          if (live) this.heard(Array.isArray(rows) ? (rows as ProjectTask[]) : []);
+        },
         (err) => {
+          if (!live) return;
           this.deps.log.warn('project tasks: following Convex failed', { error: String(err) });
-          this.unsubscribe?.();
-          this.unsubscribe = undefined;
+          stop();
+          if (this.unsubscribe === stop) this.unsubscribe = undefined;
         },
       );
+      if (!live) unsubscribe();
     }).catch(() => undefined); // said in adopt; the next tick tries again
+  }
+
+  // API 160: every task first, then only the ones written since the newest
+  // write heard, asking again each time that moves on (as schedule-follow.ts
+  // follows schedulesSince), so a change re-reads a few rows rather than the
+  // whole list. Until a row has a write time (rows from before 160 have none
+  // until they're next written) it stays on the whole list. More changed
+  // than one answer holds: every task again; that twice in a row (a burst
+  // bigger than an answer inside the overlap), the whole list from then on,
+  // as before 160, rather than ask from past rows it hasn't read. A failure
+  // drops it, and the next tick starts again from every task, as a restart
+  // does: that's how a task gone from Convex some other way goes from here.
+  private follow(src: TasksSource): void {
+    let since: number | undefined;
+    let newest: number | undefined;
+    let whole = false;
+    let moreAt = -Infinity;
+    let asked = 0;
+    let inner: (() => void) | undefined;
+    let stopped = false;
+    const stop = () => {
+      stopped = true;
+      inner?.();
+      inner = undefined;
+    };
+    const ask = () => {
+      inner?.();
+      inner = undefined;
+      if (stopped) return;
+      const mine = ++asked;
+      const from = since;
+      const unsubscribe = src.subscribe(
+        'sync:projectTasksSince',
+        { key: src.key, runnerId: src.runnerId, ...(from !== undefined ? { since: from } : {}) },
+        // An answer or error from an ask that's been replaced says nothing about now.
+        (value) => {
+          if (mine === asked && !stopped) answer(value, from);
+        },
+        (err) => {
+          if (mine !== asked || stopped) return;
+          this.deps.log.warn('project tasks: following Convex failed', { error: String(err) });
+          stop();
+          if (this.unsubscribe === stop) this.unsubscribe = undefined;
+        },
+      );
+      if (mine === asked && !stopped) inner = unsubscribe;
+      else unsubscribe();
+    };
+    const answer = (value: unknown, from: number | undefined) => {
+      const a = (value && typeof value === 'object' ? value : {}) as { tasks?: unknown; newest?: unknown; more?: unknown };
+      if (a.more === true && from !== undefined) {
+        const now = this.deps.clock.now();
+        whole = now - moreAt < 2 * SINCE_OVERLAP_MS;
+        moreAt = now;
+        if (whole) this.deps.log.warn('project tasks: more changed at once than one answer holds; following the whole list until the runner restarts');
+        since = undefined;
+        newest = undefined;
+        ask();
+        return;
+      }
+      this.heard(Array.isArray(a.tasks) ? (a.tasks as ProjectTask[]) : [], from !== undefined);
+      if (whole) return;
+      if (typeof a.newest === 'number' && Number.isFinite(a.newest) && (newest === undefined || a.newest > newest)) newest = a.newest;
+      if (newest === undefined) return;
+      // The same place until something newer has been heard, so a re-run with
+      // nothing new doesn't start another subscription.
+      const next = Math.max(from ?? -Infinity, newest - SINCE_OVERLAP_MS);
+      if (next !== since) {
+        since = next;
+        ask();
+      }
+    };
+    this.unsubscribe = stop;
+    this.following = 'since';
+    ask();
   }
 
   // The first time this runner reaches a backend that keeps tasks, what it
@@ -880,7 +999,7 @@ export class ProjectTaskStore {
           const sent = chunk.find((t) => t.id === r.id);
           if (!sent) continue;
           // Deleted here while this was on its way: Convex's goes next.
-          if (this.deleting.has(r.id)) {
+          if (this.deleting.has(r.id) || this.gone.has(r.id)) {
             this.uploaded.add(r.id);
             continue;
           }
@@ -921,6 +1040,7 @@ export class ProjectTaskStore {
         // Each part as it lands, so a restart before the rest knows what's up.
         this.save();
         if (projects.size) this.publish([...projects]);
+        this.replayHeld();
       }
       this.adopted = true;
       this.uploaded.clear();
@@ -933,8 +1053,9 @@ export class ProjectTaskStore {
   }
 
   // Convex's rows, as they change: they replace this copy, except tasks
-  // changed here that are still on their way.
-  heard(rows: ProjectTask[]): void {
+  // changed here that are still on their way. `partial`: only the rows that
+  // changed (sync:projectTasksSince), so the rest stay as they are.
+  heard(rows: ProjectTask[], partial = false): void {
     const src = this.deps.source();
     const supportsMeta = (src?.apiVersion ?? PROJECT_TASK_METADATA_API_VERSION) >= PROJECT_TASK_METADATA_API_VERSION;
     const projects = new Set<string>();
@@ -943,19 +1064,29 @@ export class ProjectTaskStore {
     // Rows still asking for a fill (autoFill), filled here or not, by rev.
     const asking = new Map<string, number>();
     for (const row of rows) {
-      if (!row || typeof row.id !== 'string' || this.deleting.has(row.id)) continue;
+      if (!row || typeof row.id !== 'string' || this.deleting.has(row.id) || this.gone.has(row.id)) continue;
       const local = this.items.get(row.id);
-      if (this.pending.has(row.id) && local) next.set(row.id, local);
-      else next.set(row.id, mergeLegacyMeta({ ...withoutAutoFill(row), threadIds: row.threadIds ?? [] }, local, supportsMeta));
+      if (this.pending.has(row.id) && local) {
+        next.set(row.id, local);
+        // A later answer at the same rev is the newer copy (a scrub keeps the rev).
+        if (!((this.held.get(row.id)?.rev ?? -1) > row.rev)) this.held.set(row.id, row);
+      } else {
+        this.held.delete(row.id);
+        next.set(row.id, mergeLegacyMeta({ ...withoutAutoFill(row), threadIds: row.threadIds ?? [] }, local, supportsMeta));
+      }
       const auto = heardAutoFill(row);
       if (auto.length) asking.set(row.id, row.rev);
       if (auto.length && this.fill && !this.frozen && !this.fillsHeard.has(row.id) && this.newEnoughToFill(row)) fills.push([next.get(row.id)!, auto]);
     }
+    const answered = new Set(next.keys());
+    if (!partial) for (const id of [...this.held.keys()]) if (!answered.has(id)) this.held.delete(id);
+    if (partial) for (const [id, local] of this.items) if (!next.has(id)) next.set(id, local);
     // One the phone saved with autoFields: filled in once, as tasks.create's.
+    // A row not in a partial answer still asks as it did.
     for (const id of this.fillsHeard.keys()) {
       const task = next.get(id);
       if (!task || !this.newEnoughToFill(task)) this.fillsHeard.delete(id);
-      else this.fillsHeard.set(id, asking.get(id) ?? null);
+      else if (answered.has(id)) this.fillsHeard.set(id, asking.get(id) ?? null);
     }
     const started = fills.map(([task, auto]) => {
       this.fillsHeard.set(task.id, task.rev);
@@ -970,7 +1101,7 @@ export class ProjectTaskStore {
       // Made here and not up yet.
       if (!next.has(id) && this.pending.has(id)) next.set(id, local);
     }
-    for (const [id, t] of next) if (JSON.stringify(this.items.get(id)) !== JSON.stringify(t)) projects.add(t.projectId);
+    for (const [id, t] of next) if (this.items.get(id) !== t && JSON.stringify(this.items.get(id)) !== JSON.stringify(t)) projects.add(t.projectId);
     // Changed elsewhere (the phone's phone:updateTask, API 155), as a change
     // made here would leave it: a field set there is no longer automatic, and
     // any new state settles a closing note.
@@ -1011,6 +1142,22 @@ export class ProjectTaskStore {
     return true;
   }
 
+  // Convex rows heard while a change here was on its way, once that change
+  // has landed: any newer than what this copy now has goes in, as heard
+  // would have taken it (`held`).
+  private replayHeld(): void {
+    const rows: ProjectTask[] = [];
+    for (const [id, row] of this.held) {
+      if (this.pending.has(id)) continue;
+      this.held.delete(id);
+      const now = this.items.get(id);
+      // The same rev is Convex's copy of the change that landed, which can
+      // differ (its secrets scrubbed); an older one is from before it.
+      if (now && row.rev >= now.rev) rows.push(row);
+    }
+    if (rows.length) this.heard(rows, true);
+  }
+
   async flush(): Promise<void> {
     if (this.flushing) return this.flushing;
     const src = this.adopted && !this.frozen && this.deps.on() ? this.deps.source() : undefined;
@@ -1020,6 +1167,8 @@ export class ProjectTaskStore {
       let sentSome = false;
       let full = false;
       try {
+        // One deleted while its write was out has nothing left to send.
+        for (const id of [...this.pending.keys()]) if (!this.items.has(id)) this.pending.delete(id);
         const ids = [...this.pending.keys()].filter(id => {
           if ((src.apiVersion ?? 0) >= TASK_WORKSPACE_API_VERSION) return true;
           const task = this.items.get(id);
@@ -1035,7 +1184,7 @@ export class ProjectTaskStore {
         const projects = new Set<string>();
         for (const r of res ?? []) {
           // Deleted here while this was on its way: Convex's goes next.
-          if (this.deleting.has(r.id)) continue;
+          if (this.deleting.has(r.id) || this.gone.has(r.id)) continue;
           const now = this.items.get(r.id);
           const packet = sent.find((s) => s.task.id === r.id);
           const was = packet?.task;
@@ -1045,7 +1194,7 @@ export class ProjectTaskStore {
           // refused as a change made elsewhere and the newer change here
           // lost to Convex's copy.
           if (now !== was) {
-            if (!r.conflict && r.rev !== undefined) this.pending.set(r.id, r.rev);
+            if (now && !r.conflict && r.rev !== undefined) this.pending.set(r.id, r.rev);
             continue;
           }
           if (r.full) {
@@ -1073,6 +1222,7 @@ export class ProjectTaskStore {
         }
         this.save();
         if (projects.size) this.publish([...projects]);
+        this.replayHeld();
         sentSome = true;
       } catch (e) {
         this.deps.log.warn('project tasks: sending to Convex failed, trying again later', { error: String(e) });
