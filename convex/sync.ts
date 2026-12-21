@@ -29,7 +29,7 @@ import { badMemoryFile, batchBytes, bumpOfferCount, clearMemoryAccess, findMemor
 import { pushFailing, pushOff } from './pushHealth';
 import { archiveSoon } from './boxHooks';
 import { UPLOAD_CLAIM_MS, newClaim } from './uploads';
-import { clearArchiveAllowed, discardTextUpload, dropNum, dropTextFile, expireIndexParts, pruneTextUploads, purgeSegment } from './archiveFiles';
+import { clearArchiveAllowed, discardTextUpload, dropNum, dropTextFile, expireIndexParts, pruneTextUploads, PURGE_SEGMENTS, purgeRetiredSegments, purgeSegment, PUT_MAX_PARTS } from './archiveFiles';
 import { issueToken as makeToken, issuePairingCode as makePairingCode, listTokens as allTokens, revokeToken as revokeOne, tokenInfo, tokenKind, MAX_DAYS } from './tokens';
 import {
   ACCESS_REQUEST_LIMITS,
@@ -4898,6 +4898,16 @@ export const pruneFiles = machines.internalMutation({
       rows += n;
       bytes += n * FILE_CHECK_BYTES;
     }
+    // Retired index segments past their 30 s, should the purge each put
+    // scheduled never have run (archiveFiles.ts purgeRetiredSegments): whole
+    // segments only, as many as the rows left allow (each up to 9).
+    let more = false;
+    if (!full()) {
+      const n = await purgeRetiredSegments(ctx, Math.min(PURGE_SEGMENTS, Math.max(1, Math.floor((FILE_PRUNE_ROWS - rows) / (PUT_MAX_PARTS + 1)))), now);
+      rows += n.rows;
+      bytes += n.rows * FILE_CHECK_BYTES;
+      more = n.full;
+    }
     // The phone's: a photo picked and never sent, or a ticket never used. One
     // still in a waiting command stays (deleteIfUnused) until that's over.
     for await (const u of ctx.db.query('phoneUploads').withIndex('by_issued', (q) => q.lt('issuedAt', cutoff))) {
@@ -4924,7 +4934,9 @@ export const pruneFiles = machines.internalMutation({
       charge(c, commandStorageIds(c.args).length);
       await command.send(machineCtx, c._id, { type: 'EXPIRE' });
     }
-    if (full()) await ctx.scheduler.runAfter(0, internal.sync.pruneFiles, {});
+    // A full batch of retired segments may leave the budget short of full()
+    // (segments of 1 to 3 parts): there may be more, so it goes again too.
+    if (full() || more) await ctx.scheduler.runAfter(0, internal.sync.pruneFiles, {});
     return null;
   },
 });

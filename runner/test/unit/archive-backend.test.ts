@@ -1032,10 +1032,19 @@ const FRONT = { format: 1, tokenizer: 'fts5-unicode61/1', rules: 1, seed: 1, doc
 // `counted`: its bytes and files in the runner's index usage, as they are
 // once its put is in.
 async function segment(b: B, runnerId: string, bytes: number, parts: number, o: { retireAt?: number; counted?: boolean; t0?: number; t1?: number | null } = {}): Promise<string> {
-  const id = (await b.ctx.db.insert('archiveSegments', { runnerId, put: 'seeded', t0: o.t0 ?? 0, t1: o.t1 ?? null, builtRev: 1, buildSeq: 1, parts, bytes, at: Date.now(), front: FRONT, ...(o.retireAt ? { retireAt: o.retireAt } : {}) })) as string;
+  const id = (await b.ctx.db.insert('archiveSegments', { runnerId, put: 'seeded', replaces: [], t0: o.t0 ?? 0, t1: o.t1 ?? null, builtRev: 1, buildSeq: 1, parts, bytes, at: Date.now(), front: FRONT, ...(o.retireAt ? { retireAt: o.retireAt } : {}) })) as string;
   if (o.counted) await call(b.ctx, { handler: (ctx: unknown) => countArchive(ctx, runnerId, 'index', bytes, parts) }, {});
   return id;
 }
+const { PURGE_SEGMENTS } = load('archiveFiles') as { PURGE_SEGMENTS: number };
+// A segment of `parts` files of `bytes` each, stored and counted, as a put leaves one.
+async function filed(b: B, runnerId: string, bytes: number, parts: number, o: { retireAt?: number; t0?: number; t1?: number | null } = {}): Promise<string> {
+  const seg = await segment(b, runnerId, bytes * parts, parts, { ...o, counted: true });
+  for (let p = 0; p < parts; p++) await b.ctx.db.insert('archiveSegmentFiles', { segmentId: seg, part: p, storageId: b.file(`${seg}p${p}`, bytes), bytes });
+  return seg;
+}
+// The purges puts scheduled (archive.ts purgeRetired), oldest first.
+const purgeJobs = (b: B) => (b.scheduled as { fn: string; args: { due: number } }[]).filter((j) => j.fn.endsWith('purgeRetired'));
 // The deployment's total brought to `bytes` and `files` by another runner's text.
 async function fill(b: B, bytes: number, files = 1) {
   const row = b.rows('archiveUsage').find((u) => u.runnerId === FILL);
@@ -1081,6 +1090,18 @@ async function viaRoute(b: B, url: string, body: Uint8Array<ArrayBuffer>, type =
   return ((await takeUpload(ctx, req, { maxBytes: 10 * MiB, claim: 'internal.archive.claimTextUpload', finish: 'internal.archive.finishTextUpload', refused: 'refused' })) as Response).status;
 }
 // Date.now moved `ms` on for `f`.
+// Date.now() frozen at `t` itself, not an offset from whenever this runs:
+// for a test aimed at "N ms before a deadline", which an offset computed
+// from an earlier Date.now() misses by however long passed in between.
+async function atTime<T>(t: number, f: () => Promise<T>): Promise<T> {
+  const realNow = Date.now;
+  Date.now = () => t;
+  try {
+    return await f();
+  } finally {
+    Date.now = realNow;
+  }
+}
 async function at<T>(ms: number, f: () => Promise<T>): Promise<T> {
   const realNow = Date.now;
   const t = realNow();
@@ -1237,7 +1258,7 @@ test('S3: a random run of tickets, claims, finishes and retirements never takes 
   let files = 0;
   let put = 'p';
   let closest = -Infinity;
-  const live = (id: string) => b.rows('archiveSegments').find((s) => s._id === id)!.retireAt === undefined;
+  const live = (id: string) => b.rows('archiveSegments').some((s) => s._id === id && s.retireAt === undefined);
   for (let step = 0; step < 600; step++) {
     off += Math.floor(r() * r() * 20 * 60_000);
     const x = r();
@@ -1277,13 +1298,13 @@ test('S3: a random run of tickets, claims, finishes and retirements never takes 
       // The sweep: parts whose hour is up go.
       await call(b.ctx, sync.pruneFiles, {});
     } else if (x < 0.93) {
-      // A segment retired (another put took it, S4): its files go, counted down; a new one in its place.
+      // A segment retired and purged (another put took it, S4): gone, counted down; a new one in its place.
       const id = segs.find(live);
       if (id) {
         const fresh = await segment(b, LAPTOP, sizes.get(id)![0], sizes.get(id)![1], { counted: true });
         segs.push(fresh);
         sizes.set(fresh, sizes.get(id)!);
-        await b.ctx.db.patch(id as never, { retireAt: Date.now() });
+        await b.ctx.db.delete(id as never);
         await call(b.ctx, { handler: (ctx: unknown) => countArchive(ctx, LAPTOP, 'index', -sizes.get(id)![0], -sizes.get(id)![1]) }, {});
       }
     }
@@ -1413,14 +1434,20 @@ for (const order of [
 ] as const) {
   test(`S3: a part's own call, the sweep and discardText (${order.join(', ')}) count it down once, another part still counted`, async () => {
     const b = await setup();
+    const DESK = 'desk00000001';
+    await b.ctx.db.insert('runners', { runnerId: DESK, name: DESK, version: '1', lastSeenAt: Date.now(), startedAt: new Date().toISOString(), draining: false, threadCount: 0 });
     assert.equal(await part(b, LAPTOP, 'x1', MiB), true);
     const job = (b.scheduled as { fn: string; args: Record<string, unknown> }[]).find((j) => j.fn.endsWith('expireIndexUpload'))!;
-    // Stored half an hour later (the same put): its hour isn't up when x1's is.
-    await at(30 * 60_000, () => part(b, LAPTOP, 'x2', 2 * MiB));
+    const hour = b.rows('archiveUploads').find((u) => u.storageId === 'x1')!.expireAt;
+    // Stored half an hour later, another runner's (a part of x1's own put would move x1's hour): its hour isn't up when x1's is.
+    await at(30 * 60_000, () => part(b, DESK, 'x2', 2 * MiB));
+    assert.equal(b.rows('archiveUploads').find((u) => u.storageId === 'x1')!.expireAt, hour, "x1's hour as it was");
     const run = { call: () => call(b.ctx, archive.expireIndexUpload, job.args), sweep: () => call(b.ctx, sync.pruneFiles, {}), discard: () => call(b.ctx, archive.discardText, { key: OWNER, runnerId: LAPTOP, storageIds: ['x1'] }) };
-    for (const step of order) await at(61 * 60_000, run[step]);
-    assert.deepEqual([b.hasFile('x1'), b.hasFile('x2')], [false, true]);
-    assert.deepEqual(indexUsage(b, LAPTOP), [2 * MiB, 1]);
+    for (const [i, step] of order.entries()) {
+      await at(61 * 60_000, run[step]);
+      // The first, whichever it is, deletes x1 and counts it down; the others find it gone.
+      assert.deepEqual([b.hasFile('x1'), b.hasFile('x2'), indexUsage(b, LAPTOP), indexUsage(b, DESK)], [false, true, [0, 0], [2 * MiB, 1]], `${step} (${i})`);
+    }
   });
 }
 
@@ -1695,7 +1722,7 @@ async function upParts(b: B, runnerId: string, bytes: Uint8Array<ArrayBuffer>, p
 type Put = { ok?: true; id: string; refused?: string; message?: string };
 // putSegment run as the deployment runs an action, part 0's front read
 // through `fetch` from the stored bytes (`serve` may answer otherwise).
-async function putSeg(b: B, a: { runnerId?: string; put: string; span: Span; replaces?: string[]; segment?: { builtRev: number; buildSeq: number; parts: string[] }; key?: string }, serve?: (id: string, range: string | null) => Promise<Response | undefined>): Promise<Put> {
+async function putSeg(b: B, a: { runnerId?: string; put: string; span: Span; replaces?: string[]; segment?: { builtRev: number; buildSeq: number; parts: string[] }; key?: string }, serve?: (id: string, range: string | null) => Promise<Response | undefined>, beforeRead?: () => Promise<void>): Promise<Put> {
   const realFetch = globalThis.fetch;
   globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
     const id = String(input).split('/').at(-1)!;
@@ -1708,7 +1735,12 @@ async function putSeg(b: B, a: { runnerId?: string; put: string; span: Span; rep
     return m ? new Response(bytes.slice(Number(m[1]), Number(m[2]) + 1), { status: 206 }) : new Response(bytes, { status: 200 });
   }) as typeof fetch;
   try {
-    return await call(actionCtx(b), archive.putSegment, { key: a.key ?? OWNER, runnerId: a.runnerId ?? LAPTOP, put: a.put, span: a.span, replaces: a.replaces ?? [], ...(a.segment ? { segment: a.segment } : {}) });
+    const ctx = actionCtx(b);
+    if (beforeRead) {
+      const getUrl = ctx.storage.getUrl.bind(ctx.storage);
+      ctx.storage = { ...ctx.storage, getUrl: async (id: string) => (await beforeRead(), getUrl(id)) };
+    }
+    return await call(ctx, archive.putSegment, { key: a.key ?? OWNER, runnerId: a.runnerId ?? LAPTOP, put: a.put, span: a.span, replaces: a.replaces ?? [], ...(a.segment ? { segment: a.segment } : {}) });
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -1818,10 +1850,15 @@ test('S4a F3: a put whose answer was lost, put again, is the same segment: count
   const again = await at(5000, () => putSeg(b, args));
   assert.deepEqual(again, first);
   assert.deepEqual([b.rows('archiveSegments').length, b.rows('archiveSegmentFiles').length, indexUsage(b, LAPTOP), retired(b, old.answer.id)], [2, 3, usage1, retire1]);
+  // The segment it replaced purged since (its 30 s up): the same answer, nothing more.
+  assert.equal(await at(RETIRE_MS + 1000, () => call(b.ctx, archive.purgeRetired, purgeJobs(b)[0]!.args)), 1);
+  assert.deepEqual(await at(RETIRE_MS + 2000, () => putSeg(b, args)), first);
+  const usage2 = [usage1[0]! - 9000, usage1[1]! - 1];
+  assert.deepEqual([b.rows('archiveSegments').map((r) => r._id), indexUsage(b, LAPTOP)], [[first.id], usage2]);
   // Retired since (a later put replaced it): the same answer, nothing more.
   await b.ctx.db.patch(first.id, { retireAt: Date.now() + RETIRE_MS });
   assert.deepEqual(await putSeg(b, args), first);
-  assert.deepEqual([b.rows('archiveSegments').length, indexUsage(b, LAPTOP)], [2, usage1]);
+  assert.deepEqual([b.rows('archiveSegments').length, indexUsage(b, LAPTOP)], [1, usage2]);
   // The same put's name and part 0 with anything else different isn't that put again: refused, nothing of it touched.
   const other = b.file('other', MiB);
   const differs = [
@@ -1831,9 +1868,10 @@ test('S4a F3: a put whose answer was lost, put again, is the same segment: count
     { ...args, segment: { ...args.segment, builtRev: 4 } },
     { ...args, segment: { ...args.segment, buildSeq: 3 } },
     { ...args, span: { t0: 0, t1: 5000 } },
+    { ...args, replaces: [] },
   ];
   for (const d of differs) assert.equal((await putSeg(b, d)).refused, 'badArgs', JSON.stringify(d.segment) + JSON.stringify(d.span));
-  assert.deepEqual([b.rows('archiveSegments').length, b.rows('archiveSegmentFiles').length, parts.map((p) => b.hasFile(p)), indexUsage(b, LAPTOP)], [2, 3, [true, true], usage1]);
+  assert.deepEqual([b.rows('archiveSegments').length, b.rows('archiveSegmentFiles').length, parts.map((p) => b.hasFile(p)), indexUsage(b, LAPTOP)], [1, 2, [true, true], usage2]);
 });
 
 test('S4a: two calls for the same put interleaved (check, check, commit, commit): one segment, the second answered with its id, nothing discarded', async () => {
@@ -1893,7 +1931,8 @@ test("S4a F4: a part not the put's, or not the whole put, is refused with nothin
   // A stored part of the put left unnamed, and parts out of order.
   const two = await upParts(b, LAPTOP, padded(LAPTOP, span, PART_BYTES + 100), 'eight', [done.answer.id]);
   const before = indexUsage(b, LAPTOP);
-  assert.equal((await putSeg(b, { put: 'eight', span, replaces: [done.answer.id], segment: seg([two[0]!]) })).refused, 'badArgs');
+  // (An upload whose answer was lost and was sent again leaves such a part: replan.)
+  assert.equal((await putSeg(b, { put: 'eight', span, replaces: [done.answer.id], segment: seg([two[0]!]) })).refused, 'gone');
   assert.deepEqual([two.map((p) => b.hasFile(p)), indexUsage(b, LAPTOP)], [[false, false], [before[0]! - PART_BYTES - MIN, before[1]! - 2]]);
   const three = await upParts(b, LAPTOP, padded(LAPTOP, span, PART_BYTES + 100), 'nine', [done.answer.id]);
   assert.equal((await putSeg(b, { put: 'nine', span, replaces: [done.answer.id], segment: seg([three[1]!, three[0]!]) })).refused, 'badArgs');
@@ -1905,10 +1944,10 @@ test('S4a F5: a bad or mismatched front is refused, the put deleted and counted 
   const b = await setup4();
   const span = { t0: 100, t1: 200 };
   const before = indexUsage(b, LAPTOP);
-  const bad = async (name: string, bytes: Uint8Array<ArrayBuffer>, o: { builtRev?: number; buildSeq?: number; serve?: (id: string, range: string | null) => Promise<Response | undefined> } = {}) => {
+  const bad = async (name: string, bytes: Uint8Array<ArrayBuffer>, o: { builtRev?: number; buildSeq?: number; serve?: (id: string, range: string | null) => Promise<Response | undefined>; refused?: string } = {}) => {
     const parts = await upParts(b, LAPTOP, bytes, name);
     const out = await putSeg(b, { put: name, span, segment: { builtRev: o.builtRev ?? 5, buildSeq: o.buildSeq ?? 1, parts } }, o.serve);
-    assert.equal(out.refused, 'front', name);
+    assert.equal(out.refused, o.refused ?? 'front', name);
     assert.deepEqual([parts.map((p) => b.hasFile(p)), indexUsage(b, LAPTOP), b.rows('archiveSegments').length, b.rows('archiveStaging').length], [parts.map(() => false), before, 0, 0], name);
   };
   const magic = padded(LAPTOP, span, 9000);
@@ -1922,8 +1961,9 @@ test('S4a F5: a bad or mismatched front is refused, the put deleted and counted 
   const size = padded(LAPTOP, span, 9000, { bytes: 9001 });
   await bad('bytes', size);
   await bad('partCount', padded(LAPTOP, span, PART_BYTES + 100, { bytes: PART_BYTES }).slice(0, PART_BYTES + 100));
-  await bad('status404', padded(LAPTOP, span, 9000), { serve: async () => new Response(null, { status: 404 }) });
-  await bad('status410', padded(LAPTOP, span, 9000), { serve: async () => new Response(null, { status: 410 }) });
+  // No file where the check saw one, with nothing to say why: `gone` (replan), never `front`.
+  await bad('status404', padded(LAPTOP, span, 9000), { serve: async () => new Response(null, { status: 404 }), refused: 'gone' });
+  await bad('status410', padded(LAPTOP, span, 9000), { serve: async () => new Response(null, { status: 410 }), refused: 'gone' });
   // A part 0 too short to hold a front: refused at the check, never read.
   await bad('tiny', padded(LAPTOP, span, 9000).slice(0, SLOT_BYTES - 1), {
     serve: async () => {
@@ -1972,7 +2012,6 @@ test('S4a: a front read that failed (a throw, 5xx, 429, another status, the wron
     ['416', async () => new Response(null, { status: 416 })],
     // A body of the wrong length is a bad transfer: the check knows part 0 holds a front.
     ['short 206', async () => new Response(new Uint8Array(100), { status: 206 })],
-    ['long 206', async (id) => new Response(blobsOf(b).get(id)!.slice(0, 2 * SLOT_BYTES), { status: 206 })],
     ['short 200', async (id) => new Response(blobsOf(b).get(id)!.slice(0, 1000), { status: 200 })],
   ];
   for (const [name, serve] of fails) {
@@ -2141,7 +2180,7 @@ test('S4a F13: a put with no segment only retires; again it is stale', async () 
   assert.deepEqual(await putSeg(b, args), { ok: true });
   assert.deepEqual([b.rows('archiveSegments').length, await liveIds(b)], [2, []]);
   assert.equal((await putSeg(b, args)).refused, 'stale');
-  // One with a stored part of its put isn't retire-only.
+  // One with a stored part of its put isn't retire-only: a runner breaking the contract, stopped (not a replan).
   const d = await segment(b, LAPTOP, MiB, 1, { t0: 30 });
   await upParts(b, LAPTOP, padded(LAPTOP, { t0: 0, t1: null }, 9000), 's', [d]);
   assert.equal((await putSeg(b, { put: 's', span: { t0: 0, t1: null }, replaces: [d] })).refused, 'badArgs');
@@ -2232,10 +2271,9 @@ test('S4a T7: the part expiry run early runs again at its time, rather than leav
   const u = b.rows('archiveUploads').find((r) => r.storageId === p)!;
   const jobs = () => (b.scheduled as { fn: string; args: { id: string } }[]).filter((j) => j.fn.endsWith('expireIndexUpload'));
   assert.equal(jobs().length, 1);
-  const early = u.expireAt - 5 - Date.now();
-  await at(early, () => call(b.ctx, archive.expireIndexUpload, { id: u._id }));
+  await atTime(u.expireAt - 5, () => call(b.ctx, archive.expireIndexUpload, { id: u._id }));
   assert.deepEqual([b.hasFile(p!), jobs().length], [true, 2]);
-  await at(early + 5, () => call(b.ctx, archive.expireIndexUpload, jobs()[1]!.args));
+  await atTime(u.expireAt, () => call(b.ctx, archive.expireIndexUpload, jobs()[1]!.args));
   assert.deepEqual([b.hasFile(p!), indexUsage(b, LAPTOP), jobs().length], [false, [0, 0], 2]);
 });
 
@@ -2295,4 +2333,275 @@ test("S4a F12: a runner's purge pages through many multi-part segments, each who
   assert.ok(done);
   assert.ok(left.filter((n) => n > 0 && n < N).length >= 2, `several calls part way: ${left.join(',')}`);
   assert.deepEqual([b.rows('archiveSegments').length, files.filter((f) => b.hasFile(f)), b.rows('archiveUsage').filter((u) => u.runnerId === DESK)], [0, [], []]);
+});
+
+// ---- stage 3, piece B's S4p: the purge of retired segments, and S4a's follow-ups
+
+
+test('S4p F9: a retired segment leaves liveSegments at once, keeps its files for 30 s, and then goes whole, counted down; a run a moment early runs again at its time', async () => {
+  const b = await setup4();
+  const span = { t0: 0, t1: null };
+  const old = await putWhole(b, LAPTOP, 'old', span, padded(LAPTOP, span, PART_BYTES + 100));
+  const next = await putWhole(b, LAPTOP, 'new', span, padded(LAPTOP, span, 9000), [old.answer.id]);
+  assert.ok(next.answer.ok);
+  assert.deepEqual(await liveIds(b), [next.answer.id]);
+  assert.equal(purgeJobs(b).length, 1, 'one purge scheduled by the put');
+  const { due } = purgeJobs(b)[0]!.args;
+  assert.equal(due, retired(b, old.answer.id), 'for the time it gave the segment');
+  // 1 ms before its time (the scheduler's clock ahead of this one): nothing of it goes, and it runs again at that time.
+  assert.equal(await atTime(due - 1, () => call(b.ctx, archive.purgeRetired, { due })), 0);
+  assert.deepEqual([old.parts.map((p) => b.hasFile(p)), b.rows('archiveSegments').length, b.rows('archiveSegmentFiles').length], [[true, true], 2, 3]);
+  assert.deepEqual(purgeJobs(b).map((j) => j.args), [{ due }, { due }], 're-armed for its own time');
+  // At its time, the re-armed run: its files, rows and segment, counted down to the new one alone.
+  assert.equal(await atTime(due, () => call(b.ctx, archive.purgeRetired, purgeJobs(b)[1]!.args)), 1);
+  assert.deepEqual([old.parts.map((p) => b.hasFile(p)), b.rows('archiveSegments').map((s) => s._id), b.rows('archiveSegmentFiles').length, indexUsage(b, LAPTOP)], [[false, false], [next.answer.id], 1, [9000, 1]]);
+  assert.equal(purgeJobs(b).length, 2, 'its time passed and not a full run: no other');
+});
+
+test('S4p: a put that only retires schedules the purge too, and the purge takes the segments it retired', async () => {
+  const b = await setup4();
+  const a = await filed(b, LAPTOP, MiB, 1, { t0: 10 });
+  assert.deepEqual(await putSeg(b, { put: 'r', span: { t0: 0, t1: null }, replaces: [a] }), { ok: true });
+  assert.equal(purgeJobs(b).length, 1);
+  const { due } = purgeJobs(b)[0]!.args;
+  assert.equal(await atTime(due, () => call(b.ctx, archive.purgeRetired, { due })), 1);
+  assert.deepEqual([b.rows('archiveSegments').length, indexUsage(b, LAPTOP)], [0, [0, 0]]);
+});
+
+test('S4p: ten puts in a row, each run early: at most ten purges waiting at once, each gone once its time is up', async () => {
+  const b = await setup4();
+  for (let i = 0; i < 10; i++) {
+    const s = await filed(b, LAPTOP, MiB, 1, { t0: i * 10 });
+    await at(i * 1000, () => putSeg(b, { put: `r${i}`, span: { t0: i * 10, t1: i * 10 + 5 }, replaces: [s] }));
+  }
+  // Every job the scheduler holds runs, oldest first, until none is left: each put's first 1 ms early, any after at its time.
+  let runs = 0;
+  for (;;) {
+    const jobs = purgeJobs(b);
+    assert.ok(jobs.length - runs <= 10, `${jobs.length - runs} waiting`);
+    const job = jobs[runs];
+    if (!job || runs >= 40) break;
+    const { due } = job.args;
+    const first = jobs.findIndex((j) => j.args.due === due) === runs;
+    await atTime(due - (first ? 1 : 0), () => call(b.ctx, archive.purgeRetired, { due }));
+    runs++;
+  }
+  assert.deepEqual([runs, b.rows('archiveSegments').length, indexUsage(b, LAPTOP)], [20, 0, [0, 0]]);
+});
+
+test('S4p F10: 70 retired segments: a run takes PURGE_SEGMENTS whole and runs again until done; with no run, pruneFiles takes them, whole, each run scheduling the next', async () => {
+  assert.equal(PURGE_SEGMENTS, 16);
+  for (const by of ['scheduled', 'pruneFiles'] as const) {
+    const b = await setup4();
+    const files: string[] = [];
+    for (let s = 0; s < 70; s++) {
+      const seg = await segment(b, LAPTOP, 2 * PART_BYTES, 2, { t0: s, counted: true, retireAt: Date.now() - 1 });
+      for (let p = 0; p < 2; p++) {
+        files.push(b.file(`r${s}p${p}`, PART_BYTES));
+        await b.ctx.db.insert('archiveSegmentFiles', { segmentId: seg, part: p, storageId: files.at(-1)!, bytes: PART_BYTES });
+      }
+    }
+    const whole = () => {
+      const segs = b.rows('archiveSegments');
+      assert.equal(b.rows('archiveSegmentFiles').length, segs.length * 2);
+      assert.equal(files.filter((f) => b.hasFile(f)).length, segs.length * 2);
+      assert.deepEqual(indexUsage(b, LAPTOP), [segs.length * 2 * PART_BYTES, segs.length * 2]);
+    };
+    // The first run by hand; every one after only as the one before scheduled it.
+    const fn = by === 'scheduled' ? archive.purgeRetired : sync.pruneFiles;
+    const name = by === 'scheduled' ? 'purgeRetired' : 'pruneFiles';
+    let args: Record<string, unknown> | undefined = by === 'scheduled' ? { due: Date.now() - 1 } : {};
+    const left: number[] = [];
+    while (args && left.length < 20) {
+      b.scheduled.length = 0;
+      await call(b.ctx, fn, args);
+      whole();
+      left.push(b.rows('archiveSegments').length);
+      args = (b.scheduled as { fn: string; args: Record<string, unknown> }[]).find((j) => j.fn.endsWith(name))?.args;
+    }
+    assert.deepEqual(left, [54, 38, 22, 6, 0], by);
+    assert.deepEqual([b.rows('archiveSegments').length, files.filter((f) => b.hasFile(f)), indexUsage(b, LAPTOP)], [0, [], [0, 0]], by);
+  }
+});
+
+test('S4p: a run of the purge or the sweep counts a runner down once, and leaves live segments and retired ones not yet due alone', async () => {
+  const b = await setup4();
+  const DESK = 'desk00000001';
+  const live = await filed(b, LAPTOP, MiB, 1, { t0: 1 });
+  const soon = await filed(b, LAPTOP, MiB, 1, { t0: 2, retireAt: Date.now() + 10_000 });
+  for (let i = 0; i < 3; i++) await filed(b, LAPTOP, MiB, 1, { t0: 10 + i, retireAt: Date.now() - 1 });
+  await filed(b, DESK, MiB, 2, { t0: 0, retireAt: Date.now() - 1 });
+  // The usage rows each run writes: one a runner, however many of its segments go.
+  const db = b.ctx.db as { patch: (...a: unknown[]) => Promise<unknown> };
+  const patch = db.patch;
+  let usageWrites = 0;
+  db.patch = (...a: unknown[]) => {
+    if (a[0] === 'archiveUsage') usageWrites++;
+    return patch.apply(db, a);
+  };
+  try {
+    await call(b.ctx, sync.pruneFiles, {});
+    assert.deepEqual(b.rows('archiveSegments').map((r) => r._id).sort(), [live, soon].sort());
+    assert.deepEqual([indexUsage(b, LAPTOP), indexUsage(b, DESK), usageWrites], [[2 * MiB, 2], [0, 0], 2]);
+    // The purge the same, run before the not-yet-due one's time.
+    for (let i = 0; i < 3; i++) await filed(b, LAPTOP, MiB, 1, { t0: 20 + i, retireAt: Date.now() - 1 });
+    usageWrites = 0;
+    await call(b.ctx, archive.purgeRetired, { due: Date.now() - 1 });
+    assert.deepEqual([b.rows('archiveSegments').map((r) => r._id).sort(), indexUsage(b, LAPTOP), usageWrites], [[live, soon].sort(), [2 * MiB, 2], 1]);
+  } finally {
+    db.patch = patch;
+  }
+});
+
+test('S4p F11: a part attached at minute 59 is deleted neither by its hour nor by the sweep', async () => {
+  const b = await setup4();
+  const span = { t0: 0, t1: null };
+  const parts = await upParts(b, LAPTOP, padded(LAPTOP, span, 9000), 'p');
+  const done = await at(59 * 60_000, () => putSeg(b, { put: 'p', span, segment: { builtRev: 5, buildSeq: 1, parts } }));
+  assert.ok(done.ok);
+  const job = (b.scheduled as { fn: string; args: { id: string } }[]).find((j) => j.fn.endsWith('expireIndexUpload'))!;
+  await at(60 * 60_000 + 1, () => call(b.ctx, archive.expireIndexUpload, job.args));
+  await at(61 * 60_000, () => call(b.ctx, sync.pruneFiles, {}));
+  assert.deepEqual([b.hasFile(parts[0]!), b.rows('archiveSegmentFiles').length, indexUsage(b, LAPTOP)], [true, 1, [9000, 1]]);
+});
+
+test('S4p: part 0 gone between the check and the read is gone (replan), or the put in if another call committed it; never front', async () => {
+  const b = await setup4();
+  const span = { t0: 0, t1: null };
+  const two = padded(LAPTOP, span, PART_BYTES + 100);
+  // Its hour came: expired (no URL by then).
+  const e = await upParts(b, LAPTOP, two, 'e');
+  const ue = b.rows('archiveUploads').find((u) => u.storageId === e[0])!;
+  const expired = await putSeg(b, { put: 'e', span, segment: { builtRev: 5, buildSeq: 1, parts: e } }, undefined, async () => {
+    await at(61 * 60_000, () => call(b.ctx, archive.expireIndexUpload, { id: ue._id }));
+  });
+  assert.equal(expired.refused, 'gone');
+  assert.deepEqual([e.map((p) => b.hasFile(p)), b.rows('archiveStaging'), indexUsage(b, LAPTOP)], [[false, false], [], [0, 0]]);
+  // Another put's first ticket dropped it (a 404 by the read).
+  const d = await upParts(b, LAPTOP, two, 'd');
+  let once = false;
+  const dropped = await putSeg(b, { put: 'd', span, segment: { builtRev: 5, buildSeq: 1, parts: d } }, async () => {
+    if (!once) await indexUrl(b, OWNER, LAPTOP, 1000, [], 'other');
+    once = true;
+    return undefined;
+  });
+  assert.equal(dropped.refused, 'gone');
+  assert.deepEqual(b.rows('archiveStaging').map((r) => r.put), ['other'], "the newer put's record untouched");
+  // The same put committed by another call meanwhile, the read then failing to find it: that put's answer.
+  const c = await upParts(b, LAPTOP, padded(LAPTOP, span, 9000), 'c');
+  const args = { put: 'c', span, segment: { builtRev: 5, buildSeq: 1, parts: c } };
+  let other: Put | undefined;
+  const mine = await putSeg(b, args, async () => {
+    other ??= await putSeg(b, args);
+    return new Response(null, { status: 404 });
+  });
+  assert.ok(other?.ok);
+  assert.deepEqual(mine, other);
+  assert.deepEqual([b.hasFile(c[0]!), b.rows('archiveSegmentFiles').length], [true, 1]);
+});
+
+test("S4p: a part's hour runs from its put's newest part, so a slow put can still go", async () => {
+  const b = await setup4();
+  const span = { t0: 0, t1: null };
+  const bytes = padded(LAPTOP, span, PART_BYTES + 100);
+  const [p0] = await upParts(b, LAPTOP, bytes.slice(0, PART_BYTES), 'slow');
+  const p1 = await at(50 * 60_000, () => upParts(b, LAPTOP, bytes.slice(PART_BYTES), 'slow'));
+  const u0 = b.rows('archiveUploads').find((u) => u.storageId === p0)!;
+  // Part 0's own expiry, at its first hour: runs again at the newer one.
+  await at(61 * 60_000, () => call(b.ctx, archive.expireIndexUpload, { id: u0._id }));
+  assert.equal(b.hasFile(p0!), true);
+  const ok = await at(62 * 60_000, () => putSeg(b, { put: 'slow', span, segment: { builtRev: 5, buildSeq: 1, parts: [p0!, ...p1] } }));
+  assert.ok(ok.ok, JSON.stringify(ok));
+});
+
+test("S4p: a slow put abandoned: its first part is deleted at the newer hour, by its own re-armed call, and counted down", async () => {
+  const b = await setup4();
+  const span = { t0: 0, t1: null };
+  const bytes = padded(LAPTOP, span, PART_BYTES + 100);
+  const [p0] = await upParts(b, LAPTOP, bytes.slice(0, PART_BYTES), 'slow');
+  const p1 = await at(50 * 60_000, () => upParts(b, LAPTOP, bytes.slice(PART_BYTES), 'slow'));
+  const u0 = b.rows('archiveUploads').find((u) => u.storageId === p0)!;
+  const jobs = () => (b.scheduled as { fn: string; args: { id: string } }[]).filter((j) => j.fn.endsWith('expireIndexUpload') && j.args.id === u0._id);
+  assert.equal(jobs().length, 1);
+  await at(61 * 60_000, () => call(b.ctx, archive.expireIndexUpload, jobs()[0]!.args));
+  assert.deepEqual([b.hasFile(p0!), jobs().length], [true, 2], 'moved, and its call re-armed');
+  const moved = b.rows('archiveUploads').find((r) => r._id === u0._id)!.expireAt;
+  await atTime(moved, () => call(b.ctx, archive.expireIndexUpload, jobs()[1]!.args));
+  assert.equal(b.hasFile(p0!), false);
+  assert.deepEqual(indexUsage(b, LAPTOP), [MIN, 1], 'the newer part (100 bytes) alone still counted');
+  assert.ok(b.hasFile(p1[0]!));
+});
+
+test('S4p: a 206 a little long or a body with no stream is read; a read ended early leaves nothing open', async () => {
+  const b = await setup4();
+  const span = { t0: 0, t1: null };
+  const long = await upParts(b, LAPTOP, padded(LAPTOP, span, 9000), 'long');
+  assert.ok((await putSeg(b, { put: 'long', span, segment: { builtRev: 5, buildSeq: 1, parts: long } }, async (id) => new Response(blobsOf(b).get(id)!.slice(0, SLOT_BYTES + 1), { status: 206 }))).ok);
+  const nobody = await upParts(b, LAPTOP, padded(LAPTOP, { t0: 10, t1: null }, 9000), 'nobody');
+  const flat = (bytes: Uint8Array) => ({ status: 206, body: null, arrayBuffer: async () => bytes.slice().buffer }) as unknown as Response;
+  assert.ok((await putSeg(b, { put: 'nobody', span: { t0: 10, t1: null }, segment: { builtRev: 5, buildSeq: 1, parts: nobody } }, async (id) => flat(blobsOf(b).get(id)!.slice(0, SLOT_BYTES)))).ok);
+  // An error status's body is cancelled, not left to the collector.
+  const p = await upParts(b, LAPTOP, padded(LAPTOP, { t0: 20, t1: null }, 9000), 'p');
+  let cancelled = 0;
+  const body = () => new ReadableStream({ cancel: () => void cancelled++ });
+  for (const status of [503, 404]) {
+    await outcome(putSeg(b, { put: 'p', span: { t0: 20, t1: null }, segment: { builtRev: 5, buildSeq: 1, parts: p } }, async () => new Response(body(), { status }))).catch(() => undefined);
+  }
+  assert.equal(cancelled, 2);
+  // A long body read only as far as the front: cancelled once, and let go of (not left locked to a reader).
+  const long2 = await upParts(b, LAPTOP, padded(LAPTOP, { t0: 30, t1: null }, 9000), 'long2');
+  let res: Response | undefined;
+  let bodyCancels = 0;
+  const served = await putSeg(b, { put: 'long2', span: { t0: 30, t1: null }, segment: { builtRev: 5, buildSeq: 1, parts: long2 } }, async (id) => {
+    const bytes = blobsOf(b).get(id)!;
+    res = new Response(new ReadableStream({ start: (c) => c.enqueue(bytes.slice(0, SLOT_BYTES)), cancel: () => void bodyCancels++ }), { status: 200 });
+    return res;
+  });
+  assert.ok(served.ok, JSON.stringify(served));
+  assert.deepEqual([res?.body?.locked, bodyCancels], [false, 1]);
+});
+
+test("S4p: the check's own refusals: replaces not the record's, forbidden (discarded), and unsorted replaces read as sorted", async () => {
+  const b = await setup4();
+  const span = { t0: 0, t1: null };
+  const a = await segment(b, LAPTOP, MiB, 1, { t0: 10, counted: true });
+  const c = await segment(b, LAPTOP, MiB, 1, { t0: 20, counted: true });
+  const p = await upParts(b, LAPTOP, padded(LAPTOP, span, 9000), 'p', [a]);
+  assert.equal((await putSeg(b, { put: 'p', span, replaces: [c], segment: { builtRev: 5, buildSeq: 1, parts: p } })).refused, 'badArgs');
+  assert.equal(b.hasFile(p[0]!), false);
+  // Unsorted: the same set.
+  const q = await upParts(b, LAPTOP, padded(LAPTOP, span, 9000), 'q', [c, a].sort());
+  const unsorted = [a, c].sort().reverse();
+  const qArgs = { put: 'q', span, replaces: unsorted, segment: { builtRev: 5, buildSeq: 1, parts: q } };
+  const qPut = await putSeg(b, qArgs);
+  assert.ok(qPut.ok);
+  // Its answer lost, asked again unsorted (and sorted): the same segment.
+  assert.deepEqual(await putSeg(b, qArgs), qPut);
+  assert.deepEqual(await putSeg(b, { ...qArgs, replaces: [a, c].sort() }), qPut);
+  assert.equal(b.rows('archiveSegments').filter((r) => r.put === 'q').length, 1);
+  // Forbidden at the check: the allowance taken back after the upload, before the put.
+  const BOXED = 'boxrun000002';
+  await b.ctx.db.insert('runners', { runnerId: BOXED, name: BOXED, version: '1', lastSeenAt: Date.now(), startedAt: new Date().toISOString(), draining: false, threadCount: 0, box: { serviceId: 'svc2' } });
+  await call(b.ctx, archive.allowTextUploads, { key: OWNER, runnerId: BOXED, allowed: true });
+  const f = await upParts(b, BOXED, padded(BOXED, span, 9000), 'f');
+  await call(b.ctx, archive.allowTextUploads, { key: OWNER, runnerId: BOXED, allowed: false });
+  let read = false;
+  assert.equal(await outcome(putSeg(b, { runnerId: BOXED, put: 'f', span, segment: { builtRev: 5, buildSeq: 1, parts: f } }, async () => ((read = true), undefined))), 'forbidden');
+  assert.deepEqual([read, b.hasFile(f[0]!), indexUsage(b, BOXED)], [false, false, [0, 0]]);
+});
+
+test('S4p: a front read that fails while a retry of the same put commits: the retry is in, the failed call discards nothing, and asking again answers the same', async () => {
+  const b = await setup4();
+  const span = { t0: 0, t1: null };
+  const parts = await upParts(b, LAPTOP, padded(LAPTOP, span, PART_BYTES + 100), 'p');
+  const args = { put: 'p', span, segment: { builtRev: 5, buildSeq: 1, parts } };
+  let retry: Put | undefined;
+  const first = putSeg(b, args, async () => {
+    retry ??= await putSeg(b, args);
+    throw new Error('network');
+  });
+  assert.equal(await outcome(first), 'retryLater');
+  assert.ok(retry?.ok);
+  assert.deepEqual([parts.map((p) => b.hasFile(p)), b.rows('archiveSegmentFiles').length], [[true, true], 2]);
+  assert.deepEqual(await putSeg(b, args), retry);
 });

@@ -1674,6 +1674,60 @@ stops offering Agent Archive's thread search.
        replaces, past `L` into the margin) is per runner, one put each, so
        N runners could take it at once; stage 4 decides whether that
        stays per runner once runner keys can put.
+   - S4p (21 Dec), the purge of retired segments, and S4a's second
+     reviews' follow-ups (Convex only, no API bump):
+     - `archive:purgeRetired` (internal), scheduled 30 s on by each put
+       that retires something (a retire-only put too), for the time it
+       gave its segments: retired segments whose 30 s are up, 16 a run,
+       each whole (files, rows, the row), each runner's usage counted down
+       once a run for all of its, and a full run goes again at once. A run
+       a moment early runs again at its time, as a part's expiry does; a
+       run leaves at most one job in its place and a put's job only moves
+       to its own time, so ten puts in a row leave at most ten jobs. A full
+       run at 16: 16 segment and 128 file-row reads, 128 `_storage` reads,
+       128 storage deletes, 144 row deletes, a usage read and patch per
+       runner. `pruneFiles` runs the same behind it, as many whole
+       segments as its rows allow (at most 16), and goes again when that
+       batch was full even if its row budget wasn't.
+       A purge job that never runs (a throw every time it runs) leaves
+       its segments to `pruneFiles`'s 6-hourly sweep, their bytes still
+       counted until then.
+     - For the next Convex change that touches the purge: a segment with
+       more than 8 file rows (a bug; a put writes at most 8) makes
+       `dropSegment` throw, which stops that whole run of the purge and of
+       the sweep. Skipping such a segment instead isn't the fix: it stays
+       in the due range, so a full batch of them would make the sweep (and
+       the purge) reschedule itself for ever. The fix has to take it out
+       of the range too (clear `retireAt` and flag it, or delete its rows
+       in pages), with a bound on the runs.
+     - Part 0 gone between the check and the read (expired, dropped by
+       another put, or the same put committed by another call): the check
+       runs again and its answer stands (`gone`, `stale`, or the put's own
+       `{ ok, id }`); a file gone with nothing to say why is `gone`. Never
+       `front`, which says the build is wrong.
+     - A part upload with no answer: the runner abandons the put and
+       starts a fresh name (keys.md). A stored part the put doesn't name
+       is `gone` (replan), no longer `badArgs`; in a put with no segment
+       it stays `badArgs` (such a put stores nothing, so only a runner
+       breaking the contract gets there). Re-ticketing the same part
+       can't work: tickets don't say which part they're for, so Convex
+       can't tell the copies apart, and with eight parts the extra ticket
+       is past the put's cap.
+     - The read accepts a 206 of 2,048 bytes or more (the first 2,048), a
+       body with no stream, and cancels the body whichever way it ends.
+     - The segment row keeps the `replaces` it was put with; a lost answer
+       is given again only to a call whose `replaces` is the same set.
+     - A put's hour runs from its newest stored part: each part stored
+       moves its put's other parts' `expireAt` to its own (at most seven
+       patches), and their scheduled expiry, now early, runs again then.
+       So the floor on upload speed is a part an hour, not a whole put.
+     - For S6: bound repeated `retryLater`, then `gone`, then replan
+       cycles in the runner (backoff, then a status saying the deployment
+       can't read its own storage); the parts' hour alone allows one cycle
+       an hour for ever. The ranged read of part 0 was measured against
+       Convex cloud storage (test 1: 206s, billed by range) but never
+       against a self-hosted backend: untested there (Range, a streamed
+       body, an action fetching its own origin).
    - Open for piece B (from A5): ~~each thread left out costs a full
      rebuild of its period, to settle before builds are scheduled (A6
      moves the file check to the snapshot; a thread written during the
@@ -1720,7 +1774,7 @@ stops offering Agent Archive's thread search.
      builds from it, and the old one has given the thread up. Until
      stage 4 handles it, it isn't findable through segments, and the
      completeness line must say so.
-   - Next: the rest of piece B, slices S4p and S4b to S8 as its design lists
+   - Next: the rest of piece B, slices S4b to S8 as its design lists
      them, then piece C, search.
 4. **Other runners.** They publish (the ownership check, the caps,
    moves), and the owner can grant them search. After test 5. Whether a

@@ -329,22 +329,60 @@ export async function attachIndexParts(ctx: MutationCtx, runnerId: string, put: 
 }
 
 /**
- * A segment gone whole (a runner's purge; S4p's purge of retired ones): its
- * files deleted first, then their rows, then the runner's index usage
- * counted down by what the rows say (each part's charge, as it was counted),
- * then the segment row last. At most PUT_MAX_PARTS files, so one call
- * always finishes it: no segment is ever left with rows but no files, or
- * files but no rows. How many rows it read.
+ * A segment gone whole: its files deleted first, then their rows, then the
+ * segment row last. At most PUT_MAX_PARTS files, so one call always finishes
+ * it: no segment is ever left with rows but no files, or files but no rows.
+ * Not counted down: the rows read and what to take from the runner's index
+ * usage (each part's charge, as it was counted), for the caller to count.
  */
-export async function purgeSegment(ctx: MutationCtx, seg: Doc<'archiveSegments'>): Promise<number> {
+async function dropSegment(ctx: MutationCtx, seg: Doc<'archiveSegments'>): Promise<{ rows: number; bytes: number; files: number }> {
   // A put writes at most PUT_MAX_PARTS: past it is a bug, refused before anything goes.
   const files = await ctx.db.query('archiveSegmentFiles').withIndex('by_segment', (q) => q.eq('segmentId', seg._id)).take(PUT_MAX_PARTS + 1);
   if (files.length > PUT_MAX_PARTS) throw new Error(`purgeSegment: segment ${seg._id} has more than ${PUT_MAX_PARTS} files`);
   for (const f of files) if (await ctx.db.system.get('_storage', f.storageId)) await ctx.storage.delete(f.storageId);
   for (const f of files) await ctx.db.delete('archiveSegmentFiles', f._id);
-  await countArchive(ctx, seg.runnerId, 'index', -files.reduce((n, f) => n + f.bytes, 0), -files.length);
   await ctx.db.delete('archiveSegments', seg._id);
-  return files.length + 1;
+  return { rows: files.length + 1, bytes: files.reduce((n, f) => n + f.bytes, 0), files: files.length };
+}
+
+/**
+ * A segment gone whole (dropSegment) and its runner's index usage counted
+ * down with it: sync.ts purgeRunnerRows, which can stop between segments.
+ * How many rows it read.
+ */
+export async function purgeSegment(ctx: MutationCtx, seg: Doc<'archiveSegments'>): Promise<number> {
+  const d = await dropSegment(ctx, seg);
+  await countArchive(ctx, seg.runnerId, 'index', -d.bytes, -d.files);
+  return d.rows;
+}
+
+// Retired segments a purge takes at most a run. 16 at 8 parts each: 16
+// segment reads, 16 file-row queries (128 rows), 128 _storage reads, 128
+// storage deletes, 128 + 16 row deletes, and one usage read and patch per
+// runner (usually one). Under pruneFiles's own sweep (200 rows, 22 such
+// segments), so the two touch about as much as each other.
+export const PURGE_SEGMENTS = 16;
+
+/**
+ * Retired segments whose 30 s are up (`retireAt` ≤ `now`, the caller's
+ * one reading of the clock), at most `max`, each gone whole (dropSegment),
+ * then each runner's index usage counted down once for all of its (one
+ * usage row written a runner a run, not one a segment). `full`: it took `max`, so there may be more. archive.ts
+ * purgeRetired, scheduled by each put that retires, and sync.ts pruneFiles
+ * behind it.
+ */
+export async function purgeRetiredSegments(ctx: MutationCtx, max: number, now: number): Promise<{ segments: number; rows: number; full: boolean }> {
+  const due = await ctx.db.query('archiveSegments').withIndex('by_retireAt', (q) => q.gt('retireAt', 0).lte('retireAt', now)).take(max);
+  let rows = 0;
+  const down = new Map<string, { bytes: number; files: number }>();
+  for (const seg of due) {
+    const d = await dropSegment(ctx, seg);
+    rows += d.rows;
+    const r = down.get(seg.runnerId) ?? { bytes: 0, files: 0 };
+    down.set(seg.runnerId, { bytes: r.bytes + d.bytes, files: r.files + d.files });
+  }
+  for (const [runnerId, d] of down) await countArchive(ctx, runnerId, 'index', -d.bytes, -d.files);
+  return { segments: due.length, rows, full: due.length === max };
 }
 
 /**

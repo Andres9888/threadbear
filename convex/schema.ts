@@ -1044,8 +1044,12 @@ export const appSchema = defineSchema({
   // ones in t0 order.
   archiveSegments: defineTable({
     runnerId: v.string(),
-    // The put that wrote it (a put's answer, given again when it's lost).
+    // The put that wrote it and the segments it replaced (sorted): a put's
+    // answer is given again, when it's lost, only to the same call. Required
+    // with no migration: no runner puts a segment before S6, so no row
+    // without it can exist.
     put: v.string(),
+    replaces: v.array(v.id('archiveSegments')),
     t0: v.number(),
     t1: v.union(v.number(), v.null()),
     builtRev: v.number(),
