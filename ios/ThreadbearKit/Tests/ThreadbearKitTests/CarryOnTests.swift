@@ -28,7 +28,7 @@ struct CarryOnTests {
         #expect(!BackendCompatibility.offersCarryOn(apiVersion: 163, runner: mac))
         #expect(!BackendCompatibility.offersCarryOn(apiVersion: nil, runner: mac))
         #expect(BackendCompatibility.offersCarryOn(apiVersion: nil, fake: true, runner: mac))
-        #expect(BackendCompatibility.offersCarryOn(apiVersion: 164, runner: nil), "a runner not listed yet: the backend refuses if it must")
+        #expect(!BackendCompatibility.offersCarryOn(apiVersion: 164, runner: nil), "runners not loaded yet: it may be a box")
     }
 
     @Test func notOnAVirtualRunnersBox() throws {
@@ -40,12 +40,42 @@ struct CarryOnTests {
         #expect(BackendCompatibility.offersCarryOn(apiVersion: 164, runner: runners[1]))
     }
 
-    @Test func aStartedRowComesOffTheNextMessage() {
-        let after = Turns.droppingStarted(2, picked: [0, 2], explained: [1, 2])
-        #expect(after.picked == [0])
-        #expect(after.explained == [1])
-        let untouched = Turns.droppingStarted(2, picked: [0], explained: [1])
-        #expect(untouched.picked == [0] && untouched.explained == [1])
+    @Test func aRowComesOffTheNextMessageAsItsStartIsSent() {
+        var picked: Set<Int> = [0, 2], explained: Set<Int> = [1, 2]
+        let taken = CarryOnTaken.take(2, picked: &picked, explained: &explained)
+        #expect(picked == [0] && explained == [1], "the other rows stay")
+        #expect(taken == CarryOnTaken(index: 2, ticked: true, explained: true))
+
+        var untouchedPicked: Set<Int> = [0], untouchedExplained: Set<Int> = [1]
+        let none = CarryOnTaken.take(2, picked: &untouchedPicked, explained: &untouchedExplained)
+        #expect(untouchedPicked == [0] && untouchedExplained == [1])
+        none.restore(picked: &untouchedPicked, explained: &untouchedExplained, pickOne: false)
+        #expect(untouchedPicked == [0] && untouchedExplained == [1], "a row that had nothing gets nothing back")
+    }
+
+    @Test func aRefusedStartPutsTheRowBack() {
+        var picked: Set<Int> = [0, 2], explained: Set<Int> = [2]
+        let taken = CarryOnTaken.take(2, picked: &picked, explained: &explained)
+        picked.insert(1)  // ticked meanwhile
+        taken.restore(picked: &picked, explained: &explained, pickOne: false)
+        #expect(picked == [0, 1, 2] && explained == [2])
+
+        // Pick-one: a row picked meanwhile keeps it.
+        var one: Set<Int> = [2], why: Set<Int> = []
+        let pickOne = CarryOnTaken.take(2, picked: &one, explained: &why)
+        one = [0]
+        pickOne.restore(picked: &one, explained: &why, pickOne: true)
+        #expect(one == [0])
+        var empty: Set<Int> = []
+        pickOne.restore(picked: &empty, explained: &why, pickOne: true)
+        #expect(empty == [2])
+    }
+
+    @Test func aNewCardsRowIsntAnOldOnesEvenWithTheSameWords() {
+        let old = CommandKey.carryOn(threadId: "t", card: 7, index: 0, text: "Ship it")
+        #expect(old != CommandKey.carryOn(threadId: "t", card: 9, index: 0, text: "Ship it"))
+        #expect(old != CommandKey.carryOn(threadId: "t", card: 7, index: 0, text: "Ship it now"))
+        #expect(old == CommandKey.carryOn(threadId: "t", card: 7, index: 0, text: "Ship it"))
     }
 
     @Test func theFakeStartsANewThreadPointingBack() async throws {

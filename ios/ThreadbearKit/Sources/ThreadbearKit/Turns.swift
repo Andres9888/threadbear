@@ -308,13 +308,6 @@ public enum Turns {
         messages.last { $0.role != .note }?.seq
     }
 
-    /// A done card row just started in a new thread: off the next message,
-    /// ticked or asked about, so two agents don't both do it. The other rows
-    /// stay as they are.
-    public static func droppingStarted(_ index: Int, picked: Set<Int>, explained: Set<Int>) -> (picked: Set<Int>, explained: Set<Int>) {
-        (picked.subtracting([index]), explained.subtracting([index]))
-    }
-
     public static func lastShown(_ messages: [PhoneMessage]) -> PhoneMessage? {
         // Nor a login's note: it's the runner's line, after the reply.
         messages.last { $0.role != .note && ($0.role != .tool || isStep($0)) }
@@ -526,5 +519,30 @@ extension ThreadItem {
         case .worked: nil
         case let .gap(g): g.seq
         }
+    }
+}
+
+/// A done card row going off in a new thread (Start it in a new thread):
+/// off the next message, ticked or asked about, from the moment it's sent,
+/// so two agents never both do it; back on only if the start fails. The
+/// other rows stay as they are.
+public struct CarryOnTaken: Equatable, Sendable {
+    public let index: Int
+    public let ticked: Bool
+    public let explained: Bool
+
+    /// Takes the row off: what it had, for `restore`.
+    public static func take(_ index: Int, picked: inout Set<Int>, explained: inout Set<Int>) -> CarryOnTaken {
+        let taken = CarryOnTaken(index: index, ticked: picked.contains(index), explained: explained.contains(index))
+        picked.remove(index)
+        explained.remove(index)
+        return taken
+    }
+
+    /// The start failed: the row back as it was. On a pick-one card a row
+    /// picked meanwhile keeps it, as only one can be.
+    public func restore(picked: inout Set<Int>, explained: inout Set<Int>, pickOne: Bool) {
+        if ticked, !(pickOne && !picked.isEmpty) { picked.insert(index) }
+        if self.explained { explained.insert(index) }
     }
 }

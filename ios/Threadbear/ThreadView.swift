@@ -263,12 +263,9 @@ struct ThreadView: View {
                 try? await Task.sleep(for: .seconds(1.5))
                 if args.contains("-ThreadbearDoneStates"), let thread = detail?.thread, let next = thread.next, next.count > 2 {
                     nextPickedFor = Turns.doneCardSeq(history.live != nil ? history.messages : detail?.messages ?? [])
-                    nextPicks = [0]
-                    nextExplains = [1]
                     nextPicks = [0, 2]
-                    model.carryOn(thread.threadId, index: 2, text: next[2]) {
-                        (nextPicks, nextExplains) = Turns.droppingStarted(2, picked: nextPicks, explained: nextExplains)
-                    }
+                    nextExplains = [1]
+                    carryOn(thread, card: nextPickedFor, index: 2)
                 }
                 #if DEBUG
                 if args.contains("-ThreadbearDoneMenu") {
@@ -441,18 +438,11 @@ struct ThreadView: View {
                             followUpToSave = FollowUpToSave(index: index, seq: Turns.doneCardSeq(messages), text: next[index], why: thread.nextNote(index))
                         } : nil, savedAs: savedFollowUps.seq == Turns.doneCardSeq(messages) ? savedFollowUps.rows : [:])
                         .carryingOn(explained: $nextExplains, start: model.canCarryOn(thread) ? { index in
-                            let next = thread.next ?? []
-                            guard next.indices.contains(index) else { return }
-                            let card = Turns.doneCardSeq(messages)
-                            model.carryOn(thread.threadId, index: index, text: next[index]) {
-                                // Still this card: the row's off the next message.
-                                guard nextPickedFor == card else { return }
-                                (nextPicks, nextExplains) = Turns.droppingStarted(index, picked: nextPicks, explained: nextExplains)
-                            }
+                            carryOn(thread, card: Turns.doneCardSeq(messages), index: index)
                         } : nil, state: { index in
                             let next = thread.next ?? []
                             guard next.indices.contains(index) else { return .none }
-                            return model.carryOnState(thread.threadId, index: index, text: next[index])
+                            return model.carryOnState(CarryOnRow(threadId: thread.threadId, card: Turns.doneCardSeq(messages), index: index, text: next[index]))
                         })
                         .onChange(of: Turns.doneCardSeq(messages), initial: true) {
                             // A new reply's card starts with nothing ticked.
@@ -931,6 +921,22 @@ struct ThreadView: View {
                 picks = [:]
             }
         }
+    }
+
+    /// Start it in a new thread on a done card row: off the next message as
+    /// it's sent, so it never goes with it too; back on only if the runner
+    /// refuses, and only while it's still this card.
+    private func carryOn(_ thread: PhoneThread, card: Int?, index: Int) {
+        let next = thread.next ?? []
+        guard next.indices.contains(index) else { return }
+        let ours = nextPickedFor == card
+        let taken = ours ? CarryOnTaken.take(index, picked: &nextPicks, explained: &nextExplains) : nil
+        let pickOne = thread.nextPick == "one" && next.count > 1
+        let started = model.carryOn(CarryOnRow(threadId: thread.threadId, card: card, index: index, text: next[index])) {
+            guard let taken, nextPickedFor == card else { return }
+            taken.restore(picked: &nextPicks, explained: &nextExplains, pickOne: pickOne)
+        }
+        if !started, let taken { taken.restore(picked: &nextPicks, explained: &nextExplains, pickOne: pickOne) }
     }
 
     /// Sends what's typed, with any answers picked on the card of asks

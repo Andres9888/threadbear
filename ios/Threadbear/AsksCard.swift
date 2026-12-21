@@ -176,11 +176,15 @@ private struct RowPressStyle: ButtonStyle {
     }
 }
 
-/// A done card row, by its words too: a new card's row of the same number isn't it.
+/// A done card row, by its card (the reply's seq, Turns.doneCardSeq) and
+/// words too: a new card's row isn't it, even with the same words.
 struct CarryOnRow: Hashable {
     let threadId: String
+    let card: Int?
     let index: Int
     let text: String
+
+    var key: CommandKey { .carryOn(threadId: threadId, card: card, index: index, text: text) }
 }
 
 /// Where Start it in a new thread is for a done card row.
@@ -397,7 +401,8 @@ struct DoneCard: View {
                 Button { carryOn(index) } label: {
                     Label("Start it in a new thread", systemImage: "plus.rectangle")
                 }
-                .disabled(carrying == .starting)
+                // On its way, or made where the runner didn't say: not another.
+                .disabled(carrying != .none)
             }
             if let saveTask {
                 Button { saveTask(index) } label: {

@@ -221,6 +221,7 @@ public enum CommandKey: Hashable, Sendable {
     /// A tick on a thread's done card Tasks strip (API 145), one at a time.
     case doneTask(String)
     /// Start it in a new thread on a done card follow-up (API 164), by
-    /// thread and row.
-    case carryOn(threadId: String, index: Int)
+    /// thread, card (the reply's seq, Turns.doneCardSeq), row and words, so
+    /// a new card's row never takes on an old one's spinner.
+    case carryOn(threadId: String, card: Int?, index: Int, text: String)
 }

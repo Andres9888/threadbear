@@ -1309,10 +1309,11 @@ public enum BackendCompatibility {
 
     /// Whether a done card row offers Start it in a new thread: from 164,
     /// and not on a thread's box on a virtual runner, which starts nothing
-    /// new. `fake` is the demo's sample threads.
+    /// new. Nor before the thread's runner is listed, as it may be a box.
+    /// `fake` is the demo's sample threads.
     public static func offersCarryOn(apiVersion: Int?, fake: Bool = false, runner: PhoneRunner?) -> Bool {
-        guard fake || (apiVersion ?? 0) >= carryOnAPIVersion else { return false }
-        return runner?.box != true
+        guard fake || (apiVersion ?? 0) >= carryOnAPIVersion, let runner else { return false }
+        return runner.box != true
     }
 
     /// The line to show, or nil when the backend is fine.

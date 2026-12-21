@@ -1519,33 +1519,42 @@ final class AppModel {
     }
 
     /// The new threads done card follow-ups were started in, this launch, by
-    /// thread, row and words (a new card's row of the same number isn't it):
-    /// the new thread's id, or nil when the runner didn't say.
+    /// thread, card, row and words (a new card's row isn't it, even with the
+    /// same words): the new thread's id, or nil when the runner didn't say.
+    /// Only each thread's latest card's are kept.
     private(set) var carriedOn: [CarryOnRow: String?] = [:]
 
     /// Start it in a new thread: the runner makes it, pointing back here, and
     /// the phone stays on this thread (Mike may start two or three). The row
-    /// spins until the runner has it, then says so with a way to open it;
-    /// `started` hears it made (the card takes the row off the next message).
-    func carryOn(_ threadId: String, index: Int, text: String, started made: (() -> Void)? = nil) {
-        let row = CarryOnRow(threadId: threadId, index: index, text: text)
-        let started = commands.start(.carryOn(threadId: threadId, index: index), send: {
-            try await $0.carryOn(threadId: threadId, index: index, text: text)
+    /// spins until the runner has it, then says so with a way to open it.
+    /// False when one for that row is already on its way. `failed` hears the
+    /// runner refuse it (not a time-out: it may still go).
+    @discardableResult
+    func carryOn(_ row: CarryOnRow, failed: (() -> Void)? = nil) -> Bool {
+        let started = commands.start(row.key, send: {
+            try await $0.carryOn(threadId: row.threadId, index: row.index, text: row.text)
         }) { [weak self] state in
-            if case let .done(_, result) = state {
-                self?.carriedOn[row] = .some(result?.threadId)
-                made?()
+            guard let self else { return }
+            switch state {
+            case let .done(_, result):
+                carriedOn = carriedOn.filter { $0.key.threadId != row.threadId || $0.key.card == row.card }
+                carriedOn[row] = .some(result?.threadId)
+            case .failed:
+                failed?()
+            default:
+                break
             }
-            self?.said(state, failing: "The Mac couldn't start a new thread for that.")
+            said(state, failing: "The Mac couldn't start a new thread for that.")
         }
         if started { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+        return started
     }
 
     /// Where Start it in a new thread is for a row: starting, started, or neither.
-    func carryOnState(_ threadId: String, index: Int, text: String) -> CarryOnState {
+    func carryOnState(_ row: CarryOnRow) -> CarryOnState {
         // Made first: the command stays locked a moment after it's done.
-        if let made = carriedOn[CarryOnRow(threadId: threadId, index: index, text: text)] { return .started(made) }
-        if commands[.carryOn(threadId: threadId, index: index)].locked { return .starting }
+        if let made = carriedOn[row] { return .started(made) }
+        if commands[row.key].locked { return .starting }
         return .none
     }
 
