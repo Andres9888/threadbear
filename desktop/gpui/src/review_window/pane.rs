@@ -68,13 +68,37 @@ fn review_pane_target_width(dock_width: f32, min_width: f32, max_width: f32) -> 
 /// this tall.
 const THUMB: (f32, f32) = (112., 80.);
 
-/// An option's small picture on the answer tray, and its question's words
-/// beside the row (Mike's pick, 21 Dec: the sketch's 66 pt thumbnails).
-const TRAY_THUMB: (f32, f32) = (66., 34.);
-const TRAY_TICK: f32 = 19.;
-const TRAY_LABEL_WIDTH: f32 = 110.;
+/// An option's picture on the answer tray (Mike's pick, 21 Dec; the
+/// sketch's 66 pt ones were too small to hit, so half as big again, the
+/// same shape), the pick ring on its corner and the clickable square
+/// round it, and its question's words beside the row.
+const TRAY_THUMB: (f32, f32) = (108., 56.);
+/// The narrowest a tray picture gets, in a narrow pane (CI's are about
+/// 300 pt), so the first two still show with their rings.
+const TRAY_THUMB_MIN_WIDTH: f32 = 64.;
+const TRAY_TICK: f32 = 22.;
+const TRAY_TICK_HIT: f32 = 34.;
+const TRAY_LABEL_WIDTH: f32 = 96.;
 const TRAY_LABEL_MIN_WIDTH: f32 = 48.;
-const TRAY_THUMB_GAP: f32 = 4.;
+const TRAY_THUMB_GAP: f32 = 6.;
+/// What a tray row takes besides its pictures, at its narrowest: the
+/// tray's margins and padding, the row's, the label at its least, the
+/// gaps, and the ⋯ menu.
+const TRAY_ROW_FIXED: f32 =
+    2. * style::COMPOSER_PADDING + 12. + 16. + TRAY_LABEL_MIN_WIDTH + 12. + 36.;
+
+/// How big a tray picture is in a pane this wide: full size while two fit
+/// beside the label at its least, else as narrow as it takes, down to
+/// `TRAY_THUMB_MIN_WIDTH`, the same shape. 0 (not drawn yet) is full size.
+fn tray_thumb_size(pane_width: f32) -> (f32, f32) {
+    let room = (pane_width - TRAY_ROW_FIXED - TRAY_THUMB_GAP) / 2.;
+    let w = if pane_width <= 0. {
+        TRAY_THUMB.0
+    } else {
+        room.clamp(TRAY_THUMB_MIN_WIDTH, TRAY_THUMB.0)
+    };
+    (w, (w * TRAY_THUMB.1 / TRAY_THUMB.0).round())
+}
 const NOTE_PLACEHOLDER: &str = "Add a note for the agent…";
 const NOTE_TIP: &str = "A note for the agent, sent with your answers";
 pub(crate) const TRAY_SEND_TIP: &str = "Send every answer and your note";
@@ -1466,16 +1490,16 @@ impl ReviewPane {
                     )
                 });
             let shown = indices.len().min(2) as f32;
+            let thumb = tray_thumb_size(f32::from(self.drawn.get().1.size.width));
             let mut thumbs = h_flex()
                 .id(("review-tray-thumbs", row_ix))
                 .flex_1()
-                .min_w(px(
-                    shown * TRAY_THUMB.0 + (shown - 1.).max(0.) * TRAY_THUMB_GAP
-                ))
+                .min_w(px(shown * thumb.0 + (shown - 1.).max(0.) * TRAY_THUMB_GAP))
                 .gap(px(TRAY_THUMB_GAP))
                 .overflow_x_scroll();
             for index in indices {
-                thumbs = thumbs.child(self.render_tray_thumb(index, &review, &draft, pending, cx));
+                thumbs = thumbs
+                    .child(self.render_tray_thumb(index, thumb, &review, &draft, pending, cx));
             }
             let mut line = h_flex()
                 .id(("review-tray-row", row_ix))
@@ -1586,6 +1610,7 @@ impl ReviewPane {
     fn render_tray_thumb(
         &self,
         index: usize,
+        size: (f32, f32),
         review: &DesignReview,
         draft: &ReviewDraft,
         pending: bool,
@@ -1602,7 +1627,7 @@ impl ReviewPane {
         let mut picture = div()
             .relative()
             .w_full()
-            .h(px(TRAY_THUMB.1))
+            .h(px(size.1))
             .rounded(px(6.))
             .overflow_hidden()
             .bg(style::primary_opacity(cx, 0.08))
@@ -1634,14 +1659,11 @@ impl ReviewPane {
             .w_full()
             .gap(px(3.))
             .items_center()
-            .text_size(px(11.))
-            .line_height(px(14.))
+            .text_size(px(11.5))
+            .line_height(px(15.))
             .text_color(if on { p.fg } else { p.secondary })
-            .child(div().min_w_0().truncate().child(if option.reference {
-                option.title.clone()
-            } else {
-                option.id.clone()
-            }))
+            // Its title, not its id: ids are the agent's own.
+            .child(div().min_w_0().truncate().child(option.title.clone()))
             .when(starred, |s| {
                 s.child(icon("star.fill", 9., style::recommended_star(cx)))
             });
@@ -1649,7 +1671,7 @@ impl ReviewPane {
             .id(("review-pane-option", index))
             .relative()
             .flex_none()
-            .w(px(TRAY_THUMB.0))
+            .w(px(size.0))
             .p(px(2.))
             .gap(px(2.))
             .rounded(px(9.))
@@ -1668,20 +1690,29 @@ impl ReviewPane {
         // Today's version is there to compare with, not to pick.
         if !option.reference && (pending || ticked) {
             let id = option.id.clone();
+            // The ring sits in the picture's corner; the square round it
+            // takes the click, so it's easy to hit.
             let ring = div()
                 .id(("review-pane-tick", index))
                 .absolute()
-                .top(px(5.))
-                .right(px(5.))
-                .size(px(TRAY_TICK))
+                .top_0()
+                .right_0()
+                .size(px(TRAY_TICK_HIT))
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded_full()
-                .border(px(1.5))
-                .border_color(if ticked { green } else { white().opacity(0.75) })
-                .bg(if ticked { green } else { black().opacity(0.55) })
-                .when(ticked, |s| s.child(icon("checkmark", 10., black())));
+                .child(
+                    div()
+                        .size(px(TRAY_TICK))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .border(px(1.5))
+                        .border_color(if ticked { green } else { white().opacity(0.8) })
+                        .bg(if ticked { green } else { black().opacity(0.55) })
+                        .when(ticked, |s| s.child(icon("checkmark", 12., black()))),
+                );
             thumb = thumb.child(if pending {
                 tipped(
                     ring.cursor_pointer(),
@@ -2767,7 +2798,8 @@ mod tests {
     // Not super::*: gpui_kit's own `test` would come with it.
     use super::{
         asks_several, at_words, clock, panel, panel_thread, review_pane_target_width, tray_answer,
-        tray_line, tray_send_words, TrayAnswer, TRAY_BLOCKED_TIP, TRAY_SEND_TIP,
+        tray_line, tray_send_words, tray_thumb_size, TrayAnswer, TRAY_BLOCKED_TIP, TRAY_ROW_FIXED,
+        TRAY_SEND_TIP, TRAY_THUMB, TRAY_THUMB_GAP, TRAY_THUMB_MIN_WIDTH,
     };
     use serde_json::json;
     use threadbear_core::reducer::DesignReview;
@@ -2792,6 +2824,18 @@ mod tests {
             ]
         }))
         .expect("a review")
+    }
+
+    #[test]
+    fn tray_pictures_are_full_size_where_two_fit_and_narrow_in_a_narrow_pane() {
+        assert_eq!(tray_thumb_size(0.), TRAY_THUMB);
+        assert_eq!(tray_thumb_size(520.), TRAY_THUMB);
+        // CI's pane, about 300 pt: two pictures still fit beside the label.
+        let (w, h) = tray_thumb_size(300.);
+        assert!(w < TRAY_THUMB.0 && w >= TRAY_THUMB_MIN_WIDTH);
+        assert!(TRAY_ROW_FIXED + 2. * w + TRAY_THUMB_GAP <= 300.);
+        assert_eq!(h, (w * TRAY_THUMB.1 / TRAY_THUMB.0).round());
+        assert_eq!(tray_thumb_size(120.).0, TRAY_THUMB_MIN_WIDTH);
     }
 
     #[test]
