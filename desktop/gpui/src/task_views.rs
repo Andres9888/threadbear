@@ -153,7 +153,7 @@ pub(crate) enum ViewAction {
     Remove(ChipRef),
     /// A chip's Or… (And… on an "or" line): another condition beside it,
     /// joined the other way to the line.
-    AddChoice(At, Field, String),
+    AddChoice(At, Condition),
     /// A field picked from a ＋: a dashed chip for it there.
     StartChip(Field, Place, Point<Pixels>),
     /// ＋'s Group: an empty box on the line, its own fields menu open.
@@ -411,8 +411,10 @@ impl Threadbear {
         }
         saved.task_views = Some(list);
         saved.task_view_starters = Some(true);
-        // Undo would put back a list that's been replaced.
+        // Undo would put back a list that's been replaced, and what's
+        // pending points at groups by where they were.
         self.tasks.page.undo = None;
+        self.drop_pending();
         self.save_settings_soon(cx);
         self.settle_task_filter();
         cx.notify();
@@ -964,6 +966,12 @@ impl Threadbear {
         cx.notify();
     }
 
+    /// Entries being made and not saved yet (a new group), which need room
+    /// on the line as saved ones do.
+    fn count_held_entries(&self) -> usize {
+        usize::from(self.find_pending().is_some_and(|p| p.group.is_some()))
+    }
+
     /// The pending things on the open view's line, if any are on it.
     fn find_pending(&self) -> Option<&Pending> {
         let view = self.find_open_view()?;
@@ -1167,8 +1175,12 @@ impl Threadbear {
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut ViewFilter) -> Result<T, Refused>,
     ) -> Option<T> {
-        let mut filter = self.find_open_view()?.filter.clone();
+        let before = &self.find_open_view()?.filter;
+        let mut filter = before.clone();
         match change(&mut filter) {
+            // Nothing changed (the join it has picked again): not saved,
+            // so Undo still has the last real change.
+            Ok(done) if filter == *before => Some(done),
             Ok(done) => {
                 self.change_open_view(cx, |v| v.filter = filter);
                 Some(done)
@@ -1203,9 +1215,15 @@ impl Threadbear {
         if let Some(pending) = self.pending_mut() {
             pending.chip = None;
         }
+        let held = self.count_held_entries();
         let next = match place {
             Place::Line => self
-                .try_change_open_view(cx, |f| f.add_condition(c, None))
+                .try_change_open_view(cx, |f| {
+                    if !f.has_room(held) {
+                        return Err(Refused::Full);
+                    }
+                    f.add_condition(c, None)
+                })
                 .map(ChipRef::Saved),
             Place::Group(entry) => self
                 .try_change_open_view(cx, |f| f.add_condition(c, Some(entry)))
@@ -1219,14 +1237,27 @@ impl Threadbear {
                 if held.len() < 2 {
                     Some(ChipRef::Held(held.len() - 1))
                 } else {
-                    let held = pending.group.take().unwrap_or_default();
-                    self.try_change_open_view(cx, |f| f.add_group(held))
-                        .map(|entry| {
-                            ChipRef::Saved(At {
-                                entry,
-                                choice: Some(1),
-                            })
+                    // Taken only once it's saved: refused, it stays held.
+                    let group = held.clone();
+                    let saved = self.try_change_open_view(cx, |f| f.add_group(group));
+                    match saved {
+                        Some(_) => {
+                            if let Some(pending) = self.pending_mut() {
+                                pending.group = None;
+                            }
+                        }
+                        None => {
+                            if let Some(held) = self.pending_mut().and_then(|p| p.group.as_mut()) {
+                                held.pop();
+                            }
+                        }
+                    }
+                    saved.map(|entry| {
+                        ChipRef::Saved(At {
+                            entry,
+                            choice: Some(1),
                         })
+                    })
                 }
             }
         };
@@ -1263,8 +1294,8 @@ impl Threadbear {
                 self.tick_chip(chip, &value, position, window, cx);
             }
             ViewAction::Remove(chip) => self.remove_chip(chip, cx),
-            ViewAction::AddChoice(at, field, value) => self.change_open_view(cx, |v| {
-                v.filter.add_choice(at, field, &value);
+            ViewAction::AddChoice(at, c) => self.change_open_view(cx, |v| {
+                v.filter.add_choice_condition(at, c);
             }),
             ViewAction::StartChip(field, place, position) => {
                 let Some(pending) = self.pending_mut() else {
@@ -1297,7 +1328,13 @@ impl Threadbear {
                 cx.notify();
             }
             ViewAction::SetJoin(join) => {
-                self.try_change_open_view(cx, |f| f.set_join(join));
+                let held = self.count_held_entries();
+                self.try_change_open_view(cx, |f| {
+                    if !f.can_join_holding(join, held) {
+                        return Err(Refused::Full);
+                    }
+                    f.set_join(join)
+                });
             }
         }
     }
@@ -1803,7 +1840,7 @@ impl Threadbear {
                 rows.push(MenuRow::submenu(
                     word,
                     "plus",
-                    self.add_choice_menu(|field, v| ViewAction::AddChoice(at, field, v)),
+                    self.add_choice_menu(|c| ViewAction::AddChoice(at, c)),
                 ));
             }
         }
@@ -1811,25 +1848,30 @@ impl Threadbear {
     }
 
     /// The fields, each with its values: a chip's Or… (And…).
-    fn add_choice_menu(&self, act_on: impl Fn(Field, String) -> ViewAction) -> Vec<MenuRow> {
+    /// Each field's submenu starts with its empty ops, as the website's.
+    fn add_choice_menu(&self, act_on: impl Fn(Condition) -> ViewAction) -> Vec<MenuRow> {
         Field::PICKABLE
             .into_iter()
             .map(|field| {
-                let mut values = self.list_field_values(field);
-                if field.has_empty_ops() {
-                    values.push("none".to_owned());
-                }
-                let values = values
+                let mut rows: Vec<MenuRow> = [ChipOp::IsEmpty, ChipOp::IsNotEmpty]
                     .into_iter()
-                    .map(|v| {
-                        MenuRow::item(
-                            self.describe_value(field, &v),
-                            field.symbol(),
-                            act(act_on(field, v)),
-                        )
+                    .filter_map(|op| {
+                        let c = Condition::empty(field, op)?;
+                        Some(MenuRow::plain(op.label(field), act(act_on(c))))
                     })
                     .collect();
-                MenuRow::submenu(field.label(), field.symbol(), values)
+                let values = self.list_field_values(field);
+                if !rows.is_empty() && !values.is_empty() {
+                    rows.push(MenuRow::separator());
+                }
+                rows.extend(values.into_iter().map(|v| {
+                    MenuRow::item(
+                        self.describe_value(field, &v),
+                        field.symbol(),
+                        act(act_on(Condition::new(field, Op::Is, vec![v]))),
+                    )
+                }));
+                MenuRow::submenu(field.label(), field.symbol(), rows)
             })
             .collect()
     }
@@ -1943,7 +1985,16 @@ impl Threadbear {
             .chip_part(format!("view-chip-{at_id}-field"), true, cx)
             .text_color(secondary)
             .child(label);
-        let keep = cx.listener(|this, _: &MouseDownEvent, _, _| this.keep_pending());
+        // A press on a pending chip keeps it while its menu goes; one on any
+        // other chip lets the open menu close, and what it left unfinished
+        // goes with it.
+        let mine = !matches!(chip, ChipRef::Saved(_)) || self.find_pending_op(chip).is_some();
+        let keep_mine = move |this: &mut Self| {
+            if mine {
+                this.keep_pending();
+            }
+        };
+        let keep = cx.listener(move |this, _: &MouseDownEvent, _, _| keep_mine(this));
         // The dashed chip's part its menu opens under: its values, or its op
         // while it has none.
         let anchor = (chip == ChipRef::Dashed).then(|| self.tasks.page.pending.anchor.clone());
@@ -1998,7 +2049,7 @@ impl Threadbear {
             if field == Field::Title {
                 return part.into_any_element();
             }
-            let keep = cx.listener(|this, _: &MouseDownEvent, _, _| this.keep_pending());
+            let keep = cx.listener(move |this, _: &MouseDownEvent, _, _| keep_mine(this));
             tipped(
                 part.cursor_pointer()
                     .hover(move |s| s.bg(hover))
@@ -2016,7 +2067,7 @@ impl Threadbear {
             Some(c) => format!("Remove {}", self.describe_condition(&c)),
             None => format!("Drop this {} condition", label.to_lowercase()),
         };
-        let keep = cx.listener(|this, _: &MouseDownEvent, _, _| this.keep_pending());
+        let keep = cx.listener(move |this, _: &MouseDownEvent, _, _| keep_mine(this));
         let remove = tipped(
             self.chip_part(format!("view-chip-{at_id}-remove"), false, cx)
                 .text_color(secondary)
@@ -2078,7 +2129,7 @@ impl Threadbear {
             .into_iter()
             .map(|j| {
                 let row = MenuRow::plain(j.label(), act(ViewAction::SetJoin(j))).checked(j == join);
-                if filter.can_join(j) {
+                if filter.can_join_holding(j, self.count_held_entries()) {
                     row.with_detail(j.hint())
                 } else {
                     row.disabled().with_detail("would make more than 12")
@@ -2136,7 +2187,12 @@ impl Threadbear {
             (_, false) => "There's room for no more in this group",
         };
         let pending = place == Place::NewGroup;
-        let keep = cx.listener(|this, _: &MouseDownEvent, _, _| this.keep_pending());
+        // Only the new group's own ＋ keeps it while its menu goes.
+        let keep = cx.listener(move |this, _: &MouseDownEvent, _, _| {
+            if pending {
+                this.keep_pending();
+            }
+        });
         tipped(
             div()
                 .id(SharedString::from(id.to_owned()))
@@ -2294,6 +2350,8 @@ impl Threadbear {
                 Clause::Known(_) => {
                     items.extend(self.render_view_chip(ChipRef::Saved(At::plain(entry)), cx));
                 }
+                // One of only clauses this version can't read is kept, unseen.
+                Clause::Group(g) if !g.clauses.iter().any(|c| matches!(c, Clause::Known(_))) => {}
                 Clause::Group(_) => items.push(self.render_view_group(Some(entry), filter, cx)),
                 Clause::Unknown(_) => {}
             }
@@ -2315,7 +2373,7 @@ impl Threadbear {
             line = line.child(item);
         }
         let hover = style::hover_fill(cx);
-        let can_add = filter.entries.len() < views::CLAUSES_MAX;
+        let can_add = filter.has_room(self.count_held_entries());
         let add = self.render_add("view-chip-add", Place::Line, can_add, cx);
         let id = view.id.clone();
         let edit = tipped(

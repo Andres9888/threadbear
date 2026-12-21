@@ -236,11 +236,22 @@ impl Clause {
     }
 }
 
-/// A group of one clause is that clause, and an empty one is nothing.
+/// A group of one clause is that clause, and an empty one is nothing. A
+/// group of one group stays as it is: lifted, the inner one would start
+/// matching, where every reader ignores a group inside a group.
 fn tidy_entry(clause: Clause) -> Option<Clause> {
     match clause {
-        Clause::Group(mut g) if g.clauses.len() <= 1 => g.clauses.pop(),
+        Clause::Group(g) if g.clauses.is_empty() => None,
+        Clause::Group(mut g) if g.clauses.len() == 1 && !g.holds_a_group() => g.clauses.pop(),
         other => Some(other),
+    }
+}
+
+impl Group {
+    /// Whether a group is inside it (ignored when matching, and never
+    /// lifted out).
+    fn holds_a_group(&self) -> bool {
+        self.clauses.iter().any(|c| matches!(c, Clause::Group(_)))
     }
 }
 
@@ -288,7 +299,7 @@ impl<'de> Deserialize<'de> for ViewFilter {
         let mut extra = Map::<String, Value>::deserialize(d)?;
         let (join, list) =
             take_join(&mut extra).ok_or_else(|| D::Error::custom("a filter's all isn't a list"))?;
-        Ok(Self {
+        let mut filter = Self {
             join,
             entries: list
                 .into_iter()
@@ -296,14 +307,16 @@ impl<'de> Deserialize<'de> for ViewFilter {
                 .filter_map(tidy_entry)
                 .collect(),
             extra,
-        })
+        };
+        filter.tidy();
+        Ok(filter)
     }
 }
 
 impl Serialize for ViewFilter {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        // Below two entries "or" matches as "and" does (and no joiner shows),
-        // so it's written as today's `all`, which every reader takes.
+        // `tidy` keeps a line of under two entries "and", but one built by
+        // hand may not be: it matches the same, written as today's `all`.
         let join = if self.entries.len() < 2 {
             Join::And
         } else {
@@ -782,6 +795,9 @@ impl Condition {
     /// A condition for an empty op on `field`, as the wire has it. None for
     /// Is and Is not, which need a value.
     pub fn empty(field: Field, op: ChipOp) -> Option<Self> {
+        if !field.ops().contains(&op) {
+            return None;
+        }
         let (op, value) = match op {
             ChipOp::IsEmpty => (Op::Is, "none"),
             ChipOp::IsNotEmpty if matches!(field, Field::Due | Field::Threads) => (Op::Is, "any"),
@@ -815,6 +831,9 @@ impl Condition {
         let now = self.chip_op();
         if now == op {
             return Ok(());
+        }
+        if !self.field.ops().contains(&op) {
+            return Err(Refused::Gone);
         }
         match (op.wire(), Self::empty(self.field, op)) {
             (_, Some(empty)) => {
@@ -878,6 +897,31 @@ impl ViewFilter {
             entries: clauses.into_iter().map(Clause::Known).collect(),
             extra: Map::new(),
         }
+    }
+
+    /// As it's kept after every change and read: a line of under two
+    /// entries is "and" (it matches the same, and is written so), and a
+    /// lone group that then joins the same way as the line is spread into
+    /// it. A group holding a group is left as it is.
+    fn tidy(&mut self) {
+        if self.entries.len() >= 2 {
+            return;
+        }
+        self.join = Join::And;
+        if let [Clause::Group(g)] = self.entries.as_slice() {
+            if g.join == self.join && !g.holds_a_group() {
+                let Some(Clause::Group(g)) = self.entries.pop() else {
+                    return;
+                };
+                self.entries = g.clauses;
+            }
+        }
+    }
+
+    /// Whether another entry fits, with `held` more being made (a new
+    /// group not saved yet).
+    pub fn has_room(&self, held: usize) -> bool {
+        self.entries.len() + held < CLAUSES_MAX
     }
 
     /// Every condition it can read, those in groups too, in order.
@@ -993,20 +1037,24 @@ impl ViewFilter {
         if at.entry >= self.entries.len() {
             return;
         }
-        let Some(choice) = at.choice else {
-            self.entries.remove(at.entry);
-            return;
-        };
-        let Clause::Group(g) = &mut self.entries[at.entry] else {
-            return;
-        };
-        if choice < g.clauses.len() {
-            g.clauses.remove(choice);
+        match at.choice {
+            None => {
+                self.entries.remove(at.entry);
+            }
+            Some(choice) => {
+                let Clause::Group(g) = &mut self.entries[at.entry] else {
+                    return;
+                };
+                if choice < g.clauses.len() {
+                    g.clauses.remove(choice);
+                }
+                let entry = self.entries.remove(at.entry);
+                if let Some(kept) = tidy_entry(entry) {
+                    self.entries.insert(at.entry, kept);
+                }
+            }
         }
-        let entry = self.entries.remove(at.entry);
-        if let Some(kept) = tidy_entry(entry) {
-            self.entries.insert(at.entry, kept);
-        }
+        self.tidy();
     }
 
     /// How a choice added beside the chip at `at` joins it (Or… or And…):
@@ -1030,11 +1078,16 @@ impl ViewFilter {
     /// as another choice beside that chip, making a group joined the other
     /// way to the line or adding to its group. False when there's no room.
     pub fn add_choice(&mut self, at: At, field: Field, value: &str) -> bool {
-        let new = Clause::Known(Condition::new(
-            field,
-            Op::Is,
-            vec![clip(value, VALUE_CHARS_MAX)],
-        ));
+        self.add_choice_condition(
+            at,
+            Condition::new(field, Op::Is, vec![clip(value, VALUE_CHARS_MAX)]),
+        )
+    }
+
+    /// `add_choice` with a whole condition: an Is empty or Is not empty
+    /// from the top of the Or… menu's field.
+    pub fn add_choice_condition(&mut self, at: At, c: Condition) -> bool {
+        let new = Clause::Known(c);
         let join = self.join.other();
         match self.entries.get_mut(at.entry) {
             Some(Clause::Group(g)) if g.clauses.len() < GROUP_MAX => {
@@ -1062,6 +1115,7 @@ impl ViewFilter {
                 return Err(Refused::Full);
             }
             self.entries.push(Clause::Known(c));
+            self.tidy();
             return Ok(At::plain(self.entries.len() - 1));
         };
         match self.entries.get_mut(entry) {
@@ -1088,6 +1142,7 @@ impl ViewFilter {
             clauses: clauses.into_iter().map(Clause::Known).collect(),
             extra: Map::new(),
         }));
+        self.tidy();
         Ok(self.entries.len() - 1)
     }
 
@@ -1097,7 +1152,7 @@ impl ViewFilter {
         self.entries
             .iter()
             .map(|e| match e {
-                Clause::Group(g) if g.join == join => g.clauses.len(),
+                Clause::Group(g) if g.join == join && !g.holds_a_group() => g.clauses.len(),
                 _ => 1,
             })
             .sum()
@@ -1106,7 +1161,13 @@ impl ViewFilter {
     /// Whether the line can be switched to join `join`: not when spreading
     /// its groups would make more than 12 entries.
     pub fn can_join(&self, join: Join) -> bool {
-        join == self.join || self.count_joined(join) <= CLAUSES_MAX
+        self.can_join_holding(join, 0)
+    }
+
+    /// `can_join` with `held` more entries being made (a new group not
+    /// saved yet), which need room after the spread too.
+    pub fn can_join_holding(&self, join: Join, held: usize) -> bool {
+        join == self.join || self.count_joined(join) + held <= CLAUSES_MAX
     }
 
     /// The joiner's menu: the whole line joins `join`. Groups keep how they
@@ -1122,11 +1183,12 @@ impl ViewFilter {
         self.entries = std::mem::take(&mut self.entries)
             .into_iter()
             .flat_map(|e| match e {
-                Clause::Group(g) if g.join == join => g.clauses,
+                Clause::Group(g) if g.join == join && !g.holds_a_group() => g.clauses,
                 other => vec![other],
             })
             .collect();
         self.join = join;
+        self.tidy();
         Ok(())
     }
 
@@ -1137,10 +1199,18 @@ impl ViewFilter {
     pub fn find_only_value(&self, field: Field) -> Option<&str> {
         let mut found = self.conditions().filter(|(_, c)| c.field == field);
         let (at, c) = found.next()?;
+        // Only what this version reads counts: an unknown entry beside it
+        // is ignored when matching.
         let must_hold = |join: Join, count: usize| join == Join::And || count == 1;
-        let line_holds = must_hold(self.join, self.entries.len());
+        let line_holds = must_hold(self.join, self.known_entries().len());
         let group_holds = match (&self.entries[at.entry], at.choice) {
-            (Clause::Group(g), Some(_)) => must_hold(g.join, g.clauses.len()),
+            (Clause::Group(g), Some(_)) => must_hold(
+                g.join,
+                g.clauses
+                    .iter()
+                    .filter(|c| matches!(c, Clause::Known(_)))
+                    .count(),
+            ),
             _ => true,
         };
         if found.next().is_some()
@@ -1278,25 +1348,53 @@ impl TaskView {
     /// this version couldn't read (and so never sent) put back; its sort and
     /// grouping when it gave them; its name when it gave one.
     pub fn take_change(&mut self, read: ParsedDraft) {
+        let mut filter = read.filter;
         let mut kept = Vec::new();
         let mut kept_in_groups = Vec::new();
+        let mut matched = vec![false; filter.entries.len()];
         for clause in &self.filter.entries {
             match clause {
                 Clause::Unknown(_) => kept.push(clause.clone()),
-                Clause::Group(g) => kept_in_groups.extend(
-                    g.clauses
+                Clause::Group(g) => {
+                    let (known, unknown): (Vec<Clause>, Vec<Clause>) = g
+                        .clauses
                         .iter()
-                        .filter(|c| matches!(c, Clause::Unknown(_)))
-                        .cloned(),
-                ),
+                        .cloned()
+                        .partition(|c| matches!(c, Clause::Known(_)));
+                    // The same group, as it was sent, gets back what it
+                    // wasn't sent with.
+                    let same = filter.entries.iter().enumerate().position(|(i, e)| {
+                        !matched[i]
+                            && matches!(e, Clause::Group(r) if r.join == g.join && r.clauses == known)
+                    });
+                    match same {
+                        Some(i) => {
+                            matched[i] = true;
+                            if let Clause::Group(r) = &mut filter.entries[i] {
+                                r.clauses.extend(unknown);
+                                for (key, value) in &g.extra {
+                                    r.extra.entry(key.clone()).or_insert_with(|| value.clone());
+                                }
+                            }
+                        }
+                        // An unknown clause is ignored in a group as on
+                        // its own, whichever way either joins: back on its
+                        // own it matches the same.
+                        None => kept_in_groups.extend(unknown),
+                    }
+                }
                 Clause::Known(_) => {}
             }
         }
-        let mut filter = read.filter;
-        // An unknown clause is ignored in a group as on its own, whichever
-        // way either joins: back on its own it matches the same.
         filter.entries.extend(kept_in_groups);
         filter.entries.extend(kept);
+        for (key, value) in &self.filter.extra {
+            filter
+                .extra
+                .entry(key.clone())
+                .or_insert_with(|| value.clone());
+        }
+        filter.tidy();
         self.filter = filter;
         self.builtin = None;
         self.sort = read.sort.or(self.sort);
@@ -2905,14 +3003,15 @@ mod tests {
         assert_eq!(filter(json!({})), ViewFilter::default());
         // An or line of one entry is written as all: it matches the same.
         let lone = filter(json!({ "any": [clause("tag", "is", &["x"])] }));
-        assert_eq!(lone.join, Join::Or);
+        assert_eq!(lone.join, Join::And);
         assert_eq!(
             serde_json::to_value(&lone).unwrap(),
             json!({ "all": [clause("tag", "is", &["x"])] })
         );
         // A non-empty any wins even when all beside it isn't a list.
         assert_eq!(
-            filter(json!({ "all": 3, "any": [clause("tag", "is", &["x"])] })).join,
+            filter(json!({ "all": 3, "any": [clause("tag", "is", &["x"]), clause("tag", "is", &["y"])] }))
+                .join,
             Join::Or
         );
         let group = filter(
@@ -2942,11 +3041,11 @@ mod tests {
         assert_eq!(f.conditions().count(), 3);
         // A group's stale other key isn't written either.
         let g = filter(
-            json!({ "all": [{ "all": [clause("tag", "is", &["a"]), clause("tag", "is", &["b"])], "any": [] }] }),
+            json!({ "any": [clause("tag", "is", &["c"]), { "all": [clause("tag", "is", &["a"]), clause("tag", "is", &["b"])], "any": [] }] }),
         );
         assert_eq!(
             serde_json::to_value(&g).unwrap(),
-            json!({ "all": [{ "all": [clause("tag", "is", &["a"]), clause("tag", "is", &["b"])] }] })
+            json!({ "any": [clause("tag", "is", &["c"]), { "all": [clause("tag", "is", &["a"]), clause("tag", "is", &["b"])] }] })
         );
     }
 
@@ -3199,6 +3298,162 @@ mod tests {
         };
         assert!(empty.matches(&task(json!({})), Status::Todo, &c));
         assert_eq!(empty.symbol(), "line.3.horizontal.decrease");
+    }
+
+    #[test]
+    fn a_nested_group_is_never_lifted_to_the_line() {
+        let nested = json!({ "all": [{ "any": [{ "all": [clause("tag", "is", &["a"]), clause("tag", "is", &["b"])] }] }] });
+        let f = filter(nested.clone());
+        assert!(
+            matches!(&f.entries[0], Clause::Group(g) if g.join == Join::Or && g.clauses.len() == 1),
+            "a group whose one item is a group stays a group"
+        );
+        assert_eq!(serde_json::to_value(&f).unwrap(), nested);
+        assert_eq!(f.conditions().count(), 0, "nothing in it is read");
+        // Removing beside a nested group leaves the group as it is.
+        let mut f = filter(json!({ "all": [
+            clause("status", "is", &["todo"]),
+            { "any": [clause("tag", "is", &["a"]), { "all": [clause("tag", "is", &["b"]), clause("tag", "is", &["c"])] }] },
+        ] }));
+        f.remove(At {
+            entry: 1,
+            choice: Some(0),
+        });
+        assert!(matches!(&f.entries[1], Clause::Group(g) if g.clauses.len() == 1));
+        // A group holding a nested group isn't spread on a join switch.
+        let mut f = filter(json!({ "all": [
+            clause("status", "is", &["todo"]),
+            { "any": [clause("tag", "is", &["a"]), { "all": [clause("tag", "is", &["b"]), clause("tag", "is", &["c"])] }] },
+        ] }));
+        f.set_join(Join::Or).unwrap();
+        assert_eq!(f.entries.len(), 2);
+        assert!(matches!(&f.entries[1], Clause::Group(g) if g.clauses.len() == 2));
+    }
+
+    #[test]
+    fn a_line_of_under_two_entries_is_and_in_memory_too() {
+        let lone = filter(json!({ "any": [clause("tag", "is", &["x"])] }));
+        assert_eq!(lone.join, Join::And);
+        assert_eq!(filter(json!({ "any": [] })).join, Join::And);
+        // Down to one entry by a remove: and, and its and group spread.
+        let mut f = filter(json!({ "any": [
+            { "all": [clause("tag", "is", &["a"]), clause("tag", "is", &["b"])] },
+            clause("tag", "is", &["c"]),
+        ] }));
+        f.remove(At::plain(1));
+        assert_eq!(f.join, Join::And);
+        assert_eq!(
+            serde_json::to_value(&f).unwrap(),
+            json!({ "all": [clause("tag", "is", &["a"]), clause("tag", "is", &["b"])] })
+        );
+        assert_eq!(
+            f,
+            filter(serde_json::to_value(&f).unwrap()),
+            "as it reads back"
+        );
+        // A chip added then makes an and line, its choice an Or….
+        f.remove(At::plain(1));
+        assert_eq!(f.choice_join(At::plain(0)), Join::Or);
+        f.add_condition(is(Field::Priority, "urgent"), None)
+            .unwrap();
+        assert_eq!(f.join, Join::And);
+        // Pressing's lone or group is kept as it is.
+        let pressing = json!({ "all": [{ "any": [clause("due", "is", &["today"]), clause("priority", "is", &["urgent"])] }] });
+        let p = filter(pressing.clone());
+        assert_eq!(serde_json::to_value(&p).unwrap(), pressing);
+        // On read, a lone and group under a one-entry or line is spread.
+        let read = filter(
+            json!({ "any": [{ "all": [clause("tag", "is", &["a"]), clause("tag", "is", &["b"])] }] }),
+        );
+        assert_eq!(
+            serde_json::to_value(&read).unwrap(),
+            json!({ "all": [clause("tag", "is", &["a"]), clause("tag", "is", &["b"])] })
+        );
+    }
+
+    #[test]
+    fn room_counts_a_group_being_made() {
+        let mut f = ViewFilter::of(vec![]);
+        while f.entries.len() < CLAUSES_MAX - 1 {
+            f.add_condition(is(Field::Tag, "z"), None).unwrap();
+        }
+        assert!(f.has_room(0));
+        assert!(!f.has_room(1), "the group being made takes the last place");
+        let mut g = ViewFilter::of(vec![is(Field::Status, "todo")]);
+        g.add_choice(At::plain(0), Field::Status, "doing");
+        while g.entries.len() < CLAUSES_MAX - 1 {
+            g.add_condition(is(Field::Tag, "z"), None).unwrap();
+        }
+        // Spreading the or group makes 12: fine alone, not with one held.
+        assert!(g.can_join_holding(Join::Or, 0));
+        assert!(!g.can_join_holding(Join::Or, 1));
+        assert!(g.can_join_holding(Join::And, 1), "the way it joins now");
+    }
+
+    #[test]
+    fn the_or_menu_offers_the_empty_ops() {
+        let mut f = ViewFilter::of(vec![is(Field::Tag, "a")]);
+        assert!(f.add_choice_condition(
+            At::plain(0),
+            Condition::empty(Field::Due, ChipOp::IsNotEmpty).unwrap()
+        ));
+        assert_eq!(
+            serde_json::to_value(&f).unwrap(),
+            json!({ "all": [{ "any": [clause("tag", "is", &["a"]), clause("due", "is", &["any"])] }] })
+        );
+    }
+
+    #[test]
+    fn a_field_takes_only_the_ops_it_offers() {
+        assert_eq!(Condition::empty(Field::Status, ChipOp::IsEmpty), None);
+        assert!(Condition::empty(Field::Threads, ChipOp::IsEmpty).is_some());
+        let mut status = is(Field::Status, "todo");
+        assert_eq!(status.set_op(ChipOp::IsEmpty), Err(Refused::Gone));
+        assert_eq!(status, is(Field::Status, "todo"));
+        let mut threads = Condition::empty(Field::Threads, ChipOp::IsEmpty).unwrap();
+        assert_eq!(threads.set_op(ChipOp::Is), Err(Refused::Gone));
+        assert_eq!(threads.set_op(ChipOp::IsNotEmpty), Ok(()));
+    }
+
+    #[test]
+    fn a_change_in_words_keeps_the_filters_odd_keys_and_its_groups() {
+        let mut v: TaskView = serde_json::from_value(json!({
+            "id": "v_test02", "name": "Odd",
+            "filter": { "all": [
+                clause("tag", "is", &["a"]),
+                { "any": [clause("priority", "is", &["urgent"]), clause("due", "is", &["today"]), clause("mood", "is", &["calm"])], "x": 1 },
+            ], "note": "kept" }
+        }))
+        .unwrap();
+        let read: ParsedDraft = serde_json::from_value(json!({ "name": "", "filter": { "all": [
+            clause("tag", "is", &["b"]),
+            { "any": [clause("priority", "is", &["urgent"]), clause("due", "is", &["today"])] },
+        ] } }))
+        .unwrap();
+        v.take_change(read);
+        assert_eq!(
+            serde_json::to_value(&v.filter).unwrap(),
+            json!({ "all": [
+                clause("tag", "is", &["b"]),
+                { "any": [clause("priority", "is", &["urgent"]), clause("due", "is", &["today"]), clause("mood", "is", &["calm"])], "x": 1 },
+            ], "note": "kept" })
+        );
+    }
+
+    #[test]
+    fn unknown_entries_dont_stop_a_value_being_inherited() {
+        let f = filter(
+            json!({ "any": [clause("tag", "is", &["weekday"]), clause("mood", "is", &["calm"])] }),
+        );
+        assert_eq!(f.find_only_value(Field::Tag), Some("weekday"));
+        let g = filter(
+            json!({ "all": [{ "any": [clause("tag", "is", &["weekday"]), clause("mood", "is", &["calm"])] }] }),
+        );
+        assert_eq!(g.find_only_value(Field::Tag), Some("weekday"));
+        let two = filter(
+            json!({ "any": [clause("tag", "is", &["weekday"]), clause("priority", "is", &["urgent"])] }),
+        );
+        assert_eq!(two.find_only_value(Field::Tag), None);
     }
 
     #[test]

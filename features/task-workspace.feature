@@ -372,6 +372,11 @@ Feature: Tasks across projects
     And the thread has 0 task controls named "Put the views back as they were before that change"
     When I press the control "Add a condition"
     And I choose "Priority" in the menu
+    And I press the control "Status is: choose how it compares"
+    Then the thread has 0 task controls named "Drop this priority condition"
+    When I close the menu
+    And I press the control "Add a condition"
+    And I choose "Priority" in the menu
     And I choose "Medium" in the menu
     Then the thread has 1 task control named "Remove Priority is Medium"
     And the thread has 0 task controls named "Drop this priority condition"
@@ -384,6 +389,9 @@ Feature: Tasks across projects
     When I click "Tasks" in the activity bar
     And I press the control "Show Backlog in Tasks"
     Then the thread has 0 task controls named "Open task Relay keys"
+    When I press the control "Every condition must hold: choose and or or"
+    And I choose "And" in the menu
+    Then the thread has 0 task controls named "Put the views back as they were before that change"
     When I press the control "Every condition must hold: choose and or or"
     Then the menu lists "[x] And | Or"
     When I choose "Or" in the menu
@@ -418,6 +426,17 @@ Feature: Tasks across projects
     When I press the control "Remove Priority is Low"
     Then the thread has 0 task controls named "A group joins the other way to the line: a task shows when any of these holds"
     And the thread has 0 task controls named "Open task Compare SQLite and plain files"
+
+  # A chip's Or… (And… on an or line) starts each field with its empty ops.
+  @projects.tasks @task-workspace
+  Scenario: A chip's Or… offers each field's empty ops first
+    When I click "Tasks" in the activity bar
+    And I press the control "Show Backlog in Tasks"
+    And I press the control "Choose which list it shows"
+    Then the menu lists "[x] Backlog | Or…"
+    When I choose "Or… > Due date > Is not empty" in the menu
+    Then the thread has 1 task control named "Remove Due date is not empty"
+    And the thread has 1 task control named "A group joins the other way to the line: a task shows when any of these holds"
 
   # Edit: the dialog again, to say what to change in the open view. The
   # runner gets the view with the sentence (`current`) and answers with the
