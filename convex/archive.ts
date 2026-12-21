@@ -17,7 +17,7 @@
 // The files are never handed out by link: nothing here returns one.
 import { ConvexError, v } from 'convex/values';
 import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from './_generated/server';
-import { internal } from './_generated/api';
+import { components, internal } from './_generated/api';
 import type { Doc } from './_generated/dataModel';
 import { actAs, checkRunnerId, forbidden, hasAllowance, isSeq, runnerAuth, sha256 } from './lib';
 import { closedId, MAX_RUNNER_UPLOAD_BYTES, ownThread } from './sync';
@@ -28,8 +28,12 @@ import { ARCHIVE_FORMAT, MAX_PARTS } from '../runner/src/archive-format';
 
 // A runner's upload URLs an hour (a file is about a megabyte of text, so
 // this is far past a busy hour, and a backfill's pace). Every ticket counts
-// for its day, whatever became of its file (archiveFiles.ts).
+// for its day, whatever became of its file (archiveFiles.ts). Counted in a
+// fixed hour by the artifactData component's counter (writeLimits, as
+// phone.ts's limits are), one small row, not by reading back the hour's
+// tickets: a backfill asks for hundreds, and each ask read them all.
 const TEXT_UPLOADS_PER_HOUR = 600;
+const textUploadLimits = (runnerId: string) => [{ key: `archiveText:${TEXT_TICKET_MS}:${runnerId}`, max: TEXT_UPLOADS_PER_HOUR, windowMs: TEXT_TICKET_MS }];
 // Files in one stretch (one event's text can be bigger than one file: the
 // runner's packFiles makes at most MAX_PARTS, archive-format.ts), and events.
 const MAX_EVENTS = 100_000;
@@ -105,14 +109,15 @@ export const textUploadUrl = mutation({
     const again = resend !== undefined && (await isResend(ctx, runnerId, resend.threadId, resend.toSeq));
     if (!(await archiveRoom(ctx, runnerId, textCharge(bytes ?? 0), charged, 1, again))) throw later("The archive's text is at its limit (or this runner's allowance); no new text uploads for now.");
     const now = Date.now();
-    const recent = await ctx.db.query('archiveUploads').withIndex('by_runner_issued', (q) => q.eq('runnerId', runnerId).gte('issuedAt', now - TEXT_TICKET_MS)).take(TEXT_UPLOADS_PER_HOUR);
-    if (recent.length >= TEXT_UPLOADS_PER_HOUR) throw new ConvexError({ kind: 'rateLimited', message: `This runner has had ${TEXT_UPLOADS_PER_HOUR} archive upload URLs in the last hour; try again later.` });
+    const limits = textUploadLimits(runnerId);
+    if (!(await ctx.runMutation(components.artifactData.lib.checkWrite, { limits })).ok) throw new ConvexError({ kind: 'rateLimited', message: `This runner has had ${TEXT_UPLOADS_PER_HOUR} archive upload URLs in the last hour; try again later.` });
     const site = process.env.CONVEX_SITE_URL;
     if (!site) throw new ConvexError({ kind: 'config', message: 'CONVEX_SITE_URL is not set' });
     const random = new Uint8Array(24);
     crypto.getRandomValues(random);
     const ticket = Array.from(random, (b) => b.toString(16).padStart(2, '0')).join('');
     await ctx.db.insert('archiveUploads', { ticketHash: await sha256(ticket), runnerId, ...(!caller.owner && caller.keyId ? { keyId: caller.keyId as Doc<'archiveUploads'>['keyId'] } : {}), issuedAt: now, kind: 'text', ...(again ? { resend: { threadId: resend.threadId, toSeq: resend.toSeq } } : {}) });
+    await ctx.runMutation(components.artifactData.lib.countWrite, { limits });
     return `${site.replace(/\/+$/, '')}/archive/upload?ticket=${ticket}`;
   },
 });

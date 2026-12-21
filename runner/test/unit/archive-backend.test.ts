@@ -441,8 +441,22 @@ test('throwing away an upload gives back its bytes, never its place in the hourl
   assert.equal(b.rows('archiveUploads').length, 2);
   assert.equal(usage(b, LAPTOP).bytes, 0);
   // 598 more in the hour: the 601st URL is refused.
-  for (let i = 0; i < 598; i++) await b.ctx.db.insert('archiveUploads', { ticketHash: `h${i}`, runnerId: LAPTOP, issuedAt: Date.now() });
+  for (let i = 0; i < 598; i++) await call(b.ctx, archive.textUploadUrl, { key: OWNER, runnerId: LAPTOP });
   assert.equal(await outcome(call(b.ctx, archive.textUploadUrl, { key: OWNER, runnerId: LAPTOP })), 'rateLimited');
+  assert.equal(b.rows('archiveUploads').length, 600, 'the refused one made no ticket');
+  // Counted in one row, not by reading back the hour's tickets.
+  assert.deepEqual(b.componentRows('writeLimits').filter((r) => String(r.key).endsWith(LAPTOP)).map((r) => r.count), [600]);
+  // Another runner's hour is its own.
+  await call(b.ctx, archive.allowTextUploads, { key: OWNER, runnerId: MINI, allowed: true });
+  assert.match(await call(b.ctx, archive.textUploadUrl, { key: MINI_KEY, runnerId: MINI }), /ticket=/);
+  // An hour on, it may ask again.
+  const realNow = Date.now;
+  Date.now = () => realNow() + 61 * 60_000;
+  try {
+    assert.match(await call(b.ctx, archive.textUploadUrl, { key: OWNER, runnerId: LAPTOP }), /ticket=/);
+  } finally {
+    Date.now = realNow;
+  }
 });
 
 test("a runner purged takes its archive with it: files of threads already gone, marks, tickets, counts; and a thread id with text left is no other runner's to claim", async () => {

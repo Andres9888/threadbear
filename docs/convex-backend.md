@@ -874,6 +874,11 @@ Backend changes (these deploy prod when they land on main; Mike said yes to
    commit timestamps (`ctx.db.vars.commitTs`, in convex 1.49) would take
    the overlap out of this, threadIndexSince and schedulesSince alike; not
    used yet, as the value is an int64 the size counts' JSON can't hold.
+7. Done (21 Dec 2026): `archive:textUploadUrl` counts a runner's 600 URLs
+   an hour in one counter row (the artifactData component's `writeLimits`,
+   a fixed hour), rather than reading back the hour's tickets each time, up
+   to 600 rows and about 200 KB a call. The archive's first backfill (18 Dec)
+   spent 188 MB on it in a day.
 
 ### The restart cost (5 Nov 2026, API 37)
 
