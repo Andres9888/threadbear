@@ -249,6 +249,55 @@ Feature: The Updates panel
     Then a restart onto it waits for the Terminal
 
   @system.selfupdate
+  Scenario: Checking a busy terminal cancels Restart to Update and focuses the original shell
+    Given the thread "Rename the Settings tabs" works in a folder of its own
+    When the app's next version, def5678, is ready
+    And I open the thread "Rename the Settings tabs"
+    And I press ⌘J
+    And I type "echo half" in the Terminal without pressing Return
+    And I press ⌘J
+    And I open the thread "Morning brief"
+    And I open the Updates panel
+    And I press "Quit and reopen on the new version" in the Updates panel
+    And I press "Cancel the restart and keep working" in the Updates panel
+    Then the Terminal is put away
+    When I press "Quit and reopen on the new version" in the Updates panel
+    And I press Escape
+    Then the Terminal is put away
+    When I press "Quit and reopen on the new version" in the Updates panel
+    # A scripted update exercises confirmation without quitting the test app.
+    And I press "Stop terminal sessions and restart Threadbear" in the Updates panel
+    And I press "Quit and reopen on the new version" in the Updates panel
+    And I press "Check the terminal for Rename the Settings tabs" in the Updates panel
+    Then the open thread is "Rename the Settings tabs"
+    And the Terminal is showing a shell in the thread's folder
+    And the Terminal has the keyboard
+    And the Terminal's prompt has "echo half" on it
+    And a restart onto it waits for the Terminal
+
+  @system.selfupdate @windows-pending
+  Scenario: Restart to Update finds a running program in a different thread
+    Given the thread "Rename the Settings tabs" works in a folder of its own
+    And the thread "Morning brief" works in a folder of its own
+    When the app's next version, def5678, is ready
+    And I open the thread "Rename the Settings tabs"
+    And I press ⌘J
+    Then a restart onto it waits for nothing
+    When I type "sleep 30" and press Return in the Terminal
+    Then a restart onto it waits for the Terminal
+    When I press ⌘J
+    And I open the thread "Morning brief"
+    And I press ⌘J
+    And I type "echo pending" in the Terminal without pressing Return
+    And I open the Updates panel
+    And I press "Quit and reopen on the new version" in the Updates panel
+    And I press "Check the terminal for Rename the Settings tabs" in the Updates panel
+    Then the open thread is "Rename the Settings tabs"
+    And the Terminal is showing a shell in the thread's folder
+    And the Terminal has the keyboard
+    And a restart onto it waits for the Terminal
+
+  @system.selfupdate
   Scenario: Back from restarting onto the next version, the list and the thread are as they were
     When the app comes back from restarting onto its next version on the Scheduled list with "Morning brief" open
     Then the sidebar shows the Scheduled list with "Morning brief" open

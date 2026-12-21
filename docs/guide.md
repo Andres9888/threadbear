@@ -4079,6 +4079,13 @@ left it alone for a few seconds. The window stays where it is
 while it does: the new version opens the same thread underneath and takes
 over, so you shouldn't see it go.
 
+Automatic updates wait for busy terminals. If you choose **Restart to Update**
+while a program is running or a command is still at the prompt, Threadbear
+lists the affected terminals and their folders. Select a terminal to cancel
+the restart and check it. **Stop and Restart** ends the terminal sessions
+and discards any unfinished commands. Agent threads keep running.
+On Windows, every open shell counts as busy.
+
 Whatever's typed in a message box and not sent is kept through a quit or a
 restart, and so are your own answers in a card's Something else boxes, so
 neither holds the new version back: it swaps in and puts them back in their
