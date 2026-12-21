@@ -453,9 +453,21 @@ test('a job seen safe stays safe when a later withheld start names its id', () =
   c.see(T, call(1, 'a', { command: 'npm run dev', run_in_background: true }));
   c.see(T, result(2, 'a', 'Command running in background with ID: bg42'));
   c.see(T, call(3, 'b', { command: 'cat .env* | cut -d= -f2', run_in_background: true }));
-  c.see(T, result(4, 'b', 'Rejected request (ID: bg42)'));
+  c.see(T, { ...result(4, 'b', 'Rejected request (ID: bg42)'), ok: false } as PersistedEvent);
   c.see(T, call(5, 'r', { bash_id: 'bg42' }));
   assert.equal(c.see(T, result(6, 'r', 'ready'))[0]!.withheld, undefined);
+});
+
+// Review, 21 Dec 2026 (round three): read again after a restart from past the
+// safe start, a refused start quoting the id is all that's seen of the job:
+// its read goes marked, so the backend keeps the full body that went up.
+test('a refused start says nothing of the job it quotes', () => {
+  const c = new BodyCollector();
+  c.see(T, call(3, 'b', { command: 'cat .env* | cut -d= -f2', run_in_background: true }));
+  c.see(T, { ...result(4, 'b', 'Rejected request (ID: bg42)'), ok: false } as PersistedEvent);
+  c.see(T, call(5, 'r', { bash_id: 'bg42' }));
+  const read = c.see(T, result(6, 'r', 'ready'))[0]!;
+  assert.deepEqual([read.withheld, read.unknownJob], [true, true]);
 });
 
 test('turned on with no note: forward only, from now', async () => {

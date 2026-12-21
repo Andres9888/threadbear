@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { call, claimAndFinish, load, memoryBackend, THREAD_BASICS } from '../helpers/convex-memory.ts';
-import { MovePreviews, Moves, moveBinding, moveInfoFrom, planBinding, type MoveRow, type MovesBackend, type MovesHost, type MovePlan, type ThreadMoving } from '../../src/moves.ts';
+import { MovePreviews, Moves, moveBinding, movingFreezes, moveInfoFrom, planBinding, type MoveRow, type MovesBackend, type MovesHost, type MovePlan, type ThreadMoving } from '../../src/moves.ts';
 import type { PackEntry } from '../../src/move-pack.ts';
 import { SecretStore } from '../../src/secrets.ts';
 
@@ -559,6 +559,43 @@ test("a move's end settles the thread a newer, already ended move left frozen on
   assert.equal(moving?.moveId, 'm1', 'still frozen on m1, which looked to have it');
   release!();
   await until(() => moving === undefined, 'unfrozen once m1 is reported failed');
+  m.close();
+});
+
+// Review, 21 Dec 2026 (round three): the host lists only frozen threads, so a
+// newer move's end showing its note isn't listed; m1's late end leaves it.
+test("a move's late end leaves a newer move's note", async () => {
+  let moving: ThreadMoving | undefined;
+  let answer: (() => void) | undefined;
+  let looking = false;
+  const hand = handBackend({
+    async call(fn) {
+      if (fn === 'moveFrozen') throw new Error('boom');
+      return null;
+    },
+    // m1's lookup is slow, and finds it pruned.
+    move: async () => {
+      looking = true;
+      await new Promise<void>((r) => (answer = r));
+      return { move: null };
+    },
+  });
+  const m = new Moves({
+    self: () => MINI,
+    backend: () => hand.backend,
+    host: { describe: async () => undefined, idle: () => true, has: () => true, setMoving: (_id: string, mv: ThreadMoving | undefined) => void (moving = mv), movingThreads: () => (movingFreezes(moving) ? [{ threadId: 'T1', moving: moving! }] : []), runnerName: (id: string) => names[id] ?? id } as unknown as MovesHost,
+    log,
+    setTimer: handTimers().setTimer,
+  });
+  m.start();
+  hand.deliver([READY]);
+  await until(() => looking, "m1 reported failed, its row being looked up");
+  // m1's end never comes over the watch; m2 came and failed.
+  hand.deliver([READY, { ...READY, moveId: 'm2', state: 'failed', note: 'T gave up.', createdAt: 2, updatedAt: Date.now() }]);
+  await until(() => moving?.moveId === 'm2', "m2's note shows");
+  answer!();
+  await until(() => !(m as unknown as { working: Set<string> }).working.has('m1'), "m1's step over");
+  assert.deepEqual([moving?.moveId, moving?.state], ['m2', 'failed'], "m2's note kept");
   m.close();
 });
 

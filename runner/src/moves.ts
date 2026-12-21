@@ -669,17 +669,26 @@ export class Moves {
     if (latest && ENDED.includes(latest.state)) return;
     // A newer move of the thread still going has it now (review, 20 Dec 2026).
     for (const m of this.rows.values()) if (m.threadId === row.threadId && m.moveId !== row.moveId && !ENDED.includes(m.state) && !this.ended.has(m.moveId) && m.createdAt >= row.createdAt) return;
-    // The thread shows another move (a newer one's end, with its note): that
-    // stays. One showing this move, or none, is this move's to settle, even
-    // when a newer move ended meanwhile and left it frozen on this one
-    // (review, 21 Dec 2026).
-    const shown = this.d.host.movingThreads?.().find((x) => x.threadId === row.threadId)?.moving;
-    if (shown && shown.moveId !== row.moveId) return;
+    if (this.anotherHas(row)) return;
     if (res?.move?.moveId === row.moveId && ENDED.includes(res.move.state)) {
       this.update([res.move]);
       return;
     }
     this.d.host.setMoving(row.threadId, undefined);
+  }
+
+  // Whether the thread is another move's to show, so this move's end leaves
+  // it: frozen on another move, or a newer move of it has ended (and may show
+  // its note: movingThreads lists only frozen threads) while the thread isn't
+  // still frozen on this one. Frozen on this one, its end settles it: the
+  // newer move's end skipped it while this one looked to have the thread
+  // (review, 21 Dec 2026).
+  private anotherHas(row: MoveRow): boolean {
+    const frozen = this.d.host.movingThreads?.().find((x) => x.threadId === row.threadId)?.moving;
+    if (frozen?.moveId === row.moveId) return false;
+    // Frozen on a move known to have ended here holds nothing.
+    if (frozen && !this.ended.has(frozen.moveId)) return true;
+    return [...this.rows.values()].some((m) => m.threadId === row.threadId && m.moveId !== row.moveId && m.createdAt >= row.createdAt);
   }
 
   // The backend, with each call asked again while the backend says it's
@@ -788,6 +797,7 @@ export class Moves {
         // late, after a wait): what the thread shows is that one's (Codex's review).
         const now = this.movingOf(id);
         if (now && now.moveId !== row.moveId) return;
+        if (this.anotherHas(row)) return;
         // A move that ended long ago (seen again after a restart) says nothing.
         if (Date.now() - row.updatedAt > FAILED_SHOWN_MS) host.setMoving(id, undefined);
         else {

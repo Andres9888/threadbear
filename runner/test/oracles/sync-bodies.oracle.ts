@@ -304,7 +304,8 @@ function modelRun(plan: Plan): { perEvent: Body[][]; heads: number[] } {
         if (!o) break;
         open.delete(item);
         const r = e as { text?: string; ok?: boolean; truncated?: boolean; images?: unknown[] };
-        const started = (o.command === 'bg' || o.command === 'bg-secret') && r.text?.includes('ID: job1');
+        // A start answered as failed started nothing, whatever id it quotes.
+        const started = (o.command === 'bg' || o.command === 'bg-secret') && r.ok !== false && r.text?.includes('ID: job1');
         if (started) startedJob = true;
         if (started && !o.withheld) safeJob = true;
         out.push(finish(o, { text: r.text ?? '', ok: r.ok !== false, ...(r.truncated ? { truncated: true } : {}), ...(r.images?.length ? { images: r.images.length } : {}) }));

@@ -249,7 +249,9 @@ export class BodyCollector {
         if (!o) return [];
         t.open.delete(e.itemId);
         // A job started here that could go up: what's read of it later can too.
-        if (o.input.run_in_background === true) {
+        // A refused start (quoting another job's id in its error, say) started
+        // nothing: it says nothing of that job (review, 21 Dec 2026).
+        if (o.input.run_in_background === true && e.ok !== false) {
           const id = /\bID:?\s*["'`]?([\w-]+)/i.exec(e.text ?? '')?.[1];
           if (id) {
             // Safe once seen safe, as before; the oldest forgotten first.
