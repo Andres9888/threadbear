@@ -41,11 +41,10 @@ const RECHECK_MS = 250;
 // onFailed: it didn't happen, whether the backend refused it or the runner
 // said so later, with what was sent, to put back; `queued` says whether the
 // backend had taken it (and so onQueued ran) first.
-// onDone: its runner said it's done, once, with the thread it made, if any.
 // keepDone: stay done rather than settling back to idle (a reply button
 // stays Pressed, with its thread to open). settleMs: how long done stays
 // locked first (Stop holds until its turn ends, `over`, or STOP_HOLD_MS).
-export function useCommand<P = undefined>(token: string, handlers: { onQueued?: (payload: P) => void; onFailed?: (error: string, payload: P, queued: boolean) => void; onDone?: (payload: P, threadId?: string) => void; keepDone?: boolean; settleMs?: number } = {}): Command<P> {
+export function useCommand<P = undefined>(token: string, handlers: { onQueued?: (payload: P) => void; onFailed?: (error: string, payload: P, queued: boolean) => void; keepDone?: boolean; settleMs?: number } = {}): Command<P> {
   // The machine's state for the handlers (a double click lands before React
   // renders again), and the same for rendering.
   const now = useRef(idle<P>());
@@ -62,7 +61,6 @@ export function useCommand<P = undefined>(token: string, handlers: { onQueued?: 
     setState(next);
     if (next.kind === 'failed' && before.kind !== 'failed') on.current.onFailed?.(next.error, next.payload, !unqueued(before));
     if (next.kind === 'waiting' && unqueued(before)) on.current.onQueued?.(next.payload);
-    if (next.kind === 'done' && before.kind !== 'done') on.current.onDone?.(next.payload, next.threadId);
     return next;
   }, []);
 

@@ -200,14 +200,37 @@ export function mayCarryOnFrom(runners: readonly { runnerId: string; box?: boole
   return !!runners && !!runnerId && !runners.some((r) => r.runnerId === runnerId && r.box === true);
 }
 
-// A Done card's ticked or asked-about rows without one: a row started in a
-// new thread isn't sent again with the next message. The same object when
-// it wasn't there.
-export function withoutRow<M extends { seq?: number; set: ReadonlySet<number> }>(marks: M, index: number): M {
-  if (!marks.set.has(index)) return marks;
-  const set = new Set(marks.set);
-  set.delete(index);
-  return { ...marks, set };
+// A Done card's ticked or asked-about rows, for the card (its seq) they
+// were made on.
+export type RowMarks = { seq?: number; set: Set<number> };
+// What starting a row in a new thread took off it, to give back if the
+// start fails.
+export type TakenRow = { card?: number; index: number; ticked: boolean; explained: boolean };
+
+// A row being started in a new thread comes off the ticks and asks as it's
+// sent, so the next message can't hand the same work to this agent while
+// the start is on its way (or no longer watched). Only marks on this card
+// count; the rest stay as they are.
+export function takeRow(ticked: RowMarks, explained: RowMarks, card: number | undefined, index: number): { ticked: RowMarks; explained: RowMarks; taken: TakenRow } {
+  const off = (m: RowMarks) => {
+    if (m.seq !== card || !m.set.has(index)) return { marks: m, had: false };
+    const set = new Set(m.set);
+    set.delete(index);
+    return { marks: { ...m, set }, had: true };
+  };
+  const t = off(ticked);
+  const e = off(explained);
+  return { ticked: t.marks, explained: e.marks, taken: { card, index, ticked: t.had, explained: e.had } };
+}
+
+// A failed start gives a mark back (`had`), only while its card is still
+// the current one and only on its row. On a pick-one card a tick goes back
+// only when nothing else has been picked since.
+export function giveBackRow(marks: RowMarks, had: boolean, taken: TakenRow, current: number | undefined, pickOne: boolean): RowMarks {
+  if (!had || current !== taken.card) return marks;
+  if (marks.seq !== taken.card) return { seq: taken.card, set: new Set([taken.index]) };
+  if (marks.set.has(taken.index) || (pickOne && marks.set.size)) return marks;
+  return { ...marks, set: new Set([...marks.set, taken.index]) };
 }
 
 // The message a Done card sends, as the Mac's (desktop/core composer.rs

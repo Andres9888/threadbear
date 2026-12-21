@@ -1,7 +1,7 @@
 // node --test web/src/project-tasks.test.ts
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { canAddTasks, canCarryOn, mayCarryOnFrom, withoutRow, canSaveFollowUps, cleanTitle, followUpDetails, followUpMessage, followUpNotes, followUpTitle, grouped, isPending, nextState, ownerLabel, statusOf, threadLive, withAdding, withTicks, type ProjectTask, type ThreadLive } from './project-tasks.ts';
+import { canAddTasks, canCarryOn, giveBackRow, mayCarryOnFrom, takeRow, canSaveFollowUps, cleanTitle, followUpDetails, followUpMessage, followUpNotes, followUpTitle, grouped, isPending, nextState, ownerLabel, statusOf, threadLive, withAdding, withTicks, type ProjectTask, type ThreadLive } from './project-tasks.ts';
 import type { ThreadRow } from './sections.ts';
 
 let n = 0;
@@ -209,11 +209,32 @@ test("Start it in a new thread is hidden for a box on a virtual runner, and unti
   assert.equal(mayCarryOnFrom(runners, undefined), false);
 });
 
-test('a row started in a new thread comes off the ticks and asks, the others stay', () => {
+test('a row being started comes off its card\'s ticks and asks at once, the others stay', () => {
   const ticked = { seq: 7, set: new Set([0, 2]) };
-  const after = withoutRow(ticked, 2);
-  assert.deepEqual([...after.set], [0]);
-  assert.equal(after.seq, 7);
+  const explained = { seq: 7, set: new Set([1]) };
+  const r = takeRow(ticked, explained, 7, 2);
+  assert.deepEqual([...r.ticked.set], [0]);
+  assert.equal(r.explained, explained);
+  assert.deepEqual(r.taken, { card: 7, index: 2, ticked: true, explained: false });
   assert.deepEqual([...ticked.set], [0, 2]);
-  assert.equal(withoutRow(ticked, 1), ticked);
+  // Marks from another card aren't this card's: left alone, nothing taken.
+  const old = takeRow({ seq: 5, set: new Set([2]) }, { seq: 5, set: new Set([2]) }, 7, 2);
+  assert.deepEqual(old.taken, { card: 7, index: 2, ticked: false, explained: false });
+  assert.deepEqual([...old.ticked.set], [2]);
+});
+
+test('a failed start gives back only what it took, only on its card and row', () => {
+  const taken = { card: 7, index: 2, ticked: true, explained: false };
+  assert.deepEqual([...giveBackRow({ seq: 7, set: new Set([0]) }, true, taken, 7, false).set], [0, 2]);
+  // Not taken: nothing to give back.
+  const marks = { seq: 7, set: new Set([0]) };
+  assert.equal(giveBackRow(marks, false, taken, 7, false), marks);
+  // The card has moved on: nothing changes.
+  assert.equal(giveBackRow(marks, true, taken, 9, false), marks);
+  // The marks were cleared by a send meanwhile: back on this card.
+  assert.deepEqual(giveBackRow({ set: new Set() }, true, taken, 7, false), { seq: 7, set: new Set([2]) });
+  // Pick one: not over a pick made since, but into an empty card.
+  const picked = { seq: 7, set: new Set([1]) };
+  assert.equal(giveBackRow(picked, true, taken, 7, true), picked);
+  assert.deepEqual([...giveBackRow({ seq: 7, set: new Set() }, true, taken, 7, true).set], [2]);
 });

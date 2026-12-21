@@ -20,7 +20,7 @@ import { CommandNote, useCommand } from './command-state';
 import { CouncilStageBar } from './council-bar-view';
 import { doneTaskRows, type TaskTick } from './done-tasks';
 import { DoneTasksStrip } from './done-tasks-view';
-import { canCarryOn, followUpMessage, followUpNotes, mayCarryOnFrom, withoutRow } from './project-tasks';
+import { canCarryOn, followUpMessage, followUpNotes, giveBackRow, mayCarryOnFrom, takeRow, type TakenRow } from './project-tasks';
 import { SaveTaskDialog, savedLine, useSaveFollowUp, type Saved } from './save-task-dialog';
 import { FollowUpRow } from './follow-up-row';
 import { STOP_HOLD_MS, unqueued } from './command';
@@ -817,13 +817,22 @@ function Dock({ token, thread: t, cardSeq, onArchive, archiving, linkTo }: { tok
               // the note a start adds keeps "Started a new thread") and the
               // row's words, so another card's rows start afresh.
               const key = `${cardSeq}:${i}:${n}`;
-              // Once started, the row comes off what the next message sends,
-              // so two agents don't do the same work.
-              const started = () => {
-                setTicked((cur) => withoutRow(cur, i));
-                setExplained((cur) => withoutRow(cur, i));
+              // Started in a new thread, the row comes off what the next
+              // message sends as it goes, so two agents don't do the same
+              // work; a failed start gives it back.
+              const take = () => {
+                const r = takeRow(ticked, explained, cardSeq, i);
+                setTicked(r.ticked);
+                setExplained(r.explained);
+                return r.taken;
               };
-              return carryOnOk ? <CarryOnRow key={key} token={token} threadId={t.threadId} index={i} text={n} linkTo={linkTo} row={row} onStarted={started} /> : <FollowUpRow key={key} {...row} />;
+              // Called only while the row is mounted (CarryOnRow), and it's
+              // keyed on this card, so this card is still the one on.
+              const giveBack = (taken: TakenRow) => {
+                setTicked((cur) => giveBackRow(cur, taken.ticked, taken, cardSeq, pickOne));
+                setExplained((cur) => giveBackRow(cur, taken.explained, taken, cardSeq, false));
+              };
+              return carryOnOk ? <CarryOnRow key={key} token={token} threadId={t.threadId} index={i} text={n} linkTo={linkTo} row={row} take={take} giveBack={giveBack} /> : <FollowUpRow key={key} {...row} />;
             })}
           </div>
         );
@@ -915,17 +924,37 @@ function answerMessage(count: number, answers: { index: number; action: string; 
 // A Done card's follow-up row with Start it in a new thread (phone:carryOn):
 // its own command, so two rows can be started at once. It stays done, so the
 // row keeps "Started a new thread" and its menu opens that thread rather than
-// starting another; Mike stays on this thread. onStarted: once, when it's done.
-function CarryOnRow({ token, threadId, index, text, linkTo, row, onStarted }: { token: string; threadId: string; index: number; text: string; linkTo: (id: string) => string; row: Omit<Parameters<typeof FollowUpRow>[0], 'carryOn'>; onStarted: () => void }) {
+// starting another; Mike stays on this thread. Keyed on its card and words,
+// so a later card's row starts with none of this. take: the row off the next
+// message as it's sent; giveBack: back on if the start failed (not when
+// Mike stops waiting for it, which leaves it queued).
+function CarryOnRow({ token, threadId, index, text, linkTo, row, take, giveBack }: { token: string; threadId: string; index: number; text: string; linkTo: (id: string) => string; row: Omit<Parameters<typeof FollowUpRow>[0], 'carryOn'>; take: () => TakenRow; giveBack: (taken: TakenRow) => void }) {
   const carryOn = useMutation(api.phone.carryOn);
-  const cmd = useCommand(token, { keepDone: true, onDone: onStarted });
+  // A failure that lands after the row has gone (its card replaced, the
+  // mutation throwing late) gives nothing back.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const cmd = useCommand<TakenRow>(token, {
+    keepDone: true,
+    onFailed: (_error, taken) => {
+      if (mounted.current) giveBack(taken);
+    },
+  });
   return (
     <FollowUpRow
       {...row}
       carryOn={{
         state: cmd.state,
         ...(cmd.state.kind === 'done' ? { started: cmd.state.threadId ?? '' } : {}),
-        run: () => void cmd.run(() => carryOn({ token, threadId, index, text }), undefined),
+        run: () => {
+          if (cmd.busy) return;
+          void cmd.run(() => carryOn({ token, threadId, index, text }), take());
+        },
         dismiss: cmd.dismiss,
         open: (id) => go(linkTo(id)),
       }}

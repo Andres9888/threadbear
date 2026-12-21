@@ -15,7 +15,7 @@ import { idle, type CommandState } from './command';
 import { doneTaskRows, type DoneTasks, type TaskTick } from './done-tasks';
 import { DoneTasksStrip } from './done-tasks-view';
 import { FollowUpRow } from './follow-up-row';
-import { followUpMessage, withoutRow } from './project-tasks';
+import { followUpMessage, giveBackRow, takeRow, type TakenRow } from './project-tasks';
 import { SaveTaskDialog, savedLine, type Saved } from './save-task-dialog';
 import './styles.css';
 
@@ -50,30 +50,31 @@ const pickOne = params.get('pick') === '1';
 const menu = params.get('menu');
 
 // Start it in a new thread for one row, as phone:carryOn would go: on its
-// way, then done with the new thread (or refused), when the row comes off
-// the ticks and asks as on the real card.
-function useFakeCarryOn(i: number, onStarted: () => void) {
+// way, then done with the new thread (or refused). As on the real card, the
+// row comes off the ticks and asks as it's sent, and back if refused.
+function useFakeCarryOn(i: number, take: () => TakenRow, giveBack: (t: TakenRow) => void) {
   const [state, setState] = useState<CommandState<unknown>>(idle);
   const [started, setStarted] = useState<string | undefined>(indexes('started').has(i) ? 'fake-thread' : undefined);
   const run = async () => {
     setStarted(undefined);
+    const taken = take();
     setState({ kind: 'sending', attempt: 1, since: Date.now(), payload: undefined });
     await sleep(500);
     setState({ kind: 'waiting', attempt: 1, id: 'c1', since: Date.now(), taken: true, payload: undefined });
     await sleep(900);
     if (params.get('refuse') === '1') {
       setState({ kind: 'failed', attempt: 1, id: 'c1', error: 'Too many sent for now. Try again in a minute.', payload: undefined });
+      giveBack(taken);
       return;
     }
     setState(idle);
     setStarted('fake-thread');
-    onStarted();
   };
   return { state, ...(started !== undefined ? { started } : {}), run: () => void run(), dismiss: () => setState(idle), open: () => alert('Would open the new thread') };
 }
 
-function Row({ i, row, onStarted }: { i: number; row: Omit<Parameters<typeof FollowUpRow>[0], 'carryOn'>; onStarted: () => void }) {
-  const carryOn = useFakeCarryOn(i, onStarted);
+function Row({ i, row, take, giveBack }: { i: number; row: Omit<Parameters<typeof FollowUpRow>[0], 'carryOn'>; take: () => TakenRow; giveBack: (t: TakenRow) => void }) {
+  const carryOn = useFakeCarryOn(i, take, giveBack);
   return <FollowUpRow {...row} carryOn={carryOn} />;
 }
 
@@ -110,9 +111,15 @@ function Card() {
             <Row
               key={n}
               i={i}
-              onStarted={() => {
-                setTicked((cur) => withoutRow({ set: cur }, i).set);
-                setExplained((cur) => withoutRow({ set: cur }, i).set);
+              take={() => {
+                const r = takeRow({ set: ticked }, { set: explained }, undefined, i);
+                setTicked(r.ticked.set);
+                setExplained(r.explained.set);
+                return r.taken;
+              }}
+              giveBack={(taken) => {
+                setTicked((cur) => giveBackRow({ set: cur }, taken.ticked, taken, undefined, pickOne).set);
+                setExplained((cur) => giveBackRow({ set: cur }, taken.explained, taken, undefined, false).set);
               }}
               row={{
                 words: words(n),
