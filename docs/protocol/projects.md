@@ -461,8 +461,11 @@ back as it is once the model has answered, so the row stops asking.
 restart, a later snapshot or an older runner writing the row back as it
 heard it doesn't fill one twice. A fill still running when the runner stops
 is listed too (`autoFillRunning`, each id with the fields still to fill), and
-starts again on the next start once there's a model, for those fields less
-any the model filled before it stopped. A row heard while a change made here
+starts again when its row is first heard after the next start, on Convex's
+copy, for those fields less any the model filled before it stopped, any set
+elsewhere meanwhile (no longer in the row's `autoFill`, or changed) and any
+a change made here, still on its way, sets. A model answering while the
+runner hands over leaves it listed. A row heard while a change made here
 is still on its way isn't filled for the fields that change sets. An older runner leaves `autoFill` alone,
 and `sync:putProjectTasks` takes it back from one.
 

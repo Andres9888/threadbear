@@ -437,11 +437,6 @@ pub struct UserPrefsSync {
     next_seq: u64,
     phase: PrefsSavePhase,
     task_views: TaskViewsSync,
-    /// The saved views as they were before this Mac first changed them while
-    /// they weren't synced (connecting, or the backend not answering): the
-    /// base the next list from the backend is merged against
-    /// (`task_views::merge_views`), so neither side's changes are lost.
-    task_views_base: Option<Vec<TaskView>>,
     /// Counts connections, so a wait from an earlier one is ignored.
     connection: u64,
 }
@@ -463,26 +458,6 @@ impl UserPrefsSync {
 
     pub fn set_task_views_sync(&mut self, state: TaskViewsSync) {
         self.task_views = state;
-    }
-
-    /// A change to the saved views on this Mac, `before` being the list it
-    /// changed. Unsynced, the first one's `before` is kept as the base; a
-    /// synced one goes up whole, so there's nothing left to merge.
-    pub fn note_task_views_edited(&mut self, before: &[TaskView]) {
-        if self.task_views == TaskViewsSync::Synced {
-            self.task_views_base = None;
-        } else if self.task_views_base.is_none() {
-            self.task_views_base = Some(before.to_vec());
-        }
-    }
-
-    /// The base for this Mac's unsynced changes to the saved views, if any.
-    pub fn task_views_base(&self) -> Option<&[TaskView]> {
-        self.task_views_base.as_deref()
-    }
-
-    pub fn set_task_views_base(&mut self, base: Option<Vec<TaskView>>) {
-        self.task_views_base = base;
     }
 
     /// The backend's saved views list as last heard, when there is one.

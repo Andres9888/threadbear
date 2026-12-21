@@ -2275,3 +2275,43 @@ test("a kept thread archived during a handover shelves its task's note on the ne
   assert.equal(primary.store.waitingWhy('th1'), undefined);
   assert.deepEqual(primary.store.agentFinished(), []);
 });
+
+// A fill cut short by a restart, where the phone set one of its fields
+// meanwhile (Convex took it off autoFill): only the rest is filled, on
+// Convex's copy. And a model answering while the runner hands over leaves
+// the fill listed for the new runner.
+test('a resumed fill leaves a field the phone set while the Mac was down, and one answered during a handover is started again', async () => {
+  const cx = fakeConvex({ apiVersion: 153 });
+  const home = tmpDir();
+  const first = make({ home, workspace: true, source: () => cx.source });
+  first.store.setAutoFill(() => new Promise<void>(() => {}));
+  const at = new Date(first.clock.now() - 60_000).toISOString();
+  cx.rows.set('t_phone00003', { id: 't_phone00003', number: 1, projectId: 'unfiled', projectIds: [], tags: [], list: 'Backlog', type: 'task', title: 'Book the dentist', state: 'todo', threadIds: [], order: 1, by: 'you', rev: 1, createdAt: at, updatedAt: at, autoFill: ['due', 'priority'] } as ProjectTask);
+  first.store.start();
+  await settle();
+  first.store.stop();
+  // The phone picks a priority while the Mac is down.
+  const { autoFill: _a, ...row } = cx.rows.get('t_phone00003')! as ProjectTask & { autoFill?: string[] };
+  cx.rows.set('t_phone00003', { ...row, priority: 'high', rev: 2, autoFill: ['due'] } as ProjectTask);
+  const again = make({ home, workspace: true, source: () => cx.source });
+  const asked: [number, string[]][] = [];
+  let answer!: () => void;
+  again.store.setAutoFill((t, f) => {
+    asked.push([t.rev, [...f]]);
+    return new Promise<void>((r) => (answer = r));
+  });
+  assert.deepEqual(asked, [], 'not before Convex is heard');
+  again.store.start();
+  await settle();
+  assert.deepEqual(asked, [[2, ['due']]]);
+  // Handing over as the model answers: listed for the next runner.
+  await again.store.freeze();
+  answer();
+  await settle();
+  const third = make({ home, workspace: true, source: () => cx.source });
+  third.store.setAutoFill((t, f) => void asked.push([t.rev, [...f]]));
+  third.store.start();
+  await settle();
+  assert.deepEqual(asked, [[2, ['due']], [2, ['due']]]);
+  third.store.stop();
+});

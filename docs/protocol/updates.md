@@ -652,8 +652,9 @@ restart wait for busy threads. It hands over instead:
   agent's `done` on a task left open as waiting. Archiving or deleting a
   kept thread sends `forgetClosingWith [threadId, gone]` there, as its
   notes are the primary's. At the handover the draining runner's tasks
-  stop taking changes, and a write already on its way to Convex has up to
-  10 seconds to answer and be saved, so the primary starts from the rev it
+  stop taking changes (a first upload sends no more parts), and a write
+  already on its way to Convex has up to 20 seconds (longer than a post can
+  take) to answer and be saved, so the primary starts from the rev it
   left; after that the draining runner never writes `tasks.json` again.
   Threads can't call `drain.*` methods, Full access or not.
 - A `resume` for a kept thread is sent when the thread moves across,

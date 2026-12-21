@@ -1929,10 +1929,12 @@ impl Threadbear {
             dictation_words: None,
             // Not before the starters are made: this seeds an unset
             // field, and the starters never replace a list that's there.
-            task_views: self.settings.saved.task_views.clone().filter(|_| {
-                self.settings.saved.task_view_starters == Some(true)
-                    || self.user_prefs_sync.task_views_base().is_some()
-            }),
+            task_views: self
+                .settings
+                .saved
+                .task_views
+                .clone()
+                .filter(|_| self.settings.saved.task_view_starters == Some(true)),
         }
     }
 
@@ -1951,12 +1953,13 @@ impl Threadbear {
         if let Some(save) = effect.send {
             self.send_user_prefs_save(save, cx);
         }
-        self.send_unsynced_task_views(cx);
         // Now it's known whether there's a synced list: one was adopted
         // just above, else the starters can be made (and go up).
         if self.tasks.workspace {
             self.make_starter_views_once(cx);
         }
+        // After the starters, so changes made before them go up with them.
+        self.send_unsynced_task_views(cx);
     }
 
     fn apply_user_prefs_patch(
@@ -2049,6 +2052,9 @@ impl Threadbear {
                 if let Some(next) = effect.send {
                     this.send_user_prefs_save(next, cx);
                 }
+                // Unsynced view changes still owed: one queued behind
+                // another save can be dropped.
+                this.send_unsynced_task_views(cx);
             })
             .ok();
         })

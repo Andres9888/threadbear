@@ -222,8 +222,14 @@ impl Threadbear {
         change(&mut list);
         list.truncate(views::VIEWS_MAX);
         self.settings.saved.task_views = Some(list);
+        // Unsynced, the list before the first change is the base the
+        // backend's is merged against; synced, it all goes up now.
+        if self.user_prefs_sync.task_views_sync() == TaskViewsSync::Synced {
+            self.settings.saved.task_views_base = None;
+        } else if self.settings.saved.task_views_base.is_none() {
+            self.settings.saved.task_views_base = Some(before.clone());
+        }
         self.save_settings_soon(cx);
-        self.user_prefs_sync.note_task_views_edited(&before);
         self.save_task_views_up(before, false, cx);
         cx.notify();
     }
@@ -272,25 +278,22 @@ impl Threadbear {
     /// synced are merged with it (`views::merge_views`), not replaced, and
     /// the merge goes up once it's synced.
     pub(crate) fn take_server_task_views(&mut self, server: Vec<TaskView>, cx: &mut Context<Self>) {
-        let Some(base) = self
-            .user_prefs_sync
-            .task_views_base()
-            .map(<[TaskView]>::to_vec)
-        else {
+        let Some(base) = self.settings.saved.task_views_base.clone() else {
             self.adopt_task_views(server, cx);
             return;
         };
         let merged = views::merge_views(&base, self.list_task_views(), &server);
         if merged == server {
-            self.user_prefs_sync.set_task_views_base(None);
+            self.settings.saved.task_views_base = None;
             self.adopt_task_views(server, cx);
+            self.save_settings_soon(cx);
             return;
         }
         let synced = self.user_prefs_sync.task_views_sync() == TaskViewsSync::Synced;
         // Not synced yet: merged against this list next time.
-        self.user_prefs_sync
-            .set_task_views_base((!synced).then(|| server.clone()));
+        self.settings.saved.task_views_base = (!synced).then(|| server.clone());
         self.adopt_task_views(merged, cx);
+        self.save_settings_soon(cx);
         if synced {
             self.save_task_views_up(server, false, cx);
         }
@@ -301,7 +304,7 @@ impl Threadbear {
     /// the base stays until the backend's answer is merged.
     pub(crate) fn send_unsynced_task_views(&mut self, cx: &mut Context<Self>) {
         if self.user_prefs_sync.task_views_sync() == TaskViewsSync::Synced
-            && self.user_prefs_sync.task_views_base().is_some()
+            && self.settings.saved.task_views_base.is_some()
             && self.user_prefs_sync.find_synced_task_views().is_none()
         {
             self.save_task_views_up(Vec::new(), true, cx);

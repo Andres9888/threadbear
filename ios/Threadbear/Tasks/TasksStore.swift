@@ -305,10 +305,9 @@ final class TasksStore {
                 answer = try await backend.setTaskState(runnerId: runnerId, taskId: taskId, rev: rev, done: done)
             }
             guard let answer else {
-                // Only this change: one made since on the newer copy still goes.
-                pending[taskId]?.removeAll { $0.id == entryId }
-                if pending[taskId]?.isEmpty == true { pending[taskId] = nil }
-                putBack(taskId, note: "That task changed on another device. Here's how it is now.", keepQueued: true)
+                // Every change after it too: one made while it was on its
+                // way was made on top of it (a tag list, say).
+                putBack(taskId, note: "That task changed on another device. Here's how it is now.")
                 return
             }
             if let i = pending[taskId]?.firstIndex(where: { $0.id == entryId }) { pending[taskId]?[i].landedRev = answer }
@@ -320,11 +319,10 @@ final class TasksStore {
         }
     }
 
-    /// Every change to the task still on its way goes (or, `keepQueued`, only
-    /// the refused one already taken off): the list shows it as the server
-    /// has it.
-    private func putBack(_ taskId: String, note: String, keepQueued: Bool = false) {
-        if !keepQueued { pending[taskId] = nil }
+    /// Every change to the task still on its way goes: the list shows it as
+    /// the server has it.
+    private func putBack(_ taskId: String, note: String) {
+        pending[taskId] = nil
         settling.remove(taskId)
         lingering.remove(taskId)
         editNote = note

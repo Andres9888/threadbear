@@ -189,8 +189,10 @@ const AUTO_FILL_HEARD_MS = 7 * 24 * 3600_000;
 // Done and dropped tasks stay listed this long after they close.
 const CLOSED_SHOWN_MS = 30 * 24 * 3600_000;
 const RETRY_MS = 30_000;
-// How long a handover waits for task writes already on their way (freeze).
-const FREEZE_SETTLE_MS = 10_000;
+// How long a handover waits for task writes already on their way (freeze):
+// longer than a post can take (sync.ts POST_TIMEOUT_MS), so one Convex took
+// has answered by then.
+const FREEZE_SETTLE_MS = 20_000;
 // Following only what changed (sync:projectTasksSince), the runner asks from
 // this long before the newest write it has heard: a write's time is when it
 // started in Convex, so one that started first can land second (a mutation's
@@ -303,8 +305,8 @@ export class ProjectTaskStore {
       if (this.items.has(id) && kept.length) this.autoFilled.set(id, kept);
     }
     for (const [id, base] of saved?.pending ?? []) if (this.items.has(id)) this.pending.set(id, base ?? undefined);
-    // A phone's fill a restart cut short: started again once there's a model
-    // (setAutoFill), whatever the row says by then (a change made here
+    // A phone's fill a restart cut short: started again when its row is
+    // next heard (heard), whatever the row says by then (a change made here
     // before the restart may already have gone up without autoFill).
     for (const [id, fields] of saved?.autoFillRunning ?? []) {
       const kept = Array.isArray(fields) ? fields.filter((f): f is AutoField => (TASK_AUTO_FIELDS as readonly string[]).includes(f)) : [];
@@ -409,24 +411,6 @@ export class ProjectTaskStore {
   // with the runner's model), for tasks.create and the phone's.
   setAutoFill(fill: AutoFill | undefined): void {
     this.fill = fill;
-    if (!fill || this.frozen || !this.resumeFills.size) return;
-    const projects = new Set<string>();
-    const started: [ProjectTask, AutoField[]][] = [];
-    for (const [id, fields] of this.resumeFills) {
-      this.resumeFills.delete(id);
-      const task = this.items.get(id);
-      // Not the ones the model filled before the restart.
-      const done = this.autoFilled.get(id) ?? [];
-      const left = fields.filter((f) => !done.includes(f));
-      if (!task || !left.length || !this.newEnoughToFill(task)) continue;
-      this.fillsHeard.set(id, task.rev);
-      this.autoFilling.set(id, left);
-      projects.add(task.projectId);
-      started.push([task, left]);
-    }
-    this.save();
-    if (projects.size) this.publish([...projects]);
-    for (const [task, left] of started) this.startAutoFill(task, left, left, fill);
   }
 
   // The fields the model will be asked for: a title only for long text, as
@@ -454,6 +438,9 @@ export class ProjectTaskStore {
   // The model has answered, or given up: whatever it didn't fill stays as
   // saved, and the app stops greying it out.
   endAutoFilling(id: string): void {
+    // Handing over: its change can't be made here, so it stays listed as
+    // running for the new runner to start again.
+    if (this.frozen) return;
     if (!this.autoFilling.delete(id) || !this.items.has(id)) return;
     if (this.queueAutoFillDrop(id)) this.changed([this.items.get(id)!.projectId]);
     else {
@@ -1076,6 +1063,8 @@ export class ProjectTaskStore {
     const supportsMeta = (src.apiVersion ?? PROJECT_TASK_METADATA_API_VERSION) >= PROJECT_TASK_METADATA_API_VERSION;
     try {
       for (let i = 0; i < all.length;) {
+        // Handing over: the rest is the new runner's to send.
+        if (this.frozen) return;
         const chunk = all.slice(i, i + this.batchSize());
         i += chunk.length;
         const tasks = chunk.map((task) => ({ task: forConvex(task, supportsMeta), ...this.prepareActivity(task,src) }));
@@ -1182,6 +1171,25 @@ export class ProjectTaskStore {
       if (!task || !this.newEnoughToFill(task)) this.fillsHeard.delete(id);
       else if (answered.has(id)) this.fillsHeard.set(id, asking.get(id) ?? null);
     }
+    // Fills a restart cut short, on Convex's copy now: less what the model
+    // filled before, what's been set elsewhere since (the row no longer
+    // asks for it, or it changed), and, as the row's own fills, what a
+    // change made here sets.
+    if (this.fill && !this.frozen) {
+      for (const [id, fields] of [...this.resumeFills]) {
+        if (!answered.has(id)) continue;
+        this.resumeFills.delete(id);
+        const task = next.get(id)!;
+        const row = rows.find((r) => r?.id === id)!;
+        const before = this.items.get(id);
+        const asks = heardAutoFill(row);
+        const done = this.autoFilled.get(id) ?? [];
+        const elsewhere = before && before !== task ? changedAutoFields(before, task) : [];
+        const mine = this.pending.has(id) ? changedAutoFields(row, task) : [];
+        const left = fields.filter((f) => !done.includes(f) && !elsewhere.includes(f) && !mine.includes(f) && (!asks.length || asks.includes(f)));
+        if (left.length && this.newEnoughToFill(task)) fills.push([task, left]);
+      }
+    }
     const started = fills.map(([task, auto]) => {
       this.fillsHeard.set(task.id, task.rev);
       const filling = this.autoFillFields(auto, task.details);
@@ -1231,7 +1239,7 @@ export class ProjectTaskStore {
     const task = this.items.get(id);
     // Written since the row asked (the model's change): that write dropped it.
     const asked = this.fillsHeard.get(id);
-    if (!task || asked === null || asked === undefined || task.rev !== asked || this.frozen || this.autoFilling.has(id) || this.pending.has(id)) return false;
+    if (!task || asked === null || asked === undefined || task.rev !== asked || this.frozen || this.autoFilling.has(id) || this.resumeFills.has(id) || this.pending.has(id)) return false;
     this.pending.set(id, task.rev);
     return true;
   }

@@ -475,7 +475,9 @@ with `builtin: 'pressing'` when there is one.
   id against the list as it was before the first change: a view changed on
   one side keeps that change (on both, the Mac's), one deleted on one side
   goes unless the other changed it, and new ones from both stay. The merge
-  goes up once synced (with `onlyIfUnset` where the backend has none).
+  goes up once synced (with `onlyIfUnset` where the backend has none). The
+  base is kept in `desktop-settings.json` (`taskViewsBase`), so a quit before
+  sync doesn't lose the changes.
   Without `taskViews` in `fields`
   (sync off, an older runner or backend) the list stays on the Mac, as before.
 - Limits, checked by the backend and the runner (runner/src/task-view-limits.ts):

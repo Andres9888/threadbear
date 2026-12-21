@@ -1463,7 +1463,8 @@ export function taskRouter(local: ProjectTaskStore, link: () => Link | undefined
     },
     waitingWhy: (threadId) => (waitsThere.has(threadId) ? waitsThere.get(threadId) : local.waitingWhy(threadId)),
     forgetClosingWith: async (threadId, gone = false) => {
-      waitsThere.delete(threadId);
+      // Its notes go (shelved or deleted), there as here.
+      if (opts.draining()) waitsThere.set(threadId, undefined);
       if (!opts.draining()) return local.forgetClosingWith(threadId, gone);
       try {
         await via('forgetClosingWith', [threadId, gone]);
