@@ -2071,6 +2071,47 @@ stops offering Agent Archive's thread search.
        it once the drop reaches Convex. A thread made private during a
        build is in it until the next sweep's exclude reaches the worker
        (which stops a build still under way).
+   - S6a (22 Dec), clearing dirt made safe (runner worker only, no
+     network, no API change). S6b, the put itself, builds on it.
+     - Guard 7: the snapshot reads `dseq` in its transaction. The worker
+       keeps the build that last ended finished (its periods and that
+       `dseq`) until the next build, a cancel or the index opening again,
+       and `buildDone { buildSeq }` clears only that build's periods'
+       days touched at or before it, once. A build aborted, failed, too
+       big or stale never reaches `finished`, so it has nothing to clear.
+       Until S6b only tests call `buildDone`.
+     - A thread the snapshot leaves out whole that it would otherwise
+       have built (part read, or held) is noted in `left_out` by the
+       period it built. As that reason ends (its read reaches the end,
+       in `catchUp`'s transaction; its folder is read, as the worker gets
+       it in an `update` or a `threads` list without it held), its days
+       in that period are touched, and the note goes. One that stays left
+       out touches nothing, so a folder that never answers keeps no
+       period rebuilding (the S4b `without` lesson). `again` was already
+       covered (`clearRedo` touches), and an excluded thread is out for
+       good. Recording per build and keeping its periods dirty was the
+       other option; it rebuilds a period every cycle for a thread that
+       stays left out, so it wasn't taken.
+     - The held set is looked at afresh before each period's snapshot
+       (`heldNow`): every thread's folder is noted first (so a look reads
+       any not yet looked at, before the first reconcile too), and every
+       thread whose folder isn't read is held, not only those heard of
+       since the last flush. It costs one in-memory look per thread (a
+       few thousand at most) per try.
+     - The snapshot skips a thread whose bound is below its own first
+       seq (Convex holds only the other runner's part): no number asked,
+       not counted.
+     - The segment writer refuses a period as soon as the postings it has
+       stored pass the cap it was given (every stored byte is in the
+       segment as it is), so one past 64 MiB stops near 64 MiB, not after
+       up to 256 MiB of arena and a full pack. One that fits is never
+       refused (a test builds one at exactly its size).
+     - The first-number rule, with `buildDone` real: a first number spares
+       the building period only while it is dirty, and `buildDone` clears
+       only days touched at or before the snapshot, so a build thrown
+       away leaves the period dirty for the next (which has the thread),
+       one put leaves it clean, and a clean period touched by the number
+       stays dirty after the put.
    - Open for piece B (from A5): ~~each thread left out costs a full
      rebuild of its period, to settle before builds are scheduled (A6
      moves the file check to the snapshot; a thread written during the

@@ -57,7 +57,8 @@ export type SegmentBuildOptions = {
   builtRev: number;
   buildSeq: number;
   // The most the segment may be (MAX_SEGMENT_BYTES if not given): past it,
-  // finishing throws SegmentTooBig.
+  // finishing throws SegmentTooBig, or adding does as soon as the postings
+  // alone are past it.
   maxBytes?: number;
   // For tests: the home slot of a term (the format's own otherwise), and the slots to start from.
   home?: (seed: number, term: Uint8Array, slots: number) => number;
@@ -81,6 +82,10 @@ export class SegmentWriter {
   private touched: Term[] = [];
   private arena: Uint8Array[] = [];
   private used = ARENA_BLOCK;
+  // Bytes of postings put in the arena so far: every one of them is in the
+  // segment as it is (an inline entry's or the postings'), so a segment
+  // is at least this big.
+  private stored = 0;
   private num = -1;
   private docs = 0;
   private tokens = 0;
@@ -189,6 +194,12 @@ export class SegmentWriter {
   }
 
   private put(bytes: number[]): number {
+    // Past the most the segment may be already: it would be refused at the
+    // end, so it's refused now, before more is read and held. Never one that
+    // fits (the segment holds every byte stored, and more).
+    const most = Math.min(this.o.maxBytes ?? MAX_SEGMENT_BYTES, MAX_SEGMENT_BYTES);
+    if (this.stored + bytes.length > most) throw new SegmentTooBig(`the period's postings alone are past ${most} bytes`);
+    this.stored += bytes.length;
     if (this.used + bytes.length > ARENA_BLOCK) {
       if (this.bytes + ARENA_BLOCK > MAX_SEGMENT_BYTES) throw new SegmentTooBig(`the period's postings are past ${MAX_SEGMENT_BYTES} bytes`);
       this.arena.push(new Uint8Array(ARENA_BLOCK));

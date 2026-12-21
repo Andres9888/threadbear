@@ -24,7 +24,7 @@ import { KnownValues, SecretCheckError, type Span } from './secret-values.ts';
 import { redactSecrets, SCRUB_RULES_VERSION } from './redaction.ts';
 import { packFiles } from './archive-format.ts';
 import { buildDir, SegmentBuild, type BuildResult, type BuildStep } from './archive-build.ts';
-import { plan, periodOf, stillPlanned } from './archive-periods.ts';
+import { plan, periodOf, stillPlanned, type Period } from './archive-periods.ts';
 import type { ArchiveReply, ArchiveRequest } from './archive-search.ts';
 import { failWords, maskFailWords } from './archive-fail-words.ts';
 
@@ -79,7 +79,11 @@ let maskedSince = 0;
 // for the next. `heapPeak`: the most this worker's heap and buffers held
 // over its slices.
 let snapshot: BuildSnapshot | undefined;
-let building: { build: SegmentBuild; id?: number; since: number; answerMs: number; sliceMs: number; ready?: boolean; stopped?: BuildStep } | undefined;
+// The last build that ended finished (buildEnd), until buildDone or another
+// build: the periods it built and its snapshot's `dseq`, so that only that
+// build, and only once Convex took its segments, clears its dirt (guard 7).
+let finished: { buildSeq: number; dseq: number; periods: Period[] } | undefined;
+let building: { build: SegmentBuild; dseq: number; id?: number; since: number; answerMs: number; sliceMs: number; ready?: boolean; stopped?: BuildStep } | undefined;
 const RUN_CALL_MS = 20_000;
 let heapPeak = 0;
 function noteHeap(): void {
@@ -397,6 +401,8 @@ function answer(req: ArchiveRequest): unknown {
       const keep = new Set(req.threads.map((t) => t.id));
       const hold = new Set(req.hold ?? []);
       for (const t of req.threads) setCuts(t.id, t.cuts, !hold.has(t.id));
+      // Readable now: one a snapshot left out for being held is built again.
+      index.unheld(req.threads.filter((t) => !hold.has(t.id)).map((t) => t.id));
       for (const id of index.ids()) {
         if (keep.has(id)) continue;
         index.drop(id);
@@ -411,6 +417,8 @@ function answer(req: ArchiveRequest): unknown {
       return undefined;
     }
     case 'update':
+      // Only ever a thread whose folder's values are read (archive-search.ts flushIds).
+      index.unheld(req.threads.map((t) => t.id));
       for (const t of req.threads) {
         setCuts(t.id, t.cuts, true);
         // A failed one waits its turn to be tried again (setCuts).
@@ -468,6 +476,7 @@ function answer(req: ArchiveRequest): unknown {
       // Step 2 for one period, as the build laid it out (buildPlan): one
       // no longer in plan(now) is stale, never built as another.
       if (building || snapshot) throw new Error('a build is already running');
+      finished = undefined;
       // Before the values arrive every row would look clean of them: nothing is built.
       if (!known) throw new Error('no secret values yet');
       const period = { t0: req.t0, t1: req.t1 };
@@ -488,7 +497,7 @@ function answer(req: ArchiveRequest): unknown {
       // Numbered in its own build: its other periods touched, not this one's.
       // Still none: left out, and its period goes clean (noteNums).
       index.noteNums(req.nums, { building: { ids: new Set(snapshot.periods.flatMap((p) => p.threads.map((t) => t.id))), periods: snapshot.periods.map((p) => ({ t0: p.t0, t1: p.t1 })) } });
-      building = { build: new SegmentBuild(index, snapshot, { dir: buildDir(dbFile!), runnerId: req.runnerId, ...(req.maxSegment !== undefined ? { maxSegment: req.maxSegment } : {}) }), id: req.id, since: Date.now(), answerMs: req.answerMs ?? RUN_CALL_MS, sliceMs: req.sliceMs ?? SLICE_MS };
+      building = { build: new SegmentBuild(index, snapshot, { dir: buildDir(dbFile!), runnerId: req.runnerId, ...(req.maxSegment !== undefined ? { maxSegment: req.maxSegment } : {}) }), dseq: snapshot.dseq, id: req.id, since: Date.now(), answerMs: req.answerMs ?? RUN_CALL_MS, sliceMs: req.sliceMs ?? SLICE_MS };
       snapshot = undefined;
       return LATER;
     }
@@ -515,7 +524,9 @@ function answer(req: ArchiveRequest): unknown {
       try {
         const r = b.build.finish(req.keep);
         noteHeap();
-        return 'periods' in r ? { ...r, heapPeak } : r;
+        if (!('periods' in r)) return r;
+        finished = { buildSeq: r.buildSeq, dseq: b.dseq, periods: r.periods.map((p) => ({ t0: p.t0, t1: p.t1 })) };
+        return { ...r, heapPeak };
       } catch (e) {
         // The check or the last write threw: its temp files go all the same.
         b.build.stop();
@@ -525,6 +536,16 @@ function answer(req: ArchiveRequest): unknown {
     case 'buildCancel':
       stopBuild('cancelled');
       return undefined;
+    case 'buildDone': {
+      // Guard 7: Convex took the segments of the build that last ended
+      // finished (S6's put): its periods' days touched at or before its
+      // snapshot go clean. Any other build (thrown away, failed, too big,
+      // stale, cancelled, or one since) has none to clear.
+      const f = finished;
+      if (f?.buildSeq !== req.buildSeq) throw new Error('no finished build to record put');
+      finished = undefined;
+      return { clean: index.buildDone(f.periods, f.dseq) };
+    }
     case 'confirm':
       index.confirm(req.marks, { ...(req.stretch ? { stretch: req.stretch } : {}), ...(req.complete ? { complete: true } : {}) });
       return undefined;
@@ -557,6 +578,7 @@ let threadsDir: string | undefined;
 
 function stopBuild(why: string): void {
   snapshot = undefined;
+  finished = undefined;
   if (!building) return;
   building.build.stop();
   if (building.id !== undefined) post({ id: building.id, ok: true, value: { aborted: why } satisfies BuildResult });

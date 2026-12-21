@@ -13,7 +13,7 @@ import { MAX_BLOCK, MAX_EVENT } from '../../src/archive-limits.ts';
 import { buildDir, buildExit, formatBuild, SegmentBuild, type BuildResult, type PeriodBuilt } from '../../src/archive-build.ts';
 import { partsReader, SegmentReader, segmentTokens, SEG_MAX_BYTES } from '../../src/archive-segment.ts';
 import { firstOwnSeq } from '../../src/archive-format.ts';
-import { periodOf, periodSpan, plan, stillPlanned, UNDATED_END } from '../../src/archive-periods.ts';
+import { periodOf, periodSpan, plan, stillPlanned, UNDATED_END, type Period } from '../../src/archive-periods.ts';
 import { KnownValues } from '../../src/secret-values.ts';
 import { redactSecrets } from '../../src/redaction.ts';
 
@@ -239,7 +239,7 @@ function held(index: ArchiveIndex, marks: Confirm[]): void {
   index.confirm(marks);
 }
 
-type Built = { r: BuildResult; dir: string; keep: string; buildGen: number };
+type Built = { r: BuildResult; dir: string; keep: string; buildGen: number; dseq: number; periods: Period[] };
 // A build as the worker runs it, a slice of `sliceMs` at a time (0: one piece
 // of work a slice), `between` after each; the segments kept to read back.
 // `atEnd`: after the last slice, before the end's check (finish).
@@ -253,11 +253,12 @@ function build(index: ArchiveIndex, dbFile: string, o: { at?: number; now?: numb
   const b = new SegmentBuild(index, snap, { dir, runnerId: 'laptop000001', ...(o.limits ? { limits: o.limits } : {}), ...(o.maxSegment !== undefined ? { maxSegment: o.maxSegment } : {}) });
   for (let i = 0; ; i++) {
     const r = b.step(o.sliceMs ?? 1000);
+    const of = { dir, keep, buildGen: snap.buildGen, dseq: snap.dseq, periods };
     if (r && 'ready' in r) {
       o.atEnd?.();
-      return { r: b.finish(keep), dir, keep, buildGen: snap.buildGen };
+      return { r: b.finish(keep), ...of };
     }
-    if (r) return { r, dir, keep, buildGen: snap.buildGen };
+    if (r) return { r, ...of };
     o.between?.(i);
   }
 }
@@ -1240,4 +1241,152 @@ test("S5: a period whose segment would be more than Convex takes in a put (SEG_M
   const snap = o.index.buildSnapshot(o.index.dirtyPeriods(NOW));
   assert.ok(!('wait' in snap));
   assert.equal((new SegmentBuild(o.index, snap, { dir: buildDir(o.dbFile), runnerId: 'r' }) as unknown as { maxSegment: number }).maxSegment, SEG_MAX_BYTES);
+});
+
+// ---- S6a: clearing dirt (guard 7), and the threads a snapshot leaves out
+
+// The dirt days in a period, each with whether it was touched after `dseq`.
+const daysIn = (index: ArchiveIndex, p: Period, dseq = Infinity) =>
+  (index.db.prepare('SELECT day, dseq FROM dirt WHERE day >= ? AND day < ? ORDER BY day').all(Math.floor(p.t0 / 86_400_000), p.t1 === null ? Number.MAX_SAFE_INTEGER : Math.floor(p.t1 / 86_400_000)) as { day: number; dseq: number }[]).map((d) => (d.dseq > dseq ? `${d.day}+` : `${d.day}`));
+const dayOf = (ts: number) => String(Math.floor(ts / 86_400_000));
+
+test('S6a (guard 7): a build put clears only its periods\' days touched at or before its snapshot; a day touched since stays dirty, and so does every other period', () => {
+  const o = busy();
+  const P = periodOf(plan(NOW), OCT);
+  const Q = periodOf(plan(NOW), Date.UTC(2026, 10, 15));
+  const nov = daysIn(o.index, Q);
+  assert.ok(daysIn(o.index, P).length > 10 && nov.length > 5);
+  // B's first event (October 2nd, a day A has too) goes up during the build: that day touched after the snapshot.
+  const b = build(o.index, o.dbFile, {
+    at: OCT,
+    sliceMs: 0,
+    between: (i) => {
+      if (i !== 3) return;
+      new Thread(o.threadsDir, B).add(OCT, user('later words'));
+      o.catchUp(B);
+      held(o.index, [{ id: B, through: 1, rev: 2 }]);
+    },
+  });
+  assert.ok('periods' in b.r, JSON.stringify(b.r));
+  assert.ok(o.index.buildDone(b.periods, b.dseq) > 10);
+  assert.deepEqual(daysIn(o.index, P, b.dseq), [`${dayOf(OCT + 86_400_000)}+`], 'only the day touched since');
+  assert.deepEqual(daysIn(o.index, Q), nov, 'November, not built, as it was');
+  // Built again with nothing touched under it: clean.
+  const again = build(o.index, o.dbFile, { at: OCT });
+  assert.equal(o.index.buildDone(again.periods, again.dseq), 1);
+  assert.deepEqual(dirty(o.index), ['2026-11-01']);
+});
+
+test('S6a: a thread only part read at the snapshot is noted; once its read reaches the end, its days in that period are touched (none past the mark); one still part read touches nothing', () => {
+  const o = open();
+  new Thread(o.threadsDir, A).add(OCT, user('alpha words'));
+  o.catchUp(A);
+  const t = new Thread(o.threadsDir, B);
+  t.add(OCT, user('bravo one'), user('bravo two'), user('bravo three'), user('bravo four'));
+  partRead(o, B, 2);
+  // Convex holds what was read; the rest, past its mark, adds nothing it holds.
+  held(o.index, [{ id: A, through: 1, rev: 1 }, { id: B, through: 2, rev: 1 }]);
+  const P = periodOf(plan(NOW), OCT);
+  const b = build(o.index, o.dbFile, { at: OCT });
+  assert.equal(periodsOf(b.r)[0]!.threads, 1, 'B left out');
+  o.index.buildDone(b.periods, b.dseq);
+  assert.deepEqual(dirty(o.index), []);
+  // Still part read: nothing, however often it's built.
+  o.index.catchUp(B, [], 0);
+  assert.equal(o.index.uploadState().find((x) => x.id === B)!.whole, false);
+  assert.deepEqual(dirty(o.index), []);
+  o.catchUp(B);
+  assert.deepEqual(daysIn(o.index, P), [dayOf(OCT + 86_400_000), dayOf(OCT + 2 * 86_400_000)], "B's two days Convex holds");
+  // Built with B now, and put: clean, and nothing more to touch.
+  const again = build(o.index, o.dbFile, { at: OCT });
+  assert.equal(periodsOf(again.r)[0]!.threads, 2);
+  o.index.buildDone(again.periods, again.dseq);
+  o.catchUp(B);
+  assert.deepEqual(dirty(o.index), []);
+});
+
+test('S6a: a thread held at the snapshot touches its days in that period once it is unheld, and only then: one that stays held keeps no period dirty', () => {
+  const o = open();
+  new Thread(o.threadsDir, A).add(OCT, user('alpha words'));
+  const b = new Thread(o.threadsDir, B);
+  b.add(OCT, user('bravo words'), user('bravo more'));
+  b.add(Date.UTC(2026, 10, 15), user('bravo november'));
+  for (const id of [A, B]) o.catchUp(id);
+  held(o.index, [{ id: A, through: 1, rev: 1 }, { id: B, through: 3, rev: 1 }]);
+  clean(o.index);
+  const P = periodOf(plan(NOW), OCT);
+  // Held at every build: each put leaves the period clean, nothing to build again.
+  for (let i = 0; i < 3; i++) {
+    const b = build(o.index, o.dbFile, { at: OCT, held: [B] });
+    assert.equal(periodsOf(b.r)[0]!.threads, 1);
+    o.index.buildDone(b.periods, b.dseq);
+    assert.deepEqual(dirty(o.index), [], `build ${i}`);
+    o.index.unheld([A]);
+    assert.deepEqual(dirty(o.index), [], 'another thread unheld: nothing');
+  }
+  o.index.unheld([B]);
+  assert.deepEqual(daysIn(o.index, P), [dayOf(OCT + 86_400_000), dayOf(OCT + 2 * 86_400_000)]);
+  assert.deepEqual(dirty(o.index), ['2026-10-01'], 'only the period it was left out of, not November');
+  const again = build(o.index, o.dbFile, { at: OCT });
+  assert.equal(periodsOf(again.r)[0]!.threads, 2);
+  o.index.buildDone(again.periods, again.dseq);
+  o.index.unheld([B]);
+  assert.deepEqual(dirty(o.index), [], 'once only');
+});
+
+test('S6a: a thread both part read and held when left out is touched as either ends; dropped, it is forgotten', () => {
+  const o = open();
+  const t = new Thread(o.threadsDir, B);
+  t.add(OCT, user('bravo one'), user('bravo two'), user('bravo three'));
+  partRead(o, B, 2);
+  held(o.index, [{ id: B, through: 2, rev: 1 }]);
+  const b = build(o.index, o.dbFile, { at: OCT, held: [B] });
+  o.index.buildDone(b.periods, b.dseq);
+  assert.deepEqual(dirty(o.index), []);
+  o.catchUp(B);
+  assert.deepEqual(dirty(o.index), ['2026-10-01'], 'read to its end');
+  clean(o.index);
+  o.index.unheld([B]);
+  assert.deepEqual(dirty(o.index), ['2026-10-01'], 'and unheld');
+  // Left out again, then dropped: nothing kept of it.
+  build(o.index, o.dbFile, { at: OCT, held: [B] });
+  o.index.drop(B);
+  assert.equal((o.index.db.prepare('SELECT count(*) AS c FROM left_out').get() as { c: number }).c, 0);
+});
+
+test('S6a: a moved-in thread whose mark is before its own first seq (Convex holds only the other runner\'s) is not in the snapshot: no number asked, not counted', () => {
+  const o = open();
+  const t = new Thread(o.threadsDir, A);
+  t.add(OCT, user('theirs before'), user('theirs again'), { type: 'system.note', text: 'Moved from the laptop' }, user('mine after'));
+  o.catchUp(A);
+  held(o.index, [{ id: A, through: 2, rev: 1 }]);
+  const snap = o.index.buildSnapshot([periodOf(plan(NOW), OCT)]);
+  assert.ok(!('wait' in snap));
+  assert.deepEqual(snap.periods[0]!.threads, []);
+});
+
+test('S6a: the first-number rule with buildDone: spared in a dirty period, a build thrown away leaves it dirty (the next has the thread); one put clears it; a clean one (--at) stays dirty after the put', () => {
+  for (const how of ['thrown away', 'put', 'clean, put'] as const) {
+    const o = open();
+    const NOV = Date.UTC(2026, 10, 15);
+    const t = new Thread(o.threadsDir, A);
+    t.add(OCT4, user('alpha october'));
+    t.add(NOV, user('alpha november'));
+    o.catchUp(A);
+    held(o.index, [{ id: A, through: 2, rev: 1 }]);
+    const P = periodOf(plan(NOW), OCT4);
+    const Q = periodOf(plan(NOW), NOV);
+    clean(o.index);
+    if (how !== 'clean, put') plantDirt(o.index, OCT4 + 86_400_000);
+    const snap = o.index.buildSnapshot([P]);
+    assert.ok(!('wait' in snap));
+    // As buildRun records the numbers of its build.
+    o.index.noteNums([{ threadId: A, num: 1 }], { building: { ids: new Set([A]), periods: [P] } });
+    assert.deepEqual(daysIn(o.index, Q, snap.dseq), [`${dayOf(NOV + 2 * 86_400_000)}+`], `${how}: its other period touched`);
+    if (how !== 'thrown away') o.index.buildDone([P], snap.dseq);
+    const left = daysIn(o.index, P, snap.dseq);
+    if (how === 'thrown away') assert.deepEqual(left, [dayOf(OCT4 + 86_400_000)], 'still dirty: the next build has it');
+    else if (how === 'put') assert.deepEqual(left, [], 'built with it, clean');
+    else assert.deepEqual(left, [`${dayOf(OCT4 + 86_400_000)}+`], 'touched after its snapshot: dirty after the put');
+  }
 });

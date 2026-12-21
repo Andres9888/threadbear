@@ -62,6 +62,8 @@ export type ArchiveRequest = { id: number } & (
   | { kind: 'buildMore' }
   | { kind: 'buildEnd'; keep?: string }
   | { kind: 'buildCancel' }
+  // Guard 7: Convex took the segments of build `buildSeq` (S6b's put; tests until then).
+  | { kind: 'buildDone'; buildSeq: number }
   | { kind: 'chunk'; threadId: string; from: number; to: number; maxChars: number; maxBlock: number; maxFile: number; maxEvent: number }
 );
 export type ArchiveStats = { pending: number; failed: number; threads: number; bytes: number };
@@ -620,13 +622,29 @@ export class ArchiveSearch implements ArchiveToolControl {
   // values known this moment sent straight after. The worker reads its
   // messages in order, so buildStart sees all of it. Returned: the held
   // threads (their folder's secrets unread), which the snapshot leaves out
-  // (guard 4, archive-build.ts). Nothing pending ever makes it throw; a
-  // flush that threw fails the try (FlushFailed), which is run again.
+  // (guard 4, archive-build.ts), looked at afresh for every thread
+  // (heldNow). Nothing pending ever makes it throw; a flush that threw
+  // fails the try (FlushFailed), which is run again.
   private async freshForBuild(): Promise<string[]> {
+    // Every thread's folder noted first, so the look below reads any not
+    // looked at yet (before the first reconcile, say).
+    for (const t of this.all()) this.deps.known.noteFolder(t.cwd, true);
     await this.valuesSettled();
     await this.flushForBuild();
     await this.sweepForBuild();
     this.sendValuesNow();
+    return this.heldNow();
+  }
+
+  // Guard 4's held set as of now, for every thread this runner has, not
+  // only those heard of since the last flush or reconcile (an idle one
+  // whose folder stopped answering; before the first reconcile, none
+  // held yet): each one whose folder's values aren't read is held, as a
+  // flush would (the tick tries it again). An in-memory look per thread
+  // (KnownValues.folderRead, a map's), no file read: a few thousand at
+  // most, once a period's try.
+  private heldNow(): string[] {
+    for (const t of this.all()) if (!this.held.has(t.id) && !this.deps.known.folderRead(t.cwd)) this.hold(t);
     return [...this.held];
   }
 

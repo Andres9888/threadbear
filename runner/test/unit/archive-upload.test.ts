@@ -11,7 +11,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { Worker } from 'node:worker_threads';
 import { tmpDir } from '../helpers/tmp.ts';
-import { ArchiveIndex, maskedEpoch, type ScanCursor } from '../../src/archive-index.ts';
+import { ArchiveIndex, maskedEpoch, type ScanCursor, type UploadState } from '../../src/archive-index.ts';
 import { Looks, MAX_WAITS } from '../../src/archive-looks.ts';
 import { formatArchiveLimits, parseSize } from '../../src/archive-limits.ts';
 import { DatabaseSync } from 'node:sqlite';
@@ -1723,14 +1723,22 @@ for (const what of ['an exclude', 'a drop', 'a value learned', "Convex saying it
 
 test('S5: what only adds, arriving just before the end (an event read, a mark raised, a thread held), finishes the build', async () => {
   const c = await twoUploaded();
+  const side = c.inner.index as unknown as { post: (ask: unknown) => void };
+  let seq = 0;
   try {
     c.before.set('buildEnd', async () => {
-      const seq = c.a.add(agent('more alpha'));
+      // An event read: sent on and caught up by the worker before the end.
+      seq = c.a.add(agent('more alpha'));
       c.inner.notify({ method: 'thread.event', params: { threadId: A, event: { seq, type: 'assistant.text' } } });
+      await c.inner.flush();
+      await until(async () => (await c.inner.index.call<{ threads: UploadState[] }>({ kind: 'uploadState' }, 10_000)).threads.find((t) => t.id === A)?.seq === seq, 'read by the worker');
+      // A mark raised: Convex holding more of A, with a newer rev.
+      side.post({ kind: 'confirm', marks: [{ id: A, through: seq, rev: 99, holes: [] }] });
       await holdA(c);
       await idle(c);
     });
     const r = await c.s.build({ keep: c.keep });
+    assert.ok(seq > 0, 'the end was reached');
     assert.ok('periods' in r && !r.gaveUp && r.total!.retried === 0, JSON.stringify(r));
     assert.deepEqual(await wordIn(c.keep, r, 'alpha'), [1]);
   } finally {
@@ -1791,7 +1799,7 @@ test("S5: a period too big for one put is given up at once, not tried again, and
     assert.ok('periods' in r && r.gaveUp?.length === 1 && r.gaveUp[0]!.tooBig, JSON.stringify(r));
     assert.equal(c.kinds.filter((k) => k === 'buildStart').length, 1, 'one try');
     assert.equal(r.total!.retried, 0);
-    assert.match(formatBuild(r), /not built, its segment would be too big for one put \(the segment would be \d+ bytes, past 1; S7 splits a period this big\)$/m);
+    assert.match(formatBuild(r), /not built, its segment would be too big for one put \(the period's postings alone are past 1 bytes; S7 splits a period this big\)$/m);
     assert.equal(buildExit(r), 1);
   } finally {
     await c.s.close();
@@ -1813,6 +1821,154 @@ test('S5: a thread read_thread is catching up as a period starts is built, from 
     assert.deepEqual(await wordIn(c.keep, r, 'bravo'), [2]);
   } finally {
     c.unmark('stall');
+    await c.s.close();
+  }
+});
+
+// ---- S6a: clearing dirt (guard 7) and the held set, through the worker
+
+type Callable = { call: <T>(ask: unknown, ms: number) => Promise<T> };
+// The worker's own calls, past the test's `before` hooks, and the buildSeq of each build started.
+function workerOf(c: Awaited<ReturnType<typeof twoUploaded>>) {
+  const call0 = c.inner.index.call.bind(c.inner.index) as Callable['call'];
+  const starts: number[] = [];
+  c.inner.index.call = (<T,>(ask: unknown, ms: number): Promise<T> =>
+    call0<T>(ask, ms).then((v) => {
+      if ((ask as { kind: string }).kind === 'buildStart' && v && typeof v === 'object' && 'buildSeq' in v) starts.push((v as { buildSeq: number }).buildSeq);
+      return v;
+    })) as typeof c.inner.index.call;
+  return {
+    starts,
+    done: (buildSeq: number) => call0<{ clean: number }>({ kind: 'buildDone', buildSeq }, 10_000),
+    // Whether December's first period is dirty (buildPlan lists it).
+    planned: async () => (await call0<{ t0: number; t1: number | null }[]>({ kind: 'buildPlan' }, 10_000)).some((p) => p.t0 <= T0 && (p.t1 === null || T0 < p.t1)),
+    post: (ask: unknown) => (c.inner.index as unknown as { post: (ask: unknown) => void }).post(ask),
+    status: () => call0({ kind: 'status' }, 10_000),
+  };
+}
+
+test('S6a (guard 7): buildDone clears the dirt of the build that last ended finished, once; that period is no longer planned', async () => {
+  const c = await twoUploaded();
+  try {
+    await idle(c);
+    const w = workerOf(c);
+    const r = await c.s.build({ at: T0 + 60_000 });
+    assert.ok('periods' in r && r.total!.retried === 0, JSON.stringify(r));
+    assert.ok(await w.planned(), 'dirty until put');
+    await assert.rejects(w.done(w.starts[0]! + 1), /no finished build/, 'only its own');
+    assert.ok((await w.done(w.starts[0]!)).clean > 0);
+    assert.equal(await w.planned(), false);
+    await assert.rejects(w.done(w.starts[0]!), /no finished build/, 'once');
+  } finally {
+    await c.s.close();
+  }
+});
+
+test("S6a (guard 7): a day touched during the build (Convex holding B again, newer) stays dirty after buildDone: the next build has what touched it", async () => {
+  const c = await twoUploaded();
+  try {
+    await idle(c);
+    const w = workerOf(c);
+    c.before.set('buildEnd', async () => {
+      w.post({ kind: 'confirm', marks: [{ id: B, through: 2, rev: 99, holes: [] }] });
+      await w.status();
+    });
+    const r = await c.s.build({ at: T0 + 60_000 });
+    assert.ok('periods' in r && r.total!.retried === 0, JSON.stringify(r));
+    await w.done(w.starts[0]!);
+    assert.ok(await w.planned(), 'touched after the snapshot');
+  } finally {
+    await c.s.close();
+  }
+});
+
+for (const how of ['aborted three times', 'too big', 'cancelled', 'followed by another build'] as const) {
+  test(`S6a (guard 7): a build ${how} has no dirt to clear: buildDone refuses it, and its period stays planned`, async () => {
+    const c = await twoUploaded(how === 'too big' ? { limits: { buildMaxSegment: 1 } } : {});
+    try {
+      await idle(c);
+      const w = workerOf(c);
+      let learned = 0;
+      if (how === 'aborted three times') {
+        const call = c.inner.index.call.bind(c.inner.index);
+        c.inner.index.call = (async (ask: unknown, ms: number) => {
+          if ((ask as { kind: string }).kind === 'buildEnd') await learnNow(c, `Lq${++learned}x7wP2mK9vR4tN8zB${learned}`);
+          return call(ask, ms);
+        }) as typeof c.inner.index.call;
+      }
+      const r = await c.s.build({ at: T0 + 60_000 });
+      if (how === 'aborted three times') assert.ok('periods' in r && r.gaveUp?.length === 1 && learned === 3, JSON.stringify(r));
+      else if (how === 'too big') assert.ok('periods' in r && r.gaveUp?.[0]?.tooBig, JSON.stringify(r));
+      else assert.ok('periods' in r && !r.gaveUp, JSON.stringify(r));
+      if (how === 'cancelled') await c.inner.index.call({ kind: 'buildCancel' }, 10_000);
+      if (how === 'followed by another build') {
+        const next = await c.inner.index.call<{ buildSeq: number }>({ kind: 'buildStart', t0: r.periods[0]!.t0, t1: r.periods[0]!.t1, held: [] }, 10_000);
+        assert.ok(next.buildSeq > w.starts[0]!);
+        // The finished one is gone as the next starts, not only at its end.
+        await assert.rejects(w.done(w.starts[0]!), /no finished build/);
+        await c.inner.index.call({ kind: 'buildCancel' }, 10_000);
+      }
+      await assert.rejects(w.done(w.starts.at(-1)!), /no finished build/);
+      assert.ok(await w.planned());
+    } finally {
+      await c.s.close();
+    }
+  });
+}
+
+for (const how of ['a flush', 'a reconcile'] as const) {
+  test(`S6a: a thread held as its period is built, then readable again (${how} sends it on), has that period built again; while held, the put leaves it clean`, async () => {
+    const c = await twoUploaded();
+    try {
+      await idle(c);
+      const w = workerOf(c);
+      const folderRead = c.known.folderRead.bind(c.known);
+      await holdA(c);
+      const r = await c.s.build({ at: T0 + 60_000, keep: c.keep });
+      assert.deepEqual(await wordIn(c.keep, r, 'alpha'), [], 'A left out');
+      await w.done(w.starts[0]!);
+      assert.equal(await w.planned(), false);
+      // Still held: a flush holds it again and sends nothing; a reconcile lists it as held.
+      heardA(c);
+      await c.inner.flush();
+      w.post({ kind: 'threads', threads: [A, B].map((id) => ({ id, cuts: [] })), hold: [A] });
+      await w.status();
+      assert.equal(await w.planned(), false, 'held still: nothing to build');
+      c.known.folderRead = folderRead;
+      c.recs.set(A, meta(A));
+      if (how === 'a flush') {
+        heardA(c);
+        await c.inner.flush();
+      } else w.post({ kind: 'threads', threads: [A, B].map((id) => ({ id, cuts: [] })) });
+      await w.status();
+      assert.ok(await w.planned(), 'readable: built again, with A');
+    } finally {
+      await c.s.close();
+    }
+  });
+}
+
+test("S6a (guard 4): the held set is looked at afresh for every thread before a period's snapshot: an idle thread whose folder stopped answering is left out, and held", async () => {
+  const c = await twoUploaded();
+  try {
+    await idle(c);
+    const noted: string[] = [];
+    const settledAt: number[] = [];
+    const noteFolder = c.known.noteFolder.bind(c.known);
+    c.known.noteFolder = (dir, once) => (noted.push(String(dir)), noteFolder(dir, once));
+    const settled = c.known.settled.bind(c.known);
+    c.known.settled = (ms) => (settledAt.push(noted.length), settled(ms));
+    // Nothing heard of A: only its folder changed (a stuck disk), so no flush would hold it.
+    c.known.folderRead = (cwd) => cwd !== '/tmp/repo-a';
+    c.recs.set(A, { ...meta(A), cwd: '/tmp/repo-a' });
+    const r = await c.s.build({ at: T0 + 60_000, keep: c.keep });
+    assert.deepEqual(await wordIn(c.keep, r, 'alpha'), [], "none of A's");
+    assert.deepEqual(await wordIn(c.keep, r, 'bravo'), [2]);
+    assert.ok((c.inner as unknown as { held: Set<string> }).held.has(A), 'held, so the tick tries it again');
+    // Every thread's folder noted before the look the build waits on (before the first reconcile, none may have been).
+    assert.ok(noted.includes('/tmp/repo-a') && noted.includes('/tmp/repo'), JSON.stringify(noted));
+    assert.ok(settledAt.length && settledAt[0]! >= 2, JSON.stringify(settledAt));
+  } finally {
     await c.s.close();
   }
 });

@@ -15,7 +15,10 @@
 //       there may have changed since they went up; those below haven't),
 //       in no hole. Left out whole: a thread not read whole (its move-in
 //       note may be further on), one with `again` (its file rewritten),
-//       one excluded (its rows are gone) and a held one (4).
+//       one excluded (its rows are gone) and a held one (4). Each left out
+//       for a while has its days touched as that ends (`again` by
+//       clearRedo; part read or held by left_out, as its read ends or it's
+//       unheld), so a period cleared without it is built again with it.
 //   (2) Rows are never less masked than Convex's copy (chunk writes its
 //       masking back, S1, and it survives a rebuild, S1b).
 //   (3) The build masks with the values known at the snapshot, and the
@@ -33,6 +36,10 @@
 //   (6) builtRev, the newest `rev` in `confirmed` read in the snapshot's
 //       transaction, is in the segment's header: at least that of every
 //       stretch it takes, below that of anything sent after.
+//   (7) The snapshot's `dseq` (the last touch as it was taken, read in its
+//       transaction): a build Convex took (buildDone, the worker's, after
+//       S6's put) clears only its periods' days touched at or before it.
+//       One thrown away, failed, too big or stale clears nothing.
 // Nothing is pending at the end: a thread being read, written to, or
 // waiting in a queue is built as the snapshot has it, and whatever changes
 // it afterwards either takes something away (the end's check stops the
@@ -44,10 +51,11 @@
 //
 // Each period's segment is written into temporary files under the index's
 // folder (`build/`, the folder 0700, each file 0600), removed when the
-// build ends, however it ends, and at the worker's start. Steps 3, 6 and 7
-// (Convex's live segments, the upload, putSegments and recording the
-// periods clean) are piece B's S6: until then a finished build is thrown
-// away (or moved to --keep) and its days stay dirty. Nothing in a build
+// build ends, however it ends, and at the worker's start. Steps 3 and 6
+// (Convex's live segments, the upload and putSegments) are piece B's S6b;
+// step 7, recording the periods clean, is the worker's buildDone (guard 7),
+// which until S6b only tests call: a finished build is thrown away (or
+// moved to --keep) and its days stay dirty. Nothing in a build itself
 // clears dirt. Only `tb archive build` and tests start one: nothing
 // schedules a build whose result goes nowhere.
 import fs from 'node:fs';
