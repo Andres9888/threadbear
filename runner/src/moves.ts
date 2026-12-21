@@ -462,7 +462,7 @@ export class Moves {
   }
 
   busyForSleep(): boolean {
-    return !!(this.working.size || this.lookingUp.size || this.retries.size) || [...this.rows.values()].some((m) => !ENDED.includes(m.state));
+    return !!(this.working.size || this.lookingUp.size || this.retries.size) || [...this.rows.values()].some((m) => !ENDED.includes(m.state) && !this.ended.has(m.moveId));
   }
 
   close(): void {
@@ -496,7 +496,9 @@ export class Moves {
 
   // The move a thread here is in, for ThreadSummary.moving.
   movingOf(threadId: string): MoveRow | undefined {
-    for (const m of this.rows.values()) if (m.threadId === threadId && !ENDED.includes(m.state)) return m;
+    // A move failed here whose ended row never came (the watch lists 50, and
+    // only for a day) has ended all the same (review, 21 Dec 2026).
+    for (const m of this.rows.values()) if (m.threadId === threadId && !ENDED.includes(m.state) && !this.ended.has(m.moveId)) return m;
     return undefined;
   }
 
@@ -576,7 +578,7 @@ export class Moves {
   private async step(row: MoveRow): Promise<void> {
     const me = this.d.self();
     const key = `${row.moveId}:${row.state}`;
-    if (this.done.has(key)) return;
+    if (this.done.has(key) || this.closed) return;
     if (ENDED.includes(row.state)) {
       this.ended.add(row.moveId);
       this.placed.delete(row.moveId);
@@ -665,8 +667,9 @@ export class Moves {
     // Its ended row came meanwhile: its own step shows it.
     const latest = this.rows.get(row.moveId);
     if (latest && ENDED.includes(latest.state)) return;
-    // A newer move of the thread has it now (review, 20 Dec 2026).
-    for (const m of this.rows.values()) if (m.threadId === row.threadId && m.moveId !== row.moveId && !ENDED.includes(m.state) && m.createdAt >= row.createdAt) return;
+    // A newer move of the thread has it now, going or ended: what it shows
+    // stays (review, 21 Dec 2026).
+    for (const m of this.rows.values()) if (m.threadId === row.threadId && m.moveId !== row.moveId && m.createdAt >= row.createdAt) return;
     if (res?.move?.moveId === row.moveId && ENDED.includes(res.move.state)) {
       this.update([res.move]);
       return;
@@ -690,6 +693,8 @@ export class Moves {
       ...b,
       call: async (fn, args) => {
         for (let tries = 1; ; tries++) {
+          // Closed (stopping, or handed over): asks nothing more (review, 21 Dec 2026).
+          if (this.closed) throw new Error('This runner has stopped watching moves.');
           try {
             return await b.call(fn, args);
           } catch (e) {

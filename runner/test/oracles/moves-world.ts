@@ -3,6 +3,7 @@
 // test/helpers/convex-memory.ts), with fake hosts that keep what a real one
 // keeps on disk across a restart, fake timers the driver fires, and faults
 // injected at the backend calls. No tests here: the oracle file registers them.
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -117,13 +118,38 @@ export async function runMove(f: Faults, opts: { maxRounds?: number; sweep?: boo
   let clock = realNow();
   const start = clock;
   Date.now = () => clock;
+  // The backend hashes each runner's key (convex/lib.ts sha256) with
+  // crypto.subtle, which answers from a thread pool in no fixed order: two
+  // runners' calls then land in a different order from run to run (S saw
+  // `claimed` before `done` in one run and not the next). Answered in order
+  // here, as the work between timers takes no time.
+  const subtle = globalThis.crypto.subtle;
+  Object.defineProperty(subtle, 'digest', {
+    configurable: true,
+    value: async (alg: unknown, data: ArrayBuffer | ArrayBufferView) => {
+      if (alg !== 'SHA-256') throw new Error(`The oracle's digest is SHA-256 only, not ${String(alg)}.`);
+      const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+      const out = createHash('sha256').update(bytes).digest();
+      return out.buffer.slice(out.byteOffset, out.byteOffset + out.byteLength);
+    },
+  });
   try {
   const b = memoryBackend();
+  // One backend call at a time, as Convex runs each mutation on its own: the
+  // memory backend shares one ctx, so two runners' calls at the same moment
+  // (a cancel landing while the other runner's retry does) would collide
+  // there, which the real backend never does.
+  let queue: Promise<unknown> = Promise.resolve();
+  const callB = ((...args: Parameters<typeof call>) => {
+    const run = queue.then(() => call(...args));
+    queue = run.catch(() => undefined);
+    return run;
+  }) as typeof call;
   await b.ctx.db.insert('runnerKeys', { runnerId: S_ID, keyHash: await sha256(S_KEY), name: 'mac-mini', createdAt: 1 });
   for (const runnerId of [T_ID, S_ID]) {
     await b.ctx.db.insert('runners', { runnerId, name: NAMES[runnerId], version: '1', lastSeenAt: Date.now(), startedAt: new Date().toISOString(), draining: false, threadCount: 0 });
   }
-  await call(b.ctx, sync.upsertThreads, { key: S_KEY, threads: [{ threadId: THREAD, runnerId: S_ID, ...THREAD_BASICS, title: 'T', view: 'inbox', needsYou: false }] });
+  await callB(b.ctx, sync.upsertThreads, { key: S_KEY, threads: [{ threadId: THREAD, runnerId: S_ID, ...THREAD_BASICS, title: 'T', view: 'inbox', needsYou: false }] });
   const stored = new Map<string, Buffer>();
   const listeners = new Set<() => Promise<void>>();
   const timers: Timer[] = [];
@@ -171,7 +197,7 @@ export async function runMove(f: Faults, opts: { maxRounds?: number; sweep?: boo
       if (!calls.includes(fn)) calls.push(fn);
       if (f.cancelAt === fn && !cancelled) {
         cancelled = true;
-        await call(b.ctx, backendMoves.cancelMove, { key: OWNER, moveId }).catch(() => undefined);
+        await callB(b.ctx, backendMoves.cancelMove, { key: OWNER, moveId }).catch(() => undefined);
         noteState();
       }
       if (crashAt === fn && n === 1) {
@@ -185,15 +211,15 @@ export async function runMove(f: Faults, opts: { maxRounds?: number; sweep?: boo
       if (fn === 'moveClaim' && claimLost.length) {
         const [lost, ...rest] = claimLost;
         claimLost = rest;
-        if (lost === 'committed') await call(b.ctx, backendMoves[fn], { key, ...args });
+        if (lost === 'committed') await callB(b.ctx, backendMoves[fn], { key, ...args });
         noteState();
         throw new Error('fetch failed: the request timed out');
       }
-      const out = await call(b.ctx, backendMoves[fn], { key, ...args }).finally(noteState);
+      const out = await callB(b.ctx, backendMoves[fn], { key, ...args }).finally(noteState);
       // Rehoming runs as the scheduler would, after the switch.
       for (let job; (job = b.scheduled.findIndex((s) => String((s as { fn: unknown }).fn).endsWith('rehomeRows'))) >= 0; ) {
         const [j] = b.scheduled.splice(job, 1) as { args: Record<string, unknown> }[];
-        await call(b.ctx, backendMoves.rehomeRows, j!.args);
+        await callB(b.ctx, backendMoves.rehomeRows, j!.args);
         noteState();
       }
       setImmediate(() => void refresh());
@@ -205,7 +231,7 @@ export async function runMove(f: Faults, opts: { maxRounds?: number; sweep?: boo
         let last: string | undefined;
         const l = async () => {
           if (proc.dead) return;
-          const rows = (await track(() => call(b.ctx, backendMoves.moves, { key, runnerId }))) as MoveRow[];
+          const rows = (await track(() => callB(b.ctx, backendMoves.moves, { key, runnerId }))) as MoveRow[];
           const now = JSON.stringify(rows);
           if (now === last) return;
           last = now;
@@ -223,7 +249,7 @@ export async function runMove(f: Faults, opts: { maxRounds?: number; sweep?: boo
           ? never()
           : track(async () => {
               if (runnerId === S_ID && f.lookup === 'fails') throw new Error('fetch failed');
-              const found = (await call(b.ctx, backendMoves.move, { key, moveId: id, threadId })) as { move: MoveRow | null; owner?: string };
+              const found = (await callB(b.ctx, backendMoves.move, { key, moveId: id, threadId })) as { move: MoveRow | null; owner?: string };
               return runnerId === S_ID && f.lookup === 'pruned' ? { move: null, ...(found.owner ? { owner: found.owner } : {}) } : found;
             }),
       upload: (url, bytes) =>
@@ -233,7 +259,11 @@ export async function runMove(f: Faults, opts: { maxRounds?: number; sweep?: boo
               const id = `file${++files}`;
               b.file(id);
               stored.set(id, Buffer.from(bytes));
-              if (url.includes('ticket=')) await claimAndFinish(b.ctx, sync.claimUpload, sync.finishUpload, { ticket: new URL(url).searchParams.get('ticket'), storageId: id, bytes: bytes.length });
+              if (url.includes('ticket=')) {
+                const run = queue.then(() => claimAndFinish(b.ctx, sync.claimUpload, sync.finishUpload, { ticket: new URL(url).searchParams.get('ticket'), storageId: id, bytes: bytes.length }));
+                queue = run.catch(() => undefined);
+                await run;
+              }
               return id;
             }),
       download: async (url) => (proc.dead ? never() : stored.get(url.split('/').pop()!)!),
@@ -349,7 +379,7 @@ export async function runMove(f: Faults, opts: { maxRounds?: number; sweep?: boo
   const previewId = previews.remember({ threadId: THREAD, to: T_ID }, moveInfoFrom(info), { cwd: shown.cwd, accountId: shown.accountId, problems: [], checksPreview: true }).previewId as string;
   const bound = previews.take(previewId, { threadId: THREAD, to: T_ID });
   // Started before T hears of it, so T's first look already finds it vouched for.
-  ({ moveId } = (await call(b.ctx, backendMoves.startMove, { key: OWNER, threadId: THREAD, to: T_ID, ...(f.binding === 'none' ? {} : { expect: bound }) })) as { moveId: string });
+  ({ moveId } = (await callB(b.ctx, backendMoves.startMove, { key: OWNER, threadId: THREAD, to: T_ID, ...(f.binding === 'none' ? {} : { expect: bound }) })) as { moveId: string });
   previews.startedAs(bound, moveId);
   let tProc = startT(true);
 
@@ -401,7 +431,7 @@ export async function runMove(f: Faults, opts: { maxRounds?: number; sweep?: boo
       if (job && job.at < next) {
         clock = Math.max(clock, job.at + 1);
         const before = row().state;
-        await call(b.ctx, machines.deliver, job.args);
+        await callB(b.ctx, machines.deliver, job.args);
         b.timerRan(job.id);
         noteState();
         if (!ENDS.includes(before as string) && ended()) swept = true;
@@ -456,6 +486,7 @@ export async function runMove(f: Faults, opts: { maxRounds?: number; sweep?: boo
   };
   } finally {
     Date.now = realNow;
+    delete (subtle as { digest?: unknown }).digest;
   }
 }
 

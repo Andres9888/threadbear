@@ -501,6 +501,34 @@ test('a move cancelled during one of S\'s calls shows as cancelled, never failed
   m.close();
 });
 
+// Review, 21 Dec 2026: a move S failed whose ended row never came (no
+// lookup before API 127, and the watch lists only 50 moves for a day) stayed
+// "going" here, so a later move's cancel thought the old one still had the
+// thread and left it frozen for good.
+test("a move failed here whose ended row never comes doesn't hold a later move's end", async () => {
+  const seen: (ThreadMoving | undefined)[] = [];
+  const hand = handBackend({
+    async call(fn, args) {
+      if (fn === 'moveFrozen' && args.moveId === 'm1') throw new Error('boom');
+      if (fn === 'moveFrozen') return new Promise(() => undefined);
+      return null;
+    },
+  });
+  const m = new Moves({ self: () => MINI, backend: () => hand.backend, host: { describe: async () => undefined, idle: () => true, has: () => true, setMoving: (_id: string, mv: ThreadMoving | undefined) => void seen.push(mv), runnerName: (id: string) => names[id] ?? id } as unknown as MovesHost, log, setTimer: handTimers().setTimer });
+  m.start();
+  hand.deliver([READY]);
+  await until(() => seen.length > 0 && seen.at(-1) === undefined, 'm1 reported failed, S unfrozen');
+  assert.equal(m.movingOf('T1'), undefined, 'm1 has ended here');
+  assert.equal(m.busyForSleep(), false, 'nothing keeps the Mac awake');
+  // m2 got as far as unpacking (S only shows it), then failed on T.
+  const m2: MoveRow = { ...READY, moveId: 'm2', state: 'unpacking', createdAt: 2, updatedAt: Date.now() };
+  hand.deliver([m2]);
+  await until(() => seen.at(-1)?.moveId === 'm2', 'm2 shows on the thread');
+  hand.deliver([{ ...m2, state: 'failed', note: 'T gave up.', updatedAt: Date.now() }]);
+  await until(() => seen.at(-1)?.state === 'failed' && seen.at(-1)?.moveId === 'm2', "m2 shows it failed, and why");
+  m.close();
+});
+
 // Review, 20 Dec 2026: with an older move of the thread still listed as
 // going, its report's end mustn't unfreeze the thread a newer move froze.
 test("an older move's end leaves a newer move's freeze alone", async () => {

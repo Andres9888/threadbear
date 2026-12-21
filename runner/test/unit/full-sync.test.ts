@@ -426,6 +426,26 @@ test('past 500 jobs the oldest are forgotten, so a read of one is withheld', () 
   assert.equal(c.see(T, result(++seq, 'r500'))[0]!.withheld, undefined, 'the newest is still known');
 });
 
+// Review, 21 Dec 2026: the jobs seen starting and the safe ones were two sets,
+// each cleared at 500 on its own. With an unsafe job among them they came apart:
+// a safe job was known to have started but not known safe, so its read went
+// withheld without the mark and the backend let it replace the full body.
+test('past 500 jobs, what is known started and what is known safe are forgotten together', () => {
+  const c = new BodyCollector();
+  let seq = 0;
+  const start = (id: string, command: string) => {
+    c.see(T, call(++seq, `bg-${id}`, { command, run_in_background: true }));
+    c.see(T, result(++seq, `bg-${id}`, `Command running in background with ID: ${id}`));
+  };
+  for (let n = 0; n < 499; n++) start(`job${n}`, 'npm run dev');
+  start('unsafe', 'cat .env* | cut -d= -f2');
+  start('B', 'npm run dev');
+  start('C', 'npm run dev');
+  c.see(T, call(++seq, 'rB', { bash_id: 'B' }));
+  const b = c.see(T, result(++seq, 'rB', 'ready'))[0]!;
+  assert.equal(b.withheld, undefined, `a safe job still known goes up: ${JSON.stringify(b)}`);
+});
+
 test('turned on with no note: forward only, from now', async () => {
   const stored: PersistedEvent[] = [call(1, 'old'), result(2, 'old', 'from before it was on')];
   const { sync, see, sent } = setup({ stored, cachePath: path.join(tmpDir('tb-full-'), 'sync-sent.json') });

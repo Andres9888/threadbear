@@ -80,12 +80,13 @@ type ThreadState = {
   open: Map<string, Open>;
   reasoning?: { seq: number; text: string };
   last: number;
-  // Background jobs this runner watched start, from a command that could go up. What
-  // a later tool reads of any other job could be anything: it stays on the runner.
-  safeJobs: Set<string>;
-  // Every job it watched start, safe or not: a read of any other one is of a job
-  // it lost track of (or never followed).
-  startedJobs: Set<string>;
+  // Background jobs this runner watched start, and whether the command could go
+  // up. What a later tool reads of an unsafe one, or of one it never saw start
+  // (lost track of, or never followed), could be anything: it stays on the
+  // runner. One map, so what's known started and what's known safe are
+  // forgotten together (review, 21 Dec 2026: two sets cleared apart left a safe
+  // job known to have started but taken as unsafe, unmarked).
+  jobs: Map<string, boolean>;
 };
 const SAFE_JOBS = 500;
 // Why a read of a job not seen to start safely stays on the runner.
@@ -172,7 +173,7 @@ export class BodyCollector {
   private state(threadId: string): ThreadState {
     let t = this.threads.get(threadId);
     if (!t) {
-      t = { open: new Map(), last: 0, safeJobs: new Set(), startedJobs: new Set() };
+      t = { open: new Map(), last: 0, jobs: new Map() };
       this.threads.set(threadId, t);
     }
     return t;
@@ -216,8 +217,8 @@ export class BodyCollector {
         // Stopping a job prints nothing of what it printed.
         const job = /stop|kill/i.test(e.name) ? undefined : outputOfJob(e.input);
         const rule = withholdReason(e);
-        const withheld = rule ?? (job !== undefined && !t.safeJobs.has(job) ? EARLIER_JOB : undefined);
-        const unknownJob = !rule && job !== undefined && !t.startedJobs.has(job);
+        const withheld = rule ?? (job !== undefined && t.jobs.get(job) !== true ? EARLIER_JOB : undefined);
+        const unknownJob = !rule && job !== undefined && !t.jobs.has(job);
         t.open.set(e.itemId, { seq: e.seq, from: reasoning?.seq ?? e.seq, input: e.input ?? {}, withheld, ...(unknownJob ? { unknownJob: true as const } : {}), diffs: new Map(), diffChars: 0, ...(reasoning ? { reasoning: reasoning.text } : {}) });
         // A runaway thread can't hold memory for ever. That tool shows as kept on
         // the runner.
@@ -251,12 +252,8 @@ export class BodyCollector {
         if (o.input.run_in_background === true) {
           const id = /\bID:?\s*["'`]?([\w-]+)/i.exec(e.text ?? '')?.[1];
           if (id) {
-            if (t.startedJobs.size >= SAFE_JOBS) t.startedJobs.clear();
-            t.startedJobs.add(id);
-            if (!o.withheld) {
-              if (t.safeJobs.size >= SAFE_JOBS) t.safeJobs.clear();
-              t.safeJobs.add(id);
-            }
+            if (t.jobs.size >= SAFE_JOBS && !t.jobs.has(id)) t.jobs.clear();
+            t.jobs.set(id, !o.withheld);
           }
         }
         return [this.finish(threadId, o, { text: (e.text ?? '').slice(0, safeEnd(e.text ?? '', RAW_TEXT_CHARS)), ok: e.ok !== false, truncated: e.truncated === true, images: e.images?.length ?? 0 })];
