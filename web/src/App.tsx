@@ -38,7 +38,7 @@ const MachinesPage = lazy(() => import('./machines'));
 const ThreadReviews = lazy(() => import('./review-board'));
 import { OpenReview } from './review-open';
 import { NewThread, ProjectPage, ProjectsList, RunnerPage, RunnersList, ScheduledList, SchedulePage, UsageList, UsagePage } from './pages';
-import { duration, fold, isNote, splitTurns } from './turns';
+import { doneCardSeq, duration, fold, isNote, splitTurns } from './turns';
 import { folderName, linkWords } from './format';
 import { lastSleepNoteSeq, type NoteButtonId } from './note-card';
 import * as Icon from './icons';
@@ -308,6 +308,9 @@ function ThreadView({ token, threadId }: { token: string; threadId: string }) {
   // The design review board over the page: a review's id, '' for the pending list.
   const [reviewShown, setReviewShown] = useState<string>();
   const lastSeq = shown?.messages.at(-1)?.seq;
+  // What the Done card's ticks, asks and saves are kept against: a note
+  // after it (a thread started from one of its rows) doesn't clear them.
+  const cardSeq = shown ? doneCardSeq(shown.messages) : undefined;
   useEffect(() => {
     bottom.current?.scrollIntoView({ block: 'end' });
   }, [lastSeq, t?.status]);
@@ -466,7 +469,7 @@ function ThreadView({ token, threadId }: { token: string; threadId: string }) {
       <div className="dock">
         <CommandNote command={change} sending />
         {t.council ? <CouncilStageBar token={token} threadId={threadId} bar={t.council} /> : null}
-        <Dock token={token} thread={t} lastSeq={lastSeq} onArchive={() => act({ archive: true })} archiving={change.busy} linkTo={linkTo} />
+        <Dock token={token} thread={t} cardSeq={cardSeq} onArchive={() => act({ archive: true })} archiving={change.busy} linkTo={linkTo} />
       </div>
       {reviewShown !== undefined ? (
         <Suspense fallback={<div className="rb"><div className="rb-wait center"><span className="spinner" /></div></div>}>
@@ -519,7 +522,7 @@ function bookedWhen(at: string): string {
 // the Done card's rows to carry on and to ask about, for its last message.
 type Draft = { text: string; picks: { card?: number; by: Record<number, number> }; ticked: { seq?: number; set: Set<number> }; explained: { seq?: number; set: Set<number> } };
 
-function Dock({ token, thread: t, lastSeq, onArchive, archiving, linkTo }: { token: string; thread: Row; lastSeq?: number; onArchive: () => void; archiving: boolean; linkTo: (id: string) => string }) {
+function Dock({ token, thread: t, cardSeq, onArchive, archiving, linkTo }: { token: string; thread: Row; cardSeq?: number; onArchive: () => void; archiving: boolean; linkTo: (id: string) => string }) {
   const send = useMutation(api.phone.send);
   const interrupt = useMutation(api.phone.interrupt);
   const openReview = useContext(OpenReview);
@@ -650,7 +653,7 @@ function Dock({ token, thread: t, lastSeq, onArchive, archiving, linkTo }: { tok
   const tickOnItsWay = taskCmd.state.kind === 'idle' || taskCmd.state.kind === 'failed' ? undefined : taskCmd.state.payload;
   const closes = doneTaskRows(finished ? t.doneTasks : undefined, tickOnItsWay);
   const tick = (key: string, on: boolean, change: { taskClosing: { taskId: string; on: boolean } }) => void taskCmd.run(() => update({ token, threadId: t.threadId, change }), { key, on });
-  const rowsOf = (set: { seq?: number; set: Set<number> }) => (set.seq === lastSeq ? [...set.set].sort((a, b) => a - b).map((i) => next[i]).filter((x): x is string => !!x) : []);
+  const rowsOf = (set: { seq?: number; set: Set<number> }) => (set.seq === cardSeq ? [...set.set].sort((a, b) => a - b).map((i) => next[i]).filter((x): x is string => !!x) : []);
   const follow = rowsOf(ticked);
   const explain = rowsOf(explained);
 
@@ -782,36 +785,36 @@ function Dock({ token, thread: t, lastSeq, onArchive, archiving, linkTo }: { tok
           <div className="choices">
             <div className="loose-label">{pickOne ? 'Or pick one' : 'Or carry on'}</div>
             {next.map((n, i) => {
-              const on = ticked.seq === lastSeq && ticked.set.has(i);
+              const on = ticked.seq === cardSeq && ticked.set.has(i);
               const row = {
                 words: linkWords(n),
                 note: notes[i] ? linkWords(notes[i]) : undefined,
-                saved: saved.seq === lastSeq && saved.rows[i] ? savedLine(saved.rows[i]) : undefined,
+                saved: saved.seq === cardSeq && saved.rows[i] ? savedLine(saved.rows[i]) : undefined,
                 suggested: pickOne && t.nextSuggested === i,
                 pickOne,
                 on,
-                explained: explained.seq === lastSeq && explained.set.has(i),
+                explained: explained.seq === cardSeq && explained.set.has(i),
                 disabled: holding,
                 onTick: () => {
-                  const set = new Set(ticked.seq === lastSeq ? ticked.set : []);
+                  const set = new Set(ticked.seq === cardSeq ? ticked.set : []);
                   if (on) set.delete(i);
                   else {
                     if (pickOne) set.clear();
                     set.add(i);
                   }
-                  setTicked({ seq: lastSeq, set });
+                  setTicked({ seq: cardSeq, set });
                 },
                 onExplain: () => {
-                  const set = new Set(explained.seq === lastSeq ? explained.set : []);
+                  const set = new Set(explained.seq === cardSeq ? explained.set : []);
                   if (!set.delete(i)) set.add(i);
-                  setExplained({ seq: lastSeq, set });
+                  setExplained({ seq: cardSeq, set });
                 },
-                ...(saveFollowUp ? { onSave: () => setSaving({ seq: lastSeq, index: i }) } : {}),
+                ...(saveFollowUp ? { onSave: () => setSaving({ seq: cardSeq, index: i }) } : {}),
               };
-              // Keyed on the row's words, not the card's seq: the note the
-              // runner adds when one is started mustn't take its "Started a
-              // new thread" away, but another card's rows start afresh.
-              const key = `${i}:${n}`;
+              // Keyed on the card (its last message that isn't a note, so
+              // the note a start adds keeps "Started a new thread") and the
+              // row's words, so another card's rows start afresh.
+              const key = `${cardSeq}:${i}:${n}`;
               return carryOnOk ? <CarryOnRow key={key} token={token} threadId={t.threadId} index={i} text={n} linkTo={linkTo} row={row} /> : <FollowUpRow key={key} {...row} />;
             })}
           </div>
@@ -819,7 +822,7 @@ function Dock({ token, thread: t, lastSeq, onArchive, archiving, linkTo }: { tok
       })() : null}
     </section>
   ) : null;
-  const savingText = saveFollowUp && saving && saving.seq === lastSeq ? next[saving.index] : undefined;
+  const savingText = saveFollowUp && saving && saving.seq === cardSeq ? next[saving.index] : undefined;
 
   const ready = !!text.trim() || Object.values(by).some((n) => n >= 0) || follow.length > 0 || explain.length > 0;
   return (
