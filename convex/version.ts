@@ -812,4 +812,14 @@
 //    suggests each follow-up, drawn as a muted line under its row ("" for a
 //    row with none). A runner sends it only to a backend of 163 or later; an
 //    older app ignores it and ticking a row still sends only its text.
-export const API_VERSION = 163;
+// 164: the runner's heartbeat can carry `taskBadges` ([{ color: "red" |
+//    "amber" | "blue", count, view }]): a pill for each saved view holding a
+//    badge colour, the open tasks it matches, and the view's name
+//    (docs/protocol/task-workspace.md, "The Tasks badge"). Kept on the
+//    runners row only with Tasks on, at most one per colour, whole counts
+//    of 1 to 1,000,000, names cut to 40 characters, and returned by
+//    phone:runners beside `taskBadge`, which runners still send for older
+//    apps. [] is kept: the views hold no badge that counts anything, so the
+//    apps show no pill rather than taskBadge. A runner sends it only to a
+//    backend of 164 or later; an app without it shows taskBadge.
+export const API_VERSION = 164;

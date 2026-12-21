@@ -378,6 +378,16 @@ code, pre { font-family: var(--mono); font-size: 13px; }
 :root[data-theme='dark'] .rail-btn b.amber { color: #000; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme='light']) .rail-btn b.amber { color: #000; } }
 .rail-btn b.red { background: var(--red); color: #fff; border-color: var(--side); }
+/* The Tasks pills (rail.tsx): one per badge view with a count, stacked red,
+   amber, blue down the corner, overlapping so three stay within the button's
+   height, over the button without moving the icon or its word. Blue is a
+   fixed blue, not the accent. */
+.rail-btn .pills { position: absolute; right: -3px; top: -3px; display: flex; flex-direction: column; align-items: flex-end; pointer-events: none; }
+.rail-btn .pills b { position: static; }
+.rail-btn .pills b + b { margin-top: -5px; }
+.rail-btn b.blue { background: #007aff; color: #fff; border-color: var(--side); }
+:root[data-theme='dark'] .rail-btn b.blue { background: #0a84ff; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme='light']) .rail-btn b.blue { background: #0a84ff; } }
 .tile { position: relative; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 8px; background: var(--hover); font-size: 12px; font-weight: 600; color: var(--muted); }
 .tile:hover { color: var(--text); text-decoration: none; }
 .tile.on { background: var(--fill); color: var(--text); box-shadow: inset 0 0 0 1px var(--line-strong); }
@@ -817,6 +827,7 @@ a.task-body:hover { text-decoration: none; }
   .rail-btn { width: auto; height: auto; flex: 1; display: flex; flex-direction: column; align-items: center; gap: 2px; background: none !important; font-size: 10.5px; }
   .rail-btn .word { display: block; }
   .rail-btn b { right: calc(50% - 20px); top: -4px; }
+  .rail-btn .pills { right: calc(50% - 20px); top: -4px; }
   .rail .pop { flex: 1; display: flex; }
   .rail .pop > summary { width: 100%; height: auto; display: flex; flex-direction: column; gap: 2px; font-size: 10.5px; background: none !important; }
   .rail .pop > summary svg { width: 17px; height: 17px; }
@@ -1202,6 +1213,14 @@ a.lab-review-head:hover { color: var(--muted); }
 .view-tools .hung:last-child .hung-panel { left: auto; right: 0; }
 .menu .menu-choice > svg:last-child:not(:first-child) { width: 10px; height: 10px; }
 .menu .menu-back .menu-label { font-weight: 600; }
+/* A Tasks badge colour in a view's More menu (view-top.tsx ViewMore): the
+   pill's colour, or a hollow ring for none. */
+.badge-dot { flex: none; width: 10px; height: 10px; margin: 0 3px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--faint); }
+.badge-dot.red { background: var(--red); box-shadow: none; }
+.badge-dot.amber { background: var(--orange); box-shadow: none; }
+.badge-dot.blue { background: #007aff; box-shadow: none; }
+:root[data-theme='dark'] .badge-dot.blue { background: #0a84ff; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme='light']) .badge-dot.blue { background: #0a84ff; } }
 .menu button:disabled { opacity: 0.45; }
 .menu button:disabled:hover { background: none; color: inherit; }
 .view-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }

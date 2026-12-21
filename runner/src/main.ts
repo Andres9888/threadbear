@@ -2,7 +2,7 @@
 // scripts/install-runner.sh); tests run it with THREADBEAR_HOME and
 // THREADBEAR_PORT pointing at temp places.
 // First, so every process the runner starts on Windows has no console window.
-import { localDay, taskBadge } from './task-badge.ts';
+import { localDay, taskBadge, taskBadges, threadLive } from './task-badge.ts';
 import { Exposure, exposure, setExposure } from './patch-exposure.ts';
 import './win32-hide.ts';
 // Before any patch can run: patch trust reads files through its own copy of
@@ -689,6 +689,16 @@ async function main(): Promise<void> {
   });
   // The done card's Tasks strip for the phone and the website (sync.ts
   // doneTasks; docs/protocol/task-workspace.md, "On the phone and the website").
+  // The saved views' badges for the phones and the website (task-badge.ts
+  // taskBadges): each open task's status from what its threads on this
+  // runner are doing, as the Mac's list shows it.
+  const countTaskBadges = (views: readonly unknown[] | undefined) => {
+    if (!views) return undefined;
+    const tasks = taskStore.list();
+    const ids = [...new Set(tasks.flatMap((t) => (t.state === 'done' || t.state === 'dropped' ? [] : t.threadIds)))];
+    const states = new Map(ids.length ? runner.list(['inbox', 'snoozed', 'archived'], ids).map((t) => [t.id, threadLive(t.waitState)]) : []);
+    return taskBadges(views, tasks, (id) => states.get(id), Date.now());
+  };
   const doneTaskCard = {
     shown: (threadId: string) => taskStore.doneTasks(threadId),
     threads: () => taskStore.doneTaskThreads(),
@@ -1433,7 +1443,7 @@ async function main(): Promise<void> {
             saving: () => saveHold?.saving ?? false,
           },
         }
-      : { sample: machineSampler(cfg.home), schedules: scheduler, pools: sharedPools, memory: memorySync, sharedUsage: usage, taskWorkspace: () => taskStore.workspace(), taskBadge: () => taskBadge(taskStore.list(), localDay(new Date())), doneTasks: doneTaskCard }),
+      : { sample: machineSampler(cfg.home), schedules: scheduler, pools: sharedPools, memory: memorySync, sharedUsage: usage, taskWorkspace: () => taskStore.workspace(), taskBadge: () => taskBadge(taskStore.list(), localDay(new Date())), taskBadges: (views) => countTaskBadges(views), doneTasks: doneTaskCard }),
     // The sidebar's list carries what the relay has changed that the
     // backend's rows don't show yet (relay.ts overlay); made below.
     publish: (n) => {

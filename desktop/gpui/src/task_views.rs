@@ -19,36 +19,27 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::json;
 use threadbear_core::project_tasks::{ProjectTask, Status};
-use threadbear_core::task_badge::Rules;
 use threadbear_core::task_calendar::TaskLayout;
 use threadbear_core::task_view::Show;
 use threadbear_core::task_views::{
-    self as views, At, Clause, Clock, Condition, Field, Op, ParsedView, TaskView, ViewFilter,
+    self as views, At, BadgeColor, Clause, Clock, Condition, Field, Op, ParsedView, TaskView,
+    ViewFilter,
 };
 use threadbear_core::user_prefs::{TaskViewsSync, UserPrefsPatch};
 
-/// What the page is filtered by, resolved: a view, What's pressing with
-/// its view deleted, a project, or nothing.
+/// What the page is filtered by, resolved: a view, a project, or nothing.
 #[derive(Clone, Debug)]
 pub(crate) enum Lens {
     All,
     View(Box<TaskView>),
-    Pressing,
     Project(String),
 }
 
 impl Lens {
-    pub(crate) fn matches(
-        &self,
-        task: &ProjectTask,
-        status: Status,
-        clock: &Clock,
-        pressing: &Rules,
-    ) -> bool {
+    pub(crate) fn matches(&self, task: &ProjectTask, status: Status, clock: &Clock) -> bool {
         match self {
             Self::All => true,
-            Self::View(view) => view.matches(task, status, clock, pressing),
-            Self::Pressing => pressing.matches(task, status, clock.today()),
+            Self::View(view) => view.matches(task, status, clock),
             Self::Project(id) => task.memberships().contains(id),
         }
     }
@@ -147,7 +138,13 @@ pub(crate) enum ViewAction {
     Rename(String),
     Edit(String),
     Duplicate(String),
+    /// Asks first when the view holds a Tasks badge.
     Delete(String),
+    /// A view given a Tasks badge's colour (taken off the view that had
+    /// it), or (None) its colour taken away.
+    Badge(String, Option<BadgeColor>),
+    /// The Tasks button's None: that colour's badge goes.
+    TakeBadge(BadgeColor),
     FlipOp(At),
     /// A value ticked on a chip's menu, and where that menu was, to open it
     /// again there.
@@ -344,9 +341,11 @@ impl Threadbear {
     /// runner may yet say there's a synced list: that one is adopted
     /// instead (`apply_user_prefs_snapshot`).
     pub(crate) fn make_starter_views_once(&mut self, cx: &mut Context<Self>) {
-        if self.settings.saved.task_view_starters == Some(true)
-            || self.user_prefs_sync.task_views_sync() == TaskViewsSync::Asking
-        {
+        if self.user_prefs_sync.task_views_sync() == TaskViewsSync::Asking {
+            return;
+        }
+        if self.settings.saved.task_view_starters == Some(true) {
+            self.move_old_pressing_on(cx);
             return;
         }
         self.settings.saved.task_view_starters = Some(true);
@@ -354,6 +353,7 @@ impl Threadbear {
             && views::has_had_starters(self.list_task_views())
         {
             self.save_settings_soon(cx);
+            self.move_old_pressing_on(cx);
             return;
         }
         let tasks: Vec<&ProjectTask> = self.tasks.by_project.values().flatten().collect();
@@ -368,6 +368,20 @@ impl Threadbear {
         cx.notify();
     }
 
+    /// A list from before badges came from views has the built-in
+    /// Pressing: it becomes an ordinary view showing what this Mac's old
+    /// badge rules counted, holding the amber badge, and the list is saved
+    /// (and goes up) like any change. Not once any view holds a badge: that
+    /// list has moved on already, on another device. Called wherever the
+    /// starters might be made, so once it's known whether a synced list is
+    /// coming.
+    fn move_old_pressing_on(&mut self, cx: &mut Context<Self>) {
+        let rules = self.settings.saved.task_badge.clone().unwrap_or_default();
+        if let Some(moved) = views::migrate_pressing(self.list_task_views(), &rules) {
+            self.write_task_views(|list| *list = moved, cx);
+        }
+    }
+
     /// What the list is filtered by now: the left bar's pick (a view since
     /// deleted is All tasks).
     pub(crate) fn task_lens(&self) -> Lens {
@@ -376,19 +390,14 @@ impl Threadbear {
             Filter::View(id) => self
                 .find_task_view(id)
                 .map_or(Lens::All, |v| Lens::View(Box::new(v.clone()))),
-            Filter::Pressing => Lens::Pressing,
             Filter::Project(id) => Lens::Project(id.clone()),
         }
     }
 
     /// Whether a task shows under the left bar's pick, before the switches.
     pub(crate) fn task_lens_matches(&self, task: &ProjectTask) -> bool {
-        self.task_lens().matches(
-            task,
-            self.task_status(task),
-            &Clock::local(crate::now_ms()),
-            &self.task_badge_rules(),
-        )
+        self.task_lens()
+            .matches(task, self.task_status(task), &Clock::local(crate::now_ms()))
     }
 
     /// Picking a view that's gone, or one in the back/forward history,
@@ -401,15 +410,6 @@ impl Threadbear {
         if gone {
             self.tasks.page.filter = Filter::All;
         }
-    }
-
-    /// The badge popover's Show these tasks: the Pressing view, or the same
-    /// tasks unlisted once it's been deleted.
-    pub(crate) fn pressing_filter(&self) -> Filter {
-        self.list_task_views()
-            .iter()
-            .find(|v| v.is_pressing())
-            .map_or(Filter::Pressing, |v| Filter::View(v.id.clone()))
     }
 
     /// The saved view open now, if a saved view is.
@@ -483,14 +483,14 @@ impl Threadbear {
     }
 
     /// Edit, or Edit… on a view's row: that view, and the dialog over it to
-    /// say what to change. The badge's view is changed from the badge.
+    /// say what to change.
     pub(crate) fn start_changing_view(
         &mut self,
         id: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if window.has_active_dialog(cx) || self.find_task_view(id).is_none_or(|v| v.is_pressing()) {
+        if window.has_active_dialog(cx) || self.find_task_view(id).is_none() {
             return;
         }
         self.tasks.page.filter = Filter::View(id.to_owned());
@@ -744,6 +744,8 @@ impl Threadbear {
         let seed = self.new_view_seed();
         copy.id = views::new_view_id(seed, self.list_task_views());
         copy.name = views::tidy_name(&format!("{} copy", copy.name)).unwrap_or(copy.name);
+        // One view holds each badge: the copy has none.
+        copy.set_badge(None);
         let new_id = copy.id.clone();
         self.write_task_views(
             |list| {
@@ -756,6 +758,39 @@ impl Threadbear {
             cx,
         );
         self.tasks.page.filter = Filter::View(new_id);
+    }
+
+    /// Delete on a view's menu. One holding a Tasks badge asks first, as
+    /// that badge goes with it.
+    fn ask_to_delete_view(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.find_task_view(id) else {
+            return;
+        };
+        let Some(color) = views::find_view_badge(self.list_task_views(), id) else {
+            self.delete_view(id, cx);
+            return;
+        };
+        let title = format!("Delete \u{201C}{}\u{201D}?", view.name);
+        let description = format!(
+            "The {} Tasks badge counts this view. Delete it and that badge goes until you give another view its colour.",
+            color.label().to_lowercase()
+        );
+        let (entity, id) = (cx.entity().downgrade(), id.to_owned());
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (entity, id) = (entity.clone(), id.clone());
+            alert
+                .title(title.clone())
+                .description(description.clone())
+                .button_props(
+                    gpui_kit::component::dialog::DialogButtonProps::default()
+                        .ok_text("Delete")
+                        .show_cancel(true),
+                )
+                .on_ok(move |_, _, cx| {
+                    entity.update(cx, |this, cx| this.delete_view(&id, cx)).ok();
+                    true
+                })
+        });
     }
 
     fn delete_view(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -875,7 +910,13 @@ impl Threadbear {
             }),
             ViewAction::Edit(id) => self.start_changing_view(&id, window, cx),
             ViewAction::Duplicate(id) => self.duplicate_view(&id, cx),
-            ViewAction::Delete(id) => self.delete_view(&id, cx),
+            ViewAction::Delete(id) => self.ask_to_delete_view(&id, window, cx),
+            ViewAction::Badge(id, color) => {
+                self.write_task_views(|list| views::give_badge(list, &id, color), cx);
+            }
+            ViewAction::TakeBadge(color) => {
+                self.write_task_views(|list| views::take_badge(list, color), cx);
+            }
             ViewAction::FlipOp(at) => self.change_open_view(cx, |v| v.filter.flip_op(at)),
             ViewAction::ToggleValue(at, value, position) => {
                 let count =
@@ -932,37 +973,99 @@ impl Threadbear {
     }
 }
 
+fn act(action: ViewAction) -> MenuAction {
+    MenuAction::ProjectTask(TaskMenuAction::View(action))
+}
+
 // The left bar.
 impl Threadbear {
-    fn view_menu(&self, view: &TaskView) -> Vec<MenuRow> {
-        let act = |a: ViewAction| MenuAction::ProjectTask(TaskMenuAction::View(a));
-        let id = view.id.clone();
-        let mut rows = vec![MenuRow::item(
-            "Rename",
-            "pencil",
-            act(ViewAction::Rename(id.clone())),
-        )];
-        // The badge's view shows what the badge counts: its rules are
-        // changed from the badge.
-        if !view.is_pressing() {
-            rows.push(MenuRow::item(
-                "Edit…",
-                "bubble.left",
-                act(ViewAction::Edit(id.clone())),
-            ));
+    /// The Tasks button's menu's colours: each a submenu of the views, the
+    /// one holding it ticked, then None.
+    pub(crate) fn tasks_button_badge_rows(&self, cx: &App) -> Vec<MenuRow> {
+        let list = self.list_task_views();
+        let held = views::badge_views(list);
+        let mut rows = vec![MenuRow::heading("Badges")];
+        for color in BadgeColor::ALL {
+            let holder = held
+                .iter()
+                .find(|(c, _)| *c == color)
+                .map(|(_, v)| v.id.as_str());
+            let mut children: Vec<MenuRow> = list
+                .iter()
+                .map(|v| {
+                    MenuRow::item(
+                        v.name.clone(),
+                        v.symbol(),
+                        act(ViewAction::Badge(v.id.clone(), Some(color))),
+                    )
+                    .checked(holder == Some(v.id.as_str()))
+                })
+                .collect();
+            if !children.is_empty() {
+                children.push(MenuRow::separator());
+            }
+            children.push(
+                MenuRow::item("None", "xmark", act(ViewAction::TakeBadge(color)))
+                    .checked(holder.is_none()),
+            );
+            rows.push(
+                MenuRow::submenu(color.label(), "circle.fill", children)
+                    .with_tint(style::badge_fill(color, cx)),
+            );
         }
-        rows.push(MenuRow::item(
-            "Duplicate",
-            "doc.on.doc",
-            act(ViewAction::Duplicate(id.clone())),
-        ));
-        rows.push(MenuRow::separator());
-        rows.push(MenuRow::item(
-            "Delete",
-            "trash",
-            act(ViewAction::Delete(id)),
-        ));
         rows
+    }
+
+    /// A view's right-click menu's Tasks badge: the three colours, its own
+    /// ticked, one another view holds with that view's name dimmed beside
+    /// it, then None.
+    fn view_badge_menu(&self, view: &TaskView, cx: &App) -> MenuRow {
+        let list = self.list_task_views();
+        let held = views::badge_views(list);
+        let mine = views::find_view_badge(list, &view.id);
+        let mut rows: Vec<MenuRow> = BadgeColor::ALL
+            .into_iter()
+            .map(|color| {
+                let other = held
+                    .iter()
+                    .find(|(c, v)| *c == color && v.id != view.id)
+                    .map(|(_, v)| v.name.clone());
+                MenuRow::item(
+                    color.label(),
+                    "circle.fill",
+                    act(ViewAction::Badge(view.id.clone(), Some(color))),
+                )
+                .checked(mine == Some(color))
+                .with_tint(style::badge_fill(color, cx))
+                .with_shortcut(other)
+            })
+            .collect();
+        rows.push(MenuRow::separator());
+        rows.push(
+            MenuRow::item(
+                "None",
+                "xmark",
+                act(ViewAction::Badge(view.id.clone(), None)),
+            )
+            .checked(mine.is_none()),
+        );
+        MenuRow::submenu("Tasks badge", "bell", rows)
+    }
+
+    fn view_menu(&self, view: &TaskView, cx: &App) -> Vec<MenuRow> {
+        let id = view.id.clone();
+        vec![
+            MenuRow::item("Rename", "pencil", act(ViewAction::Rename(id.clone()))),
+            MenuRow::item("Edit…", "bubble.left", act(ViewAction::Edit(id.clone()))),
+            MenuRow::item(
+                "Duplicate",
+                "doc.on.doc",
+                act(ViewAction::Duplicate(id.clone())),
+            ),
+            self.view_badge_menu(view, cx),
+            MenuRow::separator(),
+            MenuRow::item("Delete", "trash", act(ViewAction::Delete(id))),
+        ]
     }
 
     /// The views' rows, in their order, each with its count, then New view.
@@ -992,7 +1095,8 @@ impl Threadbear {
                 style::secondary_text(cx)
             })
             .into_any_element();
-        let menu = self.view_menu(view);
+        let menu = self.view_menu(view, cx);
+        let badge = views::find_view_badge(self.list_task_views(), &view.id);
         let (id, onto) = (view.id.clone(), view.id.clone());
         let drag = DraggedView {
             id: view.id.clone(),
@@ -1005,6 +1109,7 @@ impl Threadbear {
             icon,
             &view.name,
             count,
+            badge,
             active,
             cx,
         )

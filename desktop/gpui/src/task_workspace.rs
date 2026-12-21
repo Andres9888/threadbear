@@ -18,7 +18,7 @@ use threadbear_core::inbox::parse_ms;
 use threadbear_core::project_tasks::{ProjectTask, Status};
 use threadbear_core::task_calendar::TaskLayout;
 use threadbear_core::task_view::{self, Counts, Line, Row, Show, TaskGroup, TaskSort};
-use threadbear_core::task_views::TaskView;
+use threadbear_core::task_views::{BadgeColor, TaskView};
 
 /// A switch in the Tasks page's filter menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,9 +50,6 @@ pub(crate) enum Filter {
     All,
     /// A saved view, by id. One since deleted shows All tasks.
     View(String),
-    /// What the Tasks button's badge counts, once its view has been
-    /// deleted: reached only from the badge's Show these tasks.
-    Pressing,
     Project(String),
 }
 
@@ -61,24 +58,46 @@ impl Filter {
         match self {
             Self::All => "All tasks",
             Self::View(id) => app.find_task_view(id).map_or("All tasks", |v| &v.name),
-            Self::Pressing => "Pressing",
             Self::Project(id) => app.project(id).map_or(id.as_str(), |p| &p.title),
         }
         .to_owned()
     }
 }
 
-/// A row of the Tasks page's left bar: its icon, name and count. The
-/// caller adds its tip (`Show <name> in Tasks`) and what a click does.
+/// A row of the Tasks page's left bar: its icon, name and count, the count
+/// a pill in its colour when the view holds a Tasks badge, as the rail
+/// draws it. The caller adds its tip (`Show <name> in Tasks`) and what a
+/// click does.
 pub(crate) fn render_filter_row(
     id: &str,
     icon: AnyElement,
     label: &str,
     count: usize,
+    badge: Option<BadgeColor>,
     active: bool,
     cx: &App,
 ) -> Stateful<Div> {
     let hover = style::hover_fill(cx);
+    let count = match badge {
+        Some(color) => div()
+            .flex_none()
+            .min_w(px(18.))
+            .h(px(16.))
+            .px(px(5.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .bg(style::badge_fill(color, cx))
+            .text_size(px(style::size::DETAIL - 1.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(style::badge_ink(color))
+            .child(count.to_string()),
+        None => div()
+            .text_size(px(style::size::DETAIL))
+            .text_color(style::secondary_text(cx))
+            .child(count.to_string()),
+    };
     h_flex()
         .id(SharedString::from(id.to_owned()))
         .w_full()
@@ -92,12 +111,7 @@ pub(crate) fn render_filter_row(
         .when(!active, |el| el.hover(move |s| s.bg(hover)))
         .child(icon)
         .child(div().flex_1().min_w_0().truncate().child(label.to_owned()))
-        .child(
-            div()
-                .text_size(px(style::size::DETAIL))
-                .text_color(style::secondary_text(cx))
-                .child(count.to_string()),
-        )
+        .child(count)
 }
 
 #[derive(Default)]
@@ -369,7 +383,7 @@ impl Threadbear {
     pub(crate) fn render_task_filters(&mut self, cx: &mut Context<Self>) -> AnyElement {
         self.settle_task_filter();
         let projects = self.task_project_rows();
-        let (all_count, pressing_count, view_counts) = self.count_task_filters();
+        let (all_count, view_counts) = self.count_task_filters();
         let heading = self.task_project_heading(projects.len(), cx);
         let view_rows = self.render_task_view_rows(
             &|view| view_counts.get(&view.id).copied().unwrap_or_default(),
@@ -392,7 +406,7 @@ impl Threadbear {
             };
             let id = format!("task-filter-{filter:?}");
             tipped(
-                render_filter_row(&id, icon, &label, total, active, cx),
+                render_filter_row(&id, icon, &label, total, None, active, cx),
                 format!("Show {label} in Tasks"),
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -407,10 +421,6 @@ impl Threadbear {
             "checklist",
             all_count,
         ));
-        // The badge's tasks, from its popover, once their view is deleted.
-        if self.tasks.page.filter == Filter::Pressing {
-            rows = rows.child(counted_row(Filter::Pressing, "flame", pressing_count));
-        }
         rows = rows.children(view_rows);
         let mut section = v_flex().w_full().gap(px(3.)).child(heading);
         if !self.tasks.page.projects_folded {
@@ -439,12 +449,11 @@ impl Threadbear {
             .into_any_element()
     }
 
-    /// The left bar's numbers: All tasks, the unlisted Pressing, and each
-    /// view's, by id. Open tasks, unless done ones show (by the switch, or
-    /// because the view asks for them).
-    fn count_task_filters(&self) -> (usize, usize, std::collections::HashMap<String, usize>) {
+    /// The left bar's numbers: All tasks, and each view's, by id. Open
+    /// tasks, unless done ones show (by the switch, or because the view asks
+    /// for them).
+    fn count_task_filters(&self) -> (usize, std::collections::HashMap<String, usize>) {
         use crate::task_views::Lens;
-        let pressing = self.task_badge_rules();
         let clock = threadbear_core::task_views::Clock::local(crate::now_ms());
         let switches = self.task_show_switches();
         let tasks: Vec<_> = self
@@ -458,7 +467,7 @@ impl Threadbear {
             let closed = lens.show(switches).closed;
             tasks
                 .iter()
-                .filter(|(task, status)| lens.matches(task, *status, &clock, &pressing))
+                .filter(|(task, status)| lens.matches(task, *status, &clock))
                 .filter(|(task, _)| closed || !task.state.closed())
                 .count()
         };
@@ -467,7 +476,7 @@ impl Threadbear {
             .iter()
             .map(|v| (v.id.clone(), count(&Lens::View(Box::new(v.clone())))))
             .collect();
-        (count(&Lens::All), count(&Lens::Pressing), views)
+        (count(&Lens::All), views)
     }
 
     pub(crate) fn task_projects_label(&self, task: &ProjectTask) -> String {
@@ -1124,10 +1133,9 @@ impl Threadbear {
     }
 
     /// The top of the page for what's picked (task #167): All tasks keeps
-    /// the bear and its tiles, with the tools under them; a saved view,
-    /// Pressing and a project get a compact top: their name, counts and
-    /// tools on one line, then a saved view's chips, or Pressing's one dim
-    /// line. Then the add box, at full width.
+    /// the bear and its tiles, with the tools under them; a saved view and
+    /// a project get a compact top: their name, counts and tools on one
+    /// line, then a saved view's chips. Then the add box, at full width.
     fn render_task_top(
         &mut self,
         counts: Counts,
@@ -1154,14 +1162,9 @@ impl Threadbear {
         }
         let open = self.find_open_view().cloned();
         let line = self.render_top_line(open.as_ref(), counts, tools, cx);
-        let under = match &open {
-            Some(view) if !view.is_pressing() => Some(self.render_view_conditions(view, cx)),
-            Some(_) => Some(self.render_pressing_line(cx)),
-            None if self.tasks.page.filter == Filter::Pressing => {
-                Some(self.render_pressing_line(cx))
-            }
-            None => None,
-        };
+        let under = open
+            .as_ref()
+            .map(|view| self.render_view_conditions(view, cx));
         let note = self.render_view_note(cx);
         v_flex()
             .flex_none()
@@ -1212,7 +1215,7 @@ impl Threadbear {
             )
             .child(Input::new(input).appearance(false).pl(px(0.)))
             .into_any_element(),
-            (None, Some(view)) if !view.is_pressing() => {
+            (None, Some(view)) => {
                 let id = view.id.clone();
                 tipped(
                     title_text(div().id("task-view-title")).cursor_text(),
@@ -1273,56 +1276,6 @@ impl Threadbear {
                     .child(numbers),
             )
             .child(tools)
-            .into_any_element()
-    }
-
-    /// Pressing's line 2: what the badge counts, and its settings.
-    fn render_pressing_line(&self, cx: &mut Context<Self>) -> AnyElement {
-        let rules = self.task_badge_rules();
-        let counted: Vec<String> = threadbear_core::task_badge::Rule::ALL
-            .into_iter()
-            .filter(|r| rules.on(*r))
-            .map(|r| r.label().to_lowercase())
-            .collect();
-        let said = match counted.split_last() {
-            None => "The Tasks badge counts nothing now.".to_owned(),
-            Some((last, [])) => format!("What the Tasks badge counts: {last}."),
-            Some((last, rest)) => {
-                format!(
-                    "What the Tasks badge counts: {} or {last}.",
-                    rest.join(", ")
-                )
-            }
-        };
-        let hover = style::hover_fill(cx);
-        h_flex()
-            .w_full()
-            .flex_wrap()
-            .items_center()
-            .gap(px(8.))
-            .text_size(px(style::size::DETAIL))
-            .child(div().text_color(style::secondary_text(cx)).child(said))
-            .child(
-                tipped(
-                    div()
-                        .id("task-badge-settings")
-                        .px(px(6.))
-                        .py(px(2.))
-                        .rounded(px(6.))
-                        .text_color(style::link_text(cx))
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(hover)),
-                    "Choose what the badge counts",
-                )
-                .child("Badge settings")
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    let focus = cx.focus_handle();
-                    window.focus(&focus, cx);
-                    crate::web_panels::keyboard_to_app(window);
-                    this.tasks.badge_popover = Some(focus);
-                    cx.notify();
-                })),
-            )
             .into_any_element()
     }
 
@@ -1495,7 +1448,6 @@ impl Threadbear {
             self.tasks.page.view_note = None;
         }
         let ready = self.render_ready_tasks(cx);
-        let pressing = self.task_badge_rules();
         let lens = self.task_lens();
         let clock = threadbear_core::task_views::Clock::local(crate::now_ms());
         let counts = {
@@ -1505,7 +1457,7 @@ impl Threadbear {
                 .values()
                 .flatten()
                 .map(|t| (t, self.task_status(t)))
-                .filter(|(t, s)| lens.matches(t, *s, &clock, &pressing))
+                .filter(|(t, s)| lens.matches(t, *s, &clock))
                 .collect();
             task_view::counts(&here, crate::now_ms())
         };
@@ -1527,7 +1479,7 @@ impl Threadbear {
         let matching: Vec<_> = all
             .iter()
             .copied()
-            .filter(|(t, s)| lens.matches(t, *s, &clock, &pressing) && !self.is_ready_task(t))
+            .filter(|(t, s)| lens.matches(t, *s, &clock) && !self.is_ready_task(t))
             .collect();
         let hidden = if show.closed {
             0
@@ -1823,7 +1775,6 @@ mod tests {
     use serde_json::json;
     use threadbear_core::project_tasks::decode_list;
     use threadbear_core::project_tasks::Status;
-    use threadbear_core::task_badge::Rules;
     use threadbear_core::task_views::Clock;
 
     #[test]
@@ -1832,10 +1783,9 @@ mod tests {
             "id":"t","number":1,"projectId":"old","projectIds":["new","also"],
             "title":"Test","state":"todo","tags":["Design"],"list":"Up next"
         }]));
-        let (clock, rules) = (Clock::local(0), Rules::default());
-        let in_project = |id: &str| {
-            Lens::Project(id.to_owned()).matches(&tasks[0], Status::Todo, &clock, &rules)
-        };
+        let clock = Clock::local(0);
+        let in_project =
+            |id: &str| Lens::Project(id.to_owned()).matches(&tasks[0], Status::Todo, &clock);
         assert!(in_project("also"));
         assert!(!in_project("old"));
     }

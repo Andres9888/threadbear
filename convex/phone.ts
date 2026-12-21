@@ -9,7 +9,7 @@ import { components, internal } from './_generated/api';
 import { AUTH_SECRET, P256DH, endpointProblem } from './webPushEndpoint';
 import type { Doc, Id } from './_generated/dataModel';
 import { command as commandMachine, queued } from './machines';
-import { messageButton, noteCard, projectTask, taskActivityItem, taskActivityPage, runnerDefaults, taskBadgeValidator, agentFinishedValidator, threadFields, usagePool, userPrefsPatch, userPrefsSnapshot, views } from './schema';
+import { messageButton, noteCard, projectTask, taskActivityItem, taskActivityPage, runnerDefaults, taskBadgeValidator, taskBadgesValidator, agentFinishedValidator, threadFields, usagePool, userPrefsPatch, userPrefsSnapshot, views } from './schema';
 import { checkPhoneToken, hasLiveKey, pageLimit, readRunnerOrder, readStarredModels, readUserPrefs, runnerStatsRows, saveRunnerOrder, saveStarredModels, saveUserPrefs, sha256, watchRunnersFor } from './lib';
 import { API_VERSION } from './version';
 import { pushOff } from './pushHealth';
@@ -197,7 +197,9 @@ export const runners = query({
   // the website's saved view sentences (phone:parseView); only with
   // taskWorkspace, and absent on a runner from before. agentFinished (API
   // 161): the open tasks an agent says it finished, only with taskWorkspace.
-  returns: v.array(v.object({ runnerId: v.string(), name: v.string(), taskWorkspace: v.optional(v.boolean()), parseView: v.optional(v.boolean()), taskBadge: v.optional(taskBadgeValidator), agentFinished: v.optional(agentFinishedValidator), version: v.string(), lastSeenAt: v.string(), draining: v.boolean(), release: v.optional(v.string()), startedAt: v.optional(v.string()), threadCount: v.optional(v.number()), pressure: v.optional(v.string()), placed: v.optional(v.boolean()), main: v.optional(v.boolean()), usagePools: v.optional(v.array(usagePool)), defaults: v.optional(runnerDefaults) })),
+  // taskBadges (API 164): the saved views' badges, only with taskWorkspace;
+  // [] says none counts anything, so an app shows no pill, not taskBadge.
+  returns: v.array(v.object({ runnerId: v.string(), name: v.string(), taskWorkspace: v.optional(v.boolean()), parseView: v.optional(v.boolean()), taskBadge: v.optional(taskBadgeValidator), taskBadges: v.optional(taskBadgesValidator), agentFinished: v.optional(agentFinishedValidator), version: v.string(), lastSeenAt: v.string(), draining: v.boolean(), release: v.optional(v.string()), startedAt: v.optional(v.string()), threadCount: v.optional(v.number()), pressure: v.optional(v.string()), placed: v.optional(v.boolean()), main: v.optional(v.boolean()), usagePools: v.optional(v.array(usagePool)), defaults: v.optional(runnerDefaults) })),
   handler: async (ctx, { token }) => {
     await checkPhoneToken(ctx, token);
     const saved = await readRunnerOrder(ctx);
@@ -206,7 +208,7 @@ export const runners = query({
     // placed ones is online, so the phone never falls back to just "the
     // first listed", which with no main Mac known is a runner key's.
     const main = await mainOwnerRunner(ctx, runners, false);
-    return runners.map((r) => ({ runnerId: r.runnerId, name: r.name, ...(r.taskWorkspace ? { taskWorkspace: true } : {}), ...(r.taskWorkspace && r.parseView ? { parseView: true } : {}), ...(r.taskWorkspace && r.taskBadge ? { taskBadge: r.taskBadge } : {}), ...(r.taskWorkspace && r.agentFinished?.length ? { agentFinished: r.agentFinished } : {}), version: r.version, lastSeenAt: new Date(r.lastSeenAt).toISOString(), draining: r.draining, ...(r.release ? { release: r.release } : {}), startedAt: r.startedAt, threadCount: r.threadCount, ...(r.pressure ? { pressure: r.pressure } : {}), ...(saved.includes(r.runnerId) ? { placed: true } : {}), ...(r.runnerId === main ? { main: true } : {}), ...(r.usagePools ? { usagePools: r.usagePools } : {}), ...(r.defaults ? { defaults: r.defaults } : {}) }));
+    return runners.map((r) => ({ runnerId: r.runnerId, name: r.name, ...(r.taskWorkspace ? { taskWorkspace: true } : {}), ...(r.taskWorkspace && r.parseView ? { parseView: true } : {}), ...(r.taskWorkspace && r.taskBadge ? { taskBadge: r.taskBadge } : {}), ...(r.taskWorkspace && r.taskBadges ? { taskBadges: r.taskBadges } : {}), ...(r.taskWorkspace && r.agentFinished?.length ? { agentFinished: r.agentFinished } : {}), version: r.version, lastSeenAt: new Date(r.lastSeenAt).toISOString(), draining: r.draining, ...(r.release ? { release: r.release } : {}), startedAt: r.startedAt, threadCount: r.threadCount, ...(r.pressure ? { pressure: r.pressure } : {}), ...(saved.includes(r.runnerId) ? { placed: true } : {}), ...(r.runnerId === main ? { main: true } : {}), ...(r.usagePools ? { usagePools: r.usagePools } : {}), ...(r.defaults ? { defaults: r.defaults } : {}) }));
   },
 });
 

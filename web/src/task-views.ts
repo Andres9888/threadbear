@@ -21,9 +21,13 @@ export type TaskView = {
   id: string;
   name: string;
   prompt?: string;
-  // 'pressing': what the Tasks badge counts, and `filter` is unused. Any
-  // other value matches nothing.
+  // 'pressing': the retired Pressing view (open, and urgent, overdue or due
+  // today), kept for a list the Mac hasn't moved onto badges yet; `filter`
+  // is unused. Any other value matches nothing.
   builtin?: string;
+  // The Tasks badge colour this view counts for (task-view-edit.ts setBadge):
+  // 'red', 'amber' or 'blue'; anything else is kept and shows no badge.
+  badge?: unknown;
   filter: { all: unknown[]; [key: string]: unknown };
   sort?: TaskSort;
   group?: TaskGroup;
@@ -275,4 +279,26 @@ export function applySavedView(view: View, saved: TaskView | undefined): View {
     group: saved.group ?? view.group,
     show: { ...view.show, closed: view.show.closed || showsClosed(saved), agentAdded: view.show.agentAdded || showsAgentAdded(saved) },
   };
+}
+
+// The Tasks badge colours (docs/protocol/task-workspace.md, "The Tasks
+// badge"), in the order the pills stack down the Tasks button.
+export const BADGE_COLORS = ['red', 'amber', 'blue'] as const;
+export type BadgeColor = (typeof BADGE_COLORS)[number];
+export type BadgePill = { color: BadgeColor; count: number; view: string };
+
+// The pills a runner's `taskBadges` (phone:runners, API 164) draws: each
+// colour once, with a count, red, amber then blue. A colour this version
+// doesn't know is left out.
+export function listBadgePills(badges: readonly { color: string; count: number; view: string }[]): BadgePill[] {
+  return BADGE_COLORS.flatMap((color) => {
+    const b = badges.find((x) => x.color === color);
+    return b && b.count > 0 ? [{ color, count: b.count, view: b.view }] : [];
+  });
+}
+
+// The Tasks button's tooltip with pills: each count and its view.
+export function describeBadgePills(pills: readonly BadgePill[]): string {
+  const how = "Change a view's Tasks badge from its More menu";
+  return pills.length ? `Tasks: ${pills.map((p) => `${p.count} in ${p.view}`).join(', ')}. ${how}` : `Tasks. ${how}`;
 }

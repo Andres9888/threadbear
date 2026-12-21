@@ -132,6 +132,12 @@ export const projectTaskFields = {
 export const projectTask = v.object(projectTaskFields);
 
 export const taskBadgeValidator = v.object({ count: v.number(), tone: v.union(v.literal('amber'), v.literal('red')) });
+// API 164: a pill per saved view holding a badge colour, the open tasks it
+// matches (runner/src/task-badge.ts taskBadges; docs/protocol/task-workspace.md,
+// "The Tasks badge"). The heartbeat's handler keeps it to what keepTaskBadges allows.
+export const TASK_BADGES_MAX = 3;
+export const TASK_BADGE_VIEW_MAX = 40;
+export const taskBadgesValidator = v.array(v.object({ color: v.union(v.literal('red'), v.literal('amber'), v.literal('blue')), count: v.number(), view: v.string() }));
 // API 161: the open tasks of the user's an agent says it finished, each with
 // the thread whose Done card it's waiting on (docs/protocol/task-workspace.md,
 // "Closing on the done card").
@@ -542,6 +548,10 @@ export const appSchema = defineSchema({
     // when any is overdue (runner/src/task-badge.ts), for the Tasks button on
     // the phone and the website. Absent when none is.
     taskBadge: v.optional(taskBadgeValidator),
+    // API 164: the saved views' badges, red, amber, blue (taskBadgesValidator).
+    // [] when the views hold badges that count nothing, or none any more;
+    // absent from a runner before, or with Tasks off.
+    taskBadges: v.optional(taskBadgesValidator),
     // API 161: the tasks the phone's and website's Tasks say "Agent finished"
     // on, at most AGENT_FINISHED_MAX. Absent when none is or Tasks is off.
     agentFinished: v.optional(agentFinishedValidator),

@@ -28,12 +28,13 @@ import {
   PICKABLE,
   removeCondition,
   toggleValue,
+  BADGE_LABELS,
   type At,
   type ViewsEdit,
 } from './task-view-edit';
 import type { ProjectTask } from './project-tasks';
 import { GROUPS, SORTS, VIEW_DEFAULT, type Show, type View } from './task-view';
-import type { ViewClause, ViewField } from './task-views';
+import { BADGE_COLORS, type BadgeColor, type ViewClause, type ViewField } from './task-views';
 import type { ViewParser } from './view-parse';
 
 type Raw = Record<string, unknown>;
@@ -129,7 +130,7 @@ function Hung({ open, close, children, className = '', trigger }: { open: boolea
   );
 }
 
-function useOpen() {
+export function useOpen() {
   const [open, setOpen] = useState(false);
   const close = useCallback(() => setOpen(false), []);
   return { open, close, toggle: () => setOpen((o) => !o) };
@@ -352,36 +353,73 @@ export function ViewTitle({ name, renaming, canRename, start, commit, cancel }: 
 
 // ⋯ beside the title: Rename, Duplicate, Delete. Delete asks nothing: Undo
 // brings it back.
-export function ViewMore({ name, rename, duplicate, remove, full }: { name: string; rename: () => void; duplicate: () => void; remove: () => void; full: boolean }) {
-  const menu = useOpen();
+// The open view's Tasks badge (docs/protocol/task-workspace.md, "The Tasks
+// badge"): the colour it has, the other views holding a colour, and the pick.
+export type ViewBadge = { color?: BadgeColor; holders: Partial<Record<BadgeColor, string>>; pick: (color: BadgeColor | undefined) => void };
+
+// The view's ⋯ menu, which a right-click on its name opens too (`menu`):
+// Rename, Duplicate, Tasks badge ▸ (Red, Amber, Blue, None, as the Mac's
+// submenu) and Delete.
+export function ViewMore({ name, rename, duplicate, remove, full, badge, menu }: { name: string; rename: () => void; duplicate: () => void; remove: () => void; full: boolean; badge: ViewBadge; menu: ReturnType<typeof useOpen> }) {
+  const [badges, setBadges] = useState(false);
+  const { close: shut } = menu;
+  const close = useCallback(() => {
+    shut();
+    setBadges(false);
+  }, [shut]);
   const run = (act: () => void) => () => {
-    menu.close();
+    close();
     act();
   };
   return (
     <Hung
       open={menu.open}
-      close={menu.close}
+      close={close}
       className="view-more"
       trigger={
-        <button type="button" className="view-icon" title={`More for ${name}`} aria-label={`More for ${name}`} aria-haspopup="menu" aria-expanded={menu.open} onClick={menu.toggle}>
+        <button type="button" className="view-icon" title={`More for ${name}`} aria-label={`More for ${name}`} aria-haspopup="menu" aria-expanded={menu.open} onClick={() => (menu.open ? close() : menu.toggle())}>
           <Icon.More />
         </button>
       }
     >
-      <button type="button" className="menu-choice" title="Rename this view" onClick={run(rename)}>
-        <Icon.Pencil />
-        <span className="menu-label">Rename</span>
-      </button>
-      <button type="button" className="menu-choice" title={full ? 'There’s room for no more views' : 'Make a copy of this view'} disabled={full} onClick={run(duplicate)}>
-        <Icon.Copy />
-        <span className="menu-label">Duplicate</span>
-      </button>
-      <hr />
-      <button type="button" className="menu-choice" title="Delete this view. Undo brings it back" onClick={run(remove)}>
-        <Icon.Trash />
-        <span className="menu-label">Delete</span>
-      </button>
+      {badges ? (
+        <>
+          <button type="button" className="menu-choice menu-back" title="Back to the view's menu" onClick={() => setBadges(false)}>
+            <Icon.Back />
+            <span className="menu-label">Tasks badge</span>
+          </button>
+          <hr />
+          {BADGE_COLORS.map((color) => {
+            const other = badge.holders[color];
+            const label = BADGE_LABELS[color];
+            const tip = badge.color === color ? `The ${color} Tasks badge counts this view` : other ? `Count this view in the ${color} Tasks badge, in place of ${other}` : `Count this view in the ${color} Tasks badge`;
+            return <MenuChoice key={color} icon={<span className={`badge-dot ${color}`} aria-hidden="true" />} label={label} note={other} tip={tip} on={badge.color === color} pick={run(() => badge.pick(color))} />;
+          })}
+          <hr />
+          <MenuChoice icon={<span className="badge-dot" aria-hidden="true" />} label="None" tip="No Tasks badge counts this view" on={!badge.color} pick={run(() => badge.pick(undefined))} />
+        </>
+      ) : (
+        <>
+          <button type="button" className="menu-choice" title="Rename this view" onClick={run(rename)}>
+            <Icon.Pencil />
+            <span className="menu-label">Rename</span>
+          </button>
+          <button type="button" className="menu-choice" title={full ? 'There’s room for no more views' : 'Make a copy of this view'} disabled={full} onClick={run(duplicate)}>
+            <Icon.Copy />
+            <span className="menu-label">Duplicate</span>
+          </button>
+          <button type="button" className="menu-choice" title="Pick the Tasks badge colour that counts this view" aria-haspopup="menu" onClick={() => setBadges(true)}>
+            <span className={`badge-dot ${badge.color ?? ''}`} aria-hidden="true" />
+            <span className="menu-label">Tasks badge</span>
+            <Icon.Chevron />
+          </button>
+          <hr />
+          <button type="button" className="menu-choice" title={badge.color ? 'Delete this view, after asking, as a Tasks badge counts it' : 'Delete this view. Undo brings it back'} onClick={run(remove)}>
+            <Icon.Trash />
+            <span className="menu-label">Delete</span>
+          </button>
+        </>
+      )}
     </Hung>
   );
 }

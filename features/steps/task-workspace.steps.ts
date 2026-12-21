@@ -1,4 +1,5 @@
 import { Given, Then, When } from '@cucumber/cucumber';
+import assert from 'node:assert/strict';
 import { okValue } from '../support/driver.ts';
 import type { ThreadbearWorld } from '../support/world.ts';
 
@@ -154,6 +155,24 @@ Then('the project {string} appears before {string} in the Tasks sidebar', async 
     const index = (name: string) => labels.findIndex(item => item.label === `Show ${name} in Tasks`);
     return index(first) >= 0 && index(first) < index(second);
   });
+});
+
+// The Tasks button's badges (task_badge.rs): each colour a view holds, with
+// its count of open tasks; one drawn only when it's over 0.
+type TasksBadge = { color: string; count: number; view: string };
+function tasksBadge(d: { rails?: { activity: unknown[] } }, color: string): TasksBadge | undefined {
+  const tasks = d.rails?.activity.find((b) => (b as { title?: string }).title === 'Tasks') as { badges?: TasksBadge[] } | undefined;
+  return tasks?.badges?.find((b) => b.color === color);
+}
+
+Then("the activity bar's {string} button's {word} badge counts {int}", async function (this: ThreadbearWorld, title: string, color: string, count: number) {
+  assert.equal(title, 'Tasks', 'only Tasks has coloured badges');
+  await this.until(`Tasks' ${color} badge counting ${count}`, (d) => tasksBadge(d, color)?.count === count);
+});
+
+Then("the activity bar's {string} button has no {word} badge", async function (this: ThreadbearWorld, title: string, color: string) {
+  assert.equal(title, 'Tasks', 'only Tasks has coloured badges');
+  await this.until(`no ${color} badge on Tasks`, (d) => (tasksBadge(d, color)?.count ?? 0) === 0);
 });
 
 // A saved view's own right-click menu in the Tasks left bar (task_views.rs).

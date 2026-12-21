@@ -1,7 +1,8 @@
 // Making and changing saved task views on the website, as the Mac's chips
 // and dialog do (desktop/core/src/task_views.rs, desktop/gpui/src/
 // task_views.rs): the field and value lists, the moves a chip makes, and the
-// list's own moves (rename, duplicate, delete, a view made).
+// list's own moves (rename, duplicate, delete, a view made, a Tasks badge
+// colour given).
 //
 // Every move works on the list as it came from userPrefs.taskViews, raw: a
 // view, a clause or a field this version can't read is saved back exactly
@@ -10,7 +11,7 @@
 // node --test web/src/task-view-edit.test.ts
 import type { ProjectTask } from './project-tasks.ts';
 import { GROUPS, SORTS } from './task-view.ts';
-import { isObject, readClause, readGroup, type ViewClause, type ViewField } from './task-views.ts';
+import { BADGE_COLORS, isObject, readClause, readGroup, type BadgeColor, type ViewClause, type ViewField } from './task-views.ts';
 
 export const VIEWS_MAX = 50;
 export const CLAUSES_MAX = 12;
@@ -373,14 +374,55 @@ export function renameView(list: unknown[], id: string, name: string): unknown[]
 
 export const deleteView = (list: unknown[], id: string) => list.filter((v) => idOf(v) !== id);
 
-// A copy just after it, named "<name> copy", with a fresh id.
+// A copy just after it, named "<name> copy", with a fresh id. A Tasks badge
+// stays on the view it was on: one view holds each colour.
 export function duplicateView(list: unknown[], id: string, copyId: string): unknown[] {
   const at = list.findIndex((v) => idOf(v) === id);
   if (at < 0 || list.length >= VIEWS_MAX) return list;
   const view = list[at] as Raw;
   const name = nameOf(view) ?? '';
-  const copy = { ...view, id: copyId, name: tidyName(`${name} copy`) ?? name };
+  const copy: Raw = { ...view, id: copyId, name: tidyName(`${name} copy`) ?? name };
+  delete copy.badge;
   return [...list.slice(0, at + 1), copy, ...list.slice(at + 1)];
+}
+
+// The Tasks badge colours' names (docs/protocol/task-workspace.md, "The
+// Tasks badge"), in the menu's order.
+export const BADGE_LABELS: Record<BadgeColor, string> = { red: 'Red', amber: 'Amber', blue: 'Blue' };
+
+// The colour a view holds; undefined for none, or one this version doesn't know.
+export function getBadge(view: unknown): BadgeColor | undefined {
+  const badge = isObject(view) ? view.badge : undefined;
+  return BADGE_COLORS.find((c) => c === badge);
+}
+
+// The view holding a colour (the first, should two say so), by id and name.
+export function findBadgeHolder(list: unknown[], color: BadgeColor): { id: string; name: string } | undefined {
+  const view = list.find((v) => getBadge(v) === color && idOf(v) !== undefined);
+  return view ? { id: idOf(view)!, name: nameOf(view) ?? '' } : undefined;
+}
+
+// The list with `color` on view `id` and off whichever view had it; no
+// colour takes this view's off. A colour a newer app wrote on another view
+// stays as it was. The list as it was when nothing changes.
+export function setBadge(list: unknown[], id: string, color: BadgeColor | undefined): unknown[] {
+  const target = list.find((v) => idOf(v) === id);
+  if (!target || (getBadge(target) === color && !list.some((v) => idOf(v) !== id && color !== undefined && getBadge(v) === color))) return list;
+  return list.map((v) => {
+    if (!isObject(v)) return v;
+    if (v.id === id) {
+      const next: Raw = { ...v };
+      if (color) next.badge = color;
+      else delete next.badge;
+      return next;
+    }
+    if (color && getBadge(v) === color) {
+      const next: Raw = { ...v };
+      delete next.badge;
+      return next;
+    }
+    return v;
+  });
 }
 
 // The same lists, key order aside: a list that came back from the backend

@@ -27,6 +27,9 @@ import {
   removeCondition,
   renameView,
   setOrder,
+  setBadge,
+  findBadgeHolder,
+  getBadge,
   takeChange,
   toggleValue,
   updateView,
@@ -126,6 +129,37 @@ test('the list: rename, duplicate, delete, and views it cannot read left alone',
   assert.deepEqual(copied[1], { ...view(), id: 'v_copy01', name: 'Due now copy' });
   assert.deepEqual(deleteView(list, 'v_duenow'), [odd, list[2]]);
   assert.deepEqual(updateView(list, 'v_backlog', (v) => setOrder(v, { group: 'status' }))[2], { id: 'v_backlog', name: 'Backlog', filter: { all: [] }, group: 'status' });
+});
+
+// docs/protocol/task-workspace.md, "The Tasks badge" and "Saved views on the website".
+test('a Tasks badge colour moves onto one view, off the one that had it, and a copy never takes it', () => {
+  const list: unknown[] = [
+    { id: 'v_needs1', name: 'Needs you', badge: 'blue', filter: { all: [] } },
+    { id: 'v_press1', name: 'Pressing', badge: 'amber', filter: { all: [] } },
+    { id: 'v_late01', name: 'Late', badge: 'violet', filter: { all: [] } },
+    { id: 'v_plain1', name: 'Plain', filter: { all: [] } },
+  ];
+  assert.equal(getBadge(list[0]), 'blue');
+  assert.equal(getBadge(list[2]), undefined, 'a colour this version does not know is no badge');
+  assert.deepEqual(findBadgeHolder(list, 'amber'), { id: 'v_press1', name: 'Pressing' });
+  assert.equal(findBadgeHolder(list, 'red'), undefined);
+  // Blue moves from Needs you to Plain.
+  const moved = setBadge(list, 'v_plain1', 'blue');
+  assert.deepEqual(moved.map(getBadge), [undefined, 'amber', undefined, 'blue']);
+  assert.ok(!('badge' in (moved[0] as object)));
+  assert.equal((moved[2] as { badge: string }).badge, 'violet', "another app's colour stays as it was");
+  assert.equal(moved[1], list[1]);
+  // A view has one colour: red takes Pressing's amber off it.
+  assert.deepEqual(setBadge(list, 'v_press1', 'red').map(getBadge), ['blue', 'red', undefined, undefined]);
+  // None takes this view's off; the same colour again changes nothing.
+  assert.ok(!('badge' in (setBadge(list, 'v_press1', undefined)[1] as object)));
+  assert.equal(setBadge(list, 'v_press1', 'amber'), list);
+  assert.equal(setBadge(list, 'v_plain1', undefined), list);
+  assert.equal(setBadge(list, 'v_gone01', 'red'), list);
+  // A copy never holds the colour its view does.
+  const copied = duplicateView(list, 'v_needs1', 'v_copy01');
+  assert.equal(getBadge(copied[0]), 'blue');
+  assert.deepEqual(copied[1], { id: 'v_copy01', name: 'Needs you copy', filter: { all: [] } });
 });
 
 test('names are unique for New view, and ids are fresh', () => {

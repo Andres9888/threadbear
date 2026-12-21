@@ -290,22 +290,51 @@ relay of this runner's threads don't draw it yet.
 
 ## The Tasks badge
 
-The desktop's Tasks button counts open tasks by rules each Mac picks
-(desktop/core/src/task_badge.rs, saved in that Mac's desktop-settings.json).
-The phone and the website show the default rules' count: open tasks
-overdue, due today or urgent, each once, red when any is overdue and amber
-otherwise. Reading every task for that would cost a phone a full task read
-on every change, so from backend API 148 the runner counts it
-(runner/src/task-badge.ts) with its own local date and sends
-`taskBadge: { count, tone: "amber" | "red" }` on its heartbeat, left off when
-nothing is pressing or Tasks is off. Convex keeps it on the runners row and
-phone:runners returns it beside `taskWorkspace`; the apps show the count of
-the runner their Tasks opens on (the main Mac, else the first), so it
-matches the list. A task change that moves the count brings the next
-heartbeat forward (two seconds later); midnight can take up to a heartbeat
-(a minute), and a sleeping Mac's count stays as it last sent. Convex drops
-a count that isn't a positive whole number, or comes without Tasks on. An
-older backend refuses the field, so the runner sends it only from 148.
+The Tasks button shows up to three count pills, red, amber and blue, each
+counting a saved view (see "Saved views (desktop)"): the view whose `badge`
+is that colour. A pill's count is the number of open tasks its view matches,
+by the same matcher as the left bar (closed tasks never count, whatever the
+view says), so a task in two badge views counts in both and the button
+agrees with the left bar. A colour no view holds, or a count of 0, shows
+nothing. The pills stack down from the icon's top right corner in that order
+(only the non-zero ones, packed from the top), drawn over the button without
+moving its icon or label.
+
+The phones and the website don't read every task for this: from backend API
+164 the runner counts each badge for them (runner/src/task-badge.ts
+`taskBadges`) over its open tasks, from the synced `userPrefs.taskViews`,
+each task's status the list shows (worked out from its threads, as the
+Mac's), on this machine's local date, and sends
+`taskBadges: [{ color: "red" | "amber" | "blue", count, view }]` on its
+heartbeat, `view` the view's name (up to 40 characters), in red, amber, blue
+order, only the colours with a count above 0. It is sent as `[]` when the
+list has badge views but none counts anything, or no view has a badge any
+more, so an app shows no pills rather than the old count. It is left off
+when Tasks is off, when the runner hasn't heard the synced list, and while
+the list still holds a `builtin: "pressing"` view and no view has a `badge`
+(a Mac not moved onto views yet, whose own button still counts by its old
+rules). A colour a runner doesn't know, and a second view holding a colour,
+are ignored. Convex keeps it on the runners row only with Tasks on (at most
+three entries of distinct colours, counts whole numbers of 1 to 1,000,000,
+`view` cut to 40 characters; anything else is dropped, never refusing the
+heartbeat), and phone:runners returns it beside `taskBadge`. The apps show
+the pills of the runner their Tasks opens on (the main Mac, else the first),
+so they match the list; the tooltip or accessibility value names each
+count's view ("2 in Overdue, 5 in Needs you"). With no `taskBadges` (an
+older runner or backend) they show the old single badge.
+
+That old badge, `taskBadge: { count, tone: "amber" | "red" }` (API 148),
+stays on the heartbeat as it was for older apps: open tasks overdue, due
+today or urgent, each once, red when any is overdue and amber otherwise,
+left off when none is or Tasks is off. Convex drops a count that isn't a
+positive whole number, or comes without Tasks on.
+
+A task change, a thread whose status a task shows moving (needs you,
+running, idle), or a new synced views list brings the next heartbeat forward
+(two seconds later) when it moves a count; midnight can take up to a
+heartbeat (a minute), and a sleeping Mac's counts stay as it last sent. An
+older backend refuses the new field, so the runner sends `taskBadges` only
+from 164.
 
 ## Task management by agents
 
@@ -362,11 +391,12 @@ type TaskView = {
   id: string;             // "v_" and 6 to 20 of a-z0-9, made by the app
   name: string;           // 1 to 40 characters
   prompt?: string;        // the sentence it was made from, up to 500
-  builtin?: 'pressing';   // matches what the Tasks badge counts; filter unused
+  builtin?: 'pressing';   // retired: only in lists from before badges came from views
   filter: { all: (Clause | Group)[] };  // every entry holds; up to 12
   sort?: 'added' | 'oldest' | 'changed' | 'priority' | 'due';
   group?: 'none' | 'status' | 'project' | 'priority';
   layout?: 'list' | 'columns' | 'calendar';  // the Mac's; unset is the app's own
+  badge?: 'red' | 'amber' | 'blue';  // the Tasks badge this view counts for
 };
 type Clause = { field: Field; op: 'is' | 'isNot'; values: string[] };  // 1 to 20 values, each up to 200
 type Group = { any: Clause[] };        // holds when one of its 2 to 6 clauses does
@@ -424,18 +454,50 @@ sentence with the view as `current` (without the clauses it can't read,
 which it puts back after the answer), uses the whole view that comes back,
 and shows what couldn't be used as one amber line under the chips. An
 answer with no view, or one without `changed: true` (a runner from before
-changes in words), keeps the dialog up with the reason. The badge's view
-(`builtin`) has no chips or Edit: its line says what the badge counts.
+changes in words), keeps the dialog up with the reason.
+
+A view's `badge` gives the Tasks button a count pill in that colour (The
+Tasks badge, above). At most one view holds each colour and a view holds at
+most one: setting a colour on a view takes it off whichever view had it, and
+a copy of a view (Duplicate) has none. A value a reader doesn't know is kept
+on save and read as no badge. On the Mac, right-clicking a view in the left
+bar offers Tasks badge, a submenu of Red, Amber and Blue (each with its
+coloured dot; the one this view holds ticked; a colour another view holds
+with that view's name dimmed beside it), then None. Right-clicking the Tasks
+button offers the three colours, each a submenu of the views to give it to
+(the one holding it ticked) and None, which takes that badge away. A badge
+view's count in the left bar is a pill in its colour, as on the button;
+other views' counts stay grey numbers. Deleting a view that holds a badge
+asks first: `Delete "<name>"?`, "The <colour> Tasks badge counts this view.
+Delete it and that badge goes until you give another view its colour.",
+Cancel or Delete.
 
 Until the user changes them the views are the starters, made once the first
-task list has arrived: Needs you (`status is needsYou`), Pressing
-(`builtin`), Up next (`status is todo`, `list is Up next`), Backlog (`status
-is todo`, `list is Backlog`), No project (`project is none`), and one view
-per tag on an open task (`tag is <tag>`). Each is an ordinary view: it can be
-renamed, changed, reordered or deleted. Up to 50 views. `taskViewStarters`
+task list has arrived: Needs you (`status is needsYou`, `badge: 'blue'`),
+Pressing (`all: [{ any: [due is [overdue, today], priority is [urgent]] }]`,
+`badge: 'amber'`), Up next (`status is todo`, `list is Up next`), Backlog
+(`status is todo`, `list is Backlog`), No project (`project is none`), and
+one view per tag on an open task (`tag is <tag>`). Each is an ordinary view:
+it can be renamed, changed, reordered or deleted. Up to 50 views. `taskViewStarters`
 beside `taskViews` records that they were made, so deleting them all doesn't
 bring them back; a list saved without that mark which holds only views made
 from sentences never got its starters, and gets them ahead of those views.
+
+`builtin: 'pressing'` is retired: it was a view matching what the Mac's
+old badge rules counted, with no filter of its own. Readers still take it
+(open tasks overdue, due today or urgent) in an older list. The Mac moves
+such a list on, once it knows whether a synced list is coming (as for the
+starters): the `builtin` view is rewritten in place, keeping its id, name,
+sort, group and layout, as an ordinary view whose filter is that Mac's
+saved badge rules (`desktop-settings.json` `taskBadge`, unset being overdue,
+due today and urgent): overdue and due today join into one `due` clause,
+urgent is `priority is [urgent]`, needs you `status is [needsYou]` and all
+open `status is [todo, doing, needsYou, waiting]`; more than one field
+makes one `{ any: [...] }` group, one stays a clause, and no rules is an
+empty filter. It gets `badge: 'amber'`, and the list is saved and goes up
+like any change. Not when any view in the list already has a `badge`, so
+it never fights a list another device has already moved on. `taskBadge` is
+read for this alone and no longer written.
 
 Where they're kept: the Mac app's `desktop-settings.json` (`taskViews`, with
 `taskViewStarters`), and, when the runner is connected to a backend of API
@@ -529,7 +591,14 @@ the app must not use its view.
 The website makes and changes views as the Mac does, and saves the whole
 list with `phone:setUserPrefs({ token, patch: { taskViews } })`, checked by
 the same limits; the Mac adopts a list saved there as one from any other
-device. Reading a sentence needs a runner's model, so from backend API 159
+device. An open view's More menu (also on a right-click of its name at the
+page's top, as the website has no left bar of views) has Tasks badge, the
+Mac's submenu: Red, Amber and Blue (the one this view has ticked, a colour
+another view holds with that view's name beside it) and None; picking one
+saves the list with the colour moved onto this view. Deleting a view that
+holds a badge asks first, in the Mac's words; deleting one that doesn't
+still goes at once, with Undo. A copy (Duplicate) never takes the badge.
+Reading a sentence needs a runner's model, so from backend API 159
 the website asks one through Convex:
 
 - `phone:parseView({ token, runnerId, text, current? })` queues a

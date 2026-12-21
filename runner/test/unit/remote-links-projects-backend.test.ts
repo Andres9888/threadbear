@@ -393,6 +393,50 @@ test('the Tasks badge rides the heartbeat to phone:runners, only while Tasks is 
   assert.equal(await seen(), undefined);
 });
 
+// docs/protocol/task-workspace.md, "The Tasks badge": the saved views' badges (API 164).
+test("the views' badges ride the heartbeat to phone:runners beside the old one, kept to what fits", async () => {
+  const s = await setup();
+  const beat = { runnerId: LAPTOP, name: 'Laptop', version: '1', startedAt: new Date().toISOString(), draining: false, threadCount: 0 };
+  const badges = [
+    { color: 'red' as const, count: 2, view: 'Overdue' },
+    { color: 'amber' as const, count: 7, view: 'Due Now' },
+    { color: 'blue' as const, count: 5, view: 'Needs you' },
+  ];
+  const seen = async () => ((await call(s.ctx, phone.runners, { token: s.token })) as { runnerId: string; taskBadge?: unknown; taskBadges?: unknown }[]).find((r) => r.runnerId === LAPTOP);
+  await call(s.ctx, sync.heartbeat, { key: OWNER, runner: { ...beat, taskWorkspace: true, taskBadge: { count: 3, tone: 'red' }, taskBadges: badges } });
+  assert.deepEqual(await seen().then((r) => [r?.taskBadge, r?.taskBadges]), [{ count: 3, tone: 'red' }, badges]);
+  // [] stays: the views hold badges that count nothing.
+  await call(s.ctx, sync.heartbeat, { key: OWNER, runner: { ...beat, taskWorkspace: true, taskBadges: [] } });
+  assert.deepEqual((await seen())?.taskBadges, []);
+  // Without it (an older runner), or with Tasks off, there's none.
+  await call(s.ctx, sync.heartbeat, { key: OWNER, runner: { ...beat, taskWorkspace: true } });
+  assert.equal((await seen())?.taskBadges, undefined);
+  await call(s.ctx, sync.heartbeat, { key: OWNER, runner: { ...beat, taskBadges: badges } });
+  assert.equal((await seen())?.taskBadges, undefined);
+  // A colour twice keeps its first, a count that isn't a whole number of 1
+  // or more goes, a long name is cut to 40, and the order is red, amber, blue.
+  await call(s.ctx, sync.heartbeat, {
+    key: OWNER,
+    runner: {
+      ...beat,
+      taskWorkspace: true,
+      taskBadges: [
+        { color: 'blue', count: 4, view: 'N'.repeat(60) },
+        { color: 'red', count: 1.5, view: 'Half' },
+        { color: 'blue', count: 9, view: 'Again' },
+        { color: 'amber', count: 0, view: 'None' },
+        { color: 'red', count: 3, view: 'Late' },
+      ],
+    },
+  });
+  assert.deepEqual((await seen())?.taskBadges, [{ color: 'blue', count: 4, view: 'N'.repeat(40) }]);
+  assert.equal(sync.keepTaskBadges([{ color: 'red', count: 1, view: 'A' }, { color: 'red', count: 2, view: 'B' }]).length, 1);
+  assert.deepEqual(sync.keepTaskBadges([{ color: 'amber', count: 2_000_000, view: 'Big' }, { color: 'red', count: 1, view: 'é'.repeat(41) }]), [{ color: 'red', count: 1, view: 'é'.repeat(40) }]);
+  // A colour the backend doesn't know is refused by the validator, so the
+  // runner sends only the three, and only to a backend of 164 or later.
+  await assert.rejects(call(s.ctx, sync.heartbeat, { key: OWNER, runner: { ...beat, taskWorkspace: true, taskBadges: [{ color: 'green', count: 1, view: 'G' }] } }));
+});
+
 // docs/protocol/task-workspace.md, "Closing on the done card".
 test('"Agent finished" rides the heartbeat to phone:runners, only while Tasks is on, and goes when the list empties', async () => {
   const s = await setup();

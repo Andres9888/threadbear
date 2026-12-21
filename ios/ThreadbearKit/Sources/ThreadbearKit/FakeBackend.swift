@@ -122,6 +122,11 @@ public final class FakeBackend: Backend, @unchecked Sendable {
             let pressing = taskList.filter { TaskFilters.isPressing($0, today: today) }
             let late = pressing.contains { TaskDates.findDueDay($0.due).map { $0 < today } ?? false }
             runnerList[0].taskBadge = pressing.isEmpty ? nil : PhoneTaskBadge(count: pressing.count, tone: late ? "red" : "amber")
+            // And the views' pills (API 164), as from an Overdue view in
+            // red and a Pressing one in amber.
+            let overdue = pressing.filter { TaskDates.findDueDay($0.due).map { $0 < today } ?? false }
+            runnerList[0].taskBadges = [PhoneTaskBadgeCount(color: "red", count: overdue.count, view: "Overdue"),
+                                        PhoneTaskBadgeCount(color: "amber", count: pressing.count, view: "Pressing")].filter { $0.count > 0 }
             // One an agent says it finished, for the Tasks page's "Agent finished".
             runnerList[0].agentFinished = [PhoneAgentFinished(taskId: "t_work9", threadId: "th_presents")]
         }

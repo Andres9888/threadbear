@@ -11,7 +11,8 @@ import { FakeClock } from '../../src/clock.ts';
 import { nullLogger } from '../../src/log.ts';
 import type { Notification } from '../../src/runner.ts';
 import { fillTask, tagExamples, weekendDue } from '../../src/task-autofill.ts';
-import { taskBadge, dueDay } from '../../src/task-badge.ts';
+import { taskBadge, taskBadges, dueDay, statusOf, threadLive, type ThreadLive } from '../../src/task-badge.ts';
+import { matchesView, readMatchView, type ShownStatus, type ViewClock } from '../../src/task-view-match.ts';
 import { buildViewSystem, listViewLists, parseView, readCurrentView, readViewAnswer, viewContext, type ViewParseDeps } from '../../src/task-views.ts';
 
 // docs/protocol/projects.md, "Tasks".
@@ -1873,6 +1874,104 @@ test('the Tasks badge counts overdue, due-today and urgent open tasks once each,
   // A time is the local day it falls on.
   const at = new Date(2026, 11, 24, 23, 30);
   assert.equal(dueDay(at.toISOString()), '2026-12-24');
+});
+
+// docs/protocol/task-workspace.md, "The Tasks badge": a pill per view holding a colour.
+test('the Tasks badges count the open tasks each badge view matches, a task in two in both', () => {
+  let n = 0;
+  const t = (extra: Partial<ProjectTask>) => ({ id: 't' + ++n, number: n, projectId: 'p1', type: 'task', title: 'A task', state: 'todo', threadIds: [], order: n, by: 'you', rev: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z', ...extra }) as ProjectTask;
+  const noon = new Date(2026, 11, 18, 12).getTime();
+  const today = '2026-12-18';
+  const live = new Map<string, ThreadLive>([['th_card', 'needsYou'], ['th_run', 'running']]);
+  const views = [
+    { id: 'v_needs1', name: 'Needs you', badge: 'blue', filter: { all: [{ field: 'status', op: 'is', values: ['needsYou'] }] } },
+    { id: 'v_press1', name: 'Pressing', badge: 'amber', filter: { all: [{ any: [{ field: 'due', op: 'is', values: ['overdue', 'today'] }, { field: 'priority', op: 'is', values: ['urgent'] }] }] } },
+    { id: 'v_late01', name: 'Overdue', badge: 'red', filter: { all: [{ field: 'due', op: 'is', values: ['overdue'] }] } },
+    { id: 'v_plain1', name: 'Up next', filter: { all: [{ field: 'list', op: 'is', values: ['Up next'] }] } },
+  ];
+  const tasks = [
+    t({ due: '2026-12-10' }), // overdue: red and amber
+    t({ due: today, threadIds: ['th_card'] }), // due today, its thread on a card: amber and blue
+    t({ priority: 'urgent', state: 'done' }), // closed: never counts
+    t({ due: '2026-12-01', state: 'dropped' }), // closed, even overdue
+    t({ type: 'question' }), // a question needs the user: blue
+    t({ owner: { kind: 'you' }, threadIds: ['th_run'] }), // on him but running: doing, not counted
+  ];
+  const got = taskBadges(views, tasks, (id) => live.get(id), noon);
+  assert.deepEqual(got, [
+    { color: 'red', count: 1, view: 'Overdue' },
+    { color: 'amber', count: 2, view: 'Pressing' },
+    { color: 'blue', count: 2, view: 'Needs you' },
+  ]);
+  // Only the colours with a count, still in red, amber, blue order.
+  assert.deepEqual(taskBadges(views, tasks.slice(4), (id) => live.get(id), noon), [{ color: 'blue', count: 1, view: 'Needs you' }]);
+  // A view whose filter it can't read all of: the unknown clause is ignored,
+  // in a group it never holds, and a group of only unknown ones is ignored.
+  const odd = [
+    { id: 'v_odd001', name: 'Odd', badge: 'red', filter: { all: [{ field: 'estimate', op: 'is', values: ['small'] }, { field: 'priority', op: 'is', values: ['urgent', 'someday'] }] } },
+    { id: 'v_odd002', name: 'Grouped', badge: 'amber', filter: { all: [{ any: [{ field: 'estimate', op: 'is', values: ['s'] }, { field: 'due', op: 'is', values: ['overdue'] }] }, { any: [{ field: 'mood', op: 'is', values: ['x'] }] }], mode: 'new' } },
+    { id: 'v_odd003', name: 'Green', badge: 'green', filter: { all: [] } },
+  ];
+  assert.deepEqual(taskBadges(odd, [t({ priority: 'urgent' }), t({ due: '2026-12-02' }), t({})], () => undefined, noon), [
+    { color: 'red', count: 1, view: 'Odd' },
+    { color: 'amber', count: 1, view: 'Grouped' },
+  ]);
+  // A second view with a colour already held is ignored; a long name is cut to 40.
+  const long = 'L'.repeat(50);
+  assert.deepEqual(
+    taskBadges([{ id: 'v_all001', name: long, badge: 'red', filter: { all: [] } }, { id: 'v_all002', name: 'Second', badge: 'red', filter: { all: [] } }], [t({}), t({})], () => undefined, noon),
+    [{ color: 'red', count: 2, view: 'L'.repeat(40) }],
+  );
+  // Badge views that count nothing: [] (the apps show no pill, not the old count).
+  assert.deepEqual(taskBadges(views, [t({ state: 'done', due: '2026-12-01' })], () => undefined, noon), []);
+  // No view holds a colour: no pills, so [] too.
+  assert.deepEqual(taskBadges([views[3]], tasks, (id) => live.get(id), noon), []);
+  assert.deepEqual(taskBadges([], tasks, (id) => live.get(id), noon), []);
+  // No views heard, or a list not yet moved onto badges (the retired
+  // Pressing still in it, no colour anywhere): left off, for the old badge.
+  assert.equal(taskBadges(undefined, tasks, () => undefined, noon), undefined);
+  const before = [{ id: 'v_press1', name: 'Pressing', builtin: 'pressing', filter: { all: [] } }, views[3]];
+  assert.equal(taskBadges(before, tasks, () => undefined, noon), undefined);
+  // Once a view holds a colour, a leftover Pressing counts as its old rule.
+  assert.deepEqual(taskBadges([{ ...before[0], badge: 'amber' }], tasks, () => undefined, noon), [{ color: 'amber', count: 2, view: 'Pressing' }]);
+  assert.deepEqual(taskBadge(tasks, today), { count: 2, tone: 'red' }, 'the old badge goes on as it was');
+});
+
+test("a task's status is raised by its threads, as the Mac's list shows it", () => {
+  const t = (extra: Partial<ProjectTask>) => ({ id: 't1', type: 'task', state: 'todo', threadIds: ['th1'], ...extra }) as ProjectTask;
+  const with_ = (live: ThreadLive | undefined) => () => live;
+  assert.equal(statusOf(t({}), with_('needsYou')), 'needsYou');
+  assert.equal(statusOf(t({}), with_('running')), 'doing');
+  assert.equal(statusOf(t({ state: 'waiting' }), with_('idle')), 'waiting');
+  assert.equal(statusOf(t({}), with_(undefined)), 'todo');
+  assert.equal(statusOf(t({ owner: { kind: 'you' } }), with_('idle')), 'needsYou');
+  assert.equal(statusOf(t({ type: 'question' }), with_('running')), 'doing');
+  assert.equal(statusOf(t({ state: 'done' }), with_('needsYou')), 'done');
+  assert.deepEqual(
+    (['card', 'review', 'needsYou', 'working', 'job', 'landing', 'done', 'hibernating', 'archived', undefined] as const).map(threadLive),
+    ['needsYou', 'needsYou', 'needsYou', 'running', 'running', 'running', 'idle', 'idle', 'idle', undefined],
+  );
+});
+
+// The website's and the Mac's saved view cases, through the runner's copy of
+// the matcher (task-view-match.ts), which the badges count with.
+test('the shared saved view cases', () => {
+  type Case = { name: string; view: unknown; task?: ProjectTask; status?: ShownStatus; now?: string; expect: unknown };
+  const file = path.join(import.meta.dirname, '../../..', 'shared/cases/task-views.json');
+  const { cases } = JSON.parse(fs.readFileSync(file, 'utf8')) as { cases: Case[] };
+  const clockAt = (now: string): ViewClock => {
+    const m = /([+-])(\d{2}):(\d{2})$/.exec(now);
+    return { nowMs: Date.parse(now), offsetMinutes: m ? (m[1] === '-' ? -1 : 1) * (Number(m[2]) * 60 + Number(m[3])) : 0 };
+  };
+  let ran = 0;
+  for (const c of cases) {
+    if (!c.task) continue;
+    const view = readMatchView(c.view);
+    assert.ok(view, `${c.name}: the view reads`);
+    assert.equal(matchesView(view, c.task, c.status!, clockAt(c.now!)), c.expect, c.name);
+    ran++;
+  }
+  assert.ok(ran >= 200);
 });
 
 // docs/protocol/task-workspace.md, "Saved views (desktop)": tasks.parseView.

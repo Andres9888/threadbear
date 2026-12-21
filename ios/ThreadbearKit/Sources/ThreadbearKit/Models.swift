@@ -1053,6 +1053,35 @@ public struct PhoneTaskBadge: Codable, Sendable, Hashable {
     }
 }
 
+/// One Tasks badge pill (backend API 164, runner/src/task-badge.ts
+/// taskBadges): the open tasks the saved view holding `color` matches, and
+/// that view's name (docs/protocol/task-workspace.md, "The Tasks badge").
+public struct PhoneTaskBadgeCount: Codable, Sendable, Hashable {
+    public var color: String
+    public var count: Int
+    public var view: String
+    public init(color: String, count: Int, view: String) {
+        self.color = color
+        self.count = count
+        self.view = view
+    }
+
+    /// The colours the pills stack in, top first.
+    public static let order = ["red", "amber", "blue"]
+
+    /// The pills a runner's `taskBadges` draws: each colour once, with a
+    /// count, red, amber then blue. A colour this version doesn't know is
+    /// left out.
+    public static func pills(_ badges: [PhoneTaskBadgeCount]) -> [PhoneTaskBadgeCount] {
+        order.compactMap { color in badges.first { $0.color == color }.flatMap { $0.count > 0 ? $0 : nil } }
+    }
+
+    /// What VoiceOver reads for the pills: each count and its view.
+    public static func spoken(_ pills: [PhoneTaskBadgeCount]) -> String {
+        pills.map { "\($0.count) in \($0.view)" }.joined(separator: ", ")
+    }
+}
+
 public struct PhoneRunner: Codable, Sendable, Hashable, Identifiable {
     public var id: String { runnerId }
     public var runnerId: String
@@ -1075,6 +1104,10 @@ public struct PhoneRunner: Codable, Sendable, Hashable, Identifiable {
     /// Open tasks overdue, due today or urgent (backend API 148,
     /// runner/src/task-badge.ts), for the Tasks button. Nil when none is.
     public var taskBadge: PhoneTaskBadge?
+    /// The saved views' badges (backend API 164): a pill per view holding a
+    /// colour. Empty when none counts anything; nil from a runner before,
+    /// which shows `taskBadge` instead.
+    public var taskBadges: [PhoneTaskBadgeCount]?
     /// The open tasks an agent says it finished (backend API 161), for the
     /// Tasks page's "Agent finished". Nil when none is.
     public var agentFinished: [PhoneAgentFinished]?

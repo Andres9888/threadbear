@@ -61,18 +61,38 @@ Feature: Tasks across projects
     And I scroll down in Tasks to "Open task Compare SQLite and plain files"
     Then the thread has 1 task control named "Open task Compare SQLite and plain files"
 
+  # The badges come from saved views (task #169): the starters give
+  # Pressing the amber one and Needs you the blue, each counting the open
+  # tasks its view shows; a colour moves to the view it's given.
   @projects.tasks @task-workspace
-  Scenario: The Tasks button counts what's pressing, and its right-click chooses what counts
-    Then the activity bar's "Tasks" button counts 2
-    And the activity bar's "Tasks" button's count is red
+  Scenario: The Tasks button's badges count views, and either right-click picks which
+    Then the activity bar's "Tasks" button's amber badge counts 2
+    And the activity bar's "Tasks" button's blue badge counts 2
+    And the activity bar's "Tasks" button has no red badge
     When I right-click "Tasks" in the activity bar
-    And I press the control "Stop counting overdue tasks"
-    Then the activity bar's "Tasks" button counts 1
-    And the activity bar's "Tasks" button's count is amber
-    When I press the control "Show the tasks the badge counts"
-    Then the sidebar shows the "tasks" view
-    And the thread has 1 task control named "Open task Compare SQLite and plain files"
-    And the thread has 0 task controls named "Open task Relay keys"
+    And I choose "Red > Needs you" in the menu
+    Then the activity bar's "Tasks" button's red badge counts 2
+    And the activity bar's "Tasks" button has no blue badge
+    When I click "Tasks" in the activity bar
+    And I right-click the view "Pressing" in Tasks and choose "Tasks badge > None"
+    Then the activity bar's "Tasks" button has no amber badge
+    When I right-click the view "Up next" in Tasks and choose "Tasks badge > Blue"
+    Then the activity bar's "Tasks" button's red badge counts 2
+
+  # Deleting the view a badge counts would take the badge with it.
+  @projects.tasks @task-workspace
+  Scenario: Deleting a view that holds a badge asks first
+    When I click "Tasks" in the activity bar
+    And I right-click the view "Needs you" in Tasks and choose "Delete"
+    Then a dialog offers "Delete | Cancel"
+    When I press "Cancel" in the dialog
+    Then the thread has 1 task control named "Show Needs you in Tasks"
+    And the activity bar's "Tasks" button's blue badge counts 2
+    When I right-click the view "Needs you" in Tasks and choose "Delete"
+    And I press "Delete" in the dialog
+    Then the thread has 0 task controls named "Show Needs you in Tasks"
+    And the activity bar's "Tasks" button has no blue badge
+    And the activity bar's "Tasks" button's amber badge counts 2
 
   @projects.tasks @task-workspace
   Scenario: Sort, group and widen the list of tasks from the buttons above it
@@ -370,9 +390,9 @@ Feature: Tasks across projects
     Then the thread has 1 task control named "Group tasks"
 
   # The top of the page: the bear for All tasks; a compact one for the rest,
-  # with chips only on a view of the user's.
+  # with chips on every view (Pressing is an ordinary one).
   @projects.tasks @task-workspace
-  Scenario: All tasks shows the bear, a view its chips, Pressing and a project neither
+  Scenario: All tasks shows the bear, a view its chips, a project neither
     When I click "Tasks" in the activity bar
     Then the thread has 1 task control named "The green bear ticking a checklist on a clipboard with a big pencil"
     And the thread has 0 task controls named "Add a condition"
@@ -381,14 +401,12 @@ Feature: Tasks across projects
     And the thread has 1 task control named "Add a condition"
     And the thread has 1 task control named "Say what to change"
     When I press the control "Show Pressing in Tasks"
-    Then the thread has 1 task control named "Choose what the badge counts"
-    And the thread has 0 task controls named "Add a condition"
-    And the thread has 0 task controls named "Say what to change"
-    And the thread has 0 task controls named "Rename this view"
+    Then the thread has 1 task control named "Add a condition"
+    And the thread has 1 task control named "Say what to change"
+    And the thread has 1 task control named "Rename this view"
     When I press the control "Show Threadbear in Tasks"
     Then the thread has 0 task controls named "The green bear ticking a checklist on a clipboard with a big pencil"
     And the thread has 0 task controls named "Add a condition"
-    And the thread has 0 task controls named "Choose what the badge counts"
     And the thread has 1 task control named "Sort tasks"
 
   @projects.tasks @task-workspace

@@ -1724,8 +1724,7 @@ view to rename, edit, duplicate or delete it, and drag views up or down to
 reorder them. While a view is open, the sort, grouping and layout you pick
 are its own. You start with **Needs you**, **Pressing**, **Up next**,
 **Backlog**, **No project** and one view for each tag; change or delete them
-as you like. **Pressing** shows what the Tasks button's number counts, with
-a link to choose what that is. With Threadbear
+as you like. **Pressing** shows tasks overdue, due today or urgent. With Threadbear
 connected to Convex your views are kept there too, so your other Macs show
 the same list. Changes you make on your main Mac reach the others; one made
 on another Mac stays there until the next change comes. A view that asks
@@ -1737,14 +1736,20 @@ due date sit to the right of the title or below it in a narrow pane.
 Hover over the tags or project to see the full list. Open a task to read
 its description.
 
-On desktop, the number on the **Tasks** button counts open tasks that are
-overdue, due today or urgent. It's red when any are overdue, amber
-otherwise, and its tooltip gives the split. Right-click the button to choose what
-counts: overdue, due today, urgent, needs you or all open. Click a rule's
-coloured dot to make it grey, amber or red. **Show the tasks the badge counts**
-opens them in Tasks, in your **Pressing** view. The blue dot
-still means a task is ready for you; beside a number it moves to the
-button's lower corner as a star. The choice is kept on that computer.
+On desktop, the **Tasks** button shows up to three numbers, stacked down
+its corner: a red, an amber and a blue one, each counting the open tasks in
+one of your views. You start with **Pressing** in amber and **Needs you** in
+blue. To change which view a colour counts, right-click the view in the
+Tasks list and choose **Tasks badge**, then a colour or **None**, or
+right-click the **Tasks** button and pick a view under each colour. A view
+holding a colour shows its count in that colour in the list. Each colour is
+held by one view at a time, so giving it to another view moves it, and a
+task in two of them counts in both. Deleting a view that holds a colour
+asks first, as that number goes with it. The button's tooltip says what
+each number counts. The blue dot still means a task is ready for you;
+beside the numbers it moves to the button's lower left corner as a star.
+If you'd picked what the old single number counted, your **Pressing** view
+now shows the same tasks, in amber.
 
 On desktop, **Sort**, **Group** and **Show** above the list
 change it, and the app remembers what you pick: sort by newest or

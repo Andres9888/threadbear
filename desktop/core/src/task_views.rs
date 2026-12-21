@@ -7,9 +7,12 @@
 //! A clause this version can't read is kept as it came, so saving the list
 //! loses nothing, and is ignored when matching (in an "or" group it never
 //! holds). A value it doesn't know matches nothing.
+//!
+//! Up to three views give the Tasks button its badges (`badge`: red, amber,
+//! blue), each counting the open tasks it shows (`count_badges`).
 
 use crate::project_tasks::{Owner, ProjectTask, Status};
-use crate::task_badge::{due_day, Rules};
+use crate::task_badge::{due_day, Rule, Rules};
 use crate::task_calendar::TaskLayout;
 use crate::task_view::{added_ms, changed_ms, Show, TaskGroup, TaskSort};
 use chrono::{Datelike, Duration, FixedOffset, NaiveDate, TimeZone};
@@ -25,8 +28,45 @@ pub const VALUES_MAX: usize = 20;
 pub const NAME_CHARS_MAX: usize = 40;
 pub const VALUE_CHARS_MAX: usize = 200;
 pub const PROMPT_CHARS_MAX: usize = 500;
-/// `builtin` for the view that matches what the Tasks badge counts.
+/// `builtin` for the view that matched what the old Tasks badge counted,
+/// retired: a list that still has one is moved on (`migrate_pressing`).
 pub const PRESSING: &str = "pressing";
+
+/// A Tasks badge's colour, which one view at a time holds. Their order is
+/// the rail's, top to bottom.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BadgeColor {
+    Red,
+    Amber,
+    Blue,
+}
+
+impl BadgeColor {
+    pub const ALL: [Self; 3] = [Self::Red, Self::Amber, Self::Blue];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Red => "Red",
+            Self::Amber => "Amber",
+            Self::Blue => "Blue",
+        }
+    }
+
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::Red => "red",
+            Self::Amber => "amber",
+            Self::Blue => "blue",
+        }
+    }
+
+    fn read(value: &Value) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|c| value.as_str() == Some(c.wire()))
+    }
+}
 
 /// One view in the left bar.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -36,8 +76,10 @@ pub struct TaskView {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
-    /// `"pressing"`: matches what the badge counts, and `filter` is unused.
-    /// Any other value matches nothing.
+    /// Retired. `"pressing"` (a list from before badges came from views)
+    /// matches what the old badge counted by default until it's moved on
+    /// (`migrate_pressing`), and `filter` is unused. Any other value
+    /// matches nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub builtin: Option<String>,
     #[serde(default)]
@@ -54,7 +96,8 @@ pub struct TaskView {
         deserialize_with = "lenient"
     )]
     pub group: Option<TaskGroup>,
-    /// Fields a newer version wrote, kept as they are.
+    /// Fields a newer version wrote, kept as they are. `layout` and `badge`
+    /// live here too, so a value this version doesn't know survives a save.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -651,27 +694,45 @@ impl ViewFilter {
 }
 
 impl TaskView {
-    pub fn is_pressing(&self) -> bool {
+    /// The retired built-in Pressing view, before it's moved on.
+    pub fn is_old_pressing(&self) -> bool {
         self.builtin.as_deref() == Some(PRESSING)
     }
 
-    /// Whether a task shows in it. `pressing` is the badge's rules, for the
-    /// built-in Pressing view.
-    pub fn matches(
-        &self,
-        task: &ProjectTask,
-        status: Status,
-        clock: &Clock,
-        pressing: &Rules,
-    ) -> bool {
-        match self.builtin.as_deref() {
-            Some(PRESSING) => pressing.matches(task, status, clock.today()),
-            Some(_) => false,
-            None => self
-                .filter
+    /// Whether a task shows in it. The old built-in Pressing shows what the
+    /// old badge counted by default, open tasks only.
+    pub fn matches(&self, task: &ProjectTask, status: Status, clock: &Clock) -> bool {
+        let holds = |filter: &ViewFilter| {
+            filter
                 .all
                 .iter()
-                .all(|c| c.find_holds(task, status, clock).unwrap_or(true)),
+                .all(|c| c.find_holds(task, status, clock).unwrap_or(true))
+        };
+        match self.builtin.as_deref() {
+            Some(PRESSING) => !task.state.closed() && holds(&filter_from_rules(&Rules::default())),
+            Some(_) => false,
+            None => holds(&self.filter),
+        }
+    }
+
+    /// The Tasks badge colour it holds, when this version knows it. An
+    /// unknown one stays in `extra` as written and reads as none.
+    pub fn badge(&self) -> Option<BadgeColor> {
+        self.extra.get("badge").and_then(BadgeColor::read)
+    }
+
+    /// Gives it a colour, or takes its colour away. Only one view holds
+    /// each: `give_badge` takes it off the others, and a copy is made with
+    /// none.
+    pub fn set_badge(&mut self, color: Option<BadgeColor>) {
+        match color {
+            Some(c) => {
+                self.extra
+                    .insert("badge".to_owned(), Value::String(c.wire().to_owned()));
+            }
+            None => {
+                self.extra.remove("badge");
+            }
         }
     }
 
@@ -775,12 +836,12 @@ impl TaskView {
     /// Its icon in the left bar: the starters keep the ones they had as
     /// fixed filters, the rest take their first clause's field's.
     pub fn symbol(&self) -> &'static str {
-        if self.is_pressing() {
+        if self.is_old_pressing() {
             return "flame";
         }
         if let Some((_, icon)) = starters_with_icons()
             .into_iter()
-            .find(|(s, _)| s.builtin.is_none() && s.filter.all == self.filter.all)
+            .find(|(s, _)| s.filter.all == self.filter.all)
         {
             return icon;
         }
@@ -870,19 +931,20 @@ fn is(field: Field, value: &str) -> Condition {
     Condition::new(field, Op::Is, vec![value.to_owned()])
 }
 
-/// The five fixed starters and the icons the fixed filters had.
+/// The five fixed starters and the icons the fixed filters had. Needs you
+/// holds the blue badge and Pressing (due or overdue, or urgent) the amber.
 fn starters_with_icons() -> Vec<(TaskView, &'static str)> {
+    let mut needs_you = starter(
+        "v_needsyou",
+        "Needs you",
+        vec![is(Field::Status, "needsYou")],
+    );
+    needs_you.set_badge(Some(BadgeColor::Blue));
     let mut pressing = starter("v_pressing", "Pressing", vec![]);
-    pressing.builtin = Some(PRESSING.to_owned());
+    pressing.filter = filter_from_rules(&Rules::default());
+    pressing.set_badge(Some(BadgeColor::Amber));
     vec![
-        (
-            starter(
-                "v_needsyou",
-                "Needs you",
-                vec![is(Field::Status, "needsYou")],
-            ),
-            "questionmark.circle",
-        ),
+        (needs_you, "questionmark.circle"),
         (pressing, "flame"),
         (
             starter(
@@ -970,6 +1032,164 @@ pub fn list_open_tags(tasks: &[&ProjectTask]) -> Vec<String> {
         .filter(|t| !t.state.closed())
         .flat_map(|t| t.tags.iter().cloned())
         .collect()
+}
+
+/// The old badge's rules as a view's filter, for moving the old built-in
+/// Pressing on: the due rules join into one `due` clause, needs you and all
+/// open into one `status` clause, and more than one field makes an "or"
+/// group. No rules is an empty filter.
+pub fn filter_from_rules(rules: &Rules) -> ViewFilter {
+    let words = |pairs: &[(Rule, &str)]| -> Vec<String> {
+        pairs
+            .iter()
+            .filter(|(r, _)| rules.on(*r))
+            .map(|(_, w)| (*w).to_owned())
+            .collect()
+    };
+    let due = words(&[(Rule::Overdue, "overdue"), (Rule::DueToday, "today")]);
+    let priority = words(&[(Rule::Urgent, "urgent")]);
+    let status: Vec<String> = if rules.on(Rule::Open) {
+        ["todo", "doing", "needsYou", "waiting"]
+            .map(str::to_owned)
+            .to_vec()
+    } else {
+        words(&[(Rule::NeedsYou, "needsYou")])
+    };
+    let mut clauses: Vec<Clause> = [
+        (Field::Due, due),
+        (Field::Priority, priority),
+        (Field::Status, status),
+    ]
+    .into_iter()
+    .filter(|(_, values)| !values.is_empty())
+    .map(|(field, values)| Clause::Known(Condition::new(field, Op::Is, values)))
+    .collect();
+    let all = match clauses.len() {
+        0 => vec![],
+        1 => clauses,
+        _ => vec![Clause::Group(OrGroup {
+            any: std::mem::take(&mut clauses),
+            extra: Map::new(),
+        })],
+    };
+    ViewFilter {
+        all,
+        extra: Map::new(),
+    }
+}
+
+/// A list with the retired built-in Pressing in it, moved on: that view
+/// (same id, name, sort, group and layout) becomes an ordinary one showing
+/// what this Mac's badge `rules` counted, holding the amber badge. None
+/// when there's nothing to move, or when a view already has a `badge` (the
+/// list another device has already moved on).
+pub fn migrate_pressing(list: &[TaskView], rules: &Rules) -> Option<Vec<TaskView>> {
+    if !list.iter().any(TaskView::is_old_pressing)
+        || list.iter().any(|v| v.extra.contains_key("badge"))
+    {
+        return None;
+    }
+    let mut out = list.to_vec();
+    let mut amber = Some(BadgeColor::Amber);
+    for v in out.iter_mut().filter(|v| v.is_old_pressing()) {
+        v.builtin = None;
+        v.filter = filter_from_rules(rules);
+        v.set_badge(amber.take());
+    }
+    Some(out)
+}
+
+/// The view holding each badge colour, in the rail's order: the first
+/// with it, should a list somehow have two.
+pub fn badge_views(list: &[TaskView]) -> Vec<(BadgeColor, &TaskView)> {
+    BadgeColor::ALL
+        .into_iter()
+        .filter_map(|c| list.iter().find(|v| v.badge() == Some(c)).map(|v| (c, v)))
+        .collect()
+}
+
+/// The colour a view's count is drawn in: the badge it holds.
+pub fn find_view_badge(list: &[TaskView], id: &str) -> Option<BadgeColor> {
+    badge_views(list)
+        .into_iter()
+        .find(|(_, v)| v.id == id)
+        .map(|(c, _)| c)
+}
+
+/// Gives the view `id` a badge colour, taking it off whichever view had
+/// it, or (None) takes its colour away.
+pub fn give_badge(list: &mut [TaskView], id: &str, color: Option<BadgeColor>) {
+    if let Some(c) = color {
+        for v in list
+            .iter_mut()
+            .filter(|v| v.id != id && v.badge() == Some(c))
+        {
+            v.set_badge(None);
+        }
+    }
+    if let Some(v) = list.iter_mut().find(|v| v.id == id) {
+        v.set_badge(color);
+    }
+}
+
+/// The colour taken off whichever view holds it: that badge goes.
+pub fn take_badge(list: &mut [TaskView], color: BadgeColor) {
+    for v in list.iter_mut().filter(|v| v.badge() == Some(color)) {
+        v.set_badge(None);
+    }
+}
+
+/// One badge on the Tasks button: its colour, the view it counts, and how
+/// many open tasks that view shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BadgeCount {
+    pub color: BadgeColor,
+    pub view_id: String,
+    pub view_name: String,
+    pub count: usize,
+}
+
+/// Each badge's count, in the rail's order, for every colour a view holds
+/// (0 included). Only open tasks count, whatever the view asks for, and a
+/// task two badge views show counts in both, so each agrees with its
+/// view's count in the left bar.
+pub fn count_badges<'a>(
+    list: &[TaskView],
+    tasks: impl IntoIterator<Item = (&'a ProjectTask, Status)>,
+    clock: &Clock,
+) -> Vec<BadgeCount> {
+    let held = badge_views(list);
+    let mut counts = vec![0; held.len()];
+    for (task, status) in tasks {
+        if task.state.closed() {
+            continue;
+        }
+        for ((_, view), n) in held.iter().zip(counts.iter_mut()) {
+            if view.matches(task, status, clock) {
+                *n += 1;
+            }
+        }
+    }
+    held.into_iter()
+        .zip(counts)
+        .map(|((color, view), count)| BadgeCount {
+            color,
+            view_id: view.id.clone(),
+            view_name: view.name.clone(),
+            count,
+        })
+        .collect()
+}
+
+/// The Tasks button's tip: "2 in Overdue, 5 in Needs you", the badges with
+/// anything to count. None when none has.
+pub fn badges_tip(counts: &[BadgeCount]) -> Option<String> {
+    let parts: Vec<String> = counts
+        .iter()
+        .filter(|b| b.count > 0)
+        .map(|b| format!("{} in {}", b.count, b.view_name))
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(", "))
 }
 
 /// `tasks.parseView`'s answer.
@@ -1095,7 +1315,6 @@ pub fn merge_views(base: &[TaskView], local: &[TaskView], server: &[TaskView]) -
 mod tests {
     use super::*;
     use crate::project_tasks::decode_list;
-    use crate::task_badge::Rule;
     use serde_json::json;
 
     fn day(s: &str) -> NaiveDate {
@@ -1131,7 +1350,7 @@ mod tests {
     }
 
     fn hit(clauses: Value, t: &ProjectTask, status: Status, clock: &Clock) -> bool {
-        view(clauses).matches(t, status, clock, &Rules::default())
+        view(clauses).matches(t, status, clock)
     }
 
     fn one(field: &str, op: &str, values: &[&str]) -> Value {
@@ -1473,13 +1692,8 @@ mod tests {
         assert_eq!(written["filter"], text["filter"]);
         assert_eq!(written["color"], "red");
         let c = clock_on("2026-12-16");
-        assert!(read.matches(
-            &task(json!({ "priority": "high" })),
-            Status::Todo,
-            &c,
-            &Rules::default()
-        ));
-        assert!(!read.matches(&task(json!({})), Status::Todo, &c, &Rules::default()));
+        assert!(read.matches(&task(json!({ "priority": "high" })), Status::Todo, &c));
+        assert!(!read.matches(&task(json!({})), Status::Todo, &c));
     }
 
     #[test]
@@ -1562,7 +1776,7 @@ mod tests {
         let empty = view(json!([{ "any": [] }]));
         assert!(empty.filter.is_empty());
         let c = clock_on("2026-12-16");
-        assert!(empty.matches(&task(json!({})), Status::Todo, &c, &Rules::default()));
+        assert!(empty.matches(&task(json!({})), Status::Todo, &c));
     }
 
     #[test]
@@ -1766,7 +1980,7 @@ mod tests {
                 "weekend"
             ]
         );
-        for v in views.iter().filter(|v| !v.is_pressing()) {
+        for v in views.iter().filter(|v| v.name != "Pressing") {
             for t in &tasks {
                 for status in [
                     Status::NeedsYou,
@@ -1777,7 +1991,7 @@ mod tests {
                     Status::Dropped,
                 ] {
                     assert_eq!(
-                        v.matches(t, status, &c, &Rules::default()),
+                        v.matches(t, status, &c),
                         old_filter(&v.name, t, status),
                         "{} on {:?} {status:?}",
                         v.name,
@@ -1842,7 +2056,6 @@ mod tests {
             "/../../shared/cases/task-views.json"
         );
         let file: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-        let rules = Rules::default();
         let mut wrong: Vec<String> = Vec::new();
         let mut ran = 0;
         for case in file["cases"].as_array().unwrap() {
@@ -1883,7 +2096,7 @@ mod tests {
                 now_ms: now.timestamp_millis(),
                 zone: *now.offset(),
             };
-            let got = view.matches(&task, status, &clock, &rules);
+            let got = view.matches(&task, status, &clock);
             if Some(got) != case["expect"].as_bool() {
                 wrong.push(format!("{name}: got {got}"));
             }
@@ -1897,19 +2110,208 @@ mod tests {
     }
 
     #[test]
-    fn pressing_follows_the_badge_rules() {
-        let views = starter_views([]);
-        let pressing = views.iter().find(|v| v.is_pressing()).unwrap();
+    fn the_old_pressing_shows_the_old_default_until_moved_on() {
+        let mut old = starter("v_pressing", "Pressing", vec![]);
+        old.builtin = Some(PRESSING.into());
         let c = Clock::local(1_800_000_000_000);
         let urgent = task(json!({ "priority": "urgent" }));
-        let rules = Rules::default();
-        assert!(pressing.matches(&urgent, Status::Todo, &c, &rules));
-        let mut none = rules.clone();
-        none.toggle(Rule::Urgent);
-        assert!(!pressing.matches(&urgent, Status::Todo, &c, &none));
-        let mut odd = pressing.clone();
+        assert!(old.matches(&urgent, Status::Todo, &c));
+        let done = task(json!({ "priority": "urgent", "state": "done" }));
+        assert!(!old.matches(&done, Status::Done, &c));
+        assert!(!old.matches(&task(json!({})), Status::NeedsYou, &c));
+        let mut odd = old;
         odd.builtin = Some("someday".into());
-        assert!(!odd.matches(&urgent, Status::Todo, &c, &rules));
+        assert!(!odd.matches(&urgent, Status::Todo, &c));
+    }
+
+    fn old_list() -> Vec<TaskView> {
+        serde_json::from_value(json!([
+            { "id": "v_needsyou", "name": "Needs you", "filter": { "all": [
+                { "field": "status", "op": "is", "values": ["needsYou"] }] } },
+            { "id": "v_pressing", "name": "Hot", "builtin": "pressing", "filter": { "all": [] },
+              "sort": "due", "group": "project", "layout": "columns" },
+            { "id": "v_upnext", "name": "Up next", "filter": { "all": [] } },
+        ]))
+        .unwrap()
+    }
+
+    fn rules(on: &[Rule]) -> Rules {
+        Rules(on.iter().map(|r| (*r, r.default_tone())).collect())
+    }
+
+    #[test]
+    fn the_old_pressing_moves_on_in_place_with_the_rules_as_its_filter() {
+        let moved = migrate_pressing(&old_list(), &Rules::default()).unwrap();
+        let v = serde_json::to_value(&moved[1]).unwrap();
+        assert_eq!(
+            v,
+            json!({ "id": "v_pressing", "name": "Hot", "filter": { "all": [{ "any": [
+                { "field": "due", "op": "is", "values": ["overdue", "today"] },
+                { "field": "priority", "op": "is", "values": ["urgent"] },
+            ] }] }, "sort": "due", "group": "project", "layout": "columns", "badge": "amber" })
+        );
+        assert_eq!(moved[0], old_list()[0], "the others stay as they were");
+        assert_eq!(moved.len(), 3);
+        // Moved on: nothing more to do, and it's the starter's filter.
+        assert_eq!(migrate_pressing(&moved, &Rules::default()), None);
+        assert_eq!(moved[1].filter, starter_views([])[1].filter);
+        assert_eq!(moved[1].symbol(), "flame");
+    }
+
+    #[test]
+    fn each_rule_becomes_its_clause_and_one_field_stays_a_clause() {
+        let filter = |on: &[Rule]| serde_json::to_value(filter_from_rules(&rules(on))).unwrap();
+        assert_eq!(filter(&[]), json!({ "all": [] }));
+        assert_eq!(
+            filter(&[Rule::Overdue]),
+            json!({ "all": [{ "field": "due", "op": "is", "values": ["overdue"] }] })
+        );
+        assert_eq!(
+            filter(&[Rule::DueToday, Rule::Overdue]),
+            json!({ "all": [{ "field": "due", "op": "is", "values": ["overdue", "today"] }] })
+        );
+        assert_eq!(
+            filter(&[Rule::NeedsYou]),
+            json!({ "all": [{ "field": "status", "op": "is", "values": ["needsYou"] }] })
+        );
+        assert_eq!(
+            filter(&[Rule::Open, Rule::NeedsYou]),
+            json!({ "all": [{ "field": "status", "op": "is", "values": ["todo", "doing", "needsYou", "waiting"] }] })
+        );
+        assert_eq!(
+            filter(&[Rule::Urgent, Rule::NeedsYou, Rule::DueToday]),
+            json!({ "all": [{ "any": [
+                { "field": "due", "op": "is", "values": ["today"] },
+                { "field": "priority", "op": "is", "values": ["urgent"] },
+                { "field": "status", "op": "is", "values": ["needsYou"] },
+            ] }] })
+        );
+        // No rules: an empty filter, which shows every open task's view.
+        let moved = migrate_pressing(&old_list(), &rules(&[])).unwrap();
+        assert!(moved[1].filter.is_empty());
+        assert_eq!(moved[1].badge(), Some(BadgeColor::Amber));
+    }
+
+    #[test]
+    fn a_list_another_device_moved_on_is_left_alone() {
+        let mut list = old_list();
+        list[0].extra.insert("badge".into(), json!("blue"));
+        assert_eq!(migrate_pressing(&list, &Rules::default()), None);
+        // An unknown colour is still a badge someone set.
+        list[0].extra.insert("badge".into(), json!("green"));
+        assert_eq!(migrate_pressing(&list, &Rules::default()), None);
+        assert_eq!(list[0].badge(), None);
+        assert_eq!(
+            serde_json::to_value(&list[0]).unwrap()["badge"],
+            "green",
+            "kept on save"
+        );
+        // No old Pressing: nothing to move.
+        let starters = starter_views([]);
+        assert_eq!(migrate_pressing(&starters, &Rules::default()), None);
+    }
+
+    #[test]
+    fn the_starters_hold_blue_and_amber() {
+        let views = starter_views(["Design"]);
+        let held: Vec<(BadgeColor, &str)> = badge_views(&views)
+            .into_iter()
+            .map(|(c, v)| (c, v.name.as_str()))
+            .collect();
+        assert_eq!(
+            held,
+            [
+                (BadgeColor::Amber, "Pressing"),
+                (BadgeColor::Blue, "Needs you")
+            ]
+        );
+        assert!(views.iter().all(|v| v.builtin.is_none()));
+        let pressing = serde_json::to_value(&views[1]).unwrap();
+        assert_eq!(
+            pressing,
+            json!({ "id": "v_pressing", "name": "Pressing", "filter": { "all": [{ "any": [
+                { "field": "due", "op": "is", "values": ["overdue", "today"] },
+                { "field": "priority", "op": "is", "values": ["urgent"] },
+            ] }] }, "badge": "amber" })
+        );
+        assert_eq!(serde_json::to_value(&views[0]).unwrap()["badge"], "blue");
+    }
+
+    #[test]
+    fn a_colour_is_held_by_one_view_at_a_time() {
+        let mut views = starter_views([]);
+        // Amber moves from Pressing to Up next.
+        give_badge(&mut views, "v_upnext", Some(BadgeColor::Amber));
+        assert_eq!(find_view_badge(&views, "v_upnext"), Some(BadgeColor::Amber));
+        assert_eq!(find_view_badge(&views, "v_pressing"), None);
+        assert!(!views[1].extra.contains_key("badge"));
+        // A view has one colour: red replaces its amber.
+        give_badge(&mut views, "v_upnext", Some(BadgeColor::Red));
+        assert_eq!(views[2].badge(), Some(BadgeColor::Red));
+        assert_eq!(badge_views(&views).len(), 2);
+        give_badge(&mut views, "v_upnext", None);
+        assert_eq!(views[2].badge(), None);
+        take_badge(&mut views, BadgeColor::Blue);
+        assert!(badge_views(&views).is_empty());
+        // A list that somehow has two: the first holds it.
+        let mut two = starter_views([]);
+        two[3].set_badge(Some(BadgeColor::Blue));
+        assert_eq!(find_view_badge(&two, "v_needsyou"), Some(BadgeColor::Blue));
+        assert_eq!(find_view_badge(&two, "v_backlog"), None);
+    }
+
+    #[test]
+    fn badges_count_open_tasks_and_a_task_in_two_counts_in_both() {
+        let c = clock_on("2026-12-16");
+        let mut views = starter_views([]);
+        give_badge(&mut views, "v_noproject", Some(BadgeColor::Red));
+        let tasks = [
+            // Pressing and needs you.
+            (task(json!({ "priority": "urgent" })), Status::NeedsYou),
+            (task(json!({ "due": "2026-12-15" })), Status::Todo),
+            (task(json!({})), Status::NeedsYou),
+            // Closed: never counted, even by a view that asks for them.
+            (
+                task(json!({ "state": "done", "priority": "urgent" })),
+                Status::NeedsYou,
+            ),
+            (
+                task(json!({ "state": "dropped", "projectIds": [] })),
+                Status::Dropped,
+            ),
+            (task(json!({ "projectIds": ["p"] })), Status::Todo),
+        ];
+        let counts = count_badges(&views, tasks.iter().map(|(t, s)| (t, *s)), &c);
+        let got: Vec<(BadgeColor, &str, usize)> = counts
+            .iter()
+            .map(|b| (b.color, b.view_name.as_str(), b.count))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (BadgeColor::Red, "No project", 0),
+                (BadgeColor::Amber, "Pressing", 2),
+                (BadgeColor::Blue, "Needs you", 2),
+            ]
+        );
+        assert_eq!(
+            badges_tip(&counts).as_deref(),
+            Some("2 in Pressing, 2 in Needs you")
+        );
+        let mut all_done = views.clone();
+        give_badge(&mut all_done, "v_needsyou", None);
+        let none = count_badges(&all_done, std::iter::empty(), &c);
+        assert_eq!(badges_tip(&none), None);
+        assert_eq!(none.len(), 2);
+        // A view asking for done tasks still counts only open ones.
+        let mut done_view = view(one("status", "is", &["done", "needsYou"]));
+        done_view.set_badge(Some(BadgeColor::Red));
+        let counts = count_badges(
+            std::slice::from_ref(&done_view),
+            tasks.iter().map(|(t, s)| (t, *s)),
+            &c,
+        );
+        assert_eq!(counts[0].count, 2);
     }
 
     #[test]

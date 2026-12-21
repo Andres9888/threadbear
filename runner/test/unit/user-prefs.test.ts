@@ -10,7 +10,8 @@ import path from 'node:path';
 import { call, load, memoryBackend, outcome } from '../helpers/convex-memory.ts';
 import { makeHarness, tick, tmpDir } from '../helpers/fakes.ts';
 import { nullLogger } from '../../src/log.ts';
-import { BACKEND_API_VERSION, ConvexSync, PARSE_VIEW_API_VERSION, PARSE_VIEW_STALE_MS, POOL_FOLDER_KEPT_API_VERSION, TASK_VIEWS_API_VERSION, USER_PREFS_API_VERSION, validateUserPrefsPatch } from '../../src/sync.ts';
+import type { TaskBadgeCount } from '../../src/task-badge.ts';
+import { BACKEND_API_VERSION, ConvexSync, PARSE_VIEW_API_VERSION, PARSE_VIEW_STALE_MS, POOL_FOLDER_KEPT_API_VERSION, TASK_BADGES_API_VERSION, TASK_VIEWS_API_VERSION, USER_PREFS_API_VERSION, validateUserPrefsPatch } from '../../src/sync.ts';
 import { RpcError, ErrorCode } from '../../src/protocol.ts';
 import type { Notification } from '../../src/runner.ts';
 
@@ -354,7 +355,7 @@ test('taskViews over a limit is refused whole, by the backend and the runner', a
   assert.equal((await call(s.ctx, phoneFn.setUserPrefs, { token: s.token, patch: { taskViews: full } })).taskViews.length, 50);
 });
 
-function viewsSync(apiVersion: number, home: string) {
+function viewsSync(apiVersion: number, home: string, tasks?: { workspace: () => boolean; badges: (views: readonly unknown[] | undefined) => TaskBadgeCount[] | undefined }) {
   const h = makeHarness();
   const posted: { fn: string; args: Record<string, unknown> }[] = [];
   const published: Notification[] = [];
@@ -374,6 +375,7 @@ function viewsSync(apiVersion: number, home: string) {
     clock: h.clock,
     log: nullLogger,
     publish: (n) => published.push(n),
+    ...(tasks ? { taskWorkspace: tasks.workspace, taskBadges: tasks.badges } : {}),
     post: async (_kind, fn, args) => {
       posted.push({ fn, args });
       if (fn === 'sync:heartbeat') return { apiVersion };
@@ -391,8 +393,61 @@ function viewsSync(apiVersion: number, home: string) {
       close: () => {},
     },
   });
-  return { sync, posted, published, push: (v: unknown) => pushPrefs?.(v) };
+  return { h, sync, posted, published, push: (v: unknown) => pushPrefs?.(v) };
 }
+
+// docs/protocol/task-workspace.md, "The Tasks badge": the saved views' badges on the heartbeat (API 164).
+test('the heartbeat carries the badges of the synced views, from a backend of 164 with Tasks on, and a new list brings it forward', async () => {
+  const home = tmpDir('task-badges');
+  const heard: (readonly unknown[] | undefined)[] = [];
+  let workspace = true;
+  const badges = (views: readonly unknown[] | undefined) => {
+    heard.push(views);
+    return views ? views.flatMap((v) => ((v as { badge?: string }).badge === 'blue' ? [{ color: 'blue' as const, count: 4, view: (v as { name: string }).name }] : [])) : undefined;
+  };
+  const beats = (r: ReturnType<typeof viewsSync>) => r.posted.filter((c) => c.fn === 'sync:heartbeat').map((c) => (c.args.runner as { taskBadges?: unknown }).taskBadges);
+  const r = viewsSync(TASK_BADGES_API_VERSION, home, { workspace: () => workspace, badges });
+  r.sync.start();
+  await tick();
+  // Before the views are heard: asked with none, and left off.
+  assert.equal(beats(r).at(-1), undefined);
+  assert.equal(heard.at(-1), undefined);
+  const views = [{ id: 'v_needs1', name: 'Needs you', badge: 'blue', filter: { all: [] } }];
+  r.push({ taskViews: views, revs: { taskViews: 1 } });
+  await tick();
+  // A new list brings the heartbeat forward, two seconds on, not a minute.
+  const before = beats(r).length;
+  await r.h.clock.advance(2_000);
+  await tick();
+  assert.equal(beats(r).length, before + 1);
+  assert.deepEqual(beats(r).at(-1), [{ color: 'blue', count: 4, view: 'Needs you' }]);
+  assert.deepEqual(heard.at(-1), views);
+  // Views with no badge: [] goes, so the apps show no pill.
+  r.push({ taskViews: [{ ...views[0], badge: undefined }], revs: { taskViews: 2 } });
+  await tick();
+  await r.h.clock.advance(2_000);
+  await tick();
+  assert.deepEqual(beats(r).at(-1), []);
+  // Tasks off: none.
+  workspace = false;
+  await r.h.clock.advance(60_000);
+  await tick();
+  assert.equal(beats(r).at(-1), undefined);
+  await r.sync.stop();
+  // An older backend refuses the field: never sent, never counted.
+  heard.length = 0;
+  workspace = true;
+  const older = viewsSync(TASK_BADGES_API_VERSION - 1, home, { workspace: () => true, badges });
+  older.sync.start();
+  await tick();
+  older.push({ taskViews: views, revs: { taskViews: 1 } });
+  await older.h.clock.advance(60_000);
+  await tick();
+  assert.ok(beats(older).length > 1);
+  assert.ok(beats(older).every((b) => b === undefined));
+  assert.equal(heard.length, 0);
+  await older.sync.stop();
+});
 
 test('ConvexSync leaves a views list from before the starters to the Mac app', async () => {
   const home = tmpDir('task-views-no-starters');

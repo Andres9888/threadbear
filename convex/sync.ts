@@ -10,7 +10,7 @@ import { internalMutation, internalQuery, mutation, query, type MutationCtx, typ
 import type { Doc, Id } from './_generated/dataModel';
 import { readGrant, type CloudGrant } from './cloudControl';
 import { internal } from './_generated/api';
-import { messageButton, NOTE_CARD_KINDS, noteCardSent, type NoteCardKind, projectTask, taskActivityItem, taskActivityPage, resetHint, runnerDefaults, screenKept, taskBadgeValidator, agentFinishedValidator, AGENT_FINISHED_MAX, threadFields, updateFailedValidator, usagePool, usageResets, userPrefsPatch, userPrefsSnapshot, views } from './schema';
+import { messageButton, NOTE_CARD_KINDS, noteCardSent, type NoteCardKind, projectTask, taskActivityItem, taskActivityPage, resetHint, runnerDefaults, screenKept, taskBadgeValidator, taskBadgesValidator, TASK_BADGES_MAX, TASK_BADGE_VIEW_MAX, agentFinishedValidator, AGENT_FINISHED_MAX, threadFields, updateFailedValidator, usagePool, usageResets, userPrefsPatch, userPrefsSnapshot, views } from './schema';
 import { API_VERSION } from './version';
 import { badProjectTask, MAX_TASK_BYTES_PER_RUNNER, MAX_TASKS_PER_CALL, MAX_TASKS_PER_RUNNER, TASK_DOC_MAX, taskBytes } from '../runner/src/project-task-limits';
 import { endpointProblem } from './webPushEndpoint';
@@ -265,6 +265,20 @@ function withoutOriginCredentials(result: string): string | undefined {
 // typed only so the runner could get them exactly, and nothing reads them after
 // that. Dropped rather than scrubbed, as a value only the sender knew would get
 // through any scrubbing here. Its photos stay named, for deleteIfUnused to count.
+// The saved views' badges a heartbeat brings (API 164), as the runners row
+// keeps them: a colour once (its first), a whole count of 1 to 1,000,000,
+// the view's name cut to TASK_BADGE_VIEW_MAX characters, in red, amber, blue
+// order. Anything else is dropped, never refusing the heartbeat. [] stays:
+// it says the views hold no badge that counts anything.
+const BADGE_ORDER = ['red', 'amber', 'blue'] as const;
+export function keepTaskBadges(badges: { color: (typeof BADGE_ORDER)[number]; count: number; view: string }[]): typeof badges {
+  const kept = BADGE_ORDER.flatMap((color) => {
+    const b = badges.find((x) => x.color === color);
+    return b && wholeIn(b.count, 1_000_000) && b.count >= 1 ? [{ color, count: b.count, view: [...b.view].slice(0, TASK_BADGE_VIEW_MAX).join('') }] : [];
+  });
+  return kept.slice(0, TASK_BADGES_MAX);
+}
+
 export function finishedArgs(args: Record<string, unknown> | undefined): Record<string, unknown> {
   // The main Mac needs to bind a successful confirmation to this exact
   // request and claim. The queue only lets this call carry those three ids.
@@ -1961,6 +1975,8 @@ export const heartbeat = mutation({
       taskWorkspace: v.optional(v.boolean()),
       // API 148: the Tasks count for the phone and web (runner/src/task-badge.ts).
       taskBadge: v.optional(taskBadgeValidator),
+      // API 164: the saved views' badges (runner/src/task-badge.ts taskBadges).
+      taskBadges: v.optional(taskBadgesValidator),
       // API 159: it answers the website's parseView commands.
       parseView: v.optional(v.boolean()),
       // API 161: the tasks an agent says it finished (runner/src/project-tasks-store.ts agentFinished).
@@ -2045,7 +2061,7 @@ export const heartbeat = mutation({
     const { machineId, ...sent } = runner;
     runner = sent;
     if (caller.box) {
-      const { rpcUrl: _rpcUrl, taskWorkspace: _workspace, taskBadge: _badge, parseView: _parse, agentFinished: _finished, ...rest } = runner;
+      const { rpcUrl: _rpcUrl, taskWorkspace: _workspace, taskBadge: _badge, taskBadges: _badges, parseView: _parse, agentFinished: _finished, ...rest } = runner;
       runner = rest;
     }
     // The Tasks badge (API 148) only with Tasks on and a sane count: one
@@ -2053,6 +2069,12 @@ export const heartbeat = mutation({
     if (runner.taskBadge && (!runner.taskWorkspace || !Number.isInteger(runner.taskBadge.count) || runner.taskBadge.count < 1 || runner.taskBadge.count > 1_000_000)) {
       const { taskBadge: _dropped, ...rest } = runner;
       runner = rest;
+    }
+    // The saved views' badges (API 164): only with Tasks on, kept to what
+    // keepTaskBadges allows.
+    if (runner.taskBadges) {
+      const { taskBadges, ...rest } = runner;
+      runner = runner.taskWorkspace ? { ...rest, taskBadges: keepTaskBadges(taskBadges) } : rest;
     }
     // Reading views in words (API 159) is a Tasks page's: only with Tasks on.
     if (runner.parseView && !runner.taskWorkspace) {

@@ -1,6 +1,6 @@
 // A runner opts in on its heartbeat. Everything here talks to Convex, even
 // while the runner is asleep. Saving a thought never queues an agent turn.
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useConvex, useMutation } from 'convex/react';
 import type { FunctionReturnType } from 'convex/server';
 import { api } from '../../convex/_generated/api';
@@ -17,9 +17,10 @@ import { threadPath } from './route';
 import * as Icon from './icons';
 import { ActivityTimeline } from './task-activity-view';
 import { applySavedView, findSavedView, getViewChoice, getViewClock, isObject, matchesView, readTaskViews, resolveFilter } from './task-views';
-import { deleteView, describeView, duplicateView, getCurrent, makeEmptyView, makeViewFromDraft, makeViewId, renameView, setOrder, takeChange, updateView, VIEWS_MAX, type ParsedDraft, type ViewsEdit } from './task-view-edit';
+import { deleteView, describeView, duplicateView, findBadgeHolder, getBadge, getCurrent, makeEmptyView, makeViewFromDraft, makeViewId, renameView, setBadge, setOrder, takeChange, updateView, VIEWS_MAX, type ParsedDraft, type ViewsEdit } from './task-view-edit';
 import { findReading, makeConvexParser, type ReaderRunner } from './view-parse';
-import { ConditionLine, OrderTools, useViewEditing, ViewMore, ViewTitle, type SavedViews } from './view-top';
+import { ConditionLine, OrderTools, useOpen, useViewEditing, ViewMore, ViewTitle, type SavedViews, type ViewBadge } from './view-top';
+import { BADGE_COLORS, type BadgeColor } from './task-views';
 import { ViewDialog } from './view-dialog';
 
 type Runner = { token: string; runnerId: string };
@@ -97,6 +98,10 @@ export function TasksPage({ token, runnerId, live, names, threads, saved: source
   const [view, keepView] = useState(loadView);
   const [renaming, setRenaming] = useState<string>();
   const [dialog, setDialog] = useState<{ changing?: string }>();
+  // A view a Tasks badge counts, waiting on Delete's question.
+  const [deleting, setDeleting] = useState<{ id: string; name: string; color: BadgeColor }>();
+  // The open view's ⋯ menu, which a right-click on its name opens too.
+  const more = useOpen();
   const editing = useViewEditing(source);
   const now = useClock();
   const setView = (v: View) => {
@@ -191,13 +196,39 @@ export function TasksPage({ token, runnerId, live, names, threads, saved: source
   // What the view asks for, which the Show switches can't turn off here.
   const forced = saved ? applySavedView({ ...view, show: { closed: false, subtaskRows: false, agentAdded: false } }, saved).show : VIEW_DEFAULT.show;
   const pressing = saved?.builtin === 'pressing';
+  // The open view's Tasks badge: the colour it holds, and which other view
+  // holds each of the rest, for the More menu's Tasks badge.
+  const holds = raw ? getBadge(raw) : undefined;
+  const badge: ViewBadge | undefined = saved
+    ? {
+        color: holds,
+        holders: Object.fromEntries(BADGE_COLORS.flatMap((color) => {
+          const holder = findBadgeHolder(list, color);
+          return holder && holder.id !== saved.id ? [[color, holder.name]] : [];
+        })),
+        pick: (color) => change(setBadge(list, saved.id, color)),
+      }
+    : undefined;
+  // A view a badge counts asks before it goes; any other goes at once, with Undo.
+  const remove = () => {
+    if (!saved) return;
+    if (holds) setDeleting({ id: saved.id, name: saved.name, color: holds });
+    else change(deleteView(list, saved.id), '');
+  };
   return (
     <div className={'workspace-panes' + (task ? ' has-detail' : '')}>
       <section className="workspace-list">
         {saved && raw ? (
           <header className="view-top">
             <div className="view-top-line">
-              <div className="view-top-name">
+              <div
+                className="view-top-name"
+                onContextMenu={(e) => {
+                  if (renaming === saved.id) return;
+                  e.preventDefault();
+                  if (!more.open) more.toggle();
+                }}
+              >
                 <ViewTitle
                   name={saved.name}
                   renaming={renaming === saved.id}
@@ -218,7 +249,9 @@ export function TasksPage({ token, runnerId, live, names, threads, saved: source
                     const id = makeViewId(makeSeed(), list);
                     change(duplicateView(list, saved.id, id), 'view:' + id);
                   }}
-                  remove={() => change(deleteView(list, saved.id), '')}
+                  remove={remove}
+                  badge={badge!}
+                  menu={more}
                 />
                 <span className="view-counts" title="Open tasks here, and those waiting on you">{c.open} open · {c.needsYou} {c.needsYou === 1 ? 'needs' : 'need'} you</span>
               </div>
@@ -270,6 +303,17 @@ export function TasksPage({ token, runnerId, live, names, threads, saved: source
         ) : <p className="muted">{live.length ? 'No matching tasks.' : 'Add a task to come back to later.'}</p>}
       </section>
       {task ? <TaskHistory key={task.id} token={token} runnerId={runnerId} task={task} projects={names} close={() => select(undefined)} /> : null}
+      {deleting ? (
+        <DeleteBadgeView
+          name={deleting.name}
+          color={deleting.color}
+          cancel={() => setDeleting(undefined)}
+          remove={() => {
+            setDeleting(undefined);
+            change(deleteView(list, deleting.id), '');
+          }}
+        />
+      ) : null}
       {dialog && source && (!dialog.changing || changingView) ? (
         <ViewDialog
           key={dialog.changing ?? NEW_VIEW}
@@ -281,6 +325,33 @@ export function TasksPage({ token, runnerId, live, names, threads, saved: source
           close={closeDialog}
         />
       ) : null}
+    </div>
+  );
+}
+
+// Deleting a view a Tasks badge counts asks first, in the Mac's words.
+function DeleteBadgeView({ name, color, cancel, remove }: { name: string; color: BadgeColor; cancel: () => void; remove: () => void }) {
+  const keep = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    keep.current?.focus();
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && cancel();
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, [cancel]);
+  return (
+    <div className="confirm-back" onClick={cancel}>
+      <div className="confirm" role="alertdialog" aria-modal="true" aria-labelledby="delete-view-title" onClick={(e) => e.stopPropagation()}>
+        <h2 id="delete-view-title">Delete “{name}”?</h2>
+        <p className="muted">The {color} Tasks badge counts this view. Delete it and that badge goes until you give another view its colour.</p>
+        <div className="confirm-buttons">
+          <button ref={keep} className="btn" title="Keep this view" onClick={cancel}>
+            Cancel
+          </button>
+          <button className="btn primary" title="Delete this view and its Tasks badge" onClick={remove}>
+            Delete
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

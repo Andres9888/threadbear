@@ -85,8 +85,10 @@ pub struct Saved {
     pub task_show_closed: Option<bool>,
     pub task_subtask_rows: Option<bool>,
     pub task_hide_agent_added: Option<bool>,
-    /// `taskBadge`: what the Tasks button's badge counts, rule to tone
-    /// (`task_badge::Rules`). None is overdue, due today and urgent.
+    /// `taskBadge`: what the old Tasks badge counted, rule to tone
+    /// (`task_badge::Rules`). Read only to move the retired built-in
+    /// Pressing view on (task_views.rs `move_old_pressing_on`); kept as it
+    /// was, never changed.
     pub task_badge: Option<threadbear_core::task_badge::Rules>,
     /// `leftBar`: which left-bar buttons show, and when (`left_bar::Rules`).
     /// None shows them all.

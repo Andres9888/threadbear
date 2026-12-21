@@ -21,6 +21,7 @@ import { asPushFailing, pushFailingText, type PushFailing } from './push-failing
 import { wakeNote } from './wake-note.ts';
 import type { PoolBackend } from './shared-pools.ts';
 import type { DoneTasks } from './project-tasks-store.ts';
+import { threadLive, type TaskBadgeCount, type ThreadLive } from './task-badge.ts';
 import type { SharedPool } from './pools.ts';
 import type { SharedReading } from './usage.ts';
 import { isSealed, type Sealed } from './secrets.ts';
@@ -234,7 +235,9 @@ const SPEND_LIMIT_API_VERSION = 139;
 // job its runner lost track of, whose full body the backend then keeps).
 // API 163: thread rows carry `nextNotes`, why each follow-up is suggested
 // (NEXT_NOTES_API_VERSION).
-export const BACKEND_API_VERSION = 163;
+// API 164: the heartbeat's `taskBadges`, a pill per saved view holding a
+// badge colour (task-badge.ts taskBadges, TASK_BADGES_API_VERSION).
+export const BACKEND_API_VERSION = 164;
 // From this one the backend takes the archive's text files (archive:textUploadUrl,
 // the /archive/upload route, archive:addText; archive-upload.ts). Older, nothing uploads.
 const ARCHIVE_TEXT_API_VERSION = 151;
@@ -249,6 +252,8 @@ const ARCHIVE_LIMITS_API_VERSION = 152;
 // tb status says why; nothing else changes.
 const ARCHIVE_NUMS_API_VERSION = 154;
 const TASK_BADGE_API_VERSION = 148;
+// The heartbeat's taskBadges (docs/protocol/task-workspace.md, "The Tasks badge").
+export const TASK_BADGES_API_VERSION = 164;
 // The heartbeat's agentFinished (docs/protocol/task-workspace.md, "Closing on the done card").
 const AGENT_FINISHED_API_VERSION = 161;
 // From this one a note row (role "note") carries `noteCard`, so the phones
@@ -1094,6 +1099,9 @@ export type SyncDeps = {
   taskWorkspace?: () => boolean;
   // The Tasks badge's count and tone, or nothing pressing (task-badge.ts).
   taskBadge?: () => { count: number; tone: 'amber' | 'red' } | undefined;
+  // Each badge colour's pill from the synced saved views (task-badge.ts
+  // taskBadges); `views` undefined while this runner hasn't heard the list.
+  taskBadges?: (views: readonly unknown[] | undefined) => TaskBadgeCount[] | undefined;
   // The done card's Tasks strip (project-tasks-store.ts doneTasks), and what
   // a tick on it from the phone or the website does there: the same as the
   // Mac's (docs/protocol/task-workspace.md, "On the phone and the website").
@@ -3247,9 +3255,12 @@ export class ConvexSync {
         }
       }
     }
+    const viewsMoved = !this.userPrefsHeard || JSON.stringify(cur.taskViews) !== JSON.stringify(next.taskViews);
     this.userPrefsVal = next;
     this.userPrefsHeard = true;
     if (changed) this.deps.publish?.({ method: 'userPrefs.updated', params: this.userPrefsEnvelope(next, true) });
+    // The badges count the saved views: a new list can move them.
+    if (viewsMoved) this.taskBadgeChanged();
     return next;
   }
 
@@ -4001,6 +4012,7 @@ export class ConvexSync {
       case 'thread.updated':
         this.mark(n.params.thread);
         this.scheduleFlush();
+        this.threadLiveMoved(n.params.thread.id, n.params.thread.waitState);
         break;
       case 'settings.updated': {
         // Tasks switched on or off: every open done card gains or loses its strip.
@@ -5947,13 +5959,31 @@ export class ConvexSync {
     return (this.backendApiVersion ?? 0) >= TASK_BADGE_API_VERSION && this.deps.taskWorkspace?.() ? this.deps.taskBadge?.() : undefined;
   }
 
+  // The saved views' badges (API 164), from the synced list once heard.
+  private badgesNow(): TaskBadgeCount[] | undefined {
+    if ((this.backendApiVersion ?? 0) < TASK_BADGES_API_VERSION || !this.deps.taskWorkspace?.()) return undefined;
+    return this.deps.taskBadges?.(this.userPrefsHeard ? this.userPrefsVal?.taskViews : undefined);
+  }
+
+  // What each thread was last doing as a task's status sees it: a move
+  // (to needing the user, or running) can move a badge that counts by status.
+  private lastLive = new Map<string, ThreadLive | undefined>();
+
+  private threadLiveMoved(threadId: string, state: ThreadSummary['waitState']): void {
+    if ((this.backendApiVersion ?? 0) < TASK_BADGES_API_VERSION || !this.deps.taskBadges) return;
+    const live = threadLive(state);
+    if (this.lastLive.has(threadId) && this.lastLive.get(threadId) === live) return;
+    this.lastLive.set(threadId, live);
+    this.taskBadgeChanged();
+  }
+
   private agentFinishedNow(): { taskId: string; threadId: string }[] {
     return (this.backendApiVersion ?? 0) >= AGENT_FINISHED_API_VERSION && this.deps.taskWorkspace?.() ? (this.deps.doneTasks?.agentFinished?.() ?? []) : [];
   }
 
   // What the heartbeat says about tasks, to tell when it has moved.
-  private taskNewsNow(badge = this.badgeNow(), finished = this.agentFinishedNow()): string {
-    return JSON.stringify([badge ?? null, finished]);
+  private taskNewsNow(badge = this.badgeNow(), finished = this.agentFinishedNow(), badges = this.badgesNow()): string {
+    return JSON.stringify([badge ?? null, finished, badges ?? null]);
   }
 
   private heartbeat(): void {
@@ -6008,8 +6038,9 @@ export class ConvexSync {
       ...(() => {
         const badge = this.badgeNow();
         const finished = this.agentFinishedNow();
-        this.sentBadge = this.taskNewsNow(badge, finished);
-        return { ...(badge ? { taskBadge: badge } : {}), ...(finished.length ? { agentFinished: finished } : {}) };
+        const badges = this.badgesNow();
+        this.sentBadge = this.taskNewsNow(badge, finished, badges);
+        return { ...(badge ? { taskBadge: badge } : {}), ...(finished.length ? { agentFinished: finished } : {}), ...(badges ? { taskBadges: badges } : {}) };
       })(),
       ...followProblem,
       ...updateFailed,
