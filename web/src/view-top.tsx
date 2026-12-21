@@ -424,28 +424,20 @@ export function ConditionLine({ view, tasks, projects, change: save, edit, undo 
   };
   const add = useOpen();
   const [pending, setPending] = useState<Pending>();
-  // The joiner picked while the line has one saved entry and one being
-  // added: the line takes it once that's saved.
-  const [want, setWant] = useState<Join>();
   const [groupAdd, setGroupAdd] = useState<number>();
   const offered = (field: ViewField) => listFieldValues(field, tasks, projects);
-  const join = want ?? getJoin(view);
+  const join = getJoin(view);
   const entries = listChipEntries(view);
   const shape = shapeOf(entries);
   const atLine = pending && (pending.kind === 'group' || pending.in === 'line') ? 1 : 0;
   const room = hasRoomForCondition(view, atLine);
-  const drop = () => {
-    setPending(undefined);
-    setWant(undefined);
-  };
+  const drop = () => setPending(undefined);
   const forget = () => setOpened(undefined);
-  const withWant = (next: Raw) => (want && next !== view && getJoin(next) !== want ? setJoin(next, want) : next);
 
-  // A finished condition from a dashed chip: saved (the line taking the
-  // joiner picked meanwhile), and its values left open for more ticks. Left
-  // as it is when there's no room for it.
+  // A finished condition from a dashed chip: saved, and its values left open
+  // for more ticks. Left as it is when there's no room for it.
   const finish = (clause: Raw, where: 'line' | number) => {
-    const next = where === 'line' ? withWant(addCondition(view, clause)) : addCondition(view, clause, where);
+    const next = addCondition(view, clause, where === 'line' ? undefined : where);
     const at: At = where === 'line' ? { entry: countEntries(next) - 1 } : { entry: where, choice: countGroup(view, where) ?? 0 };
     if (change(next, opensValues(clause) ? { key: chipKey(at), menu: 'values' } : undefined)) drop();
   };
@@ -505,8 +497,7 @@ export function ConditionLine({ view, tasks, projects, change: save, edit, undo 
         setOpened(opensValues(clause) ? { key: 'group-0', menu: 'values' } : undefined);
         return;
       }
-      const clauses = [...p.done, clause];
-      const next = want ? withWant(addCondition(view, { [inner]: clauses })) : addGroup(view, clauses);
+      const next = addGroup(view, [...p.done, clause]);
       if (change(next, opensValues(clause) ? { key: chipKey({ entry: countEntries(next) - 1, choice: 1 }), menu: 'values' } : undefined)) drop();
     };
     const first = p.done[0];
@@ -577,19 +568,9 @@ export function ConditionLine({ view, tasks, projects, change: save, edit, undo 
   if (pending?.kind === 'group') lineItems.push(pendingGroup(pending));
 
   const tooMany = 'Its groups would spread into more than 12 conditions';
-  const joinMenu = (
-    <JoinMenu
-      key="join"
-      join={join}
-      can={(j) => canSetJoin(view, j, atLine)}
-      why={tooMany}
-      pick={(j) => {
-        // With one saved entry, the line joins once the one being added is saved.
-        if (countEntries(view) < 2) setWant(j === getJoin(view) ? undefined : j);
-        else change(setJoin(view, j));
-      }}
-    />
-  );
+  // The joiner is a menu once two entries are saved; beside one being added
+  // it's a plain word.
+  const joinMenu = countEntries(view) >= 2 ? <JoinMenu key="join" join={join} can={(j) => canSetJoin(view, j, atLine)} why={tooMany} pick={(j) => change(setJoin(view, j))} /> : undefined;
   return (
     <div className="view-conditions">
       {withJoiners(lineItems, join, true, joinMenu)}
@@ -636,18 +617,18 @@ const opensValues = (clause: Raw) => {
 };
 
 // Items with the joiner word between them: on the line the first is the
-// menu (`menu`) and the rest follow it; in a group all are dim words.
+// menu (`menu`, when there is one) and the rest follow it; in a group all
+// are dim words.
 function withJoiners(items: ReactNode[], join: Join, line: boolean, menu?: ReactNode): ReactNode[] {
   return items.flatMap((item, n) => {
     if (!n) return [item];
-    const word =
-      line && n === 1 ? (
-        menu
-      ) : (
-        <span key={`joiner-${n}`} className={`view-joiner ${line ? '' : 'inner'}`} title={line ? `${join === 'any' ? 'Any one condition is enough' : 'Every condition must hold'}. Change it at the first ${joinWord(join)}` : 'A group joins the other way to the line'}>
-          {joinWord(join)}
-        </span>
-      );
+    if (line && n === 1 && menu) return [menu, item];
+    const tip = !line ? 'A group joins the other way to the line' : !menu ? 'With two conditions saved you can switch this to or' : `${join === 'any' ? 'Any one condition is enough' : 'Every condition must hold'}. Change it at the first ${joinWord(join)}`;
+    const word = (
+      <span key={`joiner-${n}`} className={`view-joiner ${line ? '' : 'inner'}`} title={tip}>
+        {joinWord(join)}
+      </span>
+    );
     return [word, item];
   });
 }

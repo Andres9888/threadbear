@@ -212,6 +212,8 @@ test('removing from a group of either kind unwraps it at one clause', () => {
   assert.deepEqual(removeCondition(pressing, { entry: 1 }).filter, { all: [{ any: [urgent, due] }] }, 'an or group alone on an and line stays, as Pressing');
   const nested = { id: 'v_n', name: 'N', filter: { all: [{ any: [{ all: [urgent, due] }, weekend] }] } };
   assert.deepEqual(removeCondition(nested, { entry: 0, choice: 1 }).filter, { all: [{ any: [{ all: [urgent, due] }] }] }, 'a group nested in a group is never lifted onto the line');
+  const halfKnown = { id: 'v_h', name: 'H', filter: { all: [weekend, { any: [urgent, unknownClause] }] } };
+  assert.deepEqual(removeCondition(halfKnown, { entry: 1, choice: 0 }).filter, { all: [weekend, unknownClause] }, 'a group left with one clause it cannot read is that clause');
   assert.deepEqual(toggleValue(or, { entry: 1, choice: 0 }, 'urgent').filter, { any: [weekend, due] });
   const gone = removeCondition({ id: 'v_one', name: 'One', filter: { any: [weekend] } }, { entry: 0 });
   assert.deepEqual(gone.filter, { all: [] }, 'an empty filter is written as all');

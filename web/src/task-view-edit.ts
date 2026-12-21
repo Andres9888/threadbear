@@ -254,12 +254,13 @@ function withMembers(entry: unknown, members: unknown[]): Raw {
 // the line, where it would start to match.
 const holdsGroup = (entry: unknown) => listMembers(entry).some((m) => readGroupOf(m) !== undefined);
 
-// A group of one clause is that clause, and an empty one is nothing. A
-// group in a group stays where it is.
+// A group of one clause is that clause (one this version can't read too:
+// ignored either way), and an empty one is nothing. A group in a group
+// stays where it is.
 function tidyEntry(entry: unknown): unknown[] {
   const group = readGroupOf(entry);
   if (!group || group.members.length > 1) return [entry];
-  return group.members.every((m) => readClause(m)) ? group.members : [entry];
+  return holdsGroup(entry) ? [entry] : group.members;
 }
 
 export type ChipEntry = { entry: number; join?: Join; chips: { at: At; clause: ViewClause }[] };
