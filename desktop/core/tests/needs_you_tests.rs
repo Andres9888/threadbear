@@ -545,6 +545,44 @@ fn testFollowUpsAskedAboutGoWithTheTicks() {
     );
 }
 
+/// Start it in a new thread (`threads.carryOn`) leaves a note on this
+/// thread naming the one it made. The card stays open as it was, with the
+/// rows Mike ticked or asked about, as he may start two or three (the
+/// phones and the website once keyed the card to the very last message,
+/// and the note wiped his ticks).
+#[test]
+fn testAStartedThreadsNoteKeepsTheDoneCardAndItsTicks() {
+    let mut model = from_events(vec![needs_nothing(
+        1,
+        "t1",
+        json!([
+            "Turn on the lint rule",
+            "Run the end-to-end test",
+            "Drop lodash"
+        ]),
+    )]);
+    model.set_next_picks(1, ticks(&[0]), ticks(&[2]));
+    model.apply(vec![event_no_turn(
+        2,
+        "system.note",
+        json!({"text": "Started a new thread from a follow-up: \"Run the end-to-end test\".",
+            "startedThreadId": "th_new"}),
+    )]);
+    let Some(row) = model.open_card() else {
+        panic!("the done card is still open")
+    };
+    assert_eq!(row.id, "ak:1");
+    let RowContent::Asks(open) = &row.content else {
+        panic!("a card")
+    };
+    assert!(open.is_open);
+    assert_eq!(open.source_seq, 1);
+    assert_eq!(open.picked_next, ticks(&[0]));
+    assert_eq!(open.explain_next, ticks(&[2]));
+    // And the note is on show, not folded into the turn's work.
+    assert!(model.row("n:2").is_some(), "{:?}", ids(&model));
+}
+
 /// The open card is what the composer draws at its top, with its picks;
 /// Mike's reply takes it out of the composer as well.
 #[test]

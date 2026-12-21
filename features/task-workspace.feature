@@ -457,7 +457,9 @@ Feature: Tasks across projects
   @projects.tasks @task-workspace
   Scenario: Save a suggested follow-up without sending or starting it
     When I open the thread "Tidy the imports in the uploader"
-    And I press the control "Save as task: Turn on the lint rule that sorts imports"
+    And I open the menu of follow-up 1 on the card
+    Then the follow-up's menu offers "Add to my next message | Start it in a new thread | Save as a task | Ask what this means"
+    When I choose "Save as a task" in the follow-up's menu
     Then the thread has 1 task control named "Choose projects for this task"
     When I click Save task in the New task dialog
     Then the thread has 0 task controls named "Choose projects for this task"
@@ -473,9 +475,11 @@ Feature: Tasks across projects
     When I open the thread "Tidy the imports in the uploader"
     And the agent there finishes with the follow-ups "Track: Turn on import sorting in CI" and "Rename the helper file"
     Then the card offers the follow-up "[ ] Track: Turn on import sorting in CI"
-    And the thread has 1 task control named "Save as task: Track: Turn on import sorting in CI"
-    And the thread has 1 task control named "Save as task: Rename the helper file"
     And the thread has 0 task controls named "Add this to your tasks, in Backlog"
+    When I open the menu of follow-up 1 on the card
+    Then the follow-up's menu offers "Add to my next message | Start it in a new thread | Save as a task | Ask what this means"
+    When I choose "Save as a task" in the follow-up's menu
+    Then the thread has 1 task control named "Choose projects for this task"
 
   @projects.tasks @task-workspace
   Scenario: A task of mine the agent finished closes when I tick it on the Done card

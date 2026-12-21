@@ -478,6 +478,9 @@ let lastMove;
 let lastSendSpeed = {};
 // The last archive's thread and verdict, for the specs (mock.lastArchive).
 let lastArchive;
+// The last follow-up started in a new thread, for the specs (mock.lastCarryOn).
+let lastCarryOn;
+let refuseCarryOn;
 // The quiet inbox's "Should have shown me" (docs/protocol/threads.md, "Inbox
 // guess"): the last one asked for, and whether the next is refused.
 let lastWrongHide;
@@ -1591,6 +1594,39 @@ async function dispatch(client, method, p) {
       setTimeout(() => fakeTurn(threadId, p.text, p.images ?? []), 10);
       return { thread: summary };
     }
+    // The done card's Start it in a new thread (protocol `threads.carryOn`):
+    // a thread of Mike's from one of the open card's follow-ups, in the
+    // source's folder and login, with a line pointing back; the source gets
+    // a note naming it. A moment's wait, so the row's spinner shows.
+    case 'threads.carryOn': {
+      const src = need(p.threadId);
+      const done = [...src.events].reverse().find((e) => e.type === 'turn.completed' || e.type === 'turn.started' || e.type === 'user.message');
+      const next = done?.type === 'turn.completed' && done.needs === 'nothing' ? done.next ?? [] : [];
+      if (!Number.isInteger(p.index) || p.index < 0 || next[p.index] !== p.text) throw rpcError(-32602, "That follow-up isn't on the card any more.");
+      await sleep(300);
+      if (refuseCarryOn) {
+        const message = refuseCarryOn;
+        refuseCarryOn = undefined;
+        throw rpcError(-32602, message);
+      }
+      const s = src.summary;
+      const why = done.nextNotes?.[p.index];
+      const text = `${p.text}\n\n(Carried on from "${s.title}", thread ${s.id.slice(0, 8)}.${why ? ` Why: ${why}` : ''} Use read_thread on it for the context.)`;
+      const { thread } = await dispatch(client, 'threads.create', {
+        text, title: safeSlice(p.text, 0, 60), cwd: s.cwd,
+        ...(s.poolId ? { poolId: s.poolId, provider: s.provider } : { accountId: s.accountId }),
+        model: s.model, effort: s.effort, permissionMode: s.permissionMode,
+      });
+      persist(s.id, { type: 'system.note', text: `Started a new thread from a follow-up: "${safeSlice(p.text, 0, 120)}".`, startedThreadId: thread.id });
+      lastCarryOn = { threadId: p.threadId, index: p.index, text: p.text, startedThreadId: thread.id };
+      return { thread };
+    }
+    case 'mock.lastCarryOn':
+      return { params: lastCarryOn ?? null };
+    // The next threads.carryOn is refused with these words.
+    case 'mock.refuseCarryOn':
+      refuseCarryOn = p.message;
+      return {};
     // The Usage panel's Find work for it (protocol `accounts.findWork`): a
     // thread pinned to that login, or the one already open for it. A moment's
     // wait, so the button's spinner shows.

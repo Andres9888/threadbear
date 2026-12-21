@@ -830,6 +830,14 @@ impl RowContent {
             || self.is_place_note()
             || self.is_box_lost_note()
             || self.is_outside_note()
+            || self.is_started_thread_note()
+    }
+
+    /// The note a done card's Start it in a new thread leaves
+    /// (`threads.carryOn`, runner/src/runner/new-threads.ts): Mike started
+    /// that thread from here, so it never folds into the turn's work.
+    pub fn is_started_thread_note(&self) -> bool {
+        matches!(self, RowContent::Note(text) if text.starts_with("Started a new thread from a follow-up"))
     }
 
     /// The "Hibernating until \"Review: ...\"" note left while waiting on
