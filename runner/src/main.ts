@@ -66,7 +66,6 @@ import { fillTask, tagExamples } from './task-autofill.ts';
 import { parseView, viewContext } from './task-views.ts';
 import { LivePagesStore, livePageMethods, wireLivePages, type HostedPage } from './live-pages-store.ts';
 import { Librarian, librarianMethods } from './librarian.ts';
-import { connectorAnswer } from './shared-panel.ts';
 import { SharedConnectors } from './shared-connectors.ts';
 import { ConnectorsMonitor, claudeSessionGateway, connectorsMethods, serviceState } from './connectors.ts';
 import { DEFAULT_RECIPES_FOLDER, Recipes, recipeMethods } from './recipes.ts';
@@ -527,7 +526,6 @@ async function main(): Promise<void> {
   });
   agentPlugins.syncSkills();
   const shared = new SharedConnectors({
-    active: (id) => !!runner?.threads.get(id)?.rt.turn,
     home: cfg.home,
     canUse: (id) => {
       const st = runner?.threads.get(id);
@@ -540,24 +538,6 @@ async function main(): Promise<void> {
         const args = process.platform === 'win32' ? ['url.dll,FileProtocolHandler', url] : [url];
         execFile(command, args, { timeout: 15_000 }, (err) => (err ? reject(new Error('Could not open the browser.')) : resolve()));
       });
-    },
-    ask: async (id, record, signal) => {
-      const st = runner.threads.get(id);
-      if (!st?.rt.turn) return 'expired';
-      const answer = await runner.requestApproval(st, st.rt.generation, {
-        name: 'mcp__threadbear_shared__' + record.tool,
-        title: record.tool.endsWith('send_message') ? 'Send this message once?' : 'Allow ' + record.tool + ' once?',
-        input: JSON.parse(record.argsJson),
-        signal,
-        canAlwaysAllow: false,
-        noReview: true,
-        reason: 'Shared connection · ' + record.upstream + ' · ' + record.upstreamTool,
-      });
-      if (answer.noApp && st.rt.turn && !signal.aborted) {
-        const page = shared.approvalPage(record.id);
-        if (page) runner.emit(st, { type: 'system.note', text: 'Review ' + record.tool + ' on the connector host at ' + page }, st.rt.turn.turnId);
-      }
-      return connectorAnswer(answer);
     },
     startSetup: (p) => runner.create({ text: p.text, title: p.title, worktree: false, startedBy: { kind: 'runner', label: 'Connectors', why: p.title } }).thread,
     askedDirs: () => runner.secrets.dirs(),

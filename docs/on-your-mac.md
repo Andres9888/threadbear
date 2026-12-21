@@ -1595,10 +1595,7 @@ Codex session starts. [Sharing across runners](shared-connectors.md)
 requires a separate opt-in on the host and each client. With `sendProvider`
 enabled the client includes the provider name in its signed requests so the
 host can apply its private `config/provider-access.json` rules. The runner
-asks the configured HTTPS host for service status. During active turns it
-checks for approvals using a thread digest and provider name. Only if the
-host grants approval access can the runner receive the pending arguments
-and return the owner's answer. An explicit `existingHost` in `choices.json`
+asks the configured HTTPS host for service status. An explicit `existingHost` in `choices.json`
 uses that data folder in place, including its private files, SQLite history
 and port. With `replaceGateway` the runner avoids a second set of tools for
 the same gateway in new sessions. It leaves CLI settings alone.

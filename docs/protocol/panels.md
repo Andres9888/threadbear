@@ -535,20 +535,23 @@ runner. An older host may return only its origin. Remote `open` opens that
 service's sign-in page on the configured host. Add and Remove stay on the host.
 
 The private HTTPS host accepts signed POSTs at `/runner/connectors` for
-`status`, `pending` and `decide`. These use a separate signature over the
-whole request including its origin and expiry. MCP grants cannot sign them.
-Only runners explicitly allowed to handle approvals can request pending
-calls and return a one-time decision. The host checks enrollment, service
-access, provider and thread on each request. The runner uses its existing
-approval card in the originating thread. A decision never starts a new call.
+`status`. These use a separate signature over the whole request including
+its origin and expiry. MCP grants cannot sign them. The host checks
+enrollment on each request and lists only the services that runner may use.
+Older runners also send `pending` and `decide`, from when the host held
+calls for approval; the host answers those 401, which they read as nothing
+waiting.
 
 **The host's own tools.** Beside each service's tools (`<prefix>__<tool>`) a
-session's MCP grant lists the host's: `connectors__status`,
-`connectors__await_approval` and, for a session with at least one service,
-`connectors__search` and `connectors__open` (`connectors_search` and so on
-for a client on the `_` naming). They come with the grant, so a thread on
+session's MCP grant lists the host's: `connectors__status` and, for a
+session with at least one service, `connectors__search` and
+`connectors__open` (`connectors_search` and so on for a client on the `_`
+naming). They come with the grant, so a thread on
 another runner has them with nothing more to send
-(`connector-engine/src/gateway.ts`, `search.ts`).
+(`connector-engine/src/gateway.ts`, `search.ts`). A session that listed
+tools before approvals were removed may still call
+`connectors__await_approval`: it answers an error saying approvals were
+removed and nothing waiting ran.
 
 - `connectors__search` takes `query`, and optionally `keywords` (strings),
   `since` and `until` (`YYYY-MM-DD`, the host's time zone), `sources`
@@ -568,6 +571,6 @@ another runner has them with nothing more to send
   the last `@`, as a chat id can hold one), or the id a `context_search`
   service gave.
 - Each call either tool makes gets the policy decision and the call log row
-  a direct call would. One that isn't allowed outright is skipped, never
-  held for approval, and a service the session can't use is never called.
+  a direct call would. One the policy denies is skipped, and a service the
+  session can't use is never called.
   The whole search or open counts as one call against the per-agent limit.
