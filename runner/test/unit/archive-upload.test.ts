@@ -7935,3 +7935,64 @@ test("S1b: values that come while a rebuild is still carrying aren't noted till 
     await w.close();
   }
 });
+
+const dseqOf = (home: string) => {
+  const db = new DatabaseSync(path.join(home, 'archive-search', 'index.db'), { readOnly: true });
+  try {
+    return Number((db.prepare("SELECT value FROM meta WHERE key = 'dseq'").get() as { value: string }).value);
+  } finally {
+    db.close();
+  }
+};
+
+for (const how of ['numbered in its own build', 'never numbered'] as const) {
+  test(`S4b: a build's thread ${how}: ${how === 'numbered in its own build' ? 'nothing touched, so no build again for it' : 'left out, nothing touched by it across three builds'}`, async () => {
+    const c = await twoUploaded();
+    try {
+      await idle(c);
+      const api = (c.s as unknown as { deps: { text: { backend: () => ArchiveTextBackend } } }).deps.text.backend();
+      const nums = api.nums!;
+      const asked: string[] = [];
+      api.nums = async (ids) => {
+        asked.push(...ids);
+        return (await nums(ids)).filter((x) => how === 'numbered in its own build' || x.threadId !== B);
+      };
+      const before = dseqOf(c.home);
+      const r = await c.s.build();
+      assert.ok('periods' in r && r.periods.length > 0, JSON.stringify(r));
+      assert.deepEqual([...new Set(asked)].sort(), [A, B].sort(), 'both had none');
+      assert.equal(dseqOf(c.home), before, 'nothing touched');
+      // Nothing touched past the snapshot, build after build: once piece B
+      // clears a period its build was of (dirt no newer than its dseq), it's
+      // built once, B or no B (dirt isn't cleared yet, so each build here
+      // takes it again).
+      for (let i = 0; i < 2; i++) {
+        const again = await c.s.build();
+        assert.ok('periods' in again, JSON.stringify(again));
+        assert.equal(dseqOf(c.home), before, `nothing touched by build ${i + 2}`);
+      }
+    } finally {
+      await c.s.close();
+    }
+  });
+}
+
+test("S4b: a build whose nums call fails builds nothing and touches nothing: its period stays dirty, built by the next", async () => {
+  const c = await twoUploaded();
+  try {
+    await idle(c);
+    const api = (c.s as unknown as { deps: { text: { backend: () => ArchiveTextBackend } } }).deps.text.backend();
+    const nums = api.nums!;
+    api.nums = async () => {
+      throw new Error('the nums call failed');
+    };
+    const before = dseqOf(c.home);
+    await assert.rejects(c.s.build({ keep: c.keep }), /the nums call failed/);
+    assert.equal(dseqOf(c.home), before);
+    api.nums = nums;
+    const r = await c.s.build({ keep: c.keep });
+    assert.ok('periods' in r && r.periods.length > 0, JSON.stringify(r));
+  } finally {
+    await c.s.close();
+  }
+});

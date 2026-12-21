@@ -38,6 +38,14 @@ export const PART_BYTES = 8 * 1024 * 1024;
 const MAX_PARTS = 32;
 // The most a segment may be: a build past it fails, and its periods stay dirty.
 export const MAX_SEGMENT_BYTES = PART_BYTES * MAX_PARTS;
+// The most a segment may be once it's put (the plan's SEG_MAX): one
+// definition for both sides, Convex's put (convex/archiveFiles.ts
+// PUT_MAX_PARTS, PUT_MAX_BYTES) importing it from here, and a test holding
+// them together. The writer above still allows 32 parts: bringing a build
+// under this (a closed month that doesn't fit keeps its weeks, a week
+// that doesn't fails its build) is S5's, and changes what a build makes.
+export const SEG_MAX_PARTS = 8;
+export const SEG_MAX_BYTES = PART_BYTES * SEG_MAX_PARTS;
 export const SLOT_BYTES = 2048;
 export const MAX_ENTRY = 150;
 export const INLINE_ENTRY = 100;

@@ -53,7 +53,8 @@
 // tests start one: nothing schedules a build whose result goes nowhere.
 import fs from 'node:fs';
 import path from 'node:path';
-import { isLeftOutNote, type ArchiveIndex, type BuildSnapshot, type Hole } from './archive-index.ts';
+import { isLeftOutNote, newEvent, pieceFate, sentZ, type ArchiveIndex, type BuildSnapshot, type EventFates, type Hole } from './archive-index.ts';
+import { MAX_BLOCK, MAX_EVENT } from './archive-limits.ts';
 import { periodSpan, type Period } from './archive-periods.ts';
 import { keepFolder } from './archive-keep.ts';
 import { PART_BYTES } from './archive-segment.ts';
@@ -108,9 +109,16 @@ export class SegmentBuild {
   private out?: Out;
   private adding?: Generator<void, void>;
   private over = false;
+  // The event being read's fates so far (pieceFate), and which it is (row id of its piece 0).
+  private ev: EventFates = newEvent();
+  private evAt = -1;
 
-  constructor(index: ArchiveIndex, snap: BuildSnapshot, o: { dir: string; runnerId: string }) {
+  // What chunk is given (archive-limits.ts; a test gives both the same smaller ones).
+  private limits: { maxBlock: number; maxEvent: number };
+
+  constructor(index: ArchiveIndex, snap: BuildSnapshot, o: { dir: string; runnerId: string; limits?: { maxBlock: number; maxEvent: number } }) {
     this.index = index;
+    this.limits = o.limits ?? { maxBlock: MAX_BLOCK, maxEvent: MAX_EVENT };
     this.snap = snap;
     this.dir = o.dir;
     this.runnerId = o.runnerId;
@@ -177,8 +185,24 @@ export class SegmentBuild {
           const seq = Math.floor((r.id % 2 ** 32) / 256);
           // (a) and (b): this runner's own text, that Convex holds.
           if (seq < t.from || seq > t.through || inHole(t.holes, seq) || !r.text) continue;
+          // A new event: its fates from the start (an event's pieces are
+          // consecutive rows, all in one period, as they share its time).
+          const at = r.id - (r.id % 256);
+          if (at !== this.evAt) {
+            this.ev = newEvent();
+            this.evAt = at;
+          }
+          // The rest of an event cut short: not sent, not read.
+          if (this.ev.cut) continue;
           const row = this.index.rowText(r.id);
-          if (!row || isLeftOutNote(row.raw)) continue;
+          if (!row) continue;
+          // (5): only what goes up whole. A note of ours counts towards its
+          // event's size as chunk sends it (it holds no value: as stored),
+          // but has no words.
+          if (isLeftOutNote(row.raw)) {
+            pieceFate(this.ev, row.z.length, row.raw.length, this.limits.maxBlock, this.limits.maxEvent);
+            continue;
+          }
           // (c): known clean of every value known, or masked now and stamped
           // clean if no value known now is in it. Its spans kept (S1, a
           // value masked as it went up and forgotten since) apply either way:
@@ -191,6 +215,8 @@ export class SegmentBuild {
             else spans = unionSpans(spans, now);
           }
           const text = applySpans(row.raw, spans);
+          // Decided as chunk decides it, on the text as sent (pieceFate).
+          if (pieceFate(this.ev, sentZ(text, row.raw, row.z).length, text.length, this.limits.maxBlock, this.limits.maxEvent).fate !== 'whole') continue;
           this.adding = this.writer.adding(seq, r.id % 256, r.ts, text);
         } while (Date.now() - started < maxMs);
       } finally {

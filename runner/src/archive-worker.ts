@@ -497,9 +497,11 @@ function answer(req: ArchiveRequest): unknown {
     case 'buildRun': {
       // Step 4's nums in, then step 5, a slice at a time (pump), answered as it ends.
       if (!snapshot || building) throw new Error('no build to run');
-      index.noteNums(req.nums);
       const nums = new Map(req.nums.map((x) => [x.threadId, x.num]));
       for (const p of snapshot.periods) for (const t of p.threads) t.num ??= nums.get(t.id);
+      // Numbered in its own build: its other periods touched, not this one's.
+      // Still none: left out, and its period goes clean (noteNums).
+      index.noteNums(req.nums, { building: { ids: new Set(snapshot.periods.flatMap((p) => p.threads.map((t) => t.id))), periods: snapshot.periods.map((p) => ({ t0: p.t0, t1: p.t1 })) } });
       building = { build: new SegmentBuild(index, snapshot, { dir: buildDir(dbFile!), runnerId: req.runnerId }), ids: new Set(snapshot.periods.flatMap((p) => p.threads.map((t) => t.id))), id: req.id, since: Date.now(), answerMs: req.answerMs ?? RUN_CALL_MS, sliceMs: req.sliceMs ?? SLICE_MS };
       snapshot = undefined;
       return LATER;

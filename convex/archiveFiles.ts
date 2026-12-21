@@ -10,6 +10,7 @@
 // without bytes counted); never in runnerStorage, the pictures' allowance.
 import type { Doc, Id } from './_generated/dataModel';
 import type { MutationCtx, QueryCtx } from './_generated/server';
+import { SEG_MAX_BYTES, SEG_MAX_PARTS } from '../runner/src/archive-segment';
 
 const MIB = 1024 * 1024;
 // What the archive's text may take in the whole deployment, `L`, unless the
@@ -63,9 +64,10 @@ export const MAX_REPLACES = 64;
 // its parts stored, at most this many files and bytes. A put is one segment
 // (S4), so these are the segment's caps too, the plan's SEG_MAX, and the
 // swap's overlap (old and new both stored until the old go 30 s after the
-// put) is at most the shared margin.
-export const PUT_MAX_BYTES = RESEND_BYTES;
-export const PUT_MAX_PARTS = 8;
+// put) is at most the shared margin (RESEND_BYTES, which it equals). One
+// definition with the runner's (archive-segment.ts SEG_MAX_*).
+export const PUT_MAX_BYTES = SEG_MAX_BYTES;
+export const PUT_MAX_PARTS = SEG_MAX_PARTS;
 // Stretches of a thread the archive doesn't hold, a mark at most (merged past it).
 const MAX_HOLES = 100;
 

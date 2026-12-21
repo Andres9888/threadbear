@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { call, claimAndFinish, load, memoryBackend, outcome, THREAD_BASICS } from '../helpers/convex-memory.ts';
 import { ARCHIVE_FORMAT, MAX_PARTS } from '../../src/archive-format.ts';
-import { frontBytes, PART_BYTES, readFront, SegmentReader, SLOT_BYTES, type SegmentHeader } from '../../src/archive-segment.ts';
+import { frontBytes, MAX_SEGMENT_BYTES, PART_BYTES, readFront, SegmentReader, SEG_MAX_BYTES, SEG_MAX_PARTS, SLOT_BYTES, type SegmentHeader } from '../../src/archive-segment.ts';
 import { SegmentWriter } from '../../src/archive-segment-build.ts';
 import { actionCtx, boxBackend, BOX_RUNNER } from '../helpers/box-backend.ts';
 
@@ -2604,4 +2604,13 @@ test('S4p: a front read that fails while a retry of the same put commits: the re
   assert.ok(retry?.ok);
   assert.deepEqual([parts.map((p) => b.hasFile(p)), b.rows('archiveSegmentFiles').length], [[true, true], 2]);
   assert.deepEqual(await putSeg(b, args), retry);
+});
+
+test("S4b: a segment's caps are one set: Convex's put takes what the runner's SEG_MAX says, its bytes the parts' and within the shared margin, and a segment that size reads as one", () => {
+  assert.deepEqual([PUT_MAX_PARTS, PUT_MAX_BYTES], [SEG_MAX_PARTS, SEG_MAX_BYTES], "Convex's put and the runner's SEG_MAX");
+  assert.equal(SEG_MAX_BYTES, SEG_MAX_PARTS * PART_BYTES, 'whole parts');
+  // The swap's peak (old and new both stored until the old go) is at most the shared margin.
+  assert.ok(SEG_MAX_BYTES <= RESEND_BYTES, `${SEG_MAX_BYTES} past the margin ${RESEND_BYTES}`);
+  // Until S5 caps a build at it, the writer allows more, never less: anything put is a segment it can make and read.
+  assert.ok(SEG_MAX_BYTES <= MAX_SEGMENT_BYTES);
 });

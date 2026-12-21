@@ -1274,9 +1274,15 @@ stops offering Agent Archive's thread search.
        on stage 2's rows of threads never moved, the rest hidden until sent
        again); applied per segment and per word, before words are
        intersected and hits deduplicated by (num, seq), the higher
-       `builtRev` winning. (9) Convex clears `archiveText` first of a
-       thread's rows (S2); no counter of clears. (10) Room: a runner stages
-       one put at a time, and only that put's staging may take the total
+       `builtRev` winning. Required of piece C's show step too (S4b's
+       review): a hit is checked against the text Convex holds for that
+       (seq, piece): a note of ours, a missing block, or a piece that
+       doesn't hold the words is no hit (a build at a size limit's edge,
+       or of a kept event recut at a rebuild, can index a piece Convex
+       holds otherwise). Until S4c, a hit whose piece number has drifted
+       (a recut kept event) is simply not shown. (9) Convex clears
+       `archiveText` first of a thread's rows (S2); no counter of clears.
+       (10) Room: a runner stages one put at a time, and only that put's staging may take the total
        past `L` + the shared margin, by no more than the live segments it
        replaces. A replacement that doesn't grow (bytes and files) always
        goes, even past a limit the owner lowered, while every segment it
@@ -1926,6 +1932,85 @@ stops offering Agent Archive's thread search.
        Convex cloud storage (test 1: 206s, billed by range) but never
        against a self-hosted backend: untested there (Range, a streamed
        body, an action fetching its own origin).
+   - S4b (21 Dec), a piece's fate shared with `chunk`, and a thread
+     number arriving dirties its days (runner only, no API change):
+     - `pieceFate` (archive-index.ts) decides each piece of an event once
+       for both callers: sent whole, empty, as a `TOO_BIG` note (past
+       `MAX_BLOCK` compressed, or longer than a reader takes), as the
+       `CUT_SHORT` note that ends an event past `MAX_EVENT`, or not sent
+       (the rest after it). `chunk` and the build call it piece by piece
+       with the same running total for the event, so a segment indexes
+       exactly what goes up whole (guard 5). `MAX_BLOCK` and `MAX_EVENT`
+       are in archive-limits.ts for both.
+     - Which text a fate is decided on: the piece as sent, masked with
+       its spans and the values known now, compressed at level 6 (as
+       stored when masking leaves it alone), as `chunk` always did. The
+       build renders a row the same way (its spans, and the values known
+       now unless it's known clean of them, when they change nothing),
+       so for a row the snapshot takes (below `redo`: unchanged since it
+       went up) the sizes are the ones `chunk` sent. Where they can still
+       differ: a value learned after the stretch went up whose look
+       hasn't reached the thread yet masks the build's copy and not
+       Convex's (a `redo` from the look then takes the row out of the
+       next build). Near a limit that can flip a fate either way: a
+       piece Convex holds whole left out (less findable), or one Convex
+       holds as a note indexed: at a size limit's edge, until the look
+       sets `redo`, the build can index a piece Convex holds as a note.
+       Guard 8 doesn't catch that; piece C's show step must (guard 8).
+       Raw sizes would be wrong for both: what Convex holds is the
+       masked text, and masking can lengthen it (`[REDACTED]` over a
+       shorter value) past what a reader takes.
+     - With S1b's frozen rendering (rebased onto it): a kept event's rows
+       are rows like any other to both callers (scrubbed as they went in
+       again, spans for values learned since), so nothing in `pieceFate`
+       changed. Its pieces may be fewer than before (two made one where no
+       cut was clean) and one made one may be big: its fate is that one
+       piece's (a `TOO_BIG` note past the limits, in no segment), the same
+       for both.
+     - OPEN (to close in slice S4c, or by piece C's check, guard 8):
+       after a rebuild a kept event may come back cut otherwise than it
+       went up (`recut` moves or drops a cut) while Convex still holds it
+       cut the old way, and nothing sends it again unless a look finds a
+       newer value in it. Segments then index (seq, piece) numbers that
+       differ from Convex's for that event. (A re-send decided as each
+       kept event went in again was tried in S4b's reviews and taken out:
+       which part of a thread is this runner's own isn't known until its
+       read reaches the end of its file, so it dropped another runner's
+       text from Convex, and a `moved_in` restored early was never lowered
+       when the file turned out rewritten, so events below it were never
+       uploaded.) The design for S4c: mark the recut on the rows (e.g.
+       `frozen = 2`), carry that mark through a further rebuild in
+       `kept_text`, and set `redo` only when the thread's read reaches the
+       end of its file, from the lowest marked seq at or above
+       `firstOwnSeq` of the `moved_in` that read established and at or
+       below the higher of Convex's mark and what was sent; never restore
+       `moved_in` early.
+     - Thread numbers: one arriving for a thread that had none (a build's
+       `archive:nums` call, or a marks read) touches the days of what this
+       runner holds of it in Convex (from its first own seq to Convex's
+       mark or what it sent, as `clearRedo`), so a period built without it
+       is built again; not the period(s) of the build numbering it, which
+       index it now. A changed number (Convex cleared the thread and
+       numbered it again) touches them all, the building period's too: its
+       snapshot took the old one. A thread Convex gives no number (it
+       numbers every thread with a mark of this runner's, so one being
+       cleared or whose mark isn't ours) is left out and touches nothing:
+       its period goes clean, and a number arriving later touches it then.
+       (An earlier version touched such a thread after every build, so its
+       period never went clean while Convex left it out: reviews of S4b.)
+     - A segment's caps for a put (`SEG_MAX_PARTS` 8, `SEG_MAX_BYTES` 64
+       MiB, archive-segment.ts) are now the one definition Convex's
+       `PUT_MAX_PARTS` and `PUT_MAX_BYTES` take, with a test holding them
+       to whole parts and within the shared margin. The writer still
+       allows 32 parts and 256 MiB (`MAX_SEGMENT_BYTES`): capping a
+       build at `SEG_MAX` changes what it makes, which is S5's.
+     - For S5 and S6: a build that is thrown away (stale, its rows
+       changed, it gave up, or a retry that leaves a thread out) must
+       never clear its periods' dirt. A first number arriving skips the
+       building period on the grounds that this build indexes it; that
+       holds only if the build that clears the dirt is the one that took
+       the number, so a build thrown away leaves the period dirty for the
+       next.
    - Open for piece B (from A5): ~~each thread left out costs a full
      rebuild of its period, to settle before builds are scheduled (A6
      moves the file check to the snapshot; a thread written during the

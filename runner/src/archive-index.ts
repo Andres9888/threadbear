@@ -201,6 +201,45 @@ export type ChunkBlocks = { fromSeq: number; toSeq: number; blocks: ArchiveBlock
 const TOO_BIG = (kb: number) => `[This part of the output, about ${kb} KB compressed, is too big for one archive file and is only in this computer's thread index.]`;
 const CUT_SHORT = (kb: number) => `[The rest of this output, after the first ${kb} KB compressed, is more than the archive takes of one event and is only in this computer's thread index.]`;
 
+/**
+ * What becomes of each piece of one event as it goes up (chunk) and so in
+ * a segment (archive-build.ts SegmentBuild), decided once, here, for both:
+ * a segment indexes exactly the pieces an upload sends whole. `ev` is the
+ * event's so far (a fresh one, newEvent(), for each), `zBytes` the piece's
+ * text compressed as it's sent (deflated at level 6, or as stored when
+ * masking leaves it alone), 0 for a piece with no text, and `len` that
+ * text's length. Decided on the text as sent, masked (with its spans and
+ * the values known now), not as stored: that's what Convex holds, and a
+ * build renders a row the same way, from the same spans, for rows below
+ * `redo` (unchanged since they went up). `whole`: sent as it is;
+ * `empty`: no text; `tooBig`: sent as `note` (past `maxBlock` compressed,
+ * or longer than a reader takes); `cut`: the event's first piece past
+ * `maxEvent`, sent as `note`, and every piece of it after that `rest`,
+ * not sent. Only `whole` is indexed.
+ */
+export type PieceFate = { fate: 'whole' | 'empty' | 'rest' } | { fate: 'tooBig' | 'cut'; note: string; z: Uint8Array };
+export type EventFates = { bytes: number; cut: boolean };
+export const newEvent = (): EventFates => ({ bytes: 0, cut: false });
+export function pieceFate(ev: EventFates, zBytes: number, len: number, maxBlock: number, maxEvent: number): PieceFate {
+  if (ev.cut) return { fate: 'rest' };
+  if (!zBytes) return { fate: 'empty' };
+  let out: PieceFate = { fate: 'whole' };
+  let bytes = zBytes;
+  if (zBytes > maxBlock || len > MAX_BLOCK_TEXT) {
+    const note = TOO_BIG(Math.round(zBytes / 1024));
+    out = { fate: 'tooBig', note, z: zlib.deflateRawSync(note) };
+    bytes = out.z.length;
+  }
+  if (ev.bytes + bytes > maxEvent) {
+    const note = CUT_SHORT(Math.round(ev.bytes / 1024));
+    out = { fate: 'cut', note, z: zlib.deflateRawSync(note) };
+    bytes = out.z.length;
+    ev.cut = true;
+  }
+  ev.bytes += bytes;
+  return out;
+}
+
 export class ArchiveIndex {
   readonly db: DatabaseSync;
   private threadsDir: string;
@@ -1866,11 +1905,12 @@ export class ArchiveIndex {
    * the thread numbered `n` is dirty, as the transaction its cause is in
    * ends (inv 3: a segment may hold them, or should).
    */
-  private touchSeqs(n: number, from: number, to: number): void {
+  private touchSeqs(n: number, from: number, to: number, skip: readonly Period[] = []): void {
     const lo = Math.max(0, from);
     const hi = Math.min(MAX_SEQ, to);
     if (hi < lo) return;
-    for (const r of this.read('SELECT ts FROM rows WHERE id BETWEEN ? AND ?').iterate(n * THREAD + lo * PIECES, n * THREAD + hi * PIECES + PIECES - 1) as Iterable<{ ts: number }>) this.touchTs(r.ts);
+    const skipped = (ts: number) => skip.some((p) => (p.t0 === 0 || ts >= p.t0) && (p.t1 === null || ts < p.t1));
+    for (const r of this.read('SELECT ts FROM rows WHERE id BETWEEN ? AND ?').iterate(n * THREAD + lo * PIECES, n * THREAD + hi * PIECES + PIECES - 1) as Iterable<{ ts: number }>) if (!skipped(r.ts)) this.touchTs(r.ts);
   }
 
   // Inside the cause's transaction, before it commits: one new `dseq` for every day it touched.
@@ -1925,7 +1965,7 @@ export class ArchiveIndex {
           for (const c of changed) this.touchSeqs(t, c.from, c.to);
         }
         this.write('INSERT OR REPLACE INTO confirmed(id, through, high, rev, holes) VALUES (?, ?, ?, ?, ?)', m.id, m.through, m.high ?? old?.high ?? null, Math.max(rev, old?.rev ?? 0), holes.length ? JSON.stringify(holes) : null);
-        if (m.num !== undefined) this.write('INSERT OR REPLACE INTO nums(id, num) VALUES (?, ?)', m.id, m.num);
+        if (m.num !== undefined) this.gotNum(m.id, m.num);
       }
       if (o.complete) {
         const seen = new Set(marks.map((m) => m.id));
@@ -2011,9 +2051,49 @@ export class ArchiveIndex {
     }
   }
 
-  /** Thread numbers Convex gave (archive:nums). */
-  noteNums(nums: { threadId: string; num: number }[]): void {
-    for (const x of nums) this.write('INSERT OR REPLACE INTO nums(id, num) VALUES (?, ?)', x.threadId, x.num);
+  /**
+   * Thread numbers Convex gave (archive:nums, a build's step 4). A thread
+   * with none until now was left out of every build before (a segment keys
+   * a thread by its number), so the days of what this runner holds of it
+   * in Convex are touched, to be built again with it: all but those in
+   * the period(s) of the build running (`building`: the threads it is
+   * given numbers for, and its periods), which indexes it with this one.
+   * A thread Convex gives no number (it numbers every thread with a mark
+   * of this runner's: one being cleared, or whose mark isn't ours) stays
+   * out of its build and its period goes clean; if one ever comes, it
+   * touches the thread's days (gotNum), wherever it comes from. One
+   * transaction.
+   */
+  noteNums(nums: { threadId: string; num: number }[], o: { building?: { ids: ReadonlySet<string>; periods: readonly Period[] } } = {}): void {
+    this.db.exec('BEGIN');
+    try {
+      for (const x of nums) this.gotNum(x.threadId, x.num, o.building);
+      this.flushTouch();
+      this.db.exec('COMMIT');
+    } catch (e) {
+      this.touched.clear();
+      this.db.exec('ROLLBACK');
+      throw e;
+    }
+  }
+
+  // Inside the caller's transaction: a thread's number, and its days
+  // touched if it had none (noteNums), or had another (Convex cleared it and
+  // numbered it again): then every day, its build's too, as every segment
+  // with it, that one's included (its snapshot took the old), has the old.
+  private gotNum(id: string, num: number, building?: { ids: ReadonlySet<string>; periods: readonly Period[] }): void {
+    const had = (this.read('SELECT num FROM nums WHERE id = ?').get(id) as { num: number } | undefined)?.num;
+    if (had === num) return;
+    this.write('INSERT OR REPLACE INTO nums(id, num) VALUES (?, ?)', id, num);
+    this.touchHeld(id, had === undefined && building?.ids.has(id) ? building.periods : []);
+  }
+
+  // The days of what this runner holds in Convex of a thread (as clearRedo
+  // has it: from its own first seq to Convex's mark or what it sent), but
+  // those in `skip`.
+  private touchHeld(id: string, skip: readonly Period[]): void {
+    const t = this.read('SELECT t.n, t.sent, t.moved_in, c.through FROM threads t JOIN confirmed c ON c.id = t.id WHERE t.id = ?').get(id) as { n: number; sent: number; moved_in: number; through: number } | undefined;
+    if (t) this.touchSeqs(t.n, firstOwnSeq(t.moved_in), Math.min(t.through, t.sent), skip);
   }
 
   /** Up to `limit` of a thread's rows in a period after `after`, in order: which, not their text (rowText). */
@@ -2029,12 +2109,13 @@ export class ArchiveIndex {
   // `kept`: its spans kept (S1), which whatever shows it applies whether or
   // not it's known clean; `now`: where the values known now are in it,
   // none if it's clean of them; `masked`: with both applied.
-  rowText(id: number): { raw: string; kept: Span[]; now: () => Span[]; masked: () => string } | undefined {
+  // `z`: its text compressed as stored (sentZ, for its fate).
+  rowText(id: number): { raw: string; z: Uint8Array; kept: Span[]; now: () => Span[]; masked: () => string } | undefined {
     const r = this.read('SELECT z, len, spans FROM rows WHERE id = ?').get(id) as { z: Uint8Array | null; len: number; spans: string | null } | undefined;
     if (!r?.z) return undefined;
     const raw = inflateText(r.z, r.len);
     const kept = this.spansOf(r.spans);
-    return { raw, kept, now: () => this.spansNow(id, raw), masked: () => applySpans(raw, unionSpans(kept, this.spansNow(id, raw))) };
+    return { raw, z: r.z, kept, now: () => this.spansNow(id, raw), masked: () => applySpans(raw, unionSpans(kept, this.spansNow(id, raw))) };
   }
 
   /** Rows a build masked and found clean: known clean of the values of `gen`, never lowered. */
@@ -2212,7 +2293,7 @@ export class ArchiveIndex {
     let chars = 0;
     let bytes = 0;
     let lastSeq = -1;
-    let eventBytes = 0;
+    let ev = newEvent();
     // Recorded before it answers: Convex may hold it from now on, masked
     // with every value known now. `cov` rises only for what this builds
     // from the thread's very start (nothing of it was in Convex before, as
@@ -2241,38 +2322,31 @@ export class ArchiveIndex {
           // A whole event at a time: past the size only between two.
           if ((chars >= o.maxChars || bytes >= maxBytes) && blocks.length) return done({ fromSeq: from, toSeq: lastSeq, blocks, chars, full: true, ...(cut.length ? { cut } : {}) });
           lastSeq = seq;
-          eventBytes = 0;
+          ev = newEvent();
         }
-        // The rest of an event cut short goes as its note, and is kept masked all the same.
-        const rest = cut.at(-1) === seq;
         const head = { seq, piece: row.id % PIECES, ts: row.ts, kind: row.kind, ...(row.tool !== null ? { tool: row.tool } : {}) };
         if (!row.z?.length) {
-          if (!rest) blocks.push({ ...head, z: null, len: row.len });
+          // No text: sent as it is, unless its event was cut short before it.
+          if (pieceFate(ev, 0, 0, o.maxBlock, maxEvent).fate === 'empty') blocks.push({ ...head, z: null, len: row.len });
           continue;
         }
         const raw = inflateText(row.z, row.len);
         const kept = this.spansOf(row.spans);
         const spans = unionSpans(kept, this.spansNow(row.id, raw));
+        // The rest of an event cut short goes as its note, and is kept masked all the same.
         this.keepSpans(row, raw, kept, spans);
-        if (rest) continue;
+        if (ev.cut) continue;
         const text = applySpans(raw, spans);
-        let z: Uint8Array = text === raw ? row.z : zlib.deflateRawSync(text, { level: 6 });
+        let z: Uint8Array = sentZ(text, raw, row.z);
         let len = text.length;
-        // Past what a reader takes of one block (archive-format.ts MAX_BLOCK_TEXT) too.
-        if (z.length > o.maxBlock || len > MAX_BLOCK_TEXT) {
-          const note = TOO_BIG(Math.round(z.length / 1024));
-          z = zlib.deflateRawSync(note);
-          len = note.length;
-        }
-        if (eventBytes + z.length > maxEvent) {
+        const f = pieceFate(ev, z.length, len, o.maxBlock, maxEvent);
+        if (f.fate === 'tooBig' || f.fate === 'cut') {
+          z = f.z;
+          len = f.note.length;
           // The rest of a very big event: one note, and the header says so.
-          const note = CUT_SHORT(Math.round(eventBytes / 1024));
-          z = zlib.deflateRawSync(note);
-          len = note.length;
-          cut.push(seq);
+          if (f.fate === 'cut') cut.push(seq);
         }
         blocks.push({ ...head, z, len });
-        eventBytes += z.length;
         bytes += z.length;
         chars += len;
       }
@@ -2659,6 +2733,11 @@ function nextLineEnd(fd: number, from: number, to: number): number {
  */
 const INFLATE_PIECE = 1 << 20;
 const INFLATE_MAX = 512 << 20;
+/** A piece's text as sent, compressed: as stored when masking left it alone (pieceFate). */
+export function sentZ(text: string, raw: string, stored: Uint8Array): Uint8Array {
+  return text === raw ? stored : zlib.deflateRawSync(text, { level: 6 });
+}
+
 function inflateText(z: Uint8Array, len: number): string {
   const max = Math.min(INFLATE_MAX, Math.max(0, len) * 3 + 64);
   try {
