@@ -1103,9 +1103,9 @@ a.lab-review-head:hover { color: var(--muted); }
 .workspace header, .capture-task > div { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .workspace-list > header .muted, .task-history header .muted { margin-right: auto; }
 .workspace-list > header input { width: clamp(110px, 15vw, 230px); }
-.workspace input, .workspace select, .workspace textarea, .workspace button:not(.task-tick, .task-body, .task-group-head, .clear, .menu-choice, .task-fold button, .task-quiet, .task-more) { border: 1px solid var(--line); background: var(--raised); color: var(--text); font: inherit; padding: 6px 9px; border-radius: 7px; }
+.workspace input, .workspace select, .workspace textarea, .workspace button:not(.task-tick, .task-body, .task-group-head, .clear, .menu-choice, .task-fold button, .task-quiet, .task-more, .btn, .view-chip-part, .view-add, .view-edit, .view-undo, .view-title, .view-icon, .view-tool, .view-link, .view-example) { border: 1px solid var(--line); background: var(--raised); color: var(--text); font: inherit; padding: 6px 9px; border-radius: 7px; }
 .workspace select { max-width: 45%; }
-.workspace button:not(:disabled):hover { color: var(--link); }
+.workspace button:not(:disabled, .btn.primary, .menu-choice):hover { color: var(--link); }
 .workspace button.save-task:not(:disabled), .workspace button[aria-pressed=true] { color: var(--link); background: var(--accent-soft); border-color: transparent; }
 .task-counts { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 13px; }
 .task-capture-row { display: flex; align-items: flex-start; gap: 8px; margin: 18px 0 8px; }
@@ -1178,3 +1178,80 @@ a.lab-review-head:hover { color: var(--muted); }
   .workspace .task-title { white-space: normal; }
   .workspace .task-owner { display: none; }
 }
+
+/* A saved view's top (view-top.tsx), as the Mac's compact top: name, ⋯,
+   counts and the named tools, then the chips, ＋, Edit and Undo. */
+.workspace header.view-top { display: flex; flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: 10px; }
+.view-top-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.view-top-name { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.view-top h1 { font-size: 22px; line-height: 30px; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.view-title { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: text; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.workspace button.view-title:hover { color: inherit; }
+.workspace .view-title-box { width: min(210px, 55vw); outline: none; border-color: var(--accent); padding: 0 6px; margin-left: -7px; font-size: 22px; font-weight: 600; line-height: 30px; }
+.view-counts { flex: none; font-size: 13px; color: var(--muted); }
+.view-top-find { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.view-top-find input { width: clamp(110px, 12vw, 170px); }
+.workspace .view-top-find select { max-width: 170px; }
+.view-icon { display: inline-grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted); }
+.view-icon:hover { background: var(--hover); }
+.view-icon svg { width: 14px; height: 14px; }
+.hung { position: relative; display: inline-flex; }
+.hung-panel { left: 0; right: auto; max-height: min(420px, 60vh); overflow-y: auto; }
+.view-tools .hung:last-child .hung-panel { left: auto; right: 0; }
+.menu .menu-choice > svg:last-child:not(:first-child) { width: 10px; height: 10px; }
+.menu .menu-back .menu-label { font-weight: 600; }
+.menu button:disabled { opacity: 0.45; }
+.menu button:disabled:hover { background: none; color: inherit; }
+.view-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.view-tool { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--fill); color: var(--text); font: inherit; font-size: 12.5px; white-space: nowrap; }
+.view-tool.bare { border-color: transparent; background: none; }
+.view-tool:hover { background: var(--hover); }
+.view-tool .dim { color: var(--muted); }
+.view-tool b { font-weight: 500; }
+.view-tool .lit { color: var(--link); }
+.view-tool svg { width: 9px; height: 9px; color: var(--muted); }
+.view-conditions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.view-chip { display: inline-flex; flex: none; max-width: 100%; border: 1px solid var(--line); border-radius: 6px; background: var(--fill); font-size: 12.5px; }
+.view-chip > :first-child { border-radius: 5px 0 0 5px; }
+.view-chip > :last-child { border-radius: 0 5px 5px 0; }
+.view-chip > .hung { min-width: 0; }
+.view-chip-part { display: inline-block; padding: 3px 7px; border: 0; border-radius: 0; background: none; color: var(--text); font: inherit; max-width: 220px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; line-height: 1.4; }
+.view-chip > * + *, .view-chip > .hung > .view-chip-part { border-left: 1px solid var(--line); }
+.view-chip-part.dim { color: var(--muted); }
+.view-chip-part.value { font-weight: 500; }
+button.view-chip-part:hover { background: var(--hover); }
+.view-or-group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 3px; border: 1px solid var(--line); border-radius: 8px; }
+.view-or-item { display: inline-flex; align-items: center; gap: 4px; }
+.view-or { padding: 0 2px; font-size: 12.5px; color: var(--muted); }
+.view-add { display: inline-grid; place-items: center; height: 24px; padding: 0 8px; border: 1px dashed var(--line-strong); border-radius: 6px; background: none; color: var(--muted); font: inherit; font-size: 12.5px; }
+.view-add:hover:not(:disabled) { background: var(--hover); }
+.view-add:disabled { opacity: 0.5; }
+.view-edit { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px; border: 0; border-radius: 6px; background: none; color: var(--muted); font: inherit; font-size: 12.5px; }
+.view-edit:hover { background: var(--hover); }
+.view-edit svg { width: 12px; height: 12px; }
+.view-undo, .view-link { padding: 2px 6px; border: 0; border-radius: 6px; background: none; color: var(--link); font: inherit; font-size: 12.5px; }
+.view-undo:hover, .view-link:hover { background: var(--hover); }
+.view-pressing, .view-gone { margin: 0; font-size: 12.5px; color: var(--muted); }
+.view-gone { display: flex; align-items: center; gap: 4px; margin-top: 10px; }
+.view-note { margin: 0; font-size: 12.5px; color: var(--orange); }
+/* The dialog a sentence is said in (view-dialog.tsx), as the Mac's. */
+.confirm.view-dialog { width: min(560px, 100%); padding: 22px; gap: 14px; border-radius: 14px; }
+.view-dialog h2 { font-size: 20px; font-weight: 600; }
+.view-dialog-lead { color: var(--muted); }
+.view-dialog-now { font-size: 12.5px; color: var(--faint); }
+.workspace .view-dialog textarea { width: 100%; box-sizing: border-box; min-height: 60px; resize: vertical; padding: 9px 11px; border-radius: 8px; font-size: 14px; }
+.workspace .view-dialog textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.view-dialog-note { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--orange); }
+.view-dialog-note span { flex: 1; min-width: 0; }
+.view-dialog-note .view-link { flex: none; }
+.view-dialog-examples { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.view-dialog-examples small { font-size: 12.5px; color: var(--muted); }
+.view-example { padding: 5px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--fill); color: var(--text); font: inherit; font-size: 12.5px; text-align: left; }
+.view-example:hover:not(:disabled) { background: var(--hover); }
+.view-example:disabled { opacity: 0.5; }
+.view-dialog .confirm-buttons { margin-top: 0; }
+@media (max-width: 760px) {
+  .view-top-find { margin-left: 0; width: 100%; }
+  .view-top-find input { flex: 1; }
+}
+

@@ -425,3 +425,32 @@ export const LockOpen = () => (
     <path d="M7 11V7a5 5 0 0 1 9.9-1" />
   </svg>
 );
+// Saved views (view-top.tsx): Edit's speech bubble (bubble.left), and the
+// fields that had no icon here yet: a list (tray), who added it (sparkle),
+// its type (ladybug), and Delete (trash).
+export const Bubble = () => (
+  <svg {...base}>
+    <path d="M2.5 3h11v7.5H7l-3 2.5v-2.5H2.5z" />
+  </svg>
+);
+export const Tray = () => (
+  <svg {...base}>
+    <path d="M2 9.5 4 3h8l2 6.5v4H2zM2 9.5h3.5l1 1.5h3l1-1.5H14" />
+  </svg>
+);
+export const Sparkle = () => (
+  <svg {...base}>
+    <path d="M8 2c.4 3.2 2.8 5.6 6 6-3.2.4-5.6 2.8-6 6-.4-3.2-2.8-5.6-6-6 3.2-.4 5.6-2.8 6-6z" />
+  </svg>
+);
+export const Bug = () => (
+  <svg {...base}>
+    <ellipse cx="8" cy="9.5" rx="3.6" ry="4.3" />
+    <path d="M8 5.2v8.6M5.6 4.2 4.5 2.8M10.4 4.2l1.1-1.4M4.4 8.5H2.5M11.6 8.5h1.9M4.6 11.6l-1.6 1M11.4 11.6l1.6 1" />
+  </svg>
+);
+export const Trash = () => (
+  <svg {...base}>
+    <path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.6 6.5v4.5M9.4 6.5v4.5" />
+  </svg>
+);

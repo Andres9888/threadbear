@@ -1,6 +1,6 @@
 // A runner opts in on its heartbeat. Everything here talks to Convex, even
 // while the runner is asleep. Saving a thought never queues an agent turn.
-import { useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useConvex, useMutation } from 'convex/react';
 import type { FunctionReturnType } from 'convex/server';
 import { api } from '../../convex/_generated/api';
@@ -16,7 +16,11 @@ import { useClock } from './clock';
 import { threadPath } from './route';
 import * as Icon from './icons';
 import { ActivityTimeline } from './task-activity-view';
-import { applySavedView, findSavedView, getViewChoice, getViewClock, matchesView, readTaskViews, resolveFilter, type TaskView } from './task-views';
+import { applySavedView, findSavedView, getViewChoice, getViewClock, isObject, matchesView, readTaskViews, resolveFilter } from './task-views';
+import { deleteView, describeView, duplicateView, getCurrent, makeEmptyView, makeViewFromDraft, makeViewId, renameView, setOrder, takeChange, updateView, VIEWS_MAX, type ParsedDraft, type ViewsEdit } from './task-view-edit';
+import { findReading, makeConvexParser, type ReaderRunner } from './view-parse';
+import { ConditionLine, OrderTools, useViewEditing, ViewMore, ViewTitle, type SavedViews } from './view-top';
+import { ViewDialog } from './view-dialog';
 
 type Runner = { token: string; runnerId: string };
 type Projects = Map<string, string>;
@@ -44,36 +48,61 @@ export function TaskWorkspace({ token }: { token: string }) {
           {enabled.map((r) => <option key={r.runnerId} value={r.runnerId}>{r.name}</option>)}
         </select>
       ) : null}
-      <RunnerTasks key={runner.runnerId} token={token} runnerId={runner.runnerId} />
+      <RunnerTasks key={runner.runnerId} token={token} runner={runner} />
     </main>
   );
 }
 
-function RunnerTasks({ token, runnerId }: Runner) {
+function RunnerTasks({ token, runner }: { token: string; runner: ReaderRunner }) {
+  const { runnerId } = runner;
   const live = useLiveQuery(api.phone.allTasks, { token, runnerId });
   const projects = useLiveQuery(api.phone.projects, { token });
   const prefs = useLiveQuery(api.phone.userPrefs, { token });
   const threads = (useInbox() ?? []).filter((t) => t.runnerId === runnerId);
+  const convex = useConvex();
+  const setPrefs = useMutation(api.phone.setUserPrefs);
+  // The Mac's saved views, once it has synced any (an empty list too): the
+  // list as it's kept, saved back whole on every change, and the runner
+  // that reads a sentence into one.
+  const now = useClock();
+  const reading = findReading(runner, now);
+  const saved = useMemo((): SavedViews | undefined => {
+    if (prefs?.taskViews === undefined) return undefined;
+    return {
+      list: prefs.taskViews,
+      rev: prefs.revs.taskViews ?? 0,
+      save: async (list) => (await setPrefs({ token, patch: { taskViews: list } })).revs.taskViews ?? 0,
+      parser: makeConvexParser(convex, token, runnerId, reading),
+    };
+  }, [prefs, setPrefs, convex, token, runnerId, reading]);
   if (!live || !projects || prefs === undefined) return <div className="muted pad">Loading…</div>;
   const names = new Map(projects.filter((p) => p.runnerId === runnerId).map((p) => [p.id, p.title]));
-  // The Mac's saved views, once it has synced any (an empty list too).
-  const views = prefs?.taskViews === undefined ? undefined : readTaskViews(prefs.taskViews);
-  return <TasksPage token={token} runnerId={runnerId} live={live} names={names} threads={threads} views={views} />;
+  return <TasksPage token={token} runnerId={runnerId} live={live} names={names} threads={threads} saved={saved} />;
 }
+
+const NEW_VIEW = 'new-view';
+let seeds = 0;
+const makeSeed = () => Date.now() * 31 + (seeds += 1);
 
 // The page itself, given the runner's tasks (web/tasks-fixture.html shows it
 // on sample ones). With the synced saved views, the select offers them in
-// place of No project and the tags.
-export function TasksPage({ token, runnerId, live, names, threads, views }: Runner & { live: ProjectTask[]; names: Projects; threads: ThreadRow[]; views?: TaskView[] }) {
+// place of No project and the tags, and a picked one gets the Mac's compact
+// top (view-top.tsx) to change it from.
+export function TasksPage({ token, runnerId, live, names, threads, saved: source }: Runner & { live: ProjectTask[]; names: Projects; threads: ThreadRow[]; saved?: SavedViews }) {
   const [selected, select] = useState<string>();
   const [filter, setFilter] = useState('');
   const [search, setSearch] = useState('');
   const [view, keepView] = useState(loadView);
+  const [renaming, setRenaming] = useState<string>();
+  const [dialog, setDialog] = useState<{ changing?: string }>();
+  const editing = useViewEditing(source);
   const now = useClock();
   const setView = (v: View) => {
     keepView(v);
     saveView(v);
   };
+  const list = editing.edit.list;
+  const views = source ? readTaskViews(list) : undefined;
   const tags = [...new Set(live.flatMap((t) => t.tags ?? []))].sort();
   const task = live.find((t) => t.id === selected);
   const query = search.trim().toLowerCase();
@@ -84,6 +113,7 @@ export function TasksPage({ token, runnerId, live, names, threads, views }: Runn
   });
   const choice = resolveFilter(filter, views);
   const saved = findSavedView(choice, views);
+  const raw = saved ? (list.find((v) => isObject(v) && v.id === saved.id) as Record<string, unknown> | undefined) : undefined;
   const clock = getViewClock(now);
   const shown = live.filter((t) => {
     if (query && ![t.title, t.details, labels(t, names), '#' + t.number].join(' ').toLowerCase().includes(query)) return false;
@@ -94,37 +124,169 @@ export function TasksPage({ token, runnerId, live, names, threads, views }: Runn
     return memberships(t).includes(choice);
   });
   const c = counts(shown.map((t) => [t, status(t)]), now);
+  const full = list.length >= VIEWS_MAX;
+
+  // A change from the page's top, picking `show` after it (the open view by default).
+  const change = (next: unknown[], show = choice, note?: string) => {
+    setRenaming(undefined);
+    editing.change(next, choice, show, note);
+    setFilter(show);
+  };
+  const changeOpen = (next: Record<string, unknown>) => saved && change(updateView(list, saved.id, () => next));
+  const undo = () => {
+    setRenaming(undefined);
+    const back = editing.undo();
+    if (back !== undefined) setFilter(back);
+  };
+  const undoHere = editing.edit.undo?.shownOn === choice ? undo : undefined;
+  const note = editing.edit.note?.on === choice ? editing.edit.note.text : undefined;
+  const pick = (value: string) => {
+    editing.clearProblem();
+    setRenaming(undefined);
+    if (value !== NEW_VIEW) setFilter(value);
+    else if (full) editing.setProblem(`There’s room for ${VIEWS_MAX} views. Delete one to make another.`);
+    else setDialog({});
+  };
+  const closeDialog = useCallback(() => setDialog(undefined), []);
+  const madeBy = (draft: ParsedDraft, said: string, note?: string) => {
+    const changing = dialog?.changing;
+    setDialog(undefined);
+    if (changing) {
+      change(updateView(list, changing, (v) => takeChange(v, draft)), 'view:' + changing, note);
+      return;
+    }
+    const made = makeViewFromDraft(draft, said, makeViewId(makeSeed(), list), list);
+    change([...list, made], 'view:' + String(made.id), note);
+  };
+  const byHand = () => {
+    setDialog(undefined);
+    const made = makeEmptyView(makeViewId(makeSeed(), list), list);
+    change([...list, made], 'view:' + String(made.id));
+    setRenaming(String(made.id));
+  };
+  const changingView = dialog?.changing ? views?.find((v) => v.id === dialog.changing) : undefined;
+  const changingRaw = changingView ? (list.find((v) => isObject(v) && v.id === changingView.id) as Record<string, unknown> | undefined) : undefined;
+
+  const picker = (
+    <select title={views ? 'Filter by view or project' : 'Filter by project or tag'} aria-label="Filter tasks" value={choice} onChange={(e) => pick(e.target.value)}>
+      <option value="">All tasks</option>
+      {views ? (
+        views.map((v) => <option key={v.id} value={getViewChoice(v)}>{v.name}</option>)
+      ) : <option value="unfiled">No project</option>}
+      {views ? <option value={NEW_VIEW}>＋ New view</option> : null}
+      <optgroup label="Projects">{[...names].map(([id, name]) => <option key={id} value={id}>{name}</option>)}</optgroup>
+      {views ? null : <optgroup label="Tags">{tags.map((tag) => <option key={tag} value={'tag:' + tag}>{tag}</option>)}</optgroup>}
+    </select>
+  );
+  const finder = <input type="search" title="Search by title, number, details, project or tag" aria-label="Search tasks" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search tasks" />;
+  const problem = editing.problem ? (
+    <p className="tasks-problem" role="alert">
+      {editing.problem}
+      <button className="clear" title="Dismiss this note" aria-label="Dismiss this note" onClick={editing.clearProblem}><Icon.Close /></button>
+    </p>
+  ) : null;
+  const applied = applySavedView(view, saved);
+  // What the view asks for, which the Show switches can't turn off here.
+  const forced = saved ? applySavedView({ ...view, show: { closed: false, subtaskRows: false, agentAdded: false } }, saved).show : VIEW_DEFAULT.show;
+  const pressing = saved?.builtin === 'pressing';
   return (
     <div className={'workspace-panes' + (task ? ' has-detail' : '')}>
       <section className="workspace-list">
-        <header>
-          <h1>Tasks</h1>
-          <span className="muted task-counts">
-            <span title="Tasks here that aren't done or dropped">{c.open} open</span>
-            {c.needsYou ? <span title="Open tasks here waiting on you">{c.needsYou} {c.needsYou === 1 ? 'needs' : 'need'} you</span> : null}
-            {c.addedThisWeek ? <span title="Tasks here added in the last 7 days">{c.addedThisWeek} added this week</span> : null}
-          </span>
-          <select title={views ? 'Filter by view or project' : 'Filter by project or tag'} aria-label="Filter tasks" value={choice} onChange={(e) => setFilter(e.target.value)}>
-            <option value="">All tasks</option>
-            {views ? (
-              views.map((v) => <option key={v.id} value={getViewChoice(v)}>{v.name}</option>)
-            ) : <option value="unfiled">No project</option>}
-            <optgroup label="Projects">{[...names].map(([id, name]) => <option key={id} value={id}>{name}</option>)}</optgroup>
-            {views ? null : <optgroup label="Tags">{tags.map((tag) => <option key={tag} value={'tag:' + tag}>{tag}</option>)}</optgroup>}
-          </select>
-          <input type="search" title="Search by title, number, details, project or tag" aria-label="Search tasks" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search tasks" />
-        </header>
+        {saved && raw ? (
+          <header className="view-top">
+            <div className="view-top-line">
+              <div className="view-top-name">
+                <ViewTitle
+                  name={saved.name}
+                  renaming={renaming === saved.id}
+                  canRename={!pressing}
+                  start={() => setRenaming(saved.id)}
+                  commit={(name) => {
+                    setRenaming(undefined);
+                    const next = renameView(list, saved.id, name);
+                    if (next !== list) change(next);
+                  }}
+                  cancel={() => setRenaming(undefined)}
+                />
+                <ViewMore
+                  name={saved.name}
+                  full={full}
+                  rename={() => setRenaming(saved.id)}
+                  duplicate={() => {
+                    const id = makeViewId(makeSeed(), list);
+                    change(duplicateView(list, saved.id, id), 'view:' + id);
+                  }}
+                  remove={() => change(deleteView(list, saved.id), '')}
+                />
+                <span className="view-counts" title="Open tasks here, and those waiting on you">{c.open} open · {c.needsYou} {c.needsYou === 1 ? 'needs' : 'need'} you</span>
+              </div>
+              <OrderTools
+                shown={applied}
+                switches={view.show}
+                forced={forced}
+                setShow={(show) => setView({ ...view, show })}
+                sort={(sort) => changeOpen(setOrder(raw, { sort }))}
+                group={(group) => changeOpen(setOrder(raw, { group }))}
+              />
+              <div className="view-top-find">{picker}{finder}</div>
+            </div>
+            {pressing ? (
+              <p className="view-pressing">What the Tasks badge counts: overdue, due today or urgent.</p>
+            ) : (
+              <ConditionLine view={raw} tasks={live} projects={names} change={changeOpen} edit={() => { setRenaming(undefined); setDialog({ changing: saved.id }); }} undo={undoHere} />
+            )}
+            {note ? <p className="view-note">{note}</p> : null}
+            {problem}
+          </header>
+        ) : (
+          <>
+            <header>
+              <h1>Tasks</h1>
+              <span className="muted task-counts">
+                <span title="Tasks here that aren't done or dropped">{c.open} open</span>
+                {c.needsYou ? <span title="Open tasks here waiting on you">{c.needsYou} {c.needsYou === 1 ? 'needs' : 'need'} you</span> : null}
+                {c.addedThisWeek ? <span title="Tasks here added in the last 7 days">{c.addedThisWeek} added this week</span> : null}
+              </span>
+              {picker}
+              {finder}
+            </header>
+            {undoHere ? (
+              <p className="view-gone muted">
+                {describeUndone(editing.edit.undo, list)}
+                <button type="button" className="view-undo" title="Put the views back as they were before that change" onClick={undoHere}>Undo</button>
+              </p>
+            ) : null}
+            {problem}
+          </>
+        )}
         <div className="task-capture-row">
           <Capture token={token} runnerId={runnerId} projects={names} saved={(id) => { setFilter(''); setSearch(''); select(id); }} />
-          <ViewMenus view={view} setView={setView} saved={saved} />
+          {saved ? null : <ViewMenus view={view} setView={setView} />}
         </div>
         {shown.length ? (
-          <WorkspaceList token={token} runnerId={runnerId} now={now} all={live} shown={shown} status={status} view={applySavedView(view, saved)} showClosed={() => setView({ ...view, show: { ...view.show, closed: true } })} projects={names} selected={selected} select={select} />
+          <WorkspaceList token={token} runnerId={runnerId} now={now} all={live} shown={shown} status={status} view={applied} showClosed={() => setView({ ...view, show: { ...view.show, closed: true } })} projects={names} selected={selected} select={select} />
         ) : <p className="muted">{live.length ? 'No matching tasks.' : 'Add a task to come back to later.'}</p>}
       </section>
       {task ? <TaskHistory key={task.id} token={token} runnerId={runnerId} task={task} projects={names} close={() => select(undefined)} /> : null}
+      {dialog && source && (!dialog.changing || changingView) ? (
+        <ViewDialog
+          key={dialog.changing ?? NEW_VIEW}
+          changing={changingView && changingRaw ? { name: changingView.name, now: describeView(changingRaw, names) } : undefined}
+          reading={source.parser.reading}
+          parse={(text) => source.parser.parse(text, changingRaw ? getCurrent(changingRaw) : undefined)}
+          take={madeBy}
+          byHand={byHand}
+          close={closeDialog}
+        />
+      ) : null}
     </div>
   );
+}
+
+// What the Undo on a page with no view open puts back: a view deleted.
+function describeUndone(undo: ViewsEdit['undo'], list: unknown[]): string {
+  const gone = undo?.list.find((v) => isObject(v) && typeof v.name === 'string' && !list.some((w) => isObject(w) && w.id === v.id));
+  return isObject(gone) ? `Deleted “${String(gone.name)}”` : 'Changed.';
 }
 
 const SWITCHES: { key: keyof Show; label: string }[] = [
@@ -133,11 +295,10 @@ const SWITCHES: { key: keyof Show; label: string }[] = [
   { key: 'agentAdded', label: 'Tasks agents added' },
 ];
 
-// The three small menus beside the add box, as on the Mac: which tasks show,
-// their order, and their headings. Each is blue while it's off its default.
-// A saved view's own sort or grouping holds while it's open, so that menu
-// goes (only the Mac changes a view).
-function ViewMenus({ view, setView, saved }: { view: View; setView: (v: View) => void; saved?: TaskView }) {
+// The three small menus beside the add box: which tasks show, their order,
+// and their headings. Each is blue while it's off its default. A saved view
+// has the Mac's named ones in its top instead (view-top.tsx).
+function ViewMenus({ view, setView }: { view: View; setView: (v: View) => void }) {
   const showing = SWITCHES.some(({ key }) => view.show[key] !== VIEW_DEFAULT.show[key]);
   return (
     <div className="task-tools">
@@ -148,20 +309,20 @@ function ViewMenus({ view, setView, saved }: { view: View; setView: (v: View) =>
           ))
         }
       </Pop>
-      {saved?.sort ? null : <Pop title={`Sort tasks: ${SORTS.find((s) => s.sort === view.sort)?.label}`} icon={<Icon.Sort />} lit={view.sort !== VIEW_DEFAULT.sort}>
+      <Pop title={`Sort tasks: ${SORTS.find((s) => s.sort === view.sort)?.label}`} icon={<Icon.Sort />} lit={view.sort !== VIEW_DEFAULT.sort}>
         {(close) =>
           SORTS.map(({ sort, label }) => (
             <MenuChoice key={sort} icon={<Icon.Sort />} label={label} on={view.sort === sort} pick={() => { setView({ ...view, sort }); close(); }} />
           ))
         }
-      </Pop>}
-      {saved?.group ? null : <Pop title={`Group tasks: ${GROUPS.find((g) => g.group === view.group)?.label}`} icon={<Icon.Stack />} lit={view.group !== VIEW_DEFAULT.group}>
+      </Pop>
+      <Pop title={`Group tasks: ${GROUPS.find((g) => g.group === view.group)?.label}`} icon={<Icon.Stack />} lit={view.group !== VIEW_DEFAULT.group}>
         {(close) =>
           GROUPS.map(({ group, label }) => (
             <MenuChoice key={group} icon={<Icon.Stack />} label={label} on={view.group === group} pick={() => { setView({ ...view, group }); close(); }} />
           ))
         }
-      </Pop>}
+      </Pop>
     </div>
   );
 }

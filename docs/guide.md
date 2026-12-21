@@ -1896,8 +1896,13 @@ Mac's views, each with its count of open tasks: **All**, **Needs you**,
 pick one. Once your Mac keeps its views in Convex, the chips are **All**,
 then your saved views in the Mac's order, then **Project**, and the
 website's filter menu lists **All tasks**, your saved views, then your
-projects. You make and change views on the Mac; the phone and the website
-show them. A view's own sort and grouping hold while it's picked, and one
+projects. You make and change views on the Mac and the website; the phone
+shows them. On the website, **＋ New view** in the filter menu and a view's
+chips, ＋, **Edit**, **Undo** and its ⋯ menu (Rename, Duplicate, Delete) work
+as on the Mac, and each change saves at once. Saying a view in your own words
+needs your Mac's Threadbear online and up to date, since its model reads the
+sentence; picking filters by hand works without it. Reordering views is on
+the Mac. A view's own sort and grouping hold while it's picked, and one
 that asks for done tasks, or tasks agents added, shows them whatever the
 filter menu says. The phone and the website only have open tasks and ones
 finished lately, so a view of done tasks shows the recent ones. The search

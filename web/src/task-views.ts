@@ -12,8 +12,8 @@ import type { ProjectTask, Status } from './project-tasks.ts';
 import { GROUPS, SORTS, type TaskGroup, type TaskSort, type View } from './task-view.ts';
 
 const FIELDS = ['status', 'list', 'priority', 'due', 'project', 'tag', 'kind', 'owner', 'addedBy', 'threads', 'title', 'added', 'changed'] as const;
-type ViewField = (typeof FIELDS)[number];
-type ViewClause = { field: ViewField; op: 'is' | 'isNot'; values: string[] };
+export type ViewField = (typeof FIELDS)[number];
+export type ViewClause = { field: ViewField; op: 'is' | 'isNot'; values: string[] };
 
 // `filter.all`'s entries are kept as they came: a clause, an or-group
 // (`{ any: ViewClause[] }`) or something newer.
@@ -37,7 +37,7 @@ export type ViewClock = { nowMs: number; offsetMinutes: number };
 const PRESSING = 'pressing';
 const DAY_MS = 86_400_000;
 
-const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+export const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isOptionalText = (v: unknown) => v === undefined || v === null || typeof v === 'string';
 
 // One view, or undefined when it can't be read (as the Mac's serde would
@@ -62,7 +62,7 @@ export function readTaskViews(json: unknown): TaskView[] {
   return json.map(readTaskView).filter((v) => v !== undefined);
 }
 
-function readClause(entry: unknown): ViewClause | undefined {
+export function readClause(entry: unknown): ViewClause | undefined {
   if (!isObject(entry)) return undefined;
   const { field, op, values } = entry;
   if (!FIELDS.includes(field as ViewField) || (op !== 'is' && op !== 'isNot')) return undefined;
@@ -72,7 +72,7 @@ function readClause(entry: unknown): ViewClause | undefined {
 
 // An or-group's clauses, ignored ones left out; undefined when the entry
 // isn't a group. A clause comes first, as on the Mac.
-function readGroup(entry: unknown): ViewClause[] | undefined {
+export function readGroup(entry: unknown): ViewClause[] | undefined {
   if (!isObject(entry) || readClause(entry) || !Array.isArray(entry.any)) return undefined;
   return entry.any.map(readClause).filter((c) => c !== undefined);
 }
