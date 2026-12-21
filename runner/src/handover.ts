@@ -32,7 +32,7 @@ import type { Scheduler } from './schedules.ts';
 import { copyVideoInto, placeVideoPaths } from './media.ts';
 import type { CommandHost } from './sync.ts';
 import type { DrainProjectOp, MembershipChange, Projects } from './projects.ts';
-import type { DrainTaskOp, ProjectTaskStore, TaskControl } from './project-tasks-store.ts';
+import { TASK_WAIT_WHY, type DrainTaskOp, type ProjectTaskStore, type TaskControl } from './project-tasks-store.ts';
 import { processInfo, type Entry } from './proc.ts';
 import { IS_WINDOWS } from './platform.ts';
 import { movingFreezes } from './moves.ts';
@@ -1454,12 +1454,24 @@ export function taskRouter(local: ProjectTaskStore, link: () => Link | undefined
         try {
           waitsThere.set(threadId, (await via('waitingWhy', [threadId])) ?? undefined);
         } catch {
-          // An older new runner: this copy's answer stands.
+          // An older new runner, or the link dropped: an agent's done on a
+          // task left open there is one waiting for the user's tick.
+          if (e.state === 'done' && !e.userAsked && task.state !== 'done' && local.workspace()) waitsThere.set(threadId, TASK_WAIT_WHY);
         }
       }
       return task;
     },
     waitingWhy: (threadId) => (waitsThere.has(threadId) ? waitsThere.get(threadId) : local.waitingWhy(threadId)),
+    forgetClosingWith: async (threadId, gone = false) => {
+      waitsThere.delete(threadId);
+      if (!opts.draining()) return local.forgetClosingWith(threadId, gone);
+      try {
+        await via('forgetClosingWith', [threadId, gone]);
+      } catch {
+        // Not reachable, or an older new runner: its Tasks page may go on
+        // showing the mark until the task changes.
+      }
+    },
     ...(opts.ownerSaid ? { ownerSaid: opts.ownerSaid } : {}),
   };
 }

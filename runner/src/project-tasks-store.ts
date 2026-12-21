@@ -189,6 +189,8 @@ const AUTO_FILL_HEARD_MS = 7 * 24 * 3600_000;
 // Done and dropped tasks stay listed this long after they close.
 const CLOSED_SHOWN_MS = 30 * 24 * 3600_000;
 const RETRY_MS = 30_000;
+// How long a handover waits for task writes already on their way (freeze).
+const FREEZE_SETTLE_MS = 10_000;
 // Following only what changed (sync:projectTasksSince), the runner asks from
 // this long before the newest write it has heard: a write's time is when it
 // started in Convex, so one that started first can land second (a mutation's
@@ -196,6 +198,7 @@ const RETRY_MS = 30_000;
 // Re-reading what changed in that window costs a few rows a change.
 export const SINCE_OVERLAP_MS = 60_000;
 
+export const TASK_WAIT_WHY = 'A task of his is finished here, for him to tick off.';
 const isClosed = (t: Pick<ProjectTask, 'state'>): boolean => t.state === 'done' || t.state === 'dropped';
 const bad = (message: string): RpcError => new RpcError(ErrorCode.badParams, message);
 
@@ -232,6 +235,9 @@ export class ProjectTaskStore {
   // (AUTO_FILL_HEARD_MS), so a row an older runner writes back as it heard
   // it isn't filled twice either.
   private fillsHeard = new Map<string, number | null>();
+  // Phone fills a restart cut short, with the fields still to fill, until
+  // setAutoFill starts them again.
+  private resumeFills = new Map<string, AutoField[]>();
   private file: string;
   private items = new Map<string, ProjectTask>();
   // Changed here and not yet in Convex: the rev Convex had when the change
@@ -270,12 +276,15 @@ export class ProjectTaskStore {
   private timer?: NodeJS.Timeout;
   private flushing?: Promise<void>;
   private frozen = false;
+  // Frozen and settled: what was on its way when it froze has answered (or
+  // FREEZE_SETTLE_MS passed), so tasks.json is the new runner's from here.
+  private sealed = false;
   private deps: ProjectTaskDeps;
 
   constructor(deps: ProjectTaskDeps) {
     this.deps = deps;
     this.file = path.join(deps.home, 'tasks.json');
-    const saved = readJsonSync<{ ready?: [string, ReadyEntry][]; closing?: [string, TaskClosing][]; autoFilled?: [string, string[]][]; autoFillHeard?: [string, number | null][]; autoFillRunning?: string[]; tasks?: ProjectTask[]; activity?: TaskActivity[]; pending?: [string, number | null][]; adopted?: boolean; uploaded?: string[]; deleting?: string[] }>(this.file);
+    const saved = readJsonSync<{ ready?: [string, ReadyEntry][]; closing?: [string, TaskClosing][]; autoFilled?: [string, string[]][]; autoFillHeard?: [string, number | null][]; autoFillRunning?: [string, string[]][]; tasks?: ProjectTask[]; activity?: TaskActivity[]; pending?: [string, number | null][]; adopted?: boolean; uploaded?: string[]; deleting?: string[] }>(this.file);
     for (const t of saved?.tasks ?? []) if (t && typeof t.id === 'string') this.items.set(t.id, { ...withoutAutoFill(t), threadIds: t.threadIds ?? [] });
     for (const [id, rev] of saved?.autoFillHeard ?? []) if (this.items.has(id)) this.fillsHeard.set(id, typeof rev === 'number' ? rev : null);
     for (const [id, entry] of saved?.ready ?? []) if (this.items.has(id)) this.ready.set(id, entry);
@@ -294,10 +303,13 @@ export class ProjectTaskStore {
       if (this.items.has(id) && kept.length) this.autoFilled.set(id, kept);
     }
     for (const [id, base] of saved?.pending ?? []) if (this.items.has(id)) this.pending.set(id, base ?? undefined);
-    // A phone's fill a restart cut short: started again when its row next
-    // comes, as it still asks. One whose model change is in (pending) is
-    // done, and that change stops the row asking.
-    for (const id of saved?.autoFillRunning ?? []) if (typeof id === 'string' && this.items.has(id) && !this.pending.has(id)) this.fillsHeard.delete(id);
+    // A phone's fill a restart cut short: started again once there's a model
+    // (setAutoFill), whatever the row says by then (a change made here
+    // before the restart may already have gone up without autoFill).
+    for (const [id, fields] of saved?.autoFillRunning ?? []) {
+      const kept = Array.isArray(fields) ? fields.filter((f): f is AutoField => (TASK_AUTO_FIELDS as readonly string[]).includes(f)) : [];
+      if (typeof id === 'string' && this.items.has(id) && kept.length) this.resumeFills.set(id, kept);
+    }
     for (const item of saved?.activity ?? []) this.queueActivity(item);
     this.adopted = saved?.adopted === true;
     for (const id of saved?.deleting ?? []) if (typeof id === 'string') this.deleting.add(id);
@@ -326,9 +338,26 @@ export class ProjectTaskStore {
   }
 
   // A draining runner (handover): the new one owns the tasks now.
-  freeze(): void {
+  // Changes stop at once; a write already on its way to Convex gets a moment
+  // to answer and be saved, so the new runner starts from the rev it left
+  // (a change made after it would otherwise go from the old rev and be lost
+  // as a conflict). After that, nothing here writes tasks.json.
+  async freeze(settleMs = FREEZE_SETTLE_MS): Promise<void> {
     this.frozen = true;
     this.stop();
+    const out = [this.flushing, this.adopting, this.deletingNow].filter((p): p is Promise<void> => p !== undefined);
+    if (out.length) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        Promise.allSettled(out),
+        new Promise<void>((r) => {
+          timer = setTimeout(r, settleMs);
+          timer.unref?.();
+        }),
+      ]);
+      clearTimeout(timer);
+    }
+    this.sealed = true;
   }
 
   on(): boolean {
@@ -380,6 +409,24 @@ export class ProjectTaskStore {
   // with the runner's model), for tasks.create and the phone's.
   setAutoFill(fill: AutoFill | undefined): void {
     this.fill = fill;
+    if (!fill || this.frozen || !this.resumeFills.size) return;
+    const projects = new Set<string>();
+    const started: [ProjectTask, AutoField[]][] = [];
+    for (const [id, fields] of this.resumeFills) {
+      this.resumeFills.delete(id);
+      const task = this.items.get(id);
+      // Not the ones the model filled before the restart.
+      const done = this.autoFilled.get(id) ?? [];
+      const left = fields.filter((f) => !done.includes(f));
+      if (!task || !left.length || !this.newEnoughToFill(task)) continue;
+      this.fillsHeard.set(id, task.rev);
+      this.autoFilling.set(id, left);
+      projects.add(task.projectId);
+      started.push([task, left]);
+    }
+    this.save();
+    if (projects.size) this.publish([...projects]);
+    for (const [task, left] of started) this.startAutoFill(task, left, left, fill);
   }
 
   // The fields the model will be asked for: a title only for long text, as
@@ -556,7 +603,7 @@ export class ProjectTaskStore {
   // agent finished there, theirs to tick off or leave (inbox-guess.ts).
   waitingWhy(threadId: string): string | undefined {
     if (!this.workspace()) return undefined;
-    return this.awaitingTick(threadId).length ? 'A task of his is finished here, for him to tick off.' : undefined;
+    return this.awaitingTick(threadId).length ? TASK_WAIT_WHY : undefined;
   }
 
   markReady(shown: ProjectTask, match: TaskMatch): void {
@@ -852,6 +899,7 @@ export class ProjectTaskStore {
       this.autoFilled.delete(t.id);
       this.autoFilling.delete(t.id);
       this.fillsHeard.delete(t.id);
+      this.resumeFills.delete(t.id);
       this.held.delete(t.id);
     }
     this.save();
@@ -871,6 +919,7 @@ export class ProjectTaskStore {
           // before each call, as one can start while the last was out.
           await this.adopting?.catch(() => undefined);
           await this.flushing;
+          if (this.frozen) break;
           const ids = [...this.deleting].slice(0, MAX_TASKS_PER_CALL);
           if (!ids.length) break;
           await src.post('mutation', 'sync:deleteProjectTasks', { key: src.key, runnerId: src.runnerId, ids });
@@ -1031,8 +1080,8 @@ export class ProjectTaskStore {
         i += chunk.length;
         const tasks = chunk.map((task) => ({ task: forConvex(task, supportsMeta), ...this.prepareActivity(task,src) }));
         const res = (await src.post('mutation', 'sync:putProjectTasks', { key: src.key, runnerId: src.runnerId, adopt: true, tasks })) as PutResult[];
-        // A runner handing over writes nothing more (freeze).
-        if (this.frozen) return;
+        // Handed over and settled: tasks.json is the new runner's (freeze).
+        if (this.sealed) return;
         const projects = new Set<string>();
         for (const r of res ?? []) {
           const sent = chunk.find((t) => t.id === r.id);
@@ -1113,8 +1162,14 @@ export class ProjectTaskStore {
         this.held.delete(row.id);
         next.set(row.id, mergeLegacyMeta({ ...withoutAutoFill(row), threadIds: row.threadIds ?? [] }, local, supportsMeta));
       }
-      const auto = heardAutoFill(row);
+      let auto = heardAutoFill(row);
       if (auto.length) asking.set(row.id, row.rev);
+      // Changed here and not up yet (someone set it, or the model did before
+      // a restart): those fields are left as they are.
+      if (auto.length && this.pending.has(row.id) && local) {
+        const mine = changedAutoFields(row, local);
+        auto = auto.filter((f) => !mine.includes(f));
+      }
       if (auto.length && this.fill && !this.frozen && !this.fillsHeard.has(row.id) && this.newEnoughToFill(row)) fills.push([next.get(row.id)!, auto]);
     }
     const answered = new Set(next.keys());
@@ -1224,8 +1279,8 @@ export class ProjectTaskStore {
           runnerId: src.runnerId,
           tasks: sent.map(({task,baseRev,...extra}) => ({ task: forConvex(task, supportsMeta), ...(baseRev !== undefined ? {baseRev} : {}), ...extra })),
         })) as PutResult[];
-        // A runner handing over writes nothing more (freeze).
-        if (this.frozen) return;
+        // Handed over and settled: tasks.json is the new runner's (freeze).
+        if (this.sealed) return;
         const projects = new Set<string>();
         for (const r of res ?? []) {
           // Deleted here while this was on its way: Convex's goes next.
@@ -1375,15 +1430,18 @@ export class ProjectTaskStore {
     }
   }
 
-  // A phone's fills the model is on now (autoFillRunning in tasks.json).
-  private runningPhoneFills(): string[] {
-    return [...this.autoFilling.keys()].filter((id) => this.fillsHeard.has(id) && this.items.has(id));
+  // A phone's fills the model is on now, or still to start again after a
+  // restart (autoFillRunning in tasks.json).
+  private runningPhoneFills(): [string, AutoField[]][] {
+    const out = new Map(this.resumeFills);
+    for (const [id, fields] of this.autoFilling) if (this.fillsHeard.has(id)) out.set(id, fields);
+    return [...out].filter(([id]) => this.items.has(id));
   }
 
   private save(): void {
-    // Handed over: tasks.json is the new runner's, and a late answer here
-    // (a flush or delete out when it froze) mustn't write over its tasks.
-    if (this.frozen) return;
+    // Handed over: tasks.json is the new runner's, and an answer here later
+    // than freeze waits for mustn't write over its tasks.
+    if (this.sealed) return;
     try {
       atomicWriteFileSync(this.file, JSON.stringify({ ...(this.ready.size ? { ready: [...this.ready] } : {}), ...(this.closing.size ? { closing: [...this.closing].filter(([id]) => this.items.has(id)) } : {}), ...(this.autoFilled.size ? { autoFilled: [...this.autoFilled].filter(([id]) => this.items.has(id)) } : {}), ...(this.fillsHeard.size ? { autoFillHeard: [...this.fillsHeard].filter(([id]) => this.items.has(id)) } : {}), ...(this.runningPhoneFills().length ? { autoFillRunning: this.runningPhoneFills() } : {}), adopted: this.adopted, ...(this.activityQueue.size ? {activity:[...this.activityQueue.values()].flat()} : {}), pending: [...this.pending].map(([id, base]) => [id, base ?? null]), ...(this.uploaded.size ? { uploaded: [...this.uploaded] } : {}), ...(this.deleting.size ? { deleting: [...this.deleting] } : {}), tasks: [...this.items.values()] }, null, 2));
     } catch (e) {
@@ -1640,6 +1698,9 @@ export type TaskControl = {
   // What keeps a finished thread in the inbox over a task (waitingWhy). On
   // a draining runner, the new runner's answer once a change went there.
   waitingWhy?(threadId: string): string | undefined;
+  // The user archived or deleted a thread (forgetClosingWith): on a
+  // draining runner, done on the new runner, which has the notes.
+  forgetClosingWith?(threadId: string, gone?: boolean): Promise<void>;
   // The words a scheduled message (its text, and when it was logged in ms)
   // carries that its schedule's check matched to the user's voice, only for
   // a schedule the user vouched for (owner-said.ts); `undefined` when that
@@ -1647,7 +1708,7 @@ export type TaskControl = {
   ownerSaid?(text: string, scheduleId: string, ts: number): string[] | undefined;
 };
 
-const DRAIN_TASK_OPS = ['list', 'find', 'create', 'update', 'waitingWhy'] as const;
+const DRAIN_TASK_OPS = ['list', 'find', 'create', 'update', 'waitingWhy', 'forgetClosingWith'] as const;
 export type DrainTaskOp = (typeof DRAIN_TASK_OPS)[number];
 
 // drain.tasks (docs/protocol/updates.md, "Handovers"): a kept thread's task
@@ -1697,6 +1758,12 @@ export function drainTaskMethods(store: ProjectTaskStore): Record<string, (p: Re
           const threadId = str((p.args as unknown[])[0], 'threadId');
           if (!threadId) throw bad('threadId is needed.');
           return { result: store.waitingWhy(threadId) ?? null };
+        }
+        case 'forgetClosingWith': {
+          const threadId = str((p.args as unknown[])[0], 'threadId');
+          if (!threadId) throw bad('threadId is needed.');
+          store.forgetClosingWith(threadId, (p.args as unknown[])[1] === true);
+          return { result: null };
         }
       }
     },

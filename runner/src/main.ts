@@ -816,7 +816,9 @@ async function main(): Promise<void> {
     taskWaitWhy: (threadId) => taskControl.waitingWhy?.(threadId),
     forgetTaskRowsWith: (threadId, gone) => {
       try {
-        taskStore.forgetClosingWith(threadId, gone);
+        // A kept thread's, once handing over: the notes are the new runner's.
+        if (draining) void taskControl.forgetClosingWith?.(threadId, gone);
+        else taskStore.forgetClosingWith(threadId, gone);
       } catch (e) {
         log.warn("couldn't put away an archived thread's task rows", { threadId, error: String(e) });
       }
@@ -3144,7 +3146,7 @@ async function main(): Promise<void> {
       connectors.stop();
       await shared.handover().catch(() => log.warn('Shared connectors did not shut down cleanly'));
       projects.freeze();
-      taskStore.freeze();
+      await taskStore.freeze();
       livePages.stop();
       webRuntimeUpdates.stop();
       updates.stop();

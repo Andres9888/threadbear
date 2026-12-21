@@ -437,10 +437,11 @@ pub struct UserPrefsSync {
     next_seq: u64,
     phase: PrefsSavePhase,
     task_views: TaskViewsSync,
-    /// The saved views were changed on this Mac while the list wasn't
-    /// synced (connecting, or the backend not answering yet): once it is,
-    /// that list goes up rather than the backend's replacing it.
-    task_views_edited: bool,
+    /// The saved views as they were before this Mac first changed them while
+    /// they weren't synced (connecting, or the backend not answering): the
+    /// base the next list from the backend is merged against
+    /// (`task_views::merge_views`), so neither side's changes are lost.
+    task_views_base: Option<Vec<TaskView>>,
     /// Counts connections, so a wait from an earlier one is ignored.
     connection: u64,
 }
@@ -464,12 +465,24 @@ impl UserPrefsSync {
         self.task_views = state;
     }
 
-    /// A change to the saved views on this Mac. Made while they aren't
-    /// synced, it's kept for when they are (`on_server_snapshot`).
-    pub fn note_task_views_edited(&mut self) {
-        if self.task_views != TaskViewsSync::Synced {
-            self.task_views_edited = true;
+    /// A change to the saved views on this Mac, `before` being the list it
+    /// changed. Unsynced, the first one's `before` is kept as the base; a
+    /// synced one goes up whole, so there's nothing left to merge.
+    pub fn note_task_views_edited(&mut self, before: &[TaskView]) {
+        if self.task_views == TaskViewsSync::Synced {
+            self.task_views_base = None;
+        } else if self.task_views_base.is_none() {
+            self.task_views_base = Some(before.to_vec());
         }
+    }
+
+    /// The base for this Mac's unsynced changes to the saved views, if any.
+    pub fn task_views_base(&self) -> Option<&[TaskView]> {
+        self.task_views_base.as_deref()
+    }
+
+    pub fn set_task_views_base(&mut self, base: Option<Vec<TaskView>>) {
+        self.task_views_base = base;
     }
 
     /// The backend's saved views list as last heard, when there is one.
@@ -628,7 +641,7 @@ impl UserPrefsSync {
             return PrefsEffect::default();
         }
         self.synced = true;
-        let mut apply = match snapshot {
+        let apply = match snapshot {
             Some(ref snap) => self.merge_server(snap),
             None => UserPrefsPatch::default(),
         };
@@ -666,31 +679,6 @@ impl UserPrefsSync {
             if !seed.is_empty() {
                 self.seeded_this_connection = true;
                 send = self.queue_save(seed.clone(), true, seed);
-            }
-        }
-        // Views changed here before the list was synced: they go up over
-        // the backend's, as they would have had it been synced then, rather
-        // than being lost to it. Where the backend has none the seed above
-        // takes them.
-        if self.task_views == TaskViewsSync::Synced && self.task_views_edited {
-            self.task_views_edited = false;
-            if let Some(list) = local
-                .task_views
-                .clone()
-                .filter(|_| self.last_server.rev(FIELD_TASK_VIEWS) > 0)
-            {
-                apply.task_views = None;
-                let baseline = UserPrefsPatch {
-                    task_views: self.last_server.task_views.clone(),
-                    ..Default::default()
-                };
-                let patch = UserPrefsPatch {
-                    task_views: Some(list),
-                    ..Default::default()
-                };
-                if let Some(save) = self.queue_save(patch, false, baseline) {
-                    send = Some(save);
-                }
             }
         }
         PrefsEffect {
@@ -1267,61 +1255,6 @@ mod tests {
         assert!(eff.send.is_none());
         assert_eq!(eff.apply.task_views, Some(views(&["Theirs"])));
         assert_eq!(sync.find_synced_task_views(), Some(&views(&["Theirs"])[..]));
-    }
-
-    #[test]
-    fn views_edited_before_the_list_is_synced_go_up_rather_than_being_replaced() {
-        let mut sync = UserPrefsSync::default();
-        sync.set_task_views_sync(TaskViewsSync::Synced);
-        sync.on_server_snapshot(
-            true,
-            Some(UserPrefsSnapshot {
-                task_views: Some(views(&["A"])),
-                revs: HashMap::from([(FIELD_TASK_VIEWS.into(), 1)]),
-                ..Default::default()
-            }),
-            &UserPrefsPatch::default(),
-        );
-        // Reconnecting: renamed while the runner hasn't said yet.
-        sync.on_connected();
-        sync.note_task_views_edited();
-        let local = UserPrefsPatch {
-            task_views: Some(views(&["A renamed"])),
-            ..Default::default()
-        };
-        sync.set_task_views_sync(TaskViewsSync::Synced);
-        let eff = sync.on_server_snapshot(
-            true,
-            Some(UserPrefsSnapshot {
-                task_views: Some(views(&["A"])),
-                revs: HashMap::from([(FIELD_TASK_VIEWS.into(), 1)]),
-                ..Default::default()
-            }),
-            &local,
-        );
-        assert_eq!(
-            eff.apply.task_views, None,
-            "the backend's doesn't replace it"
-        );
-        let save = eff.send.expect("the edit goes up");
-        assert!(!save.only_if_unset);
-        assert_eq!(save.patch.task_views, Some(views(&["A renamed"])));
-        // Once only: the next snapshot is taken as it comes.
-        let eff = sync.on_server_snapshot(
-            true,
-            Some(UserPrefsSnapshot {
-                task_views: Some(views(&["Theirs"])),
-                revs: HashMap::from([(FIELD_TASK_VIEWS.into(), 3)]),
-                ..Default::default()
-            }),
-            &local,
-        );
-        assert!(eff.send.is_none());
-        // An edit made while synced isn't held for later.
-        let mut synced = UserPrefsSync::default();
-        synced.set_task_views_sync(TaskViewsSync::Synced);
-        synced.note_task_views_edited();
-        assert!(!synced.task_views_edited);
     }
 
     #[test]

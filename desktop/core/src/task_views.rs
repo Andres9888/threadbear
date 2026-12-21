@@ -1054,6 +1054,43 @@ pub fn read_list<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<TaskView>
     ))
 }
 
+/// Three lists of saved views by id: `base` as this Mac had it before
+/// changing it unsynced, `local` as it has it now, `server` as the backend
+/// has it (another device may have changed it meanwhile). A view changed on
+/// one side only keeps that change; changed on both, this Mac's wins (the
+/// later edit, as a synced one would have been). One deleted on one side
+/// goes unless the other changed it. New views from both are kept, this
+/// Mac's order first and the backend's new ones after.
+pub fn merge_views(base: &[TaskView], local: &[TaskView], server: &[TaskView]) -> Vec<TaskView> {
+    let find = |list: &[TaskView], id: &str| list.iter().find(|v| v.id == id).cloned();
+    let mut out: Vec<TaskView> = Vec::new();
+    for v in local {
+        let was = find(base, &v.id);
+        let changed_here = was.as_ref() != Some(v);
+        match find(server, &v.id) {
+            Some(s) => out.push(if changed_here { v.clone() } else { s }),
+            // Deleted on the backend: kept only if it's new or changed here.
+            None => {
+                if changed_here {
+                    out.push(v.clone());
+                }
+            }
+        }
+    }
+    for s in server {
+        if out.iter().any(|v| v.id == s.id) || local.iter().any(|v| v.id == s.id) {
+            continue;
+        }
+        match find(base, &s.id) {
+            // Deleted here: gone, unless the backend changed it since.
+            Some(was) if was == *s => {}
+            _ => out.push(s.clone()),
+        }
+    }
+    out.truncate(VIEWS_MAX);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2067,5 +2104,29 @@ mod tests {
         assert_eq!(Field::Title.value_label("upload"), "“upload”");
         assert_eq!(Field::List.value_label("Ideas"), "Ideas");
         assert!(Field::PICKABLE.iter().all(|f| *f != Field::Title));
+    }
+
+    #[test]
+    fn merge_views_keeps_both_sides_changes() {
+        let v = |id: &str, name: &str| -> TaskView {
+            serde_json::from_value(serde_json::json!({ "id": id, "name": name })).unwrap()
+        };
+        let base = vec![v("a", "A"), v("b", "B"), v("c", "C")];
+        // Here: renamed A, deleted C, added D.
+        let local = vec![v("a", "A renamed"), v("b", "B"), v("d", "D")];
+        // There: renamed B, added E.
+        let server = vec![v("a", "A"), v("b", "B2"), v("c", "C"), v("e", "E")];
+        assert_eq!(
+            merge_views(&base, &local, &server),
+            vec![v("a", "A renamed"), v("b", "B2"), v("d", "D"), v("e", "E")]
+        );
+        // Deleted there, untouched here: gone. Changed here: kept.
+        let server = vec![v("c", "C")];
+        assert_eq!(
+            merge_views(&base, &local, &server),
+            vec![v("a", "A renamed"), v("d", "D")]
+        );
+        // Nothing changed there: this Mac's list as it is.
+        assert_eq!(merge_views(&base, &local, &base), local);
     }
 }

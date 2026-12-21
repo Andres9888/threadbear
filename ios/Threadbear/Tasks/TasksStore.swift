@@ -196,7 +196,7 @@ final class TasksStore {
             self.runnerId = runnerId
             serverTasks = nil
             pending = [:]
-            ownRevs = [:]
+            ownSteps = [:]
             recompute()
         }
         loadNote = nil
@@ -231,9 +231,11 @@ final class TasksStore {
     @ObservationIgnored private var pending: [String: [PendingEdit]] = [:]
     /// Each task's changes go one after another, each from the rev the last one made.
     @ObservationIgnored private var chains: [String: Task<Void, Never>] = [:]
-    /// The newest rev each task reached by a change from here, so a change
-    /// made before the last one landed still goes from it.
-    @ObservationIgnored private var ownRevs: [String: Int] = [:]
+    /// Each task's changes from here that landed, by the rev each went from
+    /// to the rev it made. A change goes from the rev it was made on, moved
+    /// on only through these, so one made before an earlier one landed still
+    /// goes, and one made on a copy another device has since changed doesn't.
+    @ObservationIgnored private var ownSteps: [String: [Int: Int]] = [:]
     /// Ticked off just now: kept in sight a moment, ticked, before going.
     private var lingering: Set<String> = []
 
@@ -292,7 +294,8 @@ final class TasksStore {
 
     private func send(_ entryId: UUID, taskId: String, runnerId: String, backend: any Backend, canEdit: Bool) async {
         guard let entry = pending[taskId]?.first(where: { $0.id == entryId }) else { return }
-        let rev = max(entry.baseRev, ownRevs[taskId] ?? 0, pending[taskId]?.compactMap(\.landedRev).max() ?? 0)
+        var rev = entry.baseRev
+        while let next = ownSteps[taskId]?[rev], next > rev { rev = next }
         do {
             let answer: Int?
             if canEdit {
@@ -302,11 +305,14 @@ final class TasksStore {
                 answer = try await backend.setTaskState(runnerId: runnerId, taskId: taskId, rev: rev, done: done)
             }
             guard let answer else {
-                putBack(taskId, note: "That task changed on another device. Here's how it is now.")
+                // Only this change: one made since on the newer copy still goes.
+                pending[taskId]?.removeAll { $0.id == entryId }
+                if pending[taskId]?.isEmpty == true { pending[taskId] = nil }
+                putBack(taskId, note: "That task changed on another device. Here's how it is now.", keepQueued: true)
                 return
             }
             if let i = pending[taskId]?.firstIndex(where: { $0.id == entryId }) { pending[taskId]?[i].landedRev = answer }
-            ownRevs[taskId] = max(ownRevs[taskId] ?? 0, answer)
+            ownSteps[taskId, default: [:]][rev] = answer
             prune()
             recompute()
         } catch {
@@ -314,10 +320,11 @@ final class TasksStore {
         }
     }
 
-    /// Every change to the task still on its way goes: the list shows it as
-    /// the server has it.
-    private func putBack(_ taskId: String, note: String) {
-        pending[taskId] = nil
+    /// Every change to the task still on its way goes (or, `keepQueued`, only
+    /// the refused one already taken off): the list shows it as the server
+    /// has it.
+    private func putBack(_ taskId: String, note: String, keepQueued: Bool = false) {
+        if !keepQueued { pending[taskId] = nil }
         settling.remove(taskId)
         lingering.remove(taskId)
         editNote = note

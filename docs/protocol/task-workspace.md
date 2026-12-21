@@ -471,8 +471,11 @@ with `builtin: 'pressing'` when there is one.
   list from `desktop-settings.json` that way, once `taskViewStarters` is set
   there: a list from before the starters is the app's to send, with them.
   Views changed on the Mac before that (while it's still asking, or kept
-  on the Mac after the 30 seconds) go up whole once the list is synced,
-  rather than the backend's list replacing them.
+  on the Mac after the 30 seconds) are merged with the synced list by view
+  id against the list as it was before the first change: a view changed on
+  one side keeps that change (on both, the Mac's), one deleted on one side
+  goes unless the other changed it, and new ones from both stay. The merge
+  goes up once synced (with `onlyIfUnset` where the backend has none).
   Without `taskViews` in `fields`
   (sync off, an older runner or backend) the list stays on the Mac, as before.
 - Limits, checked by the backend and the runner (runner/src/task-view-limits.ts):

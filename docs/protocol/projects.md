@@ -460,8 +460,10 @@ back as it is once the model has answered, so the row stops asking.
 `tasks.json` keeps the ids it has filled (`autoFillHeard`, for 7 days), so a
 restart, a later snapshot or an older runner writing the row back as it
 heard it doesn't fill one twice. A fill still running when the runner stops
-is listed too (`autoFillRunning`), and starts again when its row next comes,
-still asking, unless the model's change was already saved. An older runner leaves `autoFill` alone,
+is listed too (`autoFillRunning`, each id with the fields still to fill), and
+starts again on the next start once there's a model, for those fields less
+any the model filled before it stopped. A row heard while a change made here
+is still on its way isn't filled for the fields that change sets. An older runner leaves `autoFill` alone,
 and `sync:putProjectTasks` takes it back from one.
 
 Until the model answers (or gives up after 90 s), each task the runner

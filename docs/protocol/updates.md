@@ -637,7 +637,7 @@ restart wait for busy threads. It hands over instead:
 - Project tasks belong to the primary too (it follows Convex and owns
   `tasks.json`). A kept thread's `list_tasks`, `update_tasks` and
   `read_project` go there with `drain.tasks { op, args }`: `op` is
-  `list`, `find`, `create`, `update` or `waitingWhy`, with the arguments the tool built,
+  `list`, `find`, `create`, `update`, `waitingWhy` or `forgetClosingWith`, with the arguments the tool built,
   the agent as the maker, and the answer is `{ result }` (`null` for no
   such task); the primary reads each argument as the tools would and
   records the agent as the maker. The draining runner's own copy refuses
@@ -648,8 +648,13 @@ restart wait for busy threads. It hands over instead:
   `waitingWhy [threadId]` (the reason a task of the user's now waits on that
   thread's done card, or `null`) and uses that answer when the turn ends,
   so a scheduled run isn't archived over a task only the primary knows is
-  waiting. Once frozen, the draining runner's copy never writes
-  `tasks.json` again, even for an answer that comes late.
+  waiting; a primary without `waitingWhy`, or a failed call, counts an
+  agent's `done` on a task left open as waiting. Archiving or deleting a
+  kept thread sends `forgetClosingWith [threadId, gone]` there, as its
+  notes are the primary's. At the handover the draining runner's tasks
+  stop taking changes, and a write already on its way to Convex has up to
+  10 seconds to answer and be saved, so the primary starts from the rev it
+  left; after that the draining runner never writes `tasks.json` again.
   Threads can't call `drain.*` methods, Full access or not.
 - A `resume` for a kept thread is sent when the thread moves across,
   rather than when the new runner starts, and the 15-minute limit counts

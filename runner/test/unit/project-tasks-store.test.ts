@@ -2092,9 +2092,11 @@ test("a view's sentence is read without private projects or their tasks' titles"
   for (const hidden of ['secret', 'Acme', 'offer letter', 'salary band']) assert.doesNotMatch(prompts[0]!, new RegExp(hidden));
 });
 
-// docs/protocol/updates.md, "Handovers": once frozen, tasks.json is the new
-// runner's, so an answer that comes late to the old one writes nothing.
-test('a write answered after the handover never overwrites the new runner\'s tasks.json', async () => {
+// docs/protocol/updates.md, "Handovers": a write on its way when the
+// runner froze is answered and saved before the new runner starts, so a
+// change after it goes from Convex's new rev; later than that, nothing here
+// writes tasks.json.
+test('a handover lets a write on its way land first, then never writes over the new runner\'s tasks.json', async () => {
   const home = tmpDir();
   const cx = fakeConvex();
   const slow = slowly(cx);
@@ -2105,17 +2107,42 @@ test('a write answered after the handover never overwrites the new runner\'s tas
   await settle();
   slow.hold();
   old.store.update(t.id, { state: 'doing' });
-  const flushing = old.store.flush();
+  void old.store.flush();
   await settle();
-  old.store.freeze();
-  // The new runner, on the same home, saves a task the old never heard of.
-  const fresh = make({ home });
-  fresh.store.create({ projectId: 'p1', title: 'New pending task', by: 'agent' });
+  // Changed again while that's out, then the handover.
+  old.store.update(t.id, { state: 'done' });
+  const freezing = old.store.freeze();
   slow.go();
-  await flushing;
+  await freezing;
+  // The new runner starts from the file and sends the second change.
+  const fresh = make({ home, source: () => cx.source });
+  fresh.store.start();
   await settle();
-  const again = make({ home });
-  assert.deepEqual(again.store.list({ projectId: 'p1' }).map((x) => x.title).sort(), ['New pending task', 'Original task']);
+  await fresh.store.flush();
+  await settle();
+  assert.equal(cx.rows.get(t.id)?.state, 'done', 'not lost as a conflict');
+  assert.equal(fresh.store.get(t.id)?.state, 'done');
+  fresh.store.stop();
+
+  // An answer later than the wait: dropped, the new runner's file kept.
+  const home2 = tmpDir();
+  const cx2 = fakeConvex();
+  const slow2 = slowly(cx2);
+  const old2 = make({ home: home2, source: () => slow2.source });
+  old2.store.start();
+  await settle();
+  const u = old2.store.create({ projectId: 'p1', title: 'Original task', by: 'agent' });
+  await settle();
+  slow2.hold();
+  old2.store.update(u.id, { state: 'doing' });
+  void old2.store.flush();
+  await settle();
+  await old2.store.freeze(5);
+  const fresh2 = make({ home: home2 });
+  fresh2.store.create({ projectId: 'p1', title: 'New pending task', by: 'agent' });
+  slow2.go();
+  await settle();
+  assert.deepEqual(make({ home: home2 }).store.list({ projectId: 'p1' }).map((x) => x.title).sort(), ['New pending task', 'Original task']);
 });
 
 // A restart while the model fills a phone's task in (autoFill): the fill
@@ -2182,4 +2209,69 @@ test('a draining runner keeps a thread whose task now waits for the user on the 
   assert.equal(primary.store.get(theirs.id)?.state, 'todo', 'waits for the user');
   assert.match(tasks.waitingWhy?.('th1') ?? '', /tick/);
   assert.equal(old.store.waitingWhy('th1'), undefined, "the frozen copy never heard of it");
+});
+
+// The cut-short fill again, with changes made here not up yet: a rename
+// still gets due and priority filled, and a field the user set is theirs.
+test('a fill restarted after a restart fills what nobody set here, and leaves what someone did', async () => {
+  const cx = fakeConvex({ apiVersion: 153 });
+  const home = tmpDir();
+  const first = make({ home, workspace: true, source: () => cx.source });
+  first.store.setAutoFill(() => new Promise<void>(() => {}));
+  const at = new Date(first.clock.now() - 60_000).toISOString();
+  cx.rows.set('t_phone00002', { id: 't_phone00002', number: 1, projectId: 'unfiled', projectIds: [], tags: [], list: 'Backlog', type: 'task', title: 'Book the dentist', state: 'todo', threadIds: [], order: 1, by: 'you', rev: 1, createdAt: at, updatedAt: at, autoFill: ['due', 'priority'] } as ProjectTask);
+  first.store.start();
+  await settle();
+  // Offline now: a rename and a priority of the user's, not up before the restart.
+  cx.fail(true);
+  first.store.update('t_phone00002', { title: 'Book the dentist for Ada', priority: 'low', by: 'you' });
+  first.store.stop();
+  cx.fail(false);
+  const again = make({ home, workspace: true, source: () => cx.source });
+  const asked: string[][] = [];
+  again.store.setAutoFill((_t, f) => void asked.push([...f]));
+  again.store.start();
+  await settle();
+  assert.deepEqual(asked, [['due']], 'priority is theirs; due still gets filled');
+  again.store.stop();
+});
+
+test('a draining runner whose new runner predates waitingWhy still keeps a thread its agent finished a task of the user\'s in', async () => {
+  const primary = make({ workspace: true });
+  const old = make({ workspace: true });
+  const theirs = primary.store.create({ projectId: 'p1', title: 'Mine to tick', by: 'you' });
+  old.store.freeze();
+  const methods = drainTaskMethods(primary.store);
+  const wire = <T>(v: unknown): T => JSON.parse(JSON.stringify(v)) as T;
+  const ops: string[] = [];
+  const link = {
+    call: async <T>(method: string, params: Record<string, unknown> = {}) => {
+      ops.push(String(params.op));
+      if (params.op !== 'update') throw new RpcError(ErrorCode.badParams, `drain.tasks has no ${String(params.op)}`);
+      return wire<T>(await methods[method](wire(params)));
+    },
+  };
+  const tasks = taskRouter(old.store, () => link, { draining: () => true });
+  await tasks.update(theirs.id, { state: 'done', by: 'agent', addThread: 'th1' });
+  assert.match(tasks.waitingWhy?.('th1') ?? '', /tick/);
+  // Archiving it goes to the new runner too, and lets it go here.
+  await tasks.forgetClosingWith?.('th1');
+  assert.equal(tasks.waitingWhy?.('th1'), undefined);
+  assert.deepEqual(ops, ['update', 'waitingWhy', 'forgetClosingWith']);
+});
+
+test("a kept thread archived during a handover shelves its task's note on the new runner", async () => {
+  const primary = make({ workspace: true });
+  const old = make({ workspace: true });
+  const theirs = primary.store.create({ projectId: 'p1', title: 'Mine to tick', by: 'you' });
+  old.store.freeze();
+  const methods = drainTaskMethods(primary.store);
+  const wire = <T>(v: unknown): T => JSON.parse(JSON.stringify(v)) as T;
+  const link = { call: async <T>(method: string, params: Record<string, unknown> = {}) => wire<T>(await methods[method](wire(params))) };
+  const tasks = taskRouter(old.store, () => link, { draining: () => true });
+  await tasks.update(theirs.id, { state: 'done', by: 'agent', addThread: 'th1' });
+  assert.ok(primary.store.waitingWhy('th1'));
+  await tasks.forgetClosingWith?.('th1', true);
+  assert.equal(primary.store.waitingWhy('th1'), undefined);
+  assert.deepEqual(primary.store.agentFinished(), []);
 });
