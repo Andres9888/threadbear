@@ -17,6 +17,7 @@ use crate::style::px;
 use crate::style::{self, size};
 use crate::thread::ThreadPane;
 use crate::tips::Tip as _;
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Selectable, Sizable as _};
 use gpui_kit::prelude::*;
@@ -754,5 +755,7 @@ impl RenderOnce for NoteButtonFace {
             })
             .tip(self.tip)
             .child(self.label)
+            // Found by its label, as a person reads it (a spec's click).
+            .test_support()
     }
 }

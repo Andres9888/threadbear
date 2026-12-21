@@ -34,7 +34,7 @@ Feature: Reading a thread
     And the note starting "Out of Claude" is open and lists "Claude back"
     When I click the note's Move to…
     And I click "Opus 5.5" in the model picker
-    Then the model chip says "Claude · Opus 5.5"
+    Then the thread is now on "Opus 5.5"
 
   @transcript.workedfor
   Scenario: What the agent did is folded into one line

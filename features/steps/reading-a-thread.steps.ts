@@ -1,7 +1,7 @@
 import { Given, Then, When } from '@cucumber/cucumber';
 import assert from 'node:assert/strict';
 import type { ThreadbearWorld } from '../support/world.ts';
-import type { Row } from '../support/driver.ts';
+import { sleep, type Row } from '../support/driver.ts';
 
 Given('an agent changed the login in {string}', async function (this: ThreadbearWorld, title: string) {
   const id = 'thread_login_change';
@@ -24,9 +24,29 @@ Then("the transcript doesn't show {string}", async function (this: ThreadbearWor
   assert.ok(!d.transcript.rows.some((r) => r.text.includes(words)), d.transcript.rows.map((r) => r.text).join('\n'));
 });
 
-// A real click on the note's button, which opens the composer's model picker.
+// A real click on the note's button, which opens the composer's model
+// picker. The box's buttons fade in as it opens, so a click tries again
+// until they're there.
 When("I click the note's Move to…", async function (this: ThreadbearWorld) {
-  await this.app.do({ cmd: 'click', title: 'Move to…' });
+  for (let tries = 0; ; tries += 1) {
+    try {
+      await this.app.do({ cmd: 'click', title: 'Move to…' });
+      return;
+    } catch (e) {
+      if (tries >= 20) throw e;
+      await sleep(150);
+    }
+  }
+});
+
+// The model chip's model, whatever login or pool it names first.
+Then('the thread is now on {string}', async function (this: ThreadbearWorld, model: string) {
+  let chip: string | undefined;
+  try {
+    await this.until(`the model chip on "${model}"`, (d) => (chip = (d.composer as { chip?: string }).chip)?.endsWith(` · ${model}`));
+  } catch (e) {
+    throw new Error(`${(e as Error).message}\nThe model chip: ${chip}`);
+  }
 });
 
 Then('my message {string} comes before the reply {string}', async function (this: ThreadbearWorld, mine: string, reply: string) {
