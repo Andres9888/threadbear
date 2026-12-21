@@ -1180,12 +1180,38 @@ stops offering Agent Archive's thread search.
        biggest, 8 December's week, 771 threads, 56-58 s; November, 116
        threads, 23-27 s), so the saving there was nil; it counts when
        threads are written faster than the worker reads them.
+   - B0 (21 Dec), piece A's small leftovers, before the rest of piece B
+     (runner only, no API change):
+     - A failed thread whose cuts changed while it was held is tried
+       again as soon as the hold lifts, though the cuts it's then sent
+       are the ones it already has (it waited out its backoff before).
+     - A read failure's words: a `node:sqlite` error is said with
+       SQLite's own name for it (`ERR_SQLITE_ERROR: database is
+       locked`), so one kind no longer hides another for an hour behind
+       the same message; a path under the data folder, the threads folder
+       or home is taken out whole, spaces and all ("Application
+       Support"), as is a quoted one, so its tail no longer makes each
+       thread's message differ (`archive-fail-words.ts`).
+     - read_thread of a thread moved to another folder during its wait
+       waits for the new folder's secrets in turn (three times at most)
+       and then catches it up, rather than showing only what was indexed.
+     - A held thread is flushed by a `thread.updated` only when its cuts
+       changed since it was held; otherwise the minute's tick tries it
+       again, rather than a flush that may wait 30 s on the folders at
+       every update.
+     - Tests added for what was untested: the hold branch above, paths
+       in a message that isn't an errno one, a private thread never
+       indexed (excluded with nothing for Convex to clear, no drop ever
+       asked), a file gone or replaced at the snapshot, a period with
+       every thread left out (no segment, said empty, still dirty), and
+       read_thread's moved-folder case. The worker's comment on live
+       threads at the snapshot now says what A6 made true.
    - Open for piece B (from A5): each thread left out costs a full
      rebuild of its period, to settle before builds are scheduled (A6
      moves the file check to the snapshot; a thread written during the
-     build still costs a try); and read_thread of a thread moved to
+     build still costs a try); ~~and read_thread of a thread moved to
      another folder during its wait shows the rows already indexed,
-     without the new folder's catch-up.
+     without the new folder's catch-up~~ (B0).
    - Open for piece B (from A4's review): `live` isn't in the snapshot's
      leave-out set (buildSettle waits for it, and the end leaves out one
      still live); an event written after the end's post is in the segment
@@ -1195,9 +1221,9 @@ stops offering Agent Archive's thread search.
      each period's start only, so a build across a UTC midnight can make a
      segment of the old layout, which piece B drops (anything not in
      plan(now)).
-   - Open for piece B (from A4's third review): held threads now flush on
+   - Open for piece B (from A4's third review): ~~held threads now flush on
      every thread.updated, and each such flush can wait up to 30 s while
-     a look at the folders runs; a draining runner's cuts still only in
+     a look at the folders runs~~ (B0: only when their cuts changed); a draining runner's cuts still only in
      its memory are invisible to the end during a handover, and one whose
      `store.save` failed still notifies, so `keptRecord` reads its stale
      thread.json.

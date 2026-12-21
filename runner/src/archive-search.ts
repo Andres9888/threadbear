@@ -120,6 +120,8 @@ const SETTLE_MS = 10_000;
 const SEGMENTS_TOO_OLD = 'the Convex backend is older than API 154 (it deploys with the next update)';
 // How long read_thread waits for its thread to be caught up.
 const RANGE_CATCH_UP_MS = 5000;
+// read_thread's waits on a folder's secrets, when the thread moves folder during one.
+const RANGE_FOLDER_TRIES = 3;
 // The workers' young generation (V8's nursery: two 4 MiB halves and a
 // third for objects that survive), not V8's default of up to 64 MiB: a
 // build allocates a row's text and its words by the gigabyte, all of it
@@ -402,6 +404,10 @@ export class ArchiveSearch implements ArchiveToolControl {
   private excluded = new Set<string>();
   // Threads whose folder's secrets couldn't be read yet: tried again each tick.
   private held = new Set<string>();
+  // Each held thread's cuts as it was held (hold): a thread.updated that
+  // leaves them as they were sends nothing (the tick tries it again), so a
+  // held thread isn't flushed, each flush waiting on the folders, at every update.
+  private heldKeys = new Map<string, string>();
   private reconciling = false;
   private sweeping = false;
   // on() as of the last tick, for notify().
@@ -711,6 +717,7 @@ export class ArchiveSearch implements ArchiveToolControl {
           for (const id of this.deps.kept?.() ?? []) this.mark(id);
           for (const id of this.held) this.mark(id);
           this.held.clear();
+          this.heldKeys.clear();
         }
       } else void this.stopAll('switched off');
       this.tickTimer = setTimeout(tick, this.deps.limits?.tickMs ?? TICK_MS);
@@ -801,6 +808,7 @@ export class ArchiveSearch implements ArchiveToolControl {
     this.cutKeys.delete(id);
     this.dirty.delete(id);
     this.held.delete(id);
+    this.heldKeys.delete(id);
     this.index.post({ kind: 'exclude', threadId: id });
   }
 
@@ -841,8 +849,11 @@ export class ArchiveSearch implements ArchiveToolControl {
     } else if (n.method === 'thread.updated' && p?.thread?.id) {
       const id = p.thread.id;
       const t = this.deps.thread(id);
+      const key = t && JSON.stringify(cutsOf(t));
+      // Held, its cuts as they were when it was: the tick tries it again.
+      if (key !== undefined && this.held.has(id) && this.heldKeys.get(id) === key) return;
       // Gone private (or moved away): flush() takes it out.
-      if (t ? JSON.stringify(cutsOf(t)) !== this.cutKeys.get(id) : this.cutKeys.has(id)) this.mark(id);
+      if (t ? key !== this.cutKeys.get(id) : this.cutKeys.has(id)) this.mark(id);
     }
   }
 
@@ -1034,8 +1045,14 @@ export class ArchiveSearch implements ArchiveToolControl {
   // until it does: its text may hold what only its .env knows is secret.
   private readable(t: IndexedThread): boolean {
     if (this.deps.known.folderRead(t.cwd)) return true;
-    this.held.add(t.id);
+    this.hold(t);
     return false;
+  }
+
+  // Held till its folder's secrets are read (the tick marks it again), with its cuts as they are now.
+  private hold(t: IndexedThread): void {
+    this.held.add(t.id);
+    this.heldKeys.set(t.id, JSON.stringify(cutsOf(t)));
   }
 
   private async reconcile(): Promise<void> {
@@ -1068,7 +1085,7 @@ export class ArchiveSearch implements ArchiveToolControl {
       const hold = fresh
         .filter((t) => {
           if (looked.get(t.id) === t.cwd) return !this.readable(t);
-          this.held.add(t.id);
+          this.hold(t);
           return true;
         })
         .map((t) => t.id);
@@ -1324,20 +1341,26 @@ export class ArchiveSearch implements ArchiveToolControl {
     let indexing = false;
     if (this.writing) {
       indexing = true;
-      if (this.index.ready && (await this.secretsRead([t], RANGE_CATCH_UP_MS, (x) => Boolean(x.archived))) && this.deps.known.folderRead(t.cwd) && this.index.ready) {
+      // Moved to another folder during the wait: that folder's secrets are
+      // waited for in turn (a few times at most), then it's caught up.
+      let was = t;
+      for (let tries = 0; tries < RANGE_FOLDER_TRIES; tries++) {
+        if (!(this.index.ready && (await this.secretsRead([was], RANGE_CATCH_UP_MS, (x) => Boolean(x.archived))) && this.deps.known.folderRead(was.cwd) && this.index.ready)) break;
         this.sendValues();
         // Read again now, with no wait before it's posted: a cut made
         // during the wait is what's sent. Gone or private meanwhile: as if
-        // it were never here. Moved folder: not caught up (what's indexed
-        // already is shown).
+        // it were never here.
         const now = this.meta(threadId);
         if (!now || this.deps.isPrivate?.(threadId) === true) throw new Error(NOT_HERE);
-        if (now.cwd === t.cwd) {
-          const r = await this.index
-            .call<{ done: boolean }>({ kind: 'catchUp', threadId: now.id, cuts: cutsOf(now), maxMs: RANGE_CATCH_UP_MS }, RANGE_CATCH_UP_MS + this.stuckMs)
-            .catch(() => ({ done: false }));
-          indexing = !r.done;
+        if (now.cwd !== was.cwd) {
+          was = now;
+          continue;
         }
+        const r = await this.index
+          .call<{ done: boolean }>({ kind: 'catchUp', threadId: now.id, cuts: cutsOf(now), maxMs: RANGE_CATCH_UP_MS }, RANGE_CATCH_UP_MS + this.stuckMs)
+          .catch(() => ({ done: false }));
+        indexing = !r.done;
+        break;
       }
     }
     this.sendValues();

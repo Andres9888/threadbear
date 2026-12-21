@@ -15,6 +15,8 @@
 // slice, so it takes at most half a core and leaves the machine to what
 // Mike's doing.
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { parentPort, workerData } from 'node:worker_threads';
 import { ArchiveIndex, maskedEpoch, type BuildSnapshot, type Cut } from './archive-index.ts';
 import { Looks } from './archive-looks.ts';
@@ -24,6 +26,7 @@ import { packFiles } from './archive-format.ts';
 import { buildDir, SegmentBuild, type BuildResult, type BuildStep } from './archive-build.ts';
 import { plan, periodOf, stillPlanned } from './archive-periods.ts';
 import type { ArchiveReply, ArchiveRequest } from './archive-search.ts';
+import { failWords } from './archive-fail-words.ts';
 
 const SLICE_MS = 50;
 // A thread that failed is tried again after this, doubling each time, up to an hour.
@@ -141,8 +144,10 @@ function stats() {
 
 // Threads a build's snapshot leaves out (the rule's (d), archive-build.ts):
 // the main thread's `unsure` (heard and not yet sent, or held), and the
-// worker's failed, backfill and urgent ones. Live ones aren't: they're
-// read on while the period builds, and buildSettle waits for them.
+// worker's failed, backfill and urgent ones. A live one isn't here, but one
+// whose file is ahead of what was read is left out by the snapshot itself
+// (asRead); one live and read to its file's end is built, and buildSettle
+// waits for whatever of it is still being read before the end.
 function pendingIds(unsure: Iterable<string>): Set<string> {
   const ids = new Set(unsure);
   for (const id of failed.keys()) ids.add(id);
@@ -156,9 +161,9 @@ function fail(id: string, e: unknown): void {
   const tries = (was?.tries ?? 0) + 1;
   const error = e instanceof Error ? e.message : String(e);
   // Said the same for every thread failing the same way (an open's
-  // message names its file): its errno, or the message without paths.
-  const code = (e as NodeJS.ErrnoException | undefined)?.code;
-  const said = typeof code === 'string' ? code : error.replace(/(?<=^|[\s'"(])(?:[A-Za-z]:)?[\\/][^\s'",)]+/g, '<path>');
+  // message names its file): its errno (SQLite's own words for a
+  // node:sqlite error), or the message without paths (failWords).
+  const said = failWords(e, roots);
   failed.set(id, { tries, due: Date.now() + Math.min(RETRY_MAX_MS, RETRY_MS * 2 ** (tries - 1)), error });
   live.delete(id);
   backfill = backfill.filter((b) => b !== id);
@@ -173,11 +178,20 @@ function fail(id: string, e: unknown): void {
 // unless it's held), so a cut isn't left out for the backoff: its tries
 // stay, and so does the longer wait after its next failure; the same cuts
 // again change nothing, so a thread failing for good can't be made to spin.
+// One whose cuts changed while it was held is due as soon as it isn't
+// (`heldCuts`), though the cuts it's then sent are the same as last time.
+const heldCuts = new Set<string>();
 function setCuts(id: string, cuts: Cut[], due: boolean): void {
   const was = cutsById.get(id);
   cutsById.set(id, cuts);
   const f = failed.get(id);
-  if (f && due && (!was || JSON.stringify(was) !== JSON.stringify(cuts))) f.due = 0;
+  if (!f) return;
+  const changed = !was || JSON.stringify(was) !== JSON.stringify(cuts);
+  if (!due) {
+    if (changed) heldCuts.add(id);
+    return;
+  }
+  if (heldCuts.delete(id) || changed) f.due = 0;
 }
 
 const NO_CUTS: Cut[] = [];
@@ -197,6 +211,7 @@ function readTo(id: string, cuts: Cut[]): void {
 
 function indexed(id: string): void {
   failed.delete(id);
+  heldCuts.delete(id);
   live.delete(id);
   backfill = backfill.filter((b) => b !== id);
   statusDue = true;
@@ -208,6 +223,7 @@ function indexed(id: string): void {
 // Gone from the index (dropped, excluded, no longer this runner's): nothing of it stays queued.
 function forget(id: string): void {
   cutsById.delete(id);
+  heldCuts.delete(id);
   live.delete(id);
   failed.delete(id);
   backfill = backfill.filter((b) => b !== id);
@@ -222,6 +238,8 @@ function open(req: Extract<ArchiveRequest, { kind: 'init' }>): void {
   // A build's files left by a runner that stopped mid-build: never kept.
   if (role === 'index') fs.rmSync(buildDir(req.dbFile), { recursive: true, force: true });
   dbFile = req.dbFile;
+  // The folders a failure's message may name, said as <path> (failWords): the data folder, the threads folder, home.
+  roots = [path.dirname(path.dirname(req.dbFile)), req.threadsDir, os.homedir()];
   index = new ArchiveIndex({ dbFile: req.dbFile, threadsDir: req.threadsDir, scrub, mask, maskedBy, readOnly: role === 'query' });
   if (known) noteValues(known.values());
 }
@@ -450,6 +468,7 @@ function answer(req: ArchiveRequest): unknown {
 }
 const LATER = Symbol('later');
 let dbFile: string | undefined;
+let roots: string[] = [];
 
 function stopBuild(why: string): void {
   snapshot = undefined;

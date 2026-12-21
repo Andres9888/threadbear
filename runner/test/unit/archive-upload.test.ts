@@ -23,6 +23,7 @@ import { ArchiveUploader, formatArchiveUpload, type AddText, type AddTextAnswer,
 import { KnownValues } from '../../src/secret-values.ts';
 import { redactSecrets, SCRUB_RULES_VERSION } from '../../src/redaction.ts';
 import { nullLogger } from '../../src/log.ts';
+import { failWords } from '../../src/archive-fail-words.ts';
 
 const T0 = Date.parse('2026-12-01T00:00:00Z');
 const A = '11111111-aaaa-4000-8000-000000000001';
@@ -1452,6 +1453,7 @@ async function twoUploaded(extra: Partial<ConstructorParameters<typeof ArchiveSe
   };
   return {
     s,
+    be,
     before,
     inner,
     known,
@@ -5018,6 +5020,190 @@ test("a thread with unread bytes in its file as the period starts is left out at
     assert.ok('periods' in r && r.total!.retried === 0, JSON.stringify(r));
     assert.deepEqual(await wordIn(c.keep, r, 'alpha'), []);
     assert.deepEqual(await wordIn(c.keep, r, 'bravo'), [2]);
+  } finally {
+    await c.s.close();
+  }
+});
+
+// ---- B0: piece A's small leftovers
+
+test('a failed thread whose cut came while it was held is tried again as soon as it is not, not after the backoff', async () => {
+  const { warns, log } = failWarns();
+  const c = await twoUploaded({ log });
+  const side = c.inner.index as unknown as { post: (ask: unknown) => void };
+  try {
+    await idle(c);
+    c.mark('throw');
+    side.post({ kind: 'update', threads: [{ id: A, cuts: [] }] });
+    await until(() => warns.length === 1, 'failed once');
+    // The cut comes while A is held (its folder's secrets unread): not tried for it yet.
+    side.post({ kind: 'threads', threads: [{ id: A, cuts: CUT }, { id: B, cuts: [] }], hold: [A] });
+    for (const word of ['more bravo', 'still more bravo']) {
+      c.b.add(agent(word));
+      side.post({ kind: 'update', threads: [{ id: B, cuts: [] }] });
+      await until(() => rowSize(c.home, B) === fs.statSync(c.b.file).size, 'B read');
+    }
+    assert.equal(warns.length, 1, 'held: not tried');
+    // Its folder read: the same cuts again, and now it's due.
+    side.post({ kind: 'threads', threads: [{ id: A, cuts: CUT }, { id: B, cuts: [] }] });
+    await until(() => warns.length === 2, 'tried as the hold lifts');
+    assert.deepEqual(warns.map((w) => w.tries), [1, 2]);
+    c.unmark('throw');
+    side.post({ kind: 'update', threads: [{ id: A, cuts: [{ from: 1, to: 1 }, ...CUT] }] });
+    await until(() => rowCuts(c.home, A) === JSON.stringify([{ from: 1, to: 1 }, ...CUT]), 'the cut in');
+  } finally {
+    c.unmark('throw');
+    await c.s.close();
+  }
+});
+
+test("a read failure's words: SQLite's own name for what went wrong, and paths taken out whole, spaces and all", () => {
+  const home = tmpDir();
+  const file = path.join(home, 'x.db');
+  const one = new DatabaseSync(file);
+  const two = new DatabaseSync(file, { timeout: 0 });
+  const caught = (f: () => unknown) => {
+    try {
+      f();
+    } catch (e) {
+      return e;
+    }
+    assert.fail('it should have thrown');
+  };
+  try {
+    one.exec('CREATE TABLE t(x)');
+    const syntax = caught(() => one.exec('bad sql'));
+    const syntax2 = caught(() => one.exec('worse sql here'));
+    one.exec('BEGIN EXCLUSIVE');
+    const locked = caught(() => two.exec('INSERT INTO t VALUES (1)'));
+    one.exec('COMMIT');
+    assert.equal(failWords(syntax), 'ERR_SQLITE_ERROR: SQL logic error');
+    assert.equal(failWords(syntax2), failWords(syntax), 'the same kind of failure, the same words');
+    assert.equal(failWords(locked), 'ERR_SQLITE_ERROR: database is locked', 'never masked by another SQLite error');
+  } finally {
+    one.close();
+    two.close();
+  }
+  // An errno error: its code.
+  assert.equal(failWords(Object.assign(new Error(`EMFILE: too many open files, open '${home}/${A}/events.ndjson'`), { code: 'EMFILE' })), 'EMFILE');
+  // Not errno: its message, every path in it said as <path>.
+  const data = '/Users/someone/Library/Application Support/Threadbear';
+  const roots = [data, `${data}/threads`, '/Users/someone'];
+  const words = (id: string) => failWords(new Error(`couldn't read ${data}/threads/${id}/events.ndjson: a bad line`), roots);
+  assert.equal(words(A), words(B));
+  assert.equal(words(A), "couldn't read <path>: a bad line");
+  const quoted = (id: string) => failWords(new Error(`no file at '/tmp/a folder/${id}/blobs/x', so not read`));
+  assert.equal(quoted(A), quoted(B));
+  assert.equal(quoted(A), "no file at '<path>', so not read");
+});
+
+test('a private thread never indexed is excluded with nothing for Convex to clear: no drop is ever asked for it', async () => {
+  const c = await twoUploaded();
+  const C = '33333333-cccc-4000-8000-000000000003';
+  try {
+    await idle(c);
+    // This runner's, private before anything listed it (so never indexed, maybe = 0).
+    c.privateNow.add(C);
+    c.recs.set(C, meta(C));
+    await (c.inner as unknown as { reconcile: () => Promise<void> }).reconcile();
+    const st = await c.inner.index.call<{ excluded: string[]; uncleared: string[] }>({ kind: 'uploadState' }, 10_000);
+    assert.ok(st.excluded.includes(C), 'out for good');
+    assert.ok(!st.uncleared.includes(C), 'nothing of it Convex may hold');
+    c.be.calls.length = 0;
+    await c.s.uploadNow();
+    assert.ok(!c.be.calls.some((x) => x.startsWith('dropText')), c.be.calls.join());
+  } finally {
+    await c.s.close();
+  }
+});
+
+for (const how of ['gone', 'replaced'] as const) {
+  test(`a thread whose file is ${how} as the period starts is left out at the snapshot: built on the first try`, async () => {
+    const c = await twoUploaded();
+    try {
+      await idle(c);
+      if (how === 'gone') fs.rmSync(c.a.file);
+      else {
+        // The same bytes in a new file put in its place.
+        fs.copyFileSync(c.a.file, `${c.a.file}.new`);
+        fs.renameSync(`${c.a.file}.new`, c.a.file);
+      }
+      const r = await c.s.build({ keep: c.keep });
+      assert.ok('periods' in r && r.total!.retried === 0, JSON.stringify(r));
+      assert.deepEqual(await wordIn(c.keep, r, 'alpha'), []);
+      assert.deepEqual(await wordIn(c.keep, r, 'bravo'), [2]);
+    } finally {
+      await c.s.close();
+    }
+  });
+}
+
+test('a period with every thread left out writes no segment, says it is empty, and stays dirty', async () => {
+  const c = await twoUploaded();
+  try {
+    await idle(c);
+    // Written, not heard and not read: both left out at the snapshot.
+    c.a.add(agent('more alpha'));
+    c.b.add(agent('more bravo'));
+    const r = await c.s.build({ keep: c.keep });
+    assert.ok('periods' in r && r.total!.retried === 0, JSON.stringify(r));
+    const p = r.periods.find((x) => x.t0 <= T0 && (x.t1 === null || T0 < x.t1));
+    assert.ok(p?.empty, JSON.stringify(r));
+    assert.ok(!fs.existsSync(path.join(c.keep, `${p.t0}.0`)), 'no segment');
+    const dirty = await c.inner.index.call<{ t0: number }[]>({ kind: 'buildPlan' }, 10_000);
+    assert.ok(dirty.some((x) => x.t0 === p.t0), 'still to build');
+  } finally {
+    await c.s.close();
+  }
+});
+
+test("read_thread of a thread moved to another folder while it waits: that folder's secrets are waited for, then it's caught up", async () => {
+  const c = await twoUploaded();
+  const asked: { kind: string; threadId?: string }[] = [];
+  const call = c.inner.index.call.bind(c.inner.index);
+  c.inner.index.call = (ask, ms) => (asked.push(ask as { kind: string }), call(ask, ms));
+  const noted: string[] = [];
+  const noteFolder = c.known.noteFolder.bind(c.known);
+  c.known.noteFolder = (cwd, once) => (noted.push(cwd ?? ''), noteFolder(cwd, once));
+  let reading = false;
+  try {
+    const fired = duringWait(
+      c,
+      () => reading,
+      () => c.recs.set(A, { ...meta(A), cwd: '/tmp/elsewhere' }),
+    );
+    reading = true;
+    await c.s.range(A, { fromSeq: 1 });
+    assert.ok(fired());
+    assert.deepEqual(noted.slice(-2), ['/tmp/repo', '/tmp/elsewhere'], 'its new folder looked at too');
+    assert.deepEqual(asked.filter((a) => a.kind === 'catchUp').map((a) => a.threadId), [A], 'caught up after');
+  } finally {
+    await c.s.close();
+  }
+});
+
+test('a held thread is flushed by a thread.updated only when its cuts changed since it was held', async () => {
+  const c = await twoUploaded();
+  const x = c.inner as unknown as { held: Set<string>; dirty: Set<string> };
+  try {
+    await idle(c);
+    const folderRead = c.known.folderRead.bind(c.known);
+    c.known.folderRead = (cwd) => (cwd === '/tmp/held' ? false : folderRead(cwd));
+    c.recs.set(A, { ...meta(A), cwd: '/tmp/held' });
+    heardA(c);
+    await c.inner.flush();
+    assert.ok(x.held.has(A), 'held');
+    const updated = () => c.inner.notify({ method: 'thread.updated', params: { thread: { id: A } } });
+    // A cut while it's held: flushed, and held again with it (the worker still has the cuts from before).
+    c.recs.set(A, { ...meta(A), cwd: '/tmp/held', withheldSeqs: [2] });
+    updated();
+    assert.ok(x.dirty.has(A), 'a new cut: flushed');
+    await c.inner.flush();
+    assert.ok(x.held.has(A) && !x.dirty.has(A), 'held again');
+    // Updates that leave the cuts as they were held with: left to the tick, however often they come.
+    updated();
+    updated();
+    assert.ok(!x.dirty.has(A), 'the same cuts: not flushed again');
   } finally {
     await c.s.close();
   }
