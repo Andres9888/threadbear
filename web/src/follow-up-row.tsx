@@ -45,9 +45,12 @@ export function FollowUpRow({ words, note, saved, suggested, pickOne, on, explai
   const s = carryOn?.state;
   const starting = s !== undefined && (s.kind === 'sending' || s.kind === 'waiting' || s.kind === 'slow');
   const slow = s?.kind === 'slow' ? commandNote(s) : null;
+  // While it's being started in a new thread the row is off the next message
+  // (App.tsx takeRow): ticking it or asking about it waits until that's done.
+  const locked = disabled || starting;
   return (
     <div className="choice-row follow-up">
-      <button className={`choice ${on ? 'on' : ''}`} disabled={disabled} onClick={onTick}>
+      <button className={`choice ${on ? 'on' : ''}`} disabled={locked} title={starting ? 'Starting it in a new thread' : undefined} onClick={onTick}>
         <span className={pickOne ? 'radio' : 'radio check'} />
         <span>
           {words}
@@ -57,7 +60,7 @@ export function FollowUpRow({ words, note, saved, suggested, pickOne, on, explai
         </span>
       </button>
       {explained ? (
-        <button type="button" className="row-explained" title="Asks what this means when you send. Click to stop asking" aria-label="Stop asking what this means" disabled={disabled} onClick={onExplain}>
+        <button type="button" className="row-explained" title="Asks what this means when you send. Click to stop asking" aria-label="Stop asking what this means" disabled={locked} onClick={onExplain}>
           <Icon.Question />
         </button>
       ) : null}
@@ -69,7 +72,7 @@ export function FollowUpRow({ words, note, saved, suggested, pickOne, on, explai
               label="Add to my next message"
               on={on}
               toggle={!pickOne}
-              disabled={disabled}
+              disabled={locked}
               pick={() => {
                 onTick();
                 close();
@@ -117,7 +120,7 @@ export function FollowUpRow({ words, note, saved, suggested, pickOne, on, explai
               label="Ask what this means"
               on={explained}
               toggle
-              disabled={disabled}
+              disabled={locked}
               pick={() => {
                 onExplain();
                 close();
