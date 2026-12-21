@@ -413,10 +413,13 @@ fun DoneCard(
             next.forEachIndexed { i, step ->
                 val on = i in ticked
                 val suggested = pickOne && nextSuggested == i
+                val offer = carryOn?.let { carryOnOffer(i) }
+                // Not while it's being started in a new thread: it would go with the next message too.
+                val ticks = offer?.ticks != false
                 Row(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
                         .semantics { selected = on }
-                        .clickable(enabled = !busy, role = if (pickOne) Role.RadioButton else Role.Checkbox) { tick(i) }
+                        .clickable(enabled = !busy && ticks, role = if (pickOne) Role.RadioButton else Role.Checkbox) { tick(i) }
                         .padding(vertical = 6.dp),
                     verticalAlignment = Alignment.Top,
                 ) {
@@ -458,8 +461,8 @@ fun DoneCard(
                     }
                     Spacer(Modifier.width(4.dp))
                     FollowUpMenu(
-                        on = on, asked = i in explained, offer = carryOn?.let { carryOnOffer(i) }, enabled = !busy,
-                        tick = { tick(i) }, explain = { explain(i) }, carryOn = carryOn?.let { { it(i) } },
+                        on = on, asked = i in explained, offer = offer, enabled = !busy,
+                        tick = { if (ticks) tick(i) }, explain = { explain(i) }, carryOn = carryOn?.let { { it(i) } },
                         openCarried = openCarried,
                     )
                 }

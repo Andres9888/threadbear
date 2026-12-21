@@ -29,6 +29,9 @@ data class CarryOnRow(val card: Int?, val index: Int, val text: String)
 
 /** What a done card row's menu offers for Start it in a new thread. */
 sealed interface CarryOnOffer {
+    /** Whether the row can be ticked: not while it's being started, or it could go with the next message after all. */
+    val ticks: Boolean get() = this != Starting
+
     /** Not started from here: Start it in a new thread. */
     data object Start : CarryOnOffer
     /** On its way: a spinner, no taps. */

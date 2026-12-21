@@ -244,6 +244,9 @@ class ModelsTest {
         assertEquals(CarryOnOffer.Started, CarryOnOffer.of(row, emptySet(), mapOf(row to null)))
         assertEquals(CarryOnOffer.Start, CarryOnOffer.of(later, setOf(row), mapOf(row to "t2")))
         assertEquals(CarryOnOffer.Start, CarryOnOffer.of(row.copy(text = "Ship it now"), emptySet(), mapOf(row to "t2")))
+        // No ticking a row while it's being started; before and after, as usual.
+        assertTrue(!CarryOnOffer.Starting.ticks)
+        assertTrue(CarryOnOffer.Start.ticks && CarryOnOffer.Started.ticks && CarryOnOffer.Open("t2").ticks)
     }
 
     @Test fun followUpRowsShowLinkWordsNotMarkdown() {
