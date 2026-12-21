@@ -1,58 +1,91 @@
-// After tb land moves main, the repo's shared git hooks follow it
-// (scripts/git-hooks/install.sh), so a landed change to a hook is in place
-// at once rather than at the next thread's setup.
+// After tb land moves main, the repo's shared git hooks follow it, so a
+// landed change to a hook is in place at once rather than at the next
+// thread's setup. The same rules as scripts/git-hooks/install.sh, which
+// setup runs: main's committed copy of each hook, put in when its bytes
+// differ, and only over a hook of ours.
 //
-// Only in a repo whose main has that installer (its second line is the
-// marker below): any other repo's scripts/git-hooks/install.sh is its own
-// business, never run by a landing. And never the main checkout's working
-// tree, which a thread may write: main's committed installer and hooks are
-// read through their commit's hashes (verifiedGitBlob), copied to a fresh
-// folder in the runner's data dir, and run from there with
-// THREADBEAR_HOOKS_FROM naming it. An approval-pinned landing runs as the
-// runner, so this must not run anything a thread could have planted.
+// Nothing of the repo's is run. An approval-pinned landing runs as the
+// runner, and a branch can carry any install.sh it likes, so running main's
+// installer here would run whatever that landing brought in (Gemini's
+// review, 21 Dec 2026). Each hook is read through its commit's hashes
+// (verifiedGitBlob) and written by this file. Only in a repo whose main has
+// Threadbear's installer (its second line is the marker below), so another
+// repo's scripts/git-hooks are never touched, and only while main is still
+// the commit read: a landing that moved it since puts in its own, and an
+// older one mustn't put its hooks back over them (Codex's review).
 //
 // Never a reason to fail the landing: every failure is a line in its output.
-import { spawn } from 'node:child_process';
+// Someone else's hook, a core.hooksPath, or a hooks folder or hook that is a
+// link is left alone without a word: setup says so, once.
 import fs from 'node:fs';
 import path from 'node:path';
 import { untrustedGit, verifiedGitBlob } from './safe-git.ts';
 
 const DIR = 'scripts/git-hooks';
 const MARK = '# threadbear-git-hooks-install';
-// The installer and the hooks it installs (install.sh names them too).
-const FILES = ['install.sh', 'pre-push', 'reference-transaction', 'pre-rebase'];
+// The hooks install.sh puts in, and what each refuses, as it says it.
+const HOOKS: [string, string][] = [
+  ['pre-push', 'a hand push of main to origin'],
+  ['reference-transaction', 'an agent moving main here by hand'],
+  ['pre-rebase', 'an agent rebasing main itself'],
+];
 
-export async function refreshMainHooks(mainCheckout: string, opts: { home: string; log: (line: string) => void }): Promise<void> {
-  if (process.platform === 'win32') return;
-  const at = await untrustedGit(mainCheckout, ['rev-parse', '--verify', '--end-of-options', 'refs/heads/main^{commit}']);
-  const commit = at.ok ? at.stdout.trim() : '';
-  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)) return;
-  const installer = await verifiedGitBlob(mainCheckout, `${commit}:${DIR}/install.sh`);
-  if (!installer || installer.toString('utf8').split('\n')[1] !== MARK) return;
-
-  const parent = path.join(opts.home, 'runner');
-  fs.mkdirSync(parent, { recursive: true });
-  const dir = fs.mkdtempSync(path.join(parent, 'git-hooks-'));
-  try {
-    for (const f of FILES) {
-      const bytes = f === 'install.sh' ? installer : await verifiedGitBlob(mainCheckout, `${commit}:${DIR}/${f}`);
-      if (bytes) fs.writeFileSync(path.join(dir, f), bytes, { mode: 0o700 });
-    }
-    const r = await run('/bin/bash', [path.join(dir, 'install.sh'), mainCheckout], { ...process.env, THREADBEAR_HOOKS_FROM: dir });
-    for (const line of r.out.split('\n')) if (line.trim()) opts.log(line);
-    if (r.code !== 0) opts.log(`Landed, but the repo's git hooks couldn't be brought up to main's (scripts/git-hooks/install.sh exited ${r.code ?? 'on a signal'}).`);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
+// The second line of a hook of ours: `# threadbear-<hook> <number>`.
+function ours(name: string, text: string): boolean {
+  return new RegExp(`^# threadbear-${name} [0-9]+$`).test(text.split('\n')[1] ?? '');
 }
 
-function run(cmd: string, args: string[], env: NodeJS.ProcessEnv): Promise<{ code: number | null; out: string }> {
-  return new Promise((resolve) => {
-    let out = '';
-    const child = spawn(cmd, args, { env, stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 });
-    child.stdout.on('data', (d: Buffer) => { out += d.toString('utf8'); });
-    child.stderr.on('data', (d: Buffer) => { out += d.toString('utf8'); });
-    child.on('error', (e) => resolve({ code: 1, out: `${out}${e.message}\n` }));
-    child.on('close', (code) => resolve({ code, out }));
-  });
+async function mainAt(checkout: string): Promise<string | undefined> {
+  const at = await untrustedGit(checkout, ['rev-parse', '--verify', '--end-of-options', 'refs/heads/main^{commit}']);
+  const commit = at.ok ? at.stdout.trim() : '';
+  return /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit) ? commit : undefined;
+}
+
+export async function refreshMainHooks(mainCheckout: string, opts: { log: (line: string) => void }): Promise<void> {
+  if (process.platform === 'win32') return;
+  const commit = await mainAt(mainCheckout);
+  if (!commit) return;
+  const installer = await verifiedGitBlob(mainCheckout, `${commit}:${DIR}/install.sh`);
+  if (!installer || installer.toString('utf8').split('\n')[1] !== MARK) return;
+  // The owner's core.hooksPath, from any of their config files: not the
+  // one untrustedGit sets on its own command line to run no hooks.
+  const hooksPath = await untrustedGit(mainCheckout, ['config', '--show-origin', '--get-all', 'core.hooksPath']);
+  if (hooksPath.ok && hooksPath.stdout.split('\n').some((l) => l.trim() && !l.startsWith('command line:'))) return;
+  const common = await untrustedGit(mainCheckout, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  if (!common.ok || !common.stdout.trim()) return;
+  const hooks = path.join(common.stdout.trim(), 'hooks');
+  if (fs.existsSync(hooks) && fs.lstatSync(hooks).isSymbolicLink()) return;
+
+  const wanted: { name: string; does: string; bytes: Buffer }[] = [];
+  for (const [name, does] of HOOKS) {
+    const bytes = await verifiedGitBlob(mainCheckout, `${commit}:${DIR}/${name}`);
+    if (bytes && ours(name, bytes.toString('utf8'))) wanted.push({ name, does, bytes });
+  }
+  // Read again just before writing: moved meanwhile, it's the later
+  // landing's to put in.
+  if ((await mainAt(mainCheckout)) !== commit) return;
+  for (const { name, does, bytes } of wanted) {
+    const hook = path.join(hooks, name);
+    try {
+      let st: fs.Stats | undefined;
+      try {
+        st = fs.lstatSync(hook);
+      } catch {
+        // none yet
+      }
+      if (st && (st.isSymbolicLink() || !st.isFile() || !ours(name, fs.readFileSync(hook, 'utf8')))) continue;
+      if (st && fs.readFileSync(hook).equals(bytes)) {
+        if (!(st.mode & 0o100)) fs.chmodSync(hook, st.mode | 0o111);
+        continue;
+      }
+      fs.mkdirSync(hooks, { recursive: true });
+      // Whole or not at all: git meanwhile runs the old one or the new.
+      const tmp = `${hook}.new.${process.pid}`;
+      fs.writeFileSync(tmp, bytes, { mode: 0o755 });
+      fs.renameSync(tmp, hook);
+      opts.log(`${name}: ${does} is refused from here on (scripts/git-hooks/${name}); tb land is how main moves`);
+    } catch (e) {
+      opts.log(`Landed, but the ${name} git hook couldn't be brought up to main's: ${(e as Error).message}`);
+    }
+  }
 }

@@ -34,8 +34,10 @@
 # be one no landing has checked, perhaps a thread's work in progress. Only
 # a repo with no main at all, where nothing is ever landed to read from,
 # uses the checkout's own files, as this always did. THREADBEAR_HOOKS_FROM
-# names a folder to take them from instead: tb land's copy of main's files,
-# each read through its commit's hashes, and the tests' fixtures.
+# names a folder to take them from instead, for the tests' fixtures only:
+# worktree-setup.sh and scripts/sync-main.sh clear it. After a landing,
+# runner/src/main-hooks.ts puts main's hooks in by the same rules without
+# running this. Main's blobs are read as committed, with no replace refs.
 #
 # A copy rather than a stub that runs a checkout's file at the time: what
 # git runs is then only what was put there, not whatever a checkout's
@@ -73,7 +75,7 @@ hooks="$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)/hooks
 FROM="${THREADBEAR_HOOKS_FROM:-}"
 # Read once, so every hook comes from the same commit even if main moves.
 MAIN_AT=""
-[ -n "$FROM" ] || MAIN_AT="$(git -C "$REPO" rev-parse -q --verify 'refs/heads/main^{commit}' 2>/dev/null || true)"
+[ -n "$FROM" ] || MAIN_AT="$(git --no-replace-objects -C "$REPO" rev-parse -q --verify 'refs/heads/main^{commit}' 2>/dev/null || true)"
 
 # The number on a marker line read from stdin, or nothing when its second
 # line isn't one.
@@ -83,13 +85,13 @@ version() { sed -n "2s/^# $1 \([0-9][0-9]*\)\$/\1/p" 2>/dev/null || true; }
 # has_source <hook>: whether there are any.
 has_source() {
   if [ -n "$FROM" ]; then [ -f "$FROM/$1" ]
-  elif [ -n "$MAIN_AT" ]; then [ "$(git -C "$REPO" cat-file -t "$MAIN_AT:scripts/git-hooks/$1" 2>/dev/null || true)" = blob ]
+  elif [ -n "$MAIN_AT" ]; then [ "$(git --no-replace-objects -C "$REPO" cat-file -t "$MAIN_AT:scripts/git-hooks/$1" 2>/dev/null || true)" = blob ]
   else [ -f "$OWN/$1" ]
   fi
 }
 source_of() {
   if [ -n "$FROM" ]; then cat "$FROM/$1"
-  elif [ -n "$MAIN_AT" ]; then git -C "$REPO" cat-file blob "$MAIN_AT:scripts/git-hooks/$1"
+  elif [ -n "$MAIN_AT" ]; then git --no-replace-objects -C "$REPO" cat-file blob "$MAIN_AT:scripts/git-hooks/$1"
   else cat "$OWN/$1"
   fi
 }

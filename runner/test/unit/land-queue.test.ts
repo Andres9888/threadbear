@@ -121,6 +121,9 @@ test('checkHostSet picks hosts as check.sh does', () => {
   // Set in the environment, it wins, and set empty means none.
   assert.equal(checkHostSet({ THREADBEAR_CHECK_HOST: '' }, { checkHost: 'cloud' }), false);
   assert.equal(checkHostSet({ THREADBEAR_CHECK_HOST: 'cloud' }, {}), true);
+  // A split check's pair, as check-remote.sh takes it.
+  assert.equal(checkHostSet({ THREADBEAR_CHECK_HOST: 'cloud+tinker-desk' }, {}), true);
+  assert.equal(checkHostSet({}, { checkHosts: ['cloud+tinker-desk'] }), true);
 });
 
 // A fork with no check host (the fork-aware council, 20 Dec 2026): a failed
@@ -152,6 +155,33 @@ test('with no check host, each waiting landing is checked by itself', async () =
   }
   for (const n of ['a', 'b', 'c']) assert.ok(fs.existsSync(path.join(main, `${n}.txt`)));
   assert.deepEqual(waiting(path.join(main, '.git')), [], 'nobody left in the line');
+});
+
+// One with no check host waiting beside one with hosts (Codex's and
+// Gemini's reviews, 21 Dec 2026): whichever holds the lock next, the
+// no-host one is never put in a group, whose check would go to a host.
+test("a landing with no check host isn't put in another landing's group", async () => {
+  const { root, main } = makeRepo();
+  const [a, b, c] = branches(main, ['a', 'b', 'c']);
+  const check = slowCheck(root);
+  const first = land({ ...a, check }, capture().opts);
+  await until(() => fs.existsSync(path.join(root, 'checking')), "a's check");
+  const caps = [b, c].map(() => capture());
+  // c, with hosts, first in the line, so it holds the lock next.
+  const cLands = land({ ...c, check }, caps[1].opts);
+  await until(() => caps[1].out.some((l) => l.startsWith('Waiting for another landing')), 'c waiting');
+  const rest = [land({ ...b, check }, { ...caps[0].opts, checkHere: true }), cLands];
+  try {
+    await until(() => caps.every((cap) => cap.out.some((l) => l.startsWith('Waiting for another landing'))), 'the others waiting');
+    assert.ok(waiting(path.join(main, '.git')).some((e) => e.branch === b.branch && e.here), 'its entry says so');
+  } finally {
+    write(root, { release: '' });
+  }
+  assert.equal(await first, 0);
+  assert.deepEqual(await Promise.all(rest), [0, 0], caps.map((cap) => cap.err.join('\n')).join('\n'));
+  const checks = fs.readFileSync(path.join(root, 'checks'), 'utf8').trim().split('\n');
+  assert.equal(checks.length, 3, checks.join('\n'));
+  for (const o of caps.map((cap) => cap.out.join('\n'))) assert.doesNotMatch(o, /in one check with|In the same check/);
 });
 
 test('a real group check records every entry id and identifies each member as being checked', async () => {

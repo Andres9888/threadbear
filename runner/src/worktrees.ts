@@ -1230,6 +1230,7 @@ async function landPinned(
         checkGapSeconds: r.checkGapSeconds,
         ...(opts.dryRun ? { dryRun: true } : {}),
         ...parseCheckTimes(r.text),
+        ...(opts.checkHere ? { here: true } : {}),
         check,
         ...(intact ? { intact: true } : {}),
       });
@@ -1352,9 +1353,11 @@ function askedHosts(v: string | undefined): string[] {
 // THREADBEAR_CHECK_HOST when it's set (set and empty means none), or else
 // runner.json's checkHosts, or its checkHost.
 export function checkHostSet(env: NodeJS.ProcessEnv, json: { checkHost?: unknown; checkHosts?: unknown }): boolean {
-  if (env.THREADBEAR_CHECK_HOST !== undefined) return askedHosts(env.THREADBEAR_CHECK_HOST).length > 0;
+  // A split check's <linux>+<mac> pair counts as hosts too (check-remote.sh).
+  const named = (v: string): boolean => askedHosts(v.replace(/\+/g, ',')).length > 0;
+  if (env.THREADBEAR_CHECK_HOST !== undefined) return named(env.THREADBEAR_CHECK_HOST);
   const h = Array.isArray(json.checkHosts) ? json.checkHosts : [json.checkHost];
-  return h.some((x) => typeof x === 'string' && HOST_NAME.test(x));
+  return h.some((x) => typeof x === 'string' && named(x));
 }
 // Where a check ran, as its "Checking on" line says: a host, or a split
 // check's <linux>+<mac> pair (scripts/check-remote.sh, split_run), which
@@ -1592,6 +1595,7 @@ export async function land(t: LandTarget, opts: LandOptions = {}): Promise<numbe
           branch: t.branch, path: t.path, base: ready.base, commit: ready.commit, check: check ?? null, checkFrom: opts.checkFrom ?? '',
           ...(checkHost ? { checkHost } : {}),
           ...(opts.despiteRed ? { fix: true } : {}),
+          ...(opts.checkHere ? { here: true } : {}),
           // Read by scripts/sync-main.sh: only a landing that will push is
           // one it leaves GitHub's main to.
           ...(opts.push ? { push: true } : {}),
@@ -2303,8 +2307,10 @@ type CheckStep = { name: string; status: 'ok' | 'FAIL' | 'skip'; seconds?: numbe
 
 // What a check's output says about where its time went, from check.sh's and
 // check-remote.sh's own lines. Another repo's check just has no steps.
-// here: its steps ran on this machine (no check host set, or none reached
-// and check.sh fell back), kept apart from host so nothing reads it as one.
+// here: its steps ran on this machine, as check.sh said when it fell back
+// from hosts it couldn't reach, kept apart from host so nothing reads it as
+// one. A landing with no check host set adds it itself (land): with no host
+// line it can't be told here from a long output whose top was cut off.
 type CheckTimes = { host?: string; here?: true; copySeconds?: number; hostWaitSeconds?: number; abandonedWaitSeconds?: number; stoppedEarly?: true; steps: CheckStep[] };
 export function parseCheckTimes(text: string): CheckTimes {
   const found: CheckTimes = { steps: [] };
@@ -2315,6 +2321,7 @@ export function parseCheckTimes(text: string): CheckTimes {
       // A run starting on a host: any steps before it are from a host that
       // dropped out partway (check-remote.sh goes to the next), not this run's.
       found.host = host[1];
+      delete found.here;
       delete found.copySeconds;
       delete found.hostWaitSeconds;
       delete found.stoppedEarly;
@@ -2327,6 +2334,7 @@ export function parseCheckTimes(text: string): CheckTimes {
     // steps that follow weren't on a host, and the updater mustn't read
     // them as if they were (update.ts, passedLandCheck).
     if (/^So the checks run on this Mac instead\b/.test(line)) {
+      found.here = true;
       delete found.host;
       delete found.copySeconds;
       delete found.hostWaitSeconds;
@@ -2348,7 +2356,8 @@ export function parseCheckTimes(text: string): CheckTimes {
       last = { name: step[2], status: step[1] as CheckStep['status'] };
       if (step[3] !== undefined) last.seconds = Number(step[3]);
       if (/passed on a second run/.test(step[4])) last.secondRun = [];
-      const note = last.status === 'FAIL' ? /\((.*)\)\s*$/.exec(step[4]) : null;
+      // After the log's path, which has no spaces (check.sh's $LOGS).
+      const note = last.status === 'FAIL' ? /^\s*\S+\s+\((.*)\)\s*$/.exec(step[4]) : null;
       const why = note?.[1].split(';')[0].trim().slice(0, 120);
       if (why) last.why = why;
       found.steps.push(last);
@@ -2357,7 +2366,6 @@ export function parseCheckTimes(text: string): CheckTimes {
     const again = /^\s+✖ (.*?)(?: \([\d.]+ms\))?$/.exec(line);
     if (again && last?.secondRun) last.secondRun.push(again[1]);
   }
-  if (!found.host && found.steps.length) found.here = true;
   return found;
 }
 
@@ -2804,7 +2812,7 @@ async function stackWaiting(
   const ordered = withFixes ? [...all.filter(free), ...all.filter((e) => !free(e))] : all.filter((e) => !free(e));
   for (const e of ordered) {
     if (e.pid === process.pid && e.path === t.path) continue; // this one
-    if (e.alone) continue; // its own tb checks it by itself
+    if (e.alone || e.here) continue; // its own tb checks it by itself
     const asking = liveById.get(e.id) ?? (await ownerWaiting(common, e));
     // A dead carried entry whose branch now has a live tb waiting in the line
     // is superseded: drop it so the live entry (with the branch's latest
@@ -3424,6 +3432,7 @@ async function landLocked(
         checkGapSeconds: r.checkGapSeconds,
         ...(opts.dryRun ? { dryRun: true } : {}),
         ...parseCheckTimes(r.text),
+        ...(opts.checkHere ? { here: true } : {}),
         // After what the check printed, so nothing it prints can be these.
         check,
         ...(intact ? { intact: true } : {}),

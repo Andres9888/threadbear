@@ -40,6 +40,7 @@ test('parseCheckTimes reads check.sh lines: host, copy, steps, skips and a step 
     '        ✖ a test that needed it (6622.234ms)',
     'FAIL  web tests               7s  /tmp/logs/web-tests.log',
     'FAIL  runner deploy tests    12s  /tmp/logs/again.log (failed again on its own; the whole run: /tmp/logs/deploy.log)',
+    'FAIL  runner unit tests      30s  /tmp/logs/unit.log',
     'skip  app release build    (nothing in app/ or dock/ changed; --all runs it)',
   ].join('\n');
   assert.deepEqual(parseCheckTimes(text), {
@@ -51,6 +52,7 @@ test('parseCheckTimes reads check.sh lines: host, copy, steps, skips and a step 
       { name: 'web tests', status: 'FAIL', seconds: 7 },
       // How it failed, in the step's own words, up to its first semicolon.
       { name: 'runner deploy tests', status: 'FAIL', seconds: 12, why: 'failed again on its own' },
+      { name: 'runner unit tests', status: 'FAIL', seconds: 30 },
       { name: 'app release build', status: 'skip' },
     ],
   });

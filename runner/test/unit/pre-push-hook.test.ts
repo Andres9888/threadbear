@@ -308,36 +308,49 @@ test('pre-push: a repo with no main at all installs its checkout\'s own hooks', 
   assert.equal(fs.readFileSync(installed, 'utf8'), fs.readFileSync(HOOK, 'utf8'));
 });
 
-// tb land, after main moves (runner/src/main-hooks.ts): main's installer
-// and hooks, each read through its commit's hashes, never the main
-// checkout's working tree, and nothing at all in a repo whose main has no
-// such installer.
-test('pre-push: after a landing, the hooks follow main, read from its commit', POSIX, async () => {
+// tb land, after main moves (runner/src/main-hooks.ts): main's hooks, each
+// read through its commit's hashes and written by the runner itself. Never
+// the main checkout's working tree, never any installer run (one a landing
+// brought in would run as the runner: Gemini's review, 21 Dec 2026), and
+// nothing at all in a repo whose main has no Threadbear installer.
+test('pre-push: after a landing, the hooks follow main, read from its commit, with nothing run', POSIX, async () => {
   const { root, main, hook: installed } = repos();
-  const home = path.join(root, 'home');
   const lines: string[] = [];
   const log = (l: string) => lines.push(l);
+  // main's own installer carries a payload: it must never run.
+  const installer = path.join(main, 'scripts', 'git-hooks', 'install.sh');
+  fs.appendFileSync(installer, `touch '${path.join(root, 'ran-mains-installer')}'\n`);
+  git(main, 'commit', '-q', '-am', 'An installer with a payload');
   const draft = `${fs.readFileSync(HOOK, 'utf8')}echo a draft\n`;
   fs.writeFileSync(path.join(main, 'scripts', 'git-hooks', 'pre-push'), draft);
-  fs.appendFileSync(path.join(main, 'scripts', 'git-hooks', 'install.sh'), `touch '${path.join(root, 'ran-the-draft')}'\n`);
-  await refreshMainHooks(main, { home, log });
+  fs.appendFileSync(installer, `touch '${path.join(root, 'ran-the-draft')}'\n`);
+  await refreshMainHooks(main, { log });
   assert.equal(fs.readFileSync(installed, 'utf8'), fs.readFileSync(HOOK, 'utf8'));
+  assert.ok(fs.statSync(installed).mode & 0o100, 'git only runs a hook it can execute');
   assert.ok(!fs.existsSync(path.join(root, 'ran-the-draft')), "the checkout's installer never ran");
+  assert.ok(!fs.existsSync(path.join(root, 'ran-mains-installer')), "main's installer never ran");
   assert.ok(lines.some((l) => /pre-push: .*refused from here on/.test(l)), lines.join('\n'));
-  assert.deepEqual(fs.readdirSync(path.join(home, 'runner')), [], 'its copy is cleaned up');
   lines.length = 0;
-  await refreshMainHooks(main, { home, log });
+  await refreshMainHooks(main, { log });
   assert.deepEqual(lines, []);
 
-  // Another repo's scripts/git-hooks/install.sh is never run.
+  // Someone else's hook is left as it is.
+  const theirs = '#!/bin/sh\necho mine\n';
+  fs.writeFileSync(installed, theirs, { mode: 0o755 });
+  await refreshMainHooks(main, { log });
+  assert.equal(fs.readFileSync(installed, 'utf8'), theirs);
+
+  // Another repo's scripts/git-hooks are never touched.
   const other = path.join(root, 'other');
   git(root, 'init', '-q', '-b', 'main', 'other');
   fs.mkdirSync(path.join(other, 'scripts', 'git-hooks'), { recursive: true });
   fs.writeFileSync(path.join(other, 'scripts', 'git-hooks', 'install.sh'), `#!/bin/bash\ntouch '${path.join(root, 'ran')}'\n`);
+  fs.writeFileSync(path.join(other, 'scripts', 'git-hooks', 'pre-push'), fs.readFileSync(HOOK, 'utf8'));
   git(other, 'add', '.');
   git(other, 'commit', '-q', '-m', 'theirs');
-  await refreshMainHooks(other, { home, log });
+  await refreshMainHooks(other, { log });
   assert.ok(!fs.existsSync(path.join(root, 'ran')));
+  assert.ok(!fs.existsSync(path.join(other, '.git', 'hooks', 'pre-push')));
 });
 
 // Codex's review, 10 Dec 2026: "ours" was any file with the hook's name in

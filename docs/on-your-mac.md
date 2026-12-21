@@ -973,11 +973,10 @@ same checks as waiting for a thread. The first match stops the remaining checks.
   (docs/thread-worktrees.md, "A hand move of main is refused"). After
   refusing a merge or reset they put that checkout's files and index back
   to `main`, keeping uncommitted edits. In your own terminal they do
-  nothing. No other repo of yours gets a hook: `tb land` runs the installer
-  only where main's `scripts/git-hooks/install.sh` is this one (its second
-  line says so), from a copy of main's committed files in a folder of its
-  own under the runner's data dir (`runner/git-hooks-*`), removed once it
-  has run (`runner/src/main-hooks.ts`).
+  nothing. No other repo of yours gets a hook: after a landing, `tb land`
+  writes main's committed hooks itself, running none of the repo's files,
+  and only where main's `scripts/git-hooks/install.sh` is this one (its
+  second line says so) (`runner/src/main-hooks.ts`).
 - **Following GitHub on a second machine** (`runner/src/follow-origin.ts`):
   only with `followOrigin: true` in that machine's `runner.json`, which
   nothing sets for you. Every 5 minutes the runner runs `git fetch origin

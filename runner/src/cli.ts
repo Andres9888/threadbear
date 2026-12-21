@@ -649,7 +649,7 @@ async function landCommand(cfg: ReturnType<typeof loadConfig>, dryRun: boolean, 
     });
     // And the repo's shared git hooks to main's copies (main-hooks.ts), so
     // a landed hook change is in place now, not at the next setup.
-    await refreshMainHooks(target.mainCheckout, { home: cfg.home, log: (line) => console.log(line) }).catch((e: unknown) => {
+    await refreshMainHooks(target.mainCheckout, { log: (line) => console.log(line) }).catch((e: unknown) => {
       console.log(`Landed, but the repo's git hooks couldn't be brought up to main's: ${(e as Error).message}`);
     });
   }

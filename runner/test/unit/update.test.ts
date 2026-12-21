@@ -889,10 +889,20 @@ test('a build whose check host could not run the checks is tried again for hours
     now += CHECK_INTERVAL_MS;
   }
   assert.equal(failures.length, 0);
+  // A sleep, or another deploy running, in the middle of it ends nothing
+  // (Codex's and Gemini's reviews, 21 Dec 2026).
+  h.deployResult = { ok: false, error: "The Mac slept during Unit tests, so it's tried again later", transient: true, slept: true };
+  await h.u.check();
+  assert.equal(h.u.status().state, 'idle');
+  h.deployResult = { ok: false, error: 'Another deploy (pid 1) is running', transient: true };
+  await h.u.check();
+  assert.equal(h.u.status().state, 'idle');
+  assert.equal(failures.length, 0);
+  h.deployResult = { ok: false, error: 'No check host has room', transient: true, unavailable: true };
   now += MACHINE_WAIT_MS;
   await h.u.check();
   assert.equal(h.u.status().state, 'failed');
-  assert.match(failures[0]!.error, /no check host could run the checks in 6 tries over 6 hours/);
+  assert.match(failures[0]!.error, /no check host could run the checks in 7 tries over 6 hours/);
 });
 
 test('a commit the Mac slept through every build of is marked failed after a few tries', async () => {

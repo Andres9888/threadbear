@@ -102,9 +102,13 @@ fi
 # install.sh, which installs main's committed hooks (scripts/git-hooks).
 refresh_installs() {
   local m root node installer
-  installer="$(git -C "$MAIN" cat-file blob refs/heads/main:scripts/git-hooks/install.sh 2>/dev/null || true)"
-  if [ -n "$installer" ]; then
-    bash -c "$installer" install.sh "$MAIN" || echo "main moved, but the git hooks couldn't be brought up to main's (above)." >&2
+  # Read as committed (no replace refs), and only an installer that reads
+  # main itself: one from before it took a checkout to install for would
+  # fail here. THREADBEAR_HOOKS_FROM is the tests' alone, never this shell's
+  # (Codex's and Gemini's reviews, 21 Dec 2026).
+  installer="$(git --no-replace-objects -C "$MAIN" cat-file blob refs/heads/main:scripts/git-hooks/install.sh 2>/dev/null || true)"
+  if [ "$(printf '%s\n' "$installer" | sed -n 2p)" = "# threadbear-git-hooks-install" ]; then
+    env -u THREADBEAR_HOOKS_FROM bash -c "$installer" install.sh "$MAIN" || echo "main moved, but the git hooks couldn't be brought up to main's (above)." >&2
   fi
   root="$(dirname "$SELF")/.."
   m="$root/runner/src/main-installs.ts"
