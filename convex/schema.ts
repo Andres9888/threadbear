@@ -1037,23 +1037,35 @@ export const appSchema = defineSchema({
   // docs/archive-search-plan.md): each covers its runner's text from t0 up
   // to t1 (ms, t1 not in it; null, no end yet), built from the stretches
   // with `rev` at most builtRev. Live until retireAt is set; then its files
-  // go. No function writes one before piece B's put (S4). Every scan of
+  // go. Written only by putSegment (archive.ts), one a put. Every scan of
   // by_retireAt is written `.gt('retireAt', 0)` first: an unset field sorts
   // before every number, so without it a scan matches every live segment.
+  // by_runner_retire_t0 with `.eq('retireAt', undefined)` is a runner's live
+  // ones in t0 order.
   archiveSegments: defineTable({
     runnerId: v.string(),
+    // The put that wrote it (a put's answer, given again when it's lost).
+    put: v.string(),
     t0: v.number(),
     t1: v.union(v.number(), v.null()),
     builtRev: v.number(),
     // The runner's own count of its builds (it never orders anything here).
     buildSeq: v.number(),
-    // Its files, and their bytes as counted in archiveUsage (indexFiles, indexBytes).
+    // Its files, and their bytes as counted in archiveUsage (indexFiles,
+    // indexBytes): each part's charge, at least 4 KiB (front.bytes is its length).
     parts: v.number(),
     bytes: v.number(),
     at: v.number(),
     retireAt: v.optional(v.number()),
+    // Its header's fields the columns above don't have (runner/src/archive-segment.ts
+    // SegmentHeader; dictStart is always SLOT_BYTES), read from part 0 at the
+    // put: a search opens the segment from these and the columns, never
+    // fetching its front. `bytes` here is the segment's real length (the
+    // header's); the `bytes` column above is its charge, which is more when
+    // the last part is under 4 KiB.
+    front: v.object({ format: v.number(), tokenizer: v.string(), rules: v.number(), seed: v.number(), docs: v.number(), tokens: v.number(), slots: v.number(), postingsStart: v.number(), bytes: v.number() }),
   })
-    .index('by_runner_t0', ['runnerId', 't0'])
+    .index('by_runner_retire_t0', ['runnerId', 'retireAt', 't0'])
     .index('by_retireAt', ['retireAt']),
   // One file of a segment, `part` from 0 (PART_BYTES each but the last).
   archiveSegmentFiles: defineTable({

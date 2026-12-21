@@ -697,9 +697,11 @@ experiment. The runner uploads each thread's scrubbed text as files in
   (`archive:expireIndexUpload`, and `pruneFiles`'s sweep behind it).
 - `archiveSegments` and `archiveSegmentFiles` (stage 3, piece B): a
   runner's index segments, a span each (`t0`, `t1`, null for no end yet),
-  `builtRev`, and their parts. Live until `retireAt`; every `by_retireAt`
-  scan is bounded below (`.gt('retireAt', 0)`). Nothing writes them before
-  the put (S4); `storageInUse` already counts their files as in use.
+  `builtRev`, their parts, and the header fields a search needs (`front`).
+  Written by `archive:putSegment`, one a put; live until `retireAt` (set
+  30 s on when a later put replaces it), and a runner's live ones are one
+  range of `by_runner_retire_t0`. Every `by_retireAt` scan is bounded below
+  (`.gt('retireAt', 0)`). `storageInUse` counts their files as in use.
 - `archiveSettings` (API 152, 19 Dec 2026): the owner's text limit `L`
   (`archive:setLimits`, `archive:textLimits`, `tb archive limits`), 450 MiB
   when there's no row: with the 64 MiB re-send margin, two runners'

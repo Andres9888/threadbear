@@ -1318,8 +1318,8 @@ stops offering Agent Archive's thread search.
        only, and nothing waits on it): S1 the index keeps what went up
        masked; S2 Convex clears archive text first; S1b the masked places
        survive the index being built again; S1c B0's reviews' follow-ups; S3 Convex's
-       segment tables, room and index tickets; S4 `liveSegments`,
-       `putSegments` and retiring; S4b a piece's fate shared with `chunk`,
+       segment tables, room and index tickets; S4a `liveSegments`,
+       `putSegment` and retiring; S4p the purge of retired segments; S4b a piece's fate shared with `chunk`,
        and a thread number arriving dirties its days; S5 the text-bounded
        snapshot, rule (d)'s end check deleted; S6 the put (API bump); S7
        the schedule; S8 status and progress; then piece C, starting with
@@ -1589,6 +1589,91 @@ stops offering Agent Archive's thread search.
      - Left to S4: the segment's front (the header fields a search reads),
        writing, retiring and purging segments, and moving `actionAuth` to
        `lib.ts` with the put's action.
+   - S4a (21 Dec), the put (Convex only, no API bump: nothing calls it
+     before S6):
+     - `archive:liveSegments` (owner only until stage 4): a runner's live
+       segments in `t0` order, at most 512, with `more` past that (the
+       runner then builds nothing and says so). Read from one index range,
+       `by_runner_retire_t0` (`[runnerId, retireAt, t0]`, `retireAt`
+       unset), which replaces S3's `by_runner_t0`.
+     - `archive:putSegment` (an action, owner only until stage 4): one put
+       is at most one segment, its parts exactly the put's stored parts in
+       the staging record, in order (every one but the last 8 MiB, sizes
+       from the upload rows). `replaces` must be exactly the runner's live
+       segments whose `t0` lies in the new span: a compare-and-swap, so a
+       group switches as single puts, newest first, and a live segment
+       that starts before the span and reaches into it stays until its
+       own period is put. Part 0's first 2 KiB is read once (a ranged
+       fetch, at most 2 KiB of the body read even on a 200) and its header
+       must be this runner's, span, `builtRev`, `buildSeq` and size;
+       `builtRev` can't pass the archive's `rev`. A part 0 under 2 KiB
+       is refused `front` at the check. A read that fails (a throw, 5xx,
+       429, another status, a body of the wrong length) discards nothing:
+       `retryLater` is thrown and the same put is called again, until the
+       parts' hour is up (then `gone`, and the runner replans); only what
+       the bytes say (no file, 404 or 410, a bad or mismatched front)
+       refuses `front`.
+       The commit checks everything again (an action is no transaction),
+       writes the segment with its header's other fields (`front`, so a
+       search never reads a front: `SegmentReader.fromHeader`), attaches
+       the parts and retires what it replaces 30 s on (`retireAt`). The row
+       keeps the segment's real length in `front.bytes`; its `bytes` column
+       is the charge. A put already in answers the same again (its answer
+       lost) when every argument matches; its name and part 0 with anything
+       else different is `badArgs`. Every refusal
+       (`stale`, `gone`, `front`, `tooMany`, `badArgs`, and a charged
+       runner not allowed, thrown `forbidden`) deletes the put's stored
+       parts and gives them back. A put with no segment only retires; put
+       again it's `stale`, which is harmless.
+     - One unit for a part's bytes: its charge (at least 4 KiB), in the
+       file rows and the segment, as `archiveUsage` counted it, so purging
+       counts down to zero. Attaching asserts each part is the runner's,
+       an index part of this put and in the record, then discards anything
+       else of the put and deletes the record: a stray ticket of a put
+       that's in is refused at its claim or finish. A record whose tickets
+       all lapsed with nothing stored binds nothing, and the runner names
+       each try at a period afresh (random, never made from the period),
+       so only `putSegment`'s own retry repeats a name. The part's expiry,
+       run a few ms early, runs again at its time.
+     - A runner's purge (`purgeRunnerRows`) deletes its segments, each
+       whole (files, then rows, then the count, then the segment), before
+       its uploads and usage, so no segment's files are orphaned whichever
+       of S4a and S4p lands first.
+     - `actionAuth` and its query `authorize` moved from `boxes.ts` to
+       `lib.ts`. The test backend's transactions now take in a component
+       mutation's writes, a cancelled job and the history component's
+       facts, and check a return value before keeping writes.
+     - Left to S4p: `purgeRetired` (scheduled from the commit, 64 segments
+       a run, rescheduling itself) and `pruneFiles`'s backstop for it.
+       Until S4p lands nothing retires a segment in a real deployment,
+       because nothing calls `putSegment` before S6.
+     - Two calls for the same put at once: a read failure discards
+       nothing, so one call can discard the other's parts only by a
+       refusal the other would reach too (`stale`, `gone`, `tooMany`,
+       `forbidden`, a front the bytes refuse, the same `badArgs`), or by
+       `badArgs` for different arguments under one name, a runner bug.
+       Once one commits, the other's commit answers its id.
+     - For S6: `gone` or `stale` after a lost answer (the call failed or
+       timed out) means replan from `liveSegments`, never re-upload
+       blindly; a thrown `retryLater` means call again with the same put.
+       Convex doesn't check that a put's span covers what it retires (live
+       A `[100, null)`, a put `[0, 200)` naming A leaves `[200, ∞)` with
+       nothing): putting newest first, and covering every period that has
+       words, is the runner's, and S6 needs a test that no step leaves one
+       uncovered. No server rule can tell that hole from a correct plan
+       whose later periods are empty, as an empty period leaves no row.
+     - For S4p or stage 4: a put that commits for a runner while
+       `purgeRunnerRows` is between pages (past its segments) leaves that
+       segment orphaned when the usage row goes; only the owner can put,
+       and nothing does before S6.
+     - For stage 4: a revoked runner key's ticket stays in the staging
+       record until its time is up (its claim and finish refuse it without
+       taking it out); harmless while only the owner asks for index
+       tickets, and stage 4, which lets runner keys, takes it out on that
+       refusal. The replacement's exemption (growth up to what it
+       replaces, past `L` into the margin) is per runner, one put each, so
+       N runners could take it at once; stage 4 decides whether that
+       stays per runner once runner keys can put.
    - Open for piece B (from A5): ~~each thread left out costs a full
      rebuild of its period, to settle before builds are scheduled (A6
      moves the file check to the snapshot; a thread written during the
@@ -1635,7 +1720,7 @@ stops offering Agent Archive's thread search.
      builds from it, and the old one has given the thread up. Until
      stage 4 handles it, it isn't findable through segments, and the
      completeness line must say so.
-   - Next: the rest of piece B, slices S1b, S1c and S4 to S8 as its design lists
+   - Next: the rest of piece B, slices S4p and S4b to S8 as its design lists
      them, then piece C, search.
 4. **Other runners.** They publish (the ownership check, the caps,
    moves), and the owner can grant them search. After test 5. Whether a

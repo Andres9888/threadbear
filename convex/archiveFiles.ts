@@ -181,6 +181,15 @@ export async function stagingOf(ctx: QueryCtx | MutationCtx, runnerId: string): 
 /** A staging record's tickets still able to be used at `now`: a dead one (`until` passed) counts for nothing from that moment. */
 export const liveTickets = (s: Pick<Staging, 'tickets'> | null | undefined, now: number) => (s?.tickets ?? []).filter((t) => t.until > now);
 
+/**
+ * The runner's staging record when it binds `put`'s name: it holds that put
+ * and a ticket still usable or a part stored. One of lapsed tickets alone
+ * binds nothing (indexUploadUrl writes it afresh, putSegment reads it as
+ * no record), so a name a runner tries again after its tickets lapsed starts
+ * clean, whatever it replaces.
+ */
+export const bindingStaging = (s: Staging | null, put: string, now: number): Staging | null => (s?.put === put && (liveTickets(s, now).length > 0 || s.parts.length > 0) ? s : null);
+
 /** Writes the runner's staging record as `next` (its dead tickets pruned), or deletes it when nothing is left in it. */
 export async function writeStaging(ctx: MutationCtx, runnerId: string, row: Staging | null, next: StagingFields): Promise<void> {
   const fields = { ...next, tickets: liveTickets(next, Date.now()) };
@@ -281,30 +290,61 @@ export async function dropStaging(ctx: MutationCtx, staging: Staging): Promise<v
 }
 
 /**
- * Attaches index parts to a segment (S4's put; stage 3, piece B), in part
- * order: each one of the runner's staging record's parts for `put`. Every
- * check first, so a refusal ("gone": not the record's put or not its parts,
- * and nothing written) never leaves half a segment. Then the segment's file
- * rows, each upload `attachedAt` (its hour cleared), and the parts out of
- * the record, which goes once nothing's left in it. From then on only the
- * segment's purge deletes those files (mayDiscard).
+ * Attaches index parts to a segment (putSegment's commit, archive.ts), in
+ * part order: the put's stored parts, which the commit has checked are all
+ * of the runner's staging record's for `put`. Asserted again here, throwing
+ * (so the commit writes nothing): each upload the runner's, an index part
+ * of this put, stored, not attached, and one of the record's parts. Then
+ * the segment's file rows, each at the part's charge (textCharge, as
+ * archiveUsage counted it, so a purge counts down to zero), each upload
+ * `attachedAt` with its hour cleared, any other stored part of the put
+ * still in the record discarded, and the record deleted with any ticket
+ * left in it: a late part of a put that's done is refused at its claim or
+ * finish. From then on only the segment's purge deletes those files
+ * (mayDiscard).
  */
-export async function attachIndexParts(ctx: MutationCtx, runnerId: string, put: string, uploads: readonly Id<'archiveUploads'>[], segmentId: Id<'archiveSegments'>): Promise<'ok' | 'gone'> {
+export async function attachIndexParts(ctx: MutationCtx, runnerId: string, put: string, uploads: readonly Id<'archiveUploads'>[], segmentId: Id<'archiveSegments'>): Promise<void> {
   const staging = await stagingOf(ctx, runnerId);
-  if (!staging || staging.put !== put || !uploads.length || new Set(uploads).size !== uploads.length) return 'gone';
+  if (!staging || staging.put !== put) throw new Error(`attachIndexParts: the staging record doesn't hold put ${put}`);
+  if (!uploads.length || new Set(uploads).size !== uploads.length) throw new Error('attachIndexParts: no parts, or a part twice');
   const rows: Doc<'archiveUploads'>[] = [];
   for (const id of uploads) {
     const u = await ctx.db.get('archiveUploads', id);
-    if (!u || !u.storageId || u.attachedAt || !staging.parts.some((p) => p.upload === id)) return 'gone';
+    if (!u || u.runnerId !== runnerId || u.kind !== 'index' || u.put !== put) throw new Error(`attachIndexParts: ${id} isn't an index part of put ${put} of ${runnerId}`);
+    if (!u.storageId || u.attachedAt || !staging.parts.some((p) => p.upload === id)) throw new Error(`attachIndexParts: ${id} isn't a stored part in the staging record`);
     rows.push(u);
   }
   const now = Date.now();
   for (const [part, u] of rows.entries()) {
-    await ctx.db.insert('archiveSegmentFiles', { segmentId, part, storageId: u.storageId!, bytes: u.bytes ?? 0 });
+    await ctx.db.insert('archiveSegmentFiles', { segmentId, part, storageId: u.storageId!, bytes: textCharge(u.bytes ?? 0) });
     await ctx.db.patch('archiveUploads', u._id, { attachedAt: now, expireAt: undefined });
   }
-  await writeStaging(ctx, runnerId, staging, { ...staging, parts: staging.parts.filter((p) => !uploads.includes(p.upload)) });
-  return 'ok';
+  for (const p of staging.parts) {
+    if (uploads.includes(p.upload)) continue;
+    const u = await ctx.db.get('archiveUploads', p.upload);
+    if (u) await discardTextUpload(ctx, u);
+  }
+  const left = await stagingOf(ctx, runnerId);
+  if (left) await ctx.db.delete('archiveStaging', left._id);
+}
+
+/**
+ * A segment gone whole (a runner's purge; S4p's purge of retired ones): its
+ * files deleted first, then their rows, then the runner's index usage
+ * counted down by what the rows say (each part's charge, as it was counted),
+ * then the segment row last. At most PUT_MAX_PARTS files, so one call
+ * always finishes it: no segment is ever left with rows but no files, or
+ * files but no rows. How many rows it read.
+ */
+export async function purgeSegment(ctx: MutationCtx, seg: Doc<'archiveSegments'>): Promise<number> {
+  // A put writes at most PUT_MAX_PARTS: past it is a bug, refused before anything goes.
+  const files = await ctx.db.query('archiveSegmentFiles').withIndex('by_segment', (q) => q.eq('segmentId', seg._id)).take(PUT_MAX_PARTS + 1);
+  if (files.length > PUT_MAX_PARTS) throw new Error(`purgeSegment: segment ${seg._id} has more than ${PUT_MAX_PARTS} files`);
+  for (const f of files) if (await ctx.db.system.get('_storage', f.storageId)) await ctx.storage.delete(f.storageId);
+  for (const f of files) await ctx.db.delete('archiveSegmentFiles', f._id);
+  await countArchive(ctx, seg.runnerId, 'index', -files.reduce((n, f) => n + f.bytes, 0), -files.length);
+  await ctx.db.delete('archiveSegments', seg._id);
+  return files.length + 1;
 }
 
 /**

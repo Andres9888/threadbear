@@ -29,7 +29,7 @@ import { badMemoryFile, batchBytes, bumpOfferCount, clearMemoryAccess, findMemor
 import { pushFailing, pushOff } from './pushHealth';
 import { archiveSoon } from './boxHooks';
 import { UPLOAD_CLAIM_MS, newClaim } from './uploads';
-import { clearArchiveAllowed, discardTextUpload, dropNum, dropTextFile, expireIndexParts, pruneTextUploads } from './archiveFiles';
+import { clearArchiveAllowed, discardTextUpload, dropNum, dropTextFile, expireIndexParts, pruneTextUploads, purgeSegment } from './archiveFiles';
 import { issueToken as makeToken, issuePairingCode as makePairingCode, listTokens as allTokens, revokeToken as revokeOne, tokenInfo, tokenKind, MAX_DAYS } from './tokens';
 import {
   ACCESS_REQUEST_LIMITS,
@@ -5708,6 +5708,12 @@ export async function purgeRunnerRows(ctx: MutationCtx, runnerId: string): Promi
     // stuck before its text reached the mark), gone with one that isn't.
     const t = await threadRow(ctx, r.threadId);
     if (!t || t.runnerId === runnerId) await dropNum(ctx, r.threadId);
+    if (spent()) return false;
+  }
+  // Its index segments, live or retired, each whole (files, rows, count):
+  // before its uploads and its counts, so none is left orphaned.
+  for await (const seg of ctx.db.query('archiveSegments').withIndex('by_runner_retire_t0', (q) => q.eq('runnerId', runnerId))) {
+    read(seg, await purgeSegment(ctx, seg));
     if (spent()) return false;
   }
   for await (const u of ctx.db.query('archiveUploads').withIndex('by_runner_issued', (q) => q.eq('runnerId', runnerId))) {

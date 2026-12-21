@@ -15,17 +15,17 @@
 // uploads only once the owner allows it (allowTextUploads).
 //
 // The files are never handed out by link: nothing here returns one.
-import { ConvexError, v } from 'convex/values';
-import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from './_generated/server';
+import { ConvexError, v, type Infer } from 'convex/values';
+import { action, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx, type QueryCtx } from './_generated/server';
 import { components, internal } from './_generated/api';
 import type { Doc, Id } from './_generated/dataModel';
-import { actAs, checkRunnerId, forbidden, hasAllowance, isSeq, runnerAuth, sha256 } from './lib';
+import { actAs, actionAuth, checkRunnerId, forbidden, hasAllowance, isSeq, runnerAuth, sha256 } from './lib';
 import { closedId, MAX_RUNNER_UPLOAD_BYTES, ownThread } from './sync';
 import { isThreadId, type Caller } from './runnerAccess';
 import { newClaim, UPLOAD_CLAIM_MS } from './uploads';
-import { archiveRoom, archiveTotal, archiveUsageRow, countArchive, DEFAULT_TEXT_LIMIT, dropStaging, expireIndexPart, INDEX_PART_MS, indexRoom, liveTickets, MAX_REPLACES, PUT_MAX_BYTES, PUT_MAX_PARTS, type Staging, stagingOf, writeStaging, nextCounter, numFor, numOf, discardTextUpload, dropTextFile, holesThrough, isResendOf, MAX_TEXT_LIMIT, MIN_TEXT_LIMIT, RUNNER_ARCHIVE_BYTES, TEXT_TICKET_MS, textCharge, textLimit, withHole } from './archiveFiles';
+import { archiveRoom, archiveTotal, archiveUsageRow, attachIndexParts, bindingStaging, countArchive, DEFAULT_TEXT_LIMIT, dropStaging, expireIndexPart, INDEX_PART_MS, indexRoom, liveTickets, MAX_REPLACES, PUT_MAX_BYTES, PUT_MAX_PARTS, type Staging, stagingOf, writeStaging, nextCounter, numFor, numOf, discardTextUpload, dropTextFile, holesThrough, isResendOf, MAX_TEXT_LIMIT, MIN_TEXT_LIMIT, RUNNER_ARCHIVE_BYTES, TEXT_TICKET_MS, textCharge, textLimit, withHole } from './archiveFiles';
 import { ARCHIVE_FORMAT, MAX_PARTS } from '../runner/src/archive-format';
-import { PART_BYTES } from '../runner/src/archive-segment';
+import { PART_BYTES, readFront, SLOT_BYTES } from '../runner/src/archive-segment';
 
 // A runner's upload URLs an hour (a file is about a megabyte of text, so
 // this is far past a busy hour, and a backfill's pace). Every ticket counts
@@ -167,10 +167,13 @@ export const indexUploadUrl = mutation({
     if (charged && (await archiveUsageRow(ctx, runnerId))?.allowed !== true) throw forbidden('upload archive index parts until the main Mac allows it for this runner');
     const gate = await ticketGate(ctx, runnerId);
     const staging = await stagingOf(ctx, runnerId);
-    const same = staging?.put === put;
-    if (same && !sameIds(staging.replaces, ids)) throw new ConvexError({ kind: 'badArgs', message: 'every part of a put names the same segments it replaces' });
+    // A record whose tickets have all lapsed, with no part stored, binds
+    // nothing: a new ticket rewrites it, whatever it names.
+    const bound = bindingStaging(staging, put, Date.now());
+    const same = bound !== null;
+    if (bound && !sameIds(bound.replaces, ids)) throw new ConvexError({ kind: 'badArgs', message: 'every part of a put names the same segments it replaces' });
     // Room as the record will be: another put's dropped, so none of it counts.
-    const room = await indexRoom(ctx, runnerId, same ? staging : { tickets: [], parts: [] }, textCharge(bytes), charged, ids, { dropping: same ? null : staging });
+    const room = await indexRoom(ctx, runnerId, bound ?? { tickets: [], parts: [] }, textCharge(bytes), charged, ids, { dropping: same ? null : staging });
     // The same answer for another runner's as for a retired one: nothing of another's is told.
     if (room === 'gone') throw new ConvexError({ kind: 'badArgs', message: "replaces names a segment that isn't a live one of this runner" });
     if (room === 'tooMany') throw new ConvexError({ kind: 'badArgs', message: `a put stages at most ${PUT_MAX_PARTS} parts and ${PUT_MAX_BYTES} bytes` });
@@ -322,14 +325,303 @@ export const expireResend = internalMutation({
   },
 });
 
-// An index part's hour up: deleted and given back unless a segment names it (archiveFiles.ts expireIndexPart).
+// An index part's hour up: deleted and given back unless a segment names it
+// (archiveFiles.ts expireIndexPart). Run a little before its time (the
+// scheduler's clock and this one's apart), it runs again at that time
+// rather than leave the part to the sweep.
 export const expireIndexUpload = internalMutation({
   args: { id: v.id('archiveUploads') },
   returns: v.null(),
   handler: async (ctx, { id }) => {
     const u = await ctx.db.get('archiveUploads', id);
-    if (u) await expireIndexPart(ctx, u, Date.now());
+    const now = Date.now();
+    if (u?.expireAt !== undefined && u.expireAt > now) await ctx.scheduler.runAfter(u.expireAt - now, internal.archive.expireIndexUpload, { id });
+    else if (u) await expireIndexPart(ctx, u, now);
     return null;
+  },
+});
+
+// ---- index segments: the live set and the put (stage 3, piece B's S4a;
+// docs/archive-search-plan.md). Nothing calls these before the runner's
+// build does (S6).
+
+// A replaced segment stays readable this long after its put, for a search
+// that read the live set just before; then it's purged (S4p).
+export const RETIRE_MS = 30_000;
+// The most live segments liveSegments answers with: about 12 periods a year
+// and a few, so decades. Past it `more` says so, never a short list.
+export const MAX_LIVE = 512;
+
+// A runner's live segments whose t0 lies in [t0, t1) (t1 null: no end), in t0 order.
+function liveIn(ctx: QueryCtx | MutationCtx, runnerId: string, t0: number, t1: number | null) {
+  return ctx.db.query('archiveSegments').withIndex('by_runner_retire_t0', (q) => {
+    const from = q.eq('runnerId', runnerId).eq('retireAt', undefined).gte('t0', t0);
+    return t1 === null ? from : from.lt('t0', t1);
+  });
+}
+
+const segmentOut = v.object({ id: v.id('archiveSegments'), t0: v.number(), t1: v.union(v.number(), v.null()), builtRev: v.number(), buildSeq: v.number(), parts: v.number(), bytes: v.number(), at: v.number() });
+
+/**
+ * The runner's live segments (not retired), in t0 order, at most MAX_LIVE;
+ * `more` when there are more (the runner builds nothing then). What a put's
+ * `replaces` is planned from.
+ */
+export const liveSegments = query({
+  args: { key: v.string(), runnerId: v.string() },
+  returns: v.object({ segments: v.array(segmentOut), more: v.boolean() }),
+  handler: async (ctx, { key, runnerId }) => {
+    const caller = await runnerAuth(ctx, key, 'liveSegments');
+    await actAs(ctx, caller, runnerId);
+    const rows = await liveIn(ctx, runnerId, 0, null).take(MAX_LIVE + 1);
+    return { segments: rows.slice(0, MAX_LIVE).map((s) => ({ id: s._id, t0: s.t0, t1: s.t1, builtRev: s.builtRev, buildSeq: s.buildSeq, parts: s.parts, bytes: s.bytes, at: s.at })), more: rows.length > MAX_LIVE };
+  },
+});
+
+const spanArg = v.object({ t0: v.number(), t1: v.union(v.number(), v.null()) });
+const segmentArg = v.object({ builtRev: v.number(), buildSeq: v.number(), parts: v.array(v.id('_storage')) });
+const putArgs = { key: v.string(), runnerId: v.string(), put: v.string(), span: spanArg, replaces: v.array(v.id('archiveSegments')), segment: v.optional(segmentArg) };
+const frontArg = v.object({ format: v.number(), tokenizer: v.string(), rules: v.number(), seed: v.number(), docs: v.number(), tokens: v.number(), slots: v.number(), postingsStart: v.number(), bytes: v.number() });
+type PutArgs = { key: string; runnerId: string; put: string; span: { t0: number; t1: number | null }; replaces: Id<'archiveSegments'>[]; segment?: { builtRev: number; buildSeq: number; parts: Id<'_storage'>[] } };
+type PutRefusal = 'stale' | 'gone' | 'front' | 'tooMany' | 'badArgs' | 'forbidden';
+const refusedOut = v.object({ refused: v.union(v.literal('stale'), v.literal('gone'), v.literal('front'), v.literal('tooMany'), v.literal('badArgs'), v.literal('forbidden')), message: v.string() });
+const checkedOut = v.union(
+  refusedOut,
+  v.object({ again: v.id('archiveSegments') }),
+  // The parts' uploads in part order, part 0's file, and the sum of their sizes as stored.
+  v.object({ uploads: v.array(v.id('archiveUploads')), part0: v.optional(v.id('_storage')), raw: v.number(), charge: v.number(), replaces: v.array(v.id('archiveSegments')) }),
+);
+type Checked = { refused: PutRefusal; message: string } | { again: Id<'archiveSegments'> } | { uploads: Id<'archiveUploads'>[]; part0?: Id<'_storage'>; raw: number; charge: number; replaces: Id<'archiveSegments'>[] };
+const whole = (n: number) => Number.isSafeInteger(n) && n >= 0;
+const refuse = (refused: PutRefusal, message: string) => ({ refused, message });
+
+/**
+ * Every check of a put that Convex can make (putSegment's step 2, run again
+ * by its commit): the refusal, the segment again (an answer lost, the same
+ * put already in), or what the commit will write. Sizes come from the
+ * upload rows, never the call.
+ */
+async function checkPut(ctx: QueryCtx | MutationCtx, a: PutArgs): Promise<Checked> {
+  const caller = await runnerAuth(ctx, a.key, 'putSegment');
+  await actAs(ctx, caller, a.runnerId);
+  const { runnerId, put, span, segment } = a;
+  const ids = [...new Set(a.replaces)].sort();
+  if (!PUT_ID.test(put)) return refuse('badArgs', "a put's name, 1 to 64 letters, digits, - and _");
+  if (!whole(span.t0) || (span.t1 !== null && !(whole(span.t1) && span.t1 > span.t0))) return refuse('badArgs', 'a span is whole ms, t0 ≥ 0 and t1 after it (or null)');
+  if (ids.length !== a.replaces.length || ids.length > MAX_REPLACES) return refuse('badArgs', `at most ${MAX_REPLACES} segments replaced, each once`);
+  if (segment && !(whole(segment.builtRev) && whole(segment.buildSeq))) return refuse('badArgs', 'builtRev and buildSeq are whole numbers');
+  if (segment && !(segment.parts.length >= 1 && segment.parts.length <= PUT_MAX_PARTS && new Set(segment.parts).size === segment.parts.length)) return refuse('badArgs', `a segment is 1 to ${PUT_MAX_PARTS} parts, each once`);
+  // The same put already in (its answer lost): its segment, retired since
+  // or not, when everything the call says is what it was put with. Part 0
+  // in a segment of this put that differs in anything is no retry: refused.
+  // (In another runner's or put's, it's no part of this put: `gone` below.)
+  if (segment) {
+    const file = await ctx.db.query('archiveSegmentFiles').withIndex('by_storageId', (q) => q.eq('storageId', segment.parts[0]!)).first();
+    const seg = file && file.part === 0 ? await ctx.db.get('archiveSegments', file.segmentId) : null;
+    if (seg && seg.runnerId === runnerId && seg.put === put) {
+      const files = await ctx.db.query('archiveSegmentFiles').withIndex('by_segment', (q) => q.eq('segmentId', seg._id)).take(PUT_MAX_PARTS + 1);
+      const same = seg.t0 === span.t0 && seg.t1 === span.t1 && seg.builtRev === segment.builtRev && seg.buildSeq === segment.buildSeq && seg.parts === segment.parts.length && files.length === segment.parts.length && files.every((f, i) => f.part === i && f.storageId === segment.parts[i]);
+      if (!same) return refuse('badArgs', 'this put is already in, with other parts, span or build');
+      return { again: seg._id };
+    }
+  }
+  // The parts: all of the put's stored parts in the runner's staging record
+  // (one that binds the name: a record of lapsed tickets alone binds nothing).
+  const mine = bindingStaging(await stagingOf(ctx, runnerId), put, Date.now());
+  if (mine && !sameIds(mine.replaces, ids)) return refuse('badArgs', 'a put replaces the segments its parts named');
+  const stored = new Map<string, Doc<'archiveUploads'>>();
+  for (const p of mine?.parts ?? []) {
+    const u = await ctx.db.get('archiveUploads', p.upload);
+    if (u?.storageId && !u.attachedAt) stored.set(u.storageId, u);
+  }
+  const uploads: Doc<'archiveUploads'>[] = [];
+  for (const sid of segment?.parts ?? []) {
+    const u = stored.get(sid);
+    if (!u) return refuse('gone', 'a part is not one of this put’s stored parts (another’s, dropped, expired or attached)');
+    uploads.push(u);
+  }
+  if (uploads.length !== (mine?.parts.length ?? 0)) return refuse('badArgs', 'a put names every part it stored');
+  let raw = 0;
+  for (const [i, u] of uploads.entries()) {
+    const bytes = u.bytes ?? 0;
+    const last = i === uploads.length - 1;
+    if (last ? !(bytes >= 1 && bytes <= PART_BYTES) : bytes !== PART_BYTES) return refuse('badArgs', `every part but the last is ${PART_BYTES} bytes, in order`);
+    raw += bytes;
+  }
+  if (raw > PUT_MAX_BYTES) return refuse('badArgs', `a segment is at most ${PUT_MAX_BYTES} bytes`);
+  // Part 0 holds the front whole: a shorter one is no segment's, whatever a read of it says.
+  if (uploads.length && (uploads[0]!.bytes ?? 0) < SLOT_BYTES) return refuse('front', `part 0 is under ${SLOT_BYTES} bytes, too short to hold a segment's front`);
+  // The compare-and-swap: replaces is exactly the live segments starting in the span.
+  const live = await liveIn(ctx, runnerId, span.t0, span.t1).take(MAX_REPLACES + 1);
+  if (live.length > MAX_REPLACES) return refuse('tooMany', `more than ${MAX_REPLACES} live segments start in the span`);
+  if (!sameIds(live.map((s) => s._id).sort(), ids)) return refuse('stale', 'replaces is not the live segments starting in the span now');
+  if ((await chargedFor(ctx, caller, runnerId)) && (await archiveUsageRow(ctx, runnerId))?.allowed !== true) return refuse('forbidden', 'put archive index segments until the main Mac allows it for this runner');
+  if (segment) {
+    const rev = await ctx.db.query('archiveCounters').withIndex('by_name', (q) => q.eq('name', 'rev')).unique();
+    if (segment.builtRev > (rev?.value ?? 0)) return refuse('badArgs', 'builtRev is past the archive’s revision');
+  }
+  return { uploads: uploads.map((u) => u._id), ...(segment ? { part0: segment.parts[0]! } : {}), raw, charge: uploads.reduce((n, u) => n + textCharge(u.bytes ?? 0), 0), replaces: ids };
+}
+
+// A refused put's stored parts deleted and given back, and its record gone (nothing, once another put holds the record).
+async function discardPut(ctx: MutationCtx, runnerId: string, put: string): Promise<void> {
+  const staging = await stagingOf(ctx, runnerId);
+  if (staging?.put !== put) return;
+  await dropStaging(ctx, staging);
+  const left = await stagingOf(ctx, runnerId);
+  if (left) await ctx.db.delete('archiveStaging', left._id);
+}
+
+export const putCheck = internalQuery({ args: putArgs, returns: checkedOut, handler: (ctx, a) => checkPut(ctx, a) });
+
+export const putDiscard = internalMutation({
+  args: { runnerId: v.string(), put: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { runnerId, put }) => {
+    await discardPut(ctx, runnerId, put);
+    return null;
+  },
+});
+
+const putOut = v.union(v.object({ ok: v.literal(true), id: v.optional(v.id('archiveSegments')) }), refusedOut);
+
+/**
+ * The put's commit: every check again (the action is no transaction), then
+ * the segment, its parts attached (archiveFiles.ts attachIndexParts: the
+ * staging record goes with them), and what it replaces retired, RETIRE_MS
+ * on. No room check: the parts were counted as they were stored, and a
+ * retired segment stays counted until it's purged. A refusal discards the
+ * put in the same mutation.
+ */
+export const putCommit = internalMutation({
+  args: { ...putArgs, front: v.optional(frontArg), raw: v.number() },
+  returns: putOut,
+  handler: async (ctx, { front, raw, ...a }) => {
+    const c = await checkPut(ctx, a);
+    if ('again' in c) return { ok: true as const, id: c.again };
+    const refused = 'refused' in c ? c : raw !== c.raw || Boolean(a.segment) !== Boolean(front) ? refuse('front', 'the parts changed since the front was read') : null;
+    if (refused) {
+      await discardPut(ctx, a.runnerId, a.put);
+      return refused;
+    }
+    const ok = c as Exclude<Checked, { refused: PutRefusal } | { again: Id<'archiveSegments'> }>;
+    const now = Date.now();
+    let id: Id<'archiveSegments'> | undefined;
+    if (a.segment && front) {
+      id = await ctx.db.insert('archiveSegments', { runnerId: a.runnerId, put: a.put, t0: a.span.t0, t1: a.span.t1, builtRev: a.segment.builtRev, buildSeq: a.segment.buildSeq, parts: ok.uploads.length, bytes: ok.charge, at: now, front });
+      await attachIndexParts(ctx, a.runnerId, a.put, ok.uploads, id);
+    }
+    for (const r of ok.replaces) await ctx.db.patch('archiveSegments', r, { retireAt: now + RETIRE_MS });
+    // A retire-only put's tickets (none should be): gone with it.
+    const left = await stagingOf(ctx, a.runnerId);
+    if (left?.put === a.put) await ctx.db.delete('archiveStaging', left._id);
+    return { ok: true as const, ...(id ? { id } : {}) };
+  },
+});
+
+// Part 0's front, or why not. One ranged read of its first SLOT_BYTES, its
+// header read as a segment's (archive-segment.ts readFront) and held to what
+// Convex knows. `transient`: the read itself failed (the fetch threw, 5xx,
+// 429 or any status but 200, 206, 404 and 410, or a body of the wrong
+// length: the check knows part 0 holds SLOT_BYTES, so that's a bad
+// transfer), so nothing is known of the bytes and the put may be tried
+// again as it is. Otherwise (no file, 404 or 410, bytes that aren't a
+// segment's or aren't this put's) the parts are wrong for this put.
+type Front = { front: Infer<typeof frontArg> } | { why: string; transient?: true };
+async function frontOf(ctx: ActionCtx, a: PutArgs, part0: Id<'_storage'>, raw: number): Promise<Front> {
+  const url = await ctx.storage.getUrl(part0);
+  if (!url) return { why: 'part 0 is gone' };
+  let body: Uint8Array;
+  try {
+    const res = await fetch(url, { headers: { Range: `bytes=0-${SLOT_BYTES - 1}` } });
+    if (res.status === 404 || res.status === 410) return { why: `part 0's read answered ${res.status}` };
+    if (res.status !== 206 && res.status !== 200) return { why: `part 0's read answered ${res.status}`, transient: true };
+    // At most SLOT_BYTES + a chunk read, whatever the body (a 200 is the whole part).
+    body = await firstBytes(res, SLOT_BYTES + 1);
+    if (res.status === 206 ? body.length !== SLOT_BYTES : body.length < SLOT_BYTES) return { why: `part 0's read gave ${body.length} bytes`, transient: true };
+  } catch (e) {
+    return { why: `part 0's read failed: ${e instanceof Error ? e.message : String(e)}`, transient: true };
+  }
+  let h: ReturnType<typeof readFront>;
+  try {
+    h = readFront(body.subarray(0, SLOT_BYTES));
+  } catch (e) {
+    return { why: e instanceof Error ? e.message : String(e) };
+  }
+  const seg = a.segment!;
+  if (h.runnerId !== a.runnerId) return { why: "the front is another runner's" };
+  if (h.t0 !== a.span.t0 || h.t1 !== a.span.t1) return { why: "the front's period isn't the span" };
+  if (h.builtRev !== seg.builtRev || h.buildSeq !== seg.buildSeq) return { why: "the front's builtRev or buildSeq isn't the put's" };
+  if (h.bytes !== raw || Math.ceil(h.bytes / PART_BYTES) !== seg.parts.length) return { why: "the front's size isn't its parts'" };
+  return { front: { format: h.format, tokenizer: h.tokenizer, rules: h.rules, seed: h.seed, docs: h.docs, tokens: h.tokens, slots: h.slots, postingsStart: h.postingsStart, bytes: h.bytes } };
+}
+
+// A response body's first `max` bytes (fewer if it ends first), the rest
+// never read: the stream is cancelled.
+async function firstBytes(res: Response, max: number): Promise<Uint8Array> {
+  const out = new Uint8Array(max);
+  let n = 0;
+  const reader = res.body?.getReader();
+  if (!reader) return out.subarray(0, 0);
+  try {
+    while (n < max) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const take = Math.min(value.length, max - n);
+      out.set(value.subarray(0, take), n);
+      n += take;
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+  return out.subarray(0, n);
+}
+
+/**
+ * One put of the runner's index (stage 3, piece B): at most one segment,
+ * `segment`'s parts (all of put `put`'s stored parts, in order) covering
+ * `span`, replacing `replaces`, which must be exactly the runner's live
+ * segments whose t0 lies in the span (a compare-and-swap: otherwise
+ * `stale`). With no `segment` it only retires. Checked (putCheck), part 0's
+ * front read and held to the call, then committed (putCommit), which
+ * checks everything again. `{ ok, id }`, the same again for a put already
+ * in; or refused, the put's parts discarded: `stale`, `gone` (a part no
+ * longer the put's), `front`, `tooMany` (over MAX_REPLACES live in the
+ * span), `badArgs`. A charged runner not allowed is thrown `forbidden`, as
+ * indexUploadUrl does. Thrown `retryLater` (or anything else thrown, a
+ * timeout too): nothing of the put was discarded, so the same put is tried
+ * again. Owner only until stage 4 (docs/protocol/keys.md says what each
+ * answer asks of the runner).
+ */
+export const putSegment = action({
+  args: putArgs,
+  returns: v.union(v.object({ ok: v.literal(true), id: v.optional(v.id('archiveSegments')) }), v.object({ refused: v.union(v.literal('stale'), v.literal('gone'), v.literal('front'), v.literal('tooMany'), v.literal('badArgs')), message: v.string() })),
+  handler: async (ctx, a): Promise<{ ok: true; id?: Id<'archiveSegments'> } | { refused: Exclude<PutRefusal, 'forbidden'>; message: string }> => {
+    const { key } = a;
+    await actionAuth(ctx, key, 'putSegment');
+    const out = async (r: { refused: PutRefusal; message: string } | { ok: true; id?: Id<'archiveSegments'> }) => {
+      if ('refused' in r && r.refused === 'forbidden') throw forbidden(r.message);
+      return r as { ok: true; id?: Id<'archiveSegments'> } | { refused: Exclude<PutRefusal, 'forbidden'>; message: string };
+    };
+    const c: Checked = await ctx.runQuery(internal.archive.putCheck, a);
+    if ('again' in c) return { ok: true as const, id: c.again };
+    if ('refused' in c) {
+      await ctx.runMutation(internal.archive.putDiscard, { runnerId: a.runnerId, put: a.put });
+      return out(c);
+    }
+    let front: Infer<typeof frontArg> | undefined;
+    if (c.part0) {
+      const f = await frontOf(ctx, a, c.part0, c.raw);
+      // A read that failed says nothing of the parts: kept as they are (their
+      // hour still runs), for the same put to be tried again.
+      if ('why' in f && f.transient) throw later(`Part 0's front couldn't be read (${f.why}); call putSegment again with the same put.`);
+      if ('why' in f) {
+        await ctx.runMutation(internal.archive.putDiscard, { runnerId: a.runnerId, put: a.put });
+        return { refused: 'front' as const, message: f.why };
+      }
+      front = f.front;
+    }
+    return out(await ctx.runMutation(internal.archive.putCommit, { ...a, raw: c.raw, ...(front ? { front } : {}) }));
   },
 });
 

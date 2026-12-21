@@ -209,9 +209,12 @@ export const ACCESS: Record<string, Access> = {
   textThread: 'own',
   discardText: 'own',
   allowTextUploads: 'owner',
-  // An index segment's part (stage 3, piece B): the owner's until stage 4
-  // lets a runner key put its own runner's segments.
+  // An index segment's part, the runner's live segments and its put (stage
+  // 3, piece B): the owner's until stage 4 lets a runner key put its own
+  // runner's segments.
   indexUploadUrl: 'owner',
+  liveSegments: 'owner',
+  putSegment: 'owner',
   // The archive's limits (API 152): the owner's alone to see and set.
   textLimits: 'owner',
   setLimits: 'owner',
