@@ -838,9 +838,6 @@ export class RpcServer {
       // A draining runner makes no threads: a follow-up started from one of
       // its threads waits for the thread to move (round-two review).
       if (method === 'threads.carryOn' && this.opts.remote?.owns(tid)) throw new RpcError(ErrorCode.busy, CARRY_ON_MOVING);
-      // A draining runner makes no threads: a follow-up started from one of
-      // its threads waits for the thread to move (round-two review).
-      if (method === 'threads.carryOn' && this.opts.remote?.owns(tid)) throw new RpcError(ErrorCode.busy, CARRY_ON_MOVING);
       if (this.opts.remote?.owns(tid)) return this.forward(conn, method, p, tid);
       if (this.opts.onlyOwn) throw new RpcError(ErrorCode.moved, 'This runner has handed that thread over to the new one.');
       if (this.opts.relay?.owns(tid)) {

@@ -1272,7 +1272,6 @@ export function phoneCommands(runner: Runner, remote?: Pick<Peers, 'owns' | 'cal
     // Up to whatever it has: markSeen keeps it within the thread's events.
     markSeen: (id) => at(id, 'threads.markSeen', { seq: Number.MAX_SAFE_INTEGER }, () => runner.markSeen(id, runner.get(id).lastSeq)),
     create: (p) => runner.createAfterModelProbe(p),
-    // A thread a draining runner still has: its threads.carryOn, over the local link.
     // A draining runner makes no threads: wait for the thread to move (round-two review).
     startFollowUp: async (p) => {
       if (!runner.has(p.threadId) && remote?.owns(p.threadId)) throw new RpcError(ErrorCode.busy, CARRY_ON_MOVING);
