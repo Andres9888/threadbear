@@ -98,9 +98,14 @@ fi
 # After main moves here, its node_modules catches up with a package-lock.json
 # that moved with it, as tb land does (runner/src/main-installs.ts): every
 # worktree links to them. Only where one is behind, and never a reason to
-# fail the sync.
+# fail the sync. The shared git hooks follow main too: main's own committed
+# install.sh, which installs main's committed hooks (scripts/git-hooks).
 refresh_installs() {
-  local m root node
+  local m root node installer
+  installer="$(git -C "$MAIN" cat-file blob refs/heads/main:scripts/git-hooks/install.sh 2>/dev/null || true)"
+  if [ -n "$installer" ]; then
+    bash -c "$installer" install.sh "$MAIN" || echo "main moved, but the git hooks couldn't be brought up to main's (above)." >&2
+  fi
   root="$(dirname "$SELF")/.."
   m="$root/runner/src/main-installs.ts"
   [ -f "$m" ] && [ -f "$root/runner/scripts/find-node.sh" ] || return 0

@@ -23,6 +23,7 @@ import { checkHostSet, checkoutTop, land, landTargetFromGit, preflightLand, real
 import { isInsideMacSandbox } from './sandbox-ready.ts';
 import { landRefusal, pushAfterLanding } from './follow-origin.ts';
 import { refreshMainInstalls } from './main-installs.ts';
+import { refreshMainHooks } from './main-hooks.ts';
 import { gateCacheDir, gh } from './land-gate.ts';
 import { sayRedOnLanding, sendParams, watchRed, type FixThreads } from './red-watch.ts';
 import { WORKER_ENV, detachable, landInBackground, landWorker } from './land-detach.ts';
@@ -645,6 +646,11 @@ async function landCommand(cfg: ReturnType<typeof loadConfig>, dryRun: boolean, 
   if (before && after && after !== before) {
     await refreshMainInstalls(target.mainCheckout, { onlyLinked: true, home: cfg.home, log: (line) => console.log(line) }).catch((e: unknown) => {
       console.log(`Landed, but the main checkout's node_modules couldn't be brought up to its lock: ${(e as Error).message}`);
+    });
+    // And the repo's shared git hooks to main's copies (main-hooks.ts), so
+    // a landed hook change is in place now, not at the next setup.
+    await refreshMainHooks(target.mainCheckout, { home: cfg.home, log: (line) => console.log(line) }).catch((e: unknown) => {
+      console.log(`Landed, but the repo's git hooks couldn't be brought up to main's: ${(e as Error).message}`);
     });
   }
   return code;

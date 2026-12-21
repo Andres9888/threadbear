@@ -956,11 +956,14 @@ same checks as waiting for a thread. The first match stops the remaining checks.
   pushes only if it passes. Otherwise `tb land` never pushes.
 - **A git hook in Threadbear's own checkout** (`scripts/git-hooks/pre-push`,
   put in by `scripts/git-hooks/install.sh`, which `worktree-setup.sh` runs
-  for each thread's worktree of this repo): a copy at `.git/hooks/pre-push`,
-  which git runs on every `git push` in that checkout and its worktrees. It
-  reads the refs being pushed and the repo's git config, refuses a push of
-  `main` to `origin` made by hand (docs/thread-worktrees.md, "A hand push of
-  main is refused"), and does nothing else. A `pre-push` hook or
+  for each thread's worktree of this repo, and `tb land` and
+  `scripts/sync-main.sh` run after main moves): main's committed copy of
+  `scripts/git-hooks/pre-push`, never a checkout's own edit of it, at
+  `.git/hooks/pre-push`, which git runs on every `git push` in that
+  checkout and its worktrees. It reads the refs being pushed and the repo's
+  git config, refuses a push of `main` to `origin` made by hand
+  (docs/thread-worktrees.md, "A hand push of main is refused"), and does
+  nothing else. A `pre-push` hook or
   `core.hooksPath` of your own, or a hook or hooks folder that is a link, is
   left as it is, with an empty
   `.git/threadbear-pre-push-not-installed` so that's said only once. Two
@@ -970,7 +973,11 @@ same checks as waiting for a thread. The first match stops the remaining checks.
   (docs/thread-worktrees.md, "A hand move of main is refused"). After
   refusing a merge or reset they put that checkout's files and index back
   to `main`, keeping uncommitted edits. In your own terminal they do
-  nothing. No other repo of yours gets a hook.
+  nothing. No other repo of yours gets a hook: `tb land` runs the installer
+  only where main's `scripts/git-hooks/install.sh` is this one (its second
+  line says so), from a copy of main's committed files in a folder of its
+  own under the runner's data dir (`runner/git-hooks-*`), removed once it
+  has run (`runner/src/main-hooks.ts`).
 - **Following GitHub on a second machine** (`runner/src/follow-origin.ts`):
   only with `followOrigin: true` in that machine's `runner.json`, which
   nothing sets for you. Every 5 minutes the runner runs `git fetch origin
