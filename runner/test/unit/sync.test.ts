@@ -1454,6 +1454,8 @@ test('commands: a create with carryOn starts the follow-up through threads.carry
     { commandId: 'c4', kind: 'create', threadId: t.id, args: { text: '', carryOn: { threadId: t.id, index: '1', text: 'Check it' } }, createdAt: 4 },
     { commandId: 'c5', kind: 'create', threadId: t.id, args: { text: '', by: 'agent', starter: 'abc', carryOn: { threadId: t.id, index: 1, text: 'Check it' }, from: 'mac' }, createdAt: 5 },
     { commandId: 'c6', kind: 'create', threadId: t.id, args: { text: '', carryOn: { threadId: t.id, index: 1, text: 'Check it' }, from: 'mac' }, createdAt: 6 },
+    // Naming no thread, it isn't bound to the runner that has one.
+    { commandId: 'c7', kind: 'create', args: { text: '', carryOn: { threadId: t.id, index: 1, text: 'Check it' } }, createdAt: 7 },
   ]);
   await tick(20);
   assert.deepEqual(applied.filter((a) => a.startsWith('startFollowUp') || a.startsWith('create')), [`startFollowUp ${t.id} 0 Ship it phone`, `startFollowUp ${t.id} 0 Check it phone`, `startFollowUp ${t.id} 1 Check it undefined`]);
@@ -1466,7 +1468,7 @@ test('commands: a create with carryOn starts the follow-up through threads.carry
   // The phone's message is marked as the phone's, the main Mac's isn't.
   assert.equal(h.events(String(made.resultThreadId)).find((e) => e.type === 'user.message')!.origin, 'phone');
   assert.equal(h.events(String(finished.get('c6')!.resultThreadId)).find((e) => e.type === 'user.message')!.origin, undefined);
-  for (const [id, why] of [['c2', /isn't on the card any more/], ['c3', /another thread/], ['c4', /couldn't be read/], ['c5', /agent can't/]] as const) {
+  for (const [id, why] of [['c2', /isn't on the card any more/], ['c3', /another thread/], ['c7', /another thread/], ['c4', /couldn't be read/], ['c5', /agent can't/]] as const) {
     assert.equal(finished.get(id)!.ok, false, id);
     assert.match(String(finished.get(id)!.note ?? finished.get(id)!.error), why, id);
   }

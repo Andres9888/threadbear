@@ -696,7 +696,9 @@ test('phone:carryOn queues a create with carryOn on the thread\'s runner, refuse
 test("relay:queueCommand keeps a create's carryOn as only its thread, place and words, and only for the thread it names", async () => {
   const s = await setup();
   const { commandArgs } = relay as { commandArgs: (kind: string, a: unknown) => Record<string, unknown> };
-  assert.deepEqual(commandArgs('create', { text: 'ignored', cwd: '/x', permissionMode: 'full', by: 'agent', starter: 'abc', carryOn: { threadId: 'B', index: 0, text: 'Ship it', extra: 1 } }), { text: '', carryOn: { threadId: 'B', index: 0, text: 'Ship it' } });
+  assert.deepEqual(commandArgs('create', { text: 'ignored', cwd: '/x', permissionMode: 'full', carryOn: { threadId: 'B', index: 0, text: 'Ship it', extra: 1 } }), { text: '', carryOn: { threadId: 'B', index: 0, text: 'Ship it' } });
+  // An agent's mark stays, so that runner refuses it rather than taking it as the user's.
+  assert.deepEqual(commandArgs('create', { text: '', by: 'agent', starter: 'abc', carryOn: { threadId: 'B', index: 0, text: 'Ship it' } }), { text: '', by: 'agent', carryOn: { threadId: 'B', index: 0, text: 'Ship it' } });
   for (const carryOn of [{ threadId: 'B', index: -1, text: 'x' }, { threadId: 'B', index: '0', text: 'x' }, { threadId: 'B b', index: 0, text: 'x' }, { threadId: 'B', index: 0, text: ' ' }, null, 'B']) {
     assert.throws(() => commandArgs('create', { text: '', carryOn }), /carryOn/, JSON.stringify(carryOn));
   }
@@ -705,4 +707,17 @@ test("relay:queueCommand keeps a create's carryOn as only its thread, place and 
   assert.equal(await outcome(call(s.ctx, relay.queueCommand, { key: OWNER, runnerId: MINI, threadId: 'D', kind: 'create', args: { text: '', carryOn: { threadId: 'B', index: 0, text: 'Ship it' } } })), 'badArgs');
   const id = await call(s.ctx, relay.queueCommand, { key: OWNER, runnerId: MINI, threadId: 'B', kind: 'create', args: { text: '', carryOn: { threadId: 'B', index: 0, text: 'Ship it' } } });
   assert.deepEqual(s.row(id as string).args, { text: '', carryOn: { threadId: 'B', index: 0, text: 'Ship it' }, from: 'mac' });
+  // A box runs its one thread: no create for it, naming a thread or not.
+  await s.ctx.db.patch(s.rows('runners').find((r) => r.runnerId === MINI)!._id, { box: { serviceId: 'svc' } });
+  assert.equal(await outcome(call(s.ctx, relay.queueCommand, { key: OWNER, runnerId: MINI, threadId: 'B', kind: 'create', args: { text: '', carryOn: { threadId: 'B', index: 0, text: 'Ship it' } } })), 'badArgs');
+});
+
+test("phone:carryOn refuses a thread whose row in the backend has no follow-ups, and one on a box", async () => {
+  const s = await setup();
+  // B's row has no next: nothing to check the row against, so it's refused.
+  assert.equal(await outcome(call(s.ctx, phone.carryOn, { token: TOKEN, threadId: 'B', index: 0, text: 'Ship it' })), 'badArgs');
+  await call(s.ctx, sync.upsertThreads, { key: MINI_KEY, threads: [{ ...THREAD_BASICS, threadId: 'B', runnerId: MINI, title: 'T', view: 'inbox', needsYou: false, next: ['Ship it'] }] });
+  assert.equal(await outcome(call(s.ctx, phone.carryOn, { token: TOKEN, threadId: 'B', index: 0, text: 'Ship it' })), 'ok');
+  await s.ctx.db.patch(s.rows('runners').find((r) => r.runnerId === MINI)!._id, { box: { serviceId: 'svc' } });
+  assert.equal(await outcome(call(s.ctx, phone.carryOn, { token: TOKEN, threadId: 'B', index: 0, text: 'Ship it' })), 'badArgs');
 });

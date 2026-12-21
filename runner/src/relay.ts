@@ -2484,6 +2484,8 @@ export class Relay {
         if (index === undefined || !Number.isInteger(index) || index < 0 || !text.trim() || text.length > CARRY_ON_TEXT_MAX) throw new RpcError(ErrorCode.badParams, CARRY_ON_GONE);
         this.needsBackend(w, CARRY_ON_API_VERSION, 'Starting a follow-up in a new thread');
         const to = w.runnerId;
+        // A box runs its one thread, so it starts no other (the backend refuses it too).
+        if (this.runner(to)?.box) throw new RpcError(ErrorCode.other, `${this.runnerName(to)} is one thread's box on a virtual runner, so it can't start another thread. Start it from this Mac instead.`);
         const t = this.find(threadId);
         const done = await this.command(to, threadId, 'create', { text: '', carryOn: { threadId, index, text } }, { done: true, ms: CALL_MS });
         return this.madeThread(to, done.threadId, { ...(t ? { cwd: t.cwd, accountId: t.accountId, provider: t.provider } : {}) });

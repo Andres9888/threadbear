@@ -7031,8 +7031,9 @@ export class ConvexSync {
         if (a.carryOn !== undefined) {
           const co = (a.carryOn && typeof a.carryOn === 'object' ? a.carryOn : {}) as { threadId?: unknown; index?: unknown; text?: unknown };
           if (typeof co.threadId !== 'string' || typeof co.index !== 'number' || typeof co.text !== 'string') throw new Error("That follow-up couldn't be read, so no thread was started.");
-          // Named on the command too, so it came to the runner that has it.
-          if (threadId !== undefined && threadId !== co.threadId) throw new Error("That follow-up names another thread than the one it was sent for, so no thread was started.");
+          // Named on the command too, so it came to the runner that has it
+          // (the backend checks that only for a command naming a thread).
+          if (threadId !== co.threadId) throw new Error("That follow-up names another thread than the one it was sent for, so no thread was started.");
           // Only Mike's apps start one: never an agent's create.
           if (a.by === 'agent') throw new Error("An agent can't start a follow-up in a new thread.");
           if (!host.startFollowUp) throw new Error("This runner can't start a follow-up in a new thread.");

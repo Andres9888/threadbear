@@ -419,8 +419,10 @@ export function commandArgs(kind: Kind, raw: unknown): Record<string, unknown> {
       // source thread, the row's place and its words, as the runner there
       // picks the rest from that thread (runner threads.carryOn). Its text
       // is empty, so a runner from before refuses it ("nothing to send").
+      // An agent's mark stays, so that runner refuses it (only Mike's apps
+      // start one) rather than taking it as his.
       if (a.carryOn !== undefined) {
-        out = { text: '', carryOn: carryOnArg(a.carryOn) };
+        out = { text: '', ...(a.by === 'agent' ? { by: 'agent' } : {}), carryOn: carryOnArg(a.carryOn) };
         break;
       }
       // Pictures alone will do (API 63), as a new thread from this Mac's own composer.
@@ -582,8 +584,10 @@ export const queueCommand = mutation({
       if (owner !== runnerId) throw forbidden("queue that: the thread isn't that runner's");
     } else if (kind !== 'create' && kind !== 'call') {
       throw new ConvexError({ kind: 'badArgs', message: `a ${kind} needs a thread` });
-    } else if (kind === 'create' && runner.box) {
-      // A box runs its one thread: a new one on a virtual runner is boxes:startThread's.
+    }
+    // A box runs its one thread: a new one on a virtual runner is
+    // boxes:startThread's, and a follow-up's (naming its thread) has nowhere to go.
+    if (kind === 'create' && runner.box) {
       throw new ConvexError({ kind: 'badArgs', message: "That runner is one thread's box on a virtual runner: it takes no new threads." });
     }
     const images = kind === 'send' || kind === 'create' || kind === 'respondReview' ? await commandPictures(ctx, (args as { images?: unknown } | null)?.images) : [];

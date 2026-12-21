@@ -1574,17 +1574,21 @@ export class Runner {
 
   // The routing exception comes from drafting, before a thread or its
   // first turn exists. Re-read account and pool state after the probes.
-  async createAfterModelProbe(params: Parameters<NewThreadsPart['create']>[0]): Promise<ReturnType<NewThreadsPart['create']>> {
+  // `params` as a function: worked out again for the second try, from what
+  // holds once the lists are in (a follow-up's source, startFollowUp).
+  async createAfterModelProbe(params: Parameters<NewThreadsPart['create']>[0] | (() => Parameters<NewThreadsPart['create']>[0])): Promise<ReturnType<NewThreadsPart['create']>> {
+    const make = typeof params === 'function' ? params : () => params;
+    const first = make();
     try {
-      return this.create(params);
+      return this.create(first);
     } catch (e) {
       if (!(e instanceof ModelListsPending)) throw e;
       const pending = new Set(e.accountIds);
       await this.probeModels((a) => pending.has(a.id) && a.models === undefined);
-      if (params.origin === 'schedule' && params.scheduleId && this.wasScheduleDeleted(params.scheduleId)) {
+      if (first.origin === 'schedule' && first.scheduleId && this.wasScheduleDeleted(first.scheduleId)) {
         throw new RpcError(ErrorCode.other, 'The schedule was deleted before its thread could start.');
       }
-      return this.create(params, { probed: pending });
+      return this.create(make(), { probed: pending });
     }
   }
 
@@ -3086,6 +3090,7 @@ export class Runner {
       this.noteRevive(st, text);
       if (!this.commandPlan(st, text) && rec.needs?.next?.length) {
         delete rec.needs.next;
+        delete rec.needs.carried;
         delete rec.needs.nextNotes;
         delete rec.needs.nextPick;
         delete rec.needs.nextSuggested;
@@ -4857,6 +4862,8 @@ export class Runner {
           ...(body.next?.length && body.nextNotes ? { nextNotes: body.nextNotes } : {}),
           ...(body.nextPick ? { nextPick: body.nextPick } : {}),
           ...(body.nextSuggested !== undefined ? { nextSuggested: body.nextSuggested } : {}),
+          // The same rows carried forward keep the threads started from them (startFollowUp).
+          ...(rec.needs?.carried?.length && body.next?.length && sameRows(rec.needs.next, body.next) ? { carried: rec.needs.carried } : {}),
           ...(said ? this.afterJobs(st, said) : {}),
         };
         // Which of its asks stand for which rule proposal, signed for this card.
@@ -7065,6 +7072,14 @@ export class Runner {
   // (runner/new-threads.ts checkCreator).
   modeElsewhere?: (threadId: string) => PermissionMode | undefined;
 
+  // A draining runner's follow-ups started in a new thread (set by main.ts
+  // once it links to the new release): that runner makes the thread, and
+  // finds one made before for a retry (runner/new-threads.ts startFollowUp).
+  followUpsElsewhere?: { create(p: Record<string, unknown>): Promise<{ thread: ThreadSummary }>; find(threadId: string): Promise<ThreadSummary | undefined> };
+  // Follow-ups being started now, by thread, row and words: a second tap
+  // while the first is still going gets the same thread.
+  followUpsGoing = new Map<string, Promise<{ thread: ThreadSummary }>>();
+
   // Whether a schedule has been deleted (set by main.ts from the scheduler).
   // Its reminders still queued are dropped before any turn starts, however
   // they got here: a handover adopting a queue, a retry after a lost reply,
@@ -8580,4 +8595,9 @@ function inGitCheckout(dir: string): boolean {
     if (fs.existsSync(path.join(d, '.git'))) return true;
     if (path.dirname(d) === d) return false;
   }
+}
+
+// Whether a card's follow-ups are the same rows, in the same places.
+function sameRows(a: string[] | undefined, b: string[]): boolean {
+  return a !== undefined && a.length === b.length && a.every((x, i) => x === b[i]);
 }

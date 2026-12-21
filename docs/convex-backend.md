@@ -441,8 +441,10 @@ phone names must be one that has heartbeated (or `"any"`), else
   threads there"), under `phone:create`'s limits, and returns the command's
   id; its `resultThreadId` is the new thread once that runner has made it.
   `index` is a non-negative integer and `text` the row's words (1 to 2,000
-  characters); a row that isn't on the thread's card in the backend any
-  more is `badArgs`, and the runner checks again against its own card.
+  characters); a row that isn't on the thread's card in the backend (or a
+  row with no follow-ups there at all) is `badArgs`, as is a thread on a
+  virtual runner's box; the runner checks again against its own card, and
+  a repeat for the same row gets the thread it already made.
 - `phone:loadEarlier({ token, threadId, beforeSeq })`: the runner writes
   up to 50 text messages before `beforeSeq` as paged rows, then the
   command is `done`; `phone:thread` then returns them too. Paged rows go

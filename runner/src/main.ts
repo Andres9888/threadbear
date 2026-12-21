@@ -140,7 +140,7 @@ import type { RemoteThreads } from './thread-index.ts';
 import { elsewhereInInbox } from './inbox-empty.ts';
 import { FarReports, ROWS as FAR_ROWS, TICK_MS as FAR_TICK_MS, type FarRow } from './far-reports.ts';
 import { ceilingMode, higherMode, lowerMode } from './runner/ceiling.ts';
-import { EFFORT_LEVELS, ErrorCode, RpcError, isPermissionMode, type EffortLevel, type PermissionMode } from './protocol.ts';
+import { EFFORT_LEVELS, ErrorCode, RpcError, isPermissionMode, type EffortLevel, type PermissionMode, type ThreadSummary } from './protocol.ts';
 import { ArtifactWatches } from './artifact-watch.ts';
 import { ownFolder } from './secrets.ts';
 
@@ -3259,6 +3259,13 @@ async function main(): Promise<void> {
       // The agent tools reach the new runner over the port from here.
       primaryLink = new PrimaryLink(cfg.host, cfg.port, token);
       elsewhere = primaryElsewhere(primaryLink, runner);
+      // A follow-up started in a new thread from a thread kept here: the new
+      // runner makes it, as it makes every new thread now (new-threads.ts startFollowUp).
+      const link = primaryLink;
+      runner.followUpsElsewhere = {
+        create: (p) => link.call<{ thread: ThreadSummary }>('threads.create', p),
+        find: async (id) => (await link.call<{ threads: ThreadSummary[] }>('threads.list', { ids: [id], include: ['inbox', 'snoozed', 'archived'] })).threads.find((t) => t.id === id),
+      };
       log.info('draining', { port: drainPort, keeps: runner.keeping() });
     } catch (e) {
       log.error('could not hand over; restarting instead', { error: (e as Error)?.stack ?? String(e) });

@@ -69,39 +69,83 @@ function carryOnCwd(rec: ThreadRecord): string {
   return wt.mainCheckout;
 }
 
+// startFollowUp's one go. The source is read again as the thread is made
+// (after any wait for model lists): its card must still have the row, and
+// the new thread takes its mode and hold as they are then, its first message
+// held to that mode as a thread a thread starts is (startCeiling, via
+// creatorMode). A draining runner (which makes no threads) has the new
+// release make it and keeps the note on its own thread (cross-lab review,
+// 21 Dec 2026).
+async function startFollowUpOnce(r: Runner, params: { threadId: string; index: number; text: string; origin?: 'phone' }): Promise<{ thread: ThreadSummary }> {
+  const src = r.mustGet(params.threadId);
+  const { index, text } = params;
+  const card = () => {
+    const needs = src.rec.needs;
+    if (r.threads.get(params.threadId) !== src || src.rt.deleted) throw new RpcError(ErrorCode.threadNotFound, `Thread not found: ${params.threadId}`);
+    if (!Number.isInteger(index) || index < 0 || !needs?.next || index >= needs.next.length || needs.next[index] !== text) throw new RpcError(ErrorCode.badParams, CARRY_ON_GONE);
+    return needs;
+  };
+  const before = card().carried?.find((c) => c.index === index && c.text === text);
+  if (before) {
+    const there = r.threads.has(before.threadId) ? r.get(before.threadId) : await r.followUpsElsewhere?.find(before.threadId).catch(() => undefined);
+    if (there) return { thread: there };
+  }
+  const build = (): Parameters<Runner['create']>[0] => {
+    const needs = card();
+    const { rec } = src;
+    const projectIds = (rec.projects ?? []).map((m) => m.id).filter((id) => r.projects?.record(id));
+    // A thread outside content holds back wrote this row: the new one
+    // starts held back too, until Mike writes there (runner/outside.ts).
+    const outside = rec.outside?.source;
+    return {
+      text: carryOnText(text, { id: rec.id, title: rec.title }, needs.nextNotes?.[index]),
+      cwd: carryOnCwd(rec),
+      ...(rec.poolId ? { poolId: rec.poolId, provider: rec.provider } : { accountId: rec.accountId }),
+      ...(rec.model ? { model: rec.model } : {}),
+      ...(rec.effort ? { effort: rec.effort } : {}),
+      permissionMode: rec.permissionMode,
+      creatorMode: heldMode(rec),
+      ...(projectIds.length ? { projectIds } : {}),
+      ...(outside ? { outside } : {}),
+      ...(params.origin ? { origin: params.origin } : {}),
+    };
+  };
+  let made: { thread: ThreadSummary };
+  if (r.draining) {
+    const elsewhere = r.followUpsElsewhere;
+    if (!elsewhere) throw new RpcError(ErrorCode.busy, 'This runner is handing over to a new one; start the thread there.');
+    // threads.create over the link takes no origin: it reads as Mike's from the Mac.
+    const { origin: _o, ...asked } = build();
+    made = await elsewhere.create(asked);
+  } else made = await r.createAfterModelProbe(build);
+  // Unless it went meanwhile (deleted while the model lists loaded).
+  if (r.threads.get(src.rec.id) === src && !src.rt.deleted) {
+    const needs = src.rec.needs;
+    if (needs?.next?.[index] === text) {
+      needs.carried = [...(needs.carried ?? []).filter((c) => c.index !== index), { index, text, threadId: made.thread.id }];
+      r.markDirty(src);
+    }
+    r.emit(src, { type: 'system.note', text: `Started a new thread from a follow-up: "${cutSafely(text, 120, '...')}".`, startedThreadId: made.thread.id });
+  }
+  return { thread: made.thread };
+}
+
 export const newThreadsPart = {
   // The Done card's "Start it in a new thread" (threads.carryOn; a phone's
   // or another Mac's `create` with `carryOn`, sync.ts): one of the card's
   // follow-ups as a thread of its own, made as threads.create makes Mike's
   // (no startedBy, so it neither nests nor goes in the quiet inbox), on
   // the source's folder, login, model, effort, mode and projects. The
-  // source keeps its card and gets a note naming the new thread.
-  async startFollowUp(this: Runner, params: { threadId: string; index: number; text: string; origin?: 'phone' }): Promise<{ thread: ThreadSummary }> {
-    const src = this.mustGet(params.threadId);
-    const { rec } = src;
-    const { index, text } = params;
-    const next = rec.needs?.next;
-    if (!Number.isInteger(index) || index < 0 || !next || index >= next.length || next[index] !== text) throw new RpcError(ErrorCode.badParams, CARRY_ON_GONE);
-    const projectIds = (rec.projects ?? []).map((m) => m.id).filter((id) => this.projects?.record(id));
-    // A thread outside content holds back wrote this row: the new one
-    // starts held back too, until Mike writes there (runner/outside.ts).
-    const outside = rec.outside?.source;
-    const made = await this.createAfterModelProbe({
-      text: carryOnText(text, { id: rec.id, title: rec.title }, rec.needs?.nextNotes?.[index]),
-      cwd: carryOnCwd(rec),
-      ...(rec.poolId ? { poolId: rec.poolId, provider: rec.provider } : { accountId: rec.accountId }),
-      ...(rec.model ? { model: rec.model } : {}),
-      ...(rec.effort ? { effort: rec.effort } : {}),
-      permissionMode: rec.permissionMode,
-      ...(projectIds.length ? { projectIds } : {}),
-      ...(outside ? { outside } : {}),
-      ...(params.origin ? { origin: params.origin } : {}),
-    });
-    // Unless it went meanwhile (deleted while the model lists loaded).
-    if (this.threads.get(rec.id) === src && !src.rt.deleted) {
-      this.emit(src, { type: 'system.note', text: `Started a new thread from a follow-up: "${cutSafely(text, 120, '...')}".`, startedThreadId: made.thread.id });
-    }
-    return { thread: made.thread };
+  // source keeps its card and gets a note naming the new thread. Once per
+  // row: a repeat (a retry after a timeout, a second tap) gets the thread
+  // already made, until the card changes (needs.carried).
+  startFollowUp(this: Runner, params: { threadId: string; index: number; text: string; origin?: 'phone' }): Promise<{ thread: ThreadSummary }> {
+    const key = JSON.stringify([params.threadId, params.index, params.text]);
+    const going = this.followUpsGoing.get(key);
+    if (going) return going;
+    const run = startFollowUpOnce(this, params).finally(() => this.followUpsGoing.delete(key));
+    this.followUpsGoing.set(key, run);
+    return run;
   },
 
   create(this: Runner, params: {

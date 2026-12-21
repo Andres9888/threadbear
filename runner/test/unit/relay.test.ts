@@ -430,6 +430,11 @@ test("a follow-up started in a new thread goes to the thread's runner as a creat
   const { thread } = (await made) as { thread: { id: string; cwd: string; accountId: string; runnerId: string } };
   assert.deepEqual([thread.id, thread.cwd, thread.accountId, thread.runnerId], ['fresh', '/Users/b/x', 'claude-main', 'mac-mini']);
   assert.equal(h.relay.owns('fresh'), true);
+  // A box runs its one thread: refused here, before anything is queued.
+  const box = harness({ apiVersion: 164 });
+  box.remote.runners[0]!.box = { service: 'svc' } as never;
+  await assert.rejects(box.relay.call(T, 'threads.carryOn', { threadId: T, index: 0, text: 'Ship it' }), /virtual runner/);
+  assert.ok(!box.calls.some((c) => c.fn === 'relay:queueCommand'));
 });
 
 test('the watch stops a minute after nobody is subscribed', async () => {

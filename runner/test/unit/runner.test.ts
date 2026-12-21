@@ -12,6 +12,7 @@ import { askedLine, onMissingDisk, UNTIL_RESTART, WROTE_INSTEAD } from '../../sr
 import { PATIENCE_MS } from '../helpers/patience.ts';
 import { Projects } from '../../src/projects.ts';
 import { FakeClock } from '../../src/clock.ts';
+import { ModelListsPending } from '../../src/runner/models.ts';
 
 const MIN = 60_000;
 
@@ -3132,13 +3133,128 @@ test("carrying a follow-up on: Mike's own thread in the source's main checkout, 
   assert.equal(note.startedThreadId, made.id);
   assert.equal(note.text, 'Started a new thread from a follow-up: "Ship the iPhone build".');
   assert.equal(note.turnId, undefined);
-  assert.deepEqual(src.rec.needs, card);
+  assert.deepEqual([src.rec.needs?.seq, src.rec.needs?.next, src.rec.needs?.nextNotes], [card?.seq, card?.next, card?.nextNotes]);
+  assert.deepEqual(src.rec.needs?.carried, [{ index: 0, text: 'Ship the iPhone build', threadId: made.id }]);
   assert.equal(h.runner.get(thread.id).needs, 'nothing');
 
   // A second, from a row with no why: no "Why" line, and the card still has both rows.
   await h.runner.startFollowUp({ threadId: thread.id, index: 1, text: 'Check the website' });
   assert.equal(h.adapter.last.sent.at(-1)!.text, `Check the website\n\n(Carried on from "Fix the jump", thread ${thread.id.slice(0, 8)}. Use read_thread on it for the context.)`);
-  assert.deepEqual(src.rec.needs, card);
+  assert.deepEqual(src.rec.needs?.next, card?.next);
+  assert.equal(src.rec.needs?.carried?.length, 2);
+});
+
+// Cross-lab review of threads.carryOn (Codex, 21 Dec 2026): the source was
+// read once, before the model lists loaded, so a card cleared or a mode
+// lowered meanwhile still made a thread at the old reach; and its first
+// message had no ceiling, as a thread-started create's has.
+test('carrying a follow-up on reads the source again as the thread is made, and holds its first message to the mode the source had', async () => {
+  const h = makeHarness();
+  const { thread } = create(h, { permissionMode: 'full' });
+  const s = h.adapter.last;
+  s.init();
+  endTurnCall(s, 'e1', { needs: 'nothing', next: ['Ship it', 'Check it'] });
+  s.result('completed');
+  const src = h.runner.mustGet(thread.id);
+  // The model lists are still loading once: whatever happens meanwhile happens then.
+  let meanwhile: (() => void) | undefined;
+  const make = h.runner.create.bind(h.runner);
+  h.runner.create = ((p: Parameters<typeof make>[0], o?: Parameters<typeof make>[1]) => {
+    if (meanwhile) throw new ModelListsPending([h.runner.accounts.get('claude-3')!]);
+    return make(p, o);
+  }) as typeof make;
+  h.runner.probeModels = async () => {
+    meanwhile?.();
+    meanwhile = undefined;
+  };
+  // Lowered to Ask while it waited: the new thread starts on Ask, its first message held there.
+  meanwhile = () => h.runner.update({ threadId: thread.id, permissionMode: 'ask' });
+  const { thread: made } = await h.runner.startFollowUp({ threadId: thread.id, index: 0, text: 'Ship it' });
+  const rec = h.runner.mustGet(made.id).rec;
+  assert.equal(rec.permissionMode, 'ask');
+  assert.equal(rec.scheduleStartCeiling, 'ask');
+  assert.equal(rec.startedBy, undefined);
+  // The card went while it waited (Mike wrote): nothing is made.
+  meanwhile = () => { delete src.rec.needs!.next; };
+  const count = h.runner.list().length;
+  await assert.rejects(h.runner.startFollowUp({ threadId: thread.id, index: 1, text: 'Check it' }), (e: unknown) => e instanceof RpcError && e.code === -32602);
+  assert.equal(h.runner.list().length, count);
+});
+
+// Both reviewers: an iPhone that timed out and was tapped again, or the
+// website's Stop waiting then Start again, made a second thread each time.
+test('carrying the same follow-up on again gives back the thread it made, at once or later, until the card changes', async () => {
+  const home = tmpDir();
+  const h = makeHarness(home);
+  const { thread } = create(h);
+  const s = h.adapter.last;
+  s.init();
+  endTurnCall(s, 'e1', { needs: 'nothing', next: ['Ship it', 'Check it'] });
+  s.result('completed');
+  const count = h.runner.list().length;
+  const [a, b] = await Promise.all([
+    h.runner.startFollowUp({ threadId: thread.id, index: 0, text: 'Ship it' }),
+    h.runner.startFollowUp({ threadId: thread.id, index: 0, text: 'Ship it' }),
+  ]);
+  assert.equal(a.thread.id, b.thread.id, 'two taps at once make one thread');
+  const again = await h.runner.startFollowUp({ threadId: thread.id, index: 0, text: 'Ship it' });
+  assert.equal(again.thread.id, a.thread.id, 'a retry gives back the same thread');
+  assert.equal(h.runner.list().length, count + 1);
+  assert.equal(h.events(thread.id).filter((e) => e.type === 'system.note' && e.startedThreadId).length, 1, 'one note for one thread');
+  // Another row is another thread.
+  const other = await h.runner.startFollowUp({ threadId: thread.id, index: 1, text: 'Check it' });
+  assert.notEqual(other.thread.id, a.thread.id);
+  // Kept across a restart.
+  h.runner.flush?.();
+  const h2 = h.restart();
+  assert.equal((await h2.runner.startFollowUp({ threadId: thread.id, index: 0, text: 'Ship it' })).thread.id, a.thread.id);
+  assert.equal(h2.runner.list().length, count + 2);
+  // A new card with the same row is a new follow-up.
+  h2.runner.send(thread.id, 'Go on');
+  const s2 = h2.adapter.last;
+  s2.init();
+  endTurnCall(s2, 'e2', { needs: 'nothing', next: ['Ship it'] });
+  s2.result('completed');
+  const fresh = await h2.runner.startFollowUp({ threadId: thread.id, index: 0, text: 'Ship it' });
+  assert.notEqual(fresh.thread.id, a.thread.id);
+});
+
+// Both reviewers: a thread a draining runner still has had its carryOn
+// passed there, where every new thread is refused, so it always failed
+// mid-handover. The draining runner checks the row and leaves the note; the
+// new release makes the thread.
+test('a draining runner carries a follow-up on by having the new release make the thread, and notes it on its own', async () => {
+  const h = makeHarness();
+  const { thread } = create(h, { permissionMode: 'auto' });
+  const s = h.adapter.last;
+  s.init();
+  endTurnCall(s, 'e1', { needs: 'nothing', next: [{ text: 'Ship it', why: 'Only the Mac has it' }] });
+  s.result('completed');
+  // Kept there (a job still running, say), not let go yet.
+  await h.runner.beginDrain([thread.id], { onHandedOver: () => {}, backgroundMs: 30 * MIN, ready: () => false });
+  await assert.rejects(h.runner.startFollowUp({ threadId: thread.id, index: 0, text: 'Ship it' }), /handing over/);
+  const asked: Record<string, unknown>[] = [];
+  h.runner.followUpsElsewhere = {
+    create: async (p) => {
+      asked.push(p);
+      return { thread: { ...h.runner.get(thread.id), id: 'made-on-primary' } };
+    },
+    find: async (id) => (id === 'made-on-primary' ? { ...h.runner.get(thread.id), id } : undefined),
+  };
+  const { thread: made } = await h.runner.startFollowUp({ threadId: thread.id, index: 0, text: 'Ship it' });
+  assert.equal(made.id, 'made-on-primary');
+  assert.equal(asked.length, 1);
+  const p = asked[0]!;
+  assert.equal(p.permissionMode, 'auto');
+  assert.equal(p.creatorMode, 'auto');
+  assert.equal(p.startedBy, undefined);
+  assert.match(String(p.text), /^Ship it\n\n\(Carried on from .* Why: Only the Mac has it\. /);
+  const note = h.events(thread.id).at(-1);
+  assert.equal(note.startedThreadId, 'made-on-primary');
+  // A retry finds it there, rather than making another.
+  assert.equal((await h.runner.startFollowUp({ threadId: thread.id, index: 0, text: 'Ship it' })).thread.id, 'made-on-primary');
+  assert.equal(asked.length, 1);
+  await assert.rejects(h.runner.startFollowUp({ threadId: thread.id, index: 0, text: 'Ship that' }), /isn't on the card/);
 });
 
 test('quiet archived threads defer opening event logs until opened while threadIds and sharedSummaries avoid loading patches', async () => {

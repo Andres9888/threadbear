@@ -1824,7 +1824,8 @@ export const carryOn = mutation({
     await withinLimits(ctx, limitKeys('send', me.id, SEND_LIMITS), 'Too many sent');
     const carry = carryOnArg({ threadId, index, text });
     const t = await findThread(ctx, threadId);
-    if (t.next && t.next[carry.index] !== carry.text) throw new ConvexError({ kind: 'badArgs', message: "That follow-up isn't on the card any more." });
+    // A row with no follow-ups (none now, or left out of a row too big) has nothing to check against: refused.
+    if (t.next?.[carry.index] !== carry.text) throw new ConvexError({ kind: 'badArgs', message: "That follow-up isn't on the card any more." });
     const runner = await ctx.db.query('runners').withIndex('by_runnerId', (q) => q.eq('runnerId', t.runnerId)).unique();
     // A box runs its one thread (boxes.ts): a new one is boxes:startThread's.
     if (runner?.box) throw new ConvexError({ kind: 'badArgs', message: "That thread runs on a virtual runner, which takes no new threads. Start one from the Mac." });
