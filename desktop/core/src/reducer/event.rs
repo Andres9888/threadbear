@@ -115,9 +115,8 @@ fn lossy_strings(c: &Object, key: &str) -> Vec<String> {
 /// `nextNotes`, kept in step with `next` by position: anything that isn't a
 /// string is "", a short list is padded with "" and a long one cut, so an
 /// old runner (no field) or a bad one never moves a reason onto the wrong row.
-fn next_notes(c: &Object, rows: usize) -> Vec<String> {
-    let mut notes: Vec<String> = c
-        .get("nextNotes")
+fn next_notes(notes: Option<&Value>, rows: usize) -> Vec<String> {
+    let mut notes: Vec<String> = notes
         .and_then(Value::as_array)
         .map(|notes| {
             notes
@@ -1859,7 +1858,7 @@ impl TurnCompletion {
                 .filter(|i| (0..next.len() as i64).contains(i))
                 .map(|i| i as usize)
         });
-        let next_notes = next_notes(c, next.len());
+        let next_notes = next_notes(c.get("nextNotes"), next.len());
         TurnCompletion {
             turn_id: string(c, "turnId").unwrap_or_default(),
             outcome: c
