@@ -2127,13 +2127,14 @@ test('a mostly-"or" sentence reads as an any filter of and-groups; groups joinin
   assert.ok(six && 'any' in six);
   const group = six.any[1];
   assert.ok('all' in group && group.all.length === 6);
-  // A group joining the same way as its filter is spread into it, and the 12 counts after.
+  // A group joining the same way as its filter is spread into it, unless that
+  // would go past the 12: then it stays a group, which matches the same.
   assert.deepEqual(readViewAnswer({ name: 'U', filter: { any: [{ any: [weekday, urgent] }, { all: [bug, upNext] }] } }, said, ctx).view?.filter, { any: [weekday, urgent, { all: [bug, upNext] }] });
   assert.deepEqual(readViewAnswer({ name: 'U', filter: { all: [{ all: [weekday, urgent] }, { any: [bug, upNext] }] } }, said, ctx).view?.filter, { all: [weekday, urgent, { any: [bug, upNext] }] });
   const titles = (n: number, from = 0) => Array.from({ length: n }, (_, i) => ({ field: 'title', op: 'is', values: [`t${from + i}`] }));
   const spread = readViewAnswer({ name: 'U', filter: { any: [...titles(10), { any: titles(4, 10) }] } }, said, ctx).view?.filter;
   assert.ok(spread && 'any' in spread);
-  assert.deepEqual(spread.any, titles(12));
+  assert.deepEqual(spread.any, [...titles(10), { any: titles(4, 10) }]);
   // An "or" of one entry is no "or": written as all, a lone and-group spread.
   assert.deepEqual(readViewAnswer({ name: 'U', filter: { any: [weekday, { field: 'colour', op: 'is', values: ['red'] }] } }, said, ctx).view?.filter, { all: [weekday] });
   assert.deepEqual(readViewAnswer({ name: 'U', filter: { any: [{ all: [urgent, upNext] }] } }, said, ctx).view?.filter, { all: [urgent, upNext] });
@@ -2269,6 +2270,21 @@ test('`current` is read as strictly as a view the model writes: anything off is 
     { name: 'A', filter: { all: [] }, sort: 'size' },
     { name: 'A', filter: { all: [] }, group: 'tag' },
   ]) assert.equal(typeof readCurrentView(bad), 'string', JSON.stringify(bad));
+  // A name of 40 characters counts characters, as the saved list's limit does, not UTF-16 units.
+  assert.equal(typeof readCurrentView({ name: '🐻'.repeat(21), filter: { all: [] } }), 'object');
+
+  // Spreading a group into its filter never pushes conditions past the 12:
+  // three same-way groups of five echoed back with only the sort changed keep
+  // every condition, and taking one condition out is a change.
+  const ctxCap = { projects: [], lists: listViewLists([]), tags: Array.from({ length: 15 }, (_, i) => `t${i}`) };
+  const tagged = (i: number) => ({ field: 'tag', op: 'is', values: [`t${i}`] });
+  const groups = [0, 1, 2].map((g) => ({ any: Array.from({ length: 5 }, (_, i) => tagged(g * 5 + i)) }));
+  const big = readCurrentView({ name: 'Big', filter: { any: groups } });
+  assert.equal(typeof big, 'object');
+  const echoed = readViewAnswer({ name: 'Big', filter: { any: groups }, sort: 'due' }, 'sort by due', ctxCap, big as never);
+  assert.deepEqual(echoed.view?.filter, { any: groups });
+  const fewer = readViewAnswer({ name: 'Big', filter: { any: [groups[0], groups[1], { any: groups[2].any.slice(0, 4) }] } }, 'drop t14', ctxCap, big as never);
+  assert.equal(fewer.view?.filter && 'any' in fewer.view.filter ? fewer.view.filter.any.length : 0, 3);
 
   const { store } = make({ workspace: true });
   const seen: unknown[] = [];

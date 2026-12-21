@@ -612,7 +612,8 @@ Every clause is checked against the table: one with an unknown field or op is
 dropped, values not allowed for its field are dropped, a project value must
 be a live project's id, and a clause left with no values is dropped; a group
 is kept to 6 clauses that hold up, and one left with a single clause becomes
-it; a group joining the same way as the filter is spread into it. "Or"
+it; a group joining the same way as the filter is spread into it when that
+keeps it to 12 entries (else it stays a group, which matches the same). "Or"
 between conditions on different fields makes an `any` group; "or" between
 values of one field stays one clause; the rest is joined by "and". A
 sentence that is mostly "or" ("tagged weekday, or urgent and on Up next")

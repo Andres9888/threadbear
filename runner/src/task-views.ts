@@ -267,7 +267,10 @@ function readEntry(raw: unknown, ctx: ViewContext, projectIds: ReadonlySet<strin
 // into it, 12 entries, and an "or" of one entry or none written as "and"
 // (it is the same, and an older reader then shows it right).
 function joinEntries(entries: readonly ViewEntry[], join: Join): ViewFilter {
-  const out = entries.flatMap((e) => ('field' in e || joinOf(e) !== join ? [e] : clausesOf(e))).slice(0, CLAUSES_MAX);
+  const spread = entries.flatMap((e) => ('field' in e || joinOf(e) !== join ? [e] : clausesOf(e)));
+  // Spreading never pushes conditions past the 12: a same-way group left as
+  // it is matches the same, so keep the groups rather than cut any off.
+  const out = (spread.length > CLAUSES_MAX && entries.length <= CLAUSES_MAX ? [...entries] : spread).slice(0, CLAUSES_MAX);
   if (join === 'all') return { all: out };
   return out.length > 1 ? { any: out } : joinEntries(out, 'all');
 }
@@ -283,7 +286,7 @@ const sameClause = (a: ViewClause, b: unknown) => isRecord(b) && a.field === b.f
 export function readCurrentView(raw: unknown): ParsedView | string {
   if (!isRecord(raw)) return 'current must be a view: { name, filter, sort?, group? }.';
   const name = typeof raw.name === 'string' ? raw.name.trim() : '';
-  if (!name || name.length > NAME_MAX) return `current.name must be 1 to ${NAME_MAX} characters.`;
+  if (!name || [...name].length > NAME_MAX) return `current.name must be 1 to ${NAME_MAX} characters.`;
   const filter = isRecord(raw.filter) ? raw.filter : undefined;
   // A non-empty `any` is the filter, with nothing but an empty `all` beside it.
   const or = Array.isArray(filter?.any) && filter.any.length > 0;
