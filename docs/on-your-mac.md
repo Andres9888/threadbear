@@ -1241,7 +1241,8 @@ same checks as waiting for a thread. The first match stops the remaining checks.
   on automatic and a short title for long text
   (`runner/src/task-autofill.ts`). One saved in the iPhone's New task box
   does the same once the runner hears it from Convex, if it was saved in
-  the last week; `tasks.json` remembers which it has done (`autoFillHeard`).
+  the last week; `tasks.json` remembers which it has done (`autoFillHeard`)
+  and which were still being filled when it stopped (`autoFillRunning`).
   Making a view on the Tasks page sends the sentence you said once, with
   your projects, tags, list names and a few task titles for each tag
   (`tasks.parseView`); the app then filters by itself, with no model,

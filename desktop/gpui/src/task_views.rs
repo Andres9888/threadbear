@@ -223,6 +223,7 @@ impl Threadbear {
         list.truncate(views::VIEWS_MAX);
         self.settings.saved.task_views = Some(list);
         self.save_settings_soon(cx);
+        self.user_prefs_sync.note_task_views_edited();
         self.save_task_views_up(before, false, cx);
         cx.notify();
     }

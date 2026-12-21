@@ -2091,3 +2091,95 @@ test("a view's sentence is read without private projects or their tasks' titles"
   assert.match(prompts[0]!, /Plant the bulbs/);
   for (const hidden of ['secret', 'Acme', 'offer letter', 'salary band']) assert.doesNotMatch(prompts[0]!, new RegExp(hidden));
 });
+
+// docs/protocol/updates.md, "Handovers": once frozen, tasks.json is the new
+// runner's, so an answer that comes late to the old one writes nothing.
+test('a write answered after the handover never overwrites the new runner\'s tasks.json', async () => {
+  const home = tmpDir();
+  const cx = fakeConvex();
+  const slow = slowly(cx);
+  const old = make({ home, source: () => slow.source });
+  old.store.start();
+  await settle();
+  const t = old.store.create({ projectId: 'p1', title: 'Original task', by: 'agent' });
+  await settle();
+  slow.hold();
+  old.store.update(t.id, { state: 'doing' });
+  const flushing = old.store.flush();
+  await settle();
+  old.store.freeze();
+  // The new runner, on the same home, saves a task the old never heard of.
+  const fresh = make({ home });
+  fresh.store.create({ projectId: 'p1', title: 'New pending task', by: 'agent' });
+  slow.go();
+  await flushing;
+  await settle();
+  const again = make({ home });
+  assert.deepEqual(again.store.list({ projectId: 'p1' }).map((x) => x.title).sort(), ['New pending task', 'Original task']);
+});
+
+// A restart while the model fills a phone's task in (autoFill): the fill
+// starts again on the next start, rather than the row being dropped as
+// filled with nothing set.
+test('a phone task whose fill a restart cut short is filled in after it', async () => {
+  const cx = fakeConvex({ apiVersion: 153 });
+  const home = tmpDir();
+  const first = make({ home, workspace: true, source: () => cx.source });
+  const asked: string[] = [];
+  first.store.setAutoFill((t) => {
+    asked.push(t.id);
+    return new Promise<void>(() => {});
+  });
+  const at = new Date(first.clock.now() - 60_000).toISOString();
+  cx.rows.set('t_phone00001', { id: 't_phone00001', number: 1, projectId: 'unfiled', projectIds: [], tags: [], list: 'Backlog', type: 'task', title: 'Book the dentist', state: 'todo', threadIds: [], order: 1, by: 'you', rev: 1, createdAt: at, updatedAt: at, autoFill: ['due', 'priority'] } as ProjectTask);
+  first.store.start();
+  await settle();
+  assert.deepEqual(asked, ['t_phone00001']);
+  first.store.stop();
+  // Restarted with the model still on it: it's asked again, and the row
+  // still asks meanwhile.
+  const again = make({ home, workspace: true, source: () => cx.source });
+  let done!: () => void;
+  again.store.setAutoFill((t) => {
+    asked.push(t.id);
+    return new Promise<void>((r) => (done = r));
+  });
+  again.store.start();
+  await settle();
+  assert.deepEqual(asked, ['t_phone00001', 't_phone00001']);
+  assert.equal('autoFill' in cx.rows.get('t_phone00001')!, true);
+  again.store.update('t_phone00001', { priority: 'high', by: 'librarian' });
+  done();
+  await settle();
+  await again.store.flush();
+  await settle();
+  assert.equal(cx.rows.get('t_phone00001')!.priority, 'high');
+  assert.equal('autoFill' in cx.rows.get('t_phone00001')!, false);
+  again.store.stop();
+  // Finished: a later restart doesn't start it again.
+  cx.rows.set('t_phone00001', { ...cx.rows.get('t_phone00001')!, autoFill: ['due'] } as ProjectTask);
+  const third = make({ home, workspace: true, source: () => cx.source });
+  third.store.setAutoFill((t) => void asked.push(t.id));
+  third.store.start();
+  await settle();
+  assert.equal(asked.length, 2);
+  third.store.stop();
+});
+
+// A kept thread finishing one of the user's tasks during a handover: the
+// note is on the new runner, so the old one asks it before archiving.
+test('a draining runner keeps a thread whose task now waits for the user on the new runner', async () => {
+  const primary = make({ workspace: true });
+  const old = make({ workspace: true });
+  const theirs = primary.store.create({ projectId: 'p1', title: 'Mine to tick', by: 'you' });
+  old.store.freeze();
+  const methods = drainTaskMethods(primary.store);
+  const wire = <T>(v: unknown): T => JSON.parse(JSON.stringify(v)) as T;
+  const link = { call: async <T>(method: string, params: Record<string, unknown> = {}) => wire<T>(await methods[method](wire(params))) };
+  const tasks = taskRouter(old.store, () => link, { draining: () => true });
+  assert.equal(tasks.waitingWhy?.('th1'), undefined);
+  await tasks.update(theirs.id, { state: 'done', by: 'agent', addThread: 'th1' });
+  assert.equal(primary.store.get(theirs.id)?.state, 'todo', 'waits for the user');
+  assert.match(tasks.waitingWhy?.('th1') ?? '', /tick/);
+  assert.equal(old.store.waitingWhy('th1'), undefined, "the frozen copy never heard of it");
+});

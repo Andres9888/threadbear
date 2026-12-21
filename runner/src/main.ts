@@ -813,7 +813,7 @@ async function main(): Promise<void> {
     }),
     projects,
     taskNews: (threadId, text) => taskStore.workspace() ? taskStore.threadBrief(threadId, text) : undefined,
-    taskWaitWhy: (threadId) => taskStore.waitingWhy(threadId),
+    taskWaitWhy: (threadId) => taskControl.waitingWhy?.(threadId),
     forgetTaskRowsWith: (threadId, gone) => {
       try {
         taskStore.forgetClosingWith(threadId, gone);

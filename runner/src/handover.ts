@@ -1413,6 +1413,11 @@ export function projectRouter(
 // Convex and owns tasks.json), so once this runner is draining its tools
 // read and change them there (drain.tasks), like projectRouter.
 export function taskRouter(local: ProjectTaskStore, link: () => Link | undefined, opts: { draining: () => boolean; ownerSaid?: TaskControl['ownerSaid'] }): TaskControl {
+  // A kept thread's task change made on the new runner can leave a task of
+  // the user's waiting on its done card there, which this runner's frozen
+  // copy never hears of: asked of the new one after each change, and kept
+  // for the end of the turn's archive check (runner.ts taskWaitWhy).
+  const waitsThere = new Map<string, string | undefined>();
   const via = async <K extends DrainTaskOp>(op: K, args: Parameters<ProjectTaskStore[K]>): Promise<ReturnType<ProjectTaskStore[K]>> => {
     const here = () => (local[op] as (...a: unknown[]) => ReturnType<ProjectTaskStore[K]>).apply(local, args);
     const read = op === 'list' || op === 'find';
@@ -1442,7 +1447,19 @@ export function taskRouter(local: ProjectTaskStore, link: () => Link | undefined
     // No such task comes back as null.
     find: async (ref, projectId) => (await via('find', projectId === undefined ? [ref] : [ref, projectId])) ?? undefined,
     create: (p) => via('create', [p]),
-    update: (id, e) => via('update', [id, e]),
+    update: async (id, e) => {
+      const task = await via('update', [id, e]);
+      const threadId = e.addThread;
+      if (threadId && opts.draining() && link()) {
+        try {
+          waitsThere.set(threadId, (await via('waitingWhy', [threadId])) ?? undefined);
+        } catch {
+          // An older new runner: this copy's answer stands.
+        }
+      }
+      return task;
+    },
+    waitingWhy: (threadId) => (waitsThere.has(threadId) ? waitsThere.get(threadId) : local.waitingWhy(threadId)),
     ...(opts.ownerSaid ? { ownerSaid: opts.ownerSaid } : {}),
   };
 }

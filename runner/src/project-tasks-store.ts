@@ -275,7 +275,7 @@ export class ProjectTaskStore {
   constructor(deps: ProjectTaskDeps) {
     this.deps = deps;
     this.file = path.join(deps.home, 'tasks.json');
-    const saved = readJsonSync<{ ready?: [string, ReadyEntry][]; closing?: [string, TaskClosing][]; autoFilled?: [string, string[]][]; autoFillHeard?: [string, number | null][]; tasks?: ProjectTask[]; activity?: TaskActivity[]; pending?: [string, number | null][]; adopted?: boolean; uploaded?: string[]; deleting?: string[] }>(this.file);
+    const saved = readJsonSync<{ ready?: [string, ReadyEntry][]; closing?: [string, TaskClosing][]; autoFilled?: [string, string[]][]; autoFillHeard?: [string, number | null][]; autoFillRunning?: string[]; tasks?: ProjectTask[]; activity?: TaskActivity[]; pending?: [string, number | null][]; adopted?: boolean; uploaded?: string[]; deleting?: string[] }>(this.file);
     for (const t of saved?.tasks ?? []) if (t && typeof t.id === 'string') this.items.set(t.id, { ...withoutAutoFill(t), threadIds: t.threadIds ?? [] });
     for (const [id, rev] of saved?.autoFillHeard ?? []) if (this.items.has(id)) this.fillsHeard.set(id, typeof rev === 'number' ? rev : null);
     for (const [id, entry] of saved?.ready ?? []) if (this.items.has(id)) this.ready.set(id, entry);
@@ -294,6 +294,10 @@ export class ProjectTaskStore {
       if (this.items.has(id) && kept.length) this.autoFilled.set(id, kept);
     }
     for (const [id, base] of saved?.pending ?? []) if (this.items.has(id)) this.pending.set(id, base ?? undefined);
+    // A phone's fill a restart cut short: started again when its row next
+    // comes, as it still asks. One whose model change is in (pending) is
+    // done, and that change stops the row asking.
+    for (const id of saved?.autoFillRunning ?? []) if (typeof id === 'string' && this.items.has(id) && !this.pending.has(id)) this.fillsHeard.delete(id);
     for (const item of saved?.activity ?? []) this.queueActivity(item);
     this.adopted = saved?.adopted === true;
     for (const id of saved?.deleting ?? []) if (typeof id === 'string') this.deleting.add(id);
@@ -405,7 +409,11 @@ export class ProjectTaskStore {
   endAutoFilling(id: string): void {
     if (!this.autoFilling.delete(id) || !this.items.has(id)) return;
     if (this.queueAutoFillDrop(id)) this.changed([this.items.get(id)!.projectId]);
-    else this.publish([this.items.get(id)!.projectId]);
+    else {
+      // No longer running, so a restart doesn't start it again.
+      if (this.fillsHeard.has(id)) this.save();
+      this.publish([this.items.get(id)!.projectId]);
+    }
   }
 
   // Fields the small model filled on a task (task-autofill.ts), added to
@@ -1216,6 +1224,8 @@ export class ProjectTaskStore {
           runnerId: src.runnerId,
           tasks: sent.map(({task,baseRev,...extra}) => ({ task: forConvex(task, supportsMeta), ...(baseRev !== undefined ? {baseRev} : {}), ...extra })),
         })) as PutResult[];
+        // A runner handing over writes nothing more (freeze).
+        if (this.frozen) return;
         const projects = new Set<string>();
         for (const r of res ?? []) {
           // Deleted here while this was on its way: Convex's goes next.
@@ -1365,9 +1375,17 @@ export class ProjectTaskStore {
     }
   }
 
+  // A phone's fills the model is on now (autoFillRunning in tasks.json).
+  private runningPhoneFills(): string[] {
+    return [...this.autoFilling.keys()].filter((id) => this.fillsHeard.has(id) && this.items.has(id));
+  }
+
   private save(): void {
+    // Handed over: tasks.json is the new runner's, and a late answer here
+    // (a flush or delete out when it froze) mustn't write over its tasks.
+    if (this.frozen) return;
     try {
-      atomicWriteFileSync(this.file, JSON.stringify({ ...(this.ready.size ? { ready: [...this.ready] } : {}), ...(this.closing.size ? { closing: [...this.closing].filter(([id]) => this.items.has(id)) } : {}), ...(this.autoFilled.size ? { autoFilled: [...this.autoFilled].filter(([id]) => this.items.has(id)) } : {}), ...(this.fillsHeard.size ? { autoFillHeard: [...this.fillsHeard].filter(([id]) => this.items.has(id)) } : {}), adopted: this.adopted, ...(this.activityQueue.size ? {activity:[...this.activityQueue.values()].flat()} : {}), pending: [...this.pending].map(([id, base]) => [id, base ?? null]), ...(this.uploaded.size ? { uploaded: [...this.uploaded] } : {}), ...(this.deleting.size ? { deleting: [...this.deleting] } : {}), tasks: [...this.items.values()] }, null, 2));
+      atomicWriteFileSync(this.file, JSON.stringify({ ...(this.ready.size ? { ready: [...this.ready] } : {}), ...(this.closing.size ? { closing: [...this.closing].filter(([id]) => this.items.has(id)) } : {}), ...(this.autoFilled.size ? { autoFilled: [...this.autoFilled].filter(([id]) => this.items.has(id)) } : {}), ...(this.fillsHeard.size ? { autoFillHeard: [...this.fillsHeard].filter(([id]) => this.items.has(id)) } : {}), ...(this.runningPhoneFills().length ? { autoFillRunning: this.runningPhoneFills() } : {}), adopted: this.adopted, ...(this.activityQueue.size ? {activity:[...this.activityQueue.values()].flat()} : {}), pending: [...this.pending].map(([id, base]) => [id, base ?? null]), ...(this.uploaded.size ? { uploaded: [...this.uploaded] } : {}), ...(this.deleting.size ? { deleting: [...this.deleting] } : {}), tasks: [...this.items.values()] }, null, 2));
     } catch (e) {
       this.deps.log.error('tasks.json not saved', { error: String(e) });
     }
@@ -1619,6 +1637,9 @@ export type TaskControl = {
   find(ref: string, projectId?: string): Promise<ProjectTask | undefined>;
   create(p: NewTask): Promise<ProjectTask>;
   update(id: string, e: TaskEdit): Promise<ProjectTask>;
+  // What keeps a finished thread in the inbox over a task (waitingWhy). On
+  // a draining runner, the new runner's answer once a change went there.
+  waitingWhy?(threadId: string): string | undefined;
   // The words a scheduled message (its text, and when it was logged in ms)
   // carries that its schedule's check matched to the user's voice, only for
   // a schedule the user vouched for (owner-said.ts); `undefined` when that
@@ -1626,7 +1647,7 @@ export type TaskControl = {
   ownerSaid?(text: string, scheduleId: string, ts: number): string[] | undefined;
 };
 
-const DRAIN_TASK_OPS = ['list', 'find', 'create', 'update'] as const;
+const DRAIN_TASK_OPS = ['list', 'find', 'create', 'update', 'waitingWhy'] as const;
 export type DrainTaskOp = (typeof DRAIN_TASK_OPS)[number];
 
 // drain.tasks (docs/protocol/updates.md, "Handovers"): a kept thread's task
@@ -1671,6 +1692,11 @@ export function drainTaskMethods(store: ProjectTaskStore): Record<string, (p: Re
           // userAsked is the old runner's own check of the user's words
           // (threadbear-mcp.ts), which taskEdit doesn't read.
           return { result: store.update(id, {...taskEdit(arg(1)),by:'agent',...((arg(1) as { userAsked?: unknown }).userAsked === true ? { userAsked: true } : {})}) };
+        }
+        case 'waitingWhy': {
+          const threadId = str((p.args as unknown[])[0], 'threadId');
+          if (!threadId) throw bad('threadId is needed.');
+          return { result: store.waitingWhy(threadId) ?? null };
         }
       }
     },

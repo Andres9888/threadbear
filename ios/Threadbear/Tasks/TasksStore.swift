@@ -196,6 +196,7 @@ final class TasksStore {
             self.runnerId = runnerId
             serverTasks = nil
             pending = [:]
+            ownRevs = [:]
             recompute()
         }
         loadNote = nil
@@ -219,6 +220,10 @@ final class TasksStore {
     private struct PendingEdit {
         var id = UUID()
         var edits: [TaskEdit]
+        /// The rev of the copy it was made on: a sheet left open while
+        /// another device changed the task sends from it, and is refused
+        /// rather than writing over that change.
+        var baseRev: Int
         /// The rev the server answered with; shown until the list has it.
         var landedRev: Int?
     }
@@ -226,6 +231,9 @@ final class TasksStore {
     @ObservationIgnored private var pending: [String: [PendingEdit]] = [:]
     /// Each task's changes go one after another, each from the rev the last one made.
     @ObservationIgnored private var chains: [String: Task<Void, Never>] = [:]
+    /// The newest rev each task reached by a change from here, so a change
+    /// made before the last one landed still goes from it.
+    @ObservationIgnored private var ownRevs: [String: Int] = [:]
     /// Ticked off just now: kept in sight a moment, ticked, before going.
     private var lingering: Set<String> = []
 
@@ -233,7 +241,7 @@ final class TasksStore {
     func change(_ task: PhoneTask, _ edits: [TaskEdit], backend: (any Backend)?) {
         guard let backend, let runnerId, !edits.isEmpty else { return }
         guard canEdit || edits.allSatisfy(\.isTick) else { return }
-        let entry = PendingEdit(edits: edits)
+        let entry = PendingEdit(edits: edits, baseRev: task.rev)
         pending[task.id, default: []].append(entry)
         // A new status settles "Agent finished": gone now, not when the
         // runner's next heartbeat says so (put back if the change is).
@@ -284,8 +292,7 @@ final class TasksStore {
 
     private func send(_ entryId: UUID, taskId: String, runnerId: String, backend: any Backend, canEdit: Bool) async {
         guard let entry = pending[taskId]?.first(where: { $0.id == entryId }) else { return }
-        let server = serverTasks?.first { $0.id == taskId }
-        let rev = max(server?.rev ?? 0, pending[taskId]?.compactMap(\.landedRev).max() ?? 0)
+        let rev = max(entry.baseRev, ownRevs[taskId] ?? 0, pending[taskId]?.compactMap(\.landedRev).max() ?? 0)
         do {
             let answer: Int?
             if canEdit {
@@ -299,6 +306,7 @@ final class TasksStore {
                 return
             }
             if let i = pending[taskId]?.firstIndex(where: { $0.id == entryId }) { pending[taskId]?[i].landedRev = answer }
+            ownRevs[taskId] = max(ownRevs[taskId] ?? 0, answer)
             prune()
             recompute()
         } catch {

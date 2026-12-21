@@ -637,14 +637,20 @@ restart wait for busy threads. It hands over instead:
 - Project tasks belong to the primary too (it follows Convex and owns
   `tasks.json`). A kept thread's `list_tasks`, `update_tasks` and
   `read_project` go there with `drain.tasks { op, args }`: `op` is
-  `list`, `find`, `create` or `update`, with the arguments the tool built,
+  `list`, `find`, `create`, `update` or `waitingWhy`, with the arguments the tool built,
   the agent as the maker, and the answer is `{ result }` (`null` for no
   such task); the primary reads each argument as the tools would and
   records the agent as the maker. The draining runner's own copy refuses
   changes. Until the draining runner knows the primary's port, or when the
   primary is starting or older (`-32601`), reads use the draining runner's
   last copy; a change says to try again in a few seconds, or to make it
-  next turn. Threads can't call `drain.*` methods, Full access or not.
+  next turn. After an `update` naming the thread, the draining runner asks
+  `waitingWhy [threadId]` (the reason a task of the user's now waits on that
+  thread's done card, or `null`) and uses that answer when the turn ends,
+  so a scheduled run isn't archived over a task only the primary knows is
+  waiting. Once frozen, the draining runner's copy never writes
+  `tasks.json` again, even for an answer that comes late.
+  Threads can't call `drain.*` methods, Full access or not.
 - A `resume` for a kept thread is sent when the thread moves across,
   rather than when the new runner starts, and the 15-minute limit counts
   from then. One that moves across while the primary is still starting
