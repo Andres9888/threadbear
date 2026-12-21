@@ -61,9 +61,9 @@ import { ruleProposalHost } from './rule-cards.ts';
 import { Reinstaller } from './reinstall.ts';
 import { MacScreen } from './mac-screen.ts';
 import { Projects, drainProjectMethods, projectMethods } from './projects.ts';
-import { ProjectTaskStore, drainTaskMethods, taskMethods, type TasksSource } from './project-tasks-store.ts';
+import { ProjectTaskStore, answerParseView, drainTaskMethods, taskMethods, type ReadView, type TasksSource } from './project-tasks-store.ts';
 import { fillTask, tagExamples } from './task-autofill.ts';
-import { listViewLists, parseView } from './task-views.ts';
+import { parseView, viewContext } from './task-views.ts';
 import { LivePagesStore, livePageMethods, wireLivePages, type HostedPage } from './live-pages-store.ts';
 import { Librarian, librarianMethods } from './librarian.ts';
 import { connectorAnswer } from './shared-panel.ts';
@@ -677,6 +677,17 @@ async function main(): Promise<void> {
     source: () => tasksSource(),
     projectExists: (id) => Boolean(projects.find(id)),
   });
+  // A saved view's sentence, read by the model (task-views.ts): for the
+  // Mac's tasks.parseView and the website's parseView command alike. A
+  // project in a private folder, and its tasks' titles, stay out of it.
+  const readView: ReadView = (text, current) => {
+    const isPrivate = (projectId: string) => projects.find(projectId)?.folders.some((f) => models.isPrivateFolder(f)) === true;
+    return parseView({
+      generate: (p) => models.generate(p),
+      log,
+      context: () => viewContext(projects.list(), taskStore.list({ all: true }), isPrivate),
+    }, text, current);
+  };
   // The Live pages list (live-pages-store.ts): this Mac's record of the HTML
   // pages it has shown or opened, with their web copies once sync is made.
   let hostedPages: () => Promise<HostedPage[] | undefined> = () => Promise.resolve(undefined);
@@ -1394,6 +1405,8 @@ async function main(): Promise<void> {
       ...(box ? {} : { yearToken: (accountId: string, p: { code?: string; check?: boolean; cancel?: boolean }) => runner.yearToken(accountId, p) }),
       // The main Mac's Use a reset for a login here that it has no twin of.
       useReset: (accountId: string) => runner.useReset(accountId),
+      // The website's saved views read in words (API 159): tasks.parseView's own checks and model.
+      ...(box ? {} : { parseView: (p: Record<string, unknown>) => answerParseView(taskStore, readView, p) }),
       // The main Mac's Use this Mac's Claude logins (login-share.ts): its
       // logins sealed to this runner's secrets key, set up in accounts/.
       // A box's login is its cloud token, so not there.
@@ -2011,26 +2024,7 @@ async function main(): Promise<void> {
     ...restartMethods(restarter),
     ...scheduleMethods(scheduler),
     ...projectMethods(projects),
-    ...taskMethods(taskStore, {
-      // A saved view's sentence, read by the model (task-views.ts). A
-      // project in a private folder, and its tasks' titles, stay out of it.
-      parseView: (text, current) => {
-        const isPrivate = (projectId: string) => projects.find(projectId)?.folders.some((f) => models.isPrivateFolder(f)) === true;
-        return parseView({
-          generate: (p) => models.generate(p),
-          log,
-          context: () => {
-            const tasks = taskStore.list({ all: true });
-            return {
-              projects: projects.list().filter((p) => !isPrivate(p.id)).map((p) => ({ id: p.id, title: p.title })),
-              lists: listViewLists(tasks.map((t) => t.list)),
-              tags: [...new Set(tasks.flatMap((t) => t.tags ?? []))].slice(0, 60),
-              tagExamples: tagExamples(tasks, (t) => [t.projectId, ...(t.projectIds ?? [])].some(isPrivate)),
-            };
-          },
-        }, text, current);
-      },
-    }),
+    ...taskMethods(taskStore, { parseView: readView }),
     ...livePageMethods(livePages, livePagesOn),
     ...drainProjectMethods(projects),
     ...drainTaskMethods(taskStore),

@@ -1356,24 +1356,31 @@ function taskEdit(p: Record<string, unknown>): TaskEdit {
   };
 }
 
+export type ReadView = (text: string, current?: ParsedView) => Promise<ParseViewResult>;
+
+// tasks.parseView (docs/protocol/task-workspace.md, "Saved views (desktop)"),
+// for the Mac's request and the website's parseView command (sync.ts) alike:
+// the same checks, the same model. Changes nothing. read: the model's
+// reading (task-views.ts parseView); without one, it says there's no model.
+export async function answerParseView(store: ProjectTaskStore, read: ReadView | undefined, p: Record<string, unknown>): Promise<ParseViewResult> {
+  if (!store.workspace()) throw new RpcError(ErrorCode.methodNotFound, 'Unknown method tasks.parseView');
+  if (typeof p.text !== 'string' || !p.text.trim() || p.text.length > VIEW_TEXT_MAX) throw bad(`text must be 1 to ${VIEW_TEXT_MAX} characters.`);
+  // current: the open view to change. A bad one is refused, never guessed at.
+  const current = p.current == null ? undefined : readCurrentView(p.current);
+  if (typeof current === 'string') throw bad(current);
+  if (!read) return { unused: [], reason: 'No model is set up on this runner to read that.', ...(current ? { changed: true as const } : {}) };
+  return current ? read(p.text.trim(), current) : read(p.text.trim());
+}
+
 // autoFill: fills in a task's fields left on automatic (`autoFields`, or
 // the older `autoTitle` for its title alone) in the background
 // (task-autofill.ts); the reply doesn't wait for it. Without one, the
 // store's (setAutoFill). parseView: reads a saved view's sentence with the
 // model (task-views.ts), with the open view when it's being changed; without
 // one, tasks.parseView says there's no model.
-export function taskMethods(store: ProjectTaskStore, opts: { autoFill?: AutoFill; parseView?: (text: string, current?: ParsedView) => Promise<ParseViewResult> } = {}): Record<string, (p: Record<string, unknown>) => unknown> {
+export function taskMethods(store: ProjectTaskStore, opts: { autoFill?: AutoFill; parseView?: ReadView } = {}): Record<string, (p: Record<string, unknown>) => unknown> {
   return {
-    // docs/protocol/task-workspace.md, "Saved views (desktop)". Changes nothing.
-    'tasks.parseView': async (p) => {
-      if (!store.workspace()) throw new RpcError(ErrorCode.methodNotFound, 'Unknown method tasks.parseView');
-      if (typeof p.text !== 'string' || !p.text.trim() || p.text.length > VIEW_TEXT_MAX) throw bad(`text must be 1 to ${VIEW_TEXT_MAX} characters.`);
-      // current: the open view to change. A bad one is refused, never guessed at.
-      const current = p.current == null ? undefined : readCurrentView(p.current);
-      if (typeof current === 'string') throw bad(current);
-      if (!opts.parseView) return { unused: [], reason: 'No model is set up on this runner to read that.', ...(current ? { changed: true } : {}) };
-      return current ? opts.parseView(p.text.trim(), current) : opts.parseView(p.text.trim());
-    },
+    'tasks.parseView': (p) => answerParseView(store, opts.parseView, p),
     'tasks.list': (p) => {
       const projectId = str(p.projectId, 'projectId');
       return store.on() ? { on: true, ...(store.workspace()?{workspace:true}:{}), tasks: store.list({ projectId, all: p.all === true }).map(t => store.forDisplay(t)) } : { on: false, tasks: [] };

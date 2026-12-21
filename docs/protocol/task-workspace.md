@@ -426,8 +426,9 @@ Where they're kept: the Mac app's `desktop-settings.json` (`taskViews`, with
 `taskViewStarters`), and, when the runner is connected to a backend of API
 158 or later, the user's synced preferences, `userPrefs.taskViews`
 (docs/protocol/connection.md, `userPrefs.get`), the one list for every
-device. The phones and the website read that same field and never write
-it; only the Mac makes starters, and `taskViewStarters` stays on each Mac.
+device. The iPhone reads that same field and never writes it; the website
+also changes it (Saved views on the website, below). Only the Mac makes
+starters, and `taskViewStarters` stays on each Mac.
 With the field present (an empty list too), the iPhone's chips are All,
 then each view in the list's order, then Project, and the website's filter
 offers All tasks, each view, then the projects, in place of their own fixed
@@ -499,3 +500,47 @@ trimmed. The answer is checked as above; an empty filter is a view here.
 back as it was. Every reply to a request with `current` has `changed:
 true`, read or not; a reply without it is from a runner before this, and
 the app must not use its view.
+
+### Saved views on the website
+
+The website makes and changes views as the Mac does, and saves the whole
+list with `phone:setUserPrefs({ token, patch: { taskViews } })`, checked by
+the same limits; the Mac adopts a list saved there as one from any other
+device. Reading a sentence needs a runner's model, so from backend API 159
+the website asks one through Convex:
+
+- `phone:parseView({ token, runnerId, text, current? })` queues a
+  `parseView` command for that runner, for no thread, and returns its
+  `commandId`. `text` is 1 to 500 characters (not blank); `current`, the
+  view to change, is an object of at most 16 KB as JSON. Anything else is
+  refused with `badArgs`, an unknown runner (or a box) with `notFound`, and
+  a runner that hasn't said it reads views with `badArgs` ("That Mac's
+  Threadbear needs updating to read views in words."). It counts against
+  the phone's send limits as any command does.
+- The website watches `phone:command({ token, commandId })`. Done: `result`
+  is the runner's `tasks.parseView` reply as it is, `{ view?, unused,
+  reason?, changed? }`, read as the Mac reads it (a reply to a request with
+  `current` but without `changed: true` isn't used). Failed: `note` says why
+  in plain words, such as a `current` the runner's strict reading refused.
+  The website stops waiting after 60 seconds and says so; the runner then
+  never reads it, as it fails a `parseView` command over 2 minutes old
+  without asking the model.
+- The runner answers through the very function `tasks.parseView` uses
+  (runner/src/project-tasks-store.ts `answerParseView`), with the same checks,
+  the same strict `current` and the same privacy: a project in a private
+  folder, and its tasks' titles, are left out of what the model is told
+  (task-views.ts `viewContext`). With Tasks off it fails the command. It
+  runs these in a line of their own, so one waiting on the model holds up
+  no new thread from the phone.
+
+Which runner, and whether it can: a runner says it reads views with
+`parseView: true` on its heartbeat (only with `taskWorkspace`, never a box,
+and only to a backend of 159 or later), and `phone:runners` returns that
+`parseView` beside `taskWorkspace`. The website sends `parseView` to the
+runner whose tasks the Tasks page is showing (the one picked, else the
+one marked `main`, else the first with `taskWorkspace`): its projects,
+lists and tags are the ones the view's values name. It offers reading in
+words when that runner has `parseView: true` and is online (`lastSeenAt`
+within 3 minutes and not `draining`); without the flag, "Your Mac's
+Threadbear needs updating to read that"; offline, that the Mac needs to be
+online. Changes by hand need no runner.

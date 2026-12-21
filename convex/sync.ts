@@ -1949,6 +1949,8 @@ export const heartbeat = mutation({
       taskWorkspace: v.optional(v.boolean()),
       // API 148: the Tasks count for the phone and web (runner/src/task-badge.ts).
       taskBadge: v.optional(taskBadgeValidator),
+      // API 159: it answers the website's parseView commands.
+      parseView: v.optional(v.boolean()),
     }),
     // A box stopped by its save (runner/src/box-save.ts SaveHold): this
     // heartbeat makes no work, so it doesn't mark the box as holding any.
@@ -2029,13 +2031,18 @@ export const heartbeat = mutation({
     const { machineId, ...sent } = runner;
     runner = sent;
     if (caller.box) {
-      const { rpcUrl: _rpcUrl, taskWorkspace: _workspace, taskBadge: _badge, ...rest } = runner;
+      const { rpcUrl: _rpcUrl, taskWorkspace: _workspace, taskBadge: _badge, parseView: _parse, ...rest } = runner;
       runner = rest;
     }
     // The Tasks badge (API 148) only with Tasks on and a sane count: one
     // that isn't is dropped, never refused, so the heartbeat still lands.
     if (runner.taskBadge && (!runner.taskWorkspace || !Number.isInteger(runner.taskBadge.count) || runner.taskBadge.count < 1 || runner.taskBadge.count > 1_000_000)) {
       const { taskBadge: _dropped, ...rest } = runner;
+      runner = rest;
+    }
+    // Reading views in words (API 159) is a Tasks page's: only with Tasks on.
+    if (runner.parseView && !runner.taskWorkspace) {
+      const { parseView: _dropped, ...rest } = runner;
       runner = rest;
     }
     if (boxRow) {
@@ -4270,11 +4277,12 @@ export const finishCommand = mutation({
     // already done or failed (finished before, cancelled, expired) stays as
     // it ended, and null is all a runner ever got back.
     if (c.commandState.kind !== 'taken' && c.commandState.kind !== 'lapsed') return null;
-    // A call's answer, a slashCommands list (API 62) or a design review (API 86).
+    // A call's answer, a slashCommands list (API 62), a design review (API 86)
+    // or a saved view read in words (API 159).
     // And (API 77; effort from API 112) a login, model or effort change's:
     // what that runner applied, which may not be what was asked for.
     const settings = c.kind === 'update' && (c.args?.accountId !== undefined || c.args?.model !== undefined || c.args?.effort !== undefined);
-    let kept = ok && (c.kind === 'call' || c.kind === 'slashCommands' || c.kind === 'designReviews' || settings) && result !== undefined && utf8Bytes(result) <= RESULT_MAX_BYTES ? cleanResult(result) : undefined;
+    let kept = ok && (c.kind === 'call' || c.kind === 'slashCommands' || c.kind === 'designReviews' || c.kind === 'parseView' || settings) && result !== undefined && utf8Bytes(result) <= RESULT_MAX_BYTES ? cleanResult(result) : undefined;
     if (kept !== undefined && c.kind === 'designReviews') {
       try { if (!boundedReviewResult(JSON.parse(kept))) kept = undefined; }
       catch { kept = undefined; }

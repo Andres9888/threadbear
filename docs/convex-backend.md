@@ -310,7 +310,8 @@ Queries:
   from that seq on, for a client passing `noImages: true` to `phone:messages`.
 - `phone:command({ token, commandId })` → `{ state: "pending" | "taken" |
   "done" | "failed", note?, threadId?, result? }`. `result` (API 62) is a
-  `slashCommands` command's answer, the thread's list.
+  `slashCommands` command's answer, the thread's list; (API 159) a
+  `parseView` command's, the runner's `tasks.parseView` reply.
 - `phone:waiting({ token, threadId })` (API 57) → the thread's `send`
   commands not yet finished, oldest first: `{ commandId, state: "pending" |
   "taken", text, photos, videos?, createdAt }` (`videos`, API 114, only when
@@ -372,6 +373,12 @@ phone names must be one that has heartbeated (or `"any"`), else
   with its `threads.commands` list as the command's `result` (kept by
   `sync:finishCommand` as for a `call`); an older runner fails it as
   unknown.
+- `phone:parseView({ token, runnerId, text, current? })` (API 159) →
+  commandId: asks that runner's model to read a saved view's sentence for
+  the website's Tasks page, as a `parseView` command for no thread
+  (docs/protocol/task-workspace.md, "Saved views on the website"). Only for a
+  runner `phone:runners` marks `parseView: true`; another is refused with
+  `badArgs`.
 - `phone:designReviews({ token, threadId, reviewId? })`,
   `phone:respondReview({ token, threadId, reviewId, revision, draft })` →
   commandId, and `phone:reviewImages({ token, threadId, sources })` (API

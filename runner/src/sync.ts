@@ -227,7 +227,9 @@ const SPEND_LIMIT_API_VERSION = 139;
 // API 157: thread rows carry `council`, a running council's stage bar
 // (COUNCIL_BAR_API_VERSION).
 // API 158: userPrefs carries the Mac's saved task views (TASK_VIEWS_API_VERSION).
-export const BACKEND_API_VERSION = 158;
+// API 159: the website's `parseView` command, and the heartbeat's `parseView`
+// saying this runner answers it (PARSE_VIEW_API_VERSION).
+export const BACKEND_API_VERSION = 159;
 // From this one the backend takes the archive's text files (archive:textUploadUrl,
 // the /archive/upload route, archive:addText; archive-upload.ts). Older, nothing uploads.
 const ARCHIVE_TEXT_API_VERSION = 151;
@@ -477,6 +479,14 @@ export const USER_PREFS_API_VERSION = 118;
 // userPrefs.taskViews, the Mac's saved task views: an older backend's validator
 // refuses the whole patch with it in, so it goes only to this one or later.
 export const TASK_VIEWS_API_VERSION = 158;
+// The heartbeat's `parseView`: this runner reads the website's saved view
+// sentences (a `parseView` command). An older backend's validator refuses it.
+export const PARSE_VIEW_API_VERSION = 159;
+// A `parseView` command older than this isn't read: the website stopped
+// waiting for it after a minute, so a model call would be for nobody.
+export const PARSE_VIEW_STALE_MS = 2 * 60_000;
+// The queue parseView commands wait in, apart from the other threadless ones (no thread id looks like it).
+const PARSE_VIEW_LINE = ':parseView';
 export const MAX_STARRED_MODELS = 100;
 const MAX_STARRED_MODEL_LEN = 200;
 
@@ -992,6 +1002,9 @@ export type CommandHost = {
   pressButton?: (threadId: string, buttonId: string) => unknown;
   // The phone's slash command palette (API 62): threads.commands.
   threadCommands?: (threadId: string) => unknown;
+  // The website's saved view sentences (API 159): tasks.parseView's params
+  // and answer (project-tasks-store.ts answerParseView). Never on a box.
+  parseView?: (p: Record<string, unknown>) => Promise<unknown>;
   // The Mac's Move sheet (`moves.describe` and `moves.preview` calls).
   moveDescribe?: (threadId: string) => Promise<MoveInfo>;
   movePreview?: (p: { info: MoveInfo; cwd?: string; accountId?: string }) => Promise<MovePreview>;
@@ -5948,6 +5961,8 @@ export class ConvexSync {
       ...(this.deps.config.icon && (this.backendApiVersion ?? 0) >= RUNNER_ICON_API_VERSION ? { icon: this.deps.config.icon } : {}),
       ...(this.stats?.pressure && (this.backendApiVersion ?? 0) >= RUNNER_STATS_API_VERSION ? { pressure: this.stats.pressure } : {}),
       ...((this.backendApiVersion ?? 0) >= TASK_WORKSPACE_API_VERSION && this.deps.taskWorkspace?.() ? {taskWorkspace:true} : {}),
+      // The website offers saved views in words only to a runner that says so.
+      ...((this.backendApiVersion ?? 0) >= PARSE_VIEW_API_VERSION && this.deps.taskWorkspace?.() && this.deps.commands?.parseView ? { parseView: true } : {}),
       ...(() => {
         const badge = this.badgeNow();
         this.sentBadge = JSON.stringify(badge ?? null);
@@ -6486,8 +6501,10 @@ export class ConvexSync {
       // Its place in its thread's line is kept from here, before the take:
       // a slow answer to an earlier command's take let a later one for the
       // same thread go first (Codex's review). Other threads' don't wait.
+      // A view's sentence waits on the model, so it has a line of its own
+      // rather than holding up a new thread from the phone.
       runs.push(
-        this.inOrder(c.threadId ?? '', () =>
+        this.inOrder(c.threadId ?? (c.kind === 'parseView' ? PARSE_VIEW_LINE : ''), () =>
           this.takeAndRun(c).finally(() => this.intake.abandonInProgress(c.commandId)),
         ),
       );
@@ -7131,6 +7148,15 @@ export class ConvexSync {
         if (!host.threadCommands) throw new Error("This runner can't list a thread's commands for the phone.");
         const r = (await host.threadCommands(needThread())) as { commands?: unknown[] } | undefined;
         return { result: r?.commands ?? [] };
+      }
+      case 'parseView': {
+        // The website's saved view in words (API 159; docs/protocol/task-workspace.md,
+        // "Saved views on the website"): tasks.parseView's answer, as it is, for no thread.
+        if (!host.parseView) throw new Error("This runner can't read views for the website.");
+        if (!this.deps.taskWorkspace?.()) throw new Error("Tasks isn't on for this runner, so it can't read views.");
+        if (this.deps.clock.now() - c.createdAt > PARSE_VIEW_STALE_MS) throw new Error('That was asked a while ago, so it was not read. Try again.');
+        // A bad sentence or view fails it with tasks.parseView's own words.
+        return { result: await host.parseView({ text: a.text, current: a.current }) };
       }
       case 'save': {
         // A box's thread, saved out of the box before it sleeps or is

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { tmpDir } from '../helpers/tmp.ts';
-import { ProjectTaskStore, drainTaskMethods, taskMethods, type ProjectTask, type TasksSource } from '../../src/project-tasks-store.ts';
+import { ProjectTaskStore, answerParseView, drainTaskMethods, taskMethods, type ProjectTask, type TasksSource } from '../../src/project-tasks-store.ts';
 import { taskRouter } from '../../src/handover.ts';
 import { ErrorCode, RpcError } from '../../src/protocol.ts';
 import { taskLines } from '../../src/threadbear-mcp.ts';
@@ -12,7 +12,7 @@ import { nullLogger } from '../../src/log.ts';
 import type { Notification } from '../../src/runner.ts';
 import { fillTask, tagExamples, weekendDue } from '../../src/task-autofill.ts';
 import { taskBadge, dueDay } from '../../src/task-badge.ts';
-import { buildViewSystem, listViewLists, parseView, readCurrentView, readViewAnswer, type ViewParseDeps } from '../../src/task-views.ts';
+import { buildViewSystem, listViewLists, parseView, readCurrentView, readViewAnswer, viewContext, type ViewParseDeps } from '../../src/task-views.ts';
 
 // docs/protocol/projects.md, "Tasks".
 
@@ -1628,4 +1628,28 @@ test('tasks.parseView refuses empty or overlong text, says when there is no mode
   for (const off of [make({ workspace: false }).store, make({ on: false, workspace: true }).store]) {
     await assert.rejects(async () => taskMethods(off, { parseView: async () => ({ unused: [] }) })['tasks.parseView']({ text: 'high' }), (e: unknown) => e instanceof RpcError && e.code === ErrorCode.methodNotFound);
   }
+});
+
+// The Mac's tasks.parseView and the website's parseView command read the
+// same context: a project in a private folder, and its tasks' titles, never
+// reach the model.
+test("a view's sentence is read without private projects or their tasks' titles", async () => {
+  const row = (id: string, extra: Partial<ProjectTask>) => ({ id, number: 1, projectId: 'p1', projectIds: [], tags: [], list: 'Backlog', type: 'task', title: id, state: 'todo', threadIds: [], order: 1, by: 'you', rev: 1, createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z', ...extra }) as ProjectTask;
+  const tasks = [
+    row('t1', { title: 'Plant the bulbs', tags: ['garden'], list: 'errands' }),
+    row('t2', { projectId: 'secret', title: 'Draft the offer letter', tags: ['garden', 'hiring'] }),
+    row('t3', { projectId: 'p1', projectIds: ['secret'], title: 'Ask about the salary band', tags: ['hiring'] }),
+  ];
+  const projects = [{ id: 'p1', title: 'Home' }, { id: 'secret', title: 'Acme acquisition' }];
+  const ctx = viewContext(projects, tasks, (id) => id === 'secret');
+  assert.deepEqual(ctx, { projects: [{ id: 'p1', title: 'Home' }], lists: ['Backlog', 'Up next', 'Ideas', 'errands'], tags: ['garden', 'hiring'], tagExamples: { garden: ['Plant the bulbs'] } });
+
+  // Through answerParseView, as the command calls it, to the model's prompt.
+  const { store } = make({ workspace: true });
+  const prompts: string[] = [];
+  const read = (text: string) => parseView({ generate: async (p) => (prompts.push(`${p.system}\n${p.prompt}`), { ok: true as const, value: '{"name":"Garden","filter":{"all":[{"field":"tag","op":"is","values":["garden"]}]}}', model: 'opus' }), log: nullLogger, context: () => ctx }, text);
+  assert.deepEqual(await answerParseView(store, read, { text: ' garden things ' }), { view: { name: 'Garden', filter: { all: [{ field: 'tag', op: 'is', values: ['garden'] }] } }, unused: [] });
+  assert.match(prompts[0]!, /Home/);
+  assert.match(prompts[0]!, /Plant the bulbs/);
+  for (const hidden of ['secret', 'Acme', 'offer letter', 'salary band']) assert.doesNotMatch(prompts[0]!, new RegExp(hidden));
 });

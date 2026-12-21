@@ -9,9 +9,11 @@
 import type { Logger } from './log.ts';
 import type { GenerateParams, ModelFailure, ModelResult } from './models/index.ts';
 import { TASK_KINDS, TASK_PRIORITIES } from './project-task-limits.ts';
-import { tagLines } from './task-autofill.ts';
+import { tagExamples, tagLines } from './task-autofill.ts';
+import type { ProjectTask } from './project-tasks-store.ts';
+import { VIEW_TEXT_MAX } from './task-view-limits.ts';
 
-export const VIEW_TEXT_MAX = 500;
+export { VIEW_TEXT_MAX };
 const NAME_MAX = 40;
 const CLAUSES_MAX = 12;
 const GROUP_MAX = 6;
@@ -68,6 +70,19 @@ export type ViewParseDeps = {
   // tagExamples), private folders' left out.
   context(): ViewContext;
 };
+
+// What the model is told, from this runner's projects and tasks: a project
+// in a private folder (isPrivate), and its tasks' titles, left out. The
+// Mac's tasks.parseView and the website's parseView command (sync.ts) both
+// read through here.
+export function viewContext(projects: readonly { id: string; title: string }[], tasks: readonly ProjectTask[], isPrivate: (projectId: string) => boolean): ViewContext {
+  return {
+    projects: projects.filter((p) => !isPrivate(p.id)).map((p) => ({ id: p.id, title: p.title })),
+    lists: listViewLists(tasks.map((t) => t.list)),
+    tags: [...new Set(tasks.flatMap((t) => t.tags ?? []))].slice(0, 60),
+    tagExamples: tagExamples(tasks, (t) => [t.projectId, ...(t.projectIds ?? [])].some(isPrivate)),
+  };
+}
 
 const RULES = [
   'You turn what a person said into a saved view of their to-do list: a filter, and a name for it in a sidebar.',

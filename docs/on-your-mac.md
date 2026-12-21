@@ -1239,7 +1239,10 @@ same checks as waiting for a thread. The first match stops the remaining checks.
   Making a view on the Tasks page sends the sentence you said once, with
   your projects, tags, list names and a few task titles for each tag
   (`tasks.parseView`); the app then filters by itself, with no model,
-  including conditions joined by "or".
+  including conditions joined by "or". A sentence typed on the website's
+  Tasks page comes to the runner through Convex (a `parseView` command)
+  and is read the same way, private folders' projects and titles left out;
+  the answer goes back through Convex. One over 2 minutes old isn't read.
   It also asks for a few search words for each thread, and threads from
   before that get them in batches of 15 (title, first message and last
   reply), every 2 minutes until each has some, once.

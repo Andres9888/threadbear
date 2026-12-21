@@ -776,4 +776,13 @@
 //    a `name` (1 to 40 characters), at most 16 KB each and 256 KB in all,
 //    everything else in a view kept as it came. An older backend's validator
 //    refuses the field, so a runner sends it only to 158 or later.
-export const API_VERSION = 158;
+// 159: phone:parseView({ token, runnerId, text, current? }), the website's
+//    saved view in words: a `parseView` command for no thread, answered
+//    with the runner's tasks.parseView reply as phone:command's `result`
+//    ({ view?, unused, reason?, changed? }). text 1 to 500 characters,
+//    current an object of at most 16 KB as JSON. A heartbeat's
+//    `parseView: true` (with taskWorkspace only) says the runner answers
+//    it, and phone:runners passes it on; phone:parseView refuses a runner
+//    without it (badArgs), so nothing waits on a runner from before. A
+//    runner sends the flag only to 159 or later, whose validator takes it.
+export const API_VERSION = 159;
