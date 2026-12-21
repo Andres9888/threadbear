@@ -1015,6 +1015,29 @@ function addLivePageDemo(page) {
 // GitHub for the PR tab, made up: one open PR whose checks
 // have a failure, which Close turns closed a moment later, as gh would.
 const MOCK_PR_URL = 'https://github.com/acme/app/pull/72';
+// TB_MOCK_PR_AVATARS: GitHub's own pictures for them (fetched from GitHub),
+// for a screenshot; without it every one shows its letter, and no spec
+// reaches out to GitHub.
+function mockPrActivity() {
+  const at = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString();
+  const avatar = (path) => (process.env.TB_MOCK_PR_AVATARS ? { avatar: `https://avatars.githubusercontent.com/${path}?s=64&v=4` } : {});
+  const bot = (author, path) => ({ author, bot: true, ...avatar(path) });
+  const review = (minutes, files) => ({
+    kind: 'review', review: 'commented', ...bot('review-bot', 'in/15368'), at: at(minutes),
+    body: `**No issues found** across ${files} file${files === 1 ? '' : 's'}.\n\n<details>\n<summary>Prompt for agents</summary>\n\n\`\`\`\nCheck each finding is real before you fix it.\n\`\`\`\n\n</details>\n\n<sub>Reply to ask review-bot about it.</sub>`,
+  });
+  return [
+    { kind: 'comment', ...bot('deploy-bot', 'u/9919'), at: at(300), body: '<!-- deploy-bot -->\n### Preview is ready\n\n| Project | Status | Preview |\n|---|---|---|\n| app | Ready | [Open it](https://example.com/preview) |\n\n<sub>Updated for the latest commit.</sub>' },
+    review(280, 2),
+    review(260, 3),
+    review(240, 1),
+    review(220, 2),
+    { kind: 'comment', ...bot('ci-bot', 'in/15368'), at: at(200), body: '> [!IMPORTANT]\n> This PR changes a file other teams use, so one of them should look at it too.[^1]\n\n[^1]: The shared files are listed in `CODEOWNERS`.' },
+    { kind: 'review', review: 'commented', ...bot('review-bot', 'in/15368'), at: at(150), body: '**1 issue found** in `runner/src/swift-changes.ts`: a commit touching only `desktop/` now returns `ported` before it checks for Swift files. A very long line so the row has to cut it short with an ellipsis at its end.' },
+    { kind: 'comment', author: 'ianmacartney', bot: false, ...(process.env.TB_MOCK_PR_AVATARS ? { avatar: 'https://avatars.githubusercontent.com/u/583231?s=64&v=4' } : {}), at: at(60), body: 'Good catch from the bot:\n\n> a commit touching only `desktop/` now returns `ported`\n\nFixed in the last push.' },
+    { kind: 'comment', author: 'mikecann', at: at(30), body: 'Thanks, looking now.' },
+  ];
+}
 // Set once a TB_MOCK_PR_DRAFT draft is marked ready, so it stays open.
 let mockPrReadied = false;
 // The PRs whose auto-fix wand is on (`prWatch.set`).
@@ -1022,13 +1045,16 @@ const mockPrWatched = new Set();
 const mockPr = {
   url: MOCK_PR_URL, owner: 'acme', repo: 'app', number: 72, title: 'Fewer approvals when a fork brings in a release', author: 'ianmacartney',
   state: 'open', head: 'approvals-fixes', base: 'main', additions: 33, deletions: 11, changedFiles: 2,
-  body: 'Changes from a fork bringing in a release while switching to the new app.\n\n- A Swift commit that also changed `desktop/` now counts as ported.',
+  body: 'Changes from a fork bringing in a release while switching to the new app.\n\n- A Swift commit that also changed `desktop/` now counts as ported.\n\n<details>\n<summary>How I tested it</summary>\n\nBrought a release into a fork with two Swift commits waiting, and checked each was marked ported.\n\n</details>',
   createdAt: new Date(Date.now() - 3600_000).toISOString(), review: '', mergeable: 'yes', canMerge: true, mergeMethods: ['rebase', 'squash'],
   checks: [
     { name: 'Windows', state: 'failed', url: 'https://github.com/acme/app/actions/runs/1', seconds: 451 },
     { name: 'Quick check', state: 'passed', url: 'https://github.com/acme/app/actions/runs/2', seconds: 64 },
   ],
-  activity: [{ kind: 'comment', author: 'mikecann', body: 'Thanks, looking now.', at: new Date(Date.now() - 1800_000).toISOString() }],
+  // Made-up bots and people (the PR panel's Activity, pr_activity.rs): a
+  // deploy bot, a reviewer bot's run of four, a CI bot's alert, the
+  // reviewer again, then people.
+  activity: mockPrActivity(),
   files: [{ path: 'runner/src/swift-changes.ts', additions: 3, deletions: 1, hunks: [{ oldStart: 41, oldLines: 3, newStart: 41, newLines: 5, lines: ['   const touched = files.filter(isSwift)', "-  if (touched.length) return 'port'", "+  if (!touched.length) return 'none'", "+  if (files.some((f) => f.startsWith('desktop/'))) return 'ported'", "+  return 'port'"] }] }],
 };
 

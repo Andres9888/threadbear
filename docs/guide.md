@@ -1651,7 +1651,15 @@ closed.
 The panel has the PR's title, who opened it and when, its branch with lines
 added and removed, its status (approved, changes asked for, conflicts,
 merged, closed) and its checks, naming any that failed. Below that are the
-description, comments and reviews, and a box to comment on GitHub. Diff
+description, then Activity, and a box to comment on GitHub. Activity runs
+down a line in time order, each entry with its author's GitHub picture. A
+person's comment or review shows in full. A bot's is one line saying what
+it's about: click it for the rest. A bot's run of the same kind (four
+reviews in a row, say) is one row with how many, which opens to a line for
+each. Show bots in full, at the right of the heading, opens them all, and
+Fold bots shuts them again. As on GitHub, a `<details>` block shows only
+its summary until clicked, small print is small and an alert (`> [!NOTE]`)
+has a coloured bar. Diff
 shows every changed file, each folding open or shut, with the code coloured
 and the changed words marked (as are the diffs in a thread's edits and
 approval cards); Checks lists each

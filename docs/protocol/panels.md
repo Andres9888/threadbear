@@ -308,9 +308,13 @@ than in the browser. Un-moved PR panels follow their thread (closing on
 switch and returning with the thread); dragging one to another group or a
 window of its own keeps it open across threads. The runner reads it with
 the gh CLI (`runner/src/github-pr.ts`), signed in as whoever `gh auth` is
-on this Mac: `github.pr` runs `gh pr view`, `gh pr diff` and `gh repo view`
-with `-R owner/repo` from the temp folder, never inside a checkout, so no
-repo's git config or hooks run.
+on this Mac: `github.pr` runs `gh pr view` and `gh pr diff` with `-R
+owner/repo`, and one `gh api graphql` (owner, repo and number passed as
+variables) for the repo's merge settings and who wrote each comment and
+review (avatar, and whether it's a bot), all from the temp folder, never
+inside a checkout, so no repo's git config or hooks run. If that GraphQL
+read fails, the PR still shows, with no merge methods (so no Merge) and no
+`bot` or `avatar` on its activity.
 
 ```ts
 type PrView = {
@@ -324,13 +328,23 @@ type PrView = {
   canMerge: boolean;       // gh's account has write access and it's open
   mergeMethods: ('rebase' | 'squash' | 'merge')[];   // what the repo allows
   checks: { name: string; state: 'passed' | 'failed' | 'running' | 'pending' | 'skipped'; url?: string; seconds?: number }[];  // failed first
-  activity: { kind: 'comment' | 'review'; author, body, at: string; review?: 'approved' | 'changes' | 'commented' }[];  // oldest first
+  activity: { kind: 'comment' | 'review'; author, body, at: string; review?: 'approved' | 'changes' | 'commented';
+              bot?: boolean;     // written by a GitHub App or bot account
+              avatar?: string;   // the author's avatars.githubusercontent.com picture
+            }[];  // oldest first
   files: { path: string; from?: string; additions, deletions: number; hunks: Hunk[]; binary?: boolean }[];
   filesError?: string;     // the diff couldn't be read
   filesCut?: number;       // lines left out past 20,000
   filesLater?: boolean;    // asked for with files: false
 };
 ```
+
+`bot` and `avatar` are joined onto each entry by its author's login, so
+both are missing for a login the GraphQL read didn't see (its last and
+first 100 comments and reviews). An app reading an older runner, with
+neither, draws every entry as a person's, with a letter for the picture.
+The app fetches an `avatar` only where it fetches a PR's own pictures
+(`pr_pictures.rs`).
 
 A big PR's diff is the slowest read (two seconds for 600 KB), so the app
 asks `github.pr` with `files: false` and `github.prFiles` together, and
