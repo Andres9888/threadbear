@@ -1547,8 +1547,11 @@ stops offering Agent Archive's thread search.
        around it, a whole 64 KiB either side of every place tried, never
        on where the other cuts are; one that isn't clean moves back to
        the nearest clean place (cleanCut), or is dropped (its pieces made
-       one) if there's none near or it would reach the cut before it, and
-       only then is each piece scrubbed alone. So a value or a rule across a
+       one) if there's none near, it would land at the run's end, or it
+       would be less than 64 KiB after the cut before it (so no piece
+       with a cut either side is shorter than that, and none is judged
+       with both its neighbours at once), and only then is each piece
+       scrubbed alone. So a value or a rule across a
        cut is masked whole in one piece, whatever either piece alone
        would do to its end (a value cut off, a token cut short, a key
        with no end), as on main, and no mask is worked out from where a
@@ -1610,7 +1613,10 @@ stops offering Agent Archive's thread search.
        moved or two pieces made one. Pieces made one have no size cap:
        one over MAX_BLOCK_TEXT goes to Convex as the too-big note (its
        text kept here), and it takes a match with no clean place within
-       reach of the cut. A known value longer than about 32,000
+       reach of the cut. A kept event is inflated whole as it goes in
+       again (putKept), where main reads a blob a piece at a time: a
+       very big one takes its whole size in memory for a moment. A known
+       value longer than about 32,000
        characters can't be matched at all (KnownValues' one pattern). A value
        learned after its piece went in whose head a shape rule took
        (`DB_PASSWORD=Xk9#mQ2$vL7p(aB3` indexed before the value was known

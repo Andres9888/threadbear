@@ -7050,9 +7050,60 @@ test('S1b: a kept event of three pieces whose first cut has nowhere clean near i
 test('S1b: three kept pieces, a value across each cut, have each masked whole', () => {
   const V1 = 'Aa1Bb2Cc3Dd4Ee5Ff6';
   const V2 = 'Gg7Hh8Ii9Jj0Kk1Ll2';
-  const rows = keptAs([`${words(1000)} ${V1.slice(0, 13)}`, `${V1.slice(13)} mid ${SECRET} ${words(1000)} ${V2.slice(0, 5)}`, `${V2.slice(5)} end`], [V1, V2]);
+  // The middle piece a SEAM long at least, so neither cut is dropped.
+  const rows = keptAs([`${words(1000)} ${V1.slice(0, 13)}`, `${V1.slice(13)} mid ${SECRET} ${words(70_000)} ${V2.slice(0, 5)}`, `${V2.slice(5)} end`], [V1, V2]);
   assert.equal(rows.length, 3, 'each cut moved, none dropped');
-  assert.equal(joined(rows), `${words(1000)} [REDACTED] mid [REDACTED] ${words(1000)} [REDACTED] end`);
+  assert.equal(joined(rows), `${words(1000)} [REDACTED] mid [REDACTED] ${words(70_000)} [REDACTED] end`);
+});
+
+// A kept event's rows' vm, in order.
+const vmsOf = (x: ArchiveIndex) => rowsOf(x, A).filter((r) => r.seq === 2).map((r) => (x.db.prepare('SELECT vm FROM rows WHERE id = ?').get(r.id) as { vm: number | null }).vm);
+
+test('S1b follow-up: a middle piece shorter than SEAM is never one alone: a rule that needs text either side of it (a key body between two END lines) masks it as the whole text does', () => {
+  const A1 = '-----END PRIVATE KEY-----\n';
+  const B1 = 'Zx81PqLw0RtYb7NcVm2KdJh5GsFa9UeQ\n';
+  const rows = keptAs([A1, B1, A1], []);
+  noPart(rows, ['Zx81PqLw0RtYb7NcVm2KdJh5GsFa9UeQ']);
+  assert.equal(joined(rows), redactSecrets(A1 + B1 + A1).text);
+  assert.equal(rows.length, 2, 'the cut less than SEAM after the one before dropped');
+});
+
+test('S1b follow-up: a cut moved to the run\'s very end leaves no piece of nothing after it', () => {
+  const x = keptIn(['-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC', '\n'], [], 2, { vms: [4, 7] });
+  const rows = rowsOf(x, A).filter((r) => r.seq === 2);
+  assert.equal(rows.length, 1);
+  assert.equal(joined(rows), redactSecrets('-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n').text);
+  assert.deepEqual(vmsOf(x), [7]);
+});
+
+for (const pieces of [[''], ['', ''], ['', 'some words here']] as const) test(`S1b follow-up: kept pieces ${JSON.stringify(pieces)} (an empty one, or a first that is) keep their vm as they go in`, () => {
+  const x = keptIn([...pieces], [], pieces.length, { vms: pieces.map(() => 6) });
+  const rows = rowsOf(x, A).filter((r) => r.seq === 2);
+  assert.equal(joined(rows), pieces.join(''));
+  assert.equal(rows.length, 1, 'a first cut at the run\'s start dropped');
+  assert.deepEqual(vmsOf(x), [6]);
+});
+
+test('S1b follow-up: a run of one kept piece goes in as itself, scrubbed', () => {
+  const rows = keptAs([`lead ${CUT_V} tail`], [CUT_V]);
+  assert.deepEqual(rows.map((r) => r.raw), ['lead [REDACTED] tail']);
+});
+
+test('S1b follow-up: a cut cleanCut moves on by one (a key with no end takes the line end after it) is put there', () => {
+  const key = '-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC';
+  const rows = keptAs([`${words(1000)}\nkey:\n${key}`, `\nmore words ${words(70_000)}`], []);
+  assert.equal(rows.length, 2, 'moved, not dropped');
+  assert.ok(rows[0]!.raw.endsWith('key:\n[REDACTED PRIVATE KEY]'), rows[0]!.raw.slice(-40));
+  assert.ok(rows[1]!.raw.startsWith('more words'), rows[1]!.raw.slice(0, 20));
+  assert.equal(joined(rows), redactSecrets(`${words(1000)}\nkey:\n${key}\nmore words ${words(70_000)}`).text);
+});
+
+test('S1b follow-up: a moved cut gives the piece after it the vm of both it takes text from', () => {
+  const x = keptIn([`${words(1000)} ${CUT_V.slice(0, 13)}`, `${CUT_V.slice(13)} tail ${words(1000)}`], [CUT_V], 2, { vms: [50, 0] });
+  const rows = rowsOf(x, A).filter((r) => r.seq === 2);
+  assert.equal(rows.length, 2, 'moved, not dropped');
+  assert.ok(rows[1]!.raw.startsWith('[REDACTED] tail'));
+  assert.deepEqual(vmsOf(x), [50, 50]);
 });
 
 test("S1b: a known value with a token the shape rules mask inside it is masked whole, not only that token", () => {
@@ -7302,6 +7353,16 @@ function patchedSearch(home: string, ids: string[], known: KnownValues, patch: s
 function readDb<T>(home: string, f: (db: DatabaseSync) => T): T | undefined {
   const file = path.join(home, 'archive-search', 'index.db');
   if (!fs.existsSync(file)) return undefined;
+  // Not until the worker has made it a WAL database (its header says so):
+  // opened before, it holds the file and the worker's switch to WAL fails,
+  // its init with it (a second init, flaky under load).
+  const head = Buffer.alloc(20);
+  const fd = fs.openSync(file, 'r');
+  try {
+    if (fs.readSync(fd, head, 0, 20, 0) < 20 || head[18] !== 2) return undefined;
+  } finally {
+    fs.closeSync(fd);
+  }
   const db = new DatabaseSync(file, { readOnly: true });
   try {
     db.exec('PRAGMA busy_timeout = 5000');
@@ -7737,6 +7798,70 @@ test("S1b: a read that fails after a kept thread's row went in keeps the file's 
   assert.equal(stateOf(after, A)!.again, 1);
 });
 
+// A thread of 60 events kept by a rebuild, then read part way: the index, how far it got, and its file.
+function keptPartRead() {
+  const { index, threadsDir, dbFile } = setup([SECRET]);
+  const t = new Thread(threadsDir, A);
+  t.add(...Array.from({ length: 60 }, (_, i) => user(`event ${i} ${SECRET}`)));
+  index.catchUp(A);
+  const x = rebuiltKeeping(index, dbFile, threadsDir, [SECRET]);
+  ArchiveIndex.prototype.catchUp.call(x, A, [], 0);
+  const off = (x.db.prepare('SELECT offset FROM threads WHERE id = ?').get(A) as { offset: number }).offset;
+  const kept = (x.db.prepare('SELECT off FROM kept_file WHERE id = ?').get(A) as { off: number }).off;
+  assert.ok(off > 0 && off < kept, `${off} ${kept}`);
+  return { x, t, off };
+}
+
+for (const where of ['before where its read got', 'between where its read got and where the kept text ends', 'nowhere: it only grew'] as const) test(`S1b follow-up: a part read thread with text kept, its file rewritten ${where}: ${where.startsWith('nowhere') ? 'still takes what was kept' : 'takes nothing kept, and is redone once'}`, () => {
+  const { x, t, off } = keptPartRead();
+  const bytes = fs.readFileSync(t.file, 'utf8');
+  if (where.startsWith('before')) fs.writeFileSync(t.file, bytes.replace('event 0 ', 'EVENT 0 '));
+  else if (where.startsWith('between')) fs.writeFileSync(t.file, bytes.slice(0, off) + bytes.slice(off).replaceAll('event', 'EVENT'));
+  else t.add(user('one more'));
+  x.catchUp(A);
+  const rows = rowsOf(x, A);
+  if (where.startsWith('nowhere')) {
+    assert.equal(stateOf(x, A)!.again ?? 0, 0);
+    assert.equal(rows.length, 61);
+    assert.deepEqual(frozenOf(x, A), Array.from({ length: 61 }, (_, i) => (i < 60 ? 1 : 0)));
+  } else {
+    assert.equal(stateOf(x, A)!.again, 1, 'once');
+    assert.deepEqual(carriedFor(x, A), []);
+    assert.ok(rows.at(-1)!.raw.startsWith('EVENT') || rows[0]!.raw.startsWith('EVENT'), 'from the file');
+  }
+  assert.ok(rows.every((r) => !r.raw.includes(SECRET)));
+});
+
+test('S1b follow-up: once the last thread with text kept is read to its end, nothing more looks for kept text', () => {
+  const { index, threadsDir, dbFile } = setup([SECRET]);
+  new Thread(threadsDir, A).add(user(`k ${SECRET}`));
+  index.catchUp(A);
+  const x = rebuiltForgetting(index, dbFile, threadsDir);
+  const carrying = () => (x as unknown as { carrying: boolean }).carrying;
+  assert.ok(carrying());
+  x.catchUp(A);
+  assert.equal(carrying(), false);
+});
+
+test('S1b follow-up: a thread read to its end while another still has text kept, or a read that stops part way, leaves the index looking for kept text', () => {
+  const { index, threadsDir, dbFile } = setup([SECRET]);
+  new Thread(threadsDir, A).add(user(`k ${SECRET}`));
+  new Thread(threadsDir, B).add(...Array.from({ length: 20 }, (_, i) => user(`event ${i} ${SECRET}`)));
+  index.catchUp(A);
+  index.catchUp(B);
+  const x = rebuiltForgetting(index, dbFile, threadsDir);
+  const carrying = () => (x as unknown as { carrying: boolean }).carrying;
+  assert.ok(carrying());
+  x.catchUp(A);
+  assert.ok(carrying(), "B's still kept");
+  // B a line a call: stopped part way, not done.
+  const r = x.catchUp(B, [], 0);
+  assert.equal(r.done, false);
+  assert.ok(carrying(), 'B part read');
+  while (!x.catchUp(B).done);
+  assert.equal(carrying(), false);
+});
+
 test("S1b: built again a second time while part read, a thread's file check still covers all it has kept: the file rewritten past where it got takes nothing kept", () => {
   const { index, threadsDir, dbFile } = setup([SECRET]);
   const t = new Thread(threadsDir, A);
@@ -7810,6 +7935,31 @@ test('S1b: the hold for a value gone starts as a rebuilt index opens, not before
   while (!x.openMore(60_000));
   x.noteValues([SECRET]);
   assert.equal(x.holdLeft(), 3 * 60_000);
+});
+
+test('S1b follow-up: a rebuild begun again over pieces a carry before left carries the event afresh across many slices, none of the old left', () => {
+  const { index, threadsDir, dbFile, known } = setup([SECRET]);
+  blobIn(threadsDir, `${SECRET} ${Array.from({ length: 300_000 }, (_, i) => `w${i}`).join(' ')} ${SECRET} end`);
+  while (!index.catchUp(A).done);
+  const pieces = rowsOf(index, A).filter((r) => r.seq === 2).length;
+  assert.ok(pieces >= 2);
+  index.db.prepare("INSERT INTO kept_text(id, seq, piece, count, kind, tool, ts, vm, note, bad, text) VALUES (?, 2, 40, 41, 'result', NULL, 0, 0, 0, 0, NULL)").run(A);
+  index.db.prepare("UPDATE meta SET value = 'old' WHERE key = 'format'").run();
+  index.close();
+  const open = () => new ArchiveIndex({ dbFile, threadsDir, scrub: (t) => redactSecrets(known.mask(t)).text, maskSpans: (t, b, a) => known.maskSpans(t, b, a), sliced: true });
+  let x = open();
+  let starts = 0;
+  for (; !x.openMore(0) && starts < 50; starts++) {
+    x.close();
+    x = open();
+  }
+  assert.ok(starts > pieces, 'a piece a slice');
+  assert.deepEqual((x.db.prepare('SELECT piece FROM kept_text WHERE seq = 2 ORDER BY piece').all() as { piece: number }[]).map((r) => r.piece), Array.from({ length: pieces }, (_, i) => i));
+  x.noteValues([SECRET]);
+  while (!x.catchUp(A).done);
+  const rows = rowsOf(x, A).filter((r) => r.seq === 2);
+  assert.ok(rows.every((r) => !kindOf(x, r.id).startsWith('withheld')));
+  x.close();
 });
 
 test('S1b: an event of many pieces is carried a piece at a time when its time runs out, going on where it got at the next start, kept as it would be all at once', () => {

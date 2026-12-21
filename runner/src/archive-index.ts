@@ -1284,6 +1284,8 @@ export class ArchiveIndex {
       } finally {
         this.through = -1;
       }
+      // Its read ended taking the last kept (committed: one rolled back keeps it): no event or read looks any more.
+      if (done && this.carrying) this.carrying = this.anyKept();
       return { done, events };
     } finally {
       fs.closeSync(fd);
@@ -2539,9 +2541,15 @@ function markOf(fd: number, at: number): string {
 
 // A run of kept text pieces (putKept) cut again where it's clean: each cut
 // judged on the run's own text around it, a whole SEAM either side of every
-// place tried (a window of 2 SEAM before it), never on where the other cuts
-// are; one with no clean place near, or that would reach the cut before
-// it, dropped. Only the text around each cut is joined, never the run.
+// place tried (a window of 2 SEAM before it and SEAM and one after, as
+// cleanCut may step one past it), never on where the other cuts are; one
+// with no clean place near, at the run's end, or less than SEAM after the
+// cut before it, dropped. So no piece with a cut either side is shorter
+// than SEAM, and none's text is judged with its neighbours either side at
+// once (a rule that needs text on both sides of a short piece would pass
+// both its cuts and leave it raw alone); the first, with only the run's
+// start before it, and the last may be short. Only the text around each
+// cut is joined, never the run.
 type RunPiece = { text: string; note: boolean; vm: number | null };
 function recut(run: RunPiece[], scrub: (text: string) => string): RunPiece[] {
   const starts: number[] = [];
@@ -2562,18 +2570,22 @@ function recut(run: RunPiece[], scrub: (text: string) => string): RunPiece[] {
   for (let k = 1; k < run.length; k++) {
     const want = starts[k]!;
     const lo = Math.max(0, want - 2 * SEAM);
-    const w = slice(lo, want + SEAM);
+    const w = slice(lo, want + SEAM + 1);
     const c = cleanAt(w, want - lo, scrub) ? want - lo : cleanCut(w, want - lo, scrub);
-    if (c >= 0 && lo + c > bounds.at(-1)!) bounds.push(lo + c);
+    const prev = bounds.at(-1)!;
+    if (c >= 0 && lo + c < n && lo + c >= (bounds.length > 1 ? prev + SEAM : prev + 1)) bounds.push(lo + c);
   }
   bounds.push(n);
   const pieces: RunPiece[] = [];
-  for (let t = 0; t + 1 < bounds.length; t++) {
+  const last = bounds.length - 2;
+  for (let t = 0; t <= last; t++) {
     const [a, b] = [bounds[t]!, bounds[t + 1]!];
     let vm: number | null | undefined;
     run.forEach((p, k) => {
       const s = starts[k]!;
-      if (s < b && (s + p.text.length > a || (!p.text && s >= a))) vm = vm === undefined ? p.vm : bothVm(vm, p.vm);
+      // Text in it, or none where it starts (at the run's end, the last).
+      const takes = p.text ? s < b && s + p.text.length > a : s >= a && (s < b || t === last);
+      if (takes) vm = vm === undefined ? p.vm : bothVm(vm, p.vm);
     });
     pieces.push({ text: slice(a, b), note: false, vm: vm ?? null });
   }
