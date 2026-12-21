@@ -2720,7 +2720,10 @@ for what happened in a sentence, the model or login before and after, and
 when what ran out is back. **Move to…** in it opens the model picker, to put
 the thread on another login, pool or model, and on the Mac and the website
 **Open Usage** shows each login's room. The agent's own message saying it ran
-out (Antigravity's "Third-party quota reached…") isn't shown as its reply. When
+out (Antigravity's "Third-party quota reached…") isn't shown as its reply, nor
+in the error. A thread with Carry on by itself set to No (pinned, or in a pool
+with no login left) gets the same note when it stops, saying when it's back ("Out of Claude · back Thu 2:36
+pm"), with Move to… to carry on somewhere else now. When
 no eligible login has room, the thread waits for a limit to reset. If
 you picked a specific model, it moves to another login that offers it.
 When none has room for that model, it falls back to the next model with

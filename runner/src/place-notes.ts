@@ -73,6 +73,27 @@ export function outOfNote(n: OutOfNote, timeZone: string): string {
   return lines.join('\n');
 }
 
+// A pinned thread that ran out and won't carry on by itself: no move, so
+// the pill says when it's back ("Out of Claude: back Thu 2:36 pm.") and the
+// facts name only where it is ("Model: Claude Opus 5.5.").
+export type StoppedOutOfNote = {
+  what: string;
+  said: string;
+  on: { login: boolean; name: string };
+  // `short`: the pill's time ("Thu 2:36 pm", usage.ts resetTime).
+  back?: { label: string; at: number; short: string };
+};
+
+export function stoppedOutOfNote(n: StoppedOutOfNote, timeZone: string): string {
+  const lines = [
+    `Out of ${n.what}: ${n.back ? `back ${n.back.short}` : 'stopped'}.`,
+    n.said,
+    `${n.on.login ? 'Login' : 'Model'}: ${n.on.name}.`,
+  ];
+  if (n.back) lines.push(`${n.back.label} back: ${shortWhen(n.back.at, timeZone)}.`);
+  return lines.join('\n');
+}
+
 type Who = 'mike' | 'agent' | 'threadbear';
 
 function byWho(who: Who): string {

@@ -2435,6 +2435,14 @@ test('Antigravity: end_turn without recovery after quota exhaustion still report
   assert.equal(result?.errorKind, 'usageLimit');
 });
 
+test('Antigravity: its Third-party quota as the prompt error is in our words too, a spelled-out reset kept', { timeout: 5000 }, async () => {
+  const r = agy({ mode: 'full' });
+  await turn(r, r.start(), 'third_party_quota_rpc');
+  const result = results(r.outputs)[0];
+  assert.equal(result?.errorKind, 'usageLimit');
+  assert.equal(result?.error, 'opencode-main is out of its Claude and GPT quota on Antigravity, so Antigravity stopped before doing anything (it resets in 2 days, 17 hours).');
+});
+
 test('Antigravity: zero-tool Usage Limit Reached assistant reply fails with usageLimit, while prose and tool turns stay completed', { timeout: 5000 }, async () => {
   const r1 = agy({ mode: 'full' });
   await turn(r1, r1.start(), 'usage_limit_reply');
@@ -2474,13 +2482,14 @@ test('Antigravity: its Third-party quota banner after tool work fails the turn w
   const res1 = results(r1.outputs)[0];
   assert.equal(res1?.outcome, 'failed');
   assert.equal(res1?.errorKind, 'usageLimit');
-  assert.equal(res1?.error, 'opencode-main is out of its Claude and GPT quota on Antigravity, so Antigravity stopped partway through (Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 77h19m34s).');
+  // Its own words, with the reset the pool reads, never Google's banner.
+  assert.equal(res1?.error, 'opencode-main is out of its Claude and GPT quota on Antigravity, so Antigravity stopped partway through (it resets in 77h19m34s).');
 
   const r2 = agy({ mode: 'full' });
   await turn(r2, r2.start(), 'third_party_quota_reply');
   const res2 = results(r2.outputs)[0];
   assert.equal(res2?.errorKind, 'usageLimit');
-  assert.match(res2?.error ?? '', /stopped before doing anything \(Third-party quota reached\..*Resets in 77h19m34s\)/);
+  assert.equal(res2?.error, 'opencode-main is out of its Claude and GPT quota on Antigravity, so Antigravity stopped before doing anything (it resets in 77h19m34s).');
 
   // Separate messages with no newline between them, on a session offered
   // end_turn: no nudge to call it (which would only meet the same refusal).
@@ -2488,7 +2497,8 @@ test('Antigravity: its Third-party quota banner after tool work fails the turn w
   await turn(r4, r4.start(), 'third_party_quota_bare');
   const res4 = results(r4.outputs)[0];
   assert.equal(res4?.errorKind, 'usageLimit');
-  assert.match(res4?.error ?? '', /partway through \(Third-party quota reached\..*Resets in 77h19m34s\)/);
+  assert.match(res4?.error ?? '', /partway through \(it resets in 77h19m34s\)\.$/);
+  assert.doesNotMatch(res4?.error ?? '', /third-party/i);
   assert.equal(r4.log().filter((l) => 'prompt' in l).length, 1, 'no end_turn nudge');
   assert.ok(!r4.outputs.some((o) => o.kind === 'endTurnNudge'));
 

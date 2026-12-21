@@ -36,6 +36,21 @@ Feature: Reading a thread
     And I click "Opus 5.5" in the model picker
     Then the thread is now on "Opus 5.5"
 
+  @transcript.note
+  Scenario: A pinned thread stopped at its quota gets the same amber note, with Move to…
+    Given "Draft the podcast notes" stopped at its Claude quota, not carrying on by itself
+    When I open the thread "Draft the podcast notes"
+    Then the note starting "Out of Claude" shows the pill "Out of Claude back Thu 2:36 pm"
+    And the note starting "Out of Claude" is a warning
+    And the transcript shows no error
+    And the transcript doesn't show "Third-party quota"
+    When I open the note starting "Out of Claude"
+    Then the note starting "Out of Claude" is open and lists "Model"
+    And the note starting "Out of Claude" is open and lists "Claude back"
+    When I click the note's Move to…
+    And I click "Opus 5.5" in the model picker
+    Then the thread is now on "Opus 5.5"
+
   @transcript.workedfor
   Scenario: What the agent did is folded into one line
     When I open the thread "Make uploads resume after a crash"

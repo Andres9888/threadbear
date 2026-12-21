@@ -1147,7 +1147,25 @@ thread to another login when the one it's on runs out of room.
   Dec, 2:36 pm." when the reset is known. Apps read it back by those words
   (note_view.rs `out_of`, note-card.ts `outOf`): a cpu for a model change, a
   key for a login's, both amber, with Move to… (the model picker) and, where
-  there's a Usage page, Open Usage.
+  there's a Usage page, Open Usage. A move before a turn, for a limit an
+  earlier turn hit (a message was queued as it did), writes the same note
+  while the runner still holds that login out for the thread's own model
+  (not for a signed-out or lapsed login), and the apps hide the error of
+  the turn just before it (only that one). A note only counts as this one
+  with its "Model:" or "Login:" line. A pinned thread with
+  Carry on by itself off (or a pool thread with it off and no login left)
+  doesn't move or wait, but stops with the same
+  note (place-notes.ts `stoppedOutOfNote`): "Out of Claude: back Thu 2:36
+  pm." ("stopped" when no reset is known), the sentence ending "It won't
+  carry on by itself: send a message once it's back, or move it." (with
+  no reset known, "move it, or send a message to try again."), only
+  where it is ("Model: Claude Opus 5.5." or "Login: claude-1."), and the
+  "back" line. Antigravity's quota error is the adapter's own words with
+  the window and reset in them ("antigravity-main is out of its weekly
+  Claude and GPT quota on Antigravity, so Antigravity stopped partway
+  through (it resets in 77h19m34s)."), never Google's banner, however
+  the agent sent it (a reply, a tool's error, the prompt's error or its
+  exit).
 - **Claude to Claude.** A move between two Claude logins copies the
   session's transcript from the old login's `projects/` folder to the new
   one's and resumes it there, so nothing is lost (a real e2e checks the

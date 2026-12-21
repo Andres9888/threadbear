@@ -3385,6 +3385,21 @@ async function dispatch(client, method, p) {
           login: true,
         });
       }
+      // A pinned thread with Carry on by itself off, stopped at the quota:
+      // the failed turn (its error in the adapter's own words), then the
+      // amber note saying when it's back.
+      if (p.ranOutStopped) {
+        persist(threadId, { type: 'user.message', text: 'Write the intro', images: [] }, 'turn_stopped');
+        persist(threadId, { type: 'usage.banner', itemId: 'banner-2', text: '⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 77h19m34s.' }, 'turn_stopped');
+        const stoppedWhy = 'antigravity-main is out of its Claude and GPT quota on Antigravity, so Antigravity stopped partway through (it resets in 77h19m34s).';
+        persist(threadId, { type: 'error', message: stoppedWhy }, 'turn_stopped');
+        persist(threadId, { type: 'turn.completed', turnId: 'turn_stopped', outcome: 'failed', durationMs: 900, error: stoppedWhy, errorKind: 'usageLimit' }, 'turn_stopped');
+        persist(threadId, {
+          type: 'system.note',
+          text: "Out of Claude: back Thu 2:36 pm.\nYour Google login ran out of its Claude allowance (Google keeps it separate from Gemini's). It won't carry on by itself: send a message once it's back, or move it.\nModel: Claude Opus 5.5.\nClaude back: Thu 24 Dec, 2:36 pm.",
+          login: true,
+        });
+      }
       broadcastSummary(threadId);
       return { thread: summary };
     }

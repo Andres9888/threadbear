@@ -160,6 +160,25 @@ test("a usage limit shows as one Out-of note everywhere, never the provider's ba
   assert.doesNotMatch(JSON.stringify(page.messages), /Third-party quota/);
 });
 
+// A pinned thread that won't carry on by itself stops with the same amber
+// note, which reaches the phone and the website as the Mac reads it: before,
+// they had only the provider's banner, as the reply.
+test("a pinned thread stopped at its limit shows the Out-of note everywhere", async () => {
+  const { views, refused, backend: b, threadId } = await threeWays((p) => {
+    p.say('Working on it.');
+    p.ranOutStopped();
+    p.endTurn({ needs: 'nothing' });
+  });
+  assert.deepEqual(refused, []);
+  for (const v of Object.values(views)) assert.doesNotMatch(JSON.stringify(v.messages), /Third-party quota/);
+  const card = noteCard(views.here.notes.find((n) => n.startsWith('Out of'))!)!;
+  assert.equal(card.headline, 'Out of room');
+  assert.equal(card.warning, true);
+  assert.match(card.full ?? '', /It won't carry on by itself/);
+  const page = (await backendCall(b.ctx, load('phone').messages!, { token: 'phone-token', threadId, notes: true })) as { messages: { role: string; noteCard?: { headline: string } }[] };
+  assert.ok(page.messages.some((m) => m.role === 'note' && m.noteCard?.headline === 'Out of room'));
+});
+
 // A running council's stage bar (API 157): not only the same on every
 // route, but there at all on each.
 test("a running council's stage bar reaches another Mac, the phones and the website", async () => {

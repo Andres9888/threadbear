@@ -2373,12 +2373,41 @@ impl TranscriptModel {
         ) {
             return false;
         }
-        // The notes between this turn and the next one.
+        // The notes between this turn and the next one; and a usage limit's
+        // amber note at the start of the next (a message queued as the limit
+        // hit, whose turn moved the thread first), past the messages before
+        // it. Only the very next turn: a later one's note is about a later
+        // limit.
+        let mut next_turn: Option<&String> = None;
         self.items[k + 1..]
             .iter()
             .filter(|later| later.turn_id != item.turn_id)
-            .take_while(|later| later.turn_id.is_none())
-            .any(|later| later.content.is_login_note())
+            .take_while(|later| match &later.turn_id {
+                None => true,
+                Some(turn) => {
+                    matches!(later.content, RowContent::User(_) | RowContent::Note(_))
+                        && *next_turn.get_or_insert(turn) == turn
+                }
+            })
+            .any(|later| match &later.content {
+                RowContent::Note(text) if later.turn_id.is_some() => {
+                    super::row::is_out_of_text(text)
+                }
+                content => content.is_login_note(),
+            })
+    }
+
+    /// The last item of the turn before an amber "Out of" note's turn (the
+    /// one whose usage-limit error the note hides), past turnless notes.
+    fn turn_before_out_of_note(&self, k: usize) -> Option<usize> {
+        let item = self.items.get(k)?;
+        let turn = item.turn_id.as_ref()?;
+        if !matches!(&item.content, RowContent::Note(text) if super::row::is_out_of_text(text)) {
+            return None;
+        }
+        self.items[..k]
+            .iter()
+            .rposition(|i| i.turn_id.as_ref().is_some_and(|t| t != turn))
     }
 
     /// What a finished turn doesn't draw at all, in its line of work or out
@@ -3010,6 +3039,17 @@ impl TranscriptModel {
                 && self.items[added].turn_id != self.items[added - 1].turn_id
             {
                 start = start.min(self.block_start(added));
+            }
+            // A usage limit's amber note at the start of a turn takes the
+            // place of the turn before's error (limit_was_handled), even
+            // when its message came in an earlier batch.
+            for k in added..self.items.len() {
+                if start == 0 {
+                    break;
+                }
+                if let Some(before) = self.turn_before_out_of_note(k) {
+                    start = start.min(self.block_start(before));
+                }
             }
         }
         // Another turn open: a waiting card with no tool floats to the end,

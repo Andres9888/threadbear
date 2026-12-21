@@ -15,6 +15,17 @@ Given("the pool moved {string} on when its Claude ran out", async function (this
   await this.until(`"${title}" in the sidebar`, (d) => this.thread(d, title));
 });
 
+Given("{string} stopped at its Claude quota, not carrying on by itself", async function (this: ThreadbearWorld, title: string) {
+  const id = 'thread_ran_out_stopped';
+  await this.app.do({ cmd: 'mock', method: 'thread', params: { id, title, ranOutStopped: true } });
+  await this.until(`"${title}" in the sidebar`, (d) => this.thread(d, title));
+});
+
+Then("the transcript shows no error", async function (this: ThreadbearWorld) {
+  const d = await this.app.dump();
+  assert.ok(!d.transcript.rows.some((r) => r.kind === 'error'), d.transcript.rows.map((r) => `${r.kind}: ${r.text}`).join('\n'));
+});
+
 Then('the note starting {string} is a warning', async function (this: ThreadbearWorld, start: string) {
   await this.until(`the note "${start}" as a warning`, (d) => d.transcript.rows.find((r) => r.kind === 'note' && r.text.startsWith(start))?.note?.warning === true);
 });

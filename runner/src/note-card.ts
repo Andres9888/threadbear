@@ -248,28 +248,35 @@ function inbox(t: string): View | undefined {
   return undefined;
 }
 
-// A usage limit's switch (place-notes.ts outOfNote): "Out of Claude: now on
-// Gemini Neon.", the sentence, "Model: A → B." (or "Login: …") and
-// "Claude back: <when>.", each on a line of its own.
+// A usage limit's note (place-notes.ts outOfNote, stoppedOutOfNote): "Out
+// of Claude: now on Gemini Neon." (or a pinned thread's "back Thu 2:36
+// pm"), the sentence, "Model: A → B." (or "Login: …", or just where it is,
+// "Model: A.") and "Claude back: <when>.", each on a line of its own.
 function outOf(t: string): View | undefined {
   if (!t.startsWith('Out of ')) return undefined;
   const [head, ...rest] = t.split('\n').map((l) => l.trim()).filter(Boolean);
-  const pill = splitOnce(noDots(head!), ': now on ');
+  const pill = splitOnce(noDots(head!), ': ');
   if (!pill) return undefined;
   let login = false;
+  let changed = false;
   const facts: Fact[] = [];
   const said: string[] = [];
   for (const line of rest) {
     const change = /^(Model|Login): /.exec(line);
     const arrow = change && splitOnce(line.slice(change[0].length), ' → ');
     const back = splitOnce(line, ' back: ');
-    if (arrow) {
+    if (change) {
+      changed = true;
       login = change[1] === 'Login';
-      facts.push(fact('From', arrow[0]), fact('To', arrow[1]));
+      if (arrow) facts.push(fact('From', arrow[0]), fact('To', arrow[1]));
+      else facts.push(fact(change[1]!, line.slice(change[0].length)));
     } else if (back && chars(back[0]) <= HEADLINE_CHARS) facts.push(fact(`${back[0]} back`, back[1]));
     else said.push(line);
   }
-  const v = view(login ? 'login' : 'model', true, pill[0], `now on ${pill[1]}`, facts);
+  // Only the runner's: it always names the model or login ("Out of disk
+  // space: ..." from anything else isn't a usage limit).
+  if (!changed) return undefined;
+  const v = view(login ? 'login' : 'model', true, pill[0], pill[1], facts);
   return { ...v, full: said.join('\n') };
 }
 

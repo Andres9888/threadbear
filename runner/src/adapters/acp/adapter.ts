@@ -922,9 +922,7 @@ export class AcpSession implements AgentSession {
           return;
         }
         if (outOfUsage({ message: err.message })) {
-          const name = providerName(this.deps.agent.provider);
-          const msg = `${this.opts.account.id} is out of ${name} usage, so ${name} stopped before doing anything (${err.message.replace(/[.\s]+$/, '')}).`;
-          this.exited(new SessionUsageLimitError(msg, { cause: err }));
+          this.exited(new SessionUsageLimitError(this.limitError(err.message, true), { cause: err }));
           return;
         }
         if (fail && this.watch.state.kind === 'diagnosing') {
@@ -3386,8 +3384,24 @@ export class AcpSession implements AgentSession {
     // runner waits and carries on, as for Claude and Codex (onNetworkLost).
     if (httpStatus === undefined && ACP_NETWORK_TEXT.test(detail)) return { error: detail, errorKind: 'network' };
     if (!outOfUsage({ message: detail, httpStatus })) return { error: detail };
-    const name = providerName(this.deps.agent.provider);
-    return { error: `${this.opts.account.id} is out of ${name} usage, so ${name} stopped before doing anything (${detail.replace(/[.\s]+$/, '')}).`, errorKind: 'usageLimit' };
+    return { error: this.limitError(detail, true), errorKind: 'usageLimit' };
+  }
+
+  // The error for a turn its login's limit stopped. Antigravity's Claude
+  // and GPT models have a quota of their own, and for that it's in our
+  // words, never Google's banner ("Third-party quota reached..."), which
+  // Mike never sees: the window it names ("5-hour", "weekly") and the
+  // reset, which the pool reads (runner/pools.ts antigravityGroupLimit,
+  // parseResetIn). Any other limit quotes what the agent said.
+  private limitError(said: string, before: boolean): string {
+    const thirdParty = this.deps.agent.provider === 'antigravity' && /third-party/i.test(said);
+    const name = thirdParty ? cliName(this.deps.agent.provider) : providerName(this.deps.agent.provider);
+    const stopped = `so ${name} stopped ${before ? 'before doing anything' : 'partway through'}`;
+    if (!thirdParty) return `${this.opts.account.id} is out of ${name} usage, ${stopped} (${said.replace(/[.\s]+$/, '')}).`;
+    const span = /\b(5-hour|weekly)\s+third-party\b/i.exec(said)?.[1]?.toLowerCase();
+    // Only the duration ("77h19m34s", "2 days, 17 hours"), not what follows it.
+    const resets = /\bresets? in ((?:\d+\s*(?:weeks?|days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|[wdhms](?![a-z]))[\s,]*(?:and\s+)?)+)/i.exec(said)?.[1]?.replace(/[\s,]*(?:and\s*)?$/i, '');
+    return `${this.opts.account.id} is out of its ${span ? `${span} ` : ''}Claude and GPT quota on ${name}, ${stopped}${resets ? ` (it resets in ${resets})` : ''}.`;
   }
 
   // A reading of the login's limits on this thread's own process, for an
@@ -3433,16 +3447,7 @@ export class AcpSession implements AgentSession {
         if (!turn.interrupted) {
           const { text: limitText, before } = this.limitReply(turn) ?? {};
           if (limitText) {
-            // Antigravity's Claude and GPT models have a quota of their own.
-            const thirdParty = this.deps.agent.provider === 'antigravity' && /third-party/i.test(limitText);
-            const name = thirdParty ? cliName(this.deps.agent.provider) : providerName(this.deps.agent.provider);
-            const what = thirdParty ? `its Claude and GPT quota on ${name}` : `${name} usage`;
-            return {
-              outcome: 'failed',
-              durationMs,
-              error: `${this.opts.account.id} is out of ${what}, so ${name} stopped ${before ? 'before doing anything' : 'partway through'} (${limitText.replace(/[.\s]+$/, '')}).`,
-              errorKind: 'usageLimit',
-            };
+            return { outcome: 'failed', durationMs, error: this.limitError(limitText, Boolean(before)), errorKind: 'usageLimit' };
           }
         }
         return { outcome: turn.interrupted ? 'interrupted' : 'completed', durationMs };

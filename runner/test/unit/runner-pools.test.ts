@@ -15,7 +15,8 @@ import type { Account, ModelChoice, Pool, Provider } from '../../src/protocol.ts
 import { RpcError } from '../../src/protocol.ts';
 import { MODEL_LIST_TIMEOUT_MS } from '../../src/adapters/types.ts';
 import { CallerGate } from '../../src/rpc-gate.ts';
-import { UsageStore, type UsageReading } from '../../src/usage.ts';
+import { resetTime, UsageStore, type UsageReading } from '../../src/usage.ts';
+import { noteCard } from '../../src/note-card.ts';
 import { Scheduler } from '../../src/schedules.ts';
 import { nullLogger } from '../../src/log.ts';
 import { shortWhen } from '../../src/place-notes.ts';
@@ -1378,6 +1379,23 @@ test('carryOnAtReset: off ends the wait and stops the next one; on again waits w
   limit(h.adapter.last);
   await tick();
   assert.equal(h.runner.get(p.id).waitingForRoom, undefined);
+  // But it says so, with the same amber note a pinned one gets.
+  assert.match(notes(h, p.id).find((n) => n.startsWith('Out of')) ?? notes(h, p.id).join('\n'), /^Out of .+: (back |stopped)[^\n]*\n.*It won't carry on by itself/);
+});
+
+test('a pinned thread that won\'t carry on says when it\'s back, though its reading showed room', async () => {
+  const h = poolHarness();
+  const { thread } = h.runner.create({ text: 'x', accountId: 'claude-3' });
+  h.runner.update({ threadId: thread.id, carryOnAtReset: false });
+  h.adapter.last.init();
+  h.setUsage('claude-3', room(80, 300));
+  h.adapter.last.result('failed', undefined, "You've hit your usage limit. Resets in 2h.", { errorKind: 'usageLimit' });
+  await tick();
+  assert.equal(h.runner.get(thread.id).waitingForRoom, undefined);
+  const out = notes(h, thread.id).find((n) => n.startsWith('Out of'));
+  assert.ok(out, notes(h, thread.id).join('\n'));
+  assert.match(out!.split('\n')[0]!, /^Out of .+: back /);
+  assert.match(out!, /send a message once it's back, or move it\./);
 });
 
 // ------------------------------------------------------- during a turn
@@ -1947,6 +1965,57 @@ test('Antigravity\'s Third-party quota banner puts its Claude and GPT quota out 
   await tick();
   assert.equal(odd.h.runner.groupDry.has('antigravity-main'), false);
   assert.equal(odd.h.runner.ranDry.get('antigravity-main'), odd.h.clock.now() + (77 * 60 + 19) * MIN + 34_000);
+
+  // The adapter's own words for it now (no banner in them) are read the same.
+  const ownWords = 'antigravity-main is out of its Claude and GPT quota on Antigravity, so Antigravity stopped partway through (it resets in 77h19m34s).';
+
+  // A message queued as the quota ran out: the move comes before its turn,
+  // with the same amber note, never "Moved to".
+  const q = harness(['antigravity-main', 'antigravity-2'], [93, 50]);
+  const { thread: tq } = q.h.runner.create({ text: 'Write the intro script', poolId: 'main', model: 'claude-opus-5-5' });
+  q.adapter.last.init();
+  q.h.runner.send(tq.id, 'And the outro', [], { queue: true });
+  q.adapter.last.result('failed', undefined, ownWords, { errorKind: 'usageLimit' });
+  await tick();
+  const qReset = q.h.clock.now() + (77 * 60 + 19) * MIN + 34_000;
+  assert.equal(q.h.runner.groupDry.get('antigravity-main')?.get('claude_gpt')?.until, qReset);
+  assert.equal(q.h.runner.get(tq.id).accountId, 'antigravity-2', 'its queued message runs on a login with room');
+  assert.deepEqual(notes(q.h, tq.id).filter((n) => n.startsWith('Out of') || n.startsWith('Moved') || n.startsWith('Model changed')), [
+    `Out of Claude: now on antigravity-2.\nYour Google login ran out of its Claude allowance (Google keeps it separate from Gemini's). The pool carried on with antigravity-2.\nLogin: antigravity-main → antigravity-2.\nClaude back: ${shortWhen(qReset, zone)}.`,
+  ]);
+
+  // The same with its model held to (a strict schedule): its login is off
+  // the list for that model, which is still the limit's doing.
+  const sq = harness(['antigravity-main', 'antigravity-2'], [93, 50]);
+  const { thread: ts } = sq.h.runner.create({ text: 'Write the intro script', origin: 'schedule', poolId: 'main', model: 'claude-opus-5-5', modelFallback: false });
+  sq.adapter.last.init();
+  sq.h.runner.send(ts.id, 'And the outro', [], { queue: true });
+  sq.adapter.last.result('failed', undefined, ownWords, { errorKind: 'usageLimit' });
+  await tick();
+  assert.equal(sq.h.runner.get(ts.id).accountId, 'antigravity-2');
+  const strictNotes = notes(sq.h, ts.id).filter((n) => n.startsWith('Out of') || n.startsWith('Moved'));
+  assert.equal(strictNotes.length, 1, strictNotes.join('\n---\n'));
+  assert.match(strictNotes[0]!, /^Out of Claude: now on antigravity-2\./);
+
+  // Pinned, with Carry on by itself off: no move and no wait, but the same
+  // amber note, saying when it's back (the phones and the website had only
+  // the banner before, as the reply).
+  const pin = harness(['antigravity-main'], [93]);
+  const { thread: tp } = pin.h.runner.create({ text: 'Write the intro script', accountId: 'antigravity-main', model: 'claude-opus-5-5' });
+  pin.h.runner.update({ threadId: tp.id, carryOnAtReset: false });
+  pin.adapter.last.init();
+  pin.adapter.last.result('failed', undefined, ownWords, { errorKind: 'usageLimit' });
+  await tick();
+  const pReset = pin.h.clock.now() + (77 * 60 + 19) * MIN + 34_000;
+  assert.equal(pin.h.runner.get(tp.id).waitingForRoom, undefined);
+  assert.equal(pin.h.runner.get(tp.id).accountId, 'antigravity-main');
+  assert.deepEqual(notes(pin.h, tp.id).filter((n) => n.startsWith('Out of') || n.startsWith('Moved')), [
+    `Out of Claude: back ${resetTime(new Date(pReset).toISOString(), pin.h.clock.now())}.\nYour Google login ran out of its Claude allowance (Google keeps it separate from Gemini's). It won't carry on by itself: send a message once it's back, or move it.\nModel: claude-opus-5-5.\nClaude back: ${shortWhen(pReset, zone)}.`,
+  ]);
+  const card = noteCard(notes(pin.h, tp.id).find((n) => n.startsWith('Out of'))!);
+  assert.equal(card.kind, 'model');
+  assert.equal(card.warning, true);
+  assert.deepEqual(card.facts?.map((f) => f.label), ['Model', 'Claude back']);
 });
 
 test('Antigravity usageLimit with relative reset time blocks for that duration and fails over in the pool', async () => {

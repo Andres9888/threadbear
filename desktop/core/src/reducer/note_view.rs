@@ -597,25 +597,35 @@ fn switch_note(t: &str) -> Option<NoteView> {
 /// pill Mike picked on 21 Dec 2026 (notes-mockups/quota-switch/A-one-pill):
 /// "Out of Claude: now on Gemini Neon.", the sentence for the box, "Model: A
 /// → B." (or "Login: …") and "Claude back: <when>.", a line each. A model
-/// change keeps the cpu, a login's the key, both amber.
+/// change keeps the cpu, a login's the key, both amber. A pinned thread
+/// that stopped (`stoppedOutOfNote`) says "Out of Claude: back Thu 2:36
+/// pm." and names only where it is ("Model: Claude Opus 5.5.").
 fn out_of(t: &str) -> Option<NoteView> {
     let mut lines = t.split('\n').map(str::trim).filter(|l| !l.is_empty());
     let head = lines.next()?;
-    let (what, now) = head.trim_end_matches('.').split_once(": now on ")?;
+    let (what, detail) = head.trim_end_matches('.').split_once(": ")?;
     let mut login = false;
+    let mut changed = false;
     let mut facts = vec![];
     let mut said: Vec<&str> = vec![];
     for line in lines {
         let change = line
             .strip_prefix("Model: ")
-            .map(|rest| (false, rest))
-            .or_else(|| line.strip_prefix("Login: ").map(|rest| (true, rest)));
-        if let Some((is_login, (from, to))) =
-            change.and_then(|(l, rest)| rest.split_once(" → ").map(|pair| (l, pair)))
-        {
+            .map(|rest| (false, "Model", rest))
+            .or_else(|| {
+                line.strip_prefix("Login: ")
+                    .map(|rest| (true, "Login", rest))
+            });
+        if let Some((is_login, label, rest)) = change {
+            changed = true;
             login = is_login;
-            facts.push(fact("From", from));
-            facts.push(fact("To", to));
+            // A switch's "A → B"; a pinned thread's stop names only where it is.
+            if let Some((from, to)) = rest.split_once(" → ") {
+                facts.push(fact("From", from));
+                facts.push(fact("To", to));
+            } else {
+                facts.push(fact(label, rest));
+            }
         } else if let Some((label, when)) = line
             .split_once(" back: ")
             .filter(|(label, _)| label.chars().count() <= HEADLINE_CHARS)
@@ -624,6 +634,11 @@ fn out_of(t: &str) -> Option<NoteView> {
         } else {
             said.push(line);
         }
+    }
+    // Only the runner's: it always names the model or login ("Out of disk
+    // space: ..." from anything else isn't a usage limit).
+    if !changed {
+        return None;
     }
     let kind = if login {
         NoteKind::Login
@@ -635,7 +650,7 @@ fn out_of(t: &str) -> Option<NoteView> {
             kind,
             NoteTone::Warning,
             what,
-            Some(format!("now on {now}")),
+            Some(detail.to_owned()),
             &said.join("\n"),
         ),
         facts,

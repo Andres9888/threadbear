@@ -410,3 +410,156 @@ fn a_taken_back_banner_is_never_the_reply() {
     assert_eq!(ids(&live), ids(&reloaded));
     assert_eq!(words(&live), words(&reloaded));
 }
+
+const OWN_WORDS: &str = "antigravity-main is out of its Claude and GPT quota on Antigravity, so Antigravity stopped partway through (it resets in 77h19m34s).";
+
+/// The runner's error for the quota and the failed turn (two events).
+fn agy_dry(seq: i64, turn: &str) -> Vec<Event> {
+    vec![
+        event_turn(seq, "error", json!({"message": OWN_WORDS}), Some(turn)),
+        event_turn(
+            seq + 1,
+            "turn.completed",
+            json!({"turnId": turn, "outcome": "failed", "durationMs": 600, "error": OWN_WORDS, "errorKind": "usageLimit"}),
+            Some(turn),
+        ),
+    ]
+}
+
+/// A message queued as the quota ran out: the pool moves the thread as its
+/// turn starts, so the amber note is the next turn's first row. It says
+/// what the red error would, which goes.
+#[test]
+fn a_move_before_a_queued_message_takes_the_place_of_the_limit_error() {
+    let moved = "Out of Claude: now on antigravity-2.\nYour Google login ran out of its Claude allowance (Google keeps it separate from Gemini's). The pool carried on with antigravity-2.\nLogin: antigravity-main → antigravity-2.\nClaude back: Thu 24 Dec, 2:36 pm.";
+    let turn = |note: &str| {
+        let mut events = vec![
+            mike(1, "Write the intro", "t1"),
+            call_titled(2, "c1", "sed -n 1,80p voice.md").with_turn("t1"),
+            result(3, "c1").with_turn("t1"),
+        ];
+        events.extend(agy_dry(4, "t1"));
+        events.extend([
+            mike(6, "And the outro", "t2"),
+            event_turn(
+                7,
+                "system.note",
+                json!({"text": note, "login": true}),
+                Some("t2"),
+            ),
+            said(8, "m2", "Here's the outro.", "t2"),
+        ]);
+        from_events(events)
+    };
+    let model = turn(moved);
+    assert!(
+        !model.rows().iter().any(|r| r.kind() == RowKind::Error),
+        "{:?}",
+        ids(&model)
+    );
+    assert!(ids(&model).iter().any(|r| r == "n:7"), "{:?}", ids(&model));
+    // A plain "Moved to" there still leaves the error, as before.
+    let plain = turn(MOVED);
+    assert!(
+        plain.rows().iter().any(|r| r.kind() == RowKind::Error),
+        "{:?}",
+        ids(&plain)
+    );
+}
+
+/// A pinned thread with Carry on by itself off: no move, but the amber
+/// note saying when it's back stands in for the error.
+#[test]
+fn a_pinned_stop_at_the_limit_is_the_amber_note() {
+    let stopped = "Out of Claude: back Thu 2:36 pm.\nYour Google login ran out of its Claude allowance (Google keeps it separate from Gemini's). It won't carry on by itself: send a message once it's back, or move it.\nModel: Claude Opus 5.5.\nClaude back: Thu 24 Dec, 2:36 pm.";
+    let mut events = vec![mike(1, "Write the intro", "t1")];
+    events.extend(agy_dry(2, "t1"));
+    let shown = from_events(events.clone());
+    assert!(
+        shown.rows().iter().any(|r| r.kind() == RowKind::Error),
+        "with no note the error shows: {:?}",
+        ids(&shown)
+    );
+    events.push(note(4, stopped));
+    let model = from_events(events);
+    assert!(
+        !model.rows().iter().any(|r| r.kind() == RowKind::Error),
+        "{:?}",
+        ids(&model)
+    );
+    assert!(ids(&model).iter().any(|r| r == "n:4"));
+    let view = note_view(stopped);
+    assert_eq!(view.pill_text(), "Out of Claude back Thu 2:36 pm");
+    assert!(is_out_of_note(&view));
+}
+
+/// The queued message and the amber note at the start of its turn can come
+/// in two batches: the earlier turn's error still goes when the note comes.
+#[test]
+fn the_amber_note_hides_the_error_when_it_comes_after_its_message() {
+    let moved = "Out of Claude: now on antigravity-2.\nYour Google login ran out of its Claude allowance (Google keeps it separate from Gemini's). The pool carried on with antigravity-2.\nLogin: antigravity-main → antigravity-2.\nClaude back: Thu 24 Dec, 2:36 pm.";
+    let mut events = vec![mike(1, "Write the intro", "t1")];
+    events.extend(agy_dry(2, "t1"));
+    events.push(mike(4, "And the outro", "t2"));
+    let mut model = from_events(events.clone());
+    assert!(model.rows().iter().any(|r| r.kind() == RowKind::Error));
+    let amber = event_turn(
+        6,
+        "system.note",
+        json!({"text": moved, "login": true}),
+        Some("t2"),
+    );
+    // Behind another note, one with no turn, in the same batch.
+    let other = note(5, "Kept in the inbox, not archived: you asked for it.");
+    model.apply(vec![other.clone(), amber.clone()]);
+    events.extend([other, amber]);
+    let reloaded = from_events(events);
+    assert!(
+        !model.rows().iter().any(|r| r.kind() == RowKind::Error),
+        "{:?}",
+        ids(&model)
+    );
+    assert_eq!(ids(&model), ids(&reloaded));
+}
+
+/// Only the very next turn's note stands in for the error: a later turn's
+/// is about a later limit, and a note that only starts "Out of" is none.
+#[test]
+fn a_later_or_unrelated_out_of_note_leaves_the_error() {
+    let later = "Out of Gemini: now on antigravity-2.\nYour Google login ran out of its Gemini allowance. The pool carried on with antigravity-2.\nLogin: antigravity-main → antigravity-2.";
+    let mut events = vec![mike(1, "Write the intro", "t1")];
+    events.extend(agy_dry(2, "t1"));
+    events.extend([
+        mike(4, "Never mind", "t2"),
+        mike(5, "Try Gemini then", "t3"),
+        event_turn(
+            6,
+            "system.note",
+            json!({"text": later, "login": true}),
+            Some("t3"),
+        ),
+    ]);
+    let model = from_events(events);
+    assert!(
+        model.rows().iter().any(|r| r.kind() == RowKind::Error),
+        "{:?}",
+        ids(&model)
+    );
+    let mut events = vec![mike(1, "Write the intro", "t1")];
+    events.extend(agy_dry(2, "t1"));
+    events.extend([
+        mike(4, "And the outro", "t2"),
+        event_turn(
+            5,
+            "system.note",
+            json!({"text": "Out of disk space: clean up the checkout."}),
+            Some("t2"),
+        ),
+    ]);
+    let model = from_events(events);
+    assert!(
+        model.rows().iter().any(|r| r.kind() == RowKind::Error),
+        "{:?}",
+        ids(&model)
+    );
+}

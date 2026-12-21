@@ -761,7 +761,7 @@ impl RowContent {
             && !text.contains("The session carries on there");
         moved
             || text.starts_with("Model changed by the pool on ")
-            || (text.starts_with("Out of ") && text.contains(": now on "))
+            || is_out_of_text(text)
             || text.contains(" Carrying on at ")
             || text.starts_with("Won't carry on by itself")
     }
@@ -1033,4 +1033,16 @@ pub struct WorkingStatus {
 #[derive(Clone, Debug, PartialEq)]
 pub struct BackgroundStatus {
     pub tasks: Vec<BackgroundTask>,
+}
+
+/// A usage limit's amber note (`note_view::out_of`): "Out of Claude: now on
+/// Gemini Neon." or a pinned thread's "Out of Claude: back Thu 2:36 pm.".
+/// It always names the model or login on a line of its own.
+pub(crate) fn is_out_of_text(text: &str) -> bool {
+    let mut lines = text.split('\n').map(str::trim);
+    lines
+        .next()
+        .and_then(|head| head.strip_prefix("Out of "))
+        .is_some_and(|head| head.contains(": "))
+        && lines.any(|l| l.starts_with("Model: ") || l.starts_with("Login: "))
 }

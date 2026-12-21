@@ -816,6 +816,9 @@ async function agyPrompt(id, p, s, word, rest) {
     send({ id, result: { stopReason: 'end_turn' } });
     return;
   }
+  else if (word === 'third_party_quota_rpc') {
+    return send({ id, error: { code: -32603, message: '429 Too Many Requests: Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 2 days, 17 hours.' } });
+  }
   else if (word === 'third_party_quota_bare') {
     // The same two banners with no newline around them, each its own message.
     const toolCallId = `call-${Math.random().toString(36).slice(2)}`;
