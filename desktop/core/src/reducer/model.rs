@@ -767,6 +767,27 @@ impl TranscriptModel {
         self.refresh_rows()
     }
 
+    /// A follow-up on the open done card was started in a new thread
+    /// (`threads.carryOn`'s note): its row links to that thread, after a
+    /// restart too. The first row the note names that hasn't one yet.
+    fn note_started_follow_up(&mut self, note: &str, thread_id: &str) {
+        let Some(card_id) = self.open_asks_row.clone() else {
+            return;
+        };
+        self.update(&card_id, |content| {
+            let RowContent::Asks(card) = content else {
+                return;
+            };
+            let index = (0..card.next.len()).find(|&i| {
+                !card.started_next.contains_key(&(i as i64))
+                    && super::row::started_note_names(note, &card.next[i])
+            });
+            if let Some(i) = index {
+                card.started_next.insert(i as i64, thread_id.to_owned());
+            }
+        });
+    }
+
     /// Opens or closes a group (`g:` id). Opening a group inserts its items
     /// under it; the group keeps its id, so its cached height survives.
     pub fn set_expanded(&mut self, key: &str, open: bool) -> TranscriptChange {
@@ -1871,7 +1892,10 @@ impl TranscriptModel {
                 }
             }
 
-            EventPayload::SystemNote(text) => {
+            EventPayload::SystemNote {
+                text,
+                started_thread,
+            } => {
                 if text.starts_with("Woke up") {
                     self.woke_note_since_turn = true;
                 }
@@ -1882,6 +1906,13 @@ impl TranscriptModel {
                     RowContent::Note(text.clone()),
                 );
                 row.at = (!event.ts.is_empty()).then(|| event.ts.clone());
+                if let Some(id) = started_thread
+                    .as_ref()
+                    .filter(|_| row.content.is_started_thread_note())
+                {
+                    row.started_thread = Some(id.clone());
+                    self.note_started_follow_up(text, id);
+                }
                 self.append(row);
             }
 

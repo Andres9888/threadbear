@@ -2338,7 +2338,13 @@ pub enum EventPayload {
         woke_by: Vec<BackgroundTask>,
     },
     TurnCompleted(TurnCompletion),
-    SystemNote(String),
+    /// `started_thread`: the thread a done card's follow-up was started in
+    /// (`startedThreadId`, `threads.carryOn`), named only on this runner's
+    /// own events.
+    SystemNote {
+        text: String,
+        started_thread: Option<String>,
+    },
     Error(String),
     ActionRun(ActionRun),
     /// The ticks on the card of asks that came with the turn.completed at
@@ -2587,7 +2593,10 @@ fn decode_payload(type_: &str, c: &Object) -> Result<EventPayload, ()> {
             EventPayload::TurnStarted { woke_by }
         }
         "turn.completed" => EventPayload::TurnCompleted(TurnCompletion::decode(c)),
-        "system.note" => EventPayload::SystemNote(TextFields::decode(c).text),
+        "system.note" => EventPayload::SystemNote {
+            text: TextFields::decode(c).text,
+            started_thread: string(c, "startedThreadId").filter(|id| !id.is_empty()),
+        },
         "error" => {
             let f = TextFields::decode(c);
             EventPayload::Error(

@@ -30,6 +30,9 @@ pub struct Row {
     /// When the event that made it happened (its `ts`), kept for the rows that
     /// show a time: a system note's pill says it.
     pub at: Option<String>,
+    /// The thread a note's follow-up was started in (`startedThreadId`):
+    /// its pill opens it.
+    pub started_thread: Option<String>,
 }
 
 impl Row {
@@ -42,6 +45,7 @@ impl Row {
             content,
             in_group: false,
             at: None,
+            started_thread: None,
         }
     }
 
@@ -837,7 +841,7 @@ impl RowContent {
     /// (`threads.carryOn`, runner/src/runner/new-threads.ts): Mike started
     /// that thread from here, so it never folds into the turn's work.
     pub fn is_started_thread_note(&self) -> bool {
-        matches!(self, RowContent::Note(text) if text.starts_with("Started a new thread from a follow-up"))
+        matches!(self, RowContent::Note(text) if text.starts_with(STARTED_NOTE))
     }
 
     /// The "Hibernating until \"Review: ...\"" note left while waiting on
@@ -929,6 +933,9 @@ pub struct AsksCard {
     pub picked_next: BTreeSet<i64>,
     /// The follow-ups whose "?" is on, by index.
     pub explain_next: BTreeSet<i64>,
+    /// The follow-ups started in a new thread (`threads.carryOn`), by
+    /// index: the thread each made, read from the note the runner leaves.
+    pub started_next: BTreeMap<i64, String>,
     /// What Mike has written and pasted in the boxes under the asks.
     pub notes: BTreeMap<i64, AskNote>,
     /// The done card's loose ends, as the runner checked them: None when
@@ -939,6 +946,27 @@ pub struct AsksCard {
     /// Archive until it's all over, as the agent's "nothing needed" came
     /// while a land or a build was still going (Ville, 12 Nov).
     pub running: Vec<BackgroundTask>,
+}
+
+/// How the note a done card's Start it in a new thread leaves begins:
+/// `Started a new thread from a follow-up: "<row>".`, the row cut to 120
+/// characters with "..." (runner/src/runner/new-threads.ts).
+const STARTED_NOTE: &str = "Started a new thread from a follow-up";
+
+/// Whether a started-thread note names this follow-up: its quoted words
+/// are the row's, or the start of them when the runner cut them short.
+pub(crate) fn started_note_names(note: &str, follow_up: &str) -> bool {
+    let Some(quoted) = note
+        .strip_prefix(STARTED_NOTE)
+        .and_then(|rest| rest.strip_prefix(": \""))
+        .and_then(|rest| rest.strip_suffix("\"."))
+    else {
+        return false;
+    };
+    quoted == follow_up
+        || quoted
+            .strip_suffix("...")
+            .is_some_and(|start| !start.is_empty() && follow_up.starts_with(start))
 }
 
 impl AsksCard {
@@ -957,6 +985,7 @@ impl AsksCard {
             next_notes: Vec::new(),
             picked_next: BTreeSet::new(),
             explain_next: BTreeSet::new(),
+            started_next: BTreeMap::new(),
             notes: BTreeMap::new(),
             loose_ends: None,
             running: Vec::new(),

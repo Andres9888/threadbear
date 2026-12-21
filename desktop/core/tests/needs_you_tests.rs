@@ -583,6 +583,56 @@ fn testAStartedThreadsNoteKeepsTheDoneCardAndItsTicks() {
     assert!(model.row("n:2").is_some(), "{:?}", ids(&model));
 }
 
+/// The runner's note names the thread a follow-up started: the note's pill
+/// opens it, and the row it names links to it, read back from the events
+/// alone, so after a restart too. A row the runner cut short still matches.
+#[test]
+fn testAStartedThreadsNoteLinksTheNoteAndItsRow() {
+    let long = format!(
+        "Run the end-to-end test {}",
+        "and check every upload ".repeat(6)
+    );
+    let cut = format!("{}...", long[..117].trim_end());
+    let mut model = from_events(vec![needs_nothing(
+        1,
+        "t1",
+        json!(["Turn on the lint rule", "Run the end-to-end test", long]),
+    )]);
+    model.apply(vec![
+        event_no_turn(
+            2,
+            "system.note",
+            json!({"text": "Started a new thread from a follow-up: \"Run the end-to-end test\".",
+                "startedThreadId": "th_new"}),
+        ),
+        event_no_turn(
+            3,
+            "system.note",
+            json!({"text": format!("Started a new thread from a follow-up: \"{cut}\"."),
+                "startedThreadId": "th_long"}),
+        ),
+        // Another runner's note comes through the backend with no id: no link.
+        event_no_turn(
+            4,
+            "system.note",
+            json!({"text": "Started a new thread from a follow-up: \"Turn on the lint rule\"."}),
+        ),
+    ]);
+    let started = |id: &str| model.item(id).and_then(|r| r.started_thread.clone());
+    assert_eq!(started("n:2").as_deref(), Some("th_new"));
+    assert_eq!(started("n:3").as_deref(), Some("th_long"));
+    assert_eq!(started("n:4"), None);
+    let Some(RowContent::Asks(card)) = model.open_card().map(|r| &r.content) else {
+        panic!("the done card is still open")
+    };
+    assert_eq!(
+        card.started_next,
+        [(1, "th_new".to_owned()), (2, "th_long".to_owned())]
+            .into_iter()
+            .collect()
+    );
+}
+
 /// The open card is what the composer draws at its top, with its picks;
 /// Mike's reply takes it out of the composer as well.
 #[test]

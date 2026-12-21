@@ -163,11 +163,14 @@ Feature: The open card in the composer
   # The runner makes the thread (protocol `threads.carryOn`) so every app
   # gets the same one. Mike stays on this thread, as he may start two or
   # three, and the row links to the new one. The row it started comes off
-  # this thread's next message, or two agents would do it (Codex and
-  # Gemini's review); the note the runner leaves here keeps the card and
-  # the other rows as he'd ticked or asked about them.
+  # this thread's next message as soon as it's sent, or it could go with
+  # the next message while the thread's being made and two agents would do
+  # it (Codex and Gemini's reviews); the note the runner leaves here keeps
+  # the card and the other rows as he'd ticked or asked about them, links
+  # to the new thread, and gives the row its link back after a restart.
   @card.done
   Scenario: Start it in a new thread starts a thread for the follow-up and stays here
+    Given the runner holds the next follow-up started in a new thread
     When I open the thread "Tidy the imports in the uploader"
     And I tick follow-up 1 on the card
     And I tick follow-up 2 on the card
@@ -177,6 +180,12 @@ Feature: The open card in the composer
     And I choose "Ask what this means" in the follow-up's menu
     And I open the menu of follow-up 2 on the card
     And I choose "Start it in a new thread" in the follow-up's menu
+    Then the follow-up "Run the upload end-to-end test" is starting in a new thread
+    And the follow-up "Run the upload end-to-end test" isn't ticked
+    And the follow-up "Run the upload end-to-end test" doesn't ask what it means
+    And the follow-up "Turn on the lint rule that sorts imports" is ticked
+    And the follow-up "Drop lodash and moment" asks what it means
+    When the runner lets the follow-up start
     Then the runner was asked to start follow-up 2 "Run the upload end-to-end test" of "Tidy the imports in the uploader" in a new thread
     And the follow-up "Run the upload end-to-end test" links to the thread it started
     And the open thread is "Tidy the imports in the uploader"
@@ -191,13 +200,34 @@ Feature: The open card in the composer
     Then the open thread is "Run the upload end-to-end test"
 
   @card.done
+  Scenario: The note a started follow-up leaves opens its thread, after a restart too
+    When I open the thread "Tidy the imports in the uploader"
+    And I open the menu of follow-up 2 on the card
+    And I choose "Start it in a new thread" in the follow-up's menu
+    Then the transcript shows the line "Started a new thread from a follow-up"
+    When I click the pill of the note starting "Started a new thread from a follow-up"
+    Then the open thread is "Run the upload end-to-end test"
+    When I open the thread "Tidy the imports in the uploader"
+    And the app comes back from restarting onto its next version with "Tidy the imports in the uploader" open
+    Then the follow-up "Run the upload end-to-end test" links to the thread it started
+    When I open the menu of follow-up 2 on the card
+    Then the follow-up's menu offers "Add to my next message | Open the new thread | Ask what this means"
+    When I click the pill of the note starting "Started a new thread from a follow-up"
+    Then the open thread is "Run the upload end-to-end test"
+
+  @card.done
   Scenario: Start it in a new thread says why when the runner refuses
     Given the runner refuses the next follow-up started in a new thread with "That follow-up isn't on the card any more."
     When I open the thread "Tidy the imports in the uploader"
+    And I tick follow-up 2 on the card
+    And I open the menu of follow-up 2 on the card
+    And I choose "Ask what this means" in the follow-up's menu
     And I open the menu of follow-up 2 on the card
     And I choose "Start it in a new thread" in the follow-up's menu
     Then the error bar says "That follow-up isn't on the card any more."
     And the follow-up "Run the upload end-to-end test" links to no new thread
+    And the follow-up "Run the upload end-to-end test" is ticked
+    And the follow-up "Run the upload end-to-end test" asks what it means
 
   @card.done @card.answers
   Scenario: Ticked follow-ups go when I send

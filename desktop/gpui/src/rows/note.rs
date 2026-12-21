@@ -346,7 +346,15 @@ impl ThreadPane {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let view = Rc::new(view);
-        let opens = view.opens();
+        // A follow-up started in a new thread: its pill opens that thread
+        // rather than a box.
+        let link = row.started_thread.clone().map(|id| {
+            let (pane, url) = (cx.entity().downgrade(), format!("thread:{id}"));
+            Rc::new(move |window: &mut Window, cx: &mut App| {
+                let _ = pane.update(cx, |this, cx| this.link_clicked(&url, "", window, cx));
+            }) as Press
+        });
+        let opens = view.opens() && link.is_none();
         let open = opens && self.row_open(row);
         let paint = Paint::new(&view, cx);
         let buttons = Rc::new(buttons);
@@ -356,6 +364,7 @@ impl ThreadPane {
             tip,
             probe,
             open,
+            link,
             toggle: opens.then(|| {
                 let (pane, row) = (cx.entity().downgrade(), row.clone());
                 Rc::new(move |_: &mut Window, cx: &mut App| {
@@ -497,6 +506,9 @@ struct PillParts {
     /// Marks where the words were drawn, for the scripted app's checks.
     probe: Option<Probe>,
     open: bool,
+    /// Opens what the note names (the thread a follow-up started) in place
+    /// of a box.
+    link: Option<Press>,
     toggle: Option<Press>,
 }
 
@@ -575,7 +587,34 @@ fn note_pill(view: &NoteView, parts: &PillParts, paint: &Paint, settled: f32) ->
                     .child(format!("· {time}")),
             )
         })
-        .when(opens, |p| p.child(div().flex_none().child(chevron)));
+        .when(opens, |p| p.child(div().flex_none().child(chevron)))
+        .when(parts.link.is_some(), |p| {
+            p.child(
+                div().flex_none().child(
+                    crate::icons::symbol("arrow.up.forward")
+                        .with_size(px(11.))
+                        .text_color(paint.faint),
+                ),
+            )
+        });
+    if let Some(link) = parts.link.clone() {
+        let hover = paint.hover;
+        // Registered for the scripted app, which finds it to click it.
+        return pill
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .tip(
+                parts
+                    .tip
+                    .clone()
+                    .unwrap_or("Open the thread it started".into()),
+            )
+            .test_support()
+            .role(Role::Link)
+            .aria_label(view.pill_text())
+            .on_click(move |_, window, cx| link(window, cx))
+            .into_any_element();
+    }
     if let Some(toggle) = parts.toggle.clone() {
         let hover = paint.hover;
         pill = pill

@@ -684,6 +684,16 @@ impl Composer {
             return;
         }
         self.card.carried.insert(key, CarriedOn::Starting);
+        // The new thread has it now: still ticked, it would go with this
+        // thread's next message too (even while the start is on its way),
+        // and two agents would do it. Put back if the start fails.
+        let (was_ticked, was_explained) = (
+            self.card.next_picks.remove(&key),
+            self.card.explain.remove(&key),
+        );
+        if was_ticked || was_explained {
+            self.push_card_state(cx);
+        }
         self.notify_transcript_card(cx);
         cx.notify();
         let params = json!({ "threadId": thread_id, "index": index, "text": text });
@@ -693,6 +703,18 @@ impl Composer {
             this.update(cx, |this, cx| {
                 // The card it was for, not one a newer turn has put up since.
                 let same = this.card.source_seq == Some(source);
+                let put_back = |this: &mut Self, cx: &mut Context<Self>| {
+                    this.card.carried.remove(&key);
+                    if was_ticked {
+                        this.card.next_picks.insert(key);
+                    }
+                    if was_explained {
+                        this.card.explain.insert(key);
+                    }
+                    if was_ticked || was_explained {
+                        this.push_card_state(cx);
+                    }
+                };
                 match res {
                     Ok(v) => {
                         let made = serde_json::from_value::<threadbear_core::inbox::ThreadSummary>(
@@ -704,9 +726,7 @@ impl Composer {
                                     this.card
                                         .carried
                                         .insert(key, CarriedOn::Started(t.id.clone()));
-                                    // The new thread has it now: still ticked,
-                                    // it would go with this thread's next
-                                    // message too, and two agents would do it.
+                                    // Ticked again while it was starting.
                                     let unticked = this.card.next_picks.remove(&key);
                                     if this.card.explain.remove(&key) || unticked {
                                         this.push_card_state(cx);
@@ -719,15 +739,13 @@ impl Composer {
                                     });
                                 }
                             }
-                            Err(_) if same => {
-                                this.card.carried.remove(&key);
-                            }
+                            Err(_) if same => put_back(this, cx),
                             Err(_) => {}
                         }
                     }
                     Err(e) => {
                         if same {
-                            this.card.carried.remove(&key);
+                            put_back(this, cx);
                         }
                         if let Some(app) = this.app.upgrade() {
                             app.update(cx, |app, cx| app.show_error(e.message, cx));
@@ -1825,6 +1843,17 @@ impl Composer {
         !runner.is_some_and(|r| state.remote.is_box(&r))
     }
 
+    /// The thread follow-up `index` was started in: from the note the
+    /// runner leaves on the thread (so after a restart too), else from the
+    /// reply to this app's own `threads.carryOn` (another runner's note
+    /// comes through the backend without the thread's id).
+    fn follow_up_started(&self, card: &AsksCard, index: usize) -> Option<String> {
+        match self.card.carried.get(&(index as i64)) {
+            Some(CarriedOn::Started(id)) => Some(id.clone()),
+            _ => card.started_next.get(&(index as i64)).cloned(),
+        }
+    }
+
     /// A follow-up's ⋯ (A of Mike's mockups, 21 Dec 2026): faint, brighter
     /// while the pointer's on its row, and its menu holds what the row's
     /// own icons did: Add to my next message, Start it in a new thread, Save
@@ -1842,6 +1871,7 @@ impl Composer {
         why: Option<&str>,
         ticked: bool,
         explained: bool,
+        started: Option<String>,
         group: SharedString,
         this: &gpui::WeakEntity<Self>,
         cx: &App,
@@ -1884,10 +1914,10 @@ impl Composer {
         // What Start it in a new thread does from here: open the thread it
         // started, start one for the row as it is now, or (on a thread with
         // nowhere to start one) nothing, and it isn't offered.
-        let start = match self.card.carried.get(&(index as i64)) {
-            Some(CarriedOn::Started(id)) => Some(Err(id.clone())),
-            _ if self.can_carry_on(cx) => self.card.source_seq.map(Ok),
-            _ => None,
+        let start = match started {
+            Some(id) => Some(Err(id)),
+            None if self.can_carry_on(cx) => self.card.source_seq.map(Ok),
+            None => None,
         };
         let (text, why) = (text.to_owned(), why.map(str::to_owned));
         let this = this.clone();
@@ -2170,10 +2200,7 @@ impl Composer {
             }
             let this2 = this.clone();
             let group = SharedString::from(format!("follow-up-row-{index}"));
-            let started = match self.card.carried.get(&(index as i64)) {
-                Some(CarriedOn::Started(id)) => Some(id.clone()),
-                _ => None,
-            };
+            let started = self.follow_up_started(card, index);
             // A row is a body line, 8 over and 8 under; its hover fill
             // reaches 5 past the line each way (drawHoveredRow), so the
             // fills sit 6 apart.
@@ -2260,12 +2287,12 @@ impl Composer {
                             })
                             // Started in a new thread from its ⋯: a link to
                             // that thread, and he stays on this one.
-                            .when_some(started, |s, id| {
+                            .when_some(started.clone(), |s, id| {
                                 s.child(self.follow_up_started_line(index, id, this, cx))
                             }),
                     )
                     .child(self.follow_up_more_button(
-                        index, follow_up, why, ticked, explained, group, this, cx,
+                        index, follow_up, why, ticked, explained, started, group, this, cx,
                     )),
             );
         }
@@ -3618,10 +3645,10 @@ impl Composer {
                     ));
                 }
                 // Started in a new thread from its ⋯ menu.
-                match self.card.carried.get(&(i as i64)) {
-                    Some(CarriedOn::Starting) => lines.push("    new thread: starting".to_owned()),
-                    Some(CarriedOn::Started(id)) => lines.push(format!("    new thread: {id}")),
-                    None => {}
+                if let Some(id) = self.follow_up_started(&card, i) {
+                    lines.push(format!("    new thread: {id}"));
+                } else if self.card.carried.contains_key(&(i as i64)) {
+                    lines.push("    new thread: starting".to_owned());
                 }
             }
         } else {

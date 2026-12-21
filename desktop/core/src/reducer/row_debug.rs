@@ -444,7 +444,7 @@ fn row_ids_for(
                 done.turn_id.clone()
             }
         )],
-        P::SystemNote(_) => vec![format!("n:{seq}")],
+        P::SystemNote { .. } => vec![format!("n:{seq}")],
         P::ThreadRewound(_) => vec![format!("rw:{seq}")],
         P::Error(_) => vec![format!("e:{seq}")],
         P::ActionRun(_) => vec![format!("t:{}", ActionRun::item_id(seq))],

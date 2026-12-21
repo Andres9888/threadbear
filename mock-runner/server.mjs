@@ -481,6 +481,8 @@ let lastArchive;
 // The last follow-up started in a new thread, for the specs (mock.lastCarryOn).
 let lastCarryOn;
 let refuseCarryOn;
+// While set, threads.carryOn waits for mock.releaseCarryOn.
+let carryOnHold;
 // The quiet inbox's "Should have shown me" (docs/protocol/threads.md, "Inbox
 // guess"): the last one asked for, and whether the next is refused.
 let lastWrongHide;
@@ -1604,6 +1606,7 @@ async function dispatch(client, method, p) {
       const next = done?.type === 'turn.completed' && done.needs === 'nothing' ? done.next ?? [] : [];
       if (!Number.isInteger(p.index) || p.index < 0 || next[p.index] !== p.text) throw rpcError(-32602, "That follow-up isn't on the card any more.");
       await sleep(300);
+      await carryOnHold?.promise;
       if (refuseCarryOn) {
         const message = refuseCarryOn;
         refuseCarryOn = undefined;
@@ -1617,7 +1620,9 @@ async function dispatch(client, method, p) {
         ...(s.poolId ? { poolId: s.poolId, provider: s.provider } : { accountId: s.accountId }),
         model: s.model, effort: s.effort, permissionMode: s.permissionMode,
       });
-      persist(s.id, { type: 'system.note', text: `Started a new thread from a follow-up: "${safeSlice(p.text, 0, 120)}".`, startedThreadId: thread.id });
+      // Cut as the runner's cutSafely(text, 120, '...') does.
+      const said = p.text.length <= 120 ? p.text : `${safeSlice(p.text, 0, 117).trimEnd()}...`;
+      persist(s.id, { type: 'system.note', text: `Started a new thread from a follow-up: "${said}".`, startedThreadId: thread.id });
       lastCarryOn = { threadId: p.threadId, index: p.index, text: p.text, startedThreadId: thread.id };
       return { thread };
     }
@@ -1626,6 +1631,17 @@ async function dispatch(client, method, p) {
     // The next threads.carryOn is refused with these words.
     case 'mock.refuseCarryOn':
       refuseCarryOn = p.message;
+      return {};
+    // The next threads.carryOn waits until mock.releaseCarryOn.
+    case 'mock.holdCarryOn': {
+      let release;
+      const promise = new Promise((done) => (release = done));
+      carryOnHold = { promise, release };
+      return {};
+    }
+    case 'mock.releaseCarryOn':
+      carryOnHold?.release();
+      carryOnHold = undefined;
       return {};
     // The Usage panel's Find work for it (protocol `accounts.findWork`): a
     // thread pinned to that login, or the one already open for it. A moment's

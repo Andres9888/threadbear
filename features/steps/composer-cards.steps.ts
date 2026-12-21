@@ -392,6 +392,24 @@ When('I open the menu of follow-up {int} on the card', async function (this: Thr
   await this.app.do({ cmd: 'click-at', x, y });
 });
 
+// A note's pill, clicked where it's drawn: the runner's note that a
+// follow-up started a thread opens that thread (rows/note.rs).
+When('I click the pill of the note starting {string}', async function (this: ThreadbearWorld, start: string) {
+  const row = await this.until(`the note "${start}"`, (d) => d.transcript.rows.find((r) => r.kind === 'note' && !r.inGroup && r.text.startsWith(start)));
+  let point = '';
+  await this.until(`the pill of the note "${start}" on screen`, async () => {
+    try {
+      point = await this.app.do({ cmd: 'decide', notePoint: row.id });
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  const [x, y] = okValue(point).split(/\s+/).map(Number);
+  assert.ok(Number.isFinite(x) && Number.isFinite(y), point);
+  await this.app.do({ cmd: 'click-at', x, y });
+});
+
 // The menu's items, in order, as drawn (a separator has no title).
 Then("the follow-up's menu offers {string}", async function (this: ThreadbearWorld, list: string) {
   const wanted = list.split(' | ');
@@ -460,6 +478,23 @@ Then('the follow-up {string} links to no new thread', async function (this: Thre
 
 Given('the runner refuses the next follow-up started in a new thread with {string}', async function (this: ThreadbearWorld, message: string) {
   await this.app.do({ cmd: 'mock', method: 'refuseCarryOn', params: { message } });
+});
+
+Given('the runner holds the next follow-up started in a new thread', async function (this: ThreadbearWorld) {
+  await this.app.do({ cmd: 'mock', method: 'holdCarryOn', params: {} });
+});
+
+When('the runner lets the follow-up start', async function (this: ThreadbearWorld) {
+  await this.app.do({ cmd: 'mock', method: 'releaseCarryOn', params: {} });
+});
+
+// While the runner's still making the thread ("new thread: starting").
+Then('the follow-up {string} is starting in a new thread', async function (this: ThreadbearWorld, followUp: string) {
+  await this.until(`"${followUp}" starting in a new thread`, (d) => {
+    const lines = cardLines(d);
+    const at = lines.findIndex((l) => /^\[[ x]\] /.test(l) && l.includes(followUp));
+    return at >= 0 && lines.slice(at + 1, at + 3).includes('    new thread: starting');
+  });
 });
 
 Then('no follow-up on the card is ticked', async function (this: ThreadbearWorld) {
