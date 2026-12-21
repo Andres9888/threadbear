@@ -1170,6 +1170,9 @@ export type Schedule = {
 // row isn't on the card any more, and the longest row text a command takes.
 export const CARRY_ON_API_VERSION = 164;
 export const CARRY_ON_GONE = "That follow-up isn't on the card any more.";
+// A follow-up's thread still on a draining runner: refused as `busy` until it
+// has moved (round-two review, 21 Dec 2026), here, on a forward and from a phone.
+export const CARRY_ON_MOVING = "This thread is moving to the updated runner. Try again in a moment.";
 export const CARRY_ON_TEXT_MAX = 2000;
 
 export const AGENT_MESSAGE_PREFIX = '[Sent by the agent in the thread ';

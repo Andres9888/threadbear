@@ -8,7 +8,7 @@ import { awakeTimeout, type AwakeTimer } from './awake-timer.ts';
 import { WebSocketServer, WebSocket } from 'ws';
 import type { Runner, Notification, CliControl } from './runner.ts';
 import type { Logger } from './log.ts';
-import { AGENT_MESSAGE_PREFIX, ARCHIVE_VERDICTS, UNARCHIVE_VERDICTS, CLI_POLICIES, EFFORT_LEVELS, ErrorCode, PROVIDERS, RpcError, isEffortLevel, isPermissionMode, isProvider } from './protocol.ts';
+import { AGENT_MESSAGE_PREFIX, ARCHIVE_VERDICTS, UNARCHIVE_VERDICTS, CARRY_ON_MOVING, CLI_POLICIES, EFFORT_LEVELS, ErrorCode, PROVIDERS, RpcError, isEffortLevel, isPermissionMode, isProvider } from './protocol.ts';
 import { askRuleOf, type AskViews } from './rule-cards.ts';
 import type { Account, ArchiveVerdict, UnarchiveVerdict, ApprovalDecision, AskAnswer, CliPolicy, EffortLevel, ImageRef, PermissionMode, Provider, ShareAccess, ThreadStartedBy, ThreadSummary } from './protocol.ts';
 import { MAX_BYLINE } from './needs.ts';
@@ -835,6 +835,12 @@ export class RpcServer {
         const { sender } = optSender(p);
         if (sender) r.checkSender(sender);
       }
+      // A draining runner makes no threads: a follow-up started from one of
+      // its threads waits for the thread to move (round-two review).
+      if (method === 'threads.carryOn' && this.opts.remote?.owns(tid)) throw new RpcError(ErrorCode.busy, CARRY_ON_MOVING);
+      // A draining runner makes no threads: a follow-up started from one of
+      // its threads waits for the thread to move (round-two review).
+      if (method === 'threads.carryOn' && this.opts.remote?.owns(tid)) throw new RpcError(ErrorCode.busy, CARRY_ON_MOVING);
       if (this.opts.remote?.owns(tid)) return this.forward(conn, method, p, tid);
       if (this.opts.onlyOwn) throw new RpcError(ErrorCode.moved, 'This runner has handed that thread over to the new one.');
       if (this.opts.relay?.owns(tid)) {
@@ -1151,12 +1157,10 @@ export class RpcServer {
         return r.share(reqString(p, 'threadId'), { access: access as ShareAccess, ...(p.newLink ? { newLink: true } : {}) });
       }
       // The Done card's "Start it in a new thread" (connection.md): a thread
-      // a draining runner or another runner has is passed on above.
-      // `origin: "phone"` only for a phone's command the primary passes on to
-      // a draining runner (handover.ts phoneCommands), as for threads.send.
+      // another runner has is passed on above; a draining runner's is refused
+      // there until it moves.
       case 'threads.carryOn':
-        if (p.origin !== undefined && p.origin !== 'phone') throw bad('origin must be "phone"');
-        return r.startFollowUp({ threadId: reqString(p, 'threadId'), index: reqNumber(p, 'index'), text: reqString(p, 'text'), ...(p.origin === 'phone' ? { origin: 'phone' as const } : {}) });
+        return r.startFollowUp({ threadId: reqString(p, 'threadId'), index: reqNumber(p, 'index'), text: reqString(p, 'text') });
       case 'threads.tickAsk':
         if (typeof p.ticked !== 'boolean') throw bad('ticked must be a boolean');
         return r.tickAsk(reqString(p, 'threadId'), reqNumber(p, 'asksSeq'), reqNumber(p, 'index'), p.ticked);

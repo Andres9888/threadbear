@@ -7072,10 +7072,6 @@ export class Runner {
   // (runner/new-threads.ts checkCreator).
   modeElsewhere?: (threadId: string) => PermissionMode | undefined;
 
-  // A draining runner's follow-ups started in a new thread (set by main.ts
-  // once it links to the new release): that runner makes the thread, and
-  // finds one made before for a retry (runner/new-threads.ts startFollowUp).
-  followUpsElsewhere?: { create(p: Record<string, unknown>): Promise<{ thread: ThreadSummary }>; find(threadId: string): Promise<ThreadSummary | undefined> };
   // Follow-ups being started now, by thread, row and words: a second tap
   // while the first is still going gets the same thread.
   followUpsGoing = new Map<string, Promise<{ thread: ThreadSummary }>>();

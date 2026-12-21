@@ -6,7 +6,7 @@ import { FakeAccounts, FakeAdapter, makeHarness, tick, tmpDir, withCodex } from 
 import { nullLogger } from '../../src/log.ts';
 import { checkSequence, checkSummary } from '../helpers/protocol-check.ts';
 import { makePng } from '../helpers/png.ts';
-import { AGENT_MESSAGE_PREFIX, RpcError, type ModelChoice } from '../../src/protocol.ts';
+import { AGENT_MESSAGE_PREFIX, CARRY_ON_MOVING, ErrorCode, RpcError, type ModelChoice } from '../../src/protocol.ts';
 import { MODEL_LIST_REFRESH_MS, MODEL_LIST_RETRY_MS, MODEL_LIST_TIMEOUT_MS, SessionNotFoundError } from '../../src/adapters/types.ts';
 import { askedLine, onMissingDisk, UNTIL_RESTART, WROTE_INSTEAD } from '../../src/runner.ts';
 import { PATIENCE_MS } from '../helpers/patience.ts';
@@ -3219,42 +3219,44 @@ test('carrying the same follow-up on again gives back the thread it made, at onc
   assert.notEqual(fresh.thread.id, a.thread.id);
 });
 
-// Both reviewers: a thread a draining runner still has had its carryOn
-// passed there, where every new thread is refused, so it always failed
-// mid-handover. The draining runner checks the row and leaves the note; the
-// new release makes the thread.
-test('a draining runner carries a follow-up on by having the new release make the thread, and notes it on its own', async () => {
+// Gemini (round two): a Full thread held back by an email started its
+// follow-up at Full, its first message's ceiling the higher of the two, so
+// lifting the child's hold before that message went let the email's words
+// reach an agent at Full. It starts at the mode the source works at, as a
+// held thread's create_thread does (threadbear-mcp.ts, caller.mode).
+test('a follow-up from a Full thread held back by outside content starts held back, at the mode the source works at', async () => {
+  const h = makeHarness();
+  const { thread } = create(h, { permissionMode: 'full' });
+  const s = h.adapter.last;
+  s.init();
+  endTurnCall(s, 'e1', { needs: 'nothing', next: ['Reply to the email'] });
+  s.result('completed');
+  h.runner.mustGet(thread.id).rec.outside = { source: 'email', since: new Date(h.clock.now()).toISOString() };
+  const { thread: made } = await h.runner.startFollowUp({ threadId: thread.id, index: 0, text: 'Reply to the email' });
+  const rec = h.runner.mustGet(made.id).rec;
+  assert.equal(rec.permissionMode, 'auto');
+  assert.equal(rec.scheduleStartCeiling, 'auto');
+  assert.equal(rec.outside?.source, 'email');
+});
+
+// Round two, both reviewers: the new release making the thread for a
+// draining runner left holes (a handover mid-create, no re-read across its
+// probe, the phone's origin lost). A thread on its way to the new release
+// refuses instead, with words the apps show; handovers are short.
+test('a draining runner refuses to carry a follow-up on until the thread has moved', async () => {
   const h = makeHarness();
   const { thread } = create(h, { permissionMode: 'auto' });
   const s = h.adapter.last;
   s.init();
-  endTurnCall(s, 'e1', { needs: 'nothing', next: [{ text: 'Ship it', why: 'Only the Mac has it' }] });
+  endTurnCall(s, 'e1', { needs: 'nothing', next: ['Ship it'] });
   s.result('completed');
   // Kept there (a job still running, say), not let go yet.
   await h.runner.beginDrain([thread.id], { onHandedOver: () => {}, backgroundMs: 30 * MIN, ready: () => false });
-  await assert.rejects(h.runner.startFollowUp({ threadId: thread.id, index: 0, text: 'Ship it' }), /handing over/);
-  const asked: Record<string, unknown>[] = [];
-  h.runner.followUpsElsewhere = {
-    create: async (p) => {
-      asked.push(p);
-      return { thread: { ...h.runner.get(thread.id), id: 'made-on-primary' } };
-    },
-    find: async (id) => (id === 'made-on-primary' ? { ...h.runner.get(thread.id), id } : undefined),
-  };
-  const { thread: made } = await h.runner.startFollowUp({ threadId: thread.id, index: 0, text: 'Ship it' });
-  assert.equal(made.id, 'made-on-primary');
-  assert.equal(asked.length, 1);
-  const p = asked[0]!;
-  assert.equal(p.permissionMode, 'auto');
-  assert.equal(p.creatorMode, 'auto');
-  assert.equal(p.startedBy, undefined);
-  assert.match(String(p.text), /^Ship it\n\n\(Carried on from .* Why: Only the Mac has it\. /);
-  const note = h.events(thread.id).at(-1);
-  assert.equal(note.startedThreadId, 'made-on-primary');
-  // A retry finds it there, rather than making another.
-  assert.equal((await h.runner.startFollowUp({ threadId: thread.id, index: 0, text: 'Ship it' })).thread.id, 'made-on-primary');
-  assert.equal(asked.length, 1);
-  await assert.rejects(h.runner.startFollowUp({ threadId: thread.id, index: 0, text: 'Ship that' }), /isn't on the card/);
+  const count = h.runner.list().length;
+  await assert.rejects(h.runner.startFollowUp({ threadId: thread.id, index: 0, text: 'Ship it' }), (e: unknown) => e instanceof RpcError && e.code === ErrorCode.busy && e.message === CARRY_ON_MOVING);
+  assert.equal(h.runner.list().length, count);
+  assert.equal(h.runner.mustGet(thread.id).rec.needs?.carried, undefined);
+  assert.ok(!h.events(thread.id).some((e: { startedThreadId?: string }) => e.startedThreadId));
 });
 
 test('quiet archived threads defer opening event logs until opened while threadIds and sharedSummaries avoid loading patches', async () => {

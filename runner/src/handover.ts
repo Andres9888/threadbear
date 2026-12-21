@@ -19,7 +19,7 @@ import { atomicWriteFileSync, readJsonSync } from './fsutil.ts';
 import type { Logger } from './log.ts';
 import { RunnerClient, RpcClientError } from './client.ts';
 import { openCardEvents } from './open-cards.ts';
-import { ErrorCode, RpcError, isPermissionMode } from './protocol.ts';
+import { CARRY_ON_MOVING, ErrorCode, RpcError, isPermissionMode } from './protocol.ts';
 import type { PermissionMode, PersistedEvent, ThreadSummary } from './protocol.ts';
 import type { Notification, Runner } from './runner.ts';
 import { DRAIN_MAX_OLD_MS } from './runner.ts';
@@ -1273,7 +1273,11 @@ export function phoneCommands(runner: Runner, remote?: Pick<Peers, 'owns' | 'cal
     markSeen: (id) => at(id, 'threads.markSeen', { seq: Number.MAX_SAFE_INTEGER }, () => runner.markSeen(id, runner.get(id).lastSeq)),
     create: (p) => runner.createAfterModelProbe(p),
     // A thread a draining runner still has: its threads.carryOn, over the local link.
-    startFollowUp: (p) => at(p.threadId, 'threads.carryOn', { index: p.index, text: p.text, ...(p.origin ? { origin: p.origin } : {}) }, () => runner.startFollowUp(p)) as Promise<{ thread: ThreadSummary }>,
+    // A draining runner makes no threads: wait for the thread to move (round-two review).
+    startFollowUp: async (p) => {
+      if (!runner.has(p.threadId) && remote?.owns(p.threadId)) throw new RpcError(ErrorCode.busy, CARRY_ON_MOVING);
+      return runner.startFollowUp(p);
+    },
     share: (id, p) => at(id, 'threads.share', { ...p }, () => runner.share(id, p)),
     interrupt: (id, opts) => at(id, 'threads.interrupt', opts?.byMike === false ? { byAgent: true } : {}, () => runner.interrupt(id, { byMike: opts?.byMike !== false })),
     pressButton: (id, buttonId) => at(id, 'buttons.press', { buttonId }, () => runner.pressButton(id, buttonId)),

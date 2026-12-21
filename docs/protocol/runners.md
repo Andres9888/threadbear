@@ -421,7 +421,9 @@ only way the app opens another runner's thread.
   through its own `threads.carryOn`, which checks the row and picks the
   folder, login and the rest from the source thread, so the command carries
   none of them. A repeat for the same row answers with the thread already
-  made. A virtual runner's box takes none: the main Mac and the backend refuse
+  made. A thread still on a runner that's handing over is refused (busy,
+  "This thread is moving to the updated runner. Try again in a moment.")
+  until it has moved. A virtual runner's box takes none: the main Mac and the backend refuse
   it before it's queued. An agent's mark (`by: "agent"`) is kept, so that
   runner refuses it. The row's text sits inside `carryOn` and the top-level text
   is empty so that a runner from before 164, which doesn't know `carryOn`,

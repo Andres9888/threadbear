@@ -6,7 +6,7 @@ import type { Runner } from '../runner.ts';
 import type { RunnerPart } from './part.ts';
 import { SAMPLE_THREADS, WELCOME_PATCH } from '../samples.ts';
 import type { Account, EffortLevel, ImageRef, MessageOrigin, PermissionMode, Provider, ThreadStartedBy, ThreadSummary } from '../protocol.ts';
-import { CARRY_ON_GONE, ErrorCode, LIMITS, PERSISTENT_EFFORT, RpcError } from '../protocol.ts';
+import { CARRY_ON_GONE, CARRY_ON_MOVING, ErrorCode, LIMITS, PERSISTENT_EFFORT, RpcError } from '../protocol.ts';
 import type { ThreadRecord } from '../store.ts';
 import { expandHome, peekRunnerJson } from '../config.ts';
 import { isDirectory } from '../fsutil.ts';
@@ -71,11 +71,11 @@ function carryOnCwd(rec: ThreadRecord): string {
 
 // startFollowUp's one go. The source is read again as the thread is made
 // (after any wait for model lists): its card must still have the row, and
-// the new thread takes its mode and hold as they are then, its first message
-// held to that mode as a thread a thread starts is (startCeiling, via
-// creatorMode). A draining runner (which makes no threads) has the new
-// release make it and keeps the note on its own thread (cross-lab review,
-// 21 Dec 2026).
+// the new thread takes the mode the source works at then (held back by
+// outside content, that's the held mode, as a held thread's create_thread
+// starts one: threadbear-mcp.ts), with its first message held to it
+// (startCeiling, via creatorMode). A draining runner makes no threads: it
+// refuses until the thread has moved (cross-lab review, 21 Dec 2026).
 async function startFollowUpOnce(r: Runner, params: { threadId: string; index: number; text: string; origin?: 'phone' }): Promise<{ thread: ThreadSummary }> {
   const src = r.mustGet(params.threadId);
   const { index, text } = params;
@@ -87,8 +87,7 @@ async function startFollowUpOnce(r: Runner, params: { threadId: string; index: n
   };
   const before = card().carried?.find((c) => c.index === index && c.text === text);
   if (before) {
-    const there = r.threads.has(before.threadId) ? r.get(before.threadId) : await r.followUpsElsewhere?.find(before.threadId).catch(() => undefined);
-    if (there) return { thread: there };
+    if (r.threads.has(before.threadId)) return { thread: r.get(before.threadId) };
   }
   const build = (): Parameters<Runner['create']>[0] => {
     const needs = card();
@@ -103,21 +102,15 @@ async function startFollowUpOnce(r: Runner, params: { threadId: string; index: n
       ...(rec.poolId ? { poolId: rec.poolId, provider: rec.provider } : { accountId: rec.accountId }),
       ...(rec.model ? { model: rec.model } : {}),
       ...(rec.effort ? { effort: rec.effort } : {}),
-      permissionMode: rec.permissionMode,
+      permissionMode: heldMode(rec),
       creatorMode: heldMode(rec),
       ...(projectIds.length ? { projectIds } : {}),
       ...(outside ? { outside } : {}),
       ...(params.origin ? { origin: params.origin } : {}),
     };
   };
-  let made: { thread: ThreadSummary };
-  if (r.draining) {
-    const elsewhere = r.followUpsElsewhere;
-    if (!elsewhere) throw new RpcError(ErrorCode.busy, 'This runner is handing over to a new one; start the thread there.');
-    // threads.create over the link takes no origin: it reads as Mike's from the Mac.
-    const { origin: _o, ...asked } = build();
-    made = await elsewhere.create(asked);
-  } else made = await r.createAfterModelProbe(build);
+  if (r.draining) throw new RpcError(ErrorCode.busy, CARRY_ON_MOVING);
+  const made = await r.createAfterModelProbe(build);
   // Unless it went meanwhile (deleted while the model lists loaded).
   if (r.threads.get(src.rec.id) === src && !src.rt.deleted) {
     const needs = src.rec.needs;
