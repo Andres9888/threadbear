@@ -498,8 +498,10 @@ none ticked leaves the chip as it was), as a clause needs a value. ＋ then a fi
 it on the line with its values open and nothing ticked; its op can be
 changed first, and it is saved (added to the filter) when a value is ticked
 or an empty op picked, and goes when its menu closes with neither. Between
-the line's entries is the joiner word, "and" or "or"; the first is a menu
-(And, Or) switching how the whole line joins, and the rest follow it. A
+the line's entries is the joiner word, "and" or "or"; with two or more
+saved entries the first is a menu (And, Or) switching how the whole line
+joins, and the rest follow it. A line of fewer than two saved entries is
+"and" (an "or" view cut down to one is written and read as `all`). A
 group keeps how it joins, so after a switch it joins the same way as the
 line and is spread into it (its clauses become entries), which holds as
 it did; the switch is greyed out when that would make more than 12. ＋'s menu ends with Group: an outlined box joined the other
