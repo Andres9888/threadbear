@@ -46,14 +46,28 @@ function open(o: { values?: string[]; holdMs?: number; dbFile?: string; threadsD
   const known = new KnownValues({ env: {}, folders: false });
   known.adopt(o.values ?? []);
   const clock = o.clock ?? { t: NOW };
-  const index = new ArchiveIndex({
+  // As the worker's: a piece its scrub masked a known value in says so
+  // (`vm`, the newest epoch), which a rebuild keeps it by (S1b).
+  let masked = 0;
+  const index: ArchiveIndex = new ArchiveIndex({
     dbFile,
     threadsDir,
     holdMs: o.holdMs ?? 0,
     clock: () => clock.t,
     now: () => clock.t,
-    scrub: o.scrub ?? ((t) => redactSecrets(known.mask(t)).text),
+    scrub:
+      o.scrub ??
+      ((t) => {
+        const m = known.mask(t);
+        if (m !== t) masked = index.valuesEpoch();
+        return redactSecrets(m).text;
+      }),
     maskSpans: (t, b, a) => known.maskSpans(t, b, a),
+    maskedBy: () => {
+      const e = masked;
+      masked = 0;
+      return e;
+    },
   });
   index.noteValues(known.values());
   const catchUp = (id: string) => {
@@ -853,4 +867,27 @@ test('S1: a build applies the spans a row keeps whether or not it is known clean
   const ze = index.db.prepare('SELECT ze FROM rows ORDER BY id').all().map((r) => r.ze as number);
   assert.equal(ze[0], three.buildGen, 'none known now in it: stamped clean, its kept spans or not');
   assert.ok(ze[1]! < three.buildGen, 'the wider one in it: not');
+});
+
+test('S1b: a build after a rebuild masks a value known as its piece went in and one learned since, both forgotten since', async () => {
+  const L = 'Lq3vN8kT5wX2rM7pB4zJ';
+  const first = open({ values: [SECRET] });
+  const OCT = Date.UTC(2026, 9, 1);
+  new Thread(first.threadsDir, A).add(OCT, user(`plain ${SECRET} words`), user(`later ${L} here`), user('other text'));
+  first.catchUp(A);
+  // L learned after it went in: masked as it went up.
+  first.known.adopt([SECRET, L]);
+  first.index.noteValues(first.known.values());
+  first.index.chunk(A, 0, 3, { maxChars: 1 << 30, maxBlock: 9 << 20 });
+  first.index.confirm([{ id: A, through: 3, rev: 1 }]);
+  // Built again, both forgotten (their .env gone).
+  first.index.db.prepare("UPDATE meta SET value = 'old' WHERE key = 'format'").run();
+  first.index.close();
+  const { index, dbFile, catchUp } = open({ dbFile: first.dbFile, threadsDir: first.threadsDir, values: [] });
+  catchUp(A);
+  index.scanNext();
+  const b = build(index, dbFile, { at: OCT });
+  const seg = await reader(b.keep, OCT);
+  assert.deepEqual([await hits(seg, SECRET.toLowerCase()), await hits(seg, L.toLowerCase())], [[], []]);
+  assert.deepEqual([await hits(seg, 'plain'), await hits(seg, 'later'), await hits(seg, 'other')], [['1:1'], ['1:2'], ['1:3']]);
 });

@@ -37,8 +37,20 @@ import { applySpans, clipSpans, mergeSpans, sameSpans, unionSpans, type Span } f
 // drops and sends this runner's text again only for older scrub rules):
 // any change to what is withheld, scrubbed or cut out of a document that
 // the archive's text in Convex must follow needs SCRUB_RULES_VERSION
-// (redaction.ts) bumped too, not only this.
+// (redaction.ts) bumped too, not only this. A bump that renames a kind or
+// a tool makes every event's kept text fail put's check that it's the same
+// event (kind, tool, time) and be dropped: look at that check with it.
 const FORMAT = 4;
+// `format` while a rebuild is under way: one no runner takes for its own,
+// so an older runner, which knows nothing of a rebuild's marks, builds the
+// index again from scratch rather than open it half carried.
+const REBUILDING = 'rebuilding';
+// Rows a rebuild's carry reads between looks at the time, and at most a
+// transaction (each kept, with how far it got, as it ends).
+const CARRY_ROWS = 256;
+const CARRY_BATCH = 4096;
+// How every mask a piece is shown with starts (redaction.ts, secret-values.ts).
+const MASK_START = '[REDACTED';
 const THREAD = 2 ** 32;
 // Pieces an event can have, and so the most seqs a thread can have here.
 const PIECES = 256;
@@ -89,6 +101,8 @@ const MAX_N = 2 ** 21 - 1;
 const MASKED = '[REDACTED]';
 
 export type Cut = { from: number; to: number };
+// A piece of an event a rebuild kept (keptTextTable).
+type KeptPiece = { piece: number; count: number; kind: string; tool: string | null; ts: number; vm: number | null; note: number; bad: number; text: Uint8Array | null };
 // A stretch of a thread Convex's mark says it doesn't hold (`mixed`: two
 // joined, which may hold some stored text after all).
 export type Hole = { from: number; to: number; mixed?: boolean };
@@ -179,7 +193,8 @@ export type UploadState = { id: string; settled: number; redo?: number; again?: 
 // (spansNext): the thread, its next row, the `sent` it's kept for, how many
 // rows it gave spans to; `done` once through, `stopped` if the thread went.
 export type SpansCursor = { n: number; id: string; next: number; through: number; wrote?: number; done?: boolean; stopped?: boolean; again?: boolean };
-export type ScanCursor = { n: number; id: string; next: number; cov: number; epoch: number; prev?: { seq: number; text: string }; done?: boolean; waiting?: boolean };
+// `found`: the step that ended it left the thread owing the pass (FOUND), for the worker to run it straight away.
+export type ScanCursor = { n: number; id: string; next: number; cov: number; epoch: number; prev?: { seq: number; text: string }; done?: boolean; waiting?: boolean; found?: boolean };
 // One stretch of a thread's documents, as the archive's files hold them.
 export type ChunkBlocks = { fromSeq: number; toSeq: number; blocks: ArchiveBlock[]; chars: number; full: boolean; cut?: number[] };
 // The note that stands for a piece too big for one archive file, and for the rest of an event too big for one stretch.
@@ -205,7 +220,7 @@ export class ArchiveIndex {
   private warn: (message: string) => void;
   private warned = false;
 
-  constructor(o: { dbFile: string; threadsDir: string; scrub: (text: string) => string; maskSpans?: MaskSpans; maskedBy?: () => number; readOnly?: boolean; holdMs?: number; now?: () => number; clock?: () => number; warn?: (message: string) => void }) {
+  constructor(o: { dbFile: string; threadsDir: string; scrub: (text: string) => string; maskSpans?: MaskSpans; maskedBy?: () => number; readOnly?: boolean; sliced?: boolean; holdMs?: number; now?: () => number; clock?: () => number; warn?: (message: string) => void }) {
     this.threadsDir = o.threadsDir;
     // The wall clock periods are laid out by (archive-periods.ts).
     this.clock = o.clock ?? Date.now;
@@ -213,6 +228,7 @@ export class ArchiveIndex {
     // The hold's clock: one that never goes back (a wall clock set back
     // would hold uploads for as long).
     this.now = o.now ?? (() => performance.now());
+    // Again as it opens (opened): a rebuild's carry, however long, takes none of the hold.
     this.openedAt = this.now();
     this.scrub = o.scrub;
     this.maskSpans = o.maskSpans ?? (() => []);
@@ -223,7 +239,7 @@ export class ArchiveIndex {
       this.db = openSqlite(o.dbFile, { readOnly: true });
       this.db.exec('PRAGMA busy_timeout=5000;');
       const have = (this.db.prepare("SELECT value FROM meta WHERE key = 'format'").get() as { value?: string } | undefined)?.value;
-      if (have !== want) throw new Error('the index is not built yet');
+      if (have !== want || this.metaValue('rebuild') !== undefined) throw new Error('the index is not built yet');
       this.stopwatch();
       return;
     }
@@ -231,10 +247,30 @@ export class ArchiveIndex {
     this.db = openSqlite(o.dbFile);
     this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;');
     this.db.exec('CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)');
-    const have = (this.db.prepare("SELECT value FROM meta WHERE key = 'format'").get() as { value?: string } | undefined)?.value;
+    const have = this.metaValue('format');
     // Thread numbers near their end: built again, numbered from 1.
-    const nearEnd = Number((this.db.prepare("SELECT value FROM meta WHERE key = 'nextn'").get() as { value?: string } | undefined)?.value ?? 0) > MAX_N / 2;
-    if (have !== want || nearEnd) {
+    const nearEnd = Number(this.metaValue('nextn') ?? 0) > MAX_N / 2;
+    // A rebuild begun and not ended (`rebuild`): it goes on, whatever else
+    // has been done of it (nextn already gone, a table dropped and not the
+    // next), so a start stopped anywhere in it never leaves an index half
+    // built that looks whole. Unless an older runner has built it since
+    // (its own format there, the marks left as they were, which it doesn't
+    // know): begun again, from that.
+    const marked = this.metaValue('rebuild');
+    const resumed = marked !== undefined && have === REBUILDING;
+    if (have !== want || nearEnd || marked !== undefined) {
+      if (!resumed) {
+        this.db.exec('BEGIN');
+        try {
+          this.write("INSERT OR REPLACE INTO meta(key, value) VALUES('rebuild', ?)", have ?? '');
+          this.write("INSERT OR REPLACE INTO meta(key, value) VALUES('format', ?)", REBUILDING);
+          this.db.exec("DELETE FROM meta WHERE key = 'carryAt'");
+          this.db.exec('COMMIT');
+        } catch (e) {
+          if (this.db.isTransaction) this.db.exec('ROLLBACK');
+          throw e;
+        }
+      }
       this.db.exec("DELETE FROM meta WHERE key = 'nextn'");
       // Another format, or text scrubbed under other rules: built again.
       // `excluded` stays: a thread that was ever private never goes in.
@@ -249,21 +285,67 @@ export class ArchiveIndex {
         const col = (name: string, or: string) => (old.includes(name) ? name : or);
         this.db.exec(`INSERT OR REPLACE INTO kept(id, redo, again, sent, cov) SELECT id, redo, ${col('again', '0')}, sent, ${col('cov', '0')} FROM threads WHERE sent >= 0 OR redo IS NOT NULL OR ${col('again', '0')} != 0`);
       }
-      this.db.exec('DROP TABLE IF EXISTS docs_v; DROP TABLE IF EXISTS docs; DROP TABLE IF EXISTS texts; DROP TABLE IF EXISTS rows; DROP TABLE IF EXISTS threads;');
-      // Dropping a contentless_unindexed FTS5 table leaves its docs_content
-      // behind (SQLite 3.54), which then stops it being made again, and
-      // defensive mode won't drop a shadow table: let it, for this.
-      if (this.db.prepare("SELECT 1 AS x FROM sqlite_master WHERE name = 'docs_content'").get()) {
-        const db = this.db as DatabaseSync & { enableDefensive?: (on: boolean) => void };
-        db.enableDefensive?.(false);
-        try {
-          this.db.exec('DROP TABLE docs_content');
-        } finally {
-          db.enableDefensive?.(true);
-        }
-      }
-      this.db.exec("DELETE FROM meta WHERE key = 'rows'");
+      // And the text of every event anything was masked in (keptTextTable),
+      // a slice at a time, each kept as it's done, so however many rows
+      // there are, a start (archive-worker.ts, init then initMore) always
+      // gets on. `sliced`: the caller asks for each (openMore), one a call;
+      // else all now.
+      this.keptTextTable();
+      this.rebuilding = want;
+      if (!o.sliced) this.openMore(Infinity);
+      return;
     }
+    this.opened(want);
+  }
+
+  // The format a rebuild under way builds, until its old rows are carried
+  // and gone and the index is open (openMore).
+  private rebuilding?: string;
+
+  /** Whether the index is open yet: false while a rebuild is still carrying its old rows (openMore). */
+  get open(): boolean {
+    return this.rebuilding === undefined;
+  }
+
+  /**
+   * A rebuild's next slice, for about `maxMs`: true once the index is open
+   * (its old rows' masked text kept, the old tables dropped, the new ones
+   * made). Each slice is kept as it ends, so a start stopped in one loses
+   * only it.
+   */
+  openMore(maxMs: number): boolean {
+    const want = this.rebuilding;
+    if (want === undefined) return true;
+    // The old tables dropped in a call of their own (a few seconds a GB),
+    // never after a slice of the carry in the same one.
+    const carried = this.metaValue('carryAt') === 'done';
+    if (!this.carryText(maxMs) || (!carried && maxMs !== Infinity)) return false;
+    this.db.exec('DROP TABLE IF EXISTS docs_v; DROP TABLE IF EXISTS docs; DROP TABLE IF EXISTS texts; DROP TABLE IF EXISTS rows; DROP TABLE IF EXISTS threads;');
+    // Dropping a contentless_unindexed FTS5 table leaves its docs_content
+    // behind (SQLite 3.54), which then stops it being made again, and
+    // defensive mode won't drop a shadow table: let it, for this.
+    if (this.db.prepare("SELECT 1 AS x FROM sqlite_master WHERE name = 'docs_content'").get()) {
+      const db = this.db as DatabaseSync & { enableDefensive?: (on: boolean) => void };
+      db.enableDefensive?.(false);
+      try {
+        this.db.exec('DROP TABLE docs_content');
+      } finally {
+        db.enableDefensive?.(true);
+      }
+    }
+    this.db.exec("DELETE FROM meta WHERE key = 'rows'");
+    this.rebuilding = undefined;
+    this.opened(want);
+    return true;
+  }
+
+  private metaValue(key: string): string | undefined {
+    return (this.db.prepare('SELECT value FROM meta WHERE key = ?').get(key) as { value?: string } | undefined)?.value;
+  }
+
+  // The rest of opening, the index's tables there (built again or not).
+  private opened(want: string): void {
+    this.openedAt = this.now();
     this.db.exec(
       `CREATE TABLE IF NOT EXISTS threads(n INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, seq INTEGER NOT NULL DEFAULT 0, offset INTEGER NOT NULL DEFAULT 0, cuts TEXT NOT NULL DEFAULT '', first_ts INTEGER, last_ts INTEGER, ino TEXT, mark TEXT, size INTEGER NOT NULL DEFAULT -1, mtime REAL NOT NULL DEFAULT -1)`,
     );
@@ -285,6 +367,8 @@ export class ArchiveIndex {
     // already set to be dropped (scanStep), so it's set once, not each look.
     if (!cols.includes('past')) this.db.exec('ALTER TABLE threads ADD COLUMN past INTEGER NOT NULL DEFAULT -1');
     this.keptTable();
+    this.keptTextTable();
+    this.carrying = this.anyKept();
     this.db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5(body, ts UNINDEXED, kind UNINDEXED, tool UNINDEXED, content='', contentless_delete=1, contentless_unindexed=1, tokenize='unicode61')`);
     this.db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS docs_v USING fts5vocab(docs, 'row')`);
     // `vm`: the highest epoch of a known value the scrub masked in it as it
@@ -299,6 +383,8 @@ export class ArchiveIndex {
     if (!rowCols.includes('vm')) this.db.exec('ALTER TABLE rows ADD COLUMN vm INTEGER');
     // Added to an index from before stage 3: no row known clean, so the first build masks every one.
     if (!rowCols.includes('ze')) this.db.exec('ALTER TABLE rows ADD COLUMN ze INTEGER NOT NULL DEFAULT 0');
+    // `frozen` (S1b): its text one a rebuild kept (keptTextTable), so the next one keeps it again.
+    if (!rowCols.includes('frozen')) this.db.exec('ALTER TABLE rows ADD COLUMN frozen INTEGER NOT NULL DEFAULT 0');
     // `spans` (stage 3, S1): where in the row's text a value has ever been
     // masked since it went in, [start, end) pairs in the text's UTF-16
     // units (KnownValues.maskSpans), sorted and merged, NULL for none. The
@@ -387,7 +473,16 @@ export class ArchiveIndex {
     if (!cols.includes('cov')) this.db.exec('UPDATE threads SET sent = moved_in - 1 WHERE moved_in > 0 AND sent < moved_in - 1');
     this.loadValues();
     this.write("INSERT OR IGNORE INTO meta(key, value) VALUES('rows', '0')");
-    this.write("INSERT OR REPLACE INTO meta(key, value) VALUES('format', ?)", want);
+    // Built (or as built as it was): its format, and no rebuild under way, together.
+    this.db.exec('BEGIN');
+    try {
+      this.write("INSERT OR REPLACE INTO meta(key, value) VALUES('format', ?)", want);
+      this.db.exec("DELETE FROM meta WHERE key IN ('rebuild', 'carryAt')");
+      this.db.exec('COMMIT');
+    } catch (e) {
+      if (this.db.isTransaction) this.db.exec('ROLLBACK');
+      throw e;
+    }
     this.stopwatch();
   }
 
@@ -429,6 +524,231 @@ export class ArchiveIndex {
     const cols = (this.db.prepare('PRAGMA table_info(kept)').all() as { name: string }[]).map((c) => c.name);
     if (cols.length && !cols.includes('cov')) this.db.exec('DROP TABLE kept');
     this.db.exec('CREATE TABLE IF NOT EXISTS kept(id TEXT PRIMARY KEY, redo INTEGER, again INTEGER NOT NULL DEFAULT 0, sent INTEGER NOT NULL DEFAULT -1, cov INTEGER NOT NULL DEFAULT 0)');
+  }
+
+  /**
+   * What a rebuild keeps of every event anything was masked in (S1b), so a
+   * value masked and forgotten since doesn't come back raw when its thread
+   * is read again: each of its pieces as it was shown (`text`, deflated:
+   * its spans and the values known as it's carried masked, with its
+   * neighbours' text either side, so nothing raw is kept), by thread id,
+   * seq and piece, with how many pieces the event had, its kind, tool and
+   * time, its `vm` (carryText), whether it's a note of ours, and whether
+   * its text wouldn't inflate (`bad`). As the event is read again, its text
+   * is these pieces, never the file's (put): scrubbed again with the
+   * values and rules of then, which can only mask more. So it never shows
+   * more than it did, wherever a blob is cut now and whatever the rules.
+   * `kept_file`: what said each thread's file was the one read (how far,
+   * its mark), for each thread with text kept, until the last of it goes;
+   * every read while it's there, a file that isn't it takes nothing kept
+   * (catchUp). Taken as each event goes in, and gone with whatever takes
+   * the event away first: a cut, a rewind, a drop, an exclude, a thread
+   * read again (`again`), its read ending with it unused, its thread not
+   * this runner's at the first list after the open.
+   */
+  private keptTextTable(): void {
+    this.db.exec('CREATE TABLE IF NOT EXISTS kept_text(id TEXT NOT NULL, seq INTEGER NOT NULL, piece INTEGER NOT NULL, count INTEGER NOT NULL, kind TEXT NOT NULL, tool TEXT, ts INTEGER NOT NULL, vm INTEGER, note INTEGER NOT NULL DEFAULT 0, bad INTEGER NOT NULL DEFAULT 0, text BLOB, PRIMARY KEY(id, seq, piece))');
+    this.db.exec('CREATE TABLE IF NOT EXISTS kept_file(id TEXT PRIMARY KEY, off INTEGER NOT NULL, mark TEXT NOT NULL)');
+  }
+
+  // Whether any are kept, text or a file's mark (they're only made at an
+  // open): none, no event or new thread looks.
+  private carrying = false;
+  private anyKept(): boolean {
+    return Boolean(this.db.prepare('SELECT 1 AS x FROM kept_text UNION ALL SELECT 1 FROM kept_file LIMIT 1').get());
+  }
+
+  /**
+   * A rebuild's old rows, carried (keptTextTable) before they go: every
+   * event a piece of which has spans, a known value masked as it went in
+   * (`vm` above 0, or not known, a stage 1 piece, with a mask in its text),
+   * or was carried by a rebuild before (`frozen`), all its pieces. A piece
+   * masked by the shape rules alone isn't carried: it's made again under
+   * the rules of then. In rows' order, a batch of whole events and how far
+   * it got (`carryAt`) kept together, for about `maxMs` (looked at after
+   * every event and every few rows, so a batch never runs on past it,
+   * however few rows are carried). True once all are ('done'). Values not
+   * known yet (none sent to the worker) fail it: it's tried again at the
+   * next start.
+   *
+   * `vm`: the look reads a piece as it goes in for values newer than its
+   * thread's `cov`, and counts one masked as it went in (`vm` above `cov`)
+   * as found; a carried piece goes in with them masked already. So -1 (the
+   * newest epoch as it goes in, put) if masking it with the values known
+   * now masked anything its spans didn't; else, with spans, at least the
+   * epoch of the old index's values (they may be values it hadn't sent
+   * masked); else its own.
+   */
+  private carryText(maxMs: number): boolean {
+    const at = this.metaValue('carryAt');
+    if (at === 'done') return true;
+    const cols = (table: string) => (this.db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name);
+    const rowCols = cols('rows');
+    const threadCols = cols('threads');
+    const done = () => this.write("INSERT OR REPLACE INTO meta(key, value) VALUES('carryAt', 'done')");
+    if (!rowCols.includes('z') || !threadCols.includes('n')) {
+      done();
+      return true;
+    }
+    const has = (name: string) => rowCols.includes(name);
+    const col = (name: string) => (has(name) ? name : 'NULL');
+    const pick = `id, z, ${col('len')} AS len, ${col('spans')} AS spans, ${col('vm')} AS vm`;
+    const which = [has('frozen') ? 'frozen = 1' : '', has('spans') ? "(spans IS NOT NULL AND spans != '[]')" : '', has('vm') ? '(vm IS NULL OR vm > 0)' : '1'].filter(Boolean).join(' OR ');
+    const scan = this.db.prepare(`SELECT ${pick}, ${has('frozen') ? 'frozen' : '0'} AS frozen FROM rows WHERE id > ? AND (${which}) ORDER BY id`);
+    const event = this.db.prepare(`SELECT ${pick}, kind, tool, ts FROM rows WHERE id BETWEEN ? AND ? ORDER BY id`);
+    const pieces = this.db.prepare('SELECT count(*) AS c FROM rows WHERE id BETWEEN ? AND ?');
+    const thread = this.db.prepare('SELECT id FROM threads WHERE n = ?');
+    const unkeep = this.db.prepare('DELETE FROM kept_text WHERE id = ? AND seq = ?');
+    const put = this.db.prepare('INSERT OR REPLACE INTO kept_text(id, seq, piece, count, kind, tool, ts, vm, note, bad, text) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    const oldGen = Number(this.metaValue('gen') ?? 0);
+    type Row = { id: number; z: Uint8Array | null; len: number | null; spans: string | null; vm: number | null };
+    type EventRow = Row & { kind: string; tool: string | null; ts: number };
+    // Its text, '' for none, undefined for one that won't inflate.
+    const textOf = (r: Row) => {
+      if (!r.z) return '';
+      try {
+        return r.len === null ? zlib.inflateRawSync(r.z).toString('utf8') : inflateText(r.z, r.len);
+      } catch {
+        return undefined;
+      }
+    };
+    // Spans kept, the whole piece for ones that can't be read.
+    const spansOf = (r: Row, text: string): Span[] => (r.spans === null ? [] : (readSpans(r.spans) ?? (text ? [[0, text.length]] : [])));
+    // A stage 1 piece is carried only with a mask in it (or one that won't inflate, or spans).
+    const masked = (r: Row & { frozen: number }) => {
+      if (r.frozen || (r.vm !== null && r.vm > 0)) return true;
+      const text = textOf(r);
+      return text === undefined || spansOf(r, text).length > 0 || text.includes(MASK_START);
+    };
+    // Event `lo`'s pieces from `start` on: the id of the last one carried
+    // if it stopped for the time between two, else undefined (all done).
+    const carry = (lo: number, start: number): number | undefined => {
+      const t = thread.get(Math.floor(lo / THREAD)) as { id: string } | undefined;
+      if (!t) return undefined;
+      const count = (pieces.get(lo, lo + PIECES - 1) as { c: number }).c;
+      const seq = seqOf(lo);
+      // From its first piece, nothing of a carry before (one begun again
+      // over an older runner's index) left: its pieces are these alone.
+      if (start === lo) unkeep.run(t.id, seq);
+      // Three pieces at a time: each with its neighbours, as spansNow reads
+      // them (not a note of ours, nor one that won't inflate).
+      type Got = { r: EventRow; text: string | undefined; note: boolean };
+      const edge = (g: Got | undefined, r: EventRow) => (g && Math.abs(g.r.id - r.id) === 1 && !g.note ? (g.text ?? '') : '');
+      const one = (prev: Got | undefined, cur: Got, next: Got | undefined) => {
+        const r = cur.r;
+        let text = cur.text;
+        let vm = r.vm;
+        if (text !== undefined && !cur.note) {
+          const kept = spansOf(r, text);
+          const now = this.maskSpans(text, edge(prev, r).slice(-AROUND), edge(next, r).slice(0, AROUND));
+          const all = unionSpans(kept, now);
+          vm = !sameSpans(all, kept) ? -1 : kept.length ? Math.max(vm ?? 0, oldGen) : vm;
+          text = applySpans(text, all);
+        }
+        put.run(t.id, seq, r.id - lo, count, r.kind, r.tool, r.ts, vm, cur.note ? 1 : 0, text === undefined ? 1 : 0, text ? zlib.deflateRawSync(text, { level: 6 }) : null);
+      };
+      let prev: Got | undefined;
+      let cur: Got | undefined;
+      for (const r of event.iterate(lo, lo + PIECES - 1) as Iterable<EventRow>) {
+        // Read again from the one before where it goes on, its neighbour.
+        if (r.id < start - 1) continue;
+        const text = textOf(r);
+        const got = { r, text, note: text !== undefined && isLeftOutNote(text) };
+        if (cur && cur.r.id >= start) {
+          one(prev, cur, got);
+          if (over()) return cur.r.id;
+        }
+        prev = cur;
+        cur = got;
+      }
+      if (cur && cur.r.id >= start) one(prev, cur, undefined);
+      return undefined;
+    };
+    const started = Date.now();
+    const over = () => maxMs !== Infinity && Date.now() - started >= maxMs;
+    // How far the scan got, and the next piece of an event part carried.
+    const [scanned, partAt] = (at ?? '-1').split(':');
+    let from = Number(scanned);
+    let part = partAt === undefined ? undefined : Number(partAt);
+    for (;;) {
+      this.db.exec('BEGIN');
+      try {
+        let ended = true;
+        let seen = 0;
+        if (part !== undefined) {
+          const stopped = carry(part - (part % PIECES), part);
+          part = stopped === undefined ? undefined : stopped + 1;
+          // Its time looked at again before the scan goes on.
+          ended = part === undefined && !over();
+        }
+        if (ended) for (const r of scan.iterate(from) as Iterable<Row & { frozen: number }>) {
+          if (r.id <= from) continue;
+          from = r.id;
+          let checked = ++seen % CARRY_ROWS === 0;
+          if (masked(r)) {
+            // The whole event, a piece at a time: one that runs over its
+            // time goes on from where it got at the next batch, before the
+            // scan does.
+            const lo = r.id - (r.id % PIECES);
+            const stopped = carry(lo, lo);
+            from = lo + PIECES - 1;
+            if (stopped !== undefined) {
+              part = stopped + 1;
+              ended = false;
+              break;
+            }
+            checked = true;
+          }
+          if (checked && (seen >= CARRY_BATCH || over())) {
+            ended = false;
+            break;
+          }
+        }
+        if (ended) {
+          // Each file as read, for the threads with text kept (the old
+          // threads table is there until the carry's done); none for any other.
+          // One there already (a rebuild before, the thread part read since)
+          // stays if it was read further: its text kept past here is checked too.
+          if (threadCols.includes('mark')) this.db.exec('INSERT INTO kept_file(id, off, mark) SELECT id, offset, mark FROM threads WHERE offset > 0 AND mark IS NOT NULL AND id IN (SELECT id FROM kept_text) ON CONFLICT(id) DO UPDATE SET off = excluded.off, mark = excluded.mark WHERE excluded.off >= kept_file.off');
+          this.db.exec('DELETE FROM kept_file WHERE id NOT IN (SELECT id FROM kept_text)');
+          done();
+        } else this.write("INSERT OR REPLACE INTO meta(key, value) VALUES('carryAt', ?)", part === undefined ? String(from) : `${from}:${part}`);
+        this.db.exec('COMMIT');
+        if (ended) return true;
+      } catch (e) {
+        if (this.db.isTransaction) this.db.exec('ROLLBACK');
+        throw e;
+      }
+      if (over()) return false;
+    }
+  }
+
+  // An event about to go in again (put): what a rebuild kept of it, its
+  // pieces in order, taken; undefined for none.
+  private takeKept(id: string, seq: number): KeptPiece[] | undefined {
+    if (!this.carrying) return undefined;
+    const rows = this.read('SELECT piece, count, kind, tool, ts, vm, note, bad, text FROM kept_text WHERE id = ? AND seq = ? ORDER BY piece').all(id, seq) as KeptPiece[];
+    if (!rows.length) return undefined;
+    this.write('DELETE FROM kept_text WHERE id = ? AND seq = ?', id, seq);
+    return rows;
+  }
+
+  // All a rebuild kept of a thread, gone.
+  private dropKept(id: string): void {
+    if (!this.carrying) return;
+    this.write('DELETE FROM kept_text WHERE id = ?', id);
+    this.write('DELETE FROM kept_file WHERE id = ?', id);
+  }
+
+  /**
+   * What a rebuild kept of threads that aren't this runner's now (`keep`:
+   * every thread it has, as the first list after an open says): theirs go,
+   * as nothing of theirs will come back to take it.
+   */
+  keepTextOf(keep: ReadonlySet<string>): void {
+    if (!this.carrying) return;
+    for (const { id } of this.read('SELECT id FROM kept_text UNION SELECT id FROM kept_file').all() as { id: string }[]) if (!keep.has(id)) this.dropKept(id);
+    this.carrying = this.anyKept();
   }
 
   close(): void {
@@ -587,6 +907,7 @@ export class ArchiveIndex {
       const maybe = r || kept ? 1 : 0;
       if (r) this.dropThread(r);
       this.write('DELETE FROM kept WHERE id = ?', id);
+      this.dropKept(id);
       this.write('DELETE FROM refusals WHERE id = ?', id);
       this.write('INSERT OR IGNORE INTO excluded(id, maybe) VALUES (?, ?)', id, maybe);
       if (maybe) this.write('UPDATE excluded SET maybe = 1 WHERE id = ?', id);
@@ -662,9 +983,13 @@ export class ArchiveIndex {
   drop(id: string): void {
     const r = this.row(id);
     this.states.delete(id);
-    if (!r) return;
+    if (!r) {
+      this.dropKept(id);
+      return;
+    }
     this.db.exec('BEGIN');
     try {
+      this.dropKept(id);
       this.dropThread(r);
       this.flushTouch();
       this.db.exec('COMMIT');
@@ -693,6 +1018,12 @@ export class ArchiveIndex {
   // One at or below what Convex holds of its thread touches its period
   // first: a segment may have it (inv 3).
   private dropRows(lo: number, hi: number): void {
+    // What a rebuild kept of these events goes too (S1b).
+    if (this.carrying) {
+      const n = Math.floor(lo / THREAD);
+      const t = this.read('SELECT id FROM threads WHERE n = ?').get(n) as { id: string } | undefined;
+      if (t) this.write('DELETE FROM kept_text WHERE id = ? AND seq BETWEEN ? AND ?', t.id, seqOf(lo), seqOf(hi));
+    }
     const ids = this.read('SELECT id, ts FROM rows WHERE id BETWEEN ? AND ?').all(lo, hi) as { id: number; ts: number }[];
     const through = ids.length ? this.throughOf(Math.floor(lo / THREAD)) : -1;
     for (const r of ids) if (seqOf(r.id) <= through) this.touchTs(r.ts);
@@ -775,6 +1106,25 @@ export class ArchiveIndex {
         if (kept) this.write('DELETE FROM kept WHERE id = ?', id);
         r = this.row(id)!;
       }
+      // What a rebuild kept of it is used only while its file is still the
+      // one that was read then (as a read goes on from where it was), asked
+      // at every read while any is kept (kept_file goes with the last of
+      // it, dropKept), so a read that fails or stops is asked again. Its
+      // inode isn't asked: a disk copied keeps it. One that isn't is a file
+      // rewritten, as a read going on finds one (`again`).
+      const f = this.carrying ? (this.read('SELECT off, mark FROM kept_file WHERE id = ?').get(id) as { off: number; mark: string } | undefined) : undefined;
+      if (f && (size < f.off || markOf(fd, f.off) !== f.mark)) {
+        this.db.exec('BEGIN');
+        try {
+          this.dropKept(id);
+          this.write('UPDATE threads SET again = again + 1, cov = 0 WHERE id = ?', id);
+          this.db.exec('COMMIT');
+        } catch (e) {
+          if (this.db.isTransaction) this.db.exec('ROLLBACK');
+          throw e;
+        }
+        r = this.row(id)!;
+      }
       let s = this.states.get(id);
       if (!s || s.n !== r.n || s.pos > r.offset) s = { n: r.n, builder: new DocBuilder(), pos: 0, rewound: [], movedIn: -1 };
       this.states.delete(id);
@@ -846,6 +1196,9 @@ export class ArchiveIndex {
         }, over);
         state.pos = got.at;
         done = !got.stopped;
+        // Read to its end: what a rebuild kept of an event that didn't come
+        // back (withheld now, cut) goes, so it doesn't stay for good.
+        if (done) this.dropKept(id);
         // As far as nothing can change any more: up to the oldest tool still open.
         const settled = Math.min(seq, state.builder.oldestOpen() - 1);
         // Moved here: the other runner may have uploaded everything before
@@ -899,13 +1252,15 @@ export class ArchiveIndex {
   }
 
   // `words`: what's searchable, when it isn't all of it (a note of ours isn't).
-  // `vm`: what maskedBy said of it (its scrub's), 0 for a note of ours or nothing.
+  // `vm`: what maskedBy said of it (its scrub's), 0 for a note of ours or
+  // nothing (NULL: carried from a stage 1 piece, carryText). `frozen`: its
+  // text one a rebuild kept (putKept), so the next carries it again.
   // `ze`: scrubbed with every value known now, unless one is gone (held for, not masked).
-  private insert(rowid: number, body: string, ts: number, kind: string, tool: string | undefined, words = body, vm = 0): void {
+  private insert(rowid: number, body: string, ts: number, kind: string, tool: string | undefined, words = body, vm: number | null = 0, frozen = false): void {
     // A row put again in place of one there (nothing should, but if so): what a build read of it may be untrue now.
     if (this.read('SELECT 1 AS x FROM rows WHERE id = ?').get(rowid)) this.removals++;
     this.write('INSERT OR REPLACE INTO docs(rowid, body, ts, kind, tool) VALUES (?, ?, ?, ?, ?)', rowid, words, ts, kind, tool ?? null);
-    this.write('INSERT OR REPLACE INTO rows(id, ts, kind, tool, len, z, vm, ze) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', rowid, ts, kind, tool ?? null, body.length, body ? zlib.deflateRawSync(body, { level: 6 }) : null, vm, this.gone.size ? 0 : this.gen);
+    this.write('INSERT OR REPLACE INTO rows(id, ts, kind, tool, len, z, vm, ze, frozen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', rowid, ts, kind, tool ?? null, body.length, body ? zlib.deflateRawSync(body, { level: 6 }) : null, vm, this.gone.size ? 0 : this.gen, frozen ? 1 : 0);
     if (seqOf(rowid) <= this.through) this.touchTs(ts);
     this.count(1);
   }
@@ -918,10 +1273,24 @@ export class ArchiveIndex {
       this.redoFrom = Math.min(this.redoFrom, doc.seq);
     }
     if (doc.kind === 'withheld') {
+      if (this.carrying) this.write('DELETE FROM kept_text WHERE id = ? AND seq = ?', id, doc.seq);
       this.insert(at, '', doc.ts, `withheld:${doc.reason ?? ''}`, doc.tool);
       return;
     }
+    // What a rebuild kept of it (carryText), taken: its text is that, if
+    // it's the event that was kept (its kind, tool and time the same),
+    // and nothing of the file's is read. One that isn't says the file
+    // isn't what was read: nothing kept of the thread is used.
+    let kept = this.takeKept(id, doc.seq);
+    if (kept && (kept[0]!.kind !== doc.kind || kept[0]!.tool !== (doc.tool ?? null) || kept[0]!.ts !== doc.ts)) {
+      this.dropKept(id);
+      kept = undefined;
+    }
     try {
+      if (kept) {
+        this.putKept(at, doc, kept);
+        return;
+      }
       this.maskedBy();
       // Scrubbed whole, and only then kept or cut: a call's input field by
       // field first, as full sync does, which knows what a field's name says.
@@ -942,6 +1311,53 @@ export class ArchiveIndex {
       this.dropSeqs(base, doc.seq, doc.seq);
       this.insert(at, '', doc.ts, 'withheld:the secret check failed', doc.tool);
     }
+  }
+
+  /**
+   * An event's pieces as a rebuild kept them (carryText), in at `at`. A
+   * run of text pieces (between notes of ours) is one text with cuts in
+   * it, and whether a cut is clean depends only on that text around it:
+   * each is looked at as blobPieces looks at one (cleanAt: the SEAM of
+   * the run either side, across its other pieces, scrubbed apart and
+   * together, with the values and rules of now), and one that isn't clean
+   * (a value learned since, or a rule new since, across it) is moved back
+   * to the nearest place that is (cleanCut, each place it tries with a
+   * whole SEAM either side), or dropped, its pieces made one, if there's
+   * none near or it would reach the cut before it. Only then is each piece
+   * scrubbed, alone, as main does (masking only adds; a note of ours as it
+   * is, with no words). So nothing either piece alone would do to a value
+   * at its end (a value cut off, a token cut short, a key with no end)
+   * leaves the rest of it raw in the next. A piece that wouldn't inflate,
+   * or one missing, throws: the event goes in withheld (put), nothing of
+   * the file's read. `vm`: the kept one (-1: the newest epoch now; a piece
+   * with text of several, theirs as one, bothVm), or what masking now
+   * masked if that's newer.
+   */
+  private putKept(at: number, doc: RawDoc, kept: KeptPiece[]): void {
+    const count = kept[0]!.count;
+    if (kept.length !== count || kept.some((k, i) => k.bad || k.piece !== i)) throw new Error('a kept piece is missing or would not inflate');
+    const pieces = kept.map((k) => ({ text: k.text ? zlib.inflateRawSync(k.text).toString('utf8') : '', note: k.note === 1, vm: k.vm === -1 ? this.gen : k.vm }));
+    const out: typeof pieces = [];
+    for (let i = 0; i < pieces.length; ) {
+      if (pieces[i]!.note) {
+        out.push(pieces[i++]!);
+        continue;
+      }
+      let j = i + 1;
+      while (j < pieces.length && !pieces[j]!.note) j++;
+      out.push(...recut(pieces.slice(i, j), this.scrub));
+      i = j;
+    }
+    this.maskedBy();
+    out.forEach((p, i) => {
+      if (p.note) {
+        this.insert(at + i, p.text, doc.ts, doc.kind, doc.tool, '', 0, true);
+        return;
+      }
+      const text = this.scrub(p.text);
+      const vm = this.maskedBy();
+      this.insert(at + i, text, doc.ts, doc.kind, doc.tool, text, vm > 0 ? Math.max(p.vm ?? 0, vm) : p.vm, true);
+    });
   }
 
   // A cut tool result's whole text, from this thread's own blobs/ only: a
@@ -1685,6 +2101,7 @@ export class ArchiveIndex {
     const started = Date.now();
     const c = { ...cursor };
     delete c.waiting;
+    delete c.found;
     const t = this.read('SELECT id, sent, cov, redo, settled, size, moved_in, past FROM threads WHERE n = ?').get(c.n) as { id: string; sent: number; cov: number; redo: number | null; settled: number; size: number; moved_in: number; past: number } | undefined;
     // Gone (dropped, or read again as a row of another number): stopped,
     // nothing recorded, and looked at again later.
@@ -1708,9 +2125,18 @@ export class ArchiveIndex {
     // What's redone anyway goes up masked: only what's before it.
     const upTo = Math.min(t.sent, t.redo === null ? Infinity : t.redo - 1, MAX_SEQ);
     const hi = base + upTo * PIECES + PIECES - 1;
-    const finish = () => {
-      this.write('UPDATE threads SET cov = CASE WHEN cov < ? THEN cov ELSE ? END WHERE n = ?', c.cov, c.epoch, c.n);
-      return { ...c, done: true };
+    // Stopped short of `sent` (a `redo` pending: a cut, a rewind, a tool
+    // left open before a move): the rows past it weren't read for these
+    // values, and some may be ones nothing sends again (before a move-in
+    // note). `cov` still rises (a look of them now would find nothing the
+    // re-send doesn't redo, and leaving it would look again and again), so
+    // the thread owes the pass (FOUND), which reads every row for the
+    // values known now, those past the stop included. As on a find, once
+    // for each look, and looks come only with new values.
+    const finish = (found = false) => {
+      const owed = found || upTo < t.sent;
+      this.write(`UPDATE threads SET cov = CASE WHEN cov < ? THEN cov ELSE ? END, spn = CASE WHEN ? THEN ${FOUND} ELSE spn END WHERE n = ?`, c.cov, c.epoch, owed ? 1 : 0, c.n);
+      return { ...c, done: true, ...(owed ? { found: true } : {}) };
     };
     let looked = 0;
     for (const row of this.read('SELECT id, ts, kind, tool, z, vm, spans FROM rows WHERE id BETWEEN ? AND ? ORDER BY id').iterate(c.next, hi) as Iterable<{ id: number; ts: number; kind: string; tool: string | null; z: Uint8Array | null; vm: number | null; spans: string | null }>) {
@@ -1750,7 +2176,7 @@ export class ArchiveIndex {
           if (this.db.isTransaction) this.db.exec('ROLLBACK');
           throw e;
         }
-        return finish();
+        return finish(true);
       }
       c.prev = { seq, text: text.slice(-AROUND) };
       c.next = row.id + 1;
@@ -2037,15 +2463,71 @@ function markOf(fd: number, at: number): string {
   return h.update(String(at)).digest('hex').slice(0, 32);
 }
 
+// A run of kept text pieces (putKept) cut again where it's clean: each cut
+// judged on the run's own text around it, a whole SEAM either side of every
+// place tried (a window of 2 SEAM before it), never on where the other cuts
+// are; one with no clean place near, or that would reach the cut before
+// it, dropped. Only the text around each cut is joined, never the run.
+type RunPiece = { text: string; note: boolean; vm: number | null };
+function recut(run: RunPiece[], scrub: (text: string) => string): RunPiece[] {
+  const starts: number[] = [];
+  let n = 0;
+  for (const p of run) {
+    starts.push(n);
+    n += p.text.length;
+  }
+  const slice = (a: number, b: number) => {
+    let out = '';
+    run.forEach((p, k) => {
+      const s = starts[k]!;
+      if (s < b && s + p.text.length > a) out += p.text.slice(Math.max(0, a - s), Math.min(p.text.length, b - s));
+    });
+    return out;
+  };
+  const bounds = [0];
+  for (let k = 1; k < run.length; k++) {
+    const want = starts[k]!;
+    const lo = Math.max(0, want - 2 * SEAM);
+    const w = slice(lo, want + SEAM);
+    const c = cleanAt(w, want - lo, scrub) ? want - lo : cleanCut(w, want - lo, scrub);
+    if (c >= 0 && lo + c > bounds.at(-1)!) bounds.push(lo + c);
+  }
+  bounds.push(n);
+  const pieces: RunPiece[] = [];
+  for (let t = 0; t + 1 < bounds.length; t++) {
+    const [a, b] = [bounds[t]!, bounds[t + 1]!];
+    let vm: number | null | undefined;
+    run.forEach((p, k) => {
+      const s = starts[k]!;
+      if (s < b && (s + p.text.length > a || (!p.text && s >= a))) vm = vm === undefined ? p.vm : bothVm(vm, p.vm);
+    });
+    pieces.push({ text: slice(a, b), note: false, vm: vm ?? null });
+  }
+  return pieces;
+}
+
+// The vm of a piece with the text of two: the one the look reads more
+// cautiously (scanStep). Above 0 it's counted as found; NULL (a stage 1
+// piece) is looked at for a mask in its text, which 0 never is, so NULL
+// stays NULL unless the other is above 0.
+function bothVm(a: number | null, b: number | null): number | null {
+  const top = Math.max(a ?? 0, b ?? 0);
+  return (a === null || b === null) && top <= 0 ? null : top;
+}
+
+// Whether `text` cut at `c` is: scrubbing the SEAM either side apart gives
+// what scrubbing them together does.
+function cleanAt(text: string, c: number, scrub: (text: string) => string): boolean {
+  const l = text.slice(Math.max(0, c - SEAM), c);
+  const r = text.slice(c, c + SEAM);
+  return scrub(l) + scrub(r) === scrub(l + r);
+}
+
 // Where to cut `text` near `want` (after a line, or else a space) so that
 // scrubbing either side apart gives what scrubbing them together does: no
 // value or key block runs across it. -1 when nowhere near is clean.
 export function cleanCut(text: string, want: number, scrub: (text: string) => string): number {
-  const clean = (c: number) => {
-    const l = text.slice(Math.max(0, c - SEAM), c);
-    const r = text.slice(c, c + SEAM);
-    return scrub(l) + scrub(r) === scrub(l + r);
-  };
+  const clean = (c: number) => cleanAt(text, c, scrub);
   const floor = Math.floor(want / 2);
   for (const sep of ['\n', ' ']) {
     let at = Math.min(want, text.length - 1);

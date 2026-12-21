@@ -50,7 +50,17 @@ let statusDue = false;
 // The looks through what the archive may hold in Convex for values it
 // wasn't masked with (archive-looks.ts): where each is in its thread, and
 // the values it looks for there, fixed as that thread's look began.
-const looks = new Looks({ next: () => index!.scanNext(), step: (found, cursor, maxMs) => index!.scanStep(found, cursor, maxMs), found: scanFor });
+// A look that leaves its thread owing the pass (a find, or stopped short
+// of `sent`) asks for the pass at once, not at its next ask.
+const looks = new Looks({
+  next: () => index!.scanNext(),
+  step: (found, cursor, maxMs) => {
+    const c = index!.scanStep(found, cursor, maxMs);
+    if (c.found) spansAt = 0;
+    return c;
+  },
+  found: scanFor,
+});
 // Of the slices while live threads are being indexed, the look gets at least one in this many.
 const SCAN_SHARE = 4;
 let liveTurns = 0;
@@ -107,7 +117,8 @@ const spansFailed = new Map<number, { until: number; wait: number; said: string 
 // A thread whose pass ends with it owed again (a find while it ran, which
 // only new values make), and how many times in a row: at SPANS_AGAIN it's
 // passed over as a failed one is, so nothing can spin the worker on one thread.
-let spansLast = { n: -1, times: 0 };
+// `rows`: what its passes in a row wrote, counted only with the thread.
+let spansLast = { n: -1, times: 0, rows: 0 };
 const SPANS_AGAIN = 3;
 let spansAskMs = 60_000;
 const SPANS_RETRY_MS = 10 * 60_000;
@@ -132,13 +143,17 @@ function spansSlice(): void {
     spans = index!.spansStep(c, SLICE_MS);
     if (!spans.done) return;
     if (!spans.stopped) {
-      spansDone = { threads: spansDone.threads + 1, rows: spansDone.rows + (spans.wrote ?? 0) };
-      spansLast = !spans.again ? { n: -1, times: 0 } : { n: c.n, times: spansLast.n === c.n ? spansLast.times + 1 : 1 };
+      // A thread counted once, its rows with it, when its pass ends with it owed nothing more.
+      const rows = (spansLast.n === c.n ? spansLast.rows : 0) + (spans.wrote ?? 0);
+      if (!spans.again) spansDone = { threads: spansDone.threads + 1, rows: spansDone.rows + rows };
+      spansLast = !spans.again ? { n: -1, times: 0, rows: 0 } : { n: c.n, times: spansLast.n === c.n ? spansLast.times + 1 : 1, rows };
       if (spansLast.times >= SPANS_AGAIN) throw new Error(`a thread still owed after ${SPANS_AGAIN} passes in a row`);
       spansFailed.delete(c.n);
     }
   } catch (e) {
-    const said = failWords(e, roots);
+    // Passed over: its count starts again, so one more pass after the wait isn't a pass-over at once.
+    if (spansLast.n === c.n) spansLast = { n: -1, times: 0, rows: 0 };
+    const said = failWords(e, pathsOf(c.id));
     const f = spansFailed.get(c.n);
     const wait = Math.min(f ? f.wait * 2 : SPANS_RETRY_MS, SPANS_RETRY_MAX_MS);
     spansFailed.set(c.n, { until: Date.now() + wait, wait, said });
@@ -150,7 +165,7 @@ function spansSlice(): void {
 // The values now, to the index: a new one is given an epoch, which every
 // thread the archive holds text of is behind, so it's looked at for it.
 function noteValues(values: string[]): void {
-  if (role !== 'index' || !index) return;
+  if (role !== 'index' || !index?.open) return;
   index.noteValues(values);
   epochs = new Map(values.map((v) => [v, index!.epochOf(v) ?? index!.valuesEpoch()]));
   upTo.clear();
@@ -219,7 +234,7 @@ function fail(id: string, e: unknown): void {
   // Said the same for every thread failing the same way (an open's
   // message names its file): its errno (SQLite's own words for a
   // node:sqlite error), or the message without paths (failWords).
-  const said = failWords(e, roots);
+  const said = failWords(e, pathsOf(id));
   failed.set(id, { tries, due: Date.now() + Math.min(RETRY_MAX_MS, RETRY_MS * 2 ** (tries - 1)), error });
   // Tried with its newest cuts (a read_thread's catchUp, or its backoff
   // ending, while it was held): a cut from the hold is owed no other try.
@@ -294,7 +309,7 @@ function open(req: Extract<ArchiveRequest, { kind: 'init' }>): void {
   spans = undefined;
   spansAt = 0;
   spansDone = { threads: 0, rows: 0 };
-  spansLast = { n: -1, times: 0 };
+  spansLast = { n: -1, times: 0, rows: 0 };
   spansFailed.clear();
   stopBuild('the index opened again');
   index?.close();
@@ -302,10 +317,33 @@ function open(req: Extract<ArchiveRequest, { kind: 'init' }>): void {
   // A build's files left by a runner that stopped mid-build: never kept.
   if (role === 'index') fs.rmSync(buildDir(req.dbFile), { recursive: true, force: true });
   dbFile = req.dbFile;
-  // The folders a failure's message may name, said as <path> (failWords): the data folder, the threads folder, home.
-  roots = [path.dirname(path.dirname(req.dbFile)), req.threadsDir, os.homedir()];
-  index = new ArchiveIndex({ dbFile: req.dbFile, threadsDir: req.threadsDir, scrub, maskSpans, maskedBy, readOnly: role === 'query', warn: (log) => post({ log }) });
+  threadsDir = req.threadsDir;
+  // A rebuild carries its old rows' masked text a slice at a time, one a
+  // message (excludeSome's openMore): until it's open, nothing else touches it.
+  index = new ArchiveIndex({ dbFile: req.dbFile, threadsDir: req.threadsDir, scrub, maskSpans, maskedBy, readOnly: role === 'query', sliced: true, warn: (log) => post({ log }) });
+  if (index.open) opened();
+}
+
+// The index open (at once, or once a rebuild's last slice is done): the
+// pass starts afresh (nothing it did against the old tables counts), and
+// the values go in.
+function opened(): void {
+  spans = undefined;
+  spansAt = 0;
+  spansDone = { threads: 0, rows: 0 };
+  spansLast = { n: -1, times: 0, rows: 0 };
+  spansFailed.clear();
   if (known) noteValues(known.values());
+}
+
+// The paths a failure's message may name, said as <path> (failWords): the
+// index's file, the thread's folder and events file, the threads folder,
+// the data folder, home.
+function pathsOf(id: string | undefined): string[] {
+  const out = [path.dirname(path.dirname(dbFile ?? '/')), os.homedir()];
+  if (dbFile) out.push(dbFile);
+  if (threadsDir) out.push(threadsDir, ...(id ? [path.join(threadsDir, id), path.join(threadsDir, id, 'events.ndjson')] : []));
+  return out;
 }
 
 // The main thread's private threads that init gave, still to take out
@@ -317,6 +355,13 @@ function open(req: Extract<ArchiveRequest, { kind: 'init' }>): void {
 let excluding: string[] = [];
 let excludeMs = 10_000;
 function excludeSome(): unknown {
+  // A rebuild still carrying its old rows: a slice of it, the only
+  // thing this message does (its last, dropping the old tables, too).
+  if (!index!.open) {
+    if (!index!.openMore(excludeMs)) return { more: true };
+    opened();
+    if (excluding.length) return { more: true };
+  }
   const end = Date.now() + excludeMs;
   // At least one a call, so each makes progress.
   for (let id = excluding.shift(); id !== undefined; id = Date.now() < end ? excluding.shift() : undefined) {
@@ -348,7 +393,7 @@ function answer(req: ArchiveRequest): unknown {
     noteValues(req.values);
     return undefined;
   }
-  if (!index) throw new Error('the index is not open');
+  if (!index?.open) throw new Error('the index is not open');
   switch (req.kind) {
     case 'threads': {
       // Every thread that's this runner's now, newest first: anything else
@@ -364,6 +409,8 @@ function answer(req: ArchiveRequest): unknown {
         looks.stop(id);
       }
       for (const id of [...cutsById.keys(), ...live, ...failed.keys()]) if (!keep.has(id)) forget(id);
+      // What a rebuild kept of threads that aren't this runner's now (deleted or moved away while it was stopped): gone.
+      index.keepTextOf(keep);
       backfill = req.threads.filter((t) => !hold.has(t.id) && !failed.has(t.id) && index!.needs(t.id, t.cuts)).map((t) => t.id);
       statusDue = true;
       return undefined;
@@ -533,7 +580,7 @@ function answer(req: ArchiveRequest): unknown {
 }
 const LATER = Symbol('later');
 let dbFile: string | undefined;
-let roots: string[] = [];
+let threadsDir: string | undefined;
 
 function stopBuild(why: string): void {
   snapshot = undefined;
@@ -589,7 +636,10 @@ const yieldNow = () => new Promise<void>((r) => setImmediate(r));
 
 async function pump(): Promise<void> {
   for (;;) {
-    if (statusDue && index) {
+    // Not open (a rebuild between init and its last initMore): nothing
+    // touches it but those, so the pump only waits.
+    const ready = index?.open === true;
+    if (statusDue && ready) {
       statusDue = false;
       try {
         post({ status: stats() });
@@ -600,13 +650,13 @@ async function pump(): Promise<void> {
     settle();
     const now = Date.now();
     for (const [id, f] of failed) if (f.due <= now) live.add(id);
-    const scanning = index && known ? looks.due() : false;
+    const scanning = ready && known ? looks.due() : false;
     const busy = urgent.length || live.size || backfill.length || scanning || (building && !building.stopped && !building.ready);
     // Where the pass could go (its next ask counts only there, or the wait
     // below would be for a time long gone, 10 ms at a time).
-    const passable = index && known && !excluding.length && !(building && !building.stopped);
+    const passable = ready && known && !excluding.length && !(building && !building.stopped);
     const passing = passable && !busy ? spansDue() : false;
-    if (!index || !known || excluding.length || (!busy && !passing)) {
+    if (!ready || !known || excluding.length || (!busy && !passing)) {
       // Woken for a thread due to be tried again, a parked look due to go
       // on, a build's wait to end (buildSettle) at its limit, or the spans
       // pass's next ask.
@@ -630,7 +680,7 @@ async function pump(): Promise<void> {
       const gone = !cutsById.has(u.threadId);
       try {
         if (!gone) {
-          done = index.catchUp(u.threadId, cuts, SLICE_MS * 2).done;
+          done = index!.catchUp(u.threadId, cuts, SLICE_MS * 2).done;
           if (done) readTo(u.threadId, cuts);
         }
       } catch (e) {
@@ -652,7 +702,7 @@ async function pump(): Promise<void> {
       const cuts = cutsOf(id);
       live.delete(id);
       try {
-        if (index.catchUp(id, cuts, SLICE_MS).done) readTo(id, cuts);
+        if (index!.catchUp(id, cuts, SLICE_MS).done) readTo(id, cuts);
         else live.add(id);
       } catch (e) {
         fail(id, e);
@@ -698,7 +748,7 @@ async function pump(): Promise<void> {
       const next = backfill[0]!;
       const cuts = cutsOf(next);
       try {
-        if (index.catchUp(next, cuts, SLICE_MS).done) readTo(next, cuts);
+        if (index!.catchUp(next, cuts, SLICE_MS).done) readTo(next, cuts);
       } catch (e) {
         fail(next, e);
       }

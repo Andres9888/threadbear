@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { Worker } from 'node:worker_threads';
 import { tmpDir } from '../helpers/tmp.ts';
 import { ArchiveIndex, maskedEpoch, type ScanCursor } from '../../src/archive-index.ts';
@@ -71,7 +72,7 @@ const turnEnd: Ev = { type: 'turn.completed', turnId: 't' };
 // with, noted with their epochs, and a piece its scrub masked a known value
 // in said so (as the newest epoch: the worker's answer when it can't tell which).
 // A value gone is forgotten at once unless a test says how long it's waited for.
-function openIndex(dbFile: string, threadsDir: string, known: KnownValues, o: { holdMs?: number; now?: () => number; warn?: (m: string) => void } = {}): ArchiveIndex {
+function openIndex(dbFile: string, threadsDir: string, known: KnownValues, o: { holdMs?: number; now?: () => number; warn?: (m: string) => void; scrub?: (t: string) => string } = {}): ArchiveIndex {
   let masked = 0;
   const index: ArchiveIndex = new ArchiveIndex({
     dbFile,
@@ -82,7 +83,7 @@ function openIndex(dbFile: string, threadsDir: string, known: KnownValues, o: { 
     scrub: (t) => {
       const m = known.mask(t);
       if (m !== t) masked = index.valuesEpoch();
-      return redactSecrets(m).text;
+      return (o.scrub ?? ((x: string) => redactSecrets(x).text))(m);
     },
     maskSpans: (t, b, a) => known.maskSpans(t, b, a),
     maskedBy: () => {
@@ -1223,7 +1224,11 @@ function patchedWorker(patch: string): URL {
   return new URL(`file://${file}`);
 }
 
-function sideWith(home: string, recs: Map<string, IndexedThread>, be: FakeBackend, privateNow: Set<string>, extra: Partial<ConstructorParameters<typeof ArchiveSearch>[0]> = {}) {
+// `stale`: the runner's record of a thread made private is still returned
+// for a while (main.ts's lists catch up after the folder's look), so only
+// isPrivate says it's private: the fallbacks that check it are what's tested.
+type SideExtra = Partial<ConstructorParameters<typeof ArchiveSearch>[0]> & { stale?: boolean };
+function sideWith(home: string, recs: Map<string, IndexedThread>, be: FakeBackend, privateNow: Set<string>, extra: SideExtra = {}) {
   const known = extra.known ?? new KnownValues({ env: {}, folders: false });
   const api: ArchiveTextBackend = { ...be.api, runnerId: 'laptop000001', nums: async (ids) => ids.map((threadId) => ({ threadId, num: threadId === A ? 1 : 2 })) };
   const s = new ArchiveSearch({
@@ -1234,7 +1239,7 @@ function sideWith(home: string, recs: Map<string, IndexedThread>, be: FakeBacken
     scrub: (t) => t,
     // As main.ts's: a thread in a private folder isn't listed.
     threads: () => [...recs.values()].filter((t) => !privateNow.has(t.id)),
-    thread: (id) => recs.get(id),
+    thread: (id) => (privateNow.has(id) && !extra.stale ? undefined : recs.get(id)),
     isPrivate: (id) => privateNow.has(id),
     ids: () => [...recs.keys()],
     text: { backend: () => api, sha256: (x) => crypto.createHash('sha256').update(x).digest('hex') },
@@ -1511,7 +1516,7 @@ ArchiveIndex.prototype.catchUp = function (id, cuts, maxMs, ...rest) {
 
 // A with a patch that turns out to be of a secret file (its word
 // moosevalue, withheld once the index reads that), B plain; both uploaded.
-async function twoUploaded(extra: Partial<ConstructorParameters<typeof ArchiveSearch>[0]> = {}, more = '') {
+async function twoUploaded(extra: SideExtra = {}, more = '') {
   const home = tmpDir();
   const threadsDir = path.join(home, 'threads');
   const a = new Thread(threadsDir, A);
@@ -4935,7 +4940,7 @@ test("a folder made private while reconcile waits: the thread's excluded (Convex
 });
 
 test('read_thread of a thread made private while it waits on the folders answers as for a thread it never had', async () => {
-  const c = await twoUploaded();
+  const c = await twoUploaded({ stale: true });
   let reading = false;
   try {
     duringWait(
@@ -4944,7 +4949,10 @@ test('read_thread of a thread made private while it waits on the folders answers
       () => c.privateNow.add(A),
     );
     reading = true;
+    c.kinds.length = 0;
     await assert.rejects(c.s.range(A, { fromSeq: 1 }), /isn't one this computer's index has/);
+    // Not read on for it once private: its record still returned, only isPrivate says so.
+    assert.ok(!c.kinds.includes('catchUp'), c.kinds.join());
   } finally {
     await c.s.close();
   }
@@ -4976,7 +4984,7 @@ test("a failed thread whose cuts change is tried again now, its tries kept; once
 
 for (const how of ["the folders' look timed out", 'made private during the catch-up'] as const) {
   test(`read_thread of a thread made private as it waits (${how}) answers as for a thread it never had`, async () => {
-    const c = await twoUploaded();
+    const c = await twoUploaded({ stale: true });
     try {
       if (how === "the folders' look timed out") {
         const settled = c.known.settled.bind(c.known);
@@ -5087,7 +5095,7 @@ test("a thread made private after the sweep looked at it but before reconcile's 
 });
 
 test('a flush excludes a thread private now even while its record is still returned', async () => {
-  const c = await twoUploaded();
+  const c = await twoUploaded({ stale: true });
   const posted = postsOf(c);
   try {
     c.privateNow.add(A);
@@ -5182,6 +5190,15 @@ test("a read failure's words: SQLite's own name for what went wrong, and paths t
   const words = (id: string) => failWords(new Error(`couldn't read ${data}/threads/${id}/events.ndjson: a bad line`), roots);
   assert.equal(words(A), words(B));
   assert.equal(words(A), "couldn't read <path>: a bad line");
+  // A colon ending a path is the sentence's: the words after it stay, a slash in them or not.
+  assert.equal(failWords(new Error("couldn't read /Users/someone/file: disk I/O error"), roots), "couldn't read <path>: disk I/O error");
+  assert.equal(failWords(new Error(`${data}/x.db: read/write failed`), roots), '<path>: read/write failed');
+  // A folder named with a colon and a space, the index's file in it: passed in, taken out whole.
+  const db = '/Users/someone/Foo: Bar/x.db';
+  assert.equal(failWords(new Error(`${db}: disk I/O error`), [...roots, db]), '<path>: disk I/O error');
+  assert.equal(failWords(new Error(`${db} permission denied`), [...roots, db]), '<path> permission denied');
+  // Two paths, the second one not passed in: each its own, the words between them kept.
+  assert.equal(failWords(new Error(`${data}/x.db: cannot open /other/file: EACCES`), [...roots, `${data}/x.db`]), '<path>: cannot open <path>: EACCES');
   const quoted = (id: string) => failWords(new Error(`no file at '/tmp/a folder/${id}/blobs/x', so not read`));
   assert.equal(quoted(A), quoted(B));
   assert.equal(quoted(A), "no file at '<path>', so not read");
@@ -5870,6 +5887,206 @@ test("S1c: a thread moved here keeps owing the pass for the other runner's text,
   }
 });
 
+// The index opened again without `SECRET` (forgotten) and built again: its format another (`renumber`: its thread numbers near their end instead).
+function rebuiltForgetting(index: ArchiveIndex, dbFile: string, threadsDir: string, renumber = false): ArchiveIndex {
+  if (renumber) index.db.prepare("UPDATE meta SET value = ? WHERE key = 'nextn'").run(String(2 ** 21));
+  else index.db.prepare("UPDATE meta SET value = 'old' WHERE key = 'format'").run();
+  index.close();
+  return openIndex(dbFile, threadsDir, new KnownValues({ env: {}, folders: false }));
+}
+// The seq of each piece a rebuild kept of a thread (kept_text), in order.
+const carriedFor = (index: ArchiveIndex, id: string) => (index.db.prepare('SELECT seq FROM kept_text WHERE id = ? ORDER BY seq, piece').all(id) as { seq: number }[]).map((r) => r.seq);
+// Each of a thread's rows: whether its text is one a rebuild kept (frozen).
+const frozenOf = (index: ArchiveIndex, id: string) => rowsOf(index, id).map((r) => (index.db.prepare('SELECT frozen FROM rows WHERE id = ?').get(r.id) as { frozen: number }).frozen);
+// A row's kind as kept.
+const kindOf = (index: ArchiveIndex, rowid: number) => (index.db.prepare('SELECT kind FROM rows WHERE id = ?').get(rowid) as { kind: string }).kind;
+
+for (const how of ['a format bump', 'thread numbers near their end'] as const) {
+  test(`S1b: the index built again (${how}) keeps where each piece was masked: a value masked and forgotten since stays masked, read here and sent`, () => {
+    const { index, threadsDir, known, dbFile } = setup();
+    new Thread(threadsDir, A).add(user(`a key ${SECRET}`), user('plain words'), user(`again ${SECRET} here`));
+    index.catchUp(A);
+    learn(index, known, [SECRET]);
+    index.chunk(A, 0, 3, CHUNK);
+    assert.ok(rowsOf(index, A).filter((r) => r.spans.length).length === 2);
+    const after = rebuiltForgetting(index, dbFile, threadsDir, how !== 'a format bump');
+    assert.deepEqual(carriedFor(after, A), [1, 3], 'kept for the two pieces');
+    after.catchUp(A);
+    assert.deepEqual(carriedFor(after, A), [], 'taken as they went in');
+    const rows = rowsOf(after, A);
+    assert.equal(rows.length, 3);
+    for (const r of rows) assert.ok(!r.shown.includes(SECRET), `seq ${r.seq} shown raw`);
+    // Their text as it was shown, masks and all, never the file's; spans none.
+    assert.deepEqual(frozenOf(after, A), [1, 0, 1]);
+    assert.deepEqual(rows.map((r) => r.raw), ['a key [REDACTED]', 'plain words', 'again [REDACTED] here']);
+    assert.deepEqual(rows.map((r) => r.spans.length), [0, 0, 0]);
+    assert.equal(after.search({ query: SECRET }).threads.length, 0, 'not in the words');
+    assert.equal(after.search({ query: 'again' }).threads.length, 1);
+    assert.ok(after.chunk(A, 0, 3, CHUNK)!.blocks.every((b) => !sentText(b).includes(SECRET)), 'not sent');
+    // Built again a second time before... nothing left to carry but what's in: the same again.
+    const twice = rebuiltForgetting(after, dbFile, threadsDir);
+    twice.catchUp(A);
+    assert.ok(rowsOf(twice, A).every((r) => !r.shown.includes(SECRET)));
+  });
+}
+
+test('S1b: every piece of a long blob is kept across a rebuild, not only its first', () => {
+  const { index, threadsDir, known, dbFile } = setup();
+  const t = new Thread(threadsDir, A);
+  const blob = Array.from({ length: 150_000 }, (_, i) => (i % 997 === 0 ? `line ${i} key=${SECRET}` : `line ${i} of a long log`)).join('\n');
+  fs.writeFileSync(path.join(threadsDir, A, 'blobs', 'log.txt'), blob);
+  t.add(user('plain'), call('r', 'Bash', { command: 'cat log' }), result('r', blob.slice(0, 100), { truncated: true, blobPath: '/x/log.txt' }), turnEnd);
+  while (!index.catchUp(A).done);
+  learn(index, known, [SECRET]);
+  index.chunk(A, 0, stateOf(index, A)!.settled, CHUNK);
+  const masked = rowsOf(index, A).filter((r) => r.spans.length);
+  assert.ok(masked.filter((r) => r.piece > 0).length >= 2, 'pieces past the first masked');
+  const was = rowsOf(index, A).filter((r) => r.seq === masked[0]!.seq).map((r) => r.piece);
+  const after = rebuiltForgetting(index, dbFile, threadsDir);
+  while (!after.catchUp(A).done);
+  const rows = rowsOf(after, A);
+  const blobRows = rows.filter((r) => r.seq === masked[0]!.seq);
+  assert.deepEqual(blobRows.map((r) => r.piece), was);
+  assert.ok(frozenOf(after, A).filter((_, i) => rows[i]!.seq === masked[0]!.seq).every((f) => f === 1), 'every piece of the event');
+  for (const r of rows) assert.ok(!r.shown.includes(SECRET), `seq ${r.seq} piece ${r.piece}`);
+});
+
+test('S1b: what a rebuild kept survives another rebuild before the thread is read again; spans that cannot be read mask the whole piece; a piece kept that will not inflate withholds its event; a file written over takes none of it', () => {
+  const { index, threadsDir, known, dbFile } = setup();
+  const t = new Thread(threadsDir, A);
+  t.add(user(`a key ${SECRET}`), user('plain words'));
+  new Thread(threadsDir, B).add(user(`b key ${SECRET}`));
+  index.catchUp(A);
+  index.catchUp(B);
+  learn(index, known, [SECRET]);
+  index.chunk(A, 0, 2, CHUNK);
+  index.chunk(B, 0, 1, CHUNK);
+  let after = rebuiltForgetting(index, dbFile, threadsDir);
+  // Built again once more before A or B is read: still kept.
+  after = rebuiltForgetting(after, dbFile, threadsDir);
+  assert.deepEqual([carriedFor(after, A), carriedFor(after, B)], [[1], [1]]);
+  // Spans that couldn't be read when it was built again: kept as the whole piece, as they were shown.
+  {
+    const x = setup();
+    new Thread(x.threadsDir, A).add(user('first words'), user('second words'));
+    x.index.catchUp(A);
+    x.index.db.prepare("UPDATE rows SET spans = 'not json' WHERE id = ?").run(rowsOf(x.index, A)[0]!.id);
+    const y = rebuiltForgetting(x.index, x.dbFile, x.threadsDir);
+    y.catchUp(A);
+    assert.deepEqual(rowsOf(y, A).map((r) => r.shown), ['[REDACTED]', 'second words']);
+  }
+  // A piece kept that won't inflate (or one missing): the event goes in
+  // withheld, nothing of the file's text read for it.
+  for (const how of ['bad', 'missing'] as const) {
+    const x = setup([SECRET]);
+    new Thread(x.threadsDir, A).add(user(`k ${SECRET}`), user('plain'));
+    x.index.catchUp(A);
+    const y = rebuiltForgetting(x.index, x.dbFile, x.threadsDir);
+    if (how === 'bad') y.db.prepare('UPDATE kept_text SET bad = 1, text = NULL WHERE seq = 1').run();
+    else y.db.prepare('UPDATE kept_text SET count = 2 WHERE seq = 1').run();
+    y.catchUp(A);
+    const rows = rowsOf(y, A);
+    assert.deepEqual(rows.map((r) => r.shown), ['', 'plain'], how);
+    assert.equal(kindOf(y, rows[0]!.id), 'withheld:the secret check failed');
+  }
+  // B's file written over (other text) while the runner was stopped: not the
+  // file read, so nothing kept of it is used, and it's read again from the
+  // start as a rewritten one is (`again`): its text the new file's.
+  fs.rmSync(path.join(threadsDir, B), { recursive: true });
+  new Thread(threadsDir, B).add(user(`the key is now ${SECRET}`));
+  after.catchUp(B);
+  assert.deepEqual(carriedFor(after, B), [], 'taken');
+  assert.equal(rowsOf(after, B)[0]!.shown, `the key is now ${SECRET}`, 'not covered: another file is other text');
+  assert.equal(stateOf(after, B)!.again, 1);
+  after.catchUp(A);
+  assert.ok(rowsOf(after, A).every((r) => !r.shown.includes(SECRET)));
+});
+
+test('S1b: what was kept of a piece across a rebuild goes with a cut, a drop and an exclude before it is read again', () => {
+  const { index, threadsDir, known, dbFile } = setup();
+  for (const id of [A, B]) new Thread(threadsDir, id).add(user(`one ${SECRET}`), user(`two ${SECRET}`), user(`three ${SECRET}`));
+  const C = '33333333-cccc-4000-8000-000000000003';
+  new Thread(threadsDir, C).add(user(`c ${SECRET}`));
+  for (const id of [A, B, C]) index.catchUp(id);
+  learn(index, known, [SECRET]);
+  for (const id of [A, B, C]) index.chunk(id, 0, 3, CHUNK);
+  const after = rebuiltForgetting(index, dbFile, threadsDir);
+  assert.deepEqual([A, B, C].map((id) => carriedFor(after, id)), [[1, 2, 3], [1, 2, 3], [1]]);
+  // A cut (a withheld seq): its piece's go with it; the rest are taken as they go in.
+  after.catchUp(A, [{ from: 2, to: 2 }]);
+  assert.deepEqual(carriedFor(after, A), []);
+  assert.deepEqual(rowsOf(after, A).map((r) => r.seq), [1, 3]);
+  assert.ok(rowsOf(after, A).every((r) => !r.shown.includes(SECRET)));
+  // Dropped and excluded before they're read: all of theirs go.
+  after.drop(B);
+  after.exclude(C);
+  assert.deepEqual([carriedFor(after, B), carriedFor(after, C)], [[], []]);
+  after.catchUp(B);
+  assert.ok(rowsOf(after, B).every((r) => r.shown.includes(SECRET)), 'dropped: not covered');
+});
+
+test('S1b: a thread read again from the start (`again`) part way through its first read after a rebuild: the rest of what was kept goes', () => {
+  const { index, threadsDir, known, dbFile } = setup();
+  const events = Array.from({ length: 40 }, (_, i) => user(`event ${i} ${SECRET}`));
+  new Thread(threadsDir, A).add(...events);
+  index.catchUp(A);
+  learn(index, known, [SECRET]);
+  index.chunk(A, 0, 40, CHUNK);
+  const after = rebuiltForgetting(index, dbFile, threadsDir);
+  assert.equal(carriedFor(after, A).length, 40);
+  // A slice of it read (no time to read it all).
+  const slice = ArchiveIndex.prototype.catchUp.call(after, A, [], 0);
+  assert.ok(!slice.done);
+  const left = carriedFor(after, A).length;
+  assert.ok(left > 0 && left < 40, String(left));
+  // Its file replaced (the same words, a new file): read again from the start, the rest of what was kept gone with it.
+  // The old one kept till the new one is made, so the new one's inode differs (Linux reuses a freed one at once).
+  fs.renameSync(path.join(threadsDir, A), path.join(threadsDir, 'gone'));
+  new Thread(threadsDir, A).add(...events);
+  fs.rmSync(path.join(threadsDir, 'gone'), { recursive: true });
+  after.catchUp(A);
+  assert.deepEqual(carriedFor(after, A), []);
+  assert.ok(rowsOf(after, A).every((r) => r.shown.includes(SECRET)), 'not covered: read again, it goes in with none');
+});
+
+test("S1b: a thread moved here whose pass has run, then a value learned while a redo is pending (a tool left open before the note): the look stops short, so the pass is owed again, and the row past the open tool is masked once forgotten", () => {
+  const moved = { type: 'system.note', text: 'Moved from Laptop to Mini, in /x.' } as Ev;
+  const { index, threadsDir, known, dbFile } = setup();
+  new Thread(threadsDir, A).add(call('o', 'Bash', { command: 'sleep' }), user(`theirs ${SECRET}`), moved, user('mine'));
+  index.catchUp(A);
+  // Its pass has run, and a look for no value yet has set the redo past the open tool.
+  passAll(index);
+  assert.ok(!owes(index, A));
+  learn(index, known, ['an unrelated value Wq3r']);
+  scanAll(index, known);
+  assert.equal(stateOf(index, A)!.redo, 1, 'redo pending from the open tool');
+  passAll(index);
+  assert.ok(!owes(index, A));
+  // Now the value: the look reads no further than the open tool, finds nothing there, and still leaves the pass owed.
+  learn(index, known, ['an unrelated value Wq3r', SECRET]);
+  const c = index.scanNext()!;
+  let step = c;
+  while (!step.done) step = index.scanStep(() => false, step, 60_000);
+  assert.equal(step.found, true, 'the worker is told to pass it now');
+  assert.ok(owes(index, A), 'owes the pass');
+  passAll(index);
+  const after = forgetAll(index, dbFile, threadsDir);
+  assert.ok(rowsOf(after, A).every((r) => !r.shown.includes(SECRET)), JSON.stringify(rowsOf(after, A).map((r) => r.shown)));
+  // A look that reads up to `sent` and finds nothing leaves no pass owed.
+  {
+    const { index: i2, threadsDir: d2, known: k2 } = setup();
+    new Thread(d2, B).add(user('plain'), user('words'));
+    i2.catchUp(B);
+    i2.chunk(B, 0, 2, CHUNK);
+    passAll(i2);
+    learn(i2, k2, [SECRET]);
+    let s2 = i2.scanNext()!;
+    while (!s2.done) s2 = i2.scanStep(() => false, s2, 60_000);
+    assert.equal(s2.found, undefined);
+    assert.ok(!owes(i2, B));
+  }
+});
+
 test('S1c: a value found at one event and held by a later one, forgotten before the re-send: the pass the find leaves owed masks the later one, read here and sent again', () => {
   const { index, threadsDir, known, dbFile } = setup();
   // B, put in first, owes the pass from before S1.
@@ -6087,16 +6304,16 @@ test('S1c (B0): a held thread moved to a folder that reads is flushed at once; o
     c.recs.delete(A);
     c.inner.notify({ method: 'thread.deleted', params: { threadId: A } });
     assert.ok(!x.held.has(A) && !x.heldKeys.has(A), 'deleted: held no more');
-    // Moved away (gone from this runner's list) while held: dropped, held no more.
+    // Moved away (gone from this runner's list) while held: dropped, held no more. Heard as the thread changing, not an event.
     await holdA();
     c.recs.delete(A);
-    heardA(c);
+    updated();
     await c.inner.flush();
     assert.ok(!x.held.has(A) && !x.heldKeys.has(A), 'moved away: held no more');
     // Made private while held: excluded, held no more.
     await holdA();
     c.privateNow.add(A);
-    heardA(c);
+    updated();
     await c.inner.flush();
     assert.ok(!x.held.has(A) && !x.heldKeys.has(A), 'private: held no more');
   } finally {
@@ -6147,11 +6364,16 @@ test("S1c (B0): a failure's words: no SQLite words gives the bare code; a quoted
   assert.equal(failWords(new Error(`no file at "/tmp/Bob's folder/${A}/x", so not read`)), 'no file at "<path>", so not read');
   assert.equal(failWords(new Error(`bad entry [/tmp/a/${A}/x] in list`)), 'bad entry [<path>] in list');
   const roots = ['/Users/someone/Library/Application Support/Threadbear', '/Users/someone'];
-  assert.equal(failWords(new Error(`couldn't read /Users/someone/My Projects/${A}/f: a bad line`), roots), "couldn't read <path>: a bad line");
-  // A space before a word with a slash a few words on is taken: more is taken out, never less.
-  assert.equal(failWords(new Error(`couldn't read /Users/someone/a and /tmp/b`), roots), "couldn't read <path>");
-  assert.equal(failWords(new Error(`couldn't read /Users/someone/My Cool Project/${A}/f: bad`), roots), "couldn't read <path>: bad");
-  assert.equal(failWords(new Error(`couldn't read C:\\Users\\Alice\\My Projects\\${A}\\events.ndjson: bad`), ['C:\\Users\\Alice']), "couldn't read <path>: bad");
+  // The paths the caller works with, each taken out whole, spaces and all.
+  const folder = (dir: string) => [...roots, dir];
+  assert.equal(failWords(new Error(`couldn't read /Users/someone/My Projects/${A}/f: a bad line`), folder(`/Users/someone/My Projects/${A}`)), "couldn't read <path>: a bad line");
+  assert.equal(failWords(new Error(`couldn't read /Users/someone/a and /tmp/b`), roots), "couldn't read <path> and <path>");
+  assert.equal(failWords(new Error(`couldn't read /Users/someone/My Cool Project/${A}/f: bad`), folder(`/Users/someone/My Cool Project/${A}`)), "couldn't read <path>: bad");
+  assert.equal(failWords(new Error(`couldn't read C:\\Users\\Alice\\My Projects\\${A}\\events.ndjson: bad`), [`C:\\Users\\Alice\\My Projects\\${A}`]), "couldn't read <path>: bad");
+  // Quoted and starting with one passed in: whole, the space in it too.
+  assert.equal(failWords(new Error(`no file at '/Users/someone/My Projects/x', so not read`), roots), "no file at '<path>', so not read");
+  // One the caller didn't know of, with a space: the words after the space stay (not covered).
+  assert.equal(failWords(new Error(`couldn't read /Users/someone/My Projects/${A}/f: bad`), roots), `couldn't read <path> Projects/${A}/f: bad`);
 });
 
 test("S1c (B0): read_thread of a thread moved folder at every wait stops after three, catches nothing up, and serves what's indexed, saying it's still being indexed", async () => {
@@ -6195,6 +6417,99 @@ test("S1c: the query worker's word on a row whose spans can't be read reaches th
   }
 });
 
+const indexRow = (home: string, id: string) => {
+  const db = new DatabaseSync(path.join(home, 'archive-search', 'index.db'), { readOnly: true });
+  try {
+    return db.prepare('SELECT cov, spn, sent FROM threads WHERE id = ?').get(id) as { cov: number; spn: number; sent: number } | undefined;
+  } finally {
+    db.close();
+  }
+};
+
+test("S1b: a find asks for the pass at once, not at the pass's next ask a minute (here ten) on", async () => {
+  const c = await twoUploaded({ limits: { spansAskMs: 600_000 } });
+  const side = c.inner.index as unknown as { post: (ask: unknown) => void };
+  const V = 'Zr8kT2qWm5xN7vB3pL9c';
+  try {
+    await idle(c);
+    c.a.add(user(`a key ${V}`));
+    side.post({ kind: 'update', threads: [{ id: A, cuts: [] }] });
+    await until(() => rowSize(c.home, A) === fs.statSync(c.a.file).size, 'A read');
+    await c.s.uploadNow();
+    assert.equal(owedIn(c.home, A), 0);
+    c.known.add(V);
+    // Found (its `cov` raised, the pass owed), then passed well before the ask's ten minutes.
+    await until(() => {
+      const r = indexRow(c.home, A);
+      return Boolean(r && r.cov > 0 && r.spn >= Math.max(r.sent, 0));
+    }, 'found and passed');
+  } finally {
+    await c.s.close();
+  }
+});
+
+test('S1b: a thread passed over, after its wait, gets its three passes again (not passed over at the first); one owed again once is counted once in the log', async () => {
+  const said: string[] = [];
+  // Every pass of A ends with it owed again; the worker's clock jumps past the wait on cue.
+  const stuck = `${ASKS}
+const realNow = Date.now;
+Date.now = () => realNow() + (fs.existsSync(M + '/later') ? 11 * 60_000 : 0);
+const spansStep = ArchiveIndex.prototype.spansStep;
+let passes = 0;
+ArchiveIndex.prototype.spansStep = function (c, ...a) {
+  const r = spansStep.call(this, c, ...a);
+  if (r.done && !r.stopped && c.id === ${JSON.stringify(A)}) {
+    this.db.prepare('UPDATE threads SET spn = -1 WHERE n = ?').run(c.n);
+    fs.writeFileSync(M + '/passes.tmp', String(++passes));
+    fs.renameSync(M + '/passes.tmp', M + '/passes');
+    return { ...r, again: true };
+  }
+  return r;
+};`;
+  const c = await twoUploaded({ log: { ...nullLogger, warn: (m: string) => void said.push(m) }, limits: { spansAskMs: 1 } }, stuck);
+  const passes = () => Number(fs.existsSync(path.join(c.marks, 'passes')) ? fs.readFileSync(path.join(c.marks, 'passes'), 'utf8') : 0);
+  try {
+    await idle(c);
+    poke(c.home, 'UPDATE threads SET spn = -1 WHERE id = ?', A);
+    await until(() => passes() >= 3 && said.some((m) => m.includes('still owed after 3 passes in a row')), 'passed over');
+    assert.equal(passes(), 3);
+    fs.writeFileSync(path.join(c.marks, 'later'), '');
+    await until(() => passes() >= 6, 'three passes again after the wait');
+    // Passed over again (its wait doubled, past the jump): no seventh meanwhile.
+    for (const word of ['more bravo', 'still more bravo']) {
+      c.b.add(agent(word));
+      (c.inner.index as unknown as { post: (ask: unknown) => void }).post({ kind: 'update', threads: [{ id: B, cuts: [] }] });
+      await until(() => rowSize(c.home, B) === fs.statSync(c.b.file).size, 'B read');
+    }
+    assert.equal(passes(), 6);
+  } finally {
+    await c.s.close();
+  }
+  // Owed again once, then done: one thread in the log, not two.
+  const said2: string[] = [];
+  const once = `${ASKS}
+const spansStep = ArchiveIndex.prototype.spansStep;
+let again = 1;
+ArchiveIndex.prototype.spansStep = function (c, ...a) {
+  const r = spansStep.call(this, c, ...a);
+  if (r.done && !r.stopped && c.id === ${JSON.stringify(A)} && again-- > 0) {
+    this.db.prepare('UPDATE threads SET spn = -1 WHERE n = ?').run(c.n);
+    return { ...r, again: true };
+  }
+  return r;
+};`;
+  const d = await twoUploaded({ log: { ...nullLogger, warn: (m: string) => void said2.push(m) }, limits: { spansAskMs: 1 } }, once);
+  try {
+    await idle(d);
+    said2.length = 0;
+    poke(d.home, 'UPDATE threads SET spn = -1 WHERE id = ?', A);
+    await until(() => said2.some((m) => m.startsWith('kept where values were masked')), 'logged');
+    assert.match(said2.find((m) => m.startsWith('kept where values were masked'))!, / of 1 threads /);
+  } finally {
+    await d.s.close();
+  }
+});
+
 test('S1c: a thread its pass never gets done (owed again at the end, time after time) is passed over after a few, not passed for ever', async () => {
   const said: string[] = [];
   // Every pass of A ends with it owed again, as if its `spn` couldn't move.
@@ -6228,5 +6543,1395 @@ ArchiveIndex.prototype.spansStep = function (c, ...a) {
     assert.equal(passes(), n);
   } finally {
     await c.s.close();
+  }
+});
+
+// ---- S1b round 2: the carry made safe to stop, and every known value a span (rows.z the shape rules only)
+
+// The index opened again with `keep` of its values only, built again (its format another).
+function rebuiltKeeping(index: ArchiveIndex, dbFile: string, threadsDir: string, keep: string[], format = 'old'): ArchiveIndex {
+  index.db.prepare("UPDATE meta SET value = ? WHERE key = 'format'").run(format);
+  index.close();
+  const known = new KnownValues({ env: {}, folders: false });
+  known.adopt(keep);
+  return openIndex(dbFile, threadsDir, known);
+}
+// An index opened as the worker opens one: its rebuild's carry a slice (`carryMs`) a call.
+function openSliced(dbFile: string, threadsDir: string, carryMs: number): ArchiveIndex {
+  const x = new ArchiveIndex({ dbFile, threadsDir, scrub: (t) => redactSecrets(t).text, sliced: true });
+  x.openMore(carryMs);
+  return x;
+}
+const tableNames = (index: ArchiveIndex) => (index.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((r) => r.name);
+
+test("S1b: a row whose text won't inflate is carried as one that won't: the index opens, its event goes in withheld, and the rest is carried", () => {
+  const { index, threadsDir, known, dbFile } = setup();
+  new Thread(threadsDir, A).add(user(`one ${SECRET}`), user(`two ${SECRET}`));
+  index.catchUp(A);
+  learn(index, known, [SECRET]);
+  index.chunk(A, 0, 2, CHUNK);
+  index.db.prepare('UPDATE rows SET z = ? WHERE id = ?').run(Buffer.from('not deflate at all: a damaged row'), rowsOf(index, A)[0]!.id);
+  const after = rebuiltForgetting(index, dbFile, threadsDir);
+  assert.ok(after.open);
+  assert.deepEqual(carriedFor(after, A), [1, 2]);
+  after.catchUp(A);
+  const rows = rowsOf(after, A);
+  assert.equal(kindOf(after, rows[0]!.id), 'withheld:the secret check failed', 'never the raw text');
+  assert.ok(rows.every((r) => !r.shown.includes(SECRET)));
+});
+
+test('S1b: a rebuild carries a batch at a time, each kept as it ends, so a start stopped part way goes on where it was; the old tables go in a call of their own', () => {
+  const { index, threadsDir, dbFile } = setup([SECRET]);
+  new Thread(threadsDir, A).add(...Array.from({ length: 1200 }, (_, i) => user(`event ${i} ${SECRET}`)));
+  index.catchUp(A);
+  index.db.prepare("UPDATE meta SET value = 'old' WHERE key = 'format'").run();
+  index.close();
+  // Each start one batch (no time for more: an event), then stopped.
+  const counts: number[] = [];
+  let x: ArchiveIndex | undefined;
+  for (let start = 0; start < 3; start++) {
+    x = openSliced(dbFile, threadsDir, 0);
+    assert.ok(!x.open, `start ${start}: still carrying`);
+    counts.push(carriedFor(x, A).length);
+    if (start < 2) x.close();
+  }
+  assert.deepEqual(counts, [1, 2, 3]);
+  // With time for it, the rest in one call; the old tables in the next.
+  assert.ok(!x!.openMore(60_000));
+  assert.equal(carriedFor(x!, A).length, 1200);
+  assert.ok(tableNames(x!).includes('rows'), 'carried all, the old rows not yet dropped');
+  assert.ok(x!.openMore(0));
+  assert.ok(x!.open);
+  assert.equal((x!.db.prepare('SELECT count(*) AS c FROM rows').get() as { c: number }).c, 0, 'built again');
+  x!.close();
+});
+
+test("S1b: a carry batch over rows few of which are carried stops at its time, not after reading them all (a stage 1 index's rows each read)", () => {
+  const { index, threadsDir, dbFile } = setup([SECRET]);
+  new Thread(threadsDir, A).add(...Array.from({ length: 2000 }, (_, i) => user(i === 1999 ? `last ${SECRET}` : `event ${i} plain`)));
+  index.catchUp(A);
+  // From stage 1: no row says whether a value was masked in it, so each is read.
+  index.db.exec('UPDATE rows SET vm = NULL');
+  index.db.prepare("UPDATE meta SET value = 'old' WHERE key = 'format'").run();
+  index.close();
+  const x = openSliced(dbFile, threadsDir, 0);
+  const at = Number((x.db.prepare("SELECT value FROM meta WHERE key = 'carryAt'").get() as { value: string }).value);
+  const n = (x.db.prepare('SELECT n FROM threads WHERE id = ?').get(A) as { n: number }).n;
+  assert.ok(at % 2 ** 32 < 2000 * 256, `stopped part way: at seq ${Math.floor((at % 2 ** 32) / 256)}`);
+  assert.ok(at > n * 2 ** 32, 'got on');
+  assert.deepEqual(carriedFor(x, A), []);
+  while (!x.openMore(60_000));
+  x.close();
+  const after = openIndex(dbFile, threadsDir, new KnownValues({ env: {}, folders: false }));
+  after.catchUp(A);
+  assert.ok(!rowsOf(after, A).at(-1)!.shown.includes(SECRET), 'the one masked kept');
+});
+
+for (const how of ['thread numbers near their end', 'a table dropped and not the next'] as const) {
+  test(`S1b: a rebuild stopped part way (${how}) goes on at the next start, never an index half built that looks whole`, () => {
+    const { index, threadsDir, dbFile } = setup();
+    new Thread(threadsDir, A).add(user('alpha words'), user('bravo words'));
+    index.catchUp(A);
+    index.db.prepare("UPDATE meta SET value = ? WHERE key = 'nextn'").run(String(2 ** 21));
+    index.close();
+    // Stopped once its carry was done, before the old tables went: `nextn` already gone.
+    const x = openSliced(dbFile, threadsDir, 0);
+    assert.ok(!x.open);
+    assert.equal(x.db.prepare("SELECT value FROM meta WHERE key = 'nextn'").get(), undefined);
+    if (how === 'a table dropped and not the next') x.db.exec('DROP TABLE docs_v; DROP TABLE docs');
+    x.close();
+    // Not read meanwhile (the query worker), its format the same as built.
+    assert.throws(() => new ArchiveIndex({ dbFile, threadsDir, scrub: (t) => t, readOnly: true }), /not built yet/);
+    // Nor with a rebuild marked under a format it takes (an older runner's index, about to be built again).
+    {
+      const d = new DatabaseSync(dbFile);
+      const was = (d.prepare("SELECT value FROM meta WHERE key = 'format'").get() as { value: string }).value;
+      d.prepare("UPDATE meta SET value = ? WHERE key = 'format'").run(`4/${SCRUB_RULES_VERSION}`);
+      assert.throws(() => new ArchiveIndex({ dbFile, threadsDir, scrub: (t) => t, readOnly: true }), /not built yet/);
+      d.prepare("UPDATE meta SET value = ? WHERE key = 'format'").run(was);
+      d.close();
+    }
+    const after = openIndex(dbFile, threadsDir, new KnownValues({ env: {}, folders: false }));
+    assert.equal((after.db.prepare('SELECT count(*) AS c FROM rows').get() as { c: number }).c, 0, 'built again, not the old rows kept');
+    after.catchUp(A);
+    assert.equal((after.db.prepare('SELECT n FROM threads WHERE id = ?').get(A) as { n: number }).n, 1, 'numbered from 1');
+    assert.deepEqual(threadsIn(after.search({ query: 'bravo' })), [A]);
+  });
+}
+const threadsIn = (a: ReturnType<ArchiveIndex['search']>) => a.threads.map((t) => t.threadId);
+
+test("S1b: what a rebuild kept for a piece that doesn't come back goes once its thread's read ends, and a thread not this runner's at the first list loses all of its", () => {
+  const { index, threadsDir, dbFile } = setup([SECRET]);
+  const C = '33333333-cccc-4000-8000-000000000003';
+  const t = new Thread(threadsDir, A);
+  t.add(user(`one ${SECRET}`), user(`two ${SECRET}`), user(`three ${SECRET}`));
+  new Thread(threadsDir, B).add(user(`b ${SECRET}`));
+  new Thread(threadsDir, C).add(user(`c ${SECRET}`));
+  for (const id of [A, B, C]) index.catchUp(id);
+  const after = rebuiltForgetting(index, dbFile, threadsDir);
+  assert.deepEqual([carriedFor(after, A), carriedFor(after, B), carriedFor(after, C)], [[1, 2, 3], [1], [1]]);
+  // An event that doesn't come back as it was kept (here one kept for a seq the file never had): read to its end, it goes.
+  after.db.prepare("INSERT INTO kept_text(id, seq, piece, count, kind, tool, ts, vm, note, bad, text) VALUES (?, 9, 0, 1, 'user', NULL, 0, 0, 0, 0, NULL)").run(A);
+  void t;
+  after.catchUp(A);
+  assert.deepEqual(carriedFor(after, A), [], 'gone with the read');
+  assert.ok(rowsOf(after, A).every((r) => !r.shown.includes(SECRET)));
+  // B deleted while the runner was stopped: the first list after the open doesn't have it. C, not read yet, keeps its.
+  after.keepTextOf(new Set([A, C]));
+  assert.deepEqual([carriedFor(after, B), carriedFor(after, C)], [[], [1]]);
+  assert.equal(after['carrying'], true);
+  after.keepTextOf(new Set([A]));
+  assert.equal(after['carrying'], false, 'none left: no piece looks any more');
+});
+
+test('S1b: the worker lets go of what a rebuild kept for a thread its first list leaves out', async () => {
+  const { index, threadsDir, known, dbFile, home } = setup([SECRET]);
+  new Thread(threadsDir, A).add(user(`a ${SECRET} marmot`));
+  new Thread(threadsDir, B).add(user(`b ${SECRET}`));
+  index.catchUp(A);
+  index.catchUp(B);
+  index.db.prepare("UPDATE meta SET value = 'old' WHERE key = 'format'").run();
+  index.close();
+  const db = () => new DatabaseSync(dbFile, { readOnly: true });
+  const keptIds = () => {
+    const d = db();
+    try {
+      return (d.prepare('SELECT DISTINCT id FROM kept_text').all() as { id: string }[]).map((r) => r.id);
+    } finally {
+      d.close();
+    }
+  };
+  assert.deepEqual(keptIds(), [], 'none before the rebuild');
+  await withSearch(home, [A], known, async () => {
+    // Built again and A read (the list comes first).
+    await until(() => {
+      const d = db();
+      try {
+        return (d.prepare("SELECT value FROM meta WHERE key = 'format'").get() as { value: string }).value !== 'old' && Boolean(d.prepare('SELECT 1 FROM threads WHERE id = ? AND size >= 0').get(A));
+      } catch {
+        // Its tables dropped and not made again yet.
+        return false;
+      } finally {
+        d.close();
+      }
+    }, 'built again, A read');
+    assert.deepEqual(keptIds(), [], "B's let go of, A's taken");
+  });
+});
+
+test("S1b: a drop's taking of what was kept is in its transaction: one that fails keeps it", () => {
+  const { index, threadsDir, dbFile } = setup([SECRET]);
+  new Thread(threadsDir, A).add(...Array.from({ length: 40 }, (_, i) => user(`event ${i} ${SECRET}`)));
+  index.catchUp(A);
+  const after = rebuiltForgetting(index, dbFile, threadsDir);
+  ArchiveIndex.prototype.catchUp.call(after, A, [], 0);
+  const left = carriedFor(after, A).length;
+  assert.ok(left > 0 && left < 40);
+  (after as unknown as { dropThread: () => void }).dropThread = () => {
+    throw new Error('disk I/O error');
+  };
+  assert.throws(() => after.drop(A), /disk I\/O error/);
+  assert.equal(carriedFor(after, A).length, left);
+  delete (after as unknown as { dropThread?: unknown }).dropThread;
+  after.drop(A);
+  assert.deepEqual(carriedFor(after, A), [], 'a drop that ends takes it');
+});
+
+test("S1b: a slice of a thread's first read after a rebuild that fails keeps what was kept for its pieces", () => {
+  const { index, threadsDir, dbFile } = setup([SECRET]);
+  new Thread(threadsDir, A).add(user(`one ${SECRET}`), user(`two ${SECRET}`), user(`three ${SECRET}`));
+  index.catchUp(A);
+  const after = rebuiltForgetting(index, dbFile, threadsDir);
+  // Every piece in (and what was kept for it taken), then the slice's end fails.
+  (after as unknown as { saveCount: () => void }).saveCount = () => {
+    throw new Error('disk I/O error');
+  };
+  assert.throws(() => after.catchUp(A), /disk I\/O error/);
+  assert.deepEqual(carriedFor(after, A), [1, 2, 3], 'taken, then given back');
+});
+
+test("S1b: a cut at a thread's first read after a rebuild takes what was kept of every piece of its event, not only the first", () => {
+  const { index, threadsDir, dbFile } = setup([SECRET]);
+  const t = new Thread(threadsDir, A);
+  const blob = Array.from({ length: 150_000 }, (_, i) => (i % 997 === 0 ? `line ${i} key=${SECRET}` : `line ${i} of a long log`)).join('\n');
+  fs.writeFileSync(path.join(threadsDir, A, 'blobs', 'log.txt'), blob);
+  t.add(user('plain'), call('r', 'Bash', { command: 'cat log' }), result('r', blob.slice(0, 100), { truncated: true, blobPath: '/x/log.txt' }), ...Array.from({ length: 40 }, (_, i) => user(`after ${i} ${SECRET}`)));
+  while (!index.catchUp(A).done);
+  const pieces = rowsOf(index, A).filter((r) => r.seq === 3).length;
+  assert.ok(pieces >= 3, `${pieces} pieces`);
+  const after = rebuiltForgetting(index, dbFile, threadsDir);
+  assert.equal(carriedFor(after, A).filter((s) => s === 3).length, pieces);
+  ArchiveIndex.prototype.catchUp.call(after, A, [{ from: 3, to: 3 }], 0);
+  assert.deepEqual(carriedFor(after, A).filter((s) => s === 3), [], 'every piece of the cut event');
+  assert.ok(carriedFor(after, A).some((s) => s > 3), 'the rest not read yet');
+});
+
+test("S1b: a piece with a value forgotten and another still known keeps both masked across a rebuild (its text kept doesn't change with the values known)", () => {
+  const { index, threadsDir, known, dbFile } = setup();
+  const V2 = 'Kd8wQ3zX7mR2pT9vL4nB';
+  new Thread(threadsDir, A).add(user(`env ${SECRET} and ${V2} end`), user('plain words'));
+  index.catchUp(A);
+  learn(index, known, [SECRET, V2]);
+  index.chunk(A, 0, 2, CHUNK);
+  const after = rebuiltKeeping(index, dbFile, threadsDir, [V2]);
+  after.catchUp(A);
+  const [row] = rowsOf(after, A);
+  assert.equal(row!.shown, 'env [REDACTED] and [REDACTED] end');
+  assert.equal(after.search({ query: SECRET }).threads.length, 0);
+  assert.ok(after.chunk(A, 0, 2, CHUNK)!.blocks.every((b) => !sentText(b).includes(SECRET)), 'not sent');
+});
+
+test('S1b: a value known as a piece first went in, forgotten since, stays masked across a rebuild: read here, searched and sent', () => {
+  const { index, threadsDir, dbFile } = setup([SECRET]);
+  new Thread(threadsDir, A).add(user(`a key ${SECRET} here`), user('plain words'));
+  index.catchUp(A);
+  // Masked as it went in, as main keeps it.
+  assert.equal(rowsOf(index, A)[0]!.raw, 'a key [REDACTED] here');
+  assert.deepEqual(rowsOf(index, A)[0]!.spans, []);
+  const after = rebuiltForgetting(index, dbFile, threadsDir);
+  after.catchUp(A);
+  assert.deepEqual(rowsOf(after, A).map((r) => r.shown), ['a key [REDACTED] here', 'plain words']);
+  assert.equal(after.search({ query: SECRET }).threads.length, 0, 'not in the words');
+  assert.deepEqual(threadsIn(after.search({ query: 'key' })), [A]);
+  assert.ok(after.chunk(A, 0, 2, CHUNK)!.blocks.every((b) => !sentText(b).includes(SECRET)), 'not sent');
+});
+
+// A blob of two pieces or more with V (a value with a line end in it) just before the first cut.
+const SEAM_V = 'shortpre\nsecondpart1234567';
+const seamBlob = () => {
+  const filler = (n: number) => 'word '.repeat(Math.ceil(n / 5)).slice(0, n);
+  return `${filler(1024 * 1024 - 20)}${SEAM_V} ${filler(1024 * 1024)}`;
+};
+const blobIn = (threadsDir: string, text: string) => {
+  const t = new Thread(threadsDir, A);
+  fs.writeFileSync(path.join(threadsDir, A, 'blobs', 'b.txt'), text);
+  t.add(call('r', 'Bash', { command: 'cat b' }), result('r', 'x', { truncated: true, blobPath: '/x/b.txt' }), turnEnd);
+  return t;
+};
+const noneOf = (x: ArchiveIndex, words: string[]) => {
+  for (const r of rowsOf(x, A)) for (const w of words) assert.ok(!r.shown.includes(w), `piece ${r.piece} shows ${w}`);
+  for (const w of words) assert.equal(x.search({ query: w.replace(/\W/g, ' ').trim().split(' ')[0]! }).threads.length, 0, w);
+  assert.ok(x.chunk(A, 0, 3, CHUNK)!.blocks.every((b) => words.every((w) => !sentText(b).includes(w))), 'not sent');
+};
+
+for (const how of ['forgotten', 'forgotten, and the shape rules bumped', 'built again twice'] as const) {
+  test(`S1b: a known value near a blob's cut is masked as on main as it goes in (never cut through), and stays masked after a rebuild with it ${how}, the blob's cuts kept as they were`, () => {
+    const { index, threadsDir, dbFile } = setup([SEAM_V]);
+    blobIn(threadsDir, seamBlob());
+    while (!index.catchUp(A).done);
+    const before = rowsOf(index, A).filter((r) => r.seq === 2);
+    assert.ok(before.length >= 2);
+    noneOf(index, ['shortpre', 'secondpart1234567']);
+    index.db.prepare("UPDATE meta SET value = 'old' WHERE key = 'format'").run();
+    index.close();
+    // Without the value, the blob would be cut through it now.
+    const scrub = how === 'forgotten, and the shape rules bumped' ? (t: string) => redactSecrets(t).text.replace(/\bword word\b/g, '[REDACTED]') : undefined;
+    let after = openIndex(dbFile, threadsDir, new KnownValues({ env: {}, folders: false }), scrub ? { scrub } : {});
+    while (!after.catchUp(A).done);
+    if (how === 'built again twice') {
+      after = rebuiltForgetting(after, dbFile, threadsDir);
+      while (!after.catchUp(A).done);
+    }
+    const rows = rowsOf(after, A).filter((r) => r.seq === 2);
+    assert.equal(rows.length, before.length, 'its pieces as they were');
+    if (!scrub) assert.deepEqual(rows.map((r) => r.raw.length), before.map((r) => r.raw.length));
+    noneOf(after, ['shortpre', 'secondpart1234567']);
+  });
+}
+
+test("S1b: a value learned after a rebuild that runs across a kept blob's cut is masked whole as the pieces go in (the cut looked at, and moved, as a blob's is)", () => {
+  const filler = (n: number) => 'word '.repeat(Math.ceil(n / 5)).slice(0, n);
+  const { index, threadsDir, known, dbFile } = setup([SECRET]);
+  // SECRET in the first piece, so the event is kept; V2 found across the cut only once known.
+  const V2 = 'alphaQ7wZ3 betaR8xK2m';
+  // V2's own space the last before the first piece's end (where blobPieces cuts), its next past it.
+  const head = `${SECRET} `;
+  blobIn(threadsDir, `${head}${filler(1024 * 1024 - 15 - head.length - 1)} ${V2} ${filler(1024 * 1024)}`);
+  while (!index.catchUp(A).done);
+  const cutAt = rowsOf(index, A).filter((r) => r.seq === 2).findIndex((r) => r.raw.endsWith('alphaQ7wZ3 '));
+  assert.ok(cutAt >= 0, 'cut between its two words');
+  void known;
+  index.db.prepare("UPDATE meta SET value = 'old' WHERE key = 'format'").run();
+  index.close();
+  // Carried knowing nothing of V2 (so nothing masks it there); learned before the thread is read again.
+  const k2 = new KnownValues({ env: {}, folders: false });
+  const after = openIndex(dbFile, threadsDir, k2);
+  learn(after, k2, [V2]);
+  while (!after.catchUp(A).done);
+  const rows = rowsOf(after, A);
+  // As kept: no span, nothing to mask it at a look; masked in the text itself.
+  for (const r of rows) assert.ok(!r.raw.includes('alphaQ7wZ3') && !r.raw.includes('betaR8xK2m'), `piece ${r.piece}`);
+  assert.equal(after.search({ query: 'betaR8xK2m' }).threads.length, 0);
+  // Its vm says a value was masked in it as it went in.
+  const masked = rows.filter((r) => r.seq === 2 && r.piece > 0 && r.raw.includes('[REDACTED]'));
+  assert.ok(masked.length > 0);
+  for (const r of masked) assert.ok((after.db.prepare('SELECT vm FROM rows WHERE id = ?').get(r.id) as { vm: number }).vm > 0, `piece ${r.piece}`);
+});
+
+// A blob event's kept text as `pieces` (a string, or a note of ours), read
+// again knowing `values` (none of it masked as kept): its rows as they went in.
+function keptIn(pieces: (string | { note: string })[], values: string[], count = pieces.length, o: { vms?: (number | null)[]; later?: string[] } = {}): ArchiveIndex {
+  const { index, threadsDir, dbFile } = setup([SECRET]);
+  blobIn(threadsDir, `${SECRET} small`);
+  while (!index.catchUp(A).done);
+  index.db.prepare("UPDATE meta SET value = 'old' WHERE key = 'format'").run();
+  index.close();
+  const k = new KnownValues({ env: {}, folders: false });
+  k.adopt([SECRET, ...values]);
+  const after = openIndex(dbFile, threadsDir, k);
+  const was = after.db.prepare('SELECT id, kind, tool, ts FROM kept_text WHERE seq = 2').get() as { id: string; kind: string; tool: string | null; ts: number };
+  after.db.prepare('DELETE FROM kept_text WHERE seq = 2').run();
+  pieces.forEach((p, i) => {
+    const text = typeof p === 'string' ? p : p.note;
+    after.db.prepare('INSERT INTO kept_text(id, seq, piece, count, kind, tool, ts, vm, note, bad, text) VALUES (?, 2, ?, ?, ?, ?, ?, ?, ?, 0, ?)').run(was.id, i, count, was.kind, was.tool, was.ts, o.vms ? o.vms[i]! : 0, typeof p === 'string' ? 0 : 1, zlib.deflateRawSync(text));
+  });
+  if (o.later) learn(after, k, [SECRET, ...values, ...o.later]);
+  while (!after.catchUp(A).done);
+  return after;
+}
+function keptAs(pieces: (string | { note: string })[], values: string[]): RowNow[] {
+  const rows = rowsOf(keptIn(pieces, values), A).filter((r) => r.seq === 2);
+  assert.ok(rows.length > 0 && rows.length <= pieces.length, 'from its kept text');
+  for (const r of rows) assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]|\uFFFD/.test(r.raw), `piece ${r.piece}: half a character`);
+  return rows;
+}
+const noPart = (rows: RowNow[], parts: string[]) => {
+  for (const r of rows) for (const p of parts) assert.ok(!r.raw.includes(p), `piece ${r.piece} keeps ${p}: ${r.raw.slice(-80)}`);
+};
+const CUT_V = 'Kq7Zm2Xw9Rt4Lp8Nv3Bc6Hj5';
+// An event's text, its pieces as one.
+const joined = (rows: RowNow[]) => rows.map((r) => r.raw).join('');
+
+for (const h of [11, 12, 16]) test(`S1b: a value learned since, across a kept cut with ${h} characters of it before (${h >= 12 ? 'the first piece alone masks them as a value cut off' : 'too few to be one cut off'}), is masked whole: the cut moved back to a clean place`, () => {
+  const rows = keptAs([`lead words ${CUT_V.slice(0, h)}`, `${CUT_V.slice(h)} tail words`], [CUT_V]);
+  assert.equal(joined(rows), 'lead words [REDACTED] tail words');
+});
+
+test('S1b: a token cut short at a kept cut (the first piece alone masks it as one) is masked whole: the shape rule seen over the cut', () => {
+  const rows = keptAs(['lead words sk-abcdEFGH12', 'IJKLmnop3456qrst more words'], []);
+  noPart(rows, ['abcdEFGH12', 'IJKLmnop3456qrst']);
+  assert.equal(joined(rows), 'lead words [REDACTED] more words');
+});
+
+test('S1b: a private key across a kept cut (the first piece alone masks it as one with no end) is masked whole', () => {
+  const body1 = 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASC';
+  const body2 = 'Zx81PqLw0RtYb7NcVm2KdJh5GsFa9UeQ';
+  const rows = keptAs([`key:\n-----BEGIN PRIVATE KEY-----\n${body1}\n`, `${body2}\n-----END PRIVATE KEY-----\nafter words`], []);
+  noPart(rows, [body1, body2, 'END PRIVATE']);
+  assert.ok(joined(rows).startsWith('key:\n') && joined(rows).endsWith('after words'));
+});
+
+test('S1b: a value in a run with no space in it, across a kept cut with nowhere clean near it, is masked whole, the two pieces made one and the run either side kept', () => {
+  const rows = keptAs([`${'q'.repeat(100)}${CUT_V.slice(0, 8)}`, `${CUT_V.slice(8)}${'q'.repeat(100)}`], [CUT_V]);
+  assert.equal(rows.length, 1, 'made one');
+  assert.equal(joined(rows), `${'q'.repeat(100)}[REDACTED]${'q'.repeat(100)}`);
+  // Made one (a token the shape rules mask, no value), its vm the newer of the two kept (-1: the newest epoch as it goes in), not only the first's.
+  const x = keptIn([`${'q'.repeat(100)}/sk-abcdEFGH12`, `IJKLmnop3456qrst/${'q'.repeat(100)}`], [], 2, { vms: [0, -1], later: [LATER] });
+  const one = rowsOf(x, A).filter((r) => r.seq === 2);
+  assert.deepEqual(one.map((r) => r.raw), [`${'q'.repeat(100)}/[REDACTED]/${'q'.repeat(100)}`]);
+  assert.equal((x.db.prepare('SELECT vm FROM rows WHERE id = ?').get(one[0]!.id) as { vm: number }).vm, x.epochOf(LATER));
+});
+
+for (const [vms, want] of [[[null, 0], null], [[0, null], null], [[null, 3], 3]] as const) test(`S1b: two kept pieces made one, their vm ${JSON.stringify(vms)}, go in as the look reads more warily (${JSON.stringify(want)})`, () => {
+  const x = keptIn([`${'q'.repeat(100)}/sk-abcdEFGH12`, `IJKLmnop3456qrst/${'q'.repeat(100)}`], [], 2, { vms: [...vms] });
+  const one = rowsOf(x, A).filter((r) => r.seq === 2);
+  assert.equal(one.length, 1);
+  assert.equal((x.db.prepare('SELECT vm FROM rows WHERE id = ?').get(one[0]!.id) as { vm: number | null }).vm, want);
+});
+
+test('S1b: a credential a rule only knows by the words before it, those words in the piece before a kept cut, is masked in the piece after', () => {
+  const rows = keptAs(['curl -H "Authorization: Basic', ' dXNlcjpwYXNzd29yZDEyMzQ1Ng== " more words'], []);
+  noPart(rows, ['dXNlcjpwYXNzd29yZDEyMzQ1Ng']);
+  assert.equal(joined(rows), 'curl -H "Authorization: Basic [REDACTED] " more words');
+});
+
+test('S1b: a value that starts with [ and ends with ] across a kept cut is masked whole: not a bracket of it left either side', () => {
+  const V = '[Zr8Kq2Lm7Xw4Np]';
+  const rows = keptAs([`lead ${V.slice(0, 6)}`, `${V.slice(6)} tail`], [V]);
+  assert.equal(joined(rows), 'lead [REDACTED] tail');
+});
+
+test('S1b: a value with a character of two halves (an emoji) at a kept cut, and such characters where the cut is looked at from, never has a half kept', () => {
+  const V = 'Zr8Kq2😀Lm7Xw4Np';
+  // An emoji over where the look at the cut starts (64 KiB before it) and over where it ends (64 KiB after).
+  const l = `${'w '.repeat(100)}😀${'w '.repeat(32760)}x lead ${V.slice(0, 8)}`;
+  const r = `${V.slice(8)} ${'w '.repeat(32763)}😀${'w '.repeat(100)}`;
+  assert.equal(l.charCodeAt(l.length - 64 * 1024), 0xde00, 'the look starts inside it');
+  assert.equal(r.charCodeAt(64 * 1024 - 1), 0xd83d, 'and ends inside the other');
+  const rows = keptAs([l, r], [V]);
+  noPart(rows, ['Zr8Kq2', 'Lm7Xw4Np']);
+  assert.ok(joined(rows).includes('x lead [REDACTED] w '));
+  assert.equal(joined(rows).length, l.length + r.length - V.length + '[REDACTED]'.length);
+});
+
+test('S1b: a note of ours between two kept text pieces is never part of a cut: the pieces either side are not one text, and the note stays as it was', () => {
+  const note = "Lm7Xw4Np: the rest isn't in the thread index";
+  const rows = keptAs([`lead Zr8Kq2`, { note }, `${'Zr8Kq2'}Lm7Xw4Np tail`], ['Zr8Kq2Lm7Xw4Np']);
+  assert.equal(rows[1]!.raw, note);
+  assert.deepEqual([rows[0]!.raw, rows[2]!.raw], ['lead Zr8Kq2', '[REDACTED] tail']);
+});
+
+test('S1b: a kept event with a piece more than it says it has goes in withheld, none of its pieces put in', () => {
+  const x = keptIn(['one piece', 'two piece', 'three piece'], [], 2);
+  const rows = rowsOf(x, A).filter((r) => r.seq === 2);
+  assert.equal(rows.length, 1);
+  assert.equal(kindOf(x, rows[0]!.id), 'withheld:the secret check failed');
+});
+
+test("S1b: a piece kept by a rebuild with nothing else to say it's masked (its spans unreadable, no values ever known) is kept again by the next", () => {
+  const V = 'Pn4qT8vX2kM7wR3zL9cB';
+  const { index, threadsDir, dbFile } = setup();
+  new Thread(threadsDir, A).add(user(`k ${V}`));
+  index.catchUp(A);
+  index.db.prepare('UPDATE rows SET spans = ? WHERE id = ?').run('not spans at all', rowsOf(index, A)[0]!.id);
+  let after = rebuiltForgetting(index, dbFile, threadsDir);
+  after.catchUp(A);
+  assert.equal(rowsOf(after, A)[0]!.raw, '[REDACTED]', 'the whole piece');
+  after = rebuiltForgetting(after, dbFile, threadsDir);
+  after.catchUp(A);
+  assert.equal(rowsOf(after, A)[0]!.raw, '[REDACTED]', 'still');
+});
+
+// Text no rule or value takes, with no space in it.
+const noSpace = (n: number, seed: string) => {
+  let out = '';
+  for (let i = 0; out.length < n; i++) out += crypto.createHash('sha256').update(`${seed}${i}`).digest('base64').replace(/[^A-Za-z0-9]/g, '');
+  return out.slice(0, n);
+};
+const words = (n: number) => 'word '.repeat(Math.ceil(n / 5)).slice(0, n);
+const knownOf = (values: string[]) => {
+  const k = new KnownValues({ env: {}, folders: false });
+  k.adopt(values);
+  return k;
+};
+
+test('S1b: a long value that starts well before a kept cut is seen whole wherever the cut is moved to: never called clean with only its end in view', () => {
+  // As the review found it, as long as a known value can be (KnownValues' pattern takes about 32,000): V1 (30,000 characters, one space in it)
+  // from 3,000 before where the old look began, a value across the cut after it. The long token below is the one that needs the whole SEAM.
+  const V1 = `${noSpace(29_000, 'v1a')} ${noSpace(999, 'v1b')}`;
+  const P = 100_000;
+  const l = `${SECRET} ${words(P - SECRET.length - 1)}${V1}${'x'.repeat(38_526)}${CUT_V.slice(0, 10)}`;
+  assert.equal(l.length - 64 * 1024, P + 3000);
+  const rows = keptAs([l, `${CUT_V.slice(10)} tail words`], [V1, CUT_V]);
+  noPart(rows, [V1.slice(29_001), V1.slice(0, 40), CUT_V.slice(10)]);
+});
+
+test('S1b: a long token a shape rule takes, starting well before a kept cut and running across it, is masked whole', () => {
+  // From 3,000 before where the old look began; a value across the cut, so it's moved, into the token.
+  const T = noSpace(68_519, 'tok');
+  const P = 100_000;
+  const l = `${words(P)}Bearer ${T}${CUT_V.slice(0, 10)}`;
+  assert.equal(l.length - 64 * 1024, P + 3000);
+  const rows = keptAs([l, `${CUT_V.slice(10)} tail words`], [CUT_V]);
+  noPart(rows, [T.slice(-200), T.slice(0, 40), CUT_V.slice(10)]);
+});
+
+for (const closed of [true, false]) test(`S1b: a private key${closed ? '' : ' with no end'} across both cuts of a short middle piece (most of it masked already) is masked whole, the cuts judged on the text either side, not the pieces`, () => {
+  const line = (i: number) => noSpace(64, `pem${i}`);
+  const body = (from: number, n: number) => Array.from({ length: n }, (_, i) => line(from + i)).join('\n');
+  const p0 = `${words(200_000)}\nkey:\n-----BEGIN PRIVATE KEY-----\n${body(0, 20)}\n`;
+  // Masked already, closed (no key with no end runs over a mask).
+  const p1 = `${closed ? '[REDACTED]\n'.repeat(300) : ''}${body(20, 5)}\n`;
+  const p2 = `${body(25, 20)}\n${closed ? '-----END PRIVATE KEY-----\n' : ''}after words ${words(1000)}`;
+  assert.ok(p1.length < 64 * 1024);
+  const rows = keptAs([p0, p1, p2], []);
+  noPart(rows, Array.from({ length: 45 }, (_, i) => line(i)));
+  assert.equal(rows.length, 2, 'the second cut moved back to the first: dropped, never a piece of nothing');
+  // As the whole text scrubbed as one.
+  assert.equal(joined(rows), redactSecrets(knownOf([SECRET]).mask(p0 + p1 + p2)).text);
+});
+
+test('S1b: a kept event of three pieces whose first cut has nowhere clean near it (made one) and whose second needs moving is cut right at both', () => {
+  const rows = keptAs([`${'q'.repeat(100)}/sk-abcdEFGH12`, `IJKLmnop3456qrst/${'q'.repeat(100)} mid words ${CUT_V.slice(0, 14)}`, `${CUT_V.slice(14)} end`], [CUT_V]);
+  assert.equal(rows.length, 2);
+  assert.equal(joined(rows), `${'q'.repeat(100)}/[REDACTED]/${'q'.repeat(100)} mid words [REDACTED] end`);
+});
+
+test('S1b: three kept pieces, a value across each cut, have each masked whole', () => {
+  const V1 = 'Aa1Bb2Cc3Dd4Ee5Ff6';
+  const V2 = 'Gg7Hh8Ii9Jj0Kk1Ll2';
+  const rows = keptAs([`${words(1000)} ${V1.slice(0, 13)}`, `${V1.slice(13)} mid ${SECRET} ${words(1000)} ${V2.slice(0, 5)}`, `${V2.slice(5)} end`], [V1, V2]);
+  assert.equal(rows.length, 3, 'each cut moved, none dropped');
+  assert.equal(joined(rows), `${words(1000)} [REDACTED] mid [REDACTED] ${words(1000)} [REDACTED] end`);
+});
+
+test("S1b: a known value with a token the shape rules mask inside it is masked whole, not only that token", () => {
+  const W = `pfxalpha-sk-${'A'.repeat(20)}`;
+  assert.equal(redactSecrets(W).text, 'pfxalpha-[REDACTED]', 'the shape rules take only the token');
+  const { index, threadsDir } = setup([W]);
+  new Thread(threadsDir, A).add(user(`url ${W} end`));
+  index.catchUp(A);
+  assert.equal(rowsOf(index, A)[0]!.shown, 'url [REDACTED] end');
+  assert.equal(index.search({ query: 'pfxalpha' }).threads.length, 0);
+});
+
+test("S1b: a call's input field that ends with the start of a known value cut off has it masked, as scrubbing each field did", () => {
+  const V = 'Mx4tR8wQ2zK7nB3vP9cL';
+  const { index, threadsDir } = setup([V]);
+  new Thread(threadsDir, A).add(call('c', 'Bash', { command: `curl -H ${V.slice(0, 14)}`, note: 'more words' }), result('c', 'ok'), turnEnd);
+  index.catchUp(A);
+  const shown = rowsOf(index, A).map((r) => r.shown).join('\n');
+  assert.ok(shown.includes('more words'), shown);
+  assert.ok(!shown.includes(V.slice(0, 14)), shown);
+});
+
+for (const format of ['4/2', 'none recorded'] as const) test(`S1b: an index built again (older rules, 4/2; or its format none recorded) keeps every mask it had: the values known as it went in and those learned since, both forgotten`, () => {
+  const { index, threadsDir, dbFile } = setup();
+  index.close();
+  // As a FORMAT 4 index kept its rows: the values known as a piece went in masked in its text, `vm` saying so.
+  const v4known = new KnownValues({ env: {}, folders: false });
+  v4known.adopt([SECRET]);
+  const v4 = new ArchiveIndex({ dbFile, threadsDir, scrub: (t) => redactSecrets(v4known.mask(t)).text, maskSpans: (t, b, a) => v4known.maskSpans(t, b, a) });
+  v4.noteValues([SECRET]);
+  new Thread(threadsDir, A).add(user(`first ${SECRET} then ${LATER} last`), user(`only ${LATER} here`), user('plain words'), user(`solo ${SECRET} end`));
+  v4.catchUp(A, [], 60_000);
+  v4.db.exec('UPDATE rows SET vm = 1 WHERE id % 4294967296 IN (256, 1024)');
+  v4known.adopt([SECRET, LATER]);
+  v4.noteValues([SECRET, LATER]);
+  v4.chunk(A, 0, 4, CHUNK);
+  assert.equal(rowsOf(v4, A)[0]!.raw, `first [REDACTED] then ${LATER} last`, 'as FORMAT 4 kept it');
+  // Of a format not known: taken as masked as it went in, as FORMAT 4 is.
+  if (format === 'none recorded') v4.db.exec("DELETE FROM meta WHERE key = 'format'");
+  const after = rebuiltKeeping(v4, dbFile, threadsDir, [], format === '4/2' ? '4/2' : undefined);
+  after.catchUp(A);
+  assert.deepEqual(
+    rowsOf(after, A).map((r) => r.shown),
+    ['first [REDACTED] then [REDACTED] last', 'only [REDACTED] here', 'plain words', 'solo [REDACTED] end'],
+  );
+  assert.equal(after.search({ query: SECRET }).threads.length + after.search({ query: LATER }).threads.length, 0);
+});
+
+test("S1b: a look for a new value doesn't find one masked as its piece went in (its `vm`), so nothing is sent again for it", () => {
+  const { index, threadsDir, known } = setup([SECRET]);
+  new Thread(threadsDir, A).add(user(`a key ${SECRET}`), user('plain'));
+  index.catchUp(A);
+  index.chunk(A, 0, 2, CHUNK);
+  index.noteSent(A, 2);
+  learn(index, known, [SECRET, LATER]);
+  scanAll(index, known);
+  assert.equal(stateOf(index, A)!.redo, undefined);
+});
+
+test("S1b: a thread passed over leaves none of its passes' rows in the next count: the log says only those of threads counted", async () => {
+  const said: string[] = [];
+  // Every pass of A ends with it owed again, each said to have kept spans in five rows.
+  const stuck = `${ASKS}
+const spansStep = ArchiveIndex.prototype.spansStep;
+let passes = 0;
+ArchiveIndex.prototype.spansStep = function (c, ...a) {
+  const r = spansStep.call(this, c, ...a);
+  if (r.done && !r.stopped && c.id === ${JSON.stringify(A)}) {
+    this.db.prepare('UPDATE threads SET spn = -1 WHERE n = ?').run(c.n);
+    return { ...r, again: true, wrote: 5 };
+  }
+  return r;
+};`;
+  const c = await twoUploaded({ log: { ...nullLogger, warn: (m: string) => void said.push(m) }, limits: { spansAskMs: 1 } }, stuck);
+  try {
+    await idle(c);
+    said.length = 0;
+    poke(c.home, 'UPDATE threads SET spn = -1 WHERE id = ?', A);
+    await until(() => said.some((m) => m.includes('still owed after 3 passes in a row')), 'passed over');
+    poke(c.home, 'UPDATE threads SET spn = -1 WHERE id = ?', B);
+    await until(() => said.some((m) => m.startsWith('kept where values were masked')), 'logged');
+    assert.match(said.find((m) => m.startsWith('kept where values were masked'))!, / in 0 rows of 1 threads /);
+  } finally {
+    await c.s.close();
+  }
+});
+
+test("S1b: the worker masks a known value whole when the shape rules take a token inside it", async () => {
+  const home = tmpDir();
+  const threadsDir = path.join(home, 'threads');
+  const W = `pfxalpha-sk-${'B'.repeat(20)}`;
+  new Thread(threadsDir, A).add(user(`url ${W} end`), user('plain marmot'));
+  const known = new KnownValues({ env: {}, folders: false });
+  known.adopt([W]);
+  const found = (word: string) => {
+    try {
+      const index = new ArchiveIndex({ dbFile: path.join(home, 'archive-search', 'index.db'), threadsDir, scrub: (t) => t, readOnly: true });
+      try {
+        return index.search({ query: word }).threads.length;
+      } finally {
+        index.close();
+      }
+    } catch {
+      return 0;
+    }
+  };
+  await withSearch(home, [A], known, async () => {
+    await until(() => found('marmot') === 1, 'read');
+  });
+  assert.equal(found('pfxalpha'), 0, 'not in the words');
+});
+
+test('S1b: the worker keeps a value known as a piece went in masked across a rebuild once it is forgotten', async () => {
+  const home = tmpDir();
+  const threadsDir = path.join(home, 'threads');
+  const dbFile = path.join(home, 'archive-search', 'index.db');
+  new Thread(threadsDir, A).add(user(`a key ${SECRET} here`), user('plain marmot'));
+  const found = (word: string) => {
+    try {
+      const index = new ArchiveIndex({ dbFile, threadsDir, scrub: (t) => t, readOnly: true });
+      try {
+        return index.search({ query: word }).threads.length;
+      } finally {
+        index.close();
+      }
+    } catch {
+      return -1;
+    }
+  };
+  const known = new KnownValues({ env: {}, folders: false });
+  known.adopt([SECRET]);
+  await withSearch(home, [A], known, async () => {
+    await until(() => found('marmot') === 1, 'read');
+  });
+  assert.equal(found(SECRET), 0);
+  // Built again with the value gone from the runner's values (its .env changed).
+  poke(home, "UPDATE meta SET value = 'old' WHERE key = 'format'");
+  await withSearch(home, [A], new KnownValues({ env: {}, folders: false }), async () => {
+    await until(() => found('marmot') === 1, 'read again');
+  });
+  assert.equal(found(SECRET), 0, 'still masked');
+});
+
+// ---- S1b: main's insert (known values masked first), kept through a rebuild
+
+for (const how of ['a tool result', "a cut tool result's whole text (a blob)"] as const) test(`S1b: a NAME=value line whose value a shape rule takes only the head of is masked whole as it goes in (${how}), as masking the value first did: never shown, searched or sent, nor once forgotten`, () => {
+  const V = 'Xk9#mQ2$vL7p(aB3';
+  const { index, threadsDir, dbFile } = setup([V]);
+  // (Not `cat .env`: a secret file's read is withheld whole.) Its lines printed by a deploy script.
+  const out = `DB_PASSWORD=${V}\nOTHER=plainword\n`;
+  const t = new Thread(threadsDir, A);
+  if (how === 'a tool result') t.add(call('c', 'Bash', { command: './deploy.sh --print-config' }), result('c', out), turnEnd);
+  else {
+    fs.writeFileSync(path.join(threadsDir, A, 'blobs', 'o.txt'), `${'log line\n'.repeat(50)}${out}`);
+    t.add(call('c', 'Bash', { command: './deploy.sh --print-config' }), result('c', 'log line', { truncated: true, blobPath: '/x/o.txt' }), turnEnd);
+  }
+  index.catchUp(A);
+  assert.ok(rowsOf(index, A).every((r) => !r.raw.includes('aB3')), 'masked whole as it went in (known values first)');
+  const shownIn = (x: ArchiveIndex) => rowsOf(x, A).map((r) => r.shown).join('\n');
+  assert.ok(shownIn(index).includes('DB_PASSWORD=[REDACTED]\nOTHER=plainword'), shownIn(index));
+  assert.equal(index.search({ query: 'aB3' }).threads.length, 0, 'not in the words');
+  assert.ok(index.chunk(A, 0, 3, CHUNK)!.blocks.every((b) => !sentText(b).includes('aB3')), 'not sent');
+  const after = rebuiltForgetting(index, dbFile, threadsDir);
+  after.catchUp(A);
+  assert.ok(!shownIn(after).includes('aB3'), shownIn(after));
+  assert.equal(after.search({ query: 'aB3' }).threads.length, 0);
+});
+
+test("S1b: values that are the shape rules' own pattern once those mask them (a Basic header, a key and a dot, a name=value, a DSN) mask nothing else and send nothing again", () => {
+  const values = ['Basic dXNlcjpwYXNzMTIzNDU2Nzg=', 'sk-1111111111111111.', 'password=supersecret1234', 'postgres://postgres:secretpw123@localhost:5432/app'];
+  const { index, threadsDir, known } = setup();
+  // Other credentials of the same shapes: the text kept has the same masked patterns.
+  const texts = ['Authorization: Basic b3RoZXI6b3RoZXJwYXNzd29yZA==', 'the key sk-2222222222222222.', 'set password=anotherone5678 here', 'postgres://postgres:otherpass456@localhost:5432/app'];
+  new Thread(threadsDir, A).add(...texts.map(user));
+  index.catchUp(A);
+  index.chunk(A, 0, texts.length, CHUNK);
+  index.noteSent(A, texts.length);
+  const before = rowsOf(index, A).map((r) => r.shown);
+  assert.ok(before.some((t) => t.includes('Basic [REDACTED]')) && before.some((t) => t.includes('[REDACTED].')));
+  learn(index, known, values);
+  scanAll(index, known);
+  assert.equal(stateOf(index, A)!.redo, undefined, 'nothing sent again');
+  assert.deepEqual(rowsOf(index, A).map((r) => r.shown), before, 'nothing masked that was shown');
+  assert.ok(index.chunk(A, 0, texts.length, CHUNK)!.blocks.every((b, i) => sentText(b) === before[i]), 'sent as before');
+});
+
+test("S1b: a scrub-rules bump keeps a masked event's masks and adds the new rules' own: its text the one kept, scrubbed again", () => {
+  const { index, threadsDir, known, dbFile } = setup();
+  new Thread(threadsDir, A).add(user(`order 1234567 then ${SECRET} end`), user('plain words'));
+  index.catchUp(A);
+  learn(index, known, [SECRET]);
+  index.chunk(A, 0, 2, CHUNK);
+  assert.deepEqual(rowsOf(index, A)[0]!.spans.length, 1, 'kept');
+  index.db.prepare("UPDATE meta SET value = 'old' WHERE key = 'format'").run();
+  index.close();
+  // New rules mask digit runs too: the piece's text comes out different (another hash), the value forgotten.
+  const after = openIndex(dbFile, threadsDir, new KnownValues({ env: {}, folders: false }), { scrub: (t) => redactSecrets(t).text.replace(/\d{5,}/g, '[REDACTED]') });
+  after.catchUp(A);
+  // The text kept, scrubbed again under the new rules: masking only added.
+  assert.equal(rowsOf(after, A)[0]!.raw, 'order [REDACTED] then [REDACTED] end');
+  assert.deepEqual(rowsOf(after, A).map((r) => r.shown), ['order [REDACTED] then [REDACTED] end', 'plain words']);
+  assert.equal(after.search({ query: SECRET }).threads.length, 0);
+});
+
+test('S1b: what a rebuild keeps of a piece never holds a value raw: one learned since and not yet in its spans is masked in it too', () => {
+  const { index, threadsDir, known, dbFile } = setup();
+  new Thread(threadsDir, A).add(user(`one ${SECRET} two ${LATER} three`), user('plain words'));
+  index.catchUp(A);
+  learn(index, known, [SECRET]);
+  index.chunk(A, 0, 2, CHUNK);
+  // LATER learned, its pass not run: not in the piece's spans yet.
+  learn(index, known, [SECRET, LATER]);
+  assert.deepEqual(rowsOf(index, A)[0]!.spans.length, 1);
+  const after = rebuiltKeeping(index, dbFile, threadsDir, [SECRET, LATER]);
+  const kept = after.db.prepare('SELECT text FROM kept_text WHERE id = ?').all(A) as { text: Uint8Array }[];
+  assert.equal(kept.length, 1);
+  assert.equal(new TextDecoder().decode(inflateRaw(kept[0]!.text)), 'one [REDACTED] two [REDACTED] three');
+});
+
+test("S1b: a plain line that ends with the start of a known value is shown as main showed it (only a call's input field's end, or the text's, is a value cut off)", () => {
+  const V = 'Mx4tR8wQ2zK7nB3vP9cL';
+  const { index, threadsDir } = setup([V]);
+  new Thread(threadsDir, A).add(user(`line one ends ${V.slice(0, 14)}\nnext line`), call('c', 'Bash', { command: `curl -H ${V.slice(0, 14)}`, note: 'more words' }), result('c', 'ok'), turnEnd);
+  index.catchUp(A);
+  const [msg, input] = rowsOf(index, A);
+  assert.equal(msg!.shown, `line one ends ${V.slice(0, 14)}\nnext line`);
+  assert.ok(!input!.shown.includes(V.slice(0, 14)) && input!.shown.includes('more words'), input!.shown);
+});
+
+// ---- S1b round 2: the worker's `vm`, and a rebuild through the worker
+
+// An ArchiveSearch on `home` (nothing uploads), its worker patched (`patch`
+// runs in it first), and its index side, to call and to start again at once.
+function patchedSearch(home: string, ids: string[], known: KnownValues, patch: string, limits: { excludeMs?: number; spansAskMs?: number } = {}) {
+  const recs = new Map<string, IndexedThread>(ids.map((id) => [id, meta(id)]));
+  const s = new ArchiveSearch({ home, log: nullLogger, on: () => true, known, scrub: (t) => t, threads: () => [...recs.values()], thread: (id) => recs.get(id), isPrivate: () => false, ids: () => ids, limits, script: patchedWorker(patch) });
+  const side = (s as unknown as { index: { call: <T>(ask: unknown, ms: number) => Promise<T>; post: (ask: unknown) => void; failures: number; error?: string; retryAt: number; failed: (why: string) => void } }).index;
+  // A start that failed is tried again at once, not after the backoff.
+  side.failed = function (why: string) {
+    this.failures++;
+    this.error = why;
+    this.retryAt = 0;
+  };
+  return { s, side, pushValues: () => (s as unknown as { sendValues: () => void }).sendValues() };
+}
+// What the index file says, read on its own; undefined while there's none to read.
+function readDb<T>(home: string, f: (db: DatabaseSync) => T): T | undefined {
+  const file = path.join(home, 'archive-search', 'index.db');
+  if (!fs.existsSync(file)) return undefined;
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    db.exec('PRAGMA busy_timeout = 5000');
+    return f(db);
+  } catch {
+    return undefined;
+  } finally {
+    db.close();
+  }
+}
+const redoIn = (home: string, id: string) => readDb(home, (db) => (db.prepare('SELECT redo FROM threads WHERE id = ?').get(id) as { redo: number | null } | undefined)?.redo);
+const readWhole = (home: string, file: string, id: string) => readDb(home, (db) => (db.prepare('SELECT size FROM threads WHERE id = ?').get(id) as { size: number } | undefined)?.size === fs.statSync(file).size) === true;
+// Its looks held while `hold` is in `marks`.
+// Its hold at the start for a value gone (ArchiveIndex.holdLeft) over at once.
+const holdLooks = (marks: string) => `const M = ${JSON.stringify(marks)};
+ArchiveIndex.prototype.holdLeft = () => undefined;
+const scanNext = ArchiveIndex.prototype.scanNext;
+ArchiveIndex.prototype.scanNext = function (...a) {
+  return fs.existsSync(M + '/hold') ? undefined : scanNext.apply(this, a);
+};`;
+const MOVED_IN = { type: 'system.note', text: 'Moved from Laptop to Mini, in /x.' } as unknown as Ev;
+
+for (const how of ['a value known as it went in, forgotten before the look', "a value cut off at a call's input field's end, not the text's"] as const) {
+  test(`S1b: the worker's \`vm\`: in a thread moved here, a piece masked as it went in (${how}) is sent again, as the other runner's copy may hold it`, async () => {
+    const home = tmpDir();
+    const threadsDir = path.join(home, 'threads');
+    const marks = tmpDir();
+    fs.writeFileSync(path.join(marks, 'hold'), '');
+    const V = 'Mx4tR8wQ2zK7nB3vP9cL';
+    const t = new Thread(threadsDir, A);
+    if (how === 'a value known as it went in, forgotten before the look') t.add(user(`a key ${V} here`), user('marmot words'), MOVED_IN, user('here now'));
+    else t.add(call('c', 'Bash', { command: `curl -H ${V.slice(0, 14)}`, note: 'marmot words' }), result('c', 'ok'), MOVED_IN, user('here now'));
+    const known = new KnownValues({ env: {}, folders: false });
+    known.adopt([V]);
+    const { s, side, pushValues } = patchedSearch(home, [A], known, holdLooks(marks));
+    try {
+      s.start();
+      await until(() => readWhole(home, t.file, A), 'read');
+      // The look for a value it doesn't find in the text: V forgotten, or (cut off mid-text) not found there whole.
+      if (how === 'a value known as it went in, forgotten before the look') {
+        known.adopt([LATER]);
+        pushValues();
+        await side.call({ kind: 'status' }, 10_000);
+      }
+      fs.rmSync(path.join(marks, 'hold'));
+      side.post({ kind: 'sent', marks: [] });
+      await until(() => redoIn(home, A) === 1, 'sent again from the piece');
+    } finally {
+      await s.close();
+    }
+  });
+}
+
+// An index from before this one at `home`: `n` events each with SECRET in
+// it, masked as they went in (FORMAT 4's way), its format 4's; `preS1`:
+// from before S1 too, with no `spans` or `spn` column at all.
+function olderIndex(home: string, n: number, preS1: boolean): Thread {
+  const threadsDir = path.join(home, 'threads');
+  const dbFile = path.join(home, 'archive-search', 'index.db');
+  const v4known = new KnownValues({ env: {}, folders: false });
+  v4known.adopt([SECRET]);
+  const v4 = new ArchiveIndex({ dbFile, threadsDir, scrub: (t) => redactSecrets(v4known.mask(t)).text, maskSpans: (t, b, a) => v4known.maskSpans(t, b, a) });
+  v4.noteValues([SECRET]);
+  const t = new Thread(threadsDir, A);
+  t.add(...Array.from({ length: n }, (_, i) => user(`event ${i} key ${SECRET} marmot`)));
+  v4.catchUp(A, [], 600_000);
+  v4.db.exec('UPDATE rows SET vm = 1');
+  if (preS1) v4.db.exec('ALTER TABLE rows DROP COLUMN spans; ALTER TABLE threads DROP COLUMN spn');
+  // Built under older rules: this one builds it again.
+  v4.db.prepare("UPDATE meta SET value = '4/2' WHERE key = 'format'").run();
+  v4.close();
+  return t;
+}
+// Every index call made while it wasn't open, the init and initMore that
+// came to the index worker, and (`kill` in `marks`) each initMore ending it
+// as it comes.
+const rebuildWatch = (marks: string) => `const M = ${JSON.stringify(marks)};
+const openOf = Object.getOwnPropertyDescriptor(ArchiveIndex.prototype, 'open').get;
+for (const name of ['spansNext', 'spansStep', 'scanNext', 'scanStep', 'catchUp', 'stats', 'noteValues', 'needs', 'ids', 'keepTextOf', 'uploadState', 'search', 'range', 'exclude', 'drop', 'holdLeft', 'dirtyPeriods']) {
+  const f = ArchiveIndex.prototype[name];
+  ArchiveIndex.prototype[name] = function (...a) {
+    if (!openOf.call(this)) fs.appendFileSync(M + '/touched', name + '\\n');
+    return f.apply(this, a);
+  };
+}
+const { parentPort, workerData } = await import('node:worker_threads');
+parentPort.on('message', (m) => {
+  if (workerData?.role === 'query' || (m.kind !== 'init' && m.kind !== 'initMore')) return;
+  fs.appendFileSync(M + '/kinds', m.kind + '\\n');
+  if (m.kind === 'initMore' && fs.existsSync(M + '/kill')) process.exit(1);
+});`;
+
+for (const from of ['FORMAT 4', 'from before S1 (no spn column)', 'a new database'] as const) {
+  for (const kill of [false, true]) {
+    test(`S1b: a rebuild through the worker${kill ? ', the worker ended between every two of its messages,' : ''} (${from}): nothing but init and initMore touches the index till it's open, a slice a message, and it opens with every mask kept`, async () => {
+      const home = tmpDir();
+      const marks = tmpDir();
+      if (kill) fs.writeFileSync(path.join(marks, 'kill'), '');
+      let t: Thread;
+      if (from === 'a new database') {
+        t = new Thread(path.join(home, 'threads'), A);
+        t.add(user('event key marmot'));
+      } else t = olderIndex(home, 3, from !== 'FORMAT 4');
+      const ids = [A];
+      // SECRET forgotten since (or never known here): only what was kept masks it.
+      const known = new KnownValues({ env: {}, folders: false });
+      known.adopt([LATER]);
+      const { s } = patchedSearch(home, ids, known, rebuildWatch(marks), { excludeMs: 0, spansAskMs: 1 });
+      try {
+        s.start();
+        await until(() => readDb(home, (db) => (db.prepare("SELECT value FROM meta WHERE key = 'format'").get() as { value: string }).value) === `4/${SCRUB_RULES_VERSION}` && readWhole(home, t.file, t.id), 'opened, and read');
+        const kinds = fs.readFileSync(path.join(marks, 'kinds'), 'utf8').split('\n').filter(Boolean);
+        // Three masked events, a slice each (no time for more), the end of the
+        // carry found, then the drop in a call of its own.
+        const slices = from === 'a new database' ? 2 : 5;
+        if (kill) assert.deepEqual(kinds, Array.from({ length: slices * 2 - 1 }, (_, i) => (i % 2 ? 'initMore' : 'init')), 'each worker one slice, ended before the next');
+        else assert.deepEqual(kinds, ['init', ...Array.from({ length: slices - 1 }, () => 'initMore')]);
+        assert.ok(!fs.existsSync(path.join(marks, 'touched')), fs.existsSync(path.join(marks, 'touched')) ? fs.readFileSync(path.join(marks, 'touched'), 'utf8') : '');
+        assert.equal(readDb(home, (db) => (db.prepare("SELECT value FROM meta WHERE key = 'format'").get() as { value: string }).value), `4/${SCRUB_RULES_VERSION}`);
+        // Searched from another thread (a search leaves out its own).
+        assert.ok((await s.search(B, { query: 'marmot' })).includes(A.slice(0, 8)), 'searchable');
+        assert.ok(!(await s.search(B, { query: SECRET })).includes(A.slice(0, 8)), 'the value not in the words');
+        assert.ok(!(await s.range(A, { fromSeq: 1, toSeq: 3 })).includes(SECRET), 'nor shown');
+      } finally {
+        await s.close();
+      }
+    });
+  }
+}
+
+test("S1b: a rebuild's format is one no runner takes, so an older one builds afresh; finding that older runner's index after, with the marks it left, the carry begins again from it", () => {
+  const home = tmpDir();
+  const dbFile = path.join(home, 'archive-search', 'index.db');
+  const threadsDir = path.join(home, 'threads');
+  olderIndex(home, 40, false);
+  // A rebuild begun, one batch carried, stopped.
+  const x = openSliced(dbFile, threadsDir, 0);
+  assert.ok(!x.open);
+  const meta = (k: string) => (x.db.prepare('SELECT value FROM meta WHERE key = ?').get(k) as { value: string } | undefined)?.value;
+  assert.equal(meta('format'), 'rebuilding', "no runner's format: an older runner builds it from scratch");
+  assert.deepEqual([meta('rebuild'), meta('carryAt')], ['4/2', String((x.db.prepare('SELECT max(seq) * 256 + 255 + (SELECT n FROM threads WHERE id = ?) * 4294967296 AS m FROM kept_text').get(A) as { m: number }).m)]);
+  x.close();
+  // The older runner did (as olderIndex builds one), knowing nothing of the
+  // marks, which it leaves; the carry had even got to its end.
+  for (const dir of ['archive-search', 'threads']) fs.rmSync(path.join(home, dir), { recursive: true });
+  olderIndex(home, 40, false);
+  const db = new DatabaseSync(dbFile);
+  // It built its own (its format its own), the marks left.
+  db.exec("UPDATE meta SET value = '4/2' WHERE key = 'format'; INSERT INTO meta(key, value) VALUES ('rebuild', '4/2'), ('carryAt', 'done')");
+  db.close();
+  const after = openIndex(dbFile, threadsDir, new KnownValues({ env: {}, folders: false }));
+  assert.ok(after.open);
+  assert.equal(carriedFor(after, A).length, 40, 'carried again, from that index');
+  after.catchUp(A);
+  assert.ok(rowsOf(after, A).every((r) => !r.shown.includes(SECRET)));
+});
+
+// The index worker on its own, asked as ArchiveSearch asks it: each call's answer.
+function bareWorker(script: URL = new URL('../../src/archive-worker.ts', import.meta.url)) {
+  const w = new Worker(script, { workerData: { role: 'index' }, execArgv: [] });
+  let next = 1;
+  const waits = new Map<number, { res: (v: unknown) => void; rej: (e: Error) => void }>();
+  w.on('message', (m: { id?: number; ok?: boolean; value?: unknown; error?: string }) => {
+    const r = m.id ? waits.get(m.id) : undefined;
+    if (!r) return;
+    waits.delete(m.id!);
+    if (m.ok) r.res(m.value);
+    else r.rej(new Error(m.error));
+  });
+  return {
+    call: <T>(ask: Record<string, unknown>) =>
+      new Promise<T>((res, rej) => {
+        const id = next++;
+        waits.set(id, { res: res as (v: unknown) => void, rej });
+        w.postMessage({ ...ask, id });
+      }),
+    post: (ask: Record<string, unknown>) => w.postMessage({ ...ask, id: 0 }),
+    close: () => w.terminate(),
+  };
+}
+
+test("S1b: a rebuild's last slice (the old tables dropped, the index opened) is its call's only work: the private threads to take out go in the next", async () => {
+  const home = tmpDir();
+  olderIndex(home, 2, false);
+  const C = '33333333-cccc-4000-8000-000000000003';
+  const w = bareWorker();
+  try {
+    w.post({ kind: 'values', values: [] });
+    const answers: unknown[] = [await w.call({ kind: 'init', dbFile: path.join(home, 'archive-search', 'index.db'), threadsDir: path.join(home, 'threads'), exclude: [C], excludeMs: 0 })];
+    while ((answers.at(-1) as { more?: boolean }).more) {
+      answers.push(await w.call({ kind: 'initMore' }));
+      assert.ok(answers.length < 10);
+    }
+    // Two events, a slice each; the end of the carry; the drop and the open; then the excludes.
+    assert.deepEqual(answers, [{ more: true }, { more: true }, { more: true }, { more: true }, [C]]);
+  } finally {
+    await w.close();
+  }
+});
+
+test("S1b: what a rebuild keeps of a blob's piece masks a value learned since that runs across its cut, read with the piece next to it (a note of ours left as it is)", () => {
+  const V = 'shortpre\nsecondpart1234567';
+  const filler = (n: number) => 'word '.repeat(Math.ceil(n / 5)).slice(0, n);
+  // SECRET in each piece, so each has spans to keep.
+  const blob = `${SECRET} ${filler(1024 * 1024 - 50)}${V} ${SECRET} ${filler(1024 * 1024)}`;
+  const { index, threadsDir, known, dbFile } = setup([SECRET]);
+  const t = new Thread(threadsDir, A);
+  fs.writeFileSync(path.join(threadsDir, A, 'blobs', 'b.txt'), blob);
+  t.add(call('r', 'Bash', { command: 'cat b' }), result('r', 'x', { truncated: true, blobPath: '/x/b.txt' }), turnEnd);
+  while (!index.catchUp(A).done);
+  const at = rowsOf(index, A).findIndex((r) => r.raw.endsWith('shortpre\n'));
+  assert.ok(at >= 0, 'the value across a cut');
+  // Learned since; its pass not run, so no piece's spans have it.
+  learn(index, known, [SECRET, V]);
+  const after = rebuiltKeeping(index, dbFile, threadsDir, [SECRET, V]);
+  const olds = (after.db.prepare('SELECT text FROM kept_text WHERE id = ? AND seq = 2 ORDER BY piece').all(A) as { text: Uint8Array }[]).map((r) => new TextDecoder().decode(inflateRaw(r.text)));
+  assert.ok(olds.length >= 2);
+  for (const o of olds) assert.ok(!o.includes('shortpre') && !o.includes('secondpart1234567') && !o.includes(SECRET), o.slice(-60));
+});
+
+// ---- S1b round 4 (F): the text kept across a rebuild, its `vm`, its notes, its file
+
+test("S1b: a carried piece's `vm`: a value masked only as the rebuild carried it counts as masked as it went in, so the look sends the thread again (Convex's copy may hold it raw)", () => {
+  const { index, threadsDir, known, dbFile } = setup();
+  new Thread(threadsDir, A).add(user(`k ${SECRET} end`), user('plain words'));
+  index.catchUp(A);
+  // Sent before the value was known, then learned; the look not run yet.
+  index.chunk(A, 0, 2, CHUNK);
+  index.noteSent(A, 2);
+  learn(index, known, [SECRET]);
+  assert.equal(stateOf(index, A)!.redo, undefined);
+  const after = rebuiltKeeping(index, dbFile, threadsDir, [SECRET]);
+  after.catchUp(A);
+  assert.equal(rowsOf(after, A)[0]!.raw, 'k [REDACTED] end', 'masked in the text kept: nothing for the look to find');
+  const k = new KnownValues({ env: {}, folders: false });
+  k.adopt([SECRET]);
+  scanAll(after, k);
+  assert.equal(stateOf(after, A)!.redo, 1, 'sent again from the piece');
+});
+
+test("S1b: a carried piece's `vm`: with spans, at least the old index's newest epoch; a stage 1 piece's NULL kept; a value learned since and masked as it goes in counted", () => {
+  const { index, threadsDir, known, dbFile } = setup();
+  new Thread(threadsDir, A).add(user(`k ${SECRET} end`), user(`stage one ${SECRET.slice(0, 4)} [REDACTED] x`), user('plain'));
+  index.catchUp(A);
+  learn(index, known, [SECRET]);
+  learn(index, known, [SECRET, 'Zq8vN4xW2mK7pT3rB9cL']);
+  index.chunk(A, 0, 3, CHUNK);
+  const ids = rowsOf(index, A).map((r) => r.id);
+  index.db.prepare('UPDATE rows SET vm = NULL WHERE id = ?').run(ids[1]!);
+  const gen = index.valuesEpoch();
+  index.db.prepare("UPDATE meta SET value = 'old' WHERE key = 'format'").run();
+  index.close();
+  // SECRET forgotten, so carrying masks nothing its spans didn't: spans only.
+  const k = new KnownValues({ env: {}, folders: false });
+  k.adopt([LATER]);
+  const x = openIndex(dbFile, threadsDir, k);
+  // LATER in the stage 1 piece as kept (as if learned since it went in).
+  x.db.prepare('UPDATE kept_text SET text = ? WHERE seq = 2').run(zlib.deflateRawSync(`stage one ${LATER} [REDACTED] x`));
+  x.catchUp(A);
+  const vms = rowsOf(x, A).map((r) => (x.db.prepare('SELECT vm FROM rows WHERE id = ?').get(r.id) as { vm: number | null }).vm);
+  assert.equal(vms[0], gen, 'spans: the old newest epoch');
+  assert.ok(vms[1]! > 0, 'a value masked as it went in again counted');
+  assert.equal(rowsOf(x, A)[1]!.raw, 'stage one [REDACTED] [REDACTED] x');
+  assert.equal(vms[2], 0, 'not carried');
+});
+
+test("S1b: a stage 1 piece with no value masked keeps a NULL `vm` through a rebuild", () => {
+  const { index, threadsDir, dbFile } = setup();
+  new Thread(threadsDir, A).add(user('a [REDACTED] b'), user('plain'));
+  index.catchUp(A);
+  index.db.exec('UPDATE rows SET vm = NULL');
+  const after = rebuiltForgetting(index, dbFile, threadsDir);
+  assert.deepEqual(carriedFor(after, A), [1], 'only the one with a mask in it');
+  after.catchUp(A);
+  const vms = rowsOf(after, A).map((r) => (after.db.prepare('SELECT vm FROM rows WHERE id = ?').get(r.id) as { vm: number | null }).vm);
+  assert.deepEqual(vms, [null, 0]);
+});
+
+test('S1b: a row masked by the shape rules alone is not kept: it is made again under the rules of then', () => {
+  const { index, threadsDir, dbFile } = setup();
+  new Thread(threadsDir, A).add(user(`token sk-${'A'.repeat(24)} here`), user('plain'));
+  index.catchUp(A);
+  assert.ok(rowsOf(index, A)[0]!.raw.includes('[REDACTED]'));
+  const after = rebuiltForgetting(index, dbFile, threadsDir);
+  assert.deepEqual(carriedFor(after, A), []);
+  after.catchUp(A);
+  assert.deepEqual(frozenOf(after, A), [0, 0]);
+});
+
+test('S1b: frozen text is scrubbed again with a value learned since the carry, and counted in its `vm`', () => {
+  const { index, threadsDir, known, dbFile } = setup();
+  new Thread(threadsDir, A).add(user(`one ${SECRET} two ${LATER} three`));
+  index.catchUp(A);
+  learn(index, known, [SECRET]);
+  index.chunk(A, 0, 1, CHUNK);
+  index.db.prepare("UPDATE meta SET value = 'old' WHERE key = 'format'").run();
+  index.close();
+  // Carried knowing nothing; LATER learned before the thread is read again.
+  const k = new KnownValues({ env: {}, folders: false });
+  const after = openIndex(dbFile, threadsDir, k);
+  assert.equal(new TextDecoder().decode(inflateRaw((after.db.prepare('SELECT text FROM kept_text').get() as { text: Uint8Array }).text)), `one [REDACTED] two ${LATER} three`);
+  learn(after, k, [LATER]);
+  after.catchUp(A);
+  const [row] = rowsOf(after, A);
+  assert.equal(row!.raw, 'one [REDACTED] two [REDACTED] three');
+  assert.ok((after.db.prepare('SELECT vm FROM rows WHERE id = ?').get(row!.id) as { vm: number }).vm > 0);
+});
+
+test('S1b: an event part read when the rebuild carries is kept as far as it was read; the rest goes in as it would have', () => {
+  const { index, threadsDir, known, dbFile } = setup();
+  const t = new Thread(threadsDir, A);
+  t.add(...Array.from({ length: 30 }, (_, i) => user(`event ${i} ${SECRET}`)));
+  index.catchUp(A);
+  learn(index, known, [SECRET]);
+  index.chunk(A, 0, 30, CHUNK);
+  // More written, read part way (a slice) when it's built again.
+  t.add(...Array.from({ length: 30 }, (_, i) => user(`more ${i} ${SECRET}`)));
+  ArchiveIndex.prototype.catchUp.call(index, A, [], 0);
+  const read = rowsOf(index, A).length;
+  assert.ok(read > 30 && read < 60, String(read));
+  const after = rebuiltKeeping(index, dbFile, threadsDir, [SECRET]);
+  assert.equal(carriedFor(after, A).length, read);
+  after.catchUp(A);
+  assert.equal(rowsOf(after, A).length, 60);
+  assert.ok(rowsOf(after, A).every((r) => !r.shown.includes(SECRET)));
+  assert.deepEqual(frozenOf(after, A), Array.from({ length: 60 }, (_, i) => (i < read ? 1 : 0)));
+});
+
+test("S1b: a thread's file copied (another inode, the same bytes) still takes what was kept: only how far it was read and its mark are asked", () => {
+  const { index, threadsDir, known, dbFile } = setup();
+  const t = new Thread(threadsDir, A);
+  t.add(user(`k ${SECRET}`), user('plain'));
+  index.catchUp(A);
+  learn(index, known, [SECRET]);
+  index.chunk(A, 0, 2, CHUNK);
+  const after = rebuiltForgetting(index, dbFile, threadsDir);
+  const bytes = fs.readFileSync(t.file);
+  fs.renameSync(t.file, `${t.file}.old`);
+  fs.writeFileSync(t.file, bytes);
+  fs.rmSync(`${t.file}.old`);
+  after.catchUp(A);
+  assert.equal(rowsOf(after, A)[0]!.shown, 'k [REDACTED]');
+  assert.equal(stateOf(after, A)!.again ?? 0, 0);
+});
+
+test("S1b: a thread's file cut short while the runner was stopped takes nothing kept, and is redone as a rewritten one is", () => {
+  const { index, threadsDir, known, dbFile } = setup();
+  const t = new Thread(threadsDir, A);
+  t.add(user(`k ${SECRET}`), user(`more ${SECRET}`));
+  index.catchUp(A);
+  learn(index, known, [SECRET]);
+  index.chunk(A, 0, 2, CHUNK);
+  const after = rebuiltForgetting(index, dbFile, threadsDir);
+  const lines = fs.readFileSync(t.file, 'utf8').split('\n');
+  fs.writeFileSync(t.file, `${lines[0]}\n`);
+  after.catchUp(A);
+  assert.deepEqual(carriedFor(after, A), []);
+  assert.equal(stateOf(after, A)!.again, 1);
+});
+
+// A thread A with text kept, its file then cut short; the index not read since the rebuild.
+function keptThenCut() {
+  const { index, threadsDir, known, dbFile } = setup();
+  const t = new Thread(threadsDir, A);
+  t.add(user(`k ${SECRET}`), user(`more ${SECRET}`));
+  index.catchUp(A);
+  learn(index, known, [SECRET]);
+  index.chunk(A, 0, 2, CHUNK);
+  const after = rebuiltForgetting(index, dbFile, threadsDir);
+  const lines = fs.readFileSync(t.file, 'utf8').split('\n');
+  fs.writeFileSync(t.file, `${lines[0]}\n`);
+  return after;
+}
+
+for (const how of ['reading its mark', 'doing what it said'] as const) test(`S1b: a failure ${how} as a kept thread's row first goes in leaves the file's check to be done again: the next read still takes nothing kept and redoes it`, () => {
+  const after = keptThenCut();
+  const real = { readSync: fs.readSync, write: (after as unknown as { write: (...a: unknown[]) => unknown }).write };
+  let failed = false;
+  if (how === 'reading its mark') {
+    (fs as { readSync: unknown }).readSync = (...a: Parameters<typeof fs.readSync>) => {
+      if (!failed) {
+        failed = true;
+        throw new Error('EIO: as the disk failed');
+      }
+      return real.readSync(...a);
+    };
+  } else {
+    (after as unknown as { write: unknown }).write = function (this: ArchiveIndex, sql: string, ...p: unknown[]) {
+      if (!failed && sql.startsWith('UPDATE threads SET again')) {
+        failed = true;
+        throw new Error('as the disk filled');
+      }
+      return real.write.call(this, sql, ...p);
+    };
+  }
+  try {
+    assert.throws(() => after.catchUp(A));
+  } finally {
+    (fs as { readSync: unknown }).readSync = real.readSync;
+  }
+  assert.ok(failed);
+  after.catchUp(A);
+  assert.deepEqual(carriedFor(after, A), []);
+  assert.equal(stateOf(after, A)!.again, 1);
+  assert.equal(rowsOf(after, A).length, 1);
+});
+
+test("S1b: a read that fails after a kept thread's row went in keeps the file's check: the file rewritten before the retry takes nothing kept", () => {
+  const { index, threadsDir, known, dbFile } = setup();
+  const t = new Thread(threadsDir, A);
+  t.add(user(`k ${SECRET}`), user(`more ${SECRET}`));
+  index.catchUp(A);
+  learn(index, known, [SECRET]);
+  index.chunk(A, 0, 2, CHUNK);
+  const after = rebuiltForgetting(index, dbFile, threadsDir);
+  const real = (after as unknown as { saveCount: (...a: unknown[]) => unknown }).saveCount;
+  let failed = false;
+  // The read's own transaction fails, after the thread's row went in.
+  (after as unknown as { saveCount: unknown }).saveCount = function (this: ArchiveIndex, ...a: unknown[]) {
+    if (!failed) {
+      failed = true;
+      throw new Error('as the disk filled');
+    }
+    return real.apply(this, a);
+  };
+  assert.throws(() => after.catchUp(A));
+  assert.ok(failed);
+  assert.equal((after.db.prepare('SELECT offset FROM threads WHERE id = ?').get(A) as { offset: number }).offset, 0, 'its row in, nothing read');
+  const lines = fs.readFileSync(t.file, 'utf8').split('\n');
+  fs.writeFileSync(t.file, `${lines[0]}\n`);
+  after.catchUp(A);
+  assert.deepEqual(carriedFor(after, A), []);
+  assert.equal(stateOf(after, A)!.again, 1);
+});
+
+test("S1b: built again a second time while part read, a thread's file check still covers all it has kept: the file rewritten past where it got takes nothing kept", () => {
+  const { index, threadsDir, dbFile } = setup([SECRET]);
+  const t = new Thread(threadsDir, A);
+  t.add(...Array.from({ length: 60 }, (_, i) => user(`event ${i} ${SECRET}`)));
+  index.catchUp(A);
+  const first = rebuiltKeeping(index, dbFile, threadsDir, [SECRET]);
+  assert.equal(carriedFor(first, A).length, 60);
+  ArchiveIndex.prototype.catchUp.call(first, A, [], 0);
+  const off = (first.db.prepare('SELECT offset FROM threads WHERE id = ?').get(A) as { offset: number }).offset;
+  const read = rowsOf(first, A).length;
+  assert.ok(read > 0 && read < 60, String(read));
+  const second = rebuiltKeeping(first, dbFile, threadsDir, [SECRET]);
+  // Rewritten past where it got: the bytes up to there the same.
+  const bytes = fs.readFileSync(t.file, 'utf8');
+  fs.writeFileSync(t.file, bytes.slice(0, off) + bytes.slice(off).replaceAll('event', 'EVENT'));
+  second.catchUp(A);
+  assert.deepEqual(carriedFor(second, A), []);
+  assert.equal(stateOf(second, A)!.again, 1);
+  assert.ok(rowsOf(second, A).at(-1)!.raw.startsWith('EVENT'), 'from the file');
+});
+
+test("S1b: a rebuild begun again from scratch over an older runner's index carries each event afresh: no piece of a carry before left with it", () => {
+  const { index, threadsDir, dbFile } = setup([SECRET]);
+  new Thread(threadsDir, A).add(user(`k ${SECRET}`));
+  index.catchUp(A);
+  // A piece number from the carry before that this one doesn't have.
+  index.db.prepare("INSERT INTO kept_text(id, seq, piece, count, kind, tool, ts, vm, note, bad, text) VALUES (?, 1, 3, 4, 'user', NULL, 0, 0, 0, 0, NULL)").run(A);
+  index.db.prepare("UPDATE meta SET value = 'old' WHERE key = 'format'").run();
+  index.close();
+  const k = new KnownValues({ env: {}, folders: false });
+  k.adopt([SECRET]);
+  const after = openIndex(dbFile, threadsDir, k);
+  assert.deepEqual(carriedFor(after, A), [1]);
+  after.catchUp(A);
+  const row = rowsOf(after, A)[0]!;
+  assert.equal(kindOf(after, row.id), 'user');
+  assert.equal(row.shown, 'k [REDACTED]');
+});
+
+test("S1b: a file's check is kept only for a thread with text kept, and one left with its text gone is still taken as its thread is read", () => {
+  const { index, threadsDir, dbFile } = setup([SECRET]);
+  new Thread(threadsDir, A).add(user(`k ${SECRET}`));
+  new Thread(threadsDir, B).add(user('plain words'));
+  index.catchUp(A);
+  index.catchUp(B);
+  // One left from a rebuild before, its thread's text gone since.
+  index.db.prepare("INSERT INTO kept_file(id, off, mark) VALUES (?, 1, 'x')").run(B);
+  const after = rebuiltForgetting(index, dbFile, threadsDir);
+  const files = () => (after.db.prepare('SELECT id FROM kept_file ORDER BY id').all() as { id: string }[]).map((r) => r.id);
+  assert.deepEqual(files(), [A], 'none for B');
+  after.db.exec('DELETE FROM kept_text');
+  after.close();
+  const again = openIndex(dbFile, threadsDir, new KnownValues({ env: {}, folders: false }));
+  again.catchUp(A);
+  assert.deepEqual((again.db.prepare('SELECT id FROM kept_file').all() as { id: string }[]).map((r) => r.id), [], 'taken');
+});
+
+test('S1b: the hold for a value gone starts as a rebuilt index opens, not before its carry', () => {
+  const clock = { t: T0 };
+  const { index, threadsDir, known, dbFile } = setup();
+  new Thread(threadsDir, A).add(user(`k ${SECRET}`));
+  index.catchUp(A);
+  learn(index, known, [SECRET, LATER]);
+  index.db.prepare("UPDATE meta SET value = 'old' WHERE key = 'format'").run();
+  index.close();
+  const k = new KnownValues({ env: {}, folders: false });
+  k.adopt([SECRET]);
+  const x = new ArchiveIndex({ dbFile, threadsDir, scrub: (t) => redactSecrets(k.mask(t)).text, maskSpans: (t, b, a) => k.maskSpans(t, b, a), sliced: true, holdMs: 3 * 60_000, now: () => clock.t });
+  // A carry slow enough to use up the hold.
+  clock.t += 10 * 60_000;
+  while (!x.openMore(60_000));
+  x.noteValues([SECRET]);
+  assert.equal(x.holdLeft(), 3 * 60_000);
+});
+
+test('S1b: an event of many pieces is carried a piece at a time when its time runs out, going on where it got at the next start, kept as it would be all at once', () => {
+  const { index, threadsDir, dbFile, known } = setup([SECRET]);
+  // And an event after it, carried at a start of its own.
+  blobIn(threadsDir, `${SECRET} ${Array.from({ length: 400_000 }, (_, i) => `w${i}`).join(' ')} ${SECRET} end`).add(user(`after ${SECRET}`));
+  while (!index.catchUp(A).done);
+  const got = rowsOf(index, A).filter((r) => r.seq === 2);
+  const pieces = got.length;
+  assert.ok(pieces >= 3, String(pieces));
+  // A value learned since across the first cut: its carry reads each piece's neighbours, a piece carried at the next start too.
+  known.adopt([`${got[0]!.raw.slice(-12)}${got[1]!.raw.slice(0, 12)}`]);
+  index.db.prepare("UPDATE meta SET value = 'old' WHERE key = 'format'").run();
+  index.close();
+  const whole = `${dbFile}.whole`;
+  fs.copyFileSync(dbFile, whole);
+  const open = (file: string, sliced: boolean) => new ArchiveIndex({ dbFile: file, threadsDir, scrub: (t) => redactSecrets(known.mask(t)).text, maskSpans: (t, b, a) => known.maskSpans(t, b, a), sliced });
+  const keptOf = (x: ArchiveIndex) => x.db.prepare('SELECT seq, piece, count, vm, note, bad, hex(text) AS t FROM kept_text ORDER BY seq, piece').all();
+  // Each start: no time left after one piece.
+  const counts: number[] = [];
+  let x = open(dbFile, true);
+  const each: number[] = [];
+  for (let start = 0; !x.openMore(0) && start < 50; start++) {
+    counts.push(carriedFor(x, A).filter((s) => s === 2).length);
+    each.push(carriedFor(x, A).length);
+    x.close();
+    x = open(dbFile, true);
+  }
+  assert.ok(counts.includes(1) && counts.includes(2), JSON.stringify(counts));
+  // A piece a start, the time looked at again once the part carried is done.
+  const steps = [...new Set(each)];
+  assert.deepEqual(steps, Array.from({ length: steps.length }, (_, i) => i + 1), JSON.stringify(each));
+  const all = open(whole, false);
+  assert.deepEqual(keptOf(x), keptOf(all));
+  all.close();
+  // And read again, all of it from what was kept.
+  x.noteValues([SECRET]);
+  while (!x.catchUp(A).done);
+  assert.equal(rowsOf(x, A).filter((r) => r.seq === 2).length, pieces);
+  const f = frozenOf(x, A);
+  assert.ok(rowsOf(x, A).every((r, i) => (r.seq === 2 ? f[i] === 1 : true) && !r.raw.includes(SECRET)));
+  x.close();
+});
+
+test("S1b: a note of ours in a kept event (the rest of a blob left out) is neither masked nor scrubbed, nor read as a neighbour, and has no words", () => {
+  const filler = (n: number) => 'word '.repeat(Math.ceil(n / 5)).slice(0, n);
+  // Rules that mask a run of x's: no cut through one is clean.
+  const scrub = (t: string) => redactSecrets(t).text.replace(/x{8,}/g, '[REDACTED]');
+  const { threadsDir, dbFile, index: first } = setup();
+  first.close();
+  const k0 = new KnownValues({ env: {}, folders: false });
+  k0.adopt([SECRET]);
+  const index = openIndex(dbFile, threadsDir, k0, { scrub });
+  // A piece, then text with nowhere to cut: the rest left out, said in a note.
+  blobIn(threadsDir, `${SECRET} ${filler(1024 * 1024)}\n${'x'.repeat(5 * 1024 * 1024)}`);
+  while (!index.catchUp(A).done);
+  const pieces = rowsOf(index, A).filter((r) => r.seq === 2);
+  assert.ok(pieces.length >= 2 && /isn't in the thread index/.test(pieces.at(-1)!.raw), pieces.at(-1)!.raw.slice(0, 80));
+  const note = pieces.at(-1)!.raw;
+  index.db.prepare("UPDATE meta SET value = 'old' WHERE key = 'format'").run();
+  index.close();
+  // A value now that's words of the note: masked, the note would no longer be one.
+  // And one from the end of the piece before into the note: never read across, the piece kept as it was.
+  const before = pieces.at(-2)!.raw;
+  const k = new KnownValues({ env: {}, folders: false });
+  k.adopt([SECRET, 'without maybe splitting a secret', `${before.slice(-12)}${note.slice(0, 14)}`]);
+  const after = openIndex(dbFile, threadsDir, k, { scrub });
+  const kept = after.db.prepare('SELECT note, text FROM kept_text WHERE seq = 2 ORDER BY piece').all() as { note: number; text: Uint8Array }[];
+  assert.equal(kept.at(-1)!.note, 1);
+  assert.ok(new TextDecoder().decode(inflateRaw(kept.at(-2)!.text)).endsWith(before.slice(-12)), 'the note read as no neighbour');
+  assert.equal(new TextDecoder().decode(inflateRaw(kept.at(-1)!.text)), note, 'kept as it was');
+  while (!after.catchUp(A).done);
+  const rows = rowsOf(after, A).filter((r) => r.seq === 2);
+  assert.equal(rows.at(-1)!.raw, note, 'put in as it was');
+  assert.equal(after.search({ query: 'splitting' }).threads.length, 0, 'no words');
+});
+
+test("S1b: an event now withheld takes only its own kept text with it; the thread's other events keep theirs", () => {
+  const { index, threadsDir, known, dbFile } = setup();
+  // Withheld as it goes in again (as if the rules for what's withheld grew since it was kept).
+  new Thread(threadsDir, A).add(call('c', 'Bash', { command: 'cat .env' }), user(`k ${SECRET}`), turnEnd);
+  index.catchUp(A);
+  learn(index, known, [SECRET]);
+  index.chunk(A, 0, 3, CHUNK);
+  const after = rebuiltForgetting(index, dbFile, threadsDir);
+  after.db.prepare("INSERT INTO kept_text(id, seq, piece, count, kind, tool, ts, vm, note, bad, text) VALUES (?, 1, 0, 1, 'call', 'Bash', 0, 0, 0, 0, NULL)").run(A);
+  after.catchUp(A);
+  const rows = rowsOf(after, A);
+  assert.ok(kindOf(after, rows[0]!.id).startsWith('withheld:'));
+  assert.equal(rows[1]!.shown, 'k [REDACTED]');
+});
+
+test("S1b: a kept event whose kind, tool or time isn't the file's says the file isn't the one kept: nothing kept of the thread is used", () => {
+  for (const what of ['kind', 'tool', 'ts'] as const) {
+    const { index, threadsDir, known, dbFile } = setup();
+    new Thread(threadsDir, A).add(user(`one ${SECRET}`), user(`two ${SECRET}`));
+    index.catchUp(A);
+    learn(index, known, [SECRET]);
+    index.chunk(A, 0, 2, CHUNK);
+    const after = rebuiltForgetting(index, dbFile, threadsDir);
+    after.db.prepare(`UPDATE kept_text SET ${what === 'kind' ? "kind = 'agent'" : what === 'tool' ? "tool = 'Bash'" : 'ts = ts + 1'} WHERE seq = 1`).run();
+    after.catchUp(A);
+    assert.deepEqual(carriedFor(after, A), [], what);
+    assert.deepEqual(rowsOf(after, A).map((r) => r.shown), [`one ${SECRET}`, `two ${SECRET}`], `${what}: not covered, as on main`);
+  }
+});
+
+test("S1b: values that come while a rebuild is still carrying aren't noted till the index opens", async () => {
+  const home = tmpDir();
+  const marks = tmpDir();
+  olderIndex(home, 3, false);
+  const w = bareWorker(patchedWorker(rebuildWatch(marks)));
+  try {
+    w.post({ kind: 'values', values: [] });
+    let a = await w.call<{ more?: boolean }>({ kind: 'init', dbFile: path.join(home, 'archive-search', 'index.db'), threadsDir: path.join(home, 'threads'), exclude: [], excludeMs: 0 });
+    for (let i = 0; a?.more; i++) {
+      w.post({ kind: 'values', values: [LATER] });
+      a = await w.call<{ more?: boolean }>({ kind: 'initMore' });
+      assert.ok(i < 10);
+    }
+    assert.ok(!fs.existsSync(path.join(marks, 'touched')), fs.existsSync(path.join(marks, 'touched')) ? fs.readFileSync(path.join(marks, 'touched'), 'utf8') : '');
+  } finally {
+    await w.close();
   }
 });

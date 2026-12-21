@@ -1436,8 +1436,8 @@ stops offering Agent Archive's thread search.
        period's first put waits until no thread with rows in it owes the
        pass, and a re-send already dirties its days.
      - Still open: a value forgotten before S1 first runs can't be masked
-       by anything; an index made again loses `spans` (S1b: carry them
-       across by a hash of each piece's text). ~~Not tested: the worker's
+       by anything; ~~an index made again loses `spans`~~ (S1b: each event
+       masked in kept as it was shown, and put in again as that). ~~Not tested: the worker's
        wake at the pass's next ask (a minute), only its pump.~~ (S1c)
    - S1c (21 Dec), S1's and B0's follow-ups from their reviews (runner
      only, no API change):
@@ -1512,6 +1512,144 @@ stops offering Agent Archive's thread search.
        node:sqlite error without SQLite's words is the bare
        code. Tested too: read_thread of a thread moved at every wait stops
        after three and serves what's indexed, saying so.
+   - S1b (22 Dec), what was masked survives the index being built
+     again, and S1c's second reviews' follow-ups (runner only, no API
+     change, no FORMAT bump):
+     - A rebuild (a scrub-rules or format bump, or thread numbers near
+       their end) drops every row, so `spans` went with them, and a value
+       masked as it went in or since and forgotten came back raw once its
+       thread was read again. What goes in and how it's stored is as
+       before: known values masked first, then the shape rules (`z`),
+       `spans` for values learned later, a blob cut where neither
+       changes anything (cleanCut).
+     - Before the rows go, the rebuild keeps every event that has a piece
+       with spans, a known value masked as it went in (`vm` above 0; a
+       stage 1 row, with no `vm`, if a mask is in its text), or that was
+       kept by a rebuild before (`rows.frozen`): all of its pieces, each
+       as it was shown (its spans and the values known as it's carried
+       masked, its neighbours read for a value across a cut, so nothing
+       raw is kept), by thread id, seq and piece, with the event's piece
+       count, kind, tool and time (`kept_text`). And, for each thread with
+       text kept (and only those), its file as read: how far and its mark
+       (`kept_file`). A row masked only by the
+       shape rules isn't kept: it's made again under the rules of then.
+     - Read again, a kept event's text is those pieces, never the file's
+       or its blob's: each scrubbed again (known values, then the rules
+       of then: masking only adds), and put in `frozen`, spans none.
+       The seam rule: a run of kept text pieces (between notes) is one
+       text with cuts in it, and each cut is judged only on that text
+       around it, a whole 64 KiB either side of every place tried, never
+       on where the other cuts are; one that isn't clean moves back to
+       the nearest clean place (cleanCut), or is dropped (its pieces made
+       one) if there's none near or it would reach the cut before it, and
+       only then is each piece scrubbed alone. So a value or a rule across a
+       cut is masked whole in one piece, whatever either piece alone
+       would do to its end (a value cut off, a token cut short, a key
+       with no end), as on main, and no mask is worked out from where a
+       scrub's marks fall.
+       A note of ours (the rest of a blob left out) is put in as it was,
+       never masked or scrubbed, read as no piece's neighbour, and with no
+       words. No mapping between two scrubs of the same text, and no hash.
+     - `vm`: the look counts a piece masked as it went in with a value
+       newer than its thread's `cov` as found (Convex's copy may hold it
+       raw), and a kept piece goes in with those masked already. So a kept
+       piece's `vm` is the newest epoch as it goes in if the carry masked
+       anything its spans didn't; with spans, at least the old index's
+       newest epoch; else its own (a stage 1 piece's NULL kept); and what
+       masking it again as it goes in masks, if newer.
+     - Which event is which: the event's seq (its line in an append-only
+       file). A thread's file read again after a rebuild is checked first
+       against what was kept of it (`kept_file`: how far it was read, and
+       the mark of the bytes up to there); one cut short or written over
+       takes nothing kept and is redone as a rewritten file is (`again`).
+       It's asked at every read while any of the thread's text is kept
+       (`kept_file` goes with the last of it), and what it says done in
+       one transaction, so a read that fails or stops is asked again; a
+       later rebuild never puts back a shorter one.
+       Its inode isn't asked, so a disk copied keeps what was kept. An
+       event whose kind, tool or time isn't what was kept says the same:
+       nothing kept of the thread is used. An event now withheld takes
+       only its own. A kept piece that wouldn't inflate as it was carried
+       (or one missing) puts its event in withheld ("the secret check
+       failed"), nothing of the file's read for it. What was kept of an
+       event goes with whatever takes the event away first: a cut, a
+       rewind, a drop, an exclude, a thread read again from the start,
+       its read ending without it, its thread not this runner's at the
+       first list after the open. A listed thread whose file is gone keeps
+       its kept text until it's no longer listed (nothing reads it).
+       A FORMAT bump that renames a kind or a tool fails that check for
+       every event, so all kept text goes: that bump has to look at it.
+     - The carry is a batch of events at a time, each batch and how far it
+       got kept together, the time looked at after every piece carried and
+       every 256 rows read, so a start stopped in it goes on where it was
+       and one batch never runs on past its time: an event too big for
+       one goes on from its next piece at the next (its neighbour read
+       again), before the scan does. The hold on values gone (HOLD_MS)
+       starts as the index opens, not while it's carried. The worker opens the
+       index for a rebuild without carrying anything, and each init and
+       initMore gives it one slice, the drop of the old tables its own,
+       and the first excludes the call after that. Until it's open nothing
+       else touches it: the pump waits, values aren't noted, and the pass
+       starts afresh as it opens. A rebuild under way is marked first
+       (`rebuild`), with `format` set to `rebuilding`, which no runner
+       takes as its own: one stopped anywhere goes on at the next start,
+       the query worker won't open it, and an older runner builds afresh
+       rather than open it half carried. Back on this one, an index of
+       another format with the marks still there is begun again from it.
+     - Not covered: an event kept is frozen as it was first extracted (an
+       extraction or withholding rule changed since doesn't reach it,
+       unless it now withholds the event); one whose file was rewritten
+       in a way neither its mark nor the event's kind, tool and time show
+       gets the old text; kept pieces keep their old sizes, but for a cut
+       moved or two pieces made one. Pieces made one have no size cap:
+       one over MAX_BLOCK_TEXT goes to Convex as the too-big note (its
+       text kept here), and it takes a match with no clean place within
+       reach of the cut. A known value longer than about 32,000
+       characters can't be matched at all (KnownValues' one pattern). A value
+       learned after its piece went in whose head a shape rule took
+       (`DB_PASSWORD=Xk9#mQ2$vL7p(aB3` indexed before the value was known
+       keeps `(aB3`), as on main since S1. A thread whose kept text went
+       before it was read (dropped or moved away and back, read again from
+       the start, a seq cut and later uncut, an event whose put failed),
+       the same as an index made again before S1b.
+     - Cost, on a copy of a real index (1.49M rows, nearly all from
+       stage 1, so each is read for a mask): the carry takes 30 s in 10 s
+       slices (the old tables' drop 2.8 s of it, a call of its own), and
+       keeps 1,691 events (1,696 pieces, 15.5 MB) of 700 threads, with
+       4,726 threads' files. Going in is main's code: 99 MiB of thread
+       text with 20 known values indexes at 350 to 365 ms/MiB either way.
+     - The look stopping short of `sent` (a `redo` pending: a cut, a
+       rewind, a tool left open before a move-in note) still raises `cov`,
+       and now leaves the thread owing the pass (FOUND), so rows past the
+       stop are given the spans of the values known now; before, a row of
+       the other runner's between an open tool and the move-in note, with
+       the pass already run, was never read for a value learned then (the
+       re-send starts at the note). The other choice, not raising `cov`
+       past rows nothing re-sends, would look at the thread again at every
+       turn until the redo went; this costs one pass a thread a look, and
+       looks come only with new values.
+     - A look that leaves its thread owing the pass asks the worker for it
+       at once rather than at the pass's next ask (up to a minute idle).
+       A thread passed over after three passes owed again starts its count
+       again, so one more after its wait isn't a pass-over at once, and the
+       log counts a thread once, when its pass ends owing nothing.
+     - A failure's words: the worker passes the paths it works with (the
+       index's file, the thread's folder and events file, the threads
+       folder, the data folder, home), each said as `<path>` exactly,
+       spaces and colons and all, with what follows it up to a space; then
+       a quoted path whole, then any other from its slash to the next
+       space. A colon just past one is the sentence's. A path it didn't
+       know of with a space in it leaves the words after the space.
+       The held-thread test hears a move away or a thread made private as
+       `thread.updated`; its fake lists no private thread, as main.ts's
+       doesn't, and the tests of a record still returned while its thread
+       is private say so (`stale`).
+     - Two earlier designs were dropped after review: keeping each piece's
+       spans by a hash of its text (a rebuild's new rules or new cuts
+       changed the hash, and a value masked as it went in had no span),
+       and keeping only the shape rules' text with every known value a
+       span, mapped back to main's text by alignment (each round found a
+       leak at a blob's cut or in the mapping).
    - S2 (21 Dec), Convex clears a thread's archive text first (Convex
      only, no API or schema change; guard 9):
      - A thread removed (deleted, or pruned) is cleared
