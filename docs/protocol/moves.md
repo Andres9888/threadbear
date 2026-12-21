@@ -53,7 +53,11 @@ claimed move as done, and one that never goes through ends at the thirty
 minutes. Older runners failed the move, or left
 it `claimed` until T restarted, so while the stepping stone is up
 `moveDone` and `moveFailed` still go through as they did before the
-machine.
+machine. A `moveFailed` that still doesn't land leaves the move to the
+backend's deadline. S shows a move its own `moveFailed` ended from the ended
+row (looked up by id once, `moves:move`, if the watch hasn't brought it), as
+the call answers the same for a move cancelled meanwhile, so a cancel never
+shows as failed.
 
 In the backend a move is a state machine (`convex/moveMachine.ts`,
 [machines.md](../machines.md)) on its own field, `moveState`; `state` stays
@@ -671,7 +675,14 @@ the mirror back as state. The Mac app doesn't use it.
   96 KB of text, 48 KB of input, 64 KB of diffs, 32 KB of reasoning; `cut` says so),
   and scrubbed again in the mutation. Forward only: where each thread had got to is
   in `sync-sent.json` (`bodies`), and a start reads only threads past that, up to
-  20,000 events, then goes on from now. It's sent again only after a lost reply, and
+  20,000 events, then goes on from now. That catch-up knows only the background
+  jobs started since where it reads from, so a read of an earlier one comes up
+  withheld ('output of an earlier command') with `unknownJob: true` (API 162,
+  sent only to a backend of 162 or later, never stored): `sync:appendBodies`
+  keeps a full body that has its answer over a stand-in marked so. Any other
+  stand-in replaces one (a tool sent early whose later diff touches a secret
+  file, a start a newer runner judges unsafe, a job's output file), and a
+  marked one replaces an early body sent before its answer. It's sent again only after a lost reply, and
   an identical row writes nothing. `runner.status`'s `sync.full` is `{ bodies, bytes,
   withheld, unsent, pending, backendTooOld? }`, and `sync.use` is `{ sent, bodies, io,
   storage, since, warning? }`: bytes this runner sent in the last 30 days, the part

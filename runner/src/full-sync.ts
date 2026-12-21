@@ -33,6 +33,9 @@ export type RawBody = {
   from?: number;
   withheld?: true;
   reason?: string;
+  // Withheld as a read of a job whose start this collector never saw: the
+  // backend keeps a full body over it (convex/sync.ts appendBodies).
+  unknownJob?: true;
   text?: string;
   ok?: boolean;
   truncated?: boolean;
@@ -49,6 +52,7 @@ export type BodyDoc = {
   seq: number;
   withheld?: true;
   reason?: string;
+  unknownJob?: true;
   text?: string;
   ok?: boolean;
   truncated?: boolean;
@@ -64,6 +68,7 @@ type Open = {
   from: number;
   input: Record<string, unknown>;
   withheld?: string;
+  unknownJob?: true;
   diffs: Map<string, Hunk[]>;
   diffChars: number;
   reasoning?: string;
@@ -78,8 +83,13 @@ type ThreadState = {
   // Background jobs this runner watched start, from a command that could go up. What
   // a later tool reads of any other job could be anything: it stays on the runner.
   safeJobs: Set<string>;
+  // Every job it watched start, safe or not: a read of any other one is of a job
+  // it lost track of (or never followed).
+  startedJobs: Set<string>;
 };
 const SAFE_JOBS = 500;
+// Why a read of a job not seen to start safely stays on the runner.
+export const EARLIER_JOB = 'output of an earlier command';
 
 function bytes(s: string): number {
   return Buffer.byteLength(s, 'utf8');
@@ -112,7 +122,7 @@ const CUT_NOTE = '\n\n[cut: the rest is on the runner]';
  */
 export function prepareBody(raw: RawBody, scrub: (text: string) => string): BodyDoc {
   const { threadId, seq } = raw;
-  if (raw.withheld) return { threadId, seq, withheld: true, ...(raw.reason ? { reason: raw.reason } : {}) };
+  if (raw.withheld) return { threadId, seq, withheld: true, ...(raw.reason ? { reason: raw.reason } : {}), ...(raw.unknownJob ? { unknownJob: true } : {}) };
   const doc: BodyDoc = { threadId, seq };
   let cut = false;
   if (raw.text !== undefined) {
@@ -162,7 +172,7 @@ export class BodyCollector {
   private state(threadId: string): ThreadState {
     let t = this.threads.get(threadId);
     if (!t) {
-      t = { open: new Map(), last: 0, safeJobs: new Set() };
+      t = { open: new Map(), last: 0, safeJobs: new Set(), startedJobs: new Set() };
       this.threads.set(threadId, t);
     }
     return t;
@@ -177,7 +187,7 @@ export class BodyCollector {
   private finish(threadId: string, o: Open, result?: { text: string; ok: boolean; truncated: boolean; images: number }): RawBody {
     // Withheld whatever it printed: its command or file can hold secrets. Nothing
     // of it goes up, its input included, and there's no way to ask for it.
-    if (o.withheld) return { threadId, seq: o.seq, from: o.from, withheld: true, reason: o.withheld };
+    if (o.withheld) return { threadId, seq: o.seq, from: o.from, withheld: true, reason: o.withheld, ...(o.unknownJob ? { unknownJob: true } : {}) };
     return {
       threadId,
       seq: o.seq,
@@ -205,8 +215,10 @@ export class BodyCollector {
         const reasoning = this.takeReasoning(t);
         // Stopping a job prints nothing of what it printed.
         const job = /stop|kill/i.test(e.name) ? undefined : outputOfJob(e.input);
-        const withheld = withholdReason(e) ?? (job !== undefined && !t.safeJobs.has(job) ? 'output of an earlier command' : undefined);
-        t.open.set(e.itemId, { seq: e.seq, from: reasoning?.seq ?? e.seq, input: e.input ?? {}, withheld, diffs: new Map(), diffChars: 0, ...(reasoning ? { reasoning: reasoning.text } : {}) });
+        const rule = withholdReason(e);
+        const withheld = rule ?? (job !== undefined && !t.safeJobs.has(job) ? EARLIER_JOB : undefined);
+        const unknownJob = !rule && job !== undefined && !t.startedJobs.has(job);
+        t.open.set(e.itemId, { seq: e.seq, from: reasoning?.seq ?? e.seq, input: e.input ?? {}, withheld, ...(unknownJob ? { unknownJob: true as const } : {}), diffs: new Map(), diffChars: 0, ...(reasoning ? { reasoning: reasoning.text } : {}) });
         // A runaway thread can't hold memory for ever. That tool shows as kept on
         // the runner.
         if (t.open.size > OPEN_PER_THREAD) t.open.delete(t.open.keys().next().value!);
@@ -218,7 +230,10 @@ export class BodyCollector {
         // The file it changed decides as well: a patch can name it only here, and
         // its diff can hold what the file did.
         const why = withholdPath(e.path);
-        if (why) o.withheld = why;
+        if (why) {
+          o.withheld = why;
+          delete o.unknownJob;
+        }
         const chars = JSON.stringify(e.hunks).length;
         // Which file, without what changed, once it's more than can go.
         const fits = o.diffChars + chars <= RAW_DIFF_CHARS;
@@ -233,11 +248,15 @@ export class BodyCollector {
         if (!o) return [];
         t.open.delete(e.itemId);
         // A job started here that could go up: what's read of it later can too.
-        if (!o.withheld && o.input.run_in_background === true) {
+        if (o.input.run_in_background === true) {
           const id = /\bID:?\s*["'`]?([\w-]+)/i.exec(e.text ?? '')?.[1];
           if (id) {
-            if (t.safeJobs.size >= SAFE_JOBS) t.safeJobs.clear();
-            t.safeJobs.add(id);
+            if (t.startedJobs.size >= SAFE_JOBS) t.startedJobs.clear();
+            t.startedJobs.add(id);
+            if (!o.withheld) {
+              if (t.safeJobs.size >= SAFE_JOBS) t.safeJobs.clear();
+              t.safeJobs.add(id);
+            }
           }
         }
         return [this.finish(threadId, o, { text: (e.text ?? '').slice(0, safeEnd(e.text ?? '', RAW_TEXT_CHARS)), ok: e.ok !== false, truncated: e.truncated === true, images: e.images?.length ?? 0 })];

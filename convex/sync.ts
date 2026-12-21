@@ -4409,6 +4409,8 @@ const bodyDoc = v.object({
   reasoning: v.optional(v.string()),
   images: v.optional(v.number()),
   cut: v.optional(v.boolean()),
+  // A stand-in for a read of a job its runner lost track of (API 162; never stored).
+  unknownJob: v.optional(v.boolean()),
 });
 
 // The second pass on a body. input and diffs are JSON text, and a match can leave
@@ -4502,11 +4504,20 @@ export const appendBodies = mutation({
         continue;
       }
       if (!isSeq(given.seq)) continue;
-      const b = cleanBody(given);
+      const { unknownJob, ...body } = given;
+      const b = cleanBody(body);
       let existing = await ctx.db
         .query('eventBodies')
         .withIndex('by_thread_seq', (q) => q.eq('threadId', b.threadId).eq('seq', b.seq))
         .first();
+      // A full body with its answer stays over a stand-in its runner marks
+      // `unknownJob` (API 162): a read of a job whose start that runner never
+      // saw, as after a restart that reads again only from its head, so it
+      // knows less than when the body went up. Every other stand-in replaces
+      // it (a secret file's diff after an early send, a start a newer runner
+      // judges unsafe, the static job-output rule), and a marked one replaces
+      // an early body sent before the answer came.
+      if (existing && !existing.withheld && existing.ok !== undefined && b.withheld && unknownJob === true) continue;
       // The thread is this runner key's (ownThread): a row of it under
       // another runner's id is this one's again, if it has room for it.
       if (existing && !caller.owner && existing.runnerId !== caller.runnerId) {

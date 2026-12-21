@@ -230,7 +230,9 @@ const SPEND_LIMIT_API_VERSION = 139;
 // API 159: the website's `parseView` command, and the heartbeat's `parseView`
 // saying this runner answers it (PARSE_VIEW_API_VERSION).
 // API 160: sync:projectTasksSince, only the tasks that changed (TASK_SINCE_API_VERSION).
-export const BACKEND_API_VERSION = 161;
+// API 162: sync:appendBodies takes `unknownJob` on a withheld body (a read of a
+// job its runner lost track of, whose full body the backend then keeps).
+export const BACKEND_API_VERSION = 162;
 // From this one the backend takes the archive's text files (archive:textUploadUrl,
 // the /archive/upload route, archive:addText; archive-upload.ts). Older, nothing uploads.
 const ARCHIVE_TEXT_API_VERSION = 151;
@@ -276,6 +278,8 @@ const MAX_LIST_PAGES = 1_000;
 const OLD_BACKEND = Symbol('a backend from before list pages');
 const SCHEDULE_SAFE_SAVE_API_VERSION = 127;
 const MOVE_LOOKUP_API_VERSION = 127;
+// API 162: a body's `unknownJob` mark.
+const JOB_MARK_API_VERSION = 162;
 // From this one project tasks live in Convex (project-tasks-store.ts).
 const PROJECT_TASKS_API_VERSION = 122;
 // Schedule saves, deletes, run requests and claims compare execution
@@ -2401,7 +2405,9 @@ export class ConvexSync {
       // fails holds that body back whole, and input and diffs stay JSON.
       if (fn === 'sync:appendBodies') {
         const { bodies, ...rest } = args as { bodies: RawBody[] };
-        return send(kind, fn, { ...rest, bodies: bodies.map((b) => this.safeBody(b)) });
+        // A backend before 162 refuses a body with the job mark.
+        const marks = (this.backendApiVersion ?? 0) >= JOB_MARK_API_VERSION;
+        return send(kind, fn, { ...rest, bodies: bodies.map((b) => this.safeBody(b)).map(({ unknownJob, ...doc }) => (marks && unknownJob ? { ...doc, unknownJob } : doc)) });
       }
       // A call's answer is JSON text: scrub what it says, not the text, which a
       // match could leave unparseable. The backend does the same.

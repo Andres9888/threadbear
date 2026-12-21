@@ -804,4 +804,8 @@
 //    the note. A runner sends the field, and an app sends settle, only to a
 //    backend of 161 or later; an older runner sends neither and an older app
 //    ignores the field.
-export const API_VERSION = 161;
+// 162: sync:appendBodies takes `unknownJob` on a withheld body: a read of a
+//    background job whose start its runner never saw (a restart reads again
+//    only from its head). A full body with its answer at that seq stays over
+//    it; the mark isn't stored. A runner sends it only to 162 or later.
+export const API_VERSION = 162;
