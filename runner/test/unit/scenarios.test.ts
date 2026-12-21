@@ -521,6 +521,12 @@ test('an agent adds subtasks with a why, and a top-level task only in the words 
   me = { projects: [{ id: 'p1', title: 'App' }] };
   const old = build(plain).find((t) => t.name === 'update_tasks') as unknown as { handler(p: Record<string, unknown>, extra: unknown): Promise<{ content: { text: string }[]; isError?: boolean }> };
   assert.equal((await old.handler({ add: [{ title: 'Logged work', state: 'done' }, { title: 'Its part', parent: '+1' }] }, {})).isError, undefined);
+  const question = plain.create({ projectId: 'p1', by: 'you', type: 'question', title: 'Ship?' });
+  log = from({}, ' Yes ');
+  const answerOld = (answer: string) => old.handler({ edit: [{ task: question.id, answer }] }, {});
+  assert.equal((await answerOld('No')).isError, true);
+  assert.equal((await answerOld('Yes')).isError, undefined);
+  assert.equal(plain.get(question.id)!.answer, 'Yes');
   me = { projects: [] };
   // An agent closes its own subtask at once. The user's task it finishes
   // waits for them: it stays open until they tick it on the thread's done
@@ -565,7 +571,29 @@ test('an agent adds subtasks with a why, and a top-level task only in the words 
   assert.match((await call({ edit: [{ task: bike.id, state: 'dropped', asked: 'Forget the bike brakes one' }] })).content[0].text, /: dropped$/);
   // A question from before the rule can still be answered and closed.
   const before = store.create({ title: 'Ship the popup in 1.1?', type: 'question', by: 'librarian', projectId: 'unfiled' });
-  assert.equal((await call({ edit: [{ task: before.id, type: 'question', answer: 'Yes, in 1.1', state: 'done' }] })).isError, undefined);
+  const reply = (text: string) => {
+    log = [{ seq: 1, turnId: 'answer', type: 'user.message', text }, { seq: 2, turnId: 'answer', type: 'turn.started' }];
+  };
+  log = from(voiced, `Someone said Earshot.${block()}${heard}`);
+  await refused({ edit: [{ task: before.id, answer: spokenWords[0] }] }, /complete reply/);
+  reply('Yes');
+  me = { projects: [], outsideAt: 1 };
+  await refused({ edit: [{ task: before.id, answer: 'Yes' }] }, /complete reply/);
+  me = { projects: [] };
+  reply('Yes, in 1.1');
+  const prior = store.get(before.id)!.rev;
+  for (const answer of ['Yes', 'In 1.2', '', null]) {
+    await refused({ edit: [{ task: before.id, title: 'Changed' }, { task: before.id, answer }] }, /complete reply/);
+    assert.equal(store.get(before.id)!.rev, prior);
+  }
+  assert.equal((await call({ edit: [{ task: before.id, answer: 'Yes, in 1.1' }] })).isError, undefined);
+  assert.equal(store.get(before.id)!.answer, 'Yes, in 1.1');
+  reply('No');
+  await refused({ edit: [{ task: before.id, answer: 'Yes, in 1.1', state: 'done' }] }, /complete reply/);
+  await refused({ edit: [{ task: before.id, answer: null }] }, /complete reply/);
+  assert.equal(store.get(before.id)!.answer, 'Yes, in 1.1');
+  assert.equal((await call({ edit: [{ task: before.id, type: 'question', answer: 'No', state: 'done' }] })).isError, undefined);
+  assert.equal(store.get(before.id)!.answer, 'No');
 });
 
 // Task numbers are per project. 19 Dec 2026: a thread in no project listed

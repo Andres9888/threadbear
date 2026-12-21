@@ -96,7 +96,9 @@ a reason when:
   that needs work to answer is a subtask for that work with the question
   in its details, and any other is kept as a comment on the task it is
   about or a note on the project. A question from before the experiment
-  can still be answered and closed.
+  can still be answered and closed. For an answer, update_tasks requires
+  one complete user message from this turn, trimmed at both ends. Only
+  the user can clear an answer. This also applies with the workspace off.
 
 The librarian adds no questions with the experiment on, though it still
 closes open ones that a thread settles, and its stale cleanup skips any
