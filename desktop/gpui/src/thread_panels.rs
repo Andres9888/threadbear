@@ -16,7 +16,7 @@ use crate::app::Threadbear;
 use crate::shell::{SidebarMode, MAIN, THREADS};
 use crate::style::{self, px};
 use crate::thread::ThreadPane;
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, WindowExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use std::collections::{HashMap, HashSet};
@@ -28,6 +28,8 @@ pub(crate) use threadbear_core::thread_panels::{panel as thread_panel, pinned_th
 /// What the app keeps for these panels (`Threadbear::thread_panels`).
 #[derive(Default)]
 pub(crate) struct ThreadPanels {
+    /// The temporary overlay is window state, separate from the saved dock.
+    hover_revealed: bool,
     /// Each thread open in a panel of its own, by thread: its transcript and
     /// box, made the first time the panel draws, and let go when it closes.
     panes: HashMap<String, PanelPane>,
@@ -101,7 +103,132 @@ impl Threadbear {
         self.dock.read(cx).layout().contains(THREADS) && !self.threads_collapsed()
     }
 
+    pub(crate) fn set_threads_hover_reveal(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.settings.saved.threads_hover_reveal = on.then_some(true);
+        self.dismiss_threads_hover(cx);
+        self.save_settings_soon(cx);
+        cx.notify();
+    }
+
+    fn can_reveal_threads_on_hover(&self, cx: &App) -> bool {
+        self.settings.saved.threads_hover_reveal == Some(true) && !self.threads_showing(cx)
+    }
+
+    pub(crate) fn threads_hover_showing(&self, cx: &App) -> bool {
+        self.thread_panels.hover_revealed && self.can_reveal_threads_on_hover(cx)
+    }
+
+    pub(crate) fn dismiss_threads_hover(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.thread_panels.hover_revealed) {
+            cx.notify();
+        }
+    }
+
+    fn threads_hover_bounds(window: &Window) -> Bounds<Pixels> {
+        let left = px(crate::rails::BAR_WIDTH);
+        let top = px(crate::header::HEADER_HEIGHT);
+        let viewport = window.viewport_size();
+        Bounds {
+            origin: point(left, top),
+            size: size(
+                px(300.).min(viewport.width - left - px(40.)),
+                viewport.height - top,
+            ),
+        }
+    }
+
+    pub(crate) fn threads_hover_cover(&self, window: &Window, cx: &App) -> Option<Bounds<Pixels>> {
+        let bounds = Self::threads_hover_bounds(window);
+        (self.threads_hover_showing(cx) && bounds.size.width > gpui_kit::px(0.)).then_some(bounds)
+    }
+
+    pub(crate) fn render_threads_hover(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.can_reveal_threads_on_hover(cx) {
+            return None;
+        }
+
+        let bounds = Self::threads_hover_bounds(window);
+        let (left, top, width) = (bounds.origin.x, bounds.origin.y, bounds.size.width);
+        let bottom = top + bounds.size.height;
+        if width <= gpui_kit::px(0.) {
+            return None;
+        }
+        let app = cx.entity().downgrade();
+        let watcher = canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                let moved = app.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    moved
+                        .update(cx, |this, cx| {
+                            let at = event.position;
+                            let revealed = this.threads_hover_showing(cx);
+                            let edge = if revealed { left + width } else { px(6.) };
+                            let inside = at.x >= gpui_kit::px(0.)
+                                && at.x < edge
+                                && at.y >= top
+                                && at.y < bottom;
+                            let can_open = event.pressed_button.is_none()
+                                && !cx.has_active_drag()
+                                && this.anything.is_none()
+                                && !window.has_active_dialog(cx)
+                                && !window.has_active_sheet(cx)
+                                && (window.is_window_active()
+                                    || crate::thread::input_is_scripted());
+                            if inside && (revealed || can_open) {
+                                if !revealed && this.can_reveal_threads_on_hover(cx) {
+                                    this.thread_panels.hover_revealed = true;
+                                    cx.notify();
+                                }
+                            } else {
+                                this.dismiss_threads_hover(cx);
+                            }
+                        })
+                        .ok();
+                });
+                window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        app.update(cx, |this, cx| this.dismiss_threads_hover(cx))
+                            .ok();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0();
+        let overlay = self.threads_hover_showing(cx).then(|| {
+            div()
+                .id("threads-hover-reveal")
+                .absolute()
+                .left(left)
+                .top(top)
+                .bottom_0()
+                .w(width)
+                .bg(cx.theme().background)
+                .border_r_1()
+                .border_color(cx.theme().border)
+                .occlude()
+                .child(self.panel_view(THREADS, false, window, cx))
+        });
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .child(watcher)
+                .children(overlay)
+                .into_any_element(),
+        )
+    }
+
     pub(crate) fn set_threads_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
+        self.dismiss_threads_hover(cx);
         if self.threads_collapsed() == collapsed {
             return;
         }

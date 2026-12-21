@@ -2617,6 +2617,7 @@ impl Threadbear {
         let rail = has_rail.then(|| self.render_right_rail(cx));
         let root = div()
             .id("threadbear-shell")
+            .relative()
             .track_focus(&self.root_focus)
             .flex()
             .flex_row()
@@ -2645,6 +2646,7 @@ impl Threadbear {
                     .child(crate::tour::dock_origin_mark()),
             )
             .when_some(rail, |s, r| s.child(r))
+            .children(self.render_threads_hover(window, cx))
             // An archived or hibernated thread's page on its way to its
             // heading, over the sidebar and the panel alike (archive_flight.rs).
             // The sidebar's turning arcs, drawn here so a turn doesn't

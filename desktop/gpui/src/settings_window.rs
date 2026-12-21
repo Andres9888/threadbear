@@ -2228,6 +2228,21 @@ impl SettingsWindow {
                 cx.refresh_windows();
             },
         );
+        let hover_on = self
+            .app
+            .upgrade()
+            .is_some_and(|a| a.read(cx).settings.saved.threads_hover_reveal == Some(true));
+        let hover = self.switch(
+            "settings-threads-hover-reveal",
+            hover_on,
+            "Temporarily show the hidden Threads panel when you hover at the left edge",
+            cx,
+            |this, on, cx| {
+                this.app
+                    .update(cx, |app, cx| app.set_threads_hover_reveal(on, cx))
+                    .ok();
+            },
+        );
         section_in(
             "settings-panels",
             "Panels",
@@ -2237,6 +2252,7 @@ impl SettingsWindow {
             vec![
                 row("Move panels by their background", drag, cx),
                 row("Open pull requests in the pane", prs, cx),
+                row("Reveal Threads on hover", hover, cx),
             ],
             cx,
         )

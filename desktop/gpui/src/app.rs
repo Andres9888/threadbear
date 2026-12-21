@@ -568,6 +568,9 @@ impl Threadbear {
         crate::thread::set_looking(crate::thread::window_key(window), window.is_window_active());
         let looking = cx.observe_window_activation(window, |this, window, cx| {
             this.milestone.active = window.is_window_active();
+            if !window.is_window_active() {
+                this.dismiss_threads_hover(cx);
+            }
             cx.notify();
             this.looking_changed(
                 crate::thread::window_key(window),
@@ -2756,6 +2759,7 @@ impl Threadbear {
             "dock": dock,
             // Folded away with ⌘/ or closed, it isn't on screen (thread_panels.rs).
             "threadsShowing": self.threads_showing(cx),
+            "threadsHoverShowing": self.threads_hover_showing(cx),
             // Threads in panels of their own, and the one the main panel says
             // is open in its own panel (`OpenElsewhereNote`).
             "threadPanels": self.thread_panels_dump(cx),
@@ -3343,6 +3347,7 @@ impl Render for Threadbear {
         // review, 19 Nov).
         let tour = self.updates_panel.tour.is_open();
         let intro = self.tour.tour.is_on() || self.hello.at.is_some();
+        let threads_hover = self.threads_hover_cover(window, cx);
         let pages = {
             let side = self.side.read(cx);
             crate::web_panels::sweeper(
@@ -3353,6 +3358,7 @@ impl Render for Threadbear {
                     || side.viewer.is_open()
                     || tour
                     || intro,
+                threads_hover,
             )
         };
         // Videos and PDFs in the system's views the same way (media_view.rs),
@@ -3374,6 +3380,7 @@ impl Render for Threadbear {
                     everything,
                     menus,
                     tour,
+                    overlay: threads_hover,
                 },
             )
         };

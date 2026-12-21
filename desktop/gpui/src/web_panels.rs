@@ -250,13 +250,17 @@ thread_local! {
 /// laid out shows the pages placed in it, where they were placed. `menu_at`
 /// is where one of the app's menus is open, if one is; `popover` is the share
 /// popover being up.
-pub(crate) fn sweeper(menu_at: Option<Point<Pixels>>, popover: bool) -> AnyElement {
+pub(crate) fn sweeper(
+    menu_at: Option<Point<Pixels>>,
+    popover: bool,
+    overlay: Option<Bounds<Pixels>>,
+) -> AnyElement {
     let frame = FRAME.with(|f| {
         f.set(f.get() + 1);
         f.get()
     });
     canvas(
-        move |_, window, cx| sweep(frame, menu_at, popover, window, cx),
+        move |_, window, cx| sweep(frame, menu_at, popover, overlay, window, cx),
         |_, _, window, _| {
             // A press anywhere GPUI draws is one outside every page (a page's
             // own view takes the presses over it), so the keyboard comes back
@@ -382,6 +386,7 @@ fn sweep(
     frame: u64,
     menu_at: Option<Point<Pixels>>,
     popover: bool,
+    overlay: Option<Bounds<Pixels>>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -403,7 +408,7 @@ fn sweep(
                         && m.origin.x + m.size.width > b.origin.x)
             });
             under_kit_menu.set(under_kit_menu.get() || kit_over);
-            modal || menu_over || kit_over
+            modal || menu_over || kit_over || overlay.is_some_and(|r| r.intersects(&b))
         };
         crate::review_window::sweep_review_panes(frame, &covered, window, cx);
         if under_kit_menu.get() {
@@ -428,7 +433,7 @@ fn sweep(
                 || (m.origin.x < b.origin.x + b.size.width
                     && m.origin.x + m.size.width > b.origin.x)
         });
-        let covered = modal || menu_over || kit_over;
+        let covered = modal || menu_over || kit_over || overlay.is_some_and(|r| r.intersects(&b));
         let was_hidden = kept.page.hidden();
         covered_any |= covered && stamp == frame;
         kit_covered |= kit_over && stamp == frame;

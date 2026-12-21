@@ -14,6 +14,21 @@ Then('the Threads panel is showing', async function (this: ThreadbearWorld) {
   await this.until('the Threads panel on screen', (d) => d.threadsShowing === true);
 });
 
+When('I enable left-edge Threads hover in Settings', async function (this: ThreadbearWorld) {
+  await this.app.do({ cmd: 'settings', tab: 'appearance' });
+  await this.app.do({ cmd: 'settings', search: 'Reveal Threads on hover' });
+  await this.app.do({ cmd: 'click', settings: true, tip: 'Temporarily show the hidden Threads panel when you hover at the left edge' });
+  await this.app.do({ cmd: 'settings', close: true });
+});
+
+When('I move the pointer to {int}, {int} in the window', async function (this: ThreadbearWorld, x: number, y: number) {
+  await this.app.do({ cmd: 'pointer-move', x, y });
+});
+
+Then('the Threads hover preview is {word}', async function (this: ThreadbearWorld, state: string) {
+  await this.until(`Threads hover preview ${state}`, (d) => d.threadsHoverShowing === (state === 'showing'));
+});
+
 async function threadId(world: ThreadbearWorld, title: string): Promise<string> {
   const t = await world.until(`a thread called "${title}"`, (d) => world.thread(d, title));
   return t.id;

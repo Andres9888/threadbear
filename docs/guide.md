@@ -1440,7 +1440,11 @@ The View menu has the rest: Show or Hide Threads (⌃⌘S) for the list,
 Collapse or Expand Threads (⌘/), which folds the list away while the bar
 of icons on the left stays, gives its room to the thread, and brings it
 back at the same width (clicking Threads, Scheduled, Projects or
-Librarian in that bar brings it back too),
+Librarian in that bar brings it back too). Turn on **Reveal Threads
+on hover** in **Settings → Appearance → Panels** to show the list
+temporarily after you hide or collapse it. Move the pointer to the
+window's left edge below the title bar. The list floats over the thread and closes
+when the pointer moves past it. The View menu also has
 Show or Hide Sidebar Panels (⇧⌘B), which closes
 whichever of Updates, Usage or Setup are open and
 keeps the list, then brings the same ones back,

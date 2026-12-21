@@ -148,6 +148,8 @@ pub struct Saved {
     /// `threadsCollapsed`: ⌘/ folded the Threads panel away (thread_panels.rs).
     /// None is no.
     pub threads_collapsed: Option<bool>,
+    /// Reveal the hidden Threads panel at the left edge. None is off.
+    pub threads_hover_reveal: Option<bool>,
     /// ⌘K's Recent (open_anything.rs): what was opened lately, newest first,
     /// as the box's keys ("thread:<id>", "panel:<place>|<id>"). The GPUI
     /// app's own; the Swift app hasn't got the box.

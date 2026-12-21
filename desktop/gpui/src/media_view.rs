@@ -682,6 +682,8 @@ pub(crate) struct Cover {
     /// Where the app's own menus are open: one reaching a view's column
     /// covers it.
     pub menus: Vec<Point<Pixels>>,
+    /// A GPUI overlay, such as the temporary Threads list.
+    pub overlay: Option<Bounds<Pixels>>,
 }
 
 impl Cover {
@@ -740,6 +742,7 @@ fn sweep(id: WindowId, frame: u64, cover: &Cover, window: &mut Window, cx: &mut 
             if !modal
                 && !cover.hides(&slot.key)
                 && !menu_over
+                && !cover.overlay.is_some_and(|r| r.intersects(&b))
                 && f32::from(b.size.width) >= 1.
                 && f32::from(b.size.height) >= 1.
             {

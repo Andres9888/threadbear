@@ -15,6 +15,36 @@ Feature: The panels round the thread
     When I press "/" with "cmd"
     Then the Threads panel is showing
 
+  @menu.view
+  Scenario: The collapsed list can be previewed at the left edge without reopening the dock panel
+    When I press "/" with "cmd"
+    And I move the pointer to 2, 150 in the window
+    Then the Threads hover preview is hidden
+    When I enable left-edge Threads hover in Settings
+    And I move the pointer to 2, 150 in the window
+    Then the Threads hover preview is showing
+    And the Threads panel is folded away
+    When I move the pointer to 140, 150 in the window
+    Then the Threads hover preview is showing
+    When I click the row "Morning brief"
+    Then the open thread is "Morning brief"
+    And the Threads panel is folded away
+    When I move the pointer to 500, 150 in the window
+    Then the Threads hover preview is hidden
+    When the app is quit and opened again
+    Then the Threads panel is folded away
+    And the Threads hover preview is hidden
+    When I move the pointer to 2, 150 in the window
+    Then the Threads hover preview is showing
+    When I press "/" with "cmd"
+    Then the Threads panel is showing
+    And the Threads hover preview is hidden
+    When I move the pointer to 500, 150 in the window
+    And I choose "Hide Threads" from the menu bar
+    And I move the pointer to 2, 150 in the window
+    Then the Threads hover preview is showing
+    And the Threads panel is folded away
+
   # A scripted Swift app's menu items keep their titles from the last time
   # the menu was opened, so only the GPUI app can say them as they change.
   @menu.view
