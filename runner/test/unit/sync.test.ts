@@ -2815,9 +2815,9 @@ test("commands: an answer naming its ask in the scrubbed words the phone saw goe
 function ruleCardSync(opts: Parameters<typeof setupFull>[0] = {}) {
   const vault = new MemoryVault({ dataDir: tmpDir('tb-vault-'), token: 'tok', git: false });
   let methods: ReturnType<typeof memoryVaultMethods> | undefined;
-  const h = makeHarness(undefined, {}, { ruleProposals: ruleProposalHost({ on: () => true, vault, methods: () => methods ?? {} }) });
-  methods = memoryVaultMethods({ vault, on: () => true, ensureImported: () => {}, publish: () => h.runner.syncRuleAsks() });
-  const memory = memoryToolControl({ vault, on: () => true, home: tmpDir('tb-home-'), remoteRunner: () => undefined, proposed: (id, note) => h.runner.noteRuleProposal(id, note) });
+  const h = makeHarness(undefined, {}, { ruleProposals: ruleProposalHost({ vault, methods: () => methods ?? {} }) });
+  methods = memoryVaultMethods({ vault, ensureImported: () => {}, publish: () => h.runner.syncRuleAsks() });
+  const memory = memoryToolControl({ vault, home: tmpDir('tb-home-'), remoteRunner: () => undefined, proposed: (id, note) => h.runner.noteRuleProposal(id, note) });
   return { vault, memory, ...setupFull(opts, h) };
 }
 

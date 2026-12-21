@@ -84,9 +84,9 @@ the backend; an older draining runner (no `creationGuard`) that asks
 `drain.projects` `find` gets the project as Full threads are told it, with
 no ceiling, since it would tell it to its threads as it is.
 
-With the Memory vault experiment on, sessions also carry vault memory, and a
-project joined mid-session sends its vault memory with the next message;
-`runner/src/experiments/memoryVault.md` says what goes and when.
+Sessions also carry vault memory, and a project joined mid-session sends
+its vault memory with the next message; settings.md, "Memory vault", says
+what goes and when.
 
 **The librarian** is the runner's own background job that keeps projects
 up to date, on the small model (`models.*`, feature `projects`, inside the

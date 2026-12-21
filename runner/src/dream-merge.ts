@@ -1,4 +1,4 @@
-// The Dreamer's merge pass (memoryVault experiment): what keeps a scope's
+// The Dreamer's merge pass (memory vault): what keeps a scope's
 // memory from only ever growing. The Dreamer adds a topic at a time and
 // rarely looks back, so a busy scope gathers several notes on one subject and
 // notes that have turned into finished work; its MEMORY.md then outgrows what

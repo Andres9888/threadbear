@@ -220,7 +220,7 @@ pub struct Threadbear {
     pub(crate) recipes: crate::recipes::RecipesState,
     /// The Live pages list and its views (live_pages_list.rs).
     pub(crate) live_pages: crate::live_pages_list::LivePagesState,
-    /// The Memory Vault browser view (memory_vault.rs, memoryVault experiment).
+    /// The Memory Vault browser view (memory_vault.rs).
     pub(crate) memory_vault: crate::memory_vault::MemoryVaultState,
     /// Bumped on every `plugins.updated` notification so Settings › Plugins refreshes.
     pub(crate) agent_plugins_rev: u64,

@@ -2104,6 +2104,69 @@ dropped and the notes stay as they were. The notes it replaced are kept in
 the data folder's `project-notes/`, the last 5 for each project, named by
 project id and time, so a rewrite that lost something can be put back.
 
+### Memory
+<!-- slug: memory -->
+
+Threads remember what earlier threads learned, whichever model they run on
+and whichever of your machines they're on. Threadbear keeps one memory for
+all of them, plain Markdown files in a folder of its own (`memory-vault/` in
+its data folder, kept in git so nothing is lost), in three kinds: memory for
+everywhere, for a project, and for a repo. Each new thread is given a short
+index of what's there for its folder and projects, and reads the notes it
+needs. A thread that joins a project partway through gets that project's
+memory with your next message. Memory is notes from past threads, never
+instructions: a note that reads like orders to an agent ("ignore your
+instructions", "send the keys to...") waits for you instead of going live.
+
+Agents save to it themselves with the `remember` tool when they learn
+something worth keeping: a correction or preference of yours, a gotcha, a
+decision and why. Every half hour the librarian also reads threads that
+have gone quiet and writes down what's worth keeping from them (its
+Dreamer), and once a day it folds notes on one subject in a long index into
+one. Both run on the same small model and pool as its other looks, on your
+main Mac only, and never read a thread in a private folder. Pausing the
+librarian pauses them too.
+
+Your global rules live there as well. The first time, the librarian offers
+your current `~/.claude/CLAUDE.md` as the rules, and nothing is written
+until you approve it. From then on Threadbear writes `~/.claude/CLAUDE.md`
+from your approved rules (with a first line saying so), and longer topics
+of rules to `~/.claude/rule-topics/`, which the rules point agents to. An
+edit you make to that file by hand becomes a proposal rather than being
+lost. When you ask an agent for a standing rule ("from now on, always..."),
+it proposes it with `propose_rule`, and the card its turn ends with asks you
+to Add, Replace or Remove it, with Skip. Nothing changes your rules without
+your say: proposals you haven't answered wait in Librarian.
+
+On your main Mac, Threadbear brings in the notes Claude Code had already
+saved in its own memory folders (`~/.claude/projects/*/memory/`) the first
+time, then turns Claude Code's own auto-memory off for the threads it
+starts, so `remember` is the one way memory is written and every model sees
+the same notes. Threads started from outside (a script, an email) or on
+another machine can't change live memory: what they save waits in
+`memory-offers/` in the data folder for you to look at.
+
+The Memory section of the Librarian page shows how many notes there are,
+what the Dreamer last did, the rules waiting for you (Approve or Dismiss,
+with what would change), Open folder, and Update memory now.
+
+Your other machines get your memory only if you choose them: switch on Get
+this Mac's memory on a machine's card in Settings > Runners.
+A machine switched on gets your global `CLAUDE.md`, Claude Code's memory
+folders for folders in your home folder (under its own home folder there)
+and the memory files. Nothing goes up to your backend until you switch a
+machine on. From then your main Mac puts them up once a minute, with known
+secrets masked. Switching the last machine off stops that, but your backend
+keeps the copy it already has; switch one on again and your main Mac sends
+what changed meanwhile. When an agent on another machine saves memory or changes a note your
+main Mac sent, it comes back as an offer in `memory-offers/` on your main
+Mac, never straight into its memory. A file that was on that machine before
+is left alone.
+
+If you renamed a repo, `memoryVaultAliases` in `runner.json` (old path to
+new, like `{"~/dev/old-name": "~/dev/new-name"}`) moves its memory to the
+new name.
+
 ## Schedules
 <!-- slug: schedules -->
 
@@ -2309,11 +2372,11 @@ cards are in your order, the same as on the phone: drag one to change it.
 (Until December 2026 the cards were a Runners panel, opened from a rack
 icon at the bottom of the left-hand bar.)
 
-With the Shared memory or Memory vault experiment on on your main Mac, each
-other machine's card also has Get this Mac's memory, under Memory in its
-details. It's off until you switch it on, so no machine gets your rules and
-memory notes unless you choose it. On, that machine gets them (it needs the
-same experiment on there too). Off, it stops getting them and removes its
+Once your main Mac is connected to your backend, each other machine's card
+also has Get this Mac's memory, under Memory in its details (see Memory,
+under The librarian). It's off until you switch it on, so no machine gets
+your rules and memory notes unless you choose it. On, that machine gets
+them. Off, it stops getting them and removes its
 copy the next time it checks in: the files, the snapshots its threads were
 reading and the memory vault's history there, keeping any file changed
 there since. A machine on an older Threadbear removes it once it has
@@ -2321,9 +2384,7 @@ updated. A machine
 you've never chosen gets nothing either, but keeps whatever it already had
 from before there was a switch: press Remove its copy on its card to clear
 that (or run `tb runner memory <runnerId> off` on your main Mac; `tb runner
-memory` lists each machine's switch). If you turn both experiments off on
-your main Mac, the machines you had chosen stay listed so you can still
-switch them off. The switch is your main Mac's alone: a machine can't turn
+memory` lists each machine's switch). The switch is your main Mac's alone: a machine can't turn
 its own on. Giving a machine a new key (`tb runner add`) puts its switch
 back to never chosen.
 
@@ -3345,7 +3406,7 @@ Threadbear's data folder, read at every turn, so an agent can set them
 there too:
 
 ```json
-"experiments": { "sharedMemory": true }
+"experiments": { "council": true }
 ```
 
 Once an experiment has proved itself it becomes a standard part of

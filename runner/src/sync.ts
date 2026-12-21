@@ -13,7 +13,7 @@
 // check.sh sets so no test runner ever writes to the real project.
 import { CommandIntake } from './command-intake.ts';
 import { cloudDelay } from './cloud-idle.ts';
-import { MEMORY_API_VERSION, memoryAccessFrom, VAULT_SYNC_API_VERSION, type MemoryBackend, type MemoryOffer, type MemoryRow } from './memory-sync.ts';
+import { MEMORY_ACCESS_API_VERSION, MEMORY_API_VERSION, memoryAccessFrom, memoryAnyOn, VAULT_SYNC_API_VERSION, type MemoryBackend, type MemoryOffer, type MemoryRow } from './memory-sync.ts';
 import { wellFormedJson } from './well-formed-json.ts';
 import { moveInfoFrom, type MoveInfo, type MovePreview, type MoveRow, type MovesBackend } from './moves.ts';
 import { START_CARD } from './cross-runner.ts';
@@ -6487,6 +6487,8 @@ export class ConvexSync {
     return {
       owner: this.ownerKey(),
       vaultSync: (this.backendApiVersion ?? 0) >= VAULT_SYNC_API_VERSION,
+      hasSwitch: () => (this.backendApiVersion === undefined ? undefined : this.backendApiVersion >= MEMORY_ACCESS_API_VERSION),
+      anyOn: () => memoryAnyOn(this.backendApiVersion, runnerId, () => this.backend('query', 'sync:listRunnerMemoryAccess', { key })),
       put: async (files) => Number(await this.backend('mutation', 'sync:putMemory', { key, files })) || 0,
       since: async (after) => {
         const r = (await this.backend('query', 'sync:memorySince', { key, after })) as { rows?: MemoryRow[]; more?: boolean; seq?: number; access?: unknown } | null;

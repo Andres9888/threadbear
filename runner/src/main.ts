@@ -55,7 +55,7 @@ import { askMethods, ThreadAsk } from './thread-ask.ts';
 import { AgentPluginsStore, agentPluginMethods, wrapStdioWithCwd, type RunnerMcpServer } from './agent-plugins.ts';
 import { MemorySync } from './memory-sync.ts';
 import { listMemoryAccess, setMemoryAccess, type MemoryAccessDeps } from './memory-access.ts';
-import { MemoryVault, mainCheckoutPath, memoryToolControl, memoryVaultMethods, runnerVaultHooks, VAULT_EXPERIMENT } from './memory-vault.ts';
+import { MemoryVault, mainCheckoutPath, memoryToolControl, memoryVaultMethods, runnerVaultHooks } from './memory-vault.ts';
 import { RULES_PATH, rulesForThread, VaultRules, writesGlobalRules } from './vault-rules.ts';
 import { ruleProposalHost } from './rule-cards.ts';
 import { Reinstaller } from './reinstall.ts';
@@ -578,7 +578,7 @@ async function main(): Promise<void> {
     alwaysAsk: ALWAYS_ASK_TOOLS,
     neverAsk: NEVER_ASK_TOOLS,
     claudeMainDir: cfg.claudeMainDir,
-    autoMemoryOff: () => experimentOn(cfg.home, VAULT_EXPERIMENT) && memoryVault.autoMemoryOff(),
+    autoMemoryOff: () => memoryVault.autoMemoryOff(),
   });
   // The threadbear tools for an agent that isn't given them in-process.
   // What Codex and ACP agents get beside the tools: the rich blocks and
@@ -729,7 +729,7 @@ async function main(): Promise<void> {
   // The main Mac's full rules as synced to this runner (MemorySync.syncedGlobal), once memorySync is made.
   let syncedGlobal: () => string | undefined = () => undefined;
   const instructions = new InstructionsStore({ home: cfg.home, token, publish: (n) => runner.publish(n) });
-  // Unified git-backed Markdown Memory Vault (memory-vault.ts, memoryVault experiment),
+  // Unified git-backed Markdown Memory Vault (memory-vault.ts),
   // HMAC-keyed by the runner's startup token so direct filesystem edits cannot bypass gates.
   // A snapshot view a thread here names stays. Whether one none names is
   // unused only a runner holding every thread can say: not a draining one
@@ -753,7 +753,6 @@ async function main(): Promise<void> {
   memoryVault.mainRunner = () => vaultFollower !== undefined && !vaultFollower() && !draining;
   const memoryTools = memoryToolControl({
     vault: memoryVault,
-    on: () => experimentOn(cfg.home, VAULT_EXPERIMENT),
     home: os.homedir(),
     remoteRunner: () => {
       if (!vaultFollower) throw new Error('Threadbear is still starting up, so nothing was saved. Try again in a moment.');
@@ -764,8 +763,10 @@ async function main(): Promise<void> {
     // Its "Add this rule" card, on the turn's own card (rule-cards.ts).
     proposed: (threadId, note) => runner.noteRuleProposal(threadId, note),
   });
-  // remember and propose_rule, for sessions that start while the experiment is on.
-  const vaultTools = () => (experimentOn(cfg.home, VAULT_EXPERIMENT) ? memoryTools : undefined);
+  // remember and propose_rule, for every session but a box's: what one saved
+  // would wait in the box's own memory-offers/ and go with it, as a box runs
+  // no memory sync (and its key may not offer).
+  const vaultTools = () => (box ? undefined : memoryTools);
   // search_threads and read_thread's ranges, while archiveSearch is on (archive-search.ts).
   const archiveTools = () => (archiveSearch?.on() ? archiveSearch : undefined);
   // Not in box mode: its spawn gate (spawn-gate.ts) holds processes on the
@@ -786,31 +787,33 @@ async function main(): Promise<void> {
     followCheckout: readRelease()?.checkout,
     // The "Add this rule" card's Add and Skip: Librarian's own approve and
     // dismiss (memoryVaultMethods, made below), so it's the same path.
-    ruleProposals: ruleProposalHost({ on: () => experimentOn(cfg.home, VAULT_EXPERIMENT), vault: memoryVault, methods: () => methods }),
+    // Not in a box, which gets no memory tools, briefs or vault.
+    ...(box ? {} : { ruleProposals: ruleProposalHost({ vault: memoryVault, methods: () => methods }) }),
     // His own, then the habits of the recipes that are on (recipes.ts): both
     // are for every thread, and a change to either is news the same way.
     standingInstructions: () => [instructions.given().trim(), recipesHabits?.() ?? ''].filter(Boolean).join('\n\n'),
-    ...runnerVaultHooks(memoryVault, {
-      on: () => experimentOn(cfg.home, VAULT_EXPERIMENT),
-      home: os.homedir(),
-      prepare: () =>
-        memoryVault.importLegacyOnce({
+    ...(box
+      ? {}
+      : runnerVaultHooks(memoryVault, {
           home: os.homedir(),
-          claudeDirs: runner.safeAccounts().filter((a) => a.provider === 'claude').map((a) => a.configDir),
-          projects: projects.forVault(),
-        }),
-      // The global rules by exactly one route per provider, topics whole for Codex and the injected ones (vault-rules.ts).
-      rules: (rec) =>
-        rulesForThread({
-          vaultRules,
-          vault: memoryVault,
-          home: os.homedir(),
-          provider: rec.provider ?? 'claude',
-          configDir: runner.safeAccounts().find((a) => a.id === rec.accountId)?.configDir,
-          env: rec.provider === 'opencode' ? { ...process.env, ...opencodeEnv() } : process.env,
-          syncedFull: syncedGlobal(),
-        }),
-    }),
+          prepare: () =>
+            memoryVault.importLegacyOnce({
+              home: os.homedir(),
+              claudeDirs: runner.safeAccounts().filter((a) => a.provider === 'claude').map((a) => a.configDir),
+              projects: projects.forVault(),
+            }),
+          // The global rules by exactly one route per provider, topics whole for Codex and the injected ones (vault-rules.ts).
+          rules: (rec) =>
+            rulesForThread({
+              vaultRules,
+              vault: memoryVault,
+              home: os.homedir(),
+              provider: rec.provider ?? 'claude',
+              configDir: runner.safeAccounts().find((a) => a.id === rec.accountId)?.configDir,
+              env: rec.provider === 'opencode' ? { ...process.env, ...opencodeEnv() } : process.env,
+              syncedFull: syncedGlobal(),
+            }),
+        })),
     projects,
     taskNews: (threadId, text) => taskStore.workspace() ? taskStore.threadBrief(threadId, text) : undefined,
     taskWaitWhy: (threadId) => taskControl.waitingWhy?.(threadId),
@@ -1015,12 +1018,15 @@ async function main(): Promise<void> {
   runner.recheckWaitStates();
   runner.scheduleChecks = () => scheduler.localChecks();
   runner.pluginFolders = () => agentPlugins.sourceDirs();
-  const ensureVaultImported = () =>
+  // Never in a box, which keeps no vault (vaultTools).
+  const ensureVaultImported = () => {
+    if (box) return;
     memoryVault.importLegacyOnce({
       home: os.homedir(),
       claudeDirs: runner.safeAccounts().filter((a) => a.provider === 'claude').map((a) => a.configDir),
       projects: projects.forVault(),
     });
+  };
   // The librarian needs both the loaded projects and the recovered threads.
   const librarian = new Librarian({
     host: runner,
@@ -1032,7 +1038,6 @@ async function main(): Promise<void> {
     home: cfg.home,
     crossThread: { on: () => !box },
     vault: {
-      on: () => experimentOn(cfg.home, VAULT_EXPERIMENT),
       read: (rel) => memoryVault.read(rel),
       listTopicFiles: (scope) => memoryVault.listTopicFiles(scope),
       listScopes: () => memoryVault.listScopes(),
@@ -1262,14 +1267,13 @@ async function main(): Promise<void> {
     if (scheduler.forMove(id).some((sc) => sc.check)) leftBehind.push("its schedules' shell checks");
     return { ...info, leftBehind };
   };
-  // Shared memory (memory-sync.ts, the sharedMemory & memoryVault experiments):
-  // the main Mac's global CLAUDE.md, memory folders and Memory Vault, on every runner.
+  // Shared memory (memory-sync.ts): the main Mac's global CLAUDE.md, memory
+  // folders and Memory Vault, on each other runner it has switched on
+  // (memory-access.ts).
   const memorySync = new MemorySync({
     home: os.homedir(),
     dataDir: cfg.home,
-    on: () => experimentOn(cfg.home, 'sharedMemory'),
     vault: {
-      on: () => experimentOn(cfg.home, VAULT_EXPERIMENT),
       dir: memoryVault.dir,
       scan: () => {
         memoryVault.importLegacyOnce({
@@ -1287,7 +1291,6 @@ async function main(): Promise<void> {
       isVerified: (p) => memoryVault.isVerified(p),
       apply: (p, text) => memoryVault.applySynced(p, text),
       removed: (p) => memoryVault.removedThroughVault(p),
-      hasViews: () => memoryVault.hasViews(),
       removeViews: () => memoryVault.removeViews(),
       dropHistory: () => memoryVault.dropHistory(),
     },
@@ -1301,12 +1304,19 @@ async function main(): Promise<void> {
   });
   syncedGlobal = () => memorySync.syncedGlobal();
   // Keep each project's vault mirror in step (including clears/archives) whenever projects.json changes.
-  runner.onNotification((n) => {
-    if (n.method !== 'projects.updated' || !experimentOn(cfg.home, VAULT_EXPERIMENT)) return;
-    // As Full threads are told it (projects.ts, Brief ceilings): every
-    // session of the vault's reads these.
-    for (const p of projects.forVault()) memoryVault.syncProject(p);
-  });
+  // Not in a box, which keeps no vault; a vault that can't be written is said once (setupFailed).
+  if (!box) {
+    runner.onNotification((n) => {
+      if (n.method !== 'projects.updated') return;
+      // As Full threads are told it (projects.ts, Brief ceilings): every
+      // session of the vault's reads these.
+      try {
+        for (const p of projects.forVault()) memoryVault.syncProject(p);
+      } catch (e) {
+        memoryVault.setupFailed(e);
+      }
+    });
+  }
   // Made once the fixers are (below); the first heartbeats can come before.
   // Off with followMain, like the rest of following main.
   let reportedFailure: () => UpdateFailure | undefined = () => (cfg.followMain ? reportedOnDisk(cfg.home) : undefined);
@@ -1465,13 +1475,19 @@ async function main(): Promise<void> {
     const draining = peers.summaries(['inbox']).filter((t) => elsewhereInInbox({ ...t, unread: false }, now)).length;
     return draining + r.threads.filter((t) => online.has(t.runnerId) && elsewhereInInbox(t, now)).length;
   };
+  // The main Mac's own runner on the real data dir: the one that writes
+  // ~/.claude from the vault and brings Claude's memory folders into it. A dev
+  // or test runner on a data dir of its own, a copy of the real one, a box
+  // and a second runner leave both alone (vault-rules.ts writesGlobalRules).
+  const ownsRealClaude = () => writesGlobalRules({ dataDir: cfg.home, realDataDir: defaultHome(), box: Boolean(box), copyOfReal: Boolean(copyOfReal), secondRunner: sync.secondRunner() });
+  memoryVault.ownsClaudeMemory = ownsRealClaude;
   // The vault's RULES.md as ~/.claude/CLAUDE.md, on the main Mac's own runner
-  // only (vault-rules.ts, the memoryVault experiment).
+  // only (vault-rules.ts).
   vaultRules = new VaultRules({
     vault: memoryVault,
     dataDir: cfg.home,
     home: os.homedir(),
-    on: () => writesGlobalRules({ vaultOn: experimentOn(cfg.home, VAULT_EXPERIMENT), dataDir: cfg.home, realDataDir: defaultHome(), box: Boolean(box), copyOfReal: Boolean(copyOfReal), secondRunner: sync.secondRunner() }),
+    on: ownsRealClaude,
     sign: (text) => crypto.createHmac('sha256', token).update(`vault-rules\n${text}`, 'utf8').digest('hex'),
     log,
     onChange: () => runner.publish({ method: 'memoryVault.updated', params: {} }),
@@ -2019,7 +2035,6 @@ async function main(): Promise<void> {
     ...librarianMethods(librarian),
     ...memoryVaultMethods({
       vault: memoryVault,
-      on: () => experimentOn(cfg.home, VAULT_EXPERIMENT),
       ensureImported: ensureVaultImported,
       dreamStatus: () => librarian.dreamStatus(),
       dreamNow: () => librarian.dreamSweep({ force: true }),
@@ -2425,12 +2440,10 @@ async function main(): Promise<void> {
     }
   };
   // Which computers get this Mac's memory (memory-access.ts): each other
-  // runner's switch in Settings > Runners, the main Mac's key only. With
-  // either memory experiment on here; without, the app shows no switch.
+  // runner's switch in Settings > Runners, the main Mac's key only.
   const memoryAccessDeps: MemoryAccessDeps = {
     apiVersion: () => sync.relaySource()?.apiVersion,
     ownerKey: () => sync.ownerKey(),
-    sharing: () => experimentOn(cfg.home, 'sharedMemory') || experimentOn(cfg.home, VAULT_EXPERIMENT),
     selfId: () => syncRunnerId,
     call: (kind, fn, args) => sync.ownerCall(kind, fn, args),
   };

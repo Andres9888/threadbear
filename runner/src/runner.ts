@@ -891,7 +891,7 @@ export type RunnerDeps = {
   // itself, like the full sync question's (main.ts).
   answered?: (threadId: string, answers: AskAnswer[], card: Ask[] | undefined) => void;
   // The memory vault's rule proposals, for the "Add this rule" card
-  // (rule-cards.ts): only while the memoryVault experiment is on.
+  // (rule-cards.ts).
   ruleProposals?: RuleProposalHost;
   // The release it runs, when not this code's own (tests).
   release?: string;
@@ -969,9 +969,10 @@ export type RunnerDeps = {
   /** Mike's standing instructions for every session (instructions.ts); '' for none. */
   standingInstructions?: () => string;
   /**
-   * Unified Memory Vault (memory-vault.ts, memoryVault experiment): the brief
-   * for a session's memory and the snapshot view it names, `{}` when there's
-   * none, undefined while the experiment is off. `projectsOnly`: just these
+   * Unified Memory Vault (memory-vault.ts): the brief for a session's memory
+   * and the snapshot view it names, `{}` when there's none. Undefined when no
+   * brief could be given (a vault that can't be set up), which leaves the
+   * session owed the whole of it (vaultNews). `projectsOnly`: just these
    * projects, for a session given the rest when it started.
    */
   memoryBrief?: (rec: ThreadRecord, req: VaultBriefRequest) => Partial<VaultBrief> | undefined;
@@ -6427,7 +6428,7 @@ export class Runner {
     const card = rec.needs;
     const open = rec.ruleAsks;
     const host = this.ruleProposals;
-    if (!host || host.on?.() === false || !open || !card?.asks || open.seq !== card.seq || card.seq !== rec.lastTurnCompletedSeq) return;
+    if (!host || !open || !card?.asks || open.seq !== card.seq || card.seq !== rec.lastTurnCompletedSeq) return;
     const resolved: number[] = [];
     const notes: string[] = [];
     const open_ = (h: RuleAsk) => !card.resolved?.includes(h.index) && card.asks![h.index] !== undefined && sameAsk(h, card.asks![h.index]!.action);
@@ -6472,7 +6473,7 @@ export class Runner {
   // hears what came of it with its next message.
   syncRuleAsks(): void {
     const host = this.ruleProposals;
-    if (!host || host.on?.() === false || this.settlingRules) return;
+    if (!host || this.settlingRules) return;
     const dismiss = new Set<string>();
     const done: { st: ThreadState; settled: { index: number; note: string }[] }[] = [];
     // Every thread's card read first, so two with a card for one proposal hear the same.
@@ -7591,8 +7592,8 @@ export class Runner {
       if (rt) rt.vaultBeforeFresh = { told: rec.vaultTold, views: rec.vaultViews, newsAt: rec.vaultNewsAt, inFlight: rec.vaultInFlight };
       const scope = this.vaultScope(rec);
       const vault = this.memoryBrief(rec, scope);
-      // What this session has been given, for vaultNews: nothing while the
-      // experiment is off, so turning it on brings the whole brief.
+      // What this session has been given, for vaultNews: nothing when no
+      // brief came, so a later one brings the whole of it.
       if (vault) rec.vaultTold = scope.projectIds;
       else delete rec.vaultTold;
       if (vault?.view) rec.vaultViews = [vault.view];
@@ -8301,19 +8302,19 @@ export class Runner {
   }
 
   // The vault role a thread's session gets and the projects its memory
-  // covers (memoryVault experiment).
+  // covers.
   vaultScope(rec: ThreadRecord): VaultBriefRequest {
     return { projectIds: this.projects?.briefIds(rec) ?? [] };
   }
 
-  // Vault memory the session hasn't been given (memoryVault experiment), to
+  // Vault memory the session hasn't been given, to
   // go before its next message (sendWithInstructionsNews, so a message sent
   // into a running turn carries it too): the projects it joined since it
   // started (the librarian files most threads after their first message,
   // and an agent's own join_project says nothing of the vault), each once.
   // The whole brief instead when the record doesn't say what it has
-  // (vaultTold unset: a session from before vaultTold, one started with the
-  // experiment off, or one whose messages carrying it may have gone: a
+  // (vaultTold unset: a session from before vaultTold, one started before
+  // the memory vault was standard (21 Dec 2026), or one whose messages carrying it may have gone: a
   // clear, a rewind, a turn that didn't complete), or when a snapshot folder
   // it was pointed at has gone (its thread was archived, or idle past
   // VAULT_VIEW_ACTIVE_MS).

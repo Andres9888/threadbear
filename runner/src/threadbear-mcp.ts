@@ -326,8 +326,7 @@ export function buildThreadbearTools(
     // The once-a-turn notes on work another open thread has (needs.ts,
     // HANDOFF_NUDGE, SETTLED_ELSEWHERE_NUDGE, SCHEDULE_HERE_NUDGE), off likewise.
     otherThreadsNote?: boolean;
-    // The memory vault's remember and propose_rule (memory-vault.ts), only
-    // while that experiment is on.
+    // The memory vault's remember and propose_rule (memory-vault.ts).
     memory?: () => MemoryToolControl | undefined;
     // Project tasks (project-tasks-store.ts), offered while that experiment is on.
     tasks?: () => TaskControl | undefined;
@@ -2307,8 +2306,7 @@ export function buildThreadbearTools(
     });
   };
 
-  // The memory vault's write path for agents (experiments/memoryVault.md):
-  // offered only while the experiment is on.
+  // The memory vault's write path for agents (docs/protocol/settings.md, "Memory vault").
   const memory = opts.memory?.();
   const memoryThread = async (): Promise<MemoryThread> => {
     const t = await control.get(selfId);
