@@ -665,7 +665,9 @@ has to be on for it.
   the runner reads the repo from `cwd` on this Mac (`origin` without
   credentials, which it must have, and which a box must be able to clone:
   a box clones over https with no ssh key, so an https address, or GitHub's
-  ssh forms sent as their https address; a folder, `file://`, http, git://
+  ssh forms sent as their https address. The box accepts only a direct
+  HTTPS clone, with redirects disabled. Use the final URL for a renamed
+  repository. A folder, `file://`, http, git://
   or another host's ssh is refused, `-32602`, before anything is started,
   and the app keeps the draft; the subfolder from the repo's top; the
   base branch the current branch's upstream on `origin`, else `origin`'s
