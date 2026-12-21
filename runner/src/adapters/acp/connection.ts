@@ -79,7 +79,7 @@ const OUT_OF_USAGE = /usage balance exhausted|third-party (?:quota|usage limit) 
 // "Usage Limit Reached\n\nYou have reached your current quota for this period.
 // Your limit will reset in 2 days, 17 hours." as plain assistant.text with
 // stopReason 'end_turn', 30 Nov 2026). Longer outputs are normal prose.
-export const USAGE_LIMIT_REPLY_MAX = 400;
+const USAGE_LIMIT_REPLY_MAX = 400;
 // How much reply to keep while looking for one: the same banner said a few
 // times over (Antigravity's twice on 21 Dec, about 135 characters each)
 // still counts once.
