@@ -59,13 +59,18 @@ const viewList: unknown[] = [
   { id: 'v_noproject', name: 'No project', filter: { all: [{ field: 'project', op: 'is', values: ['none'] }] } },
   { id: 'v_duenow', name: 'Due now', layout: 'columns', filter: { all: [{ any: [{ field: 'due', op: 'is', values: ['overdue', 'today'] }, { field: 'priority', op: 'is', values: ['urgent'] }] }, { field: 'estimate', op: 'is', values: ['small'] }] } },
   { id: 'v_garden', name: 'garden', filter: { all: [{ field: 'tag', op: 'is', values: ['garden'] }] } },
+  { id: 'v_weekday', name: 'weekday', filter: { all: [{ field: 'status', op: 'isNot', values: ['done'] }, { any: [{ field: 'due', op: 'is', values: ['overdue', 'today'] }, { field: 'priority', op: 'is', values: ['urgent'] }] }, { field: 'tag', op: 'is', values: ['weekday'] }] } },
+  { id: 'v_either', name: 'Weekday or urgent', filter: { any: [{ field: 'tag', op: 'is', values: ['weekday'] }, { all: [{ field: 'priority', op: 'is', values: ['high'] }, { field: 'due', op: 'is', values: ['any'] }] }] } },
   { id: 'v_done', name: 'Done this week', sort: 'changed', filter: { all: [{ field: 'status', op: 'is', values: ['done'] }, { field: 'changed', op: 'is', values: ['last7Days'] }] } },
   { id: 'v_newer', name: 'From a newer app', kind: 'board', filter: 'not a filter yet' },
 ];
 
 const urgentClause = { field: 'priority', op: 'is', values: ['urgent'] };
 const notBacklog = { field: 'list', op: 'isNot', values: ['Backlog'] };
-const filterOf = (current?: Record<string, unknown>) => ((current?.filter as { all?: unknown[] } | undefined)?.all ?? []);
+const filterOf = (current?: Record<string, unknown>) => {
+  const filter = current?.filter as { all?: unknown[]; any?: unknown[] } | undefined;
+  return filter?.any?.length ? filter.any : (filter?.all ?? []);
+};
 
 // What the pretend Mac makes of a sentence.
 function answer(text: string, current?: Record<string, unknown>): ParseReply {

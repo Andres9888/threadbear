@@ -11,11 +11,12 @@
 // node --test web/src/task-view-edit.test.ts
 import type { ProjectTask } from './project-tasks.ts';
 import { GROUPS, SORTS } from './task-view.ts';
-import { BADGE_COLORS, isObject, readClause, readGroup, type BadgeColor, type ViewClause, type ViewField } from './task-views.ts';
+import { BADGE_COLORS, isObject, otherJoin, readClause, readFilter, readGroupOf, type BadgeColor, type Join, type ViewClause, type ViewField } from './task-views.ts';
 
 export const VIEWS_MAX = 50;
 export const CLAUSES_MAX = 12;
-// Clauses in one "or" group.
+// Clauses in one group.
+export const GROUP_MIN = 2;
 export const GROUP_MAX = 6;
 export const VALUES_MAX = 20;
 const NAME_CHARS_MAX = 40;
@@ -24,7 +25,7 @@ export const PROMPT_CHARS_MAX = 500;
 
 type Raw = Record<string, unknown>;
 
-// Where a condition is: its entry in `filter.all`, and its place in that
+// Where a condition is: its entry in the filter, and its place in that
 // entry's group when it's in one.
 export type At = { entry: number; choice?: number };
 
@@ -103,17 +104,63 @@ export function describeValue(field: ViewField, value: string, projects?: Map<st
 
 export const describeValues = (c: ViewClause, projects?: Map<string, string>) => c.values.map((v) => describeValue(c.field, v, projects)).join(', ');
 
-// A chip's op as it reads, and what a click makes it.
-export function getOpWords(field: ViewField, op: ViewClause['op']): [string, string] {
-  if (field === 'title') return op === 'is' ? ['contains', 'doesn’t contain'] : ['doesn’t contain', 'contains'];
-  return op === 'is' ? ['is', 'is not'] : ['is not', 'is'];
+// The ops a chip's op menu offers (docs/protocol/task-workspace.md, "Saved
+// views (desktop)"). On the wire there are only `is` and `isNot`: the empty
+// ops are `is [none]` and `isNot [none]` (`due` and `threads` write Is not
+// empty as `is [any]`).
+export type MenuOp = 'is' | 'isNot' | 'empty' | 'notEmpty';
+
+const EMPTY_OPS: MenuOp[] = ['empty', 'notEmpty'];
+const hasEmptyOps = (field: ViewField) => ['priority', 'kind', 'owner', 'list', 'due', 'tag', 'project', 'threads'].includes(field);
+export const isEmptyOp = (op: MenuOp) => op === 'empty' || op === 'notEmpty';
+
+export function listOps(field: ViewField): MenuOp[] {
+  if (field === 'threads') return EMPTY_OPS;
+  return hasEmptyOps(field) ? ['is', 'isNot', ...EMPTY_OPS] : ['is', 'isNot'];
+}
+
+// An op as its menu names it; a chip shows it lower case. Tags and projects,
+// which a task can have several of, and title text say Contains.
+export function getOpLabel(field: ViewField, op: MenuOp): string {
+  const contains = field === 'tag' || field === 'project' || field === 'title';
+  if (op === 'is') return contains ? 'Contains' : 'Is';
+  if (op === 'isNot') return contains ? 'Does not contain' : 'Is not';
+  return op === 'empty' ? 'Is empty' : 'Is not empty';
+}
+
+const just = (values: string[], word: string) => values.length === 1 && values[0].toLowerCase() === word;
+
+// The op a clause shows: an empty one when its values are exactly that op's,
+// else is or is not with its values (`is [high, none]` shows its values).
+export function readOp(c: ViewClause): MenuOp {
+  if (hasEmptyOps(c.field)) {
+    const anyWord = c.field === 'due' || c.field === 'threads';
+    if (just(c.values, 'none')) return c.op === 'is' ? 'empty' : 'notEmpty';
+    if (anyWord && just(c.values, 'any')) return c.op === 'is' ? 'notEmpty' : c.field === 'threads' ? 'empty' : 'isNot';
+  }
+  return c.op;
+}
+
+// An empty op as it's written.
+function writeEmptyOp(field: ViewField, op: 'empty' | 'notEmpty'): { op: 'is' | 'isNot'; values: string[] } {
+  if (op === 'empty') return { op: 'is', values: ['none'] };
+  return field === 'due' || field === 'threads' ? { op: 'is', values: ['any'] } : { op: 'isNot', values: ['none'] };
+}
+
+// A clause in words: "Tag contains weekend", "Priority is empty".
+export function describeClause(c: ViewClause, projects?: Map<string, string>): string {
+  const op = readOp(c);
+  const said = `${getFieldLabel(c.field)} ${getOpLabel(c.field, op).toLowerCase()}`;
+  return isEmptyOp(op) ? said : `${said} ${describeValues(c, projects)}`;
 }
 
 // The values a chip's menu offers: the field's own, or those the tasks use
-// (projects in their order, the rest A to Z), then `none`.
+// (projects in their order, the rest A to Z). `none` only where Is empty
+// can't say it.
 export function listFieldValues(field: ViewField, tasks: ProjectTask[], projects: Map<string, string>): string[] {
+  if (field === 'threads') return [];
   const fixed = findFixedValues(field);
-  if (fixed) return fixed;
+  if (fixed) return hasEmptyOps(field) ? fixed.filter((v) => v !== 'none') : fixed;
   const out: string[] = [];
   const push = (value: string | undefined) => {
     const v = value?.trim();
@@ -127,7 +174,7 @@ export function listFieldValues(field: ViewField, tasks: ProjectTask[], projects
   } else {
     out.sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
   }
-  return [...out, 'none'];
+  return out;
 }
 
 const clip = (text: string, chars: number) => [...text].slice(0, chars).join('');
@@ -160,36 +207,67 @@ export function makeViewId(seed: number, list: unknown[]): string {
   }
 }
 
-// The entries of a view's filter, as saved.
-function listEntries(view: Raw): unknown[] {
-  return isObject(view.filter) && Array.isArray(view.filter.all) ? view.filter.all : [];
+// The view's filter as saved: how its line joins and its entries.
+const readLine = (view: Raw) => readFilter(view.filter);
+const listEntries = (view: Raw) => readLine(view).entries;
+
+// How many entries the line has, those this version can't read too: where
+// the next one goes.
+export const countEntries = (view: Raw) => listEntries(view).length;
+
+// How the view's line joins: "and" (all) or "or" (any).
+export const getJoin = (view: Raw): Join => readLine(view).join;
+
+// The view with these entries joined this way, the filter's other keys kept:
+// "or" is `{ any }` with no `all` (an older reader then shows everything
+// rather than hiding some), "and" is `{ all }` as it always was. An empty
+// filter is `{ all: [] }`.
+function writeLine(view: Raw, join: Join, entries: unknown[]): Raw {
+  const rest: Raw = { ...(isObject(view.filter) ? view.filter : {}) };
+  if (join === 'any' && entries.length) {
+    delete rest.all;
+    return { ...view, filter: { ...rest, any: entries } };
+  }
+  if (Array.isArray(rest.any)) delete rest.any;
+  return { ...view, filter: { ...rest, all: entries } };
 }
 
-function withEntries(view: Raw, all: unknown[]): Raw {
-  return { ...view, filter: { ...(isObject(view.filter) ? view.filter : {}), all } };
+const withEntries = (view: Raw, entries: unknown[]) => writeLine(view, getJoin(view), entries);
+
+// A group's members as saved, and the group with others in their place (its
+// other keys kept).
+const listMembers = (entry: unknown) => readGroupOf(entry)?.members ?? [];
+function withMembers(entry: unknown, members: unknown[]): Raw {
+  const group = readGroupOf(entry);
+  const next: Raw = { ...(entry as Raw) };
+  if (group?.join === 'any') delete next.all;
+  else if (Array.isArray(next.any)) delete next.any;
+  next[group?.join ?? 'any'] = members;
+  return next;
 }
 
 // A group of one entry is that entry, and an empty one is nothing.
 function tidyEntry(entry: unknown): unknown[] {
-  if (!isObject(entry) || readClause(entry) || !Array.isArray(entry.any) || entry.any.length > 1) return [entry];
-  return entry.any;
+  const group = readGroupOf(entry);
+  return group && group.members.length <= 1 ? group.members : [entry];
 }
 
-export type ChipEntry = { entry: number; chips: { at: At; clause: ViewClause }[] };
+export type ChipEntry = { entry: number; join?: Join; chips: { at: At; clause: ViewClause }[] };
 
-// The chips line 2 shows, an entry at a time: a clause, or a group's clauses
-// (an outline with "or" between them when it has more than one). Entries it
+// The chips the line shows, an entry at a time: a clause, or a group's
+// clauses (an outline with its own joiner between them, `join`). Entries it
 // can't read show nothing.
 export function listChipEntries(view: Raw): ChipEntry[] {
   return listEntries(view).flatMap((raw, entry) => {
     const clause = readClause(raw);
     if (clause) return [{ entry, chips: [{ at: { entry }, clause }] }];
-    if (!readGroup(raw)) return [];
-    const chips = ((raw as Raw).any as unknown[]).flatMap((c, choice) => {
+    const group = readGroupOf(raw);
+    if (!group) return [];
+    const chips = group.members.flatMap((c, choice) => {
       const read = readClause(c);
       return read ? [{ at: { entry, choice }, clause: read }] : [];
     });
-    return chips.length ? [{ entry, chips }] : [];
+    return chips.length ? [{ entry, join: group.join, chips }] : [];
   });
 }
 
@@ -202,23 +280,36 @@ function updateClause(view: Raw, at: At, change: (clause: Raw) => Raw): Raw {
     all[at.entry] = change(entry as Raw);
     return withEntries(view, all);
   }
-  if (!readGroup(entry)) return view;
-  const any = [...((entry as Raw).any as unknown[])];
-  if (!readClause(any[at.choice])) return view;
-  any[at.choice] = change(any[at.choice] as Raw);
-  all[at.entry] = { ...(entry as Raw), any };
+  const members = [...listMembers(entry)];
+  if (!readClause(members[at.choice])) return view;
+  members[at.choice] = change(members[at.choice] as Raw);
+  all[at.entry] = withMembers(entry, members);
   return withEntries(view, all);
 }
 
-function findClause(view: Raw, at: At): ViewClause | undefined {
+export function findClause(view: Raw, at: At): ViewClause | undefined {
   const entry = listEntries(view)[at.entry];
-  if (at.choice === undefined) return readClause(entry);
-  return readGroup(entry) ? readClause(((entry as Raw).any as unknown[])[at.choice]) : undefined;
+  return readClause(at.choice === undefined ? entry : listMembers(entry)[at.choice]);
 }
 
-// Clicking a chip's op: is becomes is not, and back.
-export function flipOp(view: Raw, at: At): Raw {
-  return updateClause(view, at, (c) => ({ ...c, op: c.op === 'is' ? 'isNot' : 'is' }));
+// Picking an op from a chip's op menu. Is and is not (contains and does not
+// contain) keep the values; Is empty and Is not empty set them. From an
+// empty op, is or is not needs the value ticked with it (`value`): without
+// one the clause stays as it was, as a clause needs a value.
+export function setOp(view: Raw, at: At, op: MenuOp, value?: string): Raw {
+  const clause = findClause(view, at);
+  if (!clause || !listOps(clause.field).includes(op)) return view;
+  const now = readOp(clause);
+  if (isEmptyOp(op)) {
+    if (now === op) return view;
+    const written = writeEmptyOp(clause.field, op as 'empty' | 'notEmpty');
+    return updateClause(view, at, (c) => ({ ...c, ...written }));
+  }
+  if (isEmptyOp(now)) {
+    if (value === undefined) return view;
+    return updateClause(view, at, (c) => ({ ...c, op, values: [clip(value, VALUE_CHARS_MAX)] }));
+  }
+  return now === op ? view : updateClause(view, at, (c) => ({ ...c, op }));
 }
 
 // Ticking a value in a chip's menu, or unticking it. Unticking the last one
@@ -244,38 +335,85 @@ export function removeCondition(view: Raw, at: At): Raw {
     return withEntries(view, all);
   }
   const entry = all[at.entry];
-  if (!readGroup(entry)) return view;
-  const any = ((entry as Raw).any as unknown[]).filter((_, i) => i !== at.choice);
-  all.splice(at.entry, 1, ...tidyEntry({ ...(entry as Raw), any }));
+  if (!readGroupOf(entry)) return view;
+  const members = listMembers(entry).filter((_, i) => i !== at.choice);
+  all.splice(at.entry, 1, ...tidyEntry(withMembers(entry, members)));
   return withEntries(view, all);
 }
 
-const newClause = (field: ViewField, value: string) => ({ field, op: 'is', values: [clip(value, VALUE_CHARS_MAX)] });
+// A finished condition from a chip: its op, and its one value unless the op
+// is an empty one. Undefined when the field doesn't offer the op or it
+// needs a value it hasn't got.
+export function makeClause(field: ViewField, op: MenuOp, value?: string): Raw | undefined {
+  if (!listOps(field).includes(op)) return undefined;
+  if (isEmptyOp(op)) return { field, ...writeEmptyOp(field, op as 'empty' | 'notEmpty') };
+  return value === undefined ? undefined : { field, op, values: [clip(value, VALUE_CHARS_MAX)] };
+}
 
-// Whether there's room for another condition (＋).
-export const hasRoomForCondition = (view: Raw) => listEntries(view).length < CLAUSES_MAX;
+// Whether there's room for another entry on the line (＋), `waiting` of
+// them not yet saved.
+export const hasRoomForCondition = (view: Raw, waiting = 0) => listEntries(view).length + waiting < CLAUSES_MAX;
 
-// ＋: a new `is` condition with one value.
-export function addCondition(view: Raw, field: ViewField, value: string): Raw {
-  if (!hasRoomForCondition(view)) return view;
-  return withEntries(view, [...listEntries(view), newClause(field, value)]);
+// The number of clauses in the group at `entry`; undefined when it isn't one.
+export const countGroup = (view: Raw, entry: number) => (readGroupOf(listEntries(view)[entry]) ? listMembers(listEntries(view)[entry]).length : undefined);
+
+// ＋: a finished condition at the end of the line, or of the group at
+// `group` (its own ＋).
+export function addCondition(view: Raw, clause: Raw, group?: number): Raw {
+  if (group === undefined) return hasRoomForCondition(view) ? withEntries(view, [...listEntries(view), clause]) : view;
+  const all = [...listEntries(view)];
+  const size = countGroup(view, group);
+  if (size === undefined || size >= GROUP_MAX) return view;
+  all[group] = withMembers(all[group], [...listMembers(all[group]), clause]);
+  return withEntries(view, all);
+}
+
+// ＋'s Group, once it holds two finished conditions: one entry joined the
+// other way to the line.
+export function addGroup(view: Raw, clauses: Raw[]): Raw {
+  if (clauses.length < GROUP_MIN || clauses.length > GROUP_MAX || !hasRoomForCondition(view)) return view;
+  return withEntries(view, [...listEntries(view), { [otherJoin(getJoin(view))]: clauses }]);
 }
 
 // Whether the entry at `at` (a plain chip, or its group) can take another choice.
 export function hasRoomForChoice(view: Raw, at: At): boolean {
   const entry = listEntries(view)[at.entry];
   if (readClause(entry)) return true;
-  return !!readGroup(entry) && ((entry as Raw).any as unknown[]).length < GROUP_MAX;
+  const size = countGroup(view, at.entry);
+  return size !== undefined && size < GROUP_MAX;
 }
 
-// A chip's Or…: another condition either of which will do, making a group
-// or adding to its group.
-export function addChoice(view: Raw, at: At, field: ViewField, value: string): Raw {
+// How a chip's Or… (And… on an "or" line) joins: its group's way, or the
+// other way to the line for a plain chip.
+export function getChoiceJoin(view: Raw, at: At): Join {
+  return readGroupOf(listEntries(view)[at.entry])?.join ?? otherJoin(getJoin(view));
+}
+
+// A chip's Or… (And… on an "or" line): another condition beside it, making
+// a group joined the other way to the line or adding to its group.
+export function addChoice(view: Raw, at: At, clause: Raw): Raw {
   if (!hasRoomForChoice(view, at)) return view;
   const all = [...listEntries(view)];
   const entry = all[at.entry];
-  all[at.entry] = readClause(entry) ? { any: [entry, newClause(field, value)] } : { ...(entry as Raw), any: [...((entry as Raw).any as unknown[]), newClause(field, value)] };
+  all[at.entry] = readClause(entry) ? { [otherJoin(getJoin(view))]: [entry, clause] } : withMembers(entry, [...listMembers(entry), clause]);
   return withEntries(view, all);
+}
+
+// The line's entries joined `join`: a group joining that way is spread into
+// the line (its clauses become entries), as it holds the same; one joining
+// the other way stays.
+function spreadFor(view: Raw, join: Join): unknown[] {
+  return listEntries(view).flatMap((entry) => (readGroupOf(entry)?.join === join ? listMembers(entry) : [entry]));
+}
+
+// Whether the line can switch to `join`: not when spreading its groups would
+// make more than 12 entries.
+export const canSetJoin = (view: Raw, join: Join) => getJoin(view) === join || spreadFor(view, join).length <= CLAUSES_MAX;
+
+// The joiner's menu: the whole line joined "and" or "or".
+export function setJoin(view: Raw, join: Join): Raw {
+  if (getJoin(view) === join || !canSetJoin(view, join)) return view;
+  return writeLine(view, join, spreadFor(view, join));
 }
 
 // Sorting or grouping from the page's top while the view is open.
@@ -284,40 +422,47 @@ export function setOrder(view: Raw, order: { sort?: string; group?: string }): R
 }
 
 // The view's conditions in plain words, for the dialog that covers its
-// chips: "Due date is Overdue, Today or Priority is Urgent".
+// chips: "Due date is Overdue, Today or Priority is Urgent and Tag contains
+// weekend". The line's word between entries, a group's own inside it.
 export function describeView(view: Raw, projects?: Map<string, string>): string {
-  const said = listChipEntries(view).map((e) => e.chips.map(({ clause: c }) => `${getFieldLabel(c.field)} ${getOpWords(c.field, c.op)[0]} ${describeValues(c, projects)}`).join(' or '));
-  return said.length ? said.join(' and ') : 'All tasks';
+  const word = (join: Join) => (join === 'any' ? ' or ' : ' and ');
+  const said = listChipEntries(view).map((e) => e.chips.map(({ clause }) => describeClause(clause, projects)).join(word(e.join ?? 'any')));
+  return said.length ? said.join(word(getJoin(view))) : 'All tasks';
 }
 
 const knownSort = (v: unknown) => (SORTS.some((s) => s.sort === v) ? (v as string) : undefined);
 const knownGroup = (v: unknown) => (GROUPS.some((g) => g.group === v) ? (v as string) : undefined);
 
 // The view as tasks.parseView is given it to change (`current`): its name,
-// its filter without what this version can't read, its sort and grouping.
+// its filter without what this version can't read (`{ any }` for an "or"
+// line), its sort and grouping.
 export function getCurrent(view: Raw): Raw {
-  const all = listEntries(view).flatMap((entry) => {
+  const entries = listEntries(view).flatMap((entry) => {
     if (readClause(entry)) return [entry];
-    if (!readGroup(entry)) return [];
-    return tidyEntry({ any: ((entry as Raw).any as unknown[]).filter((c) => readClause(c)) });
+    const group = readGroupOf(entry);
+    if (!group) return [];
+    return tidyEntry({ [group.join]: group.members.filter((c) => readClause(c)) });
   });
   const sort = knownSort(view.sort);
   const group = knownGroup(view.group);
-  return { name: nameOf(view) ?? '', filter: { all }, ...(sort ? { sort } : {}), ...(group ? { group } : {}) };
+  const join = getJoin(view);
+  return { name: nameOf(view) ?? '', filter: join === 'any' && entries.length ? { any: entries } : { all: entries }, ...(sort ? { sort } : {}), ...(group ? { group } : {}) };
 }
 
-// A view the model wrote (tasks.parseView's `view`).
-export type ParsedDraft = { name: string; filter: Raw & { all: unknown[] }; sort?: string; group?: string };
+// A view the model wrote (tasks.parseView's `view`): its filter `{ all }`,
+// or `{ any }` for an "or" line.
+export type ParsedDraft = { name: string; filter: Raw; sort?: string; group?: string };
 
 // The model's view as it's read: a name, a filter whose groups of one are
 // their clause, and a sort and grouping only when known.
 function readParsedDraft(raw: unknown): ParsedDraft | undefined {
   if (!isObject(raw)) return undefined;
   const filter = isObject(raw.filter) ? raw.filter : {};
-  const all = (Array.isArray(filter.all) ? filter.all : []).flatMap(tidyEntry);
+  const { join, entries } = readFilter(filter);
+  const tidy = writeLine({ filter }, join, entries.flatMap(tidyEntry)).filter as Raw;
   const sort = knownSort(raw.sort);
   const group = knownGroup(raw.group);
-  return { name: typeof raw.name === 'string' ? raw.name : '', filter: { ...filter, all }, ...(sort ? { sort } : {}), ...(group ? { group } : {}) };
+  return { name: typeof raw.name === 'string' ? raw.name : '', filter: tidy, ...(sort ? { sort } : {}), ...(group ? { group } : {}) };
 }
 
 // A change in words read: the filter the model wrote, with what this version
@@ -329,12 +474,13 @@ export function takeChange(view: Raw, draft: ParsedDraft): Raw {
   const keptInGroups: unknown[] = [];
   for (const entry of listEntries(view)) {
     if (readClause(entry)) continue;
-    // Inside a group an unknown clause never holds, as one on its own is
-    // ignored: back on its own it matches the same.
-    if (readGroup(entry)) keptInGroups.push(...((entry as Raw).any as unknown[]).filter((c) => !readClause(c)));
+    // Inside a group an unknown clause is ignored, as one on its own is:
+    // back on its own it matches the same.
+    if (readGroupOf(entry)) keptInGroups.push(...listMembers(entry).filter((c) => !readClause(c)));
     else kept.push(entry);
   }
-  const changed: Raw = { ...view, filter: { ...draft.filter, all: [...draft.filter.all, ...keptInGroups, ...kept] } };
+  const line = readFilter(draft.filter);
+  const changed: Raw = writeLine({ ...view, filter: draft.filter }, line.join, [...line.entries, ...keptInGroups, ...kept]);
   delete changed.builtin;
   if (draft.sort) changed.sort = draft.sort;
   if (draft.group) changed.group = draft.group;

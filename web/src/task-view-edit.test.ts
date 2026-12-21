@@ -4,6 +4,16 @@ import type { ProjectTask } from './project-tasks.ts';
 import {
   addChoice,
   addCondition,
+  addGroup,
+  canSetJoin,
+  describeClause,
+  getJoin,
+  getOpLabel,
+  listOps,
+  makeClause,
+  readOp,
+  setJoin,
+  setOp,
   adoptList,
   applyChange,
   applyUndo,
@@ -11,7 +21,6 @@ import {
   deleteView,
   describeView,
   duplicateView,
-  flipOp,
   getCurrent,
   GROUP_MAX,
   hasRoomForChoice,
@@ -64,23 +73,86 @@ test('the chips: a group as its clauses, a plain clause, nothing for what it can
       [[{ entry: 1 }, 'tag']],
     ],
   );
-  assert.equal(describeView(view()), 'Due date is Overdue, Today or Priority is Urgent and Tag is weekend');
+  assert.deepEqual(entries.map((e) => e.join), ['any', undefined]);
+  assert.equal(describeView(view()), 'Due date is Overdue, Today or Priority is Urgent and Tag contains weekend');
+  const or = { id: 'v_or', name: 'O', filter: { any: [weekend, { all: [urgent, { field: 'list', op: 'isNot', values: ['none'] }] }] } };
+  assert.equal(describeView(or), 'Tag contains weekend or Priority is Urgent and List is not empty');
+  assert.deepEqual(listChipEntries(or).map((e) => [e.entry, e.join, e.chips.map((c) => c.at)]), [[0, undefined, [{ entry: 0 }]], [1, 'all', [{ entry: 1, choice: 0 }, { entry: 1, choice: 1 }]]]);
   assert.equal(describeView({ id: 'v_x', name: 'X', filter: { all: [] } }), 'All tasks');
-  assert.equal(describeView({ id: 'v_x', name: 'X', filter: { all: [{ field: 'project', op: 'isNot', values: ['p1', 'none'] }, { field: 'title', op: 'is', values: ['blog'] }] } }, new Map([['p1', 'Uploader']])), 'Project is not Uploader, No project and Title contains “blog”');
+  assert.equal(describeView({ id: 'v_x', name: 'X', filter: { all: [{ field: 'project', op: 'isNot', values: ['p1', 'none'] }, { field: 'title', op: 'is', values: ['blog'] }] } }, new Map([['p1', 'Uploader']])), 'Project does not contain Uploader, No project and Title contains “blog”');
 });
 
 test('a chip changes only what it says, and unknown keys and clauses stay as they were', () => {
-  const flipped = flipOp(view(), { entry: 1 });
+  const flipped = setOp(view(), { entry: 1 }, 'isNot');
   assert.deepEqual(flipped.filter, { all: [{ any: [due, urgent], tint: 'x' }, { ...weekend, op: 'isNot' }, unknownClause], mode: 'strict' });
   assert.equal(flipped.layout, 'board');
   assert.equal(flipped.sort, 'random', 'a sort it does not know is kept');
-  assert.deepEqual(flipOp(flipped, { entry: 1 }), view());
-  assert.deepEqual(flipOp(view(), { entry: 2 }), view(), 'an unknown clause has no chip to flip');
+  assert.deepEqual(setOp(flipped, { entry: 1 }, 'is'), view());
+  assert.deepEqual(setOp(view(), { entry: 2 }, 'isNot'), view(), 'an unknown clause has no chip to change');
 
   const ticked = toggleValue(view(), { entry: 0, choice: 0 }, 'tomorrow');
   assert.deepEqual((ticked.filter as { all: unknown[] }).all[0], { any: [{ ...due, values: ['overdue', 'today', 'tomorrow'] }, urgent], tint: 'x' });
   const unticked = toggleValue(view(), { entry: 0, choice: 0 }, 'today');
   assert.deepEqual((unticked.filter as { all: unknown[] }).all[0], { any: [{ ...due, values: ['overdue'] }, urgent], tint: 'x' });
+});
+
+// docs/protocol/task-workspace.md, "Saved views (desktop)": the ops each field offers.
+test('each field offers its ops, named as Notion does', () => {
+  assert.deepEqual(listOps('status'), ['is', 'isNot']);
+  assert.deepEqual(listOps('addedBy'), ['is', 'isNot']);
+  assert.deepEqual(listOps('priority'), ['is', 'isNot', 'empty', 'notEmpty']);
+  assert.deepEqual(listOps('due'), ['is', 'isNot', 'empty', 'notEmpty']);
+  assert.deepEqual(listOps('tag'), ['is', 'isNot', 'empty', 'notEmpty']);
+  assert.deepEqual(listOps('threads'), ['empty', 'notEmpty']);
+  assert.deepEqual(listOps('title'), ['is', 'isNot']);
+  assert.deepEqual(['is', 'isNot', 'empty', 'notEmpty'].map((op) => getOpLabel('tag', op as 'is')), ['Contains', 'Does not contain', 'Is empty', 'Is not empty']);
+  assert.deepEqual(['is', 'isNot'].map((op) => getOpLabel('priority', op as 'is')), ['Is', 'Is not']);
+  assert.equal(getOpLabel('title', 'isNot'), 'Does not contain');
+});
+
+test('a clause reads as an empty op only when its values say so', () => {
+  const c = (field: string, op: string, values: string[]) => ({ field, op, values }) as Parameters<typeof readOp>[0];
+  assert.equal(readOp(c('priority', 'is', ['none'])), 'empty');
+  assert.equal(readOp(c('priority', 'is', ['NONE'])), 'empty', 'without case');
+  assert.equal(readOp(c('priority', 'isNot', ['none'])), 'notEmpty');
+  assert.equal(readOp(c('priority', 'is', ['high', 'none'])), 'is', 'a mixed clause shows its values');
+  assert.equal(readOp(c('priority', 'is', ['any'])), 'is', 'any is only due and threads');
+  assert.equal(readOp(c('due', 'is', ['any'])), 'notEmpty');
+  assert.equal(readOp(c('due', 'isNot', ['none'])), 'notEmpty');
+  assert.equal(readOp(c('threads', 'is', ['any'])), 'notEmpty');
+  assert.equal(readOp(c('threads', 'isNot', ['any'])), 'empty');
+  assert.equal(readOp(c('threads', 'is', ['none'])), 'empty');
+  assert.equal(readOp(c('status', 'is', ['none'])), 'is', 'status is never empty');
+  assert.equal(readOp(c('title', 'is', ['none'])), 'is', 'title text');
+  assert.equal(describeClause(c('tag', 'is', ['none'])), 'Tag is empty');
+  assert.equal(describeClause(c('due', 'is', ['any'])), 'Due date is not empty');
+  assert.equal(describeClause(c('tag', 'isNot', ['weekend'])), 'Tag does not contain weekend');
+  assert.equal(describeClause(c('priority', 'is', ['high', 'none'])), 'Priority is High, None');
+});
+
+test('picking an op: is and is not keep the values, the empty ops set them, and back needs a value', () => {
+  const v = { id: 'v_o', name: 'O', filter: { all: [{ field: 'priority', op: 'is', values: ['high'], note: 'kept' }, { field: 'due', op: 'is', values: ['today'] }, { field: 'threads', op: 'is', values: ['any'] }] } };
+  const entry = (x: Record<string, unknown>, n: number) => (x.filter as { all: unknown[] }).all[n];
+  assert.deepEqual(entry(setOp(v, { entry: 0 }, 'empty'), 0), { field: 'priority', op: 'is', values: ['none'], note: 'kept' });
+  assert.deepEqual(entry(setOp(v, { entry: 0 }, 'notEmpty'), 0), { field: 'priority', op: 'isNot', values: ['none'], note: 'kept' });
+  assert.deepEqual(entry(setOp(v, { entry: 1 }, 'notEmpty'), 1), { field: 'due', op: 'is', values: ['any'] }, 'due writes is any');
+  assert.deepEqual(entry(setOp(v, { entry: 2 }, 'empty'), 2), { field: 'threads', op: 'is', values: ['none'] });
+  const emptied = setOp(v, { entry: 0 }, 'empty');
+  assert.equal(setOp(emptied, { entry: 0 }, 'isNot'), emptied, 'the empty op stays until a value is ticked');
+  assert.deepEqual(entry(setOp(emptied, { entry: 0 }, 'isNot', 'low'), 0), { field: 'priority', op: 'isNot', values: ['low'], note: 'kept' });
+  assert.equal(setOp(v, { entry: 0 }, 'is'), v, 'the same op changes nothing');
+  assert.equal(setOp(v, { entry: 2 }, 'is', 'x'), v, 'threads has only empty ops');
+  assert.equal(setOp(v, { entry: 0 }, 'empty').filter === v.filter, false);
+});
+
+test('a new clause: its op, and its one value unless the op is empty', () => {
+  assert.deepEqual(makeClause('tag', 'is', 'weekday'), { field: 'tag', op: 'is', values: ['weekday'] });
+  assert.deepEqual(makeClause('tag', 'isNot', 'x'.repeat(300))?.values[0].length, 200);
+  assert.deepEqual(makeClause('due', 'notEmpty'), { field: 'due', op: 'is', values: ['any'] });
+  assert.deepEqual(makeClause('owner', 'notEmpty'), { field: 'owner', op: 'isNot', values: ['none'] });
+  assert.deepEqual(makeClause('project', 'empty'), { field: 'project', op: 'is', values: ['none'] });
+  assert.equal(makeClause('status', 'is'), undefined, 'is needs a value');
+  assert.equal(makeClause('status', 'empty'), undefined, 'status has no empty ops');
 });
 
 test('unticking the last value takes the condition away, and a group of one is that clause', () => {
@@ -91,20 +163,71 @@ test('unticking the last value takes the condition away, and a group of one is t
   assert.deepEqual(removeCondition(lone, { entry: 0, choice: 0 }).filter, { all: [] }, 'an empty group is nothing');
 });
 
-test('＋ adds a plain condition, up to 12 entries; Or… makes a group or adds to one, up to 6', () => {
-  const added = addCondition(view(), 'list', 'Backlog');
+test('＋ adds a finished condition to the line or a group, up to 12 entries and 6 in a group', () => {
+  const added = addCondition(view(), { field: 'list', op: 'is', values: ['Backlog'] });
   assert.deepEqual((added.filter as { all: unknown[] }).all.at(-1), { field: 'list', op: 'is', values: ['Backlog'] });
+  assert.equal((added.filter as { mode: string }).mode, 'strict');
   const full = { id: 'v_full', name: 'F', filter: { all: Array.from({ length: CLAUSES_MAX }, () => urgent) } };
-  assert.equal(addCondition(full, 'tag', 'x'), full);
+  assert.equal(addCondition(full, weekend), full);
+  const inGroup = addCondition(view(), weekend, 0);
+  assert.deepEqual((inGroup.filter as { all: unknown[] }).all[0], { any: [due, urgent, weekend], tint: 'x' });
+  const notGroup = view();
+  assert.equal(addCondition(notGroup, weekend, 1), notGroup, 'only into a group');
+  const big = { id: 'v_big', name: 'B', filter: { all: [{ any: Array.from({ length: GROUP_MAX }, () => urgent) }] } };
+  assert.equal(addCondition(big, weekend, 0), big);
+  const or = { id: 'v_or', name: 'O', filter: { any: [weekend] } };
+  assert.deepEqual(addCondition(or, urgent).filter, { any: [weekend, urgent] }, 'an or line stays or, with no all');
+});
 
-  const grouped = addChoice(view(), { entry: 1 }, 'tag', 'weekday');
+test('a saved group joins the other way to the line, with 2 to 6 clauses', () => {
+  assert.deepEqual(addGroup(view(), [urgent, weekend]).filter, { all: [{ any: [due, urgent], tint: 'x' }, weekend, unknownClause, { any: [urgent, weekend] }], mode: 'strict' });
+  const or = { id: 'v_or', name: 'O', filter: { any: [weekend] } };
+  assert.deepEqual(addGroup(or, [urgent, due]).filter, { any: [weekend, { all: [urgent, due] }] });
+  assert.equal(addGroup(or, [urgent]), or, 'one is just a chip');
+  const full = { id: 'v_full', name: 'F', filter: { all: Array.from({ length: CLAUSES_MAX }, () => urgent) } };
+  assert.equal(addGroup(full, [urgent, weekend]), full);
+});
+
+test("a chip's Or… makes a group the other way to the line, or adds to its group, up to 6", () => {
+  const grouped = addChoice(view(), { entry: 1 }, makeClause('tag', 'is', 'weekday')!);
   assert.deepEqual((grouped.filter as { all: unknown[] }).all[1], { any: [weekend, { field: 'tag', op: 'is', values: ['weekday'] }] });
-  const more = addChoice(view(), { entry: 0, choice: 1 }, 'status', 'needsYou');
+  const more = addChoice(view(), { entry: 0, choice: 1 }, makeClause('status', 'is', 'needsYou')!);
   assert.deepEqual((more.filter as { all: unknown[] }).all[0], { any: [due, urgent, { field: 'status', op: 'is', values: ['needsYou'] }], tint: 'x' });
+  const or = { id: 'v_or', name: 'O', filter: { any: [weekend, urgent] } };
+  assert.deepEqual(addChoice(or, { entry: 1 }, due).filter, { any: [weekend, { all: [urgent, due] }] }, 'And… on an or line');
   const big = { id: 'v_big', name: 'B', filter: { all: [{ any: Array.from({ length: GROUP_MAX }, () => urgent) }] } };
   assert.equal(hasRoomForChoice(big, { entry: 0, choice: 0 }), false);
-  assert.equal(addChoice(big, { entry: 0, choice: 0 }, 'tag', 'x'), big);
+  assert.equal(addChoice(big, { entry: 0, choice: 0 }, weekend), big);
   assert.equal(hasRoomForChoice(view(), { entry: 2 }), false, 'not beside a clause it cannot read');
+});
+
+test('removing from a group of either kind unwraps it at one clause', () => {
+  const or = { id: 'v_or', name: 'O', filter: { any: [weekend, { all: [urgent, due], tint: 'x' }] } };
+  assert.deepEqual(removeCondition(or, { entry: 1, choice: 0 }).filter, { any: [weekend, due] });
+  assert.deepEqual(removeCondition(or, { entry: 0 }).filter, { any: [{ all: [urgent, due], tint: 'x' }] });
+  assert.deepEqual(toggleValue(or, { entry: 1, choice: 0 }, 'urgent').filter, { any: [weekend, due] });
+  const gone = removeCondition({ id: 'v_one', name: 'One', filter: { any: [weekend] } }, { entry: 0 });
+  assert.deepEqual(gone.filter, { all: [] }, 'an empty filter is written as all');
+});
+
+test("the line's join: or writes any with no all, and is greyed out past 12 entries", () => {
+  assert.equal(getJoin(view()), 'all');
+  const or = setJoin(view(), 'any');
+  // The or group joins the same way as the line now, so its clauses are spread into it.
+  assert.deepEqual(or.filter, { any: [due, urgent, weekend, unknownClause], mode: 'strict' });
+  assert.equal(getJoin(or), 'any');
+  assert.equal(setJoin(or, 'any'), or, 'the same join changes nothing');
+  const and = setJoin({ id: 'v_x', name: 'X', filter: { any: [weekend, { all: [urgent, due] }], all: [due] } }, 'all');
+  assert.deepEqual(and.filter, { all: [weekend, urgent, due] }, 'an or line from an older writer, all beside it gone');
+  const kept = setJoin({ id: 'v_x', name: 'X', filter: { any: [weekend, { all: [urgent, due] }] } }, 'any');
+  assert.deepEqual(kept.filter, { any: [weekend, { all: [urgent, due] }] });
+  const opposite = setJoin({ id: 'v_x', name: 'X', filter: { all: [weekend, { all: [urgent, due] }] } }, 'any');
+  assert.deepEqual(opposite.filter, { any: [weekend, { all: [urgent, due] }] }, 'a group the other way to the new join stays');
+  const crowded = { id: 'v_c', name: 'C', filter: { all: [...Array.from({ length: 10 }, () => weekend), { any: [urgent, due, weekend] }] } };
+  assert.equal(canSetJoin(crowded, 'any'), false, '10 and 3 spread is 13');
+  assert.equal(setJoin(crowded, 'any'), crowded);
+  assert.equal(canSetJoin(crowded, 'all'), true);
+  assert.equal(canSetJoin(view(), 'any'), true);
 });
 
 test('a value goes in clipped, and no more than 20', () => {
@@ -176,6 +299,8 @@ test('what the model is sent to change leaves out what this version cannot read'
   assert.deepEqual(getCurrent(v), { name: 'Due now', filter: { all: [{ any: [due, urgent] }, weekend] }, sort: 'priority', group: 'status' });
   const halfKnown = { id: 'v_h', name: 'H', sort: 'random', filter: { all: [{ any: [due, unknownClause] }] } };
   assert.deepEqual(getCurrent(halfKnown), { name: 'H', filter: { all: [due] } }, 'a group left with one clause is that clause');
+  const or = { id: 'v_or', name: 'O', filter: { any: [unknownClause, weekend, { all: [urgent, { any: [due] }, unknownClause] }, { all: [due, unknownClause] }], all: [urgent] } };
+  assert.deepEqual(getCurrent(or), { name: 'O', filter: { any: [weekend, urgent, due] } }, 'an or line is sent as any');
 });
 
 test('a change in words takes the model filter and puts back what it could not read', () => {
@@ -189,6 +314,8 @@ test('a change in words takes the model filter and puts back what it could not r
   assert.equal(changed.prompt, 'due now');
   assert.equal(changed.layout, 'board');
   assert.ok(!('builtin' in changed));
+  const toOr = takeChange(v, readParseReply({ view: { name: 'Either', filter: { any: [due, { all: [urgent, weekend] }, { any: [urgent] }] } }, unused: [], changed: true }).view!);
+  assert.deepEqual(toOr.filter, { any: [due, { all: [urgent, weekend] }, urgent, unknownClause, { odd: true }] }, 'an or answer stays or, with no all');
   const unnamed = takeChange(view(), readParseReply({ view: { filter: { all: [] } }, changed: true }).view!);
   assert.equal(unnamed.name, 'Due now', 'no name keeps the old one');
   assert.equal(unnamed.sort, 'random', 'no sort keeps the old one');
@@ -203,6 +330,8 @@ test('a new view from a sentence, with its name or New view', () => {
     filter: { all: [{ field: 'priority', op: 'is', values: ['high'] }] },
     sort: 'due',
   });
+  const or = readParseReply({ view: { name: 'Either', filter: { any: [urgent, weekend] } }, unused: [] }).view!;
+  assert.deepEqual(makeViewFromDraft(or, 'urgent or weekend', 'v_000012', []).filter, { any: [urgent, weekend] });
   assert.equal(makeViewFromDraft({ ...draft, name: ' ' }, 'x', 'v_000011', [{ id: 'v_a00000', name: 'New view' }]).name, 'New view 2');
 });
 
@@ -240,12 +369,15 @@ test('a list that came back is the one saved, whatever its key order', () => {
   assert.ok(!isSameList([{ a: 1 }], [{ a: 2 }]));
 });
 
-test("a chip's menu offers the field's values, or those the tasks use, then none", () => {
+test("a chip's menu offers the field's values, or those the tasks use, with no none where Is empty says it", () => {
   const t = (over: Partial<ProjectTask>) => ({ id: 't', number: 1, type: 'task', title: 'x', state: 'todo', projectId: 'unfiled', threadIds: [], order: 1, rev: 1, ...over }) as ProjectTask;
   const tasks = [t({ tags: ['weekend', 'Garden'], list: 'Up next' }), t({ tags: ['garden'], list: 'Backlog', projectIds: ['p2'] }), t({ projectId: 'p1' })];
   const projects = new Map([['p1', 'Uploader'], ['p2', 'Website'], ['p3', 'Unused']]);
-  assert.deepEqual(listFieldValues('priority', tasks, projects), ['urgent', 'high', 'medium', 'low', 'none']);
-  assert.deepEqual(listFieldValues('tag', tasks, projects), ['Garden', 'weekend', 'none']);
-  assert.deepEqual(listFieldValues('list', tasks, projects), ['Backlog', 'Up next', 'none']);
-  assert.deepEqual(listFieldValues('project', tasks, projects), ['p1', 'p2', 'none']);
+  assert.deepEqual(listFieldValues('priority', tasks, projects), ['urgent', 'high', 'medium', 'low']);
+  assert.deepEqual(listFieldValues('tag', tasks, projects), ['Garden', 'weekend']);
+  assert.deepEqual(listFieldValues('list', tasks, projects), ['Backlog', 'Up next']);
+  assert.deepEqual(listFieldValues('project', tasks, projects), ['p1', 'p2']);
+  assert.deepEqual(listFieldValues('due', tasks, projects), ['overdue', 'today', 'tomorrow', 'thisWeek', 'next7Days', 'thisMonth', 'any'], 'Is empty covers none');
+  assert.deepEqual(listFieldValues('status', tasks, projects), ['needsYou', 'doing', 'waiting', 'todo', 'done', 'dropped']);
+  assert.deepEqual(listFieldValues('threads', tasks, projects), [], 'threads has only empty ops');
 });

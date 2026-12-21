@@ -268,7 +268,7 @@ export function TasksPage({ token, runnerId, live, names, threads, saved: source
             {pressing ? (
               <p className="view-pressing">What the Tasks badge counts: overdue, due today or urgent.</p>
             ) : (
-              <ConditionLine view={raw} tasks={live} projects={names} change={changeOpen} edit={() => { setRenaming(undefined); setDialog({ changing: saved.id }); }} undo={undoHere} />
+              <ConditionLine key={saved.id} view={raw} tasks={live} projects={names} change={changeOpen} edit={() => { setRenaming(undefined); setDialog({ changing: saved.id }); }} undo={undoHere} />
             )}
             {note ? <p className="view-note">{note}</p> : null}
             {problem}

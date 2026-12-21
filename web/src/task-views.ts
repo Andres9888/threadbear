@@ -3,11 +3,14 @@
 // desktop/core/src/task_views.rs is the reference, and every case in
 // shared/cases/task-views.json runs through this copy and the iPhone's.
 //
-// What this version can't read is kept as it came, so saving a list loses
-// nothing, and is ignored when matching: an entry of `filter.all` that is
-// neither a clause nor an or-group, a clause with a field or op it doesn't
-// know, and a clause or group inside a group. A value it doesn't know
-// matches nothing. No React here, so the tests run it bare.
+// The filter joins its entries with "and" (`{ all }`) or "or" (`{ any }`; a
+// non-empty `any` wins over `all` beside it), and an entry is a clause or a
+// group of clauses joined either way. What this version can't read is kept
+// as it came, so saving a list loses nothing, and is ignored when matching:
+// an entry that is neither a clause nor a group, a clause with a field or op
+// it doesn't know, a group with no clause it knows, and a group inside a
+// group. A value it doesn't know matches nothing. No React here, so the
+// tests run it bare.
 import type { ProjectTask, Status } from './project-tasks.ts';
 import { GROUPS, SORTS, type TaskGroup, type TaskSort, type View } from './task-view.ts';
 
@@ -15,8 +18,10 @@ const FIELDS = ['status', 'list', 'priority', 'due', 'project', 'tag', 'kind', '
 export type ViewField = (typeof FIELDS)[number];
 export type ViewClause = { field: ViewField; op: 'is' | 'isNot'; values: string[] };
 
-// `filter.all`'s entries are kept as they came: a clause, an or-group
-// (`{ any: ViewClause[] }`) or something newer.
+// The filter's entries are kept as they came: a clause, a group
+// (`{ any: ViewClause[] }` or `{ all: ViewClause[] }`) or something newer.
+// `all` is always a list here; `any`, when it's a non-empty list, is the
+// filter instead (readFilter).
 export type TaskView = {
   id: string;
   name: string;
@@ -28,7 +33,7 @@ export type TaskView = {
   // The Tasks badge colour this view counts for (task-view-edit.ts setBadge):
   // 'red', 'amber' or 'blue'; anything else is kept and shows no badge.
   badge?: unknown;
-  filter: { all: unknown[]; [key: string]: unknown };
+  filter: { all: unknown[]; any?: unknown; [key: string]: unknown };
   sort?: TaskSort;
   group?: TaskGroup;
   [key: string]: unknown;
@@ -74,16 +79,36 @@ export function readClause(entry: unknown): ViewClause | undefined {
   return { field: field as ViewField, op, values: values as string[] };
 }
 
-// An or-group's clauses, ignored ones left out; undefined when the entry
-// isn't a group. A clause comes first, as on the Mac.
+// How a filter or a group joins: "and" (`all`) or "or" (`any`).
+export type Join = 'all' | 'any';
+export const otherJoin = (join: Join): Join => (join === 'all' ? 'any' : 'all');
+
+// A filter's join and entries: a non-empty `any` list whatever `all` holds,
+// else `all` (missing is empty).
+export function readFilter(filter: unknown): { join: Join; entries: unknown[] } {
+  const f = isObject(filter) ? filter : {};
+  if (Array.isArray(f.any) && f.any.length) return { join: 'any', entries: f.any };
+  return { join: 'all', entries: Array.isArray(f.all) ? f.all : [] };
+}
+
+// A group's join and members as saved, read as a filter is; undefined when
+// the entry is a clause or has neither list.
+export function readGroupOf(entry: unknown): { join: Join; members: unknown[] } | undefined {
+  if (!isObject(entry) || readClause(entry)) return undefined;
+  if (!Array.isArray(entry.any) && !Array.isArray(entry.all)) return undefined;
+  const { join, entries } = readFilter(entry);
+  return { join: Array.isArray(entry.any) && !Array.isArray(entry.all) ? 'any' : join, members: entries };
+}
+
+// A group's clauses, ignored ones left out; undefined when the entry isn't a
+// group. A clause comes first, as on the Mac.
 export function readGroup(entry: unknown): ViewClause[] | undefined {
-  if (!isObject(entry) || readClause(entry) || !Array.isArray(entry.any)) return undefined;
-  return entry.any.map(readClause).filter((c) => c !== undefined);
+  return readGroupOf(entry)?.members.map(readClause).filter((c) => c !== undefined);
 }
 
 // Every clause the view reads, those in groups too.
 function listClauses(view: TaskView): ViewClause[] {
-  return view.filter.all.flatMap((entry) => {
+  return readFilter(view.filter).entries.flatMap((entry) => {
     const clause = readClause(entry);
     return clause ? [clause] : (readGroup(entry) ?? []);
   });
@@ -222,17 +247,28 @@ function isPressing(t: ProjectTask, clock: ViewClock): boolean {
   return day !== undefined && day <= dayOfMs(clock.nowMs, clock);
 }
 
-// Whether a task shows in a view: every entry it can read holds, a group
-// when one of its clauses does. A filter with nothing it can read shows
-// every task.
+// Results joined one way, those ignored (undefined) left out; undefined when
+// every one is.
+function join(how: Join, results: (boolean | undefined)[]): boolean | undefined {
+  const known = results.filter((r) => r !== undefined);
+  if (!known.length) return undefined;
+  return how === 'all' ? known.every(Boolean) : known.some(Boolean);
+}
+
+// Whether a task shows in a view: the entries it can read joined the
+// filter's way, a group's clauses joined the group's. An entry it can't read
+// is ignored, and a filter with nothing it can read shows every task.
 export function matchesView(view: TaskView, task: ProjectTask, status: Status, now: ViewClock): boolean {
   if (view.builtin !== undefined) return view.builtin === PRESSING && isPressing(task, now);
-  return view.filter.all.every((entry) => {
+  const judge = (c: ViewClause | undefined) => (c ? holds(c, task, status, now) : undefined);
+  const filter = readFilter(view.filter);
+  const results = filter.entries.map((entry) => {
     const clause = readClause(entry);
-    if (clause) return holds(clause, task, status, now);
-    const group = readGroup(entry);
-    return !group?.length || group.some((c) => holds(c, task, status, now));
+    if (clause) return judge(clause);
+    const group = readGroupOf(entry);
+    return group ? join(group.join, group.members.map((m) => judge(readClause(m)))) : undefined;
   });
+  return join(filter.join, results) ?? true;
 }
 
 const asksFor = (view: TaskView, field: ViewField, words: string[]) =>

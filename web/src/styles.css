@@ -1131,7 +1131,7 @@ a.lab-review-head:hover { color: var(--muted); }
 .workspace header, .capture-task > div { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .workspace-list > header .muted, .task-history header .muted { margin-right: auto; }
 .workspace-list > header input { width: clamp(110px, 15vw, 230px); }
-.workspace input, .workspace select, .workspace textarea, .workspace button:not(.task-tick, .task-body, .task-group-head, .clear, .menu-choice, .task-fold button, .task-quiet, .task-more, .btn, .view-chip-part, .view-add, .view-edit, .view-undo, .view-title, .view-icon, .view-tool, .view-link, .view-example) { border: 1px solid var(--line); background: var(--raised); color: var(--text); font: inherit; padding: 6px 9px; border-radius: 7px; }
+.workspace input, .workspace select, .workspace textarea, .workspace button:not(.task-tick, .task-body, .task-group-head, .clear, .menu-choice, .task-fold button, .task-quiet, .task-more, .btn, .view-chip-part, .view-joiner, .view-add, .view-edit, .view-undo, .view-title, .view-icon, .view-tool, .view-link, .view-example) { border: 1px solid var(--line); background: var(--raised); color: var(--text); font: inherit; padding: 6px 9px; border-radius: 7px; }
 .workspace select { max-width: 45%; }
 .workspace button:not(:disabled, .btn.primary, .menu-choice):hover { color: var(--link); }
 .workspace button.save-task:not(:disabled), .workspace button[aria-pressed=true] { color: var(--link); background: var(--accent-soft); border-color: transparent; }
@@ -1254,16 +1254,33 @@ a.lab-review-head:hover { color: var(--muted); }
 .view-chip > :last-child { border-radius: 0 5px 5px 0; }
 .view-chip > .hung { min-width: 0; }
 .view-chip-part { display: inline-block; padding: 3px 7px; border: 0; border-radius: 0; background: none; color: var(--text); font: inherit; max-width: 220px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; line-height: 1.4; }
-.view-chip > * + *, .view-chip > .hung > .view-chip-part { border-left: 1px solid var(--line); }
+.view-chip > * + * { border-left: 1px solid var(--line); }
+.view-chip > .hung > .view-chip-part { border-radius: 0; }
+.view-chip > .hung:last-child > .view-chip-part { border-radius: 0 5px 5px 0; }
 .view-chip-part.dim { color: var(--muted); }
 .view-chip-part.value { font-weight: 500; }
 button.view-chip-part:hover { background: var(--hover); }
-.view-or-group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 3px; border: 1px solid var(--line); border-radius: 8px; }
-.view-or-item { display: inline-flex; align-items: center; gap: 4px; }
-.view-or { padding: 0 2px; font-size: 12.5px; color: var(--muted); }
+/* The op segment (is not ▾), a dashed chip not saved yet, its "choose…". */
+.view-chip-op { display: inline-flex; align-items: center; gap: 4px; }
+.view-chip-op svg { width: 8px; height: 8px; flex: none; }
+.view-chip.pending { border-style: dashed; border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
+.view-chip-choose { font-style: italic; font-weight: 400; color: color-mix(in srgb, var(--link) 75%, var(--muted)); }
+/* A group: an outline round its chips, its own dim joiner and small ＋; a
+   Group being filled is dashed. */
+.view-group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px; padding: 3px; border: 1px solid var(--line-strong); border-radius: 8px; }
+.view-group.pending { border-style: dashed; border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); min-height: 32px; }
+.view-joiner { display: inline-flex; align-items: center; gap: 3px; padding: 2px 5px; border: 0; border-radius: 5px; background: none; color: var(--muted); font: inherit; font-size: 12px; }
+.view-joiner.inner { color: var(--faint); }
+button.view-joiner:hover { background: var(--hover); color: var(--text); }
+.view-joiner svg { width: 8px; height: 8px; }
+.view-join .hung-panel { min-width: 250px; }
+.view-chip .hung-panel { min-width: 200px; }
+.view-conditions > .hung > .hung-panel { max-height: min(520px, 75vh); min-width: 290px; }
+.view-menu-empty { margin: 0; padding: 6px 10px; font-size: 12.5px; color: var(--muted); }
 .view-add { display: inline-grid; place-items: center; height: 24px; padding: 0 8px; border: 1px dashed var(--line-strong); border-radius: 6px; background: none; color: var(--muted); font: inherit; font-size: 12.5px; }
 .view-add:hover:not(:disabled) { background: var(--hover); }
 .view-add:disabled { opacity: 0.5; }
+.view-add.small { height: 22px; padding: 0 6px; font-size: 12px; }
 .view-edit { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px; border: 0; border-radius: 6px; background: none; color: var(--muted); font: inherit; font-size: 12.5px; }
 .view-edit:hover { background: var(--hover); }
 .view-edit svg { width: 12px; height: 12px; }
