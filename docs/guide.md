@@ -1732,11 +1732,18 @@ under the box). The view is made and opened straight away, named by what
 you said. If nothing in it could be read, the box stays up and says why, so
 you can say it differently or **Pick filters by hand**, which makes an empty
 view for you to name. At the top of an open view are its name, its counts
-and its conditions as chips: click **is** to make it **is not**, click the
-values to pick others, × to take one away, or **＋** to add one. "Due today
-or urgent" makes two chips in one outline joined by **or**: a task shows if
-either holds. **Or…** on a chip's menu adds another choice beside it. Every
-change is kept at once, and **Undo** at the end of the chips puts back the
+and its conditions as chips, as in a Notion database: click the word after
+the field (**is ▾**) to pick **is**, **is not**, **is empty** or **is not
+empty** (tags and projects say **contains** and **does not contain**), click
+the values to pick others, and × to take one away. **＋** and a field adds a
+dashed chip with its values open: pick the word first if you like, then
+tick a value and it's kept (close the menu without one and it goes). The
+word between chips, **and ▾**, switches the whole line to **or**, so a task
+shows if any chip holds. "Due today or urgent" makes two chips in one
+outline joined the other way to the line: a task shows if either holds.
+**＋** then **Group** makes an outline of your own, with its own **＋**; it's
+kept once it holds two chips. **Or…** on a chip's menu (**And…** on an
+**or** line) adds another choice beside it. Every change is kept at once, and **Undo** at the end of the chips puts back the
 last one. **Edit** opens the box again to say what to change ("also
 anything urgent", "not in the backlog"), and a line in amber says anything
 that couldn't be used. Click the view's name to rename it. Right-click a
