@@ -1477,6 +1477,17 @@ test('tb archive build: each period is its own build, its slices in calls that e
 // `more` run in it too.
 function readsWorker(dir: string, more = ''): URL {
   return patchedWorker(`const M = ${JSON.stringify(dir)};
+// Writes M/name whole, for the test to read. On Windows the swap is refused
+// (EPERM, EACCES, EBUSY) while the test has the old file open, so it tries again.
+const put = (name, text) => {
+  fs.writeFileSync(M + '/' + name + '.tmp', text);
+  for (let tries = 0; ; tries++) {
+    try { fs.renameSync(M + '/' + name + '.tmp', M + '/' + name); return; } catch (e) {
+      if (tries >= 200 || !['EPERM', 'EACCES', 'EBUSY'].includes(e.code)) throw e;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+    }
+  }
+};
 ${more}
 const catchUp = ArchiveIndex.prototype.catchUp;
 ArchiveIndex.prototype.catchUp = function (id, cuts, maxMs, ...rest) {
@@ -5955,8 +5966,7 @@ const ASKS = `
 const spansNext = ArchiveIndex.prototype.spansNext;
 let asks = 0;
 ArchiveIndex.prototype.spansNext = function (...a) {
-  fs.writeFileSync(M + '/asks.tmp', String(++asks));
-  fs.renameSync(M + '/asks.tmp', M + '/asks');
+  put('asks', String(++asks));
   return spansNext.apply(this, a);
 };
 `;
@@ -5991,8 +6001,7 @@ const realSet = globalThis.setTimeout, realClear = globalThis.clearTimeout;
 const waiting = new Set();
 let made = 0, short = 0;
 const say = () => {
-  fs.writeFileSync(M + '/timers.tmp', JSON.stringify({ made, short, waiting: waiting.size }));
-  fs.renameSync(M + '/timers.tmp', M + '/timers');
+  put('timers', JSON.stringify({ made, short, waiting: waiting.size }));
 };
 globalThis.setTimeout = (f, ms, ...a) => {
   made++;
@@ -6196,8 +6205,7 @@ ArchiveIndex.prototype.spansStep = function (c, ...a) {
   const r = spansStep.call(this, c, ...a);
   if (r.done && !r.stopped && c.id === ${JSON.stringify(A)}) {
     this.db.prepare('UPDATE threads SET spn = -1 WHERE n = ?').run(c.n);
-    fs.writeFileSync(M + '/passes.tmp', String(++passes));
-    fs.renameSync(M + '/passes.tmp', M + '/passes');
+    put('passes', String(++passes));
     return { ...r, again: true };
   }
   return r;
