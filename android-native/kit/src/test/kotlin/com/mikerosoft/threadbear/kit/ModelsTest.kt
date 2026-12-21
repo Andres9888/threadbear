@@ -170,8 +170,9 @@ class ModelsTest {
         assertTrue(PhoneRunner.takesCarryOn(164, "r", listOf(machine)))
         assertTrue(!PhoneRunner.takesCarryOn(163, "r", listOf(machine)))
         assertTrue(!PhoneRunner.takesCarryOn(164, "r", listOf(box)))
-        // A runner this phone hasn't listed yet isn't known to be a box.
-        assertTrue(PhoneRunner.takesCarryOn(164, "other", listOf(box)))
+        // Runners not loaded yet, or this one not among them: not offered.
+        assertTrue(!PhoneRunner.takesCarryOn(164, "r", emptyList()))
+        assertTrue(!PhoneRunner.takesCarryOn(164, "other", listOf(machine)))
     }
 
     @Test fun threadChangesAreWrittenAsTheBackendTakesThem() {
@@ -213,9 +214,36 @@ class ModelsTest {
     /** A row started in a new thread leaves the next message: off it, and not asked about; the rest as they were. */
     @Test fun aStartedRowComesOffTheCardsPicks() {
         val picks = DoneCardPicks(ticked = setOf(0, 2), explained = setOf(1, 2))
-        assertEquals(DoneCardPicks(setOf(0), setOf(1)), picks.started(2))
-        assertEquals(DoneCardPicks(setOf(0, 2), setOf(2)), picks.started(1))
-        assertEquals(picks, picks.started(5))
+        assertEquals(DoneCardPicks(setOf(0), setOf(1)), picks.starting(2))
+        assertEquals(DoneCardPicks(setOf(0, 2), setOf(2)), picks.starting(1))
+        assertEquals(picks, picks.starting(5))
+    }
+
+    /** A start that failed gives the row back what it had, and leaves what changed since on the others. */
+    @Test fun aFailedStartPutsTheRowBack() {
+        val before = DoneCardPicks(ticked = setOf(0, 2), explained = setOf(2))
+        val during = before.starting(2) // {0}, {}
+        assertEquals(before, during.restored(2, before))
+        // Row 1 ticked and row 0 unticked meanwhile: kept.
+        assertEquals(DoneCardPicks(setOf(1, 2), setOf(2)), DoneCardPicks(setOf(1)).restored(2, before))
+        // A row that had nothing gets nothing.
+        assertEquals(DoneCardPicks(setOf(0)), during.restored(1, before))
+        // Pick one: another row picked since keeps it alone.
+        val one = DoneCardPicks(ticked = setOf(2))
+        assertEquals(DoneCardPicks(setOf(1)), DoneCardPicks(setOf(1)).restored(2, one, pickOne = true))
+        assertEquals(one, DoneCardPicks().restored(2, one, pickOne = true))
+    }
+
+    /** Keyed by card, place and words: a later card's row with the same words starts afresh. */
+    @Test fun carryOnOffersByCardAndRow() {
+        val row = CarryOnRow(card = 7, index = 1, text = "Ship it")
+        val later = CarryOnRow(card = 9, index = 1, text = "Ship it")
+        assertEquals(CarryOnOffer.Start, CarryOnOffer.of(row, emptySet(), emptyMap()))
+        assertEquals(CarryOnOffer.Starting, CarryOnOffer.of(row, setOf(row), emptyMap()))
+        assertEquals(CarryOnOffer.Open("t2"), CarryOnOffer.of(row, emptySet(), mapOf(row to "t2")))
+        assertEquals(CarryOnOffer.Started, CarryOnOffer.of(row, emptySet(), mapOf(row to null)))
+        assertEquals(CarryOnOffer.Start, CarryOnOffer.of(later, setOf(row), mapOf(row to "t2")))
+        assertEquals(CarryOnOffer.Start, CarryOnOffer.of(row.copy(text = "Ship it now"), emptySet(), mapOf(row to "t2")))
     }
 
     @Test fun followUpRowsShowLinkWordsNotMarkdown() {

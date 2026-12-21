@@ -580,11 +580,12 @@ data class PhoneRunner(
 
         /**
          * Whether a done card's row can be started in a new thread from here:
-         * a backend with phone:carryOn (API 164), and the thread's runner not
-         * a box on a virtual runner, which phone:carryOn always refuses.
+         * a backend with phone:carryOn (API 164), and the thread's runner
+         * listed and not a box on a virtual runner, which phone:carryOn
+         * always refuses. Not until the runners have loaded, as the website.
          */
         fun takesCarryOn(apiVersion: Int, runnerId: String, runners: List<PhoneRunner>): Boolean =
-            apiVersion >= BackendApi.CARRY_ON && runners.none { it.runnerId == runnerId && it.box }
+            apiVersion >= BackendApi.CARRY_ON && runners.any { it.runnerId == runnerId && !it.box }
     }
 }
 

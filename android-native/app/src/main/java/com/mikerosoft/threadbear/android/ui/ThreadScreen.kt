@@ -48,6 +48,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -79,6 +80,8 @@ import com.mikerosoft.threadbear.android.ThreadViewModel
 import com.mikerosoft.threadbear.android.knownThread
 import com.mikerosoft.threadbear.kit.ApprovalOption
 import com.mikerosoft.threadbear.kit.BackendApi
+import com.mikerosoft.threadbear.kit.CarryOnOffer
+import com.mikerosoft.threadbear.kit.CarryOnRow
 import com.mikerosoft.threadbear.kit.DoneCardPicks
 import com.mikerosoft.threadbear.kit.PhoneRunner
 import com.mikerosoft.threadbear.kit.CardMentions
@@ -668,6 +671,9 @@ private fun StatusCardBody(vm: ThreadViewModel, thread: PhoneThread, messages: L
     fun explained() = explainedFor.second.takeIf { explainedFor.first == doneCard } ?: emptySet()
     val carrying by vm.carryingOn.collectAsStateWithLifecycle()
     val carried by vm.carried.collectAsStateWithLifecycle()
+    // Read by a start's late failure: it puts picks back only on the card it was started from.
+    val currentCard by rememberUpdatedState(doneCard)
+    LaunchedEffect(lastSeq) { vm.keepCarriedFor(lastSeq) }
     val runners by model.runners.collectAsStateWithLifecycle()
     val push = LocalPushThread.current
     when {
@@ -729,16 +735,27 @@ private fun StatusCardBody(vm: ThreadViewModel, thread: PhoneThread, messages: L
             explain = { i -> explainedFor = doneCard to explained().let { if (i in it) it - i else it + i } },
             carryOn = if (PhoneRunner.takesCarryOn(model.apiVersion, thread.runnerId, runners)) { i ->
                 thread.next?.getOrNull(i)?.let { text ->
-                    vm.carryOn(i, text) {
-                        // Off the next message, so this thread isn't sent the same work.
-                        val after = DoneCardPicks(ticked(), explained()).started(i)
-                        tickedFor = doneCard to after.ticked
-                        explainedFor = doneCard to after.explained
+                    // Off the next message as it goes, so this thread isn't sent the same work;
+                    // back only if the start fails, and only on this card and this row.
+                    val card = doneCard
+                    val pickOne = thread.nextPickOne
+                    val before = DoneCardPicks(ticked(), explained())
+                    val during = before.starting(i)
+                    tickedFor = card to during.ticked
+                    explainedFor = card to during.explained
+                    val putBack = {
+                        if (currentCard == card) {
+                            val back = DoneCardPicks(ticked(), explained()).restored(i, before, pickOne)
+                            tickedFor = card to back.ticked
+                            explainedFor = card to back.explained
+                        }
                     }
+                    if (!vm.carryOn(CarryOnRow(lastSeq, i, text), putBack)) putBack()
                 }
             } else null,
-            carrying = carrying,
-            carriedTo = { i -> thread.next?.getOrNull(i)?.let { carried[i to it] } },
+            carryOnOffer = { i ->
+                thread.next?.getOrNull(i)?.let { CarryOnOffer.of(CarryOnRow(lastSeq, i, it), carrying, carried) } ?: CarryOnOffer.Start
+            },
             openCarried = { id -> if (model.knows(id)) push(id) else model.note("That thread isn't on this phone yet.") },
             send = {
                 val next = thread.next.orEmpty()

@@ -56,6 +56,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.mikerosoft.threadbear.kit.ApprovalOption
 import com.mikerosoft.threadbear.kit.AskAnswer
+import com.mikerosoft.threadbear.kit.CarryOnOffer
 import com.mikerosoft.threadbear.kit.LooseEnds
 import com.mikerosoft.threadbear.kit.PendingApproval
 import com.mikerosoft.threadbear.kit.PhoneAsk
@@ -373,8 +374,8 @@ fun DoneCard(
     nextPick: String? = null, nextSuggested: Int? = null, nextNote: (Int) -> String? = { null },
     looseEnds: List<PhoneLooseEnd> = emptyList(), openThread: (String) -> Unit = {},
     explained: Set<Int> = emptySet(), explain: (Int) -> Unit = {},
-    carryOn: ((Int) -> Unit)? = null, carrying: Set<Int> = emptySet(),
-    carriedTo: (Int) -> String? = { null }, openCarried: (String) -> Unit = {},
+    carryOn: ((Int) -> Unit)? = null, carryOnOffer: (Int) -> CarryOnOffer = { CarryOnOffer.Start },
+    openCarried: (String) -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
     val accent = LocalSignals.current.accent
@@ -457,9 +458,9 @@ fun DoneCard(
                     }
                     Spacer(Modifier.width(4.dp))
                     FollowUpMenu(
-                        on = on, asked = i in explained, starting = i in carrying, enabled = !busy,
+                        on = on, asked = i in explained, offer = carryOn?.let { carryOnOffer(i) }, enabled = !busy,
                         tick = { tick(i) }, explain = { explain(i) }, carryOn = carryOn?.let { { it(i) } },
-                        carriedTo = carriedTo(i), openCarried = openCarried,
+                        openCarried = openCarried,
                     )
                 }
             }
@@ -476,10 +477,11 @@ fun DoneCard(
  */
 @Composable
 private fun FollowUpMenu(
-    on: Boolean, asked: Boolean, starting: Boolean, enabled: Boolean,
+    on: Boolean, asked: Boolean, offer: CarryOnOffer?, enabled: Boolean,
     tick: () -> Unit, explain: () -> Unit, carryOn: (() -> Unit)?,
-    carriedTo: String? = null, openCarried: (String) -> Unit = {},
+    openCarried: (String) -> Unit = {},
 ) {
+    val starting = offer == CarryOnOffer.Starting
     val colors = MaterialTheme.colorScheme
     val accent = LocalSignals.current.accent
     var open by remember { mutableStateOf(false) }
@@ -510,8 +512,13 @@ private fun FollowUpMenu(
         ) {
             FollowUpItem("Add to my next message", Line.CornerDownRight, checked = on) { open = false; tick() }
             // Started from here already: open that thread rather than start another.
-            if (carriedTo != null) FollowUpItem("Open the new thread", Line.ArrowUpRight) { open = false; openCarried(carriedTo) }
-            else if (carryOn != null) FollowUpItem("Start it in a new thread", Line.MessagePlus) { open = false; carryOn() }
+            when (offer) {
+                null -> Unit
+                is CarryOnOffer.Open -> FollowUpItem("Open the new thread", Line.ArrowUpRight) { open = false; openCarried(offer.threadId) }
+                CarryOnOffer.Start -> FollowUpItem("Start it in a new thread", Line.MessagePlus) { open = false; carryOn?.invoke() }
+                // Started, its thread not named (or the Mac hasn't said yet): not offered again.
+                CarryOnOffer.Started, CarryOnOffer.Starting -> FollowUpItem("Start it in a new thread", Line.MessagePlus, enabled = false) {}
+            }
             HorizontalDivider(Modifier.padding(vertical = 4.dp), color = colors.outlineVariant)
             FollowUpItem("Ask what this means", Line.HelpCircle, checked = asked) { open = false; explain() }
         }
@@ -519,8 +526,9 @@ private fun FollowUpMenu(
 }
 
 @Composable
-private fun FollowUpItem(text: String, icon: ImageVector, checked: Boolean = false, onClick: () -> Unit) {
+private fun FollowUpItem(text: String, icon: ImageVector, checked: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
     DropdownMenuItem(
+        enabled = enabled,
         text = { Text(text) },
         leadingIcon = { Icon(icon, null, Modifier.size(18.dp)) },
         trailingIcon = if (checked) ({ Icon(Line.Check, "On", Modifier.size(18.dp), tint = LocalSignals.current.accent) }) else null,

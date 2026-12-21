@@ -3,11 +3,49 @@ package com.mikerosoft.threadbear.kit
 /** What's picked on a done card: the rows ticked, and the rows asked what they mean. */
 data class DoneCardPicks(val ticked: Set<Int> = emptySet(), val explained: Set<Int> = emptySet()) {
     /**
-     * Row [index] started in a new thread of its own: neither ticked nor
-     * asked about any more, so the next Send doesn't hand the same work to
-     * this thread too. The other rows stay as they were.
+     * Row [index] is being started in a new thread of its own: off the next
+     * message at once (neither ticked nor asked about), so a Send meanwhile
+     * doesn't hand the same work to this thread too. The rest as they were.
      */
-    fun started(index: Int) = DoneCardPicks(ticked - index, explained - index)
+    fun starting(index: Int) = DoneCardPicks(ticked - index, explained - index)
+
+    /**
+     * That start failed: row [index] gets back what it had [before] it, the
+     * rest stay as they are now. On a pick-one card its tick comes back only
+     * if no other row has been picked since.
+     */
+    fun restored(index: Int, before: DoneCardPicks, pickOne: Boolean = false) = DoneCardPicks(
+        ticked = if (index in before.ticked && !(pickOne && ticked.isNotEmpty())) ticked + index else ticked,
+        explained = if (index in before.explained) explained + index else explained,
+    )
+}
+
+/**
+ * A done card's row as Start it in a new thread knows it: the card (its
+ * last non-note seq, Turns.doneCardSeq), the row's place and its words, so
+ * a later card's row, even with the same words, is another row.
+ */
+data class CarryOnRow(val card: Int?, val index: Int, val text: String)
+
+/** What a done card row's menu offers for Start it in a new thread. */
+sealed interface CarryOnOffer {
+    /** Not started from here: Start it in a new thread. */
+    data object Start : CarryOnOffer
+    /** On its way: a spinner, no taps. */
+    data object Starting : CarryOnOffer
+    /** Started, and the runner named the thread: Open the new thread. */
+    data class Open(val threadId: String) : CarryOnOffer
+    /** Started (or the Mac has it but hasn't said), thread not known: shown, but not offered again. */
+    data object Started : CarryOnOffer
+
+    companion object {
+        /** [carrying]: the rows on their way; [carried]: the rows started, with the thread each made if named. */
+        fun of(row: CarryOnRow, carrying: Set<CarryOnRow>, carried: Map<CarryOnRow, String?>): CarryOnOffer = when {
+            row in carrying -> Starting
+            row in carried -> carried[row]?.let(::Open) ?: Started
+            else -> Start
+        }
+    }
 }
 
 /** An ask answered, as phone:send takes it. */
