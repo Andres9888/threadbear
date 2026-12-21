@@ -14,6 +14,7 @@ use crate::sidebar::{MenuAction, MenuRow};
 use crate::style::{self, px};
 use crate::task_workspace::Filter;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
+use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::{h_flex, ActiveTheme as _, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -213,6 +214,10 @@ pub(crate) struct Pending {
     /// The menu (by `menu`'s count) drawn under the dashed chip rather
     /// than where it was asked for.
     follow: Option<u64>,
+    /// The last menu opened from the line (a chip's, the joiner's, a ＋'s):
+    /// its rows point at entries by where they were, so it's closed when
+    /// another list replaces this one.
+    line_menu: Option<WeakEntity<PopupMenu>>,
 }
 
 impl Pending {
@@ -233,9 +238,11 @@ impl Pending {
     fn clear(&mut self) {
         let menu = self.menu;
         let anchor = self.anchor.clone();
+        let line_menu = self.line_menu.take();
         *self = Self {
             menu,
             anchor,
+            line_menu,
             ..Self::default()
         };
     }
@@ -415,6 +422,7 @@ impl Threadbear {
         // pending points at groups by where they were.
         self.tasks.page.undo = None;
         self.drop_pending();
+        self.close_line_menu();
         self.save_settings_soon(cx);
         self.settle_task_filter();
         cx.notify();
@@ -1002,6 +1010,29 @@ impl Threadbear {
         self.tasks.page.pending.clear();
     }
 
+    /// A menu from the view's line, kept track of (`Pending::line_menu`).
+    fn open_line_menu(
+        &mut self,
+        rows: Vec<MenuRow>,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_menu(None, rows, position, false, window, cx);
+        self.tasks.page.pending.line_menu = self.find_open_menu_view().map(|m| m.downgrade());
+    }
+
+    /// The line's menu, if it's still the one open, closed.
+    fn close_line_menu(&mut self) {
+        let line = self.tasks.page.pending.line_menu.take();
+        let open = self.find_open_menu_view();
+        if let (Some(line), Some(open)) = (line.and_then(|m| m.upgrade()), open) {
+            if line == open {
+                self.sidebar.menu = None;
+            }
+        }
+    }
+
     /// A menu for something pending: when it closes with nothing done in
     /// it, that goes (`Pending::close_unfinished`).
     fn open_pending_menu(
@@ -1011,7 +1042,7 @@ impl Threadbear {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_menu(None, rows, position, false, window, cx);
+        self.open_line_menu(rows, position, window, cx);
         self.keep_pending();
         let token = self.tasks.page.pending.menu;
         let Some(menu) = self.find_open_menu_view() else {
@@ -1147,7 +1178,7 @@ impl Threadbear {
         if pending {
             self.open_pending_menu(menu, position, window, cx);
         } else {
-            self.open_menu(None, menu, position, false, window, cx);
+            self.open_line_menu(menu, position, window, cx);
         }
     }
 
@@ -1162,7 +1193,7 @@ impl Threadbear {
             return;
         };
         if matches!(chip, ChipRef::Saved(_)) && self.find_pending_op(chip).is_none() {
-            self.open_menu(None, menu, position, false, window, cx);
+            self.open_line_menu(menu, position, window, cx);
         } else {
             self.open_pending_menu(menu, position, window, cx);
         }
@@ -1472,10 +1503,10 @@ impl Threadbear {
                             group.remove(i);
                         }
                     }
-                    pending.op = None;
-                    if pending.group.as_ref().is_some_and(Vec::is_empty) && pending.chip.is_none() {
-                        pending.group = None;
-                    }
+                    // Its press kept what's pending while the open menu
+                    // went: the dashed chip that menu was for goes now, and
+                    // the new group with it if that leaves nothing in it.
+                    pending.close_unfinished();
                 }
             }
         }
@@ -2102,6 +2133,20 @@ impl Threadbear {
 
     /// The word between two entries: the line's first a menu ("and ▾") that
     /// switches how the whole line joins, the rest plain and dim.
+    /// The line's saved entries that show: not unknown clauses, nor groups
+    /// of only those.
+    fn count_saved_entries(filter: &ViewFilter) -> usize {
+        filter
+            .entries
+            .iter()
+            .filter(|e| match e {
+                Clause::Known(_) => true,
+                Clause::Group(g) => g.clauses.iter().any(|c| matches!(c, Clause::Known(_))),
+                Clause::Unknown(_) => false,
+            })
+            .count()
+    }
+
     fn render_joiner(&self, filter: &ViewFilter, n: usize, cx: &mut Context<Self>) -> AnyElement {
         let join = filter.join;
         let word = join.word();
@@ -2112,6 +2157,17 @@ impl Threadbear {
             .py(px(2.))
             .rounded(px(4.))
             .text_size(px(style::size::DETAIL));
+        // With one saved entry the line joins nothing yet (a pending chip or
+        // group isn't saved), and a lone entry is always "and" once saved.
+        if n == 1 && Self::count_saved_entries(filter) < 2 {
+            return crate::highlights::tipped_as(
+                base.text_color(style::faint_text(cx)),
+                "With two conditions saved you can switch this to or",
+                Role::GenericContainer,
+            )
+            .child(word)
+            .into_any_element();
+        }
         if n > 1 {
             return crate::highlights::tipped_as(
                 base.text_color(style::faint_text(cx)),
@@ -2142,12 +2198,12 @@ impl Threadbear {
                 .hover(move |s| s.bg(hover))
                 .child(Self::menu_words(word, cx)),
             match join {
-                Join::And => "Every condition must hold: choose and or or",
-                Join::Or => "Any one condition is enough: choose and or or",
+                Join::And => "Every condition must hold. Click to switch to or",
+                Join::Or => "Any one condition is enough. Click to switch to and",
             },
         )
         .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-            this.open_menu(None, rows.clone(), ev.position(), false, window, cx);
+            this.open_line_menu(rows.clone(), ev.position(), window, cx);
         }))
         .into_any_element()
     }
@@ -2219,7 +2275,7 @@ impl Threadbear {
             if pending {
                 this.open_pending_menu(menu, ev.position(), window, cx);
             } else {
-                this.open_menu(None, menu, ev.position(), false, window, cx);
+                this.open_line_menu(menu, ev.position(), window, cx);
             }
         }))
         .into_any_element()

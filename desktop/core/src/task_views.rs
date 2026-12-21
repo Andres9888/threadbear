@@ -902,14 +902,15 @@ impl ViewFilter {
     /// As it's kept after every change and read: a line of under two
     /// entries is "and" (it matches the same, and is written so), and a
     /// lone group that then joins the same way as the line is spread into
-    /// it. A group holding a group is left as it is.
+    /// it. A group holding a group, or keys of its own a newer version
+    /// wrote, is left as it is: it matches the same either way.
     fn tidy(&mut self) {
         if self.entries.len() >= 2 {
             return;
         }
         self.join = Join::And;
         if let [Clause::Group(g)] = self.entries.as_slice() {
-            if g.join == self.join && !g.holds_a_group() {
+            if g.join == self.join && !g.holds_a_group() && g.extra.is_empty() {
                 let Some(Clause::Group(g)) = self.entries.pop() else {
                     return;
                 };
@@ -1379,8 +1380,22 @@ impl TaskView {
                         }
                         // An unknown clause is ignored in a group as on
                         // its own, whichever way either joins: back on its
-                        // own it matches the same.
-                        None => kept_in_groups.extend(unknown),
+                        // own it matches the same. A group inside it stays
+                        // inside one, where it's ignored: on the line it
+                        // would start matching.
+                        None => {
+                            let (nested, unknown): (Vec<Clause>, Vec<Clause>) = unknown
+                                .into_iter()
+                                .partition(|c| matches!(c, Clause::Group(_)));
+                            if !nested.is_empty() {
+                                kept_in_groups.push(Clause::Group(Group {
+                                    join: g.join,
+                                    clauses: nested,
+                                    extra: g.extra.clone(),
+                                }));
+                            }
+                            kept_in_groups.extend(unknown);
+                        }
                     }
                 }
                 Clause::Known(_) => {}
@@ -3454,6 +3469,51 @@ mod tests {
             json!({ "any": [clause("tag", "is", &["weekday"]), clause("priority", "is", &["urgent"])] }),
         );
         assert_eq!(two.find_only_value(Field::Tag), None);
+    }
+
+    #[test]
+    fn a_lone_group_with_keys_of_its_own_isnt_spread() {
+        let text = json!({ "all": [{ "all": [clause("tag", "is", &["a"]), clause("tag", "is", &["b"])], "futureKey": 1 }] });
+        let f = filter(text.clone());
+        assert_eq!(serde_json::to_value(&f).unwrap(), text);
+    }
+
+    #[test]
+    fn a_change_in_words_keeps_a_nested_group_inside_a_group() {
+        let mut v: TaskView = serde_json::from_value(json!({
+            "id": "v_test03", "name": "Nested",
+            "filter": { "all": [
+                clause("tag", "is", &["a"]),
+                { "any": [
+                    clause("priority", "is", &["urgent"]),
+                    { "all": [clause("due", "is", &["today"]), clause("kind", "is", &["bug"])] },
+                    clause("mood", "is", &["calm"]),
+                ], "x": 1 },
+            ] }
+        }))
+        .unwrap();
+        // The model drops the group: what it held that wasn't sent comes
+        // back, the nested group still inside a group so it's still ignored.
+        let read: ParsedDraft = serde_json::from_value(json!({ "name": "", "filter": { "all": [
+            clause("tag", "is", &["b"]),
+            clause("priority", "is", &["high"]),
+        ] } }))
+        .unwrap();
+        v.take_change(read);
+        assert_eq!(
+            serde_json::to_value(&v.filter).unwrap(),
+            json!({ "all": [
+                clause("tag", "is", &["b"]),
+                clause("priority", "is", &["high"]),
+                { "any": [{ "all": [clause("due", "is", &["today"]), clause("kind", "is", &["bug"])] }], "x": 1 },
+                clause("mood", "is", &["calm"]),
+            ] })
+        );
+        assert_eq!(
+            v.filter.conditions().count(),
+            2,
+            "the nested group isn't read"
+        );
     }
 
     #[test]

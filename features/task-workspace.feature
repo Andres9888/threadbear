@@ -322,7 +322,7 @@ Feature: Tasks across projects
     And I choose "Priority" in the menu
     And I choose "Low" in the menu
     Then the thread has 1 task control named "A group joins the other way to the line: a task shows when any of these holds"
-    And the thread has 1 task control named "Every condition must hold: choose and or or"
+    And the thread has 1 task control named "Every condition must hold. Click to switch to or"
     And the thread has 0 task controls named "Open task Relay keys"
     And the thread has 1 task control named "Open task Compare SQLite and plain files"
 
@@ -389,18 +389,18 @@ Feature: Tasks across projects
     When I click "Tasks" in the activity bar
     And I press the control "Show Backlog in Tasks"
     Then the thread has 0 task controls named "Open task Relay keys"
-    When I press the control "Every condition must hold: choose and or or"
+    When I press the control "Every condition must hold. Click to switch to or"
     And I choose "And" in the menu
     Then the thread has 0 task controls named "Put the views back as they were before that change"
-    When I press the control "Every condition must hold: choose and or or"
+    When I press the control "Every condition must hold. Click to switch to or"
     Then the menu lists "[x] And | Or"
     When I choose "Or" in the menu
-    Then the thread has 1 task control named "Any one condition is enough: choose and or or"
+    Then the thread has 1 task control named "Any one condition is enough. Click to switch to and"
     And the thread has 1 task control named "Open task Relay keys"
     And the thread has 1 task control named "Open task Compare SQLite and plain files"
     When I press the control "Put the views back as they were before that change"
     Then the thread has 0 task controls named "Open task Relay keys"
-    And the thread has 1 task control named "Every condition must hold: choose and or or"
+    And the thread has 1 task control named "Every condition must hold. Click to switch to or"
 
   # ＋'s Group is a box joined the other way to the line, with a ＋ of its
   # own: only saved once it holds two conditions.
@@ -426,6 +426,37 @@ Feature: Tasks across projects
     When I press the control "Remove Priority is Low"
     Then the thread has 0 task controls named "A group joins the other way to the line: a task shows when any of these holds"
     And the thread has 0 task controls named "Open task Compare SQLite and plain files"
+
+  # The word between conditions is a menu once two are saved: a pending
+  # chip or group doesn't count.
+  @projects.tasks @task-workspace
+  Scenario: With one condition saved the word beside a new one isn't a menu yet
+    When I click "Tasks" in the activity bar
+    And I press the control "Show Backlog in Tasks"
+    And I press the control "Remove Status is To do"
+    And I press the control "Add a condition"
+    And I choose "Priority" in the menu
+    Then the thread has 1 task control named "With two conditions saved you can switch this to or"
+    And the thread has 0 task controls named "Every condition must hold. Click to switch to or"
+    When I close the menu
+    Then the thread has 0 task controls named "With two conditions saved you can switch this to or"
+
+  @projects.tasks @task-workspace
+  Scenario: Removing the only chip of a new group takes the group and its unfinished chip
+    When I click "Tasks" in the activity bar
+    And I press the control "Show Backlog in Tasks"
+    And I press the control "Add a condition"
+    And I choose "Group" in the menu
+    And I choose "Priority" in the menu
+    And I choose "Medium" in the menu
+    And I close the menu
+    And I press the control "Add a condition to this group"
+    And I choose "Due date" in the menu
+    Then the thread has 1 task control named "Drop this due date condition"
+    When I press the control "Remove Priority is Medium"
+    Then the thread has 0 task controls named "Drop this due date condition"
+    And the thread has 0 task controls named "Add a condition to this group"
+    And the thread has 0 task controls named "Put the views back as they were before that change"
 
   # A chip's Or… (And… on an or line) starts each field with its empty ops.
   @projects.tasks @task-workspace
