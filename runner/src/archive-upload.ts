@@ -338,7 +338,11 @@ export class ArchiveUploader {
         await this.pass();
       } while (this.again && !this.closed);
     } catch (e) {
-      this.failed(e);
+      // Switched off or closed under the look (a handover or shutdown stops
+      // the index, so its calls are refused): not a failure, and no backoff.
+      // What an answer cut off may have changed is read again, as after one.
+      if (this.closed || !this.deps.on()) this.marks = undefined;
+      else this.failed(e);
     } finally {
       this.busy = false;
     }

@@ -22,7 +22,7 @@ import { partsReader, SegmentReader } from '../../src/archive-segment.ts';
 import { ArchiveUploader, formatArchiveUpload, type AddText, type AddTextAnswer, type ArchiveTextBackend, type BuiltChunk, type DropAnswer, type TextMark, type TextSource, type TextThreadAnswer } from '../../src/archive-upload.ts';
 import { KnownValues } from '../../src/secret-values.ts';
 import { redactSecrets, SCRUB_RULES_VERSION } from '../../src/redaction.ts';
-import { nullLogger } from '../../src/log.ts';
+import { nullLogger, type Logger } from '../../src/log.ts';
 import { failWords } from '../../src/archive-fail-words.ts';
 
 const T0 = Date.parse('2026-12-01T00:00:00Z');
@@ -440,14 +440,14 @@ function source(index: ArchiveIndex, excluded?: () => string[]): TextSource {
 }
 
 type Limits = { chunkChars?: number; maxFile?: number; maxEvent?: number };
-function uploader(o: { index: ArchiveIndex; backend: () => ArchiveTextBackend | 'tooOld' | undefined; on?: () => boolean; clock?: { t: number }; excluded?: () => string[]; limits?: Limits; isPrivate?: (id: string) => boolean; mine?: () => Set<string>; source?: TextSource }) {
+function uploader(o: { index: ArchiveIndex; backend: () => ArchiveTextBackend | 'tooOld' | undefined; on?: () => boolean; clock?: { t: number }; excluded?: () => string[]; limits?: Limits; isPrivate?: (id: string) => boolean; mine?: () => Set<string>; source?: TextSource; log?: Logger }) {
   const clock = o.clock ?? { t: T0 };
   return new ArchiveUploader({
     on: o.on ?? (() => true),
     backend: o.backend,
     source: o.source ?? source(o.index, o.excluded),
     sha256: (b) => crypto.createHash('sha256').update(b).digest('hex'),
-    log: nullLogger,
+    log: o.log ?? nullLogger,
     now: () => clock.t,
     ...(o.limits ? { limits: o.limits } : {}),
     ...(o.isPrivate ? { isPrivate: o.isPrivate } : {}),
@@ -512,6 +512,44 @@ test('a failed upload leaves the mark, and after a sleep goes again with a fresh
   clock.t += 20 * 60_000;
   await u.run();
   assert.equal(be.stored.get(A)!.throughSeq, 3);
+});
+
+test("a look cut off by the index stopping (a handover, the runner closing) isn't a failure: no warning, no backoff; a real one still warns", async () => {
+  const { index, threadsDir } = setup();
+  const t = new Thread(threadsDir, A);
+  t.add(user('one'), user('two'));
+  index.catchUp(A);
+  const be = new FakeBackend();
+  const warns: string[] = [];
+  const log = { ...nullLogger, warn: (m: string) => void warns.push(m) };
+  let on = true;
+  let stopWith: (() => void) | undefined;
+  const inner = source(index);
+  // The index stopped mid-look, as stopWriting and close do: switched off, then its calls refused.
+  const src: TextSource = {
+    ...inner,
+    state: async () => {
+      if (!stopWith) return inner.state();
+      stopWith();
+      throw new Error('not running');
+    },
+  };
+  const u = uploader({ index, backend: () => be.api, on: () => on, source: src, log });
+  stopWith = () => void (on = false);
+  await u.run();
+  assert.deepEqual(warns, [], 'a handover says nothing');
+  assert.notEqual(u.status().state, 'error');
+  stopWith = () => u.close();
+  await u.run();
+  assert.deepEqual(warns, [], 'nor does closing');
+  // A real failure, with the index running, still warns and backs off.
+  on = true;
+  stopWith = undefined;
+  const v = uploader({ index, backend: () => be.api, source: src, log });
+  be.fail = 'network';
+  await v.run();
+  assert.deepEqual(warns, ['archive upload failed']);
+  assert.equal(v.status().state, 'error');
 });
 
 test('a restart goes on from the mark in Convex, not from the start', async () => {
