@@ -902,6 +902,21 @@ function givesAnInstruction(action: string): boolean {
 // to archive, so the note shows the project's state and those earlier items,
 // and leaves it to the agent which still matter: Mike didn't want old
 // questions carried forward by rule, as some no longer apply.
+// What end_turn says, once a turn, to a Done card while a pull request the
+// thread opened or pushed to is still open (loose-ends.ts, openPrsOf). On
+// 21 Dec 2026 a thread said Done with its draft PR unmerged and the merge
+// still Mike's to approve, though the description already said a merge
+// that's his is an ask.
+export const OPEN_PR_NUDGE = 'Not ended: this card says Done, but a pull request this thread opened or pushed to is still open';
+export function openPrNudge(prs: { url: string; title: string; draft: boolean }[]): string {
+  const which = prs.slice(0, 3).map((p) => `${p.title ? `"${cutSafely(p.title, 80)}" ` : ''}${p.url}${p.draft ? ' (a draft)' : ''}`).join(', ');
+  const more = prs.length > 3 ? ` and ${prs.length - 3} more` : '';
+  return `${OPEN_PR_NUDGE}: ${which}${more}. Done is the whole job, and it isn't done while that PR is unmerged. If merging it (or reviewing it) is the user's call, end with needs "you" and an ask to approve the merge, linking the PR. If it's yours to finish (checks to pass, then merge), merge it now, or wait on it with waitForRuns or snooze, or book a check with schedule_message. If the PR isn't this thread's job, or is left open on purpose, call end_turn again as you were: this note comes once a turn.`;
+}
+export function openPrNudged(events: PersistedEvent[]): boolean {
+  return nudgedSince(events, OPEN_PR_NUDGE);
+}
+
 export const PROJECT_STEP_NUDGE = "Not ended: this card says Done, and this thread is part of a project that isn't finished.";
 const PROJECT_STEP_EARLIER_HEAD = ' Earlier in this thread you asked or suggested these, and no answer to them came back: ';
 const PROJECT_STEP_EARLIER_TAIL = '. Keep any that still matter, as an ask or in next, and leave out ones that were settled another way or no longer apply.';

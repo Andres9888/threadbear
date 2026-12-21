@@ -222,6 +222,23 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   saying "Next is Peter's review of the live site" and three follow-ups
   never answered, and Mike nearly archived it. He didn't want old questions
   carried onto cards by rule, as some no longer apply.
+- **Done with a PR still open.** A Done card (`needs: "nothing"`, or needs
+  left out with no asks) is refused once a turn, with an error result that
+  starts `Not ended: this card says Done, but a pull request this thread
+  opened or pushed to is still open` (`openPrNudge`), while a PR the thread
+  made with `gh pr create` (its Highlights, even once pinned) or one open on
+  a branch it pushed commits to (not main or master) is open or a draft on
+  GitHub (`openPrsOf`, `runner/src/loose-ends.ts`). It names up to three by
+  title and URL, and says to ask the user to approve the merge, merge it,
+  or wait on it (waitForRuns, snooze, schedule_message). A card that
+  archives, snoozes or waits, one with work of its own still running or a
+  check-in booked, and a sub-agent's call are left alone, as for a project
+  still going above. The states come from one fresh `gh api graphql` call
+  (never the 30-second cache, so a PR just merged isn't open), plus one
+  `gh api` pulls lookup per pushed branch, up to three; a failure or no
+  answer in 8 seconds leaves it out. Called again, it's taken as it is.
+  Since 21 Dec 2026: a thread said Done with its draft PR unmerged and the
+  merge still Mike's to approve.
 - **Bullet replies off.** `Settings.bulletReplies: false` (runner.json
   only since 2 Nov; Mike, 30 Oct 2026: he liked the folded working but not always
   the bullets in place of the agent's message). `end_turn`'s description

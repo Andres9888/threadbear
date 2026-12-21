@@ -405,8 +405,12 @@ function prStatusOf(v: GhGraphPr | null | undefined): PrStatus {
   };
 }
 
-/** Each PR's status by its URL as asked. A PR GitHub doesn't give is left out. */
-export async function prStatus(urls: string[], gh: Gh = realGh, now = Date.now()): Promise<Record<string, PrStatus>> {
+/**
+ * Each PR's status by its URL as asked. A PR GitHub doesn't give is left out.
+ * `fresh` asks GitHub even for one read lately: end_turn's open-PR check
+ * mustn't see a PR the agent has just merged as open (loose-ends.ts, openPrsOf).
+ */
+export async function prStatus(urls: string[], gh: Gh = realGh, now = Date.now(), fresh = false): Promise<Record<string, PrStatus>> {
   const out: Record<string, PrStatus> = {};
   const ask: { url: string; ref: PrRef; key: string }[] = [];
   const seen = new Set<string>();
@@ -415,7 +419,7 @@ export async function prStatus(urls: string[], gh: Gh = realGh, now = Date.now()
     if (!ref) continue;
     const key = `${repoArg(ref).toLowerCase()}#${ref.number}`;
     const hit = statusCache.get(key);
-    if (hit && now - hit.at < STATUS_TTL_MS) out[url] = hit.status;
+    if (hit && !fresh && now - hit.at < STATUS_TTL_MS) out[url] = hit.status;
     else if (!seen.has(key) && ask.length < STATUS_MAX) {
       seen.add(key);
       ask.push({ url, ref, key });

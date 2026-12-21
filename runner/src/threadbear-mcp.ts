@@ -33,7 +33,8 @@ import { MEMORY_TYPES, threadTaint, type MemoryThread, type MemoryToolControl } 
 export { parseWhen };
 import { RUNNER_VERSION, expandHome } from './config.ts';
 import { COUNCIL_ASK_FACTS, COUNCIL_STARTING, userAskedForCouncil } from './council.ts';
-import { archiveFromTool, askWhenFromTool, awayNudge, awayNudged, jobsNudge, jobsNudged, runsFromTool, waitForFromTool, heldNudge, heldNudged, droppedOpenLines, OPEN_GONE, ALREADY_ENDED, ARCHIVE_ADDED, MAX_UNTIL, MAX_WAIT_FOR, SNOOZE_ADDED, snoozeFromTool, endTurnDescription, endTurnForm, endTurnMisfit, endTurnTaken, strayAskFields, strayAskProblem, openCardsNote, ANSWER_DESCRIPTION_REQUIRED, NEXT_WHY_REQUIRED, END_TURN_TOOL, BULLETS_ONLY, ENDED, takenEndTurn, MAX_BYLINE, NARRATION_ONLY, NO_REPLY, needsFromTool, oneReplyAccepted, APPROVAL_CHOICES_REQUIRED, isMissingApprovalChoices, handsOverAStep, oneReplyAlreadyWritten, summaryFromTool, triedFirstNudged, tryFirstNudge, projectStepNudge, projectStepNudged,  unansweredItems, deadEndNudge, deadEndNudged, hasDeadEnd, handoffNudge, handoffNudged, settledElsewhereNudge, settledElsewhereNudged, settledHereNudge, settledHereNudged, KEEPS_ANSWER, threadsMikeLinked, scheduleHereNudge, scheduleHereNudged, plainCardNudge, plainCardNudged, wantsPlainCard, defersPicture, picksFromSeveral, turnReply, unreadMessageRefusal, type TurnReply, type UnreadRefusal } from './needs.ts';
+import type { OpenPr } from './loose-ends.ts';
+import { archiveFromTool, askWhenFromTool, awayNudge, awayNudged, jobsNudge, jobsNudged, runsFromTool, waitForFromTool, heldNudge, heldNudged, droppedOpenLines, OPEN_GONE, ALREADY_ENDED, ARCHIVE_ADDED, MAX_UNTIL, MAX_WAIT_FOR, SNOOZE_ADDED, snoozeFromTool, endTurnDescription, endTurnForm, endTurnMisfit, endTurnTaken, strayAskFields, strayAskProblem, openCardsNote, ANSWER_DESCRIPTION_REQUIRED, NEXT_WHY_REQUIRED, END_TURN_TOOL, BULLETS_ONLY, ENDED, takenEndTurn, MAX_BYLINE, NARRATION_ONLY, NO_REPLY, needsFromTool, oneReplyAccepted, APPROVAL_CHOICES_REQUIRED, isMissingApprovalChoices, handsOverAStep, oneReplyAlreadyWritten, summaryFromTool, triedFirstNudged, tryFirstNudge, projectStepNudge, projectStepNudged, openPrNudge, openPrNudged, unansweredItems, deadEndNudge, deadEndNudged, hasDeadEnd, handoffNudge, handoffNudged, settledElsewhereNudge, settledElsewhereNudged, settledHereNudge, settledHereNudged, KEEPS_ANSWER, threadsMikeLinked, scheduleHereNudge, scheduleHereNudged, plainCardNudge, plainCardNudged, wantsPlainCard, defersPicture, picksFromSeveral, turnReply, unreadMessageRefusal, type TurnReply, type UnreadRefusal } from './needs.ts';
 
 // end_turn's needs, both forms: "done" meant this turn's step until 11 Nov
 // 2026, when thread 0222c475 said nothing with three draft PRs unmerged in
@@ -104,6 +105,8 @@ export type ThreadControl = {
   shellJobs?: (threadId: string) => string[];
   // Asks its last turn held back for a job, still unseen (Runner.heldAsks).
   heldAsks?: (threadId: string) => string[];
+  // PRs it opened or pushed to that are still open (Runner.openPrs).
+  openPrs?: (threadId: string) => Promise<OpenPr[]>;
   // What end_turn owes a review by another lab (runner/lab-review.ts).
   reviewOwes?: (threadId: string) => ReturnType<Runner['reviewOwes']>;
   requestSecret?: (threadId: string, req: SecretRequest) => Promise<SecretAnswer>;
@@ -254,6 +257,9 @@ const LAND_POLL_MS = 50;
 const ID_LIST_TRIES = 3;
 const ID_LIST_RETRY_MS = 1000;
 const ID_LIST_TIMEOUT_MS = 2000;
+// gh asked about a thread's open PRs (Runner.openPrs): one GraphQL call,
+// and one REST call a pushed branch, side by side.
+const OPEN_PRS_TIMEOUT_MS = 8000;
 // Other Macs' threads come from the backend, which can take longer.
 const ID_REMOTE_TIMEOUT_MS = 5000;
 
@@ -527,6 +533,21 @@ export function buildThreadbearTools(
       markNoted('plainCard', events);
       throw new Error(plainCardNudge('next'));
     }
+  };
+  // A Done card while a PR it opened or pushed to is still open (needs.ts,
+  // OPEN_PR_NUDGE). Left alone as projectStepNote leaves it: a card that
+  // archives, sleeps or waits, work of its own still going, a check-in
+  // booked, a sub-agent's call. gh that fails or is slow leaves it out.
+  const openPrNote = async (input: { archive?: unknown; snooze?: unknown; waitFor?: unknown; waitForRuns?: unknown }, needs: string, events: PersistedEvent[]): Promise<string | undefined> => {
+    if (needs !== 'nothing' || !control.openPrs) return undefined;
+    if (input.archive === true || snoozeFromTool({ ...input, needs: 'nothing' }) || (Array.isArray(input.waitFor) && input.waitFor.length) || (input.waitForRuns !== undefined && input.waitForRuns !== false) || alreadyNoted('openPr', events, openPrNudged(events))) return undefined;
+    if (appRestarts?.isWatching(selfId) || control.hasStagedWatch?.(selfId) || control.ownWorkRunning?.(selfId)) return undefined;
+    if (await bookedToSelf()) return undefined;
+    if (!codex && !(await replied()).landed) return undefined;
+    const open = await inTime(control.openPrs(selfId), OPEN_PRS_TIMEOUT_MS, "couldn't read the PRs").catch(() => [] as OpenPr[]);
+    if (!open.length) return undefined;
+    markNoted('openPr', events);
+    return openPrNudge(open);
   };
   const projectStepNote = async (input: { archive?: unknown; snooze?: unknown; waitFor?: unknown; waitForRuns?: unknown }, needs: string, next: string[] | undefined, events: PersistedEvent[]): Promise<string | undefined> => {
     if (opts.projectStepNote === false || needs !== 'nothing' || !projects) return undefined;
@@ -2051,6 +2072,8 @@ export function buildThreadbearTools(
         const elsewhere = await otherThreadsNote(input, events, needs);
         if (elsewhere) throw new Error(elsewhere);
         await checkJobs(input, needs, events);
+        const prNote = await openPrNote(input, needs, events);
+        if (prNote) throw new Error(prNote);
         const projectNote = await projectStepNote(input, needs, parsed?.next, events);
         if (projectNote) throw new Error(projectNote);
         checkPlainCard(needs, asks, parsed?.next, events);
@@ -2204,6 +2227,8 @@ export function buildThreadbearTools(
         const elsewhere = await otherThreadsNote(args, events, needs);
         if (elsewhere) throw new Error(elsewhere);
         await checkJobs(args, needs, events);
+        const prNote = await openPrNote(args, needs, events);
+        if (prNote) throw new Error(prNote);
         const projectNote = await projectStepNote(args, needs, parsed?.next, events);
         if (projectNote) throw new Error(projectNote);
         checkPlainCard(needs, asks ?? [], parsed?.next, events);
