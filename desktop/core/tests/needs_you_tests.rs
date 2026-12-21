@@ -633,6 +633,41 @@ fn testAStartedThreadsNoteLinksTheNoteAndItsRow() {
     );
 }
 
+/// A note names the row its words are, even when an earlier row starts
+/// with them; words the runner cut short name a row only when just one
+/// row starts with them.
+#[test]
+fn testAStartedThreadsNotePrefersTheExactRowAndSkipsAnAmbiguousCut() {
+    let note = |seq: i64, words: &str, id: &str| {
+        event_no_turn(
+            seq,
+            "system.note",
+            json!({"text": format!("Started a new thread from a follow-up: \"{words}\"."),
+                "startedThreadId": id}),
+        )
+    };
+    let mut model = from_events(vec![needs_nothing(
+        1,
+        "t1",
+        json!([
+            "Run the tests on CI and locally",
+            "Run the tests",
+            "Run the tests locally"
+        ]),
+    )]);
+    model.apply(vec![
+        note(2, "Run the tests", "th_exact"),
+        note(3, "Run the tests...", "th_either"),
+    ]);
+    let Some(RowContent::Asks(card)) = model.open_card().map(|r| &r.content) else {
+        panic!("the done card is still open")
+    };
+    assert_eq!(
+        card.started_next,
+        [(1, "th_exact".to_owned())].into_iter().collect()
+    );
+}
+
 /// The open card is what the composer draws at its top, with its picks;
 /// Mike's reply takes it out of the composer as well.
 #[test]

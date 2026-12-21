@@ -769,7 +769,7 @@ impl TranscriptModel {
 
     /// A follow-up on the open done card was started in a new thread
     /// (`threads.carryOn`'s note): its row links to that thread, after a
-    /// restart too. The first row the note names that hasn't one yet.
+    /// restart too.
     fn note_started_follow_up(&mut self, note: &str, thread_id: &str) {
         let Some(card_id) = self.open_asks_row.clone() else {
             return;
@@ -778,11 +778,8 @@ impl TranscriptModel {
             let RowContent::Asks(card) = content else {
                 return;
             };
-            let index = (0..card.next.len()).find(|&i| {
-                !card.started_next.contains_key(&(i as i64))
-                    && super::row::started_note_names(note, &card.next[i])
-            });
-            if let Some(i) = index {
+            let rows = card.next.iter().map(String::as_str).enumerate();
+            if let Some(i) = super::row::started_note_row(note, rows) {
                 card.started_next.insert(i as i64, thread_id.to_owned());
             }
         });

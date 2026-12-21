@@ -185,6 +185,8 @@ Feature: The open card in the composer
     And the follow-up "Run the upload end-to-end test" doesn't ask what it means
     And the follow-up "Turn on the lint rule that sorts imports" is ticked
     And the follow-up "Drop lodash and moment" asks what it means
+    When I tick follow-up 2 on the card
+    Then the follow-up "Run the upload end-to-end test" isn't ticked
     When the runner lets the follow-up start
     Then the runner was asked to start follow-up 2 "Run the upload end-to-end test" of "Tidy the imports in the uploader" in a new thread
     And the follow-up "Run the upload end-to-end test" links to the thread it started

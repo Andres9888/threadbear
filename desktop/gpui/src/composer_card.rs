@@ -618,6 +618,11 @@ impl Composer {
         cx: &mut Context<Self>,
     ) {
         let key = index as i64;
+        // On its way to a new thread: ticked again, it would go with this
+        // thread's next message as well.
+        if matches!(self.card.carried.get(&key), Some(CarriedOn::Starting)) {
+            return;
+        }
         let pick_one = self.open_card(cx).is_some_and(|c| c.next_pick_one());
         if !self.card.next_picks.remove(&key) {
             if pick_one {
@@ -705,13 +710,17 @@ impl Composer {
                 let same = this.card.source_seq == Some(source);
                 let put_back = |this: &mut Self, cx: &mut Context<Self>| {
                     this.card.carried.remove(&key);
-                    if was_ticked {
+                    // A pick-one card holds one pick: not back over another
+                    // row picked meanwhile.
+                    let pick_one = this.open_card(cx).is_some_and(|c| c.next_pick_one());
+                    let ticked = was_ticked && !(pick_one && !this.card.next_picks.is_empty());
+                    if ticked {
                         this.card.next_picks.insert(key);
                     }
                     if was_explained {
                         this.card.explain.insert(key);
                     }
-                    if was_ticked || was_explained {
+                    if ticked || was_explained {
                         this.push_card_state(cx);
                     }
                 };
@@ -744,8 +753,21 @@ impl Composer {
                         }
                     }
                     Err(e) => {
-                        if same {
+                        // Put back only when the runner refused it, so
+                        // nothing was made. A timeout or a lost connection
+                        // (a relay's Convex wait gives the runner's "other")
+                        // may yet start it there: the row stays off this
+                        // thread's next message, and starting it again gets
+                        // the same thread (carryOn's once per row).
+                        use threadbear_client::runner::{
+                            BAD_PARAMS, BUSY, METHOD_NOT_FOUND, NOT_ALLOWED,
+                        };
+                        let refused =
+                            matches!(e.code, BAD_PARAMS | BUSY | METHOD_NOT_FOUND | NOT_ALLOWED);
+                        if same && refused {
                             put_back(this, cx);
+                        } else if same {
+                            this.card.carried.remove(&key);
                         }
                         if let Some(app) = this.app.upgrade() {
                             app.update(cx, |app, cx| app.show_error(e.message, cx));

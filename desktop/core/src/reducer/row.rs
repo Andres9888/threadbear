@@ -953,20 +953,26 @@ pub struct AsksCard {
 /// characters with "..." (runner/src/runner/new-threads.ts).
 const STARTED_NOTE: &str = "Started a new thread from a follow-up";
 
-/// Whether a started-thread note names this follow-up: its quoted words
-/// are the row's, or the start of them when the runner cut them short.
-pub(crate) fn started_note_names(note: &str, follow_up: &str) -> bool {
-    let Some(quoted) = note
+/// Of `rows`, the one the note names: the row its words are, else the only
+/// row they start when the runner cut them short ("Run the tests..." could
+/// be either of two rows, so it names neither).
+pub(crate) fn started_note_row<'a>(
+    note: &str,
+    rows: impl Iterator<Item = (usize, &'a str)> + Clone,
+) -> Option<usize> {
+    let quoted = note
         .strip_prefix(STARTED_NOTE)
         .and_then(|rest| rest.strip_prefix(": \""))
-        .and_then(|rest| rest.strip_suffix("\"."))
-    else {
-        return false;
-    };
-    quoted == follow_up
-        || quoted
-            .strip_suffix("...")
-            .is_some_and(|start| !start.is_empty() && follow_up.starts_with(start))
+        .and_then(|rest| rest.strip_suffix("\"."))?;
+    if let Some((i, _)) = rows.clone().find(|(_, row)| *row == quoted) {
+        return Some(i);
+    }
+    let start = quoted.strip_suffix("...").filter(|s| !s.is_empty())?;
+    let mut starting = rows.filter(|(_, row)| row.starts_with(start));
+    match (starting.next(), starting.next()) {
+        (Some((i, _)), None) => Some(i),
+        _ => None,
+    }
 }
 
 impl AsksCard {
