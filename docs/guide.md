@@ -470,8 +470,9 @@ which one you mean, and × leaves it out. A message sent with nothing ticked is
 an ordinary message, as before.
 
 With **Tabbed comparisons** on, an agent can ask several visual questions
-in one review. On desktop, an answer tray along the bottom of the pane has a
-row for each question: the question and its answer so far on the left, then a
+in one review. On desktop, a review with two questions or more has an answer
+tray along the bottom of the pane (one with a single question shows as an
+ordinary review), with a row for each question: the question and its answer so far on the left, then a
 small picture of each of its options. Click a picture to look at that option
 above; click the ring on its corner to pick it (a new pick replaces the old
 one for that question). The **⋯** at the end of a row offers **None of these**,
@@ -482,7 +483,7 @@ and Return picks the one on show. Under the rows, write a note for the agent
 if you like; **Send** says how many questions are left and sends every answer
 and the note together once each has a pick, None or Decide later. The thread's
 own message box stays an ordinary one: a message sent there leaves the review
-waiting. The phone and website show each question in the option names. Pick
+waiting, and says your picks so far rather than the option on show. The phone and website show each question in the option names. Pick
 one per question to send there.
 
 Short tables in replies stay aligned with the prose and as wide as their words

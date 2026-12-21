@@ -429,6 +429,56 @@ fn at_words(
     (label, line)
 }
 
+/// Whether a review asks two questions or more: one question name alone
+/// (the runner wants one beside `suggested`) is an ordinary review.
+fn asks_several(review: &DesignReview) -> bool {
+    let mut first: Option<&str> = None;
+    review
+        .options
+        .iter()
+        .filter_map(|o| o.question.as_deref())
+        .any(|q| {
+            let other = first.is_some_and(|f| f != q);
+            first.get_or_insert(q);
+            other
+        })
+}
+
+/// The line a message carries while the tray's up: each question's answer
+/// so far, by option id: `(Picks in the review "X": Account: B, Fallback:
+/// none of these)`.
+fn tray_line(review: &DesignReview, draft: &ReviewDraft) -> String {
+    let mut seen: Vec<&str> = Vec::new();
+    for q in review.options.iter().filter_map(|o| o.question.as_deref()) {
+        if !seen.contains(&q) {
+            seen.push(q);
+        }
+    }
+    let answers: Vec<String> = seen
+        .iter()
+        .map(|q| {
+            let picked: Vec<&str> = review
+                .options
+                .iter()
+                .filter(|o| o.question.as_deref() == Some(*q) && draft.picked_ids.contains(&o.id))
+                .map(|o| o.id.as_str())
+                .collect();
+            let answer = match tray_answer(review, draft, q) {
+                TrayAnswer::Picked(_) => picked.join(" + "),
+                TrayAnswer::None => "none of these".to_owned(),
+                TrayAnswer::Later => "later".to_owned(),
+                TrayAnswer::Open => "not yet".to_owned(),
+            };
+            format!("{q}: {answer}")
+        })
+        .collect();
+    format!(
+        "(Picks in the review \"{}\": {})",
+        review.title,
+        answers.join(", ")
+    )
+}
+
 /// A colour as CSS, for the page.
 fn css(c: Hsla) -> String {
     let c = Rgba::from(c);
@@ -569,9 +619,9 @@ impl ReviewPane {
         }
     }
 
-    /// Questions on it: the answer tray instead of the single strip.
+    /// Two questions or more: the answer tray instead of the single strip.
     fn uses_tray(&self) -> bool {
-        self.review().options.iter().any(|o| o.question.is_some())
+        asks_several(self.review())
     }
 
     fn uses_native_body(&self) -> bool {
@@ -712,7 +762,7 @@ impl ReviewPane {
             && !self.session.submitting()
             && review.is_pending()
             && review.created_at > has.created_at
-            && !(has.is_pending() && has.options.iter().any(|o| o.question.is_some()))
+            && !(has.is_pending() && asks_several(has))
         {
             // The agent's next one (the same options changed as asked, say).
             self.take(review, cx);
@@ -751,13 +801,7 @@ impl ReviewPane {
         self.option = option;
         (self.shot, self.time) = (0, None);
         self.native.reset_option();
-        let group = &self.review().options[option].question;
-        self.strip.scroll_to_item(
-            self.review().options[..option]
-                .iter()
-                .filter(|o| &o.question == group)
-                .count(),
-        );
+        self.strip.scroll_to_item(option);
         self.tell_box(cx);
         cx.notify();
     }
@@ -891,7 +935,7 @@ impl ReviewPane {
     /// The ticks waiting to go with the next message.
     pub(crate) fn picks(&self) -> Option<Picks> {
         let draft = self.session.draft();
-        // A review with questions sends from its own tray, not the box.
+        // A review with two questions or more sends from its tray, not the box.
         if self.uses_tray()
             || self.loading
             || self.load_error.is_some()
@@ -910,13 +954,7 @@ impl ReviewPane {
                 .iter()
                 .filter_map(|id| {
                     let option = self.review().options.iter().find(|o| &o.id == id)?;
-                    Some((
-                        id.clone(),
-                        option.question.as_ref().map_or_else(
-                            || option.title.clone(),
-                            |q| format!("{q} · {}", option.title),
-                        ),
-                    ))
+                    Some((id.clone(), option.title.clone()))
                 })
                 .collect(),
             none: draft.none,
@@ -934,7 +972,13 @@ impl ReviewPane {
         if self.told.as_ref() == Some(&key) {
             return None;
         }
-        let (label, line) = at_words(review, option, self.shot, self.time);
+        let (label, mut line) = at_words(review, option, self.shot, self.time);
+        // On the tray, what's on show says little about which question a
+        // message means: it says the picks so far instead (a comment was
+        // put on the last option looked at, Dec).
+        if self.uses_tray() {
+            line = tray_line(review, self.session.shown_draft());
+        }
         Some(At {
             review: key.0,
             option: self.option,
@@ -1754,9 +1798,6 @@ impl ReviewPane {
             .overflow_x_scroll()
             .track_scroll(&self.strip);
         for (index, option) in review.options.iter().enumerate() {
-            if option.question != review.options[self.option].question {
-                continue;
-            }
             let on = index == self.option;
             let ticked = picked.contains(&option.id);
             let shots = option.all_shots();
@@ -2718,8 +2759,8 @@ impl Composer {
 mod tests {
     // Not super::*: gpui_kit's own `test` would come with it.
     use super::{
-        at_words, clock, panel, panel_thread, review_pane_target_width, tray_answer,
-        tray_send_words, TrayAnswer, TRAY_BLOCKED_TIP, TRAY_SEND_TIP,
+        asks_several, at_words, clock, panel, panel_thread, review_pane_target_width, tray_answer,
+        tray_line, tray_send_words, TrayAnswer, TRAY_BLOCKED_TIP, TRAY_SEND_TIP,
     };
     use serde_json::json;
     use threadbear_core::reducer::DesignReview;
@@ -2816,6 +2857,28 @@ mod tests {
         );
         assert_eq!(tray_send_words(0, true, true).0, "Sending…");
         assert_ne!(tray_send_words(0, false, false).1, TRAY_SEND_TIP);
+    }
+
+    #[test]
+    fn one_question_is_an_ordinary_review_and_the_tray_line_says_each_pick() {
+        let mut review = review();
+        assert!(!asks_several(&review));
+        review.options[0].question = Some("Panel".into());
+        review.options[1].question = Some("Panel".into());
+        assert!(!asks_several(&review), "one question name is no tray");
+        review.options[1].question = Some("Labels".into());
+        assert!(asks_several(&review));
+        let mut draft = review.draft.clone();
+        assert_eq!(
+            tray_line(&review, &draft),
+            "(Picks in the review \"Email watcher\": Panel: not yet, Labels: not yet)"
+        );
+        draft.picked_ids = vec!["A".into()];
+        draft.later = vec!["Labels".into()];
+        assert_eq!(
+            tray_line(&review, &draft),
+            "(Picks in the review \"Email watcher\": Panel: A, Labels: later)"
+        );
     }
 
     #[test]
