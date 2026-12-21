@@ -19,7 +19,7 @@ import { ArchiveSearch, formatArchiveSearch, type IndexedThread } from '../../sr
 import { buildExit, formatBuild, type BuildResult } from '../../src/archive-build.ts';
 import { periodOf, plan } from '../../src/archive-periods.ts';
 import { partsReader, SegmentReader } from '../../src/archive-segment.ts';
-import { ArchiveUploader, formatArchiveUpload, type AddText, type AddTextAnswer, type ArchiveTextBackend, type BuiltChunk, type DropAnswer, type TextMark, type TextSource, type TextThreadAnswer } from '../../src/archive-upload.ts';
+import { ArchiveUploader, IndexStopped, formatArchiveUpload, type AddText, type AddTextAnswer, type ArchiveTextBackend, type BuiltChunk, type DropAnswer, type TextMark, type TextSource, type TextThreadAnswer } from '../../src/archive-upload.ts';
 import { KnownValues } from '../../src/secret-values.ts';
 import { redactSecrets, SCRUB_RULES_VERSION } from '../../src/redaction.ts';
 import { nullLogger } from '../../src/log.ts';
@@ -514,7 +514,7 @@ test('a failed upload leaves the mark, and after a sleep goes again with a fresh
   assert.equal(be.stored.get(A)!.throughSeq, 3);
 });
 
-test("a look cut off by the index stopped on purpose (a handover, the runner closing) isn't a failure: no warning, no backoff, the marks read again; the index lost still is", async () => {
+test("a look cut off by the index stopped on purpose (a handover, closing) isn't a failure: no warning, no backoff, the marks read again; the index lost still is", async () => {
   const { index, threadsDir } = setup();
   const t = new Thread(threadsDir, A);
   t.add(user('one'), user('two'));
@@ -522,44 +522,24 @@ test("a look cut off by the index stopped on purpose (a handover, the runner clo
   const be = new FakeBackend();
   const warns: string[] = [];
   const log = { ...nullLogger, warn: (m: string) => void warns.push(m) };
-  // The uploader's `on` (setting, writer and index ready), and whether it was stopped on purpose.
-  let on = true;
-  let stopped = false;
-  let cut: (() => void) | undefined;
+  let fail: Error | undefined;
   const inner = source(index);
-  // The index stopped under the look: its calls refused from then on.
-  const src: TextSource = {
-    ...inner,
-    state: async () => {
-      if (!cut) return inner.state();
-      cut();
-      throw new Error('not running');
-    },
-  };
-  const make = () => new ArchiveUploader({ on: () => on, stopped: () => stopped, backend: () => be.api, source: src, sha256: (x) => crypto.createHash('sha256').update(x).digest('hex'), log, now: () => T0 });
-  // A handover: stopWriting switches the writer off, then stops the index.
+  const src: TextSource = { ...inner, state: async () => (fail ? Promise.reject(fail) : inner.state()) };
+  const make = () => new ArchiveUploader({ on: () => true, backend: () => be.api, source: src, sha256: (x) => crypto.createHash('sha256').update(x).digest('hex'), log, now: () => T0 });
   const u = make();
-  cut = () => void ((on = false), (stopped = true));
+  fail = new IndexStopped('The thread index stopped (handed over).');
   await u.run();
   assert.deepEqual(warns, [], 'a handover says nothing');
   assert.notEqual(u.status().state, 'error');
-  // Back on: the next look goes at once (no backoff), reading the marks again.
-  on = true;
-  stopped = false;
-  cut = undefined;
+  // Going again: the next look goes at once (no backoff), reading the marks again.
+  fail = undefined;
   const marksBefore = be.marksCalls;
   await u.run();
   assert.ok(be.marksCalls > marksBefore, 'the marks read again');
   assert.equal(be.stored.get(A)!.throughSeq, 2, 'sent at once');
-  // The runner closing under a look: nothing said either.
-  t.add(user('three'));
-  index.catchUp(A);
-  cut = () => u.close();
-  await u.run();
-  assert.deepEqual(warns, [], 'nor does closing');
-  // The index lost (a crash, a timeout) under the look, not stopped on purpose: still a failure.
+  // The index lost (a crash, a timeout), not stopped on purpose: still a failure.
   const v = make();
-  cut = () => void (on = false);
+  fail = new Error('not running');
   await v.run();
   assert.deepEqual(warns, ['archive upload failed']);
   assert.equal(v.status().state, 'error');
@@ -838,6 +818,52 @@ test('the runner side uploads what its index holds, read back the same: never a 
     assert.ok(![...be.stored.keys()].includes(C), 'nor one whose folder is unread');
     assert.match(String(s.status()?.upload?.state), /up/);
   } finally {
+    await s.close();
+  }
+});
+
+test("a handover under an upload in flight: the index stopped on purpose, nothing said of it", async () => {
+  const home = tmpDir();
+  const threadsDir = path.join(home, 'threads');
+  new Thread(threadsDir, A).add(user('plain words'), agent('noted'), turnEnd);
+  const recs = new Map<string, IndexedThread>([[A, meta(A)]]);
+  const warns: string[] = [];
+  const log = { ...nullLogger, warn: (m: string) => void warns.push(m) };
+  // Convex holds the first stretch until the handover is done.
+  const be = new FakeBackend();
+  let held: (() => void) | undefined;
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  const addText = be.addText.bind(be);
+  be.addText = async (x) => {
+    held?.();
+    await gate;
+    return addText(x);
+  };
+  const s = new ArchiveSearch({
+    home,
+    log,
+    on: () => true,
+    known: new KnownValues({ env: {}, folders: false }),
+    scrub: (t) => t,
+    threads: () => [...recs.values()],
+    thread: (id) => recs.get(id),
+    ids: () => [A],
+    text: { backend: () => be.api, sha256: (x) => crypto.createHash('sha256').update(x).digest('hex') },
+  });
+  try {
+    s.start();
+    await until(async () => (await s.search(B, { query: 'plain' }).catch(() => '')).includes('11111111'), 'indexed');
+    const inFlight = new Promise<void>((r) => (held = r));
+    const look = s.uploadNow();
+    await inFlight;
+    await s.stopWriting();
+    release();
+    await look;
+    assert.deepEqual(warns.filter((w) => w === 'archive upload failed'), []);
+    assert.notEqual(s.status()?.upload?.state, 'error');
+  } finally {
+    release();
     await s.close();
   }
 });

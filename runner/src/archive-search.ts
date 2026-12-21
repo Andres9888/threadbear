@@ -30,7 +30,7 @@ import { isFolderPrivate } from './cross-thread.ts';
 import { withholdPath, withholdReason } from './withhold.ts';
 import { isPrivate } from './models/index.ts';
 import type { StartedByLink } from './memory-vault.ts';
-import { ArchiveUploader, formatArchiveUpload, type ArchiveTextBackend, type BuiltChunk, type UploadStatus } from './archive-upload.ts';
+import { ArchiveUploader, IndexStopped, formatArchiveUpload, type ArchiveTextBackend, type BuiltChunk, type UploadStatus } from './archive-upload.ts';
 import type { Confirm, Refusal, UploadState } from './archive-index.ts';
 import type { BuildResult, BuildStep, GaveUp, PeriodBuilt } from './archive-build.ts';
 import { periodSpan } from './archive-periods.ts';
@@ -162,6 +162,8 @@ class Side {
   retryAt = 0;
   error?: string;
   private stopped = new WeakSet<Worker>();
+  // Why it was last stopped on purpose, until it starts again: calls meanwhile are refused with IndexStopped.
+  private stoppedWhy?: string;
   // The values this worker was last sent since it was ready (sendValues):
   // its own, so a post that never reached the other worker can't stand
   // for this one. '' while it isn't ready.
@@ -190,6 +192,7 @@ class Side {
     const worker = new Worker(this.script, { env: SHARE_ENV, execArgv: [], workerData: { role: this.role }, resourceLimits: { maxYoungGenerationSizeMb: YOUNG_MB } });
     worker.unref();
     this.worker = worker;
+    this.stoppedWhy = undefined;
     this.ready = false;
     this.early.length = 0;
     this.valuesKey = '';
@@ -301,7 +304,7 @@ class Side {
   // A call before it's ready (init) or after.
   private send<T>(ask: Ask, timeoutMs: number): Promise<T> {
     const w = this.worker;
-    if (!w) return Promise.reject(new Error('not running'));
+    if (!w) return Promise.reject(this.notRunning());
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -319,13 +322,18 @@ class Side {
   }
 
   call<T>(ask: Ask, timeoutMs: number): Promise<T> {
-    if (!this.worker || !this.ready) return Promise.reject(new Error('not running'));
+    if (!this.worker || !this.ready) return Promise.reject(this.notRunning());
     return this.send<T>(ask, timeoutMs);
+  }
+
+  private notRunning(): Error {
+    return this.stoppedWhy !== undefined && !this.worker ? new IndexStopped(`The thread index stopped (${this.stoppedWhy}).`) : new Error('not running');
   }
 
   async stop(why: string): Promise<void> {
     const w = this.worker;
     this.ready = false;
+    this.stoppedWhy = why;
     if (!w) return;
     this.stopped.add(w);
     this.worker = undefined;
@@ -333,7 +341,7 @@ class Side {
     this.valuesKey = '';
     for (const c of this.calls.values()) {
       clearTimeout(c.timer);
-      c.reject(new Error(`The thread index stopped (${why}).`));
+      c.reject(new IndexStopped(`The thread index stopped (${why}).`));
     }
     this.calls.clear();
     await w.terminate().catch(() => undefined);
@@ -433,7 +441,6 @@ export class ArchiveSearch implements ArchiveToolControl {
       // Only the index's writer uploads, from what it holds, while it's on.
       this.uploader = new ArchiveUploader({
         on: () => this.on() && this.writing && this.index.ready,
-        stopped: () => !this.on() || !this.writing,
         backend: text.backend,
         sha256: text.sha256,
         log: deps.log,

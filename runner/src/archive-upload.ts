@@ -209,14 +209,13 @@ class AtLimit extends Error {
 }
 // A thread's own problem: it's left an hour, the rest go on.
 class ThreadFault extends Error {}
+/** A call to the index refused because it was stopped on purpose (a handover, closing, switched off), not lost. */
+export class IndexStopped extends Error {}
 
 export class ArchiveUploader {
   private deps: {
     // The experiment on, the index up and this runner its writer.
     on: () => boolean;
-    // Stopped on purpose (handed over, switched off): a look this cuts short
-    // isn't a failure. Not the index lost, which still is.
-    stopped?: () => boolean;
     // undefined: sync off or not connected yet; 'tooOld': the backend can't take it.
     backend: () => ArchiveTextBackend | 'tooOld' | undefined;
     source: TextSource;
@@ -341,10 +340,10 @@ export class ArchiveUploader {
         await this.pass();
       } while (this.again && !this.closed);
     } catch (e) {
-      // Closed or stopped on purpose under the look (a handover or shutdown
-      // stops the index, so its calls are refused): not a failure, and no
-      // backoff. What an answer cut off may have changed is read again.
-      if (this.closed || this.deps.stopped?.()) this.marks = undefined;
+      // The index stopped on purpose under the look (a handover, closing,
+      // switched off): not a failure, and no backoff. What an answer cut
+      // off may have changed is read again.
+      if (e instanceof IndexStopped) this.marks = undefined;
       else this.failed(e);
     } finally {
       this.busy = false;
