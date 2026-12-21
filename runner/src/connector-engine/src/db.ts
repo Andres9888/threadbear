@@ -9,7 +9,7 @@ const CALL_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
 
 // What new rows say. Rows from before approvals were removed (21 Dec 2026)
 // can also say "approved", "declined" or "expired".
-export type Decision = "allow" | "deny";
+type Decision = "allow" | "deny";
 
 export type CallRecord = {
   id: number;

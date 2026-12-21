@@ -102,7 +102,7 @@ function verify(root: string, token: string, kind: 'panel' | 'tb1') {
   return { runner, payload: JSON.parse(Buffer.from(body, 'base64url').toString()) as unknown };
 }
 
-export function remoteId(publicKey: string, thread: string) {
+function remoteId(publicKey: string, thread: string) {
   return 'remote-' + fingerprint(publicKey + ':' + thread);
 }
 
