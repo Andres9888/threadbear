@@ -2502,6 +2502,8 @@ test('Antigravity: its Third-party quota banner after tool work fails the turn w
   assert.equal(usageLimitReply(banner(34)), undefined);
   assert.ok(usageLimitReply(banner(34), { thirdParty: true }));
   assert.equal(harnessLimitBanner('⚠ Your quota has been reached.'), undefined);
+  assert.ok(harnessLimitBanner('⚠️ Third-party quota reached.\r\nPlease switch to Gemini models.\r\nResets in 77h19m34s.'));
+  assert.equal(harnessLimitBanner('⚠ Third-party quota reached.\nHere is what I found in the file.'), undefined);
   assert.equal(harnessLimitBanner('Third-party quota reached. Resets in 77h19m34s.'), undefined);
   assert.equal(outOfUsage({ message: '429 Too Many Requests: Third-party quota reached. Resets in 77h19m34s.' }), true);
 

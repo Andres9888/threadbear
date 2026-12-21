@@ -107,7 +107,7 @@ function antigravityGroupLimit(account: Account, model: string | undefined, now:
     : Number.isFinite(targetEnd) && targetEnd > now ? target.resetsAt! : new Date(now + UNKNOWN_WAIT_MS).toISOString();
   // The room it had, from the reading (the named window's, so another
   // window coming back doesn't end the hold): none, and only the reset ends it.
-  const room = named ? effective(named) : windows.length ? Math.min(...windows.map(effective)) : Infinity;
+  const room = named ? effective(named) : fiveHour || weekly || !windows.length ? Infinity : Math.min(...windows.map(effective));
   return { group, window: { kind: target.kind, title: target.title, remainingPercent: 0, resetsAt }, room, ...(fiveHour || weekly ? { named: true as const } : {}) };
 }
 
@@ -671,7 +671,7 @@ export const poolsPart = {
       if (held && held.until >= until) window = held.window;
       const same = held?.window.title === window.title;
       const keep = held && (same || held.until >= until);
-      const named = keep ? held.named : dry.named;
+      const named = same ? held.named ?? dry.named : keep ? held.named : dry.named;
       holds.set(dry.group, { window, until: Math.max(until, held?.until ?? 0), room: keep ? held.room : dry.room, ...(named ? { named } : {}) });
       this.groupDry.set(accountId, holds);
     }
@@ -696,11 +696,11 @@ export const poolsPart = {
     let windows = reading.windows;
     for (const [group, hold] of holds) {
       // A hold on the window the agent's words named is judged by that
-      // window when the reading has it, so the group's other one coming back
-      // or running out doesn't move it; a guessed one, by the whole group.
+      // window alone (a reading without it leaves the hold as it is), so the
+      // group's other one coming back or running out doesn't move it; a
+      // guessed one, by the whole group.
       const inGroup = antigravityGroupWindows(account, group);
-      const heldOne = hold.named ? inGroup.filter((w) => w.title === hold.window.title) : [];
-      const own = heldOne.length ? heldOne : inGroup;
+      const own = hold.named ? inGroup.filter((w) => w.title === hold.window.title) : inGroup;
       const was = hold.until;
       const ends = own.filter((w) => w.remainingPercent < MIN_ROOM_PERCENT).map((w) => Date.parse(w.resetsAt ?? '')).filter(Number.isFinite);
       if (ends.length) {

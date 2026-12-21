@@ -1906,6 +1906,10 @@ test('Antigravity\'s Third-party quota banner puts its Claude and GPT quota out 
   h.runner.recordReading(store, 'antigravity-main', claudeReading(0));
   h.runner.recordReading(store, 'antigravity-main', claudeReading(100));
   assert.equal(h.runner.groupDry.get('antigravity-main')?.get('claude_gpt')?.until, resetAt);
+  // Nor a reading without the weekly in it.
+  const noWeekly = claudeReading(100);
+  h.runner.recordReading(store, 'antigravity-main', { ...noWeekly, windows: noWeekly.windows.filter((w) => w.title !== 'Weekly Claude and GPT') });
+  assert.equal(h.runner.groupDry.get('antigravity-main')?.get('claude_gpt')?.until, resetAt);
 
   // With no other login with Claude room, the pool's model fallback carries
   // on in Gemini on the same login (docs/protocol/settings.md, "Where it

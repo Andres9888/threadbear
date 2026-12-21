@@ -178,12 +178,14 @@ export function usageLimitReply(text: string | undefined, o: { thirdParty?: bool
 // A usage-limit banner the agent's harness put after tool work in the same
 // turn (Antigravity's model call after a tool ran into its Claude and GPT
 // quota, 21 Dec 2026): stricter than usageLimitReply, which a zero-tool
-// reply needs, as text after tools is more often the model's own. Every
-// line has to be Antigravity's own warning line about that quota ("⚠
-// Third-party quota reached. ..."), the only one seen after tool work.
+// reply needs, as text after tools is more often the model's own. It has to
+// open with Antigravity's own warning line about that quota ("⚠
+// Third-party quota reached. ..."), the only one seen after tool work, and
+// any other warning line has to be that too.
 export function harnessLimitBanner(text: string | undefined): string | undefined {
   const lines = text?.split('\n').map((l) => l.trim()).filter(Boolean) ?? [];
-  if (!lines.length || !lines.every((l) => WARNING_MARK.test(l) && THIRD_PARTY_LIMIT.test(l))) return undefined;
+  const banner = (l: string) => WARNING_MARK.test(l) && THIRD_PARTY_LIMIT.test(l);
+  if (!lines.length || !banner(lines[0]!) || !lines.every((l) => !WARNING_MARK.test(l) || banner(l))) return undefined;
   return usageLimitReply(text, { thirdParty: true });
 }
 
