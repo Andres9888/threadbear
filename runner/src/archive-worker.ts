@@ -93,10 +93,10 @@ function masksUpTo(epoch: number): (text: string) => string {
 
 // The pass that keeps the spans of rows from before S1 (ArchiveIndex.spansNext),
 // a slice at a time, last of all: only when there's nothing else to do
-// (no urgent, live or backfill thread, look or build), so it never holds
-// any of them up. Nothing of it is remembered but each thread's `spn`:
+// (no urgent, live or backfill thread, look, or build, till it's ended:
+// its wait for its end included), so it never holds any of them up. Nothing of it is remembered but each thread's `spn`:
 // stopped half way, a thread begins again next time. With none owing, asked
-// again every SPANS_ASK_MS (a thread read since, or sent by a runner from
+// again every `spansAskMs` (a thread read since, or sent by a runner from
 // before S1, may owe it). A thread whose pass fails is passed over for a
 // while, longer each time, said once for each new error, so it holds up no
 // other; the index opening again starts that afresh.
@@ -104,7 +104,12 @@ let spans: SpansCursor | undefined;
 let spansAt = 0;
 let spansDone = { threads: 0, rows: 0 };
 const spansFailed = new Map<number, { until: number; wait: number; said: string }>();
-const SPANS_ASK_MS = 60_000;
+// A thread whose pass ends with it owed again (a find while it ran, which
+// only new values make), and how many times in a row: at SPANS_AGAIN it's
+// passed over as a failed one is, so nothing can spin the worker on one thread.
+let spansLast = { n: -1, times: 0 };
+const SPANS_AGAIN = 3;
+let spansAskMs = 60_000;
 const SPANS_RETRY_MS = 10 * 60_000;
 const SPANS_RETRY_MAX_MS = 6 * 60 * 60_000;
 function spansDue(): boolean {
@@ -113,7 +118,7 @@ function spansDue(): boolean {
   if (now < spansAt) return false;
   spans = index!.spansNext(new Set([...spansFailed].filter(([, f]) => f.until > now).map(([n]) => n)));
   if (!spans) {
-    spansAt = now + SPANS_ASK_MS;
+    spansAt = now + spansAskMs;
     if (spansDone.threads) {
       post({ log: `kept where values were masked in ${spansDone.rows} rows of ${spansDone.threads} threads indexed or sent before that was kept` });
       spansDone = { threads: 0, rows: 0 };
@@ -128,6 +133,8 @@ function spansSlice(): void {
     if (!spans.done) return;
     if (!spans.stopped) {
       spansDone = { threads: spansDone.threads + 1, rows: spansDone.rows + (spans.wrote ?? 0) };
+      spansLast = !spans.again ? { n: -1, times: 0 } : { n: c.n, times: spansLast.n === c.n ? spansLast.times + 1 : 1 };
+      if (spansLast.times >= SPANS_AGAIN) throw new Error(`a thread still owed after ${SPANS_AGAIN} passes in a row`);
       spansFailed.delete(c.n);
     }
   } catch (e) {
@@ -214,6 +221,9 @@ function fail(id: string, e: unknown): void {
   // node:sqlite error), or the message without paths (failWords).
   const said = failWords(e, roots);
   failed.set(id, { tries, due: Date.now() + Math.min(RETRY_MAX_MS, RETRY_MS * 2 ** (tries - 1)), error });
+  // Tried with its newest cuts (a read_thread's catchUp, or its backoff
+  // ending, while it was held): a cut from the hold is owed no other try.
+  heldCuts.delete(id);
   live.delete(id);
   backfill = backfill.filter((b) => b !== id);
   // A parked look on it waits no more: it's looked at again once it's read whole.
@@ -283,6 +293,8 @@ function open(req: Extract<ArchiveRequest, { kind: 'init' }>): void {
   looks.reset();
   spans = undefined;
   spansAt = 0;
+  spansDone = { threads: 0, rows: 0 };
+  spansLast = { n: -1, times: 0 };
   spansFailed.clear();
   stopBuild('the index opened again');
   index?.close();
@@ -292,7 +304,7 @@ function open(req: Extract<ArchiveRequest, { kind: 'init' }>): void {
   dbFile = req.dbFile;
   // The folders a failure's message may name, said as <path> (failWords): the data folder, the threads folder, home.
   roots = [path.dirname(path.dirname(req.dbFile)), req.threadsDir, os.homedir()];
-  index = new ArchiveIndex({ dbFile: req.dbFile, threadsDir: req.threadsDir, scrub, maskSpans, maskedBy, readOnly: role === 'query' });
+  index = new ArchiveIndex({ dbFile: req.dbFile, threadsDir: req.threadsDir, scrub, maskSpans, maskedBy, readOnly: role === 'query', warn: (log) => post({ log }) });
   if (known) noteValues(known.values());
 }
 
@@ -326,6 +338,7 @@ function answer(req: ArchiveRequest): unknown {
     open(req);
     excluding = role === 'index' ? [...(req.exclude ?? [])] : [];
     excludeMs = req.excludeMs ?? excludeMs;
+    spansAskMs = req.spansAskMs ?? spansAskMs;
     return excludeSome();
   }
   if (req.kind === 'initMore') return excludeSome();
@@ -564,6 +577,14 @@ function settle(atLimit = false): void {
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+// Asleep till woken or `ms` on, its timer cleared either way: an idle
+// worker woken by each message leaves none behind.
+async function sleepOrWake(ms: number): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([new Promise<void>((r) => (wake = r)), ...(Number.isFinite(ms) ? [new Promise<void>((r) => (timer = setTimeout(r, ms)))] : [])]);
+  clearTimeout(timer);
+  wake = undefined;
+}
 const yieldNow = () => new Promise<void>((r) => setImmediate(r));
 
 async function pump(): Promise<void> {
@@ -581,14 +602,16 @@ async function pump(): Promise<void> {
     for (const [id, f] of failed) if (f.due <= now) live.add(id);
     const scanning = index && known ? looks.due() : false;
     const busy = urgent.length || live.size || backfill.length || scanning || (building && !building.stopped && !building.ready);
-    const passing = index && known && !excluding.length && !busy ? spansDue() : false;
+    // Where the pass could go (its next ask counts only there, or the wait
+    // below would be for a time long gone, 10 ms at a time).
+    const passable = index && known && !excluding.length && !(building && !building.stopped);
+    const passing = passable && !busy ? spansDue() : false;
     if (!index || !known || excluding.length || (!busy && !passing)) {
       // Woken for a thread due to be tried again, a parked look due to go
       // on, a build's wait to end (buildSettle) at its limit, or the spans
       // pass's next ask.
-      const nextDue = Math.min(...[...failed.values()].map((f) => f.due), looks.nextAt() ?? Infinity, building?.settle?.until ?? Infinity, index && known ? spansAt : Infinity);
-      await Promise.race([new Promise<void>((r) => (wake = r)), ...(Number.isFinite(nextDue) ? [sleep(Math.max(10, nextDue - Date.now()))] : [])]);
-      wake = undefined;
+      const nextDue = Math.min(...[...failed.values()].map((f) => f.due), looks.nextAt() ?? Infinity, building?.settle?.until ?? Infinity, passable ? spansAt : Infinity);
+      await sleepOrWake(Number.isFinite(nextDue) ? Math.max(10, nextDue - Date.now()) : Infinity);
       continue;
     }
     const started = Date.now();

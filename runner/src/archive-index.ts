@@ -30,7 +30,7 @@ import { DocBuilder, exactMatch, fold, inputText, rankedMatch, RECENCY_BOOST, re
 import { SCRUB_RULES_VERSION, scrubEveryString } from './redaction.ts';
 import { firstOwnSeq, MAX_BLOCK_TEXT, type ArchiveBlock } from './archive-format.ts';
 import { plan, UNDATED_END, type Period } from './archive-periods.ts';
-import { applySpans, clipSpans, sameSpans, unionSpans, type Span } from './secret-values.ts';
+import { applySpans, clipSpans, mergeSpans, sameSpans, unionSpans, type Span } from './secret-values.ts';
 
 // Bumped when what a document holds changes: the index is built again.
 // A rebuild for FORMAT alone redoes nothing in Convex (archive-upload.ts
@@ -178,7 +178,7 @@ export type UploadState = { id: string; settled: number; redo?: number; again?: 
 // Where the pass that keeps the spans of rows from before S1 is
 // (spansNext): the thread, its next row, the `sent` it's kept for, how many
 // rows it gave spans to; `done` once through, `stopped` if the thread went.
-export type SpansCursor = { n: number; id: string; next: number; through: number; wrote?: number; done?: boolean; stopped?: boolean };
+export type SpansCursor = { n: number; id: string; next: number; through: number; wrote?: number; done?: boolean; stopped?: boolean; again?: boolean };
 export type ScanCursor = { n: number; id: string; next: number; cov: number; epoch: number; prev?: { seq: number; text: string }; done?: boolean; waiting?: boolean };
 // One stretch of a thread's documents, as the archive's files hold them.
 export type ChunkBlocks = { fromSeq: number; toSeq: number; blocks: ArchiveBlock[]; chars: number; full: boolean; cut?: number[] };
@@ -201,8 +201,11 @@ export class ArchiveIndex {
   // The highest epoch (noteValues) of the known values the scrub has masked
   // since it was last asked, 0 for none: what a piece's `vm` records.
   private maskedBy: () => number;
+  // Said once an index (the worker's log): a row whose spans can't be read.
+  private warn: (message: string) => void;
+  private warned = false;
 
-  constructor(o: { dbFile: string; threadsDir: string; scrub: (text: string) => string; maskSpans?: MaskSpans; maskedBy?: () => number; readOnly?: boolean; holdMs?: number; now?: () => number; clock?: () => number }) {
+  constructor(o: { dbFile: string; threadsDir: string; scrub: (text: string) => string; maskSpans?: MaskSpans; maskedBy?: () => number; readOnly?: boolean; holdMs?: number; now?: () => number; clock?: () => number; warn?: (message: string) => void }) {
     this.threadsDir = o.threadsDir;
     // The wall clock periods are laid out by (archive-periods.ts).
     this.clock = o.clock ?? Date.now;
@@ -214,6 +217,7 @@ export class ArchiveIndex {
     this.scrub = o.scrub;
     this.maskSpans = o.maskSpans ?? (() => []);
     this.maskedBy = o.maskedBy ?? (() => 0);
+    this.warn = o.warn ?? (() => {});
     const want = `${FORMAT}/${SCRUB_RULES_VERSION}`;
     if (o.readOnly) {
       this.db = openSqlite(o.dbFile, { readOnly: true });
@@ -1044,13 +1048,27 @@ export class ArchiveIndex {
   // The spans kept for a row (`spans`), none for none.
   private keptSpans(rowid: number): Span[] {
     const r = this.read('SELECT spans FROM rows WHERE id = ?').get(rowid) as { spans: string | null } | undefined;
-    return parseSpans(r?.spans ?? null);
+    return this.spansOf(r?.spans ?? null);
+  }
+
+  // A row's `spans` as kept. Ones that can't be read (a damaged row) fail
+  // closed: the whole piece is masked wherever it's shown or sent, and it's
+  // said once. Never a throw, which would break every search that hits it.
+  private spansOf(kept: string | null): Span[] {
+    const spans = readSpans(kept);
+    if (spans) return spans;
+    if (!this.warned) this.warn('a row of the thread index has spans that cannot be read: all of its text is masked');
+    this.warned = true;
+    return UNREADABLE;
   }
 
   // A row's spans, now `spans` (from `kept`, what it had): kept, and its FTS
   // words made its text with them applied. False when they're the same.
+  // Spans that couldn't be read (UNREADABLE) are written over as the whole
+  // piece, and its words as masked, the first time a writer has the row.
   private keepSpans(row: { id: number; ts: number; kind: string; tool: string | null }, raw: string, kept: Span[], spans: Span[]): boolean {
-    if (sameSpans(kept, spans)) return false;
+    if (kept === UNREADABLE) spans = raw ? [[0, raw.length]] : [];
+    else if (sameSpans(kept, spans)) return false;
     this.write('UPDATE rows SET spans = ? WHERE id = ?', JSON.stringify(spans.flat()), row.id);
     // A note of ours has no words (insert), and keeps none.
     if (!isLeftOutNote(raw)) this.write('INSERT OR REPLACE INTO docs(rowid, body, ts, kind, tool) VALUES (?, ?, ?, ?, ?)', row.id, applySpans(raw, spans), row.ts, row.kind, row.tool);
@@ -1599,7 +1617,7 @@ export class ArchiveIndex {
     const r = this.read('SELECT z, len, spans FROM rows WHERE id = ?').get(id) as { z: Uint8Array | null; len: number; spans: string | null } | undefined;
     if (!r?.z) return undefined;
     const raw = inflateText(r.z, r.len);
-    const kept = parseSpans(r.spans);
+    const kept = this.spansOf(r.spans);
     return { raw, kept, now: () => this.spansNow(id, raw), masked: () => applySpans(raw, unionSpans(kept, this.spansNow(id, raw))) };
   }
 
@@ -1717,10 +1735,15 @@ export class ArchiveIndex {
         // again, so a value forgotten before then stays masked in it; its
         // spans and words with `redo`, or none of them. The look reads only
         // the text as it went in, so they can't hide anything from it.
-        const kept = parseSpans(row.spans);
+        // The look stops here, so the thread owes the pass again (`spn`
+        // FOUND, first in line), in the same transaction: the pass, in
+        // slices, gives every row of it the spans of the values known now,
+        // the other pieces of this event, later rows holding the value,
+        // and rows before a move-in note, which nothing sends again.
+        const kept = this.spansOf(row.spans);
         this.db.exec('BEGIN');
         try {
-          this.write('UPDATE threads SET redo = min(coalesce(redo, ?), ?) WHERE n = ?', seq, seq, c.n);
+          this.write('UPDATE threads SET redo = min(coalesce(redo, ?), ?), spn = ? WHERE n = ?', seq, seq, FOUND, c.n);
           this.keepSpans(row, text, kept, unionSpans(kept, this.spansNow(row.id, text)));
           this.db.exec('COMMIT');
         } catch (e) {
@@ -1773,9 +1796,14 @@ export class ArchiveIndex {
     // follows on from what's vouched for, and `cov` stays.
     // The spans of what goes up are kept with it (S1), in the same
     // transaction as `sent` and `cov`: none without the other. `spn` follows
-    // `sent` while every piece up to it has had its spans kept.
+    // `sent` while every piece up to it has had its spans kept: not over a
+    // stretch that follows on from no `sent` (those between kept none).
+    // Measured from `max(sent, 0)`, as `spn` is, unlike `cov`'s `sent + 1`:
+    // no row is at seq 0 (events start at 1), so a first stretch from 1
+    // leaves nothing between, while for `cov` it's text this index can't
+    // vouch Convex doesn't already hold.
     const done = (c: ChunkBlocks): ChunkBlocks => {
-      this.write('UPDATE threads SET cov = CASE WHEN ? > sent + 1 THEN 0 WHEN sent < 0 THEN ? ELSE cov END, spn = CASE WHEN spn >= max(sent, 0) THEN max(spn, ?) ELSE spn END, sent = max(sent, ?) WHERE n = ?', from, this.gen, c.toSeq, c.toSeq, r.n);
+      this.write('UPDATE threads SET cov = CASE WHEN ? > sent + 1 THEN 0 WHEN sent < 0 THEN ? ELSE cov END, spn = CASE WHEN spn >= max(sent, 0) AND ? <= max(sent, 0) + 1 THEN max(spn, ?) ELSE spn END, sent = max(sent, ?) WHERE n = ?', from, this.gen, from, c.toSeq, c.toSeq, r.n);
       this.db.exec('COMMIT');
       return c;
     };
@@ -1797,7 +1825,7 @@ export class ArchiveIndex {
           continue;
         }
         const raw = inflateText(row.z, row.len);
-        const kept = parseSpans(row.spans);
+        const kept = this.spansOf(row.spans);
         const spans = unionSpans(kept, this.spansNow(row.id, raw));
         this.keepSpans(row, raw, kept, spans);
         if (rest) continue;
@@ -1842,7 +1870,8 @@ export class ArchiveIndex {
    */
   spansNext(skip: ReadonlySet<number> = new Set()): SpansCursor | undefined {
     if (this.holdLeft() !== undefined) return undefined;
-    for (const t of this.read('SELECT n, id, sent FROM threads WHERE spn < max(sent, 0) ORDER BY n').iterate() as Iterable<{ n: number; id: string; sent: number }>) {
+    // Owed by a find first (FOUND, below the -1 every thread from before S1 has).
+    for (const t of this.read('SELECT n, id, sent FROM threads WHERE spn < max(sent, 0) ORDER BY spn, n').iterate() as Iterable<{ n: number; id: string; sent: number }>) {
       if (skip.has(t.n)) continue;
       return { n: t.n, id: t.id, next: t.n * THREAD, through: Math.max(t.sent, 0) };
     }
@@ -1860,6 +1889,10 @@ export class ArchiveIndex {
     let looked = 0;
     this.db.exec('BEGIN');
     try {
+      // Begun: owed as any other from here, so a find made while it's under
+      // way (a value learned after it went past a row) marks it again, and
+      // its end leaves that mark for the next pass.
+      if (c.next === c.n * THREAD) this.write('UPDATE threads SET spn = -1 WHERE n = ? AND spn = ?', c.n, FOUND);
       for (const row of this.read('SELECT id, ts, kind, tool, len, z, spans FROM rows WHERE id BETWEEN ? AND ? ORDER BY id').iterate(c.next, hi) as Iterable<{ id: number; ts: number; kind: string; tool: string | null; len: number; z: Uint8Array | null; spans: string | null }>) {
         // At least one row a call, however short the time: it always gets on.
         if (looked++ && Date.now() - started >= maxMs) {
@@ -1869,12 +1902,18 @@ export class ArchiveIndex {
         c.next = row.id + 1;
         if (!row.z?.length) continue;
         const raw = inflateText(row.z, row.len);
-        const kept = parseSpans(row.spans);
+        const kept = this.spansOf(row.spans);
         if (this.keepSpans(row, raw, kept, unionSpans(kept, this.spansNow(row.id, raw)))) c.wrote = (c.wrote ?? 0) + 1;
       }
-      this.write('UPDATE threads SET spn = max(spn, ?) WHERE n = ?', c.through, c.n);
+      // Through what's been sent meanwhile too: chunk kept the spans of all
+      // it sent, and every other row of the thread is one this went past.
+      // So a thread sending more as it goes (an active one) isn't passed again.
+      const sent = this.read('SELECT sent FROM threads WHERE n = ?').get(c.n) as { sent: number };
+      this.write('UPDATE threads SET spn = CASE WHEN spn = ? THEN spn ELSE max(spn, ?) END WHERE n = ?', FOUND, Math.max(c.through, sent.sent), c.n);
+      // Still owed (a find while it ran): `again`, so the worker can tell a thread that never gets done.
+      const owed = (this.read('SELECT spn < max(sent, 0) AS owed FROM threads WHERE n = ?').get(c.n) as { owed: number }).owed === 1;
       this.db.exec('COMMIT');
-      return { ...c, done: true };
+      return { ...c, done: true, ...(owed ? { again: true } : {}) };
     } catch (e) {
       if (this.db.isTransaction) this.db.exec('ROLLBACK');
       throw e;
@@ -1930,13 +1969,31 @@ export function isLeftOutNote(text: string): boolean {
   return LEFT_OUT.test(text);
 }
 
-// A row's `spans` as kept (pairs, flat), none for NULL.
-function parseSpans(kept: string | null): Span[] {
-  if (!kept) return [];
-  const flat = JSON.parse(kept) as number[];
+// A thread's `spn` once a look has found a value in it: owing the pass
+// again, before every other thread owing it (-1).
+const FOUND = -2;
+
+// A row's spans that can't be read, as read: the whole piece (spansOf).
+const UNREADABLE: Span[] = [[0, Number.MAX_SAFE_INTEGER]];
+
+// A row's `spans` as kept (pairs, flat), none for NULL, sorted and merged
+// whatever order they were stored in; undefined when they can't be read
+// (not JSON, not a flat list of pairs of whole numbers each with its start before its end).
+function readSpans(kept: string | null): Span[] | undefined {
+  if (kept === null) return [];
+  let flat: unknown;
+  try {
+    flat = JSON.parse(kept);
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(flat) || flat.length % 2 || !flat.every((x) => Number.isSafeInteger(x) && (x as number) >= 0)) return undefined;
   const out: Span[] = [];
-  for (let i = 0; i + 1 < flat.length; i += 2) out.push([flat[i]!, flat[i + 1]!]);
-  return out;
+  for (let i = 0; i < flat.length; i += 2) {
+    if (flat[i] >= flat[i + 1]) return undefined;
+    out.push([flat[i] as number, flat[i + 1] as number]);
+  }
+  return mergeSpans(out);
 }
 
 // A row id's seq.

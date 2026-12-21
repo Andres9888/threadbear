@@ -574,9 +574,8 @@ export class KnownValues {
 /** A masked stretch of a text, [start, end) in its UTF-16 units. */
 export type Span = [number, number];
 
-// Sorted, and those that overlap made one (one "[REDACTED]" for both). Two
-// that only meet stay two, as two values side by side always masked.
-function mergeSpans(spans: Span[]): Span[] {
+/** Sorted, and those that overlap made one (one "[REDACTED]" for both). Two that only meet stay two, as two values side by side always masked. */
+export function mergeSpans(spans: Span[]): Span[] {
   const sorted = spans.filter(([s, e]) => e > s).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
   const out: Span[] = [];
   for (const [s, e] of sorted) {
@@ -619,6 +618,8 @@ export function applySpans(text: string, spans: readonly Span[]): string {
 
 /** The spans that fall within [from, to), as places in text.slice(from, to). */
 export function clipSpans(spans: readonly Span[], from: number, to: number): Span[] {
+  // Nothing falls within nothing: never a span of no length (one "[REDACTED]" for no text).
+  if (to <= from) return [];
   const out: Span[] = [];
   for (const [s, e] of spans) if (e > from && s < to) out.push([Math.max(s, from) - from, Math.min(e, to) - from]);
   return out;

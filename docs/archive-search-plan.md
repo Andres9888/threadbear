@@ -1437,8 +1437,81 @@ stops offering Agent Archive's thread search.
        pass, and a re-send already dirties its days.
      - Still open: a value forgotten before S1 first runs can't be masked
        by anything; an index made again loses `spans` (S1b: carry them
-       across by a hash of each piece's text). Not tested: the worker's
-       wake at the pass's next ask (a minute), only its pump.
+       across by a hash of each piece's text). ~~Not tested: the worker's
+       wake at the pass's next ask (a minute), only its pump.~~ (S1c)
+   - S1c (21 Dec), S1's and B0's follow-ups from their reviews (runner
+     only, no API change):
+     - The look, on a find, keeps the spans of the piece it found the
+       value in, as before, and in the same transaction as `redo` marks
+       the thread as owing the pass again (`spn` -2, taken before every
+       thread owing it from before S1). The look stops at its first find,
+       so the rest of the thread was left to the re-send: the other piece
+       of a value across two, later rows holding the value, and rows
+       before a move-in note, which this runner never sends again (or a
+       row the look can't reach past an open tool or a cut). Forgotten
+       before then, they went up and read raw. The pass walks every row
+       in slices and may stop anywhere, so this needs no big transaction.
+       A pass under way marks the thread owing from its first slice, so a
+       find meanwhile leaves it owing again rather than being lost; a
+       thread is passed again once for each find, and finds are bounded
+       by new values. Should one still be owed at the end of three passes
+       running (nothing should do that), the worker passes it over as it
+       does one whose pass fails, so it can't spin on one thread. The pass still waits for live reads, looks, a build
+       and the backfill: in the ordinary case it runs within seconds of
+       the find, long before a value is forgotten (an `.env` edit). The
+       re-send's `chunk` isn't held up by it (it's answered between the
+       pass's slices) and keeps its own spans. Still open, as on main: a
+       value forgotten between a find and the pass.
+     - The pass stays out for the whole of a build, its wait for its end
+       included, and the worker's wake counts the pass's next ask only
+       when the pass could run then (it woke every 10 ms while private
+       threads were being taken out at a start, or a build waited). Its
+       idle wait clears its timer when a message wakes it (each left one
+       running for up to a minute). The ask's interval is a limit
+       (`spansAskMs`), so a test sees the wake.
+     - A row's `spans` that can't be read (not JSON, an empty string, not
+       a flat list of pairs of whole numbers each starting before it ends)
+       fail closed: the whole piece shows and goes up as `[REDACTED]`,
+       said once an index in the log (from either worker), never a throw
+       that would break every search hitting it. The first writer to have
+       the row (a re-send, the look's find, the pass) writes its spans
+       over as the whole piece and its words as masked. Until then its
+       words are what they were, so a search can still match it by a word
+       it held, though what it shows is masked: a damaged row is rare,
+       and this only tells a search of the user's own index that the row
+       held a word they typed. Readable ones stored out of order or
+       overlapping are merged as they're read. Spans clipped to nothing
+       are none.
+     - `spn`: `chunk` no longer moves it over a stretch that follows on
+       from no `sent` (the seqs between kept no spans); the pass ends
+       through what was sent while it ran, as `chunk` kept the spans of
+       all it sent and the pass went past every other row, so a busy
+       thread isn't passed again; the worker's count of threads passed
+       starts again with the index. A thread moved in still owes the pass
+       for the other runner's text: nothing else gives it spans.
+       Accepted: a runner from before S1 run for a while and then this
+       one again. If that runner only sent again within `sent` (a `redo`),
+       `sent` doesn't rise past `spn`, so those rows aren't passed again;
+       their spans from before the downgrade are still there, and only a
+       value both learned and forgotten during the downgrade can show raw
+       in them, as it could in anything that runner sent.
+     - Builds: a segment built before a span was written (the pass, the
+       look's find, a re-send) keeps what that build produced, less masked
+       than the rows now. For S5 and S6, one of two, picked there: writing
+       spans dirties the row's day, or a period's first put waits until
+       no thread with rows in it owes the pass. Not built now.
+     - B0's: a held thread's key is its folder and its cuts, so a
+       thread.updated for one held that moved folder, had a cut, or is
+       gone or private flushes it at once, and it's held no more once
+       readable, dropped or deleted; a failed thread tried with its
+       held cut (read_thread's catch-up) is owed no other try for it; a
+       failure's words take out a quoted path holding the other quote
+       mark, a bracketed one and one under home with spaces in a folder's
+       name (`/` or `\`; a space is taken while one of the next three
+       words has a slash, so more is taken out, never less), and a
+       node:sqlite error without SQLite's words is the bare
+       code. Tested too: read_thread of a thread moved at every wait stops
+       after three and serves what's indexed, saying so.
    - S2 (21 Dec), Convex clears a thread's archive text first (Convex
      only, no API or schema change; guard 9):
      - A thread removed (deleted, or pruned) is cleared

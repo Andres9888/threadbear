@@ -20,7 +20,7 @@ import { buildExit, formatBuild, type BuildResult } from '../../src/archive-buil
 import { periodOf, plan } from '../../src/archive-periods.ts';
 import { partsReader, SegmentReader } from '../../src/archive-segment.ts';
 import { ArchiveUploader, IndexStopped, formatArchiveUpload, type AddText, type AddTextAnswer, type ArchiveTextBackend, type BuiltChunk, type DropAnswer, type TextMark, type TextSource, type TextThreadAnswer } from '../../src/archive-upload.ts';
-import { applySpans, KnownValues, unionSpans } from '../../src/secret-values.ts';
+import { applySpans, clipSpans, KnownValues, unionSpans } from '../../src/secret-values.ts';
 import { redactSecrets, SCRUB_RULES_VERSION } from '../../src/redaction.ts';
 import { nullLogger } from '../../src/log.ts';
 import { failWords } from '../../src/archive-fail-words.ts';
@@ -71,13 +71,14 @@ const turnEnd: Ev = { type: 'turn.completed', turnId: 't' };
 // with, noted with their epochs, and a piece its scrub masked a known value
 // in said so (as the newest epoch: the worker's answer when it can't tell which).
 // A value gone is forgotten at once unless a test says how long it's waited for.
-function openIndex(dbFile: string, threadsDir: string, known: KnownValues, o: { holdMs?: number; now?: () => number } = {}): ArchiveIndex {
+function openIndex(dbFile: string, threadsDir: string, known: KnownValues, o: { holdMs?: number; now?: () => number; warn?: (m: string) => void } = {}): ArchiveIndex {
   let masked = 0;
   const index: ArchiveIndex = new ArchiveIndex({
     dbFile,
     threadsDir,
     holdMs: o.holdMs ?? 0,
     ...(o.now ? { now: o.now } : {}),
+    ...(o.warn ? { warn: o.warn } : {}),
     scrub: (t) => {
       const m = known.mask(t);
       if (m !== t) masked = index.valuesEpoch();
@@ -1540,6 +1541,7 @@ async function twoUploaded(extra: Partial<ConstructorParameters<typeof ArchiveSe
     home,
     privateNow,
     kinds,
+    marks,
     keep: path.join(tmpDir(), 'kept'),
     mark: (name: string) => fs.writeFileSync(path.join(marks, name), ''),
     // How often A's reads (once `log` is marked) changed the cuts it's read
@@ -5311,7 +5313,9 @@ function forgetAll(index: ArchiveIndex, dbFile: string, threadsDir: string, keep
 // Every thread's pass (archive-worker.ts's pump, all at once), `maxMs` a slice: how many slices.
 function passAll(index: ArchiveIndex, maxMs = 60_000): number {
   let steps = 0;
+  let threads = 0;
   for (let c = index.spansNext(); c; c = index.spansNext()) {
+    assert.ok(++threads < 50, 'a thread passed again and again');
     while (!c.done) {
       c = index.spansStep(c, maxMs);
       assert.ok(++steps < 100_000, 'a pass that never ends');
@@ -5612,9 +5616,9 @@ test('S1: a row put in again (a tool withheld at last, a file read again) starts
   assert.equal((index.db.prepare('SELECT count(*) AS c FROM rows WHERE spans IS NOT NULL').get() as { c: number }).c, 0);
 });
 
-async function withSearch(home: string, ids: string[], known: KnownValues, f: () => Promise<void>): Promise<void> {
+async function withSearch(home: string, ids: string[], known: KnownValues, f: () => Promise<void>, limits: { spansAskMs?: number } = {}): Promise<void> {
   const recs = new Map<string, IndexedThread>(ids.map((id) => [id, meta(id)]));
-  const s = new ArchiveSearch({ home, log: nullLogger, on: () => true, known, scrub: (t) => t, threads: () => [...recs.values()], thread: (id) => recs.get(id), isPrivate: () => false, ids: () => ids });
+  const s = new ArchiveSearch({ home, log: nullLogger, on: () => true, known, scrub: (t) => t, threads: () => [...recs.values()], thread: (id) => recs.get(id), isPrivate: () => false, ids: () => ids, limits });
   try {
     s.start();
     await f();
@@ -5691,4 +5695,530 @@ test('S1: a stretch sent again from a value found earlier in it masks a later pi
   assert.equal(applySpans(seq2.raw, seq2.spans), 'connect with orgpart-[REDACTED]-tailpart now', 'seq 2 not looked at yet');
   const again = index.chunk(A, 1, 2, CHUNK)!;
   assert.deepEqual(again.blocks.map(sentText), ['first [REDACTED]', 'connect with [REDACTED] now']);
+});
+
+// ---- S1c: S1's follow-ups (docs/archive-search-plan.md, stage 3)
+
+// A thread with one event in several pieces (a long blob): the event's seq and its rows.
+function longEvent(threadsDir: string, index: ArchiveIndex, id: string) {
+  const t = new Thread(threadsDir, id);
+  const blob = Array.from({ length: 150_000 }, (_, i) => `line ${i} of a long log ${i * 31}`).join('\n');
+  fs.writeFileSync(path.join(threadsDir, id, 'blobs', 'log.txt'), blob);
+  t.add(call('r', 'Bash', { command: 'cat log' }), result('r', blob.slice(0, 100), { truncated: true, blobPath: '/x/log.txt' }), turnEnd);
+  while (!index.catchUp(id).done);
+  const all = rowsOf(index, id);
+  const ev = all.find((r) => r.piece === 2)!.seq;
+  return { t, ev, rows: all.filter((r) => r.seq === ev) };
+}
+
+test('S1c: a value across two pieces that the look finds leaves the thread owing the pass, which masks the other piece, so forgotten before the re-send it stays masked, read here and sent again', () => {
+  const { index, threadsDir, known, dbFile } = setup();
+  const { ev, rows } = longEvent(threadsDir, index, A);
+  const split = rows[0]!.raw.slice(-12) + rows[1]!.raw.slice(0, 12);
+  // Sent before the value was known: it went up raw. Then learned, and found by the look.
+  index.chunk(A, 0, stateOf(index, A)!.settled, CHUNK);
+  index.noteSent(A, stateOf(index, A)!.settled, true);
+  learn(index, known, [split]);
+  scanAll(index, known);
+  assert.equal(stateOf(index, A)!.redo, ev);
+  assert.ok(rowsOf(index, A).filter((r) => r.seq === ev)[0]!.spans.length, 'the piece found in, kept as found');
+  assert.ok(owes(index, A), 'owes the pass again');
+  assert.equal(index.spansNext()?.id, A);
+  passAll(index);
+  assert.ok(!owes(index, A));
+  const found = rowsOf(index, A).filter((r) => r.seq === ev);
+  assert.ok(found[0]!.spans.length && found[1]!.spans.length, 'both pieces kept');
+  // Forgotten before the upload sent it again.
+  const after = forgetAll(index, dbFile, threadsDir);
+  const gone = rowsOf(after, A).filter((r) => r.seq === ev);
+  assert.ok(!gone[0]!.shown.includes(split.slice(0, 12)) && !gone[1]!.shown.includes(split.slice(12)), 'both halves masked as read here');
+  const sent = after.chunk(A, ev, ev, CHUNK)!.blocks.map(sentText).join('');
+  assert.ok(!sent.includes(split.slice(0, 12)) && !sent.includes(split.slice(12)), 'and as sent again');
+});
+
+test('S1c: spans clipped to nothing are none, never a span of no length', () => {
+  assert.deepEqual(clipSpans([[0, 10]], 5, 5), []);
+  assert.deepEqual(clipSpans([[0, 10]], 6, 4), []);
+  assert.equal(applySpans('', clipSpans([[0, 10]], 5, 5)), '');
+  assert.deepEqual(clipSpans([[0, 10]], 5, 8), [[0, 3]]);
+});
+
+test("S1c: spans as S1's writers store them read back as stored: one to the text's end, one widened round a surrogate pair, none", () => {
+  const { index, threadsDir, known } = setup();
+  const astral = '\u{1F600}';
+  const v = `${astral.slice(1)}Kd8pQ2xL7vR4mT9n`;
+  new Thread(threadsDir, A).add(user(`ends with ${SECRET}`), user(`go ${astral}Kd8pQ2xL7vR4mT9n end`), user('none here'));
+  index.catchUp(A);
+  learn(index, known, [SECRET, v]);
+  index.chunk(A, 0, 3, CHUNK);
+  const stored = (seq: number) => (index.db.prepare('SELECT spans FROM rows WHERE id = ?').get(rowsOf(index, A).find((r) => r.seq === seq)!.id) as { spans: string | null }).spans;
+  assert.equal(stored(1), JSON.stringify([10, 10 + SECRET.length]), "to the text's end");
+  assert.equal(stored(2), JSON.stringify([3, 21]), 'widened round the pair');
+  for (const seq of [1, 2]) assert.deepEqual(rowsOf(index, A)[seq - 1]!.spans.flat(), JSON.parse(stored(seq)!));
+  index.db.prepare('UPDATE rows SET spans = ? WHERE id = ?').run('[]', rowsOf(index, A)[2]!.id);
+  assert.deepEqual(rowsOf(index, A)[2]!.spans, []);
+  assert.equal(rowsOf(index, A)[2]!.shown, 'none here');
+});
+
+test("S1c: a row whose spans can't be read is masked whole wherever it's shown or sent, said once, and breaks no search; stored out of order they're merged", () => {
+  const warned: string[] = [];
+  const { threadsDir, known, dbFile } = setup();
+  const index = openIndex(dbFile, threadsDir, known, { warn: (m) => warned.push(m) });
+  new Thread(threadsDir, A).add(user('first words here'), user('second words here'), user('third words here'));
+  index.catchUp(A);
+  const id = (seq: number) => rowsOf(index, A).find((r) => r.seq === seq)!.id;
+  const set = (seq: number, spans: string) => index.db.prepare('UPDATE rows SET spans = ? WHERE id = ?').run(spans, id(seq));
+  for (const bad of ['', 'not json', '{"a":1}', '[1,2,3]', '[[1,2]]', '[5,2]', '[-1,2]', '[1.5,2]', '"x"']) {
+    set(1, bad);
+    assert.equal(rowsOf(index, A)[0]!.shown, '[REDACTED]', bad);
+    assert.equal(index.range(A, 1, 1, 1 << 20).events[0]!.text, '[REDACTED]', `${bad}: range`);
+    assert.doesNotThrow(() => index.search({ query: 'words' }), `${bad}: search`);
+    assert.ok(index.chunk(A, 1, 1, CHUNK)!.blocks.every((b) => sentText(b) === '[REDACTED]'), `${bad}: sent`);
+  }
+  assert.equal(warned.length, 1, 'said once');
+  // The first writer to have it (here a re-send) writes it over as the whole piece, its words masked too.
+  set(3, 'not json');
+  assert.equal(index.search({ query: 'third' }).threads.length, 1, 'its old words');
+  index.chunk(A, 3, 3, CHUNK);
+  assert.equal(index.search({ query: 'third' }).threads.length, 0, 'masked in the words');
+  assert.deepEqual(rowsOf(index, A)[2]!.spans, [[0, 'third words here'.length]]);
+  assert.equal(rowsOf(index, A)[2]!.shown, '[REDACTED]');
+  // Out of order and overlapping: merged, as if stored that way.
+  set(2, '[7,12,0,6,3,5]');
+  assert.equal(rowsOf(index, A)[1]!.shown, '[REDACTED] [REDACTED] here');
+});
+
+test('S1c: a stretch sent past a gap leaves the thread owing the pass: the seqs between had no spans kept', () => {
+  const { index, threadsDir } = setup([SECRET]);
+  new Thread(threadsDir, A).add(...[1, 2, 3, 4, 5].map((i) => user(`event ${i}`)));
+  index.catchUp(A);
+  index.chunk(A, 0, 1, CHUNK);
+  assert.ok(!owes(index, A));
+  index.chunk(A, 4, 5, CHUNK);
+  assert.ok(owes(index, A), 'seqs 2 and 3 are behind `sent` with no spans');
+  passAll(index);
+  assert.ok(!owes(index, A));
+  // Following on, it keeps up.
+  new Thread(threadsDir, B).add(user('b1'), user('b2'));
+  index.catchUp(B);
+  index.chunk(B, 0, 1, CHUNK);
+  index.chunk(B, 2, 2, CHUNK);
+  assert.ok(!owes(index, B));
+});
+
+test('S1c: a thread sending more while its pass is under way owes no second pass: the pass ends through what was sent meanwhile', () => {
+  const { index, threadsDir, dbFile } = setup([SECRET]);
+  const t = new Thread(threadsDir, A);
+  t.add(...[1, 2, 3].map((i) => user(`event ${i} ${SECRET}`)));
+  index.catchUp(A);
+  index.chunk(A, 0, 3, CHUNK);
+  asBeforeS1(index);
+  let c = index.spansStep(index.spansNext()!, 0);
+  assert.ok(!c.done);
+  // New events, read and sent while the pass is part way.
+  t.add(user(`event 4 ${SECRET}`), user('event 5'));
+  index.catchUp(A);
+  index.chunk(A, 4, 5, CHUNK);
+  while (!c.done) c = index.spansStep(c, 0);
+  assert.ok(!owes(index, A), 'not owed again');
+  assert.equal(index.spansNext(), undefined);
+  // Every row up to `sent` has its spans: forgotten, none shows it.
+  for (const r of rowsOf(forgetAll(index, dbFile, threadsDir), A)) assert.ok(!r.shown.includes(SECRET), `seq ${r.seq}`);
+});
+
+test("S1c: a thread moved here keeps owing the pass for the other runner's text, which nothing sends again: two rows holding a value, or one the look can't reach past an open tool, are masked once forgotten", () => {
+  const moved = { type: 'system.note', text: 'Moved from Laptop to Mini, in /x.' } as Ev;
+  // Two rows of theirs holding it: the look stops at the first.
+  {
+    const { index, threadsDir, known, dbFile } = setup();
+    new Thread(threadsDir, A).add(user(`theirs ${SECRET}`), user('theirs too'), user(`again ${SECRET}`), moved, user('mine'));
+    index.catchUp(A);
+    learn(index, known, [SECRET]);
+    assert.equal(stateOf(index, A)!.movedIn, 4);
+    assert.ok(owes(index, A));
+    scanAll(index, known);
+    assert.equal(stateOf(index, A)!.redo, 1, 'found at the first');
+    passAll(index);
+    const after = forgetAll(index, dbFile, threadsDir);
+    for (const r of rowsOf(after, A)) assert.ok(!r.shown.includes(SECRET), `seq ${r.seq} shown raw`);
+    assert.equal(after.search({ query: 'again' }).threads.length, 1);
+    assert.ok(!JSON.stringify(after.search({ query: 'again' })).includes(SECRET));
+    assert.equal(after.search({ query: SECRET }).threads.length, 0, 'not in the words');
+  }
+  // One past a tool still open: the look reads no further than it.
+  {
+    const { index, threadsDir, known, dbFile } = setup();
+    new Thread(threadsDir, A).add(call('o', 'Bash', { command: 'sleep' }), user(`theirs ${SECRET}`), moved, user('mine'));
+    index.catchUp(A);
+    learn(index, known, [SECRET]);
+    scanAll(index, known);
+    assert.ok(owes(index, A));
+    passAll(index);
+    const after = forgetAll(index, dbFile, threadsDir);
+    assert.ok(rowsOf(after, A).every((r) => !r.shown.includes(SECRET)));
+  }
+});
+
+test('S1c: a value found at one event and held by a later one, forgotten before the re-send: the pass the find leaves owed masks the later one, read here and sent again', () => {
+  const { index, threadsDir, known, dbFile } = setup();
+  // B, put in first, owes the pass from before S1.
+  new Thread(threadsDir, B).add(user('b'));
+  index.catchUp(B);
+  index.chunk(B, 0, 1, CHUNK);
+  new Thread(threadsDir, A).add(user(`first ${SECRET}`), user('plain'), user(`later ${SECRET}`));
+  index.catchUp(A);
+  index.chunk(A, 0, 3, CHUNK);
+  index.noteSent(A, 3, true);
+  index.db.prepare('UPDATE threads SET spn = -1 WHERE id = ?').run(B);
+  learn(index, known, [SECRET]);
+  scanAll(index, known);
+  assert.equal(stateOf(index, A)!.redo, 1);
+  assert.equal(index.spansNext()?.id, A, 'owed by a find: first in line');
+  passAll(index);
+  const after = forgetAll(index, dbFile, threadsDir);
+  assert.ok(rowsOf(after, A).every((r) => !r.shown.includes(SECRET)), 'read here');
+  assert.ok(!after.chunk(A, 1, 3, CHUNK)!.blocks.map(sentText).join('').includes(SECRET), 'sent again');
+});
+
+test('S1c: a find while the thread is part way through its pass leaves it owing another', () => {
+  const { index, threadsDir, known } = setup();
+  new Thread(threadsDir, A).add(user(`one ${LATER}`), user('two'), user(`three ${SECRET}`));
+  index.catchUp(A);
+  index.chunk(A, 0, 3, CHUNK);
+  learn(index, known, [SECRET]);
+  scanAll(index, known);
+  let c = index.spansStep(index.spansNext()!, 0);
+  // LATER learned after the pass went past nothing of it yet, found by the look meanwhile.
+  learn(index, known, [SECRET, LATER]);
+  scanAll(index, known);
+  while (!c.done) c = index.spansStep(c, 0);
+  assert.ok(owes(index, A) && c.again, 'owed again, and said so');
+  passAll(index);
+  assert.ok(!owes(index, A) && index.spansNext() === undefined, 'once, not for ever');
+});
+
+test('S1c: a thread dropped or made private part way through its pass stops it, and the next thread goes on', () => {
+  for (const how of ['drop', 'exclude'] as const) {
+    const { index, threadsDir, known } = setup();
+    new Thread(threadsDir, A).add(...[1, 2, 3].map((i) => user(`a ${i} ${SECRET}`)));
+    new Thread(threadsDir, B).add(user(`b ${SECRET}`));
+    index.catchUp(A);
+    index.catchUp(B);
+    learn(index, known, [SECRET]);
+    asBeforeS1(index);
+    let c = index.spansStep(index.spansNext()!, 0);
+    assert.equal(c.id, A);
+    assert.ok(!c.done);
+    index[how](A);
+    c = index.spansStep(c, 0);
+    assert.ok(c.done && c.stopped, how);
+    const next = index.spansNext()!;
+    assert.equal(next.id, B, `${how}: the next thread`);
+    passAll(index);
+    assert.ok(!owes(index, B) && rowsOf(index, B).every((r) => r.spans.length));
+  }
+});
+
+test('S1c: a failure part way through adding the spans columns adds neither; the next open adds both, every thread owing the pass', () => {
+  const { index, threadsDir, known, dbFile } = setup([SECRET]);
+  new Thread(threadsDir, A).add(user(`a ${SECRET}`));
+  index.catchUp(A);
+  index.db.exec('ALTER TABLE threads DROP COLUMN spn; ALTER TABLE rows DROP COLUMN spans');
+  index.close();
+  const exec = DatabaseSync.prototype.exec;
+  DatabaseSync.prototype.exec = function (sql: string) {
+    if (/ADD COLUMN spn/.test(sql)) throw new Error('disk full');
+    return exec.call(this, sql);
+  };
+  try {
+    assert.throws(() => openIndex(dbFile, threadsDir, known), /disk full/);
+  } finally {
+    DatabaseSync.prototype.exec = exec;
+  }
+  const db = new DatabaseSync(dbFile);
+  try {
+    const cols = (t: string) => (db.prepare(`PRAGMA table_info(${t})`).all() as { name: string }[]).map((c) => c.name);
+    assert.ok(!cols('rows').includes('spans') && !cols('threads').includes('spn'), 'neither column');
+  } finally {
+    db.close();
+  }
+  const again = openIndex(dbFile, threadsDir, known);
+  assert.deepEqual(again.db.prepare('SELECT spn FROM threads').all().map((r) => r.spn), [-1], 'owing the pass');
+  again.db.prepare('UPDATE threads SET sent = 1').run();
+  assert.ok(owes(again, A));
+  passAll(again);
+  assert.ok(!owes(again, A));
+});
+
+// How often the worker's pass has asked for a thread owing it (patched in).
+const ASKS = `
+const spansNext = ArchiveIndex.prototype.spansNext;
+let asks = 0;
+ArchiveIndex.prototype.spansNext = function (...a) {
+  fs.writeFileSync(M + '/asks.tmp', String(++asks));
+  fs.renameSync(M + '/asks.tmp', M + '/asks');
+  return spansNext.apply(this, a);
+};
+`;
+const asksOf = (c: { marks: string }) => Number(fs.existsSync(path.join(c.marks, 'asks')) ? fs.readFileSync(path.join(c.marks, 'asks'), 'utf8') : 0);
+const owedIn = (home: string, id: string) => {
+  const db = new DatabaseSync(path.join(home, 'archive-search', 'index.db'), { readOnly: true });
+  try {
+    return (db.prepare('SELECT spn < max(sent, 0) AS owed FROM threads WHERE id = ?').get(id) as { owed: number }).owed;
+  } finally {
+    db.close();
+  }
+};
+
+test('S1c: the worker, idle with nothing owed, asks again by itself after its wait and passes a thread that owes it since', async () => {
+  const c = await twoUploaded({ limits: { spansAskMs: 100 } }, ASKS);
+  try {
+    await idle(c);
+    const n = asksOf(c);
+    // Nothing sent to it: its own wake.
+    await until(() => asksOf(c) >= n + 2, 'asked again');
+    // A runner from before S1 sent more of A meanwhile.
+    poke(c.home, 'UPDATE threads SET spn = -1 WHERE id = ?', A);
+    await until(() => owedIn(c.home, A) === 0, 'passed at its next ask');
+  } finally {
+    await c.s.close();
+  }
+});
+
+// The worker's timers (patched in): how many it's made, and how many are waiting.
+const TIMERS = `
+const realSet = globalThis.setTimeout, realClear = globalThis.clearTimeout;
+const waiting = new Set();
+let made = 0, short = 0;
+const say = () => {
+  fs.writeFileSync(M + '/timers.tmp', JSON.stringify({ made, short, waiting: waiting.size }));
+  fs.renameSync(M + '/timers.tmp', M + '/timers');
+};
+globalThis.setTimeout = (f, ms, ...a) => {
+  made++;
+  if (ms <= 10) short++;
+  const t = realSet(() => { waiting.delete(t); say(); f(...a); }, ms);
+  waiting.add(t);
+  say();
+  return t;
+};
+globalThis.clearTimeout = (t) => { waiting.delete(t); realClear(t); say(); };
+`;
+const timersOf = (c: { marks: string }) => JSON.parse(fs.readFileSync(path.join(c.marks, 'timers'), 'utf8')) as { made: number; short: number; waiting: number };
+
+test('S1c: an idle worker woken by each message leaves no timer behind', async () => {
+  const c = await twoUploaded({}, TIMERS);
+  try {
+    await idle(c);
+    const before = timersOf(c).waiting;
+    for (let i = 0; i < 20; i++) await c.inner.index.call({ kind: 'status' }, 10_000);
+    assert.ok(timersOf(c).waiting <= before + 1, JSON.stringify([before, timersOf(c)]));
+  } finally {
+    await c.s.close();
+  }
+});
+
+test("S1c: a build keeps the pass out till it's ended, its wait for its end included, and the worker doesn't wake for the pass meanwhile", async () => {
+  // Asked for at every turn: the pass would go, and its wake be due, at once.
+  const c = await twoUploaded({ limits: { spansAskMs: 1 } }, TIMERS);
+  const side = c.inner.index as unknown as { post: (ask: unknown) => void };
+  try {
+    await idle(c);
+    c.before.set('buildEnd', async () => {
+      // Ready, waiting for its end: A owes the pass.
+      poke(c.home, 'UPDATE threads SET spn = -1 WHERE id = ?', A);
+      const was = timersOf(c).short;
+      // The worker reads B twice meanwhile, idle between.
+      for (const word of ['more bravo', 'still more bravo']) {
+        c.b.add(agent(word));
+        side.post({ kind: 'update', threads: [{ id: B, cuts: [] }] });
+        await until(() => rowSize(c.home, B) === fs.statSync(c.b.file).size, 'B read');
+      }
+      assert.equal(owedIn(c.home, A), 1, 'not passed during the build');
+      assert.equal(timersOf(c).short - was, 0, 'no wake for the pass');
+    });
+    await c.s.build({ keep: c.keep });
+    assert.ok(!c.before.has('buildEnd'), 'the check ran');
+    await until(() => owedIn(c.home, A) === 0, 'passed once it ended');
+  } finally {
+    await c.s.close();
+  }
+});
+
+test('S1c (B0): a held thread moved to a folder that reads is flushed at once; one deleted or made private while held is held no more', async () => {
+  const c = await twoUploaded();
+  const x = c.inner as unknown as { held: Set<string>; dirty: Set<string>; heldKeys: Map<string, string> };
+  try {
+    await idle(c);
+    const folderRead = c.known.folderRead.bind(c.known);
+    c.known.folderRead = (cwd) => (cwd === '/tmp/held' ? false : folderRead(cwd));
+    const updated = () => c.inner.notify({ method: 'thread.updated', params: { thread: { id: A } } });
+    const holdA = async () => {
+      c.recs.set(A, { ...meta(A), cwd: '/tmp/held', withheldSeqs: [2] });
+      heardA(c);
+      await c.inner.flush();
+      assert.ok(x.held.has(A), 'held');
+    };
+    await holdA();
+    // Moved to a folder whose secrets are read, its cuts as they were held: flushed, and held no more.
+    c.recs.set(A, { ...meta(A), withheldSeqs: [2] });
+    updated();
+    assert.ok(x.dirty.has(A), 'moved: flushed');
+    await c.inner.flush();
+    assert.ok(!x.held.has(A) && !x.heldKeys.has(A), 'readable: held no more');
+    // Again, now with no cut since it was last posted (its cuts as posted): its folder alone changed.
+    await holdA();
+    c.recs.set(A, { ...meta(A), withheldSeqs: [2] });
+    updated();
+    assert.ok(x.dirty.has(A), 'moved, no cut: flushed');
+    await c.inner.flush();
+    assert.ok(!x.held.has(A));
+    // Deleted while held.
+    await holdA();
+    c.recs.delete(A);
+    c.inner.notify({ method: 'thread.deleted', params: { threadId: A } });
+    assert.ok(!x.held.has(A) && !x.heldKeys.has(A), 'deleted: held no more');
+    // Moved away (gone from this runner's list) while held: dropped, held no more.
+    await holdA();
+    c.recs.delete(A);
+    heardA(c);
+    await c.inner.flush();
+    assert.ok(!x.held.has(A) && !x.heldKeys.has(A), 'moved away: held no more');
+    // Made private while held: excluded, held no more.
+    await holdA();
+    c.privateNow.add(A);
+    heardA(c);
+    await c.inner.flush();
+    assert.ok(!x.held.has(A) && !x.heldKeys.has(A), 'private: held no more');
+  } finally {
+    await c.s.close();
+  }
+});
+
+test("S1c (B0): a failed thread tried with its held cut (read_thread's catch-up) is owed no other try for it when the hold lifts", async () => {
+  const { warns, log } = failWarns();
+  const c = await twoUploaded({ log });
+  const side = c.inner.index as unknown as { post: (ask: unknown) => void };
+  try {
+    await idle(c);
+    c.mark('throw');
+    side.post({ kind: 'update', threads: [{ id: A, cuts: [] }] });
+    await until(() => warns.length === 1, 'failed once');
+    side.post({ kind: 'threads', threads: [{ id: A, cuts: CUT }, { id: B, cuts: [] }], hold: [A] });
+    // read_thread catches it up with that cut, and it fails again.
+    await c.inner.index.call({ kind: 'catchUp', threadId: A, cuts: CUT, maxMs: 5_000 }, 10_000);
+    assert.equal(warns.length, 2);
+    // The hold lifts, the same cuts: not tried again before its backoff.
+    side.post({ kind: 'threads', threads: [{ id: A, cuts: CUT }, { id: B, cuts: [] }] });
+    for (const word of ['more bravo', 'still more bravo']) {
+      c.b.add(agent(word));
+      side.post({ kind: 'update', threads: [{ id: B, cuts: [] }] });
+      await until(() => rowSize(c.home, B) === fs.statSync(c.b.file).size, 'B read');
+    }
+    assert.equal(warns.length, 2, 'no extra try');
+    // Dropped and back, failing afresh: a cut held before the drop is forgotten with it.
+    side.post({ kind: 'threads', threads: [{ id: A, cuts: [] }, { id: B, cuts: [] }], hold: [A] });
+    side.post({ kind: 'drop', threadId: A });
+    side.post({ kind: 'update', threads: [{ id: A, cuts: [] }] });
+    await until(() => warns.length === 3, 'failed afresh');
+    side.post({ kind: 'threads', threads: [{ id: A, cuts: [] }, { id: B, cuts: [] }] });
+    c.b.add(agent('yet more bravo'));
+    side.post({ kind: 'update', threads: [{ id: B, cuts: [] }] });
+    await until(() => rowSize(c.home, B) === fs.statSync(c.b.file).size, 'B read');
+    assert.equal(warns.length, 3, 'no extra try');
+  } finally {
+    c.unmark('throw');
+    await c.s.close();
+  }
+});
+
+test("S1c (B0): a failure's words: no SQLite words gives the bare code; a quoted path with the other quote in it, a bracketed one, and one under home with a space are taken out whole", () => {
+  assert.equal(failWords(Object.assign(new Error('statement has been finalized'), { code: 'ERR_SQLITE_ERROR' })), 'ERR_SQLITE_ERROR');
+  assert.equal(failWords(Object.assign(new Error(`at /tmp/${A}`), { code: 'ERR_SQLITE_ERROR', errstr: '' })), 'ERR_SQLITE_ERROR');
+  assert.equal(failWords(new Error(`no file at "/tmp/Bob's folder/${A}/x", so not read`)), 'no file at "<path>", so not read');
+  assert.equal(failWords(new Error(`bad entry [/tmp/a/${A}/x] in list`)), 'bad entry [<path>] in list');
+  const roots = ['/Users/someone/Library/Application Support/Threadbear', '/Users/someone'];
+  assert.equal(failWords(new Error(`couldn't read /Users/someone/My Projects/${A}/f: a bad line`), roots), "couldn't read <path>: a bad line");
+  // A space before a word with a slash a few words on is taken: more is taken out, never less.
+  assert.equal(failWords(new Error(`couldn't read /Users/someone/a and /tmp/b`), roots), "couldn't read <path>");
+  assert.equal(failWords(new Error(`couldn't read /Users/someone/My Cool Project/${A}/f: bad`), roots), "couldn't read <path>: bad");
+  assert.equal(failWords(new Error(`couldn't read C:\\Users\\Alice\\My Projects\\${A}\\events.ndjson: bad`), ['C:\\Users\\Alice']), "couldn't read <path>: bad");
+});
+
+test("S1c (B0): read_thread of a thread moved folder at every wait stops after three, catches nothing up, and serves what's indexed, saying it's still being indexed", async () => {
+  const c = await twoUploaded();
+  const asked: { kind: string }[] = [];
+  const callWorker = c.inner.index.call.bind(c.inner.index);
+  c.inner.index.call = (ask, ms) => (asked.push(ask as { kind: string }), callWorker(ask, ms));
+  const settled = c.known.settled.bind(c.known);
+  let reading = false;
+  let moves = 0;
+  c.known.settled = async (ms) => {
+    const r = await settled(ms);
+    if (reading) c.recs.set(A, { ...meta(A), cwd: `/tmp/move${++moves}` });
+    return r;
+  };
+  try {
+    await idle(c);
+    reading = true;
+    const out = await c.s.range(A, { fromSeq: 1 });
+    reading = false;
+    assert.equal(moves, 3, 'three waits');
+    assert.ok(!asked.some((a) => a.kind === 'catchUp'), 'nothing caught up');
+    assert.match(out, /alpha words/);
+    assert.match(out, /still being indexed/);
+  } finally {
+    await c.s.close();
+  }
+});
+
+test("S1c: the query worker's word on a row whose spans can't be read reaches the log", async () => {
+  const said: string[] = [];
+  const c = await twoUploaded({ log: { ...nullLogger, warn: (m: string) => void said.push(m) } });
+  try {
+    await idle(c);
+    poke(c.home, "UPDATE rows SET spans = 'not json' WHERE id = (SELECT min(id) FROM rows)");
+    const out = await c.s.range(A, { fromSeq: 1 });
+    assert.match(out, /\[REDACTED\]/);
+    await until(() => said.some((m) => m.includes('spans that cannot be read')), 'logged');
+  } finally {
+    await c.s.close();
+  }
+});
+
+test('S1c: a thread its pass never gets done (owed again at the end, time after time) is passed over after a few, not passed for ever', async () => {
+  const said: string[] = [];
+  // Every pass of A ends with it owed again, as if its `spn` couldn't move.
+  const stuck = `${ASKS}
+const spansStep = ArchiveIndex.prototype.spansStep;
+let passes = 0;
+ArchiveIndex.prototype.spansStep = function (c, ...a) {
+  const r = spansStep.call(this, c, ...a);
+  if (r.done && !r.stopped && c.id === ${JSON.stringify(A)}) {
+    this.db.prepare('UPDATE threads SET spn = -1 WHERE n = ?').run(c.n);
+    fs.writeFileSync(M + '/passes.tmp', String(++passes));
+    fs.renameSync(M + '/passes.tmp', M + '/passes');
+    return { ...r, again: true };
+  }
+  return r;
+};`;
+  const c = await twoUploaded({ log: { ...nullLogger, warn: (m: string) => void said.push(m) }, limits: { spansAskMs: 1 } }, stuck);
+  const passes = () => Number(fs.existsSync(path.join(c.marks, 'passes')) ? fs.readFileSync(path.join(c.marks, 'passes'), 'utf8') : 0);
+  const side = c.inner.index as unknown as { post: (ask: unknown) => void };
+  try {
+    await idle(c);
+    poke(c.home, 'UPDATE threads SET spn = -1 WHERE id = ?', A);
+    await until(() => said.some((m) => m.includes('still owed after 3 passes in a row')), 'passed over');
+    const n = passes();
+    assert.equal(n, 3);
+    // The worker goes on (B read twice), and A isn't passed again meanwhile.
+    for (const word of ['more bravo', 'still more bravo']) {
+      c.b.add(agent(word));
+      side.post({ kind: 'update', threads: [{ id: B, cuts: [] }] });
+      await until(() => rowSize(c.home, B) === fs.statSync(c.b.file).size, 'B read');
+    }
+    assert.equal(passes(), n);
+  } finally {
+    await c.s.close();
+  }
 });
