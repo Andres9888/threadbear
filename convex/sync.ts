@@ -630,7 +630,11 @@ export function storedBytes(row: Record<string, unknown>): number {
 // (counting every row read, and a file's check for each picture). Nothing
 // new goes in under the id meanwhile (threadClears), so every row read is
 // deleted and each run starts again from the top. True: there's more.
-const CLEAR_TABLES = ['messages', 'shareImages', 'replyImages', 'heldPictures', 'eventBodies', 'archiveText'] as const;
+// The archive's text first (stage 3, docs/archive-search-plan.md, piece
+// B's guard 9): a search shows an index hit only while its text is here,
+// so a deleted thread's text goes before the rest of it, not runs later.
+// Its mark and number go last, once nothing of it is left.
+const CLEAR_TABLES = ['archiveText', 'messages', 'shareImages', 'replyImages', 'heldPictures', 'eventBodies'] as const;
 async function clearRows(ctx: MutationCtx, threadId: string, budget: Budget): Promise<boolean> {
   const messages = new Map<string, number>();
   const bodies = new Map<string, number>();

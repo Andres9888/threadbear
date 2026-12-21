@@ -252,6 +252,68 @@ test('dropText takes out every file reaching a seq, gives their bytes back and l
   assert.deepEqual([usage(b, LAPTOP).bytes, usage(b, LAPTOP).files], [0, 0]);
 });
 
+// The runs of a thread's clear still to go (dropThreadRows), one at a time: how many there were.
+async function drainClear(b: B): Promise<number> {
+  let runs = 0;
+  for (; runs < 500; runs++) {
+    const jobs = b.scheduled as { fn: string; args: Record<string, unknown> }[];
+    const i = jobs.findIndex((j) => j.fn.endsWith('dropThreadRows'));
+    if (i < 0) return runs;
+    const [next] = jobs.splice(i, 1);
+    await call(b.ctx, sync.dropThreadRows, next!.args);
+  }
+  throw new Error('the clear never finished');
+}
+
+test("S2: a thread removed in runs loses its archive text in the first, before its messages; its mark and number go last", async () => {
+  const b = await setup();
+  await call(b.ctx, archive.allowTextUploads, { key: OWNER, runnerId: MINI, allowed: true });
+  await upsert(b, MINI_KEY, M, MINI);
+  await upload(b, MINI_KEY, MINI, 'x1', 4000);
+  await upload(b, MINI_KEY, MINI, 'x2', 2000);
+  await add(b, MINI_KEY, MINI, M, 0, 3, [{ storageId: 'x1', sha256: SHA('1') }]);
+  await add(b, MINI_KEY, MINI, M, 4, 9, [{ storageId: 'x2', sha256: SHA('2') }]);
+  // More messages than one run may read (4 MiB a run).
+  for (let seq = 1; seq <= 600; seq++) await b.ctx.db.insert('messages', { threadId: M, seq, role: 'assistant', text: 'm'.repeat(9_000), at: 'now', runnerId: MINI });
+  await call(b.ctx, sync.removeThreads, { key: MINI_KEY, threadIds: [M], runnerId: MINI });
+  assert.equal(b.rows('threadClears').length, 1, 'more to go');
+  assert.equal(b.rows('archiveText').length, 0, 'its text went first');
+  assert.deepEqual([b.hasFile('x1'), b.hasFile('x2')], [false, false]);
+  assert.deepEqual([usage(b, MINI).bytes, usage(b, MINI).files], [0, 0]);
+  assert.ok(b.rows('messages').filter((m) => m.threadId === M).length > 0, 'its messages go in the runs after');
+  assert.ok(mark(b, M) && b.rows('archiveNums').length === 1, 'its mark and number wait for the rest');
+  assert.ok((await drainClear(b)) >= 1);
+  assert.equal(b.rows('messages').filter((m) => m.threadId === M).length, 0);
+  assert.equal(mark(b, M), undefined);
+  assert.equal(b.rows('archiveNums').length, 0);
+  assert.equal(b.rows('threadClears').length, 0);
+});
+
+test('S2: archive text bigger than one run goes over several, its mark and number kept until the last of it, its usage counted down as it goes', async () => {
+  const b = await setup();
+  await upsert(b, MINI_KEY, M, MINI);
+  const now = Date.now();
+  const n = 300;
+  for (let seq = 0; seq < n; seq++) {
+    await b.ctx.db.insert('archiveText', { threadId: M, runnerId: MINI, uploadedBy: MINI, rev: 1, fromSeq: seq, toSeq: seq, part: 0, parts: 1, storageId: b.file(`t${seq}`, 100), bytes: 100, events: 1, sha256: SHA('t'), rules: 1, format: ARCHIVE_FORMAT, at: now });
+  }
+  await b.ctx.db.insert('archiveUsage', { runnerId: MINI, bytes: n * MIN, files: n });
+  await b.ctx.db.insert('archiveMarks', { threadId: M, runnerId: MINI, throughSeq: n - 1, rules: 1, rev: 1, updatedAt: now });
+  await b.ctx.db.insert('archiveNums', { threadId: M, num: 7 });
+  await b.ctx.db.insert('messages', { threadId: M, seq: 1, role: 'user', text: 'hello', at: 'now', runnerId: MINI });
+  await call(b.ctx, sync.removeThreads, { key: MINI_KEY, threadIds: [M], runnerId: MINI });
+  const left = b.rows('archiveText').length;
+  assert.ok(left > 0 && left < n, `some went, some wait (${left})`);
+  assert.equal(b.rows('messages').length, 1, 'nothing else before the text is all gone');
+  assert.ok(mark(b, M) && b.rows('archiveNums').length === 1);
+  assert.deepEqual([usage(b, MINI).bytes, usage(b, MINI).files], [left * MIN, left], 'counted down with each file');
+  await drainClear(b);
+  assert.equal(b.rows('archiveText').length, 0);
+  assert.equal(b.rows('messages').length, 0);
+  assert.deepEqual([mark(b, M), b.rows('archiveNums').length], [undefined, 0]);
+  assert.deepEqual([usage(b, MINI).bytes, usage(b, MINI).files], [0, 0]);
+});
+
 test('a thread removed takes its files, their bytes and its mark with it', async () => {
   const b = await setup();
   await call(b.ctx, archive.allowTextUploads, { key: OWNER, runnerId: MINI, allowed: true });

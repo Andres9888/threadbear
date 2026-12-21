@@ -1434,6 +1434,18 @@ stops offering Agent Archive's thread search.
        by anything; an index made again loses `spans` (S1b: carry them
        across by a hash of each piece's text). Not tested: the worker's
        wake at the pass's next ask (a minute), only its pump.
+   - S2 (21 Dec), Convex clears a thread's archive text first (Convex
+     only, no API or schema change; guard 9):
+     - A thread removed (deleted, or pruned) is cleared
+       in runs, a table at a time, its mark and number last. Its archive
+       text went last of the tables, so for a big thread it stayed while
+       the runs went through its messages, and a search showing hits by
+       whether their text is still there would have shown them. Now it
+       goes first: once a thread's clear starts, its text is gone in the
+       first run or (bigger than a run) before anything else of it, while
+       `threadClears` hides it meanwhile. Usage is counted down as it
+       goes, and the mark and number stay until the last row of every
+       table, as before.
    - Open for piece B (from A5): ~~each thread left out costs a full
      rebuild of its period, to settle before builds are scheduled (A6
      moves the file check to the snapshot; a thread written during the
@@ -1480,7 +1492,7 @@ stops offering Agent Archive's thread search.
      builds from it, and the old one has given the thread up. Until
      stage 4 handles it, it isn't findable through segments, and the
      completeness line must say so.
-   - Next: the rest of piece B, slices S2 to S8 as its design lists
+   - Next: the rest of piece B, slices S1b to S8 as its design lists
      them, then piece C, search.
 4. **Other runners.** They publish (the ownership check, the caps,
    moves), and the owner can grant them search. After test 5. Whether a
