@@ -2271,6 +2271,8 @@ test('Peers.takeIn escalates SIGTERM to SIGKILL and never adopts while the drain
         close: () => {},
       }) as any,
     });
+    // The production retry timer is unref'ed. Keep this test alive to observe it.
+    const keepAlive = setInterval(() => {}, 1_000);
     try {
       await peers.connectAll();
       peers.startAdopting();
@@ -2287,6 +2289,7 @@ test('Peers.takeIn escalates SIGTERM to SIGKILL and never adopts while the drain
       assert.equal(fs.existsSync(drainFile(h.home, pid)), false);
       assert.equal(peers.isArriving('t-immortal'), false);
     } finally {
+      clearInterval(keepAlive);
       peers.close();
     }
   }
