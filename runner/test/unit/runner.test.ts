@@ -10,6 +10,8 @@ import { AGENT_MESSAGE_PREFIX, RpcError, type ModelChoice } from '../../src/prot
 import { MODEL_LIST_REFRESH_MS, MODEL_LIST_RETRY_MS, MODEL_LIST_TIMEOUT_MS, SessionNotFoundError } from '../../src/adapters/types.ts';
 import { askedLine, onMissingDisk, UNTIL_RESTART, WROTE_INSTEAD } from '../../src/runner.ts';
 import { PATIENCE_MS } from '../helpers/patience.ts';
+import { Projects } from '../../src/projects.ts';
+import { FakeClock } from '../../src/clock.ts';
 
 const MIN = 60_000;
 
@@ -3063,6 +3065,80 @@ test('carry-on follow-ups survive non-Mike wakes unless replaced, cleared, switc
   s2.text('m8', 'Anytime!');
   s2.result('completed');
   assert.equal(lastDone(h2).next, undefined);
+});
+
+// The Done card's "Start it in a new thread" (threads.carryOn): a row the
+// card no longer has, by text or by place, makes nothing, so a stale click
+// from a slow app can't start the wrong follow-up.
+test("carrying a follow-up on in a new thread is refused when the row isn't on the card any more, and nothing is made", async () => {
+  const h = makeHarness();
+  const { thread } = create(h);
+  const s = h.adapter.last;
+  s.init();
+  endTurnCall(s, 'e1', { needs: 'nothing', next: [{ text: 'Ship the iPhone build', why: 'Only the Mac has the fix' }, 'Check the website'] });
+  s.result('completed');
+  const count = h.runner.list().length;
+  const gone = (p: { threadId: string; index: number; text: string }) =>
+    assert.rejects(h.runner.startFollowUp(p), (e: unknown) => e instanceof RpcError && e.code === -32602 && e.message === "That follow-up isn't on the card any more.");
+  await gone({ threadId: thread.id, index: 0, text: 'Ship the Android build' });
+  await gone({ threadId: thread.id, index: 1, text: 'Ship the iPhone build' });
+  await gone({ threadId: thread.id, index: 2, text: 'Check the website' });
+  await gone({ threadId: thread.id, index: -1, text: 'Ship the iPhone build' });
+  await gone({ threadId: thread.id, index: 0.5, text: 'Ship the iPhone build' });
+  // Mike's message clears the card's follow-ups.
+  h.runner.send(thread.id, 'Something else first');
+  await gone({ threadId: thread.id, index: 0, text: 'Ship the iPhone build' });
+  assert.equal(h.runner.list().length, count);
+  assert.equal(h.events(thread.id).filter((e) => e.type === 'system.note' && e.startedThreadId).length, 0);
+});
+
+test("carrying a follow-up on: Mike's own thread in the source's main checkout, login, model, effort, mode and projects, with a line back and a note linking it", async () => {
+  const root = tmpDir();
+  const main = path.join(root, 'app');
+  const wt = path.join(root, 'slot-1');
+  for (const d of [path.join(main, 'runner'), path.join(wt, 'runner')]) fs.mkdirSync(d, { recursive: true });
+  const projects = new Projects({ home: tmpDir(), clock: new FakeClock(), log: nullLogger, userHome: root });
+  const h = makeHarness(undefined, {}, { projects, panelsRoot: root });
+  projects.start(h.runner);
+  const p = projects.create({ title: 'Pantry', folders: [main], by: 'mike' });
+  const { thread } = create(h, { cwd: path.join(wt, 'runner'), permissionMode: 'ask', effort: 'high', projectIds: [p.id] });
+  const src = h.runner.mustGet(thread.id);
+  // As a worktree of its own would be (worktrees.ts).
+  src.rec.worktree = { repo: 'app', mainCheckout: main, path: wt, branch: `thread/${thread.id.slice(0, 8)}`, base: 'abc' };
+  h.runner.update({ threadId: thread.id, title: 'Fix the jump' });
+  const s = h.adapter.last;
+  s.init();
+  endTurnCall(s, 'e1', { needs: 'nothing', next: [{ text: 'Ship the iPhone build', why: 'Only the Mac has the fix.' }, 'Check the website'] });
+  s.result('completed');
+  const card = structuredClone(src.rec.needs);
+  assert.deepEqual(card?.next, ['Ship the iPhone build', 'Check the website']);
+
+  const { thread: made } = await h.runner.startFollowUp({ threadId: thread.id, index: 0, text: 'Ship the iPhone build' });
+  assert.notEqual(made.id, thread.id);
+  const rec = h.runner.mustGet(made.id).rec;
+  assert.equal(rec.cwd, path.join(main, 'runner'), 'the main checkout, at the same subfolder');
+  assert.equal(rec.accountId, src.rec.accountId);
+  assert.equal(rec.model, src.rec.model);
+  assert.equal(rec.effort, 'high');
+  assert.equal(rec.permissionMode, 'ask');
+  assert.equal(rec.startedBy, undefined, "Mike's own: it neither nests nor goes in the quiet inbox");
+  assert.deepEqual(made.projects?.map((m) => m.title), ['Pantry']);
+  const first = h.adapter.last.sent.at(-1)!.text;
+  assert.equal(first, `Ship the iPhone build\n\n(Carried on from "Fix the jump", thread ${thread.id.slice(0, 8)}. Why: Only the Mac has the fix. Use read_thread on it for the context.)`);
+
+  // The source keeps its card, and gets a note naming the new thread.
+  const note = h.events(thread.id).at(-1);
+  assert.equal(note.type, 'system.note');
+  assert.equal(note.startedThreadId, made.id);
+  assert.equal(note.text, 'Started a new thread from a follow-up: "Ship the iPhone build".');
+  assert.equal(note.turnId, undefined);
+  assert.deepEqual(src.rec.needs, card);
+  assert.equal(h.runner.get(thread.id).needs, 'nothing');
+
+  // A second, from a row with no why: no "Why" line, and the card still has both rows.
+  await h.runner.startFollowUp({ threadId: thread.id, index: 1, text: 'Check the website' });
+  assert.equal(h.adapter.last.sent.at(-1)!.text, `Check the website\n\n(Carried on from "Fix the jump", thread ${thread.id.slice(0, 8)}. Use read_thread on it for the context.)`);
+  assert.deepEqual(src.rec.needs, card);
 });
 
 test('quiet archived threads defer opening event logs until opened while threadIds and sharedSummaries avoid loading patches', async () => {

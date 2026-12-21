@@ -907,6 +907,10 @@ function setupFull(opts: { cloudMachineId?: string; elsewhereThread?: (threadId:
         applied.push(`create ${p.text} ${p.origin}${p.model ? ` ${p.model}` : ''}${p.effort ? ` ${p.effort}` : ''}`);
         return phoneCommands(h.runner).create(p);
       },
+      startFollowUp: (p) => {
+        applied.push(`startFollowUp ${p.threadId} ${p.index} ${p.text} ${p.origin}`);
+        return phoneCommands(h.runner).startFollowUp!(p);
+      },
       share: (id, p) => {
         applied.push(`share ${id} ${p.access}${p.newLink ? ' new' : ''}`);
         return h.runner.share(id, p);
@@ -1426,6 +1430,47 @@ test('commands: a create from the phone can name its model and effort; an effort
   ]);
   await tick(10);
   assert.deepEqual(applied, ['create one phone haiku high', 'create two phone']);
+});
+
+// The Done card's "Start it in a new thread" from the phone, the website or
+// another Mac (API 164): a create naming its source thread, run through the
+// same threads.carryOn as the Mac app's, never as a plain create.
+test('commands: a create with carryOn starts the follow-up through threads.carryOn; a stale row, a mismatched or unreadable one, or an agent\'s makes nothing', async () => {
+  const { h, sync, push, applied, calls } = setupFull();
+  sync.start();
+  await sync.flushNow();
+  const t = h.runner.create({ text: 'one', cwd: h.cfg.defaults.cwd, accountId: 'claude-3' }).thread;
+  const s = session(h, t.id);
+  s.init();
+  s.out({ kind: 'event', event: { type: 'tool.call', itemId: 'e1', name: 'mcp__threadbear__end_turn', kind: 'mcp', title: 'end_turn', input: { needs: 'nothing', next: ['Ship it', 'Check it'] } } });
+  s.out({ kind: 'event', event: { type: 'tool.result', itemId: 'e1', ok: true, text: 'Noted.', truncated: false, images: [] } });
+  s.result('completed');
+  await tick();
+  const count = h.runner.list().length;
+  push([
+    { commandId: 'c1', kind: 'create', threadId: t.id, args: { text: '', carryOn: { threadId: t.id, index: 0, text: 'Ship it' } }, createdAt: 1 },
+    { commandId: 'c2', kind: 'create', threadId: t.id, args: { text: '', carryOn: { threadId: t.id, index: 0, text: 'Check it' } }, createdAt: 2 },
+    { commandId: 'c3', kind: 'create', threadId: t.id, args: { text: '', carryOn: { threadId: 'other-thread', index: 1, text: 'Check it' } }, createdAt: 3 },
+    { commandId: 'c4', kind: 'create', threadId: t.id, args: { text: '', carryOn: { threadId: t.id, index: '1', text: 'Check it' } }, createdAt: 4 },
+    { commandId: 'c5', kind: 'create', threadId: t.id, args: { text: '', by: 'agent', starter: 'abc', carryOn: { threadId: t.id, index: 1, text: 'Check it' }, from: 'mac' }, createdAt: 5 },
+    { commandId: 'c6', kind: 'create', threadId: t.id, args: { text: '', carryOn: { threadId: t.id, index: 1, text: 'Check it' }, from: 'mac' }, createdAt: 6 },
+  ]);
+  await tick(20);
+  assert.deepEqual(applied.filter((a) => a.startsWith('startFollowUp') || a.startsWith('create')), [`startFollowUp ${t.id} 0 Ship it phone`, `startFollowUp ${t.id} 0 Check it phone`, `startFollowUp ${t.id} 1 Check it undefined`]);
+  const finished = new Map(calls.filter((c) => c.fn === 'sync:finishCommand').map((c) => [c.args.commandId, c.args]));
+  const made = finished.get('c1')!;
+  assert.equal(made.ok, true);
+  assert.equal(typeof made.resultThreadId, 'string');
+  assert.equal(h.events(String(made.resultThreadId)).find((e) => e.type === 'user.message')!.text, `Ship it\n\n(Carried on from "one", thread ${t.id.slice(0, 8)}. Use read_thread on it for the context.)`);
+  assert.equal(h.runner.mustGet(String(made.resultThreadId)).rec.startedBy, undefined);
+  // The phone's message is marked as the phone's, the main Mac's isn't.
+  assert.equal(h.events(String(made.resultThreadId)).find((e) => e.type === 'user.message')!.origin, 'phone');
+  assert.equal(h.events(String(finished.get('c6')!.resultThreadId)).find((e) => e.type === 'user.message')!.origin, undefined);
+  for (const [id, why] of [['c2', /isn't on the card any more/], ['c3', /another thread/], ['c4', /couldn't be read/], ['c5', /agent can't/]] as const) {
+    assert.equal(finished.get(id)!.ok, false, id);
+    assert.match(String(finished.get(id)!.note ?? finished.get(id)!.error), why, id);
+  }
+  assert.equal(h.runner.list().length, count + 2);
 });
 
 test('commands: website and iPhone create with only a model id use a login that offers it', async (t) => {

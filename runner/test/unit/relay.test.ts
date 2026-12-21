@@ -411,6 +411,27 @@ test('a thread made from here opens before the sidebar lists it', async () => {
   assert.equal(h.relay.owns('fresh'), true);
 });
 
+// The Done card's "Start it in a new thread" on another runner's thread
+// (API 164): a create naming that thread, with the row inside carryOn, so
+// only the runner with the thread starts it, and one from before refuses it.
+test("a follow-up started in a new thread goes to the thread's runner as a create with carryOn, once the backend takes it, and opens before the sidebar lists it", async () => {
+  const old = harness({ apiVersion: 163 });
+  await assert.rejects(old.relay.call(T, 'threads.carryOn', { threadId: T, index: 0, text: 'Ship it' }), /once your Convex backend is updated/);
+  assert.ok(!old.calls.some((c) => c.fn === 'relay:queueCommand'), 'nothing queued for a backend that would drop carryOn');
+  const h = harness({ apiVersion: 164 });
+  for (const bad of [{ index: -1, text: 'Ship it' }, { index: 1.5, text: 'Ship it' }, { index: 0, text: ' ' }, { index: 0 }]) {
+    await assert.rejects(h.relay.call(T, 'threads.carryOn', { threadId: T, ...bad }), /isn't on the card any more/);
+  }
+  const made = h.relay.call(T, 'threads.carryOn', { threadId: T, index: 1, text: 'Ship it' });
+  await new Promise((r) => setImmediate(r));
+  const queued = h.calls.find((c) => c.fn === 'relay:queueCommand')!;
+  assert.deepEqual(queued.args, { key: 'owner', runnerId: 'mac-mini', threadId: T, kind: 'create', args: { text: '', carryOn: { threadId: T, index: 1, text: 'Ship it' } } });
+  h.subs.get('relay:commandState')![0]!.onUpdate({ state: 'done', threadId: 'fresh' });
+  const { thread } = (await made) as { thread: { id: string; cwd: string; accountId: string; runnerId: string } };
+  assert.deepEqual([thread.id, thread.cwd, thread.accountId, thread.runnerId], ['fresh', '/Users/b/x', 'claude-main', 'mac-mini']);
+  assert.equal(h.relay.owns('fresh'), true);
+});
+
 test('the watch stops a minute after nobody is subscribed', async () => {
   const h = harness();
   await h.relay.call(T, 'threads.subscribe', { threadId: T, afterSeq: 0 });

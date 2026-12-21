@@ -1029,8 +1029,9 @@ export type EventBody =
   // backend gets (sync.ts toMessageDoc), so another Mac, the phone and the
   // website can say what a thread did by itself. queuedUserInput: the note
   // recovery leaves for queued messages a restart stopped, true when any was
-  // someone's own (restart.ts).
-  | { type: 'system.note'; text: string; wake?: true; login?: true; folder?: true; savedMessage?: true; boxLost?: true; outside?: true; elsewhere?: true; supersededReminder?: string; queuedUserInput?: boolean }
+  // someone's own (restart.ts). startedThreadId: a follow-up on the done
+  // card was started in this new thread (threads.carryOn), for the app to link.
+  | { type: 'system.note'; text: string; wake?: true; login?: true; folder?: true; savedMessage?: true; boxLost?: true; outside?: true; elsewhere?: true; supersededReminder?: string; queuedUserInput?: boolean; startedThreadId?: string }
   | { type: 'error'; message: string; loginNotice?: string }
   // A command action that ran (patches.ts): its output, truncated like a
   // tool result. Outside any turn.
@@ -1163,6 +1164,14 @@ export type Schedule = {
 // itself (the resume after a restart), or a schedule (schedules.ts).
 // How a message one thread's agent sends another starts (threadbear-mcp.ts).
 // The app parses it into a card; the runner knows it isn't from Mike.
+// The Done card's "Start it in a new thread" (threads.carryOn,
+// docs/protocol/connection.md): the backend API that carries it to another
+// runner (a `create` with `carryOn`, and phone:carryOn), its refusal when the
+// row isn't on the card any more, and the longest row text a command takes.
+export const CARRY_ON_API_VERSION = 164;
+export const CARRY_ON_GONE = "That follow-up isn't on the card any more.";
+export const CARRY_ON_TEXT_MAX = 2000;
+
 export const AGENT_MESSAGE_PREFIX = '[Sent by the agent in the thread ';
 // How the `then` of a thread's own move_thread starts: the agent's note to
 // itself for after the move, which the app also draws as a card.

@@ -238,7 +238,10 @@ const SPEND_LIMIT_API_VERSION = 139;
 // API 164: the heartbeat's `taskBadges`, a pill per saved view holding a
 // badge colour (task-badge.ts taskBadges, TASK_BADGES_API_VERSION).
 // API 165: a note card's `full` and the kind `model` (NOTE_CARD_FULL_API_VERSION).
-export const BACKEND_API_VERSION = 165;
+// API 166: phone:carryOn, and a `create` with `carryOn` naming its source
+// thread: a done-card follow-up started in a new thread (protocol.ts
+// CARRY_ON_API_VERSION, threads.carryOn).
+export const BACKEND_API_VERSION = 166;
 // From this one the backend takes the archive's text files (archive:textUploadUrl,
 // the /archive/upload route, archive:addText; archive-upload.ts). Older, nothing uploads.
 const ARCHIVE_TEXT_API_VERSION = 151;
@@ -1020,6 +1023,8 @@ export type CommandHost = {
   // Seen up to the last event it has.
   markSeen(threadId: string): unknown;
   create(p: { text: string; images?: ImageRef[]; videos?: PhoneVideoInput[]; cwd?: string; accountId?: string; poolId?: string; provider?: Provider; model?: string; effort?: EffortLevel; permissionMode?: PermissionMode; origin?: 'phone'; fromThread?: true; startedBy?: ThreadStartedBy; detached?: boolean; outside?: string }): { thread: ThreadSummary } | Promise<{ thread: ThreadSummary }>;
+  // The Done card's "Start it in a new thread" (threads.carryOn): a `create` with `carryOn` (API 164).
+  startFollowUp?(p: { threadId: string; index: number; text: string; origin?: 'phone' }): Promise<{ thread: ThreadSummary }>;
   // Stops the thread's turn (a command from the main Mac, API 44).
   interrupt?(threadId: string, opts?: { byMike?: boolean }): unknown;
   share(threadId: string, p: { access: 'off' | 'link'; newLink?: boolean }): unknown;
@@ -1911,7 +1916,8 @@ export function toMessageDoc(threadId: string, e: PersistedEvent, scrub: (text: 
     // email (outside, runner/outside.ts), so the phone and other Macs show it.
     // And that an ask was ticked off the card as handled in another thread
     // (elsewhere, cross-thread.ts): the card changes there too, so why does.
-    const text = e.login || e.folder || e.savedMessage || e.boxLost || e.outside || e.elsewhere || isPlaceNote(e.text) ? scrub(e.text).trim().slice(0, NOTE_CHARS) : '';
+    // And that a follow-up was started in a new thread (threads.carryOn).
+    const text = e.login || e.folder || e.savedMessage || e.boxLost || e.outside || e.elsewhere || e.startedThreadId || isPlaceNote(e.text) ? scrub(e.text).trim().slice(0, NOTE_CHARS) : '';
     return text ? { threadId, seq: e.seq, role: 'note', text, noteCard: noteCard(text), ...turn, at: e.ts } : undefined;
   }
   if (e.type === 'plan.proposed') {
@@ -7016,6 +7022,23 @@ export class ConvexSync {
         return undefined;
       }
       case 'create': {
+        // A done-card follow-up started in a new thread (backend API 164;
+        // docs/protocol/runners.md, "New threads there"): through the same
+        // threads.carryOn as the Mac app's, which checks the row is still
+        // on the source's card and picks everything else from that thread.
+        // The row's text rides in `carryOn`, the top-level one empty, so a
+        // runner from before refuses it rather than starting a plain thread.
+        if (a.carryOn !== undefined) {
+          const co = (a.carryOn && typeof a.carryOn === 'object' ? a.carryOn : {}) as { threadId?: unknown; index?: unknown; text?: unknown };
+          if (typeof co.threadId !== 'string' || typeof co.index !== 'number' || typeof co.text !== 'string') throw new Error("That follow-up couldn't be read, so no thread was started.");
+          // Named on the command too, so it came to the runner that has it.
+          if (threadId !== undefined && threadId !== co.threadId) throw new Error("That follow-up names another thread than the one it was sent for, so no thread was started.");
+          // Only Mike's apps start one: never an agent's create.
+          if (a.by === 'agent') throw new Error("An agent can't start a follow-up in a new thread.");
+          if (!host.startFollowUp) throw new Error("This runner can't start a follow-up in a new thread.");
+          const { thread } = await host.startFollowUp({ threadId: co.threadId, index: co.index, text: co.text, ...origin });
+          return { threadId: thread.id };
+        }
         const text = commandText(a);
         // Before anything is made: a mode it can't read refuses the
         // command rather than starting on full access.

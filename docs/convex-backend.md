@@ -434,6 +434,15 @@ phone names must be one that has heartbeated (or `"any"`), else
   (`byOwner`) seen in the last 3 minutes, the one with the most threads (the
   Mac Mike works on), or `"any"`, which only the owner key takes, so it waits
   for that Mac (docs/protocol/keys.md, "Runner keys").
+- `phone:carryOn({ token, threadId, index, text })` (API 164): the done
+  card's "Start it in a new thread" on one follow-up row. Queues a `create`
+  on the thread's own runner, naming the thread, with `text: ""` and
+  `carryOn: { threadId, index, text }` (docs/protocol/runners.md, "New
+  threads there"), under `phone:create`'s limits, and returns the command's
+  id; its `resultThreadId` is the new thread once that runner has made it.
+  `index` is a non-negative integer and `text` the row's words (1 to 2,000
+  characters); a row that isn't on the thread's card in the backend any
+  more is `badArgs`, and the runner checks again against its own card.
 - `phone:loadEarlier({ token, threadId, beforeSeq })`: the runner writes
   up to 50 text messages before `beforeSeq` as paged rows, then the
   command is `done`; `phone:thread` then returns them too. Paged rows go

@@ -49,7 +49,7 @@ import type { Notification } from './runner.ts';
 import type { RemoteThread, RemoteThreads } from './thread-index.ts';
 import type { Download, Post, Subscribe, Upload } from './sync.ts';
 import { picturesSaid, withoutCountLine } from './pictures.ts';
-import { EFFORT_LEVELS, ErrorCode, MISSING_LOGIN_PREFIX, RpcError, isEffortLevel, isPermissionMode, remoteCreateMode, type Account, type AgentMark, type AskAnswer, type CouncilProgress, type DesignReview, type ImageRef, type LabReviewLedger, type ReviewDraft, type ReviewShot } from './protocol.ts';
+import { CARRY_ON_API_VERSION, CARRY_ON_GONE, CARRY_ON_TEXT_MAX, EFFORT_LEVELS, ErrorCode, MISSING_LOGIN_PREFIX, RpcError, isEffortLevel, isPermissionMode, remoteCreateMode, type Account, type AgentMark, type AskAnswer, type CouncilProgress, type DesignReview, type ImageRef, type LabReviewLedger, type ReviewDraft, type ReviewShot } from './protocol.ts';
 import { PUT_AWAY, RelayOverrides, UNTIL_RESTART, type OverrideKey, type OverridePatch } from './relay-overrides.ts';
 import { seal } from './secrets.ts';
 
@@ -2473,6 +2473,21 @@ export class Relay {
         this.remoteReviews.set(key, answered);
         return { review: structuredClone(answered) };
       }
+      // The Done card's "Start it in a new thread" (backend API 164): a
+      // `create` naming the source thread, so it goes to the runner that has
+      // it, which checks the row and picks everything from that thread. The
+      // row's text sits in `carryOn`, so a runner from before refuses the
+      // create ("nothing to send") rather than starting a plain thread.
+      case 'threads.carryOn': {
+        const index = num(p.index);
+        const text = typeof p.text === 'string' ? p.text : '';
+        if (index === undefined || !Number.isInteger(index) || index < 0 || !text.trim() || text.length > CARRY_ON_TEXT_MAX) throw new RpcError(ErrorCode.badParams, CARRY_ON_GONE);
+        this.needsBackend(w, CARRY_ON_API_VERSION, 'Starting a follow-up in a new thread');
+        const to = w.runnerId;
+        const t = this.find(threadId);
+        const done = await this.command(to, threadId, 'create', { text: '', carryOn: { threadId, index, text } }, { done: true, ms: CALL_MS });
+        return this.madeThread(to, done.threadId, { ...(t ? { cwd: t.cwd, accountId: t.accountId, provider: t.provider } : {}) });
+      }
       case 'threads.subagent':
         return this.unsupported(w, "Reading a sub-agent's work");
       case 'threads.delete': {
@@ -2546,7 +2561,15 @@ export class Relay {
       beforeSend?.();
       return this.command(runnerId, undefined, 'create', { ...args, ...(images.length ? { images } : {}) }, images.length ? { done: true, ms: REPLY_BUDGET_MS, settleBy: started + REPLY_BUDGET_MS } : { done: true, ms: CALL_MS });
     });
-    if (!done.threadId) throw new RpcError(ErrorCode.other, `${this.runnerName(runnerId)} didn't say which thread it made.`);
+    return this.madeThread(runnerId, done.threadId, p);
+  }
+
+  // The new thread a `create` on another runner made, answered for until
+  // the sidebar's list has its row (opened at once). `p`: what it was asked
+  // to start on, as far as this runner knows.
+  private madeThread(runnerId: string, threadId: string | undefined, p: Record<string, unknown>): { thread: Record<string, unknown> } {
+    if (!threadId) throw new RpcError(ErrorCode.other, `${this.runnerName(runnerId)} didn't say which thread it made.`);
+    const done = { threadId };
     const now = new Date(this.deps.clock.now()).toISOString();
     // Opened at once, before the sidebar's list has its row.
     this.made.set(done.threadId, {

@@ -114,6 +114,8 @@ export type Play = {
   loseCodexLogin(): Promise<void>;
   /** The thread's folder was deleted, so it moves to the default folder (runner.ts leaveMissingFolder). */
   folderDeleted(): void;
+  /** Alex starts the done card's follow-up at `index` in a new thread (threads.carryOn): this one keeps its card and gets a note naming it. */
+  carryOn(index: number, text: string): Promise<void>;
   /** The email watcher passes the idle thread an email (runner/mail.ts passMail), which holds it back until Alex writes (runner/outside.ts). */
   emailPassed(email: string): void;
   /** The quiet inbox archives the finished thread, as Opus guessed it a skip (runner/inbox-guess.ts quietArchive, Settings.quietInbox). */
@@ -336,6 +338,9 @@ export async function playInto(post: Post, runner: { key: string; runnerId: stri
         st.rec.cwd = path.join(tmpDir('tb-folder-deleted-'), 'gone');
         h.runner.leaveMissingFolder(st);
       },
+      carryOn: async (index, text) => {
+        await h.runner.startFollowUp({ threadId: thread.id, index, text });
+      },
       emailPassed: (email) => {
         if (!h.runner.passMail(thread.id, email, {})) throw new Error('emailPassed: the runner would not pass it');
         h.adapter.last.init();
@@ -438,10 +443,11 @@ function plansOf(events: Record<string, any>[]): string[] {
     });
 }
 
-// The notes that go up to the backend (a login's, a saved message's, and a
-// move to or from Hibernating or the archive), as their words.
+// The notes that go up to the backend (a login's, a saved message's, a
+// follow-up started in a new thread, and a move to or from Hibernating or
+// the archive), as their words.
 function loginNotes(events: Record<string, any>[]): string[] {
-  return events.filter((e) => e.type === 'system.note' && (e.login === true || e.folder === true || e.savedMessage === true || e.boxLost === true || e.outside === true || isPlaceNote(String(e.text)))).map((e) => String(e.text));
+  return events.filter((e) => e.type === 'system.note' && (e.login === true || e.folder === true || e.savedMessage === true || e.boxLost === true || e.outside === true || typeof e.startedThreadId === 'string' || isPlaceNote(String(e.text)))).map((e) => String(e.text));
 }
 
 function lastFailed(events: Record<string, any>[]): boolean {

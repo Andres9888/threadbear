@@ -12,6 +12,7 @@ import { command as commandMachine, queued } from './machines';
 import { messageButton, noteCard, projectTask, taskActivityItem, taskActivityPage, runnerDefaults, taskBadgeValidator, taskBadgesValidator, agentFinishedValidator, threadFields, usagePool, userPrefsPatch, userPrefsSnapshot, views } from './schema';
 import { checkPhoneToken, hasLiveKey, pageLimit, readRunnerOrder, readStarredModels, readUserPrefs, runnerStatsRows, saveRunnerOrder, saveStarredModels, saveUserPrefs, sha256, watchRunnersFor } from './lib';
 import { API_VERSION } from './version';
+import { carryOnArg } from './relay';
 import { pushOff } from './pushHealth';
 import { imagesFrom, phoneImage, replyImagesFrom, siteUrl } from './share';
 import { commandStorageIds, countTasks, listTaskActivity, recordPhoneActivity, deleteIfUnused, endCommandFiles, eventBodyAnswer, finishedArgs, keptTaskUsage, MAX_FILES_PER_COMMAND, readEventBody, storedTask, takeBounded, taskRow, TASK_READ_BYTES, taskUsage } from './sync';
@@ -1804,6 +1805,30 @@ export const create = mutation({
     const photoArgs = await commandImages(ctx, me.id, images);
     const videoArgs = await commandVideos(ctx, me.id, videos, images?.length ?? 0);
     return queue(ctx, me.id, target, 'create', undefined, { text, ...(cwd ? { cwd } : {}), ...(accountId ? { accountId } : {}), ...(poolId ? { poolId } : {}), ...(poolId && provider ? { provider } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...photoArgs, ...videoArgs }, startKey);
+  },
+});
+
+// The done card's "Start it in a new thread" on one follow-up row (API 164;
+// docs/protocol/runners.md, "New threads there"): a `create` on the thread's
+// own runner, naming the thread, so it fails rather than runs once the thread
+// has moved. That runner's threads.carryOn checks the row against its own
+// card and picks the folder, login and the rest from the thread; here it's
+// checked against the row the phone was shown, so a stale tap says so at once.
+// The row's text rides in `carryOn` and the top-level text is empty, so a
+// runner from before refuses it rather than starting a plain thread.
+export const carryOn = mutation({
+  args: { token: v.string(), threadId: v.string(), index: v.number(), text: v.string() },
+  returns: v.id('commands'),
+  handler: async (ctx, { token, threadId, index, text }) => {
+    const me = await checkPhoneToken(ctx, token);
+    await withinLimits(ctx, limitKeys('send', me.id, SEND_LIMITS), 'Too many sent');
+    const carry = carryOnArg({ threadId, index, text });
+    const t = await findThread(ctx, threadId);
+    if (t.next && t.next[carry.index] !== carry.text) throw new ConvexError({ kind: 'badArgs', message: "That follow-up isn't on the card any more." });
+    const runner = await ctx.db.query('runners').withIndex('by_runnerId', (q) => q.eq('runnerId', t.runnerId)).unique();
+    // A box runs its one thread (boxes.ts): a new one is boxes:startThread's.
+    if (runner?.box) throw new ConvexError({ kind: 'badArgs', message: "That thread runs on a virtual runner, which takes no new threads. Start one from the Mac." });
+    return queue(ctx, me.id, t.runnerId, 'create', threadId, { text: '', carryOn: carry });
   },
 });
 

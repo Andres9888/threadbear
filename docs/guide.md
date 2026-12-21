@@ -346,9 +346,17 @@ send: the ticked ones go to the agent together, with your words. When
 the follow-ups are mutually exclusive directions rather than independent
 steps, the card shows them under "Or pick one" with radio buttons (and
 a Recommended badge if the agent recommends one) so clicking one picks
-just that direction. Not sure what one means? Click the ? at its right
-to ask; it toggles the same way, so you can ask about several, tick
-others, and send them all together. A PR, thread or task a follow-up
+just that direction. Each follow-up has a faint ⋯ at its right (always
+there on a phone) with the rest of what you can do with it: **Add to my
+next message** (the same as clicking the row), **Start it in a new
+thread**, **Save as a task**, and **Ask what this means**. Start it in a
+new thread hands that follow-up to a fresh thread of its own, in the same
+folder (a fresh worktree, if the repo uses them), login, model and
+projects, with a line pointing back at this thread so the agent can read
+it for context. You stay where you are, so you can start two or three,
+and this thread gets a note linking to each. Not sure what one means?
+Ask what this means toggles the same way as ticking, so you can ask about
+several, tick others, and send them all together. A PR, thread or task a follow-up
 names is a chip in its words, as in your own messages: click the chip to
 open it (a PR opens beside the thread), and the row stays as it was.
 
@@ -1857,11 +1865,10 @@ list its id under `ownerVoiceSchedules` in `runner.json`: what its check
 says you said aloud then counts as asking, and so does what you type in
 the threads it starts. Anything
 else it thinks is worth keeping it suggests as a follow-up on the Done
-card, under **Or carry on**. Every follow-up has **Save as task** beside it
+card, under **Or carry on**. Every follow-up has **Save as a task** in its ⋯ menu
 on a local desktop thread: edit the title, priority, projects and tags,
 then save to Backlog without sending a reply. The iPhone app and the
-website have it too, as a small checklist button at the end of each
-follow-up row, when that Mac has Tasks on: it opens a short form with the
+website have it too, in the same ⋯ menu, when that Mac has Tasks on: it opens a short form with the
 title (the follow-up's words, cut to fit), its why line as its details
 and the thread's project, which you can change or clear. Save adds
 it to Backlog, its history links back to the thread, and the row then says

@@ -123,6 +123,7 @@ export const THREAD_METHODS = new Set([
   'threads.panelShown',
   'threads.showPanel',
   'threads.tickAsk',
+  'threads.carryOn',
   'threads.share',
   'approvals.respond',
   'plans.approve',
@@ -1149,6 +1150,10 @@ export class RpcServer {
         if (p.newLink !== undefined && typeof p.newLink !== 'boolean') throw bad('newLink must be a boolean');
         return r.share(reqString(p, 'threadId'), { access: access as ShareAccess, ...(p.newLink ? { newLink: true } : {}) });
       }
+      // The Done card's "Start it in a new thread" (connection.md): a thread
+      // a draining runner or another runner has is passed on above.
+      case 'threads.carryOn':
+        return r.startFollowUp({ threadId: reqString(p, 'threadId'), index: reqNumber(p, 'index'), text: reqString(p, 'text') });
       case 'threads.tickAsk':
         if (typeof p.ticked !== 'boolean') throw bad('ticked must be a boolean');
         return r.tickAsk(reqString(p, 'threadId'), reqNumber(p, 'asksSeq'), reqNumber(p, 'index'), p.ticked);

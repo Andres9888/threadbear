@@ -1426,6 +1426,8 @@ async function main(): Promise<void> {
               return runner.createAfterModelProbe({ ...p, id: box.secrets.threadId, cwd: box.cwd, accountId: 'claude-main' });
             },
             save: saveBox,
+            // A box runs its one thread: no follow-up starts another there.
+            startFollowUp: undefined,
           }
         : {}),
     },

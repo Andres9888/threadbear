@@ -6,7 +6,7 @@ import type { Runner } from '../runner.ts';
 import type { RunnerPart } from './part.ts';
 import { SAMPLE_THREADS, WELCOME_PATCH } from '../samples.ts';
 import type { Account, EffortLevel, ImageRef, MessageOrigin, PermissionMode, Provider, ThreadStartedBy, ThreadSummary } from '../protocol.ts';
-import { ErrorCode, LIMITS, PERSISTENT_EFFORT, RpcError } from '../protocol.ts';
+import { CARRY_ON_GONE, ErrorCode, LIMITS, PERSISTENT_EFFORT, RpcError } from '../protocol.ts';
 import type { ThreadRecord } from '../store.ts';
 import { expandHome, peekRunnerJson } from '../config.ts';
 import { isDirectory } from '../fsutil.ts';
@@ -46,7 +46,64 @@ function startCeiling(params: { origin?: MessageOrigin; startedBy?: ThreadStarte
   return {};
 }
 
+// The new thread's first message: the row, then one plain line back to
+// where it came from, for an agent that wants the context.
+export function carryOnText(row: string, source: { id: string; title: string }, why: string | undefined): string {
+  const said = why?.trim();
+  const title = source.title.trim() || 'a thread';
+  const because = said ? ` Why: ${said}${/[.!?]$/.test(said) ? '' : '.'}` : '';
+  return `${row}\n\n(Carried on from "${title}", thread ${source.id.slice(0, 8)}.${because} Use read_thread on it for the context.)`;
+}
+
+// Where a carried-on thread starts: the source's main checkout, at the same
+// subfolder, when it has a worktree of its own (so a repo that asks for
+// worktrees gives the new one a fresh one), else the source's folder.
+function carryOnCwd(rec: ThreadRecord): string {
+  const wt = rec.worktree;
+  if (!wt?.mainCheckout) return rec.cwd;
+  const rel = path.relative(wt.path, rec.cwd);
+  if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+    const there = path.join(wt.mainCheckout, rel);
+    if (isDirectory(there)) return there;
+  }
+  return wt.mainCheckout;
+}
+
 export const newThreadsPart = {
+  // The Done card's "Start it in a new thread" (threads.carryOn; a phone's
+  // or another Mac's `create` with `carryOn`, sync.ts): one of the card's
+  // follow-ups as a thread of its own, made as threads.create makes Mike's
+  // (no startedBy, so it neither nests nor goes in the quiet inbox), on
+  // the source's folder, login, model, effort, mode and projects. The
+  // source keeps its card and gets a note naming the new thread.
+  async startFollowUp(this: Runner, params: { threadId: string; index: number; text: string; origin?: 'phone' }): Promise<{ thread: ThreadSummary }> {
+    const src = this.mustGet(params.threadId);
+    const { rec } = src;
+    const { index, text } = params;
+    const next = rec.needs?.next;
+    if (!Number.isInteger(index) || index < 0 || !next || index >= next.length || next[index] !== text) throw new RpcError(ErrorCode.badParams, CARRY_ON_GONE);
+    const projectIds = (rec.projects ?? []).map((m) => m.id).filter((id) => this.projects?.record(id));
+    // A thread outside content holds back wrote this row: the new one
+    // starts held back too, until Mike writes there (runner/outside.ts).
+    const outside = rec.outside?.source;
+    const made = await this.createAfterModelProbe({
+      text: carryOnText(text, { id: rec.id, title: rec.title }, rec.needs?.nextNotes?.[index]),
+      cwd: carryOnCwd(rec),
+      ...(rec.poolId ? { poolId: rec.poolId, provider: rec.provider } : { accountId: rec.accountId }),
+      ...(rec.model ? { model: rec.model } : {}),
+      ...(rec.effort ? { effort: rec.effort } : {}),
+      permissionMode: rec.permissionMode,
+      ...(projectIds.length ? { projectIds } : {}),
+      ...(outside ? { outside } : {}),
+      ...(params.origin ? { origin: params.origin } : {}),
+    });
+    // Unless it went meanwhile (deleted while the model lists loaded).
+    if (this.threads.get(rec.id) === src && !src.rt.deleted) {
+      this.emit(src, { type: 'system.note', text: `Started a new thread from a follow-up: "${cutSafely(text, 120, '...')}".`, startedThreadId: made.thread.id });
+    }
+    return { thread: made.thread };
+  },
+
   create(this: Runner, params: {
     persistentOnce?: true;
     fastOnce?: 'claude' | 'codex';
