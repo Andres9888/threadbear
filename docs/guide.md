@@ -470,12 +470,20 @@ which one you mean, and × leaves it out. A message sent with nothing ticked is
 an ordinary message, as before.
 
 With **Tabbed comparisons** on, an agent can ask several visual questions
-in one review. On desktop, switch tabs to compare options for each question.
-A new pick replaces the old one on that tab. Send once from the message box.
-For a local review, **None of these** turns down the choices on that tab.
-**Decide later** keeps it in a new review while you send the other answers.
-A message with no picks leaves these questions open. The phone and website
-show each question in the option names. Pick one per question to send there.
+in one review. On desktop, an answer tray along the bottom of the pane has a
+row for each question: the question and its answer so far on the left, then a
+small picture of each of its options. Click a picture to look at that option
+above; click the ring on its corner to pick it (a new pick replaces the old
+one for that question). The **⋯** at the end of a row offers **None of these**,
+which tells the agent none of them work, and **Decide later**, which keeps that
+question for a new review while you send the rest (both for local reviews).
+Once you've clicked a picture, ← and → move between that question's options
+and Return picks the one on show. Under the rows, write a note for the agent
+if you like; **Send** says how many questions are left and sends every answer
+and the note together once each has a pick, None or Decide later. The thread's
+own message box stays an ordinary one: a message sent there leaves the review
+waiting. The phone and website show each question in the option names. Pick
+one per question to send there.
 
 Short tables in replies stay aligned with the prose and as wide as their words
 need. Wide tables, wide Mermaid diagrams, and wide or expanded HTML pages grow
