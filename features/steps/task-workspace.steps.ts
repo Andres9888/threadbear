@@ -295,3 +295,8 @@ Then('the runner was asked to change the view {string}', async function (this: T
   };
   if (request?.current?.name !== name) throw new Error(`the last parseView sent ${JSON.stringify(request)}`);
 });
+
+// Escape on the menu that's open: it closes with nothing picked.
+When('I close the menu', async function (this: ThreadbearWorld) {
+  await this.app.do({ cmd: 'escape' });
+});

@@ -4873,14 +4873,18 @@ function addChoice(filter, clause) {
   else filter.all[0] = { any: [first, clause] };
 }
 function changeView(said, current) {
-  if (!current || typeof current !== 'object' || !current.filter || !Array.isArray(current.filter.all)) {
-    throw rpcError(-32602, 'current must be a view: { name, filter: { all: [...] } }.');
+  const f = current && typeof current === 'object' ? current.filter : undefined;
+  if (!f || typeof f !== 'object' || !(Array.isArray(f.all) || Array.isArray(f.any))) {
+    throw rpcError(-32602, 'current must be a view: { name, filter: { all: [...] } or { any: [...] } }.');
   }
   const [key, unused] = said.endsWith(' by friday') ? [said.slice(0, -' by friday'.length), ['by friday']] : [said, []];
   if (key === 'old runner') return PARSED_VIEWS['high priority with no due date'];
   const change = VIEW_CHANGES[key];
   if (!change) return { unused: [], reason: 'Nothing in that could be read as a change.', changed: true };
   const view = structuredClone({ name: current.name, filter: current.filter, sort: current.sort, group: current.group });
+  // An "or" view: the change applies to the whole of it, as one group beside the new condition.
+  if (Array.isArray(view.filter.any) && view.filter.any.length) view.filter = { all: [{ any: view.filter.any }] };
+  if (!Array.isArray(view.filter.all)) view.filter.all = [];
   change(view.filter);
   return { view, unused, changed: true };
 }

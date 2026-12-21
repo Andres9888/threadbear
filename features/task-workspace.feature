@@ -267,12 +267,14 @@ Feature: Tasks across projects
     And I type "high priority with no due date" where the cursor is
     And I press Return
     Then the thread has 1 task control named "Open task Make uploads resume after a crash"
-    And the thread has 1 task control named "Priority is: make it is not"
-    When I press the control "Priority is: make it is not"
+    And the thread has 1 task control named "Priority is: choose how it compares"
+    When I press the control "Priority is: choose how it compares"
+    Then the menu lists "[x] Is | Is not | Is empty | Is not empty"
+    When I choose "Is not" in the menu
     Then the thread has 0 task controls named "Open task Make uploads resume after a crash"
     And the thread has 1 task control named "Open task Relay keys"
     And the thread has 0 task controls named "Open task Compare SQLite and plain files"
-    When I press the control "Remove Due date is No date"
+    When I press the control "Remove Due date is empty"
     Then the thread has 1 task control named "Open task Compare SQLite and plain files"
     When I press the control "Choose which priority it shows"
     And I choose "Urgent" in the menu
@@ -310,17 +312,112 @@ Feature: Tasks across projects
     And I type "in the backlog or due today" where the cursor is
     And I press Return
     Then the thread has 1 task control named "Show In the backlog or due today in Tasks"
-    And the thread has 1 task control named "A task shows when any of these holds"
+    And the thread has 1 task control named "A group joins the other way to the line: a task shows when any of these holds"
     And the thread has 1 task control named "Remove List is Backlog"
     And the thread has 1 task control named "Remove Due date is Today"
     And the thread has 1 task control named "Open task Relay keys"
     And the thread has 1 task control named "Open task Compare SQLite and plain files"
     And the thread has 0 task controls named "Open task Retry with backoff"
     When I press the control "Add a condition"
-    And I choose "Priority > Low" in the menu
-    Then the thread has 1 task control named "A task shows when any of these holds"
+    And I choose "Priority" in the menu
+    And I choose "Low" in the menu
+    Then the thread has 1 task control named "A group joins the other way to the line: a task shows when any of these holds"
+    And the thread has 1 task control named "Every condition must hold: choose and or or"
     And the thread has 0 task controls named "Open task Relay keys"
     And the thread has 1 task control named "Open task Compare SQLite and plain files"
+
+  # A chip's op is a menu of its field's ops (Notion's): Is and Is not keep
+  # the values, Is empty and Is not empty have none, and Is from an empty
+  # op waits for a value before it's saved.
+  @projects.tasks @task-workspace
+  Scenario: A chip's op menu picks is not, is empty, and is again once a value is ticked
+    When I click "Tasks" in the activity bar
+    And I press the control "Show Backlog in Tasks"
+    Then the thread has 1 task control named "Open task Compare SQLite and plain files"
+    When I press the control "List is: choose how it compares"
+    And I choose "Is not" in the menu
+    Then the thread has 1 task control named "Remove List is not Backlog"
+    And the thread has 0 task controls named "Open task Compare SQLite and plain files"
+    When I press the control "List is not: choose how it compares"
+    And I choose "Is empty" in the menu
+    Then the thread has 1 task control named "Remove List is empty"
+    And the thread has 0 task controls named "Open task Compare SQLite and plain files"
+    When I press the control "List is empty: choose how it compares"
+    And I choose "Is" in the menu
+    Then the menu lists "Backlog | Milestone 1"
+    And the thread has 1 task control named "List is: choose how it compares"
+    And the thread has 1 task control named "Remove List is empty"
+    And the thread has 0 task controls named "Open task Compare SQLite and plain files"
+    When I close the menu
+    Then the thread has 1 task control named "List is empty: choose how it compares"
+    When I press the control "List is empty: choose how it compares"
+    And I choose "Is" in the menu
+    And I choose "Backlog" in the menu
+    Then the thread has 1 task control named "Remove List is Backlog"
+    And the thread has 1 task control named "Open task Compare SQLite and plain files"
+
+  # ＋ puts a dashed chip on the line with its values open; it's saved once
+  # a value is ticked, and goes if its menu closes with none.
+  @projects.tasks @task-workspace
+  Scenario: A condition added stays dashed until a value is ticked, and goes if none is
+    When I click "Tasks" in the activity bar
+    And I press the control "Show Backlog in Tasks"
+    And I press the control "Add a condition"
+    And I choose "Priority" in the menu
+    Then the thread has 1 task control named "Drop this priority condition"
+    And the menu lists "Urgent | High | Medium | Low"
+    And the thread has 0 task controls named "Put the views back as they were before that change"
+    When I close the menu
+    Then the thread has 0 task controls named "Drop this priority condition"
+    And the thread has 0 task controls named "Put the views back as they were before that change"
+    When I press the control "Add a condition"
+    And I choose "Priority" in the menu
+    And I choose "Medium" in the menu
+    Then the thread has 1 task control named "Remove Priority is Medium"
+    And the thread has 0 task controls named "Drop this priority condition"
+    And the menu lists "[x] Medium"
+    And the thread has 0 task controls named "Open task Compare SQLite and plain files"
+    And the thread has 1 task control named "Put the views back as they were before that change"
+
+  @projects.tasks @task-workspace
+  Scenario: The word between conditions switches the whole line to or
+    When I click "Tasks" in the activity bar
+    And I press the control "Show Backlog in Tasks"
+    Then the thread has 0 task controls named "Open task Relay keys"
+    When I press the control "Every condition must hold: choose and or or"
+    Then the menu lists "[x] And | Or"
+    When I choose "Or" in the menu
+    Then the thread has 1 task control named "Any one condition is enough: choose and or or"
+    And the thread has 1 task control named "Open task Relay keys"
+    And the thread has 1 task control named "Open task Compare SQLite and plain files"
+    When I press the control "Put the views back as they were before that change"
+    Then the thread has 0 task controls named "Open task Relay keys"
+    And the thread has 1 task control named "Every condition must hold: choose and or or"
+
+  # ＋'s Group is a box joined the other way to the line, with a ＋ of its
+  # own: only saved once it holds two conditions.
+  @projects.tasks @task-workspace
+  Scenario: A group on the line is saved once it holds two conditions
+    When I click "Tasks" in the activity bar
+    And I press the control "Show Backlog in Tasks"
+    And I press the control "Add a condition"
+    And I choose "Group" in the menu
+    Then the thread has 1 task control named "Add a condition to this group"
+    When I choose "Priority" in the menu
+    And I choose "Medium" in the menu
+    Then the thread has 1 task control named "Remove Priority is Medium"
+    And the thread has 0 task controls named "Put the views back as they were before that change"
+    And the thread has 1 task control named "Open task Compare SQLite and plain files"
+    When I press the control "Add a condition to this group"
+    And I choose "Priority" in the menu
+    And I choose "Low" in the menu
+    Then the thread has 1 task control named "A group joins the other way to the line: a task shows when any of these holds"
+    And the thread has 1 task control named "Remove Priority is Low"
+    And the thread has 1 task control named "Put the views back as they were before that change"
+    And the thread has 1 task control named "Open task Compare SQLite and plain files"
+    When I press the control "Remove Priority is Low"
+    Then the thread has 0 task controls named "A group joins the other way to the line: a task shows when any of these holds"
+    And the thread has 0 task controls named "Open task Compare SQLite and plain files"
 
   # Edit: the dialog again, to say what to change in the open view. The
   # runner gets the view with the sentence (`current`) and answers with the
@@ -334,12 +431,12 @@ Feature: Tasks across projects
     Then the thread has 1 task control named "Now: Status is To do and List is Backlog"
     When I type "only ones with no due date by friday" where the cursor is
     And I press Return
-    Then the thread has 1 task control named "Remove Due date is No date"
+    Then the thread has 1 task control named "Remove Due date is empty"
     And the thread has 0 task controls named "Open task Compare SQLite and plain files"
     And the thread has 1 task control named "Couldn't use: by friday"
     And the runner was asked to change the view "Backlog"
     When I press the control "Put the views back as they were before that change"
-    Then the thread has 0 task controls named "Remove Due date is No date"
+    Then the thread has 0 task controls named "Remove Due date is empty"
     And the thread has 1 task control named "Open task Compare SQLite and plain files"
     And the thread has 0 task controls named "Couldn't use: by friday"
 

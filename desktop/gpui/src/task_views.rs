@@ -22,8 +22,8 @@ use threadbear_core::project_tasks::{ProjectTask, Status};
 use threadbear_core::task_calendar::TaskLayout;
 use threadbear_core::task_view::Show;
 use threadbear_core::task_views::{
-    self as views, At, BadgeColor, Clause, Clock, Condition, Field, Op, ParsedView, TaskView,
-    ViewFilter,
+    self as views, At, BadgeColor, ChipOp, Clause, Clock, Condition, Field, Join, Op, ParsedView,
+    Refused, TaskView, ViewFilter,
 };
 use threadbear_core::user_prefs::{TaskViewsSync, UserPrefsPatch};
 
@@ -145,14 +145,104 @@ pub(crate) enum ViewAction {
     Badge(String, Option<BadgeColor>),
     /// The Tasks button's None: that colour's badge goes.
     TakeBadge(BadgeColor),
-    FlipOp(At),
+    /// An op picked from a chip's op menu, and where that menu was.
+    SetOp(ChipRef, ChipOp, Point<Pixels>),
     /// A value ticked on a chip's menu, and where that menu was, to open it
     /// again there.
-    ToggleValue(At, String, Point<Pixels>),
-    RemoveClause(At),
-    AddClause(Field, String),
-    /// A chip's Or…: another condition either of which will do.
+    Tick(ChipRef, String, Point<Pixels>),
+    Remove(ChipRef),
+    /// A chip's Or… (And… on an "or" line): another condition beside it,
+    /// joined the other way to the line.
     AddChoice(At, Field, String),
+    /// A field picked from a ＋: a dashed chip for it there.
+    StartChip(Field, Place, Point<Pixels>),
+    /// ＋'s Group: an empty box on the line, its own fields menu open.
+    StartGroup(Point<Pixels>),
+    /// The first joiner's menu: how the whole line joins.
+    SetJoin(Join),
+}
+
+/// Which chip on the open view's line: a saved condition, the dashed one
+/// being added, or one finished in the new group (not saved till it has two).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ChipRef {
+    Saved(At),
+    Dashed,
+    Held(usize),
+}
+
+/// Where a dashed chip goes when it's finished: the end of the line, a
+/// saved group (its entry), or the new group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Place {
+    Line,
+    Group(usize),
+    NewGroup,
+}
+
+/// A chip being added: its field and op picked, no value yet.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DashedChip {
+    field: Field,
+    /// None until an op is picked, for `threads`, which has only the empty
+    /// ops.
+    op: Option<Op>,
+    place: Place,
+}
+
+/// What's on the open view's line but not saved: on this Mac alone, never
+/// in Undo. The dashed chip and a chip's Is/Is not with nothing ticked go
+/// when their menu closes with nothing done; the new group when it closes
+/// empty. All of it goes when another view is picked.
+#[derive(Default)]
+pub(crate) struct Pending {
+    /// The view it's on.
+    view: Option<String>,
+    chip: Option<DashedChip>,
+    /// The new group's finished conditions, till it has two and is saved.
+    group: Option<Vec<Condition>>,
+    /// A chip whose op was changed from an empty one to Is or Is not: shown
+    /// so, with nothing ticked, till a value is.
+    op: Option<(ChipRef, Op)>,
+    /// The menu whose closing, with nothing done, ends what's pending.
+    menu: u64,
+    _watch: Vec<Subscription>,
+    /// Where the dashed chip's values (or op) part was drawn, so its menu
+    /// opens under it.
+    anchor: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    /// The menu (by `menu`'s count) drawn under the dashed chip rather
+    /// than where it was asked for.
+    follow: Option<u64>,
+}
+
+impl Pending {
+    fn on(&self, view: &str) -> bool {
+        self.view.as_deref() == Some(view)
+    }
+
+    /// Its menu closed with nothing picked: the dashed chip and an op with
+    /// no value go, and the new group if nothing's in it.
+    fn close_unfinished(&mut self) {
+        self.chip = None;
+        self.op = None;
+        if self.group.as_ref().is_some_and(Vec::is_empty) {
+            self.group = None;
+        }
+    }
+
+    fn clear(&mut self) {
+        let menu = self.menu;
+        let anchor = self.anchor.clone();
+        *self = Self {
+            menu,
+            anchor,
+            ..Self::default()
+        };
+    }
+
+    fn held(&self, i: usize) -> Option<&Condition> {
+        self.group.as_ref()?.get(i)
+    }
 }
 
 /// A view row picked up to move it.
@@ -866,6 +956,7 @@ impl Threadbear {
             return;
         };
         self.cancel_view_edit(cx);
+        self.drop_pending();
         self.write_task_views(|list| *list = undo.views, cx);
         self.tasks.page.filter = undo.filter;
         self.tasks.page.view_note = None;
@@ -873,28 +964,276 @@ impl Threadbear {
         cx.notify();
     }
 
-    /// A menu closes on every choice, so after a tick the chip's values
-    /// open again where they were, for ticking several in one go. Not when
-    /// the last value went and took its condition with it.
-    fn reopen_value_menu(
+    /// The pending things on the open view's line, if any are on it.
+    fn find_pending(&self) -> Option<&Pending> {
+        let view = self.find_open_view()?;
+        let pending = &self.tasks.page.pending;
+        pending.on(&view.id).then_some(pending)
+    }
+
+    /// The pending things for the open view, started afresh if they were
+    /// another view's.
+    fn pending_mut(&mut self) -> Option<&mut Pending> {
+        let id = self.find_open_view()?.id.clone();
+        let pending = &mut self.tasks.page.pending;
+        if !pending.on(&id) {
+            pending.clear();
+            pending.view = Some(id);
+        }
+        Some(pending)
+    }
+
+    /// Something pending was touched (a choice on its menu, a press on it):
+    /// the menu closing now doesn't end it.
+    pub(crate) fn keep_pending(&mut self) {
+        self.tasks.page.pending.menu += 1;
+    }
+
+    /// Another view picked, or Undo: what was pending goes.
+    pub(crate) fn drop_pending(&mut self) {
+        self.tasks.page.pending.clear();
+    }
+
+    /// A menu for something pending: when it closes with nothing done in
+    /// it, that goes (`Pending::close_unfinished`).
+    fn open_pending_menu(
         &mut self,
-        at: At,
+        rows: Vec<MenuRow>,
         position: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(menu) = self.find_open_view().and_then(|view| {
-            view.filter
-                .conditions()
-                .find(|(i, _)| *i == at)
-                .map(|(_, c)| self.value_menu(at, c, position))
-        }) else {
+        self.open_menu(None, rows, position, false, window, cx);
+        self.keep_pending();
+        let token = self.tasks.page.pending.menu;
+        let Some(menu) = self.find_open_menu_view() else {
             return;
         };
-        // After this menu has finished closing, or its close takes the new one.
+        // Dismissed (Escape, a press outside), or dropped without that (a
+        // choice takes the menu first, another menu replaces it).
+        let closed = move |this: &mut Self, cx: &mut Context<Self>| {
+            if this.tasks.page.pending.menu == token {
+                this.tasks.page.pending.close_unfinished();
+                cx.notify();
+            }
+        };
+        self.tasks.page.pending._watch = vec![
+            cx.subscribe_in(&menu, window, move |this, _, _: &DismissEvent, _, cx| {
+                closed(this, cx);
+            }),
+            cx.observe_release(&menu, move |this, _, cx| closed(this, cx)),
+        ];
+    }
+
+    /// A condition on the line, saved or not, as its chip shows it.
+    fn find_chip(&self, chip: ChipRef) -> Option<Condition> {
+        match chip {
+            ChipRef::Saved(at) => self.find_open_view()?.filter.find_condition(at).cloned(),
+            ChipRef::Held(i) => self.find_pending()?.held(i).cloned(),
+            ChipRef::Dashed => None,
+        }
+    }
+
+    /// The op a chip shows with nothing ticked, after Is or Is not was
+    /// picked on an empty one.
+    fn find_pending_op(&self, chip: ChipRef) -> Option<Op> {
+        self.find_pending()?
+            .op
+            .filter(|(on, _)| *on == chip)
+            .map(|(_, op)| op)
+    }
+
+    /// The menu a chip's values segment opens, or None when it has none
+    /// (an empty op, or nothing there).
+    fn chip_values_menu(&self, chip: ChipRef, position: Point<Pixels>) -> Option<Vec<MenuRow>> {
+        let (field, ticked, choice) = match (chip, self.find_chip(chip)) {
+            (ChipRef::Dashed, _) => {
+                let dashed = self.find_pending()?.chip?;
+                dashed.op?;
+                (dashed.field, Vec::new(), None)
+            }
+            (_, Some(c)) if self.find_pending_op(chip).is_some() => (c.field, Vec::new(), None),
+            (_, Some(c)) if c.chip_op().is_empty_op() => return None,
+            (ChipRef::Saved(at), Some(c)) => (c.field, c.values, Some(at)),
+            (_, Some(c)) => (c.field, c.values, None),
+            (_, None) => return None,
+        };
+        Some(self.value_menu(chip, field, &ticked, choice, position))
+    }
+
+    /// A chip's op menu: its field's ops, the one it shows ticked.
+    fn chip_op_menu(&self, chip: ChipRef, position: Point<Pixels>) -> Option<Vec<MenuRow>> {
+        let (field, shown) = match chip {
+            ChipRef::Dashed => {
+                let dashed = self.find_pending()?.chip?;
+                (dashed.field, dashed.op.map(ChipOp::from))
+            }
+            _ => {
+                let c = self.find_chip(chip)?;
+                let shown = self
+                    .find_pending_op(chip)
+                    .map_or_else(|| c.chip_op(), ChipOp::from);
+                (c.field, Some(shown))
+            }
+        };
+        Some(
+            field
+                .ops()
+                .iter()
+                .map(|op| {
+                    MenuRow::plain(op.label(field), act(ViewAction::SetOp(chip, *op, position)))
+                        .checked(shown == Some(*op))
+                })
+                .collect(),
+        )
+    }
+
+    /// Opens a chip's values menu (or, with no values to pick, its op
+    /// menu) once the menu that's closing has gone, or its close takes the
+    /// new one. A pending chip's is watched, so closing it ends the chip.
+    fn reopen_chip_menu(
+        &mut self,
+        chip: ChipRef,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.keep_pending();
         cx.defer_in(window, move |this, window, cx| {
-            this.open_menu(None, menu, position, false, window, cx);
+            this.open_chip_menu(chip, position, window, cx);
         });
+        if chip == ChipRef::Dashed {
+            // The menu that opens takes the next count; it's drawn where
+            // the ＋ was till the chip has been drawn once.
+            let pending = &mut self.tasks.page.pending;
+            pending.follow = Some(pending.menu + 1);
+        }
+    }
+
+    /// Where the open menu goes when it's the dashed chip's: under the
+    /// chip's values, as the mockup has it, once the chip's been drawn.
+    pub(crate) fn dashed_menu_at(&self) -> Option<Point<Pixels>> {
+        let pending = &self.tasks.page.pending;
+        self.find_pending()?.chip.as_ref()?;
+        if pending.follow != Some(pending.menu) {
+            return None;
+        }
+        let bounds = pending.anchor.get()?;
+        Some(point(bounds.left(), bounds.bottom() + px(4.)))
+    }
+
+    fn open_chip_menu(
+        &mut self,
+        chip: ChipRef,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pending = !matches!(chip, ChipRef::Saved(_)) || self.find_pending_op(chip).is_some();
+        let Some(menu) = self
+            .chip_values_menu(chip, position)
+            .or_else(|| (chip == ChipRef::Dashed).then(|| self.chip_op_menu(chip, position))?)
+        else {
+            return;
+        };
+        if pending {
+            self.open_pending_menu(menu, position, window, cx);
+        } else {
+            self.open_menu(None, menu, position, false, window, cx);
+        }
+    }
+
+    fn open_chip_op_menu(
+        &mut self,
+        chip: ChipRef,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(menu) = self.chip_op_menu(chip, position) else {
+            return;
+        };
+        if matches!(chip, ChipRef::Saved(_)) && self.find_pending_op(chip).is_none() {
+            self.open_menu(None, menu, position, false, window, cx);
+        } else {
+            self.open_pending_menu(menu, position, window, cx);
+        }
+    }
+
+    /// A change to the open view that can be refused: saved (with Undo) when
+    /// it's made, the reason shown when it isn't.
+    fn try_change_open_view<T>(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut ViewFilter) -> Result<T, Refused>,
+    ) -> Option<T> {
+        let mut filter = self.find_open_view()?.filter.clone();
+        match change(&mut filter) {
+            Ok(done) => {
+                self.change_open_view(cx, |v| v.filter = filter);
+                Some(done)
+            }
+            Err(Refused::Full) => {
+                self.show_error(
+                    format!(
+                        "There's room for {} conditions on a line and {} in a group.",
+                        views::CLAUSES_MAX,
+                        views::GROUP_MAX
+                    ),
+                    cx,
+                );
+                None
+            }
+            Err(_) => None,
+        }
+    }
+
+    /// A dashed chip (or a chip in the new group) finished: saved where it
+    /// was going, and its values open again for more ticks. The new group
+    /// is saved once it holds two.
+    fn finish_chip(
+        &mut self,
+        c: Condition,
+        place: Place,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let empty_op = c.chip_op().is_empty_op();
+        if let Some(pending) = self.pending_mut() {
+            pending.chip = None;
+        }
+        let next = match place {
+            Place::Line => self
+                .try_change_open_view(cx, |f| f.add_condition(c, None))
+                .map(ChipRef::Saved),
+            Place::Group(entry) => self
+                .try_change_open_view(cx, |f| f.add_condition(c, Some(entry)))
+                .map(ChipRef::Saved),
+            Place::NewGroup => {
+                let Some(pending) = self.pending_mut() else {
+                    return;
+                };
+                let held = pending.group.get_or_insert_with(Vec::new);
+                held.push(c);
+                if held.len() < 2 {
+                    Some(ChipRef::Held(held.len() - 1))
+                } else {
+                    let held = pending.group.take().unwrap_or_default();
+                    self.try_change_open_view(cx, |f| f.add_group(held))
+                        .map(|entry| {
+                            ChipRef::Saved(At {
+                                entry,
+                                choice: Some(1),
+                            })
+                        })
+                }
+            }
+        };
+        if let (Some(next), false) = (next, empty_op) {
+            self.reopen_chip_menu(next, position, window, cx);
+        }
+        cx.notify();
     }
 
     pub(crate) fn run_view_action(
@@ -917,24 +1256,206 @@ impl Threadbear {
             ViewAction::TakeBadge(color) => {
                 self.write_task_views(|list| views::take_badge(list, color), cx);
             }
-            ViewAction::FlipOp(at) => self.change_open_view(cx, |v| v.filter.flip_op(at)),
-            ViewAction::ToggleValue(at, value, position) => {
-                let count =
-                    |this: &Self| this.find_open_view().map(|v| v.filter.conditions().count());
-                let before = count(self);
-                self.change_open_view(cx, |v| v.filter.toggle_value(at, &value));
-                // A condition gone moves the others along: no menu then.
-                if count(self) == before {
-                    self.reopen_value_menu(at, position, window, cx);
-                }
+            ViewAction::SetOp(chip, op, position) => {
+                self.set_chip_op(chip, op, position, window, cx)
             }
-            ViewAction::RemoveClause(at) => self.change_open_view(cx, |v| v.filter.remove(at)),
-            ViewAction::AddClause(field, value) => self.change_open_view(cx, |v| {
-                v.filter.add(field, &value);
-            }),
+            ViewAction::Tick(chip, value, position) => {
+                self.tick_chip(chip, &value, position, window, cx);
+            }
+            ViewAction::Remove(chip) => self.remove_chip(chip, cx),
             ViewAction::AddChoice(at, field, value) => self.change_open_view(cx, |v| {
                 v.filter.add_choice(at, field, &value);
             }),
+            ViewAction::StartChip(field, place, position) => {
+                let Some(pending) = self.pending_mut() else {
+                    return;
+                };
+                pending.chip = Some(DashedChip {
+                    field,
+                    op: field.first_op(),
+                    place,
+                });
+                pending.op = None;
+                pending.anchor.set(None);
+                if place == Place::NewGroup && pending.group.is_none() {
+                    pending.group = Some(Vec::new());
+                }
+                self.reopen_chip_menu(ChipRef::Dashed, position, window, cx);
+                cx.notify();
+            }
+            ViewAction::StartGroup(position) => {
+                let Some(pending) = self.pending_mut() else {
+                    return;
+                };
+                pending.group = Some(Vec::new());
+                pending.chip = None;
+                self.keep_pending();
+                let menu = self.field_menu(Place::NewGroup, position);
+                cx.defer_in(window, move |this, window, cx| {
+                    this.open_pending_menu(menu, position, window, cx);
+                });
+                cx.notify();
+            }
+            ViewAction::SetJoin(join) => {
+                self.try_change_open_view(cx, |f| f.set_join(join));
+            }
+        }
+    }
+
+    fn set_chip_op(
+        &mut self,
+        chip: ChipRef,
+        op: ChipOp,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if chip == ChipRef::Dashed {
+            let Some(dashed) = self.find_pending().and_then(|p| p.chip) else {
+                return;
+            };
+            match (op.wire(), Condition::empty(dashed.field, op)) {
+                (_, Some(c)) => self.finish_chip(c, dashed.place, position, window, cx),
+                (Some(wire), None) => {
+                    if let Some(chip) = self.pending_mut().and_then(|p| p.chip.as_mut()) {
+                        chip.op = Some(wire);
+                    }
+                    self.reopen_chip_menu(ChipRef::Dashed, position, window, cx);
+                }
+                (None, None) => {}
+            }
+            cx.notify();
+            return;
+        }
+        let Some(c) = self.find_chip(chip) else {
+            return;
+        };
+        let mut changed = c.clone();
+        match changed.set_op(op) {
+            // Is or Is not on an empty op: shown with nothing ticked, its
+            // values open, saved once one is.
+            Err(Refused::NeedsValue) => {
+                if let (Some(wire), Some(pending)) = (op.wire(), self.pending_mut()) {
+                    pending.op = Some((chip, wire));
+                }
+                self.reopen_chip_menu(chip, position, window, cx);
+            }
+            Err(_) => {}
+            Ok(()) => {
+                if let Some(pending) = self.pending_mut() {
+                    pending.op = pending.op.filter(|(on, _)| *on != chip);
+                }
+                if changed != c {
+                    self.put_chip(chip, changed, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// A chip's condition changed: saved for a saved one, in the new group
+    /// for one held there.
+    fn put_chip(&mut self, chip: ChipRef, c: Condition, cx: &mut Context<Self>) {
+        match chip {
+            ChipRef::Saved(at) => {
+                self.try_change_open_view(cx, |f| f.set_condition(at, c));
+            }
+            ChipRef::Held(i) => {
+                if let Some(slot) = self
+                    .pending_mut()
+                    .and_then(|p| p.group.as_mut())
+                    .and_then(|g| g.get_mut(i))
+                {
+                    *slot = c;
+                }
+            }
+            ChipRef::Dashed => {}
+        }
+    }
+
+    fn tick_chip(
+        &mut self,
+        chip: ChipRef,
+        value: &str,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if chip == ChipRef::Dashed {
+            let Some(dashed) = self.find_pending().and_then(|p| p.chip) else {
+                return;
+            };
+            let op = dashed.op.unwrap_or(Op::Is);
+            let c = Condition::new(dashed.field, op, vec![value.to_owned()]);
+            self.finish_chip(c, dashed.place, position, window, cx);
+            return;
+        }
+        let Some(mut c) = self.find_chip(chip) else {
+            return;
+        };
+        let kept = match self.find_pending_op(chip) {
+            Some(op) => {
+                c.set_op_value(op, value);
+                if let Some(pending) = self.pending_mut() {
+                    pending.op = None;
+                }
+                true
+            }
+            None => c.toggle_value(value),
+        };
+        if kept {
+            self.put_chip(chip, c, cx);
+            self.reopen_chip_menu(chip, position, window, cx);
+        } else {
+            // The last value unticked takes the condition with it, and moves
+            // the others along: no menu then.
+            self.remove_chip(chip, cx);
+        }
+        cx.notify();
+    }
+
+    fn remove_chip(&mut self, chip: ChipRef, cx: &mut Context<Self>) {
+        match chip {
+            ChipRef::Saved(at) => {
+                self.drop_pending_on_line();
+                self.change_open_view(cx, |v| v.filter.remove(at));
+            }
+            ChipRef::Dashed => {
+                if let Some(pending) = self.pending_mut() {
+                    pending.chip = None;
+                    if pending.group.as_ref().is_some_and(Vec::is_empty) {
+                        pending.group = None;
+                    }
+                }
+            }
+            ChipRef::Held(i) => {
+                if let Some(pending) = self.pending_mut() {
+                    if let Some(group) = pending.group.as_mut() {
+                        if i < group.len() {
+                            group.remove(i);
+                        }
+                    }
+                    pending.op = None;
+                    if pending.group.as_ref().is_some_and(Vec::is_empty) && pending.chip.is_none() {
+                        pending.group = None;
+                    }
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// A saved chip removed moves the others along: what's pending inside
+    /// the line (a dashed chip in a group, an op with no value) would point
+    /// at the wrong one, so it goes. The new group stays.
+    fn drop_pending_on_line(&mut self) {
+        let pending = &mut self.tasks.page.pending;
+        pending.op = None;
+        if pending
+            .chip
+            .is_some_and(|c| matches!(c.place, Place::Group(_)))
+        {
+            pending.chip = None;
         }
     }
 
@@ -1126,6 +1647,7 @@ impl Threadbear {
         tipped(row, format!("Show {} in Tasks", view.name))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.tasks.page.filter = Filter::View(id.clone());
+                this.drop_pending();
                 this.cancel_view_edit(cx);
                 this.set_mode(crate::shell::SidebarMode::Tasks, cx);
             }))
@@ -1167,8 +1689,10 @@ impl Threadbear {
 // The open view's chips, at the top of the main pane (task_workspace.rs).
 impl Threadbear {
     /// The values a chip's menu offers: the field's own, or those in use.
+    /// Not the ones only saying it's set or not, where the empty ops say
+    /// that (`Field::is_empty_token`).
     fn list_field_values(&self, field: Field) -> Vec<String> {
-        if let Some(fixed) = field.fixed_values() {
+        if let Some(fixed) = field.menu_values() {
             return fixed.iter().map(|v| (*v).to_owned()).collect();
         }
         let tasks: Vec<&ProjectTask> = self.tasks.by_project.values().flatten().collect();
@@ -1200,7 +1724,9 @@ impl Threadbear {
         if field != Field::Project {
             out.sort_by_key(|v| v.to_lowercase());
         }
-        out.push("none".to_owned());
+        if !field.has_empty_ops() {
+            out.push("none".to_owned());
+        }
         out
     }
 
@@ -1221,72 +1747,85 @@ impl Threadbear {
             .join(", ")
     }
 
-    fn value_menu(&self, at: At, c: &Condition, position: Point<Pixels>) -> Vec<MenuRow> {
-        let mut values = self.list_field_values(c.field);
-        for v in &c.values {
+    /// A condition in words, as its chip reads: "Priority is High",
+    /// "Due date is empty".
+    fn describe_condition(&self, c: &Condition) -> String {
+        let op = c.chip_op();
+        if op.is_empty_op() {
+            format!("{} {}", c.field.label(), op.word(c.field))
+        } else {
+            format!(
+                "{} {} {}",
+                c.field.label(),
+                op.word(c.field),
+                self.describe_values(c)
+            )
+        }
+    }
+
+    /// A chip's values menu: the field's values, those ticked ticked (one
+    /// the menu doesn't offer, a `none` mixed with others say, still there
+    /// to untick), then for a saved chip Or… (And… on an "or" line).
+    fn value_menu(
+        &self,
+        chip: ChipRef,
+        field: Field,
+        ticked: &[String],
+        choice: Option<At>,
+        position: Point<Pixels>,
+    ) -> Vec<MenuRow> {
+        let mut values = self.list_field_values(field);
+        for v in ticked {
             if !values.contains(v) {
                 values.push(v.clone());
             }
         }
-        values
+        let mut rows: Vec<MenuRow> = values
             .into_iter()
             .map(|v| {
-                let ticked = c.values.contains(&v);
+                let on = ticked.contains(&v);
                 MenuRow::item(
-                    self.describe_value(c.field, &v),
-                    c.field.symbol(),
-                    MenuAction::ProjectTask(TaskMenuAction::View(ViewAction::ToggleValue(
-                        at, v, position,
-                    ))),
+                    self.describe_value(field, &v),
+                    field.symbol(),
+                    act(ViewAction::Tick(chip, v, position)),
                 )
-                .checked(ticked)
+                .checked(on)
             })
-            .chain(
-                self.has_room_for_choice(at)
-                    .then(|| {
-                        vec![
-                            MenuRow::separator(),
-                            MenuRow::submenu(
-                                "Or…",
-                                "plus",
-                                self.add_condition_menu(|field, v| {
-                                    ViewAction::AddChoice(at, field, v)
-                                }),
-                            ),
-                        ]
-                    })
-                    .into_iter()
-                    .flatten(),
-            )
-            .collect()
-    }
-
-    /// Whether the open view's group at `at` (or its plain chip) can take
-    /// another choice.
-    fn has_room_for_choice(&self, at: At) -> bool {
-        match self
-            .find_open_view()
-            .and_then(|v| v.filter.all.get(at.entry))
-        {
-            Some(Clause::Group(g)) => g.any.len() < views::GROUP_MAX,
-            Some(Clause::Known(_)) => true,
-            _ => false,
+            .collect();
+        let filter = self.find_open_view().map(|v| &v.filter);
+        if let (Some(at), Some(filter)) = (choice, filter) {
+            if filter.has_room_for_choice(at) {
+                let word = match filter.choice_join(at) {
+                    Join::Or => "Or…",
+                    Join::And => "And…",
+                };
+                rows.push(MenuRow::separator());
+                rows.push(MenuRow::submenu(
+                    word,
+                    "plus",
+                    self.add_choice_menu(|field, v| ViewAction::AddChoice(at, field, v)),
+                ));
+            }
         }
+        rows
     }
 
-    /// The fields, each with its values: ＋'s menu, and a chip's Or….
-    fn add_condition_menu(&self, act: impl Fn(Field, String) -> ViewAction) -> Vec<MenuRow> {
+    /// The fields, each with its values: a chip's Or… (And…).
+    fn add_choice_menu(&self, act_on: impl Fn(Field, String) -> ViewAction) -> Vec<MenuRow> {
         Field::PICKABLE
             .into_iter()
             .map(|field| {
-                let values = self
-                    .list_field_values(field)
+                let mut values = self.list_field_values(field);
+                if field.has_empty_ops() {
+                    values.push("none".to_owned());
+                }
+                let values = values
                     .into_iter()
                     .map(|v| {
                         MenuRow::item(
                             self.describe_value(field, &v),
                             field.symbol(),
-                            MenuAction::ProjectTask(TaskMenuAction::View(act(field, v))),
+                            act(act_on(field, v)),
                         )
                     })
                     .collect();
@@ -1295,10 +1834,39 @@ impl Threadbear {
             .collect()
     }
 
+    /// ＋'s menu: the fields, each putting a dashed chip at `place`; on the
+    /// line, then Group.
+    fn field_menu(&self, place: Place, position: Point<Pixels>) -> Vec<MenuRow> {
+        let mut rows: Vec<MenuRow> = Field::PICKABLE
+            .into_iter()
+            .map(|field| {
+                MenuRow::item(
+                    field.label(),
+                    field.symbol(),
+                    act(ViewAction::StartChip(field, place, position)),
+                )
+            })
+            .collect();
+        let no_group = self.find_pending().is_some_and(|p| p.group.is_some());
+        if place == Place::Line && !no_group {
+            rows.push(MenuRow::separator());
+            rows.push(
+                MenuRow::item(
+                    "Group",
+                    "square.dashed",
+                    act(ViewAction::StartGroup(position)),
+                )
+                .with_detail("conditions joined the other way"),
+            );
+        }
+        rows
+    }
+
     /// One part of a chip, a hairline before it unless it's the first.
-    fn chip_part(&self, id: String, text: String, first: bool, cx: &App) -> Stateful<Div> {
+    fn chip_part(&self, id: String, first: bool, cx: &App) -> Stateful<Div> {
         div()
             .id(SharedString::from(id))
+            .flex_none()
             .px(px(7.))
             .py(px(3.))
             .max_w(px(220.))
@@ -1306,101 +1874,341 @@ impl Threadbear {
             .when(!first, |el| {
                 el.border_l_1().border_color(style::hairline(cx))
             })
-            .child(text)
     }
 
-    fn render_condition_chip(&self, at: At, c: &Condition, cx: &mut Context<Self>) -> AnyElement {
-        let at_id = match at.choice {
-            Some(choice) => format!("{}-{choice}", at.entry),
-            None => at.entry.to_string(),
+    /// "is ▾": an op's words with the small arrow saying it's a menu.
+    fn menu_words(text: &str, cx: &App) -> Div {
+        h_flex()
+            .items_center()
+            .gap(px(3.))
+            .child(text.to_owned())
+            .child(
+                div()
+                    .text_size(px(style::size::DETAIL - 3.))
+                    .text_color(style::faint_text(cx))
+                    .child("▾"),
+            )
+    }
+
+    /// "choose…": a chip's values (or op) before one is picked.
+    fn choose_placeholder(cx: &App) -> Div {
+        div()
+            .italic()
+            .text_color(style::link_text(cx))
+            .child("choose…")
+    }
+
+    /// A chip: `Field | op ▾ | values | ×`, with no values for an empty op,
+    /// "choose…" before anything's picked, and a dashed outline while it
+    /// isn't saved.
+    fn render_view_chip(&self, chip: ChipRef, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let at_id = match chip {
+            ChipRef::Saved(At {
+                entry,
+                choice: Some(choice),
+            }) => format!("{entry}-{choice}"),
+            ChipRef::Saved(At {
+                entry,
+                choice: None,
+            }) => entry.to_string(),
+            ChipRef::Dashed => "new".to_owned(),
+            ChipRef::Held(i) => format!("held-{i}"),
         };
-        let values = self.describe_values(c);
-        let (op_word, other) = op_words(c.field, c.op);
+        // What it shows: its field, its op (None: not picked), and its
+        // values (None: no values part; Some(None): nothing ticked yet).
+        let (field, op, values): (Field, Option<ChipOp>, Option<Option<String>>) = match chip {
+            ChipRef::Dashed => {
+                let dashed = self.find_pending()?.chip?;
+                let op = dashed.op.map(ChipOp::from);
+                (dashed.field, op, op.map(|_| None))
+            }
+            _ => {
+                let c = self.find_chip(chip)?;
+                match self.find_pending_op(chip) {
+                    Some(op) => (c.field, Some(op.into()), Some(None)),
+                    None => {
+                        let op = c.chip_op();
+                        let values = (!op.is_empty_op()).then(|| Some(self.describe_values(&c)));
+                        (c.field, Some(op), values)
+                    }
+                }
+            }
+        };
+        let dashed = chip == ChipRef::Dashed;
         let hover = style::hover_fill(cx);
         let secondary = style::secondary_text(cx);
-        let label = c.field.label();
-        let field = self
-            .chip_part(
-                format!("view-chip-{at_id}-field"),
-                label.to_owned(),
-                true,
-                cx,
-            )
-            .text_color(secondary);
-        let op = tipped(
-            self.chip_part(
-                format!("view-chip-{at_id}-op"),
-                op_word.to_owned(),
-                false,
-                cx,
-            )
+        let label = field.label();
+        let op_word = op.map_or("", |op| op.word(field));
+        let field_part = self
+            .chip_part(format!("view-chip-{at_id}-field"), true, cx)
+            .text_color(secondary)
+            .child(label);
+        let keep = cx.listener(|this, _: &MouseDownEvent, _, _| this.keep_pending());
+        // The dashed chip's part its menu opens under: its values, or its op
+        // while it has none.
+        let anchor = (chip == ChipRef::Dashed).then(|| self.tasks.page.pending.anchor.clone());
+        let measure = move |el: Stateful<Div>, here: bool| match anchor.clone().filter(|_| here) {
+            Some(cell) => el.relative().child(
+                canvas(
+                    move |bounds, window, _| {
+                        // Its menu is placed by this, so draw again once
+                        // it moves.
+                        if cell.replace(Some(bounds)) != Some(bounds) {
+                            window.on_next_frame(|window, _| window.refresh());
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            ),
+            None => el,
+        };
+        let op_part = self
+            .chip_part(format!("view-chip-{at_id}-op"), false, cx)
             .text_color(secondary)
             .cursor_pointer()
-            .hover(move |s| s.bg(hover)),
-            format!("{label} {op_word}: make it {other}"),
+            .hover(move |s| s.bg(hover))
+            .on_mouse_down(MouseButton::Left, keep)
+            .child(match op {
+                Some(op) => Self::menu_words(op.word(field), cx),
+                None => h_flex().child(Self::choose_placeholder(cx)),
+            });
+        let op_part = tipped(
+            measure(op_part, values.is_none()),
+            if op.is_some() {
+                format!("{label} {op_word}: choose how it compares")
+            } else {
+                format!("Choose how {} compares", label.to_lowercase())
+            },
         )
-        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-            this.run_view_action(ViewAction::FlipOp(at), window, cx);
+        .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+            this.open_chip_op_menu(chip, ev.position(), window, cx);
         }));
-        let value_part = self.chip_part(
-            format!("view-chip-{at_id}-values"),
-            values.clone(),
-            false,
-            cx,
-        );
-        // Title text comes from the sentence only.
-        let value = if c.field == Field::Title {
-            value_part.into_any_element()
-        } else {
-            let condition = c.clone();
+        let value_part = values.map(|shown| {
+            let part = self.chip_part(format!("view-chip-{at_id}-values"), false, cx);
+            let part = match shown {
+                Some(text) => part.child(text),
+                None => part.child(Self::choose_placeholder(cx)),
+            };
+            let part = measure(part, true);
+            // Title text comes from the sentence only.
+            if field == Field::Title {
+                return part.into_any_element();
+            }
+            let keep = cx.listener(|this, _: &MouseDownEvent, _, _| this.keep_pending());
             tipped(
-                value_part.cursor_pointer().hover(move |s| s.bg(hover)),
+                part.cursor_pointer()
+                    .hover(move |s| s.bg(hover))
+                    .on_mouse_down(MouseButton::Left, keep),
                 format!("Choose which {} it shows", label.to_lowercase()),
             )
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                let menu = this.value_menu(at, &condition, ev.position());
-                this.open_menu(None, menu, ev.position(), false, window, cx);
+                this.open_chip_menu(chip, ev.position(), window, cx);
             }))
             .into_any_element()
+        });
+        // As it's saved: a chip showing Is with nothing ticked yet is still
+        // its empty op.
+        let remove_tip = match self.find_chip(chip) {
+            Some(c) => format!("Remove {}", self.describe_condition(&c)),
+            None => format!("Drop this {} condition", label.to_lowercase()),
         };
+        let keep = cx.listener(|this, _: &MouseDownEvent, _, _| this.keep_pending());
         let remove = tipped(
-            self.chip_part(
-                format!("view-chip-{at_id}-remove"),
-                "×".to_owned(),
-                false,
-                cx,
-            )
-            .text_color(secondary)
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover)),
-            format!("Remove {label} {op_word} {values}"),
+            self.chip_part(format!("view-chip-{at_id}-remove"), false, cx)
+                .text_color(secondary)
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .on_mouse_down(MouseButton::Left, keep)
+                .child("×"),
+            remove_tip,
         )
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-            this.run_view_action(ViewAction::RemoveClause(at), window, cx);
+            this.run_view_action(ViewAction::Remove(chip), window, cx);
         }));
-        h_flex()
-            .flex_none()
-            .rounded(px(6.))
-            .border_1()
-            .border_color(style::hairline(cx))
-            .bg(style::chip_fill(cx))
-            .text_size(px(style::size::DETAIL))
-            .overflow_hidden()
-            .child(field)
-            .child(op)
-            .child(value)
-            .child(remove)
-            .into_any_element()
+        Some(
+            h_flex()
+                .flex_none()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(style::hairline(cx))
+                .when(dashed, |el| {
+                    el.border_dashed().border_color(style::faint_text(cx))
+                })
+                .bg(style::chip_fill(cx))
+                .text_size(px(style::size::DETAIL))
+                .overflow_hidden()
+                .child(field_part)
+                .child(op_part)
+                .children(value_part)
+                .child(remove)
+                .into_any_element(),
+        )
     }
 
-    /// An "or" group: its chips in one outline, a dim "or" between them.
-    fn render_or_group(
+    /// The word between two entries: the line's first a menu ("and ▾") that
+    /// switches how the whole line joins, the rest plain and dim.
+    fn render_joiner(&self, filter: &ViewFilter, n: usize, cx: &mut Context<Self>) -> AnyElement {
+        let join = filter.join;
+        let word = join.word();
+        let base = div()
+            .id(SharedString::from(format!("view-join-{n}")))
+            .flex_none()
+            .px(px(4.))
+            .py(px(2.))
+            .rounded(px(4.))
+            .text_size(px(style::size::DETAIL));
+        if n > 1 {
+            return crate::highlights::tipped_as(
+                base.text_color(style::faint_text(cx)),
+                format!(
+                    "A task shows when {} condition holds",
+                    if join == Join::And { "every" } else { "any" }
+                ),
+                Role::GenericContainer,
+            )
+            .child(word)
+            .into_any_element();
+        }
+        let hover = style::hover_fill(cx);
+        let rows: Vec<MenuRow> = Join::BOTH
+            .into_iter()
+            .map(|j| {
+                let row = MenuRow::plain(j.label(), act(ViewAction::SetJoin(j))).checked(j == join);
+                if filter.can_join(j) {
+                    row.with_detail(j.hint())
+                } else {
+                    row.disabled().with_detail("would make more than 12")
+                }
+            })
+            .collect();
+        tipped(
+            base.text_color(style::secondary_text(cx))
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .child(Self::menu_words(word, cx)),
+            match join {
+                Join::And => "Every condition must hold: choose and or or",
+                Join::Or => "Any one condition is enough: choose and or or",
+            },
+        )
+        .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+            this.open_menu(None, rows.clone(), ev.position(), false, window, cx);
+        }))
+        .into_any_element()
+    }
+
+    /// The dim word between a group's chips: not a menu, as a group joins
+    /// the other way to the line.
+    fn render_group_joiner(id: String, join: Join, cx: &App) -> AnyElement {
+        crate::highlights::tipped_as(
+            div()
+                .id(SharedString::from(id))
+                .flex_none()
+                .px(px(2.))
+                .text_size(px(style::size::DETAIL))
+                .text_color(style::faint_text(cx)),
+            format!(
+                "A group joins the other way to the line: a task shows when {} of these holds",
+                if join == Join::And {
+                    "every one"
+                } else {
+                    "any"
+                }
+            ),
+            Role::GenericContainer,
+        )
+        .child(join.word())
+        .into_any_element()
+    }
+
+    /// A ＋: the line's, or a group's smaller one inside its box.
+    fn render_add(&self, id: &str, place: Place, room: bool, cx: &mut Context<Self>) -> AnyElement {
+        let hover = style::hover_fill(cx);
+        let small = place != Place::Line;
+        let tip = match (place, room) {
+            (Place::Line, true) => "Add a condition",
+            (Place::Line, false) => "There's room for no more conditions",
+            (_, true) => "Add a condition to this group",
+            (_, false) => "There's room for no more in this group",
+        };
+        let pending = place == Place::NewGroup;
+        let keep = cx.listener(|this, _: &MouseDownEvent, _, _| this.keep_pending());
+        tipped(
+            div()
+                .id(SharedString::from(id.to_owned()))
+                .flex_none()
+                .px(px(if small { 6. } else { 8. }))
+                .py(px(if small { 1. } else { 3. }))
+                .rounded(px(if small { 5. } else { 6. }))
+                .border_1()
+                .border_dashed()
+                .border_color(style::hairline(cx))
+                .text_size(px(style::size::DETAIL))
+                .text_color(style::secondary_text(cx))
+                .when(room, |el| el.cursor_pointer().hover(move |s| s.bg(hover)))
+                .when(!room, |el| el.opacity(0.5))
+                .when(pending, |el| el.on_mouse_down(MouseButton::Left, keep))
+                .child("＋"),
+            tip,
+        )
+        .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+            if !room {
+                return;
+            }
+            let menu = this.field_menu(place, ev.position());
+            if pending {
+                this.open_pending_menu(menu, ev.position(), window, cx);
+            } else {
+                this.open_menu(None, menu, ev.position(), false, window, cx);
+            }
+        }))
+        .into_any_element()
+    }
+
+    /// A group: an outlined box of its chips, the dim word it joins with
+    /// between them, and its own ＋. `entry` None is the new one, not saved
+    /// till it holds two.
+    fn render_view_group(
         &self,
-        entry: usize,
+        entry: Option<usize>,
         filter: &ViewFilter,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let pending = self.find_pending();
+        let dashed_here = pending.and_then(|p| p.chip).is_some_and(|c| match entry {
+            Some(e) => c.place == Place::Group(e),
+            None => c.place == Place::NewGroup,
+        });
+        let (join, mut chips): (Join, Vec<ChipRef>) = match entry {
+            Some(e) => (
+                filter.find_group_join(e).unwrap_or(filter.join.other()),
+                filter
+                    .conditions()
+                    .filter(|(at, _)| at.entry == e)
+                    .map(|(at, _)| ChipRef::Saved(at))
+                    .collect(),
+            ),
+            None => (
+                filter.join.other(),
+                (0..pending.and_then(|p| p.group.as_ref()).map_or(0, Vec::len))
+                    .map(ChipRef::Held)
+                    .collect(),
+            ),
+        };
+        let clauses = match entry.and_then(|e| filter.entries.get(e)) {
+            Some(Clause::Group(g)) => g.clauses.len(),
+            _ => chips.len(),
+        };
+        if dashed_here {
+            chips.push(ChipRef::Dashed);
+        }
+        let key = entry.map_or_else(|| "new".to_owned(), |e| e.to_string());
         let mut group = h_flex()
+            .id(SharedString::from(format!("view-group-{key}")))
             .flex_none()
             .flex_wrap()
             .items_center()
@@ -1408,107 +2216,107 @@ impl Threadbear {
             .p(px(3.))
             .rounded(px(8.))
             .border_1()
-            .border_color(style::hairline(cx));
-        let chips = filter.conditions().filter(|(at, _)| at.entry == entry);
-        for (n, (at, c)) in chips.enumerate() {
+            .border_color(style::hairline(cx))
+            .when(entry.is_none(), |el| el.border_dashed());
+        for (n, chip) in chips.into_iter().enumerate() {
             if n > 0 {
-                group = group.child(
-                    crate::highlights::tipped_as(
-                        div()
-                            .id(SharedString::from(format!("view-chip-{entry}-or-{n}")))
-                            .px(px(2.))
-                            .text_size(px(style::size::DETAIL))
-                            .text_color(style::secondary_text(cx)),
-                        "A task shows when any of these holds",
-                        Role::GenericContainer,
-                    )
-                    .child("or"),
-                );
+                group = group.child(Self::render_group_joiner(
+                    format!("view-group-{key}-join-{n}"),
+                    join,
+                    cx,
+                ));
             }
-            group = group.child(self.render_condition_chip(at, c, cx));
+            group = group.children(self.render_view_chip(chip, cx));
         }
-        group.into_any_element()
+        let place = entry.map_or(Place::NewGroup, Place::Group);
+        let room = clauses + usize::from(dashed_here) < views::GROUP_MAX;
+        group
+            .child(self.render_add(&format!("view-group-{key}-add"), place, room, cx))
+            .into_any_element()
     }
 
     /// The open view's conditions in plain words, for the dialog that
-    /// covers its chips: "Due date is Overdue, Today and Tag is weekend".
+    /// covers its chips: "Due date is Overdue, Today and Tag contains
+    /// weekend", with the line's word between entries and a group's own
+    /// inside it (in brackets beside others).
     pub(crate) fn describe_view(&self, view: &TaskView) -> String {
-        let say = |c: &Condition| {
-            format!(
-                "{} {} {}",
-                c.field.label(),
-                op_words(c.field, c.op).0,
-                self.describe_values(c)
-            )
-        };
-        let entries: Vec<String> = (0..view.filter.all.len())
-            .filter_map(|entry| {
-                let choices: Vec<String> = view
-                    .filter
+        let filter = &view.filter;
+        // Each entry it can read in words, and whether it's a group of more
+        // than one, to bracket beside others.
+        let entries: Vec<(String, bool)> = filter
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(entry, clause)| {
+                let choices: Vec<String> = filter
                     .conditions()
                     .filter(|(at, _)| at.entry == entry)
-                    .map(|(_, c)| say(c))
+                    .map(|(_, c)| self.describe_condition(c))
                     .collect();
-                (!choices.is_empty()).then(|| choices.join(" or "))
+                let word = match clause {
+                    Clause::Group(g) => g.join.word(),
+                    _ => filter.join.word(),
+                };
+                (!choices.is_empty())
+                    .then(|| (choices.join(&format!(" {word} ")), choices.len() > 1))
             })
             .collect();
-        if entries.is_empty() {
-            "All tasks".to_owned()
-        } else {
-            entries.join(" and ")
+        match entries.as_slice() {
+            [] => "All tasks".to_owned(),
+            [(said, _)] => said.clone(),
+            _ => entries
+                .iter()
+                .map(|(said, group)| {
+                    if *group {
+                        format!("({said})")
+                    } else {
+                        said.clone()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(&format!(" {} ", filter.join.word())),
         }
     }
 
-    /// Line 2 of a saved view's top: its chips, ＋, Edit, and Undo while
-    /// there's a change to undo. They wrap; nothing else shares the line.
+    /// Line 2 of a saved view's top: its chips with the joiner words
+    /// between them, ＋, Edit, and Undo while there's a change to undo. They
+    /// wrap; nothing else shares the line.
     pub(crate) fn render_view_conditions(
         &self,
         view: &TaskView,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mut line = h_flex().w_full().flex_wrap().items_center().gap(px(6.));
-        for (entry, clause) in view.filter.all.iter().enumerate() {
+        let filter = &view.filter;
+        let pending = self.find_pending();
+        let mut items: Vec<AnyElement> = Vec::new();
+        for (entry, clause) in filter.entries.iter().enumerate() {
             match clause {
-                Clause::Known(c) => {
-                    line = line.child(self.render_condition_chip(At::plain(entry), c, cx));
+                Clause::Known(_) => {
+                    items.extend(self.render_view_chip(ChipRef::Saved(At::plain(entry)), cx));
                 }
-                Clause::Group(_) => {
-                    line = line.child(self.render_or_group(entry, &view.filter, cx));
-                }
+                Clause::Group(_) => items.push(self.render_view_group(Some(entry), filter, cx)),
                 Clause::Unknown(_) => {}
             }
         }
-        let hover = style::hover_fill(cx);
-        let can_add = view.filter.all.len() < views::CLAUSES_MAX;
-        let add = tipped(
-            div()
-                .id("view-chip-add")
-                .flex_none()
-                .px(px(8.))
-                .py(px(3.))
-                .rounded(px(6.))
-                .border_1()
-                .border_dashed()
-                .border_color(style::hairline(cx))
-                .text_size(px(style::size::DETAIL))
-                .text_color(style::secondary_text(cx))
-                .when(can_add, |el| {
-                    el.cursor_pointer().hover(move |s| s.bg(hover))
-                })
-                .when(!can_add, |el| el.opacity(0.5))
-                .child("＋"),
-            if can_add {
-                "Add a condition"
-            } else {
-                "There's room for no more conditions"
-            },
-        );
-        let menu = can_add.then(|| self.add_condition_menu(ViewAction::AddClause));
-        let add = add.on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-            if let Some(menu) = menu.clone() {
-                this.open_menu(None, menu, ev.position(), false, window, cx);
+        if pending.is_some_and(|p| p.group.is_some()) {
+            items.push(self.render_view_group(None, filter, cx));
+        }
+        if pending
+            .and_then(|p| p.chip)
+            .is_some_and(|c| c.place == Place::Line)
+        {
+            items.extend(self.render_view_chip(ChipRef::Dashed, cx));
+        }
+        let mut line = h_flex().w_full().flex_wrap().items_center().gap(px(6.));
+        for (n, item) in items.into_iter().enumerate() {
+            if n > 0 {
+                line = line.child(self.render_joiner(filter, n, cx));
             }
-        }));
+            line = line.child(item);
+        }
+        let hover = style::hover_fill(cx);
+        let can_add = filter.entries.len() < views::CLAUSES_MAX;
+        let add = self.render_add("view-chip-add", Place::Line, can_add, cx);
         let id = view.id.clone();
         let edit = tipped(
             h_flex()
@@ -1582,15 +2390,5 @@ impl Threadbear {
             .child(note.clone())
             .into_any_element(),
         )
-    }
-}
-
-/// A chip's op as it reads, and what a click makes it.
-fn op_words(field: Field, op: Op) -> (&'static str, &'static str) {
-    match (field, op) {
-        (Field::Title, Op::Is) => ("contains", "doesn't contain"),
-        (Field::Title, Op::IsNot) => ("doesn't contain", "contains"),
-        (_, Op::Is) => ("is", "is not"),
-        (_, Op::IsNot) => ("is not", "is"),
     }
 }

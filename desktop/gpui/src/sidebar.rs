@@ -331,6 +331,13 @@ impl MenuRow {
             tint: None,
         }
     }
+    /// A line with no icon, only its words and tick (a chip's op menu).
+    pub(crate) fn plain(title: impl Into<String>, action: MenuAction) -> Self {
+        Self {
+            symbol: None,
+            ..Self::item(title, "", action)
+        }
+    }
     pub(crate) fn checked(mut self, checked: bool) -> Self {
         self.checked = checked;
         self
@@ -2162,6 +2169,12 @@ impl Threadbear {
         cx.notify();
     }
 
+    /// The popup menu open now, for a caller that wants to hear it close
+    /// (a Tasks view's unfinished chip goes with its menu).
+    pub(crate) fn find_open_menu_view(&self) -> Option<Entity<PopupMenu>> {
+        self.sidebar.menu.as_ref().map(|m| m.view.clone())
+    }
+
     pub(crate) fn open_row_menu(
         &mut self,
         id: String,
@@ -2796,7 +2809,7 @@ impl Threadbear {
         self.sidebar.menu.as_ref().map(|m| {
             deferred(
                 anchored()
-                    .position(m.position)
+                    .position(self.dashed_menu_at().unwrap_or(m.position))
                     .snap_to_window_with_margin(px(8.))
                     .child(div().occlude().child(m.view.clone())),
             )

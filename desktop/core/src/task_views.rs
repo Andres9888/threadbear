@@ -4,9 +4,10 @@
 //! The left bar lists them under All tasks; `desktop-settings.json` keeps
 //! them (`taskViews`).
 //!
-//! A clause this version can't read is kept as it came, so saving the list
-//! loses nothing, and is ignored when matching (in an "or" group it never
-//! holds). A value it doesn't know matches nothing.
+//! A filter joins its entries one way (and, or), and a group its clauses the
+//! other way. A clause this version can't read is kept as it came, so
+//! saving the list loses nothing, and is ignored when matching, in a group
+//! too. A value it doesn't know matches nothing.
 //!
 //! Up to three views give the Tasks button its badges (`badge`: red, amber,
 //! blue), each counting the open tasks it shows (`count_badges`).
@@ -16,13 +17,14 @@ use crate::task_badge::{due_day, Rule, Rules};
 use crate::task_calendar::TaskLayout;
 use crate::task_view::{added_ms, changed_ms, Show, TaskGroup, TaskSort};
 use chrono::{Datelike, Duration, FixedOffset, NaiveDate, TimeZone};
-use serde::de::DeserializeOwned;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::de::{DeserializeOwned, Error as _};
+use serde::ser::SerializeMap as _;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
 pub const VIEWS_MAX: usize = 50;
 pub const CLAUSES_MAX: usize = 12;
-/// Clauses in one "or" group.
+/// Clauses in one group.
 pub const GROUP_MAX: usize = 6;
 pub const VALUES_MAX: usize = 20;
 pub const NAME_CHARS_MAX: usize = 40;
@@ -102,12 +104,82 @@ pub struct TaskView {
     pub extra: Map<String, Value>,
 }
 
-/// Every entry holds: a clause, or an "or" group of them.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// How a filter or a group joins its entries: every one must hold (`all`),
+/// or one is enough (`any`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Join {
+    #[default]
+    And,
+    Or,
+}
+
+impl Join {
+    pub const BOTH: [Self; 2] = [Self::And, Self::Or];
+
+    pub fn other(self) -> Self {
+        match self {
+            Self::And => Self::Or,
+            Self::Or => Self::And,
+        }
+    }
+
+    /// The key it's written under.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::And => "all",
+            Self::Or => "any",
+        }
+    }
+
+    /// The word between two chips.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::And => "and",
+            Self::Or => "or",
+        }
+    }
+
+    /// Its line in the joiner's menu.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::And => "And",
+            Self::Or => "Or",
+        }
+    }
+
+    /// The dim words beside it in that menu.
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::And => "every one must hold",
+            Self::Or => "any one is enough",
+        }
+    }
+
+    /// Results joined this way, None when there were none to join.
+    fn fold(self, results: impl Iterator<Item = bool>) -> Option<bool> {
+        let mut seen = false;
+        let mut out = self == Self::And;
+        for r in results {
+            seen = true;
+            match self {
+                Self::And => out &= r,
+                Self::Or => out |= r,
+            }
+        }
+        seen.then_some(out)
+    }
+}
+
+/// The filter: its entries (clauses, or groups of them) joined one way.
+/// Written `{ "all": [...] }` for and, as it always was, and `{ "any": [...] }`
+/// with no `all` for or, so a reader from before or-filters, which takes a
+/// missing `all` as empty, shows everything rather than hiding tasks.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ViewFilter {
-    #[serde(default, deserialize_with = "read_entries")]
-    pub all: Vec<Clause>,
-    #[serde(flatten)]
+    pub join: Join,
+    pub entries: Vec<Clause>,
+    /// Keys a newer version wrote, kept as they are (never `all` or `any`:
+    /// the one not written would be stale).
     pub extra: Map<String, Value>,
 }
 
@@ -115,23 +187,25 @@ pub struct ViewFilter {
 #[serde(untagged)]
 pub enum Clause {
     Known(Condition),
-    /// `{ "any": [...] }`: holds when one of its clauses does. Only at the
-    /// top: one inside a group never holds.
-    Group(OrGroup),
+    /// `{ "any": [...] }` or `{ "all": [...] }`: holds when one, or all, of
+    /// its clauses do. Only at the top: one inside a group is ignored.
+    Group(Group),
     /// A field or op this version doesn't know: saved back as it came, and
     /// ignored when matching.
     Unknown(Value),
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct OrGroup {
-    pub any: Vec<Clause>,
-    #[serde(flatten)]
+/// Clauses joined one way, as one entry of the filter. Editing only ever
+/// makes them joined the other way to the filter; matching takes either.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Group {
+    pub join: Join,
+    pub clauses: Vec<Clause>,
     pub extra: Map<String, Value>,
 }
 
-/// Where a condition is: its entry in `all`, and its place in that entry's
-/// group when it's in one.
+/// Where a condition is: its entry in the filter, and its place in that
+/// entry's group when it's in one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct At {
     pub entry: usize,
@@ -153,16 +227,10 @@ impl Clause {
     fn find_holds(&self, task: &ProjectTask, status: Status, clock: &Clock) -> Option<bool> {
         match self {
             Self::Known(c) => Some(c.holds(task, status, clock)),
-            Self::Group(g) => {
-                let mut known = g.any.iter().filter_map(|c| match c {
-                    Self::Known(c) => Some(c),
-                    _ => None,
-                });
-                let first = known.next()?;
-                Some(
-                    first.holds(task, status, clock) || known.any(|c| c.holds(task, status, clock)),
-                )
-            }
+            Self::Group(g) => g.join.fold(g.clauses.iter().filter_map(|c| match c {
+                Self::Known(c) => Some(c.holds(task, status, clock)),
+                _ => None,
+            })),
             Self::Unknown(_) => None,
         }
     }
@@ -171,16 +239,102 @@ impl Clause {
 /// A group of one clause is that clause, and an empty one is nothing.
 fn tidy_entry(clause: Clause) -> Option<Clause> {
     match clause {
-        Clause::Group(mut g) if g.any.len() <= 1 => g.any.pop(),
+        Clause::Group(mut g) if g.clauses.len() <= 1 => g.clauses.pop(),
         other => Some(other),
     }
 }
 
-fn read_entries<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Clause>, D::Error> {
-    Ok(Vec::<Clause>::deserialize(d)?
-        .into_iter()
-        .filter_map(tidy_entry)
-        .collect())
+/// An entry as written: whatever this version can't read is kept as it came.
+fn read_clause(value: Value) -> Clause {
+    match Clause::deserialize(&value) {
+        Ok(clause) => clause,
+        Err(_) => Clause::Unknown(value),
+    }
+}
+
+/// `all` or `any` read as the contract says: a non-empty `any` list wins
+/// whatever `all` holds; otherwise `all` (missing is empty). None when
+/// `all` is there and isn't a list. Both keys come out of `map`.
+fn take_join(map: &mut Map<String, Value>) -> Option<(Join, Vec<Value>)> {
+    let any = map.remove("any");
+    let all = map.remove("all");
+    match (any, all) {
+        (Some(Value::Array(any)), _) if !any.is_empty() => Some((Join::Or, any)),
+        (_, Some(Value::Array(all))) => Some((Join::And, all)),
+        (Some(Value::Array(any)), None) => Some((Join::Or, any)),
+        (_, None) => Some((Join::And, Vec::new())),
+        (_, Some(_)) => None,
+    }
+}
+
+fn write_joined<S: Serializer>(
+    s: S,
+    join: Join,
+    entries: &[Clause],
+    extra: &Map<String, Value>,
+) -> Result<S::Ok, S::Error> {
+    let mut map = s.serialize_map(None)?;
+    map.serialize_entry(join.key(), entries)?;
+    for (key, value) in extra {
+        if key != "all" && key != "any" {
+            map.serialize_entry(key, value)?;
+        }
+    }
+    map.end()
+}
+
+impl<'de> Deserialize<'de> for ViewFilter {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let mut extra = Map::<String, Value>::deserialize(d)?;
+        let (join, list) =
+            take_join(&mut extra).ok_or_else(|| D::Error::custom("a filter's all isn't a list"))?;
+        Ok(Self {
+            join,
+            entries: list
+                .into_iter()
+                .map(read_clause)
+                .filter_map(tidy_entry)
+                .collect(),
+            extra,
+        })
+    }
+}
+
+impl Serialize for ViewFilter {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        // Below two entries "or" matches as "and" does (and no joiner shows),
+        // so it's written as today's `all`, which every reader takes.
+        let join = if self.entries.len() < 2 {
+            Join::And
+        } else {
+            self.join
+        };
+        write_joined(s, join, &self.entries, &self.extra)
+    }
+}
+
+impl<'de> Deserialize<'de> for Group {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let mut extra = Map::<String, Value>::deserialize(d)?;
+        // Read as the filter is, but only a list makes it a group.
+        let (join, list) = match (extra.remove("any"), extra.remove("all")) {
+            (Some(Value::Array(any)), _) if !any.is_empty() => (Join::Or, any),
+            (_, Some(Value::Array(all))) => (Join::And, all),
+            (Some(Value::Array(any)), _) => (Join::Or, any),
+            _ => return Err(D::Error::custom("not a group")),
+        };
+        Ok(Self {
+            join,
+            clauses: list.into_iter().map(read_clause).collect(),
+            extra,
+        })
+    }
+}
+
+impl Serialize for Group {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        write_joined(s, self.join, &self.clauses, &self.extra)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -197,6 +351,67 @@ pub struct Condition {
 pub enum Op {
     Is,
     IsNot,
+}
+
+/// A chip's op as its menu offers it (Notion's): Is and Is not are the
+/// wire's own; Is empty and Is not empty are values on the wire (`is [none]`,
+/// `isNot [none]`, or `is [any]` for `due` and `threads`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ChipOp {
+    Is,
+    IsNot,
+    IsEmpty,
+    IsNotEmpty,
+}
+
+impl ChipOp {
+    /// Its line in the op menu. `tag`, `project` and `title`, which hold
+    /// text a task can have several of, say Contains.
+    pub fn label(self, field: Field) -> &'static str {
+        match (self, field.contains()) {
+            (Self::Is, true) => "Contains",
+            (Self::IsNot, true) => "Does not contain",
+            (Self::Is, false) => "Is",
+            (Self::IsNot, false) => "Is not",
+            (Self::IsEmpty, _) => "Is empty",
+            (Self::IsNotEmpty, _) => "Is not empty",
+        }
+    }
+
+    /// As the chip shows it.
+    pub fn word(self, field: Field) -> &'static str {
+        match (self, field.contains()) {
+            (Self::Is, true) => "contains",
+            (Self::IsNot, true) => "does not contain",
+            (Self::Is, false) => "is",
+            (Self::IsNot, false) => "is not",
+            (Self::IsEmpty, _) => "is empty",
+            (Self::IsNotEmpty, _) => "is not empty",
+        }
+    }
+
+    /// The wire's op, for the two that take values.
+    pub fn wire(self) -> Option<Op> {
+        match self {
+            Self::Is => Some(Op::Is),
+            Self::IsNot => Some(Op::IsNot),
+            Self::IsEmpty | Self::IsNotEmpty => None,
+        }
+    }
+
+    /// Is empty or Is not empty: no values on the chip.
+    pub fn is_empty_op(self) -> bool {
+        self.wire().is_none()
+    }
+}
+
+impl From<Op> for ChipOp {
+    fn from(op: Op) -> Self {
+        match op {
+            Op::Is => Self::Is,
+            Op::IsNot => Self::IsNot,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -268,6 +483,61 @@ impl Field {
             Self::Title => "textformat",
             Self::Added | Self::Changed => "clock",
         }
+    }
+
+    /// Text a task can hold several of, or contain: its ops say Contains.
+    fn contains(self) -> bool {
+        matches!(self, Self::Tag | Self::Project | Self::Title)
+    }
+
+    /// The ops its chip's menu offers, in order.
+    pub fn ops(self) -> &'static [ChipOp] {
+        use ChipOp::{Is, IsEmpty, IsNot, IsNotEmpty};
+        match self {
+            Self::Status | Self::AddedBy | Self::Added | Self::Changed | Self::Title => {
+                &[Is, IsNot]
+            }
+            Self::Priority
+            | Self::Kind
+            | Self::Owner
+            | Self::List
+            | Self::Due
+            | Self::Tag
+            | Self::Project => &[Is, IsNot, IsEmpty, IsNotEmpty],
+            Self::Threads => &[IsEmpty, IsNotEmpty],
+        }
+    }
+
+    /// Whether a task can leave it unset, so it offers Is empty.
+    pub fn has_empty_ops(self) -> bool {
+        self.ops().contains(&ChipOp::IsEmpty)
+    }
+
+    /// The op a chip added for it starts with: Is (Contains), or none for
+    /// `threads`, which only has the empty ops.
+    pub fn first_op(self) -> Option<Op> {
+        self.ops().iter().find_map(|op| op.wire())
+    }
+
+    /// Values that only say whether it's set (`none`, and `any` for `due`
+    /// and `threads`): the empty ops stand for them, so its values menu
+    /// leaves them out.
+    pub fn is_empty_token(self, value: &str) -> bool {
+        self.has_empty_ops()
+            && (value.eq_ignore_ascii_case("none")
+                || (matches!(self, Self::Due | Self::Threads) && value.eq_ignore_ascii_case("any")))
+    }
+
+    /// Its fixed values as its values menu offers them: without the ones
+    /// the empty ops stand for. None as `fixed_values`.
+    pub fn menu_values(self) -> Option<Vec<&'static str>> {
+        Some(
+            self.fixed_values()?
+                .iter()
+                .copied()
+                .filter(|v| !self.is_empty_token(v))
+                .collect(),
+        )
     }
 
     /// Its fixed values, in menu order. None for the ones taken from the
@@ -509,6 +779,75 @@ impl Condition {
         }
     }
 
+    /// A condition for an empty op on `field`, as the wire has it. None for
+    /// Is and Is not, which need a value.
+    pub fn empty(field: Field, op: ChipOp) -> Option<Self> {
+        let (op, value) = match op {
+            ChipOp::IsEmpty => (Op::Is, "none"),
+            ChipOp::IsNotEmpty if matches!(field, Field::Due | Field::Threads) => (Op::Is, "any"),
+            ChipOp::IsNotEmpty => (Op::IsNot, "none"),
+            ChipOp::Is | ChipOp::IsNot => return None,
+        };
+        Some(Self::new(field, op, vec![value.to_owned()]))
+    }
+
+    /// The op its chip shows. Is empty and Is not empty are read from the
+    /// values, on a field that offers them: `is [none]` is empty, `isNot
+    /// [none]` not; `is [any]` on `due` and `threads` is not empty, and
+    /// `isNot [any]` on `threads` is empty. Anything else, `none` mixed with
+    /// other values too, is Is or Is not with its values.
+    pub fn chip_op(&self) -> ChipOp {
+        let only = match self.values.as_slice() {
+            [one] if self.field.has_empty_ops() => one.to_ascii_lowercase(),
+            _ => return self.op.into(),
+        };
+        match (self.field, self.op, only.as_str()) {
+            (_, Op::Is, "none") | (Field::Threads, Op::IsNot, "any") => ChipOp::IsEmpty,
+            (_, Op::IsNot, "none") | (Field::Due | Field::Threads, Op::Is, "any") => {
+                ChipOp::IsNotEmpty
+            }
+            _ => self.op.into(),
+        }
+    }
+
+    /// Its op picked from the chip's menu, as `ViewFilter::set_op`.
+    pub fn set_op(&mut self, op: ChipOp) -> Result<(), Refused> {
+        let now = self.chip_op();
+        if now == op {
+            return Ok(());
+        }
+        match (op.wire(), Self::empty(self.field, op)) {
+            (_, Some(empty)) => {
+                self.op = empty.op;
+                self.values = empty.values;
+                Ok(())
+            }
+            (Some(_), None) if now.is_empty_op() => Err(Refused::NeedsValue),
+            (Some(wire), None) => {
+                self.op = wire;
+                Ok(())
+            }
+            (None, None) => Err(Refused::Gone),
+        }
+    }
+
+    /// `op` with this one value, as `ViewFilter::set_op_value`.
+    pub fn set_op_value(&mut self, op: Op, value: &str) {
+        self.op = op;
+        self.values = vec![clip(value, VALUE_CHARS_MAX)];
+    }
+
+    /// A value ticked or unticked. False when that was its last one, and
+    /// it's no condition any more.
+    pub fn toggle_value(&mut self, value: &str) -> bool {
+        if let Some(i) = self.values.iter().position(|v| v == value) {
+            self.values.remove(i);
+        } else if self.values.len() < VALUES_MAX {
+            self.values.push(clip(value, VALUE_CHARS_MAX));
+        }
+        !self.values.is_empty()
+    }
+
     /// Whether it says `is` one of these.
     fn is_any_of(&self, field: Field, words: &[&str]) -> bool {
         self.field == field
@@ -520,20 +859,33 @@ impl Condition {
     }
 }
 
+/// Why a change to the filter wasn't made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// No condition there, or no group to add to.
+    Gone,
+    /// Is or Is not picked on a chip that's an empty op: it needs a value
+    /// ticked before there's a condition to save.
+    NeedsValue,
+    /// Over 12 entries, 6 in a group or 20 values.
+    Full,
+}
+
 impl ViewFilter {
     pub fn of(clauses: Vec<Condition>) -> Self {
         Self {
-            all: clauses.into_iter().map(Clause::Known).collect(),
+            join: Join::And,
+            entries: clauses.into_iter().map(Clause::Known).collect(),
             extra: Map::new(),
         }
     }
 
     /// Every condition it can read, those in groups too, in order.
     pub fn conditions(&self) -> impl Iterator<Item = (At, &Condition)> {
-        self.all.iter().enumerate().flat_map(|(entry, clause)| {
+        self.entries.iter().enumerate().flat_map(|(entry, clause)| {
             let found: Box<dyn Iterator<Item = (At, &Condition)>> = match clause {
                 Clause::Known(c) => Box::new(std::iter::once((At::plain(entry), c))),
-                Clause::Group(g) => Box::new(g.any.iter().enumerate().filter_map(
+                Clause::Group(g) => Box::new(g.clauses.iter().enumerate().filter_map(
                     move |(choice, c)| match c {
                         Clause::Known(c) => Some((
                             At {
@@ -551,11 +903,15 @@ impl ViewFilter {
         })
     }
 
+    pub fn find_condition(&self, at: At) -> Option<&Condition> {
+        self.conditions().find(|(i, _)| *i == at).map(|(_, c)| c)
+    }
+
     fn condition_mut(&mut self, at: At) -> Option<&mut Condition> {
-        let clause = self.all.get_mut(at.entry)?;
+        let clause = self.entries.get_mut(at.entry)?;
         let clause = match (clause, at.choice) {
             (clause, None) => clause,
-            (Clause::Group(g), Some(choice)) => g.any.get_mut(choice)?,
+            (Clause::Group(g), Some(choice)) => g.clauses.get_mut(choice)?,
             _ => return None,
         };
         match clause {
@@ -565,19 +921,28 @@ impl ViewFilter {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.all.is_empty()
+        self.entries.is_empty()
+    }
+
+    /// How the entry's group joins, when it's a group.
+    pub fn find_group_join(&self, entry: usize) -> Option<Join> {
+        match self.entries.get(entry) {
+            Some(Clause::Group(g)) => Some(g.join),
+            _ => None,
+        }
     }
 
     /// The entries this version can read: unknown clauses left out, in
     /// groups too, and a group left with one clause is that clause.
     fn known_entries(&self) -> Vec<Clause> {
-        self.all
+        self.entries
             .iter()
             .filter_map(|clause| match clause {
                 Clause::Known(_) => Some(clause.clone()),
-                Clause::Group(g) => tidy_entry(Clause::Group(OrGroup {
-                    any: g
-                        .any
+                Clause::Group(g) => tidy_entry(Clause::Group(Group {
+                    join: g.join,
+                    clauses: g
+                        .clauses
                         .iter()
                         .filter(|c| matches!(c, Clause::Known(_)))
                         .cloned()
@@ -589,14 +954,26 @@ impl ViewFilter {
             .collect()
     }
 
-    /// Clicking a chip's op: is becomes is not, and back.
-    pub fn flip_op(&mut self, at: At) {
-        if let Some(c) = self.condition_mut(at) {
-            c.op = match c.op {
-                Op::Is => Op::IsNot,
-                Op::IsNot => Op::Is,
-            };
-        }
+    /// A chip's op menu. Is ⇄ Is not keeps the values; Is empty and Is not
+    /// empty set them to the one that says so. Is or Is not on a chip that's
+    /// an empty op needs a value first (`set_op_value`), and changes nothing.
+    pub fn set_op(&mut self, at: At, op: ChipOp) -> Result<(), Refused> {
+        self.condition_mut(at).ok_or(Refused::Gone)?.set_op(op)
+    }
+
+    /// The condition at `at` replaced by `c`, a chip's after a change.
+    pub fn set_condition(&mut self, at: At, c: Condition) -> Result<(), Refused> {
+        *self.condition_mut(at).ok_or(Refused::Gone)? = c;
+        Ok(())
+    }
+
+    /// The first value ticked on a chip whose op was just changed from an
+    /// empty one to `op`: the condition is that op with that value.
+    pub fn set_op_value(&mut self, at: At, op: Op, value: &str) -> Result<(), Refused> {
+        self.condition_mut(at)
+            .ok_or(Refused::Gone)?
+            .set_op_value(op, value);
+        Ok(())
     }
 
     /// Ticking a value in a chip's menu, or unticking it. Unticking the last
@@ -605,56 +982,70 @@ impl ViewFilter {
         let Some(c) = self.condition_mut(at) else {
             return;
         };
-        if let Some(i) = c.values.iter().position(|v| v == value) {
-            c.values.remove(i);
-            if c.values.is_empty() {
-                self.remove(at);
-            }
-        } else if c.values.len() < VALUES_MAX {
-            c.values.push(clip(value, VALUE_CHARS_MAX));
+        if !c.toggle_value(value) {
+            self.remove(at);
         }
     }
 
     /// A chip's ×. Taking one out of a group of two leaves the other as a
     /// plain clause.
     pub fn remove(&mut self, at: At) {
-        if at.entry >= self.all.len() {
+        if at.entry >= self.entries.len() {
             return;
         }
         let Some(choice) = at.choice else {
-            self.all.remove(at.entry);
+            self.entries.remove(at.entry);
             return;
         };
-        let Clause::Group(g) = &mut self.all[at.entry] else {
+        let Clause::Group(g) = &mut self.entries[at.entry] else {
             return;
         };
-        if choice < g.any.len() {
-            g.any.remove(choice);
+        if choice < g.clauses.len() {
+            g.clauses.remove(choice);
         }
-        let entry = self.all.remove(at.entry);
+        let entry = self.entries.remove(at.entry);
         if let Some(kept) = tidy_entry(entry) {
-            self.all.insert(at.entry, kept);
+            self.entries.insert(at.entry, kept);
         }
     }
 
-    /// A chip's Or…: a new `is` clause with one value, as another choice
-    /// beside that chip, making a group or adding to its group. False when
-    /// there's no room for another.
+    /// How a choice added beside the chip at `at` joins it (Or… or And…):
+    /// its group's way, or the other way to the line for a plain chip.
+    pub fn choice_join(&self, at: At) -> Join {
+        self.find_group_join(at.entry)
+            .unwrap_or_else(|| self.join.other())
+    }
+
+    /// Whether the chip at `at` can take another choice beside it: a plain
+    /// chip can, a group while it has room.
+    pub fn has_room_for_choice(&self, at: At) -> bool {
+        match self.entries.get(at.entry) {
+            Some(Clause::Group(g)) => g.clauses.len() < GROUP_MAX,
+            Some(Clause::Known(_)) => true,
+            _ => false,
+        }
+    }
+
+    /// A chip's Or… (And… on an "or" line): a new `is` clause with one value,
+    /// as another choice beside that chip, making a group joined the other
+    /// way to the line or adding to its group. False when there's no room.
     pub fn add_choice(&mut self, at: At, field: Field, value: &str) -> bool {
         let new = Clause::Known(Condition::new(
             field,
             Op::Is,
             vec![clip(value, VALUE_CHARS_MAX)],
         ));
-        match self.all.get_mut(at.entry) {
-            Some(Clause::Group(g)) if g.any.len() < GROUP_MAX => {
-                g.any.push(new);
+        let join = self.join.other();
+        match self.entries.get_mut(at.entry) {
+            Some(Clause::Group(g)) if g.clauses.len() < GROUP_MAX => {
+                g.clauses.push(new);
                 true
             }
             Some(slot) if matches!(slot, Clause::Known(_)) => {
                 let old = std::mem::replace(slot, Clause::Unknown(Value::Null));
-                *slot = Clause::Group(OrGroup {
-                    any: vec![old, new],
+                *slot = Clause::Group(Group {
+                    join,
+                    clauses: vec![old, new],
                     extra: Map::new(),
                 });
                 true
@@ -663,27 +1054,101 @@ impl ViewFilter {
         }
     }
 
-    /// The ＋ chip: a new `is` clause with one value. False when there's no
-    /// room for another.
-    pub fn add(&mut self, field: Field, value: &str) -> bool {
-        if self.all.len() >= CLAUSES_MAX {
-            return false;
+    /// A finished condition from a dashed chip: at the end of the line
+    /// (`group` None), or at the end of that entry's group. Where it went.
+    pub fn add_condition(&mut self, c: Condition, group: Option<usize>) -> Result<At, Refused> {
+        let Some(entry) = group else {
+            if self.entries.len() >= CLAUSES_MAX {
+                return Err(Refused::Full);
+            }
+            self.entries.push(Clause::Known(c));
+            return Ok(At::plain(self.entries.len() - 1));
+        };
+        match self.entries.get_mut(entry) {
+            Some(Clause::Group(g)) if g.clauses.len() < GROUP_MAX => {
+                g.clauses.push(Clause::Known(c));
+                Ok(At {
+                    entry,
+                    choice: Some(g.clauses.len() - 1),
+                })
+            }
+            Some(Clause::Group(_)) => Err(Refused::Full),
+            _ => Err(Refused::Gone),
         }
-        self.all.push(Clause::Known(Condition::new(
-            field,
-            Op::Is,
-            vec![clip(value, VALUE_CHARS_MAX)],
-        )));
-        true
+    }
+
+    /// A new group's conditions, once it holds two: one entry at the end of
+    /// the line, joined the other way to it. Its entry.
+    pub fn add_group(&mut self, clauses: Vec<Condition>) -> Result<usize, Refused> {
+        if self.entries.len() >= CLAUSES_MAX || !(2..=GROUP_MAX).contains(&clauses.len()) {
+            return Err(Refused::Full);
+        }
+        self.entries.push(Clause::Group(Group {
+            join: self.join.other(),
+            clauses: clauses.into_iter().map(Clause::Known).collect(),
+            extra: Map::new(),
+        }));
+        Ok(self.entries.len() - 1)
+    }
+
+    /// How many entries the line would have joined `join`: each group that
+    /// would then join the same way as the line is spread into it.
+    fn count_joined(&self, join: Join) -> usize {
+        self.entries
+            .iter()
+            .map(|e| match e {
+                Clause::Group(g) if g.join == join => g.clauses.len(),
+                _ => 1,
+            })
+            .sum()
+    }
+
+    /// Whether the line can be switched to join `join`: not when spreading
+    /// its groups would make more than 12 entries.
+    pub fn can_join(&self, join: Join) -> bool {
+        join == self.join || self.count_joined(join) <= CLAUSES_MAX
+    }
+
+    /// The joiner's menu: the whole line joins `join`. Groups keep how they
+    /// join, so one that now joins the same way as the line is spread into
+    /// it (its clauses become entries), which holds as it did.
+    pub fn set_join(&mut self, join: Join) -> Result<(), Refused> {
+        if join == self.join {
+            return Ok(());
+        }
+        if !self.can_join(join) {
+            return Err(Refused::Full);
+        }
+        self.entries = std::mem::take(&mut self.entries)
+            .into_iter()
+            .flat_map(|e| match e {
+                Clause::Group(g) if g.join == join => g.clauses,
+                other => vec![other],
+            })
+            .collect();
+        self.join = join;
+        Ok(())
     }
 
     /// The single value of its only `is` clause for `field`, as a new task
-    /// made in the view takes it (a tag view's tag). Not one in a group:
-    /// that's only one choice.
+    /// made in the view takes it (a tag view's tag). Only one every task in
+    /// the view must match: not one choice of several, in a group or on an
+    /// "or" line of more than one entry.
     pub fn find_only_value(&self, field: Field) -> Option<&str> {
         let mut found = self.conditions().filter(|(_, c)| c.field == field);
         let (at, c) = found.next()?;
-        if found.next().is_some() || at.choice.is_some() || c.op != Op::Is || c.values.len() != 1 {
+        let must_hold = |join: Join, count: usize| join == Join::And || count == 1;
+        let line_holds = must_hold(self.join, self.entries.len());
+        let group_holds = match (&self.entries[at.entry], at.choice) {
+            (Clause::Group(g), Some(_)) => must_hold(g.join, g.clauses.len()),
+            _ => true,
+        };
+        if found.next().is_some()
+            || !line_holds
+            || !group_holds
+            || c.op != Op::Is
+            || c.values.len() != 1
+        {
             return None;
         }
         c.values
@@ -702,11 +1167,18 @@ impl TaskView {
     /// Whether a task shows in it. The old built-in Pressing shows what the
     /// old badge counted by default, open tasks only.
     pub fn matches(&self, task: &ProjectTask, status: Status, clock: &Clock) -> bool {
+        // The entries this version can read, joined the filter's way; none
+        // left (an empty filter, or one of only unknowns) shows everything.
         let holds = |filter: &ViewFilter| {
             filter
-                .all
-                .iter()
-                .all(|c| c.find_holds(task, status, clock).unwrap_or(true))
+                .join
+                .fold(
+                    filter
+                        .entries
+                        .iter()
+                        .filter_map(|c| c.find_holds(task, status, clock)),
+                )
+                .unwrap_or(true)
         };
         match self.builtin.as_deref() {
             Some(PRESSING) => !task.state.closed() && holds(&filter_from_rules(&Rules::default())),
@@ -784,7 +1256,8 @@ impl TaskView {
         let mut current = Map::new();
         current.insert("name".to_owned(), Value::String(self.name.clone()));
         let filter = ViewFilter {
-            all: self.filter.known_entries(),
+            join: self.filter.join,
+            entries: self.filter.known_entries(),
             extra: Map::new(),
         };
         if let Ok(filter) = serde_json::to_value(filter) {
@@ -807,11 +1280,11 @@ impl TaskView {
     pub fn take_change(&mut self, read: ParsedDraft) {
         let mut kept = Vec::new();
         let mut kept_in_groups = Vec::new();
-        for clause in &self.filter.all {
+        for clause in &self.filter.entries {
             match clause {
                 Clause::Unknown(_) => kept.push(clause.clone()),
                 Clause::Group(g) => kept_in_groups.extend(
-                    g.any
+                    g.clauses
                         .iter()
                         .filter(|c| matches!(c, Clause::Unknown(_)))
                         .cloned(),
@@ -820,10 +1293,10 @@ impl TaskView {
             }
         }
         let mut filter = read.filter;
-        // Inside a group an unknown clause never holds, as one on its own is
-        // ignored: back on its own it matches the same.
-        filter.all.extend(kept_in_groups);
-        filter.all.extend(kept);
+        // An unknown clause is ignored in a group as on its own, whichever
+        // way either joins: back on its own it matches the same.
+        filter.entries.extend(kept_in_groups);
+        filter.entries.extend(kept);
         self.filter = filter;
         self.builtin = None;
         self.sort = read.sort.or(self.sort);
@@ -839,10 +1312,9 @@ impl TaskView {
         if self.is_old_pressing() {
             return "flame";
         }
-        if let Some((_, icon)) = starters_with_icons()
-            .into_iter()
-            .find(|(s, _)| s.filter.all == self.filter.all)
-        {
+        if let Some((_, icon)) = starters_with_icons().into_iter().find(|(s, _)| {
+            s.filter.join == self.filter.join && s.filter.entries == self.filter.entries
+        }) {
             return icon;
         }
         self.filter
@@ -1064,16 +1536,18 @@ pub fn filter_from_rules(rules: &Rules) -> ViewFilter {
     .filter(|(_, values)| !values.is_empty())
     .map(|(field, values)| Clause::Known(Condition::new(field, Op::Is, values)))
     .collect();
-    let all = match clauses.len() {
+    let entries = match clauses.len() {
         0 => vec![],
         1 => clauses,
-        _ => vec![Clause::Group(OrGroup {
-            any: std::mem::take(&mut clauses),
+        _ => vec![Clause::Group(Group {
+            join: Join::Or,
+            clauses: std::mem::take(&mut clauses),
             extra: Map::new(),
         })],
     };
     ViewFilter {
-        all,
+        join: Join::And,
+        entries,
         extra: Map::new(),
     }
 }
@@ -1689,7 +2163,11 @@ mod tests {
         assert_eq!(read.sort, None, "an unknown sort is left out");
         assert_eq!(read.group, Some(TaskGroup::Status));
         let written = serde_json::to_value(&read).unwrap();
-        assert_eq!(written["filter"], text["filter"]);
+        assert_eq!(
+            written["filter"],
+            json!({ "all": text["filter"]["all"] }),
+            "kept, but not the stale any beside it"
+        );
         assert_eq!(written["color"], "red");
         let c = clock_on("2026-12-16");
         assert!(read.matches(&task(json!({ "priority": "high" })), Status::Todo, &c));
@@ -1766,8 +2244,8 @@ mod tests {
             { "any": [] },
             { "any": [{ "field": "kind", "op": "is", "values": ["bug"] }] },
         ]));
-        assert_eq!(v.filter.all.len(), 1);
-        assert!(matches!(&v.filter.all[0], Clause::Known(c) if c.field == Field::Kind));
+        assert_eq!(v.filter.entries.len(), 1);
+        assert!(matches!(&v.filter.entries[0], Clause::Known(c) if c.field == Field::Kind));
         let written = serde_json::to_value(&v).unwrap();
         assert_eq!(
             written["filter"],
@@ -1847,14 +2325,14 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(old.filter.conditions().count(), 1);
-        assert!(matches!(&old.filter.all[0], Clause::Known(_)));
+        assert!(matches!(&old.filter.entries[0], Clause::Known(_)));
     }
 
     #[test]
     fn or_on_a_chip_makes_a_group_and_removing_down_to_one_leaves_a_clause() {
         let mut f = view(one("priority", "is", &["urgent"])).filter;
         assert!(f.add_choice(At::plain(0), Field::Due, "overdue"));
-        assert!(matches!(&f.all[0], Clause::Group(g) if g.any.len() == 2));
+        assert!(matches!(&f.entries[0], Clause::Group(g) if g.clauses.len() == 2));
         let in_group = At {
             entry: 0,
             choice: Some(1),
@@ -1870,11 +2348,11 @@ mod tests {
         for _ in 0..10 {
             f.add_choice(At::plain(0), Field::Kind, "bug");
         }
-        assert!(matches!(&f.all[0], Clause::Group(g) if g.any.len() == GROUP_MAX));
+        assert!(matches!(&f.entries[0], Clause::Group(g) if g.clauses.len() == GROUP_MAX));
         assert!(!f.add_choice(At::plain(0), Field::Kind, "bug"));
-        f.flip_op(in_group);
+        f.set_op(in_group, ChipOp::IsNot).unwrap();
         assert!(
-            matches!(&f.all[0], Clause::Group(g) if matches!(&g.any[1], Clause::Known(c) if c.op == Op::IsNot))
+            matches!(&f.entries[0], Clause::Group(g) if matches!(&g.clauses[1], Clause::Known(c) if c.op == Op::IsNot))
         );
         for _ in 0..GROUP_MAX - 1 {
             f.remove(At {
@@ -1882,7 +2360,7 @@ mod tests {
                 choice: Some(1),
             });
         }
-        assert!(matches!(&f.all[0], Clause::Known(c) if c.field == Field::Priority));
+        assert!(matches!(&f.entries[0], Clause::Known(c) if c.field == Field::Priority));
         f.add_choice(At::plain(0), Field::Due, "today");
         f.toggle_value(
             At {
@@ -1892,7 +2370,7 @@ mod tests {
             "urgent",
         );
         assert!(
-            matches!(&f.all[0], Clause::Known(c) if c.field == Field::Due),
+            matches!(&f.entries[0], Clause::Known(c) if c.field == Field::Due),
             "unticking the last value leaves the other plain"
         );
     }
@@ -2360,26 +2838,367 @@ mod tests {
     #[test]
     fn chips_edit_the_filter() {
         let mut f = view(one("priority", "is", &["high"])).filter;
-        f.flip_op(At::plain(0));
-        assert!(matches!(&f.all[0], Clause::Known(c) if c.op == Op::IsNot));
+        f.set_op(At::plain(0), ChipOp::IsNot).unwrap();
+        assert!(matches!(&f.entries[0], Clause::Known(c) if c.op == Op::IsNot));
         f.toggle_value(At::plain(0), "urgent");
-        assert!(matches!(&f.all[0], Clause::Known(c) if c.values == ["high", "urgent"]));
+        assert!(matches!(&f.entries[0], Clause::Known(c) if c.values == ["high", "urgent"]));
         f.toggle_value(At::plain(0), "high");
         f.toggle_value(At::plain(0), "urgent");
         assert!(
             f.is_empty(),
             "unticking the last value takes the clause away"
         );
-        assert!(f.add(Field::Due, "none"));
-        assert!(f.add(Field::Tag, "Design"));
+        assert_eq!(
+            f.add_condition(is(Field::Due, "none"), None),
+            Ok(At::plain(0))
+        );
+        assert_eq!(
+            f.add_condition(is(Field::Tag, "Design"), None),
+            Ok(At::plain(1))
+        );
         assert_eq!(f.find_only_value(Field::Tag), Some("Design"));
         f.remove(At::plain(0));
-        assert_eq!(f.all.len(), 1);
+        assert_eq!(f.entries.len(), 1);
         for _ in 0..20 {
-            f.add(Field::Status, "todo");
+            let _ = f.add_condition(is(Field::Status, "todo"), None);
         }
-        assert_eq!(f.all.len(), CLAUSES_MAX);
+        assert_eq!(f.entries.len(), CLAUSES_MAX);
         assert_eq!(f.find_only_value(Field::Status), None);
+    }
+
+    fn filter(value: Value) -> ViewFilter {
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn clause(field: &str, op: &str, values: &[&str]) -> Value {
+        json!({ "field": field, "op": op, "values": values })
+    }
+
+    #[test]
+    fn an_or_filter_is_written_as_any_with_no_all() {
+        let or = filter(
+            json!({ "any": [clause("tag", "is", &["weekday"]), clause("priority", "is", &["urgent"])] }),
+        );
+        assert_eq!(or.join, Join::Or);
+        assert_eq!(
+            serde_json::to_value(&or).unwrap(),
+            json!({ "any": [clause("tag", "is", &["weekday"]), clause("priority", "is", &["urgent"])] })
+        );
+        // A non-empty any wins, and the stale all beside it isn't written.
+        let both = filter(json!({
+            "all": [clause("priority", "is", &["high"])],
+            "any": [clause("tag", "is", &["x"]), clause("tag", "is", &["y"])],
+            "note": 1,
+        }));
+        assert_eq!(both.join, Join::Or);
+        assert_eq!(
+            serde_json::to_value(&both).unwrap(),
+            json!({ "any": [clause("tag", "is", &["x"]), clause("tag", "is", &["y"])], "note": 1 })
+        );
+        // An empty any is read as all, and the and filter written as today.
+        let and = filter(json!({ "any": [], "all": [clause("priority", "is", &["high"])] }));
+        assert_eq!(and.join, Join::And);
+        assert_eq!(
+            serde_json::to_value(&and).unwrap(),
+            json!({ "all": [clause("priority", "is", &["high"])] })
+        );
+        assert_eq!(filter(json!({})), ViewFilter::default());
+        // An or line of one entry is written as all: it matches the same.
+        let lone = filter(json!({ "any": [clause("tag", "is", &["x"])] }));
+        assert_eq!(lone.join, Join::Or);
+        assert_eq!(
+            serde_json::to_value(&lone).unwrap(),
+            json!({ "all": [clause("tag", "is", &["x"])] })
+        );
+        // A non-empty any wins even when all beside it isn't a list.
+        assert_eq!(
+            filter(json!({ "all": 3, "any": [clause("tag", "is", &["x"])] })).join,
+            Join::Or
+        );
+        let group = filter(
+            json!({ "all": [{ "all": [clause("tag", "is", &["a"]), clause("tag", "is", &["b"])], "any": [clause("tag", "is", &["c"]), clause("tag", "is", &["d"])] }] }),
+        );
+        assert_eq!(
+            group.find_group_join(0),
+            Some(Join::Or),
+            "a group's non-empty any wins"
+        );
+        assert!(serde_json::from_value::<ViewFilter>(json!({ "all": "x" })).is_err());
+    }
+
+    #[test]
+    fn groups_of_either_kind_round_trip_and_odd_ones_are_kept() {
+        let text = json!({ "any": [
+            clause("tag", "is", &["weekday"]),
+            { "all": [clause("priority", "is", &["urgent"]), clause("list", "is", &["Up next"])], "x": 2 },
+            { "all": "priority" },
+        ] });
+        let f = filter(text.clone());
+        assert!(
+            matches!(&f.entries[1], Clause::Group(g) if g.join == Join::And && g.clauses.len() == 2)
+        );
+        assert!(matches!(&f.entries[2], Clause::Unknown(_)));
+        assert_eq!(serde_json::to_value(&f).unwrap(), text);
+        assert_eq!(f.conditions().count(), 3);
+        // A group's stale other key isn't written either.
+        let g = filter(
+            json!({ "all": [{ "all": [clause("tag", "is", &["a"]), clause("tag", "is", &["b"])], "any": [] }] }),
+        );
+        assert_eq!(
+            serde_json::to_value(&g).unwrap(),
+            json!({ "all": [{ "all": [clause("tag", "is", &["a"]), clause("tag", "is", &["b"])] }] })
+        );
+    }
+
+    #[test]
+    fn a_chip_reads_its_op_from_its_values() {
+        let read = |field: &str, op: &str, values: &[&str]| -> ChipOp {
+            serde_json::from_value::<Condition>(clause(field, op, values))
+                .unwrap()
+                .chip_op()
+        };
+        assert_eq!(read("priority", "is", &["none"]), ChipOp::IsEmpty);
+        assert_eq!(read("priority", "is", &["None"]), ChipOp::IsEmpty);
+        assert_eq!(read("priority", "isNot", &["none"]), ChipOp::IsNotEmpty);
+        assert_eq!(read("priority", "is", &["high", "none"]), ChipOp::Is);
+        assert_eq!(read("due", "is", &["any"]), ChipOp::IsNotEmpty);
+        assert_eq!(read("due", "isNot", &["none"]), ChipOp::IsNotEmpty);
+        assert_eq!(read("due", "isNot", &["any"]), ChipOp::IsNot);
+        assert_eq!(read("threads", "is", &["any"]), ChipOp::IsNotEmpty);
+        assert_eq!(read("threads", "isNot", &["any"]), ChipOp::IsEmpty);
+        assert_eq!(read("tag", "is", &["none"]), ChipOp::IsEmpty);
+        assert_eq!(read("owner", "is", &["any"]), ChipOp::Is);
+        // Fields that are never empty, and title text, keep Is.
+        assert_eq!(read("status", "is", &["none"]), ChipOp::Is);
+        assert_eq!(read("title", "is", &["none"]), ChipOp::Is);
+        assert_eq!(ChipOp::Is.label(Field::Tag), "Contains");
+        assert_eq!(ChipOp::IsNot.word(Field::Project), "does not contain");
+        assert_eq!(ChipOp::IsNot.word(Field::Priority), "is not");
+        assert_eq!(Field::Threads.ops(), [ChipOp::IsEmpty, ChipOp::IsNotEmpty]);
+        assert_eq!(Field::Status.ops(), [ChipOp::Is, ChipOp::IsNot]);
+        assert_eq!(Field::Threads.first_op(), None);
+        assert_eq!(Field::Tag.first_op(), Some(Op::Is));
+    }
+
+    #[test]
+    fn values_menus_leave_out_what_the_empty_ops_say() {
+        assert_eq!(
+            Field::Priority.menu_values().unwrap(),
+            ["urgent", "high", "medium", "low"]
+        );
+        assert!(!Field::Due.menu_values().unwrap().contains(&"any"));
+        assert!(!Field::Due.menu_values().unwrap().contains(&"none"));
+        assert_eq!(
+            Field::Status.menu_values().unwrap().len(),
+            Field::Status.fixed_values().unwrap().len()
+        );
+        assert!(Field::Tag.is_empty_token("NONE"));
+        assert!(!Field::Status.is_empty_token("none"));
+    }
+
+    #[test]
+    fn the_op_menu_keeps_values_or_sets_the_empty_ones() {
+        let mut f = view(one("priority", "is", &["high", "low"])).filter;
+        let at = At::plain(0);
+        f.set_op(at, ChipOp::IsNot).unwrap();
+        assert_eq!(f.find_condition(at).unwrap().values, ["high", "low"]);
+        assert_eq!(f.find_condition(at).unwrap().op, Op::IsNot);
+        f.set_op(at, ChipOp::IsEmpty).unwrap();
+        assert_eq!(
+            serde_json::to_value(&f).unwrap(),
+            json!({ "all": [clause("priority", "is", &["none"])] })
+        );
+        f.set_op(at, ChipOp::IsNotEmpty).unwrap();
+        assert_eq!(
+            serde_json::to_value(&f).unwrap(),
+            json!({ "all": [clause("priority", "isNot", &["none"])] })
+        );
+        // Is from an empty op needs a value first: nothing changes till one.
+        assert_eq!(f.set_op(at, ChipOp::Is), Err(Refused::NeedsValue));
+        assert_eq!(f.find_condition(at).unwrap().chip_op(), ChipOp::IsNotEmpty);
+        f.set_op_value(at, Op::Is, "urgent").unwrap();
+        assert_eq!(
+            serde_json::to_value(&f).unwrap(),
+            json!({ "all": [clause("priority", "is", &["urgent"])] })
+        );
+        // Due and threads write Is not empty as is [any].
+        let mut due = view(one("due", "is", &["today"])).filter;
+        due.set_op(at, ChipOp::IsNotEmpty).unwrap();
+        assert_eq!(due.find_condition(at).unwrap().values, ["any"]);
+        assert_eq!(due.find_condition(at).unwrap().op, Op::Is);
+        assert_eq!(
+            Condition::empty(Field::Threads, ChipOp::IsEmpty).unwrap(),
+            is(Field::Threads, "none")
+        );
+        assert_eq!(Condition::empty(Field::Tag, ChipOp::Is), None);
+        assert_eq!(f.set_op(At::plain(5), ChipOp::Is), Err(Refused::Gone));
+    }
+
+    #[test]
+    fn switching_the_line_spreads_groups_that_join_its_new_way() {
+        let mut f = filter(json!({ "all": [
+            clause("status", "isNot", &["done"]),
+            { "any": [clause("due", "is", &["today"]), clause("priority", "is", &["urgent"])] },
+            clause("tag", "is", &["weekday"]),
+        ] }));
+        assert!(f.can_join(Join::Or));
+        f.set_join(Join::Or).unwrap();
+        assert_eq!(f.join, Join::Or);
+        assert_eq!(f.entries.len(), 4, "the or group is spread into the line");
+        assert!(f.entries.iter().all(|e| matches!(e, Clause::Known(_))));
+        // An and group on an or line stays a group when it goes back.
+        f.remove(At::plain(3));
+        assert!(f.add_choice(At::plain(0), Field::Tag, "weekday"));
+        assert!(matches!(&f.entries[0], Clause::Group(g) if g.join == Join::And));
+        f.set_join(Join::And).unwrap();
+        assert_eq!(f.entries.len(), 4, "the and group is spread back");
+        // Spreading past 12 is refused, and nothing changes.
+        let mut big = ViewFilter::of(vec![]);
+        for _ in 0..3 {
+            big.add_group(vec![
+                is(Field::Tag, "a"),
+                is(Field::Tag, "b"),
+                is(Field::Tag, "c"),
+                is(Field::Tag, "d"),
+                is(Field::Tag, "e"),
+            ])
+            .unwrap();
+        }
+        assert!(!big.can_join(Join::Or));
+        assert!(big.can_join(Join::And));
+        let before = big.clone();
+        assert_eq!(big.set_join(Join::Or), Err(Refused::Full));
+        assert_eq!(big, before);
+    }
+
+    #[test]
+    fn finished_chips_go_on_the_line_or_into_a_group() {
+        let mut f = ViewFilter::of(vec![is(Field::Status, "todo")]);
+        assert_eq!(f.add_condition(is(Field::Tag, "a"), None), Ok(At::plain(1)));
+        assert_eq!(
+            f.add_condition(is(Field::Tag, "a"), Some(1)),
+            Err(Refused::Gone),
+            "not a group"
+        );
+        let entry = f
+            .add_group(vec![is(Field::Priority, "urgent"), is(Field::Due, "today")])
+            .unwrap();
+        assert_eq!(entry, 2);
+        assert_eq!(f.find_group_join(entry), Some(Join::Or));
+        assert_eq!(
+            f.add_condition(is(Field::Kind, "bug"), Some(entry)),
+            Ok(At {
+                entry,
+                choice: Some(2)
+            })
+        );
+        assert_eq!(f.add_group(vec![is(Field::Tag, "a")]), Err(Refused::Full));
+        for n in 0..GROUP_MAX - 3 {
+            assert!(f
+                .add_condition(is(Field::Tag, &n.to_string()), Some(entry))
+                .is_ok());
+        }
+        assert_eq!(
+            f.add_condition(is(Field::Tag, "x"), Some(entry)),
+            Err(Refused::Full)
+        );
+        // On an or line a group joins with and, and so does a chip's And….
+        let mut or =
+            filter(json!({ "any": [clause("tag", "is", &["a"]), clause("tag", "is", &["b"])] }));
+        assert_eq!(or.choice_join(At::plain(0)), Join::And);
+        let g = or
+            .add_group(vec![
+                is(Field::Priority, "urgent"),
+                is(Field::List, "Up next"),
+            ])
+            .unwrap();
+        assert_eq!(or.find_group_join(g), Some(Join::And));
+        assert!(or.add_choice(At::plain(1), Field::Kind, "bug"));
+        assert_eq!(or.find_group_join(1), Some(Join::And));
+        assert_eq!(
+            serde_json::to_value(&or).unwrap()["any"][2],
+            json!({ "all": [clause("priority", "is", &["urgent"]), clause("list", "is", &["Up next"])] })
+        );
+        while f.entries.len() < CLAUSES_MAX {
+            f.add_condition(is(Field::Tag, "z"), None).unwrap();
+        }
+        assert_eq!(
+            f.add_condition(is(Field::Tag, "z"), None),
+            Err(Refused::Full)
+        );
+        assert_eq!(
+            f.add_group(vec![is(Field::Tag, "a"), is(Field::Tag, "b")]),
+            Err(Refused::Full)
+        );
+    }
+
+    #[test]
+    fn a_new_task_takes_no_value_from_one_choice_of_several() {
+        let or = filter(
+            json!({ "any": [clause("tag", "is", &["a"]), clause("priority", "is", &["urgent"])] }),
+        );
+        assert_eq!(or.find_only_value(Field::Tag), None);
+        let lone = filter(json!({ "any": [clause("tag", "is", &["a"])] }));
+        assert_eq!(lone.find_only_value(Field::Tag), Some("a"));
+        // An and group that's the whole of an or line must hold.
+        let and_group = filter(
+            json!({ "any": [{ "all": [clause("tag", "is", &["a"]), clause("priority", "is", &["urgent"])] }] }),
+        );
+        assert_eq!(and_group.find_only_value(Field::Tag), Some("a"));
+        let or_group = filter(
+            json!({ "all": [{ "any": [clause("tag", "is", &["a"]), clause("priority", "is", &["urgent"])] }] }),
+        );
+        assert_eq!(or_group.find_only_value(Field::Tag), None);
+    }
+
+    #[test]
+    fn an_or_view_is_sent_and_changed_as_or() {
+        let mut v: TaskView = serde_json::from_value(json!({
+            "id": "v_test01", "name": "Either",
+            "filter": { "any": [
+                clause("estimate", "is", &["small"]),
+                clause("tag", "is", &["a"]),
+                { "all": [clause("priority", "is", &["urgent"]), clause("mood", "is", &["calm"])] },
+            ] }
+        }))
+        .unwrap();
+        assert_eq!(
+            v.as_current(),
+            json!({ "name": "Either", "filter": { "any": [
+                clause("tag", "is", &["a"]),
+                clause("priority", "is", &["urgent"]),
+            ] } })
+        );
+        let read: ParsedDraft = serde_json::from_value(json!({ "name": "", "filter": { "any": [
+            clause("tag", "is", &["b"]),
+            clause("priority", "is", &["urgent"]),
+        ] } }))
+        .unwrap();
+        v.take_change(read);
+        assert_eq!(v.filter.join, Join::Or);
+        assert_eq!(
+            serde_json::to_value(&v.filter).unwrap(),
+            json!({ "any": [
+                clause("tag", "is", &["b"]),
+                clause("priority", "is", &["urgent"]),
+                clause("mood", "is", &["calm"]),
+                clause("estimate", "is", &["small"]),
+            ] })
+        );
+        // An or line of only unknowns, and an empty one, show everything.
+        let c = clock_on("2026-12-16");
+        let unknowns = TaskView {
+            filter: filter(json!({ "any": [clause("mood", "is", &["calm"])] })),
+            ..v.clone()
+        };
+        assert!(unknowns.matches(&task(json!({})), Status::Todo, &c));
+        let mut empty = v;
+        empty.filter = ViewFilter {
+            join: Join::Or,
+            ..ViewFilter::default()
+        };
+        assert!(empty.matches(&task(json!({})), Status::Todo, &c));
+        assert_eq!(empty.symbol(), "line.3.horizontal.decrease");
     }
 
     #[test]

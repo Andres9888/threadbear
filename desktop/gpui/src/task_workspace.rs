@@ -122,6 +122,8 @@ pub(crate) struct Workspace {
     pub(crate) edit: crate::task_views::ViewEdit,
     /// The last change to the views, to undo (task_views.rs).
     pub(crate) undo: Option<crate::task_views::ViewUndo>,
+    /// Chips and a group on the open view's line not saved yet (task_views.rs).
+    pub(crate) pending: crate::task_views::Pending,
     /// What the last change in words couldn't use, and the pick it's shown on.
     pub(crate) view_note: Option<(Filter, String)>,
     pub(crate) next_parse: u64,
