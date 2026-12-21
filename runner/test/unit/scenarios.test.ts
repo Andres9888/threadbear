@@ -130,10 +130,34 @@ test("the phone and the website get each note with the card the Mac draws it as"
   const notes = page.messages.filter((m) => m.role === 'note');
   assert.deepEqual(notes.map((m) => m.text), views.here.notes);
   assert.deepEqual(notes.map((m) => m.noteCard), views.here.notes.map(noteCard));
-  assert.deepEqual(notes.map((m) => (m.noteCard as { kind: string }).kind), ['other', 'login', 'archive']);
+  assert.deepEqual(notes.map((m) => (m.noteCard as { kind: string }).kind), ['model', 'login', 'archive']);
   assert.equal(page.messages.some((m) => m.role !== 'note' && m.noteCard), false, 'only a note has a card');
   const relayed = (await backendCall(b.ctx, load('relay').remoteMessages!, { key: 'owner-key', threadId, notes: true })) as { messages: { role: string; text: string; noteCard?: unknown }[] };
   assert.deepEqual(relayed.messages.filter((m) => m.role === 'note').map((m) => m.noteCard), views.here.notes.map(noteCard));
+});
+
+// A usage limit (API 165): the provider's banner is never the reply on any
+// route, and the pool's one Out-of note carries its sentence (full) to the
+// phone and the website as the Mac reads it.
+test("a usage limit shows as one Out-of note everywhere, never the provider's banner", async () => {
+  const { views, refused, backend: b, threadId } = await threeWays((p) => {
+    p.say('Working on it.');
+    p.ranOut();
+    p.endTurn({ needs: 'nothing' });
+  });
+  assert.deepEqual(refused, []);
+  for (const v of Object.values(views)) {
+    assert.doesNotMatch(JSON.stringify(v.messages), /Third-party quota/);
+  }
+  assert.equal(views.here.notes.length, 1);
+  const card = noteCard(views.here.notes[0]!)!;
+  assert.equal(card.headline, 'Out of room');
+  assert.equal(card.warning, true);
+  assert.equal(card.kind, 'login');
+  assert.match(card.full ?? '', /^alex@example\.net hit its 5-hour limit\. The pool carried on with alex@example\.org/);
+  const page = (await backendCall(b.ctx, load('phone').messages!, { token: 'phone-token', threadId, notes: true })) as { messages: { role: string; text: string; noteCard?: unknown }[] };
+  assert.deepEqual(page.messages.filter((m) => m.role === 'note').map((m) => m.noteCard), [card]);
+  assert.doesNotMatch(JSON.stringify(page.messages), /Third-party quota/);
 });
 
 // A running council's stage bar (API 157): not only the same on every

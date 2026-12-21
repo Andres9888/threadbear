@@ -6,7 +6,7 @@ import type { Runner } from '../runner.ts';
 import type { RunnerPart } from './part.ts';
 import type { Account, ImageRef, Pool, Provider, UsageWindow } from '../protocol.ts';
 import { ErrorCode, RpcError } from '../protocol.ts';
-import { poolLoginNote, shortWhen } from '../place-notes.ts';
+import { outOfNote, poolLoginNote, shortWhen } from '../place-notes.ts';
 import { cutOut } from '../store.ts';
 import { accountRoom, MIN_ROOM_PERCENT, resetTime, type UsageReading } from '../usage.ts';
 import { DEFAULT_POOL_FOLDERS, peekRunnerJson, readRunnerJson, writeRunnerJson } from '../config.ts';
@@ -123,6 +123,36 @@ function overlayWindow(account: Account, dry: UsageWindow): Account {
       windows,
     },
   };
+}
+
+// What a usage limit took away, when it makes the pool switch a thread: for
+// the amber "Out of …" note the switch leaves (place-notes.ts outOfNote).
+// `what` names it ("Claude" on a Google login's Claude and GPT quota, "Fable"
+// for a Claude model's own weekly window, "room" for the whole login), and
+// `said` opens the box's sentence.
+export type RanOut = { what: string; said: string; back?: { label: string; at: number } };
+
+// A model's window or an `agy` group that ran out (window), or the whole
+// login (reason: "hit its 5-hour limit").
+export function ranOutOf(account: Account | undefined, loginTitle: string, model: string | undefined, o: { window?: UsageWindow; group?: AntigravityModelGroup; reason?: string; back?: number }): RanOut {
+  const end = o.back ?? (o.window?.resetsAt ? Date.parse(o.window.resetsAt) : NaN);
+  const at = Number.isFinite(end) ? end : undefined;
+  if (o.window && account) {
+    const span = /^(weekly|5-hour|daily)\b/i.exec(o.window.title)?.[1]?.toLowerCase();
+    const family = o.window.title.replace(/^(?:weekly|5-hour|daily)\s*/i, '').trim();
+    const google = account.provider === 'antigravity';
+    let what = o.group === 'gemini' || (google && !family) ? 'Gemini' : family || 'this model';
+    // "Claude and GPT" is one quota on Antigravity: name the half the
+    // thread was using.
+    const title = model ? modelTitle(account, model).toLowerCase() : '';
+    const half = what.split(/\s+and\s+/).find((p) => title.startsWith(p.toLowerCase()));
+    if (half && half !== what) what = half;
+    const said = google
+      ? `Your Google login ran out of its ${what} allowance${what === 'Gemini' ? '' : " (Google keeps it separate from Gemini's)"}.`
+      : `${loginTitle} ran out of its ${span ? `${span} ` : ''}${what} allowance.`;
+    return { what, said, ...(at !== undefined ? { back: { label: what, at } } : {}) };
+  }
+  return { what: 'room', said: `${loginTitle} ${o.reason ?? 'hit its usage limit'}.`, ...(at !== undefined ? { back: { label: loginTitle, at } } : {}) };
 }
 
 export const poolsPart = {
@@ -437,6 +467,16 @@ export const poolsPart = {
     return accounts.map((a) => viewForModel(a, this.turnModel(rec, a, now)));
   },
 
+  // When a usage limit is why a pool thread's model can't run on its login
+  // (needsScheduledFallback): the model's window, or its `agy` group, ran out.
+  modelRanOut(this: Runner, rec: ThreadRecord, account: Account): RanOut | undefined {
+    const model = rec.model ?? account.defaultModel;
+    const window = model ? exhaustedModelWindow(account, model, this.clock.now()) : undefined;
+    if (!window) return undefined;
+    const group = antigravityModelGroup(account, model);
+    return ranOutOf(account, account.title, model, { window, ...(group ? { group } : {}) });
+  },
+
   needsScheduledFallback(this: Runner, rec: ThreadRecord, account: Account): boolean {
     if (!this.allowsModelFallback(rec)) return false;
     const model = rec.model ?? account.defaultModel;
@@ -611,7 +651,11 @@ export const poolsPart = {
       }
       return;
     }
-    this.moveLogin(st, accounts.find((a) => a.id === next.accountId)!, `${title} ${modelLimit ? `hit its ${modelLimit.title} limit` : was && isClaudeSpendLimit(was, limitMessage) ? 'hit its individual spend limit' : after ? limitWhy(viewForModel(after, model), now, true) : 'hit its usage limit'}`);
+    const reason = was && isClaudeSpendLimit(was, limitMessage) ? 'hit its individual spend limit' : after ? limitWhy(viewForModel(after, model), now, true).split(', back at ')[0]! : 'hit its usage limit';
+    const ranOut = modelLimit
+      ? ranOutOf(was, title, model, { window: modelLimit, ...(agyGroupDry ? { group: agyGroupDry.group } : {}) })
+      : ranOutOf(was, title, model, { reason, ...(after ? { back: backAt(viewForModel(after, model), now, this.dryUntil(after.id)) } : {}) });
+    this.moveLogin(st, accounts.find((a) => a.id === next.accountId)!, `${title} ${modelLimit ? `hit its ${modelLimit.title} limit` : reason}`, ranOut);
     this.carryOn(st, CARRY_ON_MOVED);
   },
 
@@ -865,9 +909,21 @@ export const poolsPart = {
   // (carryTranscript), else with a handoff note. Another provider takes
   // its own default model and effort, like any provider change. The move
   // is a note in the transcript.
-  moveLogin(this: Runner, st: ThreadState, to: Account, why: string): void {
+  // With `ranOut`, a usage limit forced it: the note is the amber "Out of
+  // …" one (place-notes.ts outOfNote) in place of "Moved to" or "Model
+  // changed".
+  moveLogin(this: Runner, st: ThreadState, to: Account, why: string, ranOut?: RanOut): void {
     const { rec, rt } = st;
     const previousModel = this.modelLabel(rec);
+    // The models by name, for the "Out of" note: none when the login's
+    // default isn't known.
+    const modelName = (account: Account | undefined): string | undefined => {
+      const id = rec.model ?? account?.defaultModel;
+      return id && account ? modelTitle(account, id) : id;
+    };
+    const fromAccount = this.accounts.get(rec.accountId);
+    const fromLogin = fromAccount?.title ?? rec.accountId;
+    const fromModel = modelName(fromAccount);
     const modelUnavailable = this.needsScheduledFallback(rec, to);
     const accountChanged = rec.accountId !== to.id;
     if (accountChanged) {
@@ -904,7 +960,21 @@ export const poolsPart = {
       if (!rt.turn) this.releaseSession(st);
     }
     rec.updatedAt = this.isoNow();
-    if (accountChanged) note = poolLoginNote(to.title, note, this.clock.now());
+    const nowModel = modelName(to);
+    const modelChanged = nowModel !== undefined && nowModel !== fromModel;
+    if (ranOut && (accountChanged || modelChanged)) {
+      const summary = providerChanged && rec.sessionUsed ? ', with a summary of the thread so far' : '';
+      const carried = !accountChanged ? `${nowModel} on the same login` : modelChanged ? `${nowModel} on ${to.title}` : to.title;
+      note = outOfNote({
+        what: ranOut.what,
+        now: accountChanged ? to.title : nowModel!,
+        said: `${ranOut.said} The pool carried on with ${carried}${summary}.`,
+        change: accountChanged
+          ? { login: true, from: modelChanged && fromModel ? `${fromLogin} (${fromModel})` : fromLogin, to: modelChanged ? `${to.title} (${nowModel})` : to.title }
+          : { login: false, from: fromModel ?? previousModel, to: nowModel! },
+        ...(ranOut.back ? { back: ranOut.back } : {}),
+      }, Intl.DateTimeFormat().resolvedOptions().timeZone);
+    } else if (accountChanged) note = poolLoginNote(to.title, note, this.clock.now());
     else if (previousModel !== this.modelLabel(rec)) {
       const when = shortWhen(this.clock.now(), Intl.DateTimeFormat().resolvedOptions().timeZone);
       note = `Model changed by the pool on ${when}: ${previousModel} → ${this.modelLabel(rec)}.\n${note}`;
@@ -1047,7 +1117,7 @@ export const poolsPart = {
         moved = true;
       }
     } else if (current && this.needsScheduledFallback(rec, current)) {
-      this.moveLogin(st, current, `${rec.model ?? current.defaultModel ?? 'The default model'} is unavailable on ${current.title}`);
+      this.moveLogin(st, current, `${rec.model ?? current.defaultModel ? modelTitle(current, (rec.model ?? current.defaultModel)!) : 'The default model'} is unavailable on ${current.title}`, this.modelRanOut(rec, current));
       moved = true;
     }
     if (deferredSchedule) this.kickQueue(st);

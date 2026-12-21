@@ -9,6 +9,26 @@ Given('an agent changed the login in {string}', async function (this: Threadbear
   await this.until(`"${title}" in the sidebar`, (d) => this.thread(d, title));
 });
 
+Given("the pool moved {string} on when its Claude ran out", async function (this: ThreadbearWorld, title: string) {
+  const id = 'thread_ran_out';
+  await this.app.do({ cmd: 'mock', method: 'thread', params: { id, title, ranOut: true } });
+  await this.until(`"${title}" in the sidebar`, (d) => this.thread(d, title));
+});
+
+Then('the note starting {string} is a warning', async function (this: ThreadbearWorld, start: string) {
+  await this.until(`the note "${start}" as a warning`, (d) => d.transcript.rows.find((r) => r.kind === 'note' && r.text.startsWith(start))?.note?.warning === true);
+});
+
+Then("the transcript doesn't show {string}", async function (this: ThreadbearWorld, words: string) {
+  const d = await this.app.dump();
+  assert.ok(!d.transcript.rows.some((r) => r.text.includes(words)), d.transcript.rows.map((r) => r.text).join('\n'));
+});
+
+// A real click on the note's button, which opens the composer's model picker.
+When("I click the note's Move to…", async function (this: ThreadbearWorld) {
+  await this.app.do({ cmd: 'click', title: 'Move to…' });
+});
+
 Then('my message {string} comes before the reply {string}', async function (this: ThreadbearWorld, mine: string, reply: string) {
   const d = await this.app.dump();
   const a = d.transcript.rows.findIndex((r) => r.kind === 'user' && r.text.startsWith(mine));

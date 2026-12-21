@@ -74,6 +74,23 @@ const notes: PageMessage[] = [
       ],
     },
   }),
+  row({
+    role: 'note',
+    at: today(10, 20),
+    text: "Out of Claude: now on Gemini Neon.\nYour Google login ran out of its Claude allowance (Google keeps it separate from Gemini's). The pool carried on with Gemini Neon on the same login.\nModel: Claude Opus 5.5 → Gemini Neon.\nClaude back: Thu 24 Dec, 2:36 pm.",
+    noteCard: {
+      kind: 'model',
+      warning: true,
+      headline: 'Out of Claude',
+      detail: 'now on Gemini Neon',
+      facts: [
+        { label: 'From', value: 'Claude Opus 5.5' },
+        { label: 'To', value: 'Gemini Neon' },
+        { label: 'Claude back', value: 'Thu 24 Dec, 2:36 pm' },
+      ],
+      full: "Your Google login ran out of its Claude allowance (Google keeps it separate from Gemini's). The pool carried on with Gemini Neon on the same login.",
+    },
+  }),
 ];
 const archive = row({
   role: 'note',

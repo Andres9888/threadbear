@@ -761,6 +761,7 @@ impl RowContent {
             && !text.contains("The session carries on there");
         moved
             || text.starts_with("Model changed by the pool on ")
+            || (text.starts_with("Out of ") && text.contains(": now on "))
             || text.contains(" Carrying on at ")
             || text.starts_with("Won't carry on by itself")
     }

@@ -593,9 +593,69 @@ fn switch_note(t: &str) -> Option<NoteView> {
     ))
 }
 
+/// A usage limit's switch (runner place-notes.ts `outOfNote`), the one amber
+/// pill Mike picked on 21 Dec 2026 (notes-mockups/quota-switch/A-one-pill):
+/// "Out of Claude: now on Gemini Neon.", the sentence for the box, "Model: A
+/// → B." (or "Login: …") and "Claude back: <when>.", a line each. A model
+/// change keeps the cpu, a login's the key, both amber.
+fn out_of(t: &str) -> Option<NoteView> {
+    let mut lines = t.split('\n').map(str::trim).filter(|l| !l.is_empty());
+    let head = lines.next()?;
+    let (what, now) = head.trim_end_matches('.').split_once(": now on ")?;
+    let mut login = false;
+    let mut facts = vec![];
+    let mut said: Vec<&str> = vec![];
+    for line in lines {
+        let change = line
+            .strip_prefix("Model: ")
+            .map(|rest| (false, rest))
+            .or_else(|| line.strip_prefix("Login: ").map(|rest| (true, rest)));
+        if let Some((is_login, (from, to))) =
+            change.and_then(|(l, rest)| rest.split_once(" → ").map(|pair| (l, pair)))
+        {
+            login = is_login;
+            facts.push(fact("From", from));
+            facts.push(fact("To", to));
+        } else if let Some((label, when)) = line
+            .split_once(" back: ")
+            .filter(|(label, _)| label.chars().count() <= HEADLINE_CHARS)
+        {
+            facts.push(fact(&format!("{label} back"), when));
+        } else {
+            said.push(line);
+        }
+    }
+    let kind = if login {
+        NoteKind::Login
+    } else {
+        NoteKind::Model
+    };
+    Some(with_facts(
+        view(
+            kind,
+            NoteTone::Warning,
+            what,
+            Some(format!("now on {now}")),
+            &said.join("\n"),
+        ),
+        facts,
+    ))
+}
+
+/// The amber pill a usage limit's switch leaves (`out_of`), whose box offers
+/// the model picker to move the thread again.
+pub fn is_out_of_note(view: &NoteView) -> bool {
+    view.tone == NoteTone::Warning
+        && matches!(view.kind, NoteKind::Model | NoteKind::Login)
+        && view.headline.starts_with("Out of ")
+}
+
 fn login(t: &str) -> Option<NoteView> {
     use NoteKind::Login;
     use NoteTone::*;
+    if t.starts_with("Out of ") {
+        return out_of(t);
+    }
     if t.starts_with("Login changed by ") || t.starts_with("Model changed by ") {
         return switch_note(t);
     }

@@ -17,7 +17,7 @@ import { scrubText } from '../../src/redaction.ts';
 import { Scrubber } from '../../src/scrub.ts';
 import { MemoryVault, memoryToolControl, memoryVaultMethods } from '../../src/memory-vault.ts';
 import { ruleProposalHost } from '../../src/rule-cards.ts';
-import { COUNCIL_BAR_API_VERSION, SCRUB_API_VERSION, isConvexCloud, MESSAGE_PICTURES_API_VERSION, MESSAGE_WAKE_REASON_API_VERSION, LOGIN_STATE_API_VERSION, NOTE_CARD_API_VERSION, sendFrom } from '../../src/sync.ts';
+import { COUNCIL_BAR_API_VERSION, SCRUB_API_VERSION, isConvexCloud, MESSAGE_PICTURES_API_VERSION, MESSAGE_WAKE_REASON_API_VERSION, LOGIN_STATE_API_VERSION, NOTE_CARD_API_VERSION, NOTE_CARD_FULL_API_VERSION, sendFrom } from '../../src/sync.ts';
 import { noteCard } from '../../src/note-card.ts';
 import { makePng } from '../helpers/png.ts';
 import { ConvexUseTally } from '../../src/convex-use.ts';
@@ -5080,6 +5080,34 @@ test("a note row goes with its card only from API 149, read from the words as th
     assert.ok(note, `backend ${backend}: the note went`);
     assert.deepEqual(note.noteCard, says ? noteCard(note.text) : undefined, `backend ${backend}`);
     if (says) assert.equal(note.noteCard!.kind, 'login');
+    await f.sync.stop();
+  }
+});
+
+test("a usage limit's note goes with its box words (full), and a model note as kind model, only from API 165", async () => {
+  for (const [backend, full] of [[NOTE_CARD_FULL_API_VERSION, true], [NOTE_CARD_FULL_API_VERSION - 1, false]] as const) {
+    const f = setupFull({ apiVersion: backend });
+    const rows = () => f.calls.filter((c) => c.fn === 'sync:appendMessages').flatMap((c) => c.args.messages as MessageDoc[]);
+    f.sync.start();
+    await f.sync.flushNow();
+    const t = f.h.runner.create({ text: 'go', cwd: f.h.cfg.defaults.cwd, accountId: 'claude-3' }).thread;
+    f.h.adapter.last.init();
+    f.h.adapter.last.result();
+    f.h.runner.moveLogin(f.h.runner.threads.get(t.id)!, { id: 'claude-1', title: 'alex@example.org', provider: 'claude' } as never, 'alex@example.net hit its 5-hour limit', { what: 'room', said: 'alex@example.net hit its 5-hour limit.' });
+    f.h.clock.advance(SYNC_COALESCE_MS);
+    await tick();
+    const note = rows().find((m) => m.threadId === t.id && m.role === 'note')!;
+    assert.match(note.text, /^Out of room: now on alex@example\.org\./, `backend ${backend}`);
+    const card = noteCard(note.text);
+    assert.equal(card.full, 'alex@example.net hit its 5-hour limit. The pool carried on with alex@example.org.');
+    const { full: _full, ...older } = card;
+    assert.deepEqual(note.noteCard, full ? card : older, `backend ${backend}`);
+    assert.equal(note.noteCard!.warning, true);
+    f.h.runner.update({ threadId: t.id, model: 'sonnet', byAgent: true, agentThreadId: t.id });
+    f.h.clock.advance(SYNC_COALESCE_MS);
+    await tick();
+    const changed = rows().find((m) => m.threadId === t.id && m.role === 'note' && m.text.startsWith('Model changed'))!;
+    assert.equal(changed.noteCard!.kind, full ? 'model' : 'other', `an older backend has no kind model (${backend})`);
     await f.sync.stop();
   }
 });

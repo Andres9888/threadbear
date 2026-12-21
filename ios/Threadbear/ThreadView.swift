@@ -341,8 +341,15 @@ struct ThreadView: View {
                             let pill = NotePill(note: note)
                             NoteRow(note: note,
                                     buttons: NoteButton.buttons(for: pill, note: note, in: messages, thread: model.shown(thread),
-                                                                now: model.now, canSayShouldHaveShown: model.canSayShouldHaveShown)) {
-                                model.change(thread.threadId, $0.change)
+                                                                now: model.now, canSayShouldHaveShown: model.canSayShouldHaveShown,
+                                                                canMove: model.canChangeThreadSettings)) { button in
+                                // Move to… opens the composer's model picker; a
+                                // pick there moves the thread as the chip's does.
+                                if let change = button.change {
+                                    model.change(thread.threadId, change)
+                                } else if button == .moveTo {
+                                    modelPickerShown = true
+                                }
                             }
                         }
                     }

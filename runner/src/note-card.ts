@@ -9,8 +9,8 @@
 // The Rust counts some lengths in bytes (a cut's last space, a session note's
 // detail), and so does this, so a sentence with accents cuts the same.
 
-type NoteCardKind = 'hibernate' | 'wake' | 'archive' | 'inbox' | 'schedule' | 'login' | 'folder' | 'outside' | 'saved' | 'other';
-const NOTE_CARD_KINDS: readonly NoteCardKind[] = ['hibernate', 'wake', 'archive', 'inbox', 'schedule', 'login', 'folder', 'outside', 'saved', 'other'];
+type NoteCardKind = 'hibernate' | 'wake' | 'archive' | 'inbox' | 'schedule' | 'login' | 'folder' | 'outside' | 'saved' | 'model' | 'other';
+const NOTE_CARD_KINDS: readonly NoteCardKind[] = ['hibernate', 'wake', 'archive', 'inbox', 'schedule', 'login', 'folder', 'outside', 'saved', 'model', 'other'];
 
 export type NoteCard = {
   kind: NoteCardKind;
@@ -20,14 +20,17 @@ export type NoteCard = {
   // Already cut to DETAIL_CHARS and "…".
   detail?: string;
   facts?: { label: string; value: string }[];
+  // What the box says, when it isn't the note's whole text: the sentence
+  // alone, its other lines being the pill and the facts (API 165).
+  full?: string;
 };
 
 // The Rust's NoteKind: those the apps don't draw a kind of their own for
-// (worktree, patch, review, model, session, network) go as `other`, with the
-// same words.
-type Kind = NoteCardKind | 'worktree' | 'patch' | 'review' | 'model' | 'session' | 'network';
+// (worktree, patch, review, session, network) go as `other`, with the
+// same words. `model` went as `other` before API 165 too.
+type Kind = NoteCardKind | 'worktree' | 'patch' | 'review' | 'session' | 'network';
 type Fact = { label: string; value: string };
-type View = { kind: Kind; warning: boolean; headline: string; detail?: string; facts: Fact[] };
+type View = { kind: Kind; warning: boolean; headline: string; detail?: string; facts: Fact[]; full?: string };
 
 // The longest detail a pill shows before cutting it with "…".
 const DETAIL_CHARS = 56;
@@ -123,7 +126,7 @@ export function noteCard(text: string): NoteCard {
   const t = text.trim();
   const v = hibernate(t) ?? wake(t) ?? archive(t) ?? inbox(t) ?? login(t) ?? folder(t) ?? worktree(t) ?? patch(t) ?? review(t) ?? model(t) ?? session(t) ?? network(t) ?? outside(t) ?? saved(t) ?? other(t);
   const kind = (NOTE_CARD_KINDS as readonly string[]).includes(v.kind) ? (v.kind as NoteCardKind) : 'other';
-  return { kind, ...(v.warning ? { warning: true as const } : {}), headline: v.headline, ...(v.detail !== undefined ? { detail: v.detail } : {}), ...(v.facts.length ? { facts: v.facts } : {}) };
+  return { kind, ...(v.warning ? { warning: true as const } : {}), headline: v.headline, ...(v.detail !== undefined ? { detail: v.detail } : {}), ...(v.facts.length ? { facts: v.facts } : {}), ...(v.full !== undefined && v.full !== t ? { full: v.full } : {}) };
 }
 
 function hibernate(t: string): View | undefined {
@@ -245,7 +248,33 @@ function inbox(t: string): View | undefined {
   return undefined;
 }
 
+// A usage limit's switch (place-notes.ts outOfNote): "Out of Claude: now on
+// Gemini Neon.", the sentence, "Model: A → B." (or "Login: …") and
+// "Claude back: <when>.", each on a line of its own.
+function outOf(t: string): View | undefined {
+  if (!t.startsWith('Out of ')) return undefined;
+  const [head, ...rest] = t.split('\n').map((l) => l.trim()).filter(Boolean);
+  const pill = splitOnce(noDots(head!), ': now on ');
+  if (!pill) return undefined;
+  let login = false;
+  const facts: Fact[] = [];
+  const said: string[] = [];
+  for (const line of rest) {
+    const change = /^(Model|Login): /.exec(line);
+    const arrow = change && splitOnce(line.slice(change[0].length), ' → ');
+    const back = splitOnce(line, ' back: ');
+    if (arrow) {
+      login = change[1] === 'Login';
+      facts.push(fact('From', arrow[0]), fact('To', arrow[1]));
+    } else if (back && chars(back[0]) <= HEADLINE_CHARS) facts.push(fact(`${back[0]} back`, back[1]));
+    else said.push(line);
+  }
+  const v = view(login ? 'login' : 'model', true, pill[0], `now on ${pill[1]}`, facts);
+  return { ...v, full: said.join('\n') };
+}
+
 function login(t: string): View | undefined {
+  if (t.startsWith('Out of ')) return outOf(t);
   if (t.startsWith('Login changed by ') || t.startsWith('Model changed by ')) {
     const [head, rest] = splitOnce(firstLine(t), ' by ')!;
     const by = splitOnce(rest, ' on ');
@@ -259,9 +288,11 @@ function login(t: string): View | undefined {
     else if (source === 'this thread’s agent') who = 'This thread’s agent';
     else if (source === 'an agent' || source.startsWith('an agent in thread ')) who = source.replace(/^an agent/, 'Agent');
     else return undefined;
-    return view(head === 'Login changed' ? 'login' : 'model', false, head, pool ? 'by the pool' : 'by an agent', [
+    const switched = view(head === 'Login changed' ? 'login' : 'model', false, head, pool ? 'by the pool' : 'by an agent', [
       fact('From', change[0]), fact('To', change[1]), fact('Who', who), fact('When', at[0]),
     ]);
+    // The box says only the lines after the first: the facts say the rest.
+    return { ...switched, full: splitOnce(t, '\n')?.[1]?.trim() ?? '' };
   }
   // "Moved to <login>: <old> hit its 5-hour limit, back at 6:10 pm."
   // (pools.ts moveLogin). Not a folder move ("Moved to <path>. The session

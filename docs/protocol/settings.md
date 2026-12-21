@@ -1134,7 +1134,20 @@ thread to another login when the one it's on runs out of room.
 - **Moves in the transcript.** Each move and wait is a `system.note`:
   "Moved to mike@example.org: mike@example.net hit its 5-hour limit,
   back at 6:10 pm." or "Every login in Claude is out of room. Carrying on
-  at 5:00 am when mike@studio.example is back."
+  at 5:00 am when mike@studio.example is back." A move a turn's usage limit
+  forces (the turn ran out, or the thread's model's own window or `agy`
+  group did) is one amber note instead, where the turn stopped
+  (place-notes.ts `outOfNote`), a line each: "Out of Claude: now on Gemini
+  Neon." (what ran out: the model family, or "room" for a whole login; what
+  the thread is on now: the model on the same login, else the login), a
+  sentence for its box ("Your Google login ran out of its Claude allowance
+  (Google keeps it separate from Gemini's). The pool carried on with Gemini
+  Neon on the same login."), "Model: Claude Opus 5.5 → Gemini Neon." or
+  "Login: claude-1 → claude-3." (display names), and "Claude back: Thu 24
+  Dec, 2:36 pm." when the reset is known. Apps read it back by those words
+  (note_view.rs `out_of`, note-card.ts `outOf`): a cpu for a model change, a
+  key for a login's, both amber, with Move to… (the model picker) and, where
+  there's a Usage page, Open Usage.
 - **Claude to Claude.** A move between two Claude logins copies the
   session's transcript from the old login's `projects/` folder to the new
   one's and resumes it there, so nothing is lost (a real e2e checks the

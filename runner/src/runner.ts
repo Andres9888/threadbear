@@ -4161,7 +4161,7 @@ export class Runner {
           if (out?.route === 'owedKept') this.log.info('kept the message after end_turn its bullets stood for', { threadId: rec.id, chars: ev.text.length });
           if (out?.text && (out.route === 'reply' || out.route === 'summaryReplaced')) ev = { type: 'assistant.text', ...out.text };
         }
-        if (ev.type === 'assistant.text' || ev.type === 'reasoning') {
+        if (ev.type === 'assistant.text' || ev.type === 'reasoning' || ev.type === 'usage.banner') {
           this.flushDeltas(st);
           rt.inProgress.delete(ev.itemId);
           rt.pendingDeltas.delete(ev.itemId);
@@ -5449,7 +5449,7 @@ export class Runner {
     // move below switches it to).
     const threadModel = current ? this.turnModel(rec, current, now) : rec.model;
     if (current && eligible.includes(current) && inPool && modelLoginOk(current, threadModel)) {
-      if (this.needsScheduledFallback(rec, current)) this.moveLogin(st, current, `${rec.model ?? current.defaultModel ?? 'The default model'} is unavailable on ${current.title}`);
+      if (this.needsScheduledFallback(rec, current)) this.moveLogin(st, current, `${rec.model ?? current.defaultModel ? modelTitle(current, (rec.model ?? current.defaultModel)!) : 'The default model'} is unavailable on ${current.title}`, this.modelRanOut(rec, current));
       return;
     }
     // Each login as this thread's turn there would see it: another provider's

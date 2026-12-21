@@ -18,6 +18,7 @@ import { CallerGate } from '../../src/rpc-gate.ts';
 import { UsageStore, type UsageReading } from '../../src/usage.ts';
 import { Scheduler } from '../../src/schedules.ts';
 import { nullLogger } from '../../src/log.ts';
+import { shortWhen } from '../../src/place-notes.ts';
 import { discoverAccounts } from '../../src/accounts.ts';
 import { CARRY_ON_BACK, CARRY_ON_MOVED, CARRY_ON_SIGNED_OUT, type SignInSink, type UsageSink } from '../../src/runner.ts';
 
@@ -748,8 +749,8 @@ test('a scheduled start waits for both quotas before switching from an exhausted
   h.clock.advance(5 * MIN);
   await tick();
   assert.equal(h.adapter.last.opts.model, 'sonnet');
-  assert.match(notes(h, thread.id).at(-1)!, /^Model changed by the pool on .*: opus → sonnet/i);
-  assert.match(notes(h, thread.id).at(-1)!, /opus is unavailable on first.*uses sonnet/i);
+  // Its weekly Opus window is what ran out: the amber "Out of" note says so.
+  assert.equal(notes(h, thread.id).at(-1)!, 'Out of Opus: now on sonnet.\nfirst ran out of its weekly Opus allowance. The pool carried on with sonnet on the same login.\nModel: opus → sonnet.\nOpus back: Mon 26 Oct, 8:10 pm.');
 });
 
 test('deleting a schedule during a model probe prevents its first thread from starting', async (t) => {
@@ -1402,7 +1403,7 @@ test('a turn that hits the limit marks the login, moves and carries on; the carr
   assert.equal(s2.sent[0].text, CARRY_ON_MOVED);
   const carry = userMessages(h, thread.id).at(-1);
   assert.equal(carry.origin, 'runner');
-  assert.match(notes(h, thread.id)[0], /^Moved to three@example\.com: main@example\.com hit its 5-hour limit, back at /);
+  assert.match(notes(h, thread.id)[0], /^Out of room: now on three@example\.com\.\nmain@example\.com hit its 5-hour limit\. The pool carried on with three@example\.com\.\n/);
   // The new login fails the same way straight away: both are marked, so
   // no loop back to main, a wait.
   s2.init();
@@ -1867,6 +1868,12 @@ test('Antigravity\'s Third-party quota banner puts its Claude and GPT quota out 
   assert.equal(moved.accountId, 'antigravity-2', 'the Claude thread moves to a login with room');
   assert.equal(adapter.last.opts.model, 'claude-opus-5-5');
   assert.ok(adapter.last.sent[0].text.endsWith(CARRY_ON_MOVED), 'and carries on there');
+  // One amber note says what ran out, written as the pool moved it (Mike's
+  // design A, 21 Dec 2026), never "Moved to" or "Model changed".
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  assert.deepEqual(notes(h, thread.id).filter((n) => n.startsWith('Out of') || n.startsWith('Moved') || n.startsWith('Model changed')), [
+    `Out of Claude: now on antigravity-2.\nYour Google login ran out of its Claude allowance (Google keeps it separate from Gemini's). The pool carried on with antigravity-2.\nLogin: antigravity-main → antigravity-2.\nClaude back: ${shortWhen(resetAt, zone)}.`,
+  ]);
   // A Claude turn isn't sent to antigravity-main while its quota is out,
   // though it has the more room...
   const { thread: again } = h.runner.create({ text: 'Another Opus job', poolId: 'main', model: 'claude-opus-5-5' });
@@ -1923,6 +1930,12 @@ test('Antigravity\'s Third-party quota banner puts its Claude and GPT quota out 
   assert.equal(solo.h.runner.get(t2.id).accountId, 'antigravity-main');
   assert.equal(solo.adapter.last.opts.model, 'gemini-4-neon');
   assert.ok(solo.adapter.last.sent[0].text.endsWith(CARRY_ON_MOVED));
+  // Thread 92d74ade: the note named the raw id and blamed Gemini, and only
+  // after Mike's next message. Now it's the switch's own, by display names.
+  const soloReset = solo.h.clock.now() + (77 * 60 + 19) * MIN + 34_000;
+  assert.deepEqual(notes(solo.h, t2.id).filter((n) => n.startsWith('Out of') || n.startsWith('Moved') || n.startsWith('Model changed')), [
+    `Out of Claude: now on gemini-4-neon.\nYour Google login ran out of its Claude allowance (Google keeps it separate from Gemini's). The pool carried on with gemini-4-neon on the same login.\nModel: claude-opus-5-5 → gemini-4-neon.\nClaude back: ${shortWhen(soloReset, zone)}.`,
+  ]);
 
   // The same words on a turn sent on a Gemini model hold the whole login
   // out, so it can't carry on in Gemini there into the same refusal.
@@ -2479,7 +2492,7 @@ test('spill: with no Claude login left, a mixed pool moves the thread to Codex a
   const cx = h.codex.last;
   assert.equal(cx.opts.resume, false);
   assert.match(cx.sent[0].text, /^\[Threadbear handoff\][\s\S]*Half done\.[\s\S]*Carry on from where you left off\.$/);
-  assert.match(notes(h, thread.id)[0], /^Moved to Codex · main@example\.com: three@example\.com hit its 5-hour limit, back at .*\. It's on Codex now, with GPT-6-Luna and a summary of the thread so far\. Switched by the pool on .+\.$/);
+  assert.match(notes(h, thread.id)[0], /^Out of room: now on Codex · main@example\.com\.\nthree@example\.com hit its 5-hour limit\. The pool carried on with GPT-6-Luna on Codex · main@example\.com, with a summary of the thread so far\.\nLogin: three@example\.com \(claude-opus-5-5\) → Codex · main@example\.com \(GPT-6-Luna\)\.\nthree@example\.com back: .+\.$/);
   assert.equal(h.copies.length, 0, 'no transcript copy across providers');
   // Claude has room again later: the thread doesn't move back by itself.
   cx.init('019a-1', 'gpt-6-luna');
@@ -3419,7 +3432,7 @@ test('a normal pool thread on Fable hitting a Fable-only limit keeps the login u
   assert.equal(h.runner.get(thread.id).waitingForRoom, undefined, 'carries on immediately instead of waiting');
   assert.equal(h.runner.get(thread.id).accountId, 'claude-1');
   assert.equal(h.adapter.last.opts.model, undefined, 'switched to CLI default Opus');
-  assert.match(notes(h, thread.id).join('\n'), /hit its Weekly Fable limit/);
+  assert.match(notes(h, thread.id).join('\n'), /^Out of Fable: now on opus\.\nclaude-1 ran out of its weekly Fable allowance\. The pool carried on with opus on the same login\.\nModel: fable → opus\.\nFable back: /m);
 });
 
 test('a normal pool thread on Fable spills to Codex when every Claude login is out of room', async () => {

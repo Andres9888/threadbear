@@ -48,16 +48,20 @@ export const messageButton = v.object({
 // after it and the facts its box lists, label over value. The runner works
 // it out from the note's sentence as the Mac does (runner/src/note-card.ts;
 // docs/protocol/moves.md, "Messages"); a row without one is a plain pill.
-export const NOTE_CARD_KINDS = ['hibernate', 'wake', 'archive', 'inbox', 'schedule', 'login', 'folder', 'outside', 'saved', 'other'] as const;
+// API 165: `full`, what the box says when it isn't the note's whole text (the
+// sentence alone, its other lines being the pill and the facts), and the
+// kind `model` (a cpu), which went as "other" before.
+export const NOTE_CARD_KINDS = ['hibernate', 'wake', 'archive', 'inbox', 'schedule', 'login', 'folder', 'outside', 'saved', 'model', 'other'] as const;
 export type NoteCardKind = (typeof NOTE_CARD_KINDS)[number];
 const noteCardFields = {
   warning: v.optional(v.boolean()),
   headline: v.string(),
   detail: v.optional(v.string()),
   facts: v.optional(v.array(v.object({ label: v.string(), value: v.string() }))),
+  full: v.optional(v.string()),
 };
 export const noteCard = v.object({
-  kind: v.union(v.literal('hibernate'), v.literal('wake'), v.literal('archive'), v.literal('inbox'), v.literal('schedule'), v.literal('login'), v.literal('folder'), v.literal('outside'), v.literal('saved'), v.literal('other')),
+  kind: v.union(v.literal('hibernate'), v.literal('wake'), v.literal('archive'), v.literal('inbox'), v.literal('schedule'), v.literal('login'), v.literal('folder'), v.literal('outside'), v.literal('saved'), v.literal('model'), v.literal('other')),
   ...noteCardFields,
 });
 // As a runner sends it: a kind this backend doesn't know is kept as "other"

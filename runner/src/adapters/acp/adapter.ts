@@ -1858,6 +1858,13 @@ export class AcpSession implements AgentSession {
 
   private emit(outs: AcpOutput[]): void {
     for (const o of outs) {
+      // Antigravity's own words that the login ran out, as a message of
+      // their own: never the agent's reply (the turn fails with usageLimit
+      // and the pool's note says it), so they go as a usage.banner.
+      if (o.kind === 'event' && o.event.type === 'assistant.text' && this.isLimitBanner(o.event.text)) {
+        this.sink.output({ kind: 'event', event: { type: 'usage.banner', itemId: o.event.itemId, text: o.event.text } });
+        continue;
+      }
       if (this.mcpOwnsEndTurn && o.kind === 'event') {
         if (o.event.type === 'tool.call' && o.event.name === END_TURN_FULL_NAME) {
           this.suppressedToolIds.add(o.event.itemId);
@@ -2774,6 +2781,21 @@ export class AcpSession implements AgentSession {
     if (!turn.hadToolActivity || turn.textSinceToolOverflow || !agy) return undefined;
     const after = harnessLimitBanner(turn.textSinceTool);
     return after ? { text: after, before: false } : undefined;
+  }
+
+  // A message that is only Antigravity's usage-limit banner, said once or a
+  // few times over, read as limitReply reads the turn's: after tool work only
+  // its "⚠" warning line (harnessLimitBanner), as the model quoting the words
+  // then is its answer.
+  // The turn's text so far (its deltas came first) has to read as the
+  // banner too, as limitReply will read it: a message that only quotes the
+  // banner after words of the agent's own stays the reply (Codex's review).
+  private isLimitBanner(text: string): boolean {
+    if (this.deps.agent.provider !== 'antigravity') return false;
+    const turn = this.turn;
+    if (turn?.hadToolActivity) return !turn.textSinceToolOverflow && harnessLimitBanner(text) !== undefined && harnessLimitBanner(turn.textSinceTool ?? text) !== undefined;
+    if (turn?.assistantTextOverflow) return false;
+    return usageLimitReply(text, { thirdParty: true }) !== undefined && usageLimitReply(turn?.assistantText ?? text, { thirdParty: true }) !== undefined;
   }
 
   private owesEndTurn(turn: Turn, stop: string | undefined): boolean {

@@ -106,6 +106,8 @@ export type Play = {
   stopForHandover(): Promise<void>;
   /** The thread's login ran out and the runner moved it to another (runner/pools.ts moveLogin). */
   loginMoved(): void;
+  /** The login's provider says it ran out (a usage.banner, never the reply) and the pool moves the thread on with an Out-of note (runner/pools.ts moveLogin with what ran out). */
+  ranOut(): void;
   agentChangedModel(): void;
   loseCodexLogin(): Promise<void>;
   /** The thread's folder was deleted, so it moves to the default folder (runner.ts leaveMissingFolder). */
@@ -312,6 +314,15 @@ export async function playInto(post: Post, runner: { key: string; runnerId: stri
       loginMoved: () => {
         const st = h.runner.threads.get(thread.id)!;
         h.runner.moveLogin(st, { id: 'claude-1', title: 'alex@example.org', provider: 'claude' } as never, 'alex@example.net hit its 5-hour limit, back at 11:30 am');
+      },
+      ranOut: () => {
+        s.out({ kind: 'event', event: { type: 'usage.banner', itemId: `b${++n}`, text: '⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 77h19m34s.' } });
+        const st = h.runner.threads.get(thread.id)!;
+        h.runner.moveLogin(st, { id: 'claude-1', title: 'alex@example.org', provider: 'claude' } as never, 'alex@example.net hit its 5-hour limit', {
+          what: 'room',
+          said: 'alex@example.net hit its 5-hour limit.',
+          back: { label: 'alex@example.net', at: Date.parse('2026-12-24T14:36:00Z') },
+        });
       },
       folderDeleted: () => {
         const st = h.runner.threads.get(thread.id)!;

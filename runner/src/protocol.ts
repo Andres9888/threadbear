@@ -947,6 +947,11 @@ export type EventBody =
   // runner turn finished with queued messages left to answer.
   | { type: 'assistant.text'; itemId: string; text: string; summary?: true; givesWay?: true; narration?: true; final?: true; part?: number }
   | { type: 'reasoning'; itemId: string; text: string }
+  // The agent's harness saying in its reply that the login ran out (Antigravity's
+  // "⚠ Third-party quota reached. ... Resets in 77h19m34s."), in place of the
+  // assistant.text it streamed as: kept for debugging, never shown, as the
+  // pool's note says it (docs/protocol/events.md).
+  | { type: 'usage.banner'; itemId: string; text: string }
   | { type: 'tool.call'; itemId: string; name: string; kind: ToolKind; title: string; input: Record<string, unknown> }
   | {
       type: 'tool.result';

@@ -1076,7 +1076,7 @@ const NOTE_KINDS: ReadonlySet<string> = new Set(NOTE_CARD_KINDS);
 const NOTE_FACTS = 8;
 function fitNoteCard(out: Record<string, unknown>): void {
   if (out.noteCard === undefined) return;
-  const c = out.noteCard as { kind?: unknown; warning?: unknown; headline?: unknown; detail?: unknown; facts?: unknown } | null;
+  const c = out.noteCard as { kind?: unknown; warning?: unknown; headline?: unknown; detail?: unknown; facts?: unknown; full?: unknown } | null;
   const headline = typeof c?.headline === 'string' ? c.headline.trim() : '';
   if (out.role !== 'note' || !c || !headline) {
     delete out.noteCard;
@@ -1092,6 +1092,7 @@ function fitNoteCard(out: Record<string, unknown>): void {
     headline: cutBytes(headline, 200),
     ...(typeof c.detail === 'string' && c.detail.trim() ? { detail: cutBytes(c.detail, 300) } : {}),
     ...(facts.length ? { facts } : {}),
+    ...(typeof c.full === 'string' ? { full: cutBytes(c.full, 1000) } : {}),
   };
 }
 

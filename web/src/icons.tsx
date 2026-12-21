@@ -351,6 +351,14 @@ export const Key = () => (
     <path d="M7.1 8.9 13.6 2.4M11.4 4.6l1.8 1.8M9.7 6.3l1.3 1.3" />
   </svg>
 );
+// A model change: "cpu".
+export const Cpu = () => (
+  <svg {...base}>
+    <rect x="3.6" y="3.6" width="8.8" height="8.8" rx="1.2" />
+    <rect x="6.2" y="6.2" width="3.6" height="3.6" />
+    <path d="M6.2 1.5v2.1M9.8 1.5v2.1M6.2 12.4v2.1M9.8 12.4v2.1M1.5 6.2h2.1M1.5 9.8h2.1M12.4 6.2h2.1M12.4 9.8h2.1" />
+  </svg>
+);
 // Anything else: "info.circle".
 export const Info = () => (
   <svg {...base}>

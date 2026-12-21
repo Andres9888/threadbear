@@ -12,19 +12,21 @@
 // read from its sentence by core's `note_view`.
 use super::row_wrap;
 use super::work::gap_tip;
+use crate::composer_chips::{refresh_picker_models, ModelPickerView};
 use crate::style::px;
 use crate::style::{self, size};
 use crate::thread::ThreadPane;
 use crate::tips::Tip as _;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _};
+use gpui_kit::component::popover::Popover;
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Selectable, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use std::cell::Cell;
 use std::f32::consts::PI;
 use std::rc::Rc;
 use threadbear_core::reducer::{
-    gap_view, note_view, schedule_view, NoteKind, NoteTone, NoteView, Row, RowContent, TurnGap,
-    UserMessage,
+    gap_view, is_out_of_note, note_view, schedule_view, NoteKind, NoteTone, NoteView, Row,
+    RowContent, TurnGap, UserMessage,
 };
 
 /// The pill's height; the line runs through its middle.
@@ -46,7 +48,12 @@ struct NoteButton {
     label: &'static str,
     tip: &'static str,
     press: Press,
+    /// Opens the composer's model picker under it, `press` as it opens.
+    picker: Option<PickerOpen>,
 }
+
+/// The thread's model picker, as a note's Move to… opens it.
+type PickerOpen = Rc<dyn Fn(&mut Window, &mut App) -> Option<Entity<ModelPickerView>>>;
 
 /// The icon a kind of note shows. A warning keeps its own icon (the amber
 /// says it's a warning), so "Worktree setup failed" still shows the branch;
@@ -171,6 +178,7 @@ impl ThreadPane {
                     label: "Wake now",
                     tip: "Bring this thread back to the inbox now",
                     press: on_app(Rc::new(move |t, cx| t.wake_row(&id, cx))),
+                    picker: None,
                 });
             }
             _ => {}
@@ -182,6 +190,7 @@ impl ThreadPane {
                 press: on_app(Rc::new(|t, cx| {
                     t.set_mode(crate::shell::SidebarMode::Scheduled, cx)
                 })),
+                picker: None,
             });
         }
         if view.kind == NoteKind::Archive
@@ -192,13 +201,40 @@ impl ThreadPane {
                 label: "Should've shown me",
                 tip: "Bring it back, and teach Quiet inbox to show threads like this",
                 press: on_app(Rc::new(move |t, cx| t.should_have_shown(&id, cx))),
+                picker: None,
             });
         }
-        if view.kind == NoteKind::Login && view.detail.as_deref() != Some("by an agent") {
+        let out_of = is_out_of_note(view);
+        if out_of && self.subagent_id.is_none() {
+            // A usage limit moved it: the composer's own model picker, to
+            // put it on another login, pool or model (Mike, 21 Dec 2026:
+            // "it allows you to pick from a model, pick and choose a
+            // different one"). A pick moves it as the chip's does.
+            let (composer, opened) = (self.composer.downgrade(), self.composer.downgrade());
+            let app = app.clone();
+            buttons.push(NoteButton {
+                label: "Move to…",
+                tip: "Pick a login, pool or model to move this thread to",
+                press: Rc::new(move |_, cx: &mut App| {
+                    if let Some(c) = opened.upgrade() {
+                        let runner = c.read(cx).chip_data(cx).runner;
+                        refresh_picker_models(&app, runner, cx);
+                    }
+                }),
+                picker: Some(Rc::new(move |window, cx| {
+                    composer
+                        .upgrade()
+                        .map(|c| c.update(cx, |c, cx| c.picker_state(window, cx)))
+                })),
+            });
+        }
+        if out_of || (view.kind == NoteKind::Login && view.detail.as_deref() != Some("by an agent"))
+        {
             buttons.push(NoteButton {
                 label: "Open Usage",
                 tip: "See how much room each login has left",
                 press: on_app(Rc::new(|t, cx| t.show_usage_panel(cx))),
+                picker: None,
             });
         }
         if matches!(view.kind, NoteKind::Patch)
@@ -208,6 +244,7 @@ impl ThreadPane {
                 label: "Open Patches",
                 tip: "See this folder's patches and trust them",
                 press: on_app(Rc::new(|t, cx| t.show_pane(crate::shell::PATCHES, cx))),
+                picker: None,
             });
         }
         if let Some(folder) = view.folder.as_deref().filter(|_| !self.summary.is_remote()) {
@@ -218,6 +255,7 @@ impl ThreadPane {
                 press: Rc::new(move |_, cx: &mut App| {
                     crate::open_gate::reveal(&path, crate::open_gate::Origin::ThisMac, cx)
                 }),
+                picker: None,
             });
         }
         buttons
@@ -594,27 +632,35 @@ fn note_box(
             )
     });
     let buttons_row = buttons.iter().enumerate().map(|(i, b)| {
-        let press = b.press.clone();
-        div()
-            .id(("note-button", i))
-            .role(Role::Button)
-            .aria_label(b.label)
-            .flex_none()
-            .px(px(10.))
-            .py(px(3.))
-            .rounded(px(7.))
-            .text_size(px(size::DETAIL))
-            .text_color(paint.label)
-            .bg(if i == 0 {
+        let face = NoteButtonFace {
+            index: i,
+            label: b.label,
+            tip: b.tip,
+            text: paint.label,
+            fill: if i == 0 {
                 paint.tint.opacity(0.22)
             } else {
                 paint.button_fill
+            },
+            press: b.picker.is_none().then(|| b.press.clone()),
+        };
+        let Some(picker) = b.picker.clone() else {
+            return face.into_any_element();
+        };
+        // The composer's own picker, under the button (Move to…).
+        let opened = b.press.clone();
+        // Above it, right-aligned: the newest notes sit just over the
+        // composer, with no room below.
+        Popover::new(("note-picker", i))
+            .anchor(Anchor::BottomRight)
+            .on_open_change(move |open, window, cx| {
+                if *open {
+                    opened(window, cx);
+                }
             })
-            .cursor_pointer()
-            .hover(move |s| s.opacity(0.85))
-            .on_click(move |_, window, cx| press(window, cx))
-            .tip(b.tip)
-            .child(b.label)
+            .trigger(face)
+            .content(move |_, window, cx| div().m(gpui_kit::px(-12.)).children(picker(window, cx)))
+            .into_any_element()
     });
     let has_below = !view.facts.is_empty() || !buttons.is_empty();
     v_flex()
@@ -664,4 +710,49 @@ fn note_box(
             .left_0()
             .size_full(),
         )
+}
+
+/// A button in a note's box: the first tinted in the note's colour. With
+/// no `press` it's a popover's trigger, which opens it.
+#[derive(IntoElement)]
+struct NoteButtonFace {
+    index: usize,
+    label: &'static str,
+    tip: &'static str,
+    text: Hsla,
+    fill: Hsla,
+    press: Option<Press>,
+}
+
+impl Selectable for NoteButtonFace {
+    fn selected(self, _selected: bool) -> Self {
+        self
+    }
+    fn is_selected(&self) -> bool {
+        false
+    }
+}
+
+impl RenderOnce for NoteButtonFace {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let press = self.press;
+        div()
+            .id(("note-button", self.index))
+            .role(Role::Button)
+            .aria_label(self.label)
+            .flex_none()
+            .px(px(10.))
+            .py(px(3.))
+            .rounded(px(7.))
+            .text_size(px(size::DETAIL))
+            .text_color(self.text)
+            .bg(self.fill)
+            .cursor_pointer()
+            .hover(move |s| s.opacity(0.85))
+            .when_some(press, |d, press| {
+                d.on_click(move |_, window, cx| press(window, cx))
+            })
+            .tip(self.tip)
+            .child(self.label)
+    }
 }

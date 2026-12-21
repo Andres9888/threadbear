@@ -822,4 +822,10 @@
 //    apps. [] is kept: the views hold no badge that counts anything, so the
 //    apps show no pill rather than taskBadge. A runner sends it only to a
 //    backend of 164 or later; an app without it shows taskBadge.
-export const API_VERSION = 164;
+// 165: a note row's `noteCard` can carry `full`, what its box says when it
+//    isn't the note's whole text (the "Out of Claude" note a usage limit's
+//    switch leaves: its sentence alone, its other lines being the pill and
+//    the facts), and the kind `model`, drawn with a cpu, which a backend
+//    from before keeps as "other". A runner sends `full` only to 165 or
+//    later; an app given a card without it shows the whole note.
+export const API_VERSION = 165;

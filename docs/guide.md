@@ -2700,9 +2700,19 @@ lost rather than draining the login with the most room. A login is used
 until it's all but out (under 1% left), so none of a week goes to waste. When
 the one it's on runs out, before a turn or partway through one, it moves to
 another login in the pool with room, and carries on from where it was. A
-quiet line in the conversation says so each time: the login it moved to,
+line in the conversation says so each time: the login it moved to,
 the one that ran out, and when that one is back (for a thread on another
-of your machines too, and on the phone and the website). When
+of your machines too, and on the phone and the website). When a turn runs
+out partway through, it's one amber note where that turn stopped, naming
+what ran out and what the thread is on now: "Out of Claude · now on Gemini
+Neon", say, when a Google login's Claude allowance runs out (Google keeps it
+apart from Gemini's) and the pool carries on with Gemini on the same login,
+or "Out of room · now on claude-3" when a whole login is used up. Open it
+for what happened in a sentence, the model or login before and after, and
+when what ran out is back. **Move to…** in it opens the model picker, to put
+the thread on another login, pool or model, and on the Mac and the website
+**Open Usage** shows each login's room. The agent's own message saying it ran
+out (Antigravity's "Third-party quota reached…") isn't shown as its reply. When
 no eligible login has room, the thread waits for a limit to reset. If
 you picked a specific model, it moves to another login that offers it.
 When none has room for that model, it falls back to the next model with

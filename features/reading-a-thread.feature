@@ -22,6 +22,20 @@ Feature: Reading a thread
     Then the note starting "Login changed" is open and lists "Who"
     And the note starting "Login changed" is open and lists "When"
 
+  @transcript.note
+  Scenario: A usage limit's switch is one amber note, never the provider's words
+    Given the pool moved "Draft the newsletter" on when its Claude ran out
+    When I open the thread "Draft the newsletter"
+    Then the note starting "Out of Claude" shows the pill "Out of Claude now on Gemini Neon"
+    And the note starting "Out of Claude" is a warning
+    And the transcript doesn't show "Third-party quota"
+    When I open the note starting "Out of Claude"
+    Then the note starting "Out of Claude" is open and lists "From"
+    And the note starting "Out of Claude" is open and lists "Claude back"
+    When I click the note's Move to…
+    And I click "Opus 5.5" in the model picker
+    Then the model chip says "Claude · Opus 5.5"
+
   @transcript.workedfor
   Scenario: What the agent did is folded into one line
     When I open the thread "Make uploads resume after a crash"

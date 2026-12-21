@@ -463,12 +463,17 @@ the mirror back as state. The Mac app doesn't use it.
   app that asks the same way (API 79: the iPhone app and the website draw
   them as the Mac does; one built before can't read the role). From backend
   API 149 a note row also carries `noteCard`, what its pill shows: `{ kind,
-  warning?, headline, detail?, facts? }`, `kind` one of `hibernate`, `wake`,
-  `archive`, `inbox`, `schedule`, `login`, `folder`, `outside`, `saved` or
+  warning?, headline, detail?, facts?, full? }`, `kind` one of `hibernate`, `wake`,
+  `archive`, `inbox`, `schedule`, `login`, `folder`, `outside`, `saved`,
+  `model` (from API 165; "other" before) or
   `other` (its icon and colour), `warning: true` for the amber pill,
   `headline` the bold words, `detail` the quieter ones after them (already
   cut at 56 characters and "…"), and `facts` (`{ label, value }`) what the
-  box it opens into lists, label over value. The runner works it out from
+  box it opens into lists, label over value. `full` (API 165, sent only to
+  a backend of 165 or later) is what the box says when it isn't the note's
+  whole text, possibly nothing: a usage limit's "Out of …" note's sentence
+  alone, or a pool or agent switch's lines after its first; without it the
+  box shows the whole note. The runner works it out from
   the scrubbed words (runner/src/note-card.ts) as the desktop does from the
   sentence (note_view.rs), case for case (shared/cases/note-cards.json), and
   again from the text as it's scrubbed on the way up; the desktop goes on

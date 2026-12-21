@@ -2513,6 +2513,30 @@ test('Antigravity: its Third-party quota banner after tool work fails the turn w
   const res3 = results(r3.outputs)[0];
   assert.equal(res3?.outcome, 'completed');
   assert.equal(res3?.errorKind, undefined);
+  assert.equal(events(r3.outputs, 'assistant.text').length, 1, 'and stays its reply');
+  assert.equal(events(r3.outputs, 'usage.banner').length, 0);
+});
+
+test('Antigravity: its usage-limit banners are never the reply, kept as usage.banner', { timeout: 5000 }, async () => {
+  // Thread 92d74ade (21 Dec 2026): both banners showed as the agent's answer.
+  for (const word of ['third_party_quota_after_tool', 'third_party_quota_reply', 'third_party_quota_bare']) {
+    const r = agy({ mode: 'full' });
+    await turn(r, r.start(), word);
+    assert.equal(results(r.outputs)[0]?.errorKind, 'usageLimit', word);
+    const texts = events(r.outputs, 'assistant.text') as { text: string }[];
+    assert.deepEqual(texts.filter((t) => /third-party/i.test(t.text)), [], word);
+    const banners = events(r.outputs, 'usage.banner') as { itemId: string; text: string }[];
+    assert.equal(banners.length, 2, word);
+    assert.match(banners[1]!.text, /Resets in 77h19m34s/, word);
+  }
+});
+
+test("Antigravity: a banner after the agent's own words stays its reply", { timeout: 5000 }, async () => {
+  const r = agy({ mode: 'full' });
+  await turn(r, r.start(), 'third_party_quota_introduced');
+  assert.notEqual(results(r.outputs)[0]?.errorKind, 'usageLimit');
+  assert.deepEqual(events(r.outputs, 'usage.banner'), []);
+  assert.ok((events(r.outputs, 'assistant.text') as { text: string }[]).some((t) => /Third-party quota reached/.test(t.text)));
 });
 
 test('Antigravity: a tool introduced by a permission request after quota can show recovery', { timeout: 5000 }, async () => {

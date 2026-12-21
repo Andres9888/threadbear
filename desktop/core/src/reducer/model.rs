@@ -1200,6 +1200,15 @@ impl TranscriptModel {
                 }
             }
 
+            EventPayload::UsageBanner { item_id } => {
+                // What streamed is taken back: an empty message draws nothing
+                // (is_unshown).
+                self.streaming.remove(item_id);
+                let id = format!("a:{item_id}");
+                let item = TextItem::new(item_id, "");
+                self.update(&id, move |content| *content = RowContent::Assistant(item));
+            }
+
             EventPayload::Reasoning { item_id, text } => {
                 self.streaming.remove(item_id);
                 let id = format!("r:{item_id}");
@@ -2375,7 +2384,13 @@ impl TranscriptModel {
     /// What a finished turn doesn't draw at all, in its line of work or out
     /// of it: something else on show says the same.
     fn is_unshown(&self, k: usize) -> bool {
-        self.is_error_echo(k) || self.limit_was_handled(k)
+        self.is_error_echo(k) || self.limit_was_handled(k) || self.is_taken_back(k)
+    }
+
+    /// A message with no words left: a usage-limit banner taken back
+    /// (`usage.banner`) after it streamed.
+    fn is_taken_back(&self, k: usize) -> bool {
+        matches!(&self.items[k].content, RowContent::Assistant(said) if said.text.is_empty())
     }
 
     /// One turn's reply: the messages it wrote after its last real step and
@@ -2705,9 +2720,11 @@ impl TranscriptModel {
         }
     }
 
+    /// A message's words; none for one taken back (`usage.banner`), which
+    /// is never the reply.
     fn text_item(&self, k: usize) -> Option<&TextItem> {
         match &self.items[k].content {
-            RowContent::Assistant(text) => Some(text),
+            RowContent::Assistant(text) if !text.text.is_empty() => Some(text),
             _ => None,
         }
     }
@@ -3368,6 +3385,7 @@ impl TranscriptModel {
                 // answers bubble says what was picked (Mike, 28 Oct).
                 i += 1;
             } else if matches!(&item.content, RowContent::Tool(tool) if Self::is_taken_end_turn(tool))
+                || self.is_taken_back(i)
             {
                 i += 1;
             } else {

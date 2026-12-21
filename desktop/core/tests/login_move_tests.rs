@@ -309,3 +309,104 @@ fn which_notes_are_a_logins() {
         assert!(!RowContent::Note(text.to_owned()).is_login_note(), "{text}");
     }
 }
+
+const OUT_OF_CLAUDE: &str = "Out of Claude: now on Gemini Neon.\nYour Google login ran out of its Claude allowance (Google keeps it separate from Gemini's). The pool carried on with Gemini Neon on the same login.\nModel: Claude Opus 5.5 → Gemini Neon.\nClaude back: Thu 24 Dec, 2:36 pm.";
+const BANNER: &str = "⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 77h19m34s.";
+
+/// Antigravity's Claude quota ran out partway through a turn (thread
+/// 92d74ade, 21 Dec 2026): its banner streamed as the reply, twice. The
+/// runner takes each back (`usage.banner`) and the pool's one amber note
+/// says it, in the failed turn's place, with no red box and none of
+/// Google's words left.
+#[test]
+fn a_usage_banner_is_taken_back_and_the_out_of_note_says_it() {
+    let mut model = from_events(vec![
+        mike(1, "Write the intro", "t1"),
+        call_titled(2, "c1", "sed -n 1,80p voice.md"),
+        result(3, "c1"),
+    ]);
+    model.apply(vec![delta(3, "b1", BANNER).with_turn("t1")]);
+    assert!(words(&model).iter().any(|w| w.contains("Third-party")));
+    let failed = format!("antigravity-main is out of its Claude and GPT quota on agy, so agy stopped partway through ({BANNER})");
+    model.apply(vec![
+        event_turn(5, "usage.banner", json!({"itemId": "b1", "text": BANNER}), Some("t1")),
+        event_turn(6, "usage.banner", json!({"itemId": "b2", "text": BANNER}), Some("t1")),
+        event_turn(
+            7,
+            "turn.completed",
+            json!({"turnId": "t1", "outcome": "failed", "durationMs": 600, "error": failed, "errorKind": "usageLimit"}),
+            Some("t1"),
+        ),
+        note(8, OUT_OF_CLAUDE),
+    ]);
+    let rows = ids(&model);
+    assert!(rows.iter().any(|r| r == "n:8"), "{rows:?}");
+    assert!(
+        !model.rows().iter().any(|r| r.kind() == RowKind::Error),
+        "{rows:?}"
+    );
+    assert!(
+        !words(&model).iter().any(|w| w.contains("Third-party")),
+        "{:?}",
+        words(&model)
+    );
+    let view = note_view(OUT_OF_CLAUDE);
+    assert_eq!(
+        (view.kind, view.tone, view.headline.as_str()),
+        (NoteKind::Model, NoteTone::Warning, "Out of Claude")
+    );
+    assert!(is_out_of_note(&view));
+    assert!(view.full.starts_with("Your Google login ran out"));
+}
+
+/// The banner while it streams, before the runner takes it back: the
+/// message goes the moment `usage.banner` comes, with the turn still open.
+#[test]
+fn a_streaming_banner_goes_while_the_turn_runs() {
+    let mut model = from_events(vec![mike(1, "Write the intro", "t1")]);
+    model.apply(vec![delta(1, "b1", BANNER).with_turn("t1")]);
+    assert!(ids(&model).iter().any(|r| r == "a:b1"), "{:?}", ids(&model));
+    model.apply(vec![event_turn(
+        2,
+        "usage.banner",
+        json!({"itemId": "b1", "text": BANNER}),
+        Some("t1"),
+    )]);
+    assert!(
+        !ids(&model).iter().any(|r| r == "a:b1"),
+        "{:?}",
+        ids(&model)
+    );
+}
+
+/// Words before a step, then a banner taken back: the empty message is
+/// never the turn's reply, so live it reads as a reload of the same log
+/// does, with the earlier words where the reply goes (Codex's review).
+#[test]
+fn a_taken_back_banner_is_never_the_reply() {
+    let persisted = vec![
+        mike(1, "Write the intro", "t1"),
+        said(2, "m1", "I found the cause.", "t1"),
+        call_titled(3, "c1", "sed -n 1,80p voice.md").with_turn("t1"),
+        result(4, "c1").with_turn("t1"),
+        event_turn(
+            5,
+            "usage.banner",
+            json!({"itemId": "b1", "text": BANNER}),
+            Some("t1"),
+        ),
+        event_turn(
+            6,
+            "turn.completed",
+            json!({"turnId": "t1", "outcome": "failed", "durationMs": 600, "error": "out of quota", "errorKind": "usageLimit"}),
+            Some("t1"),
+        ),
+        note(7, OUT_OF_CLAUDE),
+    ];
+    let mut live = from_events(persisted[..4].to_vec());
+    live.apply(vec![delta(4, "b1", BANNER).with_turn("t1")]);
+    live.apply(persisted[4..].to_vec());
+    let reloaded = from_events(persisted);
+    assert_eq!(ids(&live), ids(&reloaded));
+    assert_eq!(words(&live), words(&reloaded));
+}

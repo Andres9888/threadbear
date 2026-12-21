@@ -3347,6 +3347,18 @@ async function dispatch(client, method, p) {
         persist(threadId, { type: 'user.message', text: 'Why did my meeting appear twice?', images: [] });
         persist(threadId, { type: 'system.note', text: 'Login changed by an agent in thread 8a30a7b3 on Mon 21 Dec, 8:15 am: Claude 1 → Claude 2.', login: true });
       }
+      // A usage limit's switch (runner/pools.ts moveLogin with what ran out):
+      // the provider's banner, taken back as a usage.banner, then the pool's
+      // one amber Out-of note.
+      if (p.ranOut) {
+        persist(threadId, { type: 'user.message', text: 'Write the intro', images: [] });
+        persist(threadId, { type: 'usage.banner', itemId: 'banner-1', text: '⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 77h19m34s.' });
+        persist(threadId, {
+          type: 'system.note',
+          text: "Out of Claude: now on Gemini Neon.\nYour Google login ran out of its Claude allowance (Google keeps it separate from Gemini's). The pool carried on with Gemini Neon on the same login.\nModel: Claude Opus 5.5 → Gemini Neon.\nClaude back: Thu 24 Dec, 2:36 pm.",
+          login: true,
+        });
+      }
       broadcastSummary(threadId);
       return { thread: summary };
     }

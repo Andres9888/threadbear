@@ -2303,6 +2303,12 @@ pub enum EventPayload {
         item_id: String,
         text: String,
     },
+    /// The agent's harness saying its login ran out, in place of the
+    /// message it streamed as (Antigravity's "⚠ Third-party quota
+    /// reached…"): never shown, as the pool's "Out of …" note says it.
+    UsageBanner {
+        item_id: String,
+    },
     ToolCall(ToolCall),
     ToolResult(ToolResult),
     EditDiff(EditDiff),
@@ -2521,6 +2527,9 @@ fn decode_payload(type_: &str, c: &Object) -> Result<EventPayload, ()> {
                 text: f.text,
             }
         }
+        "usage.banner" => EventPayload::UsageBanner {
+            item_id: TextFields::decode(c).item_id,
+        },
         "tool.call" => EventPayload::ToolCall(ToolCall::decode(c)),
         "tool.result" => EventPayload::ToolResult(ToolResult::decode(c)),
         "edit.diff" => EventPayload::EditDiff(EditDiff::decode(c)),

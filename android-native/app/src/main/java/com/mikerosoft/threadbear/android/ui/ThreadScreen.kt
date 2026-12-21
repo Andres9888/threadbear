@@ -50,6 +50,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -204,7 +205,11 @@ fun ThreadScreen(threadId: String, back: () -> Unit, open: (String) -> Unit) {
                     Text("It may have been deleted on the Mac.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            is Loaded.Here -> Transcript(vm, l.detail.thread, l.detail.messages, inner, back, gate, openReview) { if (box.isEmpty) box.text.setTextAndPlaceCursorAtEnd(it) }
+            is Loaded.Here -> Transcript(
+                vm, l.detail.thread, l.detail.messages, inner, back, gate, openReview,
+                // An Out of note's Move to… opens the composer's own picker, when its chip would.
+                pickModel = if (pickerContext != null && canChangeModel) ({ keyboard?.hide(); pickerOpen = true }) else null,
+            ) { if (box.isEmpty) box.text.setTextAndPlaceCursorAtEnd(it) }
         }
     }
     }
@@ -405,6 +410,7 @@ private fun Transcript(
     leave: () -> Unit,
     gate: LinkGate,
     openReview: (String) -> Unit,
+    pickModel: (() -> Unit)?,
     giveBack: (String) -> Unit,
 ) {
     val model = LocalModel.current
@@ -508,14 +514,21 @@ private fun Transcript(
 
     // A note's Wake now or Should've shown me goes from the thread as shown
     // here, so a tap takes its button away at once (and back if refused).
+    // Move to… opens the composer's model picker, whose pick moves the
+    // thread as the chip's does.
     val changing by model.commands.entries.collectAsStateWithLifecycle()
     val asShown = model.shown(thread, changing)
     val lastSleep = remember(messages) { NoteButton.lastSleepNote(messages) }
     val api = model.apiVersion
-    val noteActions = remember(asShown, lastSleep, api) {
+    val canPickModel = pickModel != null
+    val latestPickModel by rememberUpdatedState(pickModel)
+    val noteActions = remember(asShown, lastSleep, api, canPickModel) {
         NoteActions(
-            buttons = { m, view -> NoteButton.of(view, m.seq, asShown, lastSleep, api, java.time.Instant.now()) },
-            press = { model.change(asShown.threadId, it.change) },
+            buttons = { m, view -> NoteButton.of(view, m.seq, asShown, lastSleep, api, java.time.Instant.now(), canPickModel) },
+            press = { button ->
+                val change = button.change
+                if (change != null) model.change(asShown.threadId, change) else latestPickModel?.invoke()
+            },
         )
     }
 

@@ -354,7 +354,8 @@ public final class FakeBackend: Backend, @unchecked Sendable {
     /// `-ThreadbearNotes`: a thread with each kind of pill on a line
     /// (NoteRow): a hibernate note and a warning with the runner's card, a
     /// login move read from its sentence, a schedule's check, a wake after
-    /// two sub-agents finished and an archive ("notes").
+    /// two sub-agents finished, a usage limit's switch with Move to… and an
+    /// archive ("notes").
     private static func notesThread(now: Date) -> (thread: PhoneThread, messages: [PhoneMessage]) {
         let ago = { (minutes: Double) in now.addingTimeInterval(-minutes * 60) }
         let thread = PhoneThread(threadId: "notes", title: "Watch the release build", cwd: "~/code/garden-planner",
@@ -372,6 +373,12 @@ public final class FakeBackend: Backend, @unchecked Sendable {
             NoteFact(label: "Judged by", value: "Opus"),
             NoteFact(label: "Why", value: "Only a status update on a background check"),
         ])
+        // The runner's card for a usage limit's switch (shared/cases/note-cards.json).
+        let outOf = NoteCard(kind: "model", warning: true, headline: "Out of Claude", detail: "now on Gemini Neon", facts: [
+            NoteFact(label: "From", value: "Claude Opus 5.5"),
+            NoteFact(label: "To", value: "Gemini Neon"),
+            NoteFact(label: "Claude back", value: "Thu 24 Dec, 2:36 pm"),
+        ], full: "Your Google login ran out of its Claude allowance (Google keeps it separate from Gemini's). The pool carried on with Gemini Neon on the same login.")
         let messages = [
             PhoneMessage(seq: 1, role: .user, text: "Watch the release build and tell me when 1.2 is out.", turn: "n1", at: ago(70)),
             PhoneMessage(seq: 2, role: .note, text: "Didn't run the worktree's setup (npm ci): its patch or a script it runs changed since it was checked.", noteCard: setup, at: ago(69)),
@@ -382,7 +389,8 @@ public final class FakeBackend: Backend, @unchecked Sendable {
             PhoneMessage(seq: 7, role: .note, text: "Moved to alex@home.example: alex@work.example hit its 5-hour limit, back at 6:10 pm.", at: ago(37)),
             PhoneMessage(seq: 8, role: .assistant, text: "Release 1.2 is out, and the store listing and notes match it.", turn: "n3",
                          wokeBy: [WokeTask(kind: "agent", description: "Check the store listing"), WokeTask(kind: "agent", description: "Read the release notes")], at: ago(33)),
-            PhoneMessage(seq: 9, role: .note, text: "Archived by Quiet inbox: it finished with nothing for you, and Opus judged you didn't need to see it.", noteCard: archived, at: ago(32)),
+            PhoneMessage(seq: 9, role: .note, text: "Out of Claude: now on Gemini Neon.\nYour Google login ran out of its Claude allowance (Google keeps it separate from Gemini's). The pool carried on with Gemini Neon on the same login.\nModel: Claude Opus 5.5 → Gemini Neon.\nClaude back: Thu 24 Dec, 2:36 pm.", noteCard: outOf, at: ago(32.5)),
+            PhoneMessage(seq: 10, role: .note, text: "Archived by Quiet inbox: it finished with nothing for you, and Opus judged you didn't need to see it.", noteCard: archived, at: ago(32)),
         ]
         return (thread, messages)
     }

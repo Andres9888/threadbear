@@ -237,7 +237,8 @@ const SPEND_LIMIT_API_VERSION = 139;
 // (NEXT_NOTES_API_VERSION).
 // API 164: the heartbeat's `taskBadges`, a pill per saved view holding a
 // badge colour (task-badge.ts taskBadges, TASK_BADGES_API_VERSION).
-export const BACKEND_API_VERSION = 164;
+// API 165: a note card's `full` and the kind `model` (NOTE_CARD_FULL_API_VERSION).
+export const BACKEND_API_VERSION = 165;
 // From this one the backend takes the archive's text files (archive:textUploadUrl,
 // the /archive/upload route, archive:addText; archive-upload.ts). Older, nothing uploads.
 const ARCHIVE_TEXT_API_VERSION = 151;
@@ -260,6 +261,11 @@ const AGENT_FINISHED_API_VERSION = 161;
 // and the website draw its pill as the Mac does; before it the validator
 // refuses the field, and they draw a plain pill from the words.
 export const NOTE_CARD_API_VERSION = 149;
+// From this one a note card can carry `full` (the box's words when they
+// aren't the whole note) and the kind `model`; before it the validator
+// refuses `full`, and a kind it doesn't know is kept as "other".
+export const NOTE_CARD_FULL_API_VERSION = 165;
+const beforeFull = ({ full: _, ...card }: NoteCard): NoteCard => (card.kind === 'model' ? { ...card, kind: 'other' } : card);
 export const TASK_WORKSPACE_API_VERSION = 141;
 export const TASK_DELETE_API_VERSION = 146;
 // From this one the runner follows only the tasks that changed
@@ -2467,7 +2473,13 @@ export class ConvexSync {
       // clipped detail is one the scrub can miss.
       if (fn === 'sync:appendMessages' && Array.isArray(clean.messages)) {
         clean.messages = (clean.messages as MessageDoc[]).map((m) => {
-          if (m.noteCard) m = { ...m, noteCard: noteCard(m.text) };
+          if (m.noteCard) {
+            // Its box words, and the kind `model`, only where they went (a
+            // backend of API 165); an older one got `other`.
+            const { full, ...card } = noteCard(m.text);
+            if (m.noteCard.kind === 'other') card.kind = 'other';
+            m = { ...m, noteCard: m.noteCard.full !== undefined && full !== undefined ? { ...card, full } : card };
+          }
           if (!m.answers) return m;
           const { answers, ...rest } = m;
           const kept = answersInText(m.text, answers);
@@ -5657,6 +5669,9 @@ export class ConvexSync {
     if (v === undefined || v < MESSAGE_WAKE_REASON_API_VERSION) messages = messages.map((m) => (m.wakeReason ? (({ wakeReason, ...rest }) => rest)(m) : m));
     // Before API 148 the validator has no `noteCard`; the apps draw a plain pill.
     if (v === undefined || v < NOTE_CARD_API_VERSION) messages = messages.map((m) => (m.noteCard ? (({ noteCard, ...rest }) => rest)(m) : m));
+    // Before API 165 it has no `full` (the apps' box shows the whole note)
+    // and no kind `model`.
+    else if (v < NOTE_CARD_FULL_API_VERSION) messages = messages.map((m) => (m.noteCard ? { ...m, noteCard: beforeFull(m.noteCard) } : m));
     // The buttons' state as it is now, not when the row was made: a press
     // while the row waited would otherwise go up stale.
     if (v !== undefined && v >= BUTTONS_API_VERSION) messages = messages.map((m) => this.withButtons(m));
