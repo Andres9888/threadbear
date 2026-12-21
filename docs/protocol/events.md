@@ -17,7 +17,8 @@ With the multiReview experiment, give every option a short `question`
 (the tab name, up to 60 characters) for several independent decisions.
 Use distinct option IDs across the review. Each question has a pickable
 option and at most one `suggested: true`. The original flat list and limits
-stay in place. Without question names all old behaviour is unchanged.
+stay in place. Without question names all old behaviour is unchanged,
+and one `suggested: true` there is taken as `recommended` (stored as that).
 One `reviews.save` draft holds the whole set. Each question has one pick,
 or its name in `noneFor` (reject the choices) or `later` (leave it open).
 An untouched question blocks submission. A global `none` rejects all.
