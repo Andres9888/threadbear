@@ -393,6 +393,26 @@ test('the Tasks badge rides the heartbeat to phone:runners, only while Tasks is 
   assert.equal(await seen(), undefined);
 });
 
+// docs/protocol/task-workspace.md, "Closing on the done card".
+test('"Agent finished" rides the heartbeat to phone:runners, only while Tasks is on, and goes when the list empties', async () => {
+  const s = await setup();
+  const beat = { runnerId: LAPTOP, name: 'Laptop', version: '1', startedAt: new Date().toISOString(), draining: false, threadCount: 0 };
+  const seen = async () => ((await call(s.ctx, phone.runners, { token: s.token })) as { runnerId: string; agentFinished?: unknown }[]).find((r) => r.runnerId === LAPTOP)?.agentFinished;
+  const finished = [{ taskId: 't_1', threadId: 'th1' }];
+  await call(s.ctx, sync.heartbeat, { key: OWNER, runner: { ...beat, taskWorkspace: true, agentFinished: finished } });
+  assert.deepEqual(await seen(), finished);
+  await call(s.ctx, sync.heartbeat, { key: OWNER, runner: { ...beat, taskWorkspace: true } });
+  assert.equal(await seen(), undefined);
+  await call(s.ctx, sync.heartbeat, { key: OWNER, runner: { ...beat, agentFinished: finished } });
+  assert.equal(await seen(), undefined);
+  // Too many, or an empty id, is cut down, never refused.
+  const many = Array.from({ length: 130 }, (_, i) => ({ taskId: 't_' + i, threadId: 'th1' }));
+  await call(s.ctx, sync.heartbeat, { key: OWNER, runner: { ...beat, taskWorkspace: true, agentFinished: [{ taskId: '', threadId: 'th1' }, ...many] } });
+  const kept = (await seen()) as { taskId: string }[];
+  assert.equal(kept.length, 100);
+  assert.equal(kept[0].taskId, 't_0');
+});
+
 test('Tasks workspace captures with the Mac asleep and records changes exactly once, scoped to its runner', async () => {
   const s = await setup();
   const auth = { token: s.token, runnerId: LAPTOP };

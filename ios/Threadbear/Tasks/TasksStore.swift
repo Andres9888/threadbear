@@ -85,6 +85,15 @@ final class TasksStore {
     var projects: [ProjectName] = [] { didSet { if projects != oldValue { recompute() } } }
     /// From backend API 155 anything can change; before, only ticking off.
     var canEdit = false
+    /// The open tasks an agent says it finished, by task, with the thread
+    /// whose Done card it waits on (the runner's heartbeat, backend API 161).
+    var agentFinished: [String: String] = [:] {
+        didSet { if agentFinished != oldValue { settling.formIntersection(agentFinished.keys) } }
+    }
+    /// From 161 the user can say one isn't finished; before, only a new status settles it.
+    var canSettle = false
+    /// Said isn't finished here, till the runner's list drops it.
+    private(set) var settling: Set<String> = []
 
     // Month
     /// The first of the month shown.
@@ -226,6 +235,11 @@ final class TasksStore {
         guard canEdit || edits.allSatisfy(\.isTick) else { return }
         let entry = PendingEdit(edits: edits)
         pending[task.id, default: []].append(entry)
+        // A new status settles "Agent finished": gone now, not when the
+        // runner's next heartbeat says so (put back if the change is).
+        if agentFinished[task.id] != nil, edits.contains(where: { if case .state(_) = $0 { true } else { false } }) {
+            settling.insert(task.id)
+        }
         if edits.contains(where: { if case let .state(s) = $0 { s == .done || s == .dropped } else { false } }), !shownShow.closed {
             lingering.insert(task.id)
             Task {
@@ -240,6 +254,27 @@ final class TasksStore {
         chains[task.id] = Task {
             await previous?.value
             await send(entry.id, taskId: task.id, runnerId: runnerId, backend: backend, canEdit: canEdit)
+        }
+    }
+
+    /// Whether the row says "Agent finished": an open task the runner lists,
+    /// with no new status on its way from here (any status settles it).
+    func isAgentFinished(_ task: PhoneTask) -> Bool {
+        !task.isClosed && agentFinished[task.id] != nil && !settling.contains(task.id)
+    }
+
+    /// The status it already has, picked again: the user says it isn't
+    /// finished, as on the Mac. The runner drops its note; the mark goes at once.
+    func notFinished(_ task: PhoneTask, backend: (any Backend)?) {
+        guard canSettle, let backend, let threadId = agentFinished[task.id], !settling.contains(task.id) else { return }
+        settling.insert(task.id)
+        Task {
+            do {
+                _ = try await backend.update(threadId: threadId, change: .taskNotFinished(taskId: task.id))
+            } catch {
+                settling.remove(task.id)
+                editNote = error.localizedDescription
+            }
         }
     }
 
@@ -275,6 +310,7 @@ final class TasksStore {
     /// the server has it.
     private func putBack(_ taskId: String, note: String) {
         pending[taskId] = nil
+        settling.remove(taskId)
         lingering.remove(taskId)
         editNote = note
         recompute()

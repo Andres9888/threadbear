@@ -117,6 +117,8 @@ public final class FakeBackend: Backend, @unchecked Sendable {
             let pressing = taskList.filter { TaskFilters.isPressing($0, today: today) }
             let late = pressing.contains { TaskDates.findDueDay($0.due).map { $0 < today } ?? false }
             runnerList[0].taskBadge = pressing.isEmpty ? nil : PhoneTaskBadge(count: pressing.count, tone: late ? "red" : "amber")
+            // One an agent says it finished, for the Tasks page's "Agent finished".
+            runnerList[0].agentFinished = [PhoneAgentFinished(taskId: "t_work9", threadId: "th_presents")]
         }
         if runners {
             runnerList += [PhoneRunner(runnerId: "mini", name: "Mac mini", version: "0.1.0", lastSeenAt: now, placed: true,
@@ -1253,6 +1255,11 @@ public final class FakeBackend: Backend, @unchecked Sendable {
                 let runner = s.runnerList.first { $0.runnerId == thread.runnerId }
                 let ctx = ModelPickerContext.forThread(thread, runner: runner, accounts: Self.sampleAccounts)
                 s.threadsById[threadId] = ctx.applyingOptimistic(change, to: thread)
+            case let .taskNotFinished(taskId):
+                for i in s.runnerList.indices {
+                    s.runnerList[i].agentFinished?.removeAll { $0.taskId == taskId && $0.threadId == threadId }
+                    if s.runnerList[i].agentFinished?.isEmpty == true { s.runnerList[i].agentFinished = nil }
+                }
             case let .taskClosing(taskId, on):
                 guard var strip = s.threadsById[threadId]?.doneTasks, let i = strip.closes.firstIndex(where: { $0.taskId == taskId }) else { return }
                 strip.closes[i].on = on

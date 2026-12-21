@@ -23,6 +23,8 @@ import { ConditionLine, OrderTools, useViewEditing, ViewMore, ViewTitle, type Sa
 import { ViewDialog } from './view-dialog';
 
 type Runner = { token: string; runnerId: string };
+// The open tasks an agent says it finished (phone:runners agentFinished, API 161).
+type Finished = { taskId: string; threadId: string }[];
 type Projects = Map<string, string>;
 type HistoryPage = FunctionReturnType<typeof api.phone.taskActivity>;
 
@@ -53,7 +55,7 @@ export function TaskWorkspace({ token }: { token: string }) {
   );
 }
 
-function RunnerTasks({ token, runner }: { token: string; runner: ReaderRunner }) {
+function RunnerTasks({ token, runner }: { token: string; runner: ReaderRunner & { agentFinished?: Finished } }) {
   const { runnerId } = runner;
   const live = useLiveQuery(api.phone.allTasks, { token, runnerId });
   const projects = useLiveQuery(api.phone.projects, { token });
@@ -77,7 +79,7 @@ function RunnerTasks({ token, runner }: { token: string; runner: ReaderRunner })
   }, [prefs, setPrefs, convex, token, runnerId, reading]);
   if (!live || !projects || prefs === undefined) return <div className="muted pad">Loading…</div>;
   const names = new Map(projects.filter((p) => p.runnerId === runnerId).map((p) => [p.id, p.title]));
-  return <TasksPage token={token} runnerId={runnerId} live={live} names={names} threads={threads} saved={saved} />;
+  return <TasksPage token={token} runnerId={runnerId} live={live} names={names} threads={threads} saved={saved} finished={runner.agentFinished} />;
 }
 
 const NEW_VIEW = 'new-view';
@@ -88,7 +90,7 @@ const makeSeed = () => Date.now() * 31 + (seeds += 1);
 // on sample ones). With the synced saved views, the select offers them in
 // place of No project and the tags, and a picked one gets the Mac's compact
 // top (view-top.tsx) to change it from.
-export function TasksPage({ token, runnerId, live, names, threads, saved: source }: Runner & { live: ProjectTask[]; names: Projects; threads: ThreadRow[]; saved?: SavedViews }) {
+export function TasksPage({ token, runnerId, live, names, threads, saved: source, finished }: Runner & { live: ProjectTask[]; names: Projects; threads: ThreadRow[]; saved?: SavedViews; finished?: Finished }) {
   const [selected, select] = useState<string>();
   const [filter, setFilter] = useState('');
   const [search, setSearch] = useState('');
@@ -264,7 +266,7 @@ export function TasksPage({ token, runnerId, live, names, threads, saved: source
           {saved ? null : <ViewMenus view={view} setView={setView} />}
         </div>
         {shown.length ? (
-          <WorkspaceList token={token} runnerId={runnerId} now={now} all={live} shown={shown} status={status} view={applied} showClosed={() => setView({ ...view, show: { ...view.show, closed: true } })} projects={names} selected={selected} select={select} />
+          <WorkspaceList token={token} runnerId={runnerId} now={now} all={live} shown={shown} status={status} view={applied} showClosed={() => setView({ ...view, show: { ...view.show, closed: true } })} projects={names} selected={selected} select={select} finished={new Set(finished?.map((f) => f.taskId))} />
         ) : <p className="muted">{live.length ? 'No matching tasks.' : 'Add a task to come back to later.'}</p>}
       </section>
       {task ? <TaskHistory key={task.id} token={token} runnerId={runnerId} task={task} projects={names} close={() => select(undefined)} /> : null}
@@ -337,12 +339,13 @@ type ListProps = Runner & {
   projects: Projects;
   selected?: string;
   select: (id: string) => void;
+  finished: ReadonlySet<string>;
 };
 
 // The one list: newest added first with no headings, until the menus say
 // otherwise. A row with subtasks folds them, with a count, and opens them in
 // place; agent subtasks nobody has touched for two weeks sink into one dim line.
-function WorkspaceList({ token, runnerId, now, all, shown, status, view, showClosed, projects, selected, select }: ListProps) {
+function WorkspaceList({ token, runnerId, now, all, shown, status, view, showClosed, projects, selected, select, finished }: ListProps) {
   const { ticks, sending, problem, setProblem, tick } = useTicks(token, runnerId);
   const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(new Set());
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
@@ -400,6 +403,7 @@ function WorkspaceList({ token, runnerId, now, all, shown, status, view, showClo
           </span>
           {line.subtasks ? <span className="task-chip" title={`${line.subtasks[0]} of ${line.subtasks[1]} subtasks done`}><Icon.TurnDownRight />{line.subtasks[0]} of {line.subtasks[1]}</span> : null}
           {t.threadIds.length ? <span className="task-chip" title={`${t.threadIds.length} linked ${t.threadIds.length === 1 ? 'thread' : 'threads'}`}><Icon.Bubbles />{t.threadIds.length}</span> : null}
+          {finished.has(t.id) && !isClosed(t.state) ? <span className="task-agent-finished" title="An agent says this is finished. Tick it to mark it done">Agent finished</span> : null}
           <span className="task-when">{when(t, view.sort, now)}</span>
         </button>
       </li>

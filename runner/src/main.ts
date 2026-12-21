@@ -717,6 +717,11 @@ async function main(): Promise<void> {
       if (!taskStore.workspace()) throw new Error('Tasks is off on this Mac.');
       taskStore.setClosing(taskId, on, threadId);
     },
+    settle: (threadId: string, taskId: string) => {
+      if (!taskStore.workspace()) throw new Error('Tasks is off on this Mac.');
+      taskStore.settleClosing(taskId, threadId);
+    },
+    agentFinished: () => taskStore.agentFinished(),
   };
   // What the task tools drive: the new runner's tasks once this one hands over.
   // Words said aloud count only from a schedule runner.json lists now, on a

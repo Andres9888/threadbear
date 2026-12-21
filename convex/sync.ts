@@ -10,7 +10,7 @@ import { internalMutation, internalQuery, mutation, query, type MutationCtx, typ
 import type { Doc, Id } from './_generated/dataModel';
 import { readGrant, type CloudGrant } from './cloudControl';
 import { internal } from './_generated/api';
-import { messageButton, NOTE_CARD_KINDS, noteCardSent, type NoteCardKind, projectTask, taskActivityItem, taskActivityPage, resetHint, runnerDefaults, screenKept, taskBadgeValidator, threadFields, updateFailedValidator, usagePool, usageResets, userPrefsPatch, userPrefsSnapshot, views } from './schema';
+import { messageButton, NOTE_CARD_KINDS, noteCardSent, type NoteCardKind, projectTask, taskActivityItem, taskActivityPage, resetHint, runnerDefaults, screenKept, taskBadgeValidator, agentFinishedValidator, AGENT_FINISHED_MAX, threadFields, updateFailedValidator, usagePool, usageResets, userPrefsPatch, userPrefsSnapshot, views } from './schema';
 import { API_VERSION } from './version';
 import { badProjectTask, MAX_TASK_BYTES_PER_RUNNER, MAX_TASKS_PER_CALL, MAX_TASKS_PER_RUNNER, TASK_DOC_MAX, taskBytes } from '../runner/src/project-task-limits';
 import { endpointProblem } from './webPushEndpoint';
@@ -1951,6 +1951,8 @@ export const heartbeat = mutation({
       taskBadge: v.optional(taskBadgeValidator),
       // API 159: it answers the website's parseView commands.
       parseView: v.optional(v.boolean()),
+      // API 161: the tasks an agent says it finished (runner/src/project-tasks-store.ts agentFinished).
+      agentFinished: v.optional(agentFinishedValidator),
     }),
     // A box stopped by its save (runner/src/box-save.ts SaveHold): this
     // heartbeat makes no work, so it doesn't mark the box as holding any.
@@ -2031,7 +2033,7 @@ export const heartbeat = mutation({
     const { machineId, ...sent } = runner;
     runner = sent;
     if (caller.box) {
-      const { rpcUrl: _rpcUrl, taskWorkspace: _workspace, taskBadge: _badge, parseView: _parse, ...rest } = runner;
+      const { rpcUrl: _rpcUrl, taskWorkspace: _workspace, taskBadge: _badge, parseView: _parse, agentFinished: _finished, ...rest } = runner;
       runner = rest;
     }
     // The Tasks badge (API 148) only with Tasks on and a sane count: one
@@ -2044,6 +2046,13 @@ export const heartbeat = mutation({
     if (runner.parseView && !runner.taskWorkspace) {
       const { parseView: _dropped, ...rest } = runner;
       runner = rest;
+    }
+    // The same for "Agent finished" (API 161): kept only with Tasks on, and
+    // cut to the first AGENT_FINISHED_MAX with sane ids, never refused.
+    if (runner.agentFinished) {
+      const { agentFinished, ...rest } = runner;
+      const kept = runner.taskWorkspace ? agentFinished.filter((f) => f.taskId.length > 0 && f.taskId.length <= 64 && f.threadId.length > 0 && f.threadId.length <= 64).slice(0, AGENT_FINISHED_MAX) : [];
+      runner = kept.length ? { ...rest, agentFinished: kept } : rest;
     }
     if (boxRow) {
       const heard = await heardFrom(ctx, boxRow, machineId);

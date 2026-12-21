@@ -224,9 +224,24 @@ for the desktop, whose Tasks rows and project tables' Status column say
 shelved or not, until the user closes the task or sets a state. Setting the state it already
 has counts, and the desktop sends that for such a task: it is how they say
 it isn't finished. Deleting the thread drops its notes, shelved ones too.
-An archive by an agent, a schedule or Quiet inbox leaves the notes. The
-phone's and the website's Tasks pages don't show the mark: the note never
-reaches Convex. A tick that reaches the runner after the archive
+An archive by an agent, a schedule or Quiet inbox leaves the notes.
+
+The note itself never reaches Convex's task rows. For the phone's and the
+website's Tasks, from backend API 161 the runner's heartbeat carries
+`agentFinished: [{ taskId, threadId }]` (project-tasks-store.ts
+agentFinished): every open task with an unticked note, shelved or not, at
+most 100, newest change first. Convex keeps it on the runners row only with
+Tasks on and drops bad entries, never the heartbeat; phone:runners returns
+it, and a change brings the heartbeat forward as the Tasks badge's does.
+Both pages show "Agent finished" in Done's green on those rows: the website
+at the row's right-hand end, the phone in place of the row's status word.
+Ticking the task off closes it, and any new status settles it, through the
+task row as always. On the phone, picking the status it already has (or "It
+isn't finished" in the row's More) sends phone:update `taskClosing: {
+taskId, on: false, settle: true }` on the thread named, and the runner
+drops the note (settleClosing) as the desktop's same-state tasks.update
+does. The website's page has no status menu, so there it's only the tick.
+A tick that reaches the runner after the archive
 took its row (they ticked, then archived at once) still closes the task;
 the desktop sends one tick per task at a time.
 

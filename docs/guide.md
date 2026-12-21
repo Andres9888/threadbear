@@ -1845,7 +1845,10 @@ says it's finished" beside it. Tick it and the task closes there and then;
 untick it to open it again. Archiving the thread closes nothing, so a task
 you didn't tick stays open, and on the Mac its row in Tasks (and the Status
 column of its project's task table) says **Agent finished** until you mark
-it done or pick a status (pick the one it has to say it isn't finished). Ask the agent to close a task ("tick those
+it done or pick a status (pick the one it has to say it isn't finished).
+The iPhone's and the website's Tasks pages say **Agent finished** on it too;
+on the iPhone, picking its status again (or **It isn't finished** in the
+row's More) clears it. Ask the agent to close a task ("tick those
 off") and it closes it straight away. An agent can't drop one of your tasks
 either, unless you ask it to. The iPhone
 app and the website show the same **Tasks** strip on a Done card and their

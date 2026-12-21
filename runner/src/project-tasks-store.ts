@@ -481,6 +481,30 @@ export class ProjectTaskStore {
       : this.update(id, { state: c.was ?? 'todo', by: 'you' }, { threadId: c.threadId, on: false });
   }
 
+  // The user says a task an agent finished isn't (the phone's or the
+  // website's Tasks, setting the status it has, as the desktop sends
+  // tasks.update): the note goes and nothing else changes.
+  settleClosing(id: string, threadId: string): ProjectTask {
+    const t = this.items.get(id);
+    const c = t && this.closingNote(t);
+    if (!t || !c || c.on || c.threadId !== threadId) throw bad("An agent isn't waiting on that task.");
+    return this.update(id, { state: t.state, by: 'you' });
+  }
+
+  // The open tasks an agent says it finished, on a done card or shelved,
+  // newest first, for the phone's and the website's Tasks (heartbeat
+  // agentFinished, backend API 161). Empty with Tasks off.
+  agentFinished(max = 100): { taskId: string; threadId: string }[] {
+    if (!this.workspace()) return [];
+    const out: { task: ProjectTask; threadId: string }[] = [];
+    for (const [id, c] of this.closing) {
+      const t = this.items.get(id);
+      if (!c.on && t && !isClosed(t)) out.push({ task: t, threadId: c.threadId });
+    }
+    out.sort((a, b) => b.task.updatedAt.localeCompare(a.task.updatedAt) || b.task.number - a.task.number);
+    return out.slice(0, max).map(({ task, threadId }) => ({ taskId: task.id, threadId }));
+  }
+
   // The user archived a thread: its done card's rows go with it. Nothing
   // closes: a task they didn't tick stays open, shelved, so the Tasks page
   // goes on saying an agent finished it. Whoever else archives it leaves

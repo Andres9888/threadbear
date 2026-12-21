@@ -133,7 +133,7 @@ createRoot(document.getElementById('root')!).render(
           <ActivityTimeline items={activity} />
         </aside>
       ) : <main className="workspace">
-        <TasksPage token="fixture" runnerId="mac" live={tasks} names={new Map([['p_app', 'Uploader'], ['p_site', 'Website']])} threads={[]} saved={params.get('views') === '1' ? saved : undefined} />
+        <TasksPage token="fixture" runnerId="mac" live={tasks} names={new Map([['p_app', 'Uploader'], ['p_site', 'Website']])} threads={[]} saved={params.get('views') === '1' ? saved : undefined} finished={[{ taskId: 't5', threadId: 'th2' }]} />
       </main>}
     </ConvexProvider>
   </StrictMode>,

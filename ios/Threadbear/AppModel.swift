@@ -1471,6 +1471,7 @@ final class AppModel {
         case let .rename(title): return rename(threadId, to: title)
         case let .settings(settings): return updateSettings(threadId: threadId, change: settings)
         case let .taskClosing(taskId, on): return tickDoneTask(threadId, DoneTaskTick(.close(taskId: taskId), on: on))
+        case .taskNotFinished: (key, value, verb) = (.doneTask(threadId), nil, "change that task on")
         }
         // Brought back: an archive of it from here that's done but not yet let go mustn't hide it.
         if key == .unarchive(threadId) {

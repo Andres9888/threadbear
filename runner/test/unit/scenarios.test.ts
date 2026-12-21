@@ -658,7 +658,10 @@ test('the phone and website see the Tasks strip, and their ticks untick and clos
       threads: () => store.doneTaskThreads(),
       on: () => tasksOn,
       setClosing: (id: string, taskId: string, on: boolean) => store.setClosing(taskId, on, id),
+      settle: (id: string, taskId: string) => store.settleClosing(taskId, id),
+      agentFinished: () => store.agentFinished(),
     },
+    taskWorkspace: () => tasksOn,
   }));
   publish = (n) => h.runner.publish(n as never);
   (h.runner as unknown as { forgetTaskRowsWith: (id: string) => void }).forgetTaskRowsWith = (id) => store.forgetClosingWith(id);
@@ -707,5 +710,22 @@ test('the phone and website see the Tasks strip, and their ticks untick and clos
   assert.equal(store.doneTasks(id), undefined);
   const notes = (h.runner.events(id, {}).events as { type: string; text?: string }[]).filter((e) => e.type === 'system.note').map((e) => e.text);
   assert.ok(!notes.some((n) => n?.startsWith('Closed with this thread')));
+  // The phone's Tasks hears of it from the heartbeat (backend API 161), and
+  // the phone saying it isn't finished drops the note, changing nothing else.
+  const listed = async () => {
+    (sync as unknown as { heartbeat(): void }).heartbeat();
+    for (let i = 0; i < 50; i++) {
+      const runners = (await backendCall(b.ctx, mods.phone.runners!, { token: 'phone-token' })) as { runnerId: string; agentFinished?: unknown }[];
+      const seen = runners.find((r) => r.runnerId === 'mini0000001')?.agentFinished;
+      if (JSON.stringify(seen) === JSON.stringify(store.agentFinished().length ? store.agentFinished() : undefined)) return seen;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.fail('the heartbeat never brought the list');
+  };
+  assert.deepEqual(await listed(), [{ taskId: mine.id, threadId: id }]);
+  await tick({ taskClosing: { taskId: mine.id, on: false, settle: true } });
+  assert.equal(store.get(mine.id)!.state, 'todo');
+  assert.deepEqual(store.agentFinished(), []);
+  assert.equal(await listed(), undefined);
   await sync.stop();
 });

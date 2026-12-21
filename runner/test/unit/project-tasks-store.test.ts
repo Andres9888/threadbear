@@ -1584,9 +1584,16 @@ test("an agent's done on the user's task waits on the thread's done card for the
   assert.deepEqual(closing(asked.id, make({ workspace: true, home }).store), { threadId: 'th1', on: false, shelved: true });
   again.forgetClosingWith('th1');
   assert.deepEqual(closing(asked.id, again), { threadId: 'th1', on: false, shelved: true });
-  // The status they pick, even the one it has, says it isn't finished.
-  again.update(asked.id, { state: 'todo', by: 'you' });
+  // The phone and the website hear of it from the heartbeat, shelved or
+  // not; a ticked one is closed and isn't listed.
+  assert.deepEqual(again.agentFinished(), [{ taskId: asked.id, threadId: 'th1' }]);
+  // The status they pick, even the one it has, says it isn't finished:
+  // from the phone or the website, with the thread it waits on named.
+  assert.throws(() => again.settleClosing(asked.id, 'th9'), /isn't waiting on that task/);
+  assert.throws(() => again.settleClosing(mine.id, 'th1'), /isn't waiting on that task/);
+  assert.equal(again.settleClosing(asked.id, 'th1').state, 'todo');
   assert.equal(closing(asked.id, again), undefined);
+  assert.deepEqual(again.agentFinished(), []);
   // A tick that reaches the runner after the archive took the row (they
   // ticked, then archived at once) still closes the task; an untick has
   // nothing to open again.

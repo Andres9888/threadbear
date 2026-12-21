@@ -1021,6 +1021,17 @@ extension Array: LossyListDecodable where Element: Decodable {
 }
 
 /// The Tasks button's count: `tone` is "red" when any is overdue, else "amber".
+/// A task of the user's an agent says it finished, and the thread whose Done
+/// card it waits on (backend API 161, phone:runners `agentFinished`).
+public struct PhoneAgentFinished: Codable, Sendable, Hashable {
+    public var taskId: String
+    public var threadId: String
+    public init(taskId: String, threadId: String) {
+        self.taskId = taskId
+        self.threadId = threadId
+    }
+}
+
 public struct PhoneTaskBadge: Codable, Sendable, Hashable {
     public var count: Int
     public var tone: String
@@ -1052,6 +1063,9 @@ public struct PhoneRunner: Codable, Sendable, Hashable, Identifiable {
     /// Open tasks overdue, due today or urgent (backend API 148,
     /// runner/src/task-badge.ts), for the Tasks button. Nil when none is.
     public var taskBadge: PhoneTaskBadge?
+    /// The open tasks an agent says it finished (backend API 161), for the
+    /// Tasks page's "Agent finished". Nil when none is.
+    public var agentFinished: [PhoneAgentFinished]?
 
     public init(runnerId: String, name: String, version: String? = nil, lastSeenAt: Date, draining: Bool? = nil, placed: Bool? = nil, main: Bool? = nil, usagePools: [PhoneUsagePool]? = nil, defaults: PhoneRunnerDefaults? = nil) {
         self.runnerId = runnerId
@@ -1235,6 +1249,10 @@ public enum BackendCompatibility {
     /// Should've shown me button in an archive note's box. Older backends
     /// refuse the extra field, so the phone doesn't offer the button.
     public static let shouldHaveShownAPIVersion = 156
+    /// From 161 a runner lists the tasks an agent says it finished, and
+    /// phone:update's taskClosing takes `settle` (the user says it isn't).
+    /// Older backends refuse settle, so the phone doesn't send it.
+    public static let agentFinishedAPIVersion = 161
 
     /// The line to show, or nil when the backend is fine.
     public static func problem(_ identity: PhoneIdentity) -> String? {
@@ -1639,6 +1657,9 @@ public enum ThreadChange: Sendable, Hashable {
     /// The done card's Tasks strip (backend API 145): tick or untick a task
     /// that closes with the thread.
     case taskClosing(taskId: String, on: Bool)
+    /// The user says a task an agent finished isn't (backend API 161): the
+    /// runner drops its note, and nothing else changes.
+    case taskNotFinished(taskId: String)
 
     var json: JSONValue {
         switch self {
@@ -1654,6 +1675,7 @@ public enum ThreadChange: Sendable, Hashable {
         case let .star(on): ["star": .bool(on)]
         case let .settings(change): change.json
         case let .taskClosing(taskId, on): ["taskClosing": ["taskId": .string(taskId), "on": .bool(on)]]
+        case let .taskNotFinished(taskId): ["taskClosing": ["taskId": .string(taskId), "on": false, "settle": true]]
         }
     }
 }

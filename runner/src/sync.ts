@@ -230,7 +230,7 @@ const SPEND_LIMIT_API_VERSION = 139;
 // API 159: the website's `parseView` command, and the heartbeat's `parseView`
 // saying this runner answers it (PARSE_VIEW_API_VERSION).
 // API 160: sync:projectTasksSince, only the tasks that changed (TASK_SINCE_API_VERSION).
-export const BACKEND_API_VERSION = 160;
+export const BACKEND_API_VERSION = 161;
 // From this one the backend takes the archive's text files (archive:textUploadUrl,
 // the /archive/upload route, archive:addText; archive-upload.ts). Older, nothing uploads.
 const ARCHIVE_TEXT_API_VERSION = 151;
@@ -245,6 +245,8 @@ const ARCHIVE_LIMITS_API_VERSION = 152;
 // tb status says why; nothing else changes.
 const ARCHIVE_NUMS_API_VERSION = 154;
 const TASK_BADGE_API_VERSION = 148;
+// The heartbeat's agentFinished (docs/protocol/task-workspace.md, "Closing on the done card").
+const AGENT_FINISHED_API_VERSION = 161;
 // From this one a note row (role "note") carries `noteCard`, so the phones
 // and the website draw its pill as the Mac does; before it the validator
 // refuses the field, and they draw a plain pill from the words.
@@ -1091,6 +1093,10 @@ export type SyncDeps = {
     // Tasks switched on: a change sends every open done card again.
     on?(): boolean;
     setClosing(threadId: string, taskId: string, on: boolean): void;
+    // The user says it isn't finished (backend API 161, settle).
+    settle?(threadId: string, taskId: string): void;
+    // The open tasks an agent says it finished (heartbeat agentFinished).
+    agentFinished?(): { taskId: string; threadId: string }[];
   };
   // Called when a sync flush fails because of a transport/network error, so
   // the runner knows connectivity was disrupted.
@@ -5898,9 +5904,9 @@ export class ConvexSync {
     this.presenceTimer = this.deps.clock.setTimeout(() => void this.checkPresence(), PRESENCE_MS);
   }
 
-  // The Tasks badge last sent, and a heartbeat brought forward when a task
-  // change moves it, so the phone's count follows in seconds, not a minute
-  // (docs/protocol/task-workspace.md, "The Tasks badge").
+  // The Tasks badge and "Agent finished" list last sent, and a heartbeat
+  // brought forward when a task change moves either, so the phone follows in
+  // seconds, not a minute (docs/protocol/task-workspace.md, "The Tasks badge").
   private sentBadge = '';
   private badgeTimer?: TimerHandle;
 
@@ -5908,7 +5914,7 @@ export class ConvexSync {
     if (!this.running || this.badgeTimer || (this.backendApiVersion ?? 0) < TASK_BADGE_API_VERSION) return;
     this.badgeTimer = this.deps.clock.setTimeout(() => {
       this.badgeTimer = undefined;
-      if (!this.running || JSON.stringify(this.badgeNow() ?? null) === this.sentBadge) return;
+      if (!this.running || this.taskNewsNow() === this.sentBadge) return;
       this.heartbeatTimer?.cancel();
       this.heartbeat();
     }, 2000);
@@ -5916,6 +5922,15 @@ export class ConvexSync {
 
   private badgeNow(): { count: number; tone: 'amber' | 'red' } | undefined {
     return (this.backendApiVersion ?? 0) >= TASK_BADGE_API_VERSION && this.deps.taskWorkspace?.() ? this.deps.taskBadge?.() : undefined;
+  }
+
+  private agentFinishedNow(): { taskId: string; threadId: string }[] {
+    return (this.backendApiVersion ?? 0) >= AGENT_FINISHED_API_VERSION && this.deps.taskWorkspace?.() ? (this.deps.doneTasks?.agentFinished?.() ?? []) : [];
+  }
+
+  // What the heartbeat says about tasks, to tell when it has moved.
+  private taskNewsNow(badge = this.badgeNow(), finished = this.agentFinishedNow()): string {
+    return JSON.stringify([badge ?? null, finished]);
   }
 
   private heartbeat(): void {
@@ -5969,8 +5984,9 @@ export class ConvexSync {
       ...((this.backendApiVersion ?? 0) >= PARSE_VIEW_API_VERSION && this.deps.taskWorkspace?.() && this.deps.commands?.parseView ? { parseView: true } : {}),
       ...(() => {
         const badge = this.badgeNow();
-        this.sentBadge = JSON.stringify(badge ?? null);
-        return badge ? { taskBadge: badge } : {};
+        const finished = this.agentFinishedNow();
+        this.sentBadge = this.taskNewsNow(badge, finished);
+        return { ...(badge ? { taskBadge: badge } : {}), ...(finished.length ? { agentFinished: finished } : {}) };
       })(),
       ...followProblem,
       ...updateFailed,
@@ -6871,10 +6887,14 @@ export class ConvexSync {
           // offers are gone (18 Dec 2026), a follow-up is saved as a task on the Mac.
           throw new Error('Adding a task from the Done card is on the Mac now: Save as task on the follow-up.');
         } else if (a.taskClosing && typeof a.taskClosing === 'object') {
-          const c = a.taskClosing as { taskId?: unknown; on?: unknown };
+          const c = a.taskClosing as { taskId?: unknown; on?: unknown; settle?: unknown };
           if (typeof c.taskId !== 'string' || typeof c.on !== 'boolean') throw new Error('taskClosing is { taskId, on }.');
           if (!this.deps.doneTasks) throw new Error('Tasks is off on this Mac.');
-          this.deps.doneTasks.setClosing(id, c.taskId, c.on);
+          // The phone's or the website's "it isn't finished" (API 161).
+          if (c.settle === true && !c.on) {
+            if (!this.deps.doneTasks.settle) throw new Error('Update Threadbear on this Mac to do that.');
+            this.deps.doneTasks.settle(id, c.taskId);
+          } else this.deps.doneTasks.setClosing(id, c.taskId, c.on);
           return { threadId: id };
         }
         // An agent's (update_thread on the main Mac) says so, and which thread.

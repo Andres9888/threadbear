@@ -132,6 +132,11 @@ export const projectTaskFields = {
 export const projectTask = v.object(projectTaskFields);
 
 export const taskBadgeValidator = v.object({ count: v.number(), tone: v.union(v.literal('amber'), v.literal('red')) });
+// API 161: the open tasks of the user's an agent says it finished, each with
+// the thread whose Done card it's waiting on (docs/protocol/task-workspace.md,
+// "Closing on the done card").
+export const AGENT_FINISHED_MAX = 100;
+export const agentFinishedValidator = v.array(v.object({ taskId: v.string(), threadId: v.string() }));
 // API 158: the Mac's saved task views, the whole list. Each view is open
 // (`v.any()`): a view keeps keys, clauses and "or" groups a newer app wrote, so
 // saveUserPrefs checks only its shape and size (runner/src/task-view-limits.ts).
@@ -534,6 +539,9 @@ export const appSchema = defineSchema({
     // when any is overdue (runner/src/task-badge.ts), for the Tasks button on
     // the phone and the website. Absent when none is.
     taskBadge: v.optional(taskBadgeValidator),
+    // API 161: the tasks the phone's and website's Tasks say "Agent finished"
+    // on, at most AGENT_FINISHED_MAX. Absent when none is or Tasks is off.
+    agentFinished: v.optional(agentFinishedValidator),
     // Its active schedules have been copied to scheduleWakes (API 45), once.
     wakesSeeded: v.optional(v.boolean()),
     // How a Mac app reaches this runner to open one of its threads (API 12):
