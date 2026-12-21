@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { AcpAdapter, AcpSession, ACP_LOCAL_TOOL_STALL_MS, ACP_NETWORK_TEXT, ACP_STOP_GRACE_MS, ACP_TURN_SILENCE_MS, ANTIGRAVITY_QUOTA_GRACE_MS, ANTIGRAVITY_QUOTA_TOOL_GRACE_MS, configShadowsServer, EDIT_RULE, runUsageCli, EXECUTOR_DIAGNOSTIC_GRACE_MS, LIMITS_POLL_MS, modelChoices } from '../../src/adapters/acp/adapter.ts';
 import type { OpencodeSubagentProbe } from '../../src/adapters/acp/opencode-subagents.ts';
-import type { AcpTimings } from '../../src/adapters/acp/connection.ts';
+import { harnessLimitBanner, outOfUsage, usageLimitReply, type AcpTimings } from '../../src/adapters/acp/connection.ts';
 import { ACP_AGENTS, acpAccounts, antigravityInput, cursorMcpToolName, firstSignedIn, folderPlugins, isAntigravityCli, isCursorBinary, isGoogleSigned, newConfigScan, opencodeEnv } from '../../src/adapters/acp/agents.ts';
 import { antigravityMcpCall } from '../../src/adapters/acp/agy-mcp-call.ts';
 import { isAgyAuthError } from '../../src/adapters/acp/agy-usage.ts';
@@ -2492,10 +2492,18 @@ test('Antigravity: its Third-party quota banner after tool work fails the turn w
   assert.equal(r4.log().filter((l) => 'prompt' in l).length, 1, 'no end_turn nudge');
   assert.ok(!r4.outputs.some((o) => o.kind === 'endTurnNudge'));
 
-  // Another ACP agent's reply in the same words after tool work is its answer.
-  const r5 = rig({ mode: 'full' });
-  await turn(r5, r5.start(), 'third_party_quota_after_tool');
-  assert.equal(results(r5.outputs)[0]?.outcome, 'completed');
+  // Three of them still read as one, though together they're past the
+  // length a refusal can be.
+  const banner = (s: number) => `⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 77h19m${s}s.`;
+  assert.match(harnessLimitBanner([banner(40), banner(37), banner(34)].join('\n')) ?? '', /Resets in 77h19m34s\.$/);
+  // Only Antigravity's turns take its words (another ACP agent's reply in
+  // them is its answer), and after tool work only its own warning about
+  // that quota.
+  assert.equal(usageLimitReply(banner(34)), undefined);
+  assert.ok(usageLimitReply(banner(34), { thirdParty: true }));
+  assert.equal(harnessLimitBanner('⚠ Your quota has been reached.'), undefined);
+  assert.equal(harnessLimitBanner('Third-party quota reached. Resets in 77h19m34s.'), undefined);
+  assert.equal(outOfUsage({ message: '429 Too Many Requests: Third-party quota reached. Resets in 77h19m34s.' }), true);
 
   // The model saying it in its own words after tool work is its answer.
   const r3 = agy({ mode: 'full' });

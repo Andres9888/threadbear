@@ -1891,6 +1891,21 @@ test('Antigravity\'s Third-party quota banner puts its Claude and GPT quota out 
   });
   assert.equal(h.runner.groupDry.get('antigravity-main')?.get('claude_gpt')?.until, resetAt);
   assert.equal(h.runner.create({ text: 'A third Opus job', poolId: 'main', model: 'claude-opus-5-5' }).thread.accountId, 'antigravity-2');
+  // Nor does the 5-hour running out and coming back again.
+  const claudeReading = (fiveHour: number) => ({
+    windows: [
+      { kind: 'five_hour' as const, title: '5-hour', remainingPercent: 93, resetsAt: new Date(START + 2 * 60 * MIN).toISOString() },
+      { kind: 'weekly' as const, title: 'Weekly', remainingPercent: 93, resetsAt: new Date(START + 6 * DAY).toISOString() },
+      { kind: 'weekly_model' as const, title: 'Weekly Claude and GPT', remainingPercent: 93, resetsAt: new Date(START + 6 * DAY).toISOString() },
+      { kind: 'other' as const, title: '5-hour Claude and GPT', remainingPercent: fiveHour },
+    ],
+    full: true,
+    blocked: false,
+    aside: ['Weekly Claude and GPT', '5-hour Claude and GPT'],
+  });
+  h.runner.recordReading(store, 'antigravity-main', claudeReading(0));
+  h.runner.recordReading(store, 'antigravity-main', claudeReading(100));
+  assert.equal(h.runner.groupDry.get('antigravity-main')?.get('claude_gpt')?.until, resetAt);
 
   // With no other login with Claude room, the pool's model fallback carries
   // on in Gemini on the same login (docs/protocol/settings.md, "Where it

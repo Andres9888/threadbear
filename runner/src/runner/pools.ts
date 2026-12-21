@@ -78,7 +78,7 @@ function claudeModelLimit(account: Account, model: string | undefined, now: numb
 // Gemini there into the same refusal.
 const ANTIGRAVITY_THIRD_PARTY_LIMIT = /\bthird-party (?:quota|usage limit) reached\b/i;
 
-function antigravityGroupLimit(account: Account, model: string | undefined, now: number, message: string): { group: AntigravityModelGroup; window: UsageWindow; room: number } | undefined {
+function antigravityGroupLimit(account: Account, model: string | undefined, now: number, message: string): { group: AntigravityModelGroup; window: UsageWindow; room: number; named?: true } | undefined {
   const thirdParty = antigravityRunsBothGroups(account) && ANTIGRAVITY_THIRD_PARTY_LIMIT.test(message);
   const modelGroup = antigravityModelGroup(account, model);
   if (thirdParty && modelGroup === 'gemini') return undefined;
@@ -94,11 +94,13 @@ function antigravityGroupLimit(account: Account, model: string | undefined, now:
   const fiveHour = /\b5-hour (?:[\w-]+ ){0,3}(?:quota|limit)\b/i.test(message);
   const weekly = !fiveHour && (/\bweekly (?:[\w-]+ ){0,3}(?:quota|limit)\b/i.test(message) || (resetIn !== undefined && resetIn > 5 * 3600_000));
   const named = fiveHour ? windows.find(isFiveHour) : weekly ? windows.find((w) => !isFiveHour(w)) : undefined;
-  const target = named ?? [...windows].sort((a, b) => effective(a) - effective(b) || Number(isFiveHour(b)) - Number(isFiveHour(a)))[0] ?? {
-    kind: group === 'gemini' ? (weekly ? 'weekly' as const : 'five_hour' as const) : (weekly ? 'weekly_model' as const : 'other' as const),
+  // The window as the reading would name it, when the reading hasn't it.
+  const made: UsageWindow = {
+    kind: group === 'gemini' ? (weekly ? 'weekly' : 'five_hour') : (weekly ? 'weekly_model' : 'other'),
     title: `${weekly ? 'Weekly' : '5-hour'}${group === 'gemini' ? '' : ' Claude and GPT'}`,
     remainingPercent: 0,
   };
+  const target = named ?? (fiveHour || weekly ? made : [...windows].sort((a, b) => effective(a) - effective(b) || Number(isFiveHour(b)) - Number(isFiveHour(a)))[0] ?? made);
   const targetEnd = target.resetsAt ? Date.parse(target.resetsAt) : NaN;
   const resetsAt = resetIn !== undefined
     ? new Date(now + resetIn).toISOString()
@@ -106,7 +108,7 @@ function antigravityGroupLimit(account: Account, model: string | undefined, now:
   // The room it had, from the reading (the named window's, so another
   // window coming back doesn't end the hold): none, and only the reset ends it.
   const room = named ? effective(named) : windows.length ? Math.min(...windows.map(effective)) : Infinity;
-  return { group, window: { kind: target.kind, title: target.title, remainingPercent: 0, resetsAt }, room };
+  return { group, window: { kind: target.kind, title: target.title, remainingPercent: 0, resetsAt }, room, ...(fiveHour || weekly ? { named: true as const } : {}) };
 }
 
 function overlayWindow(account: Account, dry: UsageWindow): Account {
@@ -657,15 +659,20 @@ export const poolsPart = {
   // next reading, taken moments later, can still show the room it refused.
   // A refusal while it's held keeps the hold's room (the 0% the window shows
   // then is the hold's own), and its end only moves later.
-  recordAntigravityGroupDry(this: Runner, accountId: string, dry: { group: AntigravityModelGroup; window: UsageWindow; room: number }): void {
+  recordAntigravityGroupDry(this: Runner, accountId: string, dry: { group: AntigravityModelGroup; window: UsageWindow; room: number; named?: true }): void {
     let window = dry.window;
     const until = Date.parse(window.resetsAt ?? '');
     if (Number.isFinite(until)) {
       const holds = this.groupDry.get(accountId) ?? new Map();
       const prev = holds.get(dry.group);
       const held = prev && prev.until > this.clock.now() ? prev : undefined;
-      if (held && held.until > until) window = { ...window, resetsAt: held.window.resetsAt };
-      holds.set(dry.group, { window, until: Math.max(until, held?.until ?? 0), room: held?.room ?? dry.room });
+      // A hold that ends later stands as it is, its window and room too: a
+      // 5-hour refusal doesn't take over a weekly hold.
+      if (held && held.until >= until) window = held.window;
+      const same = held?.window.title === window.title;
+      const keep = held && (same || held.until >= until);
+      const named = keep ? held.named : dry.named;
+      holds.set(dry.group, { window, until: Math.max(until, held?.until ?? 0), room: keep ? held.room : dry.room, ...(named ? { named } : {}) });
       this.groupDry.set(accountId, holds);
     }
     try {
@@ -688,7 +695,12 @@ export const poolsPart = {
     const account: Account = { id: accountId, provider: 'antigravity', title: '', configDir: '', usage: { readAt: new Date(now).toISOString(), source: 'live', windows: reading.windows } };
     let windows = reading.windows;
     for (const [group, hold] of holds) {
-      const own = antigravityGroupWindows(account, group);
+      // A hold on the window the agent's words named is judged by that
+      // window when the reading has it, so the group's other one coming back
+      // or running out doesn't move it; a guessed one, by the whole group.
+      const inGroup = antigravityGroupWindows(account, group);
+      const heldOne = hold.named ? inGroup.filter((w) => w.title === hold.window.title) : [];
+      const own = heldOne.length ? heldOne : inGroup;
       const was = hold.until;
       const ends = own.filter((w) => w.remainingPercent < MIN_ROOM_PERCENT).map((w) => Date.parse(w.resetsAt ?? '')).filter(Number.isFinite);
       if (ends.length) {

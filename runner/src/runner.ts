@@ -1226,7 +1226,7 @@ export class Runner {
   spendLimitWaits = new Map<string, SpendLimitWait>();
   // The `agy` groups turns ran out of, held at 0% until their reset or a
   // reading with more room in them (recordAntigravityGroupDry).
-  groupDry = new Map<string, Map<AntigravityModelGroup, { window: UsageWindow; until: number; room: number }>>();
+  groupDry = new Map<string, Map<AntigravityModelGroup, { window: UsageWindow; until: number; room: number; named?: true }>>();
   // Claude model-specific windows turns ran out of (e.g. Weekly Fable), held
   // at 0% until their reset or a reading with more room than refused at.
   claudeModelDry = new Map<string, Map<string, { window: UsageWindow; until: number; room: number }>>();

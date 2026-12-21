@@ -35,7 +35,7 @@ import type { AdapterOutput, AgentAdapter, AgentSession, BackgroundTask, Questio
 import { MODEL_LIST_REFRESH_MS, SessionNetworkError, SessionNotFoundError, SessionUsageLimitError } from '../types.ts';
 import { antigravityMcpSchemaDir, newConfigScan, readScannedConfig, type AcpAgent, type ConfigScan } from './agents.ts';
 import { agyPlan, isAgyAuthError } from './agy-usage.ts';
-import { AcpExitedError, AcpProcess, AcpRpcError, AUTH_REQUIRED, DEFAULT_ACP_TIMINGS, failureNote, genericRpcMessage, isFatalExecutionError, laterFailure, outOfUsage, textFromUpdate, USAGE_LIMIT_REPLY_MAX, harnessLimitBanner, usageLimitReply, type AcpTimings, type InitializeResult, type RequestId } from './connection.ts';
+import { AcpExitedError, AcpProcess, AcpRpcError, AUTH_REQUIRED, DEFAULT_ACP_TIMINGS, failureNote, genericRpcMessage, isFatalExecutionError, laterFailure, outOfUsage, textFromUpdate, USAGE_LIMIT_TEXT_MAX, harnessLimitBanner, usageLimitReply, type AcpTimings, type InitializeResult, type RequestId } from './connection.ts';
 import { AcpMcpServer } from './mcp-http.ts';
 import { AcpNormalizer, absolutePath, canonicalToolName, childSessionOf, diffsAgreeWithInput, hasEditContent, hasOddPatchHeader, isPlainEdit, isPlainObject, requestPaths, writesFiles, type AcpBackgroundShell, type AcpOutput, type AcpSubagent, type AcpToolCall, type OpenAcpTool, type OpencodeChildSession } from './normalize.ts';
 import { antigravityMcpCall } from './agy-mcp-call.ts';
@@ -726,7 +726,7 @@ type Turn = {
   assistantTextOverflow?: boolean;
   // The reply since the turn's last tool work, for a harness banner that
   // comes after it (harnessLimitBanner); undefined once past
-  // USAGE_LIMIT_REPLY_MAX.
+  // USAGE_LIMIT_TEXT_MAX.
   textSinceTool?: string;
   textSinceToolOverflow?: boolean;
   // The text item the last delta was in: a new one starts a new line, as
@@ -1287,7 +1287,7 @@ export class AcpSession implements AgentSession {
           this.turn.textItem = o.delta.itemId;
           if (!this.turn.assistantTextOverflow) {
             const next = (this.turn.assistantText ?? '') + text;
-            if (next.length > USAGE_LIMIT_REPLY_MAX) {
+            if (next.length > USAGE_LIMIT_TEXT_MAX) {
               this.turn.assistantTextOverflow = true;
               this.turn.assistantText = undefined;
             } else {
@@ -1296,7 +1296,7 @@ export class AcpSession implements AgentSession {
           }
           if (this.turn.hadToolActivity && !this.turn.textSinceToolOverflow) {
             const tail = (this.turn.textSinceTool ?? '') + text;
-            if (tail.length > USAGE_LIMIT_REPLY_MAX) {
+            if (tail.length > USAGE_LIMIT_TEXT_MAX) {
               this.turn.textSinceToolOverflow = true;
               this.turn.textSinceTool = undefined;
             } else {
@@ -2768,9 +2768,10 @@ export class AcpSession implements AgentSession {
   // warning banner after the last of it (its "⚠ Third-party quota reached.
   // ... Resets in 77h19m34s." when its Claude and GPT quota ran out).
   private limitReply(turn: Turn): { text: string; before: boolean } | undefined {
-    const before = !turn.hadToolActivity && !turn.assistantTextOverflow ? usageLimitReply(turn.assistantText) : undefined;
+    const agy = this.deps.agent.provider === 'antigravity';
+    const before = !turn.hadToolActivity && !turn.assistantTextOverflow ? usageLimitReply(turn.assistantText, { thirdParty: agy }) : undefined;
     if (before) return { text: before, before: true };
-    if (!turn.hadToolActivity || turn.textSinceToolOverflow || this.deps.agent.provider !== 'antigravity') return undefined;
+    if (!turn.hadToolActivity || turn.textSinceToolOverflow || !agy) return undefined;
     const after = harnessLimitBanner(turn.textSinceTool);
     return after ? { text: after, before: false } : undefined;
   }
