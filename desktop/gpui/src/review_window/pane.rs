@@ -73,6 +73,8 @@ const THUMB: (f32, f32) = (112., 80.);
 const TRAY_THUMB: (f32, f32) = (66., 34.);
 const TRAY_TICK: f32 = 19.;
 const TRAY_LABEL_WIDTH: f32 = 110.;
+const TRAY_LABEL_MIN_WIDTH: f32 = 48.;
+const TRAY_THUMB_GAP: f32 = 4.;
 const NOTE_PLACEHOLDER: &str = "Add a note for the agent…";
 const NOTE_TIP: &str = "A note for the agent, sent with your answers";
 pub(crate) const TRAY_SEND_TIP: &str = "Send every answer and your note";
@@ -1433,10 +1435,12 @@ impl ReviewPane {
             let active = q == current;
             let answer = q.as_deref().map(|q| tray_answer(&review, &draft, q));
             let group: SharedString = format!("review-tray-row-{row_ix}").into();
+            // In a narrow pane the question's name gives way first, so the
+            // first two pictures and their rings stay in sight.
             let label = v_flex()
                 .w(px(TRAY_LABEL_WIDTH))
-                .flex_none()
-                .min_w_0()
+                .flex_shrink(1.)
+                .min_w(px(TRAY_LABEL_MIN_WIDTH))
                 .child(
                     div()
                         .truncate()
@@ -1461,11 +1465,14 @@ impl ReviewPane {
                             .child(answer.words()),
                     )
                 });
+            let shown = indices.len().min(2) as f32;
             let mut thumbs = h_flex()
                 .id(("review-tray-thumbs", row_ix))
                 .flex_1()
-                .min_w_0()
-                .gap(px(4.))
+                .min_w(px(
+                    shown * TRAY_THUMB.0 + (shown - 1.).max(0.) * TRAY_THUMB_GAP
+                ))
+                .gap(px(TRAY_THUMB_GAP))
                 .overflow_x_scroll();
             for index in indices {
                 thumbs = thumbs.child(self.render_tray_thumb(index, &review, &draft, pending, cx));
