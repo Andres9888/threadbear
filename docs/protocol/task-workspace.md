@@ -392,24 +392,54 @@ type TaskView = {
   name: string;           // 1 to 40 characters
   prompt?: string;        // the sentence it was made from, up to 500
   builtin?: 'pressing';   // retired: only in lists from before badges came from views
-  filter: { all: (Clause | Group)[] };  // every entry holds; up to 12
+  filter: Filter;
   sort?: 'added' | 'oldest' | 'changed' | 'priority' | 'due';
   group?: 'none' | 'status' | 'project' | 'priority';
   layout?: 'list' | 'columns' | 'calendar';  // the Mac's; unset is the app's own
   badge?: 'red' | 'amber' | 'blue';  // the Tasks badge this view counts for
 };
+type Filter =
+  | { all: (Clause | AnyGroup)[] }     // "and": every entry holds; up to 12
+  | { any: (Clause | AllGroup)[] };    // "or": one entry is enough; up to 12
 type Clause = { field: Field; op: 'is' | 'isNot'; values: string[] };  // 1 to 20 values, each up to 200
-type Group = { any: Clause[] };        // holds when one of its 2 to 6 clauses does
+type AnyGroup = { any: Clause[] };     // holds when one of its 2 to 6 clauses does
+type AllGroup = { all: Clause[] };     // holds when all of its 2 to 6 clauses do
 ```
 
 A clause with `is` holds when the task matches any of its values, one with
 `isNot` when it matches none. Text values compare without case.
 
-A group joins clauses on different fields with "or": "due today or overdue,
-or urgent" is `all: [{ any: [due is [overdue, today], priority is [urgent]] }]`,
-and "only the weekend ones" adds `tag is [weekend]` beside it. Groups don't
-nest. The 12 counts entries of `all`, a group as one. A group of one clause
-is saved as that clause, and an empty one is dropped.
+The filter joins its entries one way, and a group joins its clauses the
+other way. With `all` (and), a group joins with "or": "due today or
+overdue, or urgent" is `all: [{ any: [due is [overdue, today], priority is
+[urgent]] }]`, and "only the weekend ones" adds `tag is [weekend]` beside
+it. With `any` (or), a group joins with "and": "tagged weekday, or urgent
+and high on my list" is `any: [tag is [weekday], { all: [priority is
+[urgent], list is [Up next]] }]`. Groups don't nest. The 12 counts entries,
+a group as one. A group of one clause is saved as that clause, and an empty
+one is dropped. An empty filter shows everything, whichever way it joins.
+
+`all` is the filter as it was before or-joined filters (Mac 21 Dec 2026),
+and a writer uses it unless the filter joins with "or". An "or" filter is
+written as `{ any: [...] }` with no `all`, so a reader from before it, which
+takes a missing `all` as empty, shows every task rather than hiding some.
+A reader takes a non-empty `any` list as the filter whatever `all` holds
+(an older writer can leave `"all": []` beside it), and `all` otherwise.
+Matching treats a group of either kind the same way wherever it is (a
+group joining the same way as the filter holds as its clauses would on
+their own), so readers needn't refuse one; only the apps' own editing keeps
+groups the other way.
+
+The Mac and the website name the ops by field, as Notion does. A field
+with a value list offers Is and Is not (`tag` and `project`, which a task
+can have several of, say Contains and Does not contain); fields a task can
+leave unset offer Is empty and Is not empty too, which are `is [none]` and
+`isNot [none]` (`due` and `threads` write Is not empty as `is [any]`, and
+read both). There is no op for them on the wire. A clause with `none`
+beside other values (`priority is [high, none]`) is read as it always was
+and shown as its values. `status`, `addedBy`, `added` and `changed` are
+never empty, so they offer Is and Is not only, and `threads` offers only
+the two empty ones.
 
 | field | values | matches |
 |---|---|---|
@@ -428,8 +458,11 @@ is saved as that clause, and an empty one is dropped.
 
 A clause whose field or op a reader doesn't know is kept as it is when the
 view is saved and ignored when matching; an unknown value matches nothing.
-In a group such a clause is kept too and never holds, and a group whose
-clauses are all unknown is ignored, as an unknown clause is.
+In a group such a clause is kept too and ignored: in an `any` group it
+never holds, in an `all` group it doesn't stop the others holding. A group
+whose clauses are all unknown, and a group inside a group, are ignored as an
+unknown clause is, and so is an "or" filter whose entries are all ignored
+(it shows everything, as an empty filter does).
 The filter menu's switches still apply to a view, with two exceptions so a
 view never comes up empty by a switch: done and dropped tasks show in a view
 whose `status` clause with `is` names `done` or `dropped`, and tasks an agent
@@ -441,7 +474,7 @@ project rows keep the app's own (`layout` unset is the app's too). A
 and the website ignore the field.
 
 On the Mac every change to a view saves at once: a chip changed, added
-(＋, Or…) or removed, a rename (click the name at the top of the page), the
+(＋, Or…) or removed, the line's joiner switched, a rename (click the name at the top of the page), the
 sort, grouping or layout, a change in words, or a view made. There is no
 draft and no Save. Undo, at the end of the chips, puts the list and the
 pick back to how they were before the last change, one level; it goes once
@@ -455,6 +488,25 @@ which it puts back after the answer), uses the whole view that comes back,
 and shows what couldn't be used as one amber line under the chips. An
 answer with no view, or one without `changed: true` (a runner from before
 changes in words), keeps the dialog up with the reason.
+
+Editing by hand (the Mac and the website): a chip's op (the word after
+the field, with ▾) opens the field's ops; picking Is empty or Is not empty
+sets the values to that one; picking Is or Is not from either of those
+shows the chip with that op, nothing ticked and its values open, and the
+filter keeps the empty op until a value is ticked (closing the menu with
+none ticked leaves the chip as it was), as a clause needs a value. ＋ then a field puts a dashed chip for
+it on the line with its values open and nothing ticked; its op can be
+changed first, and it is saved (added to the filter) when a value is ticked
+or an empty op picked, and goes when its menu closes with neither. Between
+the line's entries is the joiner word, "and" or "or"; the first is a menu
+(And, Or) switching how the whole line joins, and the rest follow it. A
+group keeps how it joins, so after a switch it joins the same way as the
+line and is spread into it (its clauses become entries), which holds as
+it did; the switch is greyed out when that would make more than 12. ＋'s menu ends with Group: an outlined box joined the other
+way, with a ＋ of its own; it is only saved once it holds two conditions
+(one is just a chip), so until then it's on that app alone, like a dashed
+chip. A chip's Or… (And… on an "or" line) adds a choice beside it as a
+group, as before.
 
 A view's `badge` gives the Tasks button a count pill in that colour (The
 Tasks badge, above). At most one view holds each colour and a view holds at
@@ -560,8 +612,11 @@ Every clause is checked against the table: one with an unknown field or op is
 dropped, values not allowed for its field are dropped, a project value must
 be a live project's id, and a clause left with no values is dropped; a group
 is kept to 6 clauses that hold up, and one left with a single clause becomes
-it. "Or" between conditions on different fields makes a group; "or" between
-values of one field stays one clause; the rest is joined by "and". `name`
+it; a group joining the same way as the filter is spread into it. "Or"
+between conditions on different fields makes an `any` group; "or" between
+values of one field stays one clause; the rest is joined by "and". A
+sentence that is mostly "or" ("tagged weekday, or urgent and on Up next")
+makes an `any` filter with `all` groups. `name`
 is a few words for the left bar. `unused` are the parts of the sentence no
 clause covers, in the user's words, for the app to show ("Couldn't use:
 …"). `view` is left out, with `reason` in plain words, when no model can
