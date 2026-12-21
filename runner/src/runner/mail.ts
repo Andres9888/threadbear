@@ -137,12 +137,12 @@ export const mailPart = {
     this.sendTo(
       st,
       match ? `${shown} matched your event watch. The other checks stopped. Verify the message before continuing.\n\n${outsideRules(st.rec.provider, this.outsideHoldOn(), match === 'Slack')}\n\n${text}` :
-      `${said ? `You hibernated this thread until: ${said}\n\n` : ''}Threadbear's email watcher woke it because this ${source ? `${source} message` : 'email'} looks like what it was waiting for. That's a guess from the email alone, so check it really is. If it is, carry on with what you meant to do. If it isn't, ${back}, and say in a line what's still missing.\n\n${outsideRules(st.rec.provider, this.outsideHoldOn())}\n\n${text}`,
+      `${said ? `You hibernated this thread until: ${said}\n\n` : ''}Threadbear's email watcher woke it because this ${source ? `${source} message` : 'email'} looks like what it was waiting for. That's a guess from the ${source ? 'message' : 'email'} alone, so check it really is. If it is, carry on with what you meant to do. If it isn't, ${back}, and say in a line what's still missing.\n\n${outsideRules(st.rec.provider, this.outsideHoldOn())}\n\n${text}`,
       [],
       // Its agent's own snooze words come back with it: held to the access
       // it had as it wrote them (runner/ceiling.ts). The email holds it back
       // until Mike next writes (runner/outside.ts).
-      { origin: 'runner', queue: true, outside: match === 'Slack' ? 'Slack' : 'email', wakeReason: why ?? `${upperFirst(noun)} it was waiting for came in`, ...((said || match) && ceiling ? { ceiling } : {}) },
+      { origin: 'runner', queue: true, outside: match === 'Slack' ? 'Slack' : source ?? 'email', wakeReason: why ?? `${upperFirst(noun)} it was waiting for came in`, ...((said || match) && ceiling ? { ceiling } : {}) },
     );
     this.log.info('woke for an email', { threadId });
     return true;

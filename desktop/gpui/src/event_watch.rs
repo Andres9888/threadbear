@@ -106,7 +106,7 @@ impl Target {
             Target::Person => watch.person.clone().unwrap_or_default(),
             Target::Source(i) => {
                 let s = &watch.sources[i];
-                if matches!(s.kind.as_str(), "github" | "thread")
+                if matches!(s.kind.as_str(), "github" | "thread" | "chat")
                     || watch
                         .sources
                         .iter()

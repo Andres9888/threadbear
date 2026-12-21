@@ -28,11 +28,12 @@ export function listWatchWaits(rec: ThreadRecord): Wait[] {
 // command hands on only other people's messages in one-to-one chats, and
 // marks them with `source`, so an email can never stand in for one.
 function matchesEmail(watch: EventWatch, mail: Email): boolean {
-  if (!mail.from || !mail.threadId) return false;
-  const sender = (mail.from.match(/^[^<>]*<([^<>]+)>\s*$/)?.[1] ?? mail.from).trim().toLowerCase();
+  if (!mail.threadId) return false;
   if (mail.date && Date.parse(mail.date) < Date.parse(watch.since)) return false;
-  return watch.sources.some(s => s.kind === 'chat' ? !!mail.source && s.chatId === mail.threadId :
-    s.kind === 'email' && !mail.source && s.mailThreadId === mail.threadId &&
+  if (mail.source) return watch.sources.some(s => s.kind === 'chat' && s.chatId === mail.threadId);
+  if (!mail.from) return false;
+  const sender = (mail.from.match(/^[^<>]*<([^<>]+)>\s*$/)?.[1] ?? mail.from).trim().toLowerCase();
+  return watch.sources.some(s => s.kind === 'email' && s.mailThreadId === mail.threadId &&
     (!s.account || s.account === mail.account) && s.from.toLowerCase() === sender);
 }
 

@@ -996,9 +996,10 @@ export function parseEmails(text: string): Email[] {
       const val = str(k, max);
       if (val) e[k] = val;
     }
-    // A plain name only: it goes into notes and prompts as words.
-    const source = rawStr('source')?.replace(/[^\p{L}\p{N} .'-]/gu, '').replace(/\s+/g, ' ').trim();
-    if (source && source.length <= 40 && !/^e-?mail$/i.test(source)) e.source = source;
+    // An app's name only (Messenger, WhatsApp): it goes into notes and
+    // prompts as words, so anything else leaves the item an email.
+    const source = rawStr('source');
+    if (source && /^\p{L}[\p{L}\p{N} ]{0,23}$/u.test(source) && !/^e-?mail$/i.test(source)) e.source = source;
     const body = str('text', TEXT_CHARS * 2) ?? str('snippet', TEXT_CHARS * 2);
     if (body) e.text = body;
     out.push(e);

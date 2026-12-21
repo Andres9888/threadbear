@@ -33,6 +33,16 @@ impl EventSource {
         }
     }
 
+    /// What a person sees the source called: a chat's own app (Messenger),
+    /// every other kind its service.
+    pub fn service(&self) -> &str {
+        if self.kind == "chat" {
+            &self.label
+        } else {
+            self.name()
+        }
+    }
+
     pub fn symbol(&self) -> &'static str {
         match self.kind.as_str() {
             "slack" => "number",
@@ -2311,6 +2321,8 @@ mod event_watch_tests {
         assert_eq!(watch.reply_indices(), [1]);
         assert_eq!(watch.message_noun(), "message");
         assert_eq!(watch.sources[1].name(), "Chat");
+        assert_eq!(watch.sources[1].service(), "Messenger");
+        assert_eq!(watch.sources[0].service(), "GitHub");
         assert_eq!(watch.sources[1].symbol(), "bubble.left");
     }
 
