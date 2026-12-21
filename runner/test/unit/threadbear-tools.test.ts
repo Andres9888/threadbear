@@ -3439,7 +3439,10 @@ test('one reply: a later end_turn taken in the older form ends the reply that co
 // partly comes from the new runner. That list failing was taken for an
 // empty one, so send_message said "No thread with id df5c7153" for a
 // thread the whole id then reached (12 Nov).
-test("a short id is found on the other runner of a handover once it answers, and not called missing while it doesn't", async () => {
+test("a short id is found on the other runner of a handover once it answers, and not called missing while it doesn't", async (t) => {
+  // The lookup timeout does not keep the runner alive on its own.
+  const keepAlive = setInterval(() => {}, 1_000);
+  t.after(() => clearInterval(keepAlive));
   const h = makeHarness();
   const { thread: me } = start(h, 'Bring in a PR');
   const there = { ...h.runner.get(start(h, 'Plan the port').thread.id) };
@@ -3529,7 +3532,10 @@ test("a short id is found on the other runner of a handover once it answers, and
 
 // On a draining runner other Macs' threads come through the new runner
 // too; one that never answers mustn't hold a short id's lookup forever.
-test("a short id here is found when the list of other Macs' threads never comes back", async () => {
+test("a short id here is found when the list of other Macs' threads never comes back", async (t) => {
+  // The lookup timeout does not keep the runner alive on its own.
+  const keepAlive = setInterval(() => {}, 1_000);
+  t.after(() => clearInterval(keepAlive));
   const h = makeHarness();
   const { thread: me } = start(h, 'Asker');
   const other = start(h, 'Answerer').thread;
