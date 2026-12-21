@@ -1691,30 +1691,35 @@ the top, not into a second row.
 
 With the Tasks experiment on, choose **Tasks** on the left to see work
 across projects in one list, the task added last at the top. Under **All
-tasks** on the left are your views, then your projects; the numbers beside
-the bear count what the one you picked shows.
+tasks** on the left are your views, then your projects; the numbers at the
+top count what the one you picked shows.
 
 A view is a list you make by saying what it shows. Click **New view** and
 a box comes up: say or type, in your own words, something like "high
 priority with no due date" and press Return (or click one of the examples
-under the box). If nothing in it could be read, the box stays up and says
-why, so you can say it differently or **Pick filters by hand**. Otherwise
-its conditions come up as chips above the matching tasks: click **is** to
-make it **is not**, click the values to pick others, × to take one away,
-or **＋** to add one. "Due today or urgent" makes two chips in one outline
-joined by **or**: a task shows if either holds. **Or…** on a chip's menu adds
-another choice beside it. **Say it differently** brings the box back with
-what you said. Name it and press **Save**. A line in amber says what
-couldn't be used. Right-click a view to rename it, change what it shows,
-duplicate or delete it, and drag views up or down to reorder them. While
-a view is open, the sort and grouping you pick are its own. You start with
-**Needs you**, **Pressing**, **Up next**, **Backlog**, **No project** and
-one view for each tag; change or delete them as you like. With Threadbear
+under the box). The view is made and opened straight away, named by what
+you said. If nothing in it could be read, the box stays up and says why, so
+you can say it differently or **Pick filters by hand**, which makes an empty
+view for you to name. At the top of an open view are its name, its counts
+and its conditions as chips: click **is** to make it **is not**, click the
+values to pick others, × to take one away, or **＋** to add one. "Due today
+or urgent" makes two chips in one outline joined by **or**: a task shows if
+either holds. **Or…** on a chip's menu adds another choice beside it. Every
+change is kept at once, and **Undo** at the end of the chips puts back the
+last one. **Edit** opens the box again to say what to change ("also
+anything urgent", "not in the backlog"), and a line in amber says anything
+that couldn't be used. Click the view's name to rename it. Right-click a
+view to rename, edit, duplicate or delete it, and drag views up or down to
+reorder them. While a view is open, the sort, grouping and layout you pick
+are its own. You start with **Needs you**, **Pressing**, **Up next**,
+**Backlog**, **No project** and one view for each tag; change or delete them
+as you like. **Pressing** shows what the Tasks button's number counts, with
+a link to choose what that is. With Threadbear
 connected to Convex your views are kept there too, so your other Macs show
 the same list. Changes you make on your main Mac reach the others; one made
 on another Mac stays there until the next change comes. A view that asks
 for done tasks, or for tasks agents added, shows them whatever the filter
-menu says. In the desktop list, one, two or three bars
+menu says (the menu shows them ticked). In the desktop list, one, two or three bars
 beside the status circle mean low, medium or high priority. A red **!**
 means urgent. A blank space means no priority. Tags, the project and any
 due date sit to the right of the title or below it in a narrow pane.
@@ -1730,8 +1735,8 @@ opens them in Tasks, in your **Pressing** view. The blue dot
 still means a task is ready for you; beside a number it moves to the
 button's lower corner as a star. The choice is kept on that computer.
 
-On desktop, the icons beside the add box
-change the list, and the app remembers what you pick: sort by newest or
+On desktop, **Sort**, **Group** and **Show** above the list
+change it, and the app remembers what you pick: sort by newest or
 oldest added, recently changed, priority or due date; group by status,
 project or priority; and choose what shows. Done and dropped tasks stay
 out until you ask for them, there or with the count under the list.
@@ -1741,7 +1746,7 @@ added can be hidden. Click the arrow on a row to unfold its subtasks under
 it, and again on any of those to go a level deeper: open ones first, then
 finished ones. A subtask an agent added that nobody has touched for two
 weeks sinks into one dim line at the bottom of its parent, **N quiet for
-over two weeks**. Click it to see them. Nothing asks you about those. The last icon lays the tasks out as the list,
+over two weeks**. Click it to see them. Nothing asks you about those. **List**, **Columns** and **Calendar** lay the tasks out as the list,
 a board of status columns, or a calendar (grouping is the list's own). The
 calendar shows a month, Monday first, each task on the day it's due, subtasks
 included: red once it's late, struck through once done. Use the arrows to

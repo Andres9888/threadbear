@@ -1225,11 +1225,7 @@ impl Threadbear {
             TaskMenuAction::SortTasks(sort) => self.choose_task_order(Some(sort), None, cx),
             TaskMenuAction::GroupTasks(group) => self.choose_task_order(None, Some(group), cx),
             TaskMenuAction::View(action) => self.run_view_action(action, window, cx),
-            TaskMenuAction::LayTasksOut(layout) => {
-                self.settings.saved.task_layout = Some(layout);
-                self.save_settings_soon(cx);
-                cx.notify();
-            }
+            TaskMenuAction::LayTasksOut(layout) => self.choose_task_layout(layout, cx),
             TaskMenuAction::ToggleShown(shown) => {
                 let saved = &mut self.settings.saved;
                 let switch = match shown {

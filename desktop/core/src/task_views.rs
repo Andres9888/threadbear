@@ -10,6 +10,7 @@
 
 use crate::project_tasks::{Owner, ProjectTask, Status};
 use crate::task_badge::{due_day, Rules};
+use crate::task_calendar::TaskLayout;
 use crate::task_view::{added_ms, changed_ms, Show, TaskGroup, TaskSort};
 use chrono::{Datelike, Duration, FixedOffset, NaiveDate, TimeZone};
 use serde::de::DeserializeOwned;
@@ -524,6 +525,27 @@ impl ViewFilter {
         self.all.is_empty()
     }
 
+    /// The entries this version can read: unknown clauses left out, in
+    /// groups too, and a group left with one clause is that clause.
+    fn known_entries(&self) -> Vec<Clause> {
+        self.all
+            .iter()
+            .filter_map(|clause| match clause {
+                Clause::Known(_) => Some(clause.clone()),
+                Clause::Group(g) => tidy_entry(Clause::Group(OrGroup {
+                    any: g
+                        .any
+                        .iter()
+                        .filter(|c| matches!(c, Clause::Known(_)))
+                        .cloned()
+                        .collect(),
+                    extra: Map::new(),
+                })),
+                Clause::Unknown(_) => None,
+            })
+            .collect()
+    }
+
     /// Clicking a chip's op: is becomes is not, and back.
     pub fn flip_op(&mut self, at: At) {
         if let Some(c) = self.condition_mut(at) {
@@ -679,6 +701,77 @@ impl TaskView {
         }
     }
 
+    /// The layout it opens in, when this version knows it; None means the
+    /// app's own. It stays in `extra` as written, so a value a newer app
+    /// wrote is kept when the list is saved, and read as unset here.
+    pub fn layout(&self) -> Option<TaskLayout> {
+        self.extra
+            .get("layout")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+    }
+
+    pub fn set_layout(&mut self, layout: TaskLayout) {
+        if let Ok(value) = serde_json::to_value(layout) {
+            self.extra.insert("layout".to_owned(), value);
+        }
+    }
+
+    /// The view as `tasks.parseView` is given it to change (`current`): its
+    /// name, its filter without the clauses this version can't read, and
+    /// its sort and grouping.
+    pub fn as_current(&self) -> Value {
+        let mut current = Map::new();
+        current.insert("name".to_owned(), Value::String(self.name.clone()));
+        let filter = ViewFilter {
+            all: self.filter.known_entries(),
+            extra: Map::new(),
+        };
+        if let Ok(filter) = serde_json::to_value(filter) {
+            current.insert("filter".to_owned(), filter);
+        }
+        for (key, value) in [
+            ("sort", self.sort.map(serde_json::to_value)),
+            ("group", self.group.map(serde_json::to_value)),
+        ] {
+            if let Some(Ok(value)) = value {
+                current.insert(key.to_owned(), value);
+            }
+        }
+        Value::Object(current)
+    }
+
+    /// A change in words read: the filter the model wrote, with the clauses
+    /// this version couldn't read (and so never sent) put back; its sort and
+    /// grouping when it gave them; its name when it gave one.
+    pub fn take_change(&mut self, read: ParsedDraft) {
+        let mut kept = Vec::new();
+        let mut kept_in_groups = Vec::new();
+        for clause in &self.filter.all {
+            match clause {
+                Clause::Unknown(_) => kept.push(clause.clone()),
+                Clause::Group(g) => kept_in_groups.extend(
+                    g.any
+                        .iter()
+                        .filter(|c| matches!(c, Clause::Unknown(_)))
+                        .cloned(),
+                ),
+                Clause::Known(_) => {}
+            }
+        }
+        let mut filter = read.filter;
+        // Inside a group an unknown clause never holds, as one on its own is
+        // ignored: back on its own it matches the same.
+        filter.all.extend(kept_in_groups);
+        filter.all.extend(kept);
+        self.filter = filter;
+        self.builtin = None;
+        self.sort = read.sort.or(self.sort);
+        self.group = read.group.or(self.group);
+        if let Some(name) = tidy_name(&read.name) {
+            self.name = name;
+        }
+    }
+
     /// Its icon in the left bar: the starters keep the ones they had as
     /// fixed filters, the rest take their first clause's field's.
     pub fn symbol(&self) -> &'static str {
@@ -704,6 +797,18 @@ pub fn tidy_name(name: &str) -> Option<String> {
     let name = clip(name.trim(), NAME_CHARS_MAX);
     let name = name.trim().to_owned();
     (!name.is_empty()).then_some(name)
+}
+
+/// `base`, or `base 2`, `base 3`… when a view already has that name.
+pub fn unique_name(base: &str, taken: &[TaskView]) -> String {
+    let free = |name: &str| !taken.iter().any(|v| v.name.eq_ignore_ascii_case(name));
+    (1..)
+        .map(|n| match n {
+            1 => base.to_owned(),
+            n => format!("{base} {n}"),
+        })
+        .find(|name| free(name))
+        .unwrap_or_else(|| base.to_owned())
 }
 
 fn clip(text: &str, chars: usize) -> String {
@@ -877,6 +982,11 @@ pub struct ParsedView {
     pub unused: Vec<String>,
     #[serde(default, deserialize_with = "lenient")]
     pub reason: Option<String>,
+    /// Set on every answer to a request that carried `current`. A runner
+    /// from before changes in words leaves it out, and read the sentence
+    /// as a new view: that answer isn't used.
+    #[serde(default, deserialize_with = "lenient")]
+    pub changed: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -1863,6 +1973,81 @@ mod tests {
         )
         .unwrap();
         assert_eq!(clean.note(), None);
+    }
+
+    #[test]
+    fn a_layout_is_kept_per_view_and_an_unknown_one_survives_a_save() {
+        let mut v = view(json!([]));
+        assert_eq!(v.layout(), None);
+        v.set_layout(TaskLayout::Columns);
+        assert_eq!(v.layout(), Some(TaskLayout::Columns));
+        assert_eq!(serde_json::to_value(&v).unwrap()["layout"], "columns");
+        let newer: TaskView = serde_json::from_value(json!({
+            "id": "v_test01", "name": "Test", "filter": { "all": [] }, "layout": "timeline"
+        }))
+        .unwrap();
+        assert_eq!(newer.layout(), None, "a layout it doesn't know is unset");
+        assert_eq!(serde_json::to_value(&newer).unwrap()["layout"], "timeline");
+    }
+
+    #[test]
+    fn a_change_in_words_is_sent_without_unknown_clauses_and_they_come_back() {
+        let mut v: TaskView = serde_json::from_value(json!({
+            "id": "v_test01", "name": "Soon", "sort": "due",
+            "filter": { "all": [
+                { "field": "estimate", "op": "is", "values": ["small"] },
+                { "any": [
+                    { "field": "due", "op": "is", "values": ["today"] },
+                    { "field": "mood", "op": "is", "values": ["calm"] },
+                ] },
+            ] }
+        }))
+        .unwrap();
+        assert_eq!(
+            v.as_current(),
+            json!({ "name": "Soon", "sort": "due", "filter": { "all": [
+                { "field": "due", "op": "is", "values": ["today"] },
+            ] } })
+        );
+        let read: ParsedView = serde_json::from_value(json!({
+            "view": { "name": "", "filter": { "all": [{ "any": [
+                { "field": "due", "op": "is", "values": ["today"] },
+                { "field": "priority", "op": "is", "values": ["urgent"] },
+            ] }] } },
+            "unused": [], "changed": true
+        }))
+        .unwrap();
+        assert_eq!(read.changed, Some(true));
+        v.take_change(read.view.unwrap());
+        assert_eq!(v.name, "Soon", "no name keeps the old one");
+        assert_eq!(v.sort, Some(TaskSort::Due), "no sort keeps the old one");
+        let written = serde_json::to_value(&v).unwrap();
+        assert_eq!(
+            written["filter"]["all"],
+            json!([
+                { "any": [
+                    { "field": "due", "op": "is", "values": ["today"] },
+                    { "field": "priority", "op": "is", "values": ["urgent"] },
+                ] },
+                { "field": "mood", "op": "is", "values": ["calm"] },
+                { "field": "estimate", "op": "is", "values": ["small"] },
+            ])
+        );
+        let old: ParsedView =
+            serde_json::from_value(json!({ "view": { "name": "A", "filter": { "all": [] } } }))
+                .unwrap();
+        assert_eq!(old.changed, None, "an old runner's answer isn't a change");
+    }
+
+    #[test]
+    fn a_made_name_skips_ones_taken() {
+        let mut a = view(json!([]));
+        a.name = "New view".into();
+        assert_eq!(unique_name("New view", &[]), "New view");
+        assert_eq!(unique_name("New view", &[a.clone()]), "New view 2");
+        let mut b = a.clone();
+        b.name = "new view 2".into();
+        assert_eq!(unique_name("New view", &[a, b]), "New view 3");
     }
 
     #[test]

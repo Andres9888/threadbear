@@ -18,6 +18,7 @@ use threadbear_core::inbox::parse_ms;
 use threadbear_core::project_tasks::{ProjectTask, Status};
 use threadbear_core::task_calendar::TaskLayout;
 use threadbear_core::task_view::{self, Counts, Line, Row, Show, TaskGroup, TaskSort};
+use threadbear_core::task_views::TaskView;
 
 /// A switch in the Tasks page's filter menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,8 +104,12 @@ pub(crate) fn render_filter_row(
 pub(crate) struct Workspace {
     pub(crate) filter: Filter,
     projects_folded: bool,
-    /// Making, changing or renaming a view (task_views.rs).
+    /// Saying a view or renaming one (task_views.rs).
     pub(crate) edit: crate::task_views::ViewEdit,
+    /// The last change to the views, to undo (task_views.rs).
+    pub(crate) undo: Option<crate::task_views::ViewUndo>,
+    /// What the last change in words couldn't use, and the pick it's shown on.
+    pub(crate) view_note: Option<(Filter, String)>,
     pub(crate) next_parse: u64,
     pub(crate) next_view_seed: u64,
     /// The month the calendar shows, as its first day. None is this month.
@@ -370,11 +375,9 @@ impl Threadbear {
             &|view| view_counts.get(&view.id).copied().unwrap_or_default(),
             cx,
         );
-        // A new view's draft is what the page shows: its row is the one picked.
-        let new_draft = self.tasks.page.edit.is_drafting_new_view();
         let counted_row = |filter: Filter, icon: &'static str, total: usize| {
             let label = filter.label(self);
-            let active = !new_draft && filter == self.tasks.page.filter;
+            let active = filter == self.tasks.page.filter;
             let icon = if let Filter::Project(id) = &filter {
                 crate::projects::project_icon(self.project(id), &label, 14., cx)
             } else {
@@ -511,22 +514,13 @@ impl Threadbear {
             .unwrap_or_default()
     }
 
+    /// The open view's own layout, else the app's.
     fn task_layout(&self) -> TaskLayout {
-        self.settings.saved.task_layout.unwrap_or_default()
-    }
-
-    fn task_layout_menu(&self) -> Vec<MenuRow> {
-        let selected = self.task_layout();
-        std::iter::once(MenuRow::heading("Lay tasks out as"))
-            .chain(TaskLayout::ALL.into_iter().map(|layout| {
-                MenuRow::item(
-                    layout.title(),
-                    layout.symbol(),
-                    MenuAction::ProjectTask(TaskMenuAction::LayTasksOut(layout)),
-                )
-                .checked(layout == selected)
-            }))
-            .collect()
+        self.task_lens()
+            .view()
+            .and_then(TaskView::layout)
+            .or(self.settings.saved.task_layout)
+            .unwrap_or_default()
     }
 
     fn task_sort_menu(&self) -> Vec<MenuRow> {
@@ -557,149 +551,223 @@ impl Threadbear {
             .collect()
     }
 
+    /// The Show menu: the switches as set, but one the open view asks for
+    /// (done tasks, or ones agents added, in an or-group too) is ticked and
+    /// can't be turned off here.
     fn task_shown_menu(&self) -> Vec<MenuRow> {
-        let show = self.task_show_switches();
-        let row = |title: &'static str, symbol: &'static str, shown: Shown, on: bool| {
-            MenuRow::item(
-                title,
-                symbol,
-                MenuAction::ProjectTask(TaskMenuAction::ToggleShown(shown)),
-            )
-            .checked(on)
+        let set = self.task_show_switches();
+        let none = Show {
+            closed: false,
+            subtask_rows: false,
+            agent_added: false,
         };
+        let forced = self.task_lens().view().map(|v| v.show(none));
+        let row =
+            |title: &'static str, symbol: &'static str, shown: Shown, on: bool, asks: bool| {
+                let row = MenuRow::item(
+                    title,
+                    symbol,
+                    MenuAction::ProjectTask(TaskMenuAction::ToggleShown(shown)),
+                )
+                .checked(on || asks);
+                if asks {
+                    row.disabled().with_detail("This view asks for it")
+                } else {
+                    row
+                }
+            };
+        let asks = |pick: fn(Show) -> bool| forced.is_some_and(pick);
         vec![
             MenuRow::heading("Show"),
             row(
                 "Done and dropped",
                 "checkmark.circle.fill",
                 Shown::Closed,
-                show.closed,
+                set.closed,
+                asks(|s| s.closed),
             ),
             row(
                 "Subtasks as their own rows",
                 "arrow.turn.down.right",
                 Shown::SubtaskRows,
-                show.subtask_rows,
+                set.subtask_rows,
+                false,
             ),
             row(
                 "Tasks agents added",
                 "sparkle",
                 Shown::AgentAdded,
-                show.agent_added,
+                set.agent_added,
+                asks(|s| s.agent_added),
             ),
         ]
     }
 
-    /// One of the small icons beside the add box. Blue once it's off its
-    /// default, as the Inbox's sort and group icons brighten.
-    fn render_task_tool(
-        &self,
-        id: &'static str,
-        symbol: &'static str,
-        tip: String,
-        changed: bool,
-        cx: &mut Context<Self>,
-    ) -> gpui_kit::base::ObservedElement<Stateful<Div>> {
-        let hover = style::hover_fill(cx);
-        let color = if changed {
-            style::link_text(cx)
-        } else {
-            style::secondary_text(cx)
-        };
-        tipped(
-            div()
-                .id(id)
-                .relative()
-                .flex_none()
-                .size(px(28.))
-                .rounded(px(6.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .text_color(color)
-                .hover(move |s| s.bg(hover)),
-            tip,
-        )
-        .child(crate::icons::symbol(symbol).with_size(px(15.)))
-    }
-
-    /// A tool that opens a menu hung under it.
+    /// A named tool that opens a menu hung under it: a dim label and what
+    /// it's set to ("Sort Due date"), or only its name (Show), in blue once
+    /// it's off its default.
     fn render_task_menu_tool(
         &self,
-        id: &'static str,
-        symbol: &'static str,
-        tip: String,
+        label: &'static str,
+        value: Option<&'static str>,
+        tip: &'static str,
         changed: bool,
         rows: fn(&Self) -> Vec<MenuRow>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let placed: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>> = Default::default();
         let anchor = placed.clone();
-        self.render_task_tool(id, symbol, tip, changed, cx)
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                let button = anchor.get();
-                let at = point(button.left(), button.bottom() + px(6.));
-                this.open_menu(None, rows(this), at, false, window, cx);
-            }))
-            .child(
-                canvas(move |bounds, _, _| placed.set(bounds), |_, _, _, _| {})
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full(),
-            )
-            .into_any_element()
+        let hover = style::hover_fill(cx);
+        let secondary = style::secondary_text(cx);
+        let label_color = if changed && value.is_none() {
+            style::link_text(cx)
+        } else {
+            secondary
+        };
+        tipped(
+            h_flex()
+                .id(SharedString::from(format!("task-{}", label.to_lowercase())))
+                .relative()
+                .flex_none()
+                .items_center()
+                .gap(px(5.))
+                .h(px(26.))
+                .px(px(9.))
+                .rounded(px(6.))
+                .text_size(px(style::size::DETAIL))
+                .when(value.is_some(), |el| {
+                    el.border_1()
+                        .border_color(style::hairline(cx))
+                        .bg(style::chip_fill(cx))
+                })
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .child(div().text_color(label_color).child(label))
+                .children(value.map(|v| {
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .when(changed, |el| el.text_color(style::link_text(cx)))
+                        .child(v)
+                }))
+                .child(
+                    crate::icons::symbol("chevron.down")
+                        .with_size(px(9.))
+                        .text_color(secondary),
+                ),
+            tip,
+        )
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            let button = anchor.get();
+            let at = point(button.left(), button.bottom() + px(6.));
+            this.open_menu(None, rows(this), at, false, window, cx);
+        }))
+        .child(
+            canvas(move |bounds, _, _| placed.set(bounds), |_, _, _, _| {})
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+        )
+        .into_any_element()
     }
 
-    /// The icons beside the add box: what shows, the sort, the grouping (the
-    /// list's own: columns go by status and the calendar by day), and the
-    /// layout.
+    /// List | Columns | Calendar, the one in use lit.
+    fn render_layout_switch(&self, cx: &mut Context<Self>) -> AnyElement {
+        let current = self.task_layout();
+        let hover = style::hover_fill(cx);
+        let mut switch = h_flex()
+            .flex_none()
+            .items_center()
+            .gap(px(2.))
+            .p(px(2.))
+            .rounded(px(7.))
+            .border_1()
+            .border_color(style::hairline(cx))
+            .bg(style::chip_fill(cx));
+        for layout in TaskLayout::ALL {
+            let on = layout == current;
+            let tip = match layout {
+                TaskLayout::List => "Show as a list",
+                TaskLayout::Columns => "Show in columns",
+                TaskLayout::Calendar => "Show on a calendar",
+            };
+            switch = switch.child(
+                tipped(
+                    h_flex()
+                        .id(SharedString::from(format!(
+                            "task-layout-{}",
+                            layout.title()
+                        )))
+                        .items_center()
+                        .gap(px(5.))
+                        .h(px(22.))
+                        .px(px(8.))
+                        .rounded(px(5.))
+                        .text_size(px(style::size::DETAIL))
+                        .when(on, |el| {
+                            el.bg(style::sidebar_selected(cx))
+                                .font_weight(FontWeight::MEDIUM)
+                        })
+                        .when(!on, |el| {
+                            el.text_color(style::secondary_text(cx))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(hover))
+                        })
+                        .child(crate::icons::symbol(layout.symbol()).with_size(px(12.)))
+                        .child(layout.title()),
+                    tip,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.choose_task_layout(layout, cx);
+                })),
+            );
+        }
+        switch.into_any_element()
+    }
+
+    /// Sort, Group (the list's own: columns go by status and the calendar
+    /// by day), Show, and the layout switch. They wrap in a narrow pane.
     fn render_task_tools(&self, cx: &mut Context<Self>) -> AnyElement {
         let (show, sort, group) = (
             self.task_show_switches(),
             self.task_sort(),
             self.task_group(),
         );
-        let layout = self.task_layout();
-        let grouping = (layout == TaskLayout::List).then(|| {
+        let grouping = (self.task_layout() == TaskLayout::List).then(|| {
             self.render_task_menu_tool(
-                "task-group",
-                "rectangle.3.group",
-                "Group tasks".into(),
+                "Group",
+                Some(match group {
+                    TaskGroup::None => "None",
+                    group => group.title(),
+                }),
+                "Group tasks",
                 group != TaskGroup::default(),
                 Self::task_group_menu,
                 cx,
             )
         });
         h_flex()
-            .flex_none()
-            .gap(px(2.))
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.))
             .child(self.render_task_menu_tool(
-                "task-shown",
-                "line.3.horizontal.decrease",
-                "Choose which tasks show".into(),
-                show != Show::default(),
-                Self::task_shown_menu,
-                cx,
-            ))
-            .child(self.render_task_menu_tool(
-                "task-sort",
-                "arrow.up.arrow.down",
-                "Sort tasks".into(),
+                "Sort",
+                Some(sort.title()),
+                "Sort tasks",
                 sort != TaskSort::default(),
                 Self::task_sort_menu,
                 cx,
             ))
             .children(grouping)
             .child(self.render_task_menu_tool(
-                "task-layout",
-                layout.symbol(),
-                "Lay tasks out as a list, columns or a calendar".into(),
-                layout != TaskLayout::default(),
-                Self::task_layout_menu,
+                "Show",
+                None,
+                "Choose which tasks show",
+                show != Show::default(),
+                Self::task_shown_menu,
                 cx,
             ))
+            .child(self.render_layout_switch(cx))
             .into_any_element()
     }
 
@@ -1055,14 +1123,214 @@ impl Threadbear {
         }
     }
 
-    /// The top of the page: the bear, the view's name and its numbers.
+    /// The top of the page for what's picked (task #167): All tasks keeps
+    /// the bear and its tiles, with the tools under them; a saved view,
+    /// Pressing and a project get a compact top: their name, counts and
+    /// tools on one line, then a saved view's chips, or Pressing's one dim
+    /// line. Then the add box, at full width.
+    fn render_task_top(
+        &mut self,
+        counts: Counts,
+        quick: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let tools = self.render_task_tools(cx);
+        if self.tasks.page.filter == Filter::All {
+            let band = self.render_tasks_band(counts, cx);
+            return v_flex()
+                .flex_none()
+                .w_full()
+                .child(band)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .justify_end()
+                        .px(px(16.))
+                        .pb(px(10.))
+                        .child(tools),
+                )
+                .child(div().w_full().px(px(16.)).pb(px(10.)).child(quick))
+                .into_any_element();
+        }
+        let open = self.find_open_view().cloned();
+        let line = self.render_top_line(open.as_ref(), counts, tools, cx);
+        let under = match &open {
+            Some(view) if !view.is_pressing() => Some(self.render_view_conditions(view, cx)),
+            Some(_) => Some(self.render_pressing_line(cx)),
+            None if self.tasks.page.filter == Filter::Pressing => {
+                Some(self.render_pressing_line(cx))
+            }
+            None => None,
+        };
+        let note = self.render_view_note(cx);
+        v_flex()
+            .flex_none()
+            .w_full()
+            .gap(px(10.))
+            .px(px(16.))
+            .pt(px(18.))
+            .pb(px(10.))
+            .child(line)
+            .children(under)
+            .children(note)
+            .child(quick)
+            .into_any_element()
+    }
+
+    /// Line 1 of the compact top: the name (a saved view's renames in place
+    /// when clicked), its counts, and the tools, which wrap under them when
+    /// the pane is narrow.
+    fn render_top_line(
+        &self,
+        open: Option<&TaskView>,
+        counts: Counts,
+        tools: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let name = self.tasks.page.filter.label(self);
+        let title_text = |el: Stateful<Div>| {
+            el.min_w_0()
+                .truncate()
+                .text_size(px(24.))
+                .line_height(px(30.))
+                .font_weight(FontWeight::SEMIBOLD)
+        };
+        let renaming = open.and_then(|v| self.tasks.page.edit.find_rename_input(&v.id));
+        let title = match (renaming, open) {
+            (Some(input), _) => tipped_as(
+                title_text(div().id("task-view-rename"))
+                    .w(px(300.))
+                    // Escape puts it back: captured so the box doesn't keep it.
+                    .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                        if ev.keystroke.key == "escape" {
+                            this.cancel_view_edit(cx);
+                            cx.stop_propagation();
+                        }
+                    })),
+                "Type a name and press Return",
+                Role::GenericContainer,
+            )
+            .child(Input::new(input).appearance(false).pl(px(0.)))
+            .into_any_element(),
+            (None, Some(view)) if !view.is_pressing() => {
+                let id = view.id.clone();
+                tipped(
+                    title_text(div().id("task-view-title")).cursor_text(),
+                    "Rename this view",
+                )
+                .child(name.clone())
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.start_renaming_view(&id, window, cx);
+                }))
+                .into_any_element()
+            }
+            _ => title_text(div().id("task-page-title"))
+                .child(name.clone())
+                .into_any_element(),
+        };
+        let icon = match &self.tasks.page.filter {
+            Filter::Project(id) => Some(crate::projects::project_icon(
+                self.project(id),
+                &name,
+                22.,
+                cx,
+            )),
+            _ => None,
+        };
+        let needs = if counts.needs_you == 1 {
+            "needs you"
+        } else {
+            "need you"
+        };
+        let numbers = tipped_as(
+            div()
+                .id("task-top-counts")
+                .flex_none()
+                .text_size(px(style::size::LABEL))
+                .text_color(style::secondary_text(cx)),
+            "Open tasks here, and those waiting on you",
+            Role::GenericContainer,
+        )
+        .child(format!(
+            "{} open \u{b7} {} {needs}",
+            counts.open, counts.needs_you
+        ));
+        h_flex()
+            .w_full()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_x(px(16.))
+            .gap_y(px(8.))
+            .child(
+                h_flex()
+                    .flex_grow(1.)
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(10.))
+                    .children(icon)
+                    .child(title)
+                    .child(numbers),
+            )
+            .child(tools)
+            .into_any_element()
+    }
+
+    /// Pressing's line 2: what the badge counts, and its settings.
+    fn render_pressing_line(&self, cx: &mut Context<Self>) -> AnyElement {
+        let rules = self.task_badge_rules();
+        let counted: Vec<String> = threadbear_core::task_badge::Rule::ALL
+            .into_iter()
+            .filter(|r| rules.on(*r))
+            .map(|r| r.label().to_lowercase())
+            .collect();
+        let said = match counted.split_last() {
+            None => "The Tasks badge counts nothing now.".to_owned(),
+            Some((last, [])) => format!("What the Tasks badge counts: {last}."),
+            Some((last, rest)) => {
+                format!(
+                    "What the Tasks badge counts: {} or {last}.",
+                    rest.join(", ")
+                )
+            }
+        };
+        let hover = style::hover_fill(cx);
+        h_flex()
+            .w_full()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.))
+            .text_size(px(style::size::DETAIL))
+            .child(div().text_color(style::secondary_text(cx)).child(said))
+            .child(
+                tipped(
+                    div()
+                        .id("task-badge-settings")
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded(px(6.))
+                        .text_color(style::link_text(cx))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover)),
+                    "Choose what the badge counts",
+                )
+                .child("Badge settings")
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    let focus = cx.focus_handle();
+                    window.focus(&focus, cx);
+                    crate::web_panels::keyboard_to_app(window);
+                    this.tasks.badge_popover = Some(focus);
+                    cx.notify();
+                })),
+            )
+            .into_any_element()
+    }
+
+    /// All tasks' top: the bear, the page's name and its numbers.
     fn render_tasks_band(&mut self, counts: Counts, cx: &mut Context<Self>) -> AnyElement {
         // The picture a home page shows, at six sevenths: 240 by 180.
         let picture = self.render_home_picture(crate::home_page::Art::Tasks, 6. / 7., cx);
-        let title = match &self.tasks.page.filter {
-            Filter::All => "Tasks".to_owned(),
-            filter => filter.label(self),
-        };
+        let title = "Tasks";
         let count = |id: &'static str, value: usize, label: &'static str, tip: &'static str| {
             tipped_as(
                 h_flex()
@@ -1205,8 +1473,28 @@ impl Threadbear {
                 cx.new(|cx| crate::task_capture::TaskCapture::new(app, false, window, cx))
             })
             .clone();
-        let drafting = self.tasks.page.edit.find_draft().is_some();
-        let ready = (!drafting).then(|| self.render_ready_tasks(cx)).flatten();
+        // The Undo and the amber line from a change go once another list is
+        // picked.
+        let filter = self.tasks.page.filter.clone();
+        if self
+            .tasks
+            .page
+            .undo
+            .as_ref()
+            .is_some_and(|u| u.shown_on != filter)
+        {
+            self.tasks.page.undo = None;
+        }
+        if self
+            .tasks
+            .page
+            .view_note
+            .as_ref()
+            .is_some_and(|(on, _)| *on != filter)
+        {
+            self.tasks.page.view_note = None;
+        }
+        let ready = self.render_ready_tasks(cx);
         let pressing = self.task_badge_rules();
         let lens = self.task_lens();
         let clock = threadbear_core::task_views::Clock::local(crate::now_ms());
@@ -1221,7 +1509,7 @@ impl Threadbear {
                 .collect();
             task_view::counts(&here, crate::now_ms())
         };
-        let band = (!drafting).then(|| self.render_tasks_band(counts, cx));
+        let top = self.render_task_top(counts, quick.into_any_element(), cx);
         // A drop from a row's menu or the drawer, on any project, can be put
         // back from here as on a project's own page.
         let undo = self
@@ -1229,7 +1517,6 @@ impl Threadbear {
             .last_undo
             .clone()
             .map(|undo| self.render_page_task_undo(&undo, cx));
-        let tools = self.render_task_tools(cx);
         let all: Vec<_> = self
             .tasks
             .by_project
@@ -1254,26 +1541,6 @@ impl Threadbear {
             .map(|p| (p.id.clone(), p.title.clone()))
             .collect();
         let lines = task_view::lines(&matching, &all, show, sort);
-        // The draft's chips and name in place of the bear and the add box.
-        let top = match (self.render_view_draft(lines.len(), cx), band) {
-            (Some(draft), _) => draft,
-            (None, band) => v_flex()
-                .flex_none()
-                .w_full()
-                .children(band)
-                .child(
-                    h_flex()
-                        .flex_none()
-                        .w_full()
-                        .items_start()
-                        .gap(px(8.))
-                        .px(px(16.))
-                        .pb(px(10.))
-                        .child(div().min_w_0().flex_1().child(quick))
-                        .child(tools),
-                )
-                .into_any_element(),
-        };
         let calendar = (layout == TaskLayout::Calendar)
             .then(|| self.render_task_calendar(&matching, &all, &lines, (sort, show), cx));
         let empty = lines.is_empty();

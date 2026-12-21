@@ -256,3 +256,11 @@ Then('the runner has no task {string}', async function (this: ThreadbearWorld, t
   });
 });
 
+
+// The view the app last sent tasks.parseView to change (`current`).
+Then('the runner was asked to change the view {string}', async function (this: ThreadbearWorld, name: string) {
+  const { request } = JSON.parse(okValue(await this.app.do({ cmd: 'mock', method: 'lastParseView', params: {} }))) as {
+    request?: { current?: { name?: string } | null } | null;
+  };
+  if (request?.current?.name !== name) throw new Error(`the last parseView sent ${JSON.stringify(request)}`);
+});

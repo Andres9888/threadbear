@@ -2090,6 +2090,9 @@ async function dispatch(client, method, p) {
     }
     case 'mock.taskByTitle':
       return { task: tasksOf().find((task) => task.title === p.title) };
+    // What the app last sent tasks.parseView: its sentence and `current`.
+    case 'mock.lastParseView':
+      return { request: lastParseView };
     case 'mock.taskTouched': {
       // Nobody has changed this task for `daysAgo` days.
       const task = tasksOf().find((x) => x.title === p.title);
@@ -4742,10 +4745,41 @@ function parseOrView(said) {
   const filter = { all: clauses.length > 1 ? [{ any: clauses }] : clauses };
   return { view: { name: said.charAt(0).toUpperCase() + said.slice(1), filter }, unused: [] };
 }
-function parseView(text) {
+// With `current`, a change to that view: a few fixed sentences, each
+// answered with the whole view after it and `changed: true`, read or not.
+// "old runner" answers as a runner from before changes did, with no
+// `changed`, so a spec can see the app refuse it.
+const VIEW_CHANGES = {
+  // "also X": another choice beside the first condition.
+  'also anything urgent': (filter) => addChoice(filter, { field: 'priority', op: 'is', values: ['urgent'] }),
+  'not in the backlog': (filter) => filter.all.push({ field: 'list', op: 'isNot', values: ['Backlog'] }),
+  'only ones with no due date': (filter) => filter.all.push({ field: 'due', op: 'is', values: ['none'] }),
+};
+function addChoice(filter, clause) {
+  const first = filter.all[0];
+  if (!first) filter.all.push(clause);
+  else if (first.any) first.any.push(clause);
+  else filter.all[0] = { any: [first, clause] };
+}
+function changeView(said, current) {
+  if (!current || typeof current !== 'object' || !current.filter || !Array.isArray(current.filter.all)) {
+    throw rpcError(-32602, 'current must be a view: { name, filter: { all: [...] } }.');
+  }
+  const [key, unused] = said.endsWith(' by friday') ? [said.slice(0, -' by friday'.length), ['by friday']] : [said, []];
+  if (key === 'old runner') return PARSED_VIEWS['high priority with no due date'];
+  const change = VIEW_CHANGES[key];
+  if (!change) return { unused: [], reason: 'Nothing in that could be read as a change.', changed: true };
+  const view = structuredClone({ name: current.name, filter: current.filter, sort: current.sort, group: current.group });
+  change(view.filter);
+  return { view, unused, changed: true };
+}
+let lastParseView = null;
+function parseView(text, current) {
   const said = typeof text === 'string' ? text.trim() : '';
   if (!said || said.length > 500) throw rpcError(-32602, 'Say what the view shows, in 1 to 500 characters.');
   const key = said.toLowerCase().replace(/[.!?]+$/, '');
+  lastParseView = { text: said, current: current ?? null };
+  if (current !== undefined) return structuredClone(changeView(key, current));
   const known = PARSED_VIEWS[key] ?? parseOrView(key);
   return known ? structuredClone(known) : { unused: [], reason: 'Nothing in that could be read as a filter.' };
 }
@@ -4810,7 +4844,7 @@ function taskRequest(method, p) {
   if (method === 'tasks.list') return { on: true, workspace, tasks: tasksOf(p.projectId) };
   if (method === 'tasks.parseView') {
     if (!workspace) throw rpcError(-32601, 'Unknown method tasks.parseView');
-    return parseView(p.text);
+    return parseView(p.text, p.current);
   }
   // Gone for good, with everything under it (project-tasks-store.ts remove).
   if (method === 'tasks.delete') {

@@ -351,6 +351,7 @@ type TaskView = {
   filter: { all: (Clause | Group)[] };  // every entry holds; up to 12
   sort?: 'added' | 'oldest' | 'changed' | 'priority' | 'due';
   group?: 'none' | 'status' | 'project' | 'priority';
+  layout?: 'list' | 'columns' | 'calendar';  // the Mac's; unset is the app's own
 };
 type Clause = { field: Field; op: 'is' | 'isNot'; values: string[] };  // 1 to 20 values, each up to 200
 type Group = { any: Clause[] };        // holds when one of its 2 to 6 clauses does
@@ -388,9 +389,28 @@ The filter menu's switches still apply to a view, with two exceptions so a
 view never comes up empty by a switch: done and dropped tasks show in a view
 whose `status` clause with `is` names `done` or `dropped`, and tasks an agent
 or the librarian added show in one whose `addedBy` clause with `is` names
-them, a clause in a group as well. A view's `sort` and `group` are used while it is open, and changing
-either from the list's menus saves it on that view; All tasks and the
-project rows keep the app's own.
+them, a clause in a group as well. A view's `sort`, `group` and `layout` are used while it is open, and
+changing one from the page's top saves it on that view; All tasks and the
+project rows keep the app's own (`layout` unset is the app's too). A
+`layout` the Mac doesn't know is kept on save and read as unset; the phones
+and the website ignore the field.
+
+On the Mac every change to a view saves at once: a chip changed, added
+(＋, Or…) or removed, a rename (click the name at the top of the page), the
+sort, grouping or layout, a change in words, or a view made. There is no
+draft and no Save. Undo, at the end of the chips, puts the list and the
+pick back to how they were before the last change, one level; it goes once
+used, once another list is picked, and when a list from another device
+arrives. A new view's sentence (New view's dialog) makes the view at once
+with the model's name and picks it; Pick filters by hand makes an empty one
+called "New view" and starts renaming it. Edit, beside the chips, opens the
+same dialog to change the open view: the app sends `tasks.parseView` the
+sentence with the view as `current` (without the clauses it can't read,
+which it puts back after the answer), uses the whole view that comes back,
+and shows what couldn't be used as one amber line under the chips. An
+answer with no view, or one without `changed: true` (a runner from before
+changes in words), keeps the dialog up with the reason. The badge's view
+(`builtin`) has no chips or Edit: its line says what the badge counts.
 
 Until the user changes them the views are the starters, made once the first
 task list has arrived: Needs you (`status is needsYou`), Pressing
