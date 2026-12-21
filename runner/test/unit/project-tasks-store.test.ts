@@ -227,7 +227,7 @@ test('local tasks go up to Convex once, then changes follow it both ways', async
 
 test('on a backend of 160 the runner reads every task once, then only the ones that changed', async () => {
   const cx = fakeConvex({ apiVersion: 160 });
-  const { store } = make({ source: () => cx.source });
+  const { store, clock } = make({ source: () => cx.source });
   store.start();
   await settle();
   const made = ['One', 'Two', 'Three', 'Four', 'Five', 'Six'].map((title) => store.create({ projectId: 'p1', title, by: 'agent' }));
@@ -247,16 +247,24 @@ test('on a backend of 160 the runner reads every task once, then only the ones t
   await settle();
   assert.equal(store.get(b!.id)?.state, 'done');
   assert.deepEqual(store.list({ projectId: 'p1' }).map((t) => t.id).sort(), made.map((t) => t.id).sort());
-  assert.equal(cx.asked.at(-1), cx.changed.get(b!.id)! - SINCE_OVERLAP_MS);
+  // Read by the ask already live, which stays where it was for now.
+  assert.equal(cx.asked.at(-1), cx.changed.get(c!.id)! - SINCE_OVERLAP_MS);
+  // Once each write has been heard a while, from just past it.
+  await movedOn(clock);
+  assert.equal(cx.asked.at(-1), cx.changed.get(b!.id)! + 1);
   // Every answer since held that task and at most the newest one already
   // heard (inside the overlap), not the whole list of six.
   assert.ok(cx.answered.slice(answersBefore).every((n) => n <= 2), String(cx.answered.slice(answersBefore)));
   // One deleted here isn't brought back by a later answer.
   store.remove(a!.id);
   await settle();
+  // A change on its own is one read of its row.
+  const oneChange = cx.answered.length;
   cx.write({ ...cx.rows.get(c!.id)!, title: 'Three, renamed', rev: cx.rows.get(c!.id)!.rev + 1 });
   cx.notify();
   await settle();
+  await movedOn(clock);
+  assert.deepEqual(cx.answered.slice(oneChange), [1, 0], 'its row, then nothing from past it');
   assert.equal(store.get(a!.id), undefined);
   assert.equal(store.get(c!.id)?.title, 'Three, renamed');
   assert.equal(cx.listeners.length, 1, 'one live query at a time');
@@ -319,6 +327,14 @@ test('against a backend before 160 the runner follows the whole list, as before'
   store.stop();
 });
 
+// Long enough for the follow to move past every write it has heard.
+async function movedOn(clock: FakeClock) {
+  for (let i = 0; i < 3; i++) {
+    clock.advance(SINCE_OVERLAP_MS);
+    await settle();
+  }
+}
+
 // Following what changed, with a store that has made `n` tasks and heard them back.
 async function following(cx: ReturnType<typeof fakeConvex>, n = 2, opts: { source?: TasksSource } = {}) {
   const made = make({ source: () => opts.source ?? cx.source });
@@ -366,7 +382,7 @@ test("the phone's change heard while this runner's own change was on its way is 
       return out;
     },
   };
-  const { store, tasks: [a, b] } = await following(cx, 2, { source: slow });
+  const { store, clock, tasks: [a, b] } = await following(cx, 2, { source: slow });
   armed = true;
   const flushed = (store.update(a!.id, { title: 'Mine' }), store.flush());
   await settle();
@@ -378,6 +394,7 @@ test("the phone's change heard while this runner's own change was on its way is 
   cx.write(bumped(cx, b!.id, { title: 'Later' }));
   cx.notify();
   await settle();
+  await movedOn(clock);
   assert.ok(cx.asked.at(-1)! > cx.changed.get(a!.id)!, 'the follow has moved past it');
   hold!();
   await flushed;

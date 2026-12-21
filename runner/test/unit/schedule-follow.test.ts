@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { followSchedules, SCHEDULE_MARGIN_MS } from '../../src/schedule-follow.ts';
+import { SINCE_SETTLE_MS } from '../../src/since-settle.ts';
 
 type Row = { id: string; title?: string };
 
@@ -42,12 +43,31 @@ test('reads the whole table first, then asks only from a little before then', ()
   assert.deepEqual(h.last().args, { key: 'k', since: 100_000 - SCHEDULE_MARGIN_MS });
 });
 
-test('merges rows and ids gone into what it holds, and moves on from the newest heard', () => {
+test('merges rows and ids gone into what it holds, and moves on past the newest once it has been heard a while', () => {
   const h = harness();
   h.subs[0]!.update({ rows: [{ id: 'a', title: 'one' }, { id: 'b' }], gone: [], at: 100_000 });
+  const live = h.subs.length;
   h.last().update({ rows: [{ id: 'a', title: 'two', updatedMs: 120_000 }], gone: ['b'], at: 120_001 });
   assert.deepEqual(h.seen.at(-1), [{ id: 'a', title: 'two' }]);
-  assert.deepEqual(h.last().args, { key: 'k', since: 120_000 - SCHEDULE_MARGIN_MS });
+  // Read by the ask already live, which stays put for now.
+  assert.equal(h.subs.length, live);
+  assert.equal(h.waits.at(-1)!.ms, SINCE_SETTLE_MS);
+  h.waits.at(-1)!.run();
+  assert.deepEqual(h.last().args, { key: 'k', since: 120_001 });
+});
+
+test('a row stamped before the newest heard, landing after it, is still heard', () => {
+  const h = harness();
+  h.subs[0]!.update({ rows: [], gone: [], at: 100_000 });
+  const ask = h.last();
+  ask.update({ rows: [{ id: 'b', updatedMs: 120_000 }], gone: [], at: 120_001 });
+  // Its mutation started first and committed second: the live ask, still
+  // from before both, hears it.
+  assert.equal(h.last(), ask);
+  ask.update({ rows: [{ id: 'b', updatedMs: 120_000 }, { id: 'a', updatedMs: 119_000 }], gone: [], at: 120_002 });
+  assert.deepEqual(h.seen.at(-1)!.map((r) => r.id).sort(), ['a', 'b']);
+  h.waits.at(-1)!.run();
+  assert.equal(h.last().args.since, 120_001);
 });
 
 test('nothing new: no new subscription and no telling the scheduler again', () => {

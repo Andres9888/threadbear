@@ -870,15 +870,25 @@ Backend changes (these deploy prod when they land on main; Mike said yes to
    Mike's runner. It now reads every task once per start, then follows
    `sync:projectTasksSince` on an index of `changedMs` (Convex's time of
    each row's last write), from 60 seconds before the newest write it has
-   heard. No tombstones: only a runner deletes its own tasks. Convex's
-   commit timestamps (`ctx.db.vars.commitTs`, in convex 1.49) would take
-   the overlap out of this, threadIndexSince and schedulesSince alike; not
-   used yet, as the value is an int64 the size counts' JSON can't hold.
+   heard. No tombstones: only a runner deletes its own tasks.
 7. Done (21 Dec 2026): `archive:textUploadUrl` counts a runner's 600 URLs
    an hour in one counter row (the artifactData component's `writeLimits`,
    a fixed hour), rather than reading back the hour's tickets each time, up
    to 600 rows and about 200 KB a call. The archive's first backfill (18 Dec)
    spent 188 MB on it in a day.
+8. Done (21 Dec 2026): the three follows by time (schedulesSince,
+   threadIndexSince, projectTasksSince) asked again at once from a margin
+   before each row heard, so every change read its row about three times
+   (the live re-run, the new ask, and the next change's re-run). They now
+   keep asking from where they are and move on to just past a row only
+   once it has been heard a while (10 seconds; 60 for tasks), by when any
+   write that started before it has landed (`runner/src/since-settle.ts`).
+   A change is one read of its row, about half of schedulesSince's 20 MB a
+   day on Mike's runners, and threadIndexSince, which had no margin, can no
+   longer miss a write that lands after a later one. Convex's commit
+   timestamps (`ctx.db.vars.commitTs`, convex 1.49) were the other way: an
+   int64 field and index on each table, an API bump, and every size count,
+   scrub and export taught about it, for the same saving.
 
 ### The restart cost (5 Nov 2026, API 37)
 

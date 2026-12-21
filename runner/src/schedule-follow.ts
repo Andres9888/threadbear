@@ -2,8 +2,12 @@
 // Reading it whole on every change cost about 170 KB a run on each of three
 // runners, and every run of a schedule writes it. So: read it once, then only
 // the rows written since (sync:schedulesSince, API 48), as the inbox does. A
-// row written can commit a moment after one stamped later, so each ask starts a
-// little before the newest row heard, which only re-reads a row or two.
+// row written can commit a moment after one stamped later, so after reading
+// the whole table it asks from a little before then, and moves on past a row
+// only once it's been heard a while (since-settle.ts), so a change reads its
+// row once.
+import { settleSince, SINCE_SETTLE_MS } from './since-settle.ts';
+
 export const SCHEDULE_MARGIN_MS = 5000;
 
 type ScheduleAnswer<R> = { rows: (R & { updatedMs?: number })[]; gone: string[]; at: number; more?: boolean };
@@ -24,6 +28,12 @@ export function followSchedules<R extends { id: string }>(subscribe: Subscribe, 
   // When an answer last said to read it all again, by the backend's clock.
   let overAt = -Infinity;
   let cancelWait: (() => void) | undefined;
+  const settle = settleSince(wait, SINCE_SETTLE_MS, (past) => {
+    const to = past.get('');
+    if (stopped || since === undefined || to === undefined || to <= since) return;
+    since = to;
+    ask();
+  });
 
   const ask = () => {
     unsub?.();
@@ -48,6 +58,7 @@ export function followSchedules<R extends { id: string }>(subscribe: Subscribe, 
     // Away too long, or too much changed: read it all again.
     if (a.more) {
       since = undefined;
+      settle.reset();
       // A burst bigger than one answer, still inside the margin, says this again
       // straight after a whole read. Only wait it out: asking from past the read
       // instead would miss a row stamped before it that commits after it.
@@ -66,27 +77,30 @@ export function followSchedules<R extends { id: string }>(subscribe: Subscribe, 
     }
     let changed = from === undefined;
     if (from === undefined) held.clear();
-    let next = from !== undefined ? from : a.at - SCHEDULE_MARGIN_MS;
+    let newest = -Infinity;
     for (const { updatedMs, ...row } of a.rows) {
       const r = row as unknown as R;
       if (JSON.stringify(held.get(r.id)) !== JSON.stringify(r)) changed = true;
       held.set(r.id, r);
-      if (updatedMs !== undefined) next = Math.max(next, updatedMs - SCHEDULE_MARGIN_MS);
+      if (updatedMs !== undefined) newest = Math.max(newest, updatedMs);
     }
     for (const id of a.gone) if (held.delete(id)) changed = true;
     if (changed) onRows([...held.values()]);
-    // The same place until something newer has been heard, so a re-run with
-    // nothing new doesn't start another subscription.
-    if (next !== since) {
-      since = next;
+    // After the whole table, from a little before it. After that the same
+    // place until settle moves it on, so a change is read once, by the ask
+    // already live, and a re-run with nothing new starts nothing.
+    if (from === undefined) {
+      since = Math.max(a.at, newest) - SCHEDULE_MARGIN_MS;
       ask();
     }
+    settle.heard('', newest);
   };
 
   ask();
   return () => {
     stopped = true;
     cancelWait?.();
+    settle.reset();
     unsub?.();
     unsub = undefined;
   };

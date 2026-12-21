@@ -321,10 +321,11 @@ backend before 122. The app only talks to its runner.
 From API 160 the runner follows only what changed: `sync:projectTasksSince
 { key, runnerId, since? }` answers `{ tasks, newest?, more? }`, every task
 without `since`, else those written at or after it, oldest first. Every
-write stamps the row with Convex's time (`changedMs`, never sent out), and
-the runner asks again from 60 seconds before `newest` (a write's time is
-when it started, so one that started first can land second), so a change
-re-reads a row or two, not the whole list. `more` (more changed than one
+write stamps the row with Convex's time (`changedMs`, never sent out). A
+write's time is when it started, so one that started first can land
+second: after every task the runner asks from 60 seconds before `newest`,
+and it moves on to just past a write only 60 seconds after hearing it,
+so a change is one read of its row, not the whole list. `more` (more changed than one
 answer holds) sends it back to every task; twice in a row, or on the answer
 of every task (more tasks than one answer holds), and it stays on every
 task until it restarts. It reads every task when it starts, which is
@@ -822,8 +823,10 @@ schedule keeps `poolId` (and `provider`), so the run still picks its login.
   schedules stay the runner's own file as before.
   From backend API 48 a runner reads the table once with
   `sync:schedulesSince` and then only the rows written since, plus the ids
-  gone (`scheduleGone`, kept a day), asking again from 5 seconds before the
-  newest row it heard. A claim doesn't count as a write for this. An older
+  gone (`scheduleGone`, kept a day): after the whole table from 5 seconds
+  before it, and from just past a row once it has been heard for 10
+  seconds, so a change is one read of its row. A claim doesn't count as a
+  write for this. An older
   runner goes on using `sync:schedules`.
 - **Checks**. A schedule's `check` is a
   shell command run first, in its folder, each time it's due

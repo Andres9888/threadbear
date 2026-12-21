@@ -18,6 +18,7 @@ import { digest, formatDigest, keepUsedSchemas, parseDigest, projectByShape, sch
 import { forbiddenText } from './backend-errors.ts';
 import type { Post, Subscribe } from './sync.ts';
 import { isThreadIdShape } from './thread-id.ts';
+import { settleSince, SINCE_SETTLE_MS } from './since-settle.ts';
 
 export type IndexRow = {
   threadId: string;
@@ -289,14 +290,30 @@ export class ThreadIndex {
   private watchTimer?: TimerHandle;
   private appGoneAt?: number;
   // Watching only what changed (API 29): the other runners, their rows by
-  // thread, and per runner the newest updatedMs heard, which the rows
-  // subscription asks from. A runner with no entry gets all its rows.
+  // thread, and per runner the time the rows subscription asks from: a
+  // while before the newest of its rows, then just past each write once
+  // it's been heard a while (since-settle.ts). A runner with no entry gets
+  // all its rows.
   private watchingSince = false;
   private runnersHeard: RawRunner[] = [];
   private rows = new Map<string, Map<string, RemoteThread>>();
   private since = new Map<string, number>();
   private rowsKey?: string;
   private unsubRows?: () => void;
+  private settle = settleSince(
+    (run, ms) => {
+      const timer = this.deps.clock.setTimeout(run, ms);
+      return () => timer.cancel();
+    },
+    SINCE_SETTLE_MS,
+    (past) => {
+      for (const [runnerId, to] of past) {
+        const at = this.since.get(runnerId);
+        if (at !== undefined && to > at) this.since.set(runnerId, to);
+      }
+      this.resubscribeRows();
+    },
+  );
 
   constructor(deps: ThreadIndex['deps']) {
     this.deps = deps;
@@ -423,6 +440,7 @@ export class ThreadIndex {
     this.unsubRows = undefined;
     this.rowsKey = undefined;
     this.since.clear();
+    this.settle.reset();
     this.rows.clear();
     this.runnersHeard = [];
   }
@@ -478,14 +496,14 @@ export class ThreadIndex {
     if (!this.runnersHeard.length) this.answered = true;
     const ids = new Set(this.runnersHeard.map((r) => r.runnerId));
     for (const id of [...this.rows.keys()]) if (!ids.has(id)) this.rows.delete(id);
-    for (const id of [...this.since.keys()]) if (!ids.has(id)) this.since.delete(id);
+    for (const id of [...this.since.keys()]) if (!ids.has(id)) (this.since.delete(id), this.settle.forget(id));
     this.resubscribeRows();
     this.publishHeard();
   }
 
-  // Asks again from the newest row heard. The first answer after that is
-  // only the row(s) at that time, already had; a change re-runs it with
-  // just the changed rows, which moves `since` on and asks again.
+  // Asks again when a runner's `since` has moved (or the runners have
+  // changed). A change re-runs the live ask, which reads just the changed
+  // rows; `since` moves past them only later (settle), so that's the one read.
   private resubscribeRows(): void {
     if (!this.deps.subscribe) return;
     const asked = this.runnersHeard.map((r) => (this.since.has(r.runnerId) ? { runnerId: r.runnerId, since: this.since.get(r.runnerId)! } : { runnerId: r.runnerId }));
@@ -530,15 +548,18 @@ export class ThreadIndex {
       const mine = got.filter((r) => r.runnerId === a.runnerId);
       // All of its rows: what was held for it goes.
       const rows = a.since === undefined ? new Map<string, RemoteThread>() : (this.rows.get(a.runnerId) ?? new Map<string, RemoteThread>());
-      let newest = this.since.get(a.runnerId) ?? 0;
+      let newest: number | undefined;
       for (const r of mine) {
         const { updatedMs, deleted, ...row } = r;
-        if (updatedMs !== undefined && updatedMs > newest) newest = updatedMs;
+        if (updatedMs !== undefined && (newest === undefined || updatedMs > newest)) newest = updatedMs;
         if (deleted) rows.delete(row.threadId);
         else rows.set(row.threadId, row);
       }
       this.rows.set(a.runnerId, rows);
-      this.since.set(a.runnerId, newest);
+      // After all its rows: from a while before the newest, as a write
+      // stamped before it can still land after the read.
+      if (a.since === undefined) this.since.set(a.runnerId, newest === undefined ? 0 : newest - SINCE_SETTLE_MS);
+      if (newest !== undefined) this.settle.heard(a.runnerId, newest);
     }
     this.publishHeard();
     this.resubscribeRows();

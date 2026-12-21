@@ -11,6 +11,7 @@ import { createReadyEntry, hasExpired, getTaskSnapshot, isConditionalTask, type 
 import crypto from 'node:crypto';
 import path from 'node:path';
 import type { Clock } from './clock.ts';
+import { settleSince } from './since-settle.ts';
 import type { Logger } from './log.ts';
 import type { Notification } from './runner.ts';
 import type { Post, Subscribe } from './sync.ts';
@@ -193,11 +194,11 @@ const RETRY_MS = 30_000;
 // longer than a post can take (sync.ts POST_TIMEOUT_MS), so one Convex took
 // has answered by then.
 const FREEZE_SETTLE_MS = 20_000;
-// Following only what changed (sync:projectTasksSince), the runner asks from
-// this long before the newest write it has heard: a write's time is when it
+// Following only what changed (sync:projectTasksSince), the runner moves on
+// past a write only this long after hearing it, and asks from this long
+// before the newest after reading every task: a write's time is when it
 // started in Convex, so one that started first can land second (a mutation's
 // code may run a second, but its reads can wait on the database longer).
-// Re-reading what changed in that window costs a few rows a change.
 export const SINCE_OVERLAP_MS = 60_000;
 
 export const TASK_WAIT_WHY = 'A task of his is finished here, for him to tick off.';
@@ -973,16 +974,18 @@ export class ProjectTaskStore {
     }).catch(() => undefined); // said in adopt; the next tick tries again
   }
 
-  // API 160: every task first, then only the ones written since the newest
-  // write heard, asking again each time that moves on (as schedule-follow.ts
-  // follows schedulesSince), so a change re-reads a few rows rather than the
-  // whole list. Until a row has a write time (rows from before 160 have none
-  // until they're next written) it stays on the whole list. More changed
-  // than one answer holds: every task again; that twice in a row (a burst
-  // bigger than an answer inside the overlap), the whole list from then on,
-  // as before 160, rather than ask from past rows it hasn't read. A failure
-  // drops it, and the next tick starts again from every task, as a restart
-  // does: that's how a task gone from Convex some other way goes from here.
+  // API 160: every task first, then only the ones written since, from a
+  // while before the newest write the whole read heard, and from just past
+  // each write once it's been heard for SINCE_OVERLAP_MS (since-settle.ts;
+  // as schedule-follow.ts and thread-index.ts follow theirs), so a change
+  // reads its row once rather than the whole list. Until a row has a write
+  // time (rows from before 160 have none until they're next written) it
+  // stays on the whole list. More changed than one answer holds: every task
+  // again; that twice in a row (a burst bigger than an answer inside the
+  // overlap), the whole list from then on, as before 160, rather than ask
+  // from past rows it hasn't read. A failure drops it, and the next tick
+  // starts again from every task, as a restart does: that's how a task gone
+  // from Convex some other way goes from here.
   private follow(src: TasksSource): void {
     let since: number | undefined;
     let newest: number | undefined;
@@ -991,8 +994,22 @@ export class ProjectTaskStore {
     let asked = 0;
     let inner: (() => void) | undefined;
     let stopped = false;
+    const settle = settleSince(
+      (run, ms) => {
+        const timer = this.deps.clock.setTimeout(run, ms);
+        return () => timer.cancel();
+      },
+      SINCE_OVERLAP_MS,
+      (past) => {
+        const to = past.get('');
+        if (stopped || whole || since === undefined || to === undefined || to <= since) return;
+        since = to;
+        ask();
+      },
+    );
     const stop = () => {
       stopped = true;
+      settle.reset();
       inner?.();
       inner = undefined;
     };
@@ -1028,6 +1045,7 @@ export class ProjectTaskStore {
         if (whole) this.deps.log.warn('project tasks: more changed at once than one answer holds; following the whole list until the runner restarts');
         since = undefined;
         newest = undefined;
+        settle.reset();
         ask();
         return;
       }
@@ -1039,16 +1057,20 @@ export class ProjectTaskStore {
         this.deps.log.warn("project tasks: more tasks than one answer holds; following the whole list until the runner restarts");
       }
       this.heard(Array.isArray(a.tasks) ? (a.tasks as ProjectTask[]) : [], from !== undefined);
-      if (whole) return;
+      if (whole) {
+        settle.reset();
+        return;
+      }
       if (typeof a.newest === 'number' && Number.isFinite(a.newest) && (newest === undefined || a.newest > newest)) newest = a.newest;
       if (newest === undefined) return;
-      // The same place until something newer has been heard, so a re-run with
-      // nothing new doesn't start another subscription.
-      const next = Math.max(from ?? -Infinity, newest - SINCE_OVERLAP_MS);
-      if (next !== since) {
-        since = next;
+      // After every task: from a while before the newest, as a write stamped
+      // before it can still land. After that the same place until settle
+      // moves it, so a change is read once, by the ask already live.
+      if (from === undefined) {
+        since = newest - SINCE_OVERLAP_MS;
         ask();
       }
+      settle.heard('', newest);
     };
     this.unsubscribe = stop;
     this.following = 'since';
