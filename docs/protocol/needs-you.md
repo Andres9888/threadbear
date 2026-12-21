@@ -1063,10 +1063,15 @@ top-level messages by that member in that DM, including a message to oneself. DM
 carry `directMessage: true` on the source in the summary. Missing means the usual
 threaded reply. The reader returns metadata only, never message text.
 
+A chat source takes `label` (the app, like Messenger) and `chatId`, the `threadId`
+the email watcher's command gives that chat's messages. It matches the first item
+with that `threadId` and a `source` (an email never does), so it needs the email
+watcher running. It always carries `directMessage: true` in the summary.
+
 ThreadSummary.eventWatch is optional. It has id (revision string), title, since and until (ISO), sources
 and optional person (display name), photo (local thumbnail path), undo (true when undo is
 available) and stopped (true for a cancelled watch that can be restored). Each source has
-kind (slack, email, github or thread), label (target name), optional url, threadId, condition, status and
+kind (slack, email, chat, github or thread), label (target name), optional url, threadId, condition, status and
 checkedAt (ISO). The local desktop sends threads.editWatch with threadId, id, action
 (only, remove, stop or undo) and indices (zero-based source positions for only/remove).
 The runner refuses stale revisions. Removing the last source stops the watch. It returns

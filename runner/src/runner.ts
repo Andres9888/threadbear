@@ -518,7 +518,7 @@ export type Turn = {
   // the turn's end, it still asked with what it had (Codex's review of the
   // Daybreak fix, 12 Nov 2026).
   stagedWatch?: EventWatch;
-  watchMail?: { revision: string; text: string };
+  watchMail?: { revision: string; text: string; source?: string };
   endTurnBy?: { mode: PermissionMode };
   // Where each thread an end_turn's waitFor waits on for something in
   // particular was as the call came in, by that call's waitFor list
@@ -5115,7 +5115,7 @@ export class Runner {
     else if (snooze && !rt.turn && !rec.archivedAt && !this.stopping) this.snoozeAfterTurn(st, snooze, turn.endTurnBy, turn.wakeCheck);
     else if (eventWatch && !rt.turn && !rec.archivedAt && !this.stopping) {
       this.armEventWatch(st, eventWatch);
-      if (rec.eventWatch === eventWatch && turn.watchMail?.revision === eventWatch.id) this.wakeForMail(rec.id, turn.watchMail.text, 'Email');
+      if (rec.eventWatch === eventWatch && turn.watchMail?.revision === eventWatch.id) this.wakeForMail(rec.id, turn.watchMail.text, 'Email', turn.watchMail.source);
     }
     else if (forApp && !rt.turn && !rec.archivedAt && !this.stopping) {
       this.emit(st, { type: 'system.note', text: 'Hibernating until the Threadbear app restarts onto the new build, a day at most.' });

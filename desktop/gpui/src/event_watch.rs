@@ -240,7 +240,7 @@ pub(crate) fn source_mark(source: &EventSource, side: f32, cx: &App) -> AnyEleme
             .into_any_element();
     }
     let color = match source.kind.as_str() {
-        "email" => style::accent(cx),
+        "email" | "chat" => style::accent(cx),
         "thread" => style::added_text(cx),
         _ => style::label_text(cx),
     };

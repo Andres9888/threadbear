@@ -1228,7 +1228,11 @@ To watch for a new Slack message, give the thread the link to a direct message
 conversation and say whose messages count. This also works for messages you
 send yourself. A link to an individual Slack message watches its replies.
 
-Slack checks run about every five minutes through slack-read. Email needs the
+A thread can also wait for a new message in one chat (Messenger, WhatsApp and so
+on) when your email watcher's command hands those on with a `source`, as a
+MessageBear feed does: give it the chat and say whose messages count.
+
+Slack checks run about every five minutes through slack-read. Email and chats need the
 email watcher running. Incoming replies have the same restrictions as incoming
 mail, so the thread may wait for your next message before its agent continues.
 
@@ -3537,7 +3541,7 @@ Threadbear can watch your inbox for emails your threads care about. Every few mi
 
 The runner holds no mail login: your command reads the mail. The easiest way to connect an inbox is through **Recipes > Email watcher > Add**, where an agent asks which mail provider you use (Gmail, iCloud, Fastmail, work IMAP or a PlugBear Connectors gateway), writes a small script that reads credentials from the macOS Keychain, tests it, and updates `runner.json`.
 
-You can also configure `mailWatch` in `runner.json` directly: `command` (prints a JSON list of emails, each with `id`, `from`, `subject` and the start of its `text`, plus optional `account`, `date`, `url` and `threadId`; it receives `THREADBEAR_MAIL_STATE`, a file it may keep its place in), `enabled` (`false` pauses it without removing `command`), `everyMinutes` (default `5`, down to `0.25`), `watchCommand` (the doorbell, below), `markCommand` (optional command run after sorting with a JSON array of `{ email, outcome, actions, threads, why }` on stdin, e.g. to apply Gmail status labels so you can see in your inbox whether each email was handled, saved for later or ignored), `digestAt` (default `["09:00", "16:00"]`; set to `[]` to turn off piling and the twice-daily list so it only wakes, passes, holds or acts), `folder` (where new threads start; default home), `decisions` (files of standing decisions; none means it never acts) and `act: false` to never act. Only the main Mac's runner looks. Each new email's sender, subject and first 1,500 characters go to the model with your recent threads' titles and briefs (never a private folder's).
+You can also configure `mailWatch` in `runner.json` directly: `command` (prints a JSON list of emails, each with `id`, `from`, `subject` and the start of its `text`, plus optional `account`, `date`, `url`, `threadId` and `source` (for a chat message passed off as an email, the app's name, like `Messenger`, so a wake says a Messenger message came in rather than an email); it receives `THREADBEAR_MAIL_STATE`, a file it may keep its place in), `enabled` (`false` pauses it without removing `command`), `everyMinutes` (default `5`, down to `0.25`), `watchCommand` (the doorbell, below), `markCommand` (optional command run after sorting with a JSON array of `{ email, outcome, actions, threads, why }` on stdin, e.g. to apply Gmail status labels so you can see in your inbox whether each email was handled, saved for later or ignored), `digestAt` (default `["09:00", "16:00"]`; set to `[]` to turn off piling and the twice-daily list so it only wakes, passes, holds or acts), `folder` (where new threads start; default home), `decisions` (files of standing decisions; none means it never acts) and `act: false` to never act. Only the main Mac's runner looks. Each new email's sender, subject and first 1,500 characters go to the model with your recent threads' titles and briefs (never a private folder's).
 
 ### What an agent may do after an email
 

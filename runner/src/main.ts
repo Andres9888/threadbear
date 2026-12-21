@@ -1718,7 +1718,7 @@ async function main(): Promise<void> {
     host: {
       matchWatchEmail: (email, text) => runner.matchWatchEmail(email, text),
       mailThreads: () => runner.mailThreads(),
-      wakeForMail: (id, text) => runner.wakeForMail(id, text),
+      wakeForMail: (id, text, source) => runner.wakeForMail(id, text, undefined, source),
       holdMail: (id, text, line) => runner.holdMail(id, text, line),
       passMail: (id, text, opts) => runner.passMail(id, text, opts),
       send: (threadId, text, why, o) => {

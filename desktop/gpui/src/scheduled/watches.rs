@@ -9,7 +9,7 @@ use threadbear_core::inbox::{parse_ms, EventSource, EventWatch};
 
 fn watch_event(source: &EventSource, person: Option<&str>) -> String {
     match source.kind.as_str() {
-        "slack" if source.direct_message => person.map_or_else(
+        "chat" | "slack" if source.direct_message => person.map_or_else(
             || "A message arrives".to_owned(),
             |name| format!("{name} sends a message"),
         ),
