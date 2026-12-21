@@ -79,6 +79,8 @@ import com.mikerosoft.threadbear.android.ThreadViewModel
 import com.mikerosoft.threadbear.android.knownThread
 import com.mikerosoft.threadbear.kit.ApprovalOption
 import com.mikerosoft.threadbear.kit.BackendApi
+import com.mikerosoft.threadbear.kit.DoneCardPicks
+import com.mikerosoft.threadbear.kit.PhoneRunner
 import com.mikerosoft.threadbear.kit.CardMentions
 import com.mikerosoft.threadbear.kit.FoldedMessage
 import com.mikerosoft.threadbear.kit.Hibernate
@@ -665,6 +667,9 @@ private fun StatusCardBody(vm: ThreadViewModel, thread: PhoneThread, messages: L
     var explainedFor by rememberSaveable { mutableStateOf<Pair<Pair<Int?, String?>, Set<Int>>>(doneCard to emptySet()) }
     fun explained() = explainedFor.second.takeIf { explainedFor.first == doneCard } ?: emptySet()
     val carrying by vm.carryingOn.collectAsStateWithLifecycle()
+    val carried by vm.carried.collectAsStateWithLifecycle()
+    val runners by model.runners.collectAsStateWithLifecycle()
+    val push = LocalPushThread.current
     when {
         pending is PendingApproval.Approval && plan != null -> PlanApprovalCard(pending, plan, tapped(pending.id)) { vm.respond(pending.id, it) }
         pending is PendingApproval.Approval -> ApprovalCard(pending, tapped(pending.id)) { vm.respond(pending.id, it) }
@@ -722,8 +727,19 @@ private fun StatusCardBody(vm: ThreadViewModel, thread: PhoneThread, messages: L
             // Ask what this means: its own set, apart from the ticks, as the Mac's.
             explained = explained(),
             explain = { i -> explainedFor = doneCard to explained().let { if (i in it) it - i else it + i } },
-            carryOn = if (model.apiVersion >= BackendApi.CARRY_ON) { i -> thread.next?.getOrNull(i)?.let { vm.carryOn(i, it) } } else null,
+            carryOn = if (PhoneRunner.takesCarryOn(model.apiVersion, thread.runnerId, runners)) { i ->
+                thread.next?.getOrNull(i)?.let { text ->
+                    vm.carryOn(i, text) {
+                        // Off the next message, so this thread isn't sent the same work.
+                        val after = DoneCardPicks(ticked(), explained()).started(i)
+                        tickedFor = doneCard to after.ticked
+                        explainedFor = doneCard to after.explained
+                    }
+                }
+            } else null,
             carrying = carrying,
+            carriedTo = { i -> thread.next?.getOrNull(i)?.let { carried[i to it] } },
+            openCarried = { id -> if (model.knows(id)) push(id) else model.note("That thread isn't on this phone yet.") },
             send = {
                 val next = thread.next.orEmpty()
                 vm.sendFollowUps(ticked().sorted().mapNotNull { next.getOrNull(it) }, explained().sorted().mapNotNull { next.getOrNull(it) }, lastSeq)

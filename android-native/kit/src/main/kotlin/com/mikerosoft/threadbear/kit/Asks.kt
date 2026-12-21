@@ -1,5 +1,15 @@
 package com.mikerosoft.threadbear.kit
 
+/** What's picked on a done card: the rows ticked, and the rows asked what they mean. */
+data class DoneCardPicks(val ticked: Set<Int> = emptySet(), val explained: Set<Int> = emptySet()) {
+    /**
+     * Row [index] started in a new thread of its own: neither ticked nor
+     * asked about any more, so the next Send doesn't hand the same work to
+     * this thread too. The other rows stay as they were.
+     */
+    fun started(index: Int) = DoneCardPicks(ticked - index, explained - index)
+}
+
 /** An ask answered, as phone:send takes it. */
 data class AskAnswer(val action: String, val answer: String) {
     companion object {

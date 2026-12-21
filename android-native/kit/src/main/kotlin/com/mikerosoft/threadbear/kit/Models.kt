@@ -552,6 +552,12 @@ data class PhoneRunner(
     val usagePools: List<PhoneUsagePool>? = null,
     /** Default pool, login, models and efforts on this runner (backend API 107). */
     val defaults: PhoneRunnerDefaults? = null,
+    /**
+     * One thread's box on a virtual runner (convex runners.box), which runs
+     * that thread only and takes no new ones. Absent (every backend so far
+     * leaves it out) is a machine.
+     */
+    val box: Boolean = false,
 ) {
     fun isOnline(now: Instant): Boolean = now.toEpochMilli() - lastSeenAt.toEpochMilli() < OFFLINE_AFTER_MS
 
@@ -569,7 +575,16 @@ data class PhoneRunner(
             main = o.bool("main"),
             usagePools = o.arr("usagePools")?.lossy { PhoneUsagePool.read(it as JsonObject) },
             defaults = o.obj("defaults")?.let { runCatching { PhoneRunnerDefaults.read(it) }.getOrNull() },
+            box = o.bool("box") == true,
         )
+
+        /**
+         * Whether a done card's row can be started in a new thread from here:
+         * a backend with phone:carryOn (API 164), and the thread's runner not
+         * a box on a virtual runner, which phone:carryOn always refuses.
+         */
+        fun takesCarryOn(apiVersion: Int, runnerId: String, runners: List<PhoneRunner>): Boolean =
+            apiVersion >= BackendApi.CARRY_ON && runners.none { it.runnerId == runnerId && it.box }
     }
 }
 

@@ -347,16 +347,30 @@ class ThreadViewModel(private val model: AppModel, val threadId: String) : ViewM
     val carriedOn = MutableSharedFlow<String?>(extraBufferCapacity = 4)
 
     /**
+     * The new thread each done card row started from here went to, by the
+     * row's place and words (a new card's row at that place is another
+     * row), for as long as this page lives: its menu opens that thread
+     * rather than starting another.
+     */
+    val carried = MutableStateFlow<Map<Pair<Int, String>, String>>(emptyMap())
+
+    /**
      * Starts done card row [index] in a new thread of its own (API 164),
      * staying here: [text] is the row's own words, which the runner checks
-     * are still on the card.
+     * are still on the card. [started] hears it's done.
      */
-    fun carryOn(index: Int, text: String) {
+    fun carryOn(index: Int, text: String, started: () -> Unit = {}) {
         val b = model.backend.value ?: return
-        // Let go once done: the snackbar says so, and the row can start another.
+        // Let go once done: the snackbar says so, and the row's menu opens the new thread.
         model.commands.start(CommandKey.CarryOn(threadId, index), text, settleMs = 0, send = { b.carryOn(threadId, index, text) }) { state ->
-            if (state is PendingCommand.Done) carriedOn.tryEmit(state.result?.threadId?.takeIf { it.isNotEmpty() })
-            else model.said(state, "The runner couldn't start that thread.")
+            if (state is PendingCommand.Done) {
+                val made = state.result?.threadId?.takeIf { it.isNotEmpty() }
+                if (made != null) carried.update { it + ((index to text) to made) }
+                started()
+                carriedOn.tryEmit(made)
+            } else {
+                model.said(state, "The runner couldn't start that thread.")
+            }
         }
     }
 

@@ -374,6 +374,7 @@ fun DoneCard(
     looseEnds: List<PhoneLooseEnd> = emptyList(), openThread: (String) -> Unit = {},
     explained: Set<Int> = emptySet(), explain: (Int) -> Unit = {},
     carryOn: ((Int) -> Unit)? = null, carrying: Set<Int> = emptySet(),
+    carriedTo: (Int) -> String? = { null }, openCarried: (String) -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
     val accent = LocalSignals.current.accent
@@ -458,6 +459,7 @@ fun DoneCard(
                     FollowUpMenu(
                         on = on, asked = i in explained, starting = i in carrying, enabled = !busy,
                         tick = { tick(i) }, explain = { explain(i) }, carryOn = carryOn?.let { { it(i) } },
+                        carriedTo = carriedTo(i), openCarried = openCarried,
                     )
                 }
             }
@@ -476,6 +478,7 @@ fun DoneCard(
 private fun FollowUpMenu(
     on: Boolean, asked: Boolean, starting: Boolean, enabled: Boolean,
     tick: () -> Unit, explain: () -> Unit, carryOn: (() -> Unit)?,
+    carriedTo: String? = null, openCarried: (String) -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
     val accent = LocalSignals.current.accent
@@ -506,7 +509,9 @@ private fun FollowUpMenu(
             border = BorderStroke(1.dp, colors.onSurface.copy(alpha = 0.1f)),
         ) {
             FollowUpItem("Add to my next message", Line.CornerDownRight, checked = on) { open = false; tick() }
-            if (carryOn != null) FollowUpItem("Start it in a new thread", Line.MessagePlus) { open = false; carryOn() }
+            // Started from here already: open that thread rather than start another.
+            if (carriedTo != null) FollowUpItem("Open the new thread", Line.ArrowUpRight) { open = false; openCarried(carriedTo) }
+            else if (carryOn != null) FollowUpItem("Start it in a new thread", Line.MessagePlus) { open = false; carryOn() }
             HorizontalDivider(Modifier.padding(vertical = 4.dp), color = colors.outlineVariant)
             FollowUpItem("Ask what this means", Line.HelpCircle, checked = asked) { open = false; explain() }
         }

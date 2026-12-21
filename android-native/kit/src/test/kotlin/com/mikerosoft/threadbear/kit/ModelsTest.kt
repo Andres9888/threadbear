@@ -159,6 +159,21 @@ class ModelsTest {
         assertEquals("M5", WaitingSends.offlineRunner("r", listOf(r), NOW.plusSeconds(200)))
     }
 
+    /** Start it in a new thread: from API 164, and never for a thread on a virtual runner's box. */
+    @Test fun aBoxTakesNoCarryOn() {
+        fun runner(extra: String) = PhoneRunner.read(obj("""{"runnerId":"r","name":"M5","lastSeenAt":0$extra}"""))
+        val machine = runner("")
+        assertEquals(false, machine.box)
+        assertEquals(false, runner(""","box":"yes"""").box)
+        val box = runner(""","box":true""")
+        assertTrue(box.box)
+        assertTrue(PhoneRunner.takesCarryOn(164, "r", listOf(machine)))
+        assertTrue(!PhoneRunner.takesCarryOn(163, "r", listOf(machine)))
+        assertTrue(!PhoneRunner.takesCarryOn(164, "r", listOf(box)))
+        // A runner this phone hasn't listed yet isn't known to be a box.
+        assertTrue(PhoneRunner.takesCarryOn(164, "other", listOf(box)))
+    }
+
     @Test fun threadChangesAreWrittenAsTheBackendTakesThem() {
         assertEquals("""{"archive":true,"verdict":"didntWork"}""", ThreadChange.ArchiveWithVerdict(ArchiveVerdict.DIDNT_WORK).json.toString())
         assertEquals("""{"snooze":{"untilRestart":true}}""", ThreadChange.SnoozeUntilRestart.json.toString())
@@ -193,6 +208,14 @@ class ModelsTest {
             AskAnswer.followUpMessage(emptyList(), " quick ", explain = listOf("C", "D")),
         )
         assertEquals("A\n\nWhat do you mean by \"A\"? Please explain.", AskAnswer.followUpMessage(listOf("A"), explain = listOf("A")))
+    }
+
+    /** A row started in a new thread leaves the next message: off it, and not asked about; the rest as they were. */
+    @Test fun aStartedRowComesOffTheCardsPicks() {
+        val picks = DoneCardPicks(ticked = setOf(0, 2), explained = setOf(1, 2))
+        assertEquals(DoneCardPicks(setOf(0), setOf(1)), picks.started(2))
+        assertEquals(DoneCardPicks(setOf(0, 2), setOf(2)), picks.started(1))
+        assertEquals(picks, picks.started(5))
     }
 
     @Test fun followUpRowsShowLinkWordsNotMarkdown() {
