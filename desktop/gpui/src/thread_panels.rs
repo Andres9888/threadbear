@@ -514,7 +514,7 @@ impl Threadbear {
                 pane.read(cx)
                     .composer
                     .read(cx)
-                    .native_paste_target(window, cx)
+                    .focused_input(window, cx)
                     .is_some()
             })
             .cloned()

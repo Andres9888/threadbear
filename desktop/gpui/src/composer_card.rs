@@ -788,6 +788,7 @@ impl Composer {
     /// (ComposerView.returnWhenEmpty): the next unanswered ask, or send them.
     pub(crate) fn return_with_picks(
         &mut self,
+        intent: crate::composer_send::SendIntent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -801,7 +802,7 @@ impl Composer {
         if has_answers && self.show_unanswered(self.card.page, true, window, cx) {
             return true;
         }
-        self.send(window, cx);
+        self.send_with_intent(intent, window, cx);
         true
     }
 
@@ -2771,11 +2772,7 @@ impl AskHost for Composer {
 }
 
 impl Composer {
-    pub(crate) fn native_paste_target(
-        &self,
-        window: &Window,
-        cx: &App,
-    ) -> Option<Entity<TextareaState>> {
+    pub(crate) fn focused_input(&self, window: &Window, cx: &App) -> Option<Entity<TextareaState>> {
         std::iter::once(&self.input)
             .chain(self.card.inputs.values())
             .find(|input| input.read(cx).focus_handle(cx).is_focused(window))

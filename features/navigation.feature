@@ -55,6 +55,45 @@ Feature: Getting around the app
     And the card in the composer says "Needs you"
 
   @nav.nextdecision
+  Scenario: A single shortcut sends and opens the next decision with auto-advance off
+    When I open the thread "Morning brief"
+    And I open Settings on "keyboard"
+    And I click the key for "sendAndOpenNextDecision" in Settings
+    And I press the keys "cmd+shift+return" in Settings
+    Then Settings lists "Send and open next decision: ⇧⌘↩ (changed)" under Keyboard
+    When I close the Settings window
+    Then the "Thread" menu has "Send and open next decision" on "⇧⌘↩"
+    When I type "Check the updated links" in the composer
+    And I press "return" with "cmd,shift"
+    Then the open thread is "Ship the beta to TestFlight"
+    And the card in the composer says "Needs you"
+    When I open the thread "Morning brief"
+    Then the transcript shows my message "Check the updated links"
+
+  @nav.nextdecision
+  Scenario: The send-and-advance shortcut submits a selected answer
+    When I open the thread "Morning brief"
+    And the agent there finishes a long reply that asks for a decision
+    And shortcuts.json gives "sendAndOpenNextDecision" the key "cmd+shift+return"
+    Then the "Thread" menu has "Send and open next decision" on "⇧⌘↩"
+    When I pick answer 2 of ask 1 on the card
+    And I press "return" with "cmd,shift"
+    Then the open thread is "Ship the beta to TestFlight"
+    And the card in the composer says "Needs you"
+    And the box shows no picked answers
+
+  @nav.nextdecision
+  Scenario: The send-and-advance shortcut works in a written answer box
+    When I open the thread "Morning brief"
+    And the agent there finishes a long reply that asks for a decision
+    And shortcuts.json gives "sendAndOpenNextDecision" the key "cmd+shift+return"
+    Then the "Thread" menu has "Send and open next decision" on "⇧⌘↩"
+    When I write "Test it on the small screen first" as my own answer to ask 1
+    And I press "return" with "cmd,shift"
+    Then the open thread is "Ship the beta to TestFlight"
+    And the card in the composer says "Needs you"
+
+  @nav.nextdecision
   Scenario: An accepted request opens the next decision when the setting is on
     When I open the thread "Morning brief"
     And I open Settings on "general"

@@ -93,6 +93,11 @@ impl SidebarMode {
     }
 }
 
+pub(crate) struct DecisionAdvance {
+    pub(crate) from: NavPlace,
+    once: bool,
+}
+
 /// `NavigationPlace`: where the window is, for back and forward. The sub-agent
 /// view comes with that feature.
 #[derive(Clone, Debug, PartialEq)]
@@ -460,6 +465,7 @@ actions!(
         NextInboxThread,
         NextDecision,
         SendFastOnce,
+        SendAndOpenNextDecision,
         OpenAnything,
         OpenAnythingAlso,
         OpenAnythingPalette,
@@ -568,6 +574,11 @@ commands!(
         SendFastOnce,
         SendFastOnce,
         Some(ShortcutCommand::SendFastOnce)
+    ),
+    (
+        SendAndOpenNextDecision,
+        SendAndOpenNextDecision,
+        Some(ShortcutCommand::SendAndOpenNextDecision)
     ),
     (
         NextDecision,
@@ -1291,6 +1302,13 @@ impl Threadbear {
                     });
                 }
             }
+            Command::SendAndOpenNextDecision => {
+                if let Some(composer) = self.composer(cx) {
+                    window.defer(cx, move |window, cx| {
+                        composer.update(cx, |c, cx| c.send_and_open_next_decision(window, cx));
+                    });
+                }
+            }
             Command::FocusMessageBox => {
                 if self.pane.is_none() {
                     self.new_thread.reveal_caret = true;
@@ -1786,6 +1804,30 @@ impl Threadbear {
         // Down the Inbox: in from below, as the down arrow (open_motion.rs).
         self.opening.next = Some(crate::open_motion::Opening::Step(1));
         self.open(next, window, cx);
+    }
+
+    pub(crate) fn decision_advance(
+        &self,
+        intent: crate::composer_send::SendIntent,
+    ) -> Option<DecisionAdvance> {
+        let once = matches!(intent, crate::composer_send::SendIntent::NextDecision);
+        (once || self.settings.saved.open_next_decision_after_send == Some(true)).then(|| {
+            DecisionAdvance {
+                from: self.place(),
+                once,
+            }
+        })
+    }
+
+    pub(crate) fn advance_after_send(
+        &mut self,
+        advance: DecisionAdvance,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        (advance.once || self.settings.saved.open_next_decision_after_send == Some(true))
+            && self.place() == advance.from
+            && self.open_next_decision(window, cx)
     }
 
     pub(crate) fn open_next_decision(
@@ -2383,6 +2425,10 @@ impl Threadbear {
                     },
                     item("Stop", Command::Stop).enabled(busy),
                     item("Send fast once", Command::SendFastOnce),
+                    item(
+                        "Send and open next decision",
+                        Command::SendAndOpenNextDecision,
+                    ),
                     item("Attach Images or Markdown…", Command::AttachFiles)
                         .enabled(self.composer(cx).is_some()),
                     Separator,

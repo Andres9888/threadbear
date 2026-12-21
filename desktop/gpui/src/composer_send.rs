@@ -22,6 +22,22 @@ pub(crate) const SCHEDULE_TITLE: &str = "Schedule…";
 #[cfg(feature = "automation")]
 const SEND_BUTTON_NAMES: [&str; 4] = ["Send", "Stop", "Stopping", "Starting the thread"];
 
+#[derive(Clone, Copy)]
+pub(crate) enum SendIntent {
+    Normal,
+    Once(SendOnce),
+    NextDecision,
+}
+
+impl SendIntent {
+    pub(crate) fn send_once(self) -> Option<SendOnce> {
+        match self {
+            Self::Once(choice) => Some(choice),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SendOnce {
     Fast(&'static str),
@@ -77,7 +93,7 @@ impl Composer {
             .into_iter()
             .find(|c| matches!(c, SendOnce::Fast(_)))
         {
-            self.send_with_option(Some(choice), window, cx);
+            self.send_with_intent(SendIntent::Once(choice), window, cx);
         } else if let Some(app) = self.app.upgrade() {
             app.update(cx, |app, cx| app.show_error(
                 "Send fast once needs a draft in an idle local thread and a model that supports fast mode.".into(),
@@ -260,7 +276,9 @@ fn send_menu(menu: PopupMenu, composer: &WeakEntity<Composer>, cx: &mut App) -> 
                 .upgrade()
                 .filter(|c| c.read(cx).send_choices(cx).contains(&choice))
             {
-                c.update(cx, |c, cx| c.send_with_option(Some(choice), window, cx));
+                c.update(cx, |c, cx| {
+                    c.send_with_intent(SendIntent::Once(choice), window, cx)
+                });
             }
         }));
     }

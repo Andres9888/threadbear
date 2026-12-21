@@ -13,6 +13,7 @@ Feature: Settings › Keyboard
     And Settings lists "Next Inbox Thread: ⌥⌘↓" under Keyboard
     And Settings lists "Hibernate: none" under Keyboard
     And Settings lists "Send fast once: none" under Keyboard
+    And Settings lists "Send and open next decision: none" under Keyboard
     And Settings lists "Next Decision: none" under Keyboard
 
   @settings.keyboard

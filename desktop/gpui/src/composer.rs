@@ -174,7 +174,7 @@ pub(crate) struct OutgoingMessage {
     pub images: Vec<ImageRef>,
     pub answers: Value,
     pub send_once: Option<crate::composer_send::SendOnce>,
-    pub advance_from: Option<crate::shell::NavPlace>,
+    pub advance_from: Option<crate::shell::DecisionAdvance>,
 }
 
 /// What a refused send gives back: the words and pictures, and the picks that
@@ -799,7 +799,7 @@ impl Composer {
         if self.editing.is_some() {
             return true;
         }
-        if self.return_with_picks(window, cx) {
+        if self.return_with_picks(crate::composer_send::SendIntent::Normal, window, cx) {
             return true;
         }
         let Some(pane) = self.pane() else {
@@ -867,12 +867,32 @@ impl Composer {
     /// at the end of the transcript until the runner has it; it comes back
     /// if the runner doesn't take it.
     pub(crate) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.send_with_option(None, window, cx);
+        self.send_with_intent(crate::composer_send::SendIntent::Normal, window, cx);
     }
 
-    pub(crate) fn send_with_option(
+    pub(crate) fn send_and_open_next_decision(
         &mut self,
-        send_once: Option<crate::composer_send::SendOnce>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let intent = crate::composer_send::SendIntent::NextDecision;
+        let Some(focused_input) = self.focused_input(window, cx) else {
+            return;
+        };
+        if self.editing.is_some() || !self.can_send(cx) {
+            return;
+        }
+        if (focused_input != self.input || self.input.read(cx).value().is_empty())
+            && self.return_with_picks(intent, window, cx)
+        {
+            return;
+        }
+        self.send_with_intent(intent, window, cx);
+    }
+
+    pub(crate) fn send_with_intent(
+        &mut self,
+        intent: crate::composer_send::SendIntent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -889,7 +909,7 @@ impl Composer {
             return;
         }
         if self.thread_id.is_none() {
-            return self.send_new_thread(send_once, window, cx);
+            return self.send_new_thread(intent, window, cx);
         }
         if self.editing.is_some() {
             return self.send_edit(cx);
@@ -969,14 +989,13 @@ impl Composer {
         let is_command = text.trim_start().starts_with('/');
         let advance_from = self.app.upgrade().and_then(|app| {
             let app = app.read(cx);
-            let place = app.place();
+            let advance = app.decision_advance(intent)?;
             (!is_command
-                && !place.home
-                && place.project.is_none()
-                && place.thread.as_deref() == Some(thread.as_str())
-                && window.window_handle() == app.main_window
-                && app.settings.saved.open_next_decision_after_send == Some(true))
-            .then_some(place)
+                && !advance.from.home
+                && advance.from.project.is_none()
+                && advance.from.thread.as_deref() == Some(thread.as_str())
+                && window.window_handle() == app.main_window)
+                .then_some(advance)
         });
         pane.update(cx, |p, cx| {
             p.send_message(
@@ -984,7 +1003,7 @@ impl Composer {
                     text,
                     images: images_to_send,
                     answers,
-                    send_once,
+                    send_once: intent.send_once(),
                     advance_from,
                 },
                 Some(restore),
@@ -1074,7 +1093,7 @@ impl Composer {
     /// stay (greyed, locked) until the thread exists; a failure leaves them.
     fn send_new_thread(
         &mut self,
-        send_once: Option<crate::composer_send::SendOnce>,
+        intent: crate::composer_send::SendIntent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1086,7 +1105,7 @@ impl Composer {
         let stored = self.input.read(cx).value().to_string();
         if let Some(app) = self.app.upgrade() {
             app.update(cx, |app, cx| {
-                app.send_new_thread(text, images, stored, send_once, window, cx)
+                app.send_new_thread(text, images, stored, intent, window, cx)
             });
         }
     }
@@ -1448,7 +1467,7 @@ impl Composer {
         if !self.can_take_pictures(cx) {
             return false;
         }
-        let target = self.native_paste_target(window, cx);
+        let target = self.focused_input(window, cx);
         let Some(target) = target else { return false };
         let Some(paths) = crate::composer_media::read(false) else {
             return false;

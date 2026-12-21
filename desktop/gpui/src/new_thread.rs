@@ -231,7 +231,7 @@ impl Threadbear {
         text: String,
         images: Vec<ImageRef>,
         stored: String,
-        send_once: Option<crate::composer_send::SendOnce>,
+        intent: crate::composer_send::SendIntent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -267,7 +267,7 @@ impl Threadbear {
         let mut params = self.with_draft(&logins, |d| {
             d.create_params(&text, image_json, !logins_known)
         });
-        if let Some(choice) = send_once {
+        if let Some(choice) = intent.send_once() {
             choice.apply_to(&mut params);
         }
         if let Some(runner) = &runner {
@@ -309,9 +309,9 @@ impl Threadbear {
         self.new_thread.error = None;
         crate::activity::sent(None, images.len(), 0, false);
         cx.notify();
-        let advance_from = (self.settings.saved.open_next_decision_after_send == Some(true)
-            && !text.starts_with('/'))
-        .then(|| self.place());
+        let advance_from = self
+            .decision_advance(intent)
+            .filter(|_| !text.starts_with('/'));
         let going = crate::call_action(self.client.clone(), "threads.create", params);
         let runner_name = runner
             .as_deref()
@@ -359,7 +359,7 @@ impl Threadbear {
         runner_name: Option<String>,
         account: String,
         used_pool: bool,
-        advance_from: Option<crate::shell::NavPlace>,
+        advance_from: Option<crate::shell::DecisionAdvance>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -430,10 +430,7 @@ impl Threadbear {
         }
         let id = thread.id.clone();
         self.threads.insert(id.clone(), std::sync::Arc::new(thread));
-        if advance_from.is_some_and(|from| from == self.place())
-            && self.settings.saved.open_next_decision_after_send == Some(true)
-            && self.open_next_decision(window, cx)
-        {
+        if advance_from.is_some_and(|advance| self.advance_after_send(advance, window, cx)) {
             self.consider_milestone(cx);
             self.apply_default_runner(cx);
             cx.notify();

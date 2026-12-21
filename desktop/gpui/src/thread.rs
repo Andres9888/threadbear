@@ -1705,12 +1705,8 @@ impl ThreadPane {
                                 c.has_draft(cx) || c.can_send(cx)
                             });
                             state.update(cx, |app, cx| {
-                                if !draft_started
-                                    && app.place() == from
-                                    && app.settings.saved.open_next_decision_after_send
-                                        == Some(true)
-                                {
-                                    app.open_next_decision(window, cx);
+                                if !draft_started {
+                                    app.advance_after_send(from, window, cx);
                                 }
                             });
                         });

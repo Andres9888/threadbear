@@ -55,8 +55,16 @@ pub const SEARCH_PROMPT: &str = "Search shortcuts";
 pub fn group(command: ShortcutCommand) -> Group {
     use ShortcutCommand::*;
     match command {
-        NewThread | NewTask | NewTab | Archive | Hibernate | Stop | CopyTranscript
-        | AttachFiles | SendFastOnce => Group::Threads,
+        NewThread
+        | NewTask
+        | NewTab
+        | Archive
+        | Hibernate
+        | Stop
+        | CopyTranscript
+        | AttachFiles
+        | SendFastOnce
+        | SendAndOpenNextDecision => Group::Threads,
         FindInThread => Group::Edit,
         Back | Forward | NextInboxThread | NextDecision | OpenAnything | OpenAnythingAlso
         | OpenAnythingPalette | FocusMessageBox | ShowInbox | ShowScheduled | ShowProjects
@@ -541,6 +549,7 @@ mod tests {
                 "Hibernate",
                 "Stop",
                 "Send fast once",
+                "Send and open next decision",
                 "Copy Transcript as Markdown",
                 "Attach Images or Markdown"
             ]

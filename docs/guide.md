@@ -3295,6 +3295,10 @@ the Send menu offers it. It can spend paid Claude credits or use more Codex
 quota. Next Decision opens the next thread in your Inbox with an unanswered
 Needs you question. You can also choose it from the Go menu.
 
+In Settings > Keyboard, assign **Send and open next decision** for a single
+send that opens the next decision as soon as the runner accepts it. It works
+with automatic advance off and starts with no key assigned.
+
 In Settings > General, turn on **Open next decision after sending** to go
 there automatically when the runner accepts a new request or a Needs you
 reply, without waiting for the agent. If there is no other decision waiting,
@@ -3325,6 +3329,7 @@ key:
 - Next Inbox Thread: `nextInboxThread`, ⌥⌘↓
 - Next Decision: `nextDecision`, no default
 - Send fast once: `sendFastOnce`, no default
+- Send and open next decision: `sendAndOpenNextDecision`, no default
 - Open Anything: `openAnything`, ⌘K, `openAnythingAlso`, ⌘P, and `openAnythingPalette`, ⇧⌘P
 - Go to Message Box: `focusMessageBox`, ⌘L, puts the cursor in the open thread's message box
 - Show Inbox: `showInbox`, ⌘1

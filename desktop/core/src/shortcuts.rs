@@ -185,6 +185,7 @@ pub enum ShortcutCommand {
     NextInboxThread,
     NextDecision,
     SendFastOnce,
+    SendAndOpenNextDecision,
     /// ⌘K: the box for opening any thread, panel, project or page by name
     /// (open_anything.rs). The GPUI app's own; the Swift app keeps the line
     /// in the file without knowing it.
@@ -236,7 +237,7 @@ pub enum ShortcutCommand {
 }
 
 impl ShortcutCommand {
-    pub const ALL: [ShortcutCommand; 38] = [
+    pub const ALL: [ShortcutCommand; 39] = [
         Self::NewThread,
         Self::NewTask,
         Self::NewTab,
@@ -244,6 +245,7 @@ impl ShortcutCommand {
         Self::Hibernate,
         Self::Stop,
         Self::SendFastOnce,
+        Self::SendAndOpenNextDecision,
         Self::CopyTranscript,
         Self::Back,
         Self::Forward,
@@ -291,6 +293,7 @@ impl ShortcutCommand {
             Self::NextInboxThread => "nextInboxThread",
             Self::NextDecision => "nextDecision",
             Self::SendFastOnce => "sendFastOnce",
+            Self::SendAndOpenNextDecision => "sendAndOpenNextDecision",
             Self::OpenAnything => "openAnything",
             Self::OpenAnythingAlso => "openAnythingAlso",
             Self::OpenAnythingPalette => "openAnythingPalette",
@@ -338,6 +341,7 @@ impl ShortcutCommand {
             Self::NextInboxThread => "Next Inbox Thread",
             Self::NextDecision => "Next Decision",
             Self::SendFastOnce => "Send fast once",
+            Self::SendAndOpenNextDecision => "Send and open next decision",
             Self::OpenAnything => "Open Anything",
             Self::OpenAnythingAlso => "Open Anything (second key)",
             Self::OpenAnythingPalette => "Open Anything (third key)",
@@ -408,6 +412,7 @@ impl ShortcutCommand {
             Self::FindInThread => Some(ShortcutKey::new("f")),
             Self::NextDecision
             | Self::SendFastOnce
+            | Self::SendAndOpenNextDecision
             | Self::Hibernate
             | Self::ShowHibernating
             | Self::ShowArchived
@@ -594,6 +599,7 @@ mod tests {
             "two commands can't start on one key"
         );
         assert_eq!(ShortcutCommand::SendFastOnce.default_key(), None);
+        assert_eq!(ShortcutCommand::SendAndOpenNextDecision.default_key(), None);
         assert_eq!(ShortcutCommand::NextDecision.default_key(), None);
         assert_eq!(
             ShortcutCommand::NewTask.default_key(),
