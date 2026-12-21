@@ -636,7 +636,8 @@ private fun StatusCardBody(vm: ThreadViewModel, thread: PhoneThread, messages: L
     val pending = thread.pendingApproval
     // The choice tapped on this card, spinning until it goes.
     fun tapped(id: String) = answering[id]
-    val lastSeq = messages.lastOrNull()?.seq
+    // Past notes: a follow-up started in a new thread notes it here, which mustn't clear the done card's ticks.
+    val lastSeq = Turns.doneCardSeq(messages)
     val asks = thread.asks.orEmpty()
     // Whenever there are some, as the iPhone and the Mac: the runner sends them
     // while sub-agents still work (needs isn't "you" yet), and they stay on a
