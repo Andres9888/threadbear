@@ -445,6 +445,7 @@ Feature: Tasks across projects
     Then the thread has 0 task controls named "Choose projects for this task"
     And the card in the composer says "Done"
     And the task "Turn on the lint rule that sorts imports" is todo with 0 linked threads
+    And the task "Turn on the lint rule that sorts imports" was saved with "Nothing stops new files drifting back: ESLint runs in CI but has no import order rule yet." as its details
     When I click "Tasks" in the activity bar
     And I press the control "Show Backlog in Tasks"
     Then the thread has 1 task control named "Open task Turn on the lint rule that sorts imports"

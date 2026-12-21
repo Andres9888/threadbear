@@ -103,6 +103,14 @@ Then('the task {string} was saved to be titled in the background, with {string} 
   });
 });
 
+Then('the task {string} was saved with {string} as its details', async function (this: ThreadbearWorld, title: string, details: string) {
+  await this.until(`"${title}" saved with its details`, async () => {
+    const response = await this.app.do({ cmd: 'mock', method: 'taskByTitle', params: { title } });
+    const { task } = JSON.parse(okValue(response)) as { task?: { details?: string } };
+    return task?.details === details;
+  });
+});
+
 When('the small model fills in {string} as {word} priority, due {string}', async function (this: ThreadbearWorld, title: string, priority: string, due: string) {
   okValue(await this.app.do({ cmd: 'mock', method: 'taskAutoFilled', params: { title, fields: { priority, due } } }));
 });

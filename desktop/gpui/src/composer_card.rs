@@ -1605,7 +1605,13 @@ impl Composer {
         column
     }
 
-    fn save_follow_up_button(&self, index: usize, text: &str, cx: &App) -> Option<AnyElement> {
+    fn save_follow_up_button(
+        &self,
+        index: usize,
+        text: &str,
+        why: Option<&str>,
+        cx: &App,
+    ) -> Option<AnyElement> {
         let app = self.app.upgrade()?;
         let state = app.read(cx);
         if !state.task_workspace_on() {
@@ -1617,6 +1623,7 @@ impl Composer {
         }
         let id = thread.id.clone();
         let suggestion = text.to_owned();
+        let why = why.map(str::to_owned);
         let hover = style::hover_fill(cx);
         Some(
             crate::highlights::tipped(
@@ -1641,7 +1648,7 @@ impl Composer {
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
                 app.update(cx, |app, cx| {
-                    app.capture_follow_up(&id, &suggestion, window, cx)
+                    app.capture_follow_up(&id, &suggestion, why.as_deref(), window, cx)
                 });
             })
             .into_any_element(),
@@ -1728,6 +1735,7 @@ impl Composer {
                 self.card.explain.contains(&(index as i64)),
             );
             let suggested = pick_one && card.next_suggested == Some(index);
+            let why = card.next_note(index);
             // Just ticked: its circle pops as the tick draws in.
             let popping = self
                 .card
@@ -1810,9 +1818,21 @@ impl Composer {
                                                 .child("Recommended"),
                                         ),
                                 )
+                            })
+                            // Why the agent suggests it, muted under its
+                            // words as a question's option description is
+                            // (rows/cards.rs question_option: 13 on a 17 line).
+                            .when_some(why, |s, why| {
+                                s.child(
+                                    div()
+                                        .text_size(px(style::size::LABEL))
+                                        .line_height(px(17.))
+                                        .text_color(style::secondary_label(cx))
+                                        .child(threadbear_core::chips::link_words(why)),
+                                )
                             }),
                     )
-                    .children(self.save_follow_up_button(index, follow_up, cx))
+                    .children(self.save_follow_up_button(index, follow_up, why, cx))
                     .child(
                         div()
                             .id(("follow-up-explain", index))
@@ -3188,6 +3208,13 @@ impl Composer {
                     },
                     Self::chips_said(next, &tasks, cx)
                 ));
+                // Its reason, the muted line under it.
+                if let Some(why) = card.next_note(i) {
+                    lines.push(format!(
+                        "    why: {}",
+                        threadbear_core::chips::link_words(why)
+                    ));
+                }
             }
         } else {
             lines.push("Needs you".to_owned());

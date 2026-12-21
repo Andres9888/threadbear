@@ -117,6 +117,18 @@ Feature: The open card in the composer
     Then the card in the composer says "Done"
     And the card offers the follow-up "Turn on the lint rule that sorts imports"
 
+  # Mike kept pressing ? on follow-ups to learn why the agent offered them
+  # (21 Dec 2026): each row now says why under it, muted, as an answer's note
+  # does, and ticking it still sends only the row's words.
+  @card.done
+  Scenario: A done card's follow-ups say why the agent suggests them
+    When I open the thread "Tidy the imports in the uploader"
+    Then the follow-up "Run the upload end-to-end test" says why "Only the unit tests ran. Moving the side-effect import in s3-client.ts could change start-up order."
+    And the follow-up "Turn on the lint rule that sorts imports" says why "Nothing stops new files drifting back: ESLint runs in CI but has no import order rule yet."
+    When I tick follow-up 2 on the card
+    And I press Return
+    Then the transcript shows my message "Run the upload end-to-end test"
+
   @card.done @card.answers
   Scenario: Ticked follow-ups go when I send
     When I open the thread "Tidy the imports in the uploader"
