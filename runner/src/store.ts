@@ -229,7 +229,7 @@ export function normaliseRecord(rec: Record<string, unknown>, trackChanged = tru
 
 // A follow-up on the card that was started in a new thread
 // (threads.carryOn), so a repeat gives back that thread. Cleared with the card.
-export type CarriedRow = { index: number; text: string; threadId: string };
+type CarriedRow = { index: number; text: string; threadId: string };
 
 export type ThreadRecord = {
   id: string;

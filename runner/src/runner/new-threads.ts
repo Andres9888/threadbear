@@ -48,7 +48,7 @@ function startCeiling(params: { origin?: MessageOrigin; startedBy?: ThreadStarte
 
 // The new thread's first message: the row, then one plain line back to
 // where it came from, for an agent that wants the context.
-export function carryOnText(row: string, source: { id: string; title: string }, why: string | undefined): string {
+function carryOnText(row: string, source: { id: string; title: string }, why: string | undefined): string {
   const said = why?.trim();
   const title = source.title.trim() || 'a thread';
   const because = said ? ` Why: ${said}${/[.!?]$/.test(said) ? '' : '.'}` : '';
