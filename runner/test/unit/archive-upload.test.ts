@@ -22,7 +22,7 @@ import { partsReader, SegmentReader } from '../../src/archive-segment.ts';
 import { ArchiveUploader, formatArchiveUpload, type AddText, type AddTextAnswer, type ArchiveTextBackend, type BuiltChunk, type DropAnswer, type TextMark, type TextSource, type TextThreadAnswer } from '../../src/archive-upload.ts';
 import { KnownValues } from '../../src/secret-values.ts';
 import { redactSecrets, SCRUB_RULES_VERSION } from '../../src/redaction.ts';
-import { nullLogger, type Logger } from '../../src/log.ts';
+import { nullLogger } from '../../src/log.ts';
 import { failWords } from '../../src/archive-fail-words.ts';
 
 const T0 = Date.parse('2026-12-01T00:00:00Z');
@@ -440,14 +440,14 @@ function source(index: ArchiveIndex, excluded?: () => string[]): TextSource {
 }
 
 type Limits = { chunkChars?: number; maxFile?: number; maxEvent?: number };
-function uploader(o: { index: ArchiveIndex; backend: () => ArchiveTextBackend | 'tooOld' | undefined; on?: () => boolean; clock?: { t: number }; excluded?: () => string[]; limits?: Limits; isPrivate?: (id: string) => boolean; mine?: () => Set<string>; source?: TextSource; log?: Logger }) {
+function uploader(o: { index: ArchiveIndex; backend: () => ArchiveTextBackend | 'tooOld' | undefined; on?: () => boolean; clock?: { t: number }; excluded?: () => string[]; limits?: Limits; isPrivate?: (id: string) => boolean; mine?: () => Set<string>; source?: TextSource }) {
   const clock = o.clock ?? { t: T0 };
   return new ArchiveUploader({
     on: o.on ?? (() => true),
     backend: o.backend,
     source: o.source ?? source(o.index, o.excluded),
     sha256: (b) => crypto.createHash('sha256').update(b).digest('hex'),
-    log: o.log ?? nullLogger,
+    log: nullLogger,
     now: () => clock.t,
     ...(o.limits ? { limits: o.limits } : {}),
     ...(o.isPrivate ? { isPrivate: o.isPrivate } : {}),
@@ -514,7 +514,7 @@ test('a failed upload leaves the mark, and after a sleep goes again with a fresh
   assert.equal(be.stored.get(A)!.throughSeq, 3);
 });
 
-test("a look cut off by the index stopping (a handover, the runner closing) isn't a failure: no warning, no backoff; a real one still warns", async () => {
+test("a look cut off by the index stopped on purpose (a handover, the runner closing) isn't a failure: no warning, no backoff, the marks read again; the index lost still is", async () => {
   const { index, threadsDir } = setup();
   const t = new Thread(threadsDir, A);
   t.add(user('one'), user('two'));
@@ -522,31 +522,44 @@ test("a look cut off by the index stopping (a handover, the runner closing) isn'
   const be = new FakeBackend();
   const warns: string[] = [];
   const log = { ...nullLogger, warn: (m: string) => void warns.push(m) };
+  // The uploader's `on` (setting, writer and index ready), and whether it was stopped on purpose.
   let on = true;
-  let stopWith: (() => void) | undefined;
+  let stopped = false;
+  let cut: (() => void) | undefined;
   const inner = source(index);
-  // The index stopped mid-look, as stopWriting and close do: switched off, then its calls refused.
+  // The index stopped under the look: its calls refused from then on.
   const src: TextSource = {
     ...inner,
     state: async () => {
-      if (!stopWith) return inner.state();
-      stopWith();
+      if (!cut) return inner.state();
+      cut();
       throw new Error('not running');
     },
   };
-  const u = uploader({ index, backend: () => be.api, on: () => on, source: src, log });
-  stopWith = () => void (on = false);
+  const make = () => new ArchiveUploader({ on: () => on, stopped: () => stopped, backend: () => be.api, source: src, sha256: (x) => crypto.createHash('sha256').update(x).digest('hex'), log, now: () => T0 });
+  // A handover: stopWriting switches the writer off, then stops the index.
+  const u = make();
+  cut = () => void ((on = false), (stopped = true));
   await u.run();
   assert.deepEqual(warns, [], 'a handover says nothing');
   assert.notEqual(u.status().state, 'error');
-  stopWith = () => u.close();
+  // Back on: the next look goes at once (no backoff), reading the marks again.
+  on = true;
+  stopped = false;
+  cut = undefined;
+  const marksBefore = be.marksCalls;
+  await u.run();
+  assert.ok(be.marksCalls > marksBefore, 'the marks read again');
+  assert.equal(be.stored.get(A)!.throughSeq, 2, 'sent at once');
+  // The runner closing under a look: nothing said either.
+  t.add(user('three'));
+  index.catchUp(A);
+  cut = () => u.close();
   await u.run();
   assert.deepEqual(warns, [], 'nor does closing');
-  // A real failure, with the index running, still warns and backs off.
-  on = true;
-  stopWith = undefined;
-  const v = uploader({ index, backend: () => be.api, source: src, log });
-  be.fail = 'network';
+  // The index lost (a crash, a timeout) under the look, not stopped on purpose: still a failure.
+  const v = make();
+  cut = () => void (on = false);
   await v.run();
   assert.deepEqual(warns, ['archive upload failed']);
   assert.equal(v.status().state, 'error');

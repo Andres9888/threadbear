@@ -433,6 +433,7 @@ export class ArchiveSearch implements ArchiveToolControl {
       // Only the index's writer uploads, from what it holds, while it's on.
       this.uploader = new ArchiveUploader({
         on: () => this.on() && this.writing && this.index.ready,
+        stopped: () => !this.on() || !this.writing,
         backend: text.backend,
         sha256: text.sha256,
         log: deps.log,
