@@ -1646,6 +1646,7 @@ impl ReviewPane {
                     this.pick(&id, cx);
                     this.go(index, cx);
                     window.focus(&this.tray_focus, cx);
+                    crate::web_panels::keyboard_to_app(window);
                 }))
                 .into_any_element()
             } else {
@@ -1656,6 +1657,7 @@ impl ReviewPane {
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.go(index, cx);
                 window.focus(&this.tray_focus, cx);
+                crate::web_panels::keyboard_to_app(window);
             }))
             .into_any_element()
     }
