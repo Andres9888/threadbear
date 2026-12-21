@@ -125,7 +125,10 @@ gone from your fork, not just quiet.
   the same for two minutes before building it, so a few landings in a row
   make one build: runner.json's `"updateQuietMinutes"` sets how long
   (Mike's says 3, as his threads land all day).
-- With no check host, `tb land`'s check runs on your Mac. Its Rust builds
+- With no check host, `tb land`'s check runs on your Mac at the runner's
+  `jobPriority` (low unless you change it), one landing at a time: landings
+  waiting together are only checked together when there's a check host to
+  narrow a failed group down on. Its Rust builds
   share one warm target in `~/.cache/threadbear-check/local-builds` rather
   than starting cold in each worktree, and every check skips the steps and
   runner test files that passed in the last week with exactly what they

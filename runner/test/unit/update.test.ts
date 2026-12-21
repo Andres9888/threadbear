@@ -864,8 +864,9 @@ test('a build that failed while the Mac slept is tried again later, and words in
 });
 
 // deploy.mjs's exit when no check step failed on the check host (ChecksUnavailable):
-// the host's trouble, tried again later, and given up on after the same few tries.
-test('a build whose check host could not run the checks is tried again, then marked failed', async () => {
+// the host's trouble, tried again later for as long as a sick machine
+// (MACHINE_WAIT_MS), since an update now waits for an unreachable host.
+test('a build whose check host could not run the checks is tried again for hours, then marked failed', async () => {
   const root = tmpDir();
   fs.mkdirSync(path.join(root, 'scripts'));
   const stepsUrl = new URL('../../scripts/deploy-steps.mjs', import.meta.url).href;
@@ -878,13 +879,20 @@ test('a build whose check host could not run the checks is tried again, then mar
   h.deployResult = { ok: false, error: 'No check host has room', transient: true, unavailable: true };
   h.u.start();
   h.main = { ...h.main, buildTree: 'B1' };
-  for (let i = 1; i < MAX_SLEPT_TRIES; i++) {
+  // More than the few tries a sleep gets: a host off for a while. Time moves
+  // on without firing the updater's own timer, so only these checks build.
+  let now = h.clock.now();
+  h.clock.now = () => now;
+  for (let i = 1; i <= MAX_SLEPT_TRIES + 2; i++) {
     await h.u.check();
     assert.equal(h.u.status().state, 'idle', `try ${i}`);
+    now += CHECK_INTERVAL_MS;
   }
+  assert.equal(failures.length, 0);
+  now += MACHINE_WAIT_MS;
   await h.u.check();
   assert.equal(h.u.status().state, 'failed');
-  assert.match(failures[0]!.error, /no check host could run the checks in all 3 tries/);
+  assert.match(failures[0]!.error, /no check host could run the checks in 6 tries over 6 hours/);
 });
 
 test('a commit the Mac slept through every build of is marked failed after a few tries', async () => {

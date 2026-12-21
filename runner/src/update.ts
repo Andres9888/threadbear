@@ -66,9 +66,12 @@ export const MAX_MACHINE_TRIES = 3;
 // someone to look at it by then regardless.
 export const MACHINE_WAIT_MS = 6 * 60 * 60_000;
 // deploy.mjs's exit when its checks went to a check host and no check step
-// failed there (the host too full, or busy past check-remote.sh's limit):
-// the host's trouble, so tried again like a sleep, with the same limit
-// (deploy-steps.mjs, ChecksUnavailable).
+// failed there (the host too full, busy past check-remote.sh's limit, or out
+// of reach): the host's trouble, so tried again like a sleep, and for as
+// long as a sick machine is (MACHINE_WAIT_MS), not just a few tries: since
+// 21 Dec an update waits for an unreachable host rather than run its checks
+// here, and a host off for a quarter of an hour mustn't fail the commit and
+// start a fix thread (deploy-steps.mjs, ChecksUnavailable).
 const UNAVAILABLE_EXIT = 69;
 // deploy-backend.mjs could not read migrations:done before deploying.
 const BACKFILL_STATUS_EXIT = 74;
@@ -712,7 +715,7 @@ export class RunnerUpdater {
   private releaseBuilt?: string;
   // The tree whose builds the Mac slept through (or no check host could
   // check), and how many in a row.
-  private slept?: { tree: string; tries: number };
+  private slept?: { tree: string; tries: number; since: number };
   private busy = false;
   private stopped = false;
   private unwatch?: () => void;
@@ -1015,14 +1018,16 @@ export class RunnerUpdater {
       // that only fixes a test starts its own count (Codex, 9 Nov).
       const builds = main.buildTree ?? main.tree;
       const tries = !result.ok && (result.slept || result.unavailable) ? (this.slept?.tree === builds ? this.slept.tries : 0) + 1 : 0;
-      this.slept = tries ? { tree: builds, tries } : undefined;
+      const since = tries > 1 && this.slept ? this.slept.since : this.deps.clock.now();
+      this.slept = tries ? { tree: builds, tries, since } : undefined;
+      const hostsAway = !result.ok && result.unavailable && this.deps.clock.now() - since < MACHINE_WAIT_MS;
       if (!result.ok) {
         const activation = this.recoverActivation(release.id);
         if (activation) {
           if (activation === 'staged') this.state = this.deps.pendingRestart() ? 'waiting' : 'idle';
           return decision;
         }
-        if (result.transient && tries < MAX_SLEPT_TRIES) {
+        if (result.transient && (tries < MAX_SLEPT_TRIES || hostsAway)) {
           log.info('could not build main now; trying again later', { error: result.error, ...(tries ? { sleptTries: tries } : {}) });
           this.state = 'idle';
           return decision;
@@ -1050,7 +1055,7 @@ export class RunnerUpdater {
           : !tries
           ? result.error
           : !result.ok && result.unavailable
-            ? `${result.error} (no check host could run the checks in all ${tries} tries at this commit)`
+            ? `${result.error} (no check host could run the checks in ${tries} tries over ${hours(this.deps.clock.now() - since)} at this commit)`
             : `${result.error} (the Mac slept through all ${tries} tries at this commit, so this may be a real failure)`;
         result = { ...result, error };
         this.state = 'failed';

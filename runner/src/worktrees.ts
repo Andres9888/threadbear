@@ -759,6 +759,13 @@ export type LandOptions = {
   checkFrom?: string;
   // The check hosts this landing asks for: THREADBEAR_CHECK_HOST if left out.
   checkHost?: string;
+  // No check host is set (checkHostSet), so the check runs on this machine:
+  // then this landing is checked by itself, never with others waiting. A
+  // failed group is narrowed by running what failed on each landing alone on
+  // a check host (findBroken), which check.sh refuses to do here, so with no
+  // host it was halved instead, a whole check on this machine each time (the
+  // fork-aware council, 20 Dec 2026).
+  checkHere?: boolean;
   // Push main to origin once it has landed, folding GitHub's main in first
   // when that has moved too (pushMain). The CLI's comes from runner.json's
   // `pushAfterLanding`, so only the owner's own Mac pushes.
@@ -1340,6 +1347,14 @@ async function landPinned(
 const HOST_NAME = /^[A-Za-z0-9][A-Za-z0-9._@-]*$/;
 function askedHosts(v: string | undefined): string[] {
   return (v ?? '').split(',').map((h) => h.trim()).filter((h) => HOST_NAME.test(h));
+}
+// Whether check.sh would send a check to a host, as it picks one:
+// THREADBEAR_CHECK_HOST when it's set (set and empty means none), or else
+// runner.json's checkHosts, or its checkHost.
+export function checkHostSet(env: NodeJS.ProcessEnv, json: { checkHost?: unknown; checkHosts?: unknown }): boolean {
+  if (env.THREADBEAR_CHECK_HOST !== undefined) return askedHosts(env.THREADBEAR_CHECK_HOST).length > 0;
+  const h = Array.isArray(json.checkHosts) ? json.checkHosts : [json.checkHost];
+  return h.some((x) => typeof x === 'string' && HOST_NAME.test(x));
 }
 // Where a check ran, as its "Checking on" line says: a host, or a split
 // check's <linux>+<mac> pair (scripts/check-remote.sh, split_run), which
@@ -2281,11 +2296,16 @@ export const landLimits: {
 export const LAND_TIMES_MAX_BYTES = 1024 * 1024;
 export const LAND_TIMES_KEEP = 1000;
 
-type CheckStep = { name: string; status: 'ok' | 'FAIL' | 'skip'; seconds?: number; secondRun?: string[] };
+// why: a failed step's own words for how it failed, as far as the first
+// semicolon of its line's note ("failed again on its own"), so the times log
+// says what kind of failure each was without its output.
+type CheckStep = { name: string; status: 'ok' | 'FAIL' | 'skip'; seconds?: number; secondRun?: string[]; why?: string };
 
 // What a check's output says about where its time went, from check.sh's and
 // check-remote.sh's own lines. Another repo's check just has no steps.
-type CheckTimes = { host?: string; copySeconds?: number; hostWaitSeconds?: number; abandonedWaitSeconds?: number; stoppedEarly?: true; steps: CheckStep[] };
+// here: its steps ran on this machine (no check host set, or none reached
+// and check.sh fell back), kept apart from host so nothing reads it as one.
+type CheckTimes = { host?: string; here?: true; copySeconds?: number; hostWaitSeconds?: number; abandonedWaitSeconds?: number; stoppedEarly?: true; steps: CheckStep[] };
 export function parseCheckTimes(text: string): CheckTimes {
   const found: CheckTimes = { steps: [] };
   let last: CheckStep | undefined;
@@ -2328,12 +2348,16 @@ export function parseCheckTimes(text: string): CheckTimes {
       last = { name: step[2], status: step[1] as CheckStep['status'] };
       if (step[3] !== undefined) last.seconds = Number(step[3]);
       if (/passed on a second run/.test(step[4])) last.secondRun = [];
+      const note = last.status === 'FAIL' ? /\((.*)\)\s*$/.exec(step[4]) : null;
+      const why = note?.[1].split(';')[0].trim().slice(0, 120);
+      if (why) last.why = why;
       found.steps.push(last);
       continue;
     }
     const again = /^\s+✖ (.*?)(?: \([\d.]+ms\))?$/.exec(line);
     if (again && last?.secondRun) last.secondRun.push(again[1]);
   }
+  if (!found.host && found.steps.length) found.here = true;
   return found;
 }
 
@@ -3176,6 +3200,7 @@ async function landLocked(
   // landing that broke the others' groups can't break one more.
   const alone = times.entryId ? readEntry(common, times.entryId)?.alone : undefined;
   if (alone) out(alone.why);
+  else if (opts.checkHere && !opts.dryRun) out('No check host is set, so this landing is checked by itself, on this machine.');
   // Once a failed group's landings have each been run alone (findBroken):
   // the ones that passed, which are all that go into this landing's checks
   // from then on. It's done once for each step that failed; a group that
@@ -3235,7 +3260,7 @@ async function landLocked(
     // other landing's change rides in under that yes (Gemini's third review).
     const ownFormat = await formatChanges(t.path, main, own).catch(() => undefined);
     const formatAlone = !ownFormat || ownFormat.entries.length > 0 || ownFormat.configs.length > 0;
-    if (!opts.dryRun && !ready.hasMerge && !alone && !formatAlone) {
+    if (!opts.dryRun && !ready.hasMerge && !alone && !formatAlone && !opts.checkHere) {
       let stacked = await stackWaiting(t, common, main, limit, check ?? null, opts.checkFrom ?? '', withFixes, true, allowed);
       let top = stacked.group.length ? await replayFormatted(t.path, main, own, stacked.tip, main) : undefined;
       // Held on GitHub for what the others change (not a fix's, which is

@@ -718,9 +718,7 @@ runner_unit_tests() {
     # and running just the failed ones again could pass with those left
     # out (Codex's review): the step fails.
     if [ "${#stopped_files[@]}" = 0 ]; then
-      printf 'FAIL  %-20s %4ss  %s (failed, and said nothing of where it stopped)\n' "$name" "$((SECONDS - start))" "$log"
-      FAILED="$FAILED$name|$log
-"
+      unit_whole_again "$name" "$start" "$log" "failed, and said nothing of where it stopped"
       return
     fi
     round=$((round + 1))
@@ -782,8 +780,32 @@ runner_unit_tests() {
 "
     return
   fi
-  printf 'FAIL  %-20s %4ss  %s\n' "$name" "$((SECONDS - start))" "$log"
+  if [ "${#files[@]}" = 0 ]; then
+    unit_whole_again "$name" "$start" "$log" "failed without naming a test file"
+    return
+  fi
+  printf 'FAIL  %-20s %4ss  %s (%s files failed, more than the %s run again alone)\n' "$name" "$((SECONDS - start))" "$log" "${#files[@]}" "$RERUN_MAX_FILES"
   FAILED="$FAILED$name|$log
+"
+}
+
+# unit_whole_again <name> <start> <first run's log> <how it failed>: a run
+# of the runner's unit tests that failed without naming a test file (node
+# died, or a reporter was lost) isn't a test failing, and there's no file to
+# run again alone, so the files it was running go once more, as the
+# runner's self-update does (deploy-steps.mjs, unitTests). Failing again, the
+# step fails. It reads runner_unit_tests' run, record, times and targets.
+unit_whole_again() {
+  local relog="$LOGS/runner-unit-tests-whole-again.log" whole=()
+  [ "${#record[@]}" = 0 ] || whole=(--test-reporter=./test/helpers/passed-files-reporter.mjs --test-reporter-destination="$passed.whole")
+  if unit_tests "$relog" "${run[@]}" --test-reporter-destination=stdout \
+      ${whole[@]+"${whole[@]}"} ${UNIT_PROGRESS[@]+"${UNIT_PROGRESS[@]}"} ${times[@]+"${times[@]}"} "${targets[@]}"; then
+    record_test_passes "$passed.whole"
+    printf 'ok    %-20s %4ss  (passed on a second run: the first %s, %s)\n' "$1" "$((SECONDS - $2))" "$4" "$3"
+    return
+  fi
+  printf 'FAIL  %-20s %4ss  %s (%s, and failed again on a second run; the first: %s)\n' "$1" "$((SECONDS - $2))" "$relog" "$4" "$3"
+  FAILED="$FAILED$1|$relog
 "
 }
 
