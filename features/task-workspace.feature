@@ -42,18 +42,23 @@ Feature: Tasks across projects
 
   @projects.tasks @task-workspace
   Scenario: The calendar puts each task on the day it's due, subtasks too
-    When I click "Tasks" in the activity bar
+    # As short as CI's window, so what's below the fold is scrolled to everywhere.
+    When the window is 1024 by 640 points
+    And I click "Tasks" in the activity bar
     And I press the control "Show on a calendar"
+    And I scroll down in Tasks to "Open task Compare SQLite and plain files"
     Then the thread has 1 task control named "Open task Compare SQLite and plain files"
     And the thread has 1 task control named "Open task Retry with backoff"
     And the thread has 0 task controls named "Open task Relay keys"
-    When I press the control "Show tasks with no due date, to drag onto a day"
+    When I scroll back to the top of Tasks
+    And I press the control "Show tasks with no due date, to drag onto a day"
     Then the thread has 1 task control named "Open task Relay keys"
     When I press the control "Hide tasks with no due date"
     Then the thread has 0 task controls named "Open task Relay keys"
     When I press the control "Next month"
     Then the thread has 1 task control named "Go to this month"
     When I press the control "Go to this month"
+    And I scroll down in Tasks to "Open task Compare SQLite and plain files"
     Then the thread has 1 task control named "Open task Compare SQLite and plain files"
 
   @projects.tasks @task-workspace
@@ -71,15 +76,19 @@ Feature: Tasks across projects
 
   @projects.tasks @task-workspace
   Scenario: Sort, group and widen the list of tasks from the buttons above it
-    When I click "Tasks" in the activity bar
+    # As short as CI's window, so what's below the fold is scrolled to everywhere.
+    When the window is 1024 by 640 points
+    And I click "Tasks" in the activity bar
     And I press the control "Sort tasks"
     And I choose "Oldest added" in the menu
     Then the task "Pick a sidebar layout for tasks" appears before "Relay keys" in Tasks
     When I press the control "Group tasks"
     And I choose "Status" in the menu
+    Then the task "Pick a sidebar layout for tasks" appears before "Make uploads resume after a crash" in Tasks
+    When I scroll down in Tasks to "Hide Backlog tasks"
     Then the thread has 1 task control named "Hide Backlog tasks"
-    And the task "Pick a sidebar layout for tasks" appears before "Make uploads resume after a crash" in Tasks
-    When I press the control "Choose which tasks show"
+    When I scroll back to the top of Tasks
+    And I press the control "Choose which tasks show"
     And I choose "Subtasks as their own rows" in the menu
     And I scroll down in Tasks to "Open task Retry with backoff"
     Then the thread has 1 task control named "Open task Retry with backoff"

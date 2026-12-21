@@ -5,12 +5,16 @@ import type { ThreadbearWorld } from '../support/world.ts';
 type Label = { label: string; x: number; y: number };
 
 // Only visible rows have labels. Wheel over a row, since the filters and
-// the thread panels on either side scroll independently.
+// the thread panels on either side scroll independently. A calendar can
+// have no task on screen yet (CI's window is short, and the toolbar wraps
+// to two lines), so its Next month arrow will do: the toolbar above the
+// list doesn't scroll with it.
 async function scrollTaskList(world: ThreadbearWorld, target?: string) {
   await world.until(target ?? 'the top of Tasks', async () => {
     const labels = JSON.parse(await world.app.do({ cmd: 'labels' })) as Label[];
     if (target && labels.some(item => item.label === target)) return true;
-    const row = labels.find(item => item.label.startsWith('Open task '));
+    const row = labels.find(item => item.label.startsWith('Open task '))
+      ?? labels.find(item => item.label === 'Next month');
     if (!row) return false;
     await world.app.do({ cmd: 'point', x: row.x, y: row.y, scrollY: target ? -4 : 100 });
     return !target;
