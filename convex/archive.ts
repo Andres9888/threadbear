@@ -18,13 +18,14 @@
 import { ConvexError, v } from 'convex/values';
 import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from './_generated/server';
 import { components, internal } from './_generated/api';
-import type { Doc } from './_generated/dataModel';
+import type { Doc, Id } from './_generated/dataModel';
 import { actAs, checkRunnerId, forbidden, hasAllowance, isSeq, runnerAuth, sha256 } from './lib';
 import { closedId, MAX_RUNNER_UPLOAD_BYTES, ownThread } from './sync';
 import { isThreadId, type Caller } from './runnerAccess';
 import { newClaim, UPLOAD_CLAIM_MS } from './uploads';
-import { archiveRoom, archiveTotal, archiveUsageRow, countArchive, DEFAULT_TEXT_LIMIT, indexCeiling, nextCounter, numFor, numOf, discardTextUpload, dropTextFile, holesThrough, isResendOf, MAX_TEXT_LIMIT, MIN_TEXT_LIMIT, RUNNER_ARCHIVE_BYTES, TEXT_TICKET_MS, textCharge, textLimit, withHole } from './archiveFiles';
+import { archiveRoom, archiveTotal, archiveUsageRow, countArchive, DEFAULT_TEXT_LIMIT, dropStaging, expireIndexPart, INDEX_PART_MS, indexRoom, liveTickets, MAX_REPLACES, PUT_MAX_BYTES, PUT_MAX_PARTS, type Staging, stagingOf, writeStaging, nextCounter, numFor, numOf, discardTextUpload, dropTextFile, holesThrough, isResendOf, MAX_TEXT_LIMIT, MIN_TEXT_LIMIT, RUNNER_ARCHIVE_BYTES, TEXT_TICKET_MS, textCharge, textLimit, withHole } from './archiveFiles';
 import { ARCHIVE_FORMAT, MAX_PARTS } from '../runner/src/archive-format';
+import { PART_BYTES } from '../runner/src/archive-segment';
 
 // A runner's upload URLs an hour (a file is about a megabyte of text, so
 // this is far past a busy hour, and a backfill's pace). Every ticket counts
@@ -62,10 +63,9 @@ const later = (message: string) => new ConvexError({ kind: 'retryLater', message
 // `cap` is the limit `L` (API 151's name for it, which older runners read),
 // the default to one that may not upload (the owner's setting is the
 // owner's to tell); `textTotal` and `limit` (152) say the same for the 65%
-// stop, only to one that may upload, as `total` is, and `indexCeiling`
-// (stage 3), what text and index together may take: 1.1 L.
+// stop, only to one that may upload, as `total` is.
 // `bytes`/`files` are the runner's text; `indexBytes`/`indexFiles` its index.
-const usageOut = v.object({ bytes: v.number(), files: v.number(), indexBytes: v.optional(v.number()), indexFiles: v.optional(v.number()), total: v.optional(v.number()), textTotal: v.optional(v.number()), limit: v.optional(v.number()), indexCeiling: v.optional(v.number()), cap: v.number(), allowance: v.number() });
+const usageOut = v.object({ bytes: v.number(), files: v.number(), indexBytes: v.optional(v.number()), indexFiles: v.optional(v.number()), total: v.optional(v.number()), textTotal: v.optional(v.number()), limit: v.optional(v.number()), cap: v.number(), allowance: v.number() });
 
 // Whether the runner pays from an allowance of its own (a runner key's, or
 // a runner the owner key acts for that has one), and whether it may.
@@ -80,7 +80,7 @@ async function usageOf(ctx: QueryCtx | MutationCtx, runnerId: string, charged: b
   const limit = await textLimit(ctx);
   const t = allowed ? await archiveTotal(ctx) : undefined;
   const index = row?.indexBytes || row?.indexFiles ? { indexBytes: row.indexBytes ?? 0, indexFiles: row.indexFiles ?? 0 } : {};
-  return { bytes: row?.bytes ?? 0, files: row?.files ?? 0, ...index, ...(t ? { total: t.bytes, textTotal: t.textBytes, limit, indexCeiling: indexCeiling(limit) } : {}), cap: allowed ? limit : DEFAULT_TEXT_LIMIT, allowance: !charged ? limit : allowed ? RUNNER_ARCHIVE_BYTES : 0 };
+  return { bytes: row?.bytes ?? 0, files: row?.files ?? 0, ...index, ...(t ? { total: t.bytes, textTotal: t.textBytes, limit } : {}), cap: allowed ? limit : DEFAULT_TEXT_LIMIT, allowance: !charged ? limit : allowed ? RUNNER_ARCHIVE_BYTES : 0 };
 }
 
 // Whether a stretch of the thread up to `toSeq` is text Convex held before:
@@ -108,19 +108,115 @@ export const textUploadUrl = mutation({
     if (charged && (await archiveUsageRow(ctx, runnerId))?.allowed !== true) throw forbidden('upload archive text until the main Mac allows it for this runner');
     const again = resend !== undefined && (await isResend(ctx, runnerId, resend.threadId, resend.toSeq));
     if (!(await archiveRoom(ctx, runnerId, textCharge(bytes ?? 0), charged, 1, again))) throw later("The archive's text is at its limit (or this runner's allowance); no new text uploads for now.");
-    const now = Date.now();
-    const limits = textUploadLimits(runnerId);
-    if (!(await ctx.runMutation(components.artifactData.lib.checkWrite, { limits })).ok) throw new ConvexError({ kind: 'rateLimited', message: `This runner has had ${TEXT_UPLOADS_PER_HOUR} archive upload URLs in the last hour; try again later.` });
-    const site = process.env.CONVEX_SITE_URL;
-    if (!site) throw new ConvexError({ kind: 'config', message: 'CONVEX_SITE_URL is not set' });
-    const random = new Uint8Array(24);
-    crypto.getRandomValues(random);
-    const ticket = Array.from(random, (b) => b.toString(16).padStart(2, '0')).join('');
-    await ctx.db.insert('archiveUploads', { ticketHash: await sha256(ticket), runnerId, ...(!caller.owner && caller.keyId ? { keyId: caller.keyId as Doc<'archiveUploads'>['keyId'] } : {}), issuedAt: now, kind: 'text', ...(again ? { resend: { threadId: resend.threadId, toSeq: resend.toSeq } } : {}) });
-    await ctx.runMutation(components.artifactData.lib.countWrite, { limits });
-    return `${site.replace(/\/+$/, '')}/archive/upload?ticket=${ticket}`;
+    return newTicket(ctx, caller, runnerId, await ticketGate(ctx, runnerId), { kind: 'text', ...(again ? { resend: { threadId: resend.threadId, toSeq: resend.toSeq } } : {}) });
   },
 });
+
+type Gate = { site: string; limits: ReturnType<typeof textUploadLimits> };
+
+// Whether the runner may have one more upload URL now: 600 an hour, text
+// and index together (one counter row, counted as the ticket is made). A
+// refusal throws, so it's asked before a ticket function writes anything.
+async function ticketGate(ctx: MutationCtx, runnerId: string): Promise<Gate> {
+  const limits = textUploadLimits(runnerId);
+  if (!(await ctx.runMutation(components.artifactData.lib.checkWrite, { limits })).ok) throw new ConvexError({ kind: 'rateLimited', message: `This runner has had ${TEXT_UPLOADS_PER_HOUR} archive upload URLs in the last hour; try again later.` });
+  const site = process.env.CONVEX_SITE_URL;
+  if (!site) throw new ConvexError({ kind: 'config', message: 'CONVEX_SITE_URL is not set' });
+  return { site, limits };
+}
+
+// A one-use URL on the archive's route, its ticket recorded and counted
+// (the gate passed first), whatever becomes of its file. Its row's id too.
+async function newTicket(ctx: MutationCtx, caller: Caller, runnerId: string, gate: Gate, fields: Pick<Doc<'archiveUploads'>, 'kind' | 'resend' | 'replaces' | 'put' | 'asked'>, issued?: (id: Id<'archiveUploads'>, at: number) => Promise<void>): Promise<string> {
+  const now = Date.now();
+  const random = new Uint8Array(24);
+  crypto.getRandomValues(random);
+  const ticket = Array.from(random, (b) => b.toString(16).padStart(2, '0')).join('');
+  const id = await ctx.db.insert('archiveUploads', { ticketHash: await sha256(ticket), runnerId, ...(!caller.owner && caller.keyId ? { keyId: caller.keyId as Doc<'archiveUploads'>['keyId'] } : {}), issuedAt: now, ...fields });
+  await issued?.(id, now);
+  await ctx.runMutation(components.artifactData.lib.countWrite, { limits: gate.limits });
+  return `${gate.site.replace(/\/+$/, '')}/archive/upload?ticket=${ticket}`;
+}
+
+const PUT_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+/**
+ * A one-use URL on the archive's route for one part of an index segment
+ * (stage 3, piece B; its put is S4's), `bytes` long (at most PART_BYTES),
+ * for put `put` (the runner's own name for one try at a put), which will
+ * replace `replaces`, live segments of this runner's (none: a segment where
+ * there's none); every part of a put names the same. The owner's alone
+ * until stage 4. Every check that can refuse comes first, so a refusal
+ * writes nothing; then, when the runner's staging record holds another
+ * put, that put is dropped (a runner that crashed mid-put starts again at
+ * once), and the ticket goes in the record. Refused for now (retryLater)
+ * when there's no room by indexRoom's rule: a replacement that doesn't
+ * grow always has room.
+ */
+export const indexUploadUrl = mutation({
+  args: { key: v.string(), runnerId: v.string(), bytes: v.number(), replaces: v.array(v.id('archiveSegments')), put: v.string() },
+  returns: v.string(),
+  handler: async (ctx, { key, runnerId, bytes, replaces, put }) => {
+    const caller = await runnerAuth(ctx, key, 'indexUploadUrl');
+    await actAs(ctx, caller, runnerId);
+    if (!(Number.isSafeInteger(bytes) && bytes > 0 && bytes <= PART_BYTES)) throw new ConvexError({ kind: 'badArgs', message: `an index part's size, 1 to ${PART_BYTES} bytes` });
+    if (replaces.length > MAX_REPLACES) throw new ConvexError({ kind: 'badArgs', message: `at most ${MAX_REPLACES} segments replaced` });
+    if (!PUT_ID.test(put)) throw new ConvexError({ kind: 'badArgs', message: "a put's name, 1 to 64 letters, digits, - and _" });
+    const ids = [...new Set(replaces)].sort();
+    const charged = await chargedFor(ctx, caller, runnerId);
+    if (charged && (await archiveUsageRow(ctx, runnerId))?.allowed !== true) throw forbidden('upload archive index parts until the main Mac allows it for this runner');
+    const gate = await ticketGate(ctx, runnerId);
+    const staging = await stagingOf(ctx, runnerId);
+    const same = staging?.put === put;
+    if (same && !sameIds(staging.replaces, ids)) throw new ConvexError({ kind: 'badArgs', message: 'every part of a put names the same segments it replaces' });
+    // Room as the record will be: another put's dropped, so none of it counts.
+    const room = await indexRoom(ctx, runnerId, same ? staging : { tickets: [], parts: [] }, textCharge(bytes), charged, ids, { dropping: same ? null : staging });
+    // The same answer for another runner's as for a retired one: nothing of another's is told.
+    if (room === 'gone') throw new ConvexError({ kind: 'badArgs', message: "replaces names a segment that isn't a live one of this runner" });
+    if (room === 'tooMany') throw new ConvexError({ kind: 'badArgs', message: `a put stages at most ${PUT_MAX_PARTS} parts and ${PUT_MAX_BYTES} bytes` });
+    if (room === 'full') throw later('This put has as many parts in flight as it may stage; try again as they arrive or their tickets lapse.');
+    if (room === 'later') throw later('No room for the archive index now; a replacement that does not grow always has room.');
+    // Nothing below refuses: the drop, then the ticket in the record.
+    if (staging && !same) await dropStaging(ctx, staging);
+    return newTicket(ctx, caller, runnerId, gate, { kind: 'index', replaces: ids, put, asked: bytes }, async (upload, at) => {
+      const cur = await stagingOf(ctx, runnerId);
+      const kept = same ? cur : null;
+      await writeStaging(ctx, runnerId, cur, { put, replaces: ids, tickets: [...(kept?.tickets ?? []), { upload, asked: bytes, until: at + TEXT_TICKET_MS }], parts: kept?.parts ?? [] });
+    });
+  },
+});
+
+const sameIds = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+// An index ticket's place in its runner's staging record, while it may
+// still be used: none once another put's ticket dropped it, it lapsed, or
+// it was refused (its claim and finish are refused then, uncounted).
+async function stagedTicket(ctx: MutationCtx, row: Doc<'archiveUploads'>) {
+  const staging = await stagingOf(ctx, row.runnerId);
+  if (!staging || staging.put !== row.put) return null;
+  const entry = liveTickets(staging, Date.now()).find((t) => t.upload === row._id);
+  return entry ? { staging, entry } : null;
+}
+
+// The ticket out of its runner's staging record: refused, or stored as a part (`part`).
+async function unstage(ctx: MutationCtx, row: Doc<'archiveUploads'>, staging: Staging, part?: number): Promise<void> {
+  await writeStaging(ctx, row.runnerId, staging, {
+    ...staging,
+    tickets: staging.tickets.filter((t) => t.upload !== row._id),
+    parts: part === undefined ? staging.parts : [...staging.parts, { upload: row._id, bytes: part }],
+  });
+}
+
+// Whether the ticket's file fits: an index part by indexRoom (against its
+// staging record), text by archiveRoom. False: never.
+async function ticketRoom(ctx: MutationCtx, row: Doc<'archiveUploads'>, staging: Staging | null, charge: number, resend: () => Promise<boolean>): Promise<boolean | 'later'> {
+  const charged = await ticketCharged(ctx, row);
+  if (staging) {
+    const room = await indexRoom(ctx, row.runnerId, staging, charge, charged, staging.replaces, { ticket: row._id });
+    return room === 'ok' ? true : room === 'later' || room === 'full' ? 'later' : false;
+  }
+  return (await archiveRoom(ctx, row.runnerId, charge, charged, 1, await resend())) || 'later';
+}
 
 // The ticket's row while it may still be used: its key not revoked since.
 async function ticketRow(ctx: MutationCtx, ticket: string) {
@@ -149,20 +245,30 @@ async function ticketResend(ctx: MutationCtx, row: Doc<'archiveUploads'>): Promi
 
 // /archive/upload's first step (uploads.ts takeUpload): the ticket spent
 // before a byte is read. "later": already at the cap or the allowance.
+// An index part (`raw`) isn't looked at as a picture: its bytes are cut
+// anywhere in a segment, so any may begin like one, and it's never served by URL.
 export const claimTextUpload = internalMutation({
   args: { ticket: v.string() },
-  returns: v.union(v.object({ claim: v.string() }), v.literal(false), v.literal('later')),
+  returns: v.union(v.object({ claim: v.string(), raw: v.optional(v.literal(true)) }), v.literal(false), v.literal('later')),
   handler: async (ctx, { ticket }) => {
     const row = await ticketRow(ctx, ticket);
     const now = Date.now();
     if (!row || row.usedAt || row.issuedAt <= now - TEXT_TICKET_MS) return false;
+    const index = row.kind === 'index';
+    // An index ticket its runner's staging record no longer holds: refused, nothing written.
+    const staged = index ? await stagedTicket(ctx, row) : null;
+    if (index && !staged) return false;
     const claim = newClaim();
     await ctx.db.patch('archiveUploads', row._id, { usedAt: now, claim });
-    if (!(await archiveRoom(ctx, row.runnerId, textCharge(0), await ticketCharged(ctx, row), 1, await ticketResend(ctx, row)))) {
+    const room = await ticketRoom(ctx, row, staged?.staging ?? null, textCharge(index ? (row.asked ?? 0) : 0), () => ticketResend(ctx, row));
+    if (room !== true) {
       await ctx.db.patch('archiveUploads', row._id, { claim: undefined });
-      return 'later';
+      if (staged) await unstage(ctx, row, staged.staging);
+      return room;
     }
-    return { claim };
+    // Claimed: in flight now until the claim's own time is up.
+    if (staged) await writeStaging(ctx, row.runnerId, staged.staging, { ...staged.staging, tickets: staged.staging.tickets.map((t) => (t.upload === row._id ? { ...t, until: now + UPLOAD_CLAIM_MS } : t)) });
+    return { claim, ...(index ? { raw: true as const } : {}) };
   },
 });
 
@@ -178,13 +284,29 @@ export const finishTextUpload = internalMutation({
     const row = await ticketRow(ctx, ticket);
     if (!row || !claim || row.claim !== claim || !row.usedAt || row.usedAt <= Date.now() - UPLOAD_CLAIM_MS) return false;
     await ctx.db.patch('archiveUploads', row._id, { claim: undefined });
-    if (!storageId || !(bytes > 0) || bytes > MAX_RUNNER_UPLOAD_BYTES) return false;
-    const resend = await ticketResend(ctx, row);
-    if (!(await archiveRoom(ctx, row.runnerId, textCharge(bytes), await ticketCharged(ctx, row), 1, resend))) return 'later';
-    await ctx.db.patch('archiveUploads', row._id, { storageId, bytes });
+    const index = row.kind === 'index';
+    // An index part of a ticket its runner's staging record still holds
+    // (not dropped by another put's, nor lapsed), no bigger than it asked.
+    const staged = index ? await stagedTicket(ctx, row) : null;
+    if (index && !staged) return false;
+    if (!storageId || !(bytes > 0) || bytes > (index ? Math.min(PART_BYTES, row.asked ?? 0) : MAX_RUNNER_UPLOAD_BYTES)) {
+      if (staged) await unstage(ctx, row, staged.staging);
+      return false;
+    }
+    const resend = !index && (await ticketResend(ctx, row));
+    const room = await ticketRoom(ctx, row, staged?.staging ?? null, textCharge(bytes), async () => resend);
+    if (room !== true) {
+      if (staged) await unstage(ctx, row, staged.staging);
+      return room;
+    }
+    const now = Date.now();
+    await ctx.db.patch('archiveUploads', row._id, { storageId, bytes, ...(index ? { expireAt: now + INDEX_PART_MS } : {}) });
+    if (staged) await unstage(ctx, row, staged.staging, textCharge(bytes));
     await countArchive(ctx, row.runnerId, row.kind ?? 'text', textCharge(bytes), 1);
     // Past the limit only to be named at once: never parked there a day.
     if (resend) await ctx.scheduler.runAfter(TEXT_TICKET_MS, internal.archive.expireResend, { id: row._id });
+    // An index part not in a segment within the hour goes then (pruneFiles too, if this never runs).
+    if (index) await ctx.scheduler.runAfter(INDEX_PART_MS, internal.archive.expireIndexUpload, { id: row._id });
     return true;
   },
 });
@@ -196,6 +318,17 @@ export const expireResend = internalMutation({
   handler: async (ctx, { id }) => {
     const u = await ctx.db.get('archiveUploads', id);
     if (u) await discardTextUpload(ctx, u);
+    return null;
+  },
+});
+
+// An index part's hour up: deleted and given back unless a segment names it (archiveFiles.ts expireIndexPart).
+export const expireIndexUpload = internalMutation({
+  args: { id: v.id('archiveUploads') },
+  returns: v.null(),
+  handler: async (ctx, { id }) => {
+    const u = await ctx.db.get('archiveUploads', id);
+    if (u) await expireIndexPart(ctx, u, Date.now());
     return null;
   },
 });
@@ -423,7 +556,7 @@ export const discardText = mutation({
     if (storageIds.length > 4 * MAX_PARTS) throw new ConvexError({ kind: 'badArgs', message: 'too many files' });
     for (const storageId of storageIds) {
       const u = await ctx.db.query('archiveUploads').withIndex('by_storageId', (q) => q.eq('storageId', storageId)).first();
-      if (u && u.runnerId === runnerId && !u.attachedAt) await discardTextUpload(ctx, u);
+      if (u && u.runnerId === runnerId) await discardTextUpload(ctx, u);
     }
     return null;
   },

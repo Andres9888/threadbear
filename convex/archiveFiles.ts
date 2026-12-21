@@ -8,7 +8,7 @@
 // until the file is deleted, for every key, the owner's too, at its real
 // size but never less than MIN_TEXT_CHARGE a file (so rows can't pile up
 // without bytes counted); never in runnerStorage, the pictures' allowance.
-import type { Doc } from './_generated/dataModel';
+import type { Doc, Id } from './_generated/dataModel';
 import type { MutationCtx, QueryCtx } from './_generated/server';
 
 const MIB = 1024 * 1024;
@@ -33,9 +33,6 @@ export const MAX_TEXT_LIMIT = 1024 * 1024 * MIB;
 // re-send, and repeated re-sends can't climb past it. One margin for the
 // whole deployment, not each runner's: past it re-sends wait too.
 export const RESEND_BYTES = 64 * MIB;
-// What text and the index together may take (stage 3, piece B's index
-// tickets): 1.1 L, so the index has room past a full archive of text.
-export const indexCeiling = (limit: number) => Math.floor(1.1 * limit);
 export const RESEND_FILES = 2_000;
 // What a runner key may store, once the owner allows it at all.
 export const RUNNER_ARCHIVE_BYTES = 300 * 1024 * 1024;
@@ -56,6 +53,19 @@ export const RUNNER_ARCHIVE_FILES = 20_000;
 // gives back a place in the hourly count of upload URLs.
 export const TEXT_TICKET_MS = 60 * 60_000;
 export const TEXT_ORPHAN_MS = 24 * 60 * 60_000;
+// An index part not in a segment this long after it's stored is deleted
+// (stage 3): a put that crashed, or a runner that slept through it, holds
+// its bytes an hour, not the day an unnamed text file may.
+export const INDEX_PART_MS = 60 * 60_000;
+// The live segments one index ticket may say its put replaces.
+export const MAX_REPLACES = 64;
+// What one put may stage (stage 3, piece B): its tickets in flight and
+// its parts stored, at most this many files and bytes. A put is one segment
+// (S4), so these are the segment's caps too, the plan's SEG_MAX, and the
+// swap's overlap (old and new both stored until the old go 30 s after the
+// put) is at most the shared margin.
+export const PUT_MAX_BYTES = RESEND_BYTES;
+export const PUT_MAX_PARTS = 8;
 // Stretches of a thread the archive doesn't hold, a mark at most (merged past it).
 const MAX_HOLES = 100;
 
@@ -160,6 +170,143 @@ export async function archiveRoom(ctx: QueryCtx | MutationCtx, runnerId: string,
   return row?.allowed === true && usageBytes(row) + bytes <= RUNNER_ARCHIVE_BYTES + extra && usageFiles(row) + files <= RUNNER_ARCHIVE_FILES + extraFiles;
 }
 
+export type Staging = Doc<'archiveStaging'>;
+type StagingFields = Pick<Staging, 'put' | 'replaces' | 'tickets' | 'parts'>;
+
+/** The runner's staging record: the one put it has in flight, if any. */
+export async function stagingOf(ctx: QueryCtx | MutationCtx, runnerId: string): Promise<Staging | null> {
+  return ctx.db.query('archiveStaging').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();
+}
+
+/** A staging record's tickets still able to be used at `now`: a dead one (`until` passed) counts for nothing from that moment. */
+export const liveTickets = (s: Pick<Staging, 'tickets'> | null | undefined, now: number) => (s?.tickets ?? []).filter((t) => t.until > now);
+
+/** Writes the runner's staging record as `next` (its dead tickets pruned), or deletes it when nothing is left in it. */
+export async function writeStaging(ctx: MutationCtx, runnerId: string, row: Staging | null, next: StagingFields): Promise<void> {
+  const fields = { ...next, tickets: liveTickets(next, Date.now()) };
+  if (!fields.tickets.length && !fields.parts.length) {
+    if (row) await ctx.db.delete('archiveStaging', row._id);
+  } else if (row) await ctx.db.replace('archiveStaging', row._id, { runnerId, ...fields });
+  else await ctx.db.insert('archiveStaging', { runnerId, ...fields });
+}
+
+export type IndexRoom = 'ok' | 'later' | 'full' | 'gone' | 'tooMany';
+
+/**
+ * Whether `runnerId` may store one more index part of `charge` for the put
+ * `staging` holds (stage 3, piece B's guard 10): `staging` is the runner's
+ * record as it will be (a new put's: empty), `replaces` its set (deduped and
+ * sorted), `ticket` the upload being checked when it's one of the record's
+ * (counted as `charge`, not at what it asked), `dropping` the record a new
+ * put's first ticket will drop (its stored parts given back first). The rule:
+ *
+ *   A runner stages one put at a time, and its staging record is all of it:
+ *   its tickets not yet stored (at the size each asked for, until each can
+ *   no longer be used) and its parts stored and not yet in a segment, at
+ *   most PUT_MAX_PARTS files and PUT_MAX_BYTES. Of that, as much as the live
+ *   segments it replaces (bytes and files) needs no room: they go 30 s after
+ *   the put. What's past them must fit, with everything else stored (the
+ *   put's own stored parts taken out, as they're counted in it), under the
+ *   limit and the files cap, and a charged runner's allowance; a put that
+ *   replaces something may use the margin there (RESEND_BYTES and
+ *   RESEND_FILES), as a text re-send may.
+ *
+ * So nothing but the one put in flight, and no more of it than what it
+ * replaces, ever takes the total past the limit plus the margin (and the
+ * files cap, and an allowance plus the margin). A replacement that doesn't
+ * grow is never refused for room, even with the total past a limit the
+ * owner has lowered, while every segment it names is live. A charged runner
+ * whose allowance the owner has taken back gets nothing, not even that.
+ *
+ * "gone": a segment it names isn't a live one of this runner's (the put
+ * would be refused, so nothing of it is stored); "tooMany": its stored
+ * parts and this one pass the put's caps (no runner of ours asks that);
+ * "full": they would only with its tickets in flight, which will be stored
+ * or die, so later. Checked at the ticket, the claim and the finish, each
+ * counting the same.
+ */
+export async function indexRoom(ctx: QueryCtx | MutationCtx, runnerId: string, staging: Pick<Staging, 'tickets' | 'parts'>, charge: number, charged: boolean, replaces: readonly Id<'archiveSegments'>[], o: { ticket?: Id<'archiveUploads'>; dropping?: Pick<Staging, 'parts'> | null } = {}): Promise<IndexRoom> {
+  const old = { bytes: 0, files: 0 };
+  for (const id of replaces) {
+    const seg = await ctx.db.get('archiveSegments', id);
+    if (!seg || seg.runnerId !== runnerId || seg.retireAt !== undefined) return 'gone';
+    old.bytes += seg.bytes;
+    old.files += seg.parts;
+  }
+  const row = await archiveUsageRow(ctx, runnerId);
+  if (charged && row?.allowed !== true) return 'later';
+  // Taken out of the totals: what they count of this put's, and of the put it drops.
+  const stored = { bytes: 0, files: 0 };
+  for (const p of o.dropping?.parts ?? []) {
+    stored.bytes += p.bytes;
+    stored.files++;
+  }
+  const dropped = { ...stored };
+  for (const p of staging.parts) {
+    stored.bytes += p.bytes;
+    stored.files++;
+  }
+  const own = { bytes: stored.bytes - dropped.bytes, files: stored.files - dropped.files };
+  if (own.bytes + charge > PUT_MAX_BYTES || own.files + 1 > PUT_MAX_PARTS) return 'tooMany';
+  const stage = { bytes: own.bytes + charge, files: own.files + 1 };
+  for (const t of liveTickets(staging, Date.now())) {
+    if (t.upload === o.ticket) continue;
+    stage.bytes += textCharge(t.asked);
+    stage.files++;
+  }
+  if (stage.bytes > PUT_MAX_BYTES || stage.files > PUT_MAX_PARTS) return 'full';
+  const grow = { bytes: Math.max(0, stage.bytes - old.bytes), files: Math.max(0, stage.files - old.files) };
+  if (!grow.bytes && !grow.files) return 'ok';
+  const extra = replaces.length ? RESEND_BYTES : 0;
+  const extraFiles = replaces.length ? RESEND_FILES : 0;
+  const total = await archiveTotal(ctx);
+  if (total.bytes - stored.bytes + grow.bytes > (await textLimit(ctx)) + extra || total.files - stored.files + grow.files > ARCHIVE_CAP_FILES + extraFiles) return 'later';
+  if (charged && (usageBytes(row) - stored.bytes + grow.bytes > RUNNER_ARCHIVE_BYTES + extra || usageFiles(row) - stored.files + grow.files > RUNNER_ARCHIVE_FILES + extraFiles)) return 'later';
+  return 'ok';
+}
+
+/**
+ * The put a runner's staging record holds, dropped for a new one (a
+ * ticket for another put, after every check that can refuse it): its
+ * parts stored are deleted and given back, at most PUT_MAX_PARTS. Its
+ * tickets need nothing: a claim or finish of a ticket the record no longer
+ * holds is refused, and the route deletes what it stored, uncounted.
+ */
+export async function dropStaging(ctx: MutationCtx, staging: Staging): Promise<void> {
+  for (const p of staging.parts) {
+    const u = await ctx.db.get('archiveUploads', p.upload);
+    // discardTextUpload takes it out of the record too; the record goes next anyway.
+    if (u) await discardTextUpload(ctx, u);
+  }
+}
+
+/**
+ * Attaches index parts to a segment (S4's put; stage 3, piece B), in part
+ * order: each one of the runner's staging record's parts for `put`. Every
+ * check first, so a refusal ("gone": not the record's put or not its parts,
+ * and nothing written) never leaves half a segment. Then the segment's file
+ * rows, each upload `attachedAt` (its hour cleared), and the parts out of
+ * the record, which goes once nothing's left in it. From then on only the
+ * segment's purge deletes those files (mayDiscard).
+ */
+export async function attachIndexParts(ctx: MutationCtx, runnerId: string, put: string, uploads: readonly Id<'archiveUploads'>[], segmentId: Id<'archiveSegments'>): Promise<'ok' | 'gone'> {
+  const staging = await stagingOf(ctx, runnerId);
+  if (!staging || staging.put !== put || !uploads.length || new Set(uploads).size !== uploads.length) return 'gone';
+  const rows: Doc<'archiveUploads'>[] = [];
+  for (const id of uploads) {
+    const u = await ctx.db.get('archiveUploads', id);
+    if (!u || !u.storageId || u.attachedAt || !staging.parts.some((p) => p.upload === id)) return 'gone';
+    rows.push(u);
+  }
+  const now = Date.now();
+  for (const [part, u] of rows.entries()) {
+    await ctx.db.insert('archiveSegmentFiles', { segmentId, part, storageId: u.storageId!, bytes: u.bytes ?? 0 });
+    await ctx.db.patch('archiveUploads', u._id, { attachedAt: now, expireAt: undefined });
+  }
+  await writeStaging(ctx, runnerId, staging, { ...staging, parts: staging.parts.filter((p) => !uploads.includes(p.upload)) });
+  return 'ok';
+}
+
 /**
  * Whether a stretch of the mark's thread ending at `toSeq`, from `runnerId`,
  * is text Convex held before, sent again: the mark is that runner's, the
@@ -170,7 +317,7 @@ export const isResendOf = (mark: Pick<Doc<'archiveMarks'>, 'runnerId' | 'through
 
 // An upload's ticket row once its file is gone: kept (for the hourly count) until pruneTextUploads.
 async function forgetFile(ctx: MutationCtx, u: Doc<'archiveUploads'>): Promise<void> {
-  await ctx.db.patch('archiveUploads', u._id, { storageId: undefined, bytes: undefined, attachedAt: undefined, claim: undefined });
+  await ctx.db.patch('archiveUploads', u._id, { storageId: undefined, bytes: undefined, attachedAt: undefined, claim: undefined, expireAt: undefined });
 }
 
 /** A text file's row gone (a thread cleared, a drop, a move with no room): its file and its bytes go too. */
@@ -181,13 +328,53 @@ export async function dropTextFile(ctx: MutationCtx, row: Doc<'archiveText'>): P
   await countArchive(ctx, row.runnerId, 'text', -textCharge(row.bytes), -1);
 }
 
-/** An upload no row will name (refused, a repeat, or never attached): deleted and given back, its ticket kept. */
+/**
+ * Whether an upload's file may be deleted: the one place every path asks
+ * (discardTextUpload, so a refusal, a drop, an expiry, discardText,
+ * pruneTextUploads and a purge alike). Not once a row names it: a text
+ * stretch (`attachedAt`) or a segment's file, read here whatever
+ * `attachedAt` says.
+ */
+async function mayDiscard(ctx: MutationCtx, u: Doc<'archiveUploads'>): Promise<boolean> {
+  if (!u.storageId || u.attachedAt) return false;
+  if (u.kind !== 'index') return true;
+  return (await ctx.db.query('archiveSegmentFiles').withIndex('by_storageId', (q) => q.eq('storageId', u.storageId!)).first()) === null;
+}
+
+/**
+ * An upload no row will name (refused, a repeat, dropped, or never
+ * attached): deleted and given back, its ticket kept; an index part out of
+ * its runner's staging record too. Nothing, once a row names it (mayDiscard).
+ */
 export async function discardTextUpload(ctx: MutationCtx, u: Doc<'archiveUploads'>): Promise<void> {
-  const { storageId, bytes, attachedAt, runnerId } = u;
-  if (!storageId || attachedAt) return;
+  const { storageId, bytes, runnerId } = u;
+  if (!(await mayDiscard(ctx, u))) return;
   await forgetFile(ctx, u);
-  if (await ctx.db.system.get('_storage', storageId)) await ctx.storage.delete(storageId);
+  if (await ctx.db.system.get('_storage', storageId!)) await ctx.storage.delete(storageId!);
   await countArchive(ctx, runnerId, u.kind ?? 'text', -textCharge(bytes ?? 0), -1);
+  if (u.kind === 'index') {
+    const staging = await stagingOf(ctx, runnerId);
+    if (staging?.parts.some((p) => p.upload === u._id)) await writeStaging(ctx, runnerId, staging, { ...staging, parts: staging.parts.filter((p) => p.upload !== u._id) });
+  }
+}
+
+/**
+ * A stored index part whose hour is up (`expireAt` ≤ `now`): deleted and
+ * given back unless a row names it, and not looked at again either way.
+ * `expireAt` means only that: an unattached part's time to go.
+ */
+export async function expireIndexPart(ctx: MutationCtx, u: Doc<'archiveUploads'>, now: number): Promise<void> {
+  if (u.expireAt === undefined || u.expireAt > now) return;
+  await ctx.db.patch('archiveUploads', u._id, { expireAt: undefined });
+  await discardTextUpload(ctx, u);
+}
+
+/** Index parts whose hour is up (sync.ts pruneFiles, behind each one's own scheduled call). At most `max`; how many it did. */
+export async function expireIndexParts(ctx: MutationCtx, max: number): Promise<number> {
+  const now = Date.now();
+  const due = await ctx.db.query('archiveUploads').withIndex('by_expireAt', (q) => q.gt('expireAt', 0).lte('expireAt', now)).take(max);
+  for (const u of due) await expireIndexPart(ctx, u, now);
+  return due.length;
 }
 
 /**

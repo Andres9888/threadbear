@@ -29,7 +29,7 @@ import { badMemoryFile, batchBytes, bumpOfferCount, clearMemoryAccess, findMemor
 import { pushFailing, pushOff } from './pushHealth';
 import { archiveSoon } from './boxHooks';
 import { UPLOAD_CLAIM_MS, newClaim } from './uploads';
-import { clearArchiveAllowed, discardTextUpload, dropNum, dropTextFile, pruneTextUploads } from './archiveFiles';
+import { clearArchiveAllowed, discardTextUpload, dropNum, dropTextFile, expireIndexParts, pruneTextUploads } from './archiveFiles';
 import { issueToken as makeToken, issuePairingCode as makePairingCode, listTokens as allTokens, revokeToken as revokeOne, tokenInfo, tokenKind, MAX_DAYS } from './tokens';
 import {
   ACCESS_REQUEST_LIMITS,
@@ -464,8 +464,8 @@ export const PICTURE_TABLES = ['shareImages', 'replyImages', 'projectIcons', 'he
 // A commandFiles row lasts only while its command waits or is taken (it goes
 // in endCommandFiles), so one is enough, and no command is read.
 export async function storageInUse(ctx: QueryCtx | MutationCtx, storageId: Id<'_storage'>): Promise<boolean> {
-  // The archive's text files (archive.ts): never deleted from under their row.
-  for (const table of [...PICTURE_TABLES, 'commandFiles', 'artifacts', 'archiveText'] as const) {
+  // The archive's text files (archive.ts) and its index segments' (stage 3): never deleted from under their row.
+  for (const table of [...PICTURE_TABLES, 'commandFiles', 'artifacts', 'archiveText', 'archiveSegmentFiles'] as const) {
     if (await ctx.db.query(table).withIndex('by_storageId', (q) => q.eq('storageId', storageId)).first()) return true;
   }
   // A box's save of its thread (boxes.ts boxSaved).
@@ -4890,6 +4890,13 @@ export const pruneFiles = machines.internalMutation({
       rows += n;
       bytes += n * FILE_CHECK_BYTES;
     }
+    // Index parts whose hour is up and still in no segment, should their own
+    // scheduled call never have run (archiveFiles.ts expireIndexParts).
+    if (!full()) {
+      const n = await expireIndexParts(ctx, Math.max(1, FILE_PRUNE_ROWS - rows));
+      rows += n;
+      bytes += n * FILE_CHECK_BYTES;
+    }
     // The phone's: a photo picked and never sent, or a ticket never used. One
     // still in a waiting command stays (deleteIfUnused) until that's over.
     for await (const u of ctx.db.query('phoneUploads').withIndex('by_issued', (q) => q.lt('issuedAt', cutoff))) {
@@ -5708,6 +5715,9 @@ export async function purgeRunnerRows(ctx: MutationCtx, runnerId: string): Promi
     await ctx.db.delete('archiveUploads', u._id);
     if (spent()) return false;
   }
+  // Its index put in flight, if any (archiveFiles.ts archiveStaging): its parts went with its uploads.
+  const staging = await ctx.db.query('archiveStaging').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();
+  if (staging) await ctx.db.delete('archiveStaging', staging._id);
   const archiveUsage = await ctx.db.query('archiveUsage').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();
   if (archiveUsage) await ctx.db.delete('archiveUsage', archiveUsage._id);
   for await (const r of ctx.db.query('usageReadings').withIndex('by_runner_account', (q) => q.eq('runnerId', runnerId))) {

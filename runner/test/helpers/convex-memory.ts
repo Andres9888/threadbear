@@ -24,6 +24,7 @@ import { v } from 'convex/values';
 import * as imageBudget from '../../src/image-budget.ts';
 import * as artifactTables from '../../src/artifact-tables.ts';
 import * as archiveFormat from '../../src/archive-format.ts';
+import * as archiveSegment from '../../src/archive-segment.ts';
 import { objectProblem, problem } from './convex-validate.ts';
 
 const CONVEX = path.join(import.meta.dirname, '../../../convex');
@@ -95,6 +96,7 @@ const fakes: Record<string, Record<string, unknown>> = {
   '../runner/src/task-changes': taskChanges,
   '../runner/src/task-view-limits': taskViewLimits,
   '../runner/src/archive-format': archiveFormat,
+  '../runner/src/archive-segment': archiveSegment,
   'convex/values': { v, ConvexError },
   // An http.ts's router keeps its routes, so a test can call one's handler
   // (relay-clear.test.ts plays the relay's /clear).

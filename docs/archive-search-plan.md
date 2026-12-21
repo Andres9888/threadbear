@@ -1275,11 +1275,16 @@ stops offering Agent Archive's thread search.
        again); applied per segment and per word, before words are
        intersected and hits deduplicated by (num, seq), the higher
        `builtRev` winning. (9) Convex clears `archiveText` first of a
-       thread's rows (S2); no counter of clears. (10) Room never blocks a
-       removal: a replacement that doesn't grow (bytes and files) always
-       goes; a new segment needs `total + new ≤ L`; growth of a
-       replacement may use the shared margin; otherwise the put waits, the
-       period stays dirty, and status says so. No hollow segments.
+       thread's rows (S2); no counter of clears. (10) Room: a runner stages
+       one put at a time, and only that put's staging may take the total
+       past `L` + the shared margin, by no more than the live segments it
+       replaces. A replacement that doesn't grow (bytes and files) always
+       goes, even past a limit the owner lowered, while every segment it
+       names is still live, unless the runner pays from an allowance the
+       owner has taken back; a new segment needs `total + new ≤ L`;
+       growth of a replacement may use the shared margin; otherwise the
+       put waits, the period stays dirty, and status says so. No hollow
+       segments.
      - **The swap's peak.** Old and new files are both stored from the
        upload until the old ones go 30 s after the put, so a segment is at
        most `SEG_MAX`, the shared margin (64 MiB; test 1 found no billing
@@ -1446,6 +1451,71 @@ stops offering Agent Archive's thread search.
        `threadClears` hides it meanwhile. Usage is counted down as it
        goes, and the mark and number stay until the last row of every
        table, as before.
+   - S3 (21 Dec), Convex's segment tables, room and the index part's
+     ticket (Convex only, no API bump: nothing calls it before the put):
+     - `archiveSegments` (a span `t0`..`t1` of one runner's, `builtRev`,
+       its parts and their bytes; live until `retireAt`, every scan of
+       which is bounded below, as an unset field sorts first) and
+       `archiveSegmentFiles`. Nothing writes them before S4's put;
+       `storageInUse` already counts their files as in use.
+     - `archive:indexUploadUrl` (owner only until stage 4): a one-use URL
+       for one part, at most `PART_BYTES` (8 MiB), saying which live
+       segments of the runner's its put will replace, and naming its put
+       (the runner's own name for one try). `indexCeiling` (1.1 L) is
+       gone. A runner has at most one put in flight, and its staging
+       record (`archiveStaging`) is all of it: the put's name, the
+       segments it replaces, its tickets not yet stored (each counted at
+       the size it asked for until it can no longer be used: the ticket's
+       hour, then the claim's window once claimed; a lapsed one counts for
+       nothing from that moment) and its parts stored and not yet in a
+       segment. Room reads that record, never a scan of upload rows:
+       - A put is one segment, so it's capped at `PUT_MAX_PARTS` (8) and
+         `PUT_MAX_BYTES` (the 64 MiB margin, `SEG_MAX`). Past them with
+         its stored parts alone is a bad request; past them only with
+         tickets in flight is "later" (they'll be stored or lapse).
+       - A ticket for another put drops the put before it in the same
+         call: its stored parts (at most 8) deleted and given back, its
+         tickets refused from then on (the route deletes their files
+         uncounted). A runner that crashed mid-put starts again at once,
+         with no clean-up job to wait for. Within a put every part names
+         the same segments.
+       - Of a put's staging, as much as the segments it replaces (bytes
+         and files) needs no room. What's past them must fit, with
+         everything else stored, under the limit and the files cap, and a
+         charged runner's allowance; a replacement may use the 64 MiB and
+         2,000-file margin there, a segment where there's none may not.
+         The same count at the ticket, the claim and the finish.
+       - Each check reads the named segments again, and refuses if one
+         isn't a live one of this runner's any more (retired since the
+         ticket: no exemption and no margin). A charged runner whose
+         allowance the owner has taken back gets nothing, not even a
+         replacement that doesn't grow.
+       - Every check that can refuse a ticket comes before anything is
+         written, so a refusal never drops the put in flight. The URL
+         counts in the runner's 600 an hour (one counter row, text and
+         index together) only once it's issued; a dropped or lapsed one
+         keeps its count, as text's do.
+       - An index part goes through the route as bytes, never looked at
+         as a picture (its bytes are cut anywhere in a segment).
+     - A part's life: a ticket; stored (counted, in the record, deleted
+       an hour on unless attached: a call scheduled then, and
+       `pruneFiles`'s sweep every 6 hours should that never run); then
+       exactly one of attached (S4's put, through `attachIndexParts`:
+       its segment file row, `attachedAt`, its hour cleared, out of the
+       record), dropped, expired or discarded. One function decides
+       whether an upload's file may be deleted, and every path (a drop,
+       an expiry, `discardText`, `pruneTextUploads`, a purge) asks it: not
+       once a text stretch or a segment's file names it, whatever its
+       `attachedAt`. So an attached part goes only with its segment.
+     - For S5 and S7: the runner's segment writer still allows 32 parts
+       and 256 MiB (`MAX_SEGMENT_BYTES`). A built segment must be capped
+       at `SEG_MAX` (64 MiB, 8 parts), so nothing is built that can't be
+       put; a closed month past it isn't merged (its weeks stay), and a
+       single week past it fails its build, stays dirty, and status says
+       so.
+     - Left to S4: the segment's front (the header fields a search reads),
+       writing, retiring and purging segments, and moving `actionAuth` to
+       `lib.ts` with the put's action.
    - Open for piece B (from A5): ~~each thread left out costs a full
      rebuild of its period, to settle before builds are scheduled (A6
      moves the file check to the snapshot; a thread written during the
@@ -1492,7 +1562,7 @@ stops offering Agent Archive's thread search.
      builds from it, and the old one has given the thread up. Until
      stage 4 handles it, it isn't findable through segments, and the
      completeness line must say so.
-   - Next: the rest of piece B, slices S1b to S8 as its design lists
+   - Next: the rest of piece B, slices S1b, S1c and S4 to S8 as its design lists
      them, then piece C, search.
 4. **Other runners.** They publish (the ownership check, the caps,
    moves), and the owner can grant them search. After test 5. Whether a

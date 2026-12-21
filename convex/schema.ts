@@ -992,11 +992,74 @@ export const appSchema = defineSchema({
     // counted as that kind in archiveUsage (archiveFiles.ts countArchive).
     // None (stage 2's tickets): text.
     kind: v.optional(v.union(v.literal('text'), v.literal('index'))),
+    // An index part's ticket (stage 3, archive:indexUploadUrl): the live
+    // segments the put it's for will replace, deduped and sorted (none or
+    // empty: a segment where there's none now). The room rule goes by it
+    // (archiveFiles.ts indexRoom).
+    replaces: v.optional(v.array(v.id('archiveSegments'))),
+    // An index part's put (the runner's own name for one try at a put) and
+    // the size its ticket asked for. Whether it's in flight is the runner's
+    // staging record's to say (archiveStaging), never these.
+    put: v.optional(v.string()),
+    asked: v.optional(v.number()),
+    // An index part stored and not in a segment: when it's deleted and given
+    // back (an hour on, archive.ts expireIndexUpload, and pruneFiles's sweep
+    // if that never ran). Only that: set as it's stored, cleared as it's
+    // attached, dropped, discarded or expired. Read only with
+    // `.gt('expireAt', ...)`: an unset field sorts before every number.
+    expireAt: v.optional(v.number()),
   })
     .index('by_hash', ['ticketHash'])
     .index('by_runner_issued', ['runnerId', 'issuedAt'])
     .index('by_storageId', ['storageId'])
-    .index('by_issued', ['issuedAt']),
+    .index('by_issued', ['issuedAt'])
+    .index('by_expireAt', ['expireAt']),
+  // The one index put a runner has in flight (stage 3, piece B;
+  // archiveFiles.ts indexRoom), at most one row a runner: its name, the
+  // live segments it replaces, its tickets not yet stored (each counted at
+  // the size it asked for until `until`, when it can no longer be used:
+  // dead from then, pruned at the next write) and its parts stored and not
+  // yet in a segment (at their charge). At most PUT_MAX_PARTS of both. A
+  // ticket for another put drops it; a part attached, dropped, discarded or
+  // expired leaves it; it goes once nothing's left in it.
+  archiveStaging: defineTable({
+    runnerId: v.string(),
+    put: v.string(),
+    replaces: v.array(v.id('archiveSegments')),
+    tickets: v.array(v.object({ upload: v.id('archiveUploads'), asked: v.number(), until: v.number() })),
+    parts: v.array(v.object({ upload: v.id('archiveUploads'), bytes: v.number() })),
+  }).index('by_runnerId', ['runnerId']),
+  // A runner's index segments in Convex (stage 3, piece B;
+  // docs/archive-search-plan.md): each covers its runner's text from t0 up
+  // to t1 (ms, t1 not in it; null, no end yet), built from the stretches
+  // with `rev` at most builtRev. Live until retireAt is set; then its files
+  // go. No function writes one before piece B's put (S4). Every scan of
+  // by_retireAt is written `.gt('retireAt', 0)` first: an unset field sorts
+  // before every number, so without it a scan matches every live segment.
+  archiveSegments: defineTable({
+    runnerId: v.string(),
+    t0: v.number(),
+    t1: v.union(v.number(), v.null()),
+    builtRev: v.number(),
+    // The runner's own count of its builds (it never orders anything here).
+    buildSeq: v.number(),
+    // Its files, and their bytes as counted in archiveUsage (indexFiles, indexBytes).
+    parts: v.number(),
+    bytes: v.number(),
+    at: v.number(),
+    retireAt: v.optional(v.number()),
+  })
+    .index('by_runner_t0', ['runnerId', 't0'])
+    .index('by_retireAt', ['retireAt']),
+  // One file of a segment, `part` from 0 (PART_BYTES each but the last).
+  archiveSegmentFiles: defineTable({
+    segmentId: v.id('archiveSegments'),
+    part: v.number(),
+    storageId: v.id('_storage'),
+    bytes: v.number(),
+  })
+    .index('by_segment', ['segmentId', 'part'])
+    .index('by_storageId', ['storageId']),
   // A file of one thread's events fromSeq..toSeq (one stretch, `part` of
   // `parts` when too big for one file), in archive-format.ts's layout.
   archiveText: defineTable({

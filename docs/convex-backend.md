@@ -673,7 +673,19 @@ experiment. The runner uploads each thread's scrubbed text as files in
   key loses that. None of it counts against the picture allowance.
   Stage 3: `indexBytes` and `indexFiles`, the runner's index uploads,
   counted apart (`countArchive` with its kind) but summed with the text
-  against the limit; `usage.indexCeiling` is 1.1 times the limit.
+  against the limit. An index part's ticket (`archive:indexUploadUrl`,
+  owner only until stage 4) says which live segments its put replaces
+  (`replaces`), and `archiveFiles.ts indexRoom` admits it: a segment where
+  there's none under the limit and the allowance, a growing replacement
+  into the 64 MiB re-send margin, and one that doesn't grow (its parts
+  within the old segments' bytes and files) always. A stored part carries
+  `expireAt`, an hour on: no segment names it by then, it's deleted
+  (`archive:expireIndexUpload`, and `pruneFiles`'s sweep behind it).
+- `archiveSegments` and `archiveSegmentFiles` (stage 3, piece B): a
+  runner's index segments, a span each (`t0`, `t1`, null for no end yet),
+  `builtRev`, and their parts. Live until `retireAt`; every `by_retireAt`
+  scan is bounded below (`.gt('retireAt', 0)`). Nothing writes them before
+  the put (S4); `storageInUse` already counts their files as in use.
 - `archiveSettings` (API 152, 19 Dec 2026): the owner's text limit `L`
   (`archive:setLimits`, `archive:textLimits`, `tb archive limits`), 450 MiB
   when there's no row: with the 64 MiB re-send margin, two runners'

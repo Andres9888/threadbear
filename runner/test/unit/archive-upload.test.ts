@@ -4211,7 +4211,7 @@ test("the upload against a backend with stage 3's groundwork: the new answer fie
     const be = new FakeBackend();
     const api = be.api;
     const more = { rev: 7, num: 3, holes: [{ from: 0, to: 0 }] };
-    const usage = <U extends { limit?: number; cap: number }>(u: U | undefined) => (u ? { ...u, indexBytes: 4096, indexFiles: 1, indexCeiling: Math.floor(1.1 * (u.limit ?? u.cap)) } : u);
+    const usage = <U extends { limit?: number; cap: number }>(u: U | undefined) => (u ? { ...u, indexBytes: 4096, indexFiles: 1 } : u);
     const used: string[] = [];
     const stage3: ArchiveTextBackend = {
       ...api,
