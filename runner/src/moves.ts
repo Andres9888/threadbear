@@ -578,7 +578,7 @@ export class Moves {
   private async step(row: MoveRow): Promise<void> {
     const me = this.d.self();
     const key = `${row.moveId}:${row.state}`;
-    if (this.done.has(key) || this.closed) return;
+    if (this.done.has(key)) return;
     if (ENDED.includes(row.state)) {
       this.ended.add(row.moveId);
       this.placed.delete(row.moveId);
@@ -667,9 +667,14 @@ export class Moves {
     // Its ended row came meanwhile: its own step shows it.
     const latest = this.rows.get(row.moveId);
     if (latest && ENDED.includes(latest.state)) return;
-    // A newer move of the thread has it now, going or ended: what it shows
-    // stays (review, 21 Dec 2026).
-    for (const m of this.rows.values()) if (m.threadId === row.threadId && m.moveId !== row.moveId && m.createdAt >= row.createdAt) return;
+    // A newer move of the thread still going has it now (review, 20 Dec 2026).
+    for (const m of this.rows.values()) if (m.threadId === row.threadId && m.moveId !== row.moveId && !ENDED.includes(m.state) && !this.ended.has(m.moveId) && m.createdAt >= row.createdAt) return;
+    // The thread shows another move (a newer one's end, with its note): that
+    // stays. One showing this move, or none, is this move's to settle, even
+    // when a newer move ended meanwhile and left it frozen on this one
+    // (review, 21 Dec 2026).
+    const shown = this.d.host.movingThreads?.().find((x) => x.threadId === row.threadId)?.moving;
+    if (shown && shown.moveId !== row.moveId) return;
     if (res?.move?.moveId === row.moveId && ENDED.includes(res.move.state)) {
       this.update([res.move]);
       return;
@@ -693,8 +698,6 @@ export class Moves {
       ...b,
       call: async (fn, args) => {
         for (let tries = 1; ; tries++) {
-          // Closed (stopping, or handed over): asks nothing more (review, 21 Dec 2026).
-          if (this.closed) throw new Error('This runner has stopped watching moves.');
           try {
             return await b.call(fn, args);
           } catch (e) {

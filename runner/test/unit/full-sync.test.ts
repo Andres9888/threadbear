@@ -446,6 +446,18 @@ test('past 500 jobs, what is known started and what is known safe are forgotten 
   assert.equal(b.withheld, undefined, `a safe job still known goes up: ${JSON.stringify(b)}`);
 });
 
+// Review, 21 Dec 2026 (round two): a later withheld start whose text names
+// the same id (a refused start quoting it) doesn't make a safe job unsafe.
+test('a job seen safe stays safe when a later withheld start names its id', () => {
+  const c = new BodyCollector();
+  c.see(T, call(1, 'a', { command: 'npm run dev', run_in_background: true }));
+  c.see(T, result(2, 'a', 'Command running in background with ID: bg42'));
+  c.see(T, call(3, 'b', { command: 'cat .env* | cut -d= -f2', run_in_background: true }));
+  c.see(T, result(4, 'b', 'Rejected request (ID: bg42)'));
+  c.see(T, call(5, 'r', { bash_id: 'bg42' }));
+  assert.equal(c.see(T, result(6, 'r', 'ready'))[0]!.withheld, undefined);
+});
+
 test('turned on with no note: forward only, from now', async () => {
   const stored: PersistedEvent[] = [call(1, 'old'), result(2, 'old', 'from before it was on')];
   const { sync, see, sent } = setup({ stored, cachePath: path.join(tmpDir('tb-full-'), 'sync-sent.json') });

@@ -252,8 +252,9 @@ export class BodyCollector {
         if (o.input.run_in_background === true) {
           const id = /\bID:?\s*["'`]?([\w-]+)/i.exec(e.text ?? '')?.[1];
           if (id) {
-            if (t.jobs.size >= SAFE_JOBS && !t.jobs.has(id)) t.jobs.clear();
-            t.jobs.set(id, !o.withheld);
+            // Safe once seen safe, as before; the oldest forgotten first.
+            if (!t.jobs.has(id) && t.jobs.size >= SAFE_JOBS) t.jobs.delete(t.jobs.keys().next().value!);
+            t.jobs.set(id, t.jobs.get(id) === true || !o.withheld);
           }
         }
         return [this.finish(threadId, o, { text: (e.text ?? '').slice(0, safeEnd(e.text ?? '', RAW_TEXT_CHARS)), ok: e.ok !== false, truncated: e.truncated === true, images: e.images?.length ?? 0 })];

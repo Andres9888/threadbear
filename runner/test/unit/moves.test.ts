@@ -529,6 +529,39 @@ test("a move failed here whose ended row never comes doesn't hold a later move's
   m.close();
 });
 
+// Review, 21 Dec 2026 (round two): a newer move m2 that ended while m1 still
+// looked like it had the thread left it frozen on m1; m1's own end, reported
+// after, must settle it rather than defer to m2.
+test("a move's end settles the thread a newer, already ended move left frozen on it", async () => {
+  let moving: ThreadMoving | undefined;
+  let release: (() => void) | undefined;
+  const hand = handBackend({
+    async call(fn, args) {
+      if (fn === 'moveFrozen' && args.moveId === 'm1') {
+        await new Promise<void>((r) => (release = r));
+        throw new Error('boom');
+      }
+      return null;
+    },
+  });
+  const m = new Moves({
+    self: () => MINI,
+    backend: () => hand.backend,
+    host: { describe: async () => undefined, idle: () => true, has: () => true, setMoving: (_id: string, mv: ThreadMoving | undefined) => void (moving = mv), movingThreads: () => (moving ? [{ threadId: 'T1', moving }] : []), runnerName: (id: string) => names[id] ?? id } as unknown as MovesHost,
+    log,
+    setTimer: handTimers().setTimer,
+  });
+  m.start();
+  hand.deliver([READY]);
+  await until(() => Boolean(release), 'm1 freezing the thread');
+  hand.deliver([READY, { ...READY, moveId: 'm2', state: 'cancelled', note: 'Cancelled.', createdAt: 2, updatedAt: Date.now() }]);
+  await until(() => !(m as unknown as { working: Set<string> }).working.has('m2'), "m2's end stepped");
+  assert.equal(moving?.moveId, 'm1', 'still frozen on m1, which looked to have it');
+  release!();
+  await until(() => moving === undefined, 'unfrozen once m1 is reported failed');
+  m.close();
+});
+
 // Review, 20 Dec 2026: with an older move of the thread still listed as
 // going, its report's end mustn't unfreeze the thread a newer move froze.
 test("an older move's end leaves a newer move's freeze alone", async () => {
