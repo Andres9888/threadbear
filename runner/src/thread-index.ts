@@ -290,10 +290,10 @@ export class ThreadIndex {
   private watchTimer?: TimerHandle;
   private appGoneAt?: number;
   // Watching only what changed (API 29): the other runners, their rows by
-  // thread, and per runner the time the rows subscription asks from: a
-  // while before the newest of its rows, then just past each write once
-  // it's been heard a while (since-settle.ts). A runner with no entry gets
-  // all its rows.
+  // thread, and per runner the time the rows subscription asks from, just
+  // past the newest of its rows heard; a while after hearing rows, one fresh
+  // read from before them, for a write that started first and landed second
+  // (since-settle.ts). A runner with no entry gets all its rows.
   private watchingSince = false;
   private runnersHeard: RawRunner[] = [];
   private rows = new Map<string, Map<string, RemoteThread>>();
@@ -306,12 +306,36 @@ export class ThreadIndex {
       return () => timer.cancel();
     },
     SINCE_SETTLE_MS,
-    (past) => {
-      for (const [runnerId, to] of past) {
-        const at = this.since.get(runnerId);
-        if (at !== undefined && to > at) this.since.set(runnerId, to);
+    // The fresh read, for the runners still listed: its first answer, merged
+    // as any answer from a time is.
+    (from, done) => {
+      const runners = [...from].filter(([runnerId]) => this.since.has(runnerId)).map(([runnerId, since]) => ({ runnerId, since }));
+      if (!runners.length || !this.deps.subscribe) {
+        done(true);
+        return () => {};
       }
-      this.resubscribeRows();
+      let first = true;
+      const close = this.deps.subscribe(
+        'sync:threadIndexSince',
+        { key: this.deps.key, runners },
+        (v) => {
+          if (!first) return;
+          first = false;
+          this.onRows(v, runners);
+          done(true);
+        },
+        (e) => {
+          if (!first) return;
+          first = false;
+          this.deps.log.warn('reading the other runners’ threads again failed', { error: String(e) });
+          done(false);
+        },
+      );
+      // None once closed (the watch stopped).
+      return () => {
+        first = false;
+        close();
+      };
     },
   );
 
@@ -502,8 +526,8 @@ export class ThreadIndex {
   }
 
   // Asks again when a runner's `since` has moved (or the runners have
-  // changed). A change re-runs the live ask, which reads just the changed
-  // rows; `since` moves past them only later (settle), so that's the one read.
+  // changed): just past the newest row heard, so the new ask reads nothing
+  // already had, and a change re-runs it with just the changed rows.
   private resubscribeRows(): void {
     if (!this.deps.subscribe) return;
     const asked = this.runnersHeard.map((r) => (this.since.has(r.runnerId) ? { runnerId: r.runnerId, since: this.since.get(r.runnerId)! } : { runnerId: r.runnerId }));
@@ -545,6 +569,8 @@ export class ThreadIndex {
     this.answered = true;
     const got = Array.isArray(v) ? (v as SinceRow[]) : [];
     for (const a of asked) {
+      // Gone from the runners since this was asked.
+      if (a.since !== undefined && !this.since.has(a.runnerId)) continue;
       const mine = got.filter((r) => r.runnerId === a.runnerId);
       // All of its rows: what was held for it goes.
       const rows = a.since === undefined ? new Map<string, RemoteThread>() : (this.rows.get(a.runnerId) ?? new Map<string, RemoteThread>());
@@ -556,9 +582,11 @@ export class ThreadIndex {
         else rows.set(row.threadId, row);
       }
       this.rows.set(a.runnerId, rows);
-      // After all its rows: from a while before the newest, as a write
-      // stamped before it can still land after the read.
-      if (a.since === undefined) this.since.set(a.runnerId, newest === undefined ? 0 : newest - SINCE_SETTLE_MS);
+      // After all its rows: everything stamped a while before the newest
+      // was in them.
+      if (a.since === undefined) this.settle.start(a.runnerId, newest === undefined ? 0 : newest - SINCE_SETTLE_MS);
+      const at = this.since.get(a.runnerId);
+      this.since.set(a.runnerId, newest === undefined ? (at ?? 0) : Math.max(at ?? -Infinity, newest + 1));
       if (newest !== undefined) this.settle.heard(a.runnerId, newest);
     }
     this.publishHeard();

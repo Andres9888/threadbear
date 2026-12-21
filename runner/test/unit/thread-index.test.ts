@@ -264,17 +264,20 @@ test('with API 29 a re-run reads only the rows that changed, and hears deletions
   assert.deepEqual(b.live().sort(), ['sync:otherRunnersList', 'sync:threadIndexSince']);
   assert.equal(heard.at(-1)!.threads.length, 100);
   assert.equal(heard.at(-1)!.runners[0]!.name, 'mac-mini');
-  // Once the newest has been heard a while, it asks from just past it.
+  // A while later it reads once more from before the newest.
   h.clock.advance(SINCE_SETTLE_MS);
   for (let i = 0; i < 5; i++) await tick();
 
-  // One thread renamed: its row read once, not a hundred, nor again from a margin before it.
+  // One thread renamed: its row read by the live ask, and once more a while
+  // later, not a hundred.
   b.resetReads();
   b.write('t7', 'Renamed');
   for (let i = 0; i < 5; i++) await tick();
+  assert.equal(b.reads(), 1, `read ${b.reads()} rows for one change`);
   h.clock.advance(SINCE_SETTLE_MS);
   for (let i = 0; i < 5; i++) await tick();
-  assert.equal(b.reads(), 1, `read ${b.reads()} rows for one change`);
+  assert.equal(b.reads(), 2, `read ${b.reads()} rows for one change and the read after it`);
+  assert.deepEqual(b.live().sort(), ['sync:otherRunnersList', 'sync:threadIndexSince'], 'that read closed once answered');
   const after = heard.at(-1)!;
   assert.equal(after.threads.length, 100);
   assert.equal(after.threads.find((t) => t.threadId === 't7')!.title, 'Renamed');
@@ -317,10 +320,55 @@ test('a thread row stamped before the newest heard, landing after it, is still h
   for (let i = 0; i < 5; i++) await tick();
   b.write('t3', 'Three', false, 5_000);
   for (let i = 0; i < 5; i++) await tick();
-  // Its mutation started before t3's and committed after it.
+  // Its mutation started before t3's and committed after it: the live ask is
+  // past it, the read a while after hearing t3 is not.
   b.write('t2', 'Two, landed late', false, 4_500);
   for (let i = 0; i < 5; i++) await tick();
+  h.clock.advance(SINCE_SETTLE_MS);
+  for (let i = 0; i < 5; i++) await tick();
   assert.deepEqual(index.list().threads.map((t) => t.threadId).sort(), ['t1', 't2', 't3']);
+  index.stop();
+});
+
+test('a burst of thread changes costs a read each, not every earlier one again', async () => {
+  const b = sinceBackend();
+  b.write('t0', 'Zero');
+  const h = makeHarness();
+  const index = new ThreadIndex({
+    post: async () => null,
+    subscribe: b.subscribe,
+    key: 'k',
+    runnerId: 'r-laptop',
+    home: h.home,
+    host: h.runner,
+    publish: () => {},
+    clock: h.clock,
+    log: nullLogger,
+    takesSince: () => true,
+  });
+  index.start();
+  for (let i = 0; i < 5; i++) await tick();
+  h.clock.advance(SINCE_SETTLE_MS);
+  for (let i = 0; i < 5; i++) await tick();
+  b.resetReads();
+  // A hundred changes, each heard on its own, inside one wait.
+  for (let n = 1; n <= 100; n++) {
+    b.write(`t${n}`, `Thread ${n}`);
+    for (let i = 0; i < 3; i++) await tick();
+  }
+  assert.equal(b.reads(), 100, `read ${b.reads()} rows for a hundred changes`);
+  // Read again a while after the first, then the rest a while after that,
+  // as they were heard after the first wait began: three reads a row at most.
+  for (let w = 0; w < 3; w++) {
+    h.clock.advance(SINCE_SETTLE_MS);
+    for (let i = 0; i < 5; i++) await tick();
+  }
+  assert.ok(b.reads() <= 300, `read ${b.reads()} rows in all`);
+  const settledReads = b.reads();
+  h.clock.advance(SINCE_SETTLE_MS);
+  for (let i = 0; i < 5; i++) await tick();
+  assert.equal(b.reads(), settledReads, 'then nothing more');
+  assert.equal(index.list().threads.length, 101);
   index.stop();
 });
 

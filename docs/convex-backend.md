@@ -880,12 +880,17 @@ Backend changes (these deploy prod when they land on main; Mike said yes to
    threadIndexSince, projectTasksSince) asked again at once from a margin
    before each row heard, so every change read its row about three times
    (the live re-run, the new ask, and the next change's re-run). They now
-   keep asking from where they are and move on to just past a row only
-   once it has been heard a while (10 seconds; 60 for tasks), by when any
-   write that started before it has landed (`runner/src/since-settle.ts`).
-   A change is one read of its row, about half of schedulesSince's 20 MB a
-   day on Mike's runners, and threadIndexSince, which had no margin, can no
-   longer miss a write that lands after a later one. Convex's commit
+   ask again from just past the newest row heard, and a while after hearing
+   rows (10 seconds; 60 for tasks) read once more, in a query of its own,
+   from before them, for any write that started first and landed second
+   (`runner/src/since-settle.ts`). Only that read's answer moves where it
+   starts from next, never the wait alone, so a Mac asleep or a connection
+   down through the wait loses nothing. A change is two reads of its row, a
+   burst at most three of each, and threadIndexSince, which had
+   no margin, can no longer miss a write that lands after a later one. (A
+   first cut that only moved on once the wait was up read each change once,
+   but missed writes that landed while the connection was down, and read a
+   burst's rows again on every change in it.) Convex's commit
    timestamps (`ctx.db.vars.commitTs`, convex 1.49) were the other way: an
    int64 field and index on each table, an API bump, and every size count,
    scrub and export taught about it, for the same saving.

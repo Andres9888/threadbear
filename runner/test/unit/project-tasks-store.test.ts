@@ -51,7 +51,10 @@ function fakeConvex(opts: { apiVersion?: number; page?: number; wholeTruncated?:
     const cut = more || (since === undefined && opts.wholeTruncated === true);
     return { tasks, ...(times.length ? { newest: Math.max(...times) } : {}), ...(cut ? { more: true } : {}) };
   };
-  const notify = () => [...listeners].forEach((l) => l.onUpdate(answer(l)));
+  // Deaf: nothing reaches the runner (asleep, a dead socket) until it hears
+  // again, when every live query answers as it stands, as on a reconnect.
+  let deaf = false;
+  const notify = () => deaf || [...listeners].forEach((l) => l.onUpdate(answer(l)));
   const source: TasksSource = {
     key: 'k',
     runnerId: 'r',
@@ -89,7 +92,7 @@ function fakeConvex(opts: { apiVersion?: number; page?: number; wholeTruncated?:
       every.push(l);
       subscribed.push(fn);
       if (fn === 'sync:projectTasksSince') asked.push(args.since as number | undefined);
-      queueMicrotask(() => listeners.includes(l) && onUpdate(answer(l)));
+      queueMicrotask(() => !deaf && listeners.includes(l) && onUpdate(answer(l)));
       return () => {
         const i = listeners.indexOf(l);
         if (i >= 0) listeners.splice(i, 1);
@@ -101,7 +104,13 @@ function fakeConvex(opts: { apiVersion?: number; page?: number; wholeTruncated?:
     rows.set(task.id, task);
     stamp(task.id, at);
   };
-  return { rows, changed, calls, deletes, source, notify, write, answer, asked, answered, subscribed, listeners, every, fail: (f: boolean) => (failing = f) };
+  // Where each live since query asks from.
+  const live = () => listeners.filter((l) => l.fn === 'sync:projectTasksSince').map((l) => l.args.since as number | undefined);
+  const hearing = (on: boolean) => {
+    deaf = !on;
+    notify();
+  };
+  return { rows, changed, calls, deletes, source, notify, write, answer, asked, answered, subscribed, listeners, every, live, hearing, fail: (f: boolean) => (failing = f) };
 }
 
 function make(opts: { source?: () => TasksSource | undefined; home?: string; on?: boolean; workspace?: boolean } = {}) {
@@ -238,8 +247,8 @@ test('on a backend of 160 the runner reads every task once, then only the ones t
   await settle();
   assert.equal(cx.asked[0], undefined, 'every task first');
   assert.ok(!cx.subscribed.includes('sync:projectTasks'));
-  // Asked from a little before the newest write it heard.
-  assert.equal(cx.asked.at(-1), cx.changed.get(c!.id)! - SINCE_OVERLAP_MS);
+  // Asked from just past the newest write it heard.
+  assert.equal(cx.asked.at(-1), cx.changed.get(c!.id)! + 1);
   // The phone ticks one off: heard, and the rest stay.
   const answersBefore = cx.answered.length;
   cx.write({ ...cx.rows.get(b!.id)!, state: 'done', closedAt: new Date().toISOString(), rev: cx.rows.get(b!.id)!.rev + 1 });
@@ -247,11 +256,11 @@ test('on a backend of 160 the runner reads every task once, then only the ones t
   await settle();
   assert.equal(store.get(b!.id)?.state, 'done');
   assert.deepEqual(store.list({ projectId: 'p1' }).map((t) => t.id).sort(), made.map((t) => t.id).sort());
-  // Read by the ask already live, which stays where it was for now.
-  assert.equal(cx.asked.at(-1), cx.changed.get(c!.id)! - SINCE_OVERLAP_MS);
-  // Once each write has been heard a while, from just past it.
+  // Read by the ask already live, then on from just past it.
+  assert.deepEqual(cx.live(), [cx.changed.get(b!.id)! + 1]);
+  // A while later, read once more from before what it heard, then closed.
   await movedOn(clock);
-  assert.equal(cx.asked.at(-1), cx.changed.get(b!.id)! + 1);
+  assert.deepEqual(cx.live(), [cx.changed.get(b!.id)! + 1]);
   // Every answer since held that task and at most the newest one already
   // heard (inside the overlap), not the whole list of six.
   assert.ok(cx.answered.slice(answersBefore).every((n) => n <= 2), String(cx.answered.slice(answersBefore)));
@@ -264,7 +273,7 @@ test('on a backend of 160 the runner reads every task once, then only the ones t
   cx.notify();
   await settle();
   await movedOn(clock);
-  assert.deepEqual(cx.answered.slice(oneChange), [1, 0], 'its row, then nothing from past it');
+  assert.deepEqual(cx.answered.slice(oneChange), [1, 0, 1], 'its row, nothing from past it, and its row once more a while later');
   assert.equal(store.get(a!.id), undefined);
   assert.equal(store.get(c!.id)?.title, 'Three, renamed');
   assert.equal(cx.listeners.length, 1, 'one live query at a time');
@@ -274,7 +283,7 @@ test('on a backend of 160 the runner reads every task once, then only the ones t
 
 test('a write that started before one the runner heard, and landed after it, is still heard', async () => {
   const cx = fakeConvex({ apiVersion: 160 });
-  const { store } = make({ source: () => cx.source });
+  const { store, clock } = make({ source: () => cx.source });
   store.start();
   const a = store.create({ projectId: 'p1', title: 'One', by: 'agent' });
   const b = store.create({ projectId: 'p1', title: 'Two', by: 'agent' });
@@ -288,6 +297,8 @@ test('a write that started before one the runner heard, and landed after it, is 
   cx.write({ ...cx.rows.get(a.id)!, title: 'One, landed late', rev: cx.rows.get(a.id)!.rev + 1 }, cx.changed.get(b.id)! - 5_000);
   cx.notify();
   await settle();
+  // The live ask is past it; the read a while after hearing b is not.
+  await movedOn(clock);
   assert.equal(store.get(a.id)?.title, 'One, landed late');
   assert.equal(store.get(b.id)?.title, 'Two, later');
   store.stop();
@@ -308,7 +319,7 @@ test('until a task in Convex has a write time (rows from before 160), the runner
   cx.notify();
   await settle();
   assert.equal(store.get(old.id)?.title, 'Written since');
-  assert.equal(cx.asked.at(-1), cx.changed.get(old.id)! - SINCE_OVERLAP_MS);
+  assert.equal(cx.asked.at(-1), cx.changed.get(old.id)! + 1);
   store.stop();
 });
 
@@ -346,6 +357,22 @@ async function following(cx: ReturnType<typeof fakeConvex>, n = 2, opts: { sourc
   return { ...made, tasks };
 }
 const bumped = (cx: ReturnType<typeof fakeConvex>, id: string, change: Partial<ProjectTask>) => ({ ...cx.rows.get(id)!, ...change, rev: cx.rows.get(id)!.rev + 1 });
+
+test('a write that lands while the runner hears nothing (asleep) is heard once it hears again, however long that took', async () => {
+  const cx = fakeConvex({ apiVersion: 160 });
+  const { store, clock, tasks: [a, b] } = await following(cx);
+  cx.write(bumped(cx, b!.id, { title: 'Two, later' }));
+  cx.notify();
+  await settle();
+  // Deaf: a write stamped before b lands, unheard, and the wait runs out.
+  cx.hearing(false);
+  cx.write(bumped(cx, a!.id, { title: 'One, landed late' }), cx.changed.get(b!.id)! - 1);
+  await movedOn(clock);
+  cx.hearing(true);
+  await settle();
+  assert.equal(store.get(a!.id)?.title, 'One, landed late');
+  store.stop();
+});
 
 test("a task deleted here isn't brought back by an answer that was on its way before Convex deleted it", async () => {
   const cx = fakeConvex({ apiVersion: 160 });
@@ -395,7 +422,7 @@ test("the phone's change heard while this runner's own change was on its way is 
   cx.notify();
   await settle();
   await movedOn(clock);
-  assert.ok(cx.asked.at(-1)! > cx.changed.get(a!.id)!, 'the follow has moved past it');
+  assert.ok(cx.live()[0]! > cx.changed.get(a!.id)!, 'the follow has moved past it');
   hold!();
   await flushed;
   await settle();

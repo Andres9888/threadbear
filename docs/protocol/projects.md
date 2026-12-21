@@ -321,11 +321,13 @@ backend before 122. The app only talks to its runner.
 From API 160 the runner follows only what changed: `sync:projectTasksSince
 { key, runnerId, since? }` answers `{ tasks, newest?, more? }`, every task
 without `since`, else those written at or after it, oldest first. Every
-write stamps the row with Convex's time (`changedMs`, never sent out). A
-write's time is when it started, so one that started first can land
-second: after every task the runner asks from 60 seconds before `newest`,
-and it moves on to just past a write only 60 seconds after hearing it,
-so a change is one read of its row, not the whole list. `more` (more changed than one
+write stamps the row with Convex's time (`changedMs`, never sent out). The
+runner asks again from just past `newest`. A write's time is when it
+started, so one that started first can land second: 60 seconds after
+hearing writes it reads once more, in a query of its own, from before them
+(60 seconds before `newest` after every task), and only that answer moves
+where the next one starts. So a change is two reads of its row, not the
+whole list. `more` (more changed than one
 answer holds) sends it back to every task; twice in a row, or on the answer
 of every task (more tasks than one answer holds), and it stays on every
 task until it restarts. It reads every task when it starts, which is
@@ -823,10 +825,11 @@ schedule keeps `poolId` (and `provider`), so the run still picks its login.
   schedules stay the runner's own file as before.
   From backend API 48 a runner reads the table once with
   `sync:schedulesSince` and then only the rows written since, plus the ids
-  gone (`scheduleGone`, kept a day): after the whole table from 5 seconds
-  before it, and from just past a row once it has been heard for 10
-  seconds, so a change is one read of its row. A claim doesn't count as a
-  write for this. An older
+  gone (`scheduleGone`, kept a day): after the whole table from 10 seconds
+  before it, then from just past the newest row heard, and 10 seconds after
+  hearing rows once more from before them, for a write that started first
+  and landed second. So a change is two reads of its row. A claim doesn't
+  count as a write for this. An older
   runner goes on using `sync:schedules`.
 - **Checks**. A schedule's `check` is a
   shell command run first, in its folder, each time it's due

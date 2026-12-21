@@ -3312,9 +3312,10 @@ const SCHEDULES_SINCE_OLDEST_MS = 12 * 60 * 60_000;
 
 // With no `since`, the whole table and the time to follow it from; with one,
 // the rows written at or after it and the ids gone since (API 48). A runner
-// asks again from just past the newest it heard once it's heard it a while
-// (a little before it after the whole table), so each run reads only what
-// changed (runner/src/schedule-follow.ts). `more`: read it whole again.
+// asks again from just past the newest it heard, and a while later once
+// more from before it, for a write that started first and landed second, so
+// each run reads only what changed (runner/src/schedule-follow.ts). `more`:
+// read it whole again.
 // A runner key's runner reads and hears of only its own, by index.
 export const schedulesSince = query({
   // `fresh`: anything different each time, so a whole read isn't served from
@@ -5888,8 +5889,8 @@ export const projectTasks = query({
 // `since`, every task, as projectTasks reads them; with it, the tasks
 // written at or after that time (`changedMs`), oldest first. `newest` is
 // the latest write time among those answered, for the runner to ask from
-// next (just past it once it's heard it a while, as a write that started
-// first can land second); `more`, that the answer stopped at its bounds: with `since`,
+// next (just past it, and a while later once more from before it, as a write
+// that started first can land second); `more`, that the answer stopped at its bounds: with `since`,
 // there's more from `newest` on; without, not every task fit (only the main
 // key's can be that many), so the runner stays on every task. A live query of this re-runs only for the tasks in its
 // range, rather than reading the whole list again on every change, which

@@ -89,11 +89,12 @@ because the runner disappeared. It may have acted before the crash.
   With a backend of API 29 it watches two smaller things instead:
   `sync:otherRunnersList` (the runners, which heartbeats re-run) and
   `sync:threadIndexSince` with, per runner, an `updatedMs` to read from
-  (absent at first, for all of that runner's rows): then 10 seconds before
-  the newest it heard, and just past each row once it has been heard for
-  10 seconds (a row's time is when its write started, so one can land after
-  a later one). So a re-run reads only rows written since, tombstones
-  (`deleted`, kept a day) included, and a change is one read of its row. Watching again after a stop
+  (absent at first, for all of that runner's rows), then just past the
+  newest it heard. A row's time is when its write started, so one can land
+  after a later one: 10 seconds after hearing rows it reads once more, in a
+  query of its own, from before them (10 seconds before the newest after all
+  of them). So a re-run reads only rows written since, tombstones
+  (`deleted`, kept a day) included, and a change is two reads of its row. Watching again after a stop
   starts from all rows. The app sees the same `RemoteThreads` either way:
 
 ```ts
