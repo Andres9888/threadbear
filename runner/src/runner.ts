@@ -3085,6 +3085,7 @@ export class Runner {
       this.noteRevive(st, text);
       if (!this.commandPlan(st, text) && rec.needs?.next?.length) {
         delete rec.needs.next;
+        delete rec.needs.nextNotes;
         delete rec.needs.nextPick;
         delete rec.needs.nextSuggested;
         this.markDirty(st);
@@ -4773,7 +4774,7 @@ export class Runner {
     // need from you". Only a turn it finished; a stopped one says nothing.
     const prevNext =
       rec.needs?.needs === 'nothing' && rec.needs.seq === rec.lastTurnCompletedSeq && rec.needs.next?.length
-        ? { next: rec.needs.next, ...(rec.needs.nextPick ? { nextPick: rec.needs.nextPick } : {}), ...(rec.needs.nextSuggested !== undefined ? { nextSuggested: rec.needs.nextSuggested } : {}) }
+        ? { next: rec.needs.next, ...(rec.needs.nextNotes ? { nextNotes: rec.needs.nextNotes } : {}), ...(rec.needs.nextPick ? { nextPick: rec.needs.nextPick } : {}), ...(rec.needs.nextSuggested !== undefined ? { nextSuggested: rec.needs.nextSuggested } : {}) }
         : undefined;
     const agentSaid = outcome === 'completed' ? (turn.local && turn.localCard ? { ...turn.localCard, from: 'tool' as const } : turnNeeds(turn)) : undefined;
     // The rules it proposed this turn, as asks the runner writes (rule-cards.ts).
@@ -4794,6 +4795,7 @@ export class Runner {
     const explicitNext = Boolean(turn.endTurn && typeof turn.endTurn === 'object' && 'next' in turn.endTurn && (turn.endTurn as Record<string, unknown>).next !== undefined);
     if (outcome === 'completed' && !turn.local && !turn.byMike && said?.needs === 'nothing' && !said.next?.length && !explicitNext && prevNext) {
       said.next = prevNext.next;
+      if (prevNext.nextNotes) said.nextNotes = prevNext.nextNotes;
       if (prevNext.nextPick) said.nextPick = prevNext.nextPick;
       if (prevNext.nextSuggested !== undefined) said.nextSuggested = prevNext.nextSuggested;
     }
@@ -4801,6 +4803,7 @@ export class Runner {
       body.needs = said.needs;
       if (said.asks) body.asks = said.asks;
       if (said.next) body.next = said.next;
+      if (said.next && said.nextNotes) body.nextNotes = said.nextNotes;
       if (said.nextPick) body.nextPick = said.nextPick;
       if (said.nextSuggested !== undefined) body.nextSuggested = said.nextSuggested;
       body.needsFrom = said.from;
@@ -4850,6 +4853,7 @@ export class Runner {
           needs: body.needs,
           ...(body.asks ? openAskState(body.asks) : {}),
           ...(body.next?.length ? { next: body.next } : {}),
+          ...(body.next?.length && body.nextNotes ? { nextNotes: body.nextNotes } : {}),
           ...(body.nextPick ? { nextPick: body.nextPick } : {}),
           ...(body.nextSuggested !== undefined ? { nextSuggested: body.nextSuggested } : {}),
           ...(said ? this.afterJobs(st, said) : {}),
@@ -6407,7 +6411,7 @@ export class Runner {
     const unsaid = left.filter((id) => turn.ruleProposals!.some((n) => n.id === id && n.told)).length;
     if (unsaid) st.rec.ruleNews = [...(st.rec.ruleNews ?? []), `Your card had no room for ${unsaid === 1 ? 'the rule' : `${unsaid} rules`} you proposed, so ${unsaid === 1 ? 'it waits' : 'they wait'} in Librarian > Memory for the user to approve there: tell them.`];
     if (!held.length) return undefined;
-    const { next: _n, nextPick: _p, nextSuggested: _s, ...rest } = said ?? { from: 'tool' as const };
+    const { next: _n, nextNotes: _w, nextPick: _p, nextSuggested: _s, ...rest } = said ?? { from: 'tool' as const };
     return { said: { ...rest, needs: 'you', asks: [...own, ...asks] }, held };
   }
 
@@ -8187,7 +8191,7 @@ export class Runner {
         ? rec.needs
         : undefined;
     const nextNote = prevNext
-      ? `[Threadbear note: your previous turn left these carry-on items for the user (${prevNext.nextPick === 'one' ? 'pick one' : 'pick any'}): ${prevNext.next!.map((s, i) => `${i + 1}. "${s}"${prevNext.nextPick === 'one' && prevNext.nextSuggested === i ? ' (recommended)' : ''}`).join('; ')}. If you end with needs "nothing" and omit next, Threadbear will keep them; pass next: [...] to replace them or next: [] to clear them.]`
+      ? `[Threadbear note: your previous turn left these carry-on items for the user (${prevNext.nextPick === 'one' ? 'pick one' : 'pick any'}): ${prevNext.next!.map((s, i) => `${i + 1}. "${s}"${prevNext.nextNotes?.[i] ? ` (why: ${prevNext.nextNotes[i]})` : ''}${prevNext.nextPick === 'one' && prevNext.nextSuggested === i ? ' (recommended)' : ''}`).join('; ')}. If you end with needs "nothing" and omit next, Threadbear will keep them; pass next: [...] to replace them or next: [] to clear them.]`
       : '';
     if (nextNote && rt.turn) rt.turn.nextReminded = true;
     // What became of its rule cards (rule-cards.ts), told once.

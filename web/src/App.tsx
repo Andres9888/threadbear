@@ -20,6 +20,7 @@ import { CommandNote, useCommand } from './command-state';
 import { CouncilStageBar } from './council-bar-view';
 import { doneTaskRows, type TaskTick } from './done-tasks';
 import { DoneTasksStrip } from './done-tasks-view';
+import { followUpNotes } from './project-tasks';
 import { SaveTaskButton, SaveTaskDialog, savedLine, useSaveFollowUp, type Saved } from './save-task-dialog';
 import { STOP_HOLD_MS, unqueued } from './command';
 import { holdStop, releaseStop, stopHeldFor } from './stop-hold';
@@ -636,6 +637,8 @@ function Dock({ token, thread: t, lastSeq, onArchive, archiving, linkTo }: { tok
   // on the Mac and the phone: open ones first, then booked check-ins.
   const ends = finished ? [...(t.looseEnds ?? []).filter((e) => e.kind !== 'scheduled'), ...(t.looseEnds ?? []).filter((e) => e.kind === 'scheduled')] : [];
   const pickOne = t.nextPick === 'one' && next.length > 1;
+  // Why each row is suggested, the muted line under it (API 163).
+  const notes = followUpNotes(next.length, t.nextNotes);
   const tickOnItsWay = taskCmd.state.kind === 'idle' || taskCmd.state.kind === 'failed' ? undefined : taskCmd.state.payload;
   const closes = doneTaskRows(finished ? t.doneTasks : undefined, tickOnItsWay);
   const tick = (key: string, on: boolean, change: { taskClosing: { taskId: string; on: boolean } }) => void taskCmd.run(() => update({ token, threadId: t.threadId, change }), { key, on });
@@ -792,6 +795,7 @@ function Dock({ token, thread: t, lastSeq, onArchive, archiving, linkTo }: { tok
                     <span>
                       {linkWords(n)}
                       {suggested ? <span className="pick"><span className="star" aria-hidden>★</span> Recommended</span> : null}
+                      {notes[i] ? <span className="desc">{linkWords(notes[i])}</span> : null}
                       {saved.seq === lastSeq && saved.rows[i] ? <span className="desc">{savedLine(saved.rows[i])}</span> : null}
                     </span>
                   </button>
@@ -816,6 +820,7 @@ function Dock({ token, thread: t, lastSeq, onArchive, archiving, linkTo }: { tok
     {saveFollowUp && saving && savingText !== undefined ? (
       <SaveTaskDialog
         text={savingText}
+        why={notes[saving.index]}
         projects={saveFollowUp.projects}
         project={t.projects?.[0]?.id}
         save={saveFollowUp.save}

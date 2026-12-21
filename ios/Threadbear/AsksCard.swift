@@ -178,7 +178,8 @@ private struct RowPressStyle: ButtonStyle {
 
 /// Under a finished turn that needs nothing, as the Mac's Done card:
 /// Done and Archive on one line, then the agent's suggested follow-ups
-/// (end_turn's `next`) under "Or carry on". A tap ticks one (again
+/// (end_turn's `next`) under "Or carry on", each with why the agent
+/// suggests it muted under it (`nextNotes`). A tap ticks one (again
 /// unticks it), so he can pick several, as on the Mac (30 Oct); Send on
 /// the card sends them, and the composer's Send takes them with what's
 /// typed. What the runner found still open (loose ends) goes between,
@@ -186,6 +187,9 @@ private struct RowPressStyle: ButtonStyle {
 /// as on the Mac: plain lines, and a thread one opens that thread.
 struct DoneCard: View {
     let next: [String]
+    /// Why the agent suggests each row (`nextNotes`), drawn muted under it
+    /// as an ask option's note; nil or missing for none.
+    var nextNotes: [String?] = []
     var nextPick: String? = nil
     var nextSuggested: Int? = nil
     var looseEnds: [PhoneLooseEnd] = []
@@ -253,6 +257,10 @@ struct DoneCard: View {
                                     .contentTransition(.symbolEffect(.replace))
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(AskAnswer.linkWords(step)).multilineTextAlignment(.leading)
+                                    if nextNotes.indices.contains(index), let note = nextNotes[index] {
+                                        Text(AskAnswer.linkWords(note)).font(.footnote).foregroundStyle(.secondary)
+                                            .multilineTextAlignment(.leading)
+                                    }
                                     if suggested {
                                         HStack(spacing: 3) {
                                             Image(systemName: "star.fill").font(.system(size: 9)).foregroundStyle(AsksCard.recommendedStar)

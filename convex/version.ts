@@ -808,4 +808,8 @@
 //    background job whose start its runner never saw (a restart reads again
 //    only from its head). A full body with its answer at that seq stays over
 //    it; the mark isn't stored. A runner sends it only to 162 or later.
-export const API_VERSION = 162;
+// 163: thread rows can carry `nextNotes`, parallel to `next`: why the agent
+//    suggests each follow-up, drawn as a muted line under its row ("" for a
+//    row with none). A runner sends it only to a backend of 163 or later; an
+//    older app ignores it and ticking a row still sends only its text.
+export const API_VERSION = 163;

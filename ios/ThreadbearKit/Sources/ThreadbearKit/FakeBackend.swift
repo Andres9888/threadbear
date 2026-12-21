@@ -57,7 +57,7 @@ public final class FakeBackend: Backend, @unchecked Sendable {
     /// `queued`: with the runner offline, a3 already has two messages
     /// waiting for it, for the screenshots.
     /// `tasks`: the Mac has the Tasks experiment on, so the Inbox offers the Tasks page, with its own sample tasks.
-    public init(now: Date = .now, turnDelay: Duration = .seconds(2), runnerOnline: Bool = true, listDelay: Duration = .zero, pictures: Bool = false, long: Bool = false, secret: Bool = false, diagrams: Bool = false, code: Bool = false, runners: Bool = false, queued: Bool = false, many: Bool = false, loginMoved: Bool = false, notes: Bool = false, tasks: Bool = false) {
+    public init(now: Date = .now, turnDelay: Duration = .seconds(2), runnerOnline: Bool = true, listDelay: Duration = .zero, pictures: Bool = false, long: Bool = false, secret: Bool = false, diagrams: Bool = false, code: Bool = false, runners: Bool = false, queued: Bool = false, many: Bool = false, loginMoved: Bool = false, notes: Bool = false, tasks: Bool = false, done: Bool = false) {
         let sample = Self.sample(now: now)
         threadsById = Dictionary(uniqueKeysWithValues: sample.threads.map { ($0.threadId, $0) })
         messagesById = sample.messages
@@ -78,6 +78,11 @@ public final class FakeBackend: Backend, @unchecked Sendable {
                 threadsById[thread.thread.threadId] = thread.thread
                 messagesById[thread.thread.threadId] = thread.messages
             }
+        }
+        if done {
+            let thread = Self.doneThread(now: now)
+            threadsById[thread.thread.threadId] = thread.thread
+            messagesById[thread.thread.threadId] = thread.messages
         }
         if long {
             let thread = Self.longThread(now: now)
@@ -373,6 +378,30 @@ public final class FakeBackend: Backend, @unchecked Sendable {
             PhoneMessage(seq: 8, role: .assistant, text: "Release 1.2 is out, and the store listing and notes match it.", turn: "n3",
                          wokeBy: [WokeTask(kind: "agent", description: "Check the store listing"), WokeTask(kind: "agent", description: "Read the release notes")], at: ago(33)),
             PhoneMessage(seq: 9, role: .note, text: "Archived by Quiet inbox: it finished with nothing for you, and Opus judged you didn't need to see it.", noteCard: archived, at: ago(32)),
+        ]
+        return (thread, messages)
+    }
+
+    /// `-ThreadbearDone`: a finished turn with three follow-ups of different
+    /// lengths, each with why the agent suggests it ("thread/done" story,
+    /// as the seeded `story_dark_mode` on Android and the web).
+    private static func doneThread(now: Date) -> (thread: PhoneThread, messages: [PhoneMessage]) {
+        let ago = { (minutes: Double) in now.addingTimeInterval(-minutes * 60) }
+        let thread = PhoneThread(threadId: "darkmode", title: "Add dark mode to the dashboard", cwd: "~/code/dashboard",
+                                 poolId: "main", modelInUse: "opus", effortInUse: "high",
+                                 preview: "Added. Colours come from the asset catalogue, so they follow the system setting.",
+                                 lastActivityAt: ago(15),
+                                 next: ["Check chart contrast in light and dark mode",
+                                        "Add a manual theme toggle in Settings so people can override the system appearance",
+                                        "Ship it to the beta testers"],
+                                 nextNotes: ["The line chart greys were picked by eye and never measured against the dark background",
+                                             "Two beta testers asked for it, and the dashboard follows the system setting only",
+                                             "Builds and passes its tests, but nobody has opened it on a real phone yet"],
+                                 needs: "nothing")
+        let messages = [
+            PhoneMessage(seq: 1, role: .user, text: "Add dark mode to the dashboard.", turn: "dm1", at: ago(20)),
+            PhoneMessage(seq: 2, role: .tool, text: "Update dashboard theme tokens and colour assets", toolKind: "edit", turn: "dm1", at: ago(17)),
+            PhoneMessage(seq: 3, role: .assistant, text: "Added. Colours come from the asset catalogue, so they follow the system setting automatically.", turn: "dm1", at: ago(15)),
         ]
         return (thread, messages)
     }
@@ -1559,6 +1588,7 @@ public final class FakeBackend: Backend, @unchecked Sendable {
                         poolId: "main", modelInUse: "sonnet", effortInUse: "medium",
                         preview: "Removed six flags nothing reads any more.", lastActivityAt: ago(190),
                         next: ["Delete the flags dashboard once nobody opens it", "Remove the flag helpers too"],
+                        nextNotes: ["Two people opened it this week, so it isn't dead yet", "Nothing calls them now, but they're still exported"],
                         looseEnds: [PhoneLooseEnd(kind: "uncommitted", text: "2 files it changed in api aren't committed"),
                                     PhoneLooseEnd(kind: "thread", text: "\"Search box for the docs\", a thread it started, is still working", threadId: "a5")],
                         doneTasks: PhoneDoneTasks(closes: [.init(taskId: "t_flags", number: 7, title: "Remove the old feature flags", on: false)])),

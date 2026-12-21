@@ -1,16 +1,16 @@
 // Save as task on a Done card's follow-up row, as the Mac's (desktop
 // composer_card.rs save_follow_up_button): a small checklist button at the
 // row's end opens a form filled in from the row, and Save adds it to the
-// runner's Backlog through phone:createTask (API 147, with the row as its
-// details and this thread on its created activity). No message is sent.
+// runner's Backlog through phone:createTask (API 147, with why it was
+// suggested, and the row when the title cut it, as its details and this
+// thread on its created activity). No message is sent.
 // web/done-card-fixture.html shows it with no backend.
 import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery } from 'convex/react';
 import { api } from '../../convex/_generated/api';
 import { useLiveQuery } from './live';
 import { errorText } from './command';
-import { linkWords } from './format';
-import { canSaveFollowUps, followUpTitle, TASK_TITLE_MAX } from './project-tasks';
+import { canSaveFollowUps, followUpDetails, followUpTitle, TASK_TITLE_MAX } from './project-tasks';
 import * as Icon from './icons';
 
 export type Project = { id: string; title: string };
@@ -48,8 +48,10 @@ export function useSaveFollowUp(token: string, runnerId: string | undefined, thr
   return { projects, save };
 }
 
-export function SaveTaskDialog({ text, projects, project, save, onClose, onSaved }: {
+export function SaveTaskDialog({ text, why, projects, project, save, onClose, onSaved }: {
   text: string;
+  // Why the agent suggested it (the row's note), the details' prefill.
+  why?: string;
   projects: Project[];
   // The thread's project, chosen at first when it's one of these.
   project?: string;
@@ -58,7 +60,7 @@ export function SaveTaskDialog({ text, projects, project, save, onClose, onSaved
   onSaved: (s: Saved) => void;
 }) {
   const [title, setTitle] = useState(() => followUpTitle(text));
-  const [details, setDetails] = useState(() => linkWords(text).trim().slice(0, DETAILS_MAX));
+  const [details, setDetails] = useState(() => followUpDetails(text, why).slice(0, DETAILS_MAX));
   const [projectId, setProject] = useState(() => (projects.some((p) => p.id === project) ? project : undefined));
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState('');
@@ -123,7 +125,7 @@ export function SaveTaskDialog({ text, projects, project, save, onClose, onSaved
             }}
           />
         </label>
-        <label className="save-task-field" title="The whole follow-up, kept with the task">
+        <label className="save-task-field" title="Why it was suggested, and the whole follow-up when the title had to be cut, kept with the task">
           <small>Details</small>
           <textarea value={details} rows={3} maxLength={DETAILS_MAX} disabled={busy} onChange={(e) => setDetails(e.target.value)} />
         </label>

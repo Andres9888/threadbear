@@ -131,6 +131,9 @@ export function normaliseRecord(rec: Record<string, unknown>, trackChanged = tru
   }
   if (isObject(rec.needs)) {
     const next = Array.isArray(rec.needs.next) ? rec.needs.next : undefined;
+    // Why each row is suggested: strings beside rows they can sit under, else nothing.
+    const notes = rec.needs.nextNotes;
+    if (!next || !Array.isArray(notes) || notes.length !== next.length || !notes.every((n) => typeof n === 'string') || !notes.some((n) => n)) delete rec.needs.nextNotes;
     if (!next || next.length < 2 || rec.needs.nextPick !== 'one') {
       delete rec.needs.nextPick;
       delete rec.needs.nextSuggested;
@@ -489,7 +492,7 @@ export type ThreadRecord = {
   // its turn.completed and which of its asks he has ticked.
   // (A record from 11 to 13 Nov 2026 may also hold `open`, the agent's own
   // lines for the done card: nothing reads it now.)
-  needs?: { seq: number; needs: NeedsWho; asks?: Ask[]; ticked?: number[]; resolved?: number[]; afterJobs?: string[]; next?: string[]; nextPick?: 'one'; nextSuggested?: number };
+  needs?: { seq: number; needs: NeedsWho; asks?: Ask[]; ticked?: number[]; resolved?: number[]; afterJobs?: string[]; next?: string[]; nextNotes?: string[]; nextPick?: 'one'; nextSuggested?: number };
   // Set when the folder or account changes, or the record had to be
   // rebuilt; the next turn starts a new native session with a note.
   // lost: the session to resume couldn't be found (never saved; only set

@@ -34,7 +34,7 @@ test('phone reads review previews and submits a revision-checked answer through 
 test('phone receives named questions and sends both choices in one review', () => phoneReviewScenario(true));
 
 type Route = 'relay' | 'phone';
-type Field = 'needs' | 'asks' | 'next' | 'nextPick' | 'nextSuggested' | 'looseEnds' | 'review' | 'plans' | 'messages' | 'notes' | 'pictures' | 'failed' | 'origins' | 'waitState' | 'council';
+type Field = 'needs' | 'asks' | 'next' | 'nextNotes' | 'nextPick' | 'nextSuggested' | 'looseEnds' | 'review' | 'plans' | 'messages' | 'notes' | 'pictures' | 'failed' | 'origins' | 'waitState' | 'council';
 
 // Differences that are meant, each with why. A test below fails once one
 // of these stops being a difference, so the list can't outlive its reason.
@@ -52,10 +52,10 @@ function pick(v: View, field: Field): unknown {
     case 'origins':
       return v.messages.map((m) => m.origin ?? null);
     default:
-      return field === 'needs' || field === 'nextPick' || field === 'nextSuggested' || field === 'review' || field === 'waitState' || field === 'council' ? (v[field] ?? null) : v[field];
+      return field === 'needs' || field === 'nextNotes' || field === 'nextPick' || field === 'nextSuggested' || field === 'review' || field === 'waitState' || field === 'council' ? (v[field] ?? null) : v[field];
   }
 }
-const FIELDS: Field[] = ['needs', 'asks', 'next', 'nextPick', 'nextSuggested', 'looseEnds', 'review', 'plans', 'messages', 'notes', 'pictures', 'failed', 'origins', 'waitState', 'council'];
+const FIELDS: Field[] = ['needs', 'asks', 'next', 'nextNotes', 'nextPick', 'nextSuggested', 'looseEnds', 'review', 'plans', 'messages', 'notes', 'pictures', 'failed', 'origins', 'waitState', 'council'];
 const known = (route: Route, field: Field) => KNOWN.find((k) => k.route === route && k.field === field);
 
 for (const s of SCENARIOS) {
@@ -256,6 +256,16 @@ test("an open PR's chip stays on this runner, and every route shows its words", 
   assert.deepEqual(refused, []);
   assert.deepEqual(runner.get(threadId).looseEnds?.ends, [OPEN_PR]);
   for (const view of Object.values(views)) assert.deepEqual(view.looseEnds, [OPEN_PR.text]);
+});
+
+test("each follow-up's why reaches every route, empty for a row without one", async () => {
+  const scenario = SCENARIOS.find((s) => s.name === 'a done card with follow-ups and why each is suggested')!;
+  const { views, refused } = await threeWays(scenario.play);
+  assert.deepEqual(refused, []);
+  for (const view of Object.values(views)) {
+    assert.deepEqual(view.next, ['Ship the iPhone build with the fix', 'Look at the website too']);
+    assert.deepEqual(view.nextNotes, ["Fixed on the Mac; the phone still runs last week's build", '']);
+  }
 });
 
 test('a missing verdict stays distinct from a pass on every route', async () => {

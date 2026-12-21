@@ -675,7 +675,7 @@ private fun StatusCardBody(vm: ThreadViewModel, thread: PhoneThread, messages: L
         }
         done -> DoneCard(
             thread.next.orEmpty(), ticked(), busy = answeredDone == lastSeq,
-            nextPick = thread.nextPick, nextSuggested = thread.nextSuggestedIndex,
+            nextPick = thread.nextPick, nextSuggested = thread.nextSuggestedIndex, nextNote = thread::nextNote,
             looseEnds = thread.looseEnds.orEmpty(), openThread = LocalPushThread.current,
             tick = { i ->
                 val now = ticked()

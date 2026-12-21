@@ -227,6 +227,16 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    // Each row's why, the muted line under it (weekly step back, 21 Dec
+    // 2026), and a bare string from a session on the older schema beside it.
+    name: 'a done card with follow-ups and why each is suggested',
+    shows: ['Fixed the jump.', 'Ship the iPhone build with the fix', 'Fixed on the Mac; the phone still runs last week\'s build'],
+    play: (p) => {
+      p.say('Fixed the jump.');
+      p.endTurn({ needs: 'nothing', next: [{ text: 'Ship the iPhone build with the fix', why: 'Fixed on the Mac; the phone still runs last week\'s build' }, 'Look at the website too'] });
+    },
+  },
+  {
     name: 'a done card with pick-one follow-ups and a recommendation',
     shows: ['Ready for the next move.', 'Ship the quick fix now', 'Refactor the store first'],
     play: (p) => {

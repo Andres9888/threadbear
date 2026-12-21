@@ -176,6 +176,26 @@ export function followUpTitle(text: string): string {
   return words.slice(0, TASK_TITLE_MAX);
 }
 
+// Why each follow-up is suggested (a thread's nextNotes, API 163), one per
+// row of `next`, the muted line under it: a row past the end, or with
+// anything but a string, has "" and no line; notes past the rows are dropped.
+export function followUpNotes(count: number, notes: readonly unknown[] | undefined): string[] {
+  return Array.from({ length: count }, (_, i) => {
+    const n = notes?.[i];
+    return typeof n === 'string' ? n.trim() : '';
+  });
+}
+
+// Save as task's details for a follow-up, as link words: why it was
+// suggested when the title holds the whole row, the whole row then why when
+// the title had to be cut, and the whole row when there's no why.
+export function followUpDetails(text: string, why = ''): string {
+  const row = linkWords(text).trim();
+  const reason = linkWords(why).trim();
+  if (!reason) return row;
+  return followUpTitle(text) === cleanTitle(row) ? reason : `${row}\n\n${reason}`;
+}
+
 // A task on its way: shown at once as a row with no number, until the live
 // list has the one the server made (`id`, once it answers).
 export type Adding = { key: string; title: string; id?: string };

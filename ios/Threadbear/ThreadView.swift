@@ -243,10 +243,10 @@ struct ThreadView: View {
                 try? await Task.sleep(for: .seconds(1))
                 if let thread = detail?.thread, let text = thread.next?.first {
                     let seq = (history.live != nil ? history.messages : detail?.messages ?? []).last?.seq
-                    let followUp = FollowUpToSave(index: 0, seq: seq, text: text)
+                    let followUp = FollowUpToSave(index: 0, seq: seq, text: text, why: thread.nextNote(0))
                     if args.contains("-ThreadbearSavedTask"), let backend = model.backend,
                        let made = try? await backend.createTask(runnerId: thread.runnerId, title: FollowUpTask.title(text), projectIds: [],
-                                                                details: FollowUpTask.details(text), threadId: thread.threadId) {
+                                                                details: FollowUpTask.details(text, why: thread.nextNote(0)), threadId: thread.threadId) {
                         markSaved(followUp, number: made.number, project: nil)
                     } else {
                         followUpToSave = followUp
@@ -392,7 +392,8 @@ struct ThreadView: View {
                         // Ticked follow-ups go from the card's Send on their
                         // own; anything typed stays in the box for later.
                         // Already archived, its button takes it back to the inbox (26 Nov).
-                        DoneCard(next: thread.next ?? [], nextPick: thread.nextPick, nextSuggested: thread.nextSuggestedIndex, looseEnds: thread.looseEnds ?? [],
+                        DoneCard(next: thread.next ?? [], nextNotes: (thread.next ?? []).indices.map { thread.nextNote($0) },
+                                 nextPick: thread.nextPick, nextSuggested: thread.nextSuggestedIndex, looseEnds: thread.looseEnds ?? [],
                                  tasks: DoneTaskRows(strip: thread.doneTasks, pending: model.doneTaskTick(thread.threadId)),
                                  tasksBusy: model.doneTaskBusy(thread.threadId), tick: { model.tickDoneTask(thread.threadId, $0) },
                                  openThread: { pushThread($0) }, picked: $nextPicks, busy: sendingCard, archived: thread.archivedAt != nil) {
@@ -404,7 +405,7 @@ struct ThreadView: View {
                         .savingTasks(model.canSaveFollowUps(thread) ? { index in
                             let next = thread.next ?? []
                             guard next.indices.contains(index) else { return }
-                            followUpToSave = FollowUpToSave(index: index, seq: messages.last?.seq, text: next[index])
+                            followUpToSave = FollowUpToSave(index: index, seq: messages.last?.seq, text: next[index], why: thread.nextNote(index))
                         } : nil, savedAs: savedFollowUps.seq == messages.last?.seq ? savedFollowUps.rows : [:])
                         .onChange(of: messages.last?.seq, initial: true) {
                             // A new reply's card starts with nothing ticked.

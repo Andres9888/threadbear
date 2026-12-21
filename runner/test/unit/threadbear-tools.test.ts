@@ -2741,6 +2741,26 @@ test('end_turn requires descriptions on every option on every attempt, including
   }
 });
 
+// Each follow-up row's why is its line on the done card (21 Dec 2026): one
+// with no why is refused like an answer with no does, never dropped, and a
+// bare string, as a resumed session on the older schema sends, still goes.
+test('end_turn refuses a follow-up row with no why and takes a bare string row', async () => {
+  const h = makeHarness();
+  const { thread } = start(h);
+  for (const oneReply of [true, false]) {
+    const mcp = mcpClient(h, thread.id, oneReply);
+    for (const row of [{ text: 'Ship it to the phone' }, { text: 'Ship it to the phone', why: '' }, { text: 'Ship it to the phone', why: ' \t' }]) {
+      const result = await mcp.endTurn({ needs: 'nothing', next: [{ text: 'Look at the website', why: 'Only the Mac was checked' }, row] });
+      assert.equal(result.error, true, result.text);
+      assert.match(result.text, /\{ text, why \}/);
+    }
+  }
+  const shown = await mcpClient(h, thread.id, true).endTurnShown();
+  const items = (shown.inputSchema.properties.next as { items: { anyOf: { type: string; required?: string[] }[] } }).items;
+  assert.deepEqual(items.anyOf.map((o) => o.type), ['object', 'string']);
+  assert.deepEqual(items.anyOf[0].required, ['text', 'why']);
+});
+
 test("end_turn lists only today's form, whichever forms it takes", async () => {
   const h = makeHarness();
   const { thread } = start(h);
@@ -2766,7 +2786,7 @@ test("An end_turn that fits neither form hears today's shape and order in words"
   const one = await mcpClient(h, thread.id, true).endTurn(garbled);
   assert.equal(one.error, true);
   assert.match(one.text, /asks\[0\]\.options\[0\]/);
-  assert.match(one.text, /\{ headline\?, needs\?, asks\?: \{ question, options\?: \{ label, does \}\[\], suggested\?, links\? \}\[\], next\?, nextPick\?, nextSuggested\?, archive\?, snooze\?, waitFor\?, waitForRuns\? \}/);
+  assert.match(one.text, /\{ headline\?, needs\?, asks\?: \{ question, options\?: \{ label, does \}\[\], suggested\?, links\? \}\[\], next\?: \{ text, why \}\[\], nextPick\?, nextSuggested\?, archive\?, snooze\?, waitFor\?, waitForRuns\? \}/);
   assert.match(one.text, /then write your reply after it/);
   assert.doesNotMatch(one.text, /MCP error/);
   const old = await mcpClient(h, thread.id, false).endTurn({ needs: 'maybe' });
