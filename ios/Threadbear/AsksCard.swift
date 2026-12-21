@@ -176,11 +176,30 @@ private struct RowPressStyle: ButtonStyle {
     }
 }
 
+/// A done card row, by its words too: a new card's row of the same number isn't it.
+struct CarryOnRow: Hashable {
+    let threadId: String
+    let index: Int
+    let text: String
+}
+
+/// Where Start it in a new thread is for a done card row.
+enum CarryOnState: Equatable {
+    case none
+    /// On its way to the runner: the row spins and takes no second tap.
+    case starting
+    /// The runner made it: the new thread's id, nil when it didn't say.
+    case started(String?)
+}
+
 /// Under a finished turn that needs nothing, as the Mac's Done card:
 /// Done and Archive on one line, then the agent's suggested follow-ups
 /// (end_turn's `next`) under "Or carry on", each with why the agent
 /// suggests it muted under it (`nextNotes`). A tap ticks one (again
-/// unticks it), so he can pick several, as on the Mac (30 Oct); Send on
+/// unticks it), so he can pick several, as on the Mac (30 Oct); the rest
+/// is in each row's ⋯ menu (Add to my next message, Start it in a new
+/// thread, Save as a task, Ask what this means: A of Mike's mockups,
+/// 21 Dec 2026), always showing but quiet, as there's no hover. Send on
 /// the card sends them, and the composer's Send takes them with what's
 /// typed. What the runner found still open (loose ends) goes between,
 /// under "Still open", or "Coming back" when it's only booked check-ins,
@@ -205,15 +224,43 @@ struct DoneCard: View {
     var archived = false
     var send: () -> Void
     var archive: () -> Void
-    /// Save as task on each follow-up row, as the Mac's, when that runner
-    /// has Tasks on (SaveTaskSheet): its own button, so it never ticks the row.
+    /// Save as a task in each row's menu, as the Mac's, when that runner
+    /// has Tasks on (SaveTaskSheet); nil leaves it out.
     var saveTask: ((Int) -> Void)? = nil
     /// What each row saved as ("Saved as #143 in Threadbear"), for this card.
     var savedAs: [Int: String] = [:]
+    /// The rows Ask what this means is on for: sending asks the agent what
+    /// they mean, as the Mac's ? on a row does.
+    var explained: Binding<Set<Int>> = .constant([])
+    /// Start it in a new thread in each row's menu (backend API 164); nil
+    /// leaves it out.
+    var carryOn: ((Int) -> Void)? = nil
+    /// Where Start it in a new thread is for each row.
+    var carryOnState: (Int) -> CarryOnState = { _ in .none }
     @State private var tickTaps = 0
     @State private var sendTaps = 0
 
     private var pickOne: Bool { nextPick == "one" && next.count > 1 }
+
+    private func toggleTick(_ index: Int) {
+        tickTaps += 1
+        if picked.contains(index) {
+            picked.remove(index)
+        } else if pickOne {
+            picked = [index]
+        } else {
+            picked.insert(index)
+        }
+    }
+
+    private func toggleExplain(_ index: Int) {
+        tickTaps += 1
+        if explained.wrappedValue.contains(index) {
+            explained.wrappedValue.remove(index)
+        } else {
+            explained.wrappedValue.insert(index)
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -237,64 +284,9 @@ struct DoneCard: View {
             if !next.isEmpty {
                 Text(pickOne ? "Or pick one" : "Or carry on").font(.footnote).foregroundStyle(.secondary)
                 ForEach(next.indices, id: \.self) { index in
-                    let step = next[index]
-                    let ticked = picked.contains(index)
-                    let suggested = pickOne && nextSuggested == index
-                    HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        Button {
-                            tickTaps += 1
-                            if ticked {
-                                picked.remove(index)
-                            } else if pickOne {
-                                picked = [index]
-                            } else {
-                                picked.insert(index)
-                            }
-                        } label: {
-                            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                                Image(systemName: ticked ? (pickOne ? "largecircle.fill.circle" : "checkmark.circle.fill") : "circle")
-                                    .foregroundStyle(ticked ? Color.accentColor : .secondary)
-                                    .contentTransition(.symbolEffect(.replace))
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(AskAnswer.linkWords(step)).multilineTextAlignment(.leading)
-                                    if nextNotes.indices.contains(index), let note = nextNotes[index] {
-                                        Text(AskAnswer.linkWords(note)).font(.footnote).foregroundStyle(.secondary)
-                                            .multilineTextAlignment(.leading)
-                                    }
-                                    if suggested {
-                                        HStack(spacing: 3) {
-                                            Image(systemName: "star.fill").font(.system(size: 9)).foregroundStyle(AsksCard.recommendedStar)
-                                            Text("Recommended").font(.caption).foregroundStyle(.secondary)
-                                        }
-                                    }
-                                    if let saved = savedAs[index] {
-                                        Text(saved).font(.caption).foregroundStyle(.secondary)
-                                    }
-                                }
-                                Spacer(minLength: 0)
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(busy)
-                        .accessibilityAddTraits(ticked ? .isSelected : [])
-                        if let saveTask {
-                            Button { saveTask(index) } label: {
-                                Image(systemName: "checklist")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 30, height: 28)
-                                    .contentShape(Rectangle())
-                            }
-                            // Plain, so it stays grey like the Mac's rather than the accent.
-                            .buttonStyle(.plain)
-                            .help("Save as task")
-                            .accessibilityLabel("Save as task")
-                            .accessibilityHint("Adds it to Backlog without sending it")
-                        }
-                    }
+                    followUpRow(index)
                 }
-                if next.indices.contains(where: picked.contains) {
+                if next.indices.contains(where: { picked.contains($0) || explained.wrappedValue.contains($0) }) {
                     Button {
                         sendTaps += 1
                         send()
@@ -312,11 +304,135 @@ struct DoneCard: View {
         .sensoryFeedback(.impact(weight: .light), trigger: sendTaps)
     }
 
+    /// A follow-up: a tap ticks it; its ⋯ holds the rest, and never ticks it.
+    private func followUpRow(_ index: Int) -> some View {
+        let step = next[index]
+        let ticked = picked.contains(index)
+        let asking = explained.wrappedValue.contains(index)
+        let suggested = pickOne && nextSuggested == index
+        let carrying = carryOnState(index)
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Button {
+                    toggleTick(index)
+                } label: {
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        tickMark(ticked)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(AskAnswer.linkWords(step)).multilineTextAlignment(.leading)
+                            if nextNotes.indices.contains(index), let note = nextNotes[index] {
+                                Text(AskAnswer.linkWords(note)).font(.footnote).foregroundStyle(.secondary)
+                                    .multilineTextAlignment(.leading)
+                            }
+                            if suggested {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "star.fill").font(.system(size: 9)).foregroundStyle(AsksCard.recommendedStar)
+                                    Text("Recommended").font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            if let saved = savedAs[index] {
+                                Text(saved).font(.caption).foregroundStyle(.secondary)
+                            }
+                            if asking {
+                                Label("Asking what this means", systemImage: "questionmark.circle")
+                                    .font(.caption).foregroundStyle(Color.accentColor)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(busy)
+                .accessibilityAddTraits(ticked ? .isSelected : [])
+                followUpMenu(index, ticked: ticked, asking: asking, carrying: carrying)
+            }
+            switch carrying {
+            case .none:
+                EmptyView()
+            case .starting:
+                HStack(spacing: 10) {
+                    tickMark(false).hidden()
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.mini)
+                        Text("Starting a new thread").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            case let .started(threadId):
+                HStack(spacing: 10) {
+                    tickMark(false).hidden()
+                    HStack(spacing: 4) {
+                        Text("Started a new thread").font(.caption).foregroundStyle(.secondary)
+                        if let threadId {
+                            Button("Open") { openThread(threadId) }
+                                .font(.caption.weight(.semibold))
+                                .buttonStyle(.plain)
+                                .foregroundStyle(Color.accentColor)
+                                .accessibilityHint("Opens the thread it started in")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func tickMark(_ ticked: Bool) -> some View {
+        Image(systemName: ticked ? (pickOne ? "largecircle.fill.circle" : "checkmark.circle.fill") : "circle")
+            .foregroundStyle(ticked ? Color.accentColor : .secondary)
+            .contentTransition(.symbolEffect(.replace))
+    }
+
+    /// The row's ⋯: always there, as there's no hover, but quiet.
+    private func followUpMenu(_ index: Int, ticked: Bool, asking: Bool, carrying: CarryOnState) -> some View {
+        Menu {
+            Toggle(isOn: Binding(get: { ticked }, set: { _ in toggleTick(index) })) {
+                Label("Add to my next message", systemImage: "arrowshape.turn.up.left")
+            }
+            if let carryOn {
+                Button { carryOn(index) } label: {
+                    Label("Start it in a new thread", systemImage: "plus.rectangle")
+                }
+                .disabled(carrying == .starting)
+            }
+            if let saveTask {
+                Button { saveTask(index) } label: {
+                    Label("Save as a task", systemImage: "checklist")
+                }
+            }
+            Divider()
+            Toggle(isOn: Binding(get: { asking }, set: { _ in toggleExplain(index) })) {
+                Label("Ask what this means", systemImage: "questionmark.circle")
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(asking ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(HierarchicalShapeStyle.tertiary))
+                .frame(width: 32, height: 28)
+                .contentShape(Rectangle())
+        }
+        // Top to bottom as written, even when it opens upwards near the keyboard.
+        .menuOrder(.fixed)
+        .buttonStyle(.plain)
+        .disabled(busy)
+        .help("More for this follow-up")
+        .accessibilityLabel("More for this follow-up")
+    }
+
     /// The card with Save as task on its rows (nil for none).
     func savingTasks(_ save: ((Int) -> Void)?, savedAs: [Int: String]) -> DoneCard {
         var card = self
         card.saveTask = save
         card.savedAs = savedAs
+        return card
+    }
+
+    /// The card with Ask what this means and Start it in a new thread in
+    /// its rows' menus (`start` nil where the backend can't).
+    func carryingOn(explained: Binding<Set<Int>>, start: ((Int) -> Void)?, state: @escaping (Int) -> CarryOnState) -> DoneCard {
+        var card = self
+        card.explained = explained
+        card.carryOn = start
+        card.carryOnState = state
         return card
     }
 

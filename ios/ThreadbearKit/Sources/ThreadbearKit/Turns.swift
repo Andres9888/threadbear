@@ -301,6 +301,13 @@ public enum Turns {
     /// An agent that writes its reply and then calls end_turn ends on that
     /// tool's row, and the done card went by the very last row, so it never
     /// showed there while the Mac and the website did (the parity run, 9 Nov).
+    /// The row the done card belongs to: the last but a runner's note, so a
+    /// note arriving under the card (Start it in a new thread's "Started a
+    /// new thread from a follow-up") keeps what's ticked on it.
+    public static func doneCardSeq(_ messages: [PhoneMessage]) -> Int? {
+        messages.last { $0.role != .note }?.seq
+    }
+
     public static func lastShown(_ messages: [PhoneMessage]) -> PhoneMessage? {
         // Nor a login's note: it's the runner's line, after the reply.
         messages.last { $0.role != .note && ($0.role != .tool || isStep($0)) }
@@ -462,10 +469,17 @@ public struct AskAnswer: Codable, Sendable, Hashable {
     }
 
     /// The message for follow-ups ticked on the done card, as the Mac
-    /// sends it (Decisions.followUpMessage): the one on its own, or
-    /// several as a list, then anything else he wrote.
-    public static func followUpMessage(_ followUps: [String], extra: String = "") -> String {
+    /// sends it (desktop/core/src/composer.rs follow_up_message): the one on
+    /// its own, or several as a list; then the rows he asked about with Ask
+    /// what this means, as a question; then anything else he wrote.
+    public static func followUpMessage(_ followUps: [String], explain: [String] = [], extra: String = "") -> String {
         var body = followUps.count == 1 ? followUps[0] : followUps.map { "- \($0)" }.joined(separator: "\n")
+        if !explain.isEmpty {
+            let question = explain.count == 1
+                ? "What do you mean by \"\(explain[0])\"? Please explain."
+                : "What do you mean by these? Please explain.\n" + explain.map { "- \($0)" }.joined(separator: "\n")
+            body += (body.isEmpty ? "" : "\n\n") + question
+        }
         let more = extra.trimmingCharacters(in: .whitespacesAndNewlines)
         if !more.isEmpty { body += (body.isEmpty ? "" : "\n\n") + more }
         return body

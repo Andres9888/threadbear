@@ -1298,6 +1298,10 @@ public enum BackendCompatibility {
     /// phone:update's taskClosing takes `settle` (the user says it isn't).
     /// Older backends refuse settle, so the phone doesn't send it.
     public static let agentFinishedAPIVersion = 161
+    /// From 164 `phone:carryOn` starts a done card follow-up in a new thread
+    /// of its own (Start it in a new thread in the row's menu). Older
+    /// backends don't know it, so the phone doesn't offer it.
+    public static let carryOnAPIVersion = 164
 
     /// The line to show, or nil when the backend is fine.
     public static func problem(_ identity: PhoneIdentity) -> String? {

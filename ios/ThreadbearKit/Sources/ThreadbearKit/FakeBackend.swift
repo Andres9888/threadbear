@@ -1455,6 +1455,45 @@ public final class FakeBackend: Backend, @unchecked Sendable {
         return String(commandId)
     }
 
+    /// As the runner does it (threads.carryOn): the row's words, then a line
+    /// pointing back, in a new thread on the same runner, folder and login.
+    public func carryOn(threadId: String, index: Int, text: String) async throws -> String {
+        guard let source = lock.withLock({ threadsById[threadId] }) else { throw TransportError.server("No such thread.") }
+        guard let next = source.next, next.indices.contains(index), next[index] == text else {
+            throw TransportError.server("That follow-up isn't on the card any more.")
+        }
+        let id = UUID().uuidString.lowercased()
+        let why = source.nextNote(index).map { " Why: \($0)." } ?? ""
+        let message = text + "\n\n(Carried on from \"\(source.title)\", thread \(threadId.prefix(8)).\(why) Use read_thread on it for the context.)"
+        let commandId = "cmd_" + UUID().uuidString.prefix(8)
+        lock.withLock { commands[commandId] = CommandStatus(state: .pending) }
+        Task {
+            try? await Task.sleep(for: startDelay)
+            mutate { s in
+                s.threadsById[id] = PhoneThread(
+                    threadId: id,
+                    runnerId: source.runnerId,
+                    title: String(text.prefix(48)),
+                    cwd: source.cwd,
+                    accountId: source.accountId,
+                    provider: source.provider,
+                    poolId: source.poolId,
+                    model: source.model,
+                    effort: source.effort,
+                    status: .running,
+                    lastActivityAt: .now,
+                    working: "Bear with me"
+                )
+                s.append(id, role: .user, text: message, origin: "phone")
+                // The source keeps its card, with a note under it naming the new one.
+                s.append(threadId, role: .note, text: "Started a new thread from a follow-up: \"\(text)\".")
+                s.commands[commandId] = CommandStatus(state: .done, threadId: id)
+            }
+            runTurn(id, reply: newThreadReply, after: newThreadTurn)
+        }
+        return String(commandId)
+    }
+
     public func setNotifications(apnsToken: String, notify: NotifyMode) async throws {}
     public func setViewing(apnsToken: String, threadId: String, open: Bool) async throws {}
 

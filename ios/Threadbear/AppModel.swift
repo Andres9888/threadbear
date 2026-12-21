@@ -1512,6 +1512,35 @@ final class AppModel {
         if started { UISelectionFeedbackGenerator().selectionChanged() }
     }
 
+    /// Start it in a new thread on done card follow-ups (`phone:carryOn`, API 164).
+    var canCarryOn: Bool { isFake || (apiVersion ?? 0) >= BackendCompatibility.carryOnAPIVersion }
+
+    /// The new threads done card follow-ups were started in, this launch, by
+    /// thread, row and words (a new card's row of the same number isn't it):
+    /// the new thread's id, or nil when the runner didn't say.
+    private(set) var carriedOn: [CarryOnRow: String?] = [:]
+
+    /// Start it in a new thread: the runner makes it, pointing back here, and
+    /// the phone stays on this thread (Mike may start two or three). The row
+    /// spins until the runner has it, then says so with a way to open it.
+    func carryOn(_ threadId: String, index: Int, text: String) {
+        let row = CarryOnRow(threadId: threadId, index: index, text: text)
+        let started = commands.start(.carryOn(threadId: threadId, index: index), send: {
+            try await $0.carryOn(threadId: threadId, index: index, text: text)
+        }) { [weak self] state in
+            if case let .done(_, result) = state { self?.carriedOn[row] = .some(result?.threadId) }
+            self?.said(state, failing: "The Mac couldn't start a new thread for that.")
+        }
+        if started { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+    }
+
+    /// Where Start it in a new thread is for a row: starting, started, or neither.
+    func carryOnState(_ threadId: String, index: Int, text: String) -> CarryOnState {
+        if commands[.carryOn(threadId: threadId, index: index)].locked { return .starting }
+        if let made = carriedOn[CarryOnRow(threadId: threadId, index: index, text: text)] { return .started(made) }
+        return .none
+    }
+
     /// The Tasks strip tick on its way for a thread, if any.
     func doneTaskTick(_ threadId: String) -> DoneTaskTick? {
         let key = CommandKey.doneTask(threadId)

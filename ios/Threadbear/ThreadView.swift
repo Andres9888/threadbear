@@ -61,6 +61,8 @@ struct ThreadView: View {
     @State private var askNote = ""
     /// Follow-ups ticked on the done card, and the reply it's under.
     @State private var nextPicks: Set<Int> = []
+    /// Done card rows with Ask what this means on, for the card ticked on (nextPickedFor).
+    @State private var nextExplains: Set<Int> = []
     @State private var nextPickedFor: Int?
     /// Save as task: the follow-up whose sheet is open, what each row of the
     /// card saved as (for the card's life, under the reply at `seq`), and a
@@ -242,7 +244,7 @@ struct ThreadView: View {
                 // And its messages, which key the card.
                 try? await Task.sleep(for: .seconds(1))
                 if let thread = detail?.thread, let text = thread.next?.first {
-                    let seq = (history.live != nil ? history.messages : detail?.messages ?? []).last?.seq
+                    let seq = Turns.doneCardSeq(history.live != nil ? history.messages : detail?.messages ?? [])
                     let followUp = FollowUpToSave(index: 0, seq: seq, text: text, why: thread.nextNote(0))
                     if args.contains("-ThreadbearSavedTask"), let backend = model.backend,
                        let made = try? await backend.createTask(runnerId: thread.runnerId, title: FollowUpTask.title(text), projectIds: [],
@@ -252,6 +254,22 @@ struct ThreadView: View {
                         followUpToSave = followUp
                     }
                 }
+            }
+            // For sim-shots.sh: the done card's first ⋯ menu open
+            // ("done-menu"), or its rows ticked, asked about and started in
+            // a new thread ("done-states").
+            if model.isFake, args.contains("-ThreadbearDoneMenu") || args.contains("-ThreadbearDoneStates") {
+                for _ in 0..<50 where detail == nil { try? await Task.sleep(for: .milliseconds(100)) }
+                try? await Task.sleep(for: .seconds(1.5))
+                if args.contains("-ThreadbearDoneStates"), let thread = detail?.thread, let next = thread.next, next.count > 2 {
+                    nextPickedFor = Turns.doneCardSeq(history.live != nil ? history.messages : detail?.messages ?? [])
+                    nextPicks = [0]
+                    nextExplains = [1]
+                    model.carryOn(thread.threadId, index: 2, text: next[2])
+                }
+                #if DEBUG
+                if args.contains("-ThreadbearDoneMenu") { MenuOpener.openFirst() }
+                #endif
             }
             // For sim-shots.sh: a reply box with something typed in.
             if let text = model.draftText {
@@ -404,7 +422,7 @@ struct ThreadView: View {
                                  tasks: DoneTaskRows(strip: thread.doneTasks, pending: model.doneTaskTick(thread.threadId)),
                                  tasksBusy: model.doneTaskBusy(thread.threadId), tick: { model.tickDoneTask(thread.threadId, $0) },
                                  openThread: { pushThread($0) }, picked: $nextPicks, busy: sendingCard, archived: thread.archivedAt != nil) {
-                            sendCard(thread, lastSeq: messages.last?.seq)
+                            sendCard(thread, lastSeq: Turns.doneCardSeq(messages))
                         } archive: {
                             if thread.archivedAt != nil { change(.unarchive) } else { archive() }
                         }
@@ -412,11 +430,20 @@ struct ThreadView: View {
                         .savingTasks(model.canSaveFollowUps(thread) ? { index in
                             let next = thread.next ?? []
                             guard next.indices.contains(index) else { return }
-                            followUpToSave = FollowUpToSave(index: index, seq: messages.last?.seq, text: next[index], why: thread.nextNote(index))
-                        } : nil, savedAs: savedFollowUps.seq == messages.last?.seq ? savedFollowUps.rows : [:])
-                        .onChange(of: messages.last?.seq, initial: true) {
+                            followUpToSave = FollowUpToSave(index: index, seq: Turns.doneCardSeq(messages), text: next[index], why: thread.nextNote(index))
+                        } : nil, savedAs: savedFollowUps.seq == Turns.doneCardSeq(messages) ? savedFollowUps.rows : [:])
+                        .carryingOn(explained: $nextExplains, start: model.canCarryOn ? { index in
+                            let next = thread.next ?? []
+                            guard next.indices.contains(index) else { return }
+                            model.carryOn(thread.threadId, index: index, text: next[index])
+                        } : nil, state: { index in
+                            let next = thread.next ?? []
+                            guard next.indices.contains(index) else { return .none }
+                            return model.carryOnState(thread.threadId, index: index, text: next[index])
+                        })
+                        .onChange(of: Turns.doneCardSeq(messages), initial: true) {
                             // A new reply's card starts with nothing ticked.
-                            if nextPickedFor != messages.last?.seq { nextPicks = []; nextPickedFor = messages.last?.seq }
+                            if nextPickedFor != Turns.doneCardSeq(messages) { nextPicks = []; nextExplains = []; nextPickedFor = Turns.doneCardSeq(messages) }
                         }
                         .transition(Juice.cardGoes)
                     }
@@ -861,7 +888,7 @@ struct ThreadView: View {
             // Waiting on its own work isn't done, as on the Mac.
             && thread.wait?.section != .running
             && Turns.lastShown(messages)?.role == .assistant && nothingOnItsWay
-            && (answeredDone == nil || answeredDone != messages.last?.seq)
+            && (answeredDone == nil || answeredDone != Turns.doneCardSeq(messages))
     }
 
     /// Which card is showing, so it's only that changing that animates.
@@ -903,12 +930,13 @@ struct ThreadView: View {
         let answers = AskAnswer.answers(asks: asks, picks: picks).map(\.answer)
         let next = thread.next ?? []
         // Only while the card they were ticked on is the last reply's.
-        let lastSeq = (history.live?.messages ?? detail?.messages)?.last?.seq
+        let lastSeq = Turns.doneCardSeq(history.live?.messages ?? detail?.messages ?? [])
         let followUps = nextPickedFor == lastSeq ? next.indices.filter { nextPicks.contains($0) }.map { next[$0] } : []
+        let explain = nextPickedFor == lastSeq ? next.indices.filter { nextExplains.contains($0) }.map { next[$0] } : []
         // The card's Add details, then what's typed in the composer.
         let parts: [String] = [askNote, text].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         let extra: String = parts.filter { !$0.isEmpty }.joined(separator: "\n\n")
-        let message = !followUps.isEmpty ? AskAnswer.followUpMessage(followUps, extra: text)
+        let message = !followUps.isEmpty || !explain.isEmpty ? AskAnswer.followUpMessage(followUps, explain: explain, extra: text)
             : answers.isEmpty ? text : AskAnswer.message(asks: asks, picks: picks, extra: extra)
         guard !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !photos.isEmpty else { return false }
         do {
@@ -921,6 +949,7 @@ struct ThreadView: View {
             picks = [:]
             if !answers.isEmpty { askNote = "" }
             nextPicks = []
+            nextExplains = []
             return true
         } catch is CancellationError {
             return false
