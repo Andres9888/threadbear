@@ -712,12 +712,16 @@ test("relay:queueCommand keeps a create's carryOn as only its thread, place and 
   assert.equal(await outcome(call(s.ctx, relay.queueCommand, { key: OWNER, runnerId: MINI, threadId: 'B', kind: 'create', args: { text: '', carryOn: { threadId: 'B', index: 0, text: 'Ship it' } } })), 'badArgs');
 });
 
-test("phone:carryOn refuses a thread whose row in the backend has no follow-ups, and one on a box", async () => {
+test("phone:carryOn refuses a thread whose row in the backend has no follow-ups, and one on a box, which phone:runners marks", async () => {
   const s = await setup();
+  const boxed = async () => ((await call(s.ctx, phone.runners, { token: TOKEN })) as { runnerId: string; box?: boolean }[]).find((r) => r.runnerId === MINI)!.box;
+  assert.equal(await boxed(), undefined);
   // B's row has no next: nothing to check the row against, so it's refused.
   assert.equal(await outcome(call(s.ctx, phone.carryOn, { token: TOKEN, threadId: 'B', index: 0, text: 'Ship it' })), 'badArgs');
   await call(s.ctx, sync.upsertThreads, { key: MINI_KEY, threads: [{ ...THREAD_BASICS, threadId: 'B', runnerId: MINI, title: 'T', view: 'inbox', needsYou: false, next: ['Ship it'] }] });
   assert.equal(await outcome(call(s.ctx, phone.carryOn, { token: TOKEN, threadId: 'B', index: 0, text: 'Ship it' })), 'ok');
   await s.ctx.db.patch(s.rows('runners').find((r) => r.runnerId === MINI)!._id, { box: { serviceId: 'svc' } });
   assert.equal(await outcome(call(s.ctx, phone.carryOn, { token: TOKEN, threadId: 'B', index: 0, text: 'Ship it' })), 'badArgs');
+  // So the apps can leave "Start it in a new thread" out of a box thread's menu.
+  assert.equal(await boxed(), true);
 });

@@ -224,6 +224,9 @@ Queries:
   picked for Mike once he's placed it.
   Since API 107 also `usagePools?` and `defaults?` (`{ poolId?, accountId?,
   models?, efforts? }`) for the mobile model picker.
+  Since API 164 also `box: true` on a virtual runner's box, which runs one
+  thread and starts none: the apps leave "Start it in a new thread" out of
+  its threads' follow-up menus (`phone:carryOn` refuses it anyway).
 - `phone:wakes({ token })` (API 45) → `[{ scheduleId, threadId?, nextRunAt? }]`,
   a small row per active schedule, from `scheduleWakes`: what a sidebar needs
   all the time: the website's sidebar, and the iPhone's inbox (from the app
