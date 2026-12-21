@@ -16,7 +16,7 @@ import { BADGE_COLORS, isObject, otherJoin, readClause, readFilter, readGroupOf,
 export const VIEWS_MAX = 50;
 export const CLAUSES_MAX = 12;
 // Clauses in one group.
-export const GROUP_MIN = 2;
+const GROUP_MIN = 2;
 export const GROUP_MAX = 6;
 export const VALUES_MAX = 20;
 const NAME_CHARS_MAX = 40;
@@ -102,7 +102,7 @@ export function describeValue(field: ViewField, value: string, projects?: Map<st
   return VALUE_WORDS[field]?.[value] ?? (value === 'none' ? 'None' : value);
 }
 
-export const describeValues = (c: ViewClause, projects?: Map<string, string>) => c.values.map((v) => describeValue(c.field, v, projects)).join(', ');
+const describeValues = (c: ViewClause, projects?: Map<string, string>) => c.values.map((v) => describeValue(c.field, v, projects)).join(', ');
 
 // The ops a chip's op menu offers (docs/protocol/task-workspace.md, "Saved
 // views (desktop)"). On the wire there are only `is` and `isNot`: the empty
@@ -298,7 +298,7 @@ function updateClause(view: Raw, at: At, change: (clause: Raw) => Raw): Raw {
   return withEntries(view, all);
 }
 
-export function findClause(view: Raw, at: At): ViewClause | undefined {
+function findClause(view: Raw, at: At): ViewClause | undefined {
   const entry = listEntries(view)[at.entry];
   return readClause(at.choice === undefined ? entry : listMembers(entry)[at.choice]);
 }

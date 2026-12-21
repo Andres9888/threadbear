@@ -104,7 +104,7 @@ export function readGroupOf(entry: unknown): { join: Join; members: unknown[] } 
 
 // A group's clauses, ignored ones left out; undefined when the entry isn't a
 // group. A clause comes first, as on the Mac.
-export function readGroup(entry: unknown): ViewClause[] | undefined {
+function readGroup(entry: unknown): ViewClause[] | undefined {
   return readGroupOf(entry)?.members.map(readClause).filter((c) => c !== undefined);
 }
 
