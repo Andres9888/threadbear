@@ -2,6 +2,7 @@
 // rely on it acting as a deployment does (test/helpers/convex-memory.ts).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { v } from 'convex/values';
 import { call, memoryBackend } from '../helpers/convex-memory.ts';
 
 type Ctx = ReturnType<typeof memoryBackend>['ctx'];
@@ -53,4 +54,35 @@ test('a range orders values as Convex does: unset, then null, then numbers', asy
   assert.deepEqual(await at((q) => q.gt('name', -10)), [2, 3, 4]);
   assert.deepEqual(await at((q) => q.gte('name', null)), [1, 2, 3, 4]);
   assert.deepEqual(await at((q) => q.lte('name', -5)), [0, 1, 2]);
+});
+
+test('a function that throws undoes a component mutation it called, a job it cancelled, and history it recorded', async () => {
+  const b = memoryBackend();
+  const countWrite = { toString: () => 'components.artifactData.lib.countWrite' };
+  const record = { toString: () => 'components.history.lib.record' };
+  const limits = [{ key: 'k', windowMs: 60_000, max: 5 }];
+  const job = await b.ctx.scheduler.runAt(5000, 'internal.x.z', {});
+  const fn = {
+    handler: async (ctx: Ctx) => {
+      await ctx.runMutation(countWrite, { limits });
+      await ctx.scheduler.cancel(job);
+      await ctx.runMutation(record, { facts: [{ machine: 'm', subject: 's' }] });
+      throw new Error('no');
+    },
+  };
+  await assert.rejects(call(b.ctx, fn, {}), /no/);
+  assert.deepEqual(b.componentRows('writeLimits'), []);
+  assert.deepEqual(b.pendingTimers().map((t) => t.id), [job]);
+  assert.deepEqual(b.history, []);
+  // One that returns keeps them.
+  await call(b.ctx, { handler: async (ctx: Ctx) => ctx.runMutation(countWrite, { limits }) }, {});
+  assert.equal(b.componentRows('writeLimits').length, 1);
+});
+
+test('a return value its validator refuses fails the call, with none of its writes kept', async () => {
+  const b = memoryBackend();
+
+  const fn = { returns: v.null(), handler: async (ctx: Ctx) => (await ctx.db.insert('archiveCounters', { name: 'rev', value: 1 }), 5) };
+  await assert.rejects(call(b.ctx, fn, {}), /return value/);
+  assert.deepEqual(b.rows('archiveCounters'), []);
 });

@@ -158,7 +158,9 @@ function loadSchema(root: string) {
 
 type Row = Record<string, any> & { _id: string; _creationTime: number };
 
-export function memoryBackend(root = CONVEX) {
+// `keep`: where a component's kept writes go, so a component mutation called
+// from a mutation joins its caller's transaction (undone if the caller throws).
+export function memoryBackend(root = CONVEX, keep?: (undo: (() => void)[]) => void) {
   const { indexes, tableFields } = loadSchema(root);
   const tables: Record<string, Row[]> = {};
   const files = new Set<string>();
@@ -433,7 +435,7 @@ export function memoryBackend(root = CONVEX) {
     const prefix = 'components.artifactData.lib.';
     if (root !== CONVEX || !name.startsWith(prefix)) return null;
     const componentRoot = path.join(CONVEX, 'components', 'artifactData');
-    component ??= memoryBackend(componentRoot);
+    component ??= memoryBackend(componentRoot, (fs) => undo?.push(...fs));
     return { ctx: component.ctx, fn: load('lib', componentRoot)[name.slice(prefix.length)] };
   };
   // The history component's facts (the library's one call to it per step).
@@ -464,13 +466,20 @@ export function memoryBackend(root = CONVEX) {
       },
       cancel: async (id: string) => {
         const j = jobs.get(id);
-        if (j && j.state.kind === 'pending') j.state = { kind: 'canceled' };
+        if (!j || j.state.kind !== 'pending') return;
+        const was = j.state;
+        j.state = { kind: 'canceled' };
+        undone(() => (j.state = was));
       },
     },
     runMutation: async (fn: unknown, args: any) => {
       const inComponent = artifactData(fn);
       if (inComponent) return call(inComponent.ctx, inComponent.fn, args);
-      if (String(fn).endsWith('lib.record')) return (history.push(...args.facts.map((f: Record<string, unknown>) => ({ ...f, at: Date.now() }))), null);
+      if (String(fn).endsWith('lib.record')) {
+        const n = history.push(...args.facts.map((f: Record<string, unknown>) => ({ ...f, at: Date.now() })));
+        undone(() => history.splice(n - args.facts.length, args.facts.length));
+        return null;
+      }
       throw new Error(`convex-memory: runMutation(${String(fn)}) isn't faked`);
     },
     runQuery: async (fn: unknown, args: any) => {
@@ -491,7 +500,10 @@ export function memoryBackend(root = CONVEX) {
         for (const f of (undo ?? []).reverse()) f();
         undo = null;
       },
-      end: () => (undo = null),
+      end: () => {
+        if (undo && keep) keep(undo);
+        undo = null;
+      },
     },
   });
   return {
@@ -569,6 +581,12 @@ export async function call(ctx: unknown, fn: { handler: (ctx: any, args: any) =>
   let out: unknown;
   try {
     out = await fn.handler(ctx, args);
+    // Before the writes are kept: a return value its validator refuses fails the call.
+    if (isValidator(fn.returns)) {
+      // Convex returns null for a handler that returned nothing.
+      const p = problem(fn.returns, out === undefined ? null : out, 'the return value');
+      if (p) throw new Error(`convex-memory: a return value its validator doesn't allow, at ${p}`);
+    }
     if (top) writes!.end();
   } catch (e) {
     if (top) writes!.abort();
@@ -578,11 +596,6 @@ export async function call(ctx: unknown, fn: { handler: (ctx: any, args: any) =>
       inCall.depth--;
       inCall.paginated = outer;
     }
-  }
-  if (isValidator(fn.returns)) {
-    // Convex returns null for a handler that returned nothing.
-    const p = problem(fn.returns, out === undefined ? null : out, 'the return value');
-    if (p) throw new Error(`convex-memory: a return value its validator doesn't allow, at ${p}`);
   }
   return out;
 }
