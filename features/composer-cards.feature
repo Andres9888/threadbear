@@ -162,12 +162,17 @@ Feature: The open card in the composer
 
   # The runner makes the thread (protocol `threads.carryOn`) so every app
   # gets the same one. Mike stays on this thread, as he may start two or
-  # three, and the row links to the new one. The note the runner leaves
-  # here keeps the card and what he'd ticked or asked about.
+  # three, and the row links to the new one. The row it started comes off
+  # this thread's next message, or two agents would do it (Codex and
+  # Gemini's review); the note the runner leaves here keeps the card and
+  # the other rows as he'd ticked or asked about them.
   @card.done
   Scenario: Start it in a new thread starts a thread for the follow-up and stays here
     When I open the thread "Tidy the imports in the uploader"
     And I tick follow-up 1 on the card
+    And I tick follow-up 2 on the card
+    And I open the menu of follow-up 2 on the card
+    And I choose "Ask what this means" in the follow-up's menu
     And I open the menu of follow-up 3 on the card
     And I choose "Ask what this means" in the follow-up's menu
     And I open the menu of follow-up 2 on the card
@@ -176,9 +181,13 @@ Feature: The open card in the composer
     And the follow-up "Run the upload end-to-end test" links to the thread it started
     And the open thread is "Tidy the imports in the uploader"
     And the transcript shows the line "Started a new thread from a follow-up"
+    And the follow-up "Run the upload end-to-end test" isn't ticked
+    And the follow-up "Run the upload end-to-end test" doesn't ask what it means
     And the follow-up "Turn on the lint rule that sorts imports" is ticked
     And the follow-up "Drop lodash and moment" asks what it means
-    When I press the control "Open the thread it started"
+    When I open the menu of follow-up 2 on the card
+    Then the follow-up's menu offers "Add to my next message | Open the new thread | Ask what this means"
+    When I choose "Open the new thread" in the follow-up's menu
     Then the open thread is "Run the upload end-to-end test"
 
   @card.done

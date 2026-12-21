@@ -43,6 +43,10 @@ Then('the follow-up {string} is ticked', async function (this: ThreadbearWorld, 
   await this.until(`"${followUp}" ticked`, (d) => cardLines(d).some((l) => l.startsWith('[x] ') && l.includes(followUp)));
 });
 
+Then("the follow-up {string} isn't ticked", async function (this: ThreadbearWorld, followUp: string) {
+  await this.until(`"${followUp}" not ticked`, (d) => cardLines(d).some((l) => l.startsWith('[ ] ') && l.includes(followUp)));
+});
+
 When('I pick answer {int} of ask {int} on the card', async function (this: ThreadbearWorld, choice: number, ask: number) {
   await this.app.do({ cmd: 'decide', pick: `${ask}:${choice}` });
 });

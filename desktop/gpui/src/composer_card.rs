@@ -658,7 +658,17 @@ impl Composer {
     /// (`threads.carryOn`). He stays on this thread, as he may start two or
     /// three; the row says it's on its way, then links to the new thread, or
     /// the error bar says why the runner refused.
-    pub(crate) fn carry_on_follow_up(&mut self, index: usize, cx: &mut Context<Self>) {
+    ///
+    /// `text` and `source` are the row's words and the card's as the menu
+    /// opened: a card a newer turn has put up since, or whose row there
+    /// says something else, starts nothing rather than the wrong row.
+    pub(crate) fn carry_on_follow_up(
+        &mut self,
+        index: usize,
+        text: String,
+        source: i64,
+        cx: &mut Context<Self>,
+    ) {
         let key = index as i64;
         if self.card.carried.contains_key(&key) {
             return;
@@ -670,15 +680,14 @@ impl Composer {
         ) else {
             return;
         };
-        let Some(text) = card.next.get(index).cloned() else {
+        if card.source_seq != source || card.next.get(index) != Some(&text) {
             return;
-        };
+        }
         self.card.carried.insert(key, CarriedOn::Starting);
         self.notify_transcript_card(cx);
         cx.notify();
         let params = json!({ "threadId": thread_id, "index": index, "text": text });
         let going = crate::call_action(app.read(cx).client.clone(), "threads.carryOn", params);
-        let source = card.source_seq;
         cx.spawn(async move |this, cx| {
             let res = going.await;
             this.update(cx, |this, cx| {
@@ -695,6 +704,13 @@ impl Composer {
                                     this.card
                                         .carried
                                         .insert(key, CarriedOn::Started(t.id.clone()));
+                                    // The new thread has it now: still ticked,
+                                    // it would go with this thread's next
+                                    // message too, and two agents would do it.
+                                    let unticked = this.card.next_picks.remove(&key);
+                                    if this.card.explain.remove(&key) || unticked {
+                                        this.push_card_state(cx);
+                                    }
                                 }
                                 if let Some(app) = this.app.upgrade() {
                                     app.update(cx, |app, cx| {
@@ -1796,6 +1812,19 @@ impl Composer {
         Some((self.app.clone(), thread.id.clone()))
     }
 
+    /// Whether this thread can start a follow-up in a new thread: not one
+    /// on a virtual runner's box, whose runner can't make one beside it.
+    /// (Whether another Mac's backend is new enough the app can't tell; its
+    /// runner says so if not, in the error bar.)
+    fn can_carry_on(&self, cx: &App) -> bool {
+        let (Some(app), Some(id)) = (self.app.upgrade(), self.thread_id.as_ref()) else {
+            return false;
+        };
+        let state = app.read(cx);
+        let runner = state.threads.get(id).and_then(|t| t.runner_id.clone());
+        !runner.is_some_and(|r| state.remote.is_box(&r))
+    }
+
     /// A follow-up's ⋯ (A of Mike's mockups, 21 Dec 2026): faint, brighter
     /// while the pointer's on its row, and its menu holds what the row's
     /// own icons did: Add to my next message, Start it in a new thread, Save
@@ -1852,6 +1881,14 @@ impl Composer {
                 .into_any_element();
         }
         let save = self.follow_up_save_target(cx);
+        // What Start it in a new thread does from here: open the thread it
+        // started, start one for the row as it is now, or (on a thread with
+        // nowhere to start one) nothing, and it isn't offered.
+        let start = match self.card.carried.get(&(index as i64)) {
+            Some(CarriedOn::Started(id)) => Some(Err(id.clone())),
+            _ if self.can_carry_on(cx) => self.card.source_seq.map(Ok),
+            _ => None,
+        };
         let (text, why) = (text.to_owned(), why.map(str::to_owned));
         let this = this.clone();
         let build = std::rc::Rc::new(
@@ -1883,13 +1920,29 @@ impl Composer {
                             c.toggle_follow_up(index, window, cx)
                         }))),
                 );
-                menu = menu.item(
-                    PopupMenuItem::new("Start it in a new thread")
-                        .icon(crate::icons::symbol("square.and.pencil"))
-                        .on_click(run(std::rc::Rc::new(move |c, _, cx| {
-                            c.carry_on_follow_up(index, cx)
-                        }))),
-                );
+                match start.clone() {
+                    Some(Ok(source)) => {
+                        let text = text.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new("Start it in a new thread")
+                                .icon(crate::icons::symbol("square.and.pencil"))
+                                .on_click(run(std::rc::Rc::new(move |c, _, cx| {
+                                    c.carry_on_follow_up(index, text.clone(), source, cx)
+                                }))),
+                        );
+                    }
+                    Some(Err(id)) => {
+                        let target = format!("thread:{id}");
+                        menu = menu.item(
+                            PopupMenuItem::new("Open the new thread")
+                                .icon(crate::icons::symbol("arrow.up.forward"))
+                                .on_click(run(std::rc::Rc::new(move |c, window, cx| {
+                                    c.open_ask_link(&target, window, cx)
+                                }))),
+                        );
+                    }
+                    None => {}
+                }
                 if let Some((app, thread_id)) = save.clone() {
                     let (text, why) = (text.clone(), why.clone());
                     menu = menu.item(
