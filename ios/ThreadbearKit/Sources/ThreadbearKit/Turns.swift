@@ -308,6 +308,13 @@ public enum Turns {
         messages.last { $0.role != .note }?.seq
     }
 
+    /// A done card row just started in a new thread: off the next message,
+    /// ticked or asked about, so two agents don't both do it. The other rows
+    /// stay as they are.
+    public static func droppingStarted(_ index: Int, picked: Set<Int>, explained: Set<Int>) -> (picked: Set<Int>, explained: Set<Int>) {
+        (picked.subtracting([index]), explained.subtracting([index]))
+    }
+
     public static func lastShown(_ messages: [PhoneMessage]) -> PhoneMessage? {
         // Nor a login's note: it's the runner's line, after the reply.
         messages.last { $0.role != .note && ($0.role != .tool || isStep($0)) }

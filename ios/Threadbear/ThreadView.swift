@@ -265,10 +265,18 @@ struct ThreadView: View {
                     nextPickedFor = Turns.doneCardSeq(history.live != nil ? history.messages : detail?.messages ?? [])
                     nextPicks = [0]
                     nextExplains = [1]
-                    model.carryOn(thread.threadId, index: 2, text: next[2])
+                    nextPicks = [0, 2]
+                    model.carryOn(thread.threadId, index: 2, text: next[2]) {
+                        (nextPicks, nextExplains) = Turns.droppingStarted(2, picked: nextPicks, explained: nextExplains)
+                    }
                 }
                 #if DEBUG
-                if args.contains("-ThreadbearDoneMenu") { MenuOpener.openFirst() }
+                if args.contains("-ThreadbearDoneMenu") {
+                    // With the states, the started row's: once it's made.
+                    let states = args.contains("-ThreadbearDoneStates")
+                    if states { try? await Task.sleep(for: .seconds(3)) }
+                    MenuOpener.open(row: states ? 2 : 0)
+                }
                 #endif
             }
             // For sim-shots.sh: a reply box with something typed in.
@@ -432,10 +440,15 @@ struct ThreadView: View {
                             guard next.indices.contains(index) else { return }
                             followUpToSave = FollowUpToSave(index: index, seq: Turns.doneCardSeq(messages), text: next[index], why: thread.nextNote(index))
                         } : nil, savedAs: savedFollowUps.seq == Turns.doneCardSeq(messages) ? savedFollowUps.rows : [:])
-                        .carryingOn(explained: $nextExplains, start: model.canCarryOn ? { index in
+                        .carryingOn(explained: $nextExplains, start: model.canCarryOn(thread) ? { index in
                             let next = thread.next ?? []
                             guard next.indices.contains(index) else { return }
-                            model.carryOn(thread.threadId, index: index, text: next[index])
+                            let card = Turns.doneCardSeq(messages)
+                            model.carryOn(thread.threadId, index: index, text: next[index]) {
+                                // Still this card: the row's off the next message.
+                                guard nextPickedFor == card else { return }
+                                (nextPicks, nextExplains) = Turns.droppingStarted(index, picked: nextPicks, explained: nextExplains)
+                            }
                         } : nil, state: { index in
                             let next = thread.next ?? []
                             guard next.indices.contains(index) else { return .none }

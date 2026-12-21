@@ -23,6 +23,29 @@ struct CarryOnTests {
 
     @Test func theGateIs164() {
         #expect(BackendCompatibility.carryOnAPIVersion == 164)
+        let mac = PhoneRunner(runnerId: "mac", name: "Mac", lastSeenAt: .now)
+        #expect(BackendCompatibility.offersCarryOn(apiVersion: 164, runner: mac))
+        #expect(!BackendCompatibility.offersCarryOn(apiVersion: 163, runner: mac))
+        #expect(!BackendCompatibility.offersCarryOn(apiVersion: nil, runner: mac))
+        #expect(BackendCompatibility.offersCarryOn(apiVersion: nil, fake: true, runner: mac))
+        #expect(BackendCompatibility.offersCarryOn(apiVersion: 164, runner: nil), "a runner not listed yet: the backend refuses if it must")
+    }
+
+    @Test func notOnAVirtualRunnersBox() throws {
+        let json = #"[{"runnerId":"box1","name":"Box","lastSeenAt":"2026-12-21T00:00:00Z","draining":false,"box":true},{"runnerId":"mac","name":"Mac","lastSeenAt":"2026-12-21T00:00:00Z","draining":false}]"#
+        let runners = try JSONDecoder().decode([PhoneRunner].self, from: Data(json.utf8))
+        #expect(runners[0].box == true)
+        #expect(runners[1].box == nil, "an older backend says nothing")
+        #expect(!BackendCompatibility.offersCarryOn(apiVersion: 164, runner: runners[0]))
+        #expect(BackendCompatibility.offersCarryOn(apiVersion: 164, runner: runners[1]))
+    }
+
+    @Test func aStartedRowComesOffTheNextMessage() {
+        let after = Turns.droppingStarted(2, picked: [0, 2], explained: [1, 2])
+        #expect(after.picked == [0])
+        #expect(after.explained == [1])
+        let untouched = Turns.droppingStarted(2, picked: [0], explained: [1])
+        #expect(untouched.picked == [0] && untouched.explained == [1])
     }
 
     @Test func theFakeStartsANewThreadPointingBack() async throws {

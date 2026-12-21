@@ -1111,6 +1111,10 @@ public struct PhoneRunner: Codable, Sendable, Hashable, Identifiable {
     /// The open tasks an agent says it finished (backend API 161), for the
     /// Tasks page's "Agent finished". Nil when none is.
     public var agentFinished: [PhoneAgentFinished]?
+    /// One thread's box on a virtual runner: it runs that thread only, so
+    /// nothing new starts on it (phone:carryOn refuses). Absent from
+    /// backends that don't say, which offer the start and let it refuse.
+    public var box: Bool?
 
     public init(runnerId: String, name: String, version: String? = nil, lastSeenAt: Date, draining: Bool? = nil, placed: Bool? = nil, main: Bool? = nil, usagePools: [PhoneUsagePool]? = nil, defaults: PhoneRunnerDefaults? = nil) {
         self.runnerId = runnerId
@@ -1302,6 +1306,14 @@ public enum BackendCompatibility {
     /// of its own (Start it in a new thread in the row's menu). Older
     /// backends don't know it, so the phone doesn't offer it.
     public static let carryOnAPIVersion = 164
+
+    /// Whether a done card row offers Start it in a new thread: from 164,
+    /// and not on a thread's box on a virtual runner, which starts nothing
+    /// new. `fake` is the demo's sample threads.
+    public static func offersCarryOn(apiVersion: Int?, fake: Bool = false, runner: PhoneRunner?) -> Bool {
+        guard fake || (apiVersion ?? 0) >= carryOnAPIVersion else { return false }
+        return runner?.box != true
+    }
 
     /// The line to show, or nil when the backend is fine.
     public static func problem(_ identity: PhoneIdentity) -> String? {

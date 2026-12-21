@@ -1,12 +1,12 @@
 #if DEBUG
 import UIKit
 
-/// Screenshots only (`-ThreadbearDoneMenu`): opens the topmost menu button
+/// Screenshots only (`-ThreadbearDoneMenu`): opens a done card row's menu button
 /// on screen as a tap would, since a SwiftUI Menu can't be opened from code.
 /// Debug builds only: it calls UIKit's own private present.
 @MainActor
 enum MenuOpener {
-    static func openFirst() {
+    static func open(row: Int = 0) {
         let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
         var found: [(UIView, UIContextMenuInteraction)] = []
         func walk(_ view: UIView) {
@@ -17,7 +17,7 @@ enum MenuOpener {
         }
         windows.forEach(walk)
         // The done card's rows are small menu buttons at the right, below
-        // the navigation bar; the first row's is the topmost of those.
+        // the navigation bar, top to bottom.
         let rows = found.filter { view, _ in
             let frame = view.convert(view.bounds, to: nil)
             let window = view.window?.bounds ?? .zero
@@ -26,8 +26,8 @@ enum MenuOpener {
         }
         .sorted { $0.0.convert($0.0.bounds, to: nil).minY < $1.0.convert($1.0.bounds, to: nil).minY }
         NSLog("MenuOpener: %d menu buttons, %d at the right", found.count, rows.count)
-        guard let first = rows.first else { return }
-        let (view, interaction) = first
+        guard rows.indices.contains(row) else { return }
+        let (view, interaction) = rows[row]
         let selector = NSSelectorFromString("_presentMenuAtLocation:")
         guard interaction.responds(to: selector) else {
             NSLog("MenuOpener: no present on this iOS")

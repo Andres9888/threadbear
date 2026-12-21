@@ -388,7 +388,12 @@ struct DoneCard: View {
             Toggle(isOn: Binding(get: { ticked }, set: { _ in toggleTick(index) })) {
                 Label("Add to my next message", systemImage: "arrowshape.turn.up.left")
             }
-            if let carryOn {
+            if case let .started(made?) = carrying {
+                // Started already: open it rather than start another.
+                Button { openThread(made) } label: {
+                    Label("Open the new thread", systemImage: "arrow.up.forward.square")
+                }
+            } else if let carryOn {
                 Button { carryOn(index) } label: {
                     Label("Start it in a new thread", systemImage: "plus.rectangle")
                 }
