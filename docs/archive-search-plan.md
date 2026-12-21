@@ -274,20 +274,25 @@ only stores and searches.
 - **What's dirty is rebuilt.** Anything that changes what Convex holds for
   a stretch (an upload, a drop, a re-send, a hole, rows read again) marks
   the periods holding those events dirty, in the same transaction as the
-  change. A dirty period is rebuilt: today hourly, a closed one within the
-  hour after a drop or after an hour quiet when it only grew. A build
-  that fails, or one interrupted by a value learned meanwhile, uploads
-  nothing and leaves its periods dirty.
+  change. A dirty period is rebuilt: today every 10 to 15 minutes while
+  it's dirty (piece B's design, below: hourly left too much unfindable),
+  any period within 15 minutes after a drop, a closed one after an hour
+  quiet when it only grew. A build that fails, or one interrupted by a
+  value learned meanwhile, uploads nothing and leaves its periods dirty.
 - **Deletes need no rows.** Every text file carries the number of the
-  upload that wrote it (`rev`, one counter for the deployment), and every
-  segment the `rev` it was built at. A search shows a hit only if Convex
-  holds that text now, in a file no newer than the segment: text dropped
-  or sent again since is hidden at once, and found again once its period
-  is rebuilt. A thread cleared, or moved, is hidden by the same rule.
+  upload that wrote it (`rev`, one counter for the deployment) and the
+  runner that uploaded it (`uploadedBy`), and every segment the `rev` it
+  was built at. A search shows a hit only if Convex holds that text now,
+  uploaded by the segment's runner, in a file no newer than the segment,
+  of a thread not being cleared (the exact rule is guard 8 of piece B's
+  design, below): text dropped or sent again since is hidden at once, and
+  found again once its period is rebuilt. A thread cleared is hidden by
+  the same rule; one moved stays findable through the old runner's
+  segment until that runner gives it up and rebuilds.
 - **Swaps.** A changed set of segments replaces exactly the live ones it
-  overlaps, or is refused (an older build after a newer one, or a set
-  that isn't what's live). Replaced files are deleted after a short wait,
-  as a search in flight may be reading them.
+  names, or is refused (any other set live: an older build after a newer
+  one). Replaced files are deleted after a short wait, as a search in
+  flight may be reading them.
 - **Convex tidies only for a runner that has gone**, as before.
 
 **Limits (stage 3, API 152).** The owner sets how much text the archive
@@ -366,7 +371,8 @@ falls back to the runner's own index.
 For Mike, Sydney's Starter rates (pay as you go, no monthly fee; files
 $0.043 a GB a month, bandwidth $0.17 a GB, 1 GB of each included, 1
 million function calls included then $2.86 a million). Estimates, until
-test 4:
+test 4; test 1 confirmed that a byte range is billed at the bytes it
+returns (as File Serving egress) and each fetch as one function call:
 
 | | After a year | Note |
 |---|---|---|
@@ -393,12 +399,28 @@ own, counted at their real size.
 
 ## Tests before each part is built
 
-1. **Byte ranges on a hosted deployment.** Part done, 18 Dec, on Mike's
-   own: a 16-byte range of a 1.4 MB file returned 206 and 16 bytes, and
-   twelve 64 KB ranges in parallel took 0.3 seconds. Still to do: the
-   same from inside an action, and the usage page showing bandwidth
-   within 1.2 times the bytes asked for. If whole files are billed, cap
-   each stored file at a few MB or stop.
+1. **Byte ranges on a hosted deployment.** Passed, 21 Dec 2026. On
+   Mike's own, 18 Dec: a 16-byte range of a 1.4 MB file returned 206 and
+   16 bytes, and twelve 64 KB ranges in parallel took 0.3 seconds. Then
+   on three throwaway projects in Sydney (deleted since), each with one 4
+   MiB file of random bytes:
+   - From inside an action (`ctx.storage.getUrl` and `fetch` with a
+     Range header), 50 ranges of 64 KiB: 3,276,800 bytes asked for,
+     received (all 206) and billed, a ratio of 1.00. The usage page bills
+     it as data egress under "File Serving" (there is no separate file
+     bandwidth line any more). The same 50 from outside with curl: 1.00.
+   - Whole files from an action, 5 fetches: 20,971,520 bytes billed. A
+     whole read with `ctx.storage.get` is billed too, as "User Function
+     Reads", not File Serving.
+   - Each fetch of a storage URL is one billed function call ("Storage
+     API"). Uploads aren't billed as egress.
+   - Inside the action, 26 ranges one after another took 1,066 ms (about
+     41 ms each); 12 in parallel, 55 to 66 ms a batch.
+   - Usage took about an hour to show.
+
+   So nothing caps a stored file's size for billing: `SEG_MAX` is only
+   for the swap's peak (piece B's design), and the part size and parts
+   per segment are for uploads and memory.
 2. **The search action under 64 MiB.** The worst measured query (7.2 MB
    of index, 48 ranges) and one of 300 ranges. Pass: under 40 MiB, and
    under 1.5 seconds at the 95th percentile of the replayed searches.
@@ -938,7 +960,8 @@ stops offering Agent Archive's thread search.
      free-plan sum (450 MiB of text, 1.1 `L` with the index, the re-send
      margin, pictures and a move) doesn't hold while a replaced index set
      and its replacement both exist: piece B decides the ceiling or the
-     order of deletes before it uploads an index.
+     order of deletes before it uploads an index (piece B's design: guard
+     10 and `SEG_MAX`).
    - A3 (19 Dec, API 154): the rest of piece A, the runner's side up to
      segments on disk. Built:
      - The segment format (`archive-segment.ts`, writer in
@@ -1206,27 +1229,236 @@ stops offering Agent Archive's thread search.
        every thread left out (no segment, said empty, still dirty), and
        read_thread's moved-folder case. The worker's comment on live
        threads at the snapshot now says what A6 made true.
-   - Open for piece B (from A5): each thread left out costs a full
+   - Piece B's design (21 Dec, after three outside reviews of two
+     earlier plans: each fix for "the segment holds only text that's clean
+     as of the put", judged per thread against the main thread's state,
+     opened new holes). The rule (d) that A4 to A6 built (left out at the
+     snapshot when pending; the end's per-thread check) is replaced by
+     this, and S5 deletes it.
+     - **The invariant.** A live segment holds no word that this runner's
+       text in Convex doesn't hold, at least as masked, and a search shows
+       a hit only while that text is still there as the segment saw it. A
+       removal is hidden as soon as it reaches Convex's text, and purged
+       from the files by its period's next build. A removal not yet
+       applied on the runner isn't applied to Convex's text either, so a
+       segment exposes nothing the text doesn't; no thread is left out for
+       being active.
+     - **Its guards.** (1) The snapshot takes a thread's rows from its
+       first own seq up to `min(confirmed.through, sent)`, in no hole, and
+       below `redo` (rows below it are unchanged since they went up); it
+       leaves out whole a thread not read whole (a moved-in one part read
+       would be indexed with the other runner's seqs masked only with this
+       runner's values), one with `again`, an excluded one and a held one.
+       (2) What the index shows, indexes or sends of a piece is masked
+       wherever it ever was and wherever a value known now is (S1: rows
+       stay as they went in, the places masked kept beside them).
+       (3) A build masks with the values known at its snapshot, and the
+       whole `buildMark` (values, gone values, exclusions, removals) aborts
+       it on any change, as now; no build before the values arrive or in
+       the hold at a start. (4) Held threads (their folder's .env not read)
+       are left out, sent with `buildStart`, no other round trip. (5) A
+       piece Convex holds only as a `TOO_BIG` or `CUT_SHORT` note isn't
+       indexed: one function decides a piece's fate for `chunk` and the
+       build. (6) `builtRev` is the highest `rev` in `confirmed`, read in
+       the snapshot's transaction: at least every stretch the build takes,
+       below anything uploaded after it. `putSegments` swaps only if the
+       live set is exactly the one it names; nothing else fences a stale
+       build (one build at a time, none during a handover, and a refused
+       put never clears dirt). (7) A build clears only the dirt touched
+       up to its snapshot; every removal touches dirt in its own
+       transaction, and a thread number arriving will too. (8) Show, for
+       piece C, for a hit (num, seq) from segment S: the num's row exists;
+       the thread has no `threadClears` row; the `archiveText` row holding
+       seq exists with `rev` (none: 0) at most S's `builtRev` and
+       `uploadedBy` S's runner (none: no match; a one-time backfill sets it
+       on stage 2's rows of threads never moved, the rest hidden until sent
+       again); applied per segment and per word, before words are
+       intersected and hits deduplicated by (num, seq), the higher
+       `builtRev` winning. (9) Convex clears `archiveText` first of a
+       thread's rows (S2); no counter of clears. (10) Room never blocks a
+       removal: a replacement that doesn't grow (bytes and files) always
+       goes; a new segment needs `total + new ≤ L`; growth of a
+       replacement may use the shared margin; otherwise the put waits, the
+       period stays dirty, and status says so. No hollow segments.
+     - **The swap's peak.** Old and new files are both stored from the
+       upload until the old ones go 30 s after the put, so a segment is at
+       most `SEG_MAX`, the shared margin (64 MiB; test 1 found no billing
+       reason to cap a file's size, so this is the only reason), and a
+       closed month is merged into one segment only if it
+       fits; otherwise its weeks stay. The cost: a heavy user's searches
+       read more segments, perhaps 30 to 40 after a year rather than 16,
+       near the 30 that "What it costs" assumes.
+     - **What another computer can't find, and for how long.** New text:
+       up to the upload's 5-minute hold, then today's next build (10 to 15
+       minutes) and its put, so 5 to 20 minutes. A stretch dropped and
+       being sent again: from the drop until it's back and its period is
+       built (within 15 minutes of the drop); rows before `redo` stay
+       findable; a scrub-rules bump sends everything again, so most history
+       is unfindable for hours. A thread read again from the start
+       (`again`): until it's all sent again. A held thread: while held. One
+       with no number yet: until it has one and a build. A period waiting
+       for room: its new text, until there's room. Before a move: findable
+       through the old runner's segment until it gives the thread up and
+       builds again, then not (stage 4). Text in a mixed hole: never.
+       After piece B lands: everything, until each period's first build
+       (about 30 minutes for a year).
+     - **Accepted.** An index built again (a format bump, or thread
+       numbers near their end) reads events afresh: a blob missing at the
+       first read and there now is indexed whole while Convex holds its
+       preview, and so is anything a format bump adds (scrubbed and masked:
+       findable, never secret). A value forgotten before S1 ran can't be
+       masked by anything.
+     - **Slices, in landing order** (test 1 passed, so the part size, 8
+       MiB, and parts per segment and per put are for uploads and memory
+       only, and nothing waits on it): S1 the index keeps what went up
+       masked; S2 Convex clears archive text first; S1b the masked places
+       survive the index being built again; S1c B0's reviews' follow-ups; S3 Convex's
+       segment tables, room and index tickets; S4 `liveSegments`,
+       `putSegments` and retiring; S4b a piece's fate shared with `chunk`,
+       and a thread number arriving dirties its days; S5 the text-bounded
+       snapshot, rule (d)'s end check deleted; S6 the put (API bump); S7
+       the schedule; S8 status and progress; then piece C, starting with
+       the `uploadedBy` backfill.
+   - S1 (21 Dec), the index keeps where each piece was masked (runner
+     only, no API change; a bug since stage 2):
+     - `chunk` masked each piece with the values known as it went up and
+       kept nothing of it. Once a value went (a key rotated, an `.env`
+       rewritten) it was forgotten, and every later reader of the row had
+       it raw: a search, its snippets, `range`, the FTS5 words, the build a
+       segment comes from, and the next stretch sent from the row.
+     - The rule now, stated where `archive-index.ts` makes the rows: a
+       row's text stays as it went in (`z`, scrubbed at insert as before),
+       and `spans` beside it holds every place in that text a value has
+       ever been masked since, as `[start, end)` pairs in its UTF-16 units,
+       sorted and merged. Whatever shows, indexes or sends a piece (search
+       hits and snippets, `range`, a build, the FTS5 words, `chunk`) uses
+       the union of its `spans` and the places of the values known now,
+       both found on the text as it went in with its neighbours as they
+       went in. Spans only ever grow. A union over the same text is the
+       same in any order and however often it's taken, so any writer may
+       add to it at any time, and nothing reads the masked text to find a
+       value: the look (`scanStep`) reads `z` and never looks at `spans`.
+     - Two shapes came before. The first wrote the masked text over the
+       row; two reviews and a check found three ways it hid a value from
+       the look. The second kept the text as sent beside the raw row; it
+       still sent a forgotten value raw at the next re-send (a `redo` from
+       a value found earlier in the stretch, a cut, a rules bump), and
+       reading the kept text there instead hid a wider value from the
+       re-send. Keeping places rather than text has neither problem.
+     - Why each case is gone, each with a test. A lost answer and a value
+       learned before the retry, which Convex answers `stale`: `cov` goes
+       to 0 and the look finds the value in `z`, so the stretch goes
+       again. A value across two pieces of one event: each piece's spans
+       come from its raw neighbours, so the pass may stop between the two
+       halves and a reader in between still masks the second. The rest of
+       an event cut short (`CUT_SHORT`) and a piece too big for a file
+       (`TOO_BIG`): their spans are kept, though only the note goes up. A
+       wider value over one masked before (`orgpart-<key>-tailpart` after
+       `<key>`, learned in either order): the look reads `z`, so it's
+       found, and the re-send masks it whole from `z`, even for a piece
+       the look never reached (it stops at its first find). A value
+       forgotten before a re-send: its spans are kept, so it goes masked.
+     - Who writes `spans`. `chunk`, for every piece it builds, in one
+       transaction with `sent` and `cov` (none without the others; nothing
+       held in memory beyond the stretch's own blocks). The look, on the
+       row where it finds a value, so that row is masked here from then on
+       and not only after the re-send. The pass, for rows from before S1.
+       The scrub at insert still writes its masking into `z`, as before: a
+       value known when a row goes in is masked in its text for good, and
+       moving that into `spans` would change what `vm`, the look and every
+       row from before mean, for nothing S1 needs. A row put in again (a
+       tool withheld at last, a file read again, an index made again)
+       starts with none, as `insert` writes every row whole; tested.
+     - A lost answer: the first send's spans are kept as it's built, so a
+       retry masks at least as much as the copy Convex may keep, never
+       less. A build in between is at least as masked as Convex's copy,
+       which the segment rule allows, and the doubt (`cov` 0), the look and
+       `redo` send it again so they match after.
+     - FTS5: a row with spans has its words made from its text with them
+       applied. So a value masked as it went up, or found by the look,
+       isn't found locally by its own words, nor is an exact phrase across
+       one, even after it's forgotten (and so is a false match: a short
+       answer that happened to match a word). The rest of the piece is
+       found as before. Rows the upload never sent and the look never
+       found anything in keep the words they went in with, as before S1:
+       a value learned after they went in is masked in what's shown, but
+       their words still find them until something adds spans to them.
+     - What `spans` reveals: where in a row a value sat and how long it
+       was, never the value. The row's own text beside it holds the value
+       while the row exists, so that's accepted.
+     - The masking itself: `KnownValues.maskSpans` gives the spans and
+       `applySpans` the text, and `mask` and `maskBetween` are now just the
+       two together, so Convex's copy doesn't change: overlapping spans are
+       one `[REDACTED]`, two that only meet stay two (as two values side by
+       side always were), and a span never splits a surrogate pair. A
+       random check of 60,000 cases against the old `mask` and
+       `maskBetween` found no difference.
+     - Rows from before S1 get the spans of the values known now once,
+       every row of each thread owing it, sent or not, moved in or not:
+       as spans can't hide anything from the look, the pass needs no
+       `cov` and no exclusions. It's owed while a thread's `spn` is below
+       `max(sent, 0)`. The column is added with `spans`, both in one
+       transaction, with a default of -1, so every thread already in owes
+       it, as does one a runner from before S1 puts in (its insert doesn't
+       name `spn`) or sends more of (it raises `sent` alone); this runner
+       puts its own threads in owing nothing, as their rows go in scrubbed
+       and get spans from there, and `chunk` moves `spn` with `sent` while
+       nothing is owed. The pass waits out the hold at a start, so a value
+       only late back isn't passed over for good, and it no longer needs
+       gone values forgotten first (it adds the places of the values known
+       now and compares no epochs). It may stop anywhere: stopped part way,
+       the thread begins again next time and the rows done change nothing.
+       It runs in the index worker only when there's nothing else to do
+       (no urgent, live or backfill thread, look or build), 50 ms at a
+       time, asking again every minute when none is owed (the worker's
+       wake includes that time). A thread whose pass fails is passed over
+       for 10 minutes, doubling up to 6 hours, said once for each new
+       error, and the log counts only threads it finished.
+     - Cost, on a read-only copy of this Mac's index (4,683 threads,
+       1,480,090 rows, 734 MB compressed, 63 values known): masking every
+       row with 63 made-up values took 165 to 196 s at background priority
+       (21 s of it inflating), once, in 50 ms slices while idle. What
+       `spans` adds is a few bytes for each row a value was masked in
+       after it went in. Values never leave the worker, so how many rows
+       that is wasn't measured; 1,063 sent rows (6.8 MB) held a mask on the
+       copy measured for test 1, so it's of that order.
+     - Segments: a build applies a row's `spans` whether or not the row is
+       known clean (`ze`), and stamps it clean by the values known now
+       alone, so a row with spans from a forgotten value is stamped and
+       still masked; a wider value over one masked before is found whole.
+       A row given spans after a build read it (the pass, a re-send)
+       leaves that segment less masked than Convex's copy: for S5 and S6, a
+       period's first put waits until no thread with rows in it owes the
+       pass, and a re-send already dirties its days.
+     - Still open: a value forgotten before S1 first runs can't be masked
+       by anything; an index made again loses `spans` (S1b: carry them
+       across by a hash of each piece's text). Not tested: the worker's
+       wake at the pass's next ask (a minute), only its pump.
+   - Open for piece B (from A5): ~~each thread left out costs a full
      rebuild of its period, to settle before builds are scheduled (A6
      moves the file check to the snapshot; a thread written during the
-     build still costs a try); ~~and read_thread of a thread moved to
+     build still costs a try)~~ (piece B's design: nothing is left out for
+     being written to); ~~and read_thread of a thread moved to
      another folder during its wait shows the rows already indexed,
      without the new folder's catch-up~~ (B0).
-   - Open for piece B (from A4's review): `live` isn't in the snapshot's
+   - Open for piece B (from A4's review): ~~`live` isn't in the snapshot's
      leave-out set (buildSettle waits for it, and the end leaves out one
      still live); an event written after the end's post is in the segment
      until the period's next build (its period is dirty again), the
      upload's exposure, so piece B checks the worker's mark and runs the
-     end's check again just before it uploads; and the layout is checked at
-     each period's start only, so a build across a UTC midnight can make a
-     segment of the old layout, which piece B drops (anything not in
-     plan(now)).
+     end's check again just before it uploads~~ (piece B's design: a live
+     thread is built, and bounded by its text; the end's check goes); and
+     the layout is checked at each period's start only, so a build across
+     a UTC midnight can make a segment of the old layout, which piece B
+     drops (anything not in plan(now); S6).
    - Open for piece B (from A4's third review): ~~held threads now flush on
      every thread.updated, and each such flush can wait up to 30 s while
-     a look at the folders runs~~ (B0: only when their cuts changed); a draining runner's cuts still only in
+     a look at the folders runs~~ (B0: only when their cuts changed); ~~a draining runner's cuts still only in
      its memory are invisible to the end during a handover, and one whose
      `store.save` failed still notifies, so `keptRecord` reads its stale
-     thread.json.
+     thread.json~~ (piece B's design: nothing builds during a handover
+     (S6), and a rewind only in the events file is applied when the
+     index reads it, `catchUp`).
    - Open for piece B (from A3's review): a build "ends" as the main
      thread's last look at the values and private threads starts, so
      piece B checks the worker's mark (`buildMark`) once more just before
@@ -1235,12 +1467,12 @@ stops offering Agent Archive's thread search.
      doesn't wait for, when the sweep crosses the refresh time (as the
      uploader does); a planned period with no live segment that matches it (a layout
      changed at a midnight or a month end, nothing touched since) is
-     also to build; the uploader now waits on the index taking each of
+     also to build (S7); the uploader now waits on the index taking each of
      Convex's answers (`confirm`) before its own bookkeeping, and a
-     failed index call holds that up until the next look; and a piece
+     failed index call holds that up until the next look; and ~~a piece
      cut short in Convex (`TOO_BIG`, `CUT_SHORT`) is built from its whole
      row text, so a segment finds words Convex's copy doesn't show (the
-     show step hides them).
+     show step hides them)~~ (S4b: not indexed).
    - Open for stage 4 (from A3's review): only the runner that uploaded
      a stretch (`uploadedBy`) can index it safely, as only it knew the
      secret values it was scrubbed and masked with. So after a move, the
@@ -1248,8 +1480,8 @@ stops offering Agent Archive's thread search.
      builds from it, and the old one has given the thread up. Until
      stage 4 handles it, it isn't findable through segments, and the
      completeness line must say so.
-   - Next: segments in Convex (piece B, the open points above), then
-     search on the Mac (API 154).
+   - Next: the rest of piece B, slices S2 to S8 as its design lists
+     them, then piece C, search.
 4. **Other runners.** They publish (the ownership check, the caps,
    moves), and the owner can grant them search. After test 5. Whether a
    granted runner may read a whole thread from another runner is decided
@@ -1292,3 +1524,10 @@ Archive on Bruce, as do sessions run outside Threadbear.
 5. **The two open points under "A secret found later".**
 6. **When Convex ships its analytics features** (Mike, 16 Dec: "next few
    months"), whether they can replace the index files.
+7. **History from before a move** (stage 4, not piece B). Once the old
+   runner gives a moved thread up and builds its periods again, the text
+   before the move-in note is in no segment: the new runner never builds
+   from it. The old runner could keep a moved-away thread's own rows
+   (marked away: no more reading, its `through` frozen); its segment
+   would stay valid under Show, as the re-homed text keeps `uploadedBy`
+   and `rev`.

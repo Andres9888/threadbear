@@ -18,9 +18,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parentPort, workerData } from 'node:worker_threads';
-import { ArchiveIndex, maskedEpoch, type BuildSnapshot, type Cut } from './archive-index.ts';
+import { ArchiveIndex, maskedEpoch, type BuildSnapshot, type Cut, type SpansCursor } from './archive-index.ts';
 import { Looks } from './archive-looks.ts';
-import { KnownValues } from './secret-values.ts';
+import { KnownValues, type Span } from './secret-values.ts';
 import { redactSecrets, SCRUB_RULES_VERSION } from './redaction.ts';
 import { packFiles } from './archive-format.ts';
 import { buildDir, SegmentBuild, type BuildResult, type BuildStep } from './archive-build.ts';
@@ -91,6 +91,55 @@ function masksUpTo(epoch: number): (text: string) => string {
   return (text) => matcher.mask(text);
 }
 
+// The pass that keeps the spans of rows from before S1 (ArchiveIndex.spansNext),
+// a slice at a time, last of all: only when there's nothing else to do
+// (no urgent, live or backfill thread, look or build), so it never holds
+// any of them up. Nothing of it is remembered but each thread's `spn`:
+// stopped half way, a thread begins again next time. With none owing, asked
+// again every SPANS_ASK_MS (a thread read since, or sent by a runner from
+// before S1, may owe it). A thread whose pass fails is passed over for a
+// while, longer each time, said once for each new error, so it holds up no
+// other; the index opening again starts that afresh.
+let spans: SpansCursor | undefined;
+let spansAt = 0;
+let spansDone = { threads: 0, rows: 0 };
+const spansFailed = new Map<number, { until: number; wait: number; said: string }>();
+const SPANS_ASK_MS = 60_000;
+const SPANS_RETRY_MS = 10 * 60_000;
+const SPANS_RETRY_MAX_MS = 6 * 60 * 60_000;
+function spansDue(): boolean {
+  if (spans) return true;
+  const now = Date.now();
+  if (now < spansAt) return false;
+  spans = index!.spansNext(new Set([...spansFailed].filter(([, f]) => f.until > now).map(([n]) => n)));
+  if (!spans) {
+    spansAt = now + SPANS_ASK_MS;
+    if (spansDone.threads) {
+      post({ log: `kept where values were masked in ${spansDone.rows} rows of ${spansDone.threads} threads indexed or sent before that was kept` });
+      spansDone = { threads: 0, rows: 0 };
+    }
+  }
+  return spans !== undefined;
+}
+function spansSlice(): void {
+  const c = spans!;
+  try {
+    spans = index!.spansStep(c, SLICE_MS);
+    if (!spans.done) return;
+    if (!spans.stopped) {
+      spansDone = { threads: spansDone.threads + 1, rows: spansDone.rows + (spans.wrote ?? 0) };
+      spansFailed.delete(c.n);
+    }
+  } catch (e) {
+    const said = failWords(e, roots);
+    const f = spansFailed.get(c.n);
+    const wait = Math.min(f ? f.wait * 2 : SPANS_RETRY_MS, SPANS_RETRY_MAX_MS);
+    spansFailed.set(c.n, { until: Date.now() + wait, wait, said });
+    if (f?.said !== said) post({ log: `keeping where values were masked in a thread failed, passed over for now: ${said}` });
+  }
+  spans = undefined;
+}
+
 // The values now, to the index: a new one is given an epoch, which every
 // thread the archive holds text of is behind, so it's looked at for it.
 function noteValues(values: string[]): void {
@@ -126,9 +175,9 @@ function maskedBy(): number {
   return e;
 }
 
-function mask(text: string, before: string, after: string): string {
+function maskSpans(text: string, before: string, after: string): Span[] {
   if (!known) throw new Error('no secret values yet');
-  return known.maskBetween(text, before, after);
+  return known.maskSpans(text, before, after);
 }
 
 function pending(): number {
@@ -232,6 +281,9 @@ function forget(id: string): void {
 function open(req: Extract<ArchiveRequest, { kind: 'init' }>): void {
   // First, so no look of the old database survives a new one that fails to open.
   looks.reset();
+  spans = undefined;
+  spansAt = 0;
+  spansFailed.clear();
   stopBuild('the index opened again');
   index?.close();
   index = undefined;
@@ -240,7 +292,7 @@ function open(req: Extract<ArchiveRequest, { kind: 'init' }>): void {
   dbFile = req.dbFile;
   // The folders a failure's message may name, said as <path> (failWords): the data folder, the threads folder, home.
   roots = [path.dirname(path.dirname(req.dbFile)), req.threadsDir, os.homedir()];
-  index = new ArchiveIndex({ dbFile: req.dbFile, threadsDir: req.threadsDir, scrub, mask, maskedBy, readOnly: role === 'query' });
+  index = new ArchiveIndex({ dbFile: req.dbFile, threadsDir: req.threadsDir, scrub, maskSpans, maskedBy, readOnly: role === 'query' });
   if (known) noteValues(known.values());
 }
 
@@ -528,10 +580,13 @@ async function pump(): Promise<void> {
     const now = Date.now();
     for (const [id, f] of failed) if (f.due <= now) live.add(id);
     const scanning = index && known ? looks.due() : false;
-    if (!index || !known || excluding.length || (!urgent.length && !live.size && !backfill.length && !scanning && !(building && !building.stopped && !building.ready))) {
+    const busy = urgent.length || live.size || backfill.length || scanning || (building && !building.stopped && !building.ready);
+    const passing = index && known && !excluding.length && !busy ? spansDue() : false;
+    if (!index || !known || excluding.length || (!busy && !passing)) {
       // Woken for a thread due to be tried again, a parked look due to go
-      // on, or a build's wait to end (buildSettle) at its limit.
-      const nextDue = Math.min(...[...failed.values()].map((f) => f.due), looks.nextAt() ?? Infinity, building?.settle?.until ?? Infinity);
+      // on, a build's wait to end (buildSettle) at its limit, or the spans
+      // pass's next ask.
+      const nextDue = Math.min(...[...failed.values()].map((f) => f.due), looks.nextAt() ?? Infinity, building?.settle?.until ?? Infinity, index && known ? spansAt : Infinity);
       await Promise.race([new Promise<void>((r) => (wake = r)), ...(Number.isFinite(nextDue) ? [sleep(Math.max(10, nextDue - Date.now()))] : [])]);
       wake = undefined;
       continue;
@@ -616,13 +671,15 @@ async function pump(): Promise<void> {
       else await sleep(Math.max(5, Date.now() - started));
       continue;
     }
-    const next = backfill[0]!;
-    const cuts = cutsOf(next);
-    try {
-      if (index.catchUp(next, cuts, SLICE_MS).done) readTo(next, cuts);
-    } catch (e) {
-      fail(next, e);
-    }
+    if (backfill.length) {
+      const next = backfill[0]!;
+      const cuts = cutsOf(next);
+      try {
+        if (index.catchUp(next, cuts, SLICE_MS).done) readTo(next, cuts);
+      } catch (e) {
+        fail(next, e);
+      }
+    } else if (passing) spansSlice();
     // Low priority: as long asleep as it worked.
     await sleep(Math.max(5, Date.now() - started));
   }

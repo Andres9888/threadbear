@@ -493,8 +493,24 @@ export class KnownValues {
   // that runs on into `before` or `after` (the text either side of the
   // piece), which on its own it would only show half of.
   maskBetween(text: string, before: string, after: string): string {
+    return applySpans(text, this.maskSpans(text, before, after));
+  }
+
+  mask(text: string): string {
+    return applySpans(text, this.maskSpans(text));
+  }
+
+  /**
+   * Where mask() / maskBetween() mask `text`: its spans [start, end), in
+   * the text's own UTF-16 units, sorted, those that overlap merged
+   * (applySpans). The archive's index keeps them (archive-index.ts
+   * `spans`): the text stays as it came, and every span it was ever masked
+   * at is added to, never taken from.
+   */
+  maskSpans(text: string, before = '', after = ''): Span[] {
     const re = this.compiled();
-    if (!re || (!before && !after)) return this.mask(text);
+    if (!re) return [];
+    if (!before && !after) return widened(text, this.textSpans(text));
     const lo = before.length;
     const hi = lo + text.length;
     let head = 0;
@@ -509,36 +525,28 @@ export class KnownValues {
       const cut = this.cutOff(before + text);
       if (cut && cut[0] < lo) head = Math.max(head, Math.min(cut[1], hi) - lo);
     }
-    if (head >= tail) return head || tail < text.length ? '[REDACTED]' : this.mask(text);
-    return `${head ? '[REDACTED]' : ''}${this.mask(text.slice(head, tail))}${tail < text.length ? '[REDACTED]' : ''}`;
+    if (head >= tail) return head || tail < text.length ? [[0, text.length]] : widened(text, this.textSpans(text));
+    const spans: Span[] = head ? [[0, head]] : [];
+    for (const [s, e] of this.textSpans(text.slice(head, tail))) spans.push([s + head, e + head]);
+    if (tail < text.length) spans.push([tail, text.length]);
+    return widened(text, spans);
   }
 
-  mask(text: string): string {
+  private textSpans(text: string): Span[] {
     const re = this.compiled();
-    if (!re) return text;
-    const replaced = text.replace(re, '[REDACTED]');
-    const after = this.cutOff(replaced);
+    if (!re) return [];
+    const whole = [...text.matchAll(re)].map((m) => [m.index, m.index + m[0].length] as [number, number]);
     // A cut-off value is looked for in the text as it came too, not only
     // once whole values are out: a shorter value that's the start of a
     // longer one cut off at the end was taken out of it, and the rest of the
     // longer one no longer looked like its start (Codex's review, 13 Nov
     // 2026). Both are masked, so this never masks less than before.
     const before = this.cutOff(text);
-    if (!before) return after ? `${replaced.slice(0, after[0])}[REDACTED]${replaced.slice(after[1])}` : replaced;
-    // Only then the places of the whole values, to put the two together.
-    const whole = [...text.matchAll(re)].map((m) => [m.index, m.index + m[0].length] as const);
-    const spans: (readonly [number, number])[] = [...whole, before];
+    const after = this.cutOff(text.replace(re, '[REDACTED]'));
+    const spans: Span[] = [...whole];
+    if (before) spans.push(before);
     if (after) spans.push([toOriginal(after[0], whole, false), toOriginal(after[1], whole, true)]);
-    spans.sort((a, b) => a[0] - b[0]);
-    let out = '';
-    let at = 0;
-    for (let k = 0; k < spans.length; ) {
-      let [start, end] = spans[k++]!;
-      while (k < spans.length && spans[k]![0] < end) end = Math.max(end, spans[k++]![1]);
-      out += `${text.slice(at, start)}[REDACTED]`;
-      at = end;
-    }
-    return out + text.slice(at);
+    return mergeSpans(spans);
   }
 
   // A value cut off at the end of the text: a title, a tool line or a message
@@ -561,6 +569,59 @@ export class KnownValues {
     }
     return undefined;
   }
+}
+
+/** A masked stretch of a text, [start, end) in its UTF-16 units. */
+export type Span = [number, number];
+
+// Sorted, and those that overlap made one (one "[REDACTED]" for both). Two
+// that only meet stay two, as two values side by side always masked.
+function mergeSpans(spans: Span[]): Span[] {
+  const sorted = spans.filter(([s, e]) => e > s).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const out: Span[] = [];
+  for (const [s, e] of sorted) {
+    const last = out.at(-1);
+    if (last && s < last[1]) last[1] = Math.max(last[1], e);
+    else out.push([s, e]);
+  }
+  return out;
+}
+
+// Never half a surrogate pair either side of one: widened to take all of it.
+function widened(text: string, spans: Span[]): Span[] {
+  const high = (i: number) => i > 0 && i < text.length && /[\uD800-\uDBFF]/.test(text[i - 1]!) && /[\uDC00-\uDFFF]/.test(text[i]!);
+  return mergeSpans(spans.map(([s, e]) => [high(s) ? s - 1 : s, high(e) ? e + 1 : e]));
+}
+
+/** Both sets of spans of the same text, as one (mergeSpans). */
+export function unionSpans(a: readonly Span[], b: readonly Span[]): Span[] {
+  if (!b.length) return a.map(([s, e]) => [s, e]);
+  if (!a.length) return b.map(([s, e]) => [s, e]);
+  return mergeSpans([...a, ...b].map(([s, e]) => [s, e]));
+}
+
+/** The same spans, the same way round. */
+export function sameSpans(a: readonly Span[], b: readonly Span[]): boolean {
+  return a.length === b.length && a.every(([s, e], i) => b[i]![0] === s && b[i]![1] === e);
+}
+
+/** `text` with each span (merged, unionSpans) as one "[REDACTED]". */
+export function applySpans(text: string, spans: readonly Span[]): string {
+  if (!spans.length) return text;
+  let out = '';
+  let at = 0;
+  for (const [s, e] of spans) {
+    out += `${text.slice(at, s)}[REDACTED]`;
+    at = e;
+  }
+  return out + text.slice(at);
+}
+
+/** The spans that fall within [from, to), as places in text.slice(from, to). */
+export function clipSpans(spans: readonly Span[], from: number, to: number): Span[] {
+  const out: Span[] = [];
+  for (const [s, e] of spans) if (e > from && s < to) out.push([Math.max(s, from) - from, Math.min(e, to) - from]);
+  return out;
 }
 
 // A place in the text with its whole values replaced by "[REDACTED]", as a

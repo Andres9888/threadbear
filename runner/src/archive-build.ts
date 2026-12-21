@@ -59,6 +59,7 @@ import { keepFolder } from './archive-keep.ts';
 import { PART_BYTES } from './archive-segment.ts';
 import { SegmentWriter, type SegmentStats } from './archive-segment-build.ts';
 import { SCRUB_RULES_VERSION } from './redaction.ts';
+import { applySpans, unionSpans } from './secret-values.ts';
 
 // Rows read at a time, and bytes of a segment written at a time.
 const ROWS = 256;
@@ -178,14 +179,18 @@ export class SegmentBuild {
           if (seq < t.from || seq > t.through || inHole(t.holes, seq) || !r.text) continue;
           const row = this.index.rowText(r.id);
           if (!row || isLeftOutNote(row.raw)) continue;
-          const { raw, masked } = row;
-          // (c): known clean of every value known, or masked now and stamped clean if it was.
-          let text = raw;
+          // (c): known clean of every value known, or masked now and stamped
+          // clean if no value known now is in it. Its spans kept (S1, a
+          // value masked as it went up and forgotten since) apply either way:
+          // clean says only that none known now is in it.
+          let spans = row.kept;
           if (r.ze < this.snap.newestKnown) {
-            text = masked();
+            const now = row.now();
             this.stats.masked++;
-            if (text === raw) clean.push(r.id);
+            if (!now.length) clean.push(r.id);
+            else spans = unionSpans(spans, now);
           }
+          const text = applySpans(row.raw, spans);
           this.adding = this.writer.adding(seq, r.id % 256, r.ts, text);
         } while (Date.now() - started < maxMs);
       } finally {

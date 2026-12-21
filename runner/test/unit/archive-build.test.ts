@@ -53,7 +53,7 @@ function open(o: { values?: string[]; holdMs?: number; dbFile?: string; threadsD
     clock: () => clock.t,
     now: () => clock.t,
     scrub: o.scrub ?? ((t) => redactSecrets(known.mask(t)).text),
-    mask: (t, b, a) => known.maskBetween(t, b, a),
+    maskSpans: (t, b, a) => known.maskSpans(t, b, a),
   });
   index.noteValues(known.values());
   const catchUp = (id: string) => {
@@ -820,4 +820,37 @@ test("tb archive build's exit code when every period it gave up was only stale: 
   assert.match(formatBuild(r), /periods changed while it ran \(a UTC midnight or a month end\): run it again for them/);
   assert.equal(buildExit({ ...r, gaveUp: [...r.gaveUp!, { t0: 0, t1: 1, why: 'changed' }] }), 1);
   assert.match(formatBuild({ buildSeq: 1, periods: [], kept: '/k' }), /the kept files are as the build ended: anything withheld since isn't taken out of them/);
+});
+
+test('S1: a build applies the spans a row keeps whether or not it is known clean, stamps it clean by the values known now alone, and masks a wider value learned later whole', async () => {
+  // Another value known throughout, so there's something to be clean of.
+  const W = 'Wd6nT2xQ8pL4vR9mK3zH';
+  const first = open({ values: [W] });
+  const OCT = Date.UTC(2026, 9, 1);
+  const wide = `orgpart-${SECRET}-tailpart`;
+  new Thread(first.threadsDir, A).add(OCT, user(`plain ${SECRET} words`), user(`connect ${wide} now`));
+  first.catchUp(A);
+  // Learned after it went in: masked as it went up, then forgotten (its .env gone).
+  first.known.adopt([W, SECRET]);
+  first.index.noteValues(first.known.values());
+  first.index.chunk(A, 0, 2, { maxChars: 1 << 30, maxBlock: 9 << 20 });
+  first.index.confirm([{ id: A, through: 2, rev: 1 }]);
+  first.index.close();
+  const { index, dbFile, known } = open({ dbFile: first.dbFile, threadsDir: first.threadsDir, values: [W] });
+  index.scanNext();
+  const one = build(index, dbFile, { at: OCT });
+  let seg = await reader(one.keep, OCT);
+  assert.deepEqual(await hits(seg, SECRET.toLowerCase()), [], 'kept masked');
+  assert.deepEqual(await hits(seg, 'plain'), ['1:1']);
+  assert.deepEqual(await hits(seg, 'tailpart'), ['1:2'], 'Convex holds it so too');
+  assert.equal(periodsOf(one.r)[0]!.masked, 0, 'known clean of every value known now, so not masked: the kept spans applied all the same');
+  // A wider value, holding the one masked: found in the text as it went in, masked whole, and not stamped clean.
+  known.adopt([W, wide]);
+  index.noteValues(known.values());
+  const three = build(index, dbFile, { at: OCT });
+  seg = await reader(three.keep, OCT);
+  assert.deepEqual([await hits(seg, 'orgpart'), await hits(seg, 'tailpart'), await hits(seg, 'connect')], [[], [], ['1:2']]);
+  const ze = index.db.prepare('SELECT ze FROM rows ORDER BY id').all().map((r) => r.ze as number);
+  assert.equal(ze[0], three.buildGen, 'none known now in it: stamped clean, its kept spans or not');
+  assert.ok(ze[1]! < three.buildGen, 'the wider one in it: not');
 });
