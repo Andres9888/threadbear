@@ -1,6 +1,6 @@
 {
   "about": "What a note row's pill shows on the phones and the website (its kind, warning, headline, detail, facts, and full: the box's words when they aren't the whole note): the runner's runner/src/note-card.ts sends it as the row's noteCard (docs/protocol/moves.md, \"Messages\"), and the desktop reads the same from the sentence (desktop/core/src/reducer/note_view.rs, note_view, mapped to the wire shape). input is the note's text, expect the card.",
-  "platforms": ["desktop","runner"],
+  "platforms": ["desktop","runner","android"],
   "cases": [
     {"name":"hibernating as the agent was asked","input":"Hibernating until Friday 18 December, 11:37 am, as the agent was asked to.","expect":{"kind":"hibernate","headline":"Hibernating","detail":"until Friday 18 December, 11:37 am","facts":[{"label":"Until","value":"Friday 18 December, 11:37 am"},{"label":"Asked by","value":"the agent"}]}},
     {"name":"hibernating on a topic with a latest, the agent said","input":"Hibernating until the Stanley recording check fires, or Fri 18 Dec, 11:37 am at the latest. The agent said \"wait for the recording\".","expect":{"kind":"hibernate","headline":"Hibernating","detail":"until the Stanley recording check fires","facts":[{"label":"Until","value":"the Stanley recording check fires"},{"label":"At the latest","value":"Fri 18 Dec, 11:37 am"},{"label":"Asked by","value":"the agent"},{"label":"The agent said","value":"wait for the recording"}]}},
