@@ -136,8 +136,10 @@ install() {
     fi
     chmod +x "$tmp"
     # Main moved since it was read: the landing or sync that moved it puts
-    # in its own hooks, and this older copy mustn't go back over them.
-    if [ -n "$MAIN_AT" ] && [ "$(git --no-replace-objects -C "$REPO" rev-parse -q --verify 'refs/heads/main^{commit}' 2>/dev/null || true)" != "$MAIN_AT" ]; then
+    # in its own hooks, and this older copy mustn't go back over them. Only
+    # over one that's there: a landing never adds one, so a first setup
+    # still puts it in (it's brought up to date at the next landing).
+    if [ -e "$hook" ] && [ -n "$MAIN_AT" ] && [ "$(git --no-replace-objects -C "$REPO" rev-parse -q --verify 'refs/heads/main^{commit}' 2>/dev/null || true)" != "$MAIN_AT" ]; then
       rm -f "$tmp"
       return 0
     fi
