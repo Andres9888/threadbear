@@ -270,7 +270,7 @@ impl Threadbear {
         }
         if let Some(list) = self.user_prefs_sync.find_synced_task_views() {
             let list = list.to_vec();
-            self.adopt_task_views(list, cx);
+            self.take_server_task_views(list, cx);
         }
     }
 
@@ -303,7 +303,10 @@ impl Threadbear {
     /// backend has no list: they go up as the first one (`onlyIfUnset`), and
     /// the base stays until the backend's answer is merged.
     pub(crate) fn send_unsynced_task_views(&mut self, cx: &mut Context<Self>) {
+        // After the starters (make_starter_views_once calls this too), so
+        // they go up with the changes rather than never being made.
         if self.user_prefs_sync.task_views_sync() == TaskViewsSync::Synced
+            && self.settings.saved.task_view_starters == Some(true)
             && self.settings.saved.task_views_base.is_some()
             && self.user_prefs_sync.find_synced_task_views().is_none()
         {

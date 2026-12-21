@@ -312,6 +312,7 @@ impl Threadbear {
                         );
                         if this.tasks.workspace {
                             this.make_starter_views_once(cx);
+                            this.send_unsynced_task_views(cx);
                         }
                     }
                     Err(_) => {

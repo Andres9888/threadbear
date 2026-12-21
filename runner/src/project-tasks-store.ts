@@ -468,6 +468,13 @@ export class ProjectTaskStore {
   // True when that changed what the task shows.
   private forgetAutoFields(id: string, edited: readonly AutoField[]): boolean {
     let noted = false;
+    // A fill a restart cut short, still to start again: not for these.
+    const resume = this.resumeFills.get(id);
+    if (resume) {
+      const left = resume.filter((f) => !edited.includes(f));
+      if (left.length) this.resumeFills.set(id, left);
+      else this.resumeFills.delete(id);
+    }
     for (const notes of [this.autoFilled, this.autoFilling]) {
       const had = notes.get(id);
       if (!had) continue;
@@ -1186,6 +1193,10 @@ export class ProjectTaskStore {
         const done = this.autoFilled.get(id) ?? [];
         const elsewhere = before && before !== task ? changedAutoFields(before, task) : [];
         const mine = this.pending.has(id) ? changedAutoFields(row, task) : [];
+        // Written elsewhere since and no longer asking: the phone picked
+        // what was left (even "none", which changes nothing), so nothing's
+        // filled. One this runner wrote is at the rev it saved.
+        if (!asks.length && before && row.rev !== before.rev && !this.pending.has(id)) continue;
         const left = fields.filter((f) => !done.includes(f) && !elsewhere.includes(f) && !mine.includes(f) && (!asks.length || asks.includes(f)));
         if (left.length && this.newEnoughToFill(task)) fills.push([task, left]);
       }

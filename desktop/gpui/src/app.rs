@@ -2029,6 +2029,7 @@ impl Threadbear {
         cx.spawn(async move |this, cx| {
             let res = call(client, "userPrefs.set", params).await;
             this.update(cx, |this, cx| {
+                let answered = matches!(&res, Ok(v) if UserPrefsSnapshot::decode_envelope(v).0);
                 let effect = match res {
                     Ok(v) => {
                         let (synced, snapshot) = UserPrefsSnapshot::decode_envelope(&v);
@@ -2053,8 +2054,12 @@ impl Threadbear {
                     this.send_user_prefs_save(next, cx);
                 }
                 // Unsynced view changes still owed: one queued behind
-                // another save can be dropped.
-                this.send_unsynced_task_views(cx);
+                // another save can be dropped. Only after a synced answer:
+                // a failure isn't tried again at once (the next snapshot
+                // does that).
+                if answered {
+                    this.send_unsynced_task_views(cx);
+                }
             })
             .ok();
         })

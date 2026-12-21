@@ -2300,7 +2300,7 @@ test('a resumed fill leaves a field the phone set while the Mac was down, and on
     asked.push([t.rev, [...f]]);
     return new Promise<void>((r) => (answer = r));
   });
-  assert.deepEqual(asked, [], 'not before Convex is heard');
+  assert.equal(asked.length, 0, 'not before Convex is heard');
   again.store.start();
   await settle();
   assert.deepEqual(asked, [[2, ['due']]]);
