@@ -14,9 +14,19 @@ data class AskAnswer(val action: String, val answer: String) {
             return parts.joinToString("\n\n")
         }
 
-        /** Follow-ups ticked on the done card: one on its own, several as a list. */
-        fun followUpMessage(followUps: List<String>, extra: String = ""): String {
+        /**
+         * The Mac's follow_up_message (desktop/core/src/composer.rs): the
+         * follow-ups ticked on the done card, one on its own or several as a
+         * list, then a question about the ones he asked what they mean, then
+         * what he typed.
+         */
+        fun followUpMessage(followUps: List<String>, extra: String = "", explain: List<String> = emptyList()): String {
             var body = if (followUps.size == 1) followUps[0] else followUps.joinToString("\n") { "- $it" }
+            if (explain.isNotEmpty()) {
+                val question = if (explain.size == 1) "What do you mean by \"${explain[0]}\"? Please explain."
+                else "What do you mean by these? Please explain.\n" + explain.joinToString("\n") { "- $it" }
+                body += (if (body.isEmpty()) "" else "\n\n") + question
+            }
             val more = extra.trim()
             if (more.isNotEmpty()) body += (if (body.isEmpty()) "" else "\n\n") + more
             return body

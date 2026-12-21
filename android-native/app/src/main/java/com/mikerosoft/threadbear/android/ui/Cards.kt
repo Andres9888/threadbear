@@ -1,6 +1,7 @@
 package com.mikerosoft.threadbear.android.ui
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,6 +23,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -37,10 +41,13 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -365,6 +372,8 @@ fun DoneCard(
     next: List<String>, ticked: Set<Int>, busy: Boolean, tick: (Int) -> Unit, send: () -> Unit, archive: () -> Unit,
     nextPick: String? = null, nextSuggested: Int? = null, nextNote: (Int) -> String? = { null },
     looseEnds: List<PhoneLooseEnd> = emptyList(), openThread: (String) -> Unit = {},
+    explained: Set<Int> = emptySet(), explain: (Int) -> Unit = {},
+    carryOn: ((Int) -> Unit)? = null, carrying: Set<Int> = emptySet(),
 ) {
     val colors = MaterialTheme.colorScheme
     val accent = LocalSignals.current.accent
@@ -436,12 +445,82 @@ fun DoneCard(
                                 Text("Recommended", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
                             }
                         }
+                        // Ask what this means is on: said on the row, not only in its menu.
+                        if (i in explained) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Line.HelpCircle, null, Modifier.size(12.dp), tint = accent)
+                                Spacer(Modifier.width(4.dp))
+                                Text("Asking what this means", style = MaterialTheme.typography.labelSmall, color = accent)
+                            }
+                        }
                     }
+                    Spacer(Modifier.width(4.dp))
+                    FollowUpMenu(
+                        on = on, asked = i in explained, starting = i in carrying, enabled = !busy,
+                        tick = { tick(i) }, explain = { explain(i) }, carryOn = carryOn?.let { { it(i) } },
+                    )
                 }
             }
-            if (ticked.isNotEmpty()) Pill("Send", send, Modifier.fillMaxWidth(), filled = true, spinning = busy)
+            if (ticked.isNotEmpty() || explained.isNotEmpty()) Pill("Send", send, Modifier.fillMaxWidth(), filled = true, spinning = busy)
         }
     }
+}
+
+/**
+ * A done card row's quiet ⋯ (design A, 21 Dec 2026): the row's other
+ * actions in a small menu, so a tap on the row still only ticks it. A
+ * spinner in its place while the row is being started in a new thread,
+ * tinted when Ask what this means is on.
+ */
+@Composable
+private fun FollowUpMenu(
+    on: Boolean, asked: Boolean, starting: Boolean, enabled: Boolean,
+    tick: () -> Unit, explain: () -> Unit, carryOn: (() -> Unit)?,
+) {
+    val colors = MaterialTheme.colorScheme
+    val accent = LocalSignals.current.accent
+    var open by remember { mutableStateOf(false) }
+    // Centred on the row's first line (bodyLarge, 24dp high) and laid out as
+    // that line's height, so a short row isn't made taller by its touch area.
+    Box(
+        Modifier.layout { m, c ->
+            val p = m.measure(c)
+            val line = 24.dp.roundToPx()
+            layout(p.width, line) { p.place(0, (line - p.height) / 2) }
+        },
+    ) {
+        Box(
+            Modifier.size(width = 40.dp, height = 36.dp).clip(RoundedCornerShape(8.dp))
+                .clickable(enabled = enabled && !starting, role = Role.Button) { open = true }
+                .semantics { contentDescription = "More for this follow-up" },
+            contentAlignment = Alignment.Center,
+        ) {
+            if (starting) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.5.dp, color = colors.onSurfaceVariant)
+            else Icon(Line.MoreHoriz, null, Modifier.size(18.dp), tint = if (asked) accent else colors.onSurfaceVariant.copy(alpha = 0.6f))
+        }
+        // Lifted off the card it opens over, which is a menu's own colour.
+        DropdownMenu(
+            expanded = open, onDismissRequest = { open = false },
+            shape = RoundedCornerShape(12.dp),
+            containerColor = if (colors.surface.luminance() < 0.5f) colors.surfaceContainerHighest else colors.surface,
+            border = BorderStroke(1.dp, colors.onSurface.copy(alpha = 0.1f)),
+        ) {
+            FollowUpItem("Add to my next message", Line.CornerDownRight, checked = on) { open = false; tick() }
+            if (carryOn != null) FollowUpItem("Start it in a new thread", Line.MessagePlus) { open = false; carryOn() }
+            HorizontalDivider(Modifier.padding(vertical = 4.dp), color = colors.outlineVariant)
+            FollowUpItem("Ask what this means", Line.HelpCircle, checked = asked) { open = false; explain() }
+        }
+    }
+}
+
+@Composable
+private fun FollowUpItem(text: String, icon: ImageVector, checked: Boolean = false, onClick: () -> Unit) {
+    DropdownMenuItem(
+        text = { Text(text) },
+        leadingIcon = { Icon(icon, null, Modifier.size(18.dp)) },
+        trailingIcon = if (checked) ({ Icon(Line.Check, "On", Modifier.size(18.dp), tint = LocalSignals.current.accent) }) else null,
+        onClick = onClick,
+    )
 }
 
 @Composable

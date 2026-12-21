@@ -39,6 +39,8 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -69,6 +71,7 @@ import com.mikerosoft.threadbear.android.AppModel
 import com.mikerosoft.threadbear.android.LocalModel
 import com.mikerosoft.threadbear.android.LocalSend
 import com.mikerosoft.threadbear.android.LocalSnackbar
+import com.mikerosoft.threadbear.android.knows
 import com.mikerosoft.threadbear.android.Push
 import com.mikerosoft.threadbear.android.Loaded
 import com.mikerosoft.threadbear.android.ThreadExtras
@@ -99,6 +102,7 @@ import com.mikerosoft.threadbear.kit.WaitingSend
 import com.mikerosoft.threadbear.kit.WaitingSends
 import java.time.Instant
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -147,6 +151,19 @@ fun ThreadScreen(threadId: String, back: () -> Unit, open: (String) -> Unit) {
     // thread's id becomes a route, the same rule as a notification's, as
     // "thread:a/b" made a route the navigation threw on (Codex review, 11 Nov).
     val push = remember(open) { { id: String -> Push.validThreadId(id)?.let(open) ?: model.note("That isn't a thread on this phone.") } }
+    // A done card follow-up started in a new thread: say so here, with a way
+    // to open it, and stay on this one (he may start two or three).
+    val snackbar = LocalSnackbar.current
+    LaunchedEffect(vm, push) {
+        vm.carriedOn.collect { id ->
+            launch {
+                val opened = snackbar.showSnackbar("Started a new thread", actionLabel = id?.let { "Open" }, duration = SnackbarDuration.Short)
+                if (opened == SnackbarResult.ActionPerformed && id != null) {
+                    if (model.knows(id)) push(id) else model.note("That thread isn't on this phone yet.")
+                }
+            }
+        }
+    }
     val pickerContext = thread?.let { model.modelPickerContext(it, runners, accounts) }
     val canChangeModel = model.canChangeThreadSettings
     CompositionLocalProvider(LocalPushThread provides push, LocalButtonThread provides threadId) {
@@ -644,6 +661,9 @@ private fun StatusCardBody(vm: ThreadViewModel, thread: PhoneThread, messages: L
     val doneCard = lastSeq to thread.nextPick
     var tickedFor by rememberSaveable { mutableStateOf<Pair<Pair<Int?, String?>, Set<Int>>>(doneCard to emptySet()) }
     fun ticked() = tickedFor.second.takeIf { tickedFor.first == doneCard } ?: emptySet()
+    var explainedFor by rememberSaveable { mutableStateOf<Pair<Pair<Int?, String?>, Set<Int>>>(doneCard to emptySet()) }
+    fun explained() = explainedFor.second.takeIf { explainedFor.first == doneCard } ?: emptySet()
+    val carrying by vm.carryingOn.collectAsStateWithLifecycle()
     when {
         pending is PendingApproval.Approval && plan != null -> PlanApprovalCard(pending, plan, tapped(pending.id)) { vm.respond(pending.id, it) }
         pending is PendingApproval.Approval -> ApprovalCard(pending, tapped(pending.id)) { vm.respond(pending.id, it) }
@@ -698,7 +718,15 @@ private fun StatusCardBody(vm: ThreadViewModel, thread: PhoneThread, messages: L
                     else -> now + i
                 }
             },
-            send = { val next = thread.next.orEmpty(); vm.sendFollowUps(ticked().sorted().mapNotNull { next.getOrNull(it) }, lastSeq) },
+            // Ask what this means: its own set, apart from the ticks, as the Mac's.
+            explained = explained(),
+            explain = { i -> explainedFor = doneCard to explained().let { if (i in it) it - i else it + i } },
+            carryOn = if (model.apiVersion >= BackendApi.CARRY_ON) { i -> thread.next?.getOrNull(i)?.let { vm.carryOn(i, it) } } else null,
+            carrying = carrying,
+            send = {
+                val next = thread.next.orEmpty()
+                vm.sendFollowUps(ticked().sorted().mapNotNull { next.getOrNull(it) }, explained().sorted().mapNotNull { next.getOrNull(it) }, lastSeq)
+            },
             archive = { model.change(thread.threadId, ThreadChange.Archive); leave() },
         )
         else -> Spacer(Modifier.height(1.dp))

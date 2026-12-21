@@ -190,4 +190,6 @@ sealed interface CommandKey {
     data class Card(val approvalId: String) : CommandKey
     /** Loading or answering one of the thread's design reviews. */
     data class Review(val threadId: String) : CommandKey
+    /** A done card's follow-up being started in a new thread (API 164), by its row. */
+    data class CarryOn(val threadId: String, val index: Int) : CommandKey
 }

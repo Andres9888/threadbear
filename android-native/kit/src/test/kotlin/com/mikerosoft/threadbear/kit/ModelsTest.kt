@@ -179,6 +179,22 @@ class ModelsTest {
         assertEquals("- Check the nightly\n- Refresh the cache\n\nquick", AskAnswer.followUpMessage(listOf("Check the nightly", "Refresh the cache"), " quick \n"))
     }
 
+    /** As the Mac's follow_up_messages (desktop/core/src/composer.rs). */
+    @Test fun followUpsAskedAboutGoAfterTheTickedOnes() {
+        assertEquals("Fix the logo", AskAnswer.followUpMessage(listOf("Fix the logo")))
+        assertEquals(
+            "- A\n- B\n\nWhat do you mean by \"C\"? Please explain.\n\nand hurry",
+            AskAnswer.followUpMessage(listOf("A", "B"), "and hurry", explain = listOf("C")),
+        )
+        // Only asked about: the question alone, several as a list.
+        assertEquals("What do you mean by \"C\"? Please explain.", AskAnswer.followUpMessage(emptyList(), explain = listOf("C")))
+        assertEquals(
+            "What do you mean by these? Please explain.\n- C\n- D\n\nquick",
+            AskAnswer.followUpMessage(emptyList(), " quick ", explain = listOf("C", "D")),
+        )
+        assertEquals("A\n\nWhat do you mean by \"A\"? Please explain.", AskAnswer.followUpMessage(listOf("A"), explain = listOf("A")))
+    }
+
     @Test fun followUpRowsShowLinkWordsNotMarkdown() {
         assertEquals("Check README images #59 with Fix [it], then go", AskAnswer.linkWords("Check [README images #59](https://github.com/o/r/pull/59) with [Fix \\[it\\]](thread:abc), then go"))
         assertEquals("no links [here] (or) here", AskAnswer.linkWords("no links [here] (or) here"))

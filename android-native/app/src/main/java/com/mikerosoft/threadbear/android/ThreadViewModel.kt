@@ -7,6 +7,7 @@ import com.mikerosoft.threadbear.kit.ApprovalOption
 import com.mikerosoft.threadbear.kit.AskAnswer
 import com.mikerosoft.threadbear.kit.BackendApi
 import com.mikerosoft.threadbear.kit.PendingApproval
+import com.mikerosoft.threadbear.kit.PendingCommand
 import com.mikerosoft.threadbear.kit.PhoneBackend
 import com.mikerosoft.threadbear.kit.PhoneThread
 import com.mikerosoft.threadbear.kit.Question
@@ -29,6 +30,7 @@ import com.mikerosoft.threadbear.kit.WaitingSends
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -326,11 +328,36 @@ class ThreadViewModel(private val model: AppModel, val threadId: String) : ViewM
         send(AskAnswer.message(asks, picks, extra), answers, cardBack = back, onFailed = { back(); onFailed(extra) })
     }
 
-    fun sendFollowUps(followUps: List<String>, lastSeq: Int?) {
-        if (followUps.isEmpty()) return
+    /** The ticked follow-ups, then a question about the ones asked about, as the Mac's one message. */
+    fun sendFollowUps(followUps: List<String>, explain: List<String>, lastSeq: Int?) {
+        if (followUps.isEmpty() && explain.isEmpty()) return
         answeredDone.value = lastSeq
         val back = { answeredDone.compareAndSet(lastSeq, null); Unit }
-        send(AskAnswer.followUpMessage(followUps), cardBack = back, onFailed = { back() })
+        send(AskAnswer.followUpMessage(followUps, explain = explain), cardBack = back, onFailed = { back() })
+    }
+
+    /** The done card's rows being started in new threads from here: a spinner, no more taps, until the runner says. */
+    val carryingOn: StateFlow<Set<Int>> = model.commands.entries.map { pending ->
+        pending.mapNotNullTo(HashSet()) { (key, entry) ->
+            (key as? CommandKey.CarryOn)?.takeIf { it.threadId == threadId && entry.state.waiting }?.index
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
+    /** A follow-up started in a new thread: that thread's id, if the runner named it, for the snackbar's Open. */
+    val carriedOn = MutableSharedFlow<String?>(extraBufferCapacity = 4)
+
+    /**
+     * Starts done card row [index] in a new thread of its own (API 164),
+     * staying here: [text] is the row's own words, which the runner checks
+     * are still on the card.
+     */
+    fun carryOn(index: Int, text: String) {
+        val b = model.backend.value ?: return
+        // Let go once done: the snackbar says so, and the row can start another.
+        model.commands.start(CommandKey.CarryOn(threadId, index), text, settleMs = 0, send = { b.carryOn(threadId, index, text) }) { state ->
+            if (state is PendingCommand.Done) carriedOn.tryEmit(state.result?.threadId?.takeIf { it.isNotEmpty() })
+            else model.said(state, "The runner couldn't start that thread.")
+        }
     }
 
     /**

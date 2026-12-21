@@ -647,6 +647,12 @@ object BackendApi {
      * note's Should've shown me). Older backends: no button.
      */
     const val SHOULD_HAVE_SHOWN = 156
+    /**
+     * From 164 `phone:carryOn({ threadId, index, text })` starts a done
+     * card's follow-up in a new thread of its own (a done card row's Start
+     * it in a new thread). Older backends: no menu item.
+     */
+    const val CARRY_ON = 164
 }
 
 /** Synced model-picker favourites (`phone:starredModels`, `phone:setStarredModels`, API 116). */
