@@ -56,7 +56,9 @@ function readTaskView(raw: unknown): TaskView | undefined {
   if (!isObject(raw) || typeof raw.id !== 'string' || typeof raw.name !== 'string') return undefined;
   if (!isOptionalText(raw.prompt) || !isOptionalText(raw.builtin)) return undefined;
   const filter = raw.filter === undefined ? {} : raw.filter;
-  if (!isObject(filter) || (filter.all !== undefined && !Array.isArray(filter.all))) return undefined;
+  // A non-empty `any` is the filter whatever `all` holds.
+  const anyLine = isObject(filter) && Array.isArray(filter.any) && filter.any.length > 0;
+  if (!isObject(filter) || (!anyLine && filter.all !== undefined && !Array.isArray(filter.all))) return undefined;
   const all: unknown[] = Array.isArray(filter.all) ? filter.all : [];
   const view = { ...raw, id: raw.id, name: raw.name, filter: { ...filter, all } } as TaskView;
   for (const key of ['prompt', 'builtin'] as const) if (view[key] === null) delete view[key];

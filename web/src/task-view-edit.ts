@@ -160,7 +160,8 @@ export function describeClause(c: ViewClause, projects?: Map<string, string>): s
 export function listFieldValues(field: ViewField, tasks: ProjectTask[], projects: Map<string, string>): string[] {
   if (field === 'threads') return [];
   const fixed = findFixedValues(field);
-  if (fixed) return hasEmptyOps(field) ? fixed.filter((v) => v !== 'none') : fixed;
+  // Is not empty is `any` for due, as Is empty is `none`.
+  if (fixed) return hasEmptyOps(field) ? fixed.filter((v) => v !== 'none' && !(field === 'due' && v === 'any')) : fixed;
   const out: string[] = [];
   const push = (value: string | undefined) => {
     const v = value?.trim();
@@ -215,21 +216,24 @@ const listEntries = (view: Raw) => readLine(view).entries;
 // the next one goes.
 export const countEntries = (view: Raw) => listEntries(view).length;
 
-// How the view's line joins: "and" (all) or "or" (any).
-export const getJoin = (view: Raw): Join => readLine(view).join;
+// How the view's line joins: "and" (all) or "or" (any). A line of fewer
+// than two entries is "and", whatever it was saved as.
+export const getJoin = (view: Raw): Join => (readLine(view).entries.length < 2 ? 'all' : readLine(view).join);
 
 // The view with these entries joined this way, the filter's other keys kept:
 // "or" is `{ any }` with no `all` (an older reader then shows everything
-// rather than hiding some), "and" is `{ all }` as it always was. An empty
-// filter is `{ all: [] }`.
+// rather than hiding some), "and" is `{ all }` as it always was. A line of
+// fewer than two entries is "and" (`{ any: [c] }` would show an older reader
+// everything), with a lone and group spread into it.
 function writeLine(view: Raw, join: Join, entries: unknown[]): Raw {
   const rest: Raw = { ...(isObject(view.filter) ? view.filter : {}) };
-  if (join === 'any' && entries.length) {
+  if (join === 'any' && entries.length >= 2) {
     delete rest.all;
     return { ...view, filter: { ...rest, any: entries } };
   }
   if (Array.isArray(rest.any)) delete rest.any;
-  return { ...view, filter: { ...rest, all: entries } };
+  const lone = entries.length === 1 && readGroupOf(entries[0])?.join === 'all' && !holdsGroup(entries[0]);
+  return { ...view, filter: { ...rest, all: lone ? listMembers(entries[0]) : entries } };
 }
 
 const withEntries = (view: Raw, entries: unknown[]) => writeLine(view, getJoin(view), entries);
@@ -246,10 +250,16 @@ function withMembers(entry: unknown, members: unknown[]): Raw {
   return next;
 }
 
-// A group of one entry is that entry, and an empty one is nothing.
+// Whether a group holds a group: one that's never spread or unwrapped onto
+// the line, where it would start to match.
+const holdsGroup = (entry: unknown) => listMembers(entry).some((m) => readGroupOf(m) !== undefined);
+
+// A group of one clause is that clause, and an empty one is nothing. A
+// group in a group stays where it is.
 function tidyEntry(entry: unknown): unknown[] {
   const group = readGroupOf(entry);
-  return group && group.members.length <= 1 ? group.members : [entry];
+  if (!group || group.members.length > 1) return [entry];
+  return group.members.every((m) => readClause(m)) ? group.members : [entry];
 }
 
 export type ChipEntry = { entry: number; join?: Join; chips: { at: At; clause: ViewClause }[] };
@@ -401,14 +411,15 @@ export function addChoice(view: Raw, at: At, clause: Raw): Raw {
 
 // The line's entries joined `join`: a group joining that way is spread into
 // the line (its clauses become entries), as it holds the same; one joining
-// the other way stays.
+// the other way, or holding a group, stays.
 function spreadFor(view: Raw, join: Join): unknown[] {
-  return listEntries(view).flatMap((entry) => (readGroupOf(entry)?.join === join ? listMembers(entry) : [entry]));
+  return listEntries(view).flatMap((entry) => (readGroupOf(entry)?.join === join && !holdsGroup(entry) ? listMembers(entry) : [entry]));
 }
 
 // Whether the line can switch to `join`: not when spreading its groups would
-// make more than 12 entries.
-export const canSetJoin = (view: Raw, join: Join) => getJoin(view) === join || spreadFor(view, join).length <= CLAUSES_MAX;
+// make more than 12 entries, `waiting` of them not yet saved (a Group being
+// filled).
+export const canSetJoin = (view: Raw, join: Join, waiting = 0) => getJoin(view) === join || spreadFor(view, join).length + waiting <= CLAUSES_MAX;
 
 // The joiner's menu: the whole line joined "and" or "or".
 export function setJoin(view: Raw, join: Join): Raw {
@@ -445,8 +456,8 @@ export function getCurrent(view: Raw): Raw {
   });
   const sort = knownSort(view.sort);
   const group = knownGroup(view.group);
-  const join = getJoin(view);
-  return { name: nameOf(view) ?? '', filter: join === 'any' && entries.length ? { any: entries } : { all: entries }, ...(sort ? { sort } : {}), ...(group ? { group } : {}) };
+  const { filter } = writeLine({}, readLine(view).join, entries);
+  return { name: nameOf(view) ?? '', filter, ...(sort ? { sort } : {}), ...(group ? { group } : {}) };
 }
 
 // A view the model wrote (tasks.parseView's `view`): its filter `{ all }`,
@@ -474,13 +485,21 @@ export function takeChange(view: Raw, draft: ParsedDraft): Raw {
   const keptInGroups: unknown[] = [];
   for (const entry of listEntries(view)) {
     if (readClause(entry)) continue;
+    if (!readGroupOf(entry)) {
+      kept.push(entry);
+      continue;
+    }
     // Inside a group an unknown clause is ignored, as one on its own is:
-    // back on its own it matches the same.
-    if (readGroupOf(entry)) keptInGroups.push(...listMembers(entry).filter((c) => !readClause(c)));
-    else kept.push(entry);
+    // back on its own it matches the same. A group in it stays in a group,
+    // as on the line it would start to match.
+    const members = listMembers(entry).filter((c) => !readClause(c));
+    keptInGroups.push(...members.filter((c) => !readGroupOf(c)));
+    const nested = members.filter((c) => readGroupOf(c));
+    if (nested.length) kept.push(withMembers(entry, nested));
   }
   const line = readFilter(draft.filter);
-  const changed: Raw = writeLine({ ...view, filter: draft.filter }, line.join, [...line.entries, ...keptInGroups, ...kept]);
+  const filter = { ...(isObject(view.filter) ? view.filter : {}), ...draft.filter };
+  const changed: Raw = writeLine({ ...view, filter }, line.join, [...line.entries, ...keptInGroups, ...kept]);
   delete changed.builtin;
   if (draft.sort) changed.sort = draft.sort;
   if (draft.group) changed.group = draft.group;

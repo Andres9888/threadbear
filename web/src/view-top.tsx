@@ -63,13 +63,24 @@ export function useViewEditing(source: SavedViews | undefined) {
   const [edit, setEdit] = useState<ViewsEdit>(() => adoptList(source?.list ?? []));
   const [pending, setPending] = useState(0);
   const [problem, setProblem] = useState<string>();
+  // Counts lists put in place other than by a change here (one from
+  // elsewhere, Undo, a refused save put back): what the chips hold that isn't
+  // saved (a dashed chip, a Group being filled) points into the list by
+  // place, so it goes when one comes.
+  const [resets, setResets] = useState(0);
+  const shown = useRef(edit);
+  useEffect(() => {
+    shown.current = edit;
+  }, [edit]);
   const baseRev = useRef(source?.rev ?? 0);
   const rev = source?.rev ?? 0;
   const incoming = source?.list;
   useEffect(() => {
     if (!incoming || pending > 0 || rev <= baseRev.current) return;
     baseRev.current = rev;
-    setEdit((e) => (isSameList(e.list, incoming) ? e : adoptList(incoming)));
+    if (isSameList(shown.current.list, incoming)) return;
+    setEdit(adoptList(incoming));
+    setResets((n) => n + 1);
   }, [incoming, rev, pending]);
   const write = useCallback(
     async (next: ViewsEdit, before: ViewsEdit) => {
@@ -81,6 +92,7 @@ export function useViewEditing(source: SavedViews | undefined) {
         baseRev.current = Math.max(baseRev.current, await source.save(next.list));
       } catch (e) {
         setEdit(adoptList(before.list));
+        setResets((n) => n + 1);
         setProblem(`Couldn’t save that: ${errorText(e)}`);
       } finally {
         setPending((n) => n - 1);
@@ -94,10 +106,11 @@ export function useViewEditing(source: SavedViews | undefined) {
   const undo = (): string | undefined => {
     const back = applyUndo(edit);
     if (!back) return undefined;
+    setResets((n) => n + 1);
     void write(back.edit, edit);
     return back.pick;
   };
-  return { edit, change, undo, problem, setProblem, clearProblem: () => setProblem(undefined) };
+  return { edit, change, undo, resets, problem, setProblem, clearProblem: () => setProblem(undefined) };
 }
 
 const FIELD_ICONS: Record<ViewField, () => ReactNode> = {
@@ -378,9 +391,15 @@ const draftFor = (field: ViewField): Draft => ({ field, op: field === 'threads' 
 // with the condition it holds so far (`done`) and the chip being picked.
 type Pending = { kind: 'chip'; in: 'line' | number; draft: Draft } | { kind: 'group'; done: Raw[]; draft?: Draft; adding: boolean };
 
-// A chip to open with its values menu, once the change that makes it lands.
+// A chip to open with its values menu, once the change that makes it lands:
+// where it is (`group-0` for a Group's first, not yet saved).
 type Opened = { key: string; menu: ChipMenu };
 const chipKey = (at: At) => `${at.entry}-${at.choice ?? ''}`;
+
+// The line's shape: the entries and how many chips each group has. A chip's
+// React key holds it, so a chip taken away (or one moving into its place)
+// never hands its open menu, or an op held from an empty one, to another.
+const shapeOf = (entries: ReturnType<typeof listChipEntries>) => entries.map((e) => `${e.entry}${e.join ?? ''}${e.chips.length}`).join(',');
 
 // A finished clause as a one-clause view, so the chip moves work on a
 // condition that's only on this page (a Group's first).
@@ -393,39 +412,49 @@ const firstOf = (view: Raw) => (view.filter as { all: Raw[] }).all[0] as Raw | u
 // change to undo. They wrap. A dashed chip or a Group being filled is this
 // page's alone until it's finished.
 export function ConditionLine({ view, tasks, projects, change: save, edit, undo }: { view: Raw; tasks: ProjectTask[]; projects: Map<string, string>; change: (next: Raw) => void; edit: () => void; undo?: () => void }) {
+  const [opened, setOpened] = useState<Opened>();
   // A move that changes nothing (the op already picked, a join already in
-  // force) saves nothing and leaves Undo as it was.
-  const change = (next: Raw) => {
-    if (next !== view) save(next);
+  // force) saves nothing and leaves Undo as it was. A saved change opens the
+  // menu `open` says, and no other.
+  const change = (next: Raw, open?: Opened) => {
+    if (next === view) return false;
+    setOpened(open);
+    save(next);
+    return true;
   };
   const add = useOpen();
   const [pending, setPending] = useState<Pending>();
-  const [opened, setOpened] = useState<Opened>();
+  // The joiner picked while the line has one saved entry and one being
+  // added: the line takes it once that's saved.
+  const [want, setWant] = useState<Join>();
   const [groupAdd, setGroupAdd] = useState<number>();
   const offered = (field: ViewField) => listFieldValues(field, tasks, projects);
-  const join = getJoin(view);
+  const join = want ?? getJoin(view);
   const entries = listChipEntries(view);
+  const shape = shapeOf(entries);
   const atLine = pending && (pending.kind === 'group' || pending.in === 'line') ? 1 : 0;
   const room = hasRoomForCondition(view, atLine);
-  const drop = () => setPending(undefined);
-  const forget = () => setOpened(undefined);
-
-  // A finished condition from a dashed chip: saved, and its values left open
-  // for more ticks.
-  const finish = (clause: Raw, where: 'line' | number) => {
-    const next = addCondition(view, clause, where === 'line' ? undefined : where);
+  const drop = () => {
     setPending(undefined);
-    if (next === view) return;
-    const at: At = where === 'line' ? { entry: countEntries(view) } : { entry: where, choice: countGroup(view, where) ?? 0 };
-    setOpened(opensValues(clause) ? { key: chipKey(at), menu: 'values' } : undefined);
-    change(next);
+    setWant(undefined);
+  };
+  const forget = () => setOpened(undefined);
+  const withWant = (next: Raw) => (want && next !== view && getJoin(next) !== want ? setJoin(next, want) : next);
+
+  // A finished condition from a dashed chip: saved (the line taking the
+  // joiner picked meanwhile), and its values left open for more ticks. Left
+  // as it is when there's no room for it.
+  const finish = (clause: Raw, where: 'line' | number) => {
+    const next = where === 'line' ? withWant(addCondition(view, clause)) : addCondition(view, clause, where);
+    const at: At = where === 'line' ? { entry: countEntries(next) - 1 } : { entry: where, choice: countGroup(view, where) ?? 0 };
+    if (change(next, opensValues(clause) ? { key: chipKey(at), menu: 'values' } : undefined)) drop();
   };
 
   const savedChip = (at: At, clause: ViewClause) => {
     const key = chipKey(at);
     return (
       <Chip
-        key={key}
+        key={`${shape}|${key}`}
         field={clause.field}
         op={readOp(clause)}
         values={clause.values}
@@ -434,10 +463,7 @@ export function ConditionLine({ view, tasks, projects, change: save, edit, undo 
         start={opened?.key === key ? opened.menu : undefined}
         setOp={(op, value) => change(setOp(view, at, op, value))}
         toggle={(v) => change(toggleValue(view, at, v))}
-        remove={() => {
-          forget();
-          change(removeCondition(view, at));
-        }}
+        remove={() => change(removeCondition(view, at))}
         choice={hasRoomForChoice(view, at) ? { join: getChoiceJoin(view, at), pick: (c) => change(addChoice(view, at, c)) } : undefined}
         closed={forget}
       />
@@ -479,11 +505,9 @@ export function ConditionLine({ view, tasks, projects, change: save, edit, undo 
         setOpened(opensValues(clause) ? { key: 'group-0', menu: 'values' } : undefined);
         return;
       }
-      const next = addGroup(view, [...p.done, clause]);
-      setPending(undefined);
-      if (next === view) return;
-      setOpened(opensValues(clause) ? { key: chipKey({ entry: countEntries(view), choice: 1 }), menu: 'values' } : undefined);
-      change(next);
+      const clauses = [...p.done, clause];
+      const next = want ? withWant(addCondition(view, { [inner]: clauses })) : addGroup(view, clauses);
+      if (change(next, opensValues(clause) ? { key: chipKey({ entry: countEntries(next) - 1, choice: 1 }), menu: 'values' } : undefined)) drop();
     };
     const first = p.done[0];
     const firstClause = first ? readClause(first) : undefined;
@@ -554,7 +578,17 @@ export function ConditionLine({ view, tasks, projects, change: save, edit, undo 
 
   const tooMany = 'Its groups would spread into more than 12 conditions';
   const joinMenu = (
-    <JoinMenu key="join" join={join} can={(j) => canSetJoin(view, j)} why={tooMany} pick={(j) => change(setJoin(view, j))} />
+    <JoinMenu
+      key="join"
+      join={join}
+      can={(j) => canSetJoin(view, j, atLine)}
+      why={tooMany}
+      pick={(j) => {
+        // With one saved entry, the line joins once the one being added is saved.
+        if (countEntries(view) < 2) setWant(j === getJoin(view) ? undefined : j);
+        else change(setJoin(view, j));
+      }}
+    />
   );
   return (
     <div className="view-conditions">

@@ -175,15 +175,18 @@ test('＋ adds a finished condition to the line or a group, up to 12 entries and
   assert.equal(addCondition(notGroup, weekend, 1), notGroup, 'only into a group');
   const big = { id: 'v_big', name: 'B', filter: { all: [{ any: Array.from({ length: GROUP_MAX }, () => urgent) }] } };
   assert.equal(addCondition(big, weekend, 0), big);
-  const or = { id: 'v_or', name: 'O', filter: { any: [weekend] } };
-  assert.deepEqual(addCondition(or, urgent).filter, { any: [weekend, urgent] }, 'an or line stays or, with no all');
+  const or = { id: 'v_or', name: 'O', filter: { any: [weekend, due] } };
+  assert.deepEqual(addCondition(or, urgent).filter, { any: [weekend, due, urgent] }, 'an or line stays or, with no all');
+  const lone = { id: 'v_lone', name: 'L', filter: { any: [weekend] } };
+  assert.deepEqual(addCondition(lone, urgent).filter, { all: [weekend, urgent] }, 'an or line of one is an and line');
 });
 
 test('a saved group joins the other way to the line, with 2 to 6 clauses', () => {
   assert.deepEqual(addGroup(view(), [urgent, weekend]).filter, { all: [{ any: [due, urgent], tint: 'x' }, weekend, unknownClause, { any: [urgent, weekend] }], mode: 'strict' });
-  const or = { id: 'v_or', name: 'O', filter: { any: [weekend] } };
-  assert.deepEqual(addGroup(or, [urgent, due]).filter, { any: [weekend, { all: [urgent, due] }] });
+  const or = { id: 'v_or', name: 'O', filter: { any: [weekend, unknownClause] } };
+  assert.deepEqual(addGroup(or, [urgent, due]).filter, { any: [weekend, unknownClause, { all: [urgent, due] }] });
   assert.equal(addGroup(or, [urgent]), or, 'one is just a chip');
+  assert.deepEqual(addGroup({ id: 'v_l', name: 'L', filter: { any: [weekend] } }, [urgent, due]).filter, { all: [weekend, { any: [urgent, due] }] }, 'an or line of one is and');
   const full = { id: 'v_full', name: 'F', filter: { all: Array.from({ length: CLAUSES_MAX }, () => urgent) } };
   assert.equal(addGroup(full, [urgent, weekend]), full);
 });
@@ -204,7 +207,11 @@ test("a chip's Or… makes a group the other way to the line, or adds to its gro
 test('removing from a group of either kind unwraps it at one clause', () => {
   const or = { id: 'v_or', name: 'O', filter: { any: [weekend, { all: [urgent, due], tint: 'x' }] } };
   assert.deepEqual(removeCondition(or, { entry: 1, choice: 0 }).filter, { any: [weekend, due] });
-  assert.deepEqual(removeCondition(or, { entry: 0 }).filter, { any: [{ all: [urgent, due], tint: 'x' }] });
+  assert.deepEqual(removeCondition(or, { entry: 0 }).filter, { all: [urgent, due] }, 'left with one entry, the line is and, and its lone and group is spread');
+  const pressing = { id: 'v_p', name: 'P', filter: { all: [{ any: [urgent, due] }, weekend] } };
+  assert.deepEqual(removeCondition(pressing, { entry: 1 }).filter, { all: [{ any: [urgent, due] }] }, 'an or group alone on an and line stays, as Pressing');
+  const nested = { id: 'v_n', name: 'N', filter: { all: [{ any: [{ all: [urgent, due] }, weekend] }] } };
+  assert.deepEqual(removeCondition(nested, { entry: 0, choice: 1 }).filter, { all: [{ any: [{ all: [urgent, due] }] }] }, 'a group nested in a group is never lifted onto the line');
   assert.deepEqual(toggleValue(or, { entry: 1, choice: 0 }, 'urgent').filter, { any: [weekend, due] });
   const gone = removeCondition({ id: 'v_one', name: 'One', filter: { any: [weekend] } }, { entry: 0 });
   assert.deepEqual(gone.filter, { all: [] }, 'an empty filter is written as all');
@@ -223,6 +230,11 @@ test("the line's join: or writes any with no all, and is greyed out past 12 entr
   assert.deepEqual(kept.filter, { any: [weekend, { all: [urgent, due] }] });
   const opposite = setJoin({ id: 'v_x', name: 'X', filter: { all: [weekend, { all: [urgent, due] }] } }, 'any');
   assert.deepEqual(opposite.filter, { any: [weekend, { all: [urgent, due] }] }, 'a group the other way to the new join stays');
+  const nested = { id: 'v_n', name: 'N', filter: { all: [weekend, { any: [urgent, { all: [due, weekend] }] }] } };
+  assert.deepEqual(setJoin(nested, 'any').filter, { any: [weekend, { any: [urgent, { all: [due, weekend] }] }] }, 'a group holding a group is not spread');
+  assert.equal(getJoin({ id: 'v_x', name: 'X', filter: { any: [weekend] } }), 'all', 'an or line of one is and');
+  assert.equal(canSetJoin({ id: 'v_c', name: 'C', filter: { all: [...Array.from({ length: 9 }, () => weekend), { any: [urgent, due] }] } }, 'any', 1), true, '9 and 2 spread and one waiting is 12');
+  assert.equal(canSetJoin({ id: 'v_c', name: 'C', filter: { all: [...Array.from({ length: 10 }, () => weekend), { any: [urgent, due] }] } }, 'any', 1), false, 'a Group being filled counts as an entry');
   const crowded = { id: 'v_c', name: 'C', filter: { all: [...Array.from({ length: 10 }, () => weekend), { any: [urgent, due, weekend] }] } };
   assert.equal(canSetJoin(crowded, 'any'), false, '10 and 3 spread is 13');
   assert.equal(setJoin(crowded, 'any'), crowded);
@@ -301,6 +313,8 @@ test('what the model is sent to change leaves out what this version cannot read'
   assert.deepEqual(getCurrent(halfKnown), { name: 'H', filter: { all: [due] } }, 'a group left with one clause is that clause');
   const or = { id: 'v_or', name: 'O', filter: { any: [unknownClause, weekend, { all: [urgent, { any: [due] }, unknownClause] }, { all: [due, unknownClause] }], all: [urgent] } };
   assert.deepEqual(getCurrent(or), { name: 'O', filter: { any: [weekend, urgent, due] } }, 'an or line is sent as any');
+  const one = { id: 'v_one', name: 'One', filter: { any: [unknownClause, { all: [urgent, due] }] } };
+  assert.deepEqual(getCurrent(one), { name: 'One', filter: { all: [urgent, due] } }, 'an or line of one known entry is sent as and');
 });
 
 test('a change in words takes the model filter and puts back what it could not read', () => {
@@ -314,6 +328,10 @@ test('a change in words takes the model filter and puts back what it could not r
   assert.equal(changed.prompt, 'due now');
   assert.equal(changed.layout, 'board');
   assert.ok(!('builtin' in changed));
+  const keys = takeChange({ ...view(), filter: { ...view().filter, mode: 'strict' } }, readParseReply({ view: { filter: { all: [urgent] } }, changed: true }).view!);
+  assert.equal((keys.filter as { mode: string }).mode, 'strict', "the filter's own keys stay");
+  const nest = { id: 'v_n', name: 'N', filter: { all: [{ any: [urgent, { all: [due, weekend] }, unknownClause], tint: 'x' }] } };
+  assert.deepEqual(takeChange(nest, readParseReply({ view: { filter: { all: [weekend] } }, changed: true }).view!).filter, { all: [weekend, unknownClause, { any: [{ all: [due, weekend] }], tint: 'x' }] }, 'a nested group stays inside a group');
   const toOr = takeChange(v, readParseReply({ view: { name: 'Either', filter: { any: [due, { all: [urgent, weekend] }, { any: [urgent] }] } }, unused: [], changed: true }).view!);
   assert.deepEqual(toOr.filter, { any: [due, { all: [urgent, weekend] }, urgent, unknownClause, { odd: true }] }, 'an or answer stays or, with no all');
   const unnamed = takeChange(view(), readParseReply({ view: { filter: { all: [] } }, changed: true }).view!);
@@ -377,7 +395,7 @@ test("a chip's menu offers the field's values, or those the tasks use, with no n
   assert.deepEqual(listFieldValues('tag', tasks, projects), ['Garden', 'weekend']);
   assert.deepEqual(listFieldValues('list', tasks, projects), ['Backlog', 'Up next']);
   assert.deepEqual(listFieldValues('project', tasks, projects), ['p1', 'p2']);
-  assert.deepEqual(listFieldValues('due', tasks, projects), ['overdue', 'today', 'tomorrow', 'thisWeek', 'next7Days', 'thisMonth', 'any'], 'Is empty covers none');
+  assert.deepEqual(listFieldValues('due', tasks, projects), ['overdue', 'today', 'tomorrow', 'thisWeek', 'next7Days', 'thisMonth'], 'Is empty and Is not empty cover none and any');
   assert.deepEqual(listFieldValues('status', tasks, projects), ['needsYou', 'doing', 'waiting', 'todo', 'done', 'dropped']);
   assert.deepEqual(listFieldValues('threads', tasks, projects), [], 'threads has only empty ops');
 });

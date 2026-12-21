@@ -54,10 +54,14 @@ test('a list drops only the views it cannot read, and keeps what it does not kno
       filter: { all: [{ field: 'estimate', op: 'is', values: ['small'] }, { any: [{ field: 'priority', op: 'is', values: ['high'] }] }], mode: 'x' },
     },
     { id: 'v_eeeeee', name: 'E' },
+    { id: 'v_ffffff', name: 'F', filter: { all: 'x', any: [{ field: 'tag', op: 'is', values: ['a'] }] } },
+    { id: 'v_gggggg', name: 'G', filter: { all: null, any: [{ field: 'tag', op: 'is', values: ['a'] }] } },
+    { id: 'v_hhhhhh', name: 'H', filter: { all: 'x', any: [] } },
   ]);
   assert.deepEqual(
     views.map((v) => v.id),
-    ['v_aaaaaa', 'v_dddddd', 'v_eeeeee'],
+    ['v_aaaaaa', 'v_dddddd', 'v_eeeeee', 'v_ffffff', 'v_gggggg'],
+    'a non-empty any is the filter whatever all holds',
   );
   const d = views[1];
   assert.equal(d.color, 'red');
