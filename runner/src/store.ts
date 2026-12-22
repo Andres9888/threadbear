@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { WaitingForRoom, MailReply, Ask, AskAnswer, NeedsWho, DesignReview, ReplyButton, ReviewDraft, EffortLevel, MessageOrigin, PanelRequest, PermissionMode, ThreadShare, PersistedEvent, Provider, ArchivedBy, ArchiveVerdict, Subagent, ThreadProject, ThreadSchedule, ThreadStartedBy, ThreadStatus, OutsideMark, ImageRef, LooseEnd, ContextUsage, LabReviewLedger, ReviewFinding } from './protocol.ts';
 import { isPermissionMode } from './protocol.ts';
-import { atomicWriteFileSync, readJsonSync } from './fsutil.ts';
+import { atomicWriteFileSync, sleepSync } from './fsutil.ts';
 import { paths } from './config.ts';
 import type { WorktreeRecord } from './worktrees.ts';
 import { personOf, type LateChecks, type WakeWhen } from './wake-when.ts';
@@ -914,6 +914,10 @@ export class EventLog {
   }
 }
 
+// A thread.json that can't be read just now (loadSure): reads in all, and the wait between them.
+const READ_TRIES = 4;
+const READ_WAIT_MS = 50;
+
 export class ThreadStore {
   readonly home: string;
   private logs = new Map<string, EventLog>();
@@ -949,33 +953,77 @@ export class ThreadStore {
 
   // Every thread on disk. `broken` lists folders that have an event log but
   // no readable thread.json, so the runner can rebuild them rather than
-  // have the thread vanish.
-  loadAll(): { records: ThreadRecord[]; broken: string[] } {
+  // have the thread vanish. `unread` lists those whose thread.json is there
+  // and can't be read just now, tried again a few times (loadSure): never to
+  // be rebuilt, as that saves over what's in it.
+  loadAll(): { records: ThreadRecord[]; broken: string[]; unread: string[] } {
     const dir = paths.threads(this.home);
     let names: string[] = [];
     try {
       names = fs.readdirSync(dir);
     } catch {
-      return { records: [], broken: [] };
+      return { records: [], broken: [], unread: [] };
     }
     const records: ThreadRecord[] = [];
     const broken: string[] = [];
-    for (const name of names) {
-      if (name.startsWith('.')) continue;
-      const rec = this.load(name);
-      if (!rec) {
-        if (fs.existsSync(path.join(dir, name, 'events.ndjson'))) broken.push(name);
-        continue;
-      }
-      records.push(rec);
+    // All of them once, then only those that couldn't be read, so many at
+    // once (too many files open, say) wait together and not one by one.
+    let unread = names.filter((n) => !n.startsWith('.'));
+    for (let i = 0; unread.length && i < READ_TRIES; i++) {
+      if (i) sleepSync(READ_WAIT_MS);
+      unread = unread.filter((name) => {
+        try {
+          const rec = this.read(name);
+          if (rec) records.push(rec);
+          else if (fs.existsSync(path.join(dir, name, 'events.ndjson'))) broken.push(name);
+          return false;
+        } catch {
+          return true;
+        }
+      });
     }
-    return { records, broken };
+    return { records, broken, unread };
   }
 
   // One thread's record, or undefined when thread.json is missing or isn't
   // that thread's.
   load(id: string): ThreadRecord | undefined {
-    const rec = readJsonSync<ThreadRecord>(path.join(paths.threads(this.home), id, 'thread.json'));
+    try {
+      return this.read(id);
+    } catch {
+      return undefined;
+    }
+  }
+
+  // As load, for whoever would rebuild one that's missing or corrupt: a
+  // read that fails otherwise is tried again briefly, then thrown.
+  loadSure(id: string): ThreadRecord | undefined {
+    for (let i = 1; ; i++) {
+      try {
+        return this.read(id);
+      } catch (e) {
+        if (i >= READ_TRIES) throw e;
+        sleepSync(READ_WAIT_MS);
+      }
+    }
+  }
+
+  // Throws only when the file may well be there and whole: any error reading
+  // it but there being none.
+  private read(id: string): ThreadRecord | undefined {
+    let text: string;
+    try {
+      text = fs.readFileSync(path.join(paths.threads(this.home), id, 'thread.json'), 'utf8');
+    } catch (e) {
+      if (['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '')) return undefined;
+      throw e;
+    }
+    let rec: ThreadRecord;
+    try {
+      rec = JSON.parse(text) as ThreadRecord;
+    } catch {
+      return undefined;
+    }
     if (!rec || !rec.id || rec.id !== id) return undefined;
     rec.provider ??= 'claude'; // records from before Codex
     rec.queue ??= [];

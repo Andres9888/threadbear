@@ -10,7 +10,7 @@ import type { Runner } from '../runner.ts';
 import type { RunnerPart } from './part.ts';
 import type { PersistedEvent, ThreadSummary } from '../protocol.ts';
 import { ErrorCode, RpcError } from '../protocol.ts';
-import { retiredHelper, type ThreadRecord } from '../store.ts';
+import { retiredHelper } from '../store.ts';
 import type { Drain, ThreadState } from '../runner.ts';
 import { DRAIN_AGENT_MS, DRAIN_BACKGROUND_MS, DRAIN_CARD_WAIT_MS, DRAIN_CHECK_MS, DRAIN_MAX_OLD_MS, DRAIN_SETTLE_MS } from './timings.ts';
 import { newRuntime } from './runtime.ts';
@@ -353,13 +353,14 @@ export const handoversPart = {
     // be read, is rebuilt without its worktree (Muse's review, 11 Nov 2026).
     if (!this.unvouchedSettled) {
       const all = this.store.loadAll();
-      this.settleUnvouched(all.records, all.broken);
+      this.settleUnvouched(all.records, [...all.broken, ...all.unread]);
     }
     this.store.forget(threadId);
     const there = fs.existsSync(this.store.threadDir(threadId));
-    let rec: ThreadRecord | undefined;
+    // Can't be read now: thrown (Peers keeps it as arriving), not rebuilt.
+    let rec = this.store.loadSure(threadId);
     try {
-      rec = this.store.load(threadId) ?? this.rebuild(threadId);
+      rec ??= this.rebuild(threadId);
     } catch (e) {
       this.log.error("couldn't rebuild a handed-over thread's record", { threadId, error: String(e) });
     }

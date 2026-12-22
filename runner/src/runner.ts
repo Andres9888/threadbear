@@ -1345,6 +1345,9 @@ export class Runner {
 
   // ---------------------------------------------------------------- startup
 
+  // Threads on disk whose record couldn't be read at start: main.ts has Peers keep them as arriving.
+  unread: string[] = [];
+
   // Loads threads from disk. Threads that were mid-turn when the runner
   // stopped become `stopped`; approvals they were waiting on expire.
   //
@@ -1368,21 +1371,26 @@ export class Runner {
       });
       this.limitRecheck.start();
     }
-    let { records, broken } = this.store.loadAll();
+    let { records, broken, unread } = this.store.loadAll();
     // A box runs its one thread: any other record on disk is left alone
     // (not loaded, recovered, carried on or rebuilt), and said.
     if (this.boxThread !== undefined) {
       const mine = (id: string) => id === this.boxThread;
-      const others = [...records.map((r) => r.id), ...broken].filter((id) => !mine(id));
+      const others = [...records.map((r) => r.id), ...broken, ...unread].filter((id) => !mine(id));
       if (others.length) this.log.warn("box: left alone thread records that aren't its own", { threads: others });
       records = records.filter((r) => mine(r.id));
       broken = broken.filter(mine);
+      unread = unread.filter(mine);
     }
     // Which worktrees the always-trust doesn't reach, before anything below
     // can read a patch or start a CLI (runner/moves.ts): every thread on
     // disk, a draining runner's included, and before a record that can't be
     // read is rebuilt without its worktree.
-    this.settleUnvouched(records, broken);
+    this.settleUnvouched(records, [...broken, ...unread]);
+    // Left as they are for the next start, never rebuilt: what only
+    // thread.json holds (its folder, that it's private) would be lost.
+    this.unread = unread.filter((id) => !opts.skip?.has(id));
+    if (this.unread.length) this.log.error("some threads' records couldn't be read, so they're left till the next start", { threads: this.unread });
     for (const id of broken) {
       if (opts.skip?.has(id)) continue;
       // One at a time too: a log that can't be rebuilt from stays as it is.
@@ -1989,6 +1997,10 @@ export class Runner {
       queue: [],
       pendingApprovals: [],
       handoff: { fromCwd: this.cfg.defaults.cwd, fromAccountId: accountId, rebuilt: true },
+      // Its events don't say which folder it was in, whether that was
+      // private, nor which messages were withheld: taken for private, so
+      // none of it is indexed, uploaded as archive text or shown to another model.
+      wasPrivate: true,
     };
     // Each only with this thread's own copies of its files, as recoverReviews
     // takes one from the log (Daybreak 159, Gemini's second review): a moved
@@ -2006,7 +2018,7 @@ export class Runner {
     if (buttons.size) rec.buttons = [...buttons.values()].slice(-MAX_BUTTONS);
     if (rewinds.length) rec.rewinds = rewinds;
     if (open && lastStarted) rec.turnId = lastStarted.turnId;
-    this.log.warn('thread.json was unreadable; rebuilt it from the event log', { threadId: id });
+    this.log.warn("thread.json was missing or corrupt; rebuilt it from the event log, and as nothing says whether it was private, it's treated as private from now on", { threadId: id });
     this.store.setAside(id);
     try {
       this.store.save(rec);

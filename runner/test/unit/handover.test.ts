@@ -3,7 +3,7 @@
 // runner on the same data dir adopts each one it hands over.
 import fs from 'node:fs';
 import path from 'node:path';
-import { test } from 'node:test';
+import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openCardEvents, phoneCommands, primaryRemote, runnerAlive, takeOver, ThreadRouter, type PeerClient } from '../../src/handover.ts';
 import { handoverResumes, Restarter, restartPath, type RestartFile } from '../../src/restart.ts';
@@ -12,6 +12,7 @@ import { FakeAccounts, FakeAdapter, makeHarness, testConfig, tick, type Harness 
 import { Runner, SAVE_RETRY_MS, type Notification, type ThreadActivity } from '../../src/runner.ts';
 import { MailWatch } from '../../src/mail-watch.ts';
 import { ThreadStore } from '../../src/store.ts';
+import { privateThread } from '../../src/archive-search.ts';
 import { FakeClock } from '../../src/clock.ts';
 import { nullLogger } from '../../src/log.ts';
 import { patiently } from '../helpers/patience.ts';
@@ -1749,6 +1750,80 @@ test("Peers: a thread handed over that can't be taken in stays arriving, before 
   }
 });
 
+// thread.json's reads failing with `code`, `times` of them (each thread's own count), as with too many files open.
+function failingReads(ids: string[], times: number, code = 'EMFILE') {
+  const real = fs.readFileSync;
+  const left = new Map(ids.map((id) => [id, times]));
+  return mock.method(fs, 'readFileSync', ((file: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+    const id = ids.find((x) => String(file).endsWith(path.join(x, 'thread.json')));
+    if (id && left.get(id)! > 0) {
+      left.set(id, left.get(id)! - 1);
+      throw Object.assign(new Error(`${code}: ${String(file)}`), { code });
+    }
+    return (real as (...a: unknown[]) => unknown)(file, ...rest);
+  }) as typeof fs.readFileSync);
+}
+const isPrivate = (rec: Parameters<typeof privateThread>[0]) => privateThread(rec, () => false, (d) => d);
+
+test("adopt and start: a record that can't be read just now is tried again, then left as it is, never rebuilt over", async () => {
+  const h = makeHarness();
+  const made = ['one', 'two'].map((w) => create(h, w).thread);
+  h.adapter.last.init();
+  const [bad, fine] = made.map((t) => t.id) as [string, string];
+  await h.runner.beginDrain([], { onHandedOver: () => {}, backgroundMs: 0 });
+  const file = threadFile(h, bad);
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), wasPrivate: true, withheldSeqs: [1], cwd: h.home }));
+  const text = fs.readFileSync(file, 'utf8');
+  const kept = () => {
+    assert.equal(fs.readFileSync(file, 'utf8'), text);
+    assert.deepEqual(fs.readdirSync(path.dirname(file)).filter((f) => f.includes('unreadable')), []);
+  };
+  for (const code of ['EMFILE', 'EACCES', 'EIO']) {
+    const m = failingReads([bad], Infinity, code);
+    try {
+      const b = primary(h, [bad]);
+      assert.deepEqual(b.runner.unread, [], 'one another runner has is not its own to wait for');
+      assert.throws(() => b.runner.adopt(bad), new RegExp(code));
+      assert.equal(b.runner.has(bad), false);
+      const c = primary(h, []);
+      assert.deepEqual([c.runner.has(bad), c.runner.has(fine), c.runner.unread], [false, true, [bad]]);
+    } finally {
+      m.mock.restore();
+    }
+    kept();
+  }
+  // Readable by the last try: loaded as it is, by both.
+  for (const how of ['adopt', 'start']) {
+    // (start reads every record too, so adopt's reads fail only after it.)
+    const early = how === 'adopt' ? primary(h, [bad]) : undefined;
+    const m = failingReads([bad], 3);
+    try {
+      const b = early ?? primary(h, []);
+      if (early) early.runner.adopt(bad);
+      const rec = b.runner.threads.get(bad)!.rec;
+      assert.deepEqual([rec.wasPrivate, rec.withheldSeqs, rec.cwd, b.runner.unread], [true, [1], h.home, []], how);
+    } finally {
+      m.mock.restore();
+    }
+  }
+});
+
+test('a record missing or corrupt is rebuilt, and as nothing left says whether it was private, taken for private', async () => {
+  for (const how of ['missing', 'corrupt', 'adopt'] as const) {
+    const h = makeHarness();
+    const { id } = create(h, 'from who knows where').thread;
+    h.adapter.last.init();
+    await h.runner.beginDrain([], { onHandedOver: () => {}, backgroundMs: 0 });
+    assert.equal(isPrivate(h.store.load(id)!), false);
+    if (how === 'missing') fs.rmSync(threadFile(h, id));
+    else fs.writeFileSync(threadFile(h, id), '{"id":');
+    const b = primary(h, how === 'adopt' ? [id] : []);
+    if (how === 'adopt') b.runner.adopt(id);
+    assert.equal(isPrivate(b.runner.threads.get(id)!.rec), true, how);
+    assert.equal(isPrivate(new ThreadStore(h.home).load(id)!), true, `${how}, and saved so`);
+  }
+});
+
 test("Peers: a thread that couldn't be taken in is tried again a few times, then left on the list; one that's here all the same comes off it", async () => {
   const { writeDrainInfo, Peers } = await import('../../src/handover.ts');
   const h = makeHarness();
@@ -1818,6 +1893,24 @@ test('takeOver: only a thread that did not load throws; once it is here every ot
   assert.equal(t?.id, 't');
   assert.deepEqual(ran, ['forget', 'carry on', 'reviews', 'waits', 'restarts']);
   assert.equal(lines.filter((l) => l.level === 'error').length, 5);
+});
+
+test('Peers: records that could not be read at start are on its list of threads not here yet', async () => {
+  const { Peers } = await import('../../src/handover.ts');
+  const peers = new Peers({ home: makeHarness().home, token: 't', log: nullLogger, sweep: async () => {}, runner: { adopt: () => undefined, publish: () => {}, waitedOnDeleted: () => {} } });
+  peers.keepArriving(['x']);
+  assert.deepEqual([peers.arrivingIds(), peers.isArriving('x')], [['x'], true]);
+  peers.close();
+});
+
+test('adopt: a thread whose folder is there but gives nothing to read is refused, not taken for gone; one whose folder went is gone', async () => {
+  const h = makeHarness();
+  const id = '55555555-eeee-4000-8000-000000000001';
+  assert.equal(h.runner.adopt(id), undefined);
+  fs.mkdirSync(path.join(h.home, 'threads', id), { recursive: true });
+  fs.writeFileSync(path.join(h.home, 'threads', id, 'thread.json'), '{"id":');
+  assert.throws(() => h.runner.adopt(id), /can't be read/);
+  assert.equal(h.runner.threads.has(id), false);
 });
 
 test("Peers: a thread that can't be taken in stays arriving, and one being handed over itself stops nothing", async () => {

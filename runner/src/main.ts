@@ -972,6 +972,8 @@ async function main(): Promise<void> {
   // Threads handed over while it connected, now that start has run. As
   // before startup waited for them, this is before the restarter exists.
   peers.startAdopting();
+  // Not here, but not gone either: as one that can't be taken in.
+  peers.keepArriving(runner.unread);
   bootStep('threads');
   // Answers to ask_secret go after a day (docs/protocol/threads.md, "Secrets").
   if (!answersInUse) runner.secrets.keepInSecrets();
