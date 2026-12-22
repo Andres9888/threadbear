@@ -201,7 +201,7 @@ function Shot(props: {
   const page = useMemo(() => pageLayout(shape, pageWidth, pageHeight), [shape, pageWidth, pageHeight]);
   // Its still, while that's what shows, in its own shape if that's another
   // one (a page whose size came after its still, or that couldn't be drawn).
-  const alike = Math.abs(shape / page.aspect - 1) < 0.02;
+  const alike = !width || !height || Math.abs(shape / page.aspect - 1) < 0.02;
   const aspect = isAudio ? 5 : live || alike ? page.aspect : shape;
   // An option's only shot fits the pane with its words, narrowed to its
   // shape, so a page that fits doesn't scroll by the height of its note.

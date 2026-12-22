@@ -92,7 +92,13 @@ function shotFile(raw: unknown, cwd: string): { path: string; kind: ReviewShotKi
 export function picturesOfPages(input: ReviewInput, cwd: string): { picture: string; page: string }[] {
   const shots = (input.options ?? []).flatMap((o) => [{ path: o.path, marks: o.marks }, ...(o.shots ?? [])]);
   const at = (file: string) => path.resolve(cwd, expandHome(file));
-  const isFile = (file: string) => fs.statSync(at(file), { throwIfNoEntry: false })?.isFile() ?? false;
+  const isFile = (file: string) => {
+    try {
+      return fs.statSync(at(file)).isFile();
+    } catch {
+      return false;
+    }
+  };
   const given = new Set(shots.flatMap((s) => (typeof s.path === 'string' ? [at(s.path)] : [])));
   const found = new Map<string, string>();
   for (const { path: picture, marks } of shots) {

@@ -91,15 +91,15 @@ function body(name) {
   const found = source(STYLE).match(new RegExp(`\\nfn ${escaped(name)}\\(|\\npub fn ${escaped(name)}\\(`));
   if (!found) throw new Error(`mock-kit: no function called ${name} in desktop/${STYLE}`);
   const end = source(STYLE).indexOf('\n}', found.index);
-  const next = source(STYLE).indexOf('\nfn ', found.index + 1);
-  if (end < 0 || (next >= 0 && next < end)) throw new Error(`mock-kit: can't find the end of ${name} in desktop/${STYLE}`);
+  const next = source(STYLE).slice(found.index + 1, end).search(/\n(?:pub(?:\([^)]*\))? )?fn /);
+  if (end < 0 || next >= 0) throw new Error(`mock-kit: can't find the end of ${name} in desktop/${STYLE}`);
   return source(STYLE).slice(found.index, end);
 }
 
 /** [dark, light] from `pick(cx, dark, light)`, or white and black at one opacity. */
 function colour(name) {
   const rust = body(name);
-  const same = rust.match(/primary_opacity\(cx, ([\d.]+)\)/);
+  const same = rust.match(/\{\s*primary_opacity\(cx, ([\d.]+)\)\s*$/);
   if (same) return [`rgba(255, 255, 255, ${same[1]})`, `rgba(0, 0, 0, ${same[1]})`];
   const at = rust.lastIndexOf('pick(');
   if (at < 0) throw new Error(`mock-kit: ${name} in desktop/${STYLE} no longer picks a dark and a light colour`);

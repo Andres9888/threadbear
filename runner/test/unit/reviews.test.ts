@@ -7,7 +7,7 @@ import zlib from 'node:zlib';
 import { makeHarness, tick } from '../helpers/fakes.ts';
 import { makePng } from '../helpers/png.ts';
 import { buildThreadbearTools } from '../../src/threadbear-mcp.ts';
-import { pageSize, stills, withCharset } from '../../src/review-media.ts';
+import { pageSize, pageSizeFor, stills, withCharset } from '../../src/review-media.ts';
 import { PASSED_OVER_TAIL, fitReview, keepPictureMarkers, picturesOfPages, webLinksOnly } from '../../src/reviews.ts';
 import type { ImageRef, ReviewDraft } from '../../src/protocol.ts';
 
@@ -1216,7 +1216,9 @@ test("a page's size is read as a browser reads its viewport tag", () => {
   assert.deepEqual(pageSize(`<!-- <meta name="viewport" content="width=500, height=500"> -->${good}`),size,'not one in a comment');
   assert.deepEqual(pageSize(`<meta name="viewport" content="width=device-width">${good}`),size,'a later tag wins');
   assert.deepEqual(pageSize("<meta content='height=800;width=1280' name=viewport>"),size);
+  assert.deepEqual(pageSize('<meta data-x="a>b" content="width=1280, height=800" name=viewport/>'),size);
   for(const bad of [
+    `<template>${good}</template>`,
     '<meta data-name="viewport" content="width=1280, height=800">',
     '<meta name="viewport-fit" content="width=1280, height=800">',
     '<meta name="viewport" content="min-width=1280, min-height=800">',
@@ -1224,6 +1226,18 @@ test("a page's size is read as a browser reads its viewport tag", () => {
     '<meta name="viewport" content="width=1280.5, height=800">',
     `<script>const a='${good}'</script>`,
   ]) assert.equal(pageSize(bad),undefined,bad);
+});
+
+test("another runner's page has its size, unless marks are on a still of another shape", () => {
+  const {h}=fixture();
+  const page=path.join(h.home,'sized.html');
+  fs.writeFileSync(page,SIZED);
+  const still=(width:number,height:number)=>({path:'s.png',mediaType:'image/png',width,height});
+  assert.deepEqual(pageSizeFor(page,still(1600,1600),false),{width:1280,height:800});
+  assert.deepEqual(pageSizeFor(page,still(1600,1000),true),{width:1280,height:800});
+  assert.equal(pageSizeFor(page,still(1600,1600),true),undefined);
+  assert.equal(pageSizeFor(page,undefined,true),undefined);
+  assert.equal(pageSizeFor(path.join(h.home,'gone.html'),undefined,false),undefined);
 });
 
 test('a picture of a page is only asked about when the page is missing and nothing is marked on it',()=>{

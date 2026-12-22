@@ -24,7 +24,7 @@ export function icon(name, size = 16) {
   if (!(size > 0)) throw new Error(`An icon's size is a number of points, such as size="16" (${name}).`);
   const plain = (symbols()[name] ?? name).toLowerCase().replaceAll('-', '');
   const drawing = ICONS[byName.get(plain)] ?? lucide(plain)?.[1];
-  if (!drawing) throw new Error(`No icon called "${name}". Use a name from https://lucide.dev/icons or one in desktop/gpui/src/icons.rs.`);
+  if (!drawing) throw new Error(`No icon called "${name}". Use a name from https://lucide.dev/icons or one in desktop/gpui/src/icons.rs. One the app doesn't use yet also needs cargo fetch run once in desktop/.`);
   return `<svg class="tb-icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${drawing}</svg>`;
 }
 

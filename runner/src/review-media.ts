@@ -43,11 +43,11 @@ const PAGE_TOP = 8192;
 export function pageSize(html: string): PageSize | undefined {
   // The top only: that's where it belongs, and it bounds the matching. A
   // tag in a comment, a script or a stylesheet isn't one.
-  const top = html.slice(0, PAGE_TOP).replace(/<!--[\s\S]*?(?:-->|$)|<(script|style)\b[\s\S]*?(?:<\/\1|$)/gi, '');
+  const top = html.slice(0, PAGE_TOP).replace(/<!--[\s\S]*?(?:-->|$)|<(script|style|template)\b[\s\S]*?(?:<\/\1|$)/gi, '');
   let size: PageSize | undefined;
-  for (const [tag] of top.matchAll(/<meta\b[^>]*>/gi)) {
+  for (const [tag] of top.matchAll(/<meta\b(?:[^<>"']|"[^"]*"|'[^']*')*>/gi)) {
     const said = new Map<string, string>();
-    for (const [, name, a, b, c] of tag.slice(5).matchAll(/([^\s"'<>/=]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g)) said.set(name!.toLowerCase(), a ?? b ?? c ?? '');
+    for (const [, name, a, b, c] of tag.slice(5).matchAll(/([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+?)(?=\/?>|\s)))?/g)) said.set(name!.toLowerCase(), a ?? b ?? c ?? '');
     if (said.get('name')?.trim().toLowerCase() !== 'viewport') continue;
     const sides = new Map((said.get('content') ?? '').split(/[,;]/).map((part) => part.split('=').map((s) => s.trim().toLowerCase()) as [string, string]));
     const side = (name: string) => (/^\d+$/.test(sides.get(name) ?? '') ? Number(sides.get(name)) : 0);
@@ -71,6 +71,14 @@ export function pageSizeIn(file: string): PageSize | undefined {
   } finally {
     fs.closeSync(opened.fd);
   }
+}
+
+/** That size for a page from another runner, which sends none. Not when marks were drawn on a still of another shape: they'd point at the wrong things. */
+export function pageSizeFor(file: string, still: ImageRef | undefined, marked: boolean): PageSize | undefined {
+  const size = pageSizeIn(file);
+  if (!size || !marked) return size;
+  const shape = still?.width && still.height ? still.width / still.height : 0;
+  return Math.abs((shape * size.height) / size.width - 1) < 0.02 ? size : undefined;
 }
 
 const pageSizeOf = (media: ImageRef): PageSize | undefined => (media.width && media.height ? { width: media.width, height: media.height } : undefined);

@@ -53,6 +53,7 @@ import { CARRY_ON_API_VERSION, CARRY_ON_GONE, CARRY_ON_TEXT_MAX, EFFORT_LEVELS, 
 import { WAITING_FOR } from './wait-state.ts';
 import { PUT_AWAY, RelayOverrides, UNTIL_RESTART, type OverrideKey, type OverridePatch } from './relay-overrides.ts';
 import { seal } from './secrets.ts';
+import { pageSizeFor } from './review-media.ts';
 
 export const SCALE = 8;
 // The greatest seq a row may have (the backend's MAX_SEQ, convex/lib.ts):
@@ -2967,9 +2968,10 @@ function buildRemoteReview(raw: Record<string, unknown>, assets: Map<string, Ima
     const rawShots = Array.isArray(opt.shots) ? (opt.shots as Record<string, unknown>[]) : [];
     const shots: ReviewShot[] = rawShots.map((s) => {
       const still = typeof s.src === 'string' ? assets.get(s.src) : undefined;
-      const media = typeof s.media === 'string' ? assets.get(s.media) : undefined;
+      let media = typeof s.media === 'string' ? assets.get(s.media) : undefined;
       const image: ImageRef = still ?? { path: '', mediaType: 'image/png' };
       const marks = Array.isArray(s.marks) ? (s.marks as AgentMark[]) : undefined;
+      if (media?.mediaType === 'text/html') media = { ...media, ...pageSizeFor(media.path, still, !!marks?.length) };
       return {
         ...(typeof s.title === 'string' ? { title: s.title } : {}),
         ...(typeof s.note === 'string' ? { note: s.note } : {}),

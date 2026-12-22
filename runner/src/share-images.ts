@@ -8,7 +8,6 @@ import path from 'node:path';
 import type { PersistedEvent } from './protocol.ts';
 import { absolute, decodeURIComponentSafe } from './highlights.ts';
 import { sniffAudio, sniffImage, sniffVideo, type ImageInfo } from './media.ts';
-import { pageSize } from './review-media.ts';
 import { IS_WINDOWS, isLocalPath, realPath } from './platform.ts';
 import { isSpace, seeker } from './linear-text.ts';
 import { imageBudget } from './image-budget.ts';
@@ -268,7 +267,7 @@ export function readShareImage(file: string, mediaDir: string | undefined): { by
 // as readShareImage reads a picture, from the same folder and up to the same
 // 10 MB. A sound is sniffed first, as an M4A is an MPEG-4 file too.
 export function readShareMedia(file: string, mediaDir: string | undefined): { bytes: Uint8Array; mediaType: string; width?: number; height?: number } | { skip: string } {
-  return readShareFile(file, mediaDir, (buf) => sniffAudio(buf, file) ?? sniffVideo(buf) ?? (isPageName(file) && sniffPage(buf) ? { mediaType: PAGE_TYPE, ...pageSize(buf.subarray(0, 16_384).toString('utf8')) } : null), "it isn't a video, sound or page");
+  return readShareFile(file, mediaDir, (buf) => sniffAudio(buf, file) ?? sniffVideo(buf) ?? (isPageName(file) && sniffPage(buf) ? { mediaType: PAGE_TYPE } : null), "it isn't a video, sound or page");
 }
 
 function readShareFile(file: string, mediaDir: string | undefined, sniff: (buf: Buffer) => ImageInfo | null, notIt: string): { bytes: Uint8Array; mediaType: string; width?: number; height?: number } | { skip: string } {
