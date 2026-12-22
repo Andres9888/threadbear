@@ -64,7 +64,7 @@ function swapHome(p: string | undefined, fromHome: string): string | undefined {
   if (!p || !path.isAbsolute(p) || path.resolve(p) !== p || !path.isAbsolute(fromHome)) return undefined;
   let out: string;
   if (p === fromHome) out = home;
-  else if (p.startsWith(fromHome.endsWith('/') ? fromHome : `${fromHome}/`)) out = path.join(home, p.slice(fromHome.length));
+  else if (p.startsWith(fromHome.endsWith(path.sep) ? fromHome : fromHome + path.sep)) out = path.join(home, p.slice(fromHome.length));
   else return undefined;
   return lexicallyInside(out, home) ? out : undefined;
 }
