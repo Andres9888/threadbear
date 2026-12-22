@@ -498,7 +498,7 @@ export const newThreadsPart = {
     };
     const selectedModel = usesFallback ? model : model || this.defaultModelFor(account.provider);
     const checked = this.checkSettings(account, selectedModel, params.effort ?? this.defaultEffortFor(account.provider));
-    if (movedOffGoogle) checked.notes.unshift(`Your Google login has no room for Claude right now, so this thread runs on ${account.title}.`);
+    if (movedOffGoogle) checked.notes.unshift(`Your Google login can't run Claude right now, so this thread runs on ${account.title}.`);
     if (usesFallback && fallbackModel !== null) {
       const uses = checked.model ?? account.defaultModel;
       const where = params.origin === 'schedule' ? "the schedule's pool" : 'the pool';

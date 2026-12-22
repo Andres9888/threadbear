@@ -376,10 +376,10 @@ export const poolsPart = {
         return { accountId: pickLogin(seen, { provider: first.provider, prefer, now }) ?? first.id };
       }
 
-      // Claude picked on a Google login whose Claude quota is out: the same
-      // model on one of the pool's Claude logins, as a thread already there
-      // moves (sameClaudeModel), before Gemini.
-      if (pool && hint === 'antigravity' && p.modelFallback && known[0] && !p.onlyProvider) {
+      // Claude as only Google logins list it (named, or by their own id for
+      // it) and none can run it: the same model on one of the pool's Claude
+      // logins, as a thread already there moves (sameClaudeModel), before Gemini.
+      if (pool && known[0]?.provider === 'antigravity' && p.modelFallback && !p.onlyProvider) {
         const on = (a: Account) => this.claudeModelOn(known[0], model, a, now);
         const accountId = pickInPool(pool, accounts.filter((a) => on(a) !== undefined), { provider: 'claude', prefer, now });
         if (accountId) return { poolId: pool.id, accountId, model: on(accounts.find((a) => a.id === accountId)!)! };
@@ -607,7 +607,11 @@ export const poolsPart = {
     // Claude on a Google login, with no Google login left to run it: the
     // pool's Claude logins with room for the same model, before any other model.
     const members = poolAccounts(pool, accounts);
-    if (!members.some((a) => runsOwn(a) && modelLoginOk(a, rec.model ?? a.defaultModel))) {
+    // A thread with no model of its own is on its login's default, so a peer
+    // with another default (Gemini) can't run it.
+    const ownDefault = this.accounts.get(rec.accountId)?.defaultModel;
+    const runsSame = (a: Account) => runsOwn(a) && (Boolean(rec.model) || a.defaultModel === ownDefault);
+    if (!members.some((a) => runsSame(a) && modelLoginOk(a, rec.model ?? a.defaultModel))) {
       const same = members.filter((a) => loginOk(a) && this.sameClaudeModel(rec, a, now) !== undefined);
       if (same.length) return same;
     }

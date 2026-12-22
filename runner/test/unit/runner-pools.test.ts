@@ -2093,7 +2093,10 @@ test('a thread on Claude through a Google login keeps its model on a Claude logi
   const tr = start(r);
   assert.deepEqual([r.h.runner.get(tr.id).accountId, r.h.runner.get(tr.id).model], ['claude-3', 'opus']);
   assert.equal(r.agy.sessions.length, 0);
-  assert.ok(notes(r.h, tr.id).includes('Your Google login has no room for Claude right now, so this thread runs on claude-3.'));
+  assert.ok(notes(r.h, tr.id).includes("Your Google login can't run Claude right now, so this thread runs on claude-3."));
+  // The same when only the pool and the model are named (the phones).
+  const bare = r.h.runner.get(start(r, { provider: undefined }).id);
+  assert.deepEqual([bare.accountId, bare.model], ['claude-3', 'opus']);
   // A strict schedule waits for its own login, as before.
   assert.equal(start(r, { origin: 'schedule', modelFallback: false }).provider, 'antigravity');
   // A Gemini thread there stays put.
@@ -2110,6 +2113,15 @@ test('a thread on Claude through a Google login keeps its model on a Claude logi
   await runOut(spare);
   assert.equal(spare.h.runner.get(t3.id).provider, 'antigravity');
   assert.notEqual(spare.h.runner.get(t3.id).accountId, first);
+
+  // On its login's default (Opus), a spare Google login that defaults to
+  // Gemini can't run it.
+  const byDefault = setup([{ ...googleLogin('antigravity-main', 60), defaultModel: 'claude-opus-5-5' }, googleLogin('antigravity-2', 60), claudeLogin('claude-3', usage(74, 2))]);
+  const t5 = byDefault.h.runner.create({ text: 'Write the intro script', accountId: 'antigravity-main' }).thread;
+  byDefault.h.runner.threads.get(t5.id)!.rec.poolId = 'main';
+  assert.equal(byDefault.h.runner.get(t5.id).model, undefined);
+  await runOut(byDefault);
+  assert.deepEqual([byDefault.h.runner.get(t5.id).accountId, byDefault.h.runner.get(t5.id).model], ['claude-3', 'opus']);
 
   // A Claude login that no longer lists that version takes the family's own row.
   const newer = setup([googleLogin('antigravity-main', 60), claudeLogin('claude-3', usage(74, 2), [titled('opus', 'claude-opus-5-6', 'Opus 5.6')])]);
