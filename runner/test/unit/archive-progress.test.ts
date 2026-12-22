@@ -15,15 +15,18 @@ test('S8: tb archive limits prints the limit, what the index is short of and a f
   const h = makeHarness();
   const none = { n: 0, names: [] };
   const limits: ArchiveLimits = { text: 10 * 1024 ** 3, isDefault: false, textTotal: 1024 ** 3, indexTotal: 1024 ** 3, min: 1024 ** 2, max: 100 * 1024 ** 3 };
-  const index: IndexStatus = { leftOut: { held: { n: 1, names: ['Odd \u001b[31mone'] }, part: none, again: none, stuck: none, noNum: 0 }, sent: { since: Date.now(), puts: 0, bytes: 0 }, text: { state: 'error', error: 'fetch failed', sent: 0, bytes: 0, behind: 2 } };
+  const index: IndexStatus = { leftOut: { held: { n: 1, names: ['Odd \u001b[31mone'] }, part: none, again: none, refused: none, unread: none, stuck: none, noNum: 0 }, sent: { since: Date.now(), puts: 0, bytes: 0 }, text: { state: 'error', error: 'fetch failed', sent: 0, bytes: 0, behind: 2 } };
   const asked: unknown[] = [];
   const server = new RpcServer({ host: '127.0.0.1', port: 0, token: readToken(h.home), runner: h.runner, log: nullLogger, methods: { 'archive.limits': (p) => (asked.push(p), { limits, index }) } });
   t.after(() => server.close());
   const { port } = await server.listen();
-  const out = await new Promise<string>((resolve, reject) =>
-    execFile(process.execPath, ['src/cli.ts', 'archive', 'limits', '10G'], { cwd: path.join(import.meta.dirname, '..', '..'), env: { ...process.env, THREADBEAR_HOME: h.home, THREADBEAR_PORT: String(port), THREADBEAR_THREAD_KEY: '', THREADBEAR_THREAD_ID: '' } }, (e, stdout, stderr) => (e ? reject(new Error(`${e.message}\n${stdout}${stderr}`)) : resolve(stdout))),
+  const tb = (...args: string[]) => new Promise<string>((resolve, reject) =>
+    execFile(process.execPath, ['src/cli.ts', 'archive', 'limits', ...args], { cwd: path.join(import.meta.dirname, '..', '..'), env: { ...process.env, THREADBEAR_HOME: h.home, THREADBEAR_PORT: String(port), THREADBEAR_THREAD_KEY: '', THREADBEAR_THREAD_ID: '' } }, (e, stdout, stderr) => (e ? reject(new Error(`${e.message}\n${stdout}${stderr}`)) : resolve(stdout))),
   );
-  assert.deepEqual(asked, [{ text: 10 * 1024 ** 3 }]);
+  const out = await tb();
+  const set = await tb('10G');
+  assert.deepEqual(asked, [{}, { text: 10 * 1024 ** 3 }]);
+  assert.match(set, /drops never wait\n.*\n {2}search index in Convex: checked against the new limit within a minute\n$/, 'nothing worked out under the old one');
   assert.match(out, /^archive storage limit: 10 GiB\nin use: 2 GiB \(20%\): 1 GiB of text, 1 GiB of search index\n/);
   assert.match(out, /\n {2}search index in Convex: Convex hasn't been asked/);
   assert.match(out, /\n {4}text upload, which it's built from: failing, will try again \(fetch failed\); 2 threads with text not uploaded yet\n/);

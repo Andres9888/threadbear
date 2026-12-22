@@ -7,7 +7,7 @@
 // they may for every title but a private thread's, which is never in it.
 import { periodSpan, type Period } from './archive-periods.ts';
 import { inPeriod, putOrder, type Live } from './archive-put.ts';
-import { blocker, type Blocked, type PeriodState } from './archive-schedule.ts';
+import { blocker, nextAt, type Blocked, type PeriodState } from './archive-schedule.ts';
 import type { Free } from './archive-limits.ts';
 import type { UploadStatus } from './archive-upload.ts';
 
@@ -18,11 +18,12 @@ import type { UploadStatus } from './archive-upload.ts';
 export type Behind = Period & { put?: number | true; why?: Exclude<Blocked, 'again'> | 'failed' | 'now'; on?: Period; reason?: string };
 // `open`: when today's period starts (midnight UTC). `built`: when what
 // Convex holds of it was built, by its snapshot (true: at a time not kept; none: it holds none).
-export type Progress = { open: number; built?: number | true; behind: Behind[] };
+// `next`: when it's next due, if it has text that isn't in that.
+export type Progress = { open: number; built?: number | true; next?: number; behind: Behind[] };
 
 /** Threads not in the index, or not all of them: how many, and the first few. */
 type Out = { n: number; ids: string[] };
-export type LeftOut = { held: string[]; part: Out; again: Out; noNum: number };
+export type LeftOut = { held: string[]; part: Out; again: Out; refused: Out; unread: Out; noNum: number };
 type Named = { n: number; names: string[] };
 
 export type IndexStatus = {
@@ -32,11 +33,12 @@ export type IndexStatus = {
   // start's wait for secret values, or one after a failure.
   wait?: { reading: number } | 'start' | 'failed';
   // The names of the first few of each, those that may be shown.
+  // `refused`: Convex won't take its text yet. `unread`: its file couldn't be read.
   // `stuck`: couldn't be opened as the last runner handed over, so nothing new of them is read.
-  leftOut: { held: Named; part: Named; again: Named; stuck: Named; noNum: number };
+  leftOut: { held: Named; part: Named; again: Named; refused: Named; unread: Named; stuck: Named; noNum: number };
   // What went up (tries that failed too) since then: midnight UTC, or the runner's start.
   sent: { since: number; puts: number; bytes: number };
-  // Why the last try at all of it failed, until Convex answers again.
+  // Why the last try at all of it failed, until a put goes or the wait after it is over.
   failing?: string;
   // The text's own upload: what isn't up can't be in the index.
   text?: UploadStatus;
@@ -44,12 +46,13 @@ export type IndexStatus = {
 // This runner puts none: another key than the main Mac's, or a backend that can't take it.
 export type NoIndex = { none: 'notOwner' | 'tooOld' };
 
-/** Which periods are behind, and why, given what Convex holds and has room for; `builtAt`: when the segment of today's starting there was built; `going`: which is being built and put now. */
-export function progressOf(states: readonly PeriodState[], look: { live: Live; free: Free }, now: number, builtAt?: { t0: number; at: number }, going?: number): Progress {
+/** Which periods are behind, and why, given what Convex holds and has room for; `builtAt`: when that build of today's was; `going`: which is being built and put now. */
+export function progressOf(states: readonly PeriodState[], look: { live: Live; free: Free }, now: number, builtAt?: { buildSeq: number; at: number }, going?: number): Progress {
   // A try counts as failed from its start (buildNote): one still going is as it was before.
   const periods = states.map((p) => (p.t0 === going && p.last?.was ? { ...p, last: p.last.was } : p));
   const there = (p: Period) => look.live.segments.some((s) => inPeriod(s.t0, p));
   const behind: Behind[] = [];
+  let next: number | undefined;
   for (const p of [...periods].reverse()) {
     if (p.covered && !p.dirt) continue;
     const drop = p.dirt?.drop?.seq ?? -1;
@@ -66,11 +69,15 @@ export function progressOf(states: readonly PeriodState[], look: { live: Live; f
     const order = putOrder([p], look.live.segments, periods);
     const by = stays([p]) ?? failed([p]) ?? stays(order) ?? failed(order);
     // Today is always a little behind: listed only for a reason.
-    if (p.t1 === null && !by) continue;
+    if (p.t1 === null && !by) {
+      if (p.t0 !== going) next = nextAt(p, now);
+      continue;
+    }
     behind.push({ t0: p.t0, t1: p.t1, ...(there(p) ? { put: p.last?.put ?? true } : {}), ...(by ? { why: by.why } : {}), ...(by && by.p.t0 !== p.t0 ? { on: { t0: by.p.t0, t1: by.p.t1 } } : {}) });
   }
   const today = periods.at(-1)!;
-  return { open: today.t0, ...(there(today) ? { built: builtAt?.t0 === today.t0 ? builtAt.at : true } : {}), behind };
+  const has = look.live.segments.filter((s) => inPeriod(s.t0, today));
+  return { open: today.t0, ...(has.length ? { built: builtAt && has.at(-1)!.buildSeq === builtAt.buildSeq ? builtAt.at : true } : {}), ...(next !== undefined ? { next } : {}), behind };
 }
 
 // Periods listed of each kind, and names of threads.
@@ -111,6 +118,12 @@ function textLine(s: UploadStatus, now: number): string | undefined {
   return some.length ? `    text upload, which it's built from: ${some.join('; ')}` : undefined;
 }
 
+/** What `tb archive limits <size>` says instead of lines worked out under the old limit. */
+export function formatRecheck(s: IndexStatus | NoIndex): string {
+  if ('none' in s) return formatIndex(s);
+  return `  search index in Convex: checked against the new limit ${s.wait || s.failing ? 'once its wait is over (tb status says what for)' : 'within a minute'}`;
+}
+
 /** The lines of `tb status` and `tb archive limits`, in this computer's time. */
 export function formatIndex(s: IndexStatus | NoIndex, now = Date.now()): string {
   const head = '  search index in Convex:';
@@ -127,9 +140,12 @@ export function formatIndex(s: IndexStatus | NoIndex, now = Date.now()): string 
         ? 'nothing of today uploaded yet'
         : `nothing since ${clock(p.open, now)} uploaded yet`
       : `${isToday ? "today's text" : `text since ${clock(p.open, now)}`} ${p.built === true ? 'uploaded, at a time not kept' : `last uploaded ${clock(p.built, now)} (${ago(now - p.built)})`}`;
-  const lines = [`${head} ${state}; ${mib(s.sent.bytes)} sent since ${clock(s.sent.since, now)}, ${count(s.sent.puts, 'upload')} done`];
+  // Not while something holds it all up, said below, or it's going now.
+  const next = p?.next === undefined || s.wait || s.failing || p.behind.some((b) => b.t1 === null) ? '' : `, ${p.built === undefined ? '' : 'newer text '}goes up next at about ${clock(Math.max(p.next, now), now)}`;
+  const lines = [`${head} ${state}${next}; ${mib(s.sent.bytes)} sent since ${clock(s.sent.since, now)}, ${count(s.sent.puts, 'upload')} done`];
   if (p && reading) lines.push(`    ${reading}`);
-  if (s.failing) lines.push(`    the last try failed, will try again: ${s.failing}`);
+  if (p && s.wait === 'start') lines.push('    nothing goes up in the first few minutes after the runner starts');
+  if (s.failing || (p && s.wait === 'failed')) lines.push(`    the last try failed, will try again${s.failing ? `: ${s.failing}` : ''}`);
   const text = s.text && textLine(s.text, now);
   if (text) lines.push(text);
   const say = (what: string, why: Behind['why']) => {
@@ -145,7 +161,7 @@ export function formatIndex(s: IndexStatus | NoIndex, now = Date.now()): string 
   };
   say('uploading now', 'now');
   say('no room (tb archive limits raises the limit)', 'room');
-  say("too much text in one day, so that day can't be searched from other computers", 'tooBig');
+  say("too much text in one day, so what's new that day can't be searched from other computers", 'tooBig');
   say('failed, will try again', 'failed');
   say('waiting for its turn', undefined);
   const out = (what: string, o: Named) => {
@@ -156,6 +172,8 @@ export function formatIndex(s: IndexStatus | NoIndex, now = Date.now()): string 
   out('left out until their folder can be read', s.leftOut.held);
   out('still being read', s.leftOut.part);
   out('left out until their text is uploaded again', s.leftOut.again);
+  out("Convex won't take their text yet, asked again later", s.leftOut.refused);
+  out("their file couldn't be read, tried again later", s.leftOut.unread);
   out("couldn't be opened after an update (restarting the runner tries again)", s.leftOut.stuck);
   out('not in the search index yet, goes in by itself', { n: s.leftOut.noNum, names: [] });
   return lines.join('\n');

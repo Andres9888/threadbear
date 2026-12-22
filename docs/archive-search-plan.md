@@ -2432,8 +2432,10 @@ stops offering Agent Archive's thread search.
        be waiting anywhere before the index (the two reviews of 23 Dec found
        three ways that was untrue). When what Convex holds of today was
        built, by its snapshot's time (`openBuilt`, a row of `meta`), not
-       the put's; nothing uploaded when Convex holds none of it, an empty
-       build included. Beside it, in both commands, a text upload that's
+       the put's, and only of the very build that's live (`buildSeq`);
+       nothing uploaded when Convex holds none of it, an empty build
+       included. With newer text, when it goes next, as the schedule has it
+       (`nextAt`). Beside it, in both commands, a text upload that's
        paused, failing or behind.
      - Each older period behind, once, under the first reason that holds
        it: going up now, no room, a day too big, a failure (with why), a
@@ -2444,8 +2446,12 @@ stops offering Agent Archive's thread search.
      - Before anything is known, why: threads still being read in, a
        start's wait, the last try failed, or not asked yet. With another
        key, or a backend too old, that there is none.
+     - A failure of none's own is said until a put goes or the wait after
+       it is over, not once Convex answers a look.
      - Threads left out: held now (`ArchiveSearch.held`) or by a segment's
-       snapshot, not read to the end, being sent again, and those a
+       snapshot, not read to the end, being sent again (from the start or
+       from a `redo`), refused by Convex with text unsent (not a new
+       thread's first wait), with a file that can't be read, and those a
        handover couldn't bring over (till a restart): how many, and the
        first three by title. A title is looked up as it's shown, masked as
        search masks it, by search's own check, so a private thread is only
@@ -2455,7 +2461,17 @@ stops offering Agent Archive's thread search.
        later: kept in memory, a failed put's parts counted as well.
      - Times are local. "Today" is a UTC day, so where that isn't today's
        the time it began is named instead.
-     - Setting a limit asks Convex again at once.
+     - Setting a limit asks Convex nothing itself: the schedule's next look,
+       within a minute, goes by the new one, and a look on its way as it was
+       set is thrown away. The command says that, not lines worked out
+       under the old one.
+     - Left as they are:
+       - With more than 512 live segments, today's isn't in Convex's list,
+         so it's said as not uploaded until the oldest are gone.
+       - The text upload looks at a raised limit again only after its own
+         pause, up to 15 minutes, and says it's paused meanwhile.
+       - Text behind a tool call that hasn't ended isn't counted as waiting
+         (piece C's list has it).
      - `textLimits` says the index's bytes beside the text's
        (`indexTotal`, optional, so no new API version).
      - The same period failing for a new reason is logged (its numbers and
@@ -2524,6 +2540,7 @@ stops offering Agent Archive's thread search.
      - an event or piece too big to index;
      - text from before a move, in no segment;
      - events on disk the index hasn't read yet;
+     - text behind a tool call that hasn't ended (`settled` stops there);
      - a moved thread with a `redo` before its own first seq and nothing of
        its own sent: nothing goes up again;
      - asked on a runner that has handed over its index.

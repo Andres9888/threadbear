@@ -18,7 +18,7 @@ import { ArchiveIndex } from '../../src/archive-index.ts';
 import { Peers, writeDrainInfo, type PeerClient } from '../../src/handover.ts';
 import { ArchiveSearch, formatArchiveSearch, keptThreadIds, type IndexedThread, type IndexState } from '../../src/archive-search.ts';
 import { layout, periodSpan, plan, type Period } from '../../src/archive-periods.ts';
-import { formatIndex, progressOf, type Behind, type IndexStatus } from '../../src/archive-progress.ts';
+import { formatIndex, formatRecheck, progressOf, type Behind, type IndexStatus } from '../../src/archive-progress.ts';
 import { nextDue, roomLeft, SHARED, waits, type Last, type PeriodState } from '../../src/archive-schedule.ts';
 import type { Live } from '../../src/archive-put.ts';
 import { BACKFILL_SHARE, indexFree as freeOf, OLDER_SHARE, type Free } from '../../src/archive-limits.ts';
@@ -2286,14 +2286,20 @@ const past = (p: Period, x: object = {}) => ({ t0: p.t0, t1: p.t1, ...x });
 
 test('S8: which periods are behind, and why: no room and a day too big before a wait or a failure, a newer one first, or only its turn; and when what Convex has of today was built', () => {
   const q = quiet();
-  const got = () => progressOf(q.periods, q, NOW, { t0: at(q, TODAY).t0, at: NOW - 9 * MIN });
+  const got = () => progressOf(q.periods, q, NOW, { buildSeq: 7, at: NOW - 9 * MIN });
   const behind = () => got().behind;
+  q.live.segments.at(-1)!.buildSeq = 7;
   const [today, nov, oct, block] = [TODAY, NOV, OCT, BLOCK].map((x) => at(q, x)) as [PeriodState, PeriodState, PeriodState, PeriodState];
   assert.deepEqual(got(), { open: today.t0, built: NOW - 9 * MIN, behind: [] });
   assert.equal(progressOf(q.periods, q, NOW).built, true, 'put before its time was kept');
-  assert.equal(progressOf(q.periods, q, NOW, { t0: today.t0 - DAY, at: NOW }).built, true, "yesterday's time isn't today's");
+  assert.equal(progressOf(q.periods, q, NOW, { buildSeq: 6, at: NOW }).built, true, "another build's time isn't its");
   Object.assign(today, { dirt: { since: NOW - 5 * MIN, at: NOW }, last: put(NOW - 6 * MIN) });
   assert.deepEqual(behind(), [], 'not for its usual wait');
+  // Newer text: due 15 minutes after its last put, by its size when bigger.
+  assert.equal(got().next, NOW + 9 * MIN);
+  today.last!.needs = 20 * MIB;
+  assert.equal(got().next, NOW + 54 * MIN);
+  assert.equal(progressOf(q.periods, q, NOW, undefined, today.t0).next, undefined, 'going now');
   // Convex holds none of today: nothing uploaded, whatever a build of it came to (0: empty).
   const live = q.live.segments;
   q.live.segments = live.filter((x) => x.t1 !== null);
@@ -2359,7 +2365,7 @@ function inZone(zone: string, f: () => void): void {
 test('S8: the lines of tb status: short, in local time, the first few of each kind, and none for what there is none of', () => {
   const none = { n: 0, names: [] };
   const open = Date.UTC(2026, 11, 22);
-  const s: IndexStatus = { leftOut: { held: none, part: none, again: none, noNum: 0, stuck: none }, sent: { since: NOW - 3 * HOUR, puts: 1, bytes: 1.5 * MIB } };
+  const s: IndexStatus = { leftOut: { held: none, part: none, again: none, noNum: 0, refused: none, unread: none, stuck: none }, sent: { since: NOW - 3 * HOUR, puts: 1, bytes: 1.5 * MIB } };
   const is = (want: string | string[], zone = 'UTC') => inZone(zone, () => assert.deepEqual(formatIndex(s, NOW).split('\n'), [want].flat()));
   const head = (x: string) => `  search index in Convex: ${x}; 1.5 MiB sent since 09:00, 1 upload done`;
   is(head("Convex hasn't been asked what it holds yet"));
@@ -2374,10 +2380,26 @@ test('S8: the lines of tb status: short, in local time, the first few of each ki
   s.wait = undefined;
   is(head("today's text last uploaded 11:56 (4 min ago)"));
   // Its day started at 08:00 and 16:00 there: the time, not "today".
+  s.progress.next = NOW + 9 * MIN;
+  is(head("today's text last uploaded 11:56 (4 min ago), newer text goes up next at about 12:09"));
+  s.failing = 'x';
+  is([head("today's text last uploaded 11:56 (4 min ago)"), '    the last try failed, will try again: x']);
+  s.failing = undefined;
+  // A wait is said whatever's known.
+  s.wait = 'failed';
+  is([head("today's text last uploaded 11:56 (4 min ago)"), '    the last try failed, will try again']);
+  assert.match(formatRecheck(s), /: checked against the new limit once its wait is over/);
+  s.wait = 'start';
+  is([head("today's text last uploaded 11:56 (4 min ago)"), '    nothing goes up in the first few minutes after the runner starts']);
+  s.wait = undefined;
+  assert.equal(formatRecheck(s), '  search index in Convex: checked against the new limit within a minute');
+  s.progress.next = undefined;
   is('  search index in Convex: text since 08:00 last uploaded 19:56 (4 min ago); 1.5 MiB sent since 17:00, 1 upload done', 'Asia/Shanghai');
   is('  search index in Convex: text since 2026-12-21 16:00 last uploaded 03:56 (4 min ago); 1.5 MiB sent since 01:00, 1 upload done', 'America/Los_Angeles');
   s.progress = { open, built: true, behind: [] };
   is(head("today's text uploaded, at a time not kept"));
+  s.progress = { open, next: NOW - 1, behind: [] };
+  is(head('nothing of today uploaded yet, goes up next at about 12:00'));
   s.progress = { open, behind: [] };
   is(head('nothing of today uploaded yet'));
   is('  search index in Convex: nothing since 08:00 uploaded yet; 1.5 MiB sent since 17:00, 1 upload done', 'Asia/Shanghai');
@@ -2392,18 +2414,20 @@ test('S8: the lines of tb status: short, in local time, the first few of each ki
     day(8, { put: true }),
     day(9, { why: 'room', on: today }),
   ];
-  s.leftOut = { held: { n: 5, names: ['One', 'Two', 'Three'] }, part: { n: 1, names: ['Six'] }, again: { n: 1, names: ['Four'] }, noNum: 2, stuck: { n: 1, names: ['Five'] } };
+  s.leftOut = { held: { n: 5, names: ['One', 'Two', 'Three'] }, part: { n: 1, names: ['Six'] }, again: { n: 1, names: ['Four'] }, noNum: 2, refused: { n: 1, names: ['Seven'] }, unread: { n: 1, names: ['Eight'] }, stuck: { n: 1, names: ['Five'] } };
   is([
     head('nothing of today uploaded yet'),
     '    the last try failed, will try again: fetch failed',
     '    uploading now: today',
     '    no room (tb archive limits raises the limit): 2026-11-01..2026-11-02 (not uploaded yet); 2026-11-02..2026-11-03 (not uploaded yet); 2026-11-03..2026-11-04 (not uploaded yet); 2026-11-04..2026-11-05 (not uploaded yet); and 2 more',
-    "    too much text in one day, so that day can't be searched from other computers: 2026-11-06..2026-11-07 (uploaded 3 days ago)",
+    "    too much text in one day, so what's new that day can't be searched from other computers: 2026-11-06..2026-11-07 (uploaded 3 days ago)",
     '    failed, will try again: 2026-11-07..2026-11-08 (uploaded 1 h ago, busy)',
     '    waiting for its turn: 2026-11-08..2026-11-09 (uploaded before)',
     '    left out until their folder can be read: 5 threads: "One", "Two", "Three", and 2 more',
     '    still being read: 1 thread: "Six"',
     '    left out until their text is uploaded again: 1 thread: "Four"',
+    "    Convex won't take their text yet, asked again later: 1 thread: \"Seven\"",
+    "    their file couldn't be read, tried again later: 1 thread: \"Eight\"",
     '    couldn\'t be opened after an update (restarting the runner tries again): 1 thread: "Five"',
     '    not in the search index yet, goes in by itself: 2 threads',
   ]);
@@ -2417,7 +2441,7 @@ test("S8: a text upload that's paused, failing or behind is said beside the inde
   const none = { n: 0, names: [] };
   const line = (x: Partial<UploadStatus>) => {
     let out = '';
-    inZone('UTC', () => (out = formatIndex({ leftOut: { held: none, part: none, again: none, noNum: 0, stuck: none }, sent: { since: NOW, puts: 0, bytes: 0 }, text: { state: 'up', sent: 9, bytes: 9, behind: 0, ...x } }, NOW)));
+    inZone('UTC', () => (out = formatIndex({ leftOut: { held: none, part: none, again: none, noNum: 0, refused: none, unread: none, stuck: none }, sent: { since: NOW, puts: 0, bytes: 0 }, text: { state: 'up', sent: 9, bytes: 9, behind: 0, ...x } }, NOW)));
     return out.split('\n').slice(1).map((l) => l.replace("    text upload, which it's built from: ", '')).join('|');
   };
   const retryAt = new Date(NOW + 30 * MIN).toISOString();
@@ -2465,14 +2489,16 @@ test('S8: tb status end to end: when today last went up, what waits for room, an
     c.advance(5 * HOUR);
     await c.uploaded(A);
     assert.equal((await status(c)).progress!.built, built);
+    assert.ok(Math.abs((await status(c)).progress!.next! - c.now()) < MIN, 'due');
+    await c.restart();
     // Refused once uploaded: sent all the same, and what Convex has is as old as before.
     c.cs.hooks.put = (a, n) => (void count(a, n), { answer: { refused: 'front', message: 'no hunter2' } });
     await c.pass();
+    assert.equal(said(c).sent.puts, 0, 'counted from the start');
     const after = await status(c);
     assert.equal(after.progress!.built, built);
     assert.deepEqual(after.progress!.behind.filter((b) => b.t1 === null).map((b) => [b.why, b.reason?.includes('no [masked]')]), [['failed', true]]);
-    assert.equal(after.sent.puts, 1);
-    assert.ok(after.sent.bytes >= 2 * bytes, `${after.sent.bytes}`);
+    assert.ok(after.sent.bytes >= bytes, `${after.sent.bytes}`);
     assert.match(formatArchiveSearch(c.s.status()!), /\n {2}search index in Convex: .* last uploaded .*\n(.*\n)*.*2026-10-01\.\.2026-11-01 \(not uploaded yet\)/);
     c.advance(13 * HOUR);
     const next = await status(c);
@@ -2492,6 +2518,9 @@ test('S8: a day whose build had no text to put is said as nothing uploaded', () 
     await c.pass();
     const p = (await status(c)).progress!;
     assert.deepEqual([p.built, p.behind], [undefined, []]);
+    const db = new DatabaseSync(path.join(c.home, 'archive-search', 'index.db'));
+    assert.equal(db.prepare("SELECT value FROM meta WHERE key = 'openBuilt'").get(), undefined, 'no time kept for a put that may come after');
+    db.close();
   }));
 
 test("S8: what tb archive build put is known to tb status; how much room there is isn't, till the schedule asks", () =>
@@ -2541,7 +2570,7 @@ test("S8: a period being built and put is said as uploading now, not as failed; 
     assert.deepEqual((await status(c)).progress!.behind, []);
   }));
 
-test('S8: "the last try failed" goes once Convex answers again, with nothing to put', () =>
+test('S8: "the last try failed" goes once the wait after it is over, with nothing to put, and not for a new limit', () =>
   using({}, async (c) => {
     await c.say(A, 'today');
     await c.pass();
@@ -2551,8 +2580,23 @@ test('S8: "the last try failed" goes once Convex answers again, with nothing to 
     await c.pass();
     assert.equal((await status(c)).failing, 'fetch failed for [masked]');
     c.cs.api.liveSegments = live;
+    // Convex answers, but nothing goes until the wait is over: still said.
+    c.s.limitSet();
+    await c.pass();
+    const waiting = await status(c);
+    assert.deepEqual([waiting.failing, waiting.wait], ['fetch failed for [masked]', 'failed']);
     await c.pass(2 * HOUR);
+    assert.deepEqual([(await status(c)).failing, said(c).wait], [undefined, undefined]);
+    // Or once a put goes, asked for by hand.
+    c.cs.api.liveSegments = () => Promise.reject(new Error('fetch failed'));
+    c.advance(2 * HOUR);
+    await c.pass();
+    c.cs.api.liveSegments = live;
+    await c.say(A, 'more');
+    assert.equal((await status(c)).failing, 'fetch failed');
+    await c.s.build({ upload: true });
     assert.equal(said(c).failing, undefined);
+    c.advance(2 * HOUR);
     // Failing since the start: nothing is known, and that's what's said.
     c.cs.api.liveSegments = () => Promise.reject(new Error('fetch failed'));
     await c.restart();
@@ -2564,7 +2608,7 @@ test('S8: "the last try failed" goes once Convex answers again, with nothing to 
     c.cs.api.liveSegments = live;
   }));
 
-test('S8: a new limit is what tb status goes by at once, and Convex is asked again', () =>
+test('S8: a new limit is gone by at the next look, a minute later, and a look on its way as it was set is not kept', () =>
   using({}, async (c) => {
     c.threads[A]!.add(Date.UTC(2026, 9, 5), user('october'));
     await c.say(A, 'today');
@@ -2572,9 +2616,11 @@ test('S8: a new limit is what tb status goes by at once, and Convex is asked aga
     await c.pass(20 * MIN);
     assert.deepEqual((await status(c)).progress!.behind.map((b) => b.why), ['room']);
     await indexFree(c, 100 * MIB);
-    await c.s.limitSet();
-    assert.deepEqual(said(c).progress!.behind.map((b) => b.why), [undefined]);
-    assert.deepEqual((await c.pass(20 * MIN)).map((p) => p.span), [OCT], 'not an hour later');
+    const asked = () => c.cs.calls.filter((x) => x === 'liveSegments').length;
+    const from = asked();
+    c.s.limitSet();
+    assert.equal(asked(), from, 'nothing asked by the command');
+    assert.deepEqual((await c.pass()).map((p) => p.span), [OCT], 'not an hour later');
   }));
 
 test("S8: why there is no index at all: a key other than the main Mac's, or a backend too old", () =>
@@ -2616,6 +2662,91 @@ test("S8: threads held as their folder can't be read are named at once, one neve
     await until(async () => (await status(c)).leftOut.held.n === 0, 'read again');
   }));
 
+test("S8: what's kept of a period without room isn't given as why it failed later, and goes once it's put", () =>
+  using({}, async (c) => {
+    c.threads[A]!.add(Date.UTC(2026, 9, 5), user('october'));
+    await c.say(A, 'today');
+    await indexFree(c, 0);
+    await c.pass(20 * MIN);
+    // Room for some, so it's built before it's known not to fit.
+    await indexFree(c, 10);
+    c.s.limitSet();
+    await c.pass();
+    const kept = () => (c.s as unknown as { unputSaid: Map<string, { why?: string }> }).unputSaid;
+    assert.ok(kept().has(OCT));
+    assert.equal(kept().get(OCT)!.why, undefined);
+    await indexFree(c, 100 * MIB);
+    c.s.limitSet();
+    await c.s.build({ upload: true, at: Date.UTC(2026, 9, 5) });
+    assert.equal(kept().has(OCT), false);
+  }));
+
+test('S8: a look on its way as a limit is set is thrown away', () =>
+  using({}, async (c) => {
+    c.threads[A]!.add(Date.UTC(2026, 9, 5), user('october'));
+    await c.say(A, 'today');
+    await indexFree(c, 0);
+    await c.pass(20 * MIN);
+    c.advance(2 * HOUR);
+    const live = c.cs.api.liveSegments;
+    c.cs.api.liveSegments = async () => {
+      c.cs.api.liveSegments = live;
+      const got = await live();
+      await new Promise((r) => setImmediate(r));
+      await indexFree(c, 100 * MIB);
+      c.s.limitSet();
+      return got;
+    };
+    assert.deepEqual(await c.pass(), []);
+    assert.deepEqual((await c.pass()).map((p) => p.span), [OCT]);
+  }));
+
+test("S8: threads Convex won't take, being sent again, or whose file can't be read are said, with names", () =>
+  using({}, async (c) => {
+    c.recs.set(B, { ...meta(B), title: 'Refused one' });
+    await c.say(A, 'today');
+    await c.pass();
+    c.be.notMine.add(B);
+    c.threads[B]!.add(c.now(), user('mine'), turnEnd);
+    const refusal = () => (db.prepare('SELECT tries FROM refusals WHERE id = ?').get(B) as { tries: number } | undefined)?.tries;
+    const db = new DatabaseSync(path.join(c.home, 'archive-search', 'index.db'));
+    const ask = (tries: number) => until(async () => (await c.s.range(B, { fromSeq: 1 }), await c.s.uploadNow(), refusal() === tries), `refused ${tries}`);
+    await ask(1);
+    assert.equal((await status(c)).leftOut.refused.n, 0, "a new thread's first wait isn't said");
+    c.advance(10 * MIN);
+    await ask(2);
+    assert.deepEqual((await status(c)).leftOut.refused, { n: 1, names: ['Refused one'] });
+    assert.match(formatArchiveSearch(c.s.status()!), /won't take their text yet, asked again later: 1 thread: "Refused one"/);
+    // A drop of A's text to come, then refused: said once, under one or the other.
+    db.prepare('UPDATE threads SET redo = 1 WHERE id = ?').run(A);
+    const two = async () => ((x) => [x.again.n, x.refused.n])((await status(c)).leftOut);
+    assert.deepEqual(await two(), [1, 1]);
+    db.prepare('INSERT INTO refusals(id, seq, tries, at, until, fordrop) VALUES (?, 1, 1, 0, 0, 1)').run(A);
+    assert.deepEqual(await two(), [0, 2]);
+    db.prepare('UPDATE threads SET redo = 99 WHERE id = ?').run(A);
+    db.exec('DELETE FROM refusals');
+    assert.deepEqual(await two(), [0, 0], 'nothing sent from there on');
+    db.prepare('UPDATE threads SET redo = NULL WHERE id = ?').run(A);
+    db.close();
+    // Its file can't be read.
+    const file = path.join(c.home, 'threads', B, 'events.ndjson');
+    fs.renameSync(file, `${file}.was`);
+    fs.mkdirSync(file);
+    c.s.notify({ method: 'thread.event', params: { threadId: B, event: { seq: 9, type: 'turn.completed' } } });
+    await until(async () => (await status(c)).leftOut.unread.n === 1, 'unread');
+    assert.deepEqual(said(c).leftOut.unread.names, ['Refused one']);
+  }));
+
+test('S8: an older period that waits for the one going up is only waiting its turn', () => {
+  const q = quiet();
+  const [today, block] = [at(q, TODAY), at(q, BLOCK)];
+  q.live.segments = [...q.live.segments.filter((x) => x.t1 !== null), { id: 'old', t0: Date.UTC(2026, 11, 16), t1: null, bytes: MIB }].sort((x, y) => x.t0 - y.t0);
+  Object.assign(block, { covered: false, last: undefined });
+  Object.assign(today, { covered: false, last: { at: NOW - MIN, fails: 1, dseq: 0, was: { at: 0, fails: 0, dseq: -1 } } });
+  assert.equal(progressOf(q.periods, q, NOW, undefined, today.t0).behind[0]!.why, undefined);
+  assert.deepEqual(progressOf(q.periods, q, NOW).behind.map((b) => b.why), ['failed', 'failed']);
+});
+
 test("S8: threads left out are named, never one that's private: its number only", () =>
   using({}, async (c) => {
     c.recs.set(A, { ...meta(A), title: 'Open  one\nhere hunter2' });
@@ -2637,6 +2768,11 @@ test("S8: threads left out are named, never one that's private: its number only"
     c.secret.delete(B);
     await c.pass();
     assert.equal((await status(c)).leftOut.noNum, 0, 'numbered by the build');
+    // Stuck and held for having no record: said once.
+    (c.s as unknown as { held: Set<string> }).held.add(A);
+    assert.equal(said(c).leftOut.held.n, 0);
+    (c.s as unknown as { held: Set<string> }).held.clear();
+    c.stuck.clear();
     db.prepare('UPDATE threads SET again = 1 WHERE id = ?').run(A);
     db.prepare('INSERT INTO left_out(id, t0, t1, why) VALUES (?, 0, 1, 3)').run(A);
     const out = (await status(c)).leftOut;

@@ -514,7 +514,7 @@ function answer(req: ArchiveRequest): unknown {
       const now = Date.now();
       const { periods, all } = index.periodStates(req.look?.live.segments ?? []);
       const wait = !listed || backfill.length ? { reading: backfill.length } : !known || index.holdLeft() !== undefined ? 'start' : waits(all, now, -1, SHARED) ? 'failed' : undefined;
-      return { ...(req.look ? { progress: progressOf(periods, req.look, now, index.openBuilt(), req.going) } : {}), ...(wait ? { wait } : {}), leftOut: index.leftOut() } satisfies IndexState;
+      return { ...(req.look ? { progress: progressOf(periods, req.look, now, index.openBuilt(), req.going) } : {}), ...(wait ? { wait } : {}), leftOut: index.leftOut([...failed.keys()]) } satisfies IndexState;
     }
     case 'buildNote': {
       // The schedule's tries. `begun`, before a build: a failure unless it's
@@ -631,7 +631,7 @@ function answer(req: ArchiveRequest): unknown {
       const f = finished;
       if (f?.buildSeq !== req.buildSeq) throw new Error('no finished build to record put');
       finished = undefined;
-      return { clean: index.buildDone(f.periods, f.dseq, f.at) };
+      return { clean: index.buildDone(f.periods, f.dseq, f) };
     }
     case 'confirm':
       index.confirm(req.marks, { ...(req.stretch ? { stretch: req.stretch } : {}), ...(req.complete ? { complete: true } : {}) });

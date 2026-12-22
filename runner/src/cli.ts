@@ -31,7 +31,7 @@ import { WORKER_ENV, detachable, landInBackground, landWorker } from './land-det
 import { activityCommand } from './activity.ts';
 import { runnerKeysCommand } from './runner-keys.ts';
 import { pickRunner } from './moves.ts';
-import { formatIndex, type IndexStatus, type NoIndex } from './archive-progress.ts';
+import { formatIndex, formatRecheck, type IndexStatus, type NoIndex } from './archive-progress.ts';
 import { forTerminal } from './terminal-text.ts';
 import { formatArchiveLimits, parseSize, type ArchiveLimits } from './archive-limits.ts';
 import { buildExit, formatBuild, type BuildResult } from './archive-build.ts';
@@ -912,7 +912,7 @@ async function run(client: RunnerClient, cmd: string, args: string[], f: Flags):
         if (text === undefined && v !== undefined) throw new Error('usage: tb archive limits [<size>|default], a size such as 450M or 10G');
         const r = await client.call<{ limits: ArchiveLimits; index?: IndexStatus | NoIndex }>('archive.limits', text === undefined ? {} : { text });
         console.log(formatArchiveLimits(r.limits));
-        if (r.index) console.log(forTerminal(formatIndex(r.index)));
+        if (r.index) console.log(forTerminal(text === undefined ? formatIndex(r.index) : formatRecheck(r.index)));
         return 0;
       }
       if (cmd === 'archive' && args[0] === 'build') {

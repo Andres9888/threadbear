@@ -108,6 +108,12 @@ function pressing(s: PeriodState, now: number): { at: [number, number]; early?: 
   return d && quiet(GREW_QUIET_MS, GREW_MOST_MS) ? { at: [3, -s.t0] } : undefined;
 }
 
+/** When today's next goes, asked of the schedule minute by minute from `now`; undefined: not within its longest wait. */
+export function nextAt(s: PeriodState, now: number): number | undefined {
+  for (let t = now; t <= now + TODAY_MOST_MS; t += MIN) if (pressing(s, t) && !waits(s.last, t, s.dirt?.drop?.seq)) return t;
+  return undefined;
+}
+
 // Why one can't go now: too big for one segment, no room, or tried too lately.
 export type Blocked = 'tooBig' | 'room' | 'again';
 type Room = { live: Live; free: Free };

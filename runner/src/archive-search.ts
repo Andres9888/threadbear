@@ -431,17 +431,19 @@ export class ArchiveSearch implements ArchiveToolControl {
   private scheduled?: Promise<boolean>;
   // What Convex last said it holds and has room for; undefined: to be asked (after any put).
   private look?: Look & { at: number };
-  // What the schedule last said of each period not put (say).
-  private unputSaid = new Map<string, { said: string; why: string }>();
+  // What the schedule last said of each period not put (say), and why if it failed.
+  private unputSaid = new Map<string, { said: string; why?: string }>();
   // For tb status: what Convex held and had room for when last heard (the
   // schedule's `look` goes with each put), what the worker made of it, and
   // what was sent since midnight UTC or the start.
   private lastLook?: Look;
   private indexState?: IndexState;
   private sent = { since: 0, puts: 0, bytes: 0 };
-  // The period being built and put now, and why the last try at all of it failed, until Convex answers again.
+  // The period being built and put now, and why the last try at all of it failed, until a put goes or the wait after it is over.
   private going?: Period;
-  private failing?: string;
+  private failing?: { why: string };
+  // Limits set (limitSet).
+  private limits = 0;
   private index: Side;
   private query: Side;
   private writing = true;
@@ -734,6 +736,7 @@ export class ArchiveSearch implements ArchiveToolControl {
           if (!out.none) this.noteSent(1, 0);
           await this.buildDone(result.buildSeq);
           this.failing = undefined;
+          for (const what of [EVERY, periodSpan(p)]) this.unputSaid.delete(what);
           periods.push({ ...built, put: { ...(out.id ? { id: out.id } : {}), ...(out.none ? { none: true } : {}), replaced: out.replaced.length, tries: out.tries } });
           buildSeq = result.buildSeq;
           heapPeak = Math.max(heapPeak, result.heapPeak ?? 0);
@@ -755,12 +758,14 @@ export class ArchiveSearch implements ArchiveToolControl {
         total: { built: periods.length - empty, empty, retried, aborted: gaveUp.length, ms: Date.now() - began, heapPeak },
       };
     } finally {
-      if (to) fs.rmSync(dir!, { recursive: true, force: true });
       if (to) this.going = undefined;
       // A build asked for doesn't ask how much room there is: as last heard, or nothing's said till the next look.
       const room = free ?? this.lastLook?.free;
       if (state) this.lastLook = room && { live: state.live, free: room };
-      if (to) void this.lookAtIndex();
+      if (to) {
+        void this.lookAtIndex();
+        fs.rmSync(dir!, { recursive: true, force: true });
+      }
     }
   }
 
@@ -778,7 +783,12 @@ export class ArchiveSearch implements ArchiveToolControl {
   // What tb status says of the index in Convex, asked each minute and after each put, so it never waits for the worker.
   private async lookAtIndex(): Promise<void> {
     if (!this.segmentsNow()) return;
-    this.indexState = await this.index.call<IndexState>({ kind: 'indexState', ...(this.lastLook ? { look: this.lastLook } : {}), ...(this.going ? { going: this.going.t0 } : {}) }, 60_000).catch(() => this.indexState);
+    const { failing } = this;
+    const s = await this.index.call<IndexState>({ kind: 'indexState', ...(this.lastLook ? { look: this.lastLook } : {}), ...(this.going ? { going: this.going.t0 } : {}) }, 60_000).catch(() => undefined);
+    if (!s) return;
+    this.indexState = s;
+    // The wait after a failure is over (not one since this was asked).
+    if (!s.wait && this.failing === failing) this.failing = undefined;
   }
 
   // As search has it, each name asked for as it's shown: never a thread
@@ -806,17 +816,18 @@ export class ArchiveSearch implements ArchiveToolControl {
     if (!this.segmentsNow()) return { none: b.segmentsOwnerOnly ? 'notOwner' : 'tooOld' };
     const s = this.indexState;
     if (!s) return undefined;
-    const { part, again, noNum } = s.leftOut;
+    const { part, again, refused, unread, noNum } = s.leftOut;
     // Those held now, and those a segment lacks for having been.
-    const held = new Set([...this.held, ...s.leftOut.held]);
     const stuck = this.deps.stuck?.() ?? [];
+    const held = new Set([...this.held, ...s.leftOut.held]);
+    for (const id of stuck) held.delete(id);
     const progress = s.progress && { ...s.progress, behind: this.behindNow(s.progress.behind) };
     return {
       ...(progress ? { progress } : {}),
       ...(s.wait ? { wait: s.wait } : {}),
-      leftOut: { held: this.names(held, held.size), part: this.names(part.ids, part.n), again: this.names(again.ids, again.n), stuck: this.names(stuck, stuck.length), noNum },
+      leftOut: { held: this.names(held, held.size), part: this.names(part.ids, part.n), again: this.names(again.ids, again.n), refused: this.names(refused.ids, refused.n), unread: this.names(unread.ids, unread.n), stuck: this.names(stuck, stuck.length), noNum },
       sent: this.sentNow(),
-      ...(this.failing ? { failing: this.brief(this.failing, 200) } : {}),
+      ...(this.failing ? { failing: this.brief(this.failing.why, 200) } : {}),
       ...(this.uploader ? { text: this.uploader.status() } : {}),
     };
   }
@@ -833,21 +844,10 @@ export class ArchiveSearch implements ArchiveToolControl {
     return going?.t1 === null && !list.some((b) => b.why === 'now') ? [{ t0: going.t0, t1: null, why: 'now' }, ...list] : list;
   }
 
-  /** The archive's limit was set (tb archive limits): the next look asks Convex again, and tb status goes by the new one now. */
-  async limitSet(): Promise<void> {
+  /** The archive's limit was set (tb archive limits): what Convex has room for is asked again at the schedule's next look. */
+  limitSet(): void {
+    this.limits++;
     this.look = undefined;
-    const seg = this.segmentsNow();
-    if (!seg || !this.index.ready) return;
-    const look = await this.askLook(seg).catch(() => undefined);
-    // One put meanwhile knows better what's there, and asks again itself.
-    if (look && !this.going) this.lastLook = look;
-    await this.lookAtIndex();
-  }
-
-  private async askLook(seg: NumberedBackend & { segments: SegmentBackend }): Promise<Look> {
-    const [live, usage] = await Promise.all([seg.segments.liveSegments(), seg.usage?.()]);
-    this.failing = undefined;
-    return { live, free: indexFree(usage) };
   }
 
   /**
@@ -877,8 +877,13 @@ export class ArchiveSearch implements ArchiveToolControl {
       const ask = () => this.index.call<BuildDue>({ kind: 'buildDue', ...(this.look ? { look: this.look } : {}) }, 60_000);
       let { due, look } = await ask();
       if (look) {
-        this.look = { ...(await this.askLook(seg)), at: this.now() };
+        const { limits } = this;
+        const [live, usage] = await Promise.all([seg.segments.liveSegments(), seg.usage?.()]);
+        // A limit set meanwhile: asked again at the next tick, as this may have the old one.
+        if (limits !== this.limits) return false;
+        this.look = { live, free: indexFree(usage), at: this.now() };
         this.lastLook = this.look;
+        void this.lookAtIndex();
         ({ due, look } = await ask());
       }
       if (!due || !this.look) return false;
@@ -886,7 +891,6 @@ export class ArchiveSearch implements ArchiveToolControl {
       const r = await this.run(seg, due.order, { put: { seg: seg.segments, live, layout: due.layout, guard: () => this.scheduleGuard() }, free, ...(due.early ? { early: due.early } : {}) });
       if ('failed' in r) throw new Error(r.failed);
       if (!('periods' in r)) return false;
-      for (const what of [EVERY, ...r.periods.map(periodSpan)]) this.unputSaid.delete(what);
       const put = r.periods.filter((p) => p.put && !p.put.none);
       if (put.length) this.deps.log.info('thread index: put into Convex', { period: periodSpan(due.period), put: put.length, bytes: put.reduce((n, p) => n + p.bytes, 0), ms: r.total?.ms });
       return true;
@@ -894,21 +898,22 @@ export class ArchiveSearch implements ArchiveToolControl {
       this.look = undefined;
       // Stopped on purpose (a handover, switched off, closing) is no failure.
       if (e instanceof IndexStopped || !this.index.ready || this.scheduleGuard()) return false;
-      this.failing = e instanceof Error ? e.message : String(e);
-      this.say(EVERY, this.failing);
+      this.failing = { why: e instanceof Error ? e.message : String(e) };
+      this.say(EVERY, this.failing.why);
       await this.index.call<void>({ kind: 'buildNote', how: 'failed' }, 30_000).catch(() => undefined);
       return false;
     }
   }
 
   // Why a period (or every one) wasn't put: once, until it's another reason
-  // or it's put. The same words with other numbers (a size, a request's id) are the same reason.
-  private say(period: string, why: string, what = 'thread index: not put into Convex, tried again later'): void {
-    const said = `${what} ${why.replace(/\b(?=[a-z]*\d)[\da-z]+\b/gi, '#')}`;
+  // or it's put. `what`: said instead of a failure (no room, too big). The same words with other numbers (a size, a request's id) are the same reason.
+  private say(period: string, why: string, what?: string): void {
+    const line = what ?? 'thread index: not put into Convex, tried again later';
+    const said = `${line} ${why.replace(/\b(?=[a-z]*\d)[\da-z]+\b/gi, '#')}`;
     const was = this.unputSaid.get(period)?.said;
-    this.unputSaid.set(period, { said, why });
+    this.unputSaid.set(period, { said, ...(what ? {} : { why }) });
     if (said === was) return;
-    this.deps.log.warn(what, { period, why });
+    this.deps.log.warn(line, { period, why });
   }
 
   // The backend, if segments can be put through it now: the owner key's, at API 169 or later.

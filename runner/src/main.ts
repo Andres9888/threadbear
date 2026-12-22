@@ -2360,7 +2360,7 @@ async function main(): Promise<void> {
     if (text !== undefined && text !== null && (typeof text !== 'number' || !Number.isSafeInteger(text) || text <= 0)) throw new RpcError(ErrorCode.badParams, 'text must be a whole number of bytes, or null for the default');
     try {
       const limits = await sync.archiveLimits(text as number | null | undefined);
-      if (text !== undefined) await archiveSearch?.limitSet();
+      if (text !== undefined) archiveSearch?.limitSet();
       const index = archiveSearch?.status()?.index;
       return { limits, ...(index ? { index } : {}) };
     } catch (e) {

@@ -273,7 +273,7 @@ export async function putPeriod(
         continue;
       }
       if ('ok' in a) {
-        state.live.segments = [...state.live.segments.filter((s) => !replaces.includes(s.id)), ...(a.id ? [{ id: a.id, t0: p.t0, t1: p.t1, bytes: built.parts.reduce((n, x) => n + x.length, 0) }] : [])].sort((x, y) => x.t0 - y.t0);
+        state.live.segments = [...state.live.segments.filter((s) => !replaces.includes(s.id)), ...(a.id ? [{ id: a.id, t0: p.t0, t1: p.t1, buildSeq: built.buildSeq, bytes: built.parts.reduce((n, x) => n + x.length, 0) }] : [])].sort((x, y) => x.t0 - y.t0);
         return { done: true, ...(a.id ? { id: a.id } : {}), replaced: replaces, tries };
       }
       if (a.refused !== 'stale' && a.refused !== 'gone') return give(`Convex refused it as ${a.refused} (${a.message})`, { refused: a.refused });

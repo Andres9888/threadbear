@@ -2307,10 +2307,10 @@ export class ArchiveIndex {
    * number given, a thread left out read whole) keeps its day dirty for
    * the next; one kept whose last drop the build had seen is only grown
    * now. Only ever for a build put: one thrown away, failed, too big or
-   * stale leaves its dirt. `at`: its snapshot's time, kept for today's
-   * (openBuilt). Returns how many days went clean.
+   * stale leaves its dirt. `by`: the build and its snapshot's
+   * time, kept for today's (openBuilt), unless it was empty. Returns how many days went clean.
    */
-  buildDone(periods: readonly (Period & { bytes?: number })[], dseq: number, at?: number): number {
+  buildDone(periods: readonly (Period & { bytes?: number })[], dseq: number, by?: { buildSeq: number; at: number }): number {
     this.db.exec('BEGIN');
     try {
       let n = 0;
@@ -2320,7 +2320,8 @@ export class ArchiveIndex {
         const early = this.lastOf(p)?.early;
         this.write('DELETE FROM seg_tries WHERE (t0 >= ? AND t0 < ?) OR t0 = ?', p.t0, rowsTo(p), EVERY);
         this.setLast(p, { at: now, fails: 0, dseq, needs: p.bytes ?? 0, put: now, ...(early !== undefined ? { early } : {}) });
-        if (p.t1 === null && at !== undefined) this.write("INSERT OR REPLACE INTO meta(key, value) VALUES('openBuilt', ?)", JSON.stringify({ t0: p.t0, at }));
+        if (p.t1 === null) this.write("DELETE FROM meta WHERE key = 'openBuilt'");
+        if (p.t1 === null && p.bytes && by) this.write("INSERT INTO meta(key, value) VALUES('openBuilt', ?)", JSON.stringify({ buildSeq: by.buildSeq, at: by.at }));
         const [from, to] = dirtRange(p);
         n += Number(this.write('DELETE FROM dirt WHERE day >= ? AND day < ? AND dseq <= ?', from, to, dseq).changes);
         this.write("UPDATE dirt SET kind = 'grew', dropped = NULL, drop_at = NULL WHERE day >= ? AND day < ? AND kind = 'drop' AND dropped <= ?", from, to, dseq);
@@ -2421,21 +2422,26 @@ export class ArchiveIndex {
     return { periods, all: this.lastOf(undefined) };
   }
 
-  /** When the segment Convex took last for an open period (today's) was built: its period's start, and its snapshot's time. */
-  openBuilt(): { t0: number; at: number } | undefined {
+  /** The build of the segment Convex took last for an open period (today's), and its snapshot's time. */
+  openBuilt(): { buildSeq: number; at: number } | undefined {
     const r = this.read("SELECT value FROM meta WHERE key = 'openBuilt'").get() as { value: string } | undefined;
-    return r && (JSON.parse(r.value) as { t0: number; at: number });
+    return r && (JSON.parse(r.value) as { buildSeq: number; at: number });
   }
 
-  /** Threads Convex holds text of that a segment built now lacks, by why, or that one before did and nothing has built since. */
-  leftOut(): LeftOut {
+  /** Threads Convex holds text of that a segment built now lacks, by why, or that one before did and nothing has built since; `unread`: those the worker couldn't read. */
+  leftOut(unread: string[] = []): LeftOut {
     const ids = (sql: string, ...a: number[]) => (this.read(sql).all(...a) as { id: string }[]).map((r) => r.id);
     // The first few only: a private one of them isn't named (ArchiveSearch.names).
     const out = (all: string[]) => ({ n: all.length, ids: all.slice(0, 4 * NAMES) });
     const why = 'SELECT DISTINCT id FROM left_out WHERE why & ? != 0 ORDER BY id';
     // What it holds of its own, from its move-in note (firstOwnSeq).
     const has = (and: string) => `SELECT t.id FROM threads t JOIN confirmed c ON c.id = t.id LEFT JOIN nums m ON m.id = t.id WHERE min(c.through, t.sent) >= max(0, t.moved_in) AND ${and} ORDER BY t.last_ts DESC`;
-    return { held: ids(why, LEFT_HELD), part: out(ids(why, LEFT_PART)), again: out(ids(has('t.again != 0'))), noNum: ids(has('m.num IS NULL')).length };
+    // Being sent again: all of it, or from `redo`, which a build stops before.
+    const again = ids(has('(t.again != 0 OR t.redo <= min(c.through, t.sent)) AND t.id NOT IN (SELECT id FROM refusals WHERE fordrop)'));
+    // Refused, with text to send or take out: a new thread's first few minutes, before Convex knows it, aside.
+    const refused = ids('SELECT t.id FROM threads t JOIN refusals f ON f.id = t.id WHERE f.fordrop OR (t.settled > t.sent AND (f.tries > 1 OR t.sent >= 0)) ORDER BY t.last_ts DESC');
+    const part = ids(why, LEFT_PART).filter((id) => !unread.includes(id));
+    return { held: ids(why, LEFT_HELD), part: out(part), again: out(again), refused: out(refused), unread: out(unread), noNum: ids(has('m.num IS NULL')).length };
   }
 
   /** The last touch's number so far: every drop to come has a later one. */
