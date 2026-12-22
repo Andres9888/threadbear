@@ -7,7 +7,7 @@ import type { RunnerPart } from './part.ts';
 import type { PermissionMode, ReviewFinding, ThreadSummary } from '../protocol.ts';
 import { ErrorCode, RpcError, sentByAgent } from '../protocol.ts';
 import { fromMike } from './messages.ts';
-import { LATE_CHECKS_MAX, LATE_CHECK_LOST, SAID_MAX, WAKE_SYSTEM, awayFor, hibernateNote, lateCheckPrompt, lateChecksOf, lateNews, lateSleepMs, lateWait, lateWhy, localWhen, parseWakeTime, readWakeAnswer, topicCheckNews, wakePrompt, type LateWait } from '../wake-when.ts';
+import { LATE_CHECKS_MAX, LATE_CHECK_LOST, SAID_MAX, WAKE_SYSTEM, awayFor, hibernateNote, lateCheckPrompt, lateChecksOf, lateNews, lateSleepMs, lateWait, lateWhy, localWhen, ownWords, parseWakeTime, readWakeAnswer, topicCheckNews, UNHEARD_WAIT_MS, wakePrompt, type LateWait } from '../wake-when.ts';
 import type { ThreadState } from '../runner.ts';
 import { NO_WAKE_TIME } from './timings.ts';
 import { parseWhen } from '../when.ts';
@@ -49,7 +49,7 @@ export const hibernationPart = {
   // the thread comes back and the call fails with why.
   // `by: 'agent'`: its own agent asked (snoozeAfterTurn), waiting for
   // something to happen (WakeWhen.by).
-  async hibernateWhen(this: Runner, params: { threadId: string; said: string; by?: 'agent'; askedBy?: Authority }): Promise<{ thread: ThreadSummary; until?: string; topic?: string; why: string }> {
+  async hibernateWhen(this: Runner, params: { threadId: string; said: string; by?: 'agent'; askedBy?: Authority }): Promise<{ thread: ThreadSummary; until?: string; topic?: string; person?: string; why: string }> {
     const st = this.mustGet(params.threadId);
     const said = params.said.trim();
     if (!said) throw new RpcError(ErrorCode.badParams, 'Say when it should wake.');
@@ -101,8 +101,9 @@ export const hibernationPart = {
     let res = await ask(true);
     // A private folder's thread isn't sent: his words alone are usually enough.
     if (!res.ok && res.reason === 'private') res = await ask(false);
-    // Woken, hibernated another way or deleted meanwhile: that wins.
-    if (st.rt.deleted || st.rec.wakeWhen?.pending !== true || st.rec.wakeWhen.said !== said) {
+    // Woken, hibernated another way or deleted meanwhile: that wins, as does
+    // Mike's own wait with the same words as its agent's.
+    if (st.rt.deleted || st.rec.wakeWhen?.pending !== true || st.rec.wakeWhen.said !== said || st.rec.wakeWhen.by !== by) {
       throw new RpcError(ErrorCode.other, 'The thread was woken or put away again while this was worked out.');
     }
     const answer = res.ok ? readWakeAnswer(res.value, this.clock.now()) : { error: res.message || `No answer from the model (${res.reason}).` };
@@ -115,6 +116,9 @@ export const hibernationPart = {
       if (by) this.recheckStarter(st);
       throw new RpcError(ErrorCode.other, `Couldn't work out when to wake it: ${answer.error}`);
     }
+    // Waiting on a person (wake-when.ts): an agent's always says what for,
+    // as only that gets it a check at its latest time.
+    if (answer.person && by) answer.topic ??= ownWords(said);
     // Back to sleep after a check at its latest time (wakeAtTime). While
     // its checks are counted the wait has a latest time even if the model
     // gives none, so they end with Mike rather than a sleep with no end
@@ -131,26 +135,36 @@ export const hibernationPart = {
         this.markDirty(st);
       }
     }
+    // What may never be heard still wakes it some time.
+    const unheard = Boolean(answer.topic || answer.person) && Boolean(models.isPrivateFolder?.(st.rec.cwd));
+    if ((answer.person || unheard) && !answer.until) answer.until = new Date(this.clock.now() + UNHEARD_WAIT_MS).toISOString();
+    // Mike's own topic is something he talks about, for the librarian to
+    // hear: what a person does isn't one, and only the note says it.
+    const { topic: what, ...rest } = answer;
+    const settled = { ...rest, ...(what && (by || !answer.person) ? { topic: what } : {}) };
     // What it already checked counts only for the same words, from its agent.
-    this.park(st, { kind: 'wordsAnswered', said, ...(answer.until ? { until: answer.until } : {}), ...(answer.topic ? { topic: answer.topic } : {}), ...(by ? { by } : {}) });
-    this.emit(st, { type: 'system.note', text: hibernateNote(answer, said, timeZone, by) });
+    this.park(st, { kind: 'wordsAnswered', said, ...(settled.until ? { until: settled.until } : {}), ...(settled.topic ? { topic: settled.topic } : {}), ...(settled.person ? { person: settled.person } : {}), ...(by ? { by } : {}) });
+    this.emit(st, { type: 'system.note', text: hibernateNote(answer, said, timeZone, by, unheard) });
     this.armSnoozeTimer();
     // Its starter's card counts it as working while it waits to land
     // (loose-ends.ts): its own loose ends may have come in first.
     if (by) this.recheckStarter(st);
-    this.log.info('hibernated in words', { threadId: st.rec.id, until: answer.until, topic: answer.topic });
-    return { thread: this.summary(st), ...answer };
+    this.log.info('hibernated in words', { threadId: st.rec.id, until: settled.until, topic: settled.topic, person: Boolean(settled.person) });
+    return { thread: this.summary(st), ...settled };
   },
 
   // Threads hibernating until Mike next talks about something, or (`happened`)
   // until something their agent waits for has happened, for the librarian
-  // to listen for.
+  // to listen for. Not a wait on a person, which only the email watcher and
+  // its latest time end, nor one in a private folder: these go in the look
+  // at any other thread, titles and all.
   waitingTopics(this: Runner): { threadId: string; title: string; topic: string; happened?: true }[] {
     const now = this.clock.now();
     const out: { threadId: string; title: string; topic: string; happened?: true }[] = [];
     for (const { rec, rt } of this.threads.values()) {
       const topic = rec.wakeWhen?.topic;
-      if (!topic || rt.deleted || rec.archivedAt || !rec.snoozedUntil || Date.parse(rec.snoozedUntil) <= now) continue;
+      if (!topic || rec.wakeWhen?.person || rt.deleted || rec.archivedAt || !rec.snoozedUntil || Date.parse(rec.snoozedUntil) <= now) continue;
+      if (this.models?.isPrivateFolder?.(rec.cwd)) continue;
       out.push({ threadId: rec.id, title: rec.title, topic, ...(rec.wakeWhen?.by === 'agent' ? { happened: true as const } : {}) });
     }
     return out;
@@ -165,7 +179,7 @@ export const hibernationPart = {
     const st = this.threads.get(threadId);
     const wakeWhen = st?.rec.wakeWhen;
     const topic = wakeWhen?.topic;
-    if (!st || !wakeWhen || !topic || st.rt.deleted || st.rec.archivedAt || threadId === inThreadId || this.bucket(st.rec) !== 'snoozed') return false;
+    if (!st || !wakeWhen || !topic || wakeWhen.person || st.rt.deleted || st.rec.archivedAt || threadId === inThreadId || this.bucket(st.rec) !== 'snoozed') return false;
     // Not the wait the librarian judged: set again while its model ran.
     if (shown && (shown.topic !== topic || shown.happened !== (wakeWhen.by === 'agent'))) return false;
     const where = this.threads.get(inThreadId)?.rec.title;

@@ -226,12 +226,15 @@ type ThreadSummary = {
                         // if that comes first (hibernation.md, "Or if inbox empties")
   snoozedUntilRelease?: true // with snoozedUntilRestart: only a start on
                         // another release than the one it went to sleep on
-  wakeWhen?: { said: string, topic?: string, pending?: true, agent?: true }
+  wakeWhen?: { said: string, topic?: string, person?: string, pending?: true, agent?: true }
                         // hibernated in Mike's words (Hibernate in words);
                         // only while snoozedUntil is set. `agent`: its own
                         // agent set it (end_turn's snooze); with an
                         // "unlanded" loose end it's waiting to land, and
-                        // the sidebar puts it under Running
+                        // the sidebar puts it under Running. `person`: who
+                        // it waits for and to do what, when that's a person,
+                        // worded to follow "Waiting for" ("Priya to send the
+                        // test files"); then never waiting to land
   waitingOn?: { threadId, title, until?, done?: true }[] // hibernating until these
                         // threads finish (end_turn's waitFor); only
                         // while snoozedUntil is set

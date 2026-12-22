@@ -1263,7 +1263,14 @@ Thinking… for a few seconds) and the thread says what it settled on. A
 topic waits for you to bring it up: when the librarian sees you talking
 about it in another thread, it wakes this one and says where. Give it a
 limit as well ("or Saturday at the latest") and, if you haven't brought it
-up by then, it comes back saying so.
+up by then, it comes back saying so. Waiting on a person works too ("until
+Sam replies about the fence, or Friday"): with the
+[Email watcher](#email-watcher) on, their email or message wakes it, and
+Friday is only the latest it waits (a week if you give no limit and none
+fits). An agent that ends a turn waiting on someone hibernates its thread
+the same way, and at the latest time it checks for itself. A thread in a
+private folder isn't listened out for at all, so it comes back at the limit,
+or in a week.
 
 Whenever a thread is hibernated, woken, archived or brought back, a grey
 line in it says who did it (you, an agent or Threadbear), when, and why

@@ -42,6 +42,44 @@ runner message giving the agent a turn to check for itself and snooze again
 with the same words if it hasn't. That message names the other thread's id
 only when send_message would let it without a card.
 
+**Waiting on a person.** "Until Priya sends the test files, or Friday" waits
+for Priya, and Friday is only the latest it waits. The email watcher reads
+the words themselves (`said`) beside each email and direct message, and
+wakes the thread on the one that looks like it (`runner/src/mail-watch.ts`).
+The model that reads the words also says who and what they wait for when
+it's a person: someone writing, answering, sending or approving something. A
+thread, an agent, a council, a build or a service isn't one, whatever it
+replies or sends, and nor is Mike. The record and the summary keep it as
+`wakeWhen.person`, worded to follow "Waiting for" ("Priya to send the test
+files", "Tom or Ana to quote"): one line, at most 120 characters, and absent
+when it's no person. Anything else found there (an older record, a thread
+moved from another runner) is dropped as the record loads. With it:
+
+- The model gives what has to have happened ("Priya has sent the test
+  files") as well as the latest time, and the note says both ("Hibernating
+  until Priya has sent the test files, or Friday 25 December, 9 am at the
+  latest."). Before 22 Dec 2026 it was told a reply couldn't be watched for
+  and gave only a time, so the note, the phone and the wake lost who the
+  thread waited for.
+- **Its agent's** keeps that as its topic, or the agent's own words if the
+  model gives none, so its latest time gives it a turn to check.
+- **Mike's own** has no topic, as his topic is something he talks about. Its
+  row on the phone says "Until you hear back, waiting for Priya to send the
+  test files", and at its latest time it comes back saying "Woke up after 2
+  days: you were waiting for Priya to send the test files."
+- The librarian isn't shown either: only the email watcher and the latest
+  time wake them.
+- With no time from the model, the latest is a week away, as an email
+  watcher that is off or paused never wakes it.
+- With commits not on main it's `hibernating`, not `landing` (`waitState`).
+
+Without `person` a wait is what its topic and time say, as above.
+
+**Private folders.** The librarian and the email watcher are never shown a
+thread in a private folder, its title or what it waits for, so only the
+latest time wakes one: a week away when the model gives none, and the note
+says why.
+
 **A check is quiet.** Both wakes that give the agent a turn to check (the
 librarian's, above, and one at a wait's latest time, below) go through
 `Runner.wakeToCheck`. The wake doesn't mark the thread unread (no `woke`

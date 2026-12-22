@@ -6,7 +6,7 @@ import type { WaitingForRoom, Ask, AskAnswer, NeedsWho, DesignReview, ReplyButto
 import { atomicWriteFileSync, readJsonSync } from './fsutil.ts';
 import { paths } from './config.ts';
 import type { WorktreeRecord } from './worktrees.ts';
-import type { LateChecks, WakeWhen } from './wake-when.ts';
+import { personOf, type LateChecks, type WakeWhen } from './wake-when.ts';
 import { askRuleOf, type RuleAsk } from './rule-cards.ts';
 import type { ThreadMoving } from './moves.ts';
 import type { SiblingNote } from './cross-thread.ts';
@@ -169,6 +169,13 @@ export function normaliseRecord(rec: Record<string, unknown>, trackChanged = tru
     const items = Array.isArray(rec.ruleAsks.items) ? rec.ruleAsks.items.filter((h: Record<string, unknown>) => Number.isInteger(h.index) && typeof h.id === 'string' && typeof h.question === 'string' && typeof h.rel === 'string' && typeof h.where === 'string' && Array.isArray(h.lines) && h.lines.every((l) => typeof l === 'string') && (h.replaces === undefined || (Array.isArray(h.replaces) && h.replaces.every((l) => typeof l === 'string'))) && (h.show === undefined || askRuleOf(h.show) !== undefined) && (h.more === undefined || Number.isInteger(h.more)) && (h.project === undefined || (isObject(h.project) && typeof h.project.id === 'string' && typeof h.project.title === 'string' && (h.project.folder === undefined || typeof h.project.folder === 'string'))) && (h.sig === undefined || typeof h.sig === 'string')) : [];
     if (typeof rec.ruleAsks.seq !== 'number' || !items.length) delete rec.ruleAsks;
     else rec.ruleAsks.items = items;
+  }
+  // Who a wait in words is for is drawn, and goes in the notes it wakes with.
+  const inWords = rec.wakeWhen;
+  if (isObject(inWords) && inWords.person !== undefined) {
+    const person = personOf(inWords.person);
+    if (person) inWords.person = person;
+    else delete inWords.person;
   }
   // A lab review's ledger is read as its rounds and findings.
   if (isObject(rec.labReview) && !(typeof rec.labReview.rounds === 'number' && Array.isArray(rec.labReview.findings))) delete rec.labReview;

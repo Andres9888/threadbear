@@ -1023,7 +1023,7 @@ that isn't archived):
 | `working` | Running | A turn is running or starting, or a message from Mike (or another thread) waits in the runner's queue and will start one by itself: not on a card or out of usage, no hold on its turns, no deferred schedule at the front of the queue, and no failed start since its last turn opened (`Runner.queueStarts`). |
 | `job` | Running | No turn, a background job still going, and nothing asked of Mike that it isn't still working on. Or work it started outside its CLI (an upload under launchd) that a schedule it booked watches, named by the schedule's `waitingFor` (`waitingForWork` on the summary), even when its agent snoozed it as well. Mike hibernating it himself still puts it away. It isn't a state of its own as older apps draw one they don't know as `done`. |
 | `onThreads` | Running | Its agent put it away to hear back from other threads (`waitingOn`), or a council it asked for is working (threads.md, "A council"). |
-| `landing` | Running | Its agent put it away until something it watches for, with commits not on main, or until GitHub workflow runs finish (`awaitingRuns`). |
+| `landing` | Running | Its agent put it away until something it watches for, with commits not on main (not a person, `wakeWhen.person`, which is `hibernating`), or until GitHub workflow runs finish (`awaitingRuns`). |
 | `appRestart` | Running | Its agent put it away until the app restarts onto what it landed (`awaitingAppRestart`). |
 | `sending` | Running | Only an app's own guess while a message is on its way; never sent. |
 | `card` | Inbox | Stuck on a card only Mike can answer. First in every order. |

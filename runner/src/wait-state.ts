@@ -118,7 +118,7 @@ export type WaitInputs = {
   background?: { kind: string }[];
   snoozedUntil?: string;
   snoozedUntilRestart?: boolean;
-  wakeWhen?: { topic?: string; agent?: true };
+  wakeWhen?: { topic?: string; person?: string; agent?: true };
   waitingOn?: { done?: true }[];
   awaitingAppRestart?: true;
   awaitingRuns?: true;
@@ -177,9 +177,11 @@ function waitingOnMike(t: WaitInputs, busy: boolean): boolean {
 }
 
 // Hibernating until something its own agent watches for, while its commits
-// aren't on main yet. One Mike hibernated himself isn't.
+// aren't on main yet. One Mike hibernated himself isn't, nor one waiting on
+// a person.
 function waitingToLand(t: WaitInputs): boolean {
-  return Boolean(t.wakeWhen?.agent && t.wakeWhen.topic && t.looseEnds?.ends.some((e) => e.kind === 'unlanded'));
+  const w = t.wakeWhen;
+  return Boolean(w?.agent && w.topic && !w.person && t.looseEnds?.ends.some((e) => e.kind === 'unlanded'));
 }
 
 // The section a thread is drawn under: Starred above the rest for a starred

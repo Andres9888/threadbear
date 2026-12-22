@@ -198,6 +198,13 @@ test('looseEnds: a thread hibernating to wait for its own landing is checked aga
   // Its starter's card counts it as still working.
   h.runner.recheckStarter(st);
   await until(() => Boolean(h.runner.get(parent).looseEnds?.ends.some((e) => e.threadId === id)), 'the child listed as working');
+  // Waiting on a person instead, it isn't waiting to land: the sweep leaves it be.
+  h.clock.advance(10_000);
+  const run = st.rt.looseEndsRun;
+  st.rec.wakeWhen.person = 'Priya to reply';
+  h.runner.recheckWaitingToLand();
+  assert.equal(st.rt.looseEndsRun, run);
+  delete st.rec.wakeWhen.person;
   // A detached tb land puts it on main and tells nobody: the sweep sees it.
   sh(w.mainCheckout, 'git merge -q --ff-only thread/abcd1234');
   h.clock.advance(10_000);
