@@ -5,8 +5,8 @@ use crate::app::Threadbear;
 use crate::due_calendar;
 use crate::icons;
 use crate::project_tasks::{
-    list_color, priority_color, status_color, status_icon, TaskDetailsEdit, TaskMenuAction,
-    TaskTitleEdit,
+    list_color, needs_you_badge, priority_color, status_color, status_turning, TaskDetailsEdit,
+    TaskMenuAction, TaskTitleEdit,
 };
 use crate::sidebar::{MenuAction, MenuRow};
 use crate::style::{self, px};
@@ -16,7 +16,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::{json, Map, Value};
 use threadbear_core::inbox_priority;
-use threadbear_core::project_tasks::{subtasks_of, ProjectTask, State, Status, TaskLink};
+use threadbear_core::project_tasks::{subtasks_of, ProjectTask, Standing, Status, TaskLink};
 use threadbear_core::task_capture::{due_label, today, NaiveDate};
 
 /// A field the panel's + starts by typing, rather than from a menu.
@@ -416,7 +416,7 @@ impl Threadbear {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let task = self.selected_project_task(project_id)?;
-        let status = self.task_status(&task);
+        let standing = self.task_standing(&task);
         let closed = task.state.closed();
         let faint = style::faint_text(cx);
         let hover = style::hover_fill(cx);
@@ -476,7 +476,7 @@ impl Threadbear {
                     .on_click(cx.listener(
                         move |this, _: &ClickEvent, _, cx| {
                             if complete_task.state.closed() {
-                                this.set_task_state(&complete_task, State::Todo, cx);
+                                this.reopen_task(&complete_task, cx);
                             } else {
                                 this.resolve_task(&complete_task, None, cx);
                             }
@@ -539,7 +539,7 @@ impl Threadbear {
         let work_card = self.render_task_work_card(&task, cx);
 
         // Its fields as chips
-        let props = self.render_drawer_properties(&task, status, window, cx);
+        let props = self.render_drawer_properties(&task, standing, window, cx);
 
         // Question resolution block (if question)
         let resolution_block = self.render_drawer_resolution(&task, window, cx);
@@ -697,7 +697,7 @@ impl Threadbear {
     fn render_drawer_properties(
         &mut self,
         task: &ProjectTask,
-        status: Status,
+        standing: Standing,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -733,12 +733,15 @@ impl Threadbear {
             workspace && self.tasks.tags_editing.as_deref() == Some(task.id.as_str());
 
         let mut chips = h_flex().w_full().flex_wrap().gap(px(6.)).items_center();
-        if self.shows_status_chip(task, status) {
-            chips = chips.child(self.render_prop_status(task, status, cx));
+        if self.shows_status_chip(task, standing.status) {
+            chips = chips.child(self.render_prop_status(task, standing.status, cx));
+        }
+        if standing.needs_you && !self.work_card_asks(task) {
+            chips = chips.child(needs_you_badge(&task.id, cx));
         }
         if let Some(bar) = filling("list", 70.) {
             chips = chips.child(bar);
-        } else if task.list.is_some() && !naming_list {
+        } else if task.own_list().is_some() && !naming_list {
             chips = chips.child(self.render_prop_list(task, cx));
         }
         if let Some(bar) = filling("tags", 120.).filter(|_| workspace) {
@@ -821,6 +824,15 @@ impl Threadbear {
                 Work::Stopped { .. } => true,
                 _ => false,
             }
+    }
+
+    /// The work card is already asking, so the badge needn't say it again.
+    fn work_card_asks(&self, task: &ProjectTask) -> bool {
+        use threadbear_core::task_work::Work;
+        matches!(
+            self.task_work(task),
+            Work::Asking(_) | Work::NeedsThread { .. }
+        )
     }
 
     /// The text of a field's chip: blue while it's the model's guess.
@@ -924,7 +936,7 @@ impl Threadbear {
         if task.tags.is_empty() && self.task_workspace_on() {
             rows.push(MenuRow::item("Tags", "number", fill(EmptyField::Tags)));
         }
-        if task.list.is_none() {
+        if task.own_list().is_none() {
             rows.push(MenuRow::submenu("List", "tag", self.task_list_rows(task)));
         }
         if task.owner.is_none() {
@@ -1006,7 +1018,7 @@ impl Threadbear {
         } else {
             let pid = task.project_id.clone();
             let tid = task.id.clone();
-            let list = task.list.clone().unwrap_or_default();
+            let list = task.own_list().unwrap_or_default().to_owned();
             let dot = list_color(&list, cx);
             crate::highlights::tipped(
                 h_flex()
@@ -1112,7 +1124,7 @@ impl Threadbear {
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover))
                 .text_size(px(style::size::SMALL))
-                .child(status_icon(status, cx))
+                .child(status_turning(status, cx))
                 .child(status.heading()),
             "Change task status",
         )
@@ -1688,7 +1700,7 @@ impl Threadbear {
         });
 
         for kid in kids {
-            let kid_status = self.task_status(&kid);
+            let kid_standing = self.task_standing(&kid);
             let tick_kid = kid.clone();
             let open_pid = kid.project_id.clone();
             let open_id = kid.id.clone();
@@ -1712,7 +1724,7 @@ impl Threadbear {
                                     .id(SharedString::from(format!("drawer-subtick-{}", kid.id)))
                                     .flex_none()
                                     .cursor_pointer()
-                                    .child(status_icon(kid_status, cx)),
+                                    .child(status_turning(kid_standing.status, cx)),
                                 if closed {
                                     "Open subtask again"
                                 } else {
@@ -1724,7 +1736,7 @@ impl Threadbear {
                                 move |this, _: &ClickEvent, _, cx| {
                                     cx.stop_propagation();
                                     if tick_kid.state.closed() {
-                                        this.set_task_state(&tick_kid, State::Todo, cx);
+                                        this.reopen_task(&tick_kid, cx);
                                     } else {
                                         this.resolve_task(&tick_kid, None, cx);
                                     }
@@ -1740,11 +1752,14 @@ impl Threadbear {
                                 .when(closed, |s| s.text_color(faint).line_through())
                                 .child(kid.title.clone()),
                         )
+                        .when(kid_standing.needs_you, |el| {
+                            el.child(needs_you_badge(&kid.id, cx))
+                        })
                         .child(
                             div()
                                 .flex_none()
                                 .text_size(px(style::size::SMALL))
-                                .text_color(status_color(kid_status, cx))
+                                .text_color(status_color(kid_standing.status, cx))
                                 .child(format!("#{}", kid.number)),
                         ),
                     format!("Open subtask #{}", kid.number),

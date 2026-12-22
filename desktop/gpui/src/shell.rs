@@ -2717,6 +2717,7 @@ impl Threadbear {
                     .main_view
                     .get_or_insert_with(|| cx.new(|cx| MainPanelView::new(&app, cx)))
                     .clone();
+                crate::spinner::view_shown(view.entity_id(), window);
                 AnyView::from(view)
                     .cached(StyleRefinement::default().size_full())
                     .into_any_element()
@@ -2732,7 +2733,12 @@ impl Threadbear {
             LIVE_PAGES if ghost => div().size_full().into_any_element(),
             LIVE_PAGES => self.render_live_pages_panel(cx),
             TASK_DETAIL if ghost => div().size_full().into_any_element(),
-            TASK_DETAIL => self.render_task_detail_panel(window, cx),
+            TASK_DETAIL => {
+                // Drawn in the dock's own view, every frame the dock is.
+                crate::spinner::hosting(false, window);
+                crate::spinner::view_shown(window.current_view(), window);
+                self.render_task_detail_panel(window, cx)
+            }
             // A thread in a panel of its own (thread_panels.rs).
             _ if crate::thread_panels::pinned_thread(panel).is_some() => {
                 self.thread_panel_view(panel, ghost, window, cx)
@@ -3118,6 +3124,8 @@ impl Render for MainPanelView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         match self.app.upgrade() {
             Some(app) => app.update(cx, |t, cx| {
+                // The tasks' turning rings, under a toast or the shortcuts.
+                crate::spinner::hosting(t.has_main_overlay(), window);
                 t.render_main_panel(window, cx).into_any_element()
             }),
             None => div().into_any_element(),

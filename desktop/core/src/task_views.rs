@@ -12,7 +12,7 @@
 //! Up to three views give the Tasks button its badges (`badge`: red, amber,
 //! blue), each counting the open tasks it shows (`count_badges`).
 
-use crate::project_tasks::{Owner, ProjectTask, Status};
+use crate::project_tasks::{Owner, ProjectTask, Standing, Status, StatusGroup};
 use crate::task_badge::{due_day, Rule, Rules};
 use crate::task_calendar::TaskLayout;
 use crate::task_view::{added_ms, changed_ms, Show, TaskGroup, TaskSort};
@@ -224,11 +224,11 @@ impl At {
 impl Clause {
     /// Whether it holds, or None when this version can't read it, so it's
     /// left out: an unknown clause, or a group of nothing but those.
-    fn find_holds(&self, task: &ProjectTask, status: Status, clock: &Clock) -> Option<bool> {
+    fn find_holds(&self, task: &ProjectTask, standing: Standing, clock: &Clock) -> Option<bool> {
         match self {
-            Self::Known(c) => Some(c.holds(task, status, clock)),
+            Self::Known(c) => Some(c.holds(task, standing, clock)),
             Self::Group(g) => g.join.fold(g.clauses.iter().filter_map(|c| match c {
-                Self::Known(c) => Some(c.holds(task, status, clock)),
+                Self::Known(c) => Some(c.holds(task, standing, clock)),
                 _ => None,
             })),
             Self::Unknown(_) => None,
@@ -438,7 +438,8 @@ pub fn day_label(day: NaiveDate, today: NaiveDate) -> String {
 
 /// A chip's op as its menu offers it (Notion's): Is, Is not and the date ops
 /// are the wire's own; Is empty and Is not empty are values on the wire (`is [none]`,
-/// `isNot [none]`, or `is [any]` for `due` and `threads`).
+/// `isNot [none]`, or `is [any]` for `due` and `threads`). Needs you has only
+/// those two, said as No and Yes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ChipOp {
     Is,
@@ -457,6 +458,9 @@ impl ChipOp {
     /// Its line in the op menu. `tag`, `project` and `title`, which hold
     /// text a task can have several of, say Contains.
     pub fn label(self, field: Field) -> &'static str {
+        if field == Field::NeedsYou {
+            return if self == Self::IsEmpty { "No" } else { "Yes" };
+        }
         match (self, field.contains()) {
             (Self::Is, true) => "Contains",
             (Self::IsNot, true) => "Does not contain",
@@ -475,6 +479,9 @@ impl ChipOp {
 
     /// As the chip shows it.
     pub fn word(self, field: Field) -> &'static str {
+        if field == Field::NeedsYou {
+            return if self == Self::IsEmpty { "no" } else { "yes" };
+        }
         match (self, field.contains()) {
             (Self::Is, true) => "contains",
             (Self::IsNot, true) => "does not contain",
@@ -531,6 +538,11 @@ impl From<Op> for ChipOp {
 #[serde(rename_all = "camelCase")]
 pub enum Field {
     Status,
+    /// Whether it needs the user, a yes or no of its own to the user but
+    /// written as `status` `needsYou`, so it's never on the wire: a
+    /// condition's `shown` says when it's this one.
+    #[serde(skip)]
+    NeedsYou,
     List,
     Priority,
     Due,
@@ -548,8 +560,9 @@ pub enum Field {
 impl Field {
     /// The fields a condition can be added for by hand, in the ＋ chip's
     /// order. `title` text comes only from the sentence.
-    pub const PICKABLE: [Self; 12] = [
+    pub const PICKABLE: [Self; 13] = [
         Self::Status,
+        Self::NeedsYou,
         Self::Priority,
         Self::Due,
         Self::Project,
@@ -566,6 +579,7 @@ impl Field {
     pub fn label(self) -> &'static str {
         match self {
             Self::Status => "Status",
+            Self::NeedsYou => "Needs you",
             Self::List => "List",
             Self::Priority => "Priority",
             Self::Due => "Due date",
@@ -584,6 +598,7 @@ impl Field {
     pub fn symbol(self) -> &'static str {
         match self {
             Self::Status => "circle",
+            Self::NeedsYou => "hand.raised",
             Self::List => "tray",
             Self::Priority => "flag",
             Self::Due => "calendar",
@@ -619,6 +634,7 @@ impl Field {
                 Is, IsNot, On, Before, After, OnOrBefore, OnOrAfter, Between, IsEmpty, IsNotEmpty,
             ],
             Self::Threads => &[IsEmpty, IsNotEmpty],
+            Self::NeedsYou => &[IsNotEmpty, IsEmpty],
         }
     }
 
@@ -664,7 +680,16 @@ impl Field {
     /// tasks (list, project, tag) and for title text.
     pub fn fixed_values(self) -> Option<&'static [&'static str]> {
         let values: &'static [&'static str] = match self {
-            Self::Status => &["needsYou", "doing", "waiting", "todo", "done", "dropped"],
+            Self::Status => &[
+                "upNext",
+                "plainTodo",
+                "backlog",
+                "doing",
+                "waiting",
+                "done",
+                "dropped",
+            ],
+            Self::NeedsYou => &[],
             Self::Priority => &["urgent", "high", "medium", "low", "none"],
             Self::Due => &[
                 "overdue",
@@ -693,7 +718,10 @@ impl Field {
             (Self::Status, "needsYou") => "Needs you",
             (Self::Status, "doing") => "In progress",
             (Self::Status, "waiting") => "Waiting",
-            (Self::Status, "todo") => "To do",
+            (Self::Status, "todo") => "To do (all)",
+            (Self::Status, "plainTodo") => "To do",
+            (Self::Status, "upNext") => "Up next",
+            (Self::Status, "backlog") => "Backlog",
             (Self::Status, "done") => "Done",
             (Self::Status, "dropped") => "Dropped",
             (Self::Priority, "urgent") => "Urgent",
@@ -729,11 +757,13 @@ impl Field {
     }
 
     /// Whether the task matches one value. An unknown value matches nothing.
-    fn matches(self, value: &str, task: &ProjectTask, status: Status, clock: &Clock) -> bool {
+    fn matches(self, value: &str, task: &ProjectTask, standing: Standing, clock: &Clock) -> bool {
         let token = |want: &str| value.eq_ignore_ascii_case(want);
         let today = clock.today();
         match self {
-            Self::Status => status_word(status).eq_ignore_ascii_case(value),
+            Self::Status if token(NEEDS_YOU) => standing.needs_you,
+            Self::Status => read_statuses(value).contains(&standing.status),
+            Self::NeedsYou => standing.needs_you,
             Self::List => {
                 let list = task
                     .list
@@ -834,21 +864,47 @@ impl Field {
     }
 }
 
+/// The `status` value that isn't one: whether the task needs the user.
+const NEEDS_YOU: &str = "needsYou";
+
+/// The statuses a `status` value stands for: `todo` the whole To do group,
+/// as it did before Backlog and Up next were statuses. None for one it
+/// doesn't know, and for `needsYou`.
+fn read_statuses(value: &str) -> Vec<Status> {
+    let group = value.eq_ignore_ascii_case("todo");
+    StatusGroup::ALL
+        .iter()
+        .flat_map(|g| g.statuses())
+        .copied()
+        .filter(|s| {
+            (group && s.group() == StatusGroup::Todo) || s.wire().eq_ignore_ascii_case(value)
+        })
+        .collect()
+}
+
+/// These statuses as `status` values, in the menu's order: the whole To do
+/// group as `todo`.
+fn write_statuses(on: &[Status]) -> Vec<String> {
+    StatusGroup::ALL
+        .iter()
+        .flat_map(|g| {
+            let ticked: Vec<Status> = g
+                .statuses()
+                .iter()
+                .copied()
+                .filter(|s| on.contains(s))
+                .collect();
+            if *g == StatusGroup::Todo && ticked.len() == g.statuses().len() {
+                return vec!["todo".to_owned()];
+            }
+            ticked.iter().map(|s| s.wire().to_owned()).collect()
+        })
+        .collect()
+}
+
 /// A task's due as written, when it has one.
 fn due_text(task: &ProjectTask) -> Option<&str> {
     task.due.as_deref().map(str::trim).filter(|d| !d.is_empty())
-}
-
-/// A status as the `status` field names it.
-pub fn status_word(status: Status) -> &'static str {
-    match status {
-        Status::NeedsYou => "needsYou",
-        Status::Doing => "doing",
-        Status::Waiting => "waiting",
-        Status::Todo => "todo",
-        Status::Done => "done",
-        Status::Dropped => "dropped",
-    }
 }
 
 /// When matching happens: now, and this machine's offset from UTC, which
@@ -892,17 +948,64 @@ impl Condition {
         }
     }
 
-    fn holds(&self, task: &ProjectTask, status: Status, clock: &Clock) -> bool {
+    fn holds(&self, task: &ProjectTask, standing: Standing, clock: &Clock) -> bool {
         let any = || {
             self.values
                 .iter()
-                .any(|v| self.field.matches(v, task, status, clock))
+                .any(|v| self.field.matches(v, task, standing, clock))
         };
         match self.op {
             Op::Is => any(),
             Op::IsNot => !any(),
             op => self.holds_on_day(op, task, clock),
         }
+    }
+
+    /// The field its chip says: Needs you for a `status` of just that.
+    pub fn shown(&self) -> Field {
+        match (self.field, self.values.as_slice()) {
+            (Field::Status, [one]) if one.eq_ignore_ascii_case(NEEDS_YOU) => Field::NeedsYou,
+            (field, _) => field,
+        }
+    }
+
+    /// The statuses it has ticked.
+    pub fn statuses(&self) -> Vec<Status> {
+        self.values.iter().flat_map(|v| read_statuses(v)).collect()
+    }
+
+    /// Its values as its chip names them, a whole status group once. A
+    /// project's is its id: the app puts the project's name in.
+    pub fn value_labels(&self) -> Vec<String> {
+        if self.field != Field::Status {
+            return self
+                .values
+                .iter()
+                .map(|v| self.field.value_label(v))
+                .collect();
+        }
+        let on = self.statuses();
+        let groups = StatusGroup::ALL.iter().flat_map(|g| {
+            let ticked: Vec<Status> = g
+                .statuses()
+                .iter()
+                .copied()
+                .filter(|s| on.contains(s))
+                .collect();
+            if ticked.len() < g.statuses().len() {
+                return ticked.iter().map(|s| s.heading().to_owned()).collect();
+            }
+            vec![match g {
+                StatusGroup::Complete => g.heading().to_owned(),
+                _ => format!("{} (all)", g.heading()),
+            }]
+        });
+        let rest = self
+            .values
+            .iter()
+            .filter(|v| read_statuses(v).is_empty())
+            .map(|v| self.field.value_label(v));
+        groups.chain(rest).collect()
     }
 
     /// A date op: never holds for a task with no due date, or one that
@@ -982,6 +1085,14 @@ impl Condition {
         if !field.ops().contains(&op) {
             return None;
         }
+        if field == Field::NeedsYou {
+            let op = if op == ChipOp::IsEmpty {
+                Op::IsNot
+            } else {
+                Op::Is
+            };
+            return Some(Self::new(Field::Status, op, vec![NEEDS_YOU.to_owned()]));
+        }
         let (op, value) = match op {
             ChipOp::IsEmpty => (Op::Is, "none"),
             ChipOp::IsNotEmpty if matches!(field, Field::Due | Field::Threads) => (Op::Is, "any"),
@@ -997,6 +1108,12 @@ impl Condition {
     /// `isNot [any]` on `threads` is empty. Anything else, `none` mixed with
     /// other values too, is Is or Is not with its values.
     pub fn chip_op(&self) -> ChipOp {
+        if self.shown() == Field::NeedsYou {
+            return match self.op {
+                Op::IsNot => ChipOp::IsEmpty,
+                _ => ChipOp::IsNotEmpty,
+            };
+        }
         let only = match self.values.as_slice() {
             [one] if self.field.has_empty_ops() => one.to_ascii_lowercase(),
             _ => return self.op.into(),
@@ -1016,10 +1133,11 @@ impl Condition {
         if now == op {
             return Ok(());
         }
-        if !self.field.ops().contains(&op) {
+        let field = self.shown();
+        if !field.ops().contains(&op) {
             return Err(Refused::Gone);
         }
-        if let Some(empty) = Self::empty(self.field, op) {
+        if let Some(empty) = Self::empty(field, op) {
             self.op = empty.op;
             self.values = empty.values;
             return Ok(());
@@ -1040,21 +1158,51 @@ impl Condition {
         }
     }
 
-    /// `op` with this one value, as `ViewFilter::set_op_value`.
-    pub fn set_op_value(&mut self, op: Op, value: &str) {
+    /// `op` with these values (one, or a status group's), as
+    /// `ViewFilter::set_op_values`.
+    pub fn set_op_values(&mut self, op: Op, values: &[String]) {
         self.op = op;
-        self.values = vec![clip(value, VALUE_CHARS_MAX)];
+        self.values.clear();
+        self.toggle_values(values);
     }
 
-    /// A value ticked or unticked. False when that was its last one, and
-    /// it's no condition any more.
-    pub fn toggle_value(&mut self, value: &str) -> bool {
+    /// Values ticked, or unticked when they all were: one, or a status
+    /// group's together. False when that was its last one, and it's no
+    /// condition any more.
+    pub fn toggle_values(&mut self, values: &[String]) -> bool {
+        let picked: Vec<Status> = values
+            .iter()
+            .filter(|_| self.field == Field::Status)
+            .flat_map(|v| read_statuses(v))
+            .collect();
+        if picked.is_empty() {
+            for value in values {
+                self.toggle_word(value);
+            }
+            return !self.values.is_empty();
+        }
+        let mut on = self.statuses();
+        if picked.iter().all(|s| on.contains(s)) {
+            on.retain(|s| !picked.contains(s));
+        } else {
+            on.extend(picked);
+        }
+        let mut kept = write_statuses(&on);
+        kept.extend(
+            self.values
+                .drain(..)
+                .filter(|v| read_statuses(v).is_empty()),
+        );
+        self.values = kept;
+        !self.values.is_empty()
+    }
+
+    fn toggle_word(&mut self, value: &str) {
         if let Some(i) = self.values.iter().position(|v| v == value) {
             self.values.remove(i);
         } else if self.values.len() < VALUES_MAX {
             self.values.push(clip(value, VALUE_CHARS_MAX));
         }
-        !self.values.is_empty()
     }
 
     /// Whether it says `is` one of these.
@@ -1193,7 +1341,7 @@ impl ViewFilter {
 
     /// A chip's op menu. Is ⇄ Is not keeps the values, a date op to one that
     /// takes a day keeps its (first) day; Is empty and Is not empty set them
-    /// to the one that says so. Anything else needs a value (`set_op_value`)
+    /// to the one that says so. Anything else needs a value (`set_op_values`)
     /// or days (`Condition::set_days`) first, and changes nothing.
     pub fn set_op(&mut self, at: At, op: ChipOp) -> Result<(), Refused> {
         self.condition_mut(at).ok_or(Refused::Gone)?.set_op(op)
@@ -1207,21 +1355,21 @@ impl ViewFilter {
 
     /// The first value ticked on a chip whose op was just changed to Is or
     /// Is not (`Refused::NeedsValue`): the condition is that op with that
-    /// value.
-    pub fn set_op_value(&mut self, at: At, op: Op, value: &str) -> Result<(), Refused> {
+    /// value (or a status group's).
+    pub fn set_op_values(&mut self, at: At, op: Op, values: &[String]) -> Result<(), Refused> {
         self.condition_mut(at)
             .ok_or(Refused::Gone)?
-            .set_op_value(op, value);
+            .set_op_values(op, values);
         Ok(())
     }
 
     /// Ticking a value in a chip's menu, or unticking it. Unticking the last
     /// one takes the clause away.
-    pub fn toggle_value(&mut self, at: At, value: &str) {
+    pub fn toggle_values(&mut self, at: At, values: &[String]) {
         let Some(c) = self.condition_mut(at) else {
             return;
         };
-        if !c.toggle_value(value) {
+        if !c.toggle_values(values) {
             self.remove(at);
         }
     }
@@ -1431,7 +1579,7 @@ impl TaskView {
 
     /// Whether a task shows in it. The old built-in Pressing shows what the
     /// old badge counted by default, open tasks only.
-    pub fn matches(&self, task: &ProjectTask, status: Status, clock: &Clock) -> bool {
+    pub fn matches(&self, task: &ProjectTask, standing: Standing, clock: &Clock) -> bool {
         // The entries this version can read, joined the filter's way; none
         // left (an empty filter, or one of only unknowns) shows everything.
         let holds = |filter: &ViewFilter| {
@@ -1441,7 +1589,7 @@ impl TaskView {
                     filter
                         .entries
                         .iter()
-                        .filter_map(|c| c.find_holds(task, status, clock)),
+                        .filter_map(|c| c.find_holds(task, standing, clock)),
                 )
                 .unwrap_or(true)
         };
@@ -1627,7 +1775,7 @@ impl TaskView {
         self.filter
             .conditions()
             .next()
-            .map_or("line.3.horizontal.decrease", |(_, c)| c.field.symbol())
+            .map_or("line.3.horizontal.decrease", |(_, c)| c.shown().symbol())
     }
 }
 
@@ -1936,17 +2084,17 @@ pub struct BadgeCount {
 /// view's count in the left bar.
 pub fn count_badges<'a>(
     list: &[TaskView],
-    tasks: impl IntoIterator<Item = (&'a ProjectTask, Status)>,
+    tasks: impl IntoIterator<Item = (&'a ProjectTask, Standing)>,
     clock: &Clock,
 ) -> Vec<BadgeCount> {
     let held = badge_views(list);
     let mut counts = vec![0; held.len()];
-    for (task, status) in tasks {
+    for (task, standing) in tasks {
         if task.state.closed() {
             continue;
         }
         for ((_, view), n) in held.iter().zip(counts.iter_mut()) {
-            if view.matches(task, status, clock) {
+            if view.matches(task, standing, clock) {
                 *n += 1;
             }
         }
@@ -2144,8 +2292,22 @@ mod tests {
         .unwrap()
     }
 
+    fn at(status: Status) -> Standing {
+        Standing {
+            status,
+            needs_you: false,
+        }
+    }
+
+    fn needing(status: Status) -> Standing {
+        Standing {
+            status,
+            needs_you: true,
+        }
+    }
+
     fn hit(clauses: Value, t: &ProjectTask, status: Status, clock: &Clock) -> bool {
-        view(clauses).matches(t, status, clock)
+        view(clauses).matches(t, at(status), clock)
     }
 
     fn one(field: &str, op: &str, values: &[&str]) -> Value {
@@ -2156,24 +2318,8 @@ mod tests {
     fn status_matches_the_live_status_with_both_ops() {
         let c = clock_on("2026-12-16");
         let t = task(json!({}));
-        assert!(hit(
-            one("status", "is", &["needsYou"]),
-            &t,
-            Status::NeedsYou,
-            &c
-        ));
-        assert!(!hit(
-            one("status", "is", &["needsYou"]),
-            &t,
-            Status::Todo,
-            &c
-        ));
-        assert!(hit(
-            one("status", "is", &["todo", "doing"]),
-            &t,
-            Status::Doing,
-            &c
-        ));
+        let is = |values: &[&str], s| hit(one("status", "is", values), &t, s, &c);
+        assert!(is(&["todo", "doing"], Status::Doing));
         assert!(hit(
             one("status", "isNot", &["done", "dropped"]),
             &t,
@@ -2186,16 +2332,82 @@ mod tests {
             Status::Done,
             &c
         ));
-        for (status, word) in [
-            (Status::Todo, "todo"),
-            (Status::Doing, "doing"),
-            (Status::NeedsYou, "needsYou"),
-            (Status::Waiting, "waiting"),
-            (Status::Done, "done"),
-            (Status::Dropped, "dropped"),
-        ] {
-            assert!(hit(one("status", "is", &[word]), &t, status, &c), "{word}");
+        for status in StatusGroup::ALL.iter().flat_map(|g| g.statuses()) {
+            assert!(is(&[status.wire()], *status), "{status:?}");
+            assert_eq!(
+                is(&["todo"], *status),
+                status.group() == StatusGroup::Todo,
+                "todo is the whole group: {status:?}"
+            );
         }
+    }
+
+    #[test]
+    fn needs_you_matches_whatever_the_status_is() {
+        let c = clock_on("2026-12-16");
+        let t = task(json!({}));
+        let yes = view(one("status", "is", &["needsYou"]));
+        let no = view(one("status", "isNot", &["needsYou"]));
+        for status in [Status::Doing, Status::Todo, Status::Backlog] {
+            assert!(yes.matches(&t, needing(status), &c));
+            assert!(!yes.matches(&t, at(status), &c));
+            assert!(!no.matches(&t, needing(status), &c));
+            assert!(no.matches(&t, at(status), &c));
+        }
+        let mixed = view(one("status", "is", &["needsYou", "doing"]));
+        assert!(mixed.matches(&t, needing(Status::Waiting), &c));
+        assert!(mixed.matches(&t, at(Status::Doing), &c));
+        assert!(!mixed.matches(&t, at(Status::Waiting), &c));
+    }
+
+    #[test]
+    fn needs_you_is_a_yes_or_no_of_its_own_on_the_chip() {
+        let read = |v: Value| serde_json::from_value::<Condition>(v).unwrap();
+        let mut c = read(json!({ "field": "status", "op": "is", "values": ["needsYou"] }));
+        assert_eq!(c.shown(), Field::NeedsYou);
+        assert_eq!(c.chip_op().word(c.shown()), "yes");
+        assert!(c.chip_op().is_empty_op(), "no values on the chip");
+        c.set_op(ChipOp::IsEmpty).unwrap();
+        assert_eq!(c.chip_op().word(c.shown()), "no");
+        assert_eq!(
+            serde_json::to_value(&c).unwrap(),
+            json!({ "field": "status", "op": "isNot", "values": ["needsYou"] })
+        );
+        assert_eq!(
+            Condition::empty(Field::NeedsYou, ChipOp::IsNotEmpty)
+                .map(|c| (c.field, c.op, c.values)),
+            Some((Field::Status, Op::Is, vec!["needsYou".to_owned()]))
+        );
+        // Mixed with statuses it's a status chip, as it always was.
+        let c = read(json!({ "field": "status", "op": "is", "values": ["needsYou", "doing"] }));
+        assert_eq!(c.shown(), Field::Status);
+        assert_eq!(c.value_labels(), ["In progress", "Needs you"]);
+    }
+
+    #[test]
+    fn ticking_statuses_writes_a_whole_to_do_group_as_todo() {
+        let words = |w: &[&str]| w.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
+        let mut c = Condition::new(Field::Status, Op::Is, words(&["todo"]));
+        assert_eq!(c.value_labels(), ["To do (all)"]);
+        assert!(c.toggle_values(&words(&["backlog"])));
+        assert_eq!(c.values, ["upNext", "plainTodo"]);
+        assert_eq!(c.value_labels(), ["Up next", "To do"]);
+        assert!(c.toggle_values(&words(&["doing", "waiting"])));
+        assert_eq!(c.values, ["upNext", "plainTodo", "doing", "waiting"]);
+        assert_eq!(c.value_labels(), ["Up next", "To do", "In progress (all)"]);
+        // Some of the group ticked: its line ticks the rest, then unticks it.
+        assert!(c.toggle_values(&words(&["todo"])));
+        assert_eq!(c.values, ["todo", "doing", "waiting"]);
+        assert!(c.toggle_values(&words(&["todo"])));
+        assert_eq!(c.values, ["doing", "waiting"]);
+        assert!(!c.toggle_values(&words(&["doing", "waiting"])));
+        // What it doesn't know, and Needs you, stay.
+        let mut c = Condition::new(Field::Status, Op::Is, words(&["needsYou", "later", "done"]));
+        assert!(c.toggle_values(&words(&["dropped"])));
+        assert_eq!(c.values, ["done", "dropped", "needsYou", "later"]);
+        assert_eq!(c.value_labels(), ["Complete", "Needs you", "later"]);
+        assert!(c.toggle_values(&words(&["needsYou"])));
+        assert_eq!(c.values, ["done", "dropped", "later"]);
     }
 
     #[test]
@@ -2491,8 +2703,8 @@ mod tests {
         );
         assert_eq!(written["color"], "red");
         let c = clock_on("2026-12-16");
-        assert!(read.matches(&task(json!({ "priority": "high" })), Status::Todo, &c));
-        assert!(!read.matches(&task(json!({})), Status::Todo, &c));
+        assert!(read.matches(&task(json!({ "priority": "high" })), at(Status::Todo), &c));
+        assert!(!read.matches(&task(json!({})), at(Status::Todo), &c));
     }
 
     #[test]
@@ -2575,7 +2787,7 @@ mod tests {
         let empty = view(json!([{ "any": [] }]));
         assert!(empty.filter.is_empty());
         let c = clock_on("2026-12-16");
-        assert!(empty.matches(&task(json!({})), Status::Todo, &c));
+        assert!(empty.matches(&task(json!({})), at(Status::Todo), &c));
     }
 
     #[test]
@@ -2658,7 +2870,7 @@ mod tests {
             entry: 0,
             choice: Some(1),
         };
-        f.toggle_value(in_group, "today");
+        f.toggle_values(in_group, &["today".to_owned()]);
         assert!(f.add_choice(in_group, Field::Tag, "weekend"));
         assert_eq!(f.conditions().count(), 3);
         assert_eq!(
@@ -2683,12 +2895,12 @@ mod tests {
         }
         assert!(matches!(&f.entries[0], Clause::Known(c) if c.field == Field::Priority));
         f.add_choice(At::plain(0), Field::Due, "today");
-        f.toggle_value(
+        f.toggle_values(
             At {
                 entry: 0,
                 choice: Some(0),
             },
-            "urgent",
+            &["urgent".to_owned()],
         );
         assert!(
             matches!(&f.entries[0], Clause::Known(c) if c.field == Field::Due),
@@ -2742,12 +2954,12 @@ mod tests {
         );
     }
 
-    /// Today's fixed filters, as task_workspace.rs had them.
-    fn old_filter(name: &str, t: &ProjectTask, status: Status) -> bool {
+    /// The old fixed filters, by what their names say now.
+    fn old_filter(name: &str, t: &ProjectTask, s: Standing) -> bool {
         match name {
-            "Needs you" => status == Status::NeedsYou,
-            "Up next" => t.workspace_group(status) == "Up next",
-            "Backlog" => t.workspace_group(status) == "Backlog",
+            "Needs you" => s.needs_you,
+            "Up next" => s.status == Status::UpNext,
+            "Backlog" => s.status == Status::Backlog,
             "No project" => t.memberships().is_empty(),
             tag => t.tags.iter().any(|x| x == tag),
         }
@@ -2781,18 +2993,15 @@ mod tests {
         );
         for v in views.iter().filter(|v| v.name != "Pressing") {
             for t in &tasks {
-                for status in [
-                    Status::NeedsYou,
-                    Status::Doing,
-                    Status::Waiting,
-                    Status::Todo,
-                    Status::Done,
-                    Status::Dropped,
-                ] {
+                for needs_you in [false, true] {
+                    let s = Standing {
+                        needs_you,
+                        ..t.standing(|_| None)
+                    };
                     assert_eq!(
-                        v.matches(t, status, &c),
-                        old_filter(&v.name, t, status),
-                        "{} on {:?} {status:?}",
+                        v.matches(t, s, &c),
+                        old_filter(&v.name, t, s),
+                        "{} on {:?} {s:?}",
                         v.name,
                         t.list
                     );
@@ -2881,21 +3090,23 @@ mod tests {
                 wrong.push(format!("{name}: the task didn't read"));
                 continue;
             };
-            let status = match case["status"].as_str().unwrap() {
-                "needsYou" => Status::NeedsYou,
-                "doing" => Status::Doing,
-                "waiting" => Status::Waiting,
-                "todo" => Status::Todo,
-                "done" => Status::Done,
-                "dropped" => Status::Dropped,
-                other => panic!("{name}: unknown status {other}"),
+            let word = case["status"].as_str().unwrap();
+            let status = StatusGroup::ALL
+                .iter()
+                .flat_map(|g| g.statuses())
+                .copied()
+                .find(|s| *s == Status::Todo && word == "todo" || s.wire() == word)
+                .unwrap_or_else(|| panic!("{name}: unknown status {word}"));
+            let standing = Standing {
+                status,
+                needs_you: case["needsYou"].as_bool().unwrap_or(false),
             };
             let now = chrono::DateTime::parse_from_rfc3339(case["now"].as_str().unwrap()).unwrap();
             let clock = Clock {
                 now_ms: now.timestamp_millis(),
                 zone: *now.offset(),
             };
-            let got = view.matches(&task, status, &clock);
+            let got = view.matches(&task, standing, &clock);
             if Some(got) != case["expect"].as_bool() {
                 wrong.push(format!("{name}: got {got}"));
             }
@@ -2914,13 +3125,13 @@ mod tests {
         old.builtin = Some(PRESSING.into());
         let c = Clock::local(1_800_000_000_000);
         let urgent = task(json!({ "priority": "urgent" }));
-        assert!(old.matches(&urgent, Status::Todo, &c));
+        assert!(old.matches(&urgent, at(Status::Todo), &c));
         let done = task(json!({ "priority": "urgent", "state": "done" }));
-        assert!(!old.matches(&done, Status::Done, &c));
-        assert!(!old.matches(&task(json!({})), Status::NeedsYou, &c));
+        assert!(!old.matches(&done, at(Status::Done), &c));
+        assert!(!old.matches(&task(json!({})), needing(Status::Todo), &c));
         let mut odd = old;
         odd.builtin = Some("someday".into());
-        assert!(!odd.matches(&urgent, Status::Todo, &c));
+        assert!(!odd.matches(&urgent, at(Status::Todo), &c));
     }
 
     fn old_list() -> Vec<TaskView> {
@@ -3066,19 +3277,19 @@ mod tests {
         give_badge(&mut views, "v_noproject", Some(BadgeColor::Red));
         let tasks = [
             // Pressing and needs you.
-            (task(json!({ "priority": "urgent" })), Status::NeedsYou),
-            (task(json!({ "due": "2026-12-15" })), Status::Todo),
-            (task(json!({})), Status::NeedsYou),
+            (task(json!({ "priority": "urgent" })), needing(Status::Todo)),
+            (task(json!({ "due": "2026-12-15" })), at(Status::Todo)),
+            (task(json!({})), needing(Status::Todo)),
             // Closed: never counted, even by a view that asks for them.
             (
                 task(json!({ "state": "done", "priority": "urgent" })),
-                Status::NeedsYou,
+                needing(Status::Todo),
             ),
             (
                 task(json!({ "state": "dropped", "projectIds": [] })),
-                Status::Dropped,
+                at(Status::Dropped),
             ),
-            (task(json!({ "projectIds": ["p"] })), Status::Todo),
+            (task(json!({ "projectIds": ["p"] })), at(Status::Todo)),
         ];
         let counts = count_badges(&views, tasks.iter().map(|(t, s)| (t, *s)), &c);
         let got: Vec<(BadgeColor, &str, usize)> = counts
@@ -3161,10 +3372,10 @@ mod tests {
         let mut f = view(one("priority", "is", &["high"])).filter;
         f.set_op(At::plain(0), ChipOp::IsNot).unwrap();
         assert!(matches!(&f.entries[0], Clause::Known(c) if c.op == Op::IsNot));
-        f.toggle_value(At::plain(0), "urgent");
+        f.toggle_values(At::plain(0), &["urgent".to_owned()]);
         assert!(matches!(&f.entries[0], Clause::Known(c) if c.values == ["high", "urgent"]));
-        f.toggle_value(At::plain(0), "high");
-        f.toggle_value(At::plain(0), "urgent");
+        f.toggle_values(At::plain(0), &["high".to_owned()]);
+        f.toggle_values(At::plain(0), &["urgent".to_owned()]);
         assert!(
             f.is_empty(),
             "unticking the last value takes the clause away"
@@ -3338,7 +3549,7 @@ mod tests {
         // Is from an empty op needs a value first: nothing changes till one.
         assert_eq!(f.set_op(at, ChipOp::Is), Err(Refused::NeedsValue));
         assert_eq!(f.find_condition(at).unwrap().chip_op(), ChipOp::IsNotEmpty);
-        f.set_op_value(at, Op::Is, "urgent").unwrap();
+        f.set_op_values(at, Op::Is, &["urgent".to_owned()]).unwrap();
         assert_eq!(
             serde_json::to_value(&f).unwrap(),
             json!({ "all": [clause("priority", "is", &["urgent"])] })
@@ -3648,13 +3859,13 @@ mod tests {
             filter: filter(json!({ "any": [clause("mood", "is", &["calm"])] })),
             ..v.clone()
         };
-        assert!(unknowns.matches(&task(json!({})), Status::Todo, &c));
+        assert!(unknowns.matches(&task(json!({})), at(Status::Todo), &c));
         let mut empty = v;
         empty.filter = ViewFilter {
             join: Join::Or,
             ..ViewFilter::default()
         };
-        assert!(empty.matches(&task(json!({})), Status::Todo, &c));
+        assert!(empty.matches(&task(json!({})), at(Status::Todo), &c));
         assert_eq!(empty.symbol(), "line.3.horizontal.decrease");
     }
 

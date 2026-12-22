@@ -313,6 +313,8 @@ pub(crate) struct MenuRow {
     detail: Option<&'static str>,
     /// Its icon's own colour (a Tasks badge's dot).
     tint: Option<Hsla>,
+    /// A line that ticks all of the ones under it: whether only some are.
+    heads: Option<bool>,
 }
 
 impl MenuRow {
@@ -329,6 +331,7 @@ impl MenuRow {
             shortcut: None,
             detail: None,
             tint: None,
+            heads: None,
         }
     }
     /// A line with no icon, only its words and tick (a chip's op menu).
@@ -357,6 +360,7 @@ impl MenuRow {
             shortcut: None,
             detail: None,
             tint: None,
+            heads: None,
         }
     }
     fn is_heading(&self) -> bool {
@@ -378,7 +382,13 @@ impl MenuRow {
             shortcut: None,
             detail: None,
             tint: None,
+            heads: None,
         }
+    }
+    /// A line for the ones under it, with a dash when only some are ticked.
+    pub(crate) fn heads(mut self, partly: bool) -> Self {
+        self.heads = Some(partly);
+        self
     }
     pub(crate) fn with_shortcut(mut self, shortcut: Option<String>) -> Self {
         self.shortcut = shortcut;
@@ -422,6 +432,7 @@ impl MenuRow {
             shortcut: None,
             detail: None,
             tint: None,
+            heads: None,
         }
     }
     /// A line of the new-thread box's Runs on menu: `star` marks the default
@@ -451,6 +462,7 @@ impl MenuRow {
             shortcut: None,
             detail: None,
             tint: None,
+            heads: None,
         }
     }
     /// A folder on the runner a new thread will start on (Runs on's Folder).
@@ -467,6 +479,7 @@ impl MenuRow {
             shortcut: None,
             detail: None,
             tint: None,
+            heads: None,
         }
     }
     /// Other… under it, to type a path on that Mac.
@@ -483,6 +496,7 @@ impl MenuRow {
             shortcut: None,
             detail: None,
             tint: None,
+            heads: None,
         }
     }
 }
@@ -5398,6 +5412,9 @@ pub(crate) fn fill_menu(
         }
         if let Some(detail) = row.detail {
             item = item.detail(detail);
+        }
+        if let Some(partly) = row.heads {
+            item = item.heads(partly);
         }
         if let Some(shortcut) = &row.shortcut {
             item = item.shortcut(shortcut.clone());

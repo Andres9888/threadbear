@@ -157,7 +157,7 @@ impl Composer {
                 count.min(tasks.len())
             };
             for (i, (_, task)) in tasks.into_iter().take(mentions::MAX_ROWS).enumerate() {
-                let status = app.task_status(task);
+                let status = app.task_standing(task).status;
                 let index = if i < count { i } else { i + (i - count) + 1 };
                 found.insert(
                     index.min(found.len()),

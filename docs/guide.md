@@ -1913,8 +1913,10 @@ reads the task itself. Start is in a task's right-click menu too, as Start
 work on it.
 
 Below the description, the task's fields are a row of chips. The + adds one
-that's empty, such as a priority, an owner or a link. Everything else, such as
-Status and Delete, is in the ⋯ at the top.
+that's empty, such as a priority, an owner or a link. Its status is there too,
+unless the card already says it or it's a plain To do, and so is the Needs you
+badge, unless the card is already asking you. Everything else, such as Status
+and Delete, is in the ⋯ at the top.
 
 To add tasks from an iPhone Shortcut or a script, give it a key that can
 only add tasks: pick a long random key, set `TASK_CAPTURE_KEY_SHA256` (its

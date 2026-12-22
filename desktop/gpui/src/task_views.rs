@@ -20,7 +20,7 @@ use gpui_kit::component::{h_flex, ActiveTheme as _, Sizable as _, WindowExt as _
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::json;
-use threadbear_core::project_tasks::{ProjectTask, Status};
+use threadbear_core::project_tasks::{status_of_list, ProjectTask, Standing, StatusGroup};
 use threadbear_core::task_calendar::TaskLayout;
 use threadbear_core::task_capture::today;
 use threadbear_core::task_view::Show;
@@ -41,10 +41,10 @@ pub(crate) enum Lens {
 }
 
 impl Lens {
-    pub(crate) fn matches(&self, task: &ProjectTask, status: Status, clock: &Clock) -> bool {
+    pub(crate) fn matches(&self, task: &ProjectTask, standing: Standing, clock: &Clock) -> bool {
         match self {
             Self::All => true,
-            Self::View(view) => view.matches(task, status, clock),
+            Self::View(view) => view.matches(task, standing, clock),
             Self::Project(id) => task.memberships().contains(id),
         }
     }
@@ -152,9 +152,9 @@ pub(crate) enum ViewAction {
     TakeBadge(BadgeColor),
     /// An op picked from a chip's op menu, and where that menu was.
     SetOp(ChipRef, ChipOp, Point<Pixels>),
-    /// A value ticked on a chip's menu, and where that menu was, to open it
-    /// again there.
-    Tick(ChipRef, String, Point<Pixels>),
+    /// Values ticked on a chip's menu (one, or a status group's together),
+    /// and where that menu was, to open it again there.
+    Tick(ChipRef, Vec<String>, Point<Pixels>),
     Remove(ChipRef),
     /// A chip's Or… (And… on an "or" line): another condition beside it,
     /// joined the other way to the line.
@@ -530,8 +530,11 @@ impl Threadbear {
 
     /// Whether a task shows under the left bar's pick, before the switches.
     pub(crate) fn task_lens_matches(&self, task: &ProjectTask) -> bool {
-        self.task_lens()
-            .matches(task, self.task_status(task), &Clock::local(crate::now_ms()))
+        self.task_lens().matches(
+            task,
+            self.task_standing(task),
+            &Clock::local(crate::now_ms()),
+        )
     }
 
     /// Picking a view that's gone, or one in the back/forward history,
@@ -1176,7 +1179,7 @@ impl Threadbear {
     fn chip_op_menu(&self, chip: ChipRef, position: Point<Pixels>) -> Option<Vec<MenuRow>> {
         let field = match chip {
             ChipRef::Dashed => self.find_pending()?.chip?.field,
-            _ => self.find_chip(chip)?.field,
+            _ => self.find_chip(chip)?.shown(),
         };
         let shown = self.find_shown_op(chip);
         Some(
@@ -1407,8 +1410,8 @@ impl Threadbear {
             ViewAction::SetOp(chip, op, position) => {
                 self.set_chip_op(chip, op, position, window, cx)
             }
-            ViewAction::Tick(chip, value, position) => {
-                self.tick_chip(chip, &value, position, window, cx);
+            ViewAction::Tick(chip, values, position) => {
+                self.tick_chip(chip, &values, position, window, cx);
             }
             ViewAction::Remove(chip) => self.remove_chip(chip, cx),
             ViewAction::AddChoice(at, c) => self.change_open_view(cx, |v| {
@@ -1533,7 +1536,7 @@ impl Threadbear {
     fn tick_chip(
         &mut self,
         chip: ChipRef,
-        value: &str,
+        values: &[String],
         position: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1543,7 +1546,7 @@ impl Threadbear {
                 return;
             };
             let op = dashed.op.unwrap_or(Op::Is);
-            let c = Condition::new(dashed.field, op, vec![value.to_owned()]);
+            let c = Condition::new(dashed.field, op, values.to_vec());
             self.finish_chip(c, dashed.place, position, window, cx);
             return;
         }
@@ -1552,13 +1555,13 @@ impl Threadbear {
         };
         let kept = match self.find_pending_op(chip) {
             Some(op) => {
-                c.set_op_value(op, value);
+                c.set_op_values(op, values);
                 if let Some(pending) = self.pending_mut() {
                     pending.op = None;
                 }
                 true
             }
-            None => c.toggle_value(value),
+            None => c.toggle_values(values),
         };
         if kept {
             self.put_chip(chip, c, cx);
@@ -1657,6 +1660,43 @@ impl Threadbear {
 
 fn act(action: ViewAction) -> MenuAction {
     MenuAction::ProjectTask(TaskMenuAction::View(action))
+}
+
+/// Status's values: each group's own line, which ticks or unticks all of it
+/// (a dash when some are), with its statuses under it. A ticked value that's
+/// none of them (`needsYou` in an old mixed condition) comes after, there to
+/// untick.
+fn status_value_rows(ticked: &[String], tick: impl Fn(Vec<String>) -> MenuAction) -> Vec<MenuRow> {
+    let now = Condition::new(Field::Status, Op::Is, ticked.to_vec());
+    let on = now.statuses();
+    let mut rows = Vec::new();
+    for group in StatusGroup::ALL {
+        let statuses = group.statuses();
+        let count = statuses.iter().filter(|s| on.contains(s)).count();
+        let all = statuses.iter().map(|s| s.wire().to_owned()).collect();
+        rows.push(
+            MenuRow::plain(group.heading(), tick(all))
+                .checked(count == statuses.len())
+                .heads(count > 0 && count < statuses.len()),
+        );
+        rows.extend(statuses.iter().map(|s| {
+            MenuRow::item(s.heading(), s.symbol(), tick(vec![s.wire().to_owned()]))
+                .checked(on.contains(s))
+        }));
+    }
+    rows.extend(
+        ticked
+            .iter()
+            .filter(|v| {
+                Condition::new(Field::Status, Op::Is, vec![(*v).clone()])
+                    .statuses()
+                    .is_empty()
+            })
+            .map(|v| {
+                MenuRow::plain(Field::Status.value_label(v), tick(vec![v.clone()])).checked(true)
+            }),
+    );
+    rows
 }
 
 // The left bar.
@@ -1868,6 +1908,7 @@ impl Threadbear {
             Field::List => tasks
                 .iter()
                 .filter_map(|t| t.list.as_deref())
+                .filter(|l| status_of_list(l).is_none())
                 .for_each(&mut push),
             Field::Tag => tasks
                 .iter()
@@ -1901,6 +1942,9 @@ impl Threadbear {
     }
 
     fn describe_values(&self, c: &Condition) -> String {
+        if c.field == Field::Status {
+            return c.value_labels().join(", ");
+        }
         if let Some(days) = c.days_label(today()) {
             return days;
         }
@@ -1914,14 +1958,14 @@ impl Threadbear {
     /// A condition in words, as its chip reads: "Priority is High",
     /// "Due date is empty", "Due date is before 25 Dec".
     fn describe_condition(&self, c: &Condition) -> String {
-        let op = c.chip_op();
+        let (field, op) = (c.shown(), c.chip_op());
         if op.is_empty_op() {
-            format!("{} {}", c.field.label(), op.word(c.field))
+            format!("{} {}", field.label(), op.word(field))
         } else {
             format!(
                 "{} {} {}",
-                c.field.label(),
-                op.word(c.field),
+                field.label(),
+                op.word(field),
                 self.describe_values(c)
             )
         }
@@ -1938,24 +1982,29 @@ impl Threadbear {
         choice: Option<At>,
         position: Point<Pixels>,
     ) -> Vec<MenuRow> {
-        let mut values = self.list_field_values(field);
-        for v in ticked {
-            if !values.contains(v) {
-                values.push(v.clone());
+        let tick = |values| act(ViewAction::Tick(chip, values, position));
+        let mut rows: Vec<MenuRow> = if field == Field::Status {
+            status_value_rows(ticked, tick)
+        } else {
+            let mut values = self.list_field_values(field);
+            for v in ticked {
+                if !values.contains(v) {
+                    values.push(v.clone());
+                }
             }
-        }
-        let mut rows: Vec<MenuRow> = values
-            .into_iter()
-            .map(|v| {
-                let on = ticked.contains(&v);
-                MenuRow::item(
-                    self.describe_value(field, &v),
-                    field.symbol(),
-                    act(ViewAction::Tick(chip, v, position)),
-                )
-                .checked(on)
-            })
-            .collect();
+            values
+                .into_iter()
+                .map(|v| {
+                    let on = ticked.contains(&v);
+                    MenuRow::item(
+                        self.describe_value(field, &v),
+                        field.symbol(),
+                        tick(vec![v]),
+                    )
+                    .checked(on)
+                })
+                .collect()
+        };
         let choice = choice.and_then(|at| Some((at, self.find_choice_join(at)?)));
         if let Some((at, join)) = choice {
             rows.push(MenuRow::separator());
@@ -1974,9 +2023,10 @@ impl Threadbear {
         Field::PICKABLE
             .into_iter()
             .map(|field| {
-                let mut rows: Vec<MenuRow> = [ChipOp::IsEmpty, ChipOp::IsNotEmpty]
-                    .into_iter()
-                    .filter_map(|op| {
+                let mut rows: Vec<MenuRow> = field
+                    .ops()
+                    .iter()
+                    .filter_map(|&op| {
                         let c = Condition::empty(field, op)?;
                         Some(MenuRow::plain(op.label(field), act(act_on(c))))
                     })
@@ -1985,13 +2035,14 @@ impl Threadbear {
                 if !rows.is_empty() && !values.is_empty() {
                     rows.push(MenuRow::separator());
                 }
-                rows.extend(values.into_iter().map(|v| {
-                    MenuRow::item(
-                        self.describe_value(field, &v),
-                        field.symbol(),
-                        act(act_on(Condition::new(field, Op::Is, vec![v]))),
-                    )
-                }));
+                let is = |values| act(act_on(Condition::new(field, Op::Is, values)));
+                if field == Field::Status {
+                    rows.extend(status_value_rows(&[], is));
+                } else {
+                    rows.extend(values.into_iter().map(|v| {
+                        MenuRow::item(self.describe_value(field, &v), field.symbol(), is(vec![v]))
+                    }));
+                }
                 MenuRow::submenu(field.label(), field.symbol(), rows)
             })
             .collect()
@@ -2070,7 +2121,7 @@ impl Threadbear {
         // values (None: no values part; Some(None): nothing ticked yet).
         let saved = self.find_chip(chip);
         let field = match &saved {
-            Some(c) => c.field,
+            Some(c) => c.shown(),
             None => self.find_pending()?.chip?.field,
         };
         let op = self.find_shown_op(chip);
@@ -2157,7 +2208,9 @@ impl Threadbear {
         };
         let op_part = named(
             op_part,
-            if op.is_some() {
+            if field == Field::NeedsYou {
+                "Needs you: choose yes or no".to_owned()
+            } else if op.is_some() {
                 format!("{label} {op_word}: choose how it compares")
             } else {
                 format!("Choose how {} compares", label.to_lowercase())

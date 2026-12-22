@@ -105,9 +105,13 @@ Feature: Tasks across projects
     Then the task "Pick a sidebar layout for tasks" appears before "Relay keys" in Tasks
     When I press the control "Group tasks"
     And I choose "Status" in the menu
-    Then the task "Pick a sidebar layout for tasks" appears before "Make uploads resume after a crash" in Tasks
-    When I scroll down in Tasks to "Hide Backlog tasks"
-    Then the thread has 1 task control named "Hide Backlog tasks"
+    # In progress (Waiting with it) comes before To do, whatever was added first.
+    Then the task "Make uploads resume after a crash" appears before "Relay keys" in Tasks
+    And the thread has 1 task control named "Hide In progress tasks"
+    And the thread has 0 task controls named "Hide Waiting tasks"
+    When I scroll down in Tasks to "Open task Pick a sidebar layout for tasks"
+    Then the task "Relay keys" appears before "Pick a sidebar layout for tasks" in Tasks
+    And the thread has 1 task control named "Hide To do tasks"
     When I scroll back to the top of Tasks
     And I press the control "Choose which tasks show"
     And I choose "Subtasks as their own rows" in the menu
@@ -133,7 +137,7 @@ Feature: Tasks across projects
     When I press the control "Show No project in Tasks"
     Then the thread has 1 task control named "Open task Try out the new mailbox"
     When I press the control "Open task Try out the new mailbox"
-    And I press the control "Change this task's list"
+    And I press the control "Change task status"
     And I choose "Up next" in the menu
     And I press the control "Show Up next in Tasks"
     Then the thread has 1 task control named "Open task Try out the new mailbox"
@@ -317,7 +321,7 @@ Feature: Tasks across projects
     And I press the control "Show Backlog in Tasks"
     Then the thread has 0 task controls named "Open task Relay keys"
     And the thread has 0 task controls named "Put the views back as they were before that change"
-    When I press the control "Remove Status is To do"
+    When I press the control "Remove Status is To do (all)"
     Then the thread has 1 task control named "Open task Relay keys"
     When I press the control "Show All tasks in Tasks"
     And I press the control "Show Backlog in Tasks"
@@ -369,7 +373,7 @@ Feature: Tasks across projects
     And the thread has 0 task controls named "Open task Compare SQLite and plain files"
     When I press the control "List is empty: choose how it compares"
     And I choose "Is" in the menu
-    Then the menu lists "Backlog | Milestone 1"
+    Then the menu lists "Milestone 1"
     And the thread has 1 task control named "List is: choose how it compares"
     And the thread has 1 task control named "Remove List is empty"
     And the thread has 0 task controls named "Open task Compare SQLite and plain files"
@@ -377,9 +381,52 @@ Feature: Tasks across projects
     Then the thread has 1 task control named "List is empty: choose how it compares"
     When I press the control "List is empty: choose how it compares"
     And I choose "Is" in the menu
-    And I choose "Backlog" in the menu
-    Then the thread has 1 task control named "Remove List is Backlog"
-    And the thread has 1 task control named "Open task Compare SQLite and plain files"
+    And I choose "Milestone 1" in the menu
+    Then the thread has 1 task control named "Remove List is Milestone 1"
+    And the thread has 1 task control named "Open task Pick a sidebar layout for tasks"
+    And the thread has 0 task controls named "Open task Compare SQLite and plain files"
+
+  # Statuses come in three groups, as Notion's do: a group's line ticks all
+  # of it, so a view doesn't list In progress and Waiting one by one.
+  @projects.tasks @task-workspace
+  Scenario: Ticking a status group in a view's filter takes every status in it
+    When I click "Tasks" in the activity bar
+    And I press the control "Show Backlog in Tasks"
+    And I press the control "Remove List is Backlog"
+    And I press the control "Choose which status it shows"
+    Then the menu lists "[x] To do | [x] Up next | [x] Backlog | In progress | Waiting | Complete | Done | Dropped"
+    When I choose "Backlog" in the menu
+    Then the thread has 1 task control named "Remove Status is Up next, To do"
+    And the thread has 0 task controls named "Open task Compare SQLite and plain files"
+    When I choose "In progress" in the menu
+    Then the thread has 1 task control named "Remove Status is Up next, To do, In progress (all)"
+    And the thread has 1 task control named "Open task Relay keys"
+    And the thread has 1 task control named "Open task Make uploads resume after a crash"
+
+  @projects.tasks @task-workspace
+  Scenario: Needs you is a yes or no of its own, whatever a task's status
+    When I click "Tasks" in the activity bar
+    # One in progress and one to do.
+    Then the thread has 2 task controls named "This one is waiting on you"
+    When I press the control "Show Needs you in Tasks"
+    Then the thread has 1 task control named "Remove Needs you yes"
+    And the thread has 1 task control named "Open task Make uploads resume after a crash"
+    And the thread has 1 task control named "Open task Pick a sidebar layout for tasks"
+    When I press the control "Needs you: choose yes or no"
+    And I choose "No" in the menu
+    Then the thread has 1 task control named "Remove Needs you no"
+    And the thread has 0 task controls named "Open task Make uploads resume after a crash"
+    And the thread has 1 task control named "Open task Relay keys"
+
+  @projects.tasks @task-workspace
+  Scenario: A task's status menu moves it to the Backlog and back out
+    When I click "Tasks" in the activity bar
+    And I right-click the task "Relay keys" in Tasks and choose "Status > Up next"
+    And I press the control "Show Up next in Tasks"
+    Then the thread has 1 task control named "Open task Relay keys"
+    When I right-click the task "Relay keys" in Tasks and choose "Status > Waiting"
+    Then the thread has 0 task controls named "Open task Relay keys"
+    And the task "Relay keys" is waiting with 0 linked threads
 
   # Due compares with days of your own too (Notion's): the op opens a month
   # calendar where the values would be, and the day picked saves at once.
@@ -474,14 +521,14 @@ Feature: Tasks across projects
     And I choose "Due date" in the menu
     And I press the control "Due date is: choose how it compares"
     And I choose "Is before" in the menu
-    And I press the control "Remove Status is To do"
+    And I press the control "Remove Status is To do (all)"
     Then the thread has 0 task controls named "Drop this due date condition"
-    And the thread has 0 task controls named "Remove Status is To do"
+    And the thread has 0 task controls named "Remove Status is To do (all)"
     # Undo is hit where it was pressed, though the chip gets shorter as it goes.
     When I press the control "Due date is on: choose how it compares"
     And I choose "Is between" in the menu
     And I press the control "Put the views back as they were before that change"
-    Then the thread has 1 task control named "Remove Status is To do"
+    Then the thread has 1 task control named "Remove Status is To do (all)"
     And the thread has 0 task controls named "Pick the last day"
     And the thread has 1 task control named "Due date is on: choose how it compares"
 
@@ -580,7 +627,7 @@ Feature: Tasks across projects
   Scenario: With one condition saved the word beside a new one isn't a menu yet
     When I click "Tasks" in the activity bar
     And I press the control "Show Backlog in Tasks"
-    And I press the control "Remove Status is To do"
+    And I press the control "Remove Status is To do (all)"
     And I press the control "Add a condition"
     And I choose "Priority" in the menu
     Then the thread has 1 task control named "With two conditions saved you can switch this to or"
@@ -625,7 +672,7 @@ Feature: Tasks across projects
     And I press the control "Show Backlog in Tasks"
     Then the thread has 1 task control named "Open task Compare SQLite and plain files"
     When I press the control "Say what to change"
-    Then the thread has 1 task control named "Now: Status is To do and List is Backlog"
+    Then the thread has 1 task control named "Now: Status is To do (all) and List is Backlog"
     When I type "only ones with no due date by friday" where the cursor is
     And I press Return
     Then the thread has 1 task control named "Remove Due date is empty"

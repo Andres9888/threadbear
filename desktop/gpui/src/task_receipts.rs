@@ -290,7 +290,7 @@ impl ThreadPane {
                     id: task.id.clone(),
                     number: u64::from(task.number),
                     title: task.title.clone(),
-                    status: app.task_status(task),
+                    status: app.task_standing(task).status,
                     changes,
                 },
             );

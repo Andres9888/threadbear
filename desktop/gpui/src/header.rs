@@ -2691,6 +2691,15 @@ impl Threadbear {
 
     // The notes floating over the panel.
 
+    /// Whether anything is over the main panel (a toast, the shortcuts).
+    pub(crate) fn has_main_overlay(&self) -> bool {
+        self.archived_note.is_some()
+            || self.inbox_end_note.is_some()
+            || self.import_note.is_some()
+            || self.milestone.note.is_some()
+            || crate::key_hints::showing()
+    }
+
     pub(crate) fn render_toasts(
         &mut self,
         window: &mut Window,

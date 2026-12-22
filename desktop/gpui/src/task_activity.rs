@@ -202,14 +202,18 @@ impl Threadbear {
         let mut rows = vec![MenuRow::heading("Open in this thread")];
         for task in linked {
             let indent = if task.parent_id.is_some() { "    " } else { "" };
-            let status = self.task_status(task);
+            let standing = self.task_standing(task);
             rows.push(
                 MenuRow::item(
                     format!("{indent}#{}  {}", task.number, task.title),
-                    "circle",
+                    standing.status.symbol(),
                     MenuAction::ProjectTask(TaskMenuAction::OpenTask(task.id.clone())),
                 )
-                .with_detail(status.heading()),
+                .with_detail(if standing.needs_you {
+                    "Needs you"
+                } else {
+                    standing.status.heading()
+                }),
             );
         }
         let hover = style::hover_fill(cx);
