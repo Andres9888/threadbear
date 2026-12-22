@@ -16,7 +16,7 @@
 //   retryLater, a lost answer, stale or gone and the replan, a part whose
 //   upload got no answer. So no mix of them loops.
 import crypto from 'node:crypto';
-import type { Period } from './archive-periods.ts';
+import { periodOf, periodSpan, type Period } from './archive-periods.ts';
 
 export type LiveSegment = { id: string; t0: number; t1: number | null; builtRev?: number; buildSeq?: number; parts?: number; bytes?: number; at?: number };
 export type Live = { segments: LiveSegment[]; more: boolean };
@@ -50,11 +50,11 @@ export function replacesFor(live: LiveSegment[], p: Period): string[] {
     .sort();
 }
 
-// Whether the spans cover [a, b) (b null: on for ever).
-function covers(spans: Period[], a: number, b: number | null): boolean {
+// The first time in [a, b) the spans don't cover (b null: on for ever), or undefined.
+function firstUncovered(spans: readonly Period[], a: number, b: number | null): number | undefined {
   let at = a;
   for (;;) {
-    if (b !== null && at >= b) return true;
+    if (b !== null && at >= b) return undefined;
     // The furthest a span holding `at` reaches (null: for ever; undefined: none holds it).
     let reach: number | null | undefined;
     for (const s of spans) {
@@ -62,8 +62,8 @@ function covers(spans: Period[], a: number, b: number | null): boolean {
       if (s.t1 === null) reach = null;
       else if (reach !== null && (reach === undefined || s.t1 > reach)) reach = s.t1;
     }
-    if (reach === undefined) return false;
-    if (reach === null) return true;
+    if (reach === undefined) return at;
+    if (reach === null) return undefined;
     at = reach;
   }
 }
@@ -79,11 +79,17 @@ function covers(spans: Period[], a: number, b: number | null): boolean {
  * otherwise). R3's newest first puts that part first.
  */
 export function leavesGap(live: LiveSegment[], p: Period, done: readonly Period[]): boolean {
-  if (p.t1 === null) return false;
+  return gapAt(live, p, done) !== undefined;
+}
+
+// Where that gap would start: the time a newer put has to hold first.
+function gapAt(live: LiveSegment[], p: Period, done: readonly Period[]): number | undefined {
+  if (p.t1 === null) return undefined;
   const end = p.t1;
   const gone = live.filter((s) => inSpan(s.t0, p));
   const later = [...live.filter((s) => s.t0 >= end), ...done];
-  return gone.some((s) => (s.t1 === null || s.t1 > end) && !covers(later, end, s.t1));
+  const gaps = gone.filter((s) => s.t1 === null || s.t1 > end).flatMap((s) => firstUncovered(later, end, s.t1) ?? []);
+  return gaps.length ? Math.min(...gaps) : undefined;
 }
 
 /**
@@ -127,18 +133,23 @@ class PutStopped extends Error {}
 
 // How one period's put ended. `done`: Convex took it (`id`: the segment,
 // none for a put that only retired, `none` when there was nothing to put
-// or retire). `room`: no room for it now (waiting). Anything but done keeps
+// or retire). `room`: no room for it now (waiting). `stopped`: the handover
+// guard said no, so no other period goes either. Anything but done keeps
 // the period's dirt.
-export type PutOutcome = { done: true; id?: string; none?: true; replaced: string[]; tries: number } | { done: false; why: string; room?: true; refused?: PutRefused; tries: number };
+export type PutOutcome = { done: true; id?: string; none?: true; replaced: string[]; tries: number } | { done: false; why: string; room?: true; stopped?: true; refused?: PutRefused; tries: number };
+
+const MORE_LIVE = 'Convex has more live segments of this runner than it lists';
 
 /**
  * One built period into Convex. `parts`: its segment's files in order
  * (none: no words, so the put only retires what it replaces, or there is
  * nothing to do). `live` is read and kept up to date: a DONE put's
  * replaced segments go and its own comes in. `done`: periods done this
- * run, for leavesGap. `mayPut` (the handover guard) is asked before every
- * ticket, every part and every putSegment: a handover starting mid-put
- * stops it there (one whose answer is pending goes on). Throws
+ * run, for leavesGap; `layout`, the plan it's of, to name the one it waits
+ * on. `mayPut` (the handover guard) is asked before every listing, ticket,
+ * part and putSegment: a handover starting mid-put stops it there (one
+ * whose answer is pending goes on). A try lists the live segments at most
+ * once, and none goes on from a listing known to be out of date. Throws
  * PutForbidden.
  */
 export async function putPeriod(
@@ -146,7 +157,7 @@ export async function putPeriod(
   p: Period,
   built: { builtRev: number; buildSeq: number; parts: Uint8Array[] },
   state: { live: Live; done: Period[] },
-  o: { mayPut: () => string | undefined; wait: (ms: number) => Promise<void>; retryMs?: number; tries?: number },
+  o: { mayPut: () => string | undefined; wait: (ms: number) => Promise<void>; retryMs?: number; tries?: number; layout?: readonly Period[] },
 ): Promise<PutOutcome> {
   const most = o.tries ?? PUT_TRIES;
   let tries = 0;
@@ -154,28 +165,45 @@ export async function putPeriod(
   let stored: string[] | undefined;
   let last = '';
   let later = 0;
+  // `state.live` is out of date: the next try reads it before anything else.
+  let relist = false;
+  let uploadsRefused = 0;
+  // What a ticket refused as badArgs named, until the next listing says whether that had changed.
+  let ticketRefused: { replaces: string[]; why: string } | undefined;
   // A retire-only put whose answer was lost: what it named, so a later
   // look that finds them gone says it retired them.
   let retiring: string[] = [];
-  const give = (why: string, more: { room?: true; refused?: PutRefused } = {}): PutOutcome => ({ done: false, why, tries, ...more });
+  const give = (why: string, more: { room?: true; stopped?: true; refused?: PutRefused } = {}): PutOutcome => ({ done: false, why, tries, ...more });
   const guard = () => {
     const busy = o.mayPut();
     if (busy) throw new PutStopped(busy);
   };
-  // What's live read again (a replan), and a fresh put. False: given up (Convex lists `more`).
-  const relist = async (): Promise<boolean> => {
+  const list = async (): Promise<void> => {
+    guard();
     state.live = await be.liveSegments();
+    relist = false;
+  };
+  // This put is over (its parts with it): a fresh name, from what's live now.
+  const afresh = () => {
     put = putId();
     stored = undefined;
-    return !state.live.more;
+    relist = true;
   };
   tryLoop: while (tries < most) {
     tries++;
     const lastTry = tries >= most;
     try {
+      if (relist) await list();
+      if (state.live.more) return give(MORE_LIVE);
       guard();
       const replaces = replacesFor(state.live.segments, p);
-      if (leavesGap(state.live.segments, p, state.done)) return give('putting it now would retire a segment whose later part no newer put holds yet (the newer period first)');
+      if (ticketRefused && sameIds(replaces, ticketRefused.replaces)) return give(`Convex refused a ticket for a part (${ticketRefused.why})`, { refused: 'badArgs' });
+      ticketRefused = undefined;
+      const gap = gapAt(state.live.segments, p, state.done);
+      if (gap !== undefined) {
+        const first = o.layout?.length ? periodSpan(periodOf([...o.layout], gap)) : `the one holding ${new Date(gap).toISOString().slice(0, 10)}`;
+        return give(`putting it now would retire a segment whose later part no newer put holds yet: it waits on a newer period, ${first}`);
+      }
       if (!built.parts.length && !replaces.length) {
         // A lost retire-only answer that did go in: the segments it named are gone.
         const retired = retiring.filter((id) => !state.live.segments.some((s) => s.id === id));
@@ -190,23 +218,27 @@ export async function putPeriod(
             url = await be.indexUploadUrl({ bytes: bytes.length, replaces, put });
           } catch (e) {
             const kind = errorKind(e);
-            if (kind === 'forbidden') throw new PutForbidden(messageOf(e));
             if (kind === 'retryLater' || kind === 'rateLimited') return give(`no room for it in Convex now (${messageOf(e)})`, { room: true });
-            if (kind === 'badArgs' && !lastTry) {
-              // A segment it names retired since the listing reads as badArgs
-              // too: read the live set again, and if what it replaces changed,
-              // that was it (a replan); if not, the call itself is wrong.
-              if (!(await relist())) return give('Convex has more live segments of this runner than it lists');
-              if (!sameIds(replacesFor(state.live.segments, p), replaces)) {
-                last = `a segment it replaced went since the listing (${messageOf(e)})`;
-                continue tryLoop;
-              }
-            }
-            if (kind === 'badArgs' || kind === 'tooMany') return give(`Convex refused a ticket for a part (${messageOf(e)})`, { refused: 'badArgs' });
-            throw e;
+            if (kind === 'tooMany') return give(`Convex refused a ticket for a part (${messageOf(e)})`, { refused: 'badArgs' });
+            if (kind !== 'badArgs') throw e;
+            // A segment it names retired since the listing reads as badArgs
+            // too: the next try reads the live set again, and if what it
+            // replaces changed, that was it (a replan); if not, the call
+            // itself is wrong (ticketRefused). Not known on the last try.
+            last = `Convex refused a ticket for a part, or a segment it replaces went since the listing (${messageOf(e)})`;
+            ticketRefused = { replaces, why: messageOf(e) };
+            afresh();
+            continue tryLoop;
           }
           guard();
-          ids.push(await be.upload(url, bytes));
+          try {
+            ids.push(await be.upload(url, bytes));
+          } catch (e) {
+            // The route refused it (a lapsed claim, a segment it replaces
+            // retired since, or for good): one fresh put, never every part again and again.
+            if (errorKind(e) === 'tooMany' && ++uploadsRefused > 1) return give(`Convex refused a part's upload again under a fresh put (${messageOf(e)})`);
+            throw e;
+          }
         }
         stored = ids;
       }
@@ -216,7 +248,7 @@ export async function putPeriod(
         a = await be.putSegment({ put, span: p, replaces, ...(stored ? { segment: { builtRev: built.builtRev, buildSeq: built.buildSeq, parts: stored } } : {}) });
       } catch (e) {
         const kind = errorKind(e);
-        if (kind === 'forbidden') throw new PutForbidden(messageOf(e));
+        if (kind === 'forbidden') throw e;
         // retryLater (its front couldn't be read), or no answer: the same put again.
         last = kind === 'retryLater' ? `Convex couldn't read it back yet (${messageOf(e)})` : `putSegment got no answer (${messageOf(e)})`;
         if (!stored && kind !== 'retryLater') retiring = replaces;
@@ -227,34 +259,21 @@ export async function putPeriod(
         state.live.segments = [...state.live.segments.filter((s) => !replaces.includes(s.id)), ...(a.id ? [{ id: a.id, t0: p.t0, t1: p.t1 }] : [])].sort((x, y) => x.t0 - y.t0);
         return { done: true, ...(a.id ? { id: a.id } : {}), replaced: replaces, tries };
       }
-      if (a.refused === 'stale' || a.refused === 'gone') {
-        // What's live changed (or the put went): read it again, and a fresh put.
-        last = `Convex said ${a.refused} (${a.message})`;
-        if (lastTry) break;
-        if (!(await relist())) return give('Convex has more live segments of this runner than it lists');
-        continue;
-      }
-      return give(`Convex refused it as ${a.refused} (${a.message})`, { refused: a.refused });
+      if (a.refused !== 'stale' && a.refused !== 'gone') return give(`Convex refused it as ${a.refused} (${a.message})`, { refused: a.refused });
+      // What's live changed (or the put went): read it again, and a fresh put.
+      last = `Convex said ${a.refused} (${a.message})`;
+      afresh();
     } catch (e) {
-      if (e instanceof PutStopped) return give(e.message);
-      if (e instanceof PutForbidden) throw e;
+      if (e instanceof PutStopped) return give(e.message, { stopped: true });
       const kind = errorKind(e);
       if (kind === 'forbidden') throw new PutForbidden(messageOf(e));
-      // A part's upload, or a listing, with no answer (or a refused upload:
-      // a lapsed claim, a segment it replaces retired since): the part may
-      // be stored or not, so the put is abandoned and a fresh one started
-      // (its first ticket drops this one), the live set read again.
-      last = `a call got no answer, or an upload was refused (${messageOf(e)})`;
       if (kind === 'retryLater') return give(`no room for it in Convex now (${messageOf(e)})`, { room: true });
-      if (lastTry) break;
-      put = putId();
-      stored = undefined;
-      try {
-        if (!(await relist())) return give('Convex has more live segments of this runner than it lists');
-      } catch (e2) {
-        if (errorKind(e2) === 'forbidden') throw new PutForbidden(messageOf(e2));
-        last = `listing the live segments got no answer (${messageOf(e2)})`;
-      }
+      // A part's upload, or a listing, with no answer (or a refused
+      // upload): the part may be stored or not, so the put is abandoned and
+      // a fresh one started (its first ticket drops this one), from what's
+      // live then.
+      last = `a call got no answer, or an upload was refused (${messageOf(e)})`;
+      afresh();
     }
   }
   return give(`tried ${most} times (${last})`);

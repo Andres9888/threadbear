@@ -222,6 +222,9 @@ export class KnownValues {
   private seen = new Set<string>();
   private owner = '';
   private unreadFolders = new Set<string>();
+  // Folders marked to be looked at (new, or lookSoon) whose look hasn't
+  // answered yet: what's known of them isn't in.
+  private unanswered = new Set<string>();
   private lookInFolders: boolean;
   private folderMs: number;
 
@@ -283,6 +286,7 @@ export class KnownValues {
       return;
     }
     this.folders.set(dir, -Infinity);
+    this.unanswered.add(dir);
     void this.refresh();
   }
 
@@ -297,6 +301,7 @@ export class KnownValues {
     if (!path.isAbsolute(dir) || dir.startsWith('/Volumes/') || dir === this.home || dir === '/') return;
     if (once) this.onceOnly.add(dir);
     this.folders.set(dir, -Infinity);
+    this.unanswered.add(dir);
     void this.refresh();
   }
 
@@ -324,7 +329,7 @@ export class KnownValues {
   // ever has the shape rules, as everywhere else.
   folderRead(dir: string): boolean {
     if (!this.lookInFolders || !this.folders.has(dir)) return true;
-    return this.folders.get(dir) !== -Infinity && !this.unreadFolders.has(dir);
+    return !this.unanswered.has(dir) && !this.unreadFolders.has(dir);
   }
 
   // Folders that didn't answer in time on the last look: stuck disks, say. Only
@@ -376,6 +381,9 @@ export class KnownValues {
         new Promise<boolean>((r) => (timer = setTimeout(() => r(false), this.folderMs))),
       ]);
       clearTimeout(timer);
+      // This look's answer is in (unread below when there was none), unless
+      // it was marked due again meanwhile: the next look's answers that.
+      if (this.folders.get(dir) !== -Infinity) this.unanswered.delete(dir);
       // Not counted as looked through: what's known from it stays.
       if (answered) {
         lookedIn.add(dir);

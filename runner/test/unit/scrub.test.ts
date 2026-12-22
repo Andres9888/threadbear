@@ -544,6 +544,48 @@ test('settled waits for a folder that turned up during a look', async () => {
   assert.ok(!known.mask(value).includes(value));
 });
 
+test("a folder counts as read only once its look has answered: not while a new one is being looked at, nor one marked again meanwhile; a routine look doesn't unread it", async () => {
+  const root = tmpDir();
+  const home = path.join(root, 'home');
+  const repo = path.join(home, 'new');
+  const value = rand();
+  files(repo, { '.git/HEAD': 'x', '.env': `A_SECRET=${value}\n` });
+  let now = 1000;
+  const known = new KnownValues({ env: {}, home, now: () => now });
+  // Each look held until it's let go.
+  const inner = known as unknown as { lookInFolder(dir: string): Promise<void> };
+  const real = inner.lookInFolder.bind(known);
+  const gates: (() => void)[] = [];
+  inner.lookInFolder = async (dir) => {
+    await new Promise<void>((r) => gates.push(r));
+    await real(dir);
+  };
+  const looks = async (n: number) => {
+    while (gates.length < n) await new Promise((r) => setImmediate(r));
+  };
+  known.noteFolder(repo);
+  await looks(1);
+  assert.equal(known.folderRead(repo), false, 'its look is under way');
+  assert.ok(known.mask(value).includes(value), 'and its values are not in');
+  // Marked again during that look: the first answer is not the second's.
+  known.lookSoon(repo);
+  gates[0]!();
+  await looks(2);
+  assert.equal(known.folderRead(repo), false, 'the look it was marked for is under way');
+  gates[1]!();
+  await known.settled();
+  assert.equal(known.folderRead(repo), true);
+  assert.ok(!known.mask(value).includes(value));
+  // The usual look, an age later: read all through it (what's known stays).
+  now += REFRESH_MS + 1;
+  known.refreshIfDue();
+  await looks(3);
+  assert.equal(known.folderRead(repo), true);
+  gates[2]!();
+  await known.settled();
+  assert.equal(known.folderRead(repo), true);
+});
+
 test('more folders than any limit are all looked at', async () => {
   const root = tmpDir();
   const home = path.join(root, 'home');

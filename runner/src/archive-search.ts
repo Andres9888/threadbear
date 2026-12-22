@@ -537,7 +537,8 @@ export class ArchiveSearch implements ArchiveToolControl {
       // Step 3: what Convex holds live, and the order the puts go in.
       const state = seg ? { live: await seg.liveSegments(), done: [] as Period[] } : undefined;
       if (state?.live.more) return { failed: 'Convex lists more live index segments of this runner than it gives at once (512), so nothing is built or put; tb status will say more' };
-      if (state) plan = putOrder(plan, state.live.segments, layoutOf(Date.now()));
+      const layout = layoutOf(Date.now());
+      if (state) plan = putOrder(plan, state.live.segments, layout);
       let put = 0;
       const periods: PeriodBuilt[] = [];
       const gaveUp: GaveUp[] = [];
@@ -547,6 +548,12 @@ export class ArchiveSearch implements ArchiveToolControl {
       let kept: string | undefined;
       const keptSpans: string[] = [];
       for (const p of plan) {
+        // Handing over since the last one was put: nothing more is built, as nothing would be put.
+        const busy = seg && this.mayPut();
+        if (busy) {
+          gaveUp.push({ ...p, why: `not built: ${busy}`, put: true });
+          break;
+        }
         let got: Awaited<ReturnType<typeof this.buildPeriod>>;
         try {
           got = await this.buildPeriod(backend as ArchiveTextBackend & { nums: NonNullable<ArchiveTextBackend['nums']> }, p, dir);
@@ -579,6 +586,7 @@ export class ArchiveSearch implements ArchiveToolControl {
           try {
             out = await putPeriod(seg, p, { builtRev: result.builtRev ?? 0, buildSeq: result.buildSeq, parts: this.partsOf(dir!, built) }, state, {
               mayPut: () => this.mayPut(),
+              layout,
               wait: (ms) => new Promise((r) => setTimeout(r, ms)),
               ...(this.deps.limits?.putRetryMs !== undefined ? { retryMs: this.deps.limits.putRetryMs } : {}),
             });
@@ -590,6 +598,8 @@ export class ArchiveSearch implements ArchiveToolControl {
           }
           if (!out.done) {
             gaveUp.push({ ...p, why: `built, not put: ${out.why}`, put: true, ...(out.room ? { room: true } : {}), ...(out.refused ? { refused: out.refused } : {}) });
+            // The handover guard: no other period would be put either, so none is built.
+            if (out.stopped) break;
             continue;
           }
           state.done.push(p);
@@ -742,9 +752,13 @@ export class ArchiveSearch implements ArchiveToolControl {
   // held yet): each one whose folder's values aren't read is held, as a
   // flush would (the tick tries it again). An in-memory look per thread
   // (KnownValues.folderRead, a map's), no file read: a few thousand at
-  // most, once a period's try.
+  // most, once a period's try. Its folder noted first: one a thread came to
+  // since freshForBuild noted them (new, or moved) is not read yet.
   private heldNow(): string[] {
-    for (const t of this.all()) if (!this.held.has(t.id) && !this.deps.known.folderRead(t.cwd)) this.hold(t);
+    for (const t of this.all()) {
+      this.deps.known.noteFolder(t.cwd, true);
+      if (!this.held.has(t.id) && !this.deps.known.folderRead(t.cwd)) this.hold(t);
+    }
     return [...this.held];
   }
 

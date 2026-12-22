@@ -268,3 +268,52 @@ test('S6b (F4): a ticket refused as badArgs because a segment it replaces went s
     assert.equal(new Set(calls.filter((c) => c.startsWith('ticket ')).map((c) => c.slice(7))).size, 2);
   }
 });
+
+test('S7: one listing a try, whatever fails; a listing that failed is read again before anything goes on from the old one', async () => {
+  const P = { t0: 0, t1: 10 * H };
+  const old: LiveSegment = { id: 'old', t0: H, t1: 2 * H };
+  const now: LiveSegment = { id: 'now', t0: H, t1: 2 * H };
+  // Stale, then two listings with no answer: each its own try, and the put that goes names what's live now.
+  const state = { live: { segments: [old], more: false } as Live, done: [] as Period[] };
+  const { be, calls } = fakeBackend([{ refused: 'stale', message: 'moved' }], [new Error('fetch failed'), new Error('fetch failed'), { segments: [now], more: false }]);
+  const out = await putPeriod(be, P, built, state, go);
+  assert.ok(out.done && out.tries === 4, JSON.stringify(out));
+  assert.deepEqual(out.replaced, ['now'], 'never the old set');
+  assert.deepEqual(calls.map((c) => c.split(' ')[0]), ['ticket', 'upload', 'put', 'live', 'live', 'live', 'ticket', 'upload', 'put']);
+  // Listings that never answer: given up at the budget, nothing sent from the old set.
+  const never = fakeBackend([{ refused: 'stale', message: 'moved' }], Array.from({ length: 9 }, () => new Error('fetch failed')));
+  const gave = await putPeriod(never.be, P, built, { live: { segments: [old], more: false }, done: [] }, go);
+  assert.ok(!gave.done && /tried 6 times/.test(gave.why), JSON.stringify(gave));
+  assert.equal(never.calls.filter((c) => c === 'live').length, 5, 'one a try');
+  assert.equal(never.calls.filter((c) => c.startsWith('ticket ')).length, 1);
+});
+
+test("S7: a ticket's badArgs on the last try isn't said to be the build's fault: whether what it replaces went isn't known", async () => {
+  const P = { t0: 0, t1: 10 * H };
+  const { be, calls } = fakeBackend([], [], { ticket: [kind('badArgs')] });
+  const out = await putPeriod(be, P, built, { live: { segments: [], more: false }, done: [] }, { ...go, tries: 1 });
+  assert.ok(!out.done && out.refused === undefined && /tried 1 times \(.*went since the listing/.test(out.why), JSON.stringify(out));
+  assert.ok(!calls.includes('live'));
+});
+
+test('S7: an upload the route keeps refusing is given up after one fresh put, not every part again at every try', async () => {
+  const P = { t0: 0, t1: 10 * H };
+  const { be, calls } = fakeBackend([], [], { upload: Array.from({ length: 9 }, () => kind('tooMany')) });
+  const out = await putPeriod(be, P, { ...built, parts: [new Uint8Array(8), new Uint8Array(8)] }, { live: { segments: [], more: false }, done: [] }, go);
+  assert.ok(!out.done && out.tries === 2 && /again under a fresh put/.test(out.why), JSON.stringify(out));
+  assert.equal(calls.filter((c) => c.startsWith('upload ')).length, 2);
+});
+
+test('S7: a put that has to wait names the newer period it waits on; a handover stop says it is one', async () => {
+  const now = Date.UTC(2026, 11, 22, 1);
+  const layout = plan(now);
+  const block = layout.find((p) => p.t0 === Date.UTC(2026, 11, 15))!;
+  const state = { live: { segments: [{ id: 'old-today', t0: Date.UTC(2026, 11, 21), t1: null }], more: false }, done: [] as Period[] };
+  const { be } = fakeBackend([]);
+  const out = await putPeriod(be, block, built, state, { ...go, layout });
+  assert.ok(!out.done && /waits on a newer period, 2026-12-22\.\.now/.test(out.why), JSON.stringify(out));
+  const plain = await putPeriod(be, block, built, state, go);
+  assert.ok(!plain.done && /the one holding 2026-12-22/.test(plain.why) && !plain.stopped, JSON.stringify(plain));
+  const stop = await putPeriod(be, layout.at(-1)!, built, state, { ...go, mayPut: () => 'handing over' });
+  assert.ok(!stop.done && stop.stopped && stop.why === 'handing over', JSON.stringify(stop));
+});

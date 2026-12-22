@@ -1976,6 +1976,39 @@ test("S6a (guard 4): the held set is looked at afresh for every thread before a 
   }
 });
 
+test("S7: a thread that comes to a brand-new folder as a period's build starts (after the values settled) is left out: that folder's values aren't in", async () => {
+  const root = tmpDir();
+  const fresh = path.join(root, 'home', 'fresh');
+  fs.mkdirSync(path.join(fresh, '.git'), { recursive: true });
+  const known = new KnownValues({ env: {}, home: path.join(root, 'home') });
+  const c = await twoUploaded({ known });
+  try {
+    await idle(c);
+    // The new folder's look, held until the build is over.
+    const inner = known as unknown as { lookInFolder(dir: string): Promise<void> };
+    const look = inner.lookInFolder.bind(known);
+    let letGo = () => {};
+    const gate = new Promise<void>((r) => (letGo = r));
+    inner.lookInFolder = async (dir) => {
+      if (dir === fresh) await gate;
+      await look(dir);
+    };
+    const side = c.s as unknown as { sweepForBuild(): Promise<void> };
+    const sweep = side.sweepForBuild.bind(c.s);
+    // After valuesSettled and the flush, before the held set is looked at.
+    side.sweepForBuild = async () => {
+      await sweep();
+      c.recs.set(A, { ...meta(A), cwd: fresh });
+    };
+    const r = await c.s.build({ at: T0 + 60_000, keep: c.keep });
+    letGo();
+    assert.deepEqual(await wordIn(c.keep, r, 'alpha'), [], "none of A's");
+    assert.deepEqual(await wordIn(c.keep, r, 'bravo'), [2]);
+  } finally {
+    await c.s.close();
+  }
+});
+
 // ---- S6b: the put sequence (archive-put.ts), end to end: the runner's build
 // and worker, the fake text backend, and the segments through Convex's own
 // functions and upload route (test/helpers/segment-backend.ts).
@@ -2214,6 +2247,33 @@ for (const how of ['this runner handing over', "another runner's threads still b
         assert.deepEqual(c.cs.calls, []);
       }
       assert.ok(await decDirty(c));
+    } finally {
+      await c.s.close();
+    }
+  });
+}
+
+for (const when of ["during a put's upload", 'as a put is taken'] as const) {
+  test(`S7: a handover starting ${when} ends the build there: no later period is built`, async () => {
+    let handing: string | undefined;
+    const c = await withConvex({ handingOver: () => handing });
+    try {
+      const seq = c.b.add({ ...user('november words'), ts: '2026-11-15T12:00:00Z' }, { ...turnEnd, ts: '2026-11-15T12:01:00Z' });
+      for (const x of [seq - 1, seq]) c.inner.notify({ method: 'thread.event', params: { threadId: B, event: { seq: x, type: x === seq ? 'turn.completed' : 'user.message' } } });
+      await until(async () => {
+        await c.s.uploadNow();
+        return (c.be.stored.get(B)?.throughSeq ?? -1) >= seq;
+      }, 'uploaded');
+      await idle(c);
+      const hand = () => ((handing = 'this runner is handing over to a newer one'), undefined);
+      if (when === 'as a put is taken') c.cs.hooks.put = hand;
+      else c.cs.hooks.upload = hand;
+      const starts = () => c.kinds.filter((k) => k === 'buildStart').length;
+      const before = starts();
+      const r = await c.s.build({ upload: true });
+      assert.equal(starts() - before, 1, 'December only');
+      assert.ok('periods' in r && r.gaveUp?.length === 1 && /handing over/.test(r.gaveUp[0]!.why), JSON.stringify(r));
+      assert.equal(r.periods.length, when === 'as a put is taken' ? 1 : 0);
     } finally {
       await c.s.close();
     }
