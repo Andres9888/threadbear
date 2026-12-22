@@ -132,7 +132,10 @@ When it refuses it says why and what to fix: commit your changes, sort out
 the conflicting files, fix the check, or wait for whoever has uncommitted
 changes in the main checkout. A failed check ends with the `./check.sh
 --only "..."` that runs just what failed, from the checkout's top: use it to
-see your fix work, then commit and run `tb land` again. Don't edit the
+see your fix work, then commit and run `tb land` again. The same commit on the
+same main isn't checked twice: `tb land` refuses at once, saying what failed
+and when (`failedBefore`, `runner/src/land-queue.ts`). `tb land --again` checks
+it anyway, for a failure that wasn't the branch's. Don't edit the
 worktree while its own `tb land` is still running: it uses it for retries.
 
 On a runner with `followOrigin` on, `tb land` refuses in the repo the runner

@@ -24,7 +24,7 @@ import { isHeldUnvouched, recordLandedMain } from './main-vouch.ts';
 import { carryAcross, formatChanges, crossings, mergeAcross, remakeOwn, touchesFormatted, TreeFormatter, type FormatCommit } from './format-replay.ts';
 import { fingerprintFromFiles, folderEntries } from './patch-repos.ts';
 import { EXPOSURE_SLACK_MS, exposure } from './patch-exposure.ts';
-import { LAND_TIMES_FILE, isCarried, isPidAlive, joinQueue, leaveQueue, newQueueEntryId, queueDir, readEntry, readRunning, ridesFree, setRunning, typicalCheckSeconds, waiting, waitingLine, writeEntry, type QueueEntry } from './land-queue.ts';
+import { LAND_TIMES_FILE, failedBefore, isCarried, isPidAlive, joinQueue, leaveQueue, newQueueEntryId, queueDir, readEntry, readRunning, ridesFree, setRunning, typicalCheckSeconds, waiting, waitingLine, writeEntry, type QueueEntry } from './land-queue.ts';
 import {
   CHECK_MAX_MS,
   CHECK_WALL_MAX_MS,
@@ -747,6 +747,9 @@ export type LandOptions = {
   // goes first in any group check, outside the halving's limit (setAside
   // has the one way it's left out).
   despiteRed?: boolean;
+  // `tb land --again`: check a commit whose own check already failed
+  // (failedBefore, land-queue.ts), as the failure wasn't the branch's.
+  again?: boolean;
   // `tb land --allow-format <id>`: the format commands this landing adds to
   // .git-blame-ignore-revs, or config files they run with that it changes,
   // which later landings run on this Mac, were shown and are meant
@@ -1521,7 +1524,7 @@ export async function land(t: LandTarget, opts: LandOptions = {}): Promise<numbe
       err(`Couldn't read the repo's patches for its check: ${(e as Error).message}`);
       return 1;
     }
-    const problem = await findUnusedExportsProblem(t, ready, check);
+    const problem = (opts.again || opts.full ? undefined : failedBefore(timesFile, ready.commit, check)) ?? (await findUnusedExportsProblem(t, ready, check));
     if (problem) {
       // A stopped tb may have left this very commit for another holder.
       // Don't let it rejoin a later batch after we refused it here.

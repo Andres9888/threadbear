@@ -81,6 +81,7 @@ const OPTIONS = {
   system: { type: 'string' },
   remove: { type: 'boolean' },
   'dry-run': { type: 'boolean' },
+  again: { type: 'boolean' },
   'despite-red': { type: 'boolean' },
   quiet: { type: 'boolean' },
   'allow-format': { type: 'string' },
@@ -188,7 +189,7 @@ const HELP = `tb: talk to the Threadbear runner
   tb models try <job> "text" [--labels a,b] [--field name=description]... [--system S] [--cwd DIR]
                                   one call by hand: classify (--labels), extract (--field),
                                   summarize or generate. It spends like any other
-  tb land [--dry-run] [--allow-format <id>] [--full]
+  tb land [--dry-run] [--again] [--allow-format <id>] [--full]
                                   in a thread's own worktree: rebase its branch on main, run
                                   the repo's check, then move main to it (and push it, only in a
                                   repo listed in runner.json's pushAfterLanding);
@@ -198,7 +199,8 @@ const HELP = `tb: talk to the Threadbear runner
                                   in .git-blame-ignore-revs or a config file one runs with lands
                                   only with the --allow-format id it shows for exactly those.
                                   --full runs every step, even those that passed before with
-                                  the same files
+                                  the same files. A commit that already failed its check isn't
+                                  checked again unchanged; --again does (a flaky test)
   tb red-watch [--quiet]          in a checkout: starts a thread to fix each workflow marked
                                   "# tb land: hold while red" gone red on main, and tells it
                                   when it fails again or passes (a schedule's check runs it
@@ -272,7 +274,7 @@ const COMMAND_FLAGS: Record<string, string[]> = {
   activity: ['since', 'thread', 'summary', 'json'],
   export: ['out'],
   rpc: [],
-  land: ['dry-run', 'despite-red', 'allow-format', 'full', 'expect-commit', 'expect-base'],
+  land: ['dry-run', 'again', 'despite-red', 'allow-format', 'full', 'expect-commit', 'expect-base'],
   'red-watch': ['quiet'],
   runner: ['ssh', 'out', 'id', 'json', 'finish', 'replace', 'drop', 'snapshot', 'keys-checked', 'lock-out', 'purge'],
 };
@@ -369,7 +371,7 @@ async function main(argv: string[]): Promise<number> {
       if (gated !== undefined) return gated;
     }
     if (!worker && detachable()) return landInBackground(argv);
-    return landCommand(cfg, dryRun, worker?.onLocked, allowFormat, full, expectCommit, expectBase);
+    return landCommand(cfg, dryRun, worker?.onLocked, allowFormat, full, expectCommit, expectBase, Boolean(values.again));
   }
   // Checks GitHub first and only connects to the runner when a workflow
   // actually needs a fix thread started or told, so a busy or restarting
@@ -587,7 +589,7 @@ async function restrictedLand(cfg: ReturnType<typeof loadConfig>, dryRun: boolea
   }
 }
 
-async function landCommand(cfg: ReturnType<typeof loadConfig>, dryRun: boolean, onLocked?: () => boolean, allowFormat?: string, full = false, expectCommit?: string, expectBase?: string): Promise<number> {
+async function landCommand(cfg: ReturnType<typeof loadConfig>, dryRun: boolean, onLocked?: () => boolean, allowFormat?: string, full = false, expectCommit?: string, expectBase?: string, again = false): Promise<number> {
   const resolved = await resolveLandTarget(cfg, process.cwd(), process.env.THREADBEAR_THREAD_ID);
   if ('error' in resolved) {
     console.error(resolved.error);
@@ -624,6 +626,7 @@ async function landCommand(cfg: ReturnType<typeof loadConfig>, dryRun: boolean, 
     ...(expectCommit ? { expectCommit, ...(expectBase ? { expectBase } : {}), sealedRoot, ...(pinnedPatch?.setup ? { setup: pinnedPatch.setup } : {}) } : {}),
     // The whole check, no step skipped for having passed before.
     full,
+    again,
     // A workflow red on main that this sets off gets a line, and holds
     // nothing (red-watch.ts).
     hold: async (root, files) => {
