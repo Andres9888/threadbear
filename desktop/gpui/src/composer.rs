@@ -37,7 +37,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use threadbear_client::runner::Client;
 use threadbear_core::composer::{
-    self, BOX_MAX_LINES, BOX_MIN_LINES, PICTURE_MARK, PICTURE_MARK_STR,
+    self, BOX_IDLE_LINES, BOX_MAX_LINES, BOX_MIN_LINES, PICTURE_MARK, PICTURE_MARK_STR,
 };
 use threadbear_core::decision_keys::CardKey;
 use threadbear_core::reducer::ImageRef;
@@ -258,10 +258,16 @@ impl Composer {
         cx: &mut Context<Self>,
     ) -> Self {
         // Two lines at least, ten at most, then it scrolls (ComposerChips.boxHeight).
+        // A thread's box starts, and stays while unfocused, at one.
+        let min_lines = if thread_id.is_some() {
+            BOX_IDLE_LINES
+        } else {
+            BOX_MIN_LINES
+        };
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .placeholder("Message")
-                .auto_grow(BOX_MIN_LINES, BOX_MAX_LINES)
+                .auto_grow(min_lines, BOX_MAX_LINES)
                 .submit_on_enter(true)
         });
         let sub = cx.subscribe_in(
@@ -305,7 +311,12 @@ impl Composer {
                     }
                     cx.notify();
                 }
-                InputEvent::Focus if this.thread_id.is_none() => {
+                InputEvent::Focus if this.thread_id.is_some() => {
+                    this.input.update(cx, |input, cx| {
+                        input.set_auto_grow(BOX_MIN_LINES, BOX_MAX_LINES, cx)
+                    });
+                }
+                InputEvent::Focus => {
                     if let Some(app) = this.app.upgrade() {
                         app.update(cx, |app, cx| {
                             app.new_thread.reveal_caret = true;
@@ -314,7 +325,14 @@ impl Composer {
                     }
                 }
                 // Leaving the box marks the word it was in, as NSTextView does.
-                InputEvent::Blur => this.refresh_spelling_marks(false, false, cx),
+                InputEvent::Blur => {
+                    if this.thread_id.is_some() {
+                        this.input.update(cx, |input, cx| {
+                            input.set_auto_grow(BOX_IDLE_LINES, BOX_MAX_LINES, cx)
+                        });
+                    }
+                    this.refresh_spelling_marks(false, false, cx)
+                }
                 _ => {}
             },
         );

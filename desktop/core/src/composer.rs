@@ -383,6 +383,9 @@ pub fn can_send(text: &str, image_count: usize) -> bool {
 }
 
 pub const BOX_MIN_LINES: usize = 2;
+/// A thread's box while the cursor is elsewhere: one line, or as many as its
+/// words need.
+pub const BOX_IDLE_LINES: usize = 1;
 pub const BOX_MAX_LINES: usize = 10;
 
 // ---- ContextMeter ----
