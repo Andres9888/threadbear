@@ -1121,6 +1121,12 @@ export class ArchiveIndex {
     let fd: number;
     try {
       fd = fs.openSync(this.file(id), 'r');
+      // A folder opens too, and would be taken for a file cut short (its size
+      // is 0 on Windows, where no read fails either): it can't be read.
+      if (!fs.fstatSync(fd).isFile()) {
+        fs.closeSync(fd);
+        throw Object.assign(new Error('EISDIR: not a file'), { code: 'EISDIR' });
+      }
     } catch (e) {
       // Part read (its rows not all in, so not looked at or sent): it must
       // be read to the end, so the failure is said and it's tried again.

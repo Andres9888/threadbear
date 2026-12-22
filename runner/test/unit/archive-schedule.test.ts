@@ -1531,6 +1531,7 @@ test('S7b: a build waits for the cuts the worker has been sent, however much els
 test("S7b: a cut in a thread whose file can't be read holds nothing up", () =>
   using({}, async (c) => {
     await c.say(B, 'longrun');
+    await c.say(B, 'stays');
     await c.say(A, 'today');
     fs.renameSync(c.threads[B]!.file, `${c.threads[B]!.file}.was`);
     fs.mkdirSync(c.threads[B]!.file);
@@ -1541,6 +1542,8 @@ test("S7b: a cut in a thread whose file can't be read holds nothing up", () =>
     await until(async () => (await c.inner.index.call<{ failed: number }>({ kind: 'status' }, 10_000)).failed === 1, 'tried and failed');
     assert.deepEqual(spanOf(await c.pass()), [TODAY]);
     assert.deepEqual([c.builds(), await c.find('today')], [1, [TODAY]]);
+    const left = await readSeq(c, B);
+    assert.deepEqual([left.includes('longrun'), left.includes('stays')], [false, true], 'only what was cut is out of the index');
   }));
 
 test('S7b: a cut that never gets applied holds a build up for a minute, not one for each try: given up, put later', () =>

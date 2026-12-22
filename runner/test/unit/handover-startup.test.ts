@@ -70,6 +70,9 @@ function startRunner(t: TestContext, home: string, more: () => string = () => ''
 }
 const listed = async (client: RunnerClient) => (await client.call<{ threads: { id: string }[] }>('threads.list', { include: ['inbox', 'snoozed', 'archived'] })).threads.map((x) => x.id).sort();
 
+// How many are handed over before the new runner has connected.
+const EARLY = 3;
+
 test('threads handed over all through startup are taken in by the real runner', { timeout: 240_000 }, async (t) => {
   const h = makeHarness();
   const { home } = h;
@@ -91,16 +94,25 @@ test('threads handed over all through startup are taken in by the real runner', 
       h.runner.publish({ method: 'drain.handedOver', params: { threadId } });
     },
   });
-  // A turn ends every few ms from the new runner's hello on: some while
-  // it's still connecting, the rest as it starts.
+  // The new runner is still connecting until its last thread's subscribe is
+  // answered: that waits until a few turns have ended and been handed over
+  // (it can be listening sooner than one takes). The rest end every few ms
+  // as it starts.
   let timer: NodeJS.Timeout | undefined;
+  const subscribed = new Set<string>();
+  const backlog = h.runner.backlog.bind(h.runner);
+  h.runner.backlog = (threadId, afterSeq) => {
+    const r = backlog(threadId, afterSeq);
+    subscribed.add(threadId);
+    if (subscribed.size < ids.length || timer) return r;
+    timer = setInterval(() => turns.shift()?.result('completed'), 15);
+    // The server answers once a promise settles, as for any slow call.
+    return patiently(() => ids.length - left.size >= EARLY).then(() => r) as unknown as typeof r;
+  };
   const drain = new RpcServer({
     host: '127.0.0.1', port: 0, token, runner: h.runner, log: nullLogger, onlyOwn: true,
     methods: {
-      'drain.hello': () => {
-        timer ??= setInterval(() => turns.shift()?.result('completed'), 15);
-        return { pid: old.pid, version: 'old', threads: ids };
-      },
+      'drain.hello': () => ({ pid: old.pid, version: 'old', threads: ids }),
     },
   });
   t.after(() => (clearInterval(timer), drain.close()));
@@ -114,7 +126,7 @@ test('threads handed over all through startup are taken in by the real runner', 
   const client = await connect();
   await reached('all taken in', () => cameAcross() === ids.length);
   assert.doesNotMatch(logged(), /could not take in|a step of taking in/);
-  assert.ok(inTime > 2, `some while it started (${inTime})`);
+  assert.ok(inTime >= EARLY, `some while it started (${inTime})`);
   // Its own now: an older runner's are listed too, but its drain port has let go of them all.
   assert.deepEqual(await listed(client), [...ids].sort());
 });
