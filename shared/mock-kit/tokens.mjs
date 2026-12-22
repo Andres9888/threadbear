@@ -173,6 +173,14 @@ export function symbols() {
   return found;
 }
 
+/** Usage's honey pot, which the bar draws in place of an icon: its outline and the inside of it. */
+export function honeyPot() {
+  const [outline] = inline('gpui/src/usage.rs', /const POT: &\[u8\] = br#"<svg[^>]*>([\s\S]*?)<\/svg>"#/, 'the honey pot');
+  const [inside] = outline.match(/<path[^>]*>/) ?? [];
+  if (!inside) throw new Error('mock-kit: the honey pot in desktop/gpui/src/usage.rs has no body to fill');
+  return { outline, inside };
+}
+
 /** Every `IconName::X` the desktop app's own code draws. */
 export function usedIcons() {
   const names = new Set();

@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { lucide } from './icon-files.mjs';
-import { colours, leftBar, ROOT, sizes, symbols } from './tokens.mjs';
+import { colours, honeyPot, leftBar, ROOT, sizes, symbols } from './tokens.mjs';
 
 const KIT = import.meta.dirname;
 const read = (file) => fs.readFileSync(path.join(KIT, file), 'utf8');
@@ -28,6 +28,12 @@ export function icon(name, size = 16) {
   return `<svg class="tb-icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${drawing}</svg>`;
 }
 
+// Usage's own icon, a little under half full.
+function pot() {
+  const { outline, inside } = honeyPot();
+  return `<svg class="tb-icon" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><clipPath id="tb-honey"><rect x="0" y="16" width="24" height="8"/></clipPath><g clip-path="url(#tb-honey)" fill="rgba(217,164,65,.55)" stroke="none">${inside}</g>${outline}</svg>`;
+}
+
 const pairs = (list = '') => list.split(',').map((s) => s.trim()).filter(Boolean).map((s) => s.split(':').map((part) => part.trim()));
 
 /** The left bar as it is today, with `on` lit. `add` puts new buttons after the views. */
@@ -39,7 +45,7 @@ function bar({ on = 'Threads', counts, dots, add }) {
   const unknown = [on, ...Object.keys(count), ...dotted].filter((name) => name !== 'none' && !buttons.some((b) => b.label === name));
   if (unknown.length) throw new Error(`The left bar has no ${unknown.join(' or ')}. It has ${buttons.map((b) => b.label).join(', ')}; add="Name:icon" adds one.`);
   const draw = (b) =>
-    `<div class="tb-bar-button${b.label === on ? ' on' : ''}" data-pick><span>${icon(b.symbol)}${count[b.label] ? `<em>${html(count[b.label])}</em>` : ''}${dotted.includes(b.label) ? '<b></b>' : ''}</span>${html(b.label)}</div>`;
+    `<div class="tb-bar-button${b.label === on ? ' on' : ''}" data-pick><span>${b.label === 'Usage' ? pot() : icon(b.symbol)}${count[b.label] ? `<em>${html(count[b.label])}</em>` : ''}${dotted.includes(b.label) ? '<b></b>' : ''}</span>${html(b.label)}</div>`;
   const part = (foot) => buttons.filter((b) => b.foot === foot).map(draw).join('');
   return `<div class="tb-lights"><i></i><i></i><i></i></div><nav class="tb-bar">${part(false)}<div class="tb-bar-space"></div>${part(true)}</nav>`;
 }

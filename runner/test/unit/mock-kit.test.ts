@@ -51,7 +51,8 @@ test('a built page stands alone, says its size and leaves no kit tags', () => {
   assert.deepEqual(pageSize(page), { width: 1280, height: 800 });
   assert.doesNotMatch(page, /<\/?tb-/);
   assert.doesNotMatch(page, /(?:src|href)="(?!data:)/);
-  assert.doesNotMatch(page, /url\((?!data:)/);
+  assert.doesNotMatch(page, /url\((?!data:|#)/);
+  assert.match(page, /tb-honey[\s\S]*Usage/, "Usage is its honey pot");
 });
 
 test('a mistake in a mockup is said, not drawn', () => {
