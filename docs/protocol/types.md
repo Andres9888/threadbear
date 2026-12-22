@@ -164,6 +164,7 @@ type Pool = {
   title: string         // "Claude"
   accountIds: string[]  // in order; may mix providers
   folders?: string[]    // ~ allowed; a new thread under one starts on this pool
+  keepThreads?: true    // with folders: their threads run on its logins only (Kept folders)
   icon?: string         // an SF Symbol name Mike picked ("leaf"); absent, the app picks one
   builtIn?: boolean     // from the code default, not runner.json
   backup?: Record<string, boolean> // per login id: true marks it a backup, false a main
@@ -184,6 +185,7 @@ type ThreadSummary = {
   cwd: string
   accountId: string     // the login it runs on now (a pool thread's can change; see Pools)
   poolId?: string       // the pool that picks its login. Absent: pinned to accountId
+  keptPoolId?: string   // the pool its folder keeps its threads on, as last seen (Kept folders)
   waitingForRoom?: { until: string, accountId?: string } // every login in its
                         // pool is out of room; it carries on by itself at
                         // `until`. accountId: the login it's waiting on

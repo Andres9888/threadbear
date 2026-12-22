@@ -252,7 +252,8 @@ const SPEND_LIMIT_API_VERSION = 139;
 // (ARCHIVE_SEGMENTS_API_VERSION).
 // API 170: thread rows and threadIndex rows carry `turnStartedAt`, when the
 // turn under way started (TURN_START_API_VERSION).
-export const BACKEND_API_VERSION = 170;
+// API 171: a shared pool carries `keepThreads` (POOL_KEEPS_API_VERSION).
+export const BACKEND_API_VERSION = 171;
 // An index segment's part (up to 8 MiB) is given the time it takes at a
 // slow uplink (1 Mbit/s: a phone hotspot, hotel wifi), never less than any
 // other POST: at 15 s a part needs 4.5 Mbit/s, so a slower link could never
@@ -416,6 +417,8 @@ const SHARED_POOLS_API_VERSION = 38;
 // here can be saved by id (pools.ts memberOf, issue 18).
 const POOL_PINS_API_VERSION = 75;
 const POOL_BACKUPS_API_VERSION = 111;
+// A shared pool can carry `keepThreads`.
+const POOL_KEEPS_API_VERSION = 171;
 // Other runners' usage readings of the same logins (sync:sharedUsage).
 const SHARED_USAGE_API_VERSION = 39;
 // From this one the backend scrubs secrets again before storing what a runner
@@ -6551,14 +6554,25 @@ export class ConvexSync {
     const key = this.deps.key;
     const runnerId = this.runnerId;
     const sync = this;
-    const compatible = (pools: SharedPool[]) => (sync.backendApiVersion ?? 0) >= POOL_BACKUPS_API_VERSION ? pools
-      : pools.map((p) => ({ ...p, members: p.members.map(({ backup: _backup, ...m }) => m) }));
+    // From 171 it's said either way for a pool with folders: one left out is
+    // an older runner's save, which the backend keeps as it was.
+    const compatible = (pools: SharedPool[]) => {
+      const version = sync.backendApiVersion ?? 0;
+      return pools.map(({ keepThreads, ...p }) => ({
+        ...p,
+        members: version >= POOL_BACKUPS_API_VERSION ? p.members : p.members.map(({ backup: _backup, ...m }) => m),
+        ...(version >= POOL_KEEPS_API_VERSION && p.folders?.length ? { keepThreads: keepThreads === true } : {}),
+      }));
+    };
     this.poolsTable = {
       get backups() {
         return (sync.backendApiVersion ?? 0) >= POOL_BACKUPS_API_VERSION;
       },
       get pins() {
         return (sync.backendApiVersion ?? 0) >= POOL_PINS_API_VERSION;
+      },
+      get keeps() {
+        return (sync.backendApiVersion ?? 0) >= POOL_KEEPS_API_VERSION;
       },
       subscribe: (onRows, onError) => {
         if (!this.subscriber) {

@@ -2,12 +2,14 @@
 // Part of the Runner (runner.ts), split out on 4 Nov 2026 as a plain move so a
 // fork's change to one area doesn't clash with another's. Each method's `this`
 // is the Runner; runner.ts puts them on its prototype.
+import fs from 'node:fs';
 import type { Runner } from '../runner.ts';
 import type { RunnerPart } from './part.ts';
 import type { Account, ImageRef, Pool, Provider, UsageWindow } from '../protocol.ts';
 import { ErrorCode, RpcError } from '../protocol.ts';
 import { outOfNote, poolLoginNote, shortWhen, stoppedOutOfNote } from '../place-notes.ts';
 import { cutOut } from '../store.ts';
+import { mainCheckoutPath } from '../memory-vault.ts';
 import { stripModelSuffix } from '../accounts.ts';
 import { accountRoom, MIN_ROOM_PERCENT, resetTime, spendLimited, type UsageReading } from '../usage.ts';
 import { DEFAULT_POOL_FOLDERS, peekRunnerJson, readRunnerJson, writeRunnerJson } from '../config.ts';
@@ -157,6 +159,35 @@ function ranOutOf(account: Account | undefined, loginTitle: string, model: strin
   return { what: 'room', said: `${loginTitle} ${o.reason ?? 'hit its usage limit'}.`, ...(at !== undefined ? { back: { label: loginTitle, at } } : {}) };
 }
 
+function linkedTo(folder: string): string | undefined {
+  try {
+    return fs.realpathSync(folder);
+  } catch {
+    return undefined; // gone, or not made yet
+  }
+}
+
+// Why a message stopped short of a login its thread was just kept off.
+export function nowKept(pool: Pool): string {
+  return `This folder's threads are now kept on ${pool.title}. Send again and it moves there.`;
+}
+
+// Why nothing runs for a kept thread here.
+export function keptElsewhere(pool: Pool): string {
+  return `This folder's threads are kept on ${pool.title}, and none of its logins are on this machine.`;
+}
+
+// For a thread started from one a pool keeps (create's keptPoolId).
+export function keptFrom(runner: Runner, rec: ThreadRecord): { keptPoolId?: string } {
+  const kept = runner.keptPool(rec);
+  return kept ? { keptPoolId: kept.id } : {};
+}
+
+// Why a thread can't leave the pool its folder keeps it on.
+export function keptRefusal(pool: Pool): string {
+  return `This thread stays on ${pool.title}, as its folder's threads are kept on that pool. Change that in Settings > Pools.`;
+}
+
 export const poolsPart = {
   // The pools in force: runner.json's, else the built-in ones from the
   // logins found.
@@ -227,6 +258,12 @@ export const poolsPart = {
   async savePools(this: Runner, raw: unknown): Promise<{ pools: Pool[] }> {
     const checked = validatePools(raw, this.safeAccounts());
     if ('error' in checked) throw new RpcError(ErrorCode.badParams, checked.error);
+    // A client from before keepThreads leaves it out: that isn't turning it off.
+    const said = new Set((raw as Record<string, unknown>[]).filter((p) => p.keepThreads !== undefined).map((p) => String(p.id).trim()));
+    const before = this.pools();
+    for (const p of checked.pools) {
+      if (!said.has(p.id) && p.folders && before.some((x) => x.id === p.id && x.keepThreads)) p.keepThreads = true;
+    }
     if (this.sharedPools?.attached) {
       try {
         await this.sharedPools.save(checked.pools);
@@ -238,6 +275,11 @@ export const poolsPart = {
       this.notify({ method: 'pools.updated', params: { pools } });
       this.armRoomTimer();
       return { pools };
+    }
+    // One keeping its folders whose only agent isn't offered here now isn't
+    // in the list a client edits, so its going from it isn't a deletion.
+    for (const p of this.poolsWithLoginless()) {
+      if (p.keepThreads && !before.some((x) => x.id === p.id) && !checked.pools.some((x) => x.id === p.id)) checked.pools.push(p);
     }
     const json = readRunnerJson(this.cfg.home);
     if (checked.pools.length) json.pools = checked.pools;
@@ -294,6 +336,101 @@ export const poolsPart = {
 
   poolById(this: Runner, id: string | undefined): Pool | undefined {
     return id === undefined ? undefined : this.pools().find((p) => p.id === id);
+  },
+
+  // Every pool, with those none of whose logins are on this runner.
+  poolsWithLoginless(this: Runner): Pool[] {
+    const all = this.safeAccounts();
+    return this.sharedPools?.poolsWithLoginless(all) ?? readPools({ pools: this.cfg.pools, accountNotes: this.cfg.accountNotes }, all, this.cfg.poolFolders ?? DEFAULT_POOL_FOLDERS, true);
+  },
+
+  // The pool a folder keeps its threads on (Pool.keepThreads), if one does:
+  // by the repo a worktree there is of, else the folder, or where a link to
+  // it goes. It may have no login on this runner, which then can't run the
+  // folder's threads at all.
+  keptPoolFor(this: Runner, cwd: string, mainCheckout?: string): { pool: Pool; folder: string } | undefined {
+    const pools = this.poolsWithLoginless();
+    if (!pools.some((p) => p.keepThreads)) return undefined;
+    // The same folder in the repo itself (its subfolder may have a pool of
+    // its own), before the repo's top.
+    const inRepo = mainCheckoutPath(cwd);
+    for (const folder of [inRepo === cwd ? undefined : inRepo, mainCheckout, cwd, linkedTo(cwd)]) {
+      const pool = folder ? poolForFolder(pools, folder) : undefined;
+      if (folder && pool?.keepThreads) return { pool, folder };
+    }
+    return undefined;
+  },
+
+  // The pool a thread is kept on. One that has left the folder stays kept:
+  // what it read there goes with it.
+  keptPool(this: Runner, rec: Pick<ThreadRecord, 'cwd' | 'worktree' | 'keptPoolId'>): Pool | undefined {
+    const here = this.keptPoolFor(rec.cwd, rec.worktree?.mainCheckout)?.pool;
+    if (here || !rec.keptPoolId) return here;
+    return this.poolsWithLoginless().find((p) => p.id === rec.keptPoolId && p.keepThreads);
+  },
+
+  // Refuses a change that would take a thread off the pool its folder keeps
+  // it on (threads.update), before anything is changed.
+  // `now`: the pool that keeps it already; `kept`: that, or the new folder's.
+  checkKeptPool(this: Runner, rec: ThreadRecord, change: { cwd?: string; accountId?: string; poolId?: string | null }): { now?: Pool; kept?: Pool } {
+    const now = this.keptPool(rec);
+    const next = change.cwd !== undefined ? this.keptPoolFor(change.cwd)?.pool : undefined;
+    const kept = now ?? next;
+    if (!kept) return {};
+    const leaves = change.accountId !== undefined ? !kept.accountIds.includes(change.accountId)
+      : change.poolId === null ? !kept.accountIds.includes(rec.accountId)
+        : change.poolId !== undefined && change.poolId !== kept.id;
+    if (leaves) throw new RpcError(ErrorCode.badParams, keptRefusal(kept));
+    if (now && next && now.id !== next.id) throw new RpcError(ErrorCode.badParams, `${keptRefusal(now)} That folder keeps its threads on ${next.title}.`);
+    return { ...(now ? { now } : {}), kept };
+  },
+
+  // The pool a thread is kept on when `accountId` isn't one of its logins:
+  // nothing more of the thread may go there. Asked wherever a message
+  // reaches a CLI, as the switch can be turned on, or the thread moved into
+  // a kept folder, while one is live or a turn is getting ready.
+  offKeptPool(this: Runner, rec: ThreadRecord, accountId: string = rec.accountId): Pool | undefined {
+    const kept = this.keptPool(rec);
+    return kept && !kept.accountIds.includes(accountId) ? kept : undefined;
+  },
+
+  // Before a turn: a thread on a login outside the pool its folder keeps it
+  // on (the switch was turned on since, it was moved into the folder, or
+  // came from another runner) goes to one in it, with room or not: with
+  // none it waits there. False: none of the pool's logins are here.
+  holdToKeptPool(this: Runner, st: ThreadState): boolean {
+    const { rec } = st;
+    const kept = this.keptPool(rec);
+    if (!kept) return true;
+    const accounts = this.usableAccounts();
+    const members = poolAccounts(kept, accounts);
+    if (rec.keptPoolId !== kept.id) {
+      rec.keptPoolId = kept.id;
+      this.markDirty(st);
+    }
+    const inPool = kept.accountIds.includes(rec.accountId);
+    if (inPool && (!rec.poolId || rec.poolId === kept.id)) return true;
+    if (!inPool && !members.length) return false;
+    rec.poolId = kept.id;
+    delete rec.modelFallback;
+    this.markDirty(st);
+    if (inPool) return true;
+    const now = this.clock.now();
+    const next = nextLogin(kept, this.modelViews(rec, this.poolTurnAccounts(rec, kept, accounts), now), rec, now, (id) => this.dryUntil(id));
+    const to = ('waitUntil' in next ? undefined : members.find((a) => a.id === next.accountId)) ?? members.find((a) => !a.signedOut && !a.planEnded) ?? members[0];
+    this.moveLogin(st, to, `Its folder's threads stay on ${kept.title}`);
+    return true;
+  },
+
+  // A turn stopped by its login (a limit, signed out) on one its folder's
+  // threads were kept off meanwhile: it goes to the pool that keeps them,
+  // to carry on or wait for room there, never along the old one. True:
+  // that's what happened.
+  leaveForKept(this: Runner, st: ThreadState): boolean {
+    if (!this.offKeptPool(st.rec)) return false;
+    if (st.rec.carryOnAtReset === false) this.holdToKeptPool(st);
+    else this.endWait(st);
+    return true;
   },
 
   // The pool a new thread with nothing named starts on: the last one named
@@ -690,6 +827,8 @@ export const poolsPart = {
       return;
     }
     rec.limitHitTurn = turnId;
+    // On a login the kept pool shares with its old one: judged by the kept.
+    if (!this.offKeptPool(rec)) this.holdToKeptPool(st);
     const own = this.usableAccounts().find((a) => a.id === rec.accountId);
     if (own && isClaudeFiveHourMessage(own, limitMessage)) rec.limitHitKind = 'five_hour';
     else delete rec.limitHitKind;
@@ -718,6 +857,7 @@ export const poolsPart = {
         this.armRoomTimer();
       }
       if (this.bucket(rec) !== 'inbox' || rec.queue.length) return;
+      if (this.leaveForKept(st)) return;
       if (rec.carryOnAtReset === false) {
         // Read again: marked out just now, so it says when it's back.
         this.stoppedAtLimit(st, this.usableAccounts().find((a) => a.id === rec.accountId), model, limitMessage, agyGroupDry?.window ?? claudeModelOnly?.window, agyGroupDry?.group);
@@ -738,6 +878,7 @@ export const poolsPart = {
     if (this.bucket(rec) !== 'inbox') return;
     // A message sent meanwhile goes next; the before-a-turn check moves it.
     if (rec.queue.length) return;
+    if (this.leaveForKept(st)) return;
     const fallback = this.allowsModelFallback(rec);
     const rawAccounts = modelLimit && was
       ? this.usableAccounts().map((a) => (a.id === was.id ? overlayWindow(a, modelLimit) : a))
@@ -783,8 +924,13 @@ export const poolsPart = {
     // refused by completeTurn/failTurn and the thread stays where he put it.
     const ranOn = st.rt.sessionAccountId ?? rec.accountId;
     if (ranOn !== rec.accountId) return;
+    if (!this.offKeptPool(rec)) this.holdToKeptPool(st);
     const pool = this.poolById(rec.poolId);
-    if (!pool || this.bucket(rec) !== 'inbox' || rec.queue.length) return;
+    if (this.bucket(rec) !== 'inbox' || rec.queue.length) return;
+    if (!pool || this.offKeptPool(rec)) {
+      this.leaveForKept(st);
+      return;
+    }
     const accounts = this.usableAccounts();
     const was = accounts.find((a) => a.id === rec.accountId);
     // Claude, Codex and Antigravity refusals are remembered by SignInState so a
@@ -1193,7 +1339,16 @@ export const poolsPart = {
     const deferredSchedule = rec.queue[0]?.waitForRoom;
     delete rec.waitingForRoom;
     this.markDirty(st);
+    let moved = Boolean(this.offKeptPool(rec));
+    const held = this.holdToKeptPool(st);
     if (rt.deleted || rt.turn || (rec.queue.length && !deferredSchedule) || this.bucket(rec) !== 'inbox' || rec.carryOnAtReset === false) return;
+    if (!held) {
+      // Nowhere here to wait for: said once, rather than waiting on a login
+      // it can't use.
+      if (deferredSchedule) this.kickQueue(st);
+      else this.emit(st, { type: 'system.note', text: keptElsewhere(this.keptPool(rec)!) });
+      return;
+    }
     const pool = this.poolById(rec.poolId);
     const now = this.clock.now();
     const accounts = this.usableAccounts();
@@ -1212,7 +1367,6 @@ export const poolsPart = {
       else this.carryOn(st, CARRY_ON_BACK);
       return;
     }
-    let moved = false;
     const eligible = this.poolTurnAccounts(rec, pool, accounts, deferredSchedule === 'reset');
     const to = early === undefined ? undefined : eligible.find((a) => a.id === early && modelLoginOk(a, this.turnModel(rec, a, now)) && pool.accountIds.includes(a.id));
     if (to) {
@@ -1362,8 +1516,11 @@ export const poolsPart = {
       for (const st of [...this.threads.values()]) {
         const w = st.rec.waitingForRoom;
         if (!w) continue;
+        // Kept on another pool since it began waiting: that pool may have room.
+        const kept = this.keptPool(st.rec);
+        const elsewhere = kept && (!kept.accountIds.includes(st.rec.accountId) || (st.rec.poolId !== undefined && st.rec.poolId !== kept.id));
         const t = this.refreshSpendWait(st, now);
-        if (!(t > now)) this.endWait(st);
+        if (elsewhere || !(t > now)) this.endWait(st);
         else {
           const early = this.earlyLogin(st);
           if (early) this.endWait(st, early);

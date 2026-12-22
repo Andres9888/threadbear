@@ -83,6 +83,27 @@ impl Composer {
     /// guess) first, as it's what a click just changed, then the pane's copy.
     /// For the new-thread page's box, what the draft is set to.
     pub(crate) fn chip_data(&self, cx: &App) -> ChipData {
+        let mut data = self.all_chip_data(cx);
+        // A thread its folder keeps on a pool is offered only that pool. One
+        // still elsewhere (the switch is new) shows where it is until its
+        // next turn moves it.
+        let kept = data.summary.as_ref().and_then(|s| {
+            let kept = threadbear_core::new_thread::kept_pool(
+                &data.logins.pools,
+                s.kept_pool_id.as_deref(),
+                &s.cwd,
+                &crate::files::home_dir(),
+            )?;
+            let there = data.is_new || kept.account_ids.contains(&s.account_id);
+            there.then(|| kept.id.clone())
+        });
+        if let Some(kept) = kept {
+            data.logins = data.logins.only_pool(&kept);
+        }
+        data
+    }
+
+    fn all_chip_data(&self, cx: &App) -> ChipData {
         let Some(app) = self.app.upgrade() else {
             return ChipData {
                 summary: None,

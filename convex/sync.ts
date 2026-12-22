@@ -3694,7 +3694,7 @@ export const requestScheduleRun = mutation({
 // ------------------------------------------------------------ pools (API 38)
 
 const poolMemberDoc = v.object({ provider: v.string(), email: v.optional(v.string()), runnerId: v.optional(v.string()), accountId: v.optional(v.string()), backup: v.optional(v.boolean()) });
-const sharedPoolDoc = v.object({ id: v.string(), title: v.string(), members: v.array(poolMemberDoc), folders: v.optional(v.array(v.string())), icon: v.optional(v.string()) });
+const sharedPoolDoc = v.object({ id: v.string(), title: v.string(), members: v.array(poolMemberDoc), folders: v.optional(v.array(v.string())), keepThreads: v.optional(v.boolean()), icon: v.optional(v.string()) });
 
 // Every runner subscribes to this and works out its own pools from it.
 export const pools = query({
@@ -3712,7 +3712,7 @@ export const pools = query({
     const mine = (m: { runnerId?: string }) => caller.owner || m.runnerId === undefined || m.runnerId === caller.runnerId;
     const forCaller = (members: { provider: string; email?: string; runnerId?: string; accountId?: string; backup?: boolean }[]) =>
       members.flatMap((m) => (mine(m) ? [m] : m.email ? [{ provider: m.provider, email: m.email, ...(m.backup !== undefined ? { backup: m.backup } : {}) }] : []));
-    return rows.map(({ id, title, members, folders, icon }) => ({ id, title, members: forCaller(members), ...(folders ? { folders } : {}), ...(icon ? { icon } : {}) }));
+    return rows.map(({ id, title, members, folders, keepThreads, icon }) => ({ id, title, members: forCaller(members), ...(folders ? { folders } : {}), ...(keepThreads ? { keepThreads } : {}), ...(icon ? { icon } : {}) }));
   },
 });
 
@@ -3745,7 +3745,7 @@ export const adoptPools = mutation({
   },
 });
 
-async function writePools(ctx: { db: MutationCtx['db'] }, runnerId: string, pools: { id: string; title: string; members: { provider: string; email?: string; runnerId?: string; accountId?: string; backup?: boolean }[]; folders?: string[]; icon?: string }[]): Promise<void> {
+async function writePools(ctx: { db: MutationCtx['db'] }, runnerId: string, pools: { id: string; title: string; members: { provider: string; email?: string; runnerId?: string; accountId?: string; backup?: boolean }[]; folders?: string[]; keepThreads?: boolean; icon?: string }[]): Promise<void> {
   const ids = new Set<string>();
   for (const p of pools) {
     if (!p.id.trim() || ids.has(p.id)) throw new ConvexError(`Pool ids must be unique and not empty: "${p.id}"`);
@@ -3756,12 +3756,14 @@ async function writePools(ctx: { db: MutationCtx['db'] }, runnerId: string, pool
   const now = new Date().toISOString();
   for (const [order, p] of pools.entries()) {
     const row = existing.find((r) => r.id === p.id);
-    const doc = { id: p.id, title: p.title, members: keepBackupChoices(p.members, row?.members ?? []), ...(p.folders?.length ? { folders: p.folders } : {}), ...(p.icon ? { icon: p.icon } : {}), order };
+    // Left out by a runner from before 171, which didn't mean to turn it off.
+    const keepThreads = Boolean(p.folders?.length && (p.keepThreads ?? row?.keepThreads));
+    const doc = { id: p.id, title: p.title, members: keepBackupChoices(p.members, row?.members ?? []), ...(p.folders?.length ? { folders: p.folders } : {}), ...(keepThreads ? { keepThreads } : {}), ...(p.icon ? { icon: p.icon } : {}), order };
     if (!row) {
       await ctx.db.insert('pools', { ...doc, updatedAt: now, updatedBy: runnerId });
       continue;
     }
-    const same = JSON.stringify({ title: row.title, members: row.members, folders: row.folders, icon: row.icon, order: row.order }) === JSON.stringify({ title: doc.title, members: doc.members, folders: doc.folders, icon: doc.icon, order });
+    const same = JSON.stringify({ title: row.title, members: row.members, folders: row.folders, keepThreads: row.keepThreads, icon: row.icon, order: row.order }) === JSON.stringify({ title: doc.title, members: doc.members, folders: doc.folders, keepThreads: doc.keepThreads, icon: doc.icon, order });
     if (!same) await ctx.db.replace(row._id, { ...doc, updatedAt: now, updatedBy: runnerId });
   }
 }

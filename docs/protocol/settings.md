@@ -773,6 +773,28 @@ thread to another login when the one it's on runs out of room.
   `defaults.poolId` in `hello` is folder-blind: the app applies folders
   itself (`poolForFolder`, with the shared cases in
   `runner/test/fixtures/pool-folder-cases.json`).
+- **Kept folders.** A pool with `folders` and `keepThreads: true` (off
+  unless it's switched on in Settings > Pools) keeps its folders' threads on
+  its own logins. A thread counts by its folder, the repo its worktree is of,
+  or having been in one before (`keptPoolId` on its record), so moving the
+  thread elsewhere doesn't free it. `threads.update` to another pool, or to a
+  login outside this one, is `-32602` with the reason and changes nothing
+  else in the call, Mike's or an agent's; so is a move to another machine,
+  which picks the login itself. A new thread there runs on the pool whatever
+  login or pool was named, with a note saying so. Before each turn, a thread
+  still on another login (the switch is new, or the thread came from another
+  runner) moves to one in the pool, with room or not, and its limit wait does
+  the rest. A turn already running on the old login finishes there, as does
+  one its CLI opens to read a background job's result, but no message goes
+  into it: that waits for the next turn. A thread still finishing on the old
+  runner during an update picks the switch up when it comes across. Going back to an earlier message
+  moves it first. A follow-up it starts, its reviews and a council's seats
+  are kept on the pool too. On a runner with none of the pool's logins, the folder's threads
+  don't run. The switch is shared with the pool from backend API 171;
+  `pools.save` and `sync:savePools` without the field leave it as it was, and
+  `false` turns it off. It says which logins a thread's turns run on and no
+  more: its messages still sync, other threads can still read it, and small
+  jobs run on their own pool unless the folder is private too.
 - **Year-long tokens.** A Claude sign-in lasts about 28 days and can't be
   renewed; `claude setup-token` makes a token that lasts a year. Mike opts
   a login in with Year-long token… on its Usage row: the app opens

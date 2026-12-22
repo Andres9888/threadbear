@@ -159,7 +159,7 @@ import { newRuntime } from './runner/runtime.ts';
 import { FolderCache } from './folder-cache.ts';
 import { worktreesPart, type WorktreesPart } from './runner/worktrees.ts';
 import { networkPart, type NetworkPart } from './runner/network.ts';
-import { poolsPart, type PoolsPart } from './runner/pools.ts';
+import { keptElsewhere, nowKept, poolsPart, type PoolsPart } from './runner/pools.ts';
 import { handoversPart, type HandoversPart } from './runner/handovers.ts';
 import { movesPart, type MovesPart } from './runner/moves.ts';
 import { movingFreezes, movingPacked, PACKED_REFUSAL, type ThreadMoving } from './moves.ts';
@@ -3372,6 +3372,9 @@ export class Runner {
     const turn = rt.turn;
     if (!turn || !runningSession(rt) || this.stopping || rt.editing) return false;
     if (ahead.some(q => !isAutomaticInput(q)) || rec.handoff || rec.moved || rt.releaseWhenIdle || turn.interruptRequested || this.accountRemoved(rec.accountId)) return false;
+    // A CLI off the pool its folder keeps it on takes nothing more: the
+    // message waits for the next turn, which moves it (holdToKeptPool).
+    if (this.offKeptPool(rec, rt.sessionAccountId)) return false;
     // Nor into a compaction or review (a skill's turn takes them).
     if (turn.noSteer || turn.local) return false;
     return !turn.auto || Boolean(turn.cliStarted);
@@ -3713,6 +3716,8 @@ export class Runner {
 
   async deliver(st: ThreadState, msg: QueuedSend, live?: LiveLook): Promise<void> {
     const { rec, rt } = st;
+    const off = this.offKeptPool(rec);
+    if (off) throw new Error(keptElsewhere(off));
     // Deleted (which leaves rt.turn as it was) or interrupted meanwhile.
     const gone = () => rt.deleted || rt.turn?.turnId !== msg.turnId;
     // Looks at the folder's Claude Code settings on the trust worker, as a
@@ -3804,7 +3809,11 @@ export class Runner {
     if (gone()) return;
     // Before the look below, which is at the folder it starts in. A command
     // doesn't move it (runCommandPlan): the notice would make it words.
-    if (!rt.session && !command) this.leaveMissingFolder(st);
+    if (!rt.session && !command) {
+      this.leaveMissingFolder(st);
+      // The folder it went to may keep its threads on a pool.
+      this.holdToKeptPool(st);
+    }
     // For a new CLI: looked at here, after the waits above, and used only
     // if nothing below waits again before startSession (the worktree steps
     // drop it), so it's as fresh as looking there.
@@ -4092,6 +4101,10 @@ export class Runner {
     // Checked here, where every way a thread runs (a send, a carry-on, a
     // wake, a review) comes through, rather than at each of them.
     if (rec.copied) throw new Error(COPIED_REFUSAL);
+    // The switch turned on, or the folder changed, since the turn's login was
+    // picked (beforeTurn): the next one moves it.
+    const off = this.offKeptPool(rec, account.id);
+    if (off) throw new Error(nowKept(off));
     if (!rec.nativeSessionId) rec.nativeSessionId = crypto.randomUUID();
     const resume = Boolean(rec.sessionUsed);
     // A new generation, so whatever an older CLI still says goes nowhere,
@@ -4139,7 +4152,13 @@ export class Runner {
     // it took (Codex's review, 17 Nov: a retry re-sent a logged message's
     // pictures as they were).
     const send = session.send.bind(session);
-    session.send = (input) => send(this.ownInput(st, input));
+    session.send = (input) => {
+      // The one way anything reaches this CLI, so whatever a path above it
+      // waited for, nothing goes to a login the thread is now kept off.
+      const now = this.offKeptPool(rec, account.id);
+      if (now) throw new Error(nowKept(now));
+      send(this.ownInput(st, input));
+    };
     if (claude && !claude.trusted && !(claude.reason === 'unchecked' && claude.silent)) this.noteClaudeSkipped(st, claude);
     this.log.info('session started', { threadId: rec.id, resume, accountId: account.id, ...(rec.resumeAt ? { resumeAt: rec.resumeAt } : {}) });
     this.markDirty(st);
@@ -5484,6 +5503,8 @@ export class Runner {
   // where it is. A pinned thread (no poolId) never moves.
   beforeTurn(st: ThreadState, deferred = false): { waitUntil: string; accountId?: string } | undefined {
     const { rec } = st;
+    // One it can't hold here has no login to run on: deliver refuses it.
+    if (!this.holdToKeptPool(st)) return;
     const pool = this.poolById(rec.poolId) ?? (deferred ? { id: '', title: 'this login', accountIds: [rec.accountId] } : undefined);
     if (!pool) return;
     const accounts = this.usableAccounts();
@@ -5585,7 +5606,7 @@ export class Runner {
       // wrote the transcript but before its init reached the runner, so
       // sessionUsed never got set. Resume it instead, once (4 Nov 2026).
       const inUse = Boolean(err && !rt.resumed && /Session ID \S+ is already in use/i.test(err.message));
-      if (((notFound && rt.resumed) || inUse) && !rt.retriedFresh) {
+      if (((notFound && rt.resumed) || inUse) && !rt.retriedFresh && !this.offKeptPool(rec)) {
         this.cli(st, { kind: 'retryFresh' });
         if (inUse) {
           rec.sessionUsed = true;
@@ -5859,6 +5880,11 @@ export class Runner {
     if (params.carryOn && params.accountId !== undefined && (this.refusing || this.draining)) {
       throw new RpcError(ErrorCode.busy, 'Threadbear is restarting, so it can\'t carry on just now. Try again in a moment.');
     }
+    const { now: keptNow, kept } = this.checkKeptPool(rec, {
+      ...(params.cwd?.trim() ? { cwd: path.resolve(expandHome(params.cwd.trim())) } : {}),
+      ...(params.accountId !== undefined ? { accountId: params.accountId } : {}),
+      ...(params.poolId !== undefined ? { poolId: params.poolId } : {}),
+    });
     let release = false;
     let stop = false;
     const pool = typeof params.poolId === 'string' && params.accountId === undefined ? this.poolById(params.poolId) : undefined;
@@ -5867,7 +5893,7 @@ export class Runner {
     }
     // The login to move to: the one named (which pins), or one of the pool's
     // when moving pools or picking a model from another provider in the same pool.
-    const activePool = pool ?? (params.accountId === undefined && params.poolId === undefined && rec.poolId ? this.poolById(rec.poolId) : undefined);
+    const activePool = pool ?? (params.accountId === undefined && params.poolId === undefined && rec.poolId ? this.poolById(kept?.id ?? rec.poolId) : undefined);
     let toAccountId = params.accountId;
     const accounts = activePool ? this.usableAccounts() : [];
     const modelMembers = activePool && params.model
@@ -5920,7 +5946,10 @@ export class Runner {
     // can't take into a turn that's running; the thread says so.
     const nextTurn: string[] = [];
     const sayNextTurn = () => Boolean(rt.turn) && !rt.turn?.local && Boolean(adapter?.settingsApplyNextTurn) && !release;
-    if (cwdChanged && !accountChanged && !rec.handoff && adapter?.movesFolders) {
+    // Into a folder kept on a pool its login isn't in: the live session
+    // isn't taken there, and the next turn starts on that pool.
+    const intoKept = cwdChanged && this.offKeptPool({ ...rec, cwd: newCwd!, worktree: undefined });
+    if (cwdChanged && !accountChanged && !rec.handoff && !intoKept && adapter?.movesFolders) {
       // Same account on a CLI that moves folders itself: the same session
       // carries on in the new folder from its next turn, with no
       // transcript copy and no handoff. A live session is told now; a
@@ -5958,6 +5987,8 @@ export class Runner {
       release = true;
     }
     if (cwdChanged) {
+      // Kept on its pool for good, though no turn has run since the switch.
+      if (keptNow) rec.keptPoolId = keptNow.id;
       // From a private folder, or a worktree of one: private for good.
       const isPrivate = (c: string) => Boolean(this.models?.isPrivateFolder?.(c));
       if (isFolderPrivate(fromCwd, isPrivate) || isFolderPrivate(fromMain, isPrivate) || isFolderPrivate(mainCheckoutPath(fromCwd), isPrivate)) rec.wasPrivate = true;
@@ -7436,6 +7467,7 @@ export class Runner {
     };
     if (rt.turn) s.turnStartedAt = new Date(rt.turn.startedAt).toISOString();
     if (rec.poolId) s.poolId = rec.poolId;
+    if (rec.keptPoolId) s.keptPoolId = rec.keptPoolId;
     if (rec.waitingForRoom) s.waitingForRoom = { ...rec.waitingForRoom };
     if (rec.carryOnAtReset === false) s.carryOnAtReset = false;
     if (rec.waitingForNetwork) s.waitingForNetwork = { since: rec.waitingForNetwork.since };

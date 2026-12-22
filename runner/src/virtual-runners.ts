@@ -13,7 +13,7 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { untrustedGit } from './safe-git.ts';
 import path from 'node:path';
-import type { Account } from './protocol.ts';
+import type { Account, Pool } from './protocol.ts';
 import { ErrorCode, RpcError, remoteCreateMode } from './protocol.ts';
 import type { Logger } from './log.ts';
 import { cloneableUrl, originUrl, withoutCredentials } from './move-git.ts';
@@ -35,6 +35,8 @@ export type VirtualRunnerDeps = {
   accounts(): Account[];
   // The login a new thread with only a pool would start on (Runner's pool pick).
   poolLogin?(poolId: string): Account | undefined;
+  // The pool a folder keeps its threads on (Pool.keepThreads).
+  keptPool?(cwd: string): Pool | undefined;
   claudePath(): string;
   // The new thread, listed and openable at once, before the sidebar's list has its row (relay.ts made).
   made(row: { runnerId: string; threadId: string; cwd: string; accountId: string; title: string; preview: string; createdAt: string }): void;
@@ -173,6 +175,8 @@ export class VirtualRunners {
     const account = accountId ? this.deps.accounts().find((a) => a.id === accountId) : poolId ? this.deps.poolLogin?.(poolId) : undefined;
     if (!account) throw bad(accountId ? `There's no login ${accountId} on this Mac.` : 'Pick a Claude login for the thread.');
     if (account.provider !== 'claude') throw bad(`${account.title} isn't a Claude login: a virtual runner runs Claude Code.`);
+    const kept = this.deps.keptPool?.(cwd);
+    if (kept && !kept.accountIds.includes(account.id)) throw bad(`This folder's threads are kept on ${kept.title}. Pick one of its logins.`);
     const login = account.email ?? account.id;
     const threadId = crypto.randomUUID();
     const mode = remoteCreateMode(p.permissionMode);

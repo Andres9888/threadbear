@@ -2519,6 +2519,7 @@ async function main(): Promise<void> {
       const id = logins.length ? runner.pickAccount(logins, undefined) : undefined;
       return logins.find((a) => a.id === id);
     },
+    keptPool: (cwd) => runner.keptPoolFor(cwd)?.pool,
     claudePath: () => cfg.claudePath,
     made: (row) => relay.noteMade({ ...row, provider: 'claude', status: 'starting', needsYou: false, unread: false, lastActivityAt: row.createdAt }),
     log,

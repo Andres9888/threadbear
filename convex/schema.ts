@@ -1813,6 +1813,7 @@ export const appSchema = defineSchema({
     title: v.string(),
     members: v.array(v.object({ provider: v.string(), email: v.optional(v.string()), runnerId: v.optional(v.string()), accountId: v.optional(v.string()), backup: v.optional(v.boolean()) })),
     folders: v.optional(v.array(v.string())),
+    keepThreads: v.optional(v.boolean()), // since API 171
     icon: v.optional(v.string()),
     order: v.number(),
     updatedAt: v.string(),

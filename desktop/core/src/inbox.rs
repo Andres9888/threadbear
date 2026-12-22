@@ -278,6 +278,10 @@ pub struct ThreadSummary {
     pub quietly_archived: Option<QuietlyArchived>,
     #[serde(default, deserialize_with = "crate::wire::field")]
     pub waiting_for_room: Option<Value>,
+    /// The pool its folder keeps its threads on, as the runner last saw it
+    /// (`new_thread::kept_pool`).
+    #[serde(default, deserialize_with = "crate::wire::field")]
+    pub kept_pool_id: Option<String>,
     /// Whether a turn that hits its login's limit waits for room and carries
     /// on by itself: on unless Mike turned it off on the limit box, when the
     /// runner sends `false` (and nothing otherwise).

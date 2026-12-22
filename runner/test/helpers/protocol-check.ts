@@ -188,6 +188,7 @@ export function checkSummary(t: Obj): string[] {
   if (t.quietlyArchived !== undefined && (!isIso(t.quietlyArchived?.at) || !isStr(t.quietlyArchived?.why) || t.archivedAt === undefined || Object.keys(t.quietlyArchived).some((k) => !['at', 'why'].includes(k)))) problems.push('quietlyArchived');
   if (t.archiveVerdict !== undefined && (!['worked', 'didntWork', 'notNeeded', 'didntNeedToSee', 'gladISaw', 'notSure'].includes(t.archiveVerdict as string) || t.archivedAt === undefined)) problems.push('archiveVerdict');
   if (t.poolId !== undefined && (!isStr(t.poolId) || !t.poolId)) problems.push('poolId');
+  if (t.keptPoolId !== undefined && (!isStr(t.keptPoolId) || !t.keptPoolId)) problems.push('keptPoolId');
   if (t.carryOnAtReset !== undefined && t.carryOnAtReset !== false) problems.push('carryOnAtReset');
   if (t.waitingForRoom !== undefined) {
     const w = t.waitingForRoom;
@@ -331,7 +332,7 @@ export function checkSummary(t: Obj): string[] {
   const allowed = new Set([
     'id', 'title', 'cwd', 'accountId', 'provider', 'model', 'permissionMode', 'status', 'live', 'needsYou', 'createdAt', 'updatedAt',
     'lastActivityAt', 'turnStartedAt', 'snoozedUntil', 'snoozedUntilRestart', 'snoozedUntilRelease', 'waitState', 'archivedAt', 'archivedBy', 'archiveVerdict', 'quietlyArchived', 'starredAt', 'preview', 'lastSeq', 'lastSeenSeq', 'nativeSessionId', 'contextTokens', 'costUsd',
-    'poolId', 'waitingForRoom', 'carryOnAtReset', 'waitingForNetwork', 'council', 'wakeWhen', 'waitingOn', 'awaitingAppRestart', 'awaitingRuns', 'waitingForWork',
+    'poolId', 'keptPoolId', 'waitingForRoom', 'carryOnAtReset', 'waitingForNetwork', 'council', 'wakeWhen', 'waitingOn', 'awaitingAppRestart', 'awaitingRuns', 'waitingForWork',
     'effort', 'modelInUse', 'effortInUse', 'contextWindow', 'panels', 'actions', 'hooks', 'patches', 'background', 'subagents', 'projects', 'worktree',
     'needs', 'asks', 'asksSeq', 'highlightsAt', 'panelRequest', 'share', 'startedBy', 'asked', 'keywords', 'looseEnds',
   ]);

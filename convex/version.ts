@@ -858,4 +858,8 @@
 //    lastActivityAt moves with every message sent into the turn, so a row
 //    said 39m of a turn 1h 35m old. A runner sends it only to 170 or later;
 //    an app given a row without it counts from lastActivityAt as before.
-export const API_VERSION = 170;
+// 171: a shared pool can carry `keepThreads`: its folders' threads run on its
+//    logins only (docs/protocol/settings.md, "Kept folders"). sync:savePools
+//    keeps it as it was when a runner from before leaves it out, and a runner
+//    sends it, true or false, only to 171 or later.
+export const API_VERSION = 171;

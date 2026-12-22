@@ -1740,8 +1740,8 @@ impl Threadbear {
     /// where it could go instead.
     pub(crate) fn limit_advice(&self, thread: &ThreadSummary, cx: &App) -> Option<LimitAdvice> {
         use threadbear_core::new_thread::{
-            continue_title, has_room, pool_logins, reset_target, reset_tip, switch_targets,
-            usage_of,
+            continue_title, has_room, kept_pool, pool_logins, reset_target, reset_tip,
+            switch_targets, usage_of,
         };
         // Another runner's thread is judged by that runner's own logins and
         // offered them, never this Mac's: a login id like "claude-main" is
@@ -1754,8 +1754,16 @@ impl Threadbear {
             None => &self.logins,
         };
         let accounts = &logins.accounts;
+        // One its folder keeps on a pool is only offered that pool's logins.
+        let kept = kept_pool(
+            &logins.pools,
+            thread.kept_pool_id.as_deref(),
+            &thread.cwd,
+            &crate::files::home_dir(),
+        );
         let targets: Vec<(String, String)> = switch_targets(accounts, &thread.account_id)
             .into_iter()
+            .filter(|a| kept.is_none_or(|p| p.account_ids.contains(&a.id)))
             .map(|a| (a.id.clone(), continue_title(a, accounts)))
             .collect();
         let local = thread.runner_id.is_none();
@@ -1786,8 +1794,12 @@ impl Threadbear {
         if logins.uses_pools() {
             if let Some(pool) = thread.pool_id.as_deref().and_then(|id| logins.pool(id)) {
                 if let Some(until) = thread.waiting_for_room_until_ms() {
+                    let mut text = format!("Every login in {} is out of room.", pool.title);
+                    if kept.is_some_and(|k| k.id == pool.id) {
+                        text.push_str(&format!(" This thread stays on {}.", pool.title));
+                    }
                     return Some(LimitAdvice {
-                        text: format!("Every login in {} is out of room.", pool.title),
+                        text,
                         targets,
                         stopped: local,
                         carry_on: true,

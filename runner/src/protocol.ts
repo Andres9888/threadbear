@@ -207,6 +207,7 @@ export type Pool = {
   accountIds: string[]; // in order; may mix providers
   backup?: Record<string, boolean>; // per-login overrides; Grok/OpenCode default to backup
   folders?: string[]; // ~ allowed; a new thread under one starts here
+  keepThreads?: true; // with folders: their threads run on this pool's logins only
   icon?: string; // an SF Symbol name Mike picked ("leaf"); the app has a fallback
   builtIn?: boolean; // from the code default, not runner.json
 };
@@ -288,6 +289,7 @@ export type ThreadSummary = {
   accountId: string;
   poolId?: string; // absent: pinned to accountId
   waitingForRoom?: WaitingForRoom;
+  keptPoolId?: string; // the pool its folder keeps its threads on, as last seen
   // Off: a turn that hits its login's limit doesn't wait for room and
   // carry on by itself (Mike turned it off on the limit box). Absent: on.
   carryOnAtReset?: false;

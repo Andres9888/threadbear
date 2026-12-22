@@ -2817,7 +2817,19 @@ Logins are grouped into pools, one for Claude and one for Codex to begin
 with (Settings > Pools). Picking a model starts the thread on a login
 that offers it. A pool kept for certain folders is where new threads in
 them start; picked for a thread anywhere else, it's for that thread only,
-and the next one goes back to your usual pool. A new thread in a pool starts on the login with room whose
+and the next one goes back to your usual pool.
+
+To keep a folder's work on certain logins, such as a client's on local
+models only, switch on **Keep their threads on this pool** under that pool's
+folders. Those threads then only ever run on that pool's logins: when it runs
+out they wait, and neither you nor an agent can move them to another pool or
+another machine. A thread there that's on another login goes to the pool at
+its next turn, and one that later moves to another folder stays kept. It's
+about which logins do the work, not privacy: the threads still sync to your
+phone and other threads can still read them, so mark the folder private in
+Settings > Models too if the librarian and small jobs should stay out.
+
+A new thread in a pool starts on the login with room whose
 weekly limit resets soonest, so a week's leftover gets spent before it's
 lost rather than draining the login with the most room. A login is used
 until it's all but out (under 1% left), so none of a week goes to waste. When

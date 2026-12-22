@@ -239,6 +239,9 @@ export type ThreadRecord = {
   // The pool that picks the login (pools.ts). Absent: pinned to accountId,
   // never moved; every thread from before pools.
   poolId?: string;
+  // The pool its folder keeps its threads on (Pool.keepThreads), as last
+  // seen: it stays kept there after moving to another folder.
+  keptPoolId?: string;
   // Every login in the pool is out of room: the thread carries on by
   // itself at `until` (an ISO time). Kept here so the wait survives a
   // restart; start() re-arms its timer.

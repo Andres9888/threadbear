@@ -35,6 +35,7 @@ import { cleanUpWorktree, makeWorktree, MAIN, parseCheckouts, realpath, type Wor
 import { runningSession } from '../cli-session.ts';
 import { writeSlot } from '../slot.ts';
 import { heldMode } from './outside.ts';
+import { keptRefusal } from './pools.ts';
 
 // What T placed for a move, so adopting after a restart and throwing it
 // away after a failure both know (<home>/moves/<moveId>/placed.json).
@@ -861,6 +862,7 @@ export const movesPart = {
     const st = this.threads.get(threadId);
     if (!st) return undefined;
     const { rec } = st;
+    this.checkKeptHere(rec);
     const account = this.accounts.list().find((a) => a.id === rec.accountId);
     const own = Boolean(rec.worktree && !rec.worktree.removedAt);
     const top = await repoTop(rec.cwd);
@@ -909,12 +911,20 @@ export const movesPart = {
     return out;
   },
 
+  // Another machine picks the login itself, so a thread kept on a pool stays.
+  checkKeptHere(this: Runner, rec: ThreadRecord): void {
+    const kept = this.keptPool(rec);
+    if (kept) throw new Error(`${keptRefusal(kept)} So it can't move to another machine.`);
+  },
+
   // Releases the CLI and gathers what goes: the thread's folder, its
   // Claude transcript, and its worktree's git work.
   async packForMove(this: Runner, threadId: string, row: MoveRow): Promise<{ entries: PackEntry[]; leftBehind: string[] }> {
     const st = this.threads.get(threadId);
     if (!st) throw new Error("The thread isn't here any more.");
     const { rec, rt } = st;
+    // Again, as the switch may have gone on since it was described.
+    this.checkKeptHere(rec);
     const leftBehind: string[] = [];
     const shells = rt.tasks.filter((t) => t.kind !== 'agent').length;
     if (shells) leftBehind.push(`${shells} background ${shells === 1 ? 'job was' : 'jobs were'} stopped, as they can't move.`);
@@ -953,6 +963,8 @@ export const movesPart = {
       const files = top ? await changedFiles(top) : [];
       if (files.length) leftBehind.push(`Uncommitted changes in ${top} stayed on ${this.moveRunnerName(row.from)}, as other threads share that checkout: ${files.join(', ')}.`);
     }
+    // And once more after the waits above: nothing has left yet.
+    this.checkKeptHere(rec);
     return { entries, leftBehind };
   },
 
