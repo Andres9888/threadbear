@@ -111,17 +111,18 @@ ffmpeg's waveform, light on dark (a plain dark card when
 none can), is its `image`, which thumbnails and older clients show. A
 page comes in a folder of its own with the files it names (`src`, `href`,
 `url()`, a stylesheet's own) from its folder down, at most 100 files and
-50 MB; never anything above its folder, nor other pages it links to. The
-Mac canvas keeps the page's static snapshot until its header's Interact
-button is pressed. Double-click only looks closer, preserving marks and notes.
-Interact runs that single self-contained HTML file in the sealed live-pages
-runtime: scripts on, no network or sibling files, dialogs, popups, external
-navigation or printing. Buttons, tabs, toggles and local state work offline.
-Only one card runs per comparison window. Stop, a marking tool, a change of
-review, closing the window or leaving valid canvas bounds destroys its view
-and restores the original snapshot. The top tools and Stop stay outside the
-native overlay. Live pages are standard (since 1 Dec 2026), with no experiment to gate them.
-The stage's ordinary page preview keeps scripts off.
+50 MB; never anything above its folder, nor other pages it links to. A page
+can say how big it's drawn, `<meta name="viewport" content="width=1280,
+height=800">` (each side 160 to 4096): its `media` carries that `width` and
+`height`, its still has that shape, and the desktop lays it out at that width
+and scales it to fit. One that doesn't is laid out 1,024 wide in its still's
+shape. `show_options` tells the agent when a page hasn't, and refuses once,
+in words, a picture with a page of the same name beside it, as that's nearly
+always a screenshot of the page (at least 130 of December 2026's options
+were).
+The desktop's review pane runs a page live in the sealed live-pages runtime
+(since 7 Dec 2026): scripts on, no network or sibling files, dialogs, popups,
+external navigation or printing. Buttons, tabs, toggles and local state work.
 The iPhone opens delivered HTML media full screen in its existing sealed
 live-pages sandbox. The website keeps snapshots: browser iframes cannot
 disable WebRTC as the native runtimes do, so scripts never run there. A video

@@ -5,6 +5,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { rewritePictureMarkers } from './pictures.ts';
 import { expandHome } from './config.ts';
+import { readRegular } from './fsutil.ts';
+import { pageSize, type PageSize } from './review-media.ts';
 import { readAudioInfo, readImageInfo, readVideoInfo } from './media.ts';
 import type { AgentMark, DesignReview, ImageRef, MarkBox, ReviewDraft, ReviewUserMark } from './protocol.ts';
 import { ErrorCode, RpcError } from './protocol.ts';
@@ -82,6 +84,24 @@ function shotFile(raw: unknown, cwd: string): { path: string; kind: ReviewShotKi
   }
   if (size > maxImageBytes) bad(`An image must be at most 25 MB: ${file}`);
   return bad(`Not a picture (PNG, JPEG, GIF, WebP), video (MP4, MOV), sound (MP3, M4A, AAC, WAV) or HTML page: ${file}`);
+}
+
+// Pictures given to show_options that are screenshots of a page the agent
+// has right there (A.png beside A.html): it wants the page, which the user
+// can click. In December 2026 at least 130 were, in 19 threads.
+export function picturesOfPages(input: ReviewInput, cwd: string): { picture: string; page: string }[] {
+  const named = (input.options ?? []).flatMap((o) => [o.path, ...(o.shots ?? []).map((s) => s.path)]);
+  const found = new Map<string, string>();
+  for (const raw of named) {
+    if (typeof raw !== 'string' || !/\.(png|jpe?g|webp)$/i.test(raw)) continue;
+    const page = raw.replace(/\.[a-z]+$/i, '.html');
+    try {
+      if (fs.statSync(path.resolve(cwd, expandHome(page))).isFile()) found.set(raw, page);
+    } catch {
+      // No page of that name.
+    }
+  }
+  return [...found].map(([picture, page]) => ({ picture, page }));
 }
 
 // Marks on the pictures (docs/protocol/events.md, "Marks: the canvas"):
@@ -257,6 +277,15 @@ function movedReviewFile(file: unknown, reviewId: string, media: MovedMedia): { 
   }
 }
 
+// A moved page's size, from the page itself.
+function pageSizeIn(file: string): PageSize | undefined {
+  try {
+    return pageSize(readRegular(file, maxPageBytes + 1024)?.toString('utf8') ?? '');
+  } catch {
+    return undefined;
+  }
+}
+
 // The ImageRef as this thread's copy (movedReviewFile), or undefined. Its
 // type is the file's own, as reviewInput works it out, never the other
 // runner's word: a page called a video would be opened in the browser by the
@@ -279,7 +308,7 @@ function movedRef(ref: unknown, reviewId: string, media: MovedMedia, still: bool
   const page = !still && /\.html?$/i.test(file.now);
   let info: { mediaType: string; width?: number; height?: number } | null;
   // A page's copy may have a charset tag more than show_options took (withCharset).
-  if (page) info = size <= maxPageBytes + 1024 ? { mediaType: 'text/html' } : null;
+  if (page) info = size <= maxPageBytes + 1024 ? { mediaType: 'text/html', ...pageSizeIn(file.now) } : null;
   else if (still) info = /\.(png|jpe?g|gif|webp)$/i.test(file.now) && size <= maxImageBytes ? readImageInfo(file.now) : null;
   else if (/\.(mp3|m4a|aac|wav)$/i.test(file.now)) info = size <= maxAudioBytes ? readAudioInfo(file.now) : null;
   else info = /\.(mp4|m4v|mov)$/i.test(file.now) && size <= maxVideoBytes ? readVideoInfo(file.now) : null;

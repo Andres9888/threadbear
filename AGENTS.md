@@ -142,6 +142,9 @@ tinker-desk '~/.local/bin/desk "<cmd>"'`), removed after. How: features/README.m
   a platform's folder changes). Run `node scripts/stories/capture.mjs --status` (works from
   worktrees too) to check freshness and get shot paths before editing or comparing UI across
   platforms (`shared/stories/README.md`).
+- A mockup of the desktop app is built with the mock kit (`shared/mock-kit/README.md`: the
+  app's real font, colours, icons and left bar), and `show_options` gets the built `.html`,
+  never a screenshot of it, so Mike can click it.
 - A UI idea that moves or is felt (an animation, a drag, a gesture): mock it and show Mike
   a short clip in motion before building it (show_options for several), not words.
 - Building a design Mike picked: before landing, put a shot of the build beside the

@@ -6,6 +6,7 @@
 import { wakeNote } from './wake-note.ts';
 import fs from 'node:fs';
 import path from 'node:path';
+import { picturesOfPages, type ReviewInput } from './reviews.ts';
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
 import { watchFields } from './event-watch.ts';
@@ -1043,6 +1044,7 @@ export function buildThreadbearTools(
     note: said(z.string().max(80), 'A few handwritten words beside it.', teach).optional(),
     ink: said(z.enum(['yellow', 'green', 'rose']), 'yellow points something out (default), green is what solves it, rose is a cost.', teach).optional(),
   })).max(6).optional().describe(teach ? 'Hand-drawn marks on path\u2019s picture, for what to notice. Only where they help, not on every picture.' : 'Marks on this picture, as an option\u2019s.');
+  const pagePicturesAsked = new Set<string>();
   const reviewTools = [
     tool(
       'show_options',
@@ -1057,7 +1059,7 @@ export function buildThreadbearTools(
           suggested: z.boolean().optional(),
           id: z.string().min(1).max(200).describe('Stable option ID, such as A or B.'),
           title: z.string().min(1).max(200),
-          path: z.string().min(1).optional().describe('Image, video (MP4, MOV), sound (MP3, M4A, WAV) or HTML page path, absolute or relative to this thread\u2019s folder; videos and sounds play. HTML stays a snapshot until Interact on the canvas: use a single self-contained offline file with buttons, tabs, toggles or local state; no network, dialogs, navigation, popups or printing. Or give shots.'),
+          path: z.string().min(1).optional().describe('Image, video (MP4, MOV), sound (MP3, M4A, WAV) or HTML page path, absolute or relative to this thread\u2019s folder; videos and sounds play. HTML runs live, so give the page, never a screenshot of it: one self-contained offline file whose controls work, its size in <meta name="viewport" content="width=1280, height=800">; no network, dialogs, navigation, popups or printing. Or give shots.'),
           shots: z.array(z.object({
             path: z.string().min(1),
             title: z.string().max(200).optional().describe('What it shows: "Mid-drag". The same across options.'),
@@ -1072,10 +1074,17 @@ export function buildThreadbearTools(
       },
       handle(async (input) => {
         if (!control.createReview) throw new Error('This runner does not support image reviews yet.');
+        // Once for the same pictures: a second call means it.
+        const shots = picturesOfPages(input as ReviewInput, await folder('.'));
+        const asked = JSON.stringify(shots);
+        if (shots.length && !pagePicturesAsked.has(asked)) {
+          pagePicturesAsked.add(asked);
+          throw new Error(`Not shown yet: ${shots.map(({ picture, page }) => `${picture} has ${path.basename(page)} beside it`).join(', ')}. Give the .html instead, which the user can click and try, with its size in <meta name="viewport" content="width=1280, height=800">. If the picture isn't of that page, or it has marks to show, call show_options again as it was.`);
+        }
         // Marks are checked by the runner (reviews.ts agentMarks).
         const { review } = await control.createReview(selfId, input as Parameters<Runner['createReview']>[1]);
-        if (review.options.some(o => o.question)) return `Review ${review.id}: ${review.title}. Link review:${review.id} from one end_turn ask. Do not repeat the options as answer buttons. Wait for one reply across tabs.${oversizeShotsNote(review)}`;
-        return `Review ${review.id}: ${review.title} (${review.options.length} options). The user can compare them and send their picks and a reply. You can finish this turn; their reply will arrive as a later message. To open it from an end_turn ask, link to review:${review.id}.${REVIEW_NOTE}${oversizeShotsNote(review)}`;
+        if (review.options.some(o => o.question)) return `Review ${review.id}: ${review.title}. Link review:${review.id} from one end_turn ask. Do not repeat the options as answer buttons. Wait for one reply across tabs.${oversizeShotsNote(review)}${unsizedPagesNote(review)}`;
+        return `Review ${review.id}: ${review.title} (${review.options.length} options). The user can compare them and send their picks and a reply. You can finish this turn; their reply will arrive as a later message. To open it from an end_turn ask, link to review:${review.id}.${REVIEW_NOTE}${oversizeShotsNote(review)}${unsizedPagesNote(review)}`;
       }),
     ),
   ];
@@ -3315,6 +3324,13 @@ function oversizeShotsNote(review: { options: { id: string; image: ImageRef; sho
   if (!big.length) return '';
   const named = big.map(({ option, i, image }) => `${option} shot ${i + 1} (${image.width} x ${image.height})`).join(', ');
   return ` Over ${SHOT_MAX_SIDE} px a side, so shown shrunk with less detail: ${named}. For full detail, split each into shots no more than ${SHOT_MAX_SIDE} px a side and call show_options again.`;
+}
+
+// And one naming its pages that don't say how big they are (review-media.ts, pageSize).
+function unsizedPagesNote(review: { options: { id: string; shots?: { media?: ImageRef }[] }[] }): string {
+  const bare = review.options.flatMap((option) => (option.shots ?? []).flatMap((shot, i) => (shot.media?.mediaType === 'text/html' && !shot.media.width ? [`${option.id} shot ${i + 1}`] : [])));
+  if (!bare.length) return '';
+  return ` No size, so drawn in a 1024 x 1024 square with the rest cut off: ${bare.join(', ')}. Unless that suits, add <meta name="viewport" content="width=1280, height=800"> with the page's own size and call show_options again.`;
 }
 
 // In the server's instructions, which every thread sees from its first

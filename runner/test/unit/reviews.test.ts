@@ -7,7 +7,7 @@ import zlib from 'node:zlib';
 import { makeHarness, tick } from '../helpers/fakes.ts';
 import { makePng } from '../helpers/png.ts';
 import { buildThreadbearTools } from '../../src/threadbear-mcp.ts';
-import { stills, withCharset } from '../../src/review-media.ts';
+import { pageSize, stills, withCharset } from '../../src/review-media.ts';
 import { PASSED_OVER_TAIL, fitReview, keepPictureMarkers, webLinksOnly } from '../../src/reviews.ts';
 import type { ImageRef, ReviewDraft } from '../../src/protocol.ts';
 
@@ -458,6 +458,53 @@ function fakeMp4(): Buffer {
   box.write('ftypisom', 4, 'ascii');
   return box;
 }
+
+const SIZED='<!doctype html><meta name="viewport" content="width=1280, height=800"><p>A window';
+
+test('a page says its size in its viewport meta: both sides or neither, and only sane ones', () => {
+  assert.deepEqual(pageSize(SIZED),{width:1280,height:800});
+  assert.deepEqual(pageSize('<meta content="height=800,width=1280" name=viewport>'),{width:1280,height:800});
+  assert.equal(pageSize('<meta name="viewport" content="width=device-width, initial-scale=1">'),undefined);
+  assert.equal(pageSize('<meta name="viewport" content="width=1280">'),undefined);
+  assert.equal(pageSize('<meta name="viewport" content="width=1280, height=90000">'),undefined);
+  assert.equal(pageSize('<meta name="description" content="width=1280, height=800">'),undefined);
+  const start=Date.now();
+  pageSize('<meta '.repeat(1_000_000));
+  assert.ok(Date.now()-start<500);
+});
+
+test('a page that says its size keeps it, with a still in its shape; one that does not is named to the agent', async (t) => {
+  const asked:unknown[]=[];
+  t.mock.method(stills,'sizedPage',(_f:string,_o:string,size:unknown)=>{ asked.push(size); return undefined; });
+  t.mock.method(stills,'quickLook',()=>undefined);
+  const {h,thread}=fixture();
+  const sized=path.join(h.home,'sized.html'); fs.writeFileSync(sized,SIZED);
+  const bare=path.join(h.home,'bare.html'); fs.writeFileSync(bare,'<p>A window');
+  const tool=buildThreadbearTools(h.runner,thread.id).find(x=>x.name==='show_options')!;
+  const said=JSON.stringify(await tool.handler({title:'Pages',options:[{id:'A',title:'A',path:sized},{id:'B',title:'B',path:bare}]} as any,{} as any));
+  assert.match(said,/1024 x 1024 square[^:]*: B shot 1\./);
+  const {reviews}=h.runner.listReviews(thread.id);
+  const media=reviews[0]!.options.map(o=>o.shots![0]!.media!);
+  assert.deepEqual([media[0]!.width,media[0]!.height],[1280,800]);
+  assert.equal(media[1]!.width,undefined);
+  const card=reviews[0]!.options[0]!.image;
+  assert.equal(card.width!/card.height!,1.6);
+  if(process.platform==='darwin') assert.deepEqual(asked,[{width:1280,height:800}]);
+});
+
+test('show_options asks once for the page when given a picture of it', async (t) => {
+  t.mock.method(stills,'sizedPage',()=>undefined);
+  t.mock.method(stills,'quickLook',()=>undefined);
+  const {h,thread,input}=fixture();
+  fs.writeFileSync(path.join(h.home,'mockup.html'),SIZED);
+  const tool=buildThreadbearTools(h.runner,thread.id).find(x=>x.name==='show_options')!;
+  const first=await tool.handler(input as any,{} as any);
+  assert.equal(first.isError,true);
+  assert.match(JSON.stringify(first),/mockup\.png has mockup\.html beside it/);
+  assert.equal(h.runner.get(thread.id).pendingReviews??0,0);
+  const second=await tool.handler(input as any,{} as any);
+  assert.equal(second.isError,undefined,'the picture is meant');
+});
 
 test('a shot can be a video or an HTML page: copied with a still, and the page brings what it names', (t) => {
   // Nothing here can draw the fake clip, and Quick Look hangs on it till its timeout.
