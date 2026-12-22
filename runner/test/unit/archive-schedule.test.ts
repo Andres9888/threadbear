@@ -1294,7 +1294,7 @@ test('S7: a trial build with an older period too big for a segment builds that o
     assert.deepEqual(spans(r.periods), [TODAY, BLOCK, '2026-12-11..2026-12-12', '2026-12-09..2026-12-10', NOV]);
   }));
 
-test('S7: 40 threads writing every six seconds for an hour, all listed again every ten minutes: the schedule is never held up by them, and a long thread new to the index is read beside them', async () => {
+test('S7: 40 threads writing every 20 seconds for an hour, all listed again every ten minutes: the schedule is never held up by them, and a long thread new to the index is read beside them', async () => {
   const home = tmpDir();
   const dir = path.join(home, 'threads');
   const ids = Array.from({ length: 41 }, (_, i) => `${String(i).padStart(8, '0')}-aaaa-4000-8000-000000000001`);
@@ -1312,8 +1312,9 @@ test('S7: 40 threads writing every six seconds for an hour, all listed again eve
     await until(due, 'read once');
     let long = 0;
     let read = 0;
-    // Not every second: that is 144,000 appends, over a minute's work on Windows.
-    for (let s = 6; s <= 3600; s += 6) {
+    // No oftener: each round is 40 catch-ups, 2 to 6 ms each on GitHub's
+    // Windows, where a round every 6 s took 87 s in all, past its limit of 60.
+    for (let s = 20; s <= 3600; s += 20) {
       for (const t of threads.slice(0, 40)) t.add(NOW + s * 1000, user(`said ${s}`));
       void w.call({ kind: 'update', threads: list(busy) });
       // A thread it has never read, 20 minutes in.
