@@ -114,6 +114,7 @@ Then("the quilt's words are {string}", async function (this: ThreadbearWorld, na
 });
 
 When('I share my quilt', async function (this: ThreadbearWorld) {
+  await this.until('my quilt drawn', (d) => Boolean(quilt(d)?.open?.drawn));
   await this.app.do({ cmd: 'click', title: 'Share your quilt' });
 });
 

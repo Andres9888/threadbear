@@ -10,7 +10,7 @@ Feature: The quilt
   Background:
     Given the app is connected to a runner with the demo threads
 
-  @quilt
+  @quilt @quilt.moment
   Scenario: 5,000 threads takes the window over and sews its square on, once
     When it's a good moment for the quilt
     Then the quilt is celebrating "5,000 threads"
@@ -19,21 +19,21 @@ Feature: The quilt
     When it's a good moment for the quilt
     Then no quilt is open
 
-  @quilt
+  @quilt @quilt.moment
   Scenario: A click hurries the sewing along
     When it's a good moment for the quilt
     Then the quilt is celebrating "5,000 threads"
     When I click beside the quilt
     Then the new square is sewn on within a second
 
-  @quilt
+  @quilt @quilt.moment
   Scenario: It waits until I'm back
     When it's a good moment for the quilt but I'm away
     Then no quilt is open
     When it's a good moment for the quilt
     Then the quilt is celebrating "5,000 threads"
 
-  @quilt
+  @quilt @quilt.note
   Scenario: A small one is a note, and its button's there until I've looked
     Given I've seen all of my quilt
     When it's a good moment for the quilt
@@ -46,7 +46,7 @@ Feature: The quilt
     Then no quilt is open
     And the activity bar has no Quilt button
 
-  @quilt
+  @quilt @quilt.page
   Scenario: Open Anything finds it the rest of the time
     Given I've seen all of my quilt
     Then the activity bar has no Quilt button
@@ -55,7 +55,7 @@ Feature: The quilt
     When I point at "threadbear.days-100" on my quilt
     Then the quilt's words are "King of the woods"
 
-  @quilt
+  @quilt @quilt.share
   Scenario: Sharing draws my quilt and copies its picture
     Given I've seen all of my quilt
     When I open the quilt from Open Anything
@@ -64,7 +64,7 @@ Feature: The quilt
     When I copy the quilt's picture
     Then a picture is on the clipboard
 
-  @quilt-off
+  @quilt-off @quilt.page
   Scenario: With the experiment off there's no sign of it
     Then the activity bar has no Quilt button
     And Open Anything has no quilt
