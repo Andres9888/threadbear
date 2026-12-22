@@ -38,7 +38,7 @@ export const HELD_MAIL_HEAD = '[Threadbear] Emails came in while this thread was
 export const mailPart = {
   // Threads an email might be for: hibernating ones (with what they wait
   // for) and ones worked in lately. Never an archived or deleted one, or a
-  // sample; MailWatch leaves out private folders'.
+  // sample, nor a private folder's (which must not use up the places).
   mailThreads(this: Runner): MailThread[] {
     const now = this.clock.now();
     const out: (MailThread & { at: number })[] = [];
@@ -48,6 +48,7 @@ export const mailPart = {
       const at = Date.parse(rec.lastActivityAt ?? rec.updatedAt ?? '') || 0;
       const snoozed = this.bucket(rec) === 'snoozed';
       if (!snoozed && now - at > MAIL_RECENT_MS) continue;
+      if (this.isThreadPrivate(rec)) continue;
       const waits = snoozed ? (rec.wakeWhen?.said ?? (rec.waitingOn?.length ? 'other threads to finish' : 'a time')) : undefined;
       out.push({
         id: rec.id,
@@ -69,7 +70,7 @@ export const mailPart = {
   // mailWatching), and is shown this thread (not a sample or in a private
   // folder).
   mailMayWake(this: Runner, st: ThreadState): boolean {
-    return !st.rec.sample && Boolean(this.mailWatching?.()) && !this.models?.isPrivateFolder?.(st.rec.cwd);
+    return !st.rec.sample && Boolean(this.mailWatching?.()) && !this.isThreadPrivate(st.rec);
   },
 
   // And with a turn to read it, which a Codex thread doesn't get.

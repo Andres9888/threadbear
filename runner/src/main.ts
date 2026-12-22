@@ -1814,6 +1814,7 @@ async function main(): Promise<void> {
     return drainFolders.list;
   };
   const privacy = new FolderPrivacy({ folders: privateFolderList, mainCheckout: mainCheckoutPath });
+  runner.threadPrivate = (rec) => privacy.thread(rec);
   const searchable = (rec: ThreadRecord): boolean => !privacy.thread(rec);
   const asIndexed = (rec: ThreadRecord): IndexedThread => ({ id: rec.id, title: rec.title, cwd: rec.cwd, lastActivityAt: rec.lastActivityAt, ...(rec.archivedAt ? { archived: true } : {}), projects: (rec.projects ?? []).map((p) => p.id), ...(rec.rewinds ? { rewinds: rec.rewinds } : {}), ...(rec.withheldSeqs ? { withheldSeqs: rec.withheldSeqs } : {}) });
   const indexedThread = (st: { rec: ThreadRecord; rt: { deleted?: boolean } } | undefined): IndexedThread | undefined => (st && !st.rt.deleted && !movesRef?.gone(st.rec.id) && searchable(st.rec) ? asIndexed(st.rec) : undefined);

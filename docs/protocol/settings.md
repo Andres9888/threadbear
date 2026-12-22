@@ -282,7 +282,8 @@ older runner's `openRouterKey`, `dailyBudgetUsd`, `spentTodayUsd` and
 - **Private folders.** `models.privateFolders` in `runner.json` lists
   folders whose threads are never sent anywhere, for client work and the
   like. A call for a thread in one of them, or anywhere under one,
-  doesn't go out.
+  doesn't go out. A private repo's worktrees (`<repo>-threads`, beside it)
+  count as under it.
 - **Usage.** Each call that goes out adds a line to `models/usage.ndjson`
   in the data dir: `{ ts, feature, job, model, ok, ms, inputTokens?,
   outputTokens?, accountId?, notionalUsd?, ahead?, error? }`. `notionalUsd` is

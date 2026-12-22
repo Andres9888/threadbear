@@ -1537,6 +1537,8 @@ function privateDir(dir: string, isPrivateFolder: (cwd: string) => boolean, main
 export class FolderPrivacy {
   private cache = new Map<string, { at: number; private: boolean }>();
   private key?: string;
+  // The folders, and where each one that's a link leads.
+  private marked: string[] = [];
   private o: { folders: () => string[]; mainCheckout: (dir: string) => string; ttlMs?: number; now?: () => number };
 
   constructor(o: FolderPrivacy['o']) {
@@ -1549,12 +1551,13 @@ export class FolderPrivacy {
     if (key !== this.key) {
       this.cache.clear();
       this.key = key;
+      this.marked = [...new Set(folders.flatMap((f) => [f, realOf(f)]))];
     }
     if (!folders.length) return false;
     const now = (this.o.now ?? Date.now)();
     const was = this.cache.get(dir);
     if (was && now - was.at < (this.o.ttlMs ?? FOLDER_PRIVACY_MS)) return was.private;
-    const answer = privateDir(dir, (c) => isPrivate(c, folders), this.o.mainCheckout);
+    const answer = privateDir(dir, (c) => isPrivate(c, this.marked), this.o.mainCheckout);
     if (this.cache.size > 50_000) this.cache.clear();
     this.cache.set(dir, { at: now, private: answer });
     return answer;
@@ -1566,6 +1569,14 @@ export class FolderPrivacy {
   }
 }
 const FOLDER_PRIVACY_MS = 30 * 60_000;
+
+function realOf(dir: string): string {
+  try {
+    return fs.realpathSync.native(dir);
+  } catch {
+    return dir;
+  }
+}
 
 /**
  * Whether the runner holding the writer's lock is still running: not when

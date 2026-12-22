@@ -133,6 +133,27 @@ test('mailWatch: it counts as watching only where its looks really happen', asyn
   assert.equal(bad.w.watching(), true);
 });
 
+test('mailWatch: with new emails and no model answering, look after look, nothing is being read', async () => {
+  const none = undefined as unknown as string;
+  const t = watcher({ emails: [[PETER], [PETER], [PETER], [PETER]], answers: [none, none, none, sortAnswer([])] });
+  t.w.start();
+  const seen: boolean[] = [];
+  for (let i = 0; i < 3; i++) {
+    await t.w.look();
+    seen.push(t.w.watching());
+  }
+  assert.deepEqual(seen, [true, true, false]);
+  await t.w.look();
+  assert.equal(t.w.watching(), true);
+  // Read or gone from the inbox instead: nothing is stuck any more.
+  const gone = watcher({ emails: [[PETER], [PETER], [PETER], []] });
+  gone.w.start();
+  for (let i = 0; i < 3; i++) await gone.w.look();
+  assert.equal(gone.w.watching(), false);
+  await gone.w.look();
+  assert.equal(gone.w.watching(), true);
+});
+
 test('mailWatch: the command prints a list of emails, and junk entries are dropped', () => {
   const list = parseEmails(JSON.stringify([PETER, { id: 'x' }, { from: 'no id' }, 'nope', { id: 'y', subject: 'ok', snippet: 'from snippet' }]));
   assert.deepEqual(list.map((e) => e.id), ['g:1a1f:2', 'y']);

@@ -6,7 +6,7 @@ import { RpcError } from '../../src/protocol.ts';
 import { NO_WAKE_TIME } from '../../src/runner.ts';
 import { waitStateOf } from '../../src/wait-state.ts';
 import { wakeNote } from '../../src/wake-note.ts';
-import { awayFor, hibernateNote, localWhen, parseWakeTime, personOf, readWakeAnswer, wakePrompt } from '../../src/wake-when.ts';
+import { awayFor, hibernateNote, localWhen, parseWakeTime, personOf, privateWait, readWakeAnswer, wakePrompt } from '../../src/wake-when.ts';
 import type { GenerateParams, ModelResult } from '../../src/models/index.ts';
 
 const DAY = 86_400_000;
@@ -228,7 +228,32 @@ test('hibernateWhen: a private folder sends his words alone', async () => {
   assert.equal(asked.length, 2);
   assert.doesNotMatch(asked[1].prompt, /workbench/);
   assert.deepEqual(res.thread.wakeWhen, { said: 'next time I talk about woodworking', topic: 'woodworking' });
-  assert.equal(res.thread.snoozedUntil, NO_WAKE_TIME);
+  assert.equal(res.thread.snoozedUntil, inAWeek(h));
+});
+
+test("a private folder: what its agent waits for goes to no model, and it's read here", async () => {
+  const { h, thread, asked } = setup(() => ok({ until: null, topic: 'sent', why: 'x' }));
+  // A worktree of a private repo, a thread moved out of one: main.ts's check
+  // knows them, where the folder alone doesn't say.
+  h.runner.threadPrivate = () => true;
+  const limited = await h.runner.hibernateWhen({ threadId: thread.id, said: 'until Priya approves the merger, or in 3 days at the latest', by: 'agent' });
+  assert.deepEqual(limited.thread.wakeWhen, { said: 'until Priya approves the merger, or in 3 days at the latest', topic: 'Priya approves the merger', agent: true });
+  assert.equal(limited.thread.snoozedUntil, new Date(h.clock.now() + 3 * 86_400_000).toISOString());
+  const open = await h.runner.hibernateWhen({ threadId: thread.id, said: 'until Priya or Tom approves the merger', by: 'agent' });
+  assert.equal(open.thread.wakeWhen!.topic, 'Priya or Tom approves the merger');
+  assert.equal(open.thread.snoozedUntil, inAWeek(h));
+  // A limit on a new line is read, and one that has passed is a check soon.
+  const broken = await h.runner.hibernateWhen({ threadId: thread.id, said: 'until Priya replies,\nor in 2 days', by: 'agent' });
+  assert.deepEqual([broken.thread.wakeWhen!.topic, broken.thread.snoozedUntil], ['Priya replies', new Date(h.clock.now() + 2 * 86_400_000).toISOString()]);
+  assert.equal(privateWait('until Priya replies, or 2020-01-01', h.clock.now()).until, new Date(h.clock.now() + 3_600_000).toISOString());
+  assert.equal(asked.length, 0);
+  assert.deepEqual(h.runner.waitingTopics(), []);
+  assert.deepEqual(h.runner.mailThreads(), [], 'nor is it offered to the email watcher');
+  // Marked private while it was being read: the same, not its words alone.
+  const late = setup((p) => (p.cwd ? { ok: false, reason: 'private', message: 'private' } : ok({ until: null, topic: 'sent', why: 'x' })));
+  const res = await late.h.runner.hibernateWhen({ threadId: late.thread.id, said: 'until Priya approves the merger', by: 'agent' });
+  assert.equal(late.asked.length, 1);
+  assert.equal(res.thread.wakeWhen!.topic, 'Priya approves the merger');
 });
 
 test('a topic waits for the librarian: waitingTopics lists it, wakeForTopic brings it back unread with where', async () => {
@@ -602,6 +627,14 @@ test('a private folder: nothing is listened for, so its waits always have a late
     h.runner.models!.isPrivateFolder = () => false;
     assert.deepEqual(h.runner.waitingTopics().map((w) => w.topic), ['the shed has a roof']);
   }
+});
+
+test('a thread that came from a private folder stays unseen even before main.ts says how to tell', async () => {
+  const { h, thread, asked } = setup(() => ok({ until: null, topic: 'sent', why: 'x' }));
+  h.runner.threads.get(thread.id)!.rec.wasPrivate = true;
+  await h.runner.hibernateWhen({ threadId: thread.id, said: 'until Priya replies', by: 'agent' });
+  assert.equal(asked.length, 0);
+  assert.deepEqual(h.runner.mailThreads(), []);
 });
 
 test('who a wait is for is kept from a record on disk or another runner only as a line of text', async () => {

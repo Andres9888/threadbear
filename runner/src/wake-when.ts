@@ -406,6 +406,21 @@ export function ownWords(said: string): string {
   return cutSafely(trimEndOfOrSpace(oneLine(said), '.').replace(/^(?:until|till|when|once)\s+/i, ''), TOPIC_MAX, '…');
 }
 
+const PRIVATE_PASSED_MS = 60 * 60_000;
+// A private thread's agent's words, read with no model: the limit when it
+// ends in one it can work out ("…, or Friday"), and the rest as what has to
+// happen.
+export function privateWait(said: string, now: number): WakeAnswer {
+  const line = oneLine(said);
+  const at = line.toLowerCase().lastIndexOf(' or ');
+  const limit = at > 0 ? parseWakeTime(line.slice(at + 4).replace(/ at the latest\.?$/i, ''), now) : undefined;
+  if (!limit) return { topic: ownWords(line), why: '' };
+  // A limit it can read but not use ("or today at 9am", at 10) is a check soon, not
+  // a week of quiet.
+  const until = 'until' in limit ? limit.until : new Date(now + PRIVATE_PASSED_MS).toISOString();
+  return { until, topic: ownWords(line.slice(0, at).replace(/,$/, '')), why: '' };
+}
+
 // The note the thread gets: "Hibernating until Saturday 1 November, 9 am."
 // `unheard`: it waits for something in a private folder.
 export function hibernateNote(answer: WakeAnswer, said: string, timeZone: string, by?: 'agent', unheard = false): string {

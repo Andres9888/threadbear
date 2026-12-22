@@ -1045,6 +1045,16 @@ test("the index never makes the shared scrubber look again and again at an archi
   }
 });
 
+test('a private folder named through a link covers the folder it leads to', () => {
+  const dir = fs.realpathSync.native(tmpDir());
+  fs.mkdirSync(path.join(dir, 'real'));
+  fs.symlinkSync(path.join(dir, 'real'), path.join(dir, 'link'), 'junction');
+  const privacy = new FolderPrivacy({ folders: () => [path.join(dir, 'link')], mainCheckout: (d) => d });
+  assert.equal(privacy.thread({ cwd: path.join(dir, 'real') }), true);
+  assert.equal(privacy.thread({ cwd: path.join(dir, 'link', 'sub') }), true);
+  assert.equal(privacy.thread({ cwd: path.join(dir, 'other') }), false);
+});
+
 test('the private check keeps each folder’s answer, forgets them all when the private list changes, and reads a thread’s folders each time', () => {
   let folders = ['/work/secret'];
   let walks = 0;

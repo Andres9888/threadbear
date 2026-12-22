@@ -77,8 +77,11 @@ Without `person` a wait is what its topic and time say, as above.
 
 **Private folders.** The librarian and the email watcher are never shown a
 thread in a private folder, its title or what it waits for, so only the
-latest time wakes one: a week away when the model gives none, and the note
-says why.
+latest time wakes one: a week away when there's none, and the note says why.
+What its agent waits for goes to no model either: the runner takes the words
+as they are, with the limit when it can read one ("…, or Friday"). The folder's
+worktrees and a thread that came from one count too
+(`Runner.isThreadPrivate`).
 
 **A check is quiet.** Both wakes that give the agent a turn to check (the
 librarian's, above, and one at a wait's latest time, below) go through
@@ -152,8 +155,8 @@ as before.
 The thread gets a `system.note` saying what was worked out ("Hibernating
 until Saturday 31 October, 9 am. You said "at the weekend"."). A model
 that can't say (no pool room, an answer that isn't a time or a topic)
-puts the thread back and fails the call. A private folder's thread is
-asked about with his words alone. Any other snooze, a wake or a message
+puts the thread back and fails the call. For a private folder's thread it is
+asked about Mike's words alone. Any other snooze, a wake or a message
 clears `wakeWhen`, and a runner that restarts while one is pending wakes
 the thread, as the answer is lost.
 

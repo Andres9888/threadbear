@@ -7,7 +7,7 @@ import type { RunnerPart } from './part.ts';
 import type { PermissionMode, ReviewFinding, ThreadSummary } from '../protocol.ts';
 import { ErrorCode, RpcError, sentByAgent } from '../protocol.ts';
 import { fromMike } from './messages.ts';
-import { LATE_CHECKS_MAX, LATE_CHECK_LOST, SAID_MAX, WAKE_SYSTEM, awayFor, hibernateNote, lateCheckPrompt, lateChecksOf, lateNews, lateSleepMs, lateWait, lateWhy, localWhen, ownWords, parseWakeTime, readWakeAnswer, topicCheckNews, UNHEARD_WAIT_MS, wakePrompt, type LateWait } from '../wake-when.ts';
+import { LATE_CHECKS_MAX, LATE_CHECK_LOST, SAID_MAX, WAKE_SYSTEM, awayFor, hibernateNote, lateCheckPrompt, lateChecksOf, lateNews, lateSleepMs, lateWait, lateWhy, localWhen, ownWords, parseWakeTime, privateWait, readWakeAnswer, topicCheckNews, UNHEARD_WAIT_MS, wakePrompt, type LateWait } from '../wake-when.ts';
 import type { ThreadState } from '../runner.ts';
 import { NO_WAKE_TIME } from './timings.ts';
 import { parseWhen } from '../when.ts';
@@ -77,8 +77,13 @@ export const hibernationPart = {
       this.log.info('hibernated in words (local)', { threadId: st.rec.id, until: local.until });
       return { thread: this.summary(st), ...local };
     }
+    // A private folder's thread is never sent. Mike's own words alone are,
+    // as he wrote them for this; its agent's come from the thread, so they
+    // are read here (Codex's and Gemini's reviews, 22 Dec 2026).
+    let hidden = this.isThreadPrivate(st.rec);
+    const kept = hidden && by ? privateWait(said, this.clock.now()) : undefined;
     const models = this.models;
-    if (!models) throw new RpcError(ErrorCode.other, 'Model calls are off in this runner.');
+    if (!models && !kept) throw new RpcError(ErrorCode.other, 'Model calls are off in this runner.');
     const gist = this.threadGist(st.rec.id, { recent: 0 });
     // Its agent's own words wake it later (wakeForTopic): kept to the access
     // it had as it wrote them (runner/ceiling.ts).
@@ -90,7 +95,7 @@ export const hibernationPart = {
     this.update({ threadId: st.rec.id, snoozedUntil: NO_WAKE_TIME, noted: true }, { thenPark: [{ kind: 'wordsAsked', said, ...(by ? { by } : {}) }] });
     this.markDirty(st);
     const ask = (withThread: boolean) =>
-      models.generate({
+      models!.generate({
         feature: 'wake-when',
         ...(withThread ? { cwd: st.rec.cwd } : {}),
         system: WAKE_SYSTEM,
@@ -98,15 +103,18 @@ export const hibernationPart = {
         maxTokens: 300,
         strong: true,
       });
-    let res = await ask(true);
-    // A private folder's thread isn't sent: his words alone are usually enough.
-    if (!res.ok && res.reason === 'private') res = await ask(false);
+    let res = kept ? undefined : await ask(!hidden);
+    // Marked private just now.
+    if (res && !res.ok && res.reason === 'private') {
+      hidden = true;
+      res = by ? undefined : await ask(false);
+    }
     // Woken, hibernated another way or deleted meanwhile: that wins, as does
     // Mike's own wait with the same words as its agent's.
     if (st.rt.deleted || st.rec.wakeWhen?.pending !== true || st.rec.wakeWhen.said !== said || st.rec.wakeWhen.by !== by) {
       throw new RpcError(ErrorCode.other, 'The thread was woken or put away again while this was worked out.');
     }
-    const answer = res.ok ? readWakeAnswer(res.value, this.clock.now()) : { error: res.message || `No answer from the model (${res.reason}).` };
+    const answer = !res ? (kept ?? privateWait(said, this.clock.now())) : res.ok ? readWakeAnswer(res.value, this.clock.now()) : { error: res.message || `No answer from the model (${res.reason}).` };
     if ('error' in answer) {
       this.park(st, { kind: 'wordsFailed', said });
       st.rec.updatedAt = this.isoNow();
@@ -136,7 +144,7 @@ export const hibernationPart = {
       }
     }
     // What may never be heard still wakes it some time.
-    const unheard = Boolean(answer.topic || answer.person) && Boolean(models.isPrivateFolder?.(st.rec.cwd));
+    const unheard = hidden && Boolean(answer.topic || answer.person);
     if ((answer.person || unheard) && !answer.until) answer.until = new Date(this.clock.now() + UNHEARD_WAIT_MS).toISOString();
     // Mike's own topic is something he talks about, for the librarian to
     // hear: what a person does isn't one, and only the note says it.
@@ -153,6 +161,13 @@ export const hibernationPart = {
     return { thread: this.summary(st), ...settled };
   },
 
+  // Whether nothing of a thread may be shown to a model: its folder is
+  // marked private, or it came from one. A sample isn't.
+  isThreadPrivate(this: Runner, rec: ThreadState['rec']): boolean {
+    if (!this.threadPrivate) return Boolean(rec.wasPrivate || this.models?.isPrivateFolder?.(rec.cwd));
+    return this.threadPrivate(rec.sample ? { ...rec, sample: undefined } : rec);
+  },
+
   // Threads hibernating until Mike next talks about something, or (`happened`)
   // until something their agent waits for has happened, for the librarian
   // to listen for. Not a wait on a person, which only the email watcher and
@@ -164,7 +179,7 @@ export const hibernationPart = {
     for (const { rec, rt } of this.threads.values()) {
       const topic = rec.wakeWhen?.topic;
       if (!topic || rec.wakeWhen?.person || rt.deleted || rec.archivedAt || !rec.snoozedUntil || Date.parse(rec.snoozedUntil) <= now) continue;
-      if (this.models?.isPrivateFolder?.(rec.cwd)) continue;
+      if (this.isThreadPrivate(rec)) continue;
       out.push({ threadId: rec.id, title: rec.title, topic, ...(rec.wakeWhen?.by === 'agent' ? { happened: true as const } : {}) });
     }
     return out;

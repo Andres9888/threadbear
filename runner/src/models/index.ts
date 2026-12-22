@@ -119,12 +119,13 @@ const DEFAULT_POOL = 'claude';
 // (docs/protocol/threads.md, "Asking for a thread").
 export const WARM_IDLE_MS = 90_000;
 
-// A folder in the list, or anywhere under one.
+// A folder in the list, or anywhere under one. A repo's worktrees sit beside
+// it (`<repo>-threads`, worktrees.ts), so a private repo's are private too.
 export function isPrivate(cwd: string, folders: string[]): boolean {
   const at = path.resolve(expandHome(cwd));
   return folders.some((f) => {
     const p = path.resolve(expandHome(f));
-    return at === p || at.startsWith(p.endsWith(path.sep) ? p : p + path.sep);
+    return at === p || [p, `${p}-threads`].some((dir) => at.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep));
   });
 }
 

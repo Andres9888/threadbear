@@ -268,6 +268,9 @@ export class MailWatch {
   private stopped = false;
   // How many looks in a row its command has failed (State.failures).
   private failures = 0;
+  // And how many times in a row new ones came in and no model sorted them
+  // (every login out of room, say): they wait, unseen, for the next look.
+  private unsorted = 0;
   // The look under way, for stopAndWait to wait on, and what it has
   // finished so far, saved if it's given up.
   private looking?: Promise<void>;
@@ -311,9 +314,9 @@ export class MailWatch {
   // Whether new emails and messages are really being looked at here: not on
   // a second runner, in a box or on a copy of real data (never started),
   // once this runner is handing over, while it's paused or has no model to
-  // sort with, or when its command keeps failing.
+  // sort with, or when its command or the sorting keeps failing.
   watching(): boolean {
-    if (!this.started || this.stopped || this.failures >= FAILING_LOOKS || !this.d.looks() || this.d.canSort?.() === false) return false;
+    if (!this.started || this.stopped || this.failures >= FAILING_LOOKS || this.unsorted >= FAILING_LOOKS || !this.d.looks() || this.d.canSort?.() === false) return false;
     const settings = this.d.settings();
     return settings?.enabled !== false && Boolean(settings?.command?.trim());
   }
@@ -563,6 +566,8 @@ export class MailWatch {
           fresh.push(email);
         }
       }
+      // Nothing waits to be sorted (read or gone since): not stuck on it.
+      if (!s.lastError && !fresh.length) this.unsorted = 0;
       out.emails = fresh.length + ignored;
       if (ignored) out.ignored = ignored;
       if (buildDecisions.length) {
@@ -578,7 +583,11 @@ export class MailWatch {
           const answer = await this.sort(batch, threads, decisions, hasDigest);
           this.carryOn();
           // No answer (no model, a failure): left unseen, for the next look.
-          if (!answer) break;
+          if (!answer) {
+            this.unsorted++;
+            break;
+          }
+          this.unsorted = 0;
           const batchDecisions: MailDecision[] = [];
           for (const email of batch) {
             const a = answer.get(email.id);

@@ -7131,6 +7131,9 @@ export class Runner {
   // Whether this runner's own email watcher is looking for new emails and
   // messages (set by main.ts from it: MailWatch.watching).
   mailWatching?: () => boolean;
+  // Whether a thread's folder is marked private, or was (set by main.ts from
+  // FolderPrivacy, which knows worktrees, links and moves).
+  threadPrivate?: (rec: ThreadRecord) => boolean;
 
   // Follow-ups being started now, by thread, row and words: a second tap
   // while the first is still going gets the same thread.
