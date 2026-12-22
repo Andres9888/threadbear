@@ -1,0 +1,166 @@
+# Runner protocol: Plugins that add things you see
+
+Part of the runner protocol. [docs/protocol.md](../protocol.md) has the rules for all of it and which file each section is in.
+
+## Plugins that add things you see
+
+The `plugins` experiment, stage 1 of docs/plugins-plan.md: an Agent Plugins folder
+(docs/protocol/tools.md, "Agent plugins") can add buttons and side panels. With
+the experiment off the section below is ignored, as before, and none of the
+fields or requests here do anything.
+
+### The package
+
+`plugin.json` (schema 1.0.0) names our file in the place the specification keeps
+for clients. `ui` is a path inside the plugin folder:
+
+```json
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "worktrees", "version": "1.0.0",
+  "extensions": { "app.mikecann.threadbear": { "api": 1, "ui": "app.mikecann.threadbear/ui.json" } }
+}
+```
+
+`ui.json`:
+
+```json
+{
+  "reach": {
+    "run": { "overview": ["npx", "convex", "run", "--prod", "stats:overview"] },
+    "git": true,
+    "thread": ["title"],
+    "links": ["github.com"]
+  },
+  "contributions": [
+    { "id": "site", "kind": "button", "title": "Website", "url": "https://example.com" },
+    { "id": "explain", "kind": "button", "title": "Explain", "prompt": "Explain this repo." },
+    { "id": "seed", "kind": "button", "title": "Seed", "run": ["npm", "run", "seed"] },
+    { "id": "book", "kind": "panel", "title": "Storybook", "url": "http://localhost:6006" },
+    { "id": "stats", "kind": "panel", "title": "Stats", "icon": "chart.bar",
+      "read": { "script": "app.mikecann.threadbear/stats.js", "cacheMs": 60000, "live": true } }
+  ]
+}
+```
+
+- `id`: 1 to 40 of `a-z0-9-`, once each. It never changes: the panel or action
+  a thread gets is `plugin.<plugin id>.<id>`, with `patch` `plugin:<plugin id>`.
+- `title` at most 60 characters. Optional `icon` (an SF Symbol name), `note`,
+  and `where`: `files` (name globs, one of which must match at the top of the
+  project) and `platform` (`darwin`, `win32`, `linux`).
+- `needs` lists features the contribution can't do without: without one it's
+  off and `off` says why. `uses` lists ones it can. The features here:
+  `button`, `button.prompt`, `button.url`, `button.run`, `panel.url`,
+  `panel.read`, `badge`, `summary`, `show`, `sections`, `reach.run`,
+  `reach.git`, `reach.thread`, `reach.links`. A contribution of a kind this
+  Threadbear doesn't know is off the same way; the rest works.
+- An `api` other than 1, or a `reach` key it doesn't know, turns off everything
+  the plugin adds, with the reason in `uiProblem`.
+- `read.script` is one JavaScript file in the plugin (at most 512 KB, no
+  imports), exporting `read`.
+
+### A read
+
+```js
+export async function read({ panel, thread, features, run, git }) {
+  const trees = await git("worktrees");
+  return { badge: 2, summary: ["2 dirty"], show: true, items: [{ title: "a", detail: "b", tone: "attention" }] };
+}
+```
+
+One answer for everything: `items` (`PanelItem`s without `toggle`, at most 200),
+`badge`, `summary` (at most four lines) and `show` (`false` hides the panel).
+The answer is kept for `cacheMs` (5 seconds to an hour, 60 seconds unless said)
+for each project folder, and callers meanwhile share a read already going. A panel
+is read when it's opened; with `live`, also by itself every `cacheMs` (at least
+20 seconds) for threads in the inbox, which is what keeps `badge`, `summary` and
+`show` fresh.
+
+The script runs in QuickJS compiled to WebAssembly, a new one for each read
+with 64 MB of memory and a second of computing, in a process of its own
+(`runner/src/plugin-engine-child.mjs`) that Node's permission model keeps from
+files, other programs and the network. It's killed if it stops answering. A read
+gets 25 seconds in all. The script has only what its context holds, and the
+runner, not that process, checks each call against what you allowed:
+
+- `run(name)`: starts that command of `reach.run`, exactly those words, with no
+  shell, in the thread's folder, and gives what it printed. `name` is all a
+  script can choose. Not on Windows yet.
+- `git(question)`: `branch`, `log`, `status` or `worktrees`, as data. Refused in a
+  repo whose own git config would run something (`repoGitConfigProblem`).
+- `thread`: only the fields in `reach.thread` (`title`, `projects`).
+- A row's `url` is dropped unless its host is in `reach.links` and it's https (or
+  http to this computer), and its `path` unless it's inside the thread's folder
+  or its repo's worktrees.
+
+### Limited and Full access
+
+`access` is `"limited"` when all a plugin holds is our section. With a skill or
+an MCP server it's `"full"`, and it's trusted by its digest as in "Agent plugins":
+a changed one waits, and `fullWhy` says what makes it so.
+
+A Limited plugin is approved by what it can **reach**, not by its version. `reach`
+is a list, each `{ key, kind, text }`: `text` is what the app shows and `key`
+identifies it. Kinds: `run` (each command, by its words), `git`, `thread` (each
+field), `links` (each host), `prompt` (a prompt button's words), `open` (a button's
+page), `page` (a web panel's page), `press` (a run button's command). A version whose
+every key is allowed goes in by itself once its folder has been still for two
+seconds; anything else leaves the version you have running and waits, with the
+new ones in `more`. A command that names a file of the plugin's own is refused:
+approving words wouldn't cover what's in the file.
+
+It's on for the projects you turn it on for (`projects`: main checkouts, their
+worktrees counting as them), or `everywhere` if it neither runs commands nor
+reads git.
+
+### Requests
+
+`PluginsListResponse` gains `ui: true` while the experiment is on, and
+`suggested`. `PluginView` gains, for a plugin with our section:
+
+```ts
+access?: 'limited' | 'full';
+fullWhy?: string[];
+adds?: { id: string; kind: 'button' | 'panel' | 'other'; title: string; detail: string; off?: string }[];
+uiProblem?: string;           // why none of what it adds works
+reach?: PluginReach[];        // what the folder's version can reach
+more?: PluginReach[];         // of those, what you haven't allowed (after the first time)
+needsProject?: boolean;       // it can't be on everywhere
+projects?: string[];
+everywhere?: boolean;
+running?: { digest: string; version?: string; at: number };
+waiting?: { digest: string; version?: string };   // a version that wants your OK
+held?: { digest: string; version?: string };      // one you went back from
+versions?: { digest: string; version?: string; at: number; how: 'you' | 'itself' | 'back'; running?: boolean; gone?: boolean }[]; // newest first, 10 at most; gone: can't go back to it
+readProblem?: string;         // its last read failed: why
+```
+
+`suggested`: `{ repo, repoName, path, dir, why?, name, version?, description?,
+access, fullWhy?, adds, reach, digest?, problem? }[]`, from
+`.threadbear/plugins.json` at the top of the main checkout of repos your threads
+are in, without the ones already added:
+
+```json
+{ "suggests": [{ "path": "./tools/worktrees-plugin", "why": "Which worktrees have work left" }] }
+```
+
+It's only read as data, at most 64 KB and 20 entries, and a `path` must stay inside
+the repo. Entries of a kind it doesn't know (the directory's, later) are skipped.
+
+- **`plugins.trust`** also takes `folder` (a folder in the project to turn it on
+  for) or `everywhere: true`. For a Limited plugin it allows what `digest`'s
+  version can reach.
+- **`plugins.addSuggested`** `{ dir, digest, repo }` -> `PluginsListResponse`. Adds
+  a suggested plugin, allows it and turns it on for that repo, in one press.
+- **`plugins.setProjects`** `{ id, projects: string[], everywhere?: boolean }` ->
+  `PluginsListResponse`.
+- **`plugins.goBack`** `{ id, digest }` -> `PluginsListResponse`. Runs an earlier
+  version (one of `versions`) until the folder changes again. What was allowed
+  stays allowed. It can't undo what a version already did.
+
+All of them are the user's own click, refused to threads at any access.
+
+`tb plugin new <folder>`, `tb plugin check <folder>` and `tb plugin preview <folder>
+[--panel ID] [--in FOLDER] [--out FILE]` work without the runner. `check` runs none of the
+plugin. `preview` runs a panel's script in the same engine, held to its own
+`reach`, in the folder it's run from, and writes a page showing the rows.
