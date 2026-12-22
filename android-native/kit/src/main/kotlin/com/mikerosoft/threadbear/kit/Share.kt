@@ -52,9 +52,6 @@ object ShareLinks {
         if (site == null || !SLUG.matches(slug)) return null
         return "$site/s/$slug"
     }
-
-    /** The website's Tasks page, or null without a site. */
-    fun tasks(site: String?): String? = site?.let { "$it/tasks" }
 }
 
 /**

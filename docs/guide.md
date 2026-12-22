@@ -1778,9 +1778,8 @@ If you'd picked what the old single number counted, your **Pressing** view
 now shows the same tasks, in amber.
 
 The website and the phone apps show the same numbers. On the website,
-right-click its **Tasks** button to pick the view each colour counts. The
-Android app has no Tasks page of its own yet, so its **Tasks** button, at
-the top of the Inbox, opens the website's (sign in there once).
+right-click its **Tasks** button to pick the view each colour counts. In the
+Android app the **Tasks** button is at the top of the Inbox.
 
 On desktop, **Sort**, **Group** and **Show** above the list
 change it, and the app remembers what you pick: sort by newest or
@@ -1892,9 +1891,9 @@ untick it to open it again. Archiving the thread closes nothing, so a task
 you didn't tick stays open, and on the Mac its row in Tasks (and the Status
 column of its project's task table) says **Agent finished** until you mark
 it done or pick a status (pick the one it has to say it isn't finished).
-The iPhone's and the website's Tasks pages say **Agent finished** on it too;
-on the iPhone, picking its status again (or **It isn't finished** in the
-row's More) clears it. Ask the agent to close a task ("tick those
+The phone apps' and the website's Tasks pages say **Agent finished** on it
+too; on a phone, picking its status again (or **It isn't finished** in the
+row's menu) clears it. Ask the agent to close a task ("tick those
 off") and it closes it straight away. An agent can't drop one of your tasks
 either, unless you ask it to. The iPhone
 app and the website show the same **Tasks** strip on a Done card and their
@@ -1984,6 +1983,11 @@ Changes show at once; if your Mac turns one down, or the task changed
 somewhere else meanwhile, it goes back as it was with a note saying why.
 With an older Threadbear on the Mac, the phone can only tick tasks off and
 open them again.
+
+The Android app's Tasks page works the same way, with the same chips, filter
+menu, three layouts and open task. In its List, swipe a task right to tick it
+off or left to set its due date, and hold it for the rest. On its Month, hold
+a task and drag it onto a day, or let go without moving for its menu.
 
 On the iPhone, **New** › **New task** (or the round **New** at the bottom of Tasks)
 opens the same box as the Mac's: type or dictate as much as you like, and

@@ -26,15 +26,14 @@ import androidx.compose.ui.unit.dp
 import com.mikerosoft.threadbear.kit.TasksButton
 
 /**
- * The inbox bar's Tasks button. This app has no Tasks page of its own yet,
- * so it opens the website's. Its counts stack red, amber, blue from the
+ * The inbox bar's Tasks button. Its counts stack red, amber, blue from the
  * icon's top right corner, over the button and moving nothing, as the
  * iPhone's do (Mike's pick, 21 Dec 2026).
  */
 @Composable
 fun TasksAction(button: TasksButton, open: () -> Unit) {
     Box {
-        IconButton(onClick = open) { Icon(Line.ListChecks, "${button.spoken}. Opens the website", Modifier.size(22.dp)) }
+        IconButton(onClick = open) { Icon(Line.ListChecks, button.spoken, Modifier.size(22.dp)) }
         // Beside the button rather than in it: an IconButton clips to its circle.
         Column(
             Modifier.align(Alignment.TopStart).offset(x = 33.dp, y = 6.dp).wrapContentSize(Alignment.TopStart, unbounded = true).clearAndSetSemantics {},

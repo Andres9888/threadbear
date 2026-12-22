@@ -329,9 +329,8 @@ On the website a right-click on the Tasks button picks the view each colour
 counts (web/src/tasks-button.tsx), once the synced list and `taskBadges` have
 come; it saves the whole list as the page's own edits do. A colour moved
 there hides its pill until the runner's count is of the new view. Android's
-Tasks button (kit `TasksButton`) is in the Inbox's bar and opens the
-website's `/tasks`, as that app has no Tasks page; it shows only when a
-runner has Tasks on and the website's address is known.
+Tasks button (kit `TasksButton`) is in the Inbox's bar and opens its own
+Tasks page; it shows only when a runner has Tasks on.
 
 That old badge, `taskBadge: { count, tone: "amber" | "red" }` (API 148),
 stays on the heartbeat as it was for older apps: open tasks overdue, due

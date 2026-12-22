@@ -173,8 +173,6 @@ class ModelsTest {
         // A runner from before the pills shows its one count; none counting shows nothing.
         assertEquals(TasksButton(listOf(TasksButton.Pill("red", 3)), "Tasks, 3 overdue, due today or urgent"), TasksButton.of(listOf(other)))
         assertEquals(TasksButton(emptyList(), "Tasks"), TasksButton.of(listOf(runner("c", ""","taskWorkspace":true,"taskBadge":{"count":3,"tone":"red"},"taskBadges":[]"""))))
-        assertEquals("https://x.convex.site/tasks", ShareLinks.tasks("https://x.convex.site"))
-        assertEquals(null, ShareLinks.tasks(null))
     }
 
     /** Start it in a new thread: from API 166, and never for a thread on a virtual runner's box. */

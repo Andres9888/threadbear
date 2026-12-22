@@ -617,11 +617,13 @@ data class PhoneRunner(
      * leaves it out) is a machine.
      */
     val box: Boolean = false,
-    /** This runner has Tasks on, so the website's Tasks page shows them. */
+    /** This runner has Tasks on, so the Tasks page shows them. */
     val taskWorkspace: Boolean? = null,
     val taskBadge: TaskBadge? = null,
     /** Empty when no view's badge counts anything; null from a runner before API 164. */
     val taskBadges: List<TaskBadgeCount>? = null,
+    /** The open tasks an agent says it finished (backend API 161). */
+    val agentFinished: List<PhoneAgentFinished> = emptyList(),
 ) {
     fun isOnline(now: Instant): Boolean = now.toEpochMilli() - lastSeenAt.toEpochMilli() < OFFLINE_AFTER_MS
 
@@ -643,6 +645,7 @@ data class PhoneRunner(
             taskWorkspace = o.bool("taskWorkspace"),
             taskBadge = o.obj("taskBadge")?.let { runCatching { TaskBadge.read(it) }.getOrNull() },
             taskBadges = o.arr("taskBadges")?.lossy { TaskBadgeCount.read(it as JsonObject) },
+            agentFinished = o.arr("agentFinished")?.lossy { PhoneAgentFinished.read(it as JsonObject) } ?: emptyList(),
         )
 
         /**
@@ -736,6 +739,20 @@ object BackendApi {
      * it in a new thread). Older backends: no menu item.
      */
     const val CARRY_ON = 166
+    /** From 147 `phone:createTask` takes `details`. */
+    const val TASK_DETAILS = 147
+    /**
+     * From 153 `phone:createTask` takes the New task box's fields, and fills
+     * in the ones named in `autoFields`.
+     */
+    const val TASK_AUTO_FILL = 153
+    /**
+     * From 155 `phone:updateTask` changes a task's fields. Older backends can
+     * only tick one off or open it again (`phone:setTaskState`).
+     */
+    const val TASK_EDIT = 155
+    /** From 161 phone:update's taskClosing takes `settle`: the user says it isn't finished. */
+    const val AGENT_FINISHED = 161
 }
 
 /** Synced model-picker favourites (`phone:starredModels`, `phone:setStarredModels`, API 116). */
@@ -854,6 +871,8 @@ data class UserPrefsSnapshot(
     val lastPicker: LastPickerPrefs? = null,
     val accent: String? = null,
     val dictationWords: List<String>? = null,
+    /** The Mac's saved Tasks views (API 158), which the phone only reads. Null until the Mac has synced them. */
+    val taskViews: List<SavedTaskView>? = null,
     val revs: Map<String, Int> = emptyMap(),
 ) {
     fun rev(field: String): Int = revs[field] ?: 0
@@ -869,6 +888,7 @@ data class UserPrefsSnapshot(
                 lastPicker = o.obj("lastPicker")?.let(LastPickerPrefs::read),
                 accent = o.str("accent"),
                 dictationWords = o.arr("dictationWords")?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content },
+                taskViews = o.arr("taskViews")?.let(SavedTaskView::listViews),
                 revs = revs,
             )
         }
@@ -981,6 +1001,8 @@ sealed class ThreadChange {
     data class Rename(val title: String) : ThreadChange()
     data class Star(val on: Boolean) : ThreadChange()
     data class Settings(val settings: ThreadSettingsChange) : ThreadChange()
+    /** An agent said it finished this task of the user's, and the user says it isn't (API 161). */
+    data class TaskNotFinished(val taskId: String) : ThreadChange()
 
     val json: JsonElement
         get() = when (this) {
@@ -995,6 +1017,9 @@ sealed class ThreadChange {
             is Rename -> buildJsonObject { put("title", title) }
             is Star -> buildJsonObject { put("star", on) }
             is Settings -> settings.json
+            is TaskNotFinished -> buildJsonObject {
+                put("taskClosing", buildJsonObject { put("taskId", taskId); put("on", false); put("settle", true) })
+            }
         }
 }
 
