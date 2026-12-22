@@ -74,6 +74,7 @@ pub mod plugins_page;
 pub mod pools;
 pub mod pr_activity;
 pub mod pr_pictures;
+pub mod pr_reply;
 pub mod private_file;
 pub mod project_brief;
 pub mod project_tasks;

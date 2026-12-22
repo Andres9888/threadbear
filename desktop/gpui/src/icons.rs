@@ -183,12 +183,12 @@ pub fn try_symbol(name: &str) -> Option<Icon> {
         "pawprint" => IconName::PawPrint,
         "books.vertical" => IconName::Library,
         "bell" => IconName::Bell,
-        "wrench.and.screwdriver" => IconName::Wrench,
+        "wrench.and.screwdriver" | "wrench.and.screwdriver.fill" => IconName::Wrench,
         "hammer" => IconName::Hammer,
         "number" => IconName::Hash,
         "pencil" => IconName::Pencil,
         "rectangle.split.2x1" => IconName::Columns2,
-        "square.stack" => IconName::Layers,
+        "square.stack" | "square.stack.3d.up" => IconName::Layers,
         "rectangle.3.group" => IconName::Group,
         // The project menu's Merge into, and a task
         // card's thread chip (projects.rs, project_page.rs).
@@ -218,7 +218,7 @@ pub fn try_symbol(name: &str) -> Option<Icon> {
         "photo" => IconName::Image,
         "sparkle" => IconName::Sparkle,
         "chevron.left.forwardslash.chevron.right" => IconName::CodeXml,
-        "house" => IconName::House,
+        "house" | "house.fill" => IconName::House,
         "paintbrush" => IconName::Paintbrush,
         "film" => IconName::Film,
         "book" => IconName::Book,
@@ -239,7 +239,6 @@ pub fn try_symbol(name: &str) -> Option<Icon> {
         "cup.and.saucer" => IconName::Coffee,
         // The window shell's (WindowDock, ActivityBar, DetailView).
         "bubble.left.and.bubble.right" => IconName::MessagesSquare,
-        "square.stack.3d.up" => IconName::Layers,
         "gearshape" => IconName::Settings,
         "gauge.with.dots.needle.33percent" | "gauge.with.dots.needle.100percent" => IconName::Gauge,
         "arrow.down.circle" => IconName::CircleArrowDown,
@@ -282,9 +281,7 @@ pub fn try_symbol(name: &str) -> Option<Icon> {
         // The trust chip over the composer, and the origin badges' marks.
         "lock.shield" | "lock.shield.fill" => IconName::ShieldLock,
         "shippingbox" | "shippingbox.fill" => IconName::Box,
-        "house.fill" => IconName::House,
         "folder.fill" => IconName::Folder,
-        "wrench.and.screwdriver.fill" => IconName::Wrench,
         "person.crop.circle.badge.exclamationmark" => IconName::UserRoundX,
         "checkmark.circle.fill" => IconName::CircleCheck,
         // Finish setting up's item still to do.
@@ -307,6 +304,10 @@ pub fn try_symbol(name: &str) -> Option<Icon> {
         "arrow.triangle.pull" => IconName::GitPullRequest,
         "smallcircle.filled.circle" => IconName::GitCommitHorizontal,
         "link" => IconName::Link,
+        // The PR panel's reply box and its comments (pr_view/).
+        "bold" => IconName::Bold,
+        "italic" => IconName::Italic,
+        "face.smiling" => IconName::FaceSlightlySmilingPlus,
         "circle.dashed" => IconName::CircleDashed,
         "pause.circle" => IconName::CirclePause,
         "person.2" => IconName::Users,

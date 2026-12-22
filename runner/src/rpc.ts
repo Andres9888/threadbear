@@ -7,6 +7,7 @@ import type { Duplex } from 'node:stream';
 import { awakeTimeout, type AwakeTimer } from './awake-timer.ts';
 import { WebSocketServer, WebSocket } from 'ws';
 import type { Runner, Notification, CliControl } from './runner.ts';
+import { paths } from './config.ts';
 import type { Logger } from './log.ts';
 import { AGENT_MESSAGE_PREFIX, ARCHIVE_VERDICTS, UNARCHIVE_VERDICTS, CARRY_ON_MOVING, CLI_POLICIES, EFFORT_LEVELS, ErrorCode, PROVIDERS, RpcError, isEffortLevel, isPermissionMode, isProvider } from './protocol.ts';
 import { askRuleOf, type AskViews } from './rule-cards.ts';
@@ -1322,10 +1323,11 @@ export class RpcServer {
         return r.listPrWatch();
       case 'github.prAct': {
         const ref = reqPrRef(p);
-        const action = { action: reqString(p, 'action'), method: optString(p, 'method'), body: optString(p, 'body') } as PrAction;
+        if (p.images !== undefined && (!Array.isArray(p.images) || p.images.some((i) => typeof i !== 'string'))) throw bad('images must be an array of paths');
+        const action = { action: reqString(p, 'action'), method: optString(p, 'method'), body: optString(p, 'body'), images: p.images, id: optString(p, 'id'), content: optString(p, 'content'), on: p.on !== false } as PrAction;
         return ghCall(async () => {
           try {
-            await prAct(ref, action);
+            await prAct(ref, action, undefined, paths.inbox(r.cfg.home));
           } finally {
             forgetStates(ref);
           }

@@ -1334,8 +1334,8 @@ function mockPrActivity() {
     { kind: 'comment', ...bot('ci-bot', 'in/15368'), at: at(200), body: '> [!IMPORTANT]\n> This PR changes a file other teams use, so one of them should look at it too.[^1]\n\n[^1]: The shared files are listed in `CODEOWNERS`.' },
     { kind: 'review', review: 'commented', ...bot('review-bot', 'in/15368'), at: at(150), body: '**1 issue found** in `runner/src/swift-changes.ts`: a commit touching only `desktop/` now returns `ported` before it checks for Swift files. A very long line so the row has to cut it short with an ellipsis at its end.' },
     { kind: 'comment', author: 'ianmacartney', bot: false, ...(process.env.TB_MOCK_PR_AVATARS ? { avatar: 'https://avatars.githubusercontent.com/u/583231?s=64&v=4' } : {}), at: at(60), body: 'Good catch from the bot:\n\n> a commit touching only `desktop/` now returns `ported`\n\nFixed in the last push.' },
-    { kind: 'comment', author: 'mikecann', at: at(30), body: 'Thanks, looking now.' },
-  ];
+    { kind: 'comment', author: 'mikecann', at: at(30), body: 'Thanks, looking now.', mine: true },
+  ].map((a, i) => ({ ...a, id: `${a.kind === 'review' ? 'PRR' : 'IC'}_mock${i}`, url: `${MOCK_PR_URL}#issuecomment-${i + 1}`, ...(a.author === 'ianmacartney' ? { reactions: [{ content: 'HEART', count: 2, mine: false }] } : {}) }));
 }
 // Set once a TB_MOCK_PR_DRAFT draft is marked ready, so it stays open.
 let mockPrReadied = false;
@@ -1346,6 +1346,8 @@ const mockPr = {
   state: 'open', head: 'approvals-fixes', base: 'main', additions: 33, deletions: 11, changedFiles: 2,
   body: 'Changes from a fork bringing in a release while switching to the new app.\n\n- A Swift commit that also changed `desktop/` now counts as ported.\n\n<details>\n<summary>How I tested it</summary>\n\nBrought a release into a fork with two Swift commits waiting, and checked each was marked ported.\n\n</details>',
   createdAt: new Date(Date.now() - 3600_000).toISOString(), review: '', mergeable: 'yes', canMerge: true, mergeMethods: ['rebase', 'squash'],
+  // TB_MOCK_PR_OLD_GH: a gh from before it could take pictures.
+  attach: !process.env.TB_MOCK_PR_OLD_GH,
   checks: [
     { name: 'Windows', state: 'failed', url: 'https://github.com/acme/app/actions/runs/1', seconds: 451 },
     { name: 'Quick check', state: 'passed', url: 'https://github.com/acme/app/actions/runs/2', seconds: 64 },
@@ -3191,6 +3193,11 @@ async function dispatch(client, method, p) {
       const prs = p.state === 'all' ? all : all.filter((x) => x.state === 'open' || x.state === 'draft');
       return { prs, repos: [`${mockPr.owner}/${mockPr.repo}`] };
     }
+    // Draft reply: made-up words, with a gap, after a moment.
+    case 'github.prDraft': {
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      return { text: 'Good catch, happy with that. [say whether you tried it] Cheers!', read: p.threadId ? 'thread' : 'pr' };
+    }
     case 'github.prAct': {
       await new Promise((resolve) => setTimeout(resolve, 400));
       if (p.action === 'close') mockPr.state = 'closed';
@@ -3200,7 +3207,19 @@ async function dispatch(client, method, p) {
         mockPrReadied = true;
       }
       else if (p.action === 'merge') mockPr.state = 'merged';
-      else if (p.action === 'comment') mockPr.activity = [...mockPr.activity, { kind: 'comment', author: 'mikecann', body: String(p.body ?? ''), at: iso() }];
+      else if (p.action === 'comment') {
+        // "fail" in the words: GitHub says no, as it would.
+        if (/\bfail\b/.test(String(p.body ?? ''))) throw rpcError(-32000, 'GitHub said no.');
+        const pictures = (p.images ?? []).map((_, i) => `![Picture ${i + 1}](https://github.com/user-attachments/assets/mock-${i + 1})`);
+        mockPr.activity = [...mockPr.activity, { kind: 'comment', author: 'mikecann', mine: true, id: `IC_mock${Date.now()}`, url: `${MOCK_PR_URL}#issuecomment-${Date.now()}`, body: [String(p.body ?? ''), ...pictures].filter(Boolean).join('\n\n'), at: iso() }];
+      } else if (p.action === 'edit') mockPr.activity = mockPr.activity.map((a) => (a.id === p.id ? { ...a, body: String(p.body ?? '') } : a));
+      else if (p.action === 'react')
+        mockPr.activity = mockPr.activity.map((a) => {
+          if (a.id !== p.id) return a;
+          const was = (a.reactions ?? []).find((r) => r.content === p.content) ?? { content: p.content, count: 0, mine: false };
+          const now = { ...was, mine: p.on, count: was.count + (p.on === was.mine ? 0 : p.on ? 1 : -1) };
+          return { ...a, reactions: [...(a.reactions ?? []).filter((r) => r.content !== p.content), now].filter((r) => r.count > 0) };
+        });
       return {};
     }
     case 'instructions.get':

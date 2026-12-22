@@ -54,6 +54,7 @@ import { ARCHIVE_SEARCH_EXPERIMENT, ArchiveSearch, FolderPrivacy, keptThreadIds,
 import { askMethods, ThreadAsk } from './thread-ask.ts';
 import { PluginEngine } from './plugin-engine.ts';
 import { PluginPanels } from './plugin-panels.ts';
+import { prDraftMethods, saidIn } from './pr-draft.ts';
 import { AgentPluginsStore, agentPluginMethods, wrapStdioWithCwd, type RunnerMcpServer } from './agent-plugins.ts';
 import { MemorySync } from './memory-sync.ts';
 import { listMemoryAccess, setMemoryAccess, type MemoryAccessDeps } from './memory-access.ts';
@@ -2123,6 +2124,14 @@ async function main(): Promise<void> {
     }),
     ...archiveMethods(agentArchive),
     ...askMethods(threadAsk),
+    // Draft reply in the PR panel (pr-draft.ts).
+    ...prDraftMethods({
+      thread: (id) => {
+        const rec = runner.threads.get(id)?.rec;
+        return rec && { rec, said: () => saidIn(rec, runner.store.log(id)) };
+      },
+      models,
+    }),
   };
   const MAX_ARTIFACT_BYTES = 10 * 1024 * 1024;
   const readArtifactFile = (filePath: string, expectedDigest?: string): { bytes: Buffer; digest: string } => {

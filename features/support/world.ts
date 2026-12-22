@@ -177,6 +177,9 @@ Before(async function (this: ThreadbearWorld, { pickle }) {
   // The mock's PR as a draft, until Ready for review opens it.
   if (pickle.tags.some((t) => t.name === '@draft-pr')) process.env.TB_MOCK_PR_DRAFT = '1';
   else delete process.env.TB_MOCK_PR_DRAFT;
+  // A gh from before it could send pictures.
+  if (pickle.tags.some((t) => t.name === '@old-gh')) process.env.TB_MOCK_PR_OLD_GH = '1';
+  else delete process.env.TB_MOCK_PR_OLD_GH;
   // The mock's PR among the thread's Highlights, as one it linked to is.
   if (pickle.tags.some((t) => t.name === '@pr-row')) process.env.TB_MOCK_PR_ROW = '1';
   else delete process.env.TB_MOCK_PR_ROW;

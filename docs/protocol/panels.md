@@ -331,11 +331,16 @@ type PrView = {
   activity: { kind: 'comment' | 'review'; author, body, at: string; review?: 'approved' | 'changes' | 'commented';
               bot?: boolean;     // written by a GitHub App or bot account
               avatar?: string;   // the author's avatars.githubusercontent.com picture
+              id?: string;       // GitHub's node id, for an edit or a reaction
+              url?: string;      // the entry's own address
+              mine?: boolean;    // gh's account wrote it
+              reactions?: { content: 'THUMBS_UP' | 'THUMBS_DOWN' | 'LAUGH' | 'HOORAY' | 'CONFUSED' | 'HEART' | 'ROCKET' | 'EYES'; count: number; mine: boolean }[];
             }[];  // oldest first
   files: { path: string; from?: string; additions, deletions: number; hunks: Hunk[]; binary?: boolean }[];
   filesError?: string;     // the diff couldn't be read
   filesCut?: number;       // lines left out past 20,000
   filesLater?: boolean;    // asked for with files: false
+  attach?: boolean;        // gh is 2.99.0 or later, so a comment can take pictures
 };
 ```
 
@@ -345,6 +350,30 @@ first 100 comments and reviews). An app reading an older runner, with
 neither, draws every entry as a person's, with a letter for the picture.
 The app fetches an `avatar` only where it fetches a PR's own pictures
 (`pr_pictures.rs`).
+
+`url`, `mine` and `reactions` are joined by the entry's `id`. An app reading
+an older runner has none of them, nor `attach`, and leaves out what needs
+them (Copy link, Edit, reactions, pictures).
+
+`github.prAct` does one thing to the PR and answers `{}`:
+
+| `action` | With | Does |
+| --- | --- | --- |
+| `merge` | `method` | Merges it |
+| `close`, `reopen`, `ready` | | As named |
+| `comment` | `body`, `images?` | Comments. `images` are paths `media.import` answered with; any other file is refused. `gh pr comment --attach` uploads them, under plain names. `body` may be empty with pictures |
+| `approve`, `requestChanges` | `body` | Reviews it, without pictures |
+| `edit` | `id`, `body` | Changes a comment or review |
+| `react` | `id`, `content`, `on` | Adds a reaction, or takes it off with `on: false` |
+
+`github.prDraft` (`{ url, text?, replyTo?, threadId? }`) writes a comment for
+the user to edit and answers `{ text, read: 'thread' | 'pr', note? }`. It
+posts nothing. `text` is what's in the box, which steers it; `replyTo` is an
+entry's `id`, or the last comment by someone else without one; `threadId` is
+the thread it may read as well as the PR. That's the thread's last messages
+and replies, never its tools, and never a thread in a private folder (`note`
+says so). It can take 90 seconds. `~/.threadbear/pr-reply.md`, when it's
+there, says how the user writes (`runner/src/pr-draft.ts`).
 
 A big PR's diff is the slowest read (two seconds for 600 KB), so the app
 asks `github.pr` with `files: false` and `github.prFiles` together, and

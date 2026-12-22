@@ -1719,6 +1719,31 @@ approval cards); Checks lists each
 check with its time, and clicking one opens its log. Refresh and Open on
 GitHub sit at the right end of the panel's bar.
 
+The Activity heading also has the order, oldest or newest first, kept for
+every PR. A line marks what's new since you last had the PR open. Rest the
+pointer on a comment for Quote, a reaction, and a menu with Copy link, Copy
+as Markdown, Start a thread about this, Open on GitHub and, on your own,
+Edit. Select some of a comment's words to quote or copy only those.
+
+The comment box stays at the bottom of the panel, one line until you use
+it. It takes GitHub's Markdown, with buttons and shortcuts for the common
+marks (⌘B, ⌘I, ⌘E for code, ⌘K for a link), and Preview shows it as it will
+read. Drop, paste or pick pictures and they're uploaded when you comment,
+which needs `gh` 2.99.0 or newer (`brew upgrade gh`). They go with a comment,
+not with a review. ⌘↩ posts. A comment waits five seconds before it goes,
+with Undo, and one you haven't posted is still there after a restart.
+
+Draft reply writes a comment for you to edit. It never posts one. It answers
+the comment you quoted, or the last one by someone else, and if you've typed
+a few rough words it says those better. Where it needs something only you
+know it leaves a [gap], and Comment asks before posting with one still in.
+Undo draft puts your own words back. The switch beside it says what a draft
+reads: the PR and the thread it's open beside, or the PR only. The thread is
+private and the comment isn't, so read a draft before you post it. A thread
+in a private folder is never read. To have drafts sound like you, say how
+you write in `~/.threadbear/pr-reply.md`. A line in it that is only
+`@path/to/file` brings that file in.
+
 Review approves it or asks for changes, with what you typed in the comment
 box. Merge merges it the way its menu's Default says (rebase, squash or a
 merge commit, whichever the repo allows). A draft has Ready for review in

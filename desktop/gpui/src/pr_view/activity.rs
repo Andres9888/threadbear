@@ -9,6 +9,9 @@
 // shut, `<sub>` small print draws small and faint, and a GitHub alert has
 // its coloured bar, as github.com draws them.
 
+use super::dock::words_button;
+use super::entry::{entry_group, new_line};
+use super::reply::drawn_rows;
 use super::{PrUi, MERGED};
 use crate::highlights::{icon, tipped, tipped_as, Palette, SidePane};
 use crate::style::{self, px};
@@ -20,6 +23,7 @@ use std::sync::Arc;
 use threadbear_core::chrono::Local;
 use threadbear_core::inbox::parse_ms;
 use threadbear_core::pr_activity::{self as act, activity_key, ActivityRow, AlertKind, BodyBlock};
+use threadbear_core::pr_reply::ActivitySort;
 use threadbear_core::pull_requests::{PrActivity, PrView};
 
 /// The description's key among the views and blocks kept for a PR.
@@ -28,7 +32,7 @@ pub(super) const DESCRIPTION: &str = "description";
 /// as their markdown.
 const DEEPEST: usize = 3;
 /// The rail's width, and a person's picture's size on it.
-const RAIL: f32 = 22.;
+pub(super) const RAIL: f32 = 22.;
 /// A bot's picture, smaller, and the height of its one line.
 const BOT_PICTURE: f32 = 16.;
 const LINE: f32 = 24.;
@@ -263,11 +267,25 @@ impl SidePane {
         pr: &Arc<PrView>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let rows = act::list_activity_rows(&pr.activity);
+        let sort = self.prs.sort();
+        let seen = self.reply(place.url).seen;
+        let (rows, line) = drawn_rows(pr, sort, seen);
         let mut col = v_flex().child(self.activity_heading(place, pr, cx));
-        let n = rows.len();
+        // Comments GitHub hasn't given back yet show where they'll be.
+        let sent = self.sent_entries(place, pr, rows.is_empty(), cx);
+        let newest = sort == ActivitySort::Newest;
+        let (above, below) = if newest {
+            (sent, Vec::new())
+        } else {
+            (Vec::new(), sent)
+        };
+        let (n, more_above, more_below) = (rows.len(), !above.is_empty(), !below.is_empty());
+        col = col.children(above);
         for (r, row) in rows.iter().enumerate() {
-            let ends = (r == 0, r + 1 == n);
+            if line == Some(r) {
+                col = col.child(new_line(sort, cx));
+            }
+            let ends = (r == 0 && !more_above, r + 1 == n && !more_below);
             let el = match row {
                 ActivityRow::Person(i) => match pr.activity.get(*i) {
                     Some(a) => self.person_entry(place, a, ends, cx),
@@ -283,7 +301,7 @@ impl SidePane {
             };
             col = col.child(el);
         }
-        col.into_any_element()
+        col.children(below).into_any_element()
     }
 
     fn activity_heading(
@@ -324,10 +342,36 @@ impl SidePane {
                 cx.notify();
             }))
         });
+        let sort = self.prs.sort();
+        let sorter = (pr.activity.len() > 1).then(|| {
+            words_button(
+                "pr-activity-sort",
+                sort.title(),
+                match sort {
+                    ActivitySort::Oldest => "Show the newest first, on every pull request",
+                    ActivitySort::Newest => "Show the oldest first, on every pull request",
+                },
+                p,
+            )
+            .child(icon("arrow.up.arrow.down", 10., p.faint))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.switch_sort(cx)))
+        });
+        let at = self.reply(place.url).heading.clone();
         h_flex()
+            .relative()
             .mt(px(18.))
+            .pt(px(14.))
             .mb(px(8.))
             .gap(px(7.))
+            .flex_wrap()
+            .border_t_1()
+            .border_color(p.hairline)
+            // Where it is, for a new comment to scroll to.
+            .child(
+                canvas(move |bounds, _, _| at.set(Some(bounds)), |_, _, _, _| {})
+                    .absolute()
+                    .inset_0(),
+            )
             .items_center()
             .child(
                 div()
@@ -346,8 +390,15 @@ impl SidePane {
                     .text_color(p.secondary)
                     .child(pr.activity.len().to_string()),
             )
-            .child(div().flex_1())
-            .children(toggle)
+            // On a line of their own when the pane's too narrow for both.
+            .child(
+                h_flex()
+                    .flex_none()
+                    .ml_auto()
+                    .gap(px(7.))
+                    .children(sorter)
+                    .children(toggle),
+            )
     }
 
     /// A person's entry: a card with who, what they did and when, and all
@@ -377,28 +428,56 @@ impl SidePane {
                     .text_color(p.fg)
                     .child(a.author.clone()),
             )
-            .child(div().text_color(verdict_colour).child(verdict))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(verdict_colour)
+                    .child(verdict),
+            )
             .children(age(place, &key, &a.at, &a.at).map(|t| {
                 h_flex()
+                    .flex_none()
                     .gap(px(6.))
                     .child(div().text_color(p.faint).child("·"))
                     .child(t)
             }));
+        // Its buttons over the heading's end as they come on hover, so they
+        // take no room from the words.
+        let tools = div()
+            .absolute()
+            .top(px(8.))
+            .right(px(8.))
+            .child(self.entry_tools(place, a, cx));
         let body = (!a.body.trim().is_empty()).then(|| {
-            div()
-                .mt(px(6.))
-                .child(self.pr_body(place, &key, &a.body, 0, cx))
+            let words = self.pr_body(place, &key, &a.body, 0, cx);
+            self.selectable(place.url, Some(&key), words, cx).mt(px(6.))
         });
+        let reactions = self.reaction_chips(place, a, cx);
+        // The one being answered, or changed, is outlined.
+        let reply = self.reply(place.url);
+        let picked = match &reply.editing {
+            Some(e) => e.comment.key == key,
+            None => reply.to.as_ref().is_some_and(|to| to.key == key),
+        };
         let card = v_flex()
+            .relative()
+            .group(entry_group(&key))
             .rounded(px(10.))
             .border_1()
-            .border_color(p.card_border)
+            .border_color(if picked {
+                style::link_text(cx)
+            } else {
+                p.card_border
+            })
             .bg(p.card)
             .px(px(14.))
             .pt(px(9.))
             .pb(px(12.))
             .child(header)
-            .children(body);
+            .children(body)
+            .children(reactions)
+            .child(tools);
         rail_row(avatar(a, RAIL, true), 9., ends, card, 10., cx)
     }
 
@@ -456,7 +535,13 @@ impl SidePane {
                 .rounded(px(9.))
                 .border_1()
                 .border_color(place.p.card_border);
-            for e in entries {
+            let newest = self.prs.sort() == ActivitySort::Newest;
+            let order: Vec<&PrActivity> = if newest {
+                entries.iter().rev().collect()
+            } else {
+                entries.iter().collect()
+            };
+            for e in order {
                 let k = activity_key(e);
                 let open = self.is_bot_open(place.url, &k);
                 let line = Line {
@@ -502,11 +587,24 @@ impl SidePane {
                 .child(act::summarise_activity_body(a))
                 .into_any_element()
         } else {
-            self.pr_body(place, &activity_key(a), &a.body, 0, cx)
+            let key = activity_key(a);
+            let words = self.pr_body(place, &key, &a.body, 0, cx);
+            self.selectable(place.url, Some(&key), words, cx)
+                .into_any_element()
         };
+        // Its buttons over the words' top right, as they come on hover.
+        let tools = self.entry_tools(place, a, cx);
+        let reactions = self.reaction_chips(place, a, cx);
+        let group = entry_group(&activity_key(a));
+        let body = v_flex()
+            .relative()
+            .child(body)
+            .children(reactions)
+            .child(div().absolute().top(px(-4.)).right(px(-4.)).child(tools));
         if in_run {
             // Under its summary's words, past the chevron.
             return div()
+                .group(group)
                 .pl(px(20.))
                 .pr(px(4.))
                 .pt(px(2.))
@@ -514,6 +612,7 @@ impl SidePane {
                 .child(body);
         }
         div()
+            .group(group)
             .mt(px(4.))
             .mb(px(6.))
             .px(px(12.))
@@ -580,14 +679,14 @@ impl SidePane {
     }
 }
 
-fn is_bot_open(ui: Option<&PrUi>, key: &str) -> bool {
+pub(super) fn is_bot_open(ui: Option<&PrUi>, key: &str) -> bool {
     let full = ui.is_some_and(|u| u.bots_full);
     full != ui.is_some_and(|u| u.flipped.contains(key))
 }
 
 /// A row on the rail: its picture as the node on a hairline running from
 /// the row above to the one below, and what it says beside it.
-fn rail_row(
+pub(super) fn rail_row(
     node: AnyElement,
     above: f32,
     (first, last): (bool, bool),
@@ -668,7 +767,7 @@ fn age(place: Place<'_>, key: &str, first: &str, last: &str) -> Option<AnyElemen
 /// for a bot, as GitHub draws them. Their first letter on a colour of their
 /// own while it loads, if it can't be, and from an older runner that sends
 /// none.
-fn avatar(a: &PrActivity, size: f32, round: bool) -> AnyElement {
+pub(super) fn avatar(a: &PrActivity, size: f32, round: bool) -> AnyElement {
     let letter: SharedString = a
         .author
         .chars()
@@ -727,39 +826,6 @@ fn alert_colour(kind: AlertKind, cx: &App) -> Hsla {
         AlertKind::Warning => style::status_warning(cx),
         AlertKind::Caution => style::failed_text(cx),
     }
-}
-
-/// For the specs: each Activity row as drawn, who, folded or open, and a
-/// bot's one-line summary.
-#[cfg(feature = "automation")]
-pub(super) fn describe_rows(pr: &PrView, ui: Option<&PrUi>) -> serde_json::Value {
-    use serde_json::json;
-    let rows = act::list_activity_rows(&pr.activity);
-    let list: Vec<serde_json::Value> = rows
-        .iter()
-        .filter_map(|row| match row {
-            ActivityRow::Person(i) => {
-                let a = pr.activity.get(*i)?;
-                Some(json!({ "author": a.author, "bot": false, "full": true, "did": act::verdict_words(a) }))
-            }
-            ActivityRow::Bot(run) => {
-                let entries: Vec<&PrActivity> =
-                    run.iter().filter_map(|i| pr.activity.get(*i)).collect();
-                let (head, latest) = (entries.first()?, entries.last()?);
-                let open = is_bot_open(ui, &row.key(&pr.activity));
-                let inner: Vec<serde_json::Value> = if open && entries.len() > 1 {
-                    entries
-                        .iter()
-                        .map(|e| json!({ "summary": act::summarise_activity_body(e), "open": is_bot_open(ui, &activity_key(e)) }))
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-                Some(json!({ "author": head.author, "bot": true, "full": false, "count": entries.len(), "summary": act::summarise_activity_body(latest), "open": open, "entries": inner }))
-            }
-        })
-        .collect();
-    json!(list)
 }
 
 /// For the specs: each `<details>` block showing (the description's, and

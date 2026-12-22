@@ -789,6 +789,14 @@ fn step(
             window.render_frame(cx);
             Ok(json!(said))
         }
+        // The reply box of the PR tab on show (pr_view/drive.rs).
+        "pr-reply" => {
+            let side = app.read(cx).side.clone();
+            window.render_frame(cx);
+            side.update(cx, |side, cx| side.reply_command(cmd, window, cx))?;
+            window.render_frame(cx);
+            Ok(json!("ok"))
+        }
         // Send the modifier through the focused view. Forcing the hints on
         // would miss a dialog that never hears Command.
         "hints" => {

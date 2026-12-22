@@ -18,7 +18,6 @@ use crate::style::{self, px};
 use crate::tips::Tip as _;
 use crate::{call, now_ms};
 use gpui_kit::base::TextViewState;
-use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -31,8 +30,21 @@ use threadbear_core::pull_requests::{
     self as rules, CachedPr, CheckState, MergeMethod, PrFiles, PrRef, PrState, PrTab, PrView,
 };
 use threadbear_core::thread_mentions::KnownPr;
+use threadbear_dock::DockModel;
 
 mod activity;
+mod dock;
+mod drafting;
+#[cfg(feature = "automation")]
+mod drive;
+mod entry;
+mod kept;
+mod pictures;
+mod reply;
+mod select;
+
+pub(crate) use dock::own_keys;
+pub(crate) use entry::EntryAct;
 
 /// The tip on a PR's buttons while the copy kept from an earlier run is
 /// read again.
@@ -55,6 +67,8 @@ pub(crate) struct PrUi {
     /// spinning, with every action button holding off until it lands.
     pub(crate) busy: Option<&'static str>,
     pub(crate) error: Option<String>,
+    /// The error's about a comment, so it shows over the reply box.
+    error_at_box: bool,
     /// Read again after an action or Refresh, with the old one still showing.
     refreshing: bool,
     /// Markdown views by what they draw (the description's blocks, an
@@ -71,7 +85,8 @@ pub(crate) struct PrUi {
     flipped: std::collections::HashSet<String>,
     /// "Show bots in full" is on.
     bots_full: bool,
-    comment: Option<Entity<TextareaState>>,
+    /// The reply box and what's kept with it (pr_view/reply.rs).
+    reply: reply::ReplyUi,
     /// Diff files folded shut, by path.
     folded: std::collections::HashSet<String>,
     scroll: ScrollHandle,
@@ -117,6 +132,16 @@ pub(crate) struct PrPanes {
     /// print's), built once per look: a new one each frame would have the
     /// kit lay every view out again.
     text_styles: Option<(style::ReadingStyleKey, activity::TextStyles)>,
+    /// The reply boxes' file, read the first time it's wanted: the order of
+    /// Activity, what drafts read, last looks and unsent comments.
+    kept: Option<threadbear_core::pr_reply::KeptReplies>,
+    keep_soon: Option<Task<()>>,
+    /// The last write of it failed, and it's been said.
+    keep_failed: bool,
+    /// A press in a PR's words, and the bar over what it selected
+    /// (pr_view/select.rs).
+    press: Option<select::Press>,
+    bar: Option<select::Bar>,
     /// The PR the pane drew last, for a script's click to scroll to a
     /// button below its bottom.
     #[cfg(feature = "automation")]
@@ -148,7 +173,7 @@ impl PrPanes {
                             crate::rows::diff::diff_highlight_stats(&format!("pr-diff-{url}-{i}"));
                         (syn + s.syntax_lines, word + s.word_diff_lines)
                     });
-                json!({ "title": pr.title, "state": pr.state.words(), "status": rules::status_words(pr), "checks": checks, "failed": failed, "files": pr.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>(), "filesLater": pr.files_later, "activity": pr.activity.iter().map(|a| a.body.clone()).collect::<Vec<_>>(), "activityRows": activity::describe_rows(pr, ui), "folds": activity::describe_folds(pr, ui), "canMerge": pr.can_merge, "fromCache": self.from_cache.contains(url), "diffHighlights": { "syntaxLines": syntax_lines, "wordDiffLines": word_diff_lines } })
+                json!({ "title": pr.title, "state": pr.state.words(), "status": rules::status_words(pr), "checks": checks, "failed": failed, "files": pr.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>(), "filesLater": pr.files_later, "activity": drive::describe_words(pr, ui), "activityRows": drive::describe_rows(self, pr, ui), "reply": drive::describe_reply(self, ui), "sort": self.sort().id(), "newLine": drive::describe_new_line(self, pr, ui), "folds": activity::describe_folds(pr, ui), "canMerge": pr.can_merge, "fromCache": self.from_cache.contains(url), "diffHighlights": { "syntaxLines": syntax_lines, "wordDiffLines": word_diff_lines } })
             }
             Some(PrLoad::Failed(e)) => json!({ "error": e }),
             _ => json!("loading"),
@@ -259,6 +284,7 @@ impl SidePane {
             }
         }
         self.prs.early_files.remove(url);
+        let began = now_ms();
         let (client, url) = (self.client.clone(), url.to_owned());
         cx.spawn({
             let (client, url) = (client.clone(), url.clone());
@@ -301,11 +327,17 @@ impl SidePane {
                 let ui = this.prs.ui.entry(url.clone()).or_default();
                 ui.refreshing = false;
                 match (load, this.prs.loads.get(&url)) {
-                    (PrLoad::Failed(e), Some(PrLoad::Ready(_))) => ui.error = Some(e),
+                    // Why a comment didn't go says more than this does.
+                    (PrLoad::Failed(_), Some(PrLoad::Ready(_)))
+                        if ui.error_at_box && ui.error.is_some() => {}
+                    (PrLoad::Failed(e), Some(PrLoad::Ready(_))) => {
+                        (ui.error, ui.error_at_box) = (Some(e), false)
+                    }
                     (load, _) => {
                         if matches!(load, PrLoad::Ready(_)) {
                             this.prs.read_at.insert(url.clone(), now_ms());
                             this.prs.from_cache.remove(&url);
+                            this.drop_posted(&url, began);
                         }
                         this.prs.loads.insert(url.clone(), load);
                         this.keep_pr(&url, cx);
@@ -730,8 +762,8 @@ impl SidePane {
             return;
         }
         ui.busy = Some(key);
-        ui.error = None;
-        let comment = ui.comment.clone();
+        (ui.error, ui.error_at_box) = (None, false);
+        let sent = params["body"].as_str().map(str::to_owned);
         let mut params = params;
         params["url"] = json!(url);
         let url = url.to_owned();
@@ -739,7 +771,7 @@ impl SidePane {
         crate::activity::menu_chosen(Some(format!("PR > {key}")), None);
         cx.spawn_in(window, async move |this, cx| {
             let res = going.await;
-            this.update_in(cx, |this, window, cx| {
+            this.update(cx, |this, cx| {
                 // Highlights' status asks again on its next draw.
                 this.prs.status.remove(&url);
                 let ui = this.prs.ui.entry(url.clone()).or_default();
@@ -747,10 +779,8 @@ impl SidePane {
                 match res {
                     Ok(_) => {
                         // What was typed went with it: the box empties.
-                        if matches!(key, "comment" | "approve" | "requestChanges") {
-                            if let Some(c) = comment {
-                                c.update(cx, |s, cx| s.set_value("", window, cx));
-                            }
+                        if let Some(sent) = sent {
+                            this.review_sent(&url, &sent, cx);
                         }
                         this.load_pr(&url, cx);
                     }
@@ -836,11 +866,24 @@ impl SidePane {
         }
         let ui_tab = self.prs.ui[url].tab;
         let scroll = self.prs.ui[url].scroll.clone();
+        self.look_at_pr(url);
         let body = match ui_tab {
-            PrTab::Overview => self.pr_overview(&cwd, url, &pr, p, window, cx),
+            PrTab::Overview => self.pr_overview(&cwd, url, &pr, p, cx),
             PrTab::Diff => self.pr_diff(url, &pr, p, cx),
             PrTab::Checks => pr_checks(&pr, p, cx),
         };
+        // The reply box stays in view under Overview, whatever's scrolled
+        // to (Mike's pick of three places for it, 22 Dec 2026).
+        let dock = (ui_tab == PrTab::Overview).then(|| {
+            let place = activity::Place {
+                cwd: &cwd,
+                url,
+                p,
+                now: now_ms(),
+            };
+            self.reply_dock(place, &pr, window, cx)
+        });
+        let bar = self.selection_bar(url, window, cx);
         let menu = self
             .menu
             .as_ref()
@@ -860,6 +903,10 @@ impl SidePane {
                     .track_scroll(&scroll)
                     .child(v_flex().px(px(18.)).pt(px(4.)).pb(px(24.)).child(body)),
             )
+            .children(dock)
+            .child(self.reply_height(url, cx))
+            .child(select::watch(cx.weak_entity(), url.to_owned()))
+            .children(bar)
             .when_some(menu, |s, (position, view)| {
                 s.child(
                     deferred(
@@ -1340,7 +1387,28 @@ impl SidePane {
         cx: &mut Context<Self>,
     ) {
         use crate::highlights::{MenuAction, MenuItem};
-        let items = vec![
+        // Greyed, as it only says what will happen.
+        let says = |words: &str| MenuItem {
+            title: words.to_owned(),
+            symbol: Some("text.bubble"),
+            action: None,
+            checked: false,
+            children: vec![],
+            chrome_window: None,
+        };
+        let reply = self.reply(url);
+        let note = if reply.editing.is_some() {
+            Some(says("Save or stop your edit first"))
+        } else if !reply.pictures.is_empty() {
+            Some(says("Pictures only go with a comment"))
+        } else {
+            (!reply.is_empty()).then(|| says("Your unsent comment goes with it"))
+        };
+        let mut items: Vec<MenuItem> = note
+            .into_iter()
+            .flat_map(|note| [note, MenuItem::separator()])
+            .collect();
+        items.extend([
             MenuItem::action(
                 "Approve",
                 "checkmark",
@@ -1357,7 +1425,7 @@ impl SidePane {
                     action: "requestChanges".into(),
                 },
             ),
-        ];
+        ]);
         self.open_pr_menu(url, items, position, window, cx);
     }
 
@@ -1384,21 +1452,10 @@ impl SidePane {
                 );
             }
             "approve" | "requestChanges" => {
-                let body = self
-                    .prs
-                    .ui
-                    .get(url)
-                    .and_then(|u| u.comment.as_ref())
-                    .map(|c| c.read(cx).value().to_string())
-                    .unwrap_or_default();
-                if action == "requestChanges" && body.trim().is_empty() {
-                    let ui = self.prs.ui.entry(url.to_owned()).or_default();
-                    ui.error =
-                        Some("Say what to change in the comment box, then Request changes.".into());
-                    ui.tab = PrTab::Overview;
-                    cx.notify();
+                let needs_words = action == "requestChanges";
+                let Some(body) = self.review_words(url, needs_words, cx) else {
                     return;
-                }
+                };
                 let key = if action == "approve" {
                     "approve"
                 } else {
@@ -1422,7 +1479,6 @@ impl SidePane {
         url: &str,
         pr: &Arc<PrView>,
         p: Palette,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let now = now_ms();
@@ -1446,7 +1502,8 @@ impl SidePane {
                 .text_color(p.secondary)
                 .child(format!("{}{when}", pr.author)),
         );
-        if let Some(e) = self.prs.ui.get(url).and_then(|u| u.error.clone()) {
+        let error = self.prs.ui.get(url).filter(|u| !u.error_at_box);
+        if let Some(e) = error.and_then(|u| u.error.clone()) {
             col = col.child(
                 div()
                     .mt(px(10.))
@@ -1464,21 +1521,21 @@ impl SidePane {
         let place = activity::Place { cwd, url, p, now };
         // The description, its <details> folded as on GitHub.
         if !pr.body.trim().is_empty() {
+            let body = self.pr_body(place, activity::DESCRIPTION, &pr.body, 0, cx);
             col = col.child(
                 div()
                     .mt(px(16.))
                     .pt(px(12.))
                     .border_t_1()
                     .border_color(p.hairline)
-                    .child(self.pr_body(place, activity::DESCRIPTION, &pr.body, 0, cx)),
+                    .child(self.selectable(url, None, body, cx)),
             );
         }
         // What's happened on it.
-        if !pr.activity.is_empty() {
+        if !pr.activity.is_empty() || self.has_sent(url) {
             col = col.child(self.pr_activity(place, pr, cx));
         }
-        col.child(self.pr_footer(url, pr, p, window, cx))
-            .into_any_element()
+        col.children(self.pr_footer(url, pr, cx)).into_any_element()
     }
 
     /// Branch, Status and Checks.
@@ -1614,117 +1671,56 @@ impl SidePane {
             )
     }
 
-    /// A comment to GitHub (and Request changes' words), then Close or
-    /// Reopen, which is rare and final enough to sit at the bottom, not
-    /// beside Merge.
+    /// Close or Reopen, which is rare and final enough to sit at the bottom
+    /// of the scroll, not beside Merge.
     fn pr_footer(
         &mut self,
         url: &str,
         pr: &Arc<PrView>,
-        p: Palette,
-        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let box_ = self.pr_comment_box(url, window, cx);
-        let busy = self.prs.ui.get(url).and_then(|u| u.busy);
-        let send_url = url.to_owned();
-        let mut col = v_flex().child(
-            v_flex()
-                .mt(px(14.))
-                .rounded(px(9.))
-                .border_1()
-                .border_color(p.card_border)
-                .bg(style::composer_fill(cx))
-                .child(
-                    div()
-                        .px(px(4.))
-                        .pt(px(2.))
-                        .child(Textarea::new(&box_).h(px(64.)).appearance(false)),
-                )
-                .child(
-                    h_flex().px(px(8.)).pb(px(8.)).child(div().flex_1()).child(
-                        crate::push_button::PushButton::new(
-                            "pr-comment",
-                            "Comment",
-                            "Posts it on the PR on GitHub, as your gh account",
-                        )
-                        .small()
-                        .busy(busy == Some("comment"))
-                        .render(cx, {
-                            let side = cx.entity().downgrade();
-                            let input = box_.clone();
-                            move |_, window, cx| {
-                                let text = input.read(cx).value().to_string();
-                                let _ = side.update(cx, |this, cx| {
-                                    if text.trim().is_empty() {
-                                        return;
-                                    }
-                                    this.pr_act(
-                                        &send_url,
-                                        "comment",
-                                        json!({ "action": "comment", "body": text }),
-                                        window,
-                                        cx,
-                                    );
-                                });
-                            }
-                        }),
-                    ),
-                ),
-        );
+    ) -> Option<impl IntoElement> {
         if !(pr.can_merge || pr.state == PrState::Closed) || pr.state == PrState::Merged {
-            return col;
+            return None;
         }
-        let (label, action) = if pr.state == PrState::Closed {
-            ("Reopen", "reopen")
+        let (label, action, tip) = if pr.state == PrState::Closed {
+            ("Reopen", "reopen", "Opens the PR again on GitHub")
         } else {
-            ("Close without merging", "close")
+            ("Close without merging", "close", "Closes the PR on GitHub")
         };
+        let busy = self.prs.ui.get(url).and_then(|u| u.busy);
         let act_url = url.to_owned();
-        col = col.child(
-            h_flex().mt(px(10.)).child(div().flex_1()).child(
-                crate::push_button::PushButton::new(
-                    "pr-close",
-                    label,
-                    if action == "close" {
-                        "Closes the PR on GitHub"
-                    } else {
-                        "Opens the PR again on GitHub"
-                    },
-                )
-                .small()
-                .busy(busy == Some(action))
-                .render(cx, {
-                    let side = cx.entity().downgrade();
-                    move |_, window, cx| {
+        let side = cx.weak_entity();
+        Some(
+            h_flex().mt(px(14.)).child(div().flex_1()).child(
+                crate::push_button::PushButton::new("pr-close", label, tip)
+                    .small()
+                    .busy(busy == Some(action))
+                    .render(cx, move |_, window, cx| {
                         let _ = side.update(cx, |this, cx| {
-                            this.pr_act(
-                                &act_url,
-                                if action == "close" { "close" } else { "reopen" },
-                                json!({ "action": action }),
-                                window,
-                                cx,
-                            )
+                            this.pr_act(&act_url, action, json!({ "action": action }), window, cx)
                         });
-                    }
-                }),
+                    }),
             ),
-        );
-        col
+        )
     }
 
-    fn pr_comment_box(
-        &mut self,
-        url: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Entity<TextareaState> {
-        if let Some(c) = self.prs.ui.get(url).and_then(|u| u.comment.clone()) {
-            return c;
-        }
-        let c = cx.new(|cx| TextareaState::new(window, cx).placeholder("Comment on GitHub"));
-        self.prs.ui.entry(url.to_owned()).or_default().comment = Some(c.clone());
-        c
+    /// How tall the panel is, for the reply box's share of it.
+    fn reply_height(&mut self, url: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        let height = self.reply(url).height.clone();
+        let side = cx.weak_entity();
+        canvas(
+            move |bounds, _, cx| {
+                let now = f32::from(bounds.size.height);
+                if (height.replace(now) - now).abs() > 1. {
+                    cx.defer(move |cx| {
+                        side.update(cx, |_, cx| cx.notify()).ok();
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
     }
 
     /// A markdown view kept under `key` (a block of the description or of
@@ -1915,10 +1911,22 @@ impl SidePane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.start_pr_thread(&pr.url, rules::work_prompt(pr), cwd, window, cx);
+    }
+
+    /// The new-thread box with `text` in it, and the PR open beside it.
+    fn start_pr_thread(
+        &mut self,
+        url: &str,
+        text: String,
+        cwd: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(app) = self.app.upgrade() else {
             return;
         };
-        let (text, cwd, url) = (rules::work_prompt(pr), cwd.to_owned(), pr.url.clone());
+        let (cwd, url) = (cwd.to_owned(), url.to_owned());
         app.update(cx, |app, cx| {
             app.new_thread(cx);
             app.choose_new_thread_runner(None, true, cx);
@@ -1992,16 +2000,32 @@ impl SidePane {
 pub(crate) struct PrPanelView {
     side: Entity<SidePane>,
     url: String,
-    _watch: Subscription,
+    _subs: [Subscription; 3],
 }
 
 impl PrPanelView {
-    fn new(side: Entity<SidePane>, url: String, cx: &mut Context<Self>) -> Self {
+    fn new(
+        side: Entity<SidePane>,
+        url: String,
+        panel: String,
+        dock: &Entity<DockModel>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let watch = cx.observe(&side, |_, _, cx| cx.notify());
+        // He's gone to another tab, or closed it: what was read is seen
+        // ("New since you last looked").
+        let left = cx.observe(dock, move |this: &mut Self, dock, cx| {
+            if !dock.read(cx).is_showing(&panel) {
+                this.side.update(cx, |s, cx| s.leave_pr(&this.url, cx));
+            }
+        });
+        let closed = cx.on_release(|this, cx| {
+            this.side.update(cx, |s, cx| s.leave_pr(&this.url, cx));
+        });
         PrPanelView {
             side,
             url,
-            _watch: watch,
+            _subs: [watch, left, closed],
         }
     }
 }
@@ -2150,12 +2174,14 @@ impl Threadbear {
             return div().size_full().into_any_element();
         };
         let side = self.side.clone();
-        let url = url.to_owned();
+        let (url, dock) = (url.to_owned(), self.dock.clone());
         let view = self
             .thread_panels
             .pr_views
             .entry(panel.to_owned())
-            .or_insert_with(|| cx.new(|cx| PrPanelView::new(side, url, cx)))
+            .or_insert_with(|| {
+                cx.new(|cx| PrPanelView::new(side, url, panel.to_owned(), &dock, cx))
+            })
             .clone();
         AnyView::from(view).into_any_element()
     }

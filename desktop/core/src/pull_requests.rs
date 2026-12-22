@@ -212,6 +212,30 @@ pub struct PrActivity {
     /// allows; the first letter of their name otherwise.
     #[serde(default)]
     pub avatar: Option<String>,
+    /// GitHub's id for it, to react to it or change it by. An older runner
+    /// sends none, nor the three below, and their controls don't show.
+    #[serde(default)]
+    pub id: Option<String>,
+    /// Its own page on GitHub.
+    #[serde(default)]
+    pub url: Option<String>,
+    /// You wrote it, so you can change it.
+    #[serde(default)]
+    pub mine: bool,
+    #[serde(default)]
+    pub reactions: Vec<PrReaction>,
+}
+
+/// One kind of reaction on a comment, by GitHub's name for it
+/// (`pr_reply::REACTIONS`).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct PrReaction {
+    pub content: String,
+    #[serde(default)]
+    pub count: u64,
+    /// Yours is among them.
+    #[serde(default)]
+    pub mine: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -312,6 +336,10 @@ pub struct PrView {
     /// from `github.prFiles`.
     #[serde(default)]
     pub files_later: bool,
+    /// Whether the runner's gh can put pictures in a comment (2.99.0 or
+    /// newer). None from a runner that can't be asked to.
+    #[serde(default)]
+    pub attach: Option<bool>,
 }
 
 /// A PR's files alone (`github.prFiles`), read apart from the rest as a big

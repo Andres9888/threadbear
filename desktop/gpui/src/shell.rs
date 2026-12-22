@@ -2051,6 +2051,9 @@ impl Threadbear {
             // After them, so the terminal's own keys still win there
             // (terminal::own_keys says why).
             cx.bind_keys(crate::terminal::own_keys());
+            // And the PR reply box's Bold and Link, which are Toggle Threads
+            // and Open Anything everywhere else.
+            cx.bind_keys(crate::pr_view::own_keys());
         }
         self.bound_keys = desired;
     }
