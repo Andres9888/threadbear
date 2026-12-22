@@ -85,6 +85,61 @@ echo checked >> '${root}/checks'
   assert.equal(fs.readFileSync(path.join(root, 'checks'), 'utf8').trim(), 'checked');
 });
 
+test('the quick tests turn a broken branch away before the queue, and leave anything else to the full check', async () => {
+  const { root, main } = makeRepo();
+  const helpers = path.resolve(import.meta.dirname, '../helpers');
+  const guard = (body: string) => `import { test } from 'node:test'; import fs from 'node:fs';\ntest('guard', () => { ${body} });\n`;
+  commit(main, {
+    'runner/package.json': '{"type":"module"}',
+    'runner/test/helpers/clean-env.ts': '',
+    'runner/test/helpers/failed-files-reporter.mjs': fs.readFileSync(path.join(helpers, 'failed-files-reporter.mjs'), 'utf8'),
+    'runner/test/quick-guards.txt': '# why\ntest/unit/whole-repo.test.ts\ntest/unit/flaky.test.ts\ntest/unit/gone.test.ts\n../../../escape.test.ts\n',
+    'runner/test/unit/whole-repo.test.ts': guard("if (fs.existsSync('../broken.txt')) throw Error('broken.txt is here');"),
+    // Fails the first time it runs, as a test under load does.
+    'runner/test/unit/flaky.test.ts': guard(`if (!fs.existsSync('${root}/ran-once')) { fs.writeFileSync('${root}/ran-once', ''); throw Error('slow'); }`),
+    'check.sh': `#!/bin/sh\necho checked >> '${root}/checks'\n`,
+  }, 'Install the quick tests');
+  sh(main, 'git update-index --chmod=+x check.sh && git commit -qm executable');
+  fs.appendFileSync(path.join(main, '.git', 'info', 'exclude'), '\nnode_modules\n');
+  const checks = () => (fs.existsSync(path.join(root, 'checks')) ? fs.readFileSync(path.join(root, 'checks'), 'utf8').trim().split('\n').length : 0);
+  const go = async (t: LandTarget, more = {}) => {
+    const c = capture();
+    return { code: await land(t, { ...c.opts, readCheck: async () => './check.sh --quick', ...more }), said: c.err.join('\n') };
+  };
+  const t = makeBranch(main);
+  fs.mkdirSync(path.join(t.path, 'runner', 'node_modules'), { recursive: true });
+  commit(t.path, { 'broken.txt': 'x\n' }, 'Break it');
+  const refused = await go(t);
+  assert.equal(refused.code, 1);
+  assert.match(refused.said, /Quick tests failed before the full check, twice: test\/unit\/whole-repo\.test\.ts\. .*nothing landed/);
+  assert.match(refused.said, /broken\.txt is here/);
+  assert.equal(checks(), 0);
+  assert.equal(fs.existsSync(path.join(main, '.git', 'threadbear-land-queue')), false, 'never in the line');
+  const row = JSON.parse(fs.readFileSync(path.join(main, '.git', 'threadbear-land-times.log'), 'utf8').trim());
+  assert.deepEqual([row.quickGuards, 'ok' in row, 'seconds' in row], [['test/unit/whole-repo.test.ts'], false, false]);
+  // Told to go on, the full check decides.
+  assert.equal((await go(t, { again: true, dryRun: true })).code, 0);
+  assert.equal(checks(), 1);
+  // Fixed, and one that fails only once isn't held against it.
+  fs.rmSync(path.join(root, 'ran-once'));
+  sh(t.path, 'git rm -q broken.txt && git commit -qm Fix');
+  commit(t.path, { 'fine.txt': 'x\n' }, 'Fine');
+  const landed = await go(t);
+  assert.equal(landed.code, 0, landed.said);
+  assert.ok(fs.existsSync(path.join(root, 'ran-once')), 'the flaky one ran');
+  // With no packages there's nothing to run them with.
+  const bare = makeBranch(main, 'bare0000000');
+  commit(bare.path, { 'broken.txt': 'x\n' }, 'Break it');
+  assert.equal((await go(bare)).code, 0);
+});
+
+test('the quick tests listed are all there', () => {
+  const runner = path.resolve(import.meta.dirname, '../..');
+  const listed = fs.readFileSync(path.join(runner, 'test/quick-guards.txt'), 'utf8').split('\n').filter((l) => l && !l.startsWith('#'));
+  assert.ok(listed.length > 0);
+  assert.deepEqual(listed.filter((f) => !/^test\/unit\/[A-Za-z0-9._-]+\.test\.ts$/.test(f) || !fs.existsSync(path.join(runner, f))), []);
+});
+
 test('everyone waiting lands in one check, each branch moved to what landed', async () => {
   const { root, main } = makeRepo();
   const [a, b, c, d] = branches(main, ['a', 'b', 'c', 'd']);

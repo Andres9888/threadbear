@@ -748,7 +748,8 @@ export type LandOptions = {
   // has the one way it's left out).
   despiteRed?: boolean;
   // `tb land --again`: check a commit whose own check already failed
-  // (failedBefore, land-queue.ts), as the failure wasn't the branch's.
+  // (failedBefore, land-queue.ts), as the failure wasn't the branch's. It
+  // skips the quick tests before the queue too (quickGuardsProblem).
   again?: boolean;
   // `tb land --allow-format <id>`: the format commands this landing adds to
   // .git-blame-ignore-revs, or config files they run with that it changes,
@@ -1524,7 +1525,9 @@ export async function land(t: LandTarget, opts: LandOptions = {}): Promise<numbe
       err(`Couldn't read the repo's patches for its check: ${(e as Error).message}`);
       return 1;
     }
-    const problem = (opts.again || opts.full ? undefined : failedBefore(timesFile, ready.commit, check)) ?? (await findUnusedExportsProblem(t, ready, check));
+    const problem = (opts.again || opts.full ? undefined : failedBefore(timesFile, ready.commit, check)) ??
+      (await findUnusedExportsProblem(t, ready, check)) ??
+      (opts.again ? undefined : await quickGuardsProblem(t, ready.commit, timesFile, check));
     if (problem) {
       // A stopped tb may have left this very commit for another holder.
       // Don't let it rejoin a later batch after we refused it here.
@@ -2397,7 +2400,8 @@ function logCheckTimes(file: string, entry: Record<string, unknown>): void {
     } finally {
       fs.closeSync(fd);
     }
-    // Only one landing at a time gets here: the landing lock is held.
+    // Only one landing at a time gets here, the landing lock held, but for
+    // quickGuardsProblem's line: two at once could lose a line, no more.
     const kept = fs.readFileSync(file, 'utf8').trimEnd().split('\n').slice(-LAND_TIMES_KEEP);
     fs.writeFileSync(file, `${kept.join('\n')}\n`);
   } catch {
@@ -2679,6 +2683,60 @@ async function findUnusedExportsProblem(t: LandTarget, ready: { base: string; co
     if (parserVersion(packages) !== parserVersion(fs.readFileSync(path.join(import.meta.dirname, '../package.json'), 'utf8'))) return;
   }
   return `Unused exports check failed before the full check${result.stopped ? ' (timed out)' : ''}. Nothing landed.\n${result.text.trim()}`;
+}
+
+// The few quick tests that break landings most (runner/test/quick-guards.txt
+// says which and why), run here before the branch joins the line. They're in
+// the full check too, so this only ever says sooner what it would have said:
+// a file has to fail twice, and anything else that goes wrong (no packages, a
+// time limit, a run that names no file) is left to the full check.
+const QUICK_GUARDS = 'test/quick-guards.txt';
+async function quickGuardsProblem(t: LandTarget, commit: string, timesFile: string, check?: string): Promise<string | undefined> {
+  if (check !== './check.sh --quick' && check !== './check.sh') return;
+  const runner = path.join(t.path, 'runner');
+  let files: string[];
+  try {
+    files = fs.readFileSync(path.join(runner, QUICK_GUARDS), 'utf8').split('\n').map((l) => l.trim())
+      .filter((l) => /^test\/unit\/[A-Za-z0-9._-]+\.test\.ts$/.test(l) && fs.existsSync(path.join(runner, l)));
+  } catch {
+    return;
+  }
+  if (!files.length || !fs.existsSync(path.join(runner, 'node_modules'))) return;
+  const started = Date.now();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-quick-guards-'));
+  try {
+    const list = path.join(dir, 'failed');
+    const real = fs.realpathSync(runner);
+    const run = async (which: string[]): Promise<{ failed: string[]; text: string }> => {
+      fs.rmSync(list, { force: true });
+      const r = await runCheck(which.at(-1)!, runner, [
+        process.execPath, '--import=./test/helpers/clean-env.ts', '--test', '--test-concurrency=6', '--test-timeout=60000', '--test-force-exit',
+        '--test-reporter=spec', '--test-reporter-destination=stdout',
+        '--test-reporter=./test/helpers/failed-files-reporter.mjs', `--test-reporter-destination=${list}`,
+        ...which.slice(0, -1),
+      ], { NODE_TEST_CONTEXT: undefined }, 90_000, 180_000);
+      if (r.ok || r.stopped || !fs.existsSync(list)) return { failed: [], text: r.text };
+      const named = new Set(fs.readFileSync(list, 'utf8').split('\n').map((f) => path.relative(real, f.trim()).split(path.sep).join('/')));
+      return { failed: which.filter((f) => named.has(f)), text: r.text };
+    };
+    const first = await run(files);
+    if (!first.failed.length) return;
+    const again = await run(first.failed);
+    if (!again.failed.length) return;
+    // `tookSeconds`, and no `ok`: nothing that reads this log for checks may
+    // take it for one (checkup.ts counts every line with `seconds`).
+    logCheckTimes(timesFile, { at: new Date().toISOString(), branch: t.branch, commit, quickGuards: again.failed, tookSeconds: Math.round((Date.now() - started) / 1000) });
+    return [
+      `Quick tests failed before the full check, twice: ${again.failed.join(', ')}. ${t.branch} didn't join the landing queue and nothing landed. The last lines:`,
+      '',
+      ...again.text.trimEnd().split('\n').slice(-CHECK_TAIL_LINES),
+      '',
+      `To run them again: cd runner && node --import=./test/helpers/clean-env.ts --test ${again.failed.join(' ')}`,
+      'Fix it, commit, and run tb land again. (tb land --again goes straight to the full check.)',
+    ].join('\n');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 // Why what `from...to` changes can't land now (opts.hold), or undefined.
