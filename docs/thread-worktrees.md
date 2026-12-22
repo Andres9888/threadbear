@@ -301,6 +301,13 @@ their own (`runner/src/land-queue.ts`):
   so with how to rejoin.
 - While it waits a landing says whose check is running, how many are ahead
   and roughly how long it has to go, every three minutes.
+- When main moves while a landing waits, it looks (in git's objects, not the
+  worktree) at whether the branch still goes on. If its rebase would stop at a
+  conflict, it leaves the line then and names the files, as its turn would
+  have. When it can't be sure (a check of it has begun, a merge or a format
+  commit is involved, either side changed `.gitattributes`, git's
+  `diff.algorithm` is set, git fails), it waits for its turn as before
+  (`clashesWith`, `runner/src/worktrees.ts`).
 - In this repo `tb land` first scans the rebased branch for unused exports
   when code changed, then runs the few quick tests that break landings most
   (`runner/test/quick-guards.txt`, about 6 seconds) in the worktree. A branch

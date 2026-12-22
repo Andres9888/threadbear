@@ -1637,6 +1637,9 @@ export async function land(t: LandTarget, opts: LandOptions = {}): Promise<numbe
       const now = entry && readEntry(common, entry.id);
       return now?.result ? now : undefined;
     };
+    // A branch with a merge on it isn't rebased, so it's left to its turn.
+    const clash = ready.hasMerge ? undefined : watchForClash(t, common, ready, entry);
+    let clashed: string[] | undefined;
     let release: (() => Promise<void>) | undefined;
     const waitStop = new AbortController();
     let stoppedBySignal: { signal: NodeJS.Signals; inCheck: boolean; exitCode: number } | undefined;
@@ -1681,7 +1684,7 @@ export async function land(t: LandTarget, opts: LandOptions = {}): Promise<numbe
         path.join(common, 'threadbear-land.lock'),
         out,
         () => waitingLine(common, timesFile, entry) + longWait(asked),
-        () => !!refused() || !!landedMeanwhile(),
+        () => !!refused() || !!landedMeanwhile() || !!(clashed ??= clash?.()),
         waitStop.signal,
         () => { waitTimedOut = true; },
       );
@@ -1742,7 +1745,9 @@ export async function land(t: LandTarget, opts: LandOptions = {}): Promise<numbe
         opts.onLocked?.();
         return await landedByAnother(t, landed, out);
       }
-      err(refused()?.text ?? `${t.branch} was left out of its group's check, so nothing landed. Run tb land again.`);
+      err(refused()?.text ??
+        (clashed && rebaseClash(t, clashed, `This was noticed while it waited in the line, as ${MAIN} had moved. Nothing was changed:`)) ??
+        `${t.branch} was left out of its group's check, so nothing landed. Run tb land again.`);
       return 1;
     }
     try {
@@ -2413,6 +2418,88 @@ function logCheckTimes(file: string, entry: Record<string, unknown>, cut = true)
   }
 }
 
+function rebaseClash(t: LandTarget, files: string[], how: string, hint = ''): string {
+  return [
+    `Rebasing ${t.branch} on ${MAIN} ran into conflicts in:`,
+    ...files.map((f) => `  ${f}`),
+    `${how} ${t.branch} is as it was and ${MAIN} wasn't touched.${hint || ` Run git rebase ${MAIN} in ${t.path}, sort out those files and finish the rebase.`} Then run tb land again.`,
+  ].join('\n');
+}
+
+// A branch's commit as its own file has it, so asking every few seconds
+// starts no git. Undefined when git has packed it away, until it next moves.
+function branchInFile(common: string, branch: string): string | undefined {
+  try {
+    const id = fs.readFileSync(path.join(common, 'refs', 'heads', branch), 'utf8').trim();
+    return /^[0-9a-f]{40,64}$/.test(id) ? id : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// The files that stop what `ready` asked to land from going onto `main`,
+// only when prepare, run now, is sure to stop at them too. Undefined when it
+// goes on, and whenever anything here can't tell: leaving the line for
+// nothing costs far more than a clash its turn finds. Touches no worktree.
+export async function clashesWith(t: LandTarget, common: string, ready: { base: string; commit: string }, main: string): Promise<string[] | undefined> {
+  // Nearly always the only merge: all of it at once, which goes on (1 is a
+  // conflict, anything else says nothing).
+  if ((await git(t.path, ['merge-tree', '--write-tree', main, ready.commit])).code !== 1) return undefined;
+  // merge-tree goes by the .gitattributes in this worktree, a rebase by those
+  // of main and then of each commit it has made; and only a rebase heeds
+  // diff.algorithm, which can part two edits the default runs together.
+  const attributes = await git(t.path, ['rev-list', '--max-count=1', `${main}...${ready.commit}`, '--', '*.gitattributes']);
+  if (!attributes.ok || attributes.stdout) return undefined;
+  if ((await git(t.path, ['config', '--get', 'diff.algorithm'])).code !== 1) return undefined;
+  // A format commit only one of them has is crossed or made again at its turn.
+  if ((await crossings(t.path, ready.commit, main)).length || (await crossings(t.path, main, ready.commit)).length) return undefined;
+  // Commit by commit, as a rebase: one that's on main already drops out.
+  let files: string[] = [];
+  await replay(t.path, ready.base, ready.commit, main, (f) => { files = f; });
+  // Not once the branch has moved on, or landed for an earlier tb.
+  if (!files.length || (await gitOut(t.path, ['rev-parse', 'HEAD'])) !== ready.commit || (await landedFor(t.path, common, ready.commit, main))) return undefined;
+  return files;
+}
+
+// Told of a clash only at its turn, one landing waited 90, 50 and 50 minutes
+// on 22 Dec 2026 for commits long on main. So while one waits, this is asked
+// every few seconds: it looks at main when that has moved, one look at a
+// time, and once the branch clashes takes it out of the line and returns the
+// files. Never once a check of it has begun, nor when an earlier tb of it was
+// still in the line as it joined: that check decides, and main may be moving
+// to it.
+export function watchForClash(t: LandTarget, common: string, ready: { base: string; commit: string }, entry: QueueEntry | undefined, look = clashesWith): () => string[] | undefined {
+  // Asked once, now: its own could be tidied away (waiting) as it lands.
+  if (waiting(common, Date.now(), { dropSuperseded: false }).some((e) => e.branch === t.branch && e.id !== entry?.id)) return () => undefined;
+  let looked = ready.base;
+  let looking = false;
+  let found: { main: string; files: string[] } | undefined;
+  const unchecked = (): boolean => {
+    if (!entry) return true; // never in anyone's group
+    const now = readEntry(common, entry.id);
+    return !!now && now.inCheckAt === undefined && !now.result && !now.refused && !readRunning(common)?.entries?.includes(now.id);
+  };
+  return () => {
+    const main = branchInFile(common, MAIN);
+    if (!main || looking || (main === looked && found?.main !== main)) return undefined;
+    if (!unchecked() || branchInFile(common, t.branch) !== ready.commit) return undefined;
+    if (found?.main === main) {
+      if (entry) leaveQueue(common, entry.id);
+      return found.files;
+    }
+    looked = main;
+    looking = true;
+    // Believed when a second look says so too: a git that failed once under
+    // load can hide what makes the branch go on (a format commit, say).
+    const again = (): Promise<string[] | undefined> => look(t, common, ready, main);
+    void again()
+      .then((files) => files && again())
+      .then((files) => { found = files && { main, files }; }, () => {})
+      .finally(() => { looking = false; });
+    return undefined;
+  };
+}
+
 // Steps 1 and 2: the worktree's on its branch and clean, the branch is on
 // main (rebased, or main merged in), there's something to land and its
 // Important: lines will be read. A number is the exit code to stop with.
@@ -2518,11 +2605,7 @@ async function prepare(
       if (Array.isArray(remade)) return fail(...remade);
       if (remade !== 'done') {
         if (conflicted) {
-          return fail(
-            `Rebasing ${t.branch} on ${MAIN} ran into conflicts in:`,
-            ...conflicted.split('\n').map((f) => `  ${f}`),
-            `The rebase was undone, so ${t.branch} is as it was and ${MAIN} wasn't touched.${crossHint || ` Run git rebase ${MAIN} in ${t.path}, sort out those files and finish the rebase.`} Then run tb land again.`,
-          );
+          return fail(rebaseClash(t, conflicted.split('\n'), 'The rebase was undone, so', crossHint));
         }
         return fail(`git rebase ${MAIN} failed in ${t.path}, so nothing landed: ${firstLine(rebase.stderr || rebase.stdout)}`);
       }
@@ -2834,8 +2917,8 @@ async function groupHeld(
 // rebase would, without touching any working tree: a three-way merge of
 // each one's change (git merge-tree), then a commit with its author and
 // message. A change that's already there is dropped, as rebase drops it.
-// Undefined on a conflict or if git can't say.
-async function replay(cwd: string, from: string, to: string, onto: string): Promise<string | undefined> {
+// Undefined on a conflict, whose files `clash` hears, or if git can't say.
+async function replay(cwd: string, from: string, to: string, onto: string, clash?: (files: string[]) => void): Promise<string | undefined> {
   // As rebase picks them: `from` is on `onto`, so `onto...to`'s right side
   // is from..to, less any whose change is already on `onto` (a cherry-pick
   // of it, say), as rebase leaves those out.
@@ -2849,7 +2932,7 @@ async function replay(cwd: string, from: string, to: string, onto: string): Prom
     if (line[0] === '=' && (await gitOut(cwd, ['rev-parse', `${c}^{tree}`])) !== (await gitOut(cwd, ['rev-parse', `${c}^^{tree}`]))) continue;
     list.push(c);
   }
-  return pick(cwd, list, onto);
+  return pick(cwd, list, onto, clash);
 }
 
 // replay(), except that a branch crossing a format commit on the way (one
@@ -2874,11 +2957,15 @@ async function replayFormatted(cwd: string, from: string, to: string, onto: stri
 
 // Commits `list`, oldest first, made again on `onto` without touching any
 // worktree, as rebase would; undefined if one doesn't go on cleanly.
-async function pick(cwd: string, list: string[], onto: string): Promise<string | undefined> {
+async function pick(cwd: string, list: string[], onto: string, clash?: (files: string[]) => void): Promise<string | undefined> {
   let tip = onto;
   for (const c of list) {
-    const merged = await git(cwd, ['merge-tree', '--write-tree', `--merge-base=${c}^`, tip, c]);
-    if (!merged.ok) return undefined;
+    const merged = await git(cwd, ['merge-tree', '--write-tree', '--name-only', `--merge-base=${c}^`, tip, c]);
+    if (!merged.ok) {
+      // 1 is a conflict: the tree, a file a line, then a blank line.
+      if (merged.code === 1) clash?.(merged.stdout.split('\n\n')[0].split('\n').slice(1).filter(Boolean));
+      return undefined;
+    }
     const tree = merged.stdout.split('\n')[0].trim();
     // A commit made empty is kept, as rebase keeps it; one that only
     // becomes empty here is dropped, as rebase drops it.
