@@ -2521,6 +2521,18 @@ stops offering Agent Archive's thread search.
        oldest out when full settles it); and going back to an older runner
        undoes the joins at full speed (about 0.5 GB for Mike), as it lays
        those weeks out in days again.
+     - What changed is kept by UTC hour (`dirt_hour`), for the same periods,
+       built and put as before: a test runs weeks of touches, builds,
+       midnights and restarts through this and through S7's own statements
+       by day, and both choose the same period each time. One thing is
+       steadier: text a put left counts as waiting since that put across a
+       midnight too, where S7 forgot the put.
+     - Going back to an older runner loses nothing. The day rows (`dirt`)
+       are written beside the hours in the same transaction, so it finds
+       what's still to go. At every open a day whose last touch isn't its
+       hours' last is one an older runner cleared or touched since: its
+       hours are dropped, and set again, all 24 of them, if it's still
+       dirty.
    - Open for piece B (from A5): ~~each thread left out costs a full
      rebuild of its period, to settle before builds are scheduled (A6
      moves the file check to the snapshot; a thread written during the

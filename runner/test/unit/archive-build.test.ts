@@ -79,10 +79,13 @@ function open(o: { values?: string[]; holdMs?: number; dbFile?: string; threadsD
 }
 
 // As piece B records a put: every period clean (nothing else clears dirt).
-const clean = (index: ArchiveIndex) => index.db.exec('DELETE FROM dirt');
+const clean = (index: ArchiveIndex) => index.db.exec('DELETE FROM dirt; DELETE FROM dirt_hour');
 const dirty = (index: ArchiveIndex) => index.dirtyPeriods().map((p) => new Date(p.t0).toISOString().slice(0, 10));
 // The day holding `ts` made dirty at dseq 0 (below any touch), as something touched before a build, and its dseq now.
-const plantDirt = (index: ArchiveIndex, ts: number) => index.db.prepare('INSERT OR REPLACE INTO dirt(day, dseq) VALUES (?, 0)').run(Math.floor(ts / 86_400_000));
+const plantDirt = (index: ArchiveIndex, ts: number) => {
+  index.db.prepare('INSERT OR REPLACE INTO dirt(day, dseq) VALUES (?, 0)').run(Math.floor(ts / 86_400_000));
+  index.db.prepare('INSERT OR REPLACE INTO dirt_hour(hour, dseq) VALUES (?, 0)').run(Math.floor(ts / 3_600_000));
+};
 // Days of a period touched since (dseq above the planted 0).
 const touchedIn = (index: ArchiveIndex, p: { t0: number; t1: number | null }) => (index.db.prepare('SELECT count(*) AS c FROM dirt WHERE dseq > 0 AND day >= ? AND day < ?').get(Math.floor(p.t0 / 86_400_000), p.t1 === null ? Number.MAX_SAFE_INTEGER : Math.floor(p.t1 / 86_400_000)) as { c: number }).c;
 
@@ -220,7 +223,7 @@ test('an index from before stage 3 opens without a rebuild: rows keep their text
   new Thread(threadsDir, A).add(Date.UTC(2026, 9, 1), user('one'));
   catchUp(A);
   // As stage 2 left it.
-  index.db.exec('DROP INDEX rows_ts; DROP TABLE confirmed; DROP TABLE nums; DROP TABLE dirt; ALTER TABLE rows DROP COLUMN ze');
+  index.db.exec('DROP INDEX rows_ts; DROP TABLE confirmed; DROP TABLE nums; DROP TABLE dirt; DROP TABLE dirt_hour; ALTER TABLE rows DROP COLUMN ze');
   index.close();
   const { index: again } = open({ dbFile, threadsDir });
   assert.deepEqual((again.db.prepare('SELECT ze FROM rows').all() as { ze: number }[]).map((r) => r.ze), [0]);

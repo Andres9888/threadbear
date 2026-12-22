@@ -4469,7 +4469,7 @@ test("every answer of Convex's reaches the index (confirm): an ok with its stret
   await u.run();
   assert.deepEqual(index.confirmedOf(A), { through: 3, high: 3, rev: 1, holes: [] });
   assert.equal(index.dirtyPeriods().length, 1, "the ok's stretch");
-  index.db.exec('DELETE FROM dirt');
+  index.db.exec('DELETE FROM dirt; DELETE FROM dirt_hour');
   a.add(user('four'));
   index.catchUp(A);
   lose = true;

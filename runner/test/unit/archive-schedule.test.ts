@@ -17,10 +17,10 @@ import { convexSegments } from '../helpers/segment-backend.ts';
 import { ArchiveIndex } from '../../src/archive-index.ts';
 import { Peers, writeDrainInfo, type PeerClient } from '../../src/handover.ts';
 import { ArchiveSearch, formatArchiveSearch, keptThreadIds, type IndexedThread, type IndexState } from '../../src/archive-search.ts';
-import { layout, periodSpan, plan, type Period } from '../../src/archive-periods.ts';
+import { layout, periodSpan, plan, UNDATED_END, type Period } from '../../src/archive-periods.ts';
 import { formatIndex, formatRecheck, progressOf, type Behind, type IndexStatus } from '../../src/archive-progress.ts';
 import { nextDue, roomLeft, SHARED, waits, type Last, type PeriodState } from '../../src/archive-schedule.ts';
-import type { Live } from '../../src/archive-put.ts';
+import type { Live, LiveSegment } from '../../src/archive-put.ts';
 import { BACKFILL_SHARE, indexFree as freeOf, OLDER_SHARE, type Free } from '../../src/archive-limits.ts';
 import { partsReader, SegmentReader } from '../../src/archive-segment.ts';
 import type { ArchiveTextBackend, UploadStatus } from '../../src/archive-upload.ts';
@@ -451,12 +451,17 @@ function openIndex() {
     x.noteValues(known.values());
     return x;
   };
-  const index = make();
-  const catchUp = (id: string, cuts: { from: number; to: number }[] = []) => {
-    while (!index.catchUp(id, cuts, 1000).done);
-  };
-  const state = (name: string, live: Period[] = []) => index.periodStates(live).periods.find((p) => span(p) === name)!;
-  return { index, threadsDir, clock, catchUp, state, make };
+  return opened();
+  function opened() {
+    const index = make();
+    const catchUp = (id: string, cuts: { from: number; to: number }[] = []) => {
+      while (!index.catchUp(id, cuts, 1000).done);
+    };
+    const state = (name: string, live: Period[] = []) => index.periodStates(live).periods.find((p) => span(p) === name)!;
+    // Closed, and opened again.
+    const again = () => (index.close(), opened());
+    return { index, dbFile, threadsDir, clock, catchUp, state, make, again };
+  }
 }
 
 test("S7: dirt's kind: more text is grew; a cut, a mark lowered, a stretch sent again, a thread gone are drops; a drop is never made grew by a later touch, only by a build that began after it being put", () => {
@@ -525,16 +530,162 @@ test("S7: dirt's kind: more text is grew; a cut, a mark lowered, a stretch sent 
 });
 
 test('S7: a dirt row from before S7 has no kind: it counts as a drop, from long ago, and stays one as more text touches it', () => {
-  const o = openIndex();
+  let o = openIndex();
   const day = Math.floor(NOW / DAY);
   o.index.db.prepare('INSERT INTO dirt(day, dseq) VALUES (?, 5)').run(day);
   o.index.db.exec("UPDATE meta SET value = '5' WHERE key = 'dseq'");
+  o = o.again();
   assert.deepEqual(o.state(TODAY).dirt, { since: 0, at: 0, drop: { since: 0, seq: 5 } });
   const t = new Thread(o.threadsDir, A);
   t.add(NOW, user('one'));
   o.catchUp(A);
   o.index.confirm([{ id: A, through: 1, rev: 1, holes: [] }]);
   assert.deepEqual(o.state(TODAY).dirt, { since: 0, at: NOW, drop: { since: 0, seq: 5 } });
+});
+
+// The dirt as a runner from before S9 kept it, by day: its own statements.
+function dirtByDay() {
+  const db = new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE dirt(day INTEGER PRIMARY KEY, dseq INTEGER NOT NULL, kind TEXT, dropped INTEGER, since INTEGER, at INTEGER, drop_at INTEGER)');
+  return { db, ...onDays(db) };
+}
+function onDays(db: DatabaseSync) {
+  const range = (p: Period) => [p.t0 === 0 ? -1 : Math.floor(p.t0 / DAY), p.t1 === null ? Number.MAX_SAFE_INTEGER : p.t1 === UNDATED_END ? 0 : Math.floor(p.t1 / DAY)];
+  return {
+    touch(touched: { ts: number; how: 'num' | 'grew' | 'drop' }[], dseq: number, now: number) {
+      const days = new Map<number, 'num' | 'grew' | 'drop'>();
+      const more = ['num', 'grew', 'drop'];
+      for (const { ts, how } of touched) {
+        const day = ts < UNDATED_END ? -1 : Math.floor(ts / DAY);
+        if (more.indexOf(how) > more.indexOf(days.get(day) ?? '')) days.set(day, how);
+      }
+      for (const [day, how] of days) {
+        const drop = how === 'drop';
+        db.prepare(
+          `INSERT INTO dirt(day, dseq, kind, dropped, since, at, drop_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(day) DO UPDATE SET
+            drop_at = CASE WHEN excluded.kind = 'drop' AND kind = 'grew' THEN excluded.drop_at ELSE drop_at END,
+            dropped = CASE WHEN excluded.kind = 'drop' THEN excluded.dropped WHEN kind IS NULL THEN coalesce(dropped, dseq) ELSE dropped END,
+            kind = CASE WHEN excluded.kind = 'grew' AND kind = 'grew' THEN 'grew' ELSE 'drop' END,
+            dseq = excluded.dseq, at = CASE WHEN ? THEN coalesce(at, 0) ELSE excluded.at END`,
+        ).run(day, dseq, drop ? 'drop' : 'grew', drop ? dseq : null, now, now, drop ? now : null, how === 'num' ? 1 : 0);
+      }
+    },
+    // `now`: S7 counted what a put left from that put too, but forgot it when the period changed at midnight.
+    done(p: Period, dseq: number, now: number) {
+      const [from, to] = range(p) as [number, number];
+      db.prepare('DELETE FROM dirt WHERE day >= ? AND day < ? AND dseq <= ?').run(from, to, dseq);
+      db.prepare("UPDATE dirt SET kind = 'grew', dropped = NULL, drop_at = NULL WHERE day >= ? AND day < ? AND kind = 'drop' AND dropped <= ?").run(from, to, dseq);
+      db.prepare('UPDATE dirt SET since = max(since, ?), drop_at = max(drop_at, ?) WHERE day >= ? AND day < ?').run(now, now, from, to);
+    },
+    // As periodStates has it. `put`: when the period was last put.
+    dirt(p: Period, put = 0): PeriodState['dirt'] {
+      const d = db
+        .prepare(
+          "SELECT max(dseq) AS dseq, min(coalesce(since, 0)) AS since, max(coalesce(at, 0)) AS at, min(CASE WHEN kind IS NOT 'grew' THEN coalesce(drop_at, 0) END) AS dropAt, max(CASE WHEN kind IS NOT 'grew' THEN coalesce(dropped, dseq) END) AS dropped FROM dirt WHERE day >= ? AND day < ?",
+        )
+        .get(...range(p)) as { dseq: number | null; since: number; at: number; dropAt: number | null; dropped: number | null };
+      return d.dseq === null ? undefined : { since: Math.max(d.since, put), at: d.at, ...(d.dropped !== null ? { drop: { since: Math.max(d.dropAt ?? 0, put), seq: d.dropped } } : {}) };
+    },
+  };
+}
+type Private = { touchTs: (ts: number, how: string) => void; flushTouch: () => void };
+
+test('S9: dirt by the hour decides just what it did by the day: the same weeks of touches, builds, midnights and restarts, by both, and the same period next each time', () => {
+  for (let seed = 1; seed <= 6; seed++) {
+    let x = seed * 7919;
+    const r = (n: number) => (x = (Math.imul(x, 1_664_525) + 1_013_904_223) >>> 0) % n;
+    let o = openIndex();
+    // As an older runner left it.
+    const old = dirtByDay();
+    let live: LiveSegment[] = [];
+    let builds = 0;
+    const some = () => {
+      const how = (['num', 'grew', 'grew', 'grew', 'drop'] as const)[r(5)]!;
+      const ts = [o.clock.now, o.clock.now, o.clock.now - r(3 * DAY), o.clock.now - r(80 * DAY), Date.UTC(2020, 1, 1), o.clock.now + r(2 * DAY)][r(6)]!;
+      return { ts, how };
+    };
+    const touch = () => {
+      const all = Array.from({ length: 1 + r(4) }, some);
+      const inner = o.index as unknown as Private;
+      for (const t of all) inner.touchTs(t.ts, t.how);
+      inner.flushTouch();
+      old.touch(all, o.index.lastTouch(), o.clock.now);
+    };
+    const states = () => {
+      const { periods } = o.index.periodStates(live);
+      const by = (day: boolean) =>
+        periods.map((p): PeriodState => {
+          const { dirt, ...rest } = p;
+          const d = day ? old.dirt(p, rest.last?.put) : dirt;
+          // Every period has text, so one Convex has nothing of is due.
+          const covered = rest.covered && live.some((s) => s.t0 === p.t0);
+          return { ...rest, covered, ...(d ? { dirt: d } : {}) };
+        });
+      return { hours: by(false), days: by(true) };
+    };
+    for (let m = 0; m < 700; m++) {
+      o.clock.now += (1 + r(40)) * MIN;
+      if (r(3)) touch();
+      if (!r(60)) o = o.again();
+      const s = states();
+      assert.deepEqual(s.hours, s.days, `seed ${seed}, step ${m}`);
+      // Its day rows too, as an older runner would find them.
+      const mirror = onDays(o.index.db);
+      for (const p of s.days) assert.deepEqual(mirror.dirt(p), old.dirt(p));
+      const look = { live: { segments: live, more: false }, free: ANY };
+      const next = nextDue(s.hours, look, o.clock.now);
+      assert.deepEqual(next, nextDue(s.days, look, o.clock.now));
+      // Built and put, more coming meanwhile.
+      for (const p of next?.order ?? []) {
+        const seen = o.index.lastTouch();
+        if (!r(3)) touch();
+        o.clock.now += r(3) * MIN;
+        o.index.buildDone([{ ...p, bytes: 1 + r(30) * MIB }], seen);
+        old.done(p, seen, o.clock.now);
+        live = [...live.filter((q) => q.t0 < p.t0 || (p.t1 !== null && q.t0 >= p.t1)), { id: `s${builds++}`, ...p, bytes: MIB }].sort((a, b) => a.t0 - b.t0);
+      }
+    }
+    assert.ok(builds > 150, `${builds} builds`);
+    o.index.close();
+  }
+});
+
+test('S9: to a runner from before S9 and back, again and again: its table has all that was touched, and what it built, touched or left is taken in at the next open', () => {
+  let o = openIndex();
+  const d = (n: number, h = 0) => Date.UTC(2026, 11, n, h);
+  const touch = (...all: { ts: number; how: 'num' | 'grew' | 'drop' }[]) => {
+    const inner = o.index as unknown as Private;
+    for (const t of all) inner.touchTs(t.ts, t.how);
+    inner.flushTouch();
+  };
+  const hours = () => (o.index.db.prepare('SELECT hour, dseq, kind FROM dirt_hour ORDER BY hour').all() as { hour: number; dseq: number; kind: string }[]).map((x) => `${x.hour < 0 ? 'undated' : new Date(x.hour * HOUR).toISOString().slice(5, 13)} ${x.dseq} ${x.kind}`);
+  touch({ ts: d(5, 3), how: 'grew' }, { ts: d(9, 4), how: 'drop' }, { ts: 5, how: 'grew' });
+  touch({ ts: d(9, 6), how: 'grew' }, { ts: d(17, 1), how: 'drop' });
+  const mine = ['undated 1 grew', '12-05T03 1 grew', '12-09T04 1 drop', '12-09T06 2 grew', '12-17T01 2 drop'];
+  assert.deepEqual(hours(), mine);
+  // Opened again with nothing between: nothing more is dirty.
+  o = o.again();
+  assert.deepEqual(hours(), mine);
+  // The older one: it sees them all, builds the 8th to the 14th, and touches the 17th, the 20th and undated text.
+  let old = onDays(o.index.db);
+  const week = { t0: d(8), t1: d(15) };
+  assert.deepEqual(old.dirt(week), { since: NOW, at: NOW, drop: { since: NOW, seq: 1 } });
+  assert.deepEqual(old.dirt({ t0: d(17), t1: d(18) }), { since: NOW, at: NOW, drop: { since: NOW, seq: 2 } });
+  old.done(week, 2, NOW);
+  old.touch([{ ts: d(17, 9), how: 'grew' }, { ts: d(20, 9), how: 'drop' }, { ts: 5, how: 'grew' }], 3, NOW);
+  o.index.db.exec("UPDATE meta SET value = '3' WHERE key = 'dseq'");
+  o = o.again();
+  const all = (day: number, what: string) => Array.from({ length: 24 }, (_, h) => `12-${day}T${String(h).padStart(2, '0')} ${what}`);
+  assert.deepEqual(hours(), ['undated 3 grew', '12-05T03 1 grew', ...all(17, '3 drop'), ...all(20, '3 drop')]);
+  // One hour of the 17th built since: the older runner still has the day as a drop, and loses it once all are.
+  o.index.buildDone([{ t0: d(17, 1), t1: d(17, 2) }], 3);
+  old = onDays(o.index.db);
+  assert.equal(old.dirt({ t0: d(17), t1: d(18) })?.drop?.seq, 2);
+  o.index.buildDone([{ t0: d(17), t1: d(18) }], 3);
+  assert.equal(old.dirt({ t0: d(17), t1: d(18) }), undefined);
+  o = o.again();
+  assert.deepEqual(hours(), ['undated 3 grew', '12-05T03 1 grew', ...all(20, '3 drop')]);
+  o.index.close();
 });
 
 test("S7: covered: a period's own segment and no other; one that stops short with no text after it; none, with no words or no text", () => {
@@ -1878,7 +2029,7 @@ test("S7b: `sent` rising touches nothing from before the thread was moved here: 
   o.catchUp(A);
   o.index.confirm([{ id: A, through: 3, rev: 1, holes: [] }]);
   o.index.db.prepare('UPDATE threads SET sent = -1').run();
-  o.index.db.prepare('DELETE FROM dirt').run();
+  o.index.db.exec('DELETE FROM dirt; DELETE FROM dirt_hour');
   o.index.noteSent(A, 3);
   assert.deepEqual([Boolean(o.state(NOV).dirt), Boolean(o.state(TODAY).dirt)], [false, true]);
 });
@@ -2134,7 +2285,7 @@ test('S7: the first run after an update, its dirt from before S7: newest first a
     await c.say(A, 'today');
     await c.s.close();
     const db = new DatabaseSync(path.join(c.home, 'archive-search', 'index.db'));
-    db.exec('UPDATE dirt SET kind = NULL, dropped = NULL, since = NULL, at = NULL, drop_at = NULL');
+    db.exec('UPDATE dirt SET kind = NULL, dropped = NULL, since = NULL, at = NULL, drop_at = NULL; DROP TABLE dirt_hour');
     db.close();
     await c.restart();
     assert.deepEqual(spanOf(await c.pass()), [TODAY, NOV, OCT, '2026-09-01..2026-10-01']);

@@ -129,14 +129,17 @@ export type Confirm = { id: string; through: number; high?: number; rev?: number
 type BuildThread = { n: number; id: string; from: number; through: number; holes: Hole[]; num?: number };
 export type BuildSnapshot = { buildGen: number; newestKnown: number; mark: string; buildSeq: number; builtRev: number; dseq: number; at: number; periods: (Period & { threads: BuildThread[] })[] };
 
-/** The UTC day a row's time is dirt for (dirt table): -1 for undated, before 2024. */
-function dirtDay(ts: number): number {
-  return ts < UNDATED_END ? -1 : Math.floor(ts / 86_400_000);
+/** The UTC hour a row's time is dirt for (dirt_hour table): -1 for undated, before 2024. */
+function dirtHour(ts: number): number {
+  return ts < UNDATED_END ? -1 : Math.floor(ts / 3_600_000);
 }
-// A period's dirt days, [from, to).
+// A period's dirt hours, [from, to).
 function dirtRange(p: Period): [number, number] {
-  return [p.t0 === 0 ? -1 : dirtDay(p.t0), p.t1 === null ? Number.MAX_SAFE_INTEGER : p.t1 === UNDATED_END ? 0 : dirtDay(p.t1)];
+  return [p.t0 === 0 ? -1 : dirtHour(p.t0), p.t1 === null ? Number.MAX_SAFE_INTEGER : p.t1 === UNDATED_END ? 0 : dirtHour(p.t1)];
 }
+// The day an hour of dirt is in, and a day's hours, [from, to): undated text is a day of its own, -1.
+const dayOf = (hour: number) => Math.floor(hour / 24);
+const hoursOf = (day: number): [number, number] => (day < 0 ? [-1, 0] : [day * 24, day * 24 + 24]);
 // What touches a day: a thread's number given (what its segments lack is in
 // Convex already), more text, or something a segment may hold taken out or masked.
 const TOUCHES = ['num', 'grew', 'drop'] as const;
@@ -504,12 +507,14 @@ export class ArchiveIndex {
     this.db.exec('CREATE TABLE IF NOT EXISTS confirmed(id TEXT PRIMARY KEY, through INTEGER NOT NULL, high INTEGER, rev INTEGER NOT NULL DEFAULT 0, holes TEXT)');
     // Each thread's number in Convex (archive:nums), which a segment keys it by.
     this.db.exec('CREATE TABLE IF NOT EXISTS nums(id TEXT PRIMARY KEY, num INTEGER NOT NULL)');
-    // Dirt by UTC day (dirtDay; -1 for undated), with the `dseq` of the
-    // day's last touch, never by period: a period's layout changes at each
+    // Dirt by UTC hour (dirtHour; -1 for undated), with the `dseq` of the
+    // hour's last touch, never by period: a period's layout changes at each
     // midnight and month end (archive-periods.ts), so a period of plan(now)
-    // is dirty when any of its days is (dirtyPeriods). Piece B clears a
-    // period's days when it puts its segment, those not touched since the
-    // build's snapshot (their `dseq`). (A3's first `periods` table, by
+    // is dirty when any of its hours is (dirtyPeriods). Piece B clears a
+    // period's hours when it puts its segment, those not touched since the
+    // build's snapshot (their `dseq`). `dirt`, by day, is what a runner from
+    // before S9 goes by: kept in step (dayDirt), so going back to one loses
+    // nothing, and what one did to it is taken in at the next open. (A3's first `periods` table, by
     // period, never left a dev build: dropped.)
     this.db.exec('DROP TABLE IF EXISTS periods');
     this.db.exec('CREATE TABLE IF NOT EXISTS dirt(day INTEGER PRIMARY KEY, dseq INTEGER NOT NULL)');
@@ -522,6 +527,8 @@ export class ArchiveIndex {
     // NULL is long ago.
     const dirtCols = (this.db.prepare('PRAGMA table_info(dirt)').all() as { name: string }[]).map((c) => c.name);
     for (const [name, type] of [['kind', 'TEXT'], ['dropped', 'INTEGER'], ['since', 'INTEGER'], ['at', 'INTEGER'], ['drop_at', 'INTEGER']] as const) if (!dirtCols.includes(name)) this.db.exec(`ALTER TABLE dirt ADD COLUMN ${name} ${type}`);
+    this.db.exec('CREATE TABLE IF NOT EXISTS dirt_hour(hour INTEGER PRIMARY KEY, dseq INTEGER NOT NULL, kind TEXT, dropped INTEGER, since INTEGER, at INTEGER, drop_at INTEGER)');
+    this.takeDays();
     // Each period's last try (archive-schedule.ts, Last; a `t0` of EVERY: the
     // last failure that was no period's own). With the dirt, all the schedule
     // knows of what's done, so a restart builds nothing again.
@@ -848,7 +855,7 @@ export class ArchiveIndex {
   // ---- the secret values the archive's upload masks with (noteValues)
 
   private clock: () => number;
-  // The days touched in the transaction under way (dirtDay), marked dirty
+  // The hours touched in the transaction under way (dirtHour), marked dirty
   // at its end, and by what (the most of them: Touch).
   private touched = new Map<number, Touch>();
   // Raised by everything that takes text away from what a build may hold:
@@ -1968,12 +1975,37 @@ export class ArchiveIndex {
     this.touchSeqs(n, Math.max(t.sent + 1, firstOwnSeq(t.moved_in)), Math.min(to, this.throughOf(n)), 'grew');
   }
 
-  // The day a row's time is in, to be marked dirty as the transaction ends
+  // Days an older runner left (or cleared, or touched again: no hour of
+  // theirs has their `dseq`) as their hours, each of them as dirty as its day.
+  private takeDays(): void {
+    this.db.exec(`BEGIN;
+      DELETE FROM dirt_hour WHERE CASE WHEN hour < 0 THEN -1 ELSE hour / 24 END NOT IN (SELECT d.day FROM dirt d WHERE d.dseq = (SELECT max(h.dseq) FROM dirt_hour h WHERE h.hour BETWEEN d.day * 24 AND d.day * 24 + 23));
+      WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 23)
+        INSERT INTO dirt_hour SELECT CASE WHEN day < 0 THEN -1 ELSE day * 24 + i END, dseq, kind, dropped, since, at, drop_at FROM dirt, n
+        WHERE (day >= 0 OR i = 0) AND NOT EXISTS (SELECT 1 FROM dirt_hour h WHERE h.hour BETWEEN day * 24 AND day * 24 + 23);
+      COMMIT`);
+  }
+
+  // These days' rows in `dirt`, as their hours have it now.
+  private dayDirt(days: Iterable<number>): void {
+    for (const day of new Set(days)) {
+      this.write('DELETE FROM dirt WHERE day = ?', day);
+      this.write(
+        `INSERT INTO dirt(day, dseq, kind, dropped, since, at, drop_at) SELECT ?, max(dseq), CASE WHEN count(CASE WHEN kind IS NOT 'grew' THEN 1 END) THEN 'drop' ELSE 'grew' END,
+          max(CASE WHEN kind IS NOT 'grew' THEN coalesce(dropped, dseq) END), min(coalesce(since, 0)), max(coalesce(at, 0)), min(CASE WHEN kind IS NOT 'grew' THEN coalesce(drop_at, 0) END)
+          FROM dirt_hour WHERE hour >= ? AND hour < ? HAVING count(*) > 0`,
+        day,
+        ...hoursOf(day),
+      );
+    }
+  }
+
+  // The hour a row's time is in, to be marked dirty as the transaction ends
   // (flushTouch), as the most any row of it was touched by.
   private touchTs(ts: number, how: Touch): void {
-    const day = dirtDay(ts);
-    const was = this.touched.get(day);
-    if (!was || TOUCHES.indexOf(how) > TOUCHES.indexOf(was)) this.touched.set(day, how);
+    const hour = dirtHour(ts);
+    const was = this.touched.get(hour);
+    if (!was || TOUCHES.indexOf(how) > TOUCHES.indexOf(was)) this.touched.set(hour, how);
   }
 
   /**
@@ -1989,31 +2021,31 @@ export class ArchiveIndex {
     for (const r of this.read('SELECT ts FROM rows WHERE id BETWEEN ? AND ?').iterate(n * THREAD + lo * PIECES, n * THREAD + hi * PIECES + PIECES - 1) as Iterable<{ ts: number }>) if (!skipped(r.ts)) this.touchTs(r.ts, how);
   }
 
-  // Inside the cause's transaction, before it commits: one new `dseq` for every day it touched.
+  // Inside the cause's transaction, before it commits: one new `dseq` for every hour it touched.
   private flushTouch(): void {
     if (!this.touched.size) return;
     const dseq = Number((this.read("SELECT value FROM meta WHERE key = 'dseq'").get() as { value: string }).value) + 1;
     const now = this.clock();
     this.write("UPDATE meta SET value = ? WHERE key = 'dseq'", String(dseq));
-    for (const [day, how] of this.touched) {
+    for (const [hour, how] of this.touched) {
       const drop = how === 'drop';
       this.write(
-        `INSERT INTO dirt(day, dseq, kind, dropped, since, at, drop_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(day) DO UPDATE SET
+        `INSERT INTO dirt_hour(hour, dseq, kind, dropped, since, at, drop_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(hour) DO UPDATE SET
           drop_at = CASE WHEN excluded.kind = 'drop' AND kind = 'grew' THEN excluded.drop_at ELSE drop_at END,
           dropped = CASE WHEN excluded.kind = 'drop' THEN excluded.dropped WHEN kind IS NULL THEN coalesce(dropped, dseq) ELSE dropped END,
           kind = CASE WHEN excluded.kind = 'grew' AND kind = 'grew' THEN 'grew' ELSE 'drop' END,
-          dseq = excluded.dseq, at = CASE WHEN ? THEN coalesce(at, 0) ELSE excluded.at END`,
-        day,
+          dseq = excluded.dseq, at = excluded.at`,
+        hour,
         dseq,
         drop ? 'drop' : 'grew',
         drop ? dseq : null,
         now,
-        now,
+        // Only a number: nothing arrived, so what's waiting for quiet in that day waits no longer for it.
+        how === 'num' ? ((this.read('SELECT at FROM dirt WHERE day = ?').get(dayOf(hour)) as { at: number | null } | undefined)?.at ?? now) : now,
         drop ? now : null,
-        // Only a number: nothing arrived, so what's waiting for quiet waits no longer for it.
-        how === 'num' ? 1 : 0,
       );
     }
+    this.dayDirt([...this.touched.keys()].map(dayOf));
     this.touched.clear();
   }
 
@@ -2226,9 +2258,9 @@ export class ArchiveIndex {
     this.touchHeld(id, had === undefined ? 'num' : 'drop', had === undefined && building?.ids.has(id) ? building.periods.filter((p) => this.isDirty(p)) : []);
   }
 
-  // Whether any day of a period is dirty.
+  // Whether any hour of a period is dirty.
   private isDirty(p: Period): boolean {
-    return this.read('SELECT 1 AS x FROM dirt WHERE day >= ? AND day < ? LIMIT 1').get(...dirtRange(p)) !== undefined;
+    return this.read('SELECT 1 AS x FROM dirt_hour WHERE hour >= ? AND hour < ? LIMIT 1').get(...dirtRange(p)) !== undefined;
   }
 
   /** The last try at a period, or at what it was before (holdsAll); undefined: the last failure that was no period's own. */
@@ -2326,13 +2358,13 @@ export class ArchiveIndex {
 
   /**
    * Guard 7: a build whose segments Convex took (S6's put), or that had
-   * nothing to put: its periods' days clean, only those touched at or
+   * nothing to put: its periods' hours clean, only those touched at or
    * before its snapshot (`dseq`), so a touch since (text added under it, a
-   * number given, a thread left out read whole) keeps its day dirty for
+   * number given, a thread left out read whole) keeps its hour dirty for
    * the next; one kept whose last drop the build had seen is only grown
    * now. Only ever for a build put: one thrown away, failed, too big or
    * stale leaves its dirt. `by`: the build and its snapshot's
-   * time, kept for today's (openBuilt), unless it was empty. Returns how many days went clean.
+   * time, kept for today's (openBuilt), unless it was empty. Returns how many hours went clean.
    */
   buildDone(periods: readonly (Period & { bytes?: number })[], dseq: number, by?: { buildSeq: number; at: number }): number {
     this.db.exec('BEGIN');
@@ -2347,8 +2379,12 @@ export class ArchiveIndex {
         if (p.t1 === null) this.write("DELETE FROM meta WHERE key = 'openBuilt'");
         if (p.t1 === null && p.bytes && by) this.write("INSERT INTO meta(key, value) VALUES('openBuilt', ?)", JSON.stringify({ buildSeq: by.buildSeq, at: by.at }));
         const [from, to] = dirtRange(p);
-        n += Number(this.write('DELETE FROM dirt WHERE day >= ? AND day < ? AND dseq <= ?', from, to, dseq).changes);
-        this.write("UPDATE dirt SET kind = 'grew', dropped = NULL, drop_at = NULL WHERE day >= ? AND day < ? AND kind = 'drop' AND dropped <= ?", from, to, dseq);
+        const hours = this.read('SELECT hour FROM dirt_hour WHERE hour >= ? AND hour < ?').all(from, to) as { hour: number }[];
+        n += Number(this.write('DELETE FROM dirt_hour WHERE hour >= ? AND hour < ? AND dseq <= ?', from, to, dseq).changes);
+        this.write("UPDATE dirt_hour SET kind = 'grew', dropped = NULL, drop_at = NULL WHERE hour >= ? AND hour < ? AND kind = 'drop' AND dropped <= ?", from, to, dseq);
+        // What it didn't take came after it (or as it was built): waiting since this put, whatever period it's in by midnight.
+        this.write('UPDATE dirt_hour SET since = max(since, ?), drop_at = max(drop_at, ?) WHERE hour >= ? AND hour < ?', now, now, from, to);
+        this.dayDirt(hours.map((h) => dayOf(h.hour)));
       }
       this.db.exec('COMMIT');
       return n;
@@ -2410,7 +2446,7 @@ export class ArchiveIndex {
     return !this.periods().some((q) => q.t0 === p.t0 && q.t1 === p.t1);
   }
 
-  /** The periods laid out now with a dirty day. */
+  /** The periods laid out now with a dirty hour. */
   dirtyPeriods(now = this.clock()): Period[] {
     return this.periods(now).filter((p) => this.isDirty(p));
   }
@@ -2426,7 +2462,7 @@ export class ArchiveIndex {
       const [from, to] = dirtRange(p);
       const last = this.lastOf(p);
       const d = this.read(
-        "SELECT max(dseq) AS dseq, min(coalesce(since, 0)) AS since, max(coalesce(at, 0)) AS at, min(CASE WHEN kind IS NOT 'grew' THEN coalesce(drop_at, 0) END) AS dropAt, max(CASE WHEN kind IS NOT 'grew' THEN coalesce(dropped, dseq) END) AS dropped FROM dirt WHERE day >= ? AND day < ?",
+        "SELECT max(dseq) AS dseq, min(coalesce(since, 0)) AS since, max(coalesce(at, 0)) AS at, min(CASE WHEN kind IS NOT 'grew' THEN coalesce(drop_at, 0) END) AS dropAt, max(CASE WHEN kind IS NOT 'grew' THEN coalesce(dropped, dseq) END) AS dropped FROM dirt_hour WHERE hour >= ? AND hour < ?",
       ).get(from, to) as { dseq: number | null; since: number; at: number; dropAt: number | null; dropped: number | null };
       // Never since before its last put: what that didn't take came after it (or as it was built).
       const since = (t: number) => Math.max(t, last?.put ?? 0);
