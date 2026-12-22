@@ -37,6 +37,7 @@ import {
   renameView,
   setOrder,
   setBadge,
+  clearBadge,
   findBadgeHolder,
   getBadge,
   takeChange,
@@ -293,6 +294,9 @@ test('a Tasks badge colour moves onto one view, off the one that had it, and a c
   assert.equal(setBadge(list, 'v_press1', 'amber'), list);
   assert.equal(setBadge(list, 'v_plain1', undefined), list);
   assert.equal(setBadge(list, 'v_gone01', 'red'), list);
+  // None under a colour takes it off whichever view has it.
+  assert.deepEqual(clearBadge(list, 'amber').map(getBadge), ['blue', undefined, undefined, undefined]);
+  assert.equal(clearBadge(list, 'red'), list);
   // A copy never holds the colour its view does.
   const copied = duplicateView(list, 'v_needs1', 'v_copy01');
   assert.equal(getBadge(copied[0]), 'blue');

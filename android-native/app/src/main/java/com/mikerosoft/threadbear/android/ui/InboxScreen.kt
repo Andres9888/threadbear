@@ -84,7 +84,9 @@ import com.mikerosoft.threadbear.kit.RelativeTime
 import com.mikerosoft.threadbear.kit.RowStatus
 import com.mikerosoft.threadbear.kit.RunnerOrder
 import com.mikerosoft.threadbear.kit.ScheduleWake
+import com.mikerosoft.threadbear.kit.ShareLinks
 import com.mikerosoft.threadbear.kit.StartingThread
+import com.mikerosoft.threadbear.kit.TasksButton
 import com.mikerosoft.threadbear.kit.ThreadChange
 import com.mikerosoft.threadbear.kit.ThreadSearch
 import com.mikerosoft.threadbear.kit.changedHeadings
@@ -139,6 +141,10 @@ fun InboxScreen(
     val starting by shell.starting.collectAsStateWithLifecycle()
     val cached by shell.cachedTargets.collectAsStateWithLifecycle()
     val targets = runners.ifEmpty { cached }
+    val site by model.site.collectAsStateWithLifecycle(null)
+    val tasks = remember(runners) { TasksButton.of(runners) }
+    val links = rememberLinkGate()
+    LinkGateDialog(links)
     val now = rememberNow()
     val scroll = TopAppBarDefaults.pinnedScrollBehavior()
     var menu by remember { mutableStateOf(false) }
@@ -207,6 +213,8 @@ fun InboxScreen(
                                 Icon(Line.CloudOff, "Not connected", Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
+                        val tasksPage = ShareLinks.tasks(site)
+                        if (tasks != null && tasksPage != null) TasksAction(tasks) { links.decide(tasksPage) }
                         IconButton(onClick = newThread) { Icon(Line.SquarePen, "New thread", Modifier.size(21.dp)) }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(

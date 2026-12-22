@@ -73,7 +73,8 @@ what the iPhone has.
 Dictation uses Android's own SpeechRecognizer (on-device where the phone
 has it), not Whisper; there's one recognizer, so no "Dictate with" choice.
 
-Not ported: Whisper, the bear and pull-peek, the rows flying
+Not ported: the Tasks page (the Inbox's Tasks button shows its counts and opens the
+website's), Whisper, the bear and pull-peek, the rows flying
 between headings (RowFlight), the demo's sample data beyond what tests need.
 
 Behind the iPhone, and written down where a test keeps it true: the backend API

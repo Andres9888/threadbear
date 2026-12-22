@@ -1777,6 +1777,11 @@ beside the numbers it moves to the button's lower left corner as a star.
 If you'd picked what the old single number counted, your **Pressing** view
 now shows the same tasks, in amber.
 
+The website and the phone apps show the same numbers. On the website,
+right-click its **Tasks** button to pick the view each colour counts. The
+Android app has no Tasks page of its own yet, so its **Tasks** button, at
+the top of the Inbox, opens the website's (sign in there once).
+
 On desktop, **Sort**, **Group** and **Show** above the list
 change it, and the app remembers what you pick: sort by newest or
 oldest added, recently changed, priority or due date; group by status,

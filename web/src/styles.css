@@ -397,6 +397,10 @@ code, pre { font-family: var(--mono); font-size: 13px; }
 .rail-sep { width: 20px; height: 1px; background: var(--line); margin: 4px 0; }
 .rail .pop-panel { top: auto; bottom: 0; right: auto; left: calc(100% + 8px); }
 .rail .menu { width: 230px; }
+/* The Tasks button and its badges menu, beside it (tasks-button.tsx). */
+.rail-tasks { position: relative; display: grid; }
+.rail .rail-tasks .pop-panel { top: 0; bottom: auto; }
+.rail-tasks .menu-choice .menu-note { max-width: 120px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .menu .phone-only { display: none; }
 .menu .note-line { display: flex; align-items: center; gap: 8px; padding: 6px 10px; font-size: 12.5px; color: var(--muted); }
 .menu .note-line svg { width: 14px; height: 14px; flex: none; }
@@ -856,6 +860,8 @@ a.task-body:hover { text-decoration: none; }
   .rail .pop > summary svg { width: 17px; height: 17px; }
   .rail .pop > summary::after { content: 'More'; }
   .rail .pop-panel { left: auto; right: 8px; bottom: calc(100% + 6px); position: fixed; bottom: 62px; }
+  .rail-tasks { flex: 1; display: flex; }
+  .rail .rail-tasks .pop-panel { top: auto; bottom: 62px; left: 8px; right: auto; }
   .menu .phone-only { display: flex; }
   .page-body { padding: 16px 14px 24px; }
   .state-line { display: none; }

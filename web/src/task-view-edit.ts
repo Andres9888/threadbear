@@ -591,6 +591,13 @@ export function setBadge(list: unknown[], id: string, color: BadgeColor | undefi
   });
 }
 
+// The list with `color` off whichever view holds it. The list as it was when
+// none does.
+export function clearBadge(list: unknown[], color: BadgeColor): unknown[] {
+  const holder = findBadgeHolder(list, color);
+  return holder ? setBadge(list, holder.id, undefined) : list;
+}
+
 // The same lists, key order aside: a list that came back from the backend
 // is the one this page saved.
 export function isSameList(a: unknown, b: unknown): boolean {

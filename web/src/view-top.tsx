@@ -59,7 +59,7 @@ export type SavedViews = { list: unknown[]; rev: number; save: (list: unknown[])
 // The list as this page shows it: saved at once on every change, rolled
 // back with a note if the backend refuses it, and replaced (with Undo gone)
 // by a list that arrives from elsewhere while nothing of ours is on its way.
-export function useViewEditing(source: SavedViews | undefined) {
+export function useViewEditing(source: Pick<SavedViews, 'list' | 'rev' | 'save'> | undefined) {
   const [edit, setEdit] = useState<ViewsEdit>(() => adoptList(source?.list ?? []));
   const [pending, setPending] = useState(0);
   const [problem, setProblem] = useState<string>();
@@ -131,7 +131,7 @@ const FIELD_ICONS: Record<ViewField, () => ReactNode> = {
 const FieldIcon = ({ field }: { field: ViewField }) => FIELD_ICONS[field]();
 
 // Closes on a press outside `ref` or Escape, while `open`.
-function useOutside(ref: RefObject<HTMLElement | null>, open: boolean, close: () => void) {
+export function useOutside(ref: RefObject<HTMLElement | null>, open: boolean, close: () => void) {
   useEffect(() => {
     if (!open) return;
     const down = (e: MouseEvent) => {

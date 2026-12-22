@@ -57,6 +57,7 @@ private val starOff by lazy {
 private val inboxUp by lazy {
     icon("inboxUp", "M22 12h-6l-2 3h-4l-2-3H2", "M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89", "M12 2v8", "m9 5 3-3 3 3")
 }
+private val listChecks by lazy { icon("listChecks", "m3 17 2 2 4-4", "m3 7 2 2 4-4", "M13 6h8", "M13 12h8", "M13 18h8") }
 
 val Line.Menu: ImageVector get() = menu
 val Line.SquarePen: ImageVector get() = squarePen
@@ -67,3 +68,4 @@ val Line.Grip: ImageVector get() = grip
 val Line.BellOff: ImageVector get() = bellOff
 val Line.StarOff: ImageVector get() = starOff
 val Line.InboxUp: ImageVector get() = inboxUp
+val Line.ListChecks: ImageVector get() = listChecks

@@ -4,11 +4,15 @@
 // timeline on its own, ?views=1 for the Mac's synced saved views, changed
 // here with a pretend save (?savefail=1 refuses it) and a pretend Mac that
 // reads a few sentences (?reading=offline or old for one that can't). What
-// it would have saved is in window.__viewsSaved. Dev only.
+// it would have saved is in window.__viewsSaved. ?rail=1 for the left bar's
+// Tasks button with its badges and their right-click menu. Dev only.
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ConvexProvider, ConvexReactClient } from 'convex/react';
 import { TasksPage } from './task-workspace';
+import { TasksButton } from './tasks-button';
+import { describeBadgePills, type BadgePill } from './task-views';
+import * as Icon from './icons';
 import { ActivityTimeline } from './task-activity-view';
 import type { ProjectTask } from './project-tasks';
 import type { ParseReply } from './task-view-edit';
@@ -130,10 +134,34 @@ const activity = [
 // A client that never connects: the page's ticks and saves need one to exist.
 const client = new ConvexReactClient('https://fixture.invalid', { skipConvexDeploymentUrlCheck: true });
 
+// The rail's Tasks button (tasks-button.tsx), its counts as a runner sent them.
+const badgeList = viewList.map((v) => {
+  const { id } = v as { id: string };
+  return id === 'v_needsyou' ? { ...(v as object), badge: 'blue' } : id === 'v_duenow' ? { ...(v as object), badge: 'amber' } : id === 'v_garden' ? { ...(v as object), badge: 'red' } : v;
+});
+const railPills: BadgePill[] = [{ color: 'red', count: 2, view: 'garden' }, { color: 'amber', count: 12, view: 'Due now' }, { color: 'blue', count: 5, view: 'Needs you' }];
+const railFixture = (
+  <div className="shell">
+    <nav className="rail" aria-label="Views">
+      <TasksButton
+        pills={railPills}
+        source={{ ...saved, list: badgeList }}
+        link={(pills) => (
+          <a className="rail-btn" href="#tasks" title={describeBadgePills(pills ?? [])} aria-label="Tasks">
+            <Icon.CircleCheck />
+            <span className="word">Tasks</span>
+            <span className="pills" aria-hidden="true">{pills?.map((p) => <b key={p.color} className={p.color}>{p.count}</b>)}</span>
+          </a>
+        )}
+      />
+    </nav>
+  </div>
+);
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <ConvexProvider client={client}>
-      {new URLSearchParams(location.search).get('activity') === '1' ? (
+      {params.get('rail') === '1' ? railFixture : params.get('activity') === '1' ? (
         <aside className="task-history">
           <ActivityTimeline items={activity} />
         </aside>

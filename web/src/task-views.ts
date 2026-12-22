@@ -335,8 +335,16 @@ export function listBadgePills(badges: readonly { color: string; count: number; 
   });
 }
 
+// The pills still right after badges were given from this page: a colour
+// changed here (`changed`, with the view it now counts, or none) keeps its
+// pill only once the runner's count is of that view. The runner cuts a
+// view's name to 40 characters (runner/src/task-badge.ts).
+export function listSettledPills(pills: readonly BadgePill[], changed: ReadonlyMap<BadgeColor, string | undefined>): BadgePill[] {
+  return pills.filter((p) => !changed.has(p.color) || [...(changed.get(p.color) ?? '')].slice(0, 40).join('') === p.view);
+}
+
 // The Tasks button's tooltip with pills: each count and its view.
 export function describeBadgePills(pills: readonly BadgePill[]): string {
-  const how = "Change a view's Tasks badge from its More menu";
+  const how = 'Right-click to change the badges';
   return pills.length ? `Tasks: ${pills.map((p) => `${p.count} in ${p.view}`).join(', ')}. ${how}` : `Tasks. ${how}`;
 }

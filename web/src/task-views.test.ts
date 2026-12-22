@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import type { ProjectTask, Status } from './project-tasks.ts';
-import { applySavedView, describeBadgePills, findSavedView, getViewChoice, getViewClock, listBadgePills, matchesView, readTaskViews, resolveFilter, showsAgentAdded, showsClosed, type ViewClock } from './task-views.ts';
+import { applySavedView, describeBadgePills, findSavedView, getViewChoice, getViewClock, listBadgePills, listSettledPills, matchesView, readTaskViews, resolveFilter, showsAgentAdded, showsClosed, type ViewClock } from './task-views.ts';
 import { VIEW_DEFAULT } from './task-view.ts';
 
 type Case = {
@@ -137,7 +137,15 @@ test("a runner's taskBadges draw as pills red, amber, blue, each once, and the t
     { color: 'red', count: 2, view: 'Overdue' },
     { color: 'blue', count: 5, view: 'Needs you' },
   ]);
-  assert.equal(describeBadgePills(pills), "Tasks: 2 in Overdue, 5 in Needs you. Change a view's Tasks badge from its More menu");
+  assert.equal(describeBadgePills(pills), "Tasks: 2 in Overdue, 5 in Needs you. Right-click to change the badges");
   assert.deepEqual(listBadgePills([]), []);
-  assert.equal(describeBadgePills([]), "Tasks. Change a view's Tasks badge from its More menu");
+  assert.equal(describeBadgePills([]), "Tasks. Right-click to change the badges");
+  // Red moved here to a long-named view and blue taken off: neither old count
+  // stays, and red's comes back once the runner counts the new view.
+  const long = '🌱 Everything due before the end of the month, by project';
+  const changed = new Map([['red', long], ['blue', undefined]] as const);
+  assert.deepEqual(listSettledPills(pills, changed), []);
+  const counted = listBadgePills([{ color: 'red', count: 4, view: [...long].slice(0, 40).join('') }, { color: 'amber', count: 1, view: 'Pressing' }]);
+  assert.deepEqual(listSettledPills(counted, changed), counted);
+  assert.deepEqual(listSettledPills(pills, new Map()), pills);
 });

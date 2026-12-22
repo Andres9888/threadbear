@@ -543,6 +543,62 @@ data class ThreadDetail(val thread: PhoneThread, val messages: List<PhoneMessage
     }
 }
 
+/**
+ * One Tasks badge pill (backend API 164, runner/src/task-badge.ts
+ * taskBadges): the open tasks the saved view holding `color` matches, and
+ * that view's name (docs/protocol/task-workspace.md, "The Tasks badge").
+ */
+data class TaskBadgeCount(val color: String, val count: Int, val view: String) {
+    companion object {
+        /** The colours the pills stack in, top first. */
+        val ORDER = listOf("red", "amber", "blue")
+
+        fun read(o: JsonObject) = TaskBadgeCount(
+            color = o.needStr("color"),
+            count = o.needNum("count").wholeCount() ?: throw BadRow("Not a count"),
+            view = o.needStr("view"),
+        )
+
+        /** Each colour once, with a count, red, amber then blue; a colour this version doesn't know is left out. */
+        fun pills(badges: List<TaskBadgeCount>): List<TaskBadgeCount> =
+            ORDER.mapNotNull { color -> badges.firstOrNull { it.color == color }?.takeIf { it.count > 0 } }
+    }
+}
+
+/** The one count from before views held badges (backend API 148): red when a task is overdue, else amber. */
+data class TaskBadge(val count: Int, val tone: String) {
+    companion object {
+        fun read(o: JsonObject) = TaskBadge(o.needNum("count").wholeCount() ?: throw BadRow("Not a count"), o.needStr("tone"))
+    }
+}
+
+/** What the Tasks button shows: its pills, top first, and what TalkBack reads for it. */
+data class TasksButton(val pills: List<Pill>, val spoken: String) {
+    data class Pill(val color: String, val count: Int) {
+        val label: String get() = if (count > 99) "99+" else "$count"
+    }
+
+    companion object {
+        /**
+         * The button for the runner Tasks opens on, as the website's and the
+         * iPhone's: the main Mac, else the first with Tasks on. Null when no
+         * runner has them. A runner with no `taskBadges` shows its old count.
+         */
+        fun of(runners: List<PhoneRunner>): TasksButton? {
+            val tasked = runners.filter { it.taskWorkspace == true }
+            val shown = tasked.firstOrNull { it.main == true } ?: tasked.firstOrNull() ?: return null
+            shown.taskBadges?.let { badges ->
+                val pills = TaskBadgeCount.pills(badges)
+                return TasksButton(pills.map { Pill(it.color, it.count) }, say(pills.joinToString(", ") { "${it.count} in ${it.view}" }))
+            }
+            val old = shown.taskBadge?.takeIf { it.count > 0 } ?: return TasksButton(emptyList(), say(""))
+            return TasksButton(listOf(Pill(if (old.tone == "red") "red" else "amber", old.count)), say("${old.count} overdue, due today or urgent"))
+        }
+
+        private fun say(counts: String) = if (counts.isEmpty()) "Tasks" else "Tasks, $counts"
+    }
+}
+
 data class PhoneRunner(
     val runnerId: String,
     val name: String,
@@ -561,6 +617,11 @@ data class PhoneRunner(
      * leaves it out) is a machine.
      */
     val box: Boolean = false,
+    /** This runner has Tasks on, so the website's Tasks page shows them. */
+    val taskWorkspace: Boolean? = null,
+    val taskBadge: TaskBadge? = null,
+    /** Empty when no view's badge counts anything; null from a runner before API 164. */
+    val taskBadges: List<TaskBadgeCount>? = null,
 ) {
     fun isOnline(now: Instant): Boolean = now.toEpochMilli() - lastSeenAt.toEpochMilli() < OFFLINE_AFTER_MS
 
@@ -579,6 +640,9 @@ data class PhoneRunner(
             usagePools = o.arr("usagePools")?.lossy { PhoneUsagePool.read(it as JsonObject) },
             defaults = o.obj("defaults")?.let { runCatching { PhoneRunnerDefaults.read(it) }.getOrNull() },
             box = o.bool("box") == true,
+            taskWorkspace = o.bool("taskWorkspace"),
+            taskBadge = o.obj("taskBadge")?.let { runCatching { TaskBadge.read(it) }.getOrNull() },
+            taskBadges = o.arr("taskBadges")?.lossy { TaskBadgeCount.read(it as JsonObject) },
         )
 
         /**
