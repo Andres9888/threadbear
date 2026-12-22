@@ -2,7 +2,7 @@
 // runner's home: unsent comments, how far each PR was read, and two settings
 // for every PR (the order of Activity, and what a draft reads).
 
-use super::reply::PAUSE;
+use super::reply_state::PAUSE;
 use super::{PrLoad, PrPanes};
 use crate::highlights::SidePane;
 use gpui_kit::*;

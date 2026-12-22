@@ -2,9 +2,8 @@
 // (Quote, react, and a menu), its reactions, a comment of yours on its way,
 // and the line above what's new since you last looked.
 
-use super::activity::{avatar, rail_row, Place, RAIL};
-use super::dock::held_pictures;
-use super::reply::Held;
+use super::parts::{avatar, held_pictures, rail_row, Place, RAIL};
+use super::reply_state::Held;
 use crate::highlights::{icon, tipped, MenuAction, MenuItem, SidePane};
 use crate::style::{self, px};
 use gpui_kit::component::{h_flex, v_flex, StyledExt as _};

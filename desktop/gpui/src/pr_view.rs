@@ -33,14 +33,17 @@ use threadbear_core::thread_mentions::KnownPr;
 use threadbear_dock::DockModel;
 
 mod activity;
+mod body;
 mod dock;
 mod drafting;
 #[cfg(feature = "automation")]
 mod drive;
 mod entry;
 mod kept;
+mod parts;
 mod pictures;
 mod reply;
+mod reply_state;
 mod select;
 
 pub(crate) use dock::own_keys;
@@ -86,7 +89,7 @@ pub(crate) struct PrUi {
     /// "Show bots in full" is on.
     bots_full: bool,
     /// The reply box and what's kept with it (pr_view/reply.rs).
-    reply: reply::ReplyUi,
+    reply: reply_state::ReplyUi,
     /// Diff files folded shut, by path.
     folded: std::collections::HashSet<String>,
     scroll: ScrollHandle,
@@ -131,7 +134,7 @@ pub(crate) struct PrPanes {
     /// The text styles PR words are drawn in (as a reply's, and small
     /// print's), built once per look: a new one each frame would have the
     /// kit lay every view out again.
-    text_styles: Option<(style::ReadingStyleKey, activity::TextStyles)>,
+    text_styles: Option<(style::ReadingStyleKey, body::TextStyles)>,
     /// The reply boxes' file, read the first time it's wanted: the order of
     /// Activity, what drafts read, last looks and unsent comments.
     kept: Option<threadbear_core::pr_reply::KeptReplies>,
@@ -875,7 +878,7 @@ impl SidePane {
         // The reply box stays in view under Overview, whatever's scrolled
         // to (Mike's pick of three places for it, 22 Dec 2026).
         let dock = (ui_tab == PrTab::Overview).then(|| {
-            let place = activity::Place {
+            let place = parts::Place {
                 cwd: &cwd,
                 url,
                 p,
@@ -1518,10 +1521,10 @@ impl SidePane {
         }
         col = col.child(self.pr_fields(url, pr, p, cx));
         col = col.child(self.pr_claude_buttons(cwd, pr, cx));
-        let place = activity::Place { cwd, url, p, now };
+        let place = parts::Place { cwd, url, p, now };
         // The description, its <details> folded as on GitHub.
         if !pr.body.trim().is_empty() {
-            let body = self.pr_body(place, activity::DESCRIPTION, &pr.body, 0, cx);
+            let body = self.pr_body(place, body::DESCRIPTION, &pr.body, 0, cx);
             col = col.child(
                 div()
                     .mt(px(16.))

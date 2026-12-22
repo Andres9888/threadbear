@@ -1,7 +1,7 @@
 // Draft reply: words written by the runner (`github.prDraft`) for the reply
 // box, never posted by themselves, and never put over words typed since.
 
-use super::reply::{Drafting, Note, ReplyUi};
+use super::reply_state::{Drafting, Note, ReplyUi};
 use crate::highlights::SidePane;
 use gpui_kit::*;
 use serde_json::json;

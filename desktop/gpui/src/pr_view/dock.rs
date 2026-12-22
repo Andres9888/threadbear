@@ -2,8 +2,8 @@
 // the panel's scroll, one slim line until it's used, then the whole box, a
 // third of the panel at most with the words scrolling inside it.
 
-use super::activity::Place;
-use super::reply::{Note, Picture, UPDATE_GH};
+use super::parts::{small_button, thumbnail, words_button, Place};
+use super::reply_state::{Note, UPDATE_GH};
 use crate::highlights::{icon, tipped, Palette, SidePane};
 use crate::style::{self, px};
 use gpui_kit::component::input::{Enter, Escape, IndentInline, MoveDown, MoveUp, Textarea};
@@ -979,105 +979,4 @@ fn drop_hint(attach: Option<bool>, cx: &App) -> impl IntoElement {
         .child(words);
     hint.group_drag_over::<ExternalPaths>(DROP_GROUP, |s| s.visible())
         .group_drag_over::<crate::file_drag::DraggedFile>(DROP_GROUP, |s| s.visible())
-}
-
-/// A picture going with the comment, or a spinner while it comes in.
-fn thumbnail(picture: &Picture, p: Palette) -> AnyElement {
-    let tile = div()
-        .id(SharedString::from(format!("pr-picture-{}", picture.id)))
-        .h(px(46.))
-        .min_w(px(46.))
-        .max_w(px(110.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(6.))
-        .border_1()
-        .border_color(p.card_border)
-        .overflow_hidden();
-    let tile = match &picture.path {
-        Some(path) => tile.child(
-            img(crate::fit_picture::file_source(
-                std::path::PathBuf::from(path),
-                String::new(),
-            ))
-            .h(px(46.))
-            .max_w(px(110.))
-            .object_fit(ObjectFit::Cover),
-        ),
-        None => tile.child(crate::spinner::TurningArc::new(14., p.secondary)),
-    };
-    crate::highlights::tipped_as(tile, picture.name.clone(), Role::Image).into_any_element()
-}
-
-/// Pictures on a comment that's on its way.
-pub(super) fn held_pictures(images: &[String], p: Palette) -> Option<AnyElement> {
-    if images.is_empty() {
-        return None;
-    }
-    let tiles = images.iter().enumerate().map(|(i, path)| {
-        thumbnail(
-            &Picture {
-                id: u64::MAX - i as u64,
-                name: format!("Picture {}", i + 1),
-                path: Some(path.clone()),
-            },
-            p,
-        )
-    });
-    Some(
-        h_flex()
-            .flex_wrap()
-            .gap(px(8.))
-            .mt(px(8.))
-            .children(tiles)
-            .into_any_element(),
-    )
-}
-
-/// A 24-point icon button.
-pub(super) fn small_button(
-    id: &'static str,
-    symbol: &'static str,
-    tip: impl Into<SharedString>,
-    p: Palette,
-) -> gpui_kit::base::ObservedElement<Stateful<Div>> {
-    let hover = p.hover;
-    tipped(
-        div()
-            .id(id)
-            .size(px(22.))
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .rounded(px(5.))
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover))
-            .child(icon(symbol, 13., p.secondary)),
-        tip,
-    )
-}
-
-/// A button that's only its words.
-pub(super) fn words_button(
-    id: &'static str,
-    words: &'static str,
-    tip: &'static str,
-    p: Palette,
-) -> gpui_kit::base::ObservedElement<Stateful<Div>> {
-    let fg = p.fg;
-    tipped(
-        h_flex()
-            .id(id)
-            .flex_none()
-            .gap(px(4.))
-            .items_center()
-            .cursor_pointer()
-            .text_size(px(style::size::DETAIL))
-            .text_color(p.secondary)
-            .hover(move |s| s.text_color(fg))
-            .child(words),
-        tip,
-    )
 }

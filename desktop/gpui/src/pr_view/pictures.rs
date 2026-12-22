@@ -2,7 +2,7 @@
 // copied by the runner as the message box's are (composer.rs). They're only
 // uploaded when the comment's posted, by gh 2.99.0 or newer.
 
-use super::reply::{file_name, Note, Picture};
+use super::reply_state::{file_name, Note, Picture};
 use crate::highlights::SidePane;
 use gpui_kit::*;
 use serde_json::json;
