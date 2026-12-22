@@ -15,7 +15,8 @@ import { tmpDir } from '../helpers/tmp.ts';
 import { FakeBackend } from '../helpers/archive-text-backend.ts';
 import { convexSegments } from '../helpers/segment-backend.ts';
 import { ArchiveIndex } from '../../src/archive-index.ts';
-import { ArchiveSearch, type IndexedThread } from '../../src/archive-search.ts';
+import { Peers, writeDrainInfo, type PeerClient } from '../../src/handover.ts';
+import { ArchiveSearch, keptThreadIds, type IndexedThread } from '../../src/archive-search.ts';
 import { layout, periodSpan, plan, type Period } from '../../src/archive-periods.ts';
 import { nextDue, roomLeft, SHARED, waits, type Last, type PeriodState } from '../../src/archive-schedule.ts';
 import type { Live } from '../../src/archive-put.ts';
@@ -1242,6 +1243,47 @@ test('S7b: the older runner itself puts nothing from the moment it gives the ind
     await assert.rejects(c.s.build({ upload: true }), /isn't running here/);
     assert.deepEqual(c.said, []);
   }));
+
+// The real Peers between the older runner (a made-up connection) and the index, as main.ts wires them.
+test('S7b: a withhold, new text and a delete on the older runner reach the index as it says them, no look at every thread needed', async () => {
+  let peers: Peers | undefined;
+  await using({ kept: () => (peers ? keptThreadIds(peers, () => false) : []) }, async (c) => {
+    writeDrainInfo(c.home, { pid: 424301, port: 1, version: 'old', since: new Date().toISOString(), threads: [B] });
+    let says: (method: string, params: unknown) => void = () => {};
+    const row = { id: B, title: 'kept', status: 'running', lastActivityAt: '' };
+    const client = {
+      call: async (method: string) => (method === 'drain.hello' ? { threads: [B] } : method === 'threads.list' ? { threads: [row] } : {}),
+      onNotification: (fn: typeof says) => ((says = fn), () => {}),
+      waitClosed: () => new Promise<never>(() => {}),
+      close: () => {},
+    };
+    peers = new Peers({ home: c.home, token: 't', log: nullLogger, alive: () => true, identified: () => true, runner: { adopt: () => undefined, publish: (n) => c.s.notify(n), waitedOnDeleted: () => {} }, sweep: async () => {}, connect: async () => client as unknown as PeerClient });
+    try {
+      await peers.connectAll();
+      peers.startAdopting();
+      const text = async () => JSON.stringify(await c.inner.index.call({ kind: 'range', threadId: B, fromSeq: 1, toSeq: c.threads[B]!.seq, maxChars: 10_000 }, 10_000));
+      const dirty = async () => (await c.inner.index.call<Period[]>({ kind: 'buildPlan' }, 10_000)).map(span);
+      await c.say(B, 'heldword');
+      await c.say(B, 'stays');
+      assert.deepEqual(spanOf(await c.pass()), [TODAY]);
+      assert.deepEqual([await dirty(), (await text()).includes('heldword')], [[], true]);
+      // Its record saved, then said (Runner.flush).
+      c.recs.set(B, { ...c.recs.get(B)!, withheldSeqs: [1] });
+      says('thread.updated', { thread: row });
+      await until(async () => !(await text()).includes('heldword'), 'the withhold');
+      assert.deepEqual([await dirty(), (await text()).includes('stays')], [[TODAY], true]);
+      c.threads[B]!.add(c.now(), user('laterword'));
+      says('thread.event', { threadId: B, event: { seq: c.threads[B]!.seq, type: 'user.message' } });
+      await until(async () => (await text()).includes('laterword'), 'the new text');
+      c.recs.delete(B);
+      says('thread.deleted', { threadId: B });
+      await until(async () => !(await text()).includes('stays'), 'the delete');
+      assert.equal(c.builds(), 1, 'nor a build, which looks too');
+    } finally {
+      peers.close();
+    }
+  });
+});
 
 test("S7b: a kept thread deleted on its runner, unheard of as that runner went: not in the segment built next, nor in the one it was in", () =>
   using({ kept: () => [B] }, async (c) => {
