@@ -2396,6 +2396,8 @@ stops offering Agent Archive's thread search.
          the try is given up.
        - One handed over that can't be taken in stays on the arriving list
          till a restart, not on none.
+       - An ask_secret answered on a kept thread: the answers folder is
+         read as its event passes through, before the agent has the answer.
      - Left as they are:
        - A thread whose events file can't be read is tried again less and
          less often, up to an hour apart. What was taken out of it meanwhile

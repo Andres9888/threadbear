@@ -220,6 +220,8 @@ export class KnownValues {
   private starts = new Map<string, string[]>();
   private longest = 0;
   private refreshing?: Promise<void>;
+  // Asked for during a look that may be past what changed (answerSoon): another follows it.
+  private lookAgain = false;
   private lastRefresh = -Infinity;
   // What the look in progress has found, and which root it's looking through.
   private seen = new Set<string>();
@@ -293,6 +295,13 @@ export class KnownValues {
     void this.refresh();
   }
 
+  // An answer to ask_secret just written by another runner (add() is this
+  // runner's own): read now, not at the next look due. settled() waits for it.
+  answerSoon(): void {
+    this.lookAgain = true;
+    void this.refresh();
+  }
+
   // A folder a thread works in. Looked at soon, and mask() is right for it
   // once settled() has answered.
   noteFolder(dir: string | undefined, once = false): void {
@@ -351,7 +360,7 @@ export class KnownValues {
       this.refreshing = undefined;
       // A folder that turned up during this look. Started here, before anyone
       // waiting on this one runs, so settled() sees there's more to wait for.
-      if ([...this.folders.values()].some((at) => at === -Infinity)) void this.refresh();
+      if (this.lookAgain || [...this.folders.values()].some((at) => at === -Infinity)) void this.refresh();
     });
     return this.refreshing;
   }
@@ -359,6 +368,7 @@ export class KnownValues {
   private async look(): Promise<void> {
     const started = this.now();
     this.lastRefresh = started;
+    this.lookAgain = false;
     this.seen = new Set();
     const lookedIn = new Set<string>();
     if (this.secretsDir) {

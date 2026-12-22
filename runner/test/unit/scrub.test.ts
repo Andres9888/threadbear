@@ -161,6 +161,28 @@ test('an answer in the answers folder is masked from the start and stays masked 
   assert.ok(!known.mask(value).includes(value), 'kept once swept');
 });
 
+test('an answer another runner writes while a look is past the answers folder is read by the look after it', async () => {
+  const root = tmpDir();
+  const answers = path.join(root, '.asked-Threadbear');
+  const repo = path.join(root, 'home', 'app');
+  const value = rand(12);
+  fs.mkdirSync(answers, { mode: 0o700 });
+  const known = new KnownValues({ answersDir: answers, env: {}, home: path.join(root, 'home'), now: () => 1000 });
+  // The look, at a folder that's slow to answer: the answers are read before it.
+  let there!: () => void;
+  let go!: () => void;
+  const reached = new Promise<void>((r) => (there = r));
+  const held = new Promise<void>((r) => (go = r));
+  (known as unknown as { lookInFolder: () => Promise<void> }).lookInFolder = () => (there(), held);
+  known.noteFolder(repo);
+  await reached;
+  files(answers, { ['0'.repeat(32)]: value });
+  known.answerSoon();
+  go();
+  assert.equal(await known.settled(), true);
+  assert.ok(!known.mask(value).includes(value));
+});
+
 test('an answers folder that is a link is not read through', async () => {
   const root = tmpDir();
   const elsewhere = path.join(root, 'elsewhere');

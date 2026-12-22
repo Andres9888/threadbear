@@ -1525,6 +1525,25 @@ test('S7b: a cut that never gets applied holds a build up for so long only: give
     assert.deepEqual(spanOf(await c.pass(2 * HOUR)), [TODAY]);
   }));
 
+test("S7b: an ask_secret answered on a kept thread is masked in what's indexed next, and one on this runner's own starts no look", async () => {
+  const answers = path.join(tmpDir(), '.asked');
+  fs.mkdirSync(answers, { mode: 0o700 });
+  await using({ kept: () => [B], answers }, async (c) => {
+    await c.say(B, 'before');
+    await flushed(c);
+    fs.writeFileSync(path.join(answers, '0'.repeat(32)), 'zebra-quartz-lantern', { mode: 0o600 });
+    const answered = (threadId: string, decision = 'answered') => c.s.notify({ method: 'thread.event', params: { threadId, event: { seq: 99, type: 'approval.resolved', approvalId: 'x', decision } } });
+    answered(A);
+    answered(B, 'deny');
+    await c.known.now.settled();
+    assert.equal(c.known.now.values().length, 0);
+    answered(B);
+    c.threads[B]!.add(c.now(), user('it is zebra-quartz-lantern ok'));
+    await flushed(c);
+    assert.deepEqual(c.known.now.values(), ['zebra-quartz-lantern']);
+  });
+});
+
 test("S7b: a cut in a kept thread nobody told of is found by the minute's look, and the period built again without it", async () => {
   await using({ kept: () => [B], tickMs: 20 }, async (c) => {
     await c.say(B, 'goneone');

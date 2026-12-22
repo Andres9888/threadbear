@@ -1164,6 +1164,9 @@ export class ArchiveSearch implements ArchiveToolControl {
       return;
     }
     if (n.method === 'thread.event' && p?.threadId && typeof p.event?.seq === 'number' && !p.event.type?.endsWith('.delta')) {
+      // An ask_secret answered on a kept thread: its file is there before the
+      // event is, and the event before the agent has the answer to quote.
+      if (p.event.type === 'approval.resolved' && p.event.decision === 'answered' && this.deps.kept?.().includes(p.threadId)) this.deps.known.answerSoon();
       this.lookForSecrets(p.threadId, p.event);
       this.uploader?.noteEvent(p.threadId, p.event.type);
       this.mark(p.threadId);
