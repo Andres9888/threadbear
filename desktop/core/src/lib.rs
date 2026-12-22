@@ -24,6 +24,7 @@ pub mod data_pictures;
 pub mod den;
 pub mod devices;
 pub mod draft_block;
+pub mod emoji;
 pub mod explain;
 pub mod file_identity;
 pub mod file_refs;

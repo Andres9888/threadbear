@@ -1069,6 +1069,14 @@ same number. The pill keeps the ID of the task you chose. To send a plain
 `issue #27` stay plain text. On desktop, a blue ring turns beside the task
 number while the task is in progress.
 
+On the desktop app, type `:` and the start of an emoji's name, like `:hea`,
+and a list of the emoji it could be opens above the message box. Up and Down
+move, Return, Tab or a click puts one in, and Esc leaves what you typed as it
+is. If you know the whole name, close it with a second colon (`:tada:`) and it
+turns into the emoji by itself; undo turns it back. The names are the ones
+Slack and GitHub use, and the emoji you pick most come first. It stays out of
+the way inside backticks and code blocks.
+
 When an agent's reply links another of your threads (one it started, say, or
 one it's waiting on), a small copy of that thread's tile sits just before the
 link and shows how it's getting on, changing as it does: a turning ring while

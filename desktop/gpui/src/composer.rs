@@ -119,6 +119,8 @@ pub struct Composer {
     /// (thread_palette.rs).
     pub(crate) thread_picker: threadbear_core::thread_mentions::PickerState,
     pub(crate) thread_scroll: ScrollHandle,
+    /// The : emoji list's own state (emoji_palette.rs).
+    pub(crate) emoji_picker: crate::emoji_palette::EmojiPicker,
     /// The box's width at the last paint, for the palette's columns.
     pub(crate) card_width: Rc<Cell<f32>>,
     /// The chip row's right edge and the send button's, at the last paint:
@@ -271,6 +273,7 @@ impl Composer {
                 InputEvent::Change => {
                     this.palette_text_changed(cx);
                     this.thread_picker_text_changed(cx);
+                    this.emoji_picker_text_changed(window, cx);
                     // Marks, and a correction as a word ends (composer_spelling.rs).
                     this.spelling_after_edit(window, cx);
                     // Kept across a quit (drafts.rs).
@@ -354,6 +357,7 @@ impl Composer {
             palette_scroll: ScrollHandle::new(),
             thread_picker: Default::default(),
             thread_scroll: ScrollHandle::new(),
+            emoji_picker: Default::default(),
             card_width: Rc::new(Cell::new(style::MAX_CONTENT_WIDTH)),
             controls_fit: Rc::new(Cell::new((0., 0.))),
             box_top: Rc::new(Cell::new(f32::MAX)),
@@ -2841,10 +2845,12 @@ impl Render for Composer {
         let review_chips = self.render_review_pane_chips(cx);
         let needs_you = self.open_card(cx).is_some_and(|c| !c.is_done());
         // The slash palette, on the box's top edge, or else the # thread
-        // picker, on the text's (thread_palette.rs).
+        // picker or the : emoji list, on the text's (thread_palette.rs,
+        // emoji_palette.rs).
         let palette = self.render_palette(window, cx);
         let thread_picker = if palette.is_none() {
             self.render_thread_picker(window, cx)
+                .or_else(|| self.render_emoji_picker(cx))
         } else {
             None
         };

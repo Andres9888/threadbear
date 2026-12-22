@@ -2830,6 +2830,10 @@ impl Threadbear {
         dump["threadPicker"] = self
             .composer(cx)
             .map_or(Value::Null, |c| c.read(cx).thread_picker_dump(cx));
+        // The : emoji list there (emoji_palette.rs).
+        dump["emojiPicker"] = self
+            .composer(cx)
+            .map_or(Value::Null, |c| c.read(cx).emoji_picker_dump(cx));
         // The tour or a page's intro on show, and Finish setting up (tour.rs, setup_panel.rs).
         dump["tour"] = self.tour_dump(cx);
         dump["setup"] = self.setup_dump(cx);

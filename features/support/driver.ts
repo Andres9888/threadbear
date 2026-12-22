@@ -110,6 +110,8 @@ export type Dump = {
   } | null;
   /** The # thread picker over the composer while it's open (GPUI only). */
   threadPicker?: { query: string; threads: { id: string; title: string; folder: string }[]; picked?: string | null } | null;
+  /** The : emoji list over the composer while it's open. */
+  emojiPicker?: { query: string; emoji: { emoji: string; name: string }[]; picked?: string | null } | null;
   /** ⌘K's box while it's up: what's typed, each group's entries as their
    *  lines read ("Inbox | ⌘1"), and the pick's title. */
   anything?: {
