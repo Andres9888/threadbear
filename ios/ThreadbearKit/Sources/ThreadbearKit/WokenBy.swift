@@ -60,7 +60,8 @@ public struct WokenBy: Equatable, Sendable {
         let picked = letters.count > 1 ? [letters[0], letters[letters.count - 1]] : letters
         initials = picked.isEmpty ? "?" : picked.map { String($0).uppercased() }.joined()
         hue = Int(from.utf8.reduce(UInt32(7)) { $0 &* 31 &+ UInt32($1) } % 360)
-        if let host = Self.linkHost(reply.url), let url = reply.url.flatMap({ URL(string: $0) }) {
+        // Only one the gate would open: a tap on it is never refused.
+        if let host = Self.linkHost(reply.url), let url = reply.url.flatMap({ URL(string: $0) }), LinkCheck.kind(of: url) != .refuse {
             link = Link(url: url, label: Self.label(app: app, host: host))
         } else {
             link = nil

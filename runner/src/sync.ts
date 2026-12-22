@@ -1556,7 +1556,8 @@ export function toThreadDoc(t: ThreadSummary, runnerId: string, now: number, pen
   if (t.projects?.length) doc.projects = t.projects.map((p) => ({ id: p.id, title: p.title }));
   // Or its own work outside the CLI: the phone and website draw these words
   // on its row, as they do a job's.
-  const job = t.background?.find((b) => !b.finished)?.description || undefined;
+  // Past one with no words yet.
+  const job = t.background?.find((b) => !b.finished && b.description.trim())?.description;
   const ownWork = !job && t.waitState === 'job' ? t.waitingForWork : undefined;
   const working = job ?? (ownWork ? `${WAITING_FOR}${ownWork.what}` : undefined);
   if (working) doc.working = working;

@@ -59,7 +59,8 @@ data class WokenBy(
                 subject = oneLine(reply.subject, 200).ifEmpty { null },
                 text = reply.text?.let { trimmed(capped(shown(it), TEXT_CHARS)) }?.ifEmpty { null },
                 app = app.ifEmpty { null },
-                link = if (url == null) null else linkHost(url)?.let { Link(url, label(app, it)) },
+                // Only one the gate would open: a tap on it is never refused.
+                link = if (url == null || LinkPolicy.kind(url) == LinkPolicy.Kind.Refuse) null else linkHost(url)?.let { Link(url, label(app, it)) },
             )
         }
 
