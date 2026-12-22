@@ -88,8 +88,8 @@ let snapshot: BuildSnapshot | undefined;
 // The last build that ended finished (buildEnd), until buildDone or another
 // build: the periods it built and its snapshot's `dseq`, so that only that
 // build, and only once Convex took its segments, clears its dirt (guard 7).
-let finished: { buildSeq: number; dseq: number; periods: (Period & { bytes: number })[] } | undefined;
-let building: { build: SegmentBuild; dseq: number; id?: number; since: number; answerMs: number; sliceMs: number; ready?: boolean; stopped?: BuildStep } | undefined;
+let finished: { buildSeq: number; dseq: number; at: number; periods: (Period & { bytes: number })[] } | undefined;
+let building: { build: SegmentBuild; dseq: number; at: number; id?: number; since: number; answerMs: number; sliceMs: number; ready?: boolean; stopped?: BuildStep } | undefined;
 const RUN_CALL_MS = 20_000;
 let heapPeak = 0;
 function noteHeap(): void {
@@ -509,11 +509,13 @@ function answer(req: ArchiveRequest): unknown {
       const due = nextDue(periods, req.look, now);
       return (due ? { due: { ...due, layout: index.periods() } } : {}) satisfies BuildDue;
     }
-    case 'indexState':
-      // For tb status (archive-progress.ts): nothing written.
-      return { ...(req.look ? { progress: progressOf(index.periodStates(req.look.live.segments).periods, req.look, Date.now()) } : {}), leftOut: index.leftOut() } satisfies IndexState;
-    case 'notFindable':
-      return index.notFindable(req.threadId);
+    case 'indexState': {
+      // For tb status (archive-progress.ts): nothing written. `wait`: as buildDue has it.
+      const now = Date.now();
+      const { periods, all } = index.periodStates(req.look?.live.segments ?? []);
+      const wait = !listed || backfill.length ? { reading: backfill.length } : !known || index.holdLeft() !== undefined ? 'start' : waits(all, now, -1, SHARED) ? 'failed' : undefined;
+      return { ...(req.look ? { progress: progressOf(periods, req.look, now, index.openBuilt(), req.going) } : {}), ...(wait ? { wait } : {}), leftOut: index.leftOut() } satisfies IndexState;
+    }
     case 'buildNote': {
       // The schedule's tries. `begun`, before a build: a failure unless it's
       // put or said not to be its own, so one that ends the runner or this
@@ -582,7 +584,7 @@ function answer(req: ArchiveRequest): unknown {
       // Numbered in its own build: its other periods touched, not this one's.
       // Still none: left out, and its period goes clean (noteNums).
       index.noteNums(req.nums, { building: { ids: new Set(snapshot.periods.flatMap((p) => p.threads.map((t) => t.id))), periods: snapshot.periods.map((p) => ({ t0: p.t0, t1: p.t1 })) } });
-      building = { build: new SegmentBuild(index, snapshot, { dir: buildDir(dbFile!), runnerId: req.runnerId, ...(req.maxSegment !== undefined ? { maxSegment: req.maxSegment } : {}) }), dseq: snapshot.dseq, id: req.id, since: Date.now(), answerMs: req.answerMs ?? RUN_CALL_MS, sliceMs: req.sliceMs ?? SLICE_MS };
+      building = { build: new SegmentBuild(index, snapshot, { dir: buildDir(dbFile!), runnerId: req.runnerId, ...(req.maxSegment !== undefined ? { maxSegment: req.maxSegment } : {}) }), dseq: snapshot.dseq, at: snapshot.at, id: req.id, since: Date.now(), answerMs: req.answerMs ?? RUN_CALL_MS, sliceMs: req.sliceMs ?? SLICE_MS };
       snapshot = undefined;
       return LATER;
     }
@@ -610,7 +612,7 @@ function answer(req: ArchiveRequest): unknown {
         const r = b.build.finish(req.keep);
         noteHeap();
         if (!('periods' in r)) return r;
-        finished = { buildSeq: r.buildSeq, dseq: b.dseq, periods: r.periods.map((p) => ({ t0: p.t0, t1: p.t1, bytes: p.empty ? 0 : p.bytes })) };
+        finished = { buildSeq: r.buildSeq, dseq: b.dseq, at: b.at, periods: r.periods.map((p) => ({ t0: p.t0, t1: p.t1, bytes: p.empty ? 0 : p.bytes })) };
         return { ...r, heapPeak };
       } catch (e) {
         // The check or the last write threw: its temp files go all the same.
@@ -629,7 +631,7 @@ function answer(req: ArchiveRequest): unknown {
       const f = finished;
       if (f?.buildSeq !== req.buildSeq) throw new Error('no finished build to record put');
       finished = undefined;
-      return { clean: index.buildDone(f.periods, f.dseq) };
+      return { clean: index.buildDone(f.periods, f.dseq, f.at) };
     }
     case 'confirm':
       index.confirm(req.marks, { ...(req.stretch ? { stretch: req.stretch } : {}), ...(req.complete ? { complete: true } : {}) });

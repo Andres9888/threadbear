@@ -52,7 +52,7 @@ export function formatArchiveLimits(l: ArchiveLimits): string {
   const total = l.textTotal + (l.indexTotal ?? 0);
   const pct = (n: number) => `${Math.round((n / l.text) * 100)}%`;
   return [
-    `archive text limit: ${size(l.text)}${l.isDefault ? ' (the default)' : ''}`,
+    `archive storage limit: ${size(l.text)}${l.isDefault ? ' (the default)' : ''}`,
     l.indexTotal === undefined ? `text in use: ${size(l.textTotal)} (${pct(l.textTotal)})` : `in use: ${size(total)} (${pct(total)}): ${size(l.textTotal)} of text, ${size(l.indexTotal)} of search index`,
     `the backfill stops with text at ${Math.round(BACKFILL_SHARE * 100)}% (${size(BACKFILL_SHARE * l.text)}). With the search index counted too: new index stops at ${Math.round(INDEX_SHARE * 100)}% (${Math.round(OLDER_SHARE * 100)}% for weeks before this one), new text pauses at the limit, text sent again goes on up to 64 MiB past it, drops never wait`,
     `set it with tb archive limits <size> (from ${size(l.min)} to ${size(l.max)}, e.g. 10G), or tb archive limits default`,

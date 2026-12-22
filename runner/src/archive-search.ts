@@ -39,7 +39,7 @@ import { keepFolder } from './archive-keep.ts';
 import { indexFree, INDEX_SHARE, OLDER_SHARE, type Free } from './archive-limits.ts';
 import { roomLeft } from './archive-schedule.ts';
 import { SEG_MAX_BYTES } from './archive-segment.ts';
-import { formatIndex, NAMES, type IndexStatus, type LeftOut, type NotFindable, type Out, type Progress } from './archive-progress.ts';
+import { formatIndex, NAMES, type Behind, type IndexStatus, type LeftOut, type NoIndex } from './archive-progress.ts';
 
 export const ARCHIVE_SEARCH_EXPERIMENT = 'archiveSearch';
 
@@ -65,9 +65,8 @@ export type ArchiveRequest = { id: number } & (
   | { kind: 'buildLayout' }
   // The schedule's (S7): what's due, what became of it, and a period cut smaller.
   | { kind: 'buildDue'; look?: Look }
-  // For tb status and, later, search_threads (S8).
-  | { kind: 'indexState'; look?: Look }
-  | { kind: 'notFindable'; threadId: string }
+  // For tb status (S8).
+  | { kind: 'indexState'; look?: Look; going?: number }
   | { kind: 'buildNote'; period?: Period; how: Noted; needs?: number; early?: true }
   | { kind: 'buildPieces'; t0: number; t1: number | null; live?: LiveSegment[] }
   | { kind: 'buildStart'; t0: number; t1: number | null; held: string[] }
@@ -83,8 +82,7 @@ export type ArchiveRequest = { id: number } & (
 );
 export type ArchiveStats = { pending: number; failed: number; threads: number; bytes: number };
 // tb status's: whether it's up, and how far it's got.
-// `segments`: 'tooOld' when the backend can't give thread numbers yet (API 154), so no index segment is built.
-export type ArchiveStatus = { on: true; state: 'up' | 'starting' | 'down' | 'waiting'; error?: string; upload?: UploadStatus; segments?: 'tooOld'; index?: IndexStatus } & Partial<ArchiveStats>;
+export type ArchiveStatus = { on: true; state: 'up' | 'starting' | 'down' | 'waiting'; error?: string; upload?: UploadStatus; index?: IndexStatus | NoIndex } & Partial<ArchiveStats>;
 export type ArchiveReply =
   | { id: number; ok: true; value: unknown }
   | { id: number; ok: false; error: string }
@@ -98,7 +96,7 @@ export type Look = { live: Live; free: Free };
 // today's time. `look`: it needs a Look first. Neither: nothing's due.
 export type BuildDue = { due?: { period: Period; order: Period[]; layout: Period[]; early?: true }; look?: true };
 // How far the index in Convex goes, as the worker sees it (archive-progress.ts).
-export type IndexState = { progress?: Progress; leftOut: LeftOut };
+export type IndexState = Pick<IndexStatus, 'progress' | 'wait'> & { leftOut: LeftOut };
 // What the schedule notes of a try (archive-worker.ts buildNote).
 type Noted = 'begun' | 'excused' | 'sized' | 'refused' | 'lost' | 'failed';
 // A period cut smaller: all its pieces, and those to build.
@@ -441,6 +439,9 @@ export class ArchiveSearch implements ArchiveToolControl {
   private lastLook?: Look;
   private indexState?: IndexState;
   private sent = { since: 0, puts: 0, bytes: 0 };
+  // The period being built and put now, and why the last try at all of it failed, until Convex answers again.
+  private going?: Period;
+  private failing?: string;
   private index: Side;
   private query: Side;
   private writing = true;
@@ -636,6 +637,7 @@ export class ArchiveSearch implements ArchiveToolControl {
           gaveUp.push({ ...p, why: `not built: ${behind}`, put: true });
           continue;
         }
+        if (to) this.going = p;
         await note(p, 'begun', o.early ? { early: true } : {});
         let got: Awaited<ReturnType<typeof this.buildPeriod>>;
         try {
@@ -731,6 +733,7 @@ export class ArchiveSearch implements ArchiveToolControl {
           state.done.push(p);
           if (!out.none) this.noteSent(1, 0);
           await this.buildDone(result.buildSeq);
+          this.failing = undefined;
           periods.push({ ...built, put: { ...(out.id ? { id: out.id } : {}), ...(out.none ? { none: true } : {}), replaced: out.replaced.length, tries: out.tries } });
           buildSeq = result.buildSeq;
           heapPeak = Math.max(heapPeak, result.heapPeak ?? 0);
@@ -753,7 +756,11 @@ export class ArchiveSearch implements ArchiveToolControl {
       };
     } finally {
       if (to) fs.rmSync(dir!, { recursive: true, force: true });
-      if (state) this.lastLook = { live: state.live, free: free ?? this.lastLook?.free ?? indexFree(undefined) };
+      if (to) this.going = undefined;
+      // A build asked for doesn't ask how much room there is: as last heard, or nothing's said till the next look.
+      const room = free ?? this.lastLook?.free;
+      if (state) this.lastLook = room && { live: state.live, free: room };
+      if (to) void this.lookAtIndex();
     }
   }
 
@@ -768,36 +775,79 @@ export class ArchiveSearch implements ArchiveToolControl {
     return this.sent.since >= midnight ? this.sent : { since: midnight, puts: 0, bytes: 0 };
   }
 
-  // What tb status says of the index in Convex, asked each minute, so it never waits for the worker.
+  // What tb status says of the index in Convex, asked each minute and after each put, so it never waits for the worker.
   private async lookAtIndex(): Promise<void> {
     if (!this.segmentsNow()) return;
-    this.indexState = await this.index.call<IndexState>({ kind: 'indexState', ...(this.lastLook ? { look: this.lastLook } : {}) }, 60_000).catch(() => this.indexState);
+    this.indexState = await this.index.call<IndexState>({ kind: 'indexState', ...(this.lastLook ? { look: this.lastLook } : {}), ...(this.going ? { going: this.going.t0 } : {}) }, 60_000).catch(() => this.indexState);
   }
 
   // As search has it, each name asked for as it's shown: never a thread
   // that's private now, or was (meta), whatever the worker still lists.
-  private names(o: Out): { n: number; names: string[] } {
-    const titles = o.ids.flatMap((id) => (this.deps.isPrivate?.(id) === true ? [] : (this.meta(id)?.title ?? [])));
-    return { n: o.n, names: titles.slice(0, NAMES).map((t) => short(this.deps.scrub(t).replace(/\s+/g, ' ').trim(), 60)) };
+  // Each asked for may be a record read from disk, so only until there are enough.
+  private names(ids: Iterable<string>, n: number): { n: number; names: string[] } {
+    const names: string[] = [];
+    let left = 4 * NAMES;
+    for (const id of ids) {
+      if (names.length === NAMES || !left--) break;
+      const t = this.meta(id);
+      if (t) names.push(this.brief(t.title, 60) || '(untitled)');
+    }
+    return { n, names };
   }
 
-  private indexStatus(): IndexStatus | undefined {
+  // Words for tb status: masked, on one line, cut short.
+  private brief(text: string, n: number): string {
+    return short(this.deps.scrub(text).replace(/\s+/g, ' ').trim(), n);
+  }
+
+  private indexStatus(): IndexStatus | NoIndex | undefined {
+    const b = this.deps.text?.backend();
+    if (!b || b === 'tooOld') return undefined;
+    if (!this.segmentsNow()) return { none: b.segmentsOwnerOnly ? 'notOwner' : 'tooOld' };
     const s = this.indexState;
-    if (!s || !this.segmentsNow()) return undefined;
-    const { held, part, again, noNum } = s.leftOut;
-    const failing = this.unputSaid.get(EVERY)?.why;
+    if (!s) return undefined;
+    const { part, again, noNum } = s.leftOut;
+    // Those held now, and those a segment lacks for having been.
+    const held = new Set([...this.held, ...s.leftOut.held]);
     const stuck = this.deps.stuck?.() ?? [];
-    return { ...(s.progress ? { progress: s.progress } : {}), leftOut: { held: this.names(held), part: this.names(part), again: this.names(again), noNum: this.names(noNum), stuck: this.names({ n: stuck.length, ids: stuck }) }, sent: this.sentNow(), ...(failing ? { failing } : {}) };
+    const progress = s.progress && { ...s.progress, behind: this.behindNow(s.progress.behind) };
+    return {
+      ...(progress ? { progress } : {}),
+      ...(s.wait ? { wait: s.wait } : {}),
+      leftOut: { held: this.names(held, held.size), part: this.names(part.ids, part.n), again: this.names(again.ids, again.n), stuck: this.names(stuck, stuck.length), noNum },
+      sent: this.sentNow(),
+      ...(this.failing ? { failing: this.brief(this.failing, 200) } : {}),
+      ...(this.uploader ? { text: this.uploader.status() } : {}),
+    };
   }
 
-  /**
-   * What of a thread other computers can't find yet, and from which seq
-   * (ArchiveIndex.notFindable); undefined: nothing known to be missing.
-   * One this runner doesn't have, or that's private, is refused as search_threads would.
-   */
-  async notFindable(threadId: string): Promise<NotFindable | undefined> {
-    if (this.deps.isPrivate?.(threadId) === true || !this.meta(threadId)) throw new Error(`${threadId} isn't one this computer's index has`);
-    return this.index.call({ kind: 'notFindable', threadId }, 30_000);
+  // The worker's list with what only this side knows: which is going up now, and why one failed.
+  private behindNow(behind: readonly Behind[]): Behind[] {
+    const { going } = this;
+    const list = behind.map((b): Behind => {
+      if (going && b.t0 === going.t0) return { t0: b.t0, t1: b.t1, ...(b.put !== undefined ? { put: b.put } : {}), why: 'now' };
+      const reason = b.why === 'failed' && this.unputSaid.get(periodSpan(b.on ?? b))?.why;
+      return reason ? { ...b, reason: this.brief(reason, 120) } : b;
+    });
+    // Today's, with no reason to be listed before.
+    return going?.t1 === null && !list.some((b) => b.why === 'now') ? [{ t0: going.t0, t1: null, why: 'now' }, ...list] : list;
+  }
+
+  /** The archive's limit was set (tb archive limits): the next look asks Convex again, and tb status goes by the new one now. */
+  async limitSet(): Promise<void> {
+    this.look = undefined;
+    const seg = this.segmentsNow();
+    if (!seg || !this.index.ready) return;
+    const look = await this.askLook(seg).catch(() => undefined);
+    // One put meanwhile knows better what's there, and asks again itself.
+    if (look && !this.going) this.lastLook = look;
+    await this.lookAtIndex();
+  }
+
+  private async askLook(seg: NumberedBackend & { segments: SegmentBackend }): Promise<Look> {
+    const [live, usage] = await Promise.all([seg.segments.liveSegments(), seg.usage?.()]);
+    this.failing = undefined;
+    return { live, free: indexFree(usage) };
   }
 
   /**
@@ -827,8 +877,7 @@ export class ArchiveSearch implements ArchiveToolControl {
       const ask = () => this.index.call<BuildDue>({ kind: 'buildDue', ...(this.look ? { look: this.look } : {}) }, 60_000);
       let { due, look } = await ask();
       if (look) {
-        const [live, usage] = await Promise.all([seg.segments.liveSegments(), seg.usage?.()]);
-        this.look = { live, free: indexFree(usage), at: this.now() };
+        this.look = { ...(await this.askLook(seg)), at: this.now() };
         this.lastLook = this.look;
         ({ due, look } = await ask());
       }
@@ -845,7 +894,8 @@ export class ArchiveSearch implements ArchiveToolControl {
       this.look = undefined;
       // Stopped on purpose (a handover, switched off, closing) is no failure.
       if (e instanceof IndexStopped || !this.index.ready || this.scheduleGuard()) return false;
-      this.say(EVERY, e instanceof Error ? e.message : String(e));
+      this.failing = e instanceof Error ? e.message : String(e);
+      this.say(EVERY, this.failing);
       await this.index.call<void>({ kind: 'buildNote', how: 'failed' }, 30_000).catch(() => undefined);
       return false;
     }
@@ -1228,8 +1278,7 @@ export class ArchiveSearch implements ArchiveToolControl {
     if (!this.on()) return undefined;
     if (this.writing && this.waiting) return { on: true, state: 'waiting' };
     const side = this.writing ? this.index : this.query;
-    const b = this.deps.text?.backend();
-    const upload = this.writing && this.uploader ? { upload: this.uploader.status(), ...(b && b !== 'tooOld' && !b.nums ? { segments: 'tooOld' as const } : {}) } : {};
+    const upload = this.writing && this.uploader ? { upload: this.uploader.status() } : {};
     const index = this.writing ? this.indexStatus() : undefined;
     if (side.ready && (!this.writing || this.stats)) return { on: true, state: 'up', ...(this.stats ?? {}), ...upload, ...(index ? { index } : {}) };
     if (side.error) return { on: true, state: 'down', error: side.error };
@@ -1622,6 +1671,7 @@ export class ArchiveSearch implements ArchiveToolControl {
       this.startError = undefined;
       this.deps.log.info('thread index started');
       await this.reconcile();
+      void this.lookAtIndex();
     }
     if (!this.query.ready && Date.now() >= this.query.retryAt && (this.index.ready || !this.writing)) {
       if (this.closed || !this.on()) return;
@@ -1943,8 +1993,7 @@ export function formatArchiveSearch(s: ArchiveStatus): string {
   const mb = Math.round((s.bytes ?? 0) / 1e6);
   const behind = [s.pending ? `${s.pending} to catch up` : '', s.failed ? `${s.failed} failed (tried again later)` : ''].filter(Boolean).join(', ');
   const line = `Thread search: ${s.threads} threads indexed (${mb} MB)${behind ? `, ${behind}` : ', up to date'}.`;
-  const segments = s.segments === 'tooOld' ? `\n  archive index segments: none built: ${SEGMENTS_TOO_OLD}` : '';
-  return s.upload ? `${line}\n${formatArchiveUpload(s.upload)}${segments}${s.index ? `\n${formatIndex(s.index)}` : ''}` : line;
+  return s.upload ? `${line}\n${formatArchiveUpload(s.upload)}${s.index ? `\n${formatIndex(s.index)}` : ''}` : line;
 }
 
 function when(ts: number): string {

@@ -30,7 +30,7 @@ import { DocBuilder, exactMatch, fold, inputText, rankedMatch, RECENCY_BOOST, re
 import { SCRUB_RULES_VERSION, scrubEveryString } from './redaction.ts';
 import { firstOwnSeq, MAX_BLOCK_TEXT, type ArchiveBlock } from './archive-format.ts';
 import { endOf, layout, UNDATED_END, type Period } from './archive-periods.ts';
-import { NAMES, type LeftOut, type NotFindable } from './archive-progress.ts';
+import { NAMES, type LeftOut } from './archive-progress.ts';
 import type { DirtOf, PeriodState, Last } from './archive-schedule.ts';
 import { applySpans, clipSpans, mergeSpans, sameSpans, unionSpans, type Span } from './secret-values.ts';
 
@@ -127,7 +127,7 @@ export type Confirm = { id: string; through: number; high?: number; rev?: number
 // `dseq`: the last touch's as the snapshot was taken (guard 7: a build put
 // clears only its periods' days touched at or before it, buildDone).
 type BuildThread = { n: number; id: string; from: number; through: number; holes: Hole[]; num?: number };
-export type BuildSnapshot = { buildGen: number; newestKnown: number; mark: string; buildSeq: number; builtRev: number; dseq: number; periods: (Period & { threads: BuildThread[] })[] };
+export type BuildSnapshot = { buildGen: number; newestKnown: number; mark: string; buildSeq: number; builtRev: number; dseq: number; at: number; periods: (Period & { threads: BuildThread[] })[] };
 
 /** The UTC day a row's time is dirt for (dirt table): -1 for undated, before 2024. */
 function dirtDay(ts: number): number {
@@ -2118,6 +2118,7 @@ export class ArchiveIndex {
     const hold = this.holdLeft();
     if (hold !== undefined) return { wait: hold };
     this.forgetGone();
+    const at = this.clock();
     this.db.exec('BEGIN');
     try {
       const meta = (key: string) => Number((this.read('SELECT value FROM meta WHERE key = ?').get(key) as { value: string }).value);
@@ -2126,7 +2127,7 @@ export class ArchiveIndex {
       const builtRev = (this.read('SELECT coalesce(max(rev), 0) AS r FROM confirmed').get() as { r: number }).r;
       // Guard 7: every touch so far is at or below it, every later one above.
       const dseq = meta('dseq');
-      const snap: BuildSnapshot = { buildGen: this.gen, newestKnown: this.newestKnown, mark: this.buildMark(), buildSeq, builtRev, dseq, periods: [] };
+      const snap: BuildSnapshot = { buildGen: this.gen, newestKnown: this.newestKnown, mark: this.buildMark(), buildSeq, builtRev, dseq, at, periods: [] };
       for (const p of periods) {
         const ns = (this.read('SELECT DISTINCT id >> 32 AS n FROM rows WHERE ts >= ? AND ts < ?').all(rowsFrom(p), rowsTo(p)) as { n: number }[]).map((r) => r.n);
         const threads: BuildThread[] = [];
@@ -2306,9 +2307,10 @@ export class ArchiveIndex {
    * number given, a thread left out read whole) keeps its day dirty for
    * the next; one kept whose last drop the build had seen is only grown
    * now. Only ever for a build put: one thrown away, failed, too big or
-   * stale leaves its dirt. Returns how many days went clean.
+   * stale leaves its dirt. `at`: its snapshot's time, kept for today's
+   * (openBuilt). Returns how many days went clean.
    */
-  buildDone(periods: readonly (Period & { bytes?: number })[], dseq: number): number {
+  buildDone(periods: readonly (Period & { bytes?: number })[], dseq: number, at?: number): number {
     this.db.exec('BEGIN');
     try {
       let n = 0;
@@ -2318,6 +2320,7 @@ export class ArchiveIndex {
         const early = this.lastOf(p)?.early;
         this.write('DELETE FROM seg_tries WHERE (t0 >= ? AND t0 < ?) OR t0 = ?', p.t0, rowsTo(p), EVERY);
         this.setLast(p, { at: now, fails: 0, dseq, needs: p.bytes ?? 0, put: now, ...(early !== undefined ? { early } : {}) });
+        if (p.t1 === null && at !== undefined) this.write("INSERT OR REPLACE INTO meta(key, value) VALUES('openBuilt', ?)", JSON.stringify({ t0: p.t0, at }));
         const [from, to] = dirtRange(p);
         n += Number(this.write('DELETE FROM dirt WHERE day >= ? AND day < ? AND dseq <= ?', from, to, dseq).changes);
         this.write("UPDATE dirt SET kind = 'grew', dropped = NULL, drop_at = NULL WHERE day >= ? AND day < ? AND kind = 'drop' AND dropped <= ?", from, to, dseq);
@@ -2418,38 +2421,21 @@ export class ArchiveIndex {
     return { periods, all: this.lastOf(undefined) };
   }
 
-  /** Threads Convex holds text of that a segment built now lacks, by why, or that one before did and nothing has built since. */
-  leftOut(): LeftOut {
-    const out = (sql: string, ...a: number[]) => {
-      const ids = (this.read(sql).all(...a) as { id: string }[]).map((r) => r.id);
-      return { n: ids.length, ids: ids.slice(0, 4 * NAMES) };
-    };
-    const why = 'SELECT DISTINCT id FROM left_out WHERE why & ? != 0 ORDER BY id';
-    const held = (and: string) => `SELECT t.id FROM threads t JOIN confirmed c ON c.id = t.id LEFT JOIN nums m ON m.id = t.id WHERE min(c.through, t.sent) >= max(0, t.moved_in + 1) AND ${and} ORDER BY t.last_ts DESC`;
-    return { held: out(why, LEFT_HELD), part: out(why, LEFT_PART), again: out(held('t.again != 0')), noNum: out(held('m.num IS NULL')) };
+  /** When the segment Convex took last for an open period (today's) was built: its period's start, and its snapshot's time. */
+  openBuilt(): { t0: number; at: number } | undefined {
+    const r = this.read("SELECT value FROM meta WHERE key = 'openBuilt'").get() as { value: string } | undefined;
+    return r && (JSON.parse(r.value) as { t0: number; at: number });
   }
 
-  /**
-   * What of a thread other computers can't find yet, from which seq: text
-   * Convex doesn't hold (`unsent`) or is to be sent again (`resend`), all
-   * of it while it's left out (leftOut's reasons). Undefined: nothing, but
-   * for what Convex took since its period's segment was built, which that
-   * segment's builtRev says. For search_threads (piece C).
-   */
-  notFindable(id: string): NotFindable | undefined {
-    const t = this.read('SELECT t.n, t.sent, t.moved_in, t.size, t.redo, t.again, c.through, m.num FROM threads t LEFT JOIN confirmed c ON c.id = t.id LEFT JOIN nums m ON m.id = t.id WHERE t.id = ?').get(id) as { n: number; sent: number; moved_in: number; size: number; redo: number | null; again: number; through: number | null; num: number | null } | undefined;
-    if (!t) return { out: 'unread' };
-    const from = Math.max(0, firstOwnSeq(t.moved_in));
-    const through = Math.max(from - 1, Math.min(t.through ?? -1, t.sent));
-    const next = this.read('SELECT id FROM rows WHERE id >= ? AND id < ? ORDER BY id LIMIT 1').get(t.n * THREAD + (through + 1) * PIECES, (t.n + 1) * THREAD) as { id: number } | undefined;
-    const held = this.read('SELECT 1 AS x FROM left_out WHERE id = ? AND why & ? != 0').get(id, LEFT_HELD);
-    const out: NotFindable['out'] = !wholeFile(t.size) ? 'unread' : held ? 'held' : t.again ? 'again' : through >= from && t.num === null ? 'noNum' : undefined;
-    const r = {
-      ...(next ? { unsent: Math.floor((next.id - t.n * THREAD) / PIECES) } : {}),
-      ...(t.redo !== null && t.redo <= through ? { resend: Math.max(from, t.redo) } : {}),
-      ...(out ? { out } : {}),
-    };
-    return Object.keys(r).length ? r : undefined;
+  /** Threads Convex holds text of that a segment built now lacks, by why, or that one before did and nothing has built since. */
+  leftOut(): LeftOut {
+    const ids = (sql: string, ...a: number[]) => (this.read(sql).all(...a) as { id: string }[]).map((r) => r.id);
+    // The first few only: a private one of them isn't named (ArchiveSearch.names).
+    const out = (all: string[]) => ({ n: all.length, ids: all.slice(0, 4 * NAMES) });
+    const why = 'SELECT DISTINCT id FROM left_out WHERE why & ? != 0 ORDER BY id';
+    // What it holds of its own, from its move-in note (firstOwnSeq).
+    const has = (and: string) => `SELECT t.id FROM threads t JOIN confirmed c ON c.id = t.id LEFT JOIN nums m ON m.id = t.id WHERE min(c.through, t.sent) >= max(0, t.moved_in) AND ${and} ORDER BY t.last_ts DESC`;
+    return { held: ids(why, LEFT_HELD), part: out(ids(why, LEFT_PART)), again: out(ids(has('t.again != 0'))), noNum: ids(has('m.num IS NULL')).length };
   }
 
   /** The last touch's number so far: every drop to come has a later one. */

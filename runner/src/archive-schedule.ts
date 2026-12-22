@@ -116,8 +116,9 @@ type Room = { live: Live; free: Free };
  * The first of `order` (periods put one after another) that can't be put
  * now, and why; undefined: all may. `drop`: the number of the drop they're
  * put for, if one, which cuts short the wait of what has to go first, too.
+ * Not `timed`: as if none had to wait after its last try (archive-progress.ts).
  */
-export function blocker(order: readonly Period[], periods: readonly PeriodState[], { live, free }: Room, now: number, drop = -1): { p: PeriodState; why: Blocked } | undefined {
+export function blocker(order: readonly Period[], periods: readonly PeriodState[], { live, free }: Room, now: number, drop = -1, timed = true): { p: PeriodState; why: Blocked } | undefined {
   let left = free;
   for (const q of order) {
     const p = periods.find((x) => x.t0 === q.t0)!;
@@ -125,7 +126,7 @@ export function blocker(order: readonly Period[], periods: readonly PeriodState[
     // Not built since a drop: it may be any size.
     const needs = p.last && own <= p.last.dseq ? p.last.needs : undefined;
     if ((needs ?? 0) > SEG_MAX_BYTES) return { p, why: 'tooBig' };
-    if (!allListed(live, p) || waits(p.last, now, Math.max(own, drop))) return { p, why: 'again' };
+    if (!allListed(live, p) || (timed && waits(p.last, now, Math.max(own, drop)))) return { p, why: 'again' };
     const then = roomLeft(p, needs, live.segments, left, now);
     if (!then) return { p, why: 'room' };
     left = then;

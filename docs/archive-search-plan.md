@@ -2428,28 +2428,36 @@ stops offering Agent Archive's thread search.
      index (`archive-progress.ts`): a read-out of what the schedule keeps,
      no new column and nothing new sent. The worker is asked each minute, so
      the command never waits for it.
-     - How far today's segment goes: the time of the first text it lacks.
-       Each older period behind, once, under the first reason that holds
-       it: no room, a day too big, a failure, a newer period to go first
-       (named), or only its turn; with how long ago it last went up, or
-       never. The reasons are the schedule's own (`blocker`, which
+     - It states facts and claims no more: never "up to date", as text can
+       be waiting anywhere before the index (the two reviews of 23 Dec found
+       three ways that was untrue). When what Convex holds of today was
+       built, by its snapshot's time (`openBuilt`, a row of `meta`), not
+       the put's; nothing uploaded when Convex holds none of it, an empty
+       build included. Beside it, in both commands, a text upload that's
+       paused, failing or behind.
+     - Each older period behind, once, under the first reason that holds
+       it: going up now, no room, a day too big, a failure (with why), a
+       newer period to go first (named), or only its turn; with how long
+       ago it last went up. No room and too big win over a wait or a
+       failure. The reasons are the schedule's own (`blocker`, which
        `nextDue` asks too).
-     - Threads left out of a segment (their folder's secrets or their record
-       unread, not read to the end, being sent again), those a handover
-       couldn't bring over (till a restart) and those with no number: how
-       many, and the first three by title. A title is looked up as it's
-       shown, masked as search masks it, with search's check and the
-       folder's privacy asked again, so a private thread is only counted.
-       A thread is numbered as a period of its is built, so many have none
-       while months wait for room.
+     - Before anything is known, why: threads still being read in, a
+       start's wait, the last try failed, or not asked yet. With another
+       key, or a backend too old, that there is none.
+     - Threads left out: held now (`ArchiveSearch.held`) or by a segment's
+       snapshot, not read to the end, being sent again, and those a
+       handover couldn't bring over (till a restart): how many, and the
+       first three by title. A title is looked up as it's shown, masked as
+       search masks it, by search's own check, so a private thread is only
+       counted. Those with no number are only counted: a thread is numbered
+       as a period of its is built.
      - What was sent since midnight UTC or the runner's start, whichever is
        later: kept in memory, a failed put's parts counted as well.
+     - Times are local. "Today" is a UTC day, so where that isn't today's
+       the time it began is named instead.
+     - Setting a limit asks Convex again at once.
      - `textLimits` says the index's bytes beside the text's
        (`indexTotal`, optional, so no new API version).
-     - `notFindable(threadId)`, for piece C: from which seq a thread's text
-       isn't in Convex or goes up again, and why all of it is left out. Text
-       Convex took since its period was last built isn't in that: the
-       segment's `builtRev` says it.
      - The same period failing for a new reason is logged (its numbers and
        ids aside).
    - Open for piece B (from A5): ~~each thread left out costs a full
@@ -2501,6 +2509,24 @@ stops offering Agent Archive's thread search.
      builds from it, and the old one has given the thread up. Until
      stage 4 handles it, it isn't findable through segments, and the
      completeness line must say so.
+   - For piece C, from S8's reviews: what of a thread other computers can't
+     find yet. A first go (`notFindable`) said "nothing missing" in the
+     cases below, so it was taken out. Its tests, one each:
+     - seqs in `confirmed.holes`, which a build skips;
+     - a thread held now (`ArchiveSearch.held`), with new text or not,
+       before any build has noted it;
+     - a thread whose file the worker can't read (`failed`);
+     - one just released (held, not read to the end, sent again, or given
+       its number) and its period not built since: `builtRev` isn't raised
+       by a release, so it says the text is in when it isn't;
+     - a period with no room, so no segment and no `builtRev`;
+     - a day too big for a segment;
+     - an event or piece too big to index;
+     - text from before a move, in no segment;
+     - events on disk the index hasn't read yet;
+     - a moved thread with a `redo` before its own first seq and nothing of
+       its own sent: nothing goes up again;
+     - asked on a runner that has handed over its index.
    - Next: the rest of piece B, slices S4b to S8 as its design lists
      them, then piece C, search.
 4. **Other runners.** They publish (the ownership check, the caps,

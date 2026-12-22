@@ -711,11 +711,11 @@ test('tb archive build: against a 153 backend nothing is built and status says w
       await s.uploadNow();
       return (be.stored.get(A)?.throughSeq ?? -1) >= 3;
     }, 'uploaded');
-    assert.equal(s.status()?.segments, 'tooOld');
-    assert.match(formatArchiveSearch(s.status()!), /archive index segments: none built: the Convex backend is older than API 154/);
+    assert.deepEqual(s.status()?.index, { none: 'tooOld' });
+    assert.match(formatArchiveSearch(s.status()!), /search index in Convex: none from this computer: the Convex backend is too old for it/);
     await assert.rejects(s.build(), /older than API 154/);
     api = { ...be.api, runnerId: 'laptop000001', nums: async (ids) => (asked.push(ids), ids.map((threadId) => ({ threadId, num: 7 }))) };
-    assert.equal(s.status()?.segments, undefined);
+    assert.deepEqual(s.status()?.index, { none: 'tooOld' }, 'numbers, but no segments yet (API 154 to 168)');
     const keep = path.join(tmpDir(), 'kept');
     const r = await s.build({ keep });
     assert.ok('periods' in r, JSON.stringify(r));
@@ -3955,8 +3955,8 @@ test('past 45% of the limit the backfill stops while a live thread goes on, says
   assert.ok(!be.stored.has(B) && !be.asked.includes(B), 'the backfill stopped, not even asked about');
   assert.equal(u.status().state, 'stopped');
   assert.match(formatArchiveUpload(u.status()), /backfill stopped, text is at 45% of the archive's limit or more/);
-  assert.match(formatArchiveUpload({ state: 'up', sent: 1, bytes: 0, behind: 0, usage: { bytes: 0, files: 0, total: 3 * 1024 ** 2, textTotal: 1024 ** 2, limit: 9 * 1024 ** 2, cap: 9 * 1024 ** 2, allowance: 0 } }), /; 1\.0 MiB of text and 2\.0 MiB of search index in use, of the archive's 9\.0 MiB limit$/);
-  assert.match(formatArchiveUpload(u.status()), /MiB of the archive's 0\.0 MiB text limit in use/);
+  assert.match(formatArchiveUpload({ state: 'up', sent: 1, bytes: 0, behind: 0, usage: { bytes: 0, files: 0, total: 3 * 1024 ** 2, textTotal: 1024 ** 2, limit: 9 * 1024 ** 2, cap: 9 * 1024 ** 2, allowance: 0 } }), /; 1\.0 MiB of text and 2\.0 MiB of search index in use, of the archive's 9\.0 MiB storage limit$/);
+  assert.match(formatArchiveUpload(u.status()), /MiB of the archive's 0\.0 MiB storage limit in use/);
   const reads = be.marksCalls;
   // The owner raises the limit: seen at the next read of the usage (not every mark), within PAUSE_MS.
   be.limit = 7000;

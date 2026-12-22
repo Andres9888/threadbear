@@ -701,7 +701,7 @@ export class ArchiveUploader {
         return;
       }
       if ('notAllowed' in answer) throw new NotAllowed('not allowed');
-      if ('over' in answer) throw Object.assign(new AtLimit(resend ? "past the archive's re-send margin" : "at the archive's text limit or this runner's allowance", resend), { data: { kind: 'retryLater' } });
+      if ('over' in answer) throw Object.assign(new AtLimit(resend ? "past the archive's re-send margin" : "at the archive's storage limit or this runner's allowance", resend), { data: { kind: 'retryLater' } });
       if ('refused' in answer) throw new ThreadFault(`the archive refused it: ${answer.refused}`);
       if ('stale' in answer) {
         // Convex's mark isn't what was cached (an answer lost, another
@@ -936,7 +936,7 @@ export function formatArchiveUpload(s: UploadStatus): string {
   const total = s.usage?.textTotal ?? s.usage?.total;
   const limit = s.usage ? (s.usage.limit ?? s.usage.cap) : undefined;
   const index = s.usage?.total !== undefined && s.usage.textTotal !== undefined ? s.usage.total - s.usage.textTotal : 0;
-  const usage = total === undefined || limit === undefined ? '' : index ? `; ${mb(total)} of text and ${mb(index)} of search index in use, of the archive's ${mb(limit)} limit` : `; ${mb(total)} of the archive's ${mb(limit)} text limit in use`;
+  const usage = total === undefined || limit === undefined ? '' : index ? `; ${mb(total)} of text and ${mb(index)} of search index in use, of the archive's ${mb(limit)} storage limit` : `; ${mb(total)} of the archive's ${mb(limit)} storage limit in use`;
   const skipped = s.skipped ? `, ${s.skipped} left for an hour (${s.skipReason ?? 'refused'})` : '';
   const sent = `${s.sent} files (${mb(s.bytes)}) sent since start, ${s.behind} threads behind${skipped}`;
   switch (s.state) {

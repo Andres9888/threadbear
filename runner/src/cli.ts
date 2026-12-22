@@ -31,7 +31,7 @@ import { WORKER_ENV, detachable, landInBackground, landWorker } from './land-det
 import { activityCommand } from './activity.ts';
 import { runnerKeysCommand } from './runner-keys.ts';
 import { pickRunner } from './moves.ts';
-import { formatIndex, type IndexStatus } from './archive-progress.ts';
+import { formatIndex, type IndexStatus, type NoIndex } from './archive-progress.ts';
 import { forTerminal } from './terminal-text.ts';
 import { formatArchiveLimits, parseSize, type ArchiveLimits } from './archive-limits.ts';
 import { buildExit, formatBuild, type BuildResult } from './archive-build.ts';
@@ -147,7 +147,7 @@ const HELP = `tb: talk to the Threadbear runner
   tb answer <threadId> <approvalId> "answer"
   tb snooze <threadId> <ISO time or 30m, 2h, 1d, or restart>
   tb archive <threadId>      tb unarchive <threadId> [--wrong-hide]
-  tb archive limits [<size>|default]  the archive's text limit in Convex (the main Mac's to set, e.g. 10G)
+  tb archive limits [<size>|default]  the archive's storage limit in Convex (the main Mac's to set, e.g. 10G)
   tb archive build [--period <date>] [--keep <dir>] [--upload]
                                   a build of the archive's index segments (every period with a change, or
                                   the one holding the date): sizes and timings, never the text. Without
@@ -905,12 +905,12 @@ async function run(client: RunnerClient, cmd: string, args: string[], f: Flags):
     }
     case 'archive':
     case 'unarchive': {
-      // tb archive limits [size|default]: the archive's text limit in Convex (the owner's; API 152).
+      // tb archive limits [size|default]: the archive's storage limit in Convex (the owner's; API 152).
       if (cmd === 'archive' && args[0] === 'limits') {
         const v = args[1];
         const text = v === undefined ? undefined : /^default$/i.test(v) ? null : parseSize(v);
         if (text === undefined && v !== undefined) throw new Error('usage: tb archive limits [<size>|default], a size such as 450M or 10G');
-        const r = await client.call<{ limits: ArchiveLimits; index?: IndexStatus }>('archive.limits', text === undefined ? {} : { text });
+        const r = await client.call<{ limits: ArchiveLimits; index?: IndexStatus | NoIndex }>('archive.limits', text === undefined ? {} : { text });
         console.log(formatArchiveLimits(r.limits));
         if (r.index) console.log(forTerminal(formatIndex(r.index)));
         return 0;
