@@ -2380,6 +2380,31 @@ stops offering Agent Archive's thread search.
        save (a full disk) is known here only once it does save. The text
        upload has always had that.
      - An old runner itself puts nothing: it no longer writes the index.
+     - From the reviews (23 Dec):
+       - A kept thread whose record can't be read just now is held, as one
+         whose folder's secrets are unread is, not dropped: one failed read
+         used to count as a delete. Dropped only once its folder is gone,
+         its delete is heard of, or its runner no longer has it.
+       - `sent` rising to text Convex was known to hold already touches its
+         days (`touchSent`), so a thread that was out of the index for any
+         reason comes back to the periods built without it. Text going up
+         the first time is past Convex's mark, so uploads touch nothing.
+       - A thread that has just left the older runner is looked at once
+         more (`keptMarked`), for a last cut or a delete not heard of.
+       - `buildStart` asks to be tried again (`{ wait, cuts }`) while a cut
+         the worker has been sent isn't applied; for a minute or so, then
+         the try is given up.
+     - Left as they are:
+       - A thread whose events file can't be read is tried again less and
+         less often, up to an hour apart. What was taken out of it meanwhile
+         can't be known, so a build may still have it until then.
+       - When the wait for secrets runs out (30 s), the threads waiting are
+         marked again and the build goes on without their newest changes.
+         Failing the build would let one folder that never answers stop
+         them all. The cut is in seconds later, and the period built again.
+       - A build reads each kept thread's record nine times. With 10 kept
+         that's 2 to 8 ms, with 40 it's 8 to 32 ms (records of 4 and 13 KB,
+         the usual and the large), so each isn't read once and kept.
    - Open for piece B (from A5): ~~each thread left out costs a full
      rebuild of its period, to settle before builds are scheduled (A6
      moves the file check to the snapshot; a thread written during the

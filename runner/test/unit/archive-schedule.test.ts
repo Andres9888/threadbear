@@ -25,6 +25,7 @@ import { partsReader, SegmentReader } from '../../src/archive-segment.ts';
 import type { ArchiveTextBackend } from '../../src/archive-upload.ts';
 import { KnownValues } from '../../src/secret-values.ts';
 import { nullLogger } from '../../src/log.ts';
+import { ThreadStore, type ThreadRecord } from '../../src/store.ts';
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -510,7 +511,9 @@ async function until(f: () => Promise<boolean> | boolean, what: string): Promise
 }
 
 type Put = { span: string; at: number; words: boolean; replaced: number };
-type Extra = { start?: number; tickMs?: number; maxSegment?: number; kept?: () => string[]; handingOver?: () => string | undefined };
+type Extra = { start?: number; tickMs?: number; maxSegment?: number; kept?: () => string[]; handingOver?: () => string | undefined; disk?: true; answers?: string };
+// A kept thread's thread.json, as the runner that keeps it writes it.
+const record = (home: string, id: string, more: Partial<ThreadRecord> = {}) => fs.writeFileSync(path.join(home, 'threads', id, 'thread.json'), JSON.stringify({ ...meta(id), status: 'idle', permissionMode: 'ask', ...more }));
 // The runner's side over a clock that runs on from `start`, moved by
 // `advance`: how far ahead it is is in memory the worker shares (not in a file:
 // Windows doesn't let one be replaced while the worker reads it).
@@ -536,7 +539,19 @@ async function runner(extra: Extra = {}) {
   const sw = { on: true, sync: true, segments: true, owner: true, tooOld: false, nums: true };
   cs.hooks.put = (a) => (puts.push({ span: span(a.span), at: now(), words: Boolean(a.segment), replaced: a.replaces.length }), undefined);
   const kinds: string[] = [];
-  const known = { now: new KnownValues({ env: {}, folders: false }) };
+  const known = { now: new KnownValues({ env: {}, folders: false, ...(extra.answers ? { answersDir: extra.answers } : {}) }) };
+  // `disk`: B isn't this runner's, but the older one's, read from its files as main.ts does.
+  const store = new ThreadStore(home);
+  if (extra.disk) {
+    recs.delete(B);
+    record(home, B);
+  }
+  const load = (id: string) => (extra.disk && !recs.has(id) ? store.load(id) : undefined);
+  const keptRec = (id: string): IndexedThread | undefined => {
+    const rec = extra.kept?.().includes(id) ? load(id) : undefined;
+    return rec && !rec.wasPrivate ? { ...meta(id), ...(rec.rewinds ? { rewinds: rec.rewinds } : {}) } : undefined;
+  };
+  const keptIds = () => (extra.disk ? extra.kept!().filter((id) => !recs.has(id)) : []);
   const make = () => {
     const s = new ArchiveSearch({
       home,
@@ -544,9 +559,10 @@ async function runner(extra: Extra = {}) {
       on: () => sw.on,
       known: known.now,
       scrub: (t) => t,
-      threads: () => [...recs.values()],
-      thread: (id) => recs.get(id),
-      ids: () => [...recs.keys()],
+      threads: () => [...recs.values(), ...keptIds().flatMap((id) => keptRec(id) ?? [])],
+      thread: (id) => recs.get(id) ?? keptRec(id),
+      ids: () => [...recs.keys(), ...keptIds()],
+      ...(extra.disk ? { isPrivate: (id: string) => (recs.has(id) ? false : ((r) => r && Boolean(r.wasPrivate))(load(id))) } : {}),
       now,
       script: new URL(`file://${workerFile}`),
       limits: { tickMs: extra.tickMs ?? 3_600_000, putRetryMs: 0, ...(extra.maxSegment ? { buildMaxSegment: extra.maxSegment } : {}) },
@@ -1137,6 +1153,7 @@ test('S7b: a thread an older runner keeps for hours holds nothing up: the others
     await c.say(B, 'longrun');
     await c.say(A, 'today');
     assert.deepEqual(spanOf(await c.pass(15 * MIN)).sort(), [NOV, TODAY]);
+    assert.equal(c.builds(), 2, 'none asked twice for having it to read, its cuts as they were');
     for (let i = 0; i < 4; i++) {
       await c.say(A, `other${i}`);
       if (i === 2) await c.say(B, 'longmore');
@@ -1292,10 +1309,220 @@ test("S7b: a kept thread deleted on its runner, unheard of as that runner went: 
     await c.say(A, 'today');
     assert.deepEqual(spanOf(await c.pass()), [TODAY]);
     c.recs.delete(B);
+    fs.rmSync(path.join(c.home, 'threads', B), { recursive: true });
     c.advance(20 * MIN);
     // November is the first built since; today, dirty by it, next.
     await c.pass(30 * MIN);
     assert.deepEqual([await c.find('november'), await c.find('longrun'), await c.find('today')], [[], [], [TODAY]]);
+  }));
+
+const readSeq = (c: Runner, id: string) => c.inner.index.call<object>({ kind: 'range', threadId: id, fromSeq: 1, toSeq: 1_000, maxChars: 10_000 }, 10_000).then((r) => JSON.stringify(r));
+const reconcile = (c: Runner) => (c.s as unknown as { reconcile: () => Promise<void> }).reconcile();
+const FIRST = Date.UTC(2026, 10, 5);
+
+for (const how of ['a build', 'a look at every thread'] as const)
+  test(`S7b: a kept thread whose record can't be read for a moment, as ${how} comes: held, not taken for deleted, and all of it findable after`, () =>
+    using({ kept: () => [B], disk: true }, async (c) => {
+      c.threads[B]!.add(FIRST, user('november'), user('gonenov'));
+      record(c.home, B, { rewinds: [{ from: 2, to: 2 }] });
+      await c.say(B, 'longrun');
+      await c.pass(15 * MIN);
+      assert.deepEqual([await c.find('november'), await c.find('gonenov'), await c.find('longrun')], [[NOV], [], [TODAY]]);
+      // Something else to build: today, with it left out for now.
+      await c.say(A, 'other');
+      c.advance(20 * MIN);
+      fs.writeFileSync(path.join(c.home, 'threads', B, 'thread.json'), '{"id":');
+      if (how === 'a build') {
+        assert.deepEqual(spanOf(await c.pass()), [TODAY]);
+        // What's been taken out of it can't be known.
+        assert.deepEqual([await c.find('longrun'), await c.find('other')], [[], [TODAY]]);
+      } else await reconcile(c);
+      // Still in the index, with the cut it had.
+      const text = await readSeq(c, B);
+      assert.deepEqual([text.includes('november'), text.includes('gonenov'), text.includes('longrun')], [true, false, true]);
+      record(c.home, B, { rewinds: [{ from: 2, to: 2 }] });
+      // The minute's look (the tick, an hour here).
+      (c.s as unknown as { keptMarked: () => void }).keptMarked();
+      await flushed(c);
+      await c.s.uploadNow();
+      await c.pass(3 * HOUR);
+      assert.deepEqual([await c.find('november'), await c.find('gonenov'), await c.find('longrun'), await c.find('other')], [[NOV], [], [TODAY], [TODAY]]);
+      assert.equal((await readSeq(c, B)).includes('gonenov'), false);
+      const built = c.builds();
+      assert.deepEqual(await c.pass(8 * HOUR, 15 * MIN), []);
+      assert.equal(c.builds(), built, 'all settled');
+    }));
+
+test("S7b: a kept thread made private while its record can't be read: taken out for good once it can, Convex's text with it, never only dropped", () =>
+  using({ kept: () => [B], disk: true }, async (c) => {
+    await c.say(B, 'secretish');
+    fs.writeFileSync(path.join(c.home, 'threads', B, 'thread.json'), '');
+    heard(c, B);
+    await flushed(c);
+    record(c.home, B, { wasPrivate: true });
+    await c.pass();
+    const s = await c.inner.index.call<{ excluded: string[]; uncleared: string[] }>({ kind: 'uploadState' }, 10_000);
+    assert.deepEqual([s.excluded, s.uncleared], [[B], [B]], 'known to have been sent');
+    await until(async () => (await c.s.uploadNow(), (be(c).get(B)?.throughSeq ?? -1) < 0), "out of Convex's text");
+  }));
+const be = (c: Runner) => c.be.stored;
+
+test('S7b: whatever took a thread out of the index and put it back: the periods built without it meanwhile are built again once the index knows what Convex holds of it', () =>
+  using({}, async (c) => {
+    c.threads[B]!.add(FIRST, user('november'));
+    c.threads[A]!.add(FIRST, user('beside'));
+    await c.say(B, 'longrun');
+    await c.say(A, 'today');
+    await c.pass(15 * MIN);
+    assert.deepEqual(await c.find('november'), [NOV]);
+    await c.inner.index.call({ kind: 'drop', threadId: B }, 10_000);
+    heard(c, B);
+    (c.s as unknown as { mark: (id: string) => void }).mark(B);
+    await flushed(c);
+    // Built before Convex's marks are read again (hourly): without it.
+    for (let i = 0; i < 40 && (await c.find('november')).length; i++) await c.pass(HOUR, HOUR);
+    assert.deepEqual([await c.find('november'), await c.find('beside')], [[], [NOV]]);
+    await c.s.uploadNow();
+    await c.pass(8 * HOUR, 30 * MIN);
+    assert.deepEqual([await c.find('november'), await c.find('longrun')], [[NOV], [TODAY]]);
+  }));
+
+test('S7b: `sent` rising touches days only up to what Convex was known to hold already: never for text going up the first time', () => {
+  const o = openIndex();
+  const t = new Thread(o.threadsDir, A);
+  t.add(NOW, user('one'), user('two'), user('three'), user('four'));
+  o.catchUp(A);
+  const dirty = () => Boolean(o.state(TODAY).dirt);
+  const clean = () => o.index.buildDone([{ ...o.state(TODAY), bytes: 1 }], o.index.lastTouch());
+  const chunk = (from: number, to: number) => o.index.chunk(A, from, to, { maxChars: 1e6, maxBlock: 1e6 });
+  const confirm = (through: number, rev: number) => o.index.confirm([{ id: A, through, rev, holes: [] }]);
+  chunk(1, 2);
+  assert.equal(dirty(), false);
+  confirm(2, 1);
+  assert.equal(dirty(), true);
+  clean();
+  chunk(3, 4);
+  o.index.noteSent(A, 3);
+  assert.equal(dirty(), false, 'ordinary uploads');
+  // Dropped and read in again: Convex has 2 of it, and `sent` knows of none.
+  for (const back of [() => chunk(1, 2), () => o.index.noteSent(A, 4)]) {
+    o.index.drop(A);
+    o.catchUp(A);
+    clean();
+    back();
+    assert.equal(dirty(), true, String(back));
+    clean();
+    back();
+    assert.equal(dirty(), false, 'once');
+  }
+});
+
+test('S7b: a cut waits only where the thread is in with other cuts, not one with none new, nor one not read yet', () => {
+  const o = openIndex();
+  new Thread(o.threadsDir, A).add(NOW, user('one'), user('two'));
+  const cut = [{ from: 1, to: 1 }];
+  const waits = () => [o.index.cutsWait(A, []), o.index.cutsWait(A, cut)];
+  assert.deepEqual(waits(), [false, false]);
+  o.catchUp(A);
+  assert.deepEqual(waits(), [false, true]);
+  o.catchUp(A, cut);
+  assert.deepEqual(waits(), [true, false]);
+});
+
+test("S7b: `sent` rising touches nothing from before the thread was moved here: that text is another runner's", () => {
+  const o = openIndex();
+  const t = new Thread(o.threadsDir, A);
+  t.add(Date.UTC(2026, 10, 5), user('theirs'));
+  t.add(NOW, { type: 'system.note', text: 'Moved from the laptop' }, user('mine'));
+  o.catchUp(A);
+  o.index.confirm([{ id: A, through: 3, rev: 1, holes: [] }]);
+  o.index.db.prepare('UPDATE threads SET sent = -1').run();
+  o.index.db.prepare('DELETE FROM dirt').run();
+  o.index.noteSent(A, 3);
+  assert.deepEqual([Boolean(o.state(NOV).dirt), Boolean(o.state(TODAY).dirt)], [false, true]);
+});
+
+test('S7b: a thread that has just left the older runner, a cut or its delete not heard of here, is looked at once more before the next build', async () => {
+  for (const seen of [false, true])
+    for (const gone of ['', 'deleted', 'let go'] as const) {
+      let kept = [B];
+      await using({ kept: () => kept }, async (c) => {
+        await c.say(B, 'goneone');
+        const one = c.threads[B]!.seq;
+        await c.say(B, 'stays');
+        await c.say(A, 'today');
+        if (seen) {
+          assert.deepEqual(spanOf(await c.pass()), [TODAY]);
+          await c.say(A, 'more');
+          c.advance(20 * MIN);
+        }
+        kept = [];
+        if (gone) c.recs.delete(B);
+        else cutTo(c, B, 1, one);
+        if (gone === 'deleted') fs.rmSync(path.join(c.home, 'threads', B), { recursive: true });
+        assert.deepEqual(spanOf(await c.pass()), [TODAY]);
+        assert.deepEqual([await c.find('goneone'), await c.find('today')], [[], [TODAY]], `${seen} ${gone}`);
+        assert.equal((await readSeq(c, B)).includes('stays'), !gone, 'gone from the index too');
+        // Only once: this runner's own from here on.
+        await flushed(c);
+        const s = c.s as unknown as { keptMarked: () => void; dirty: Set<string> };
+        s.keptMarked();
+        assert.equal(s.dirty.size, 0);
+      });
+    }
+});
+
+test('S7b: a build waits for the cuts the worker has been sent, however much else is ahead of them', () =>
+  using({}, async (c) => {
+    const ids = [1, 2, 3, 4, 5].map((n) => `33333333-cccc-4000-8000-00000000000${n}`);
+    for (const id of ids) {
+      c.recs.set(id, meta(id));
+      c.threads[id] = new Thread(path.join(c.home, 'threads'), id);
+      await c.say(id, 'goneword');
+    }
+    await c.say(A, 'today');
+    // Never read, and big: a backfill that lasts.
+    const big = '44444444-dddd-4000-8000-000000000001';
+    c.recs.set(big, meta(big));
+    const words = Array.from({ length: 4000 }, (_, i) => user(`filler ${i} ${'x y z '.repeat(200)}`));
+    new Thread(path.join(c.home, 'threads'), big).add(Date.UTC(2026, 9, 5), ...words);
+    await reconcile(c);
+    for (const id of ids) {
+      cutTo(c, id, 1, 2);
+      heard(c, id);
+    }
+    const r = await c.s.build({ upload: true });
+    assert.ok('periods' in r && !r.gaveUp, JSON.stringify(r));
+    assert.ok((await c.inner.index.call<{ pending: number }>({ kind: 'status' }, 10_000)).pending > 0, 'the backfill still going');
+    assert.deepEqual([await c.find('today'), await c.find('goneword')], [[TODAY], []]);
+    assert.ok(c.kinds.filter((k) => k === 'buildRun').length === c.puts.length, 'none begun and thrown away');
+  }));
+
+test("S7b: a cut in a thread whose file can't be read holds nothing up", () =>
+  using({}, async (c) => {
+    await c.say(B, 'longrun');
+    await c.say(A, 'today');
+    fs.renameSync(c.threads[B]!.file, `${c.threads[B]!.file}.was`);
+    fs.mkdirSync(c.threads[B]!.file);
+    cutTo(c, B, 1, 1);
+    heard(c, B);
+    (c.s as unknown as { mark: (id: string) => void }).mark(B);
+    await flushed(c);
+    await until(async () => (await c.inner.index.call<{ failed: number }>({ kind: 'status' }, 10_000)).failed === 1, 'tried and failed');
+    assert.deepEqual(spanOf(await c.pass()), [TODAY]);
+    assert.deepEqual([c.builds(), await c.find('today')], [1, [TODAY]]);
+  }));
+
+test('S7b: a cut that never gets applied holds a build up for so long only: given up, put later', () =>
+  using({}, async (c) => {
+    await c.say(A, 'today');
+    const call = c.inner.index.call;
+    c.inner.index.call = async (ask, ms) => ((ask as { kind: string }).kind === 'buildStart' ? (c.kinds.push('buildStart'), { wait: -100, cuts: true } as never) : call(ask, ms));
+    assert.deepEqual(await c.pass(), []);
+    assert.ok(c.builds() > 0 && c.builds() < 1_000, `${c.builds()} asks`);
+    assert.ok(c.said.some((m) => m.includes('still being taken out of the index')), c.said.join());
+    c.inner.index.call = call;
+    assert.deepEqual(spanOf(await c.pass(2 * HOUR)), [TODAY]);
   }));
 
 test("S7b: a cut in a kept thread nobody told of is found by the minute's look, and the period built again without it", async () => {

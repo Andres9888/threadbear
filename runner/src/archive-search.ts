@@ -133,6 +133,8 @@ const NUMS_A_CALL = 200;
 // A period's tries: each ended by something changed under it (buildMark:
 // its values, private set, or something taken away).
 const BUILD_TRIES = 3;
+// Times a try asks again for cuts the worker has yet to apply (200 ms or so apart).
+const CUT_WAITS = 300;
 // The schedule: most periods a pass (it stops when none is due; the next
 // tick goes on), and how long a Look is gone by while nothing is put.
 const MOST_A_PASS = 200;
@@ -455,6 +457,8 @@ export class ArchiveSearch implements ArchiveToolControl {
   // the folders, at every update. Moved to another folder, it's flushed.
   // Off once it's readable, dropped or deleted.
   private heldKeys = new Map<string, string>();
+  // The threads a draining runner kept as they were last marked (keptMarked).
+  private wasKept: readonly string[] = [];
   private reconciling = false;
   private sweeping = false;
   // on() as of the last tick, for notify().
@@ -862,13 +866,15 @@ export class ArchiveSearch implements ArchiveToolControl {
       let started = false;
       try {
         let held = await this.freshForBuild();
-        type Start = { wait: number } | { stale: true } | { buildSeq: number; periods: number; needNums: string[] };
+        type Start = { wait: number; cuts?: true } | { stale: true } | { buildSeq: number; periods: number; needNums: string[] };
         let start: Start;
-        for (;;) {
+        for (let cuts = 0; ; ) {
           start = await this.index.call<Start>({ kind: 'buildStart', ...period, held }, 60_000);
           if ('stale' in start) return { result: start, tries };
           if (!('wait' in start)) break;
           const wait = start.wait;
+          // Cuts still being applied: not for ever, whatever else the worker has to do.
+          if (start.cuts && ++cuts > CUT_WAITS) throw new FlushFailed('what was taken out of a thread is still being taken out of the index', true);
           await new Promise((r) => setTimeout(r, Math.min(wait + 100, 5_000)));
           // All of it again after the wait, not only the held set: a folder
           // read meanwhile is unheld only once its values are in the worker
@@ -932,9 +938,26 @@ export class ArchiveSearch implements ArchiveToolControl {
 
   // The threads a draining runner still keeps, each to be read again from its
   // record on disk: that runner passes on what changes as it happens, and
-  // this is for what wasn't heard (it stopped answering, say).
+  // this is for what wasn't heard (it stopped answering, say). And once more
+  // for each it kept at the last look and doesn't now (taken in here, whose
+  // own thread.updated is a moment behind; or deleted as that runner went).
   private keptMarked(): void {
-    for (const id of this.deps.kept?.() ?? []) this.mark(id);
+    const kept = this.deps.kept?.() ?? [];
+    for (const id of new Set([...kept, ...this.wasKept])) this.mark(id);
+    this.wasKept = kept;
+  }
+
+  // A thread a draining runner still keeps, or left and isn't taken in yet,
+  // with its folder still there: one with no record to be read just now is
+  // no deleted one (that moves the folder away). Any doubt is a yes.
+  private stillKept(id: string, kept: readonly string[]): boolean {
+    if (!kept.includes(id)) return false;
+    try {
+      fs.statSync(path.join(this.deps.home, 'threads', id));
+      return true;
+    } catch (e) {
+      return (e as NodeJS.ErrnoException).code !== 'ENOENT';
+    }
   }
 
   // Guard 4's held set as of now, for every thread this runner has, not
@@ -1020,6 +1043,7 @@ export class ArchiveSearch implements ArchiveToolControl {
       this.tickTimer = setTimeout(tick, this.deps.limits?.tickMs ?? TICK_MS);
       this.tickTimer.unref();
     };
+    this.wasKept = this.deps.kept?.() ?? [];
     tick();
     this.uploader?.start();
     const values = () => {
@@ -1308,11 +1332,19 @@ export class ArchiveSearch implements ArchiveToolControl {
 
   // Private now: out for good (excluded, which the worker gets first, so
   // what Convex may hold of it is taken out too); never merely dropped.
-  // Otherwise moved away or deleted: dropped.
+  // Otherwise moved away or deleted: dropped. A kept one whose record can't
+  // be read now may be neither: held as it is (out of any build, its days
+  // there noted), and looked at again at the next tick, as dropping it
+  // would lose what the index knows Convex has of it.
   private dropGone(ids: string[]): void {
     const gone = ids.filter((id) => !this.meta(id) || this.deps.isPrivate?.(id) === true);
     for (const id of gone) if (this.deps.isPrivate?.(id) === true) this.exclude(id);
+    const kept = gone.length ? (this.deps.kept?.() ?? []) : [];
     for (const id of gone) {
+      if (!this.excluded.has(id) && this.stillKept(id, kept)) {
+        this.held.add(id);
+        continue;
+      }
       this.unhold(id);
       this.cutKeys.delete(id);
       if (!this.excluded.has(id)) this.index.post({ kind: 'drop', threadId: id });
@@ -1393,6 +1425,10 @@ export class ArchiveSearch implements ArchiveToolControl {
       const listed = new Set(fresh.map((t) => t.id));
       this.dropGone(list.filter((t) => !listed.has(t.id)).map((t) => t.id));
       if (this.deps.isPrivate) for (const id of this.deps.ids?.() ?? []) if (!listed.has(id) && !this.excluded.has(id) && this.deps.isPrivate(id) === true) this.exclude(id);
+      // A kept one with no record to be read now stays too, held (dropGone).
+      const kept = this.deps.kept?.() ?? [];
+      const unread = kept.filter((id) => !listed.has(id) && !this.excluded.has(id) && this.stillKept(id, kept));
+      for (const id of unread) this.held.add(id);
       const hold = fresh
         .filter((t) => {
           if (looked.get(t.id) === t.cwd) return !this.readable(t);
@@ -1408,7 +1444,7 @@ export class ArchiveSearch implements ArchiveToolControl {
         return { id: t.id, cuts };
       });
       // Held ones stay as they are, not caught up.
-      this.index.post({ kind: 'threads', threads, ...(hold.length ? { hold } : {}) });
+      this.index.post({ kind: 'threads', threads, ...(hold.length || unread.length ? { hold: [...hold, ...unread] } : {}) });
     } finally {
       this.reconciling = false;
     }

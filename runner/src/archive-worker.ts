@@ -272,6 +272,8 @@ function setCuts(id: string, cuts: Cut[], due: boolean): void {
   if (heldCuts.delete(id) || changed) f.due = 0;
 }
 
+// How soon a build held up by cuts not applied yet asks again.
+const CUTS_WAIT_MS = 100;
 const NO_CUTS: Cut[] = [];
 function cutsOf(id: string): Cut[] {
   return cutsById.get(id) ?? NO_CUTS;
@@ -402,9 +404,10 @@ function answer(req: ArchiveRequest): unknown {
     case 'threads': {
       // Every thread that's this runner's now, newest first: anything else
       // leaves the index, and each one behind is caught up.
-      // Held ones (their folder's secrets not read yet) stay, but wait.
-      const keep = new Set(req.threads.map((t) => t.id));
+      // Held ones (their folder's secrets not read yet) stay, but wait; one
+      // held only (its record can't be read now) keeps the cuts it had.
       const hold = new Set(req.hold ?? []);
+      const keep = new Set([...req.threads.map((t) => t.id), ...hold]);
       for (const t of req.threads) setCuts(t.id, t.cuts, !hold.has(t.id));
       for (const id of index.ids()) {
         if (keep.has(id)) continue;
@@ -544,6 +547,12 @@ function answer(req: ArchiveRequest): unknown {
       if (!known) throw new Error('no secret values yet');
       const period = { t0: req.t0, t1: req.t1 };
       if (!stillPlanned(period, index.periods())) return { stale: true };
+      // A cut it has been sent and not applied yet (pump, a few threads and
+      // the backfill before it): asked again once it's in, or the snapshot
+      // would have what was taken out. One whose file couldn't be read is
+      // waited for only while its next try is due: that applies it, or not.
+      const next = [...live, ...[...failed].flatMap(([id, f]) => (f.due <= Date.now() ? [id] : []))];
+      if (next.some((id) => index!.cutsWait(id, cutsOf(id)))) return { wait: CUTS_WAIT_MS, cuts: true };
       // Guard 4: the main thread's held threads left out (archive-build.ts).
       const s = index.buildSnapshot([period], new Set(req.held));
       if ('wait' in s) return s;

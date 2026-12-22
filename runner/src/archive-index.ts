@@ -1041,6 +1041,12 @@ export class ArchiveIndex {
     return st.size !== r.size || String(st.ino) !== r.ino || st.mtimeMs !== r.mtime || r.cuts !== JSON.stringify(cuts);
   }
 
+  /** Whether the thread's rows are still those of other cuts than these. */
+  cutsWait(id: string, cuts: Cut[]): boolean {
+    const r = this.row(id);
+    return r !== undefined && r.cuts !== JSON.stringify(cuts);
+  }
+
   /** Whether it has been read to its end since the index was made (one with more to read since has). */
   readWhole(id: string): boolean {
     return (this.row(id)?.size ?? -1) >= 0;
@@ -1915,8 +1921,19 @@ export class ArchiveIndex {
     // `doubt`: Convex's mark wasn't what the upload thought (a stale answer),
     // so what it holds may not be this index's build, wherever `sent` is.
     const sql = (table: string) => `UPDATE ${table} SET cov = CASE WHEN ? > sent OR ? THEN 0 ELSE cov END, sent = max(sent, ?) WHERE id = ?`;
-    if (this.row(id)) {
-      this.write(sql('threads'), through, doubt ? 1 : 0, through, id);
+    const r = this.row(id);
+    if (r) {
+      this.db.exec('BEGIN');
+      try {
+        this.touchSent(r.n, through);
+        this.write(sql('threads'), through, doubt ? 1 : 0, through, id);
+        this.flushTouch();
+        this.db.exec('COMMIT');
+      } catch (e) {
+        this.touched.clear();
+        this.db.exec('ROLLBACK');
+        throw e;
+      }
       return;
     }
     if (this.isExcluded(id)) return;
@@ -1929,6 +1946,16 @@ export class ArchiveIndex {
   // The thread numbered `n` here: what Convex said it holds of it, -1 for nothing.
   private throughOf(n: number): number {
     return (this.read('SELECT c.through FROM threads t JOIN confirmed c ON c.id = t.id WHERE t.n = ?').get(n) as { through: number } | undefined)?.through ?? -1;
+  }
+
+  // Inside the caller's transaction, before `sent` rises to `to`: a build
+  // takes no more of a thread than `sent`, so what Convex was known to hold
+  // past it (its row here dropped and read again, say) was left out of any
+  // build since, its dirt cleared: those days are touched. Text going up
+  // the first time is past Convex's mark, so it touches nothing.
+  private touchSent(n: number, to: number): void {
+    const t = this.read('SELECT sent, moved_in FROM threads WHERE n = ?').get(n) as { sent: number; moved_in: number };
+    this.touchSeqs(n, Math.max(t.sent + 1, firstOwnSeq(t.moved_in)), Math.min(to, this.throughOf(n)), 'grew');
   }
 
   // The day a row's time is in, to be marked dirty as the transaction ends
@@ -2552,6 +2579,8 @@ export class ArchiveIndex {
     // leaves nothing between, while for `cov` it's text this index can't
     // vouch Convex doesn't already hold.
     const done = (c: ChunkBlocks): ChunkBlocks => {
+      this.touchSent(r.n, c.toSeq);
+      this.flushTouch();
       this.write('UPDATE threads SET cov = CASE WHEN ? > sent + 1 THEN 0 WHEN sent < 0 THEN ? ELSE cov END, spn = CASE WHEN spn >= max(sent, 0) AND ? <= max(sent, 0) + 1 THEN max(spn, ?) ELSE spn END, sent = max(sent, ?) WHERE n = ?', from, this.gen, from, c.toSeq, c.toSeq, r.n);
       this.db.exec('COMMIT');
       return c;
@@ -2594,6 +2623,7 @@ export class ArchiveIndex {
       }
       return done({ fromSeq: from, toSeq: to, blocks, chars, full: false, ...(cut.length ? { cut } : {}) });
     } catch (e) {
+      this.touched.clear();
       if (this.db.isTransaction) this.db.exec('ROLLBACK');
       throw e;
     }
