@@ -1039,6 +1039,23 @@ impl ThreadPane {
         }
     }
 
+    /// The PRs its loaded messages link to, newest first, for the # menu
+    /// (thread_palette.rs).
+    pub(crate) fn linked_prs(&self) -> Vec<String> {
+        let texts = self
+            .feed
+            .model()
+            .rows()
+            .iter()
+            .rev()
+            .filter_map(|row| match &row.content {
+                RowContent::Assistant(item) => Some(item.text.as_str()),
+                RowContent::User(message) => Some(message.text.as_str()),
+                _ => None,
+            });
+        threadbear_core::pull_requests::recent_pr_links(texts, 50)
+    }
+
     /// Reads ahead the PRs its last few
     /// messages link to, as the thread shows and as a turn ends: those are
     /// the ones likely to be clicked, and a read takes a second or more

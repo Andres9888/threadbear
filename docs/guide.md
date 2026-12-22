@@ -1056,8 +1056,9 @@ thread. An id that isn't one of your threads pastes as plain text.
 
 Or type `#` at the start of a word and a list of your other threads opens
 above the message box, the latest first. What you type after the `#`
-narrows it by title or folder, or by the start of a thread's id, and
-archived threads show once you've typed something, after the rest. Up and
+narrows it by title or folder, or by the start of a thread's id (a number
+is only looked for in titles until it's six digits long), and archived
+threads show once you've typed something, after the rest. Up and
 Down move, Return, Tab or a click puts the thread in as its chip, and Esc
 closes the list. A Markdown heading or a search with no matches leaves it shut.
 
@@ -1065,9 +1066,15 @@ With **Tasks** on, the same list includes tasks. Type `#27` or part of a
 title like `#upload`, then press Return or Tab, or click a result. An exact
 number comes first. Check the project beside the status if two tasks have the
 same number. The pill keeps the ID of the task you chose. To send a plain
-`#27` instead, press Esc to close the list, then Return. `PR #27` and
-`issue #27` stay plain text. On desktop, a blue ring turns beside the task
-number while the task is in progress.
+`#27` instead, press Esc to close the list, then Return. `issue #27` stays
+plain text. On desktop, a blue ring turns beside the task number while the
+task is in progress.
+
+Pull requests are in the list too, by the start of their number or part of
+their title or repo: the ones this thread links to first, then any others
+the app has come across since it opened. Type `PR #638` to see only pull
+requests, or `PR #` for this thread's latest. The one you pick goes in as its chip, a link the agent can open. A
+bare `#` leaves them out. Desktop app only.
 
 On the desktop app, type `:` and the start of an emoji's name, like `:hea`,
 and a list of the emoji it could be opens above the message box. Up and Down

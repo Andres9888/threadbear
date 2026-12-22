@@ -119,6 +119,13 @@ pub struct Composer {
     /// (thread_palette.rs).
     pub(crate) thread_picker: threadbear_core::thread_mentions::PickerState,
     pub(crate) thread_scroll: ScrollHandle,
+    /// While a # is being typed: draws again as PR titles come.
+    pub(crate) pr_titles_sub: Option<Subscription>,
+    /// The PRs the thread's messages linked to as that # was typed.
+    pub(crate) linked_prs: Vec<String>,
+    /// How far the thread had got when they were read, and its rows, which
+    /// come a moment after.
+    pub(crate) linked_prs_at: Option<(i64, usize)>,
     /// The : emoji list's own state (emoji_palette.rs).
     pub(crate) emoji_picker: crate::emoji_palette::EmojiPicker,
     /// The box's width at the last paint, for the palette's columns.
@@ -356,6 +363,9 @@ impl Composer {
             palette_asked: None,
             palette_scroll: ScrollHandle::new(),
             thread_picker: Default::default(),
+            pr_titles_sub: None,
+            linked_prs: Vec::new(),
+            linked_prs_at: None,
             thread_scroll: ScrollHandle::new(),
             emoji_picker: Default::default(),
             card_width: Rc::new(Cell::new(style::MAX_CONTENT_WIDTH)),

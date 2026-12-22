@@ -30,6 +30,7 @@ use threadbear_core::pr_activity::BodyBlock;
 use threadbear_core::pull_requests::{
     self as rules, CachedPr, CheckState, MergeMethod, PrFiles, PrRef, PrState, PrTab, PrView,
 };
+use threadbear_core::thread_mentions::KnownPr;
 
 mod activity;
 
@@ -514,6 +515,93 @@ impl SidePane {
         canon
             .into_iter()
             .filter_map(|u| self.prs.status.get(&u).map(|(s, _)| (u, s.clone())))
+            .collect()
+    }
+
+    /// Asks for the titles and states of the PRs a thread links to, for the
+    /// # menu (thread_palette.rs).
+    pub(crate) fn ask_thread_prs(
+        &mut self,
+        thread: Option<&str>,
+        linked: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        let mut seen = std::collections::HashSet::new();
+        let urls: Vec<String> = thread
+            .into_iter()
+            .flat_map(|t| self.thread_pr_links(t))
+            .map(|r| r.url())
+            .chain(linked.iter().cloned())
+            .filter(|u| seen.insert(u.clone()))
+            .take(rules::PR_STATUS_MAX)
+            .collect();
+        self.pr_statuses(&urls, cx);
+    }
+
+    fn thread_pr_links<'a>(&'a self, thread: &str) -> impl Iterator<Item = PrRef> + 'a {
+        self.highlights
+            .get(thread)
+            .into_iter()
+            .flat_map(|h| &h.highlights)
+            .filter_map(|h| PrRef::parse(h.url.as_deref()?))
+    }
+
+    /// The PRs the app knows of, once each: the ones `thread` links to
+    /// (`linked` too, from its messages), newest first, then those of other threads opened and any read or
+    /// listed (`listed`) since, highest number first.
+    pub(crate) fn known_prs(
+        &self,
+        thread: Option<&str>,
+        linked: &[String],
+        listed: &[&rules::RepoPr],
+    ) -> Vec<KnownPr> {
+        let here: Vec<PrRef> = thread
+            .into_iter()
+            .flat_map(|t| self.thread_pr_links(t))
+            .chain(linked.iter().filter_map(|u| PrRef::parse(u)))
+            .collect();
+        let mut rest: Vec<PrRef> = self
+            .highlights
+            .keys()
+            .flat_map(|t| self.thread_pr_links(t))
+            .chain(self.prs.loads.keys().filter_map(|u| PrRef::parse(u)))
+            .chain(listed.iter().filter_map(|p| PrRef::parse(&p.url)))
+            .collect();
+        rest.sort_by(|a, b| (b.number, &a.owner, &a.repo).cmp(&(a.number, &b.owner, &b.repo)));
+        let own = here.len();
+        let mut seen = std::collections::HashSet::new();
+        here.into_iter()
+            .chain(rest)
+            .enumerate()
+            // GitHub reads Acme/App and acme/app as one.
+            .filter(|(_, pr)| seen.insert(pr.url().to_lowercase()))
+            .map(|(i, pr)| {
+                let url = pr.url();
+                let status = self.prs.status.get(&url).map(|(s, _)| s);
+                let read = match self.prs.loads.get(&url) {
+                    Some(PrLoad::Ready(pr)) => Some(pr),
+                    _ => None,
+                };
+                let row = listed.iter().find(|p| p.url.eq_ignore_ascii_case(&url));
+                KnownPr {
+                    title: [
+                        status.map(|s| &s.title),
+                        read.map(|r| &r.title),
+                        row.map(|r| &r.title),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .find(|t| !t.is_empty())
+                    .cloned(),
+                    state: status
+                        .map(|s| s.state)
+                        .or(read.map(|r| r.state))
+                        .or_else(|| self.prs.states.get(&url).copied())
+                        .or(row.map(|r| r.state)),
+                    here: i < own,
+                    pr,
+                }
+            })
             .collect()
     }
 

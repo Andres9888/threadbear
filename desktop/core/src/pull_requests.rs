@@ -591,6 +591,8 @@ pub enum PrTone {
 /// How long a PR's status counts as new: Highlights asks again after this
 /// as it redraws (the runner keeps its own answer 30 seconds).
 pub const PR_STATUS_FRESH_MS: i64 = 30_000;
+/// The most statuses the runner gets at once (its `STATUS_MAX`).
+pub const PR_STATUS_MAX: usize = 40;
 
 impl PrStatus {
     pub fn decode(value: &serde_json::Value) -> Option<PrStatus> {
