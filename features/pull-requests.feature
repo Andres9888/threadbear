@@ -131,6 +131,55 @@ Feature: Pull requests open beside the thread
     And I press the PR's button "Closes the PR on GitHub"
     Then the mark before the PR "https://github.com/acme/app/pull/72" says "Closed"
 
+  # A link that only names its PR is a pill with a tab in its state's colour,
+  # its number and its title (Mike, 22 Dec 2026); one in a sentence stays a
+  # link, as its words can't be swapped for a title.
+  @pane.prs @pane.prpills
+  Scenario: A PR a reply names is a pill with its number, title and state, and a click opens it
+    When a reply linking the PR "https://github.com/acme/app/pull/72" streams in
+    Then the thread has 1 PR pill named "Pull request #72 Fewer approvals when a fork brings in a release · Open"
+    When I click the PR pill "Pull request #72 Fewer approvals when a fork brings in a release · Open"
+    Then the pane shows the PR "Fewer approvals when a fork brings in a release"
+
+  @pane.prs @pane.prpills
+  Scenario Outline: A PR's pill says when it's a draft, merged or closed
+    When a reply linking "PR <number>" to "https://github.com/acme/app/pull/<number>" streams in
+    Then the thread has 1 PR pill named "Pull request #<number> <title> · <state>"
+
+    Examples:
+      | number | title                      | state  |
+      | 73     | Tidy the imports           | Draft  |
+      | 74     | Faster search              | Merged |
+      | 75     | Bring back the old sidebar | Closed |
+
+  @pane.prs @pane.prpills
+  Scenario: A PR link that's part of a sentence stays a link
+    When a reply linking "fixed in this one" to "https://github.com/acme/app/pull/72" streams in
+    Then the mark before the PR "https://github.com/acme/app/pull/72" says "Open"
+    And the thread has 0 PR pills named "Pull request #72 Fewer approvals when a fork brings in a release · Open"
+
+  @pane.prs @pane.prpills
+  Scenario: Open in Panel on a PR's pill opens its tab
+    When a reply linking "#72" to "https://github.com/acme/app/pull/72" streams in
+    And I choose "Open in Panel" from the menu of the link "#72"
+    Then the pane shows the PR "Fewer approvals when a fork brings in a release"
+
+  @pane.prs @pane.prpills
+  Scenario: Drag a PR's pill into a draft
+    When a reply linking the PR "https://github.com/acme/app/pull/72" streams in
+    Then the thread has 1 PR pill named "Pull request #72 Fewer approvals when a fork brings in a release · Open"
+    When I type "can you rebase " in the composer
+    And I drag the PR pill "Pull request #72 Fewer approvals when a fork brings in a release · Open" into the composer
+    Then the composer says "can you rebase [#72 Fewer approvals when a fork brings in a release](https://github.com/acme/app/pull/72) "
+    And the composer's chips are "pr: #72 Fewer approvals when a fork brings in a release"
+
+  @pane.prs @pane.prpills
+  Scenario: Drag a PR's link from a sentence into a draft
+    When a reply linking "fixed in this one" to "https://github.com/acme/app/pull/72" streams in
+    Then the PR "https://github.com/acme/app/pull/72" is being read
+    When I drag the link "fixed in this one" onto the message box
+    Then the composer's chips are "pr: #72 Fewer approvals when a fork brings in a release"
+
   @pane.prs
   Scenario: Resting the pointer on a PR link starts reading it before the click
     When a reply linking the PR "https://github.com/acme/app/pull/72" streams in, its turn still going

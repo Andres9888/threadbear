@@ -2575,6 +2575,7 @@ impl Composer {
         let click_target = this.clone();
         let token_owner = this.clone();
         let task_drop = this.clone();
+        let pr_drop = this.clone();
         let thread_drop = this.clone();
         let file_drop = this.clone();
         let drop_target = this;
@@ -2645,6 +2646,12 @@ impl Composer {
                 if let Some(this) = task_drop.upgrade() {
                     let at = window.mouse_position();
                     this.update(cx, |this, cx| this.take_task_drop(task, at, window, cx));
+                }
+            })
+            .on_drop(move |pr: &crate::pr_pills::PrPill, window, cx| {
+                if let Some(this) = pr_drop.upgrade() {
+                    let at = window.mouse_position();
+                    this.update(cx, |this, cx| this.take_pr_drop(pr, at, window, cx));
                 }
             })
             .on_drop(

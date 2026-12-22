@@ -1298,7 +1298,7 @@ export class RpcServer {
         return ghCall(() => fetchPrFiles(reqPrRef(p)));
       case 'github.prStates': {
         if (!Array.isArray(p.urls) || p.urls.some((u) => typeof u !== 'string')) throw bad('urls must be an array of strings');
-        return ghCall(async () => ({ states: await prStates(p.urls as string[]) }));
+        return ghCall(() => prStates(p.urls as string[]));
       }
       // What decides whether each of a thread's PRs can merge, for
       // Highlights' Pull requests.

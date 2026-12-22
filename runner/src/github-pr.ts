@@ -354,14 +354,15 @@ export async function prAct(ref: PrRef, a: PrAction, gh: Gh = realGh): Promise<v
   if (!out.ok) throw new Error(failed(out.stderr));
 }
 
-// Each repo's PR states, for the coloured icons on PR links in replies. One
+// Each repo's PR states and titles, for the PR pills and marks in replies. One
 // `gh pr list` a repo covers its latest few hundred PRs; one older than
 // that just has no colour. Kept a minute, so a transcript full of links
 // costs one call a repo.
 const STATES_TTL_MS = 60_000;
-const stateCache = new Map<string, { at: number; states: Promise<Map<number, PrState> | undefined> }>();
+type PrBrief = { state: PrState; title: string };
+const stateCache = new Map<string, { at: number; prs: Promise<Map<number, PrBrief> | undefined> }>();
 
-export async function prStates(urls: string[], gh: Gh = realGh, now = Date.now()): Promise<Record<string, PrState>> {
+export async function prStates(urls: string[], gh: Gh = realGh, now = Date.now()): Promise<{ states: Record<string, PrState>; titles: Record<string, string> }> {
   const byRepo = new Map<string, { url: string; ref: PrRef }[]>();
   for (const url of urls.slice(0, 500)) {
     const ref = parsePrUrl(url);
@@ -369,30 +370,33 @@ export async function prStates(urls: string[], gh: Gh = realGh, now = Date.now()
     const k = repoArg(ref).toLowerCase();
     byRepo.set(k, [...(byRepo.get(k) ?? []), { url, ref }]);
   }
-  const out: Record<string, PrState> = {};
+  const states: Record<string, PrState> = {};
+  const titles: Record<string, string> = {};
   await Promise.all(
     [...byRepo.entries()].slice(0, 20).map(async ([k, refs]) => {
       let hit = stateCache.get(k);
       if (!hit || now - hit.at >= STATES_TTL_MS) {
-        const states = run(gh, ['pr', 'list', '-R', repoArg(refs[0].ref), '--state', 'all', '--limit', '300', '--json', 'number,state,isDraft']).then((r) => {
+        const prs = run(gh, ['pr', 'list', '-R', repoArg(refs[0].ref), '--state', 'all', '--limit', '300', '--json', 'number,state,isDraft,title']).then((r) => {
           if (!r.ok) return undefined;
           try {
-            return new Map<number, PrState>((JSON.parse(r.stdout) as any[]).map((p) => [Number(p.number), prState(p)]));
+            return new Map<number, PrBrief>((JSON.parse(r.stdout) as any[]).map((p) => [Number(p.number), { state: prState(p), title: String(p.title ?? '') }]));
           } catch {
             return undefined;
           }
         });
-        hit = { at: now, states };
+        hit = { at: now, prs };
         stateCache.set(k, hit);
       }
-      const states = await hit.states;
+      const prs = await hit.prs;
       for (const { url, ref } of refs) {
-        const s = states?.get(ref.number);
-        if (s) out[url] = s;
+        const pr = prs?.get(ref.number);
+        if (!pr) continue;
+        states[url] = pr.state;
+        if (pr.title) titles[url] = pr.title;
       }
     }),
   );
-  return out;
+  return { states, titles };
 }
 
 /** After a merge or close, the next read of that repo's states asks again. */

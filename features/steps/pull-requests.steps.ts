@@ -150,6 +150,21 @@ Then('the mark before the PR {string} says {string}', async function (this: Thre
   await this.until(`the mark "${url}: ${state}"`, (d) => [...d.transcript.rows].some((r) => (r as unknown as MarkedRow).prMarks?.includes(`${url}: ${state}`)));
 });
 
+Then('the thread has {int} PR pill(s) named {string}', async function (this: ThreadbearWorld, count: number, name: string) {
+  await this.until(`${count} PR pills named "${name}"`, async () => {
+    const labels = JSON.parse(await this.app.do({ cmd: 'labels' })) as { label: string }[];
+    return labels.filter((item) => item.label === name).length === count;
+  });
+});
+
+When('I click the PR pill {string}', async function (this: ThreadbearWorld, label: string) {
+  await this.app.do({ cmd: 'click', tip: label });
+});
+
+When('I drag the PR pill {string} into the composer', async function (this: ThreadbearWorld, label: string) {
+  await this.app.do({ cmd: 'file-drag', label, onto: 'box' });
+});
+
 // Resting the pointer on a link (both apps' `peek`) reads a PR link's PR
 // ahead of the click; the dump has each one read or being read in the
 // reply's `prsRead`.

@@ -253,16 +253,17 @@ test('prAct refuses what it should and passes on gh errors', async () => {
 test('prStates asks once per repo and keeps the answer a while', async () => {
   const calls: string[][] = [];
   const gh = fakeGh(calls, {
-    'pr list -R acme/app': { ok: true, stdout: JSON.stringify([{ number: 72, state: 'OPEN', isDraft: false }, { number: 44, state: 'MERGED', isDraft: false }]) },
+    'pr list -R acme/app': { ok: true, stdout: JSON.stringify([{ number: 72, state: 'OPEN', isDraft: false, title: 'Fix invoice totals' }, { number: 44, state: 'MERGED', isDraft: false }]) },
     'pr list -R acme/other': { ok: true, stdout: JSON.stringify([{ number: 3, state: 'OPEN', isDraft: true }]) },
   });
   const urls = ['https://github.com/acme/app/pull/72', 'https://github.com/acme/app/pull/44', 'https://github.com/acme/other/pull/3', 'https://github.com/acme/app/pull/999', 'https://example.com/x'];
-  const states = await prStates(urls, gh, 1000);
+  const { states, titles } = await prStates(urls, gh, 1000);
   assert.deepEqual(states, {
     'https://github.com/acme/app/pull/72': 'open',
     'https://github.com/acme/app/pull/44': 'merged',
     'https://github.com/acme/other/pull/3': 'draft',
   });
+  assert.deepEqual(titles, { 'https://github.com/acme/app/pull/72': 'Fix invoice totals' }, 'one with no title is left out');
   assert.equal(calls.length, 2);
   await prStates(urls.slice(0, 2), gh, 1000);
   assert.equal(calls.length, 2, 'cached');

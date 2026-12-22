@@ -1058,6 +1058,12 @@ function addLivePageDemo(page) {
 // GitHub for the PR tab, made up: one open PR whose checks
 // have a failure, which Close turns closed a moment later, as gh would.
 const MOCK_PR_URL = 'https://github.com/acme/app/pull/72';
+// One in each other state, for the pills in a reply: a state and title only.
+const MOCK_OTHER_PRS = {
+  'https://github.com/acme/app/pull/73': { state: 'draft', title: 'Tidy the imports' },
+  'https://github.com/acme/app/pull/74': { state: 'merged', title: 'Faster search' },
+  'https://github.com/acme/app/pull/75': { state: 'closed', title: 'Bring back the old sidebar' },
+};
 // TB_MOCK_PR_AVATARS: GitHub's own pictures for them (fetched from GitHub),
 // for a screenshot; without it every one shows its letter, and no spec
 // reaches out to GitHub.
@@ -2874,7 +2880,15 @@ async function dispatch(client, method, p) {
       await new Promise((resolve) => setTimeout(resolve, Number(process.env.TB_MOCK_PR_FILES_MS ?? 0)));
       return { files: mockPr.files };
     case 'github.prStates':
-      return { states: Object.fromEntries((p.urls ?? []).filter((u) => String(u).startsWith(MOCK_PR_URL)).map((u) => [u, mockPr.state])) };
+      {
+        const states = {};
+        const titles = {};
+        for (const url of p.urls ?? []) {
+          const pr = url === MOCK_PR_URL ? mockPr : MOCK_OTHER_PRS[url];
+          if (pr) [states[url], titles[url]] = [pr.state, pr.title];
+        }
+        return { states, titles };
+      }
     case 'github.repoPrs': {
       const folders = Array.isArray(p.folders) ? p.folders : [];
       if (!folders.length) return { prs: [], repos: [] };

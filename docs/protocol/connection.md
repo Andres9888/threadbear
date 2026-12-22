@@ -433,7 +433,7 @@ is done, so a client that waits for it can send big frames straight after.
 | `librarian.status` | `{}` | `{ librarian: LibrarianStatus }` |
 | `github.pr` | `{ url, files? }` | `PrView` (see Pull requests). With `files: false`, without its files (`files: []`, `filesLater: true`). `-32602` for a link that isn't a github.com PR; gh's own error (`-32000`) when it can't be read |
 | `github.prFiles` | `{ url }` | `{ files, filesError?, filesCut? }`: a PR's files alone, as in `PrView` |
-| `github.prStates` | `{ urls: string[] }` | `{ states: { [url]: "open" \| "draft" \| "merged" \| "closed" } }`. A link it couldn't place is left out |
+| `github.prStates` | `{ urls: string[] }` | `{ states: { [url]: "open" \| "draft" \| "merged" \| "closed" }, titles: { [url]: string } }`. A link it couldn't place is left out of both; a runner from before 22 Dec 2026 sends no `titles` |
 | `github.prStatus` | `{ urls: string[] }` | `{ prs: { [url]: PrStatus } }` (see Pull requests), for Highlights' Pull requests. A PR GitHub doesn't give is left out |
 | `github.repoPrs` | `{ folders: string[], state?: "open" \| "all", force?: boolean }` | `{ prs: RepoPr[], repos: string[], error?: string }` (see Pull requests), open (or all) PRs across each GitHub repo found in `folders`, cached 45 s |
 | `prWatch.set` | `{ threadId, urls: string[], on: boolean }` | `{ watched: string[] }` (every PR watched now, any thread). A PR's auto-fix wand, for that thread (see Pull requests). A thread on Auto may set it for itself; for another thread it needs Full access |

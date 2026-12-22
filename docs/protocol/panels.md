@@ -352,7 +352,7 @@ shows the PR while its files are on their way. A runner older than that
 ignores `files` and answers `github.prFiles` with `-32601`, and the app
 keeps the files the first answer brought.
 
-`github.prStates` gives the coloured state of each PR link in a transcript,
+`github.prStates` gives the state and title of each PR link in a transcript, for its pill or mark,
 one `gh pr list` per repo (its latest 300), kept a minute; `github.prAct`
 forgets that repo's states so the icons catch up. `github.repoPrs` lists a
 project's open (or all) pull requests across the GitHub repos resolved from

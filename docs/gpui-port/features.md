@@ -321,6 +321,7 @@ It comes from reading code, not from running anything, so "(unverified)" means n
 | `browser.handoff` | Your turn and Done | Handoff marks a page | Drawn. | build | S | `AgentBrowserPanel` |
 | `browser.address` | New page by address | Field at the top | `Input`. | kit | S | `AgentBrowserPanel` |
 | `pane.prs` | Pull requests in the pane | A GitHub PR link opens as a tab beside the thread (Overview with branch, status, checks, description, activity and a comment box; Diff; Checks), with Review, Merge and Close that spin until GitHub answers, and Start a thread or Ask Claude to review | `pr_view.rs` over the pane as a preview (`Target::Pr`); rules in `core/src/pull_requests.rs`; the runner's `github.*` through gh. | build | M | none (GPUI only) |
+| `pane.prpills` | PR pills in replies | A link that names its PR is a pill: a solid tab in the state's colour, then its number and title. One whose words are part of a sentence stays a link. Both open the PR and drag into the message box | Inline element from a markdown plugin (`pr_pills.rs`); which links become pills in `core/src/pull_requests.rs` (`PrName`). GPUI only (22 Dec 2026). | build | S | none |
 
 ## 12. File previews and folders
 

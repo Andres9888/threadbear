@@ -1113,7 +1113,8 @@ When an agent's reply links another of your threads (one it started, say, or
 one it's waiting on), a small copy of that thread's tile sits just before the
 link and shows how it's getting on, changing as it does: a turning ring while
 it works, an orange dot when it needs you, a red one if it failed, and a tick
-once it's done. Rest the pointer on it for the words. The Mac app shows these;
+once it's done. Rest the pointer on it for the words, or drag the link into the
+message box to put that thread in as a chip. The Mac app shows these;
 the phone and the website show the link alone.
 Stop (⌘.) ends a turn that's running.
 If you stop before the agent starts reading your message, Threadbear saves
@@ -1693,9 +1694,12 @@ or a row under Pull requests in Highlights, opens as a panel beside Highlights i
 browser, as does Open in Panel in its right-click menu (⌘-click still goes to
 the browser). In the desktop app only, and it needs the `gh` command line
 tool installed and signed in (`gh auth login`); it acts on GitHub as
-whoever that is. A PR link in a reply has GitHub's pull request mark before
-it: green while it's open, grey as a draft, purple once merged and red if
-closed.
+whoever that is. A PR a reply names (`#72`) is a pill with its number and the
+first words of its title. The tab at its front is green while it's open, grey as
+a draft, purple once merged and red if closed, and it's what tells a PR from a
+task with the same number. Click it to open the PR, or drag it into the message
+box to talk about it. A PR link that's part of a sentence ("fixed in this one")
+stays a link, with a small mark in the same colours before it, and drags too.
 
 The panel has the PR's title, who opened it and when, its branch with lines
 added and removed, its status (approved, changes asked for, conflicts,

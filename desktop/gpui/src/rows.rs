@@ -880,6 +880,10 @@ impl ThreadPane {
         let chips = crate::chips::ThreadChipPills {
             row: row_id.to_owned(),
         };
+        let prs = crate::pr_pills::Pills {
+            row: row_id.to_owned(),
+            pane: weak.clone(),
+        };
         let row_id = row_id.to_owned();
         let local = self.summary.runner_id.is_none();
         crate::open_gate::text_view(doc, self.origin(), &self.summary.cwd)
@@ -917,6 +921,8 @@ impl ThreadPane {
             .plugin(crate::thread_link_marks::Marks)
             // A PR's state before a link to it (pr_view.rs).
             .plugin(crate::pr_view::PrMarks)
+            // A PR a link names, as its pill.
+            .plugin(prs)
             // A closed ```mermaid or ```html fence as what it shows (rich_boxes.rs).
             .plugin(crate::rich_boxes::RichBoxes::default())
             // A live page's card (live_pages.rs).

@@ -2862,7 +2862,7 @@ impl Render for ThreadPane {
         // file's being dragged, because selectable text under the pointer takes
         // the hover for itself, and a drop on a reply then went nowhere.
         let dragging_file = cx.has_active_drag();
-        let task_drop = composer.clone();
+        let pill_drop = composer.clone();
         let thread_drop = composer.clone();
         let file_drop = composer.clone();
         let drop_layer = dragging_file.then(|| {
@@ -2880,14 +2880,7 @@ impl Render for ThreadPane {
                         .border_2()
                         .border_color(crate::style::accent(cx))
                 })
-                .on_drop(move |task: &crate::task_pills::Pill, window, cx| {
-                    let at = window.mouse_position();
-                    task_drop.update(cx, |c, cx| {
-                        if c.box_under(at, cx).as_ref() == Some(&c.input) {
-                            c.take_task_drop(task, at, window, cx);
-                        }
-                    });
-                })
+                .map(|layer| crate::composer_inline::take_pills(layer, &pill_drop))
                 // A thread from the sidebar goes into the message as its chip.
                 .on_drop(
                     move |drag: &crate::composer_inline::DraggedThread, window, cx| {

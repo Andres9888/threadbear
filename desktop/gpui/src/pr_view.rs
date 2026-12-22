@@ -91,6 +91,8 @@ pub(crate) struct PrPanes {
     /// Each PR link's state, for its colour in Highlights' Links, and the
     /// links already asked about (`github.prStates`).
     states: HashMap<String, PrState>,
+    /// Each PR link's title, from the same answer, for its pill in a reply.
+    titles: HashMap<String, String>,
     asked: std::collections::HashSet<String>,
     /// Each PR's status for Highlights' Pull requests, with when it came, and
     /// the PRs being asked about.
@@ -176,11 +178,12 @@ impl SidePane {
         }
     }
 
-    /// The PR's title once loaded, for the dock tab's tooltip.
+    /// The PR's title, from its full read if ready else from
+    /// `github.prStates`: for the dock tab's tooltip and its pill in a reply.
     pub(crate) fn pr_title(&self, url: &str) -> Option<String> {
         match self.prs.loads.get(url) {
             Some(PrLoad::Ready(pr)) => Some(pr.title.clone()),
-            _ => None,
+            _ => self.prs.titles.get(url).cloned(),
         }
     }
 
@@ -425,6 +428,9 @@ impl SidePane {
                 for url in &new {
                     if let Some(s) = v["states"][url].as_str().and_then(PrState::parse) {
                         this.prs.states.insert(url.clone(), s);
+                    }
+                    if let Some(title) = v["titles"][url].as_str() {
+                        this.prs.titles.insert(url.clone(), title.to_owned());
                     }
                 }
                 cx.refresh_windows();
