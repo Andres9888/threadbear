@@ -357,6 +357,7 @@ export class Peers {
   // Threads to be tried again, each from its `due`, by one timer (tryDue).
   private waiting: { id: string; failed: string; opts?: { crashed: true }; tries: number; due: number }[] = [];
   private nextTry?: ReturnType<typeof setTimeout>;
+  private trying = false;
   private closing = false;
   // From connectAll until startAdopting: adoptions waiting for Runner.start,
   // and the threads they're for.
@@ -730,7 +731,8 @@ export class Peers {
 
   private armTries(): void {
     clearTimeout(this.nextTry);
-    if (this.closing || !this.waiting.length) return;
+    // (One going through them now arms the next when it's done.)
+    if (this.closing || this.trying || !this.waiting.length) return;
     this.nextTry = setTimeout(() => void this.tryDue(), Math.max(0, Math.min(...this.waiting.map((w) => w.due)) - Date.now()));
     this.nextTry.unref?.();
   }
@@ -738,6 +740,7 @@ export class Peers {
   // Those due, one at a time with a turn for everything else between them:
   // a disk that can't be read has them all fail, and come due, together.
   private async tryDue(): Promise<void> {
+    this.trying = true;
     for (;;) {
       const i = this.waiting.findIndex((w) => w.due <= Date.now());
       if (i < 0) break;
@@ -745,6 +748,7 @@ export class Peers {
       this.takeInOne(w!.id, w!.failed, w!.opts, w!.tries);
       await new Promise((r) => setImmediate(r));
     }
+    this.trying = false;
     this.armTries();
   }
 
