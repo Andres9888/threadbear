@@ -1078,6 +1078,10 @@ export class ThreadRouter implements ThreadControl {
     return this.runner.ownWorkRunning(threadId);
   }
 
+  repliesWake(threadId: string): boolean {
+    return this.runner.repliesWake(threadId);
+  }
+
   shellJobs(threadId: string): string[] {
     return this.runner.shellJobs(threadId);
   }

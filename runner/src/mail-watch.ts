@@ -218,6 +218,8 @@ export type MailDecision = {
 };
 
 const MARK_TIMEOUT_MS = 60_000;
+// Its command failing this many looks in a row isn't a blip.
+const FAILING_LOOKS = 3;
 
 export type MailWatchDeps = {
   home: string;
@@ -228,6 +230,8 @@ export type MailWatchDeps = {
   looks: () => boolean;
   settings: () => MailWatchSettings | undefined;
   generate: (p: { feature: string; system: string; prompt: string; maxTokens: number; strong?: boolean }) => Promise<ModelResult<string>>;
+  // Whether there's a model to sort with at all (none in the pool: no).
+  canSort?: () => boolean;
   // A private folder's threads are never shown to the model.
   isPrivate?: (cwd: string) => boolean;
   run?: (command: string, env: Record<string, string>) => Promise<string>;
@@ -260,7 +264,10 @@ export class MailWatch {
   private rang = false;
   private lastRing = 0;
   private busy = false;
+  private started = false;
   private stopped = false;
+  // How many looks in a row its command has failed (State.failures).
+  private failures = 0;
   // The look under way, for stopAndWait to wait on, and what it has
   // finished so far, saved if it's given up.
   private looking?: Promise<void>;
@@ -301,7 +308,19 @@ export class MailWatch {
     atomicWriteFileSync(this.file(), JSON.stringify(s, null, 2) + '\n');
   }
 
+  // Whether new emails and messages are really being looked at here: not on
+  // a second runner, in a box or on a copy of real data (never started),
+  // once this runner is handing over, while it's paused or has no model to
+  // sort with, or when its command keeps failing.
+  watching(): boolean {
+    if (!this.started || this.stopped || this.failures >= FAILING_LOOKS || !this.d.looks() || this.d.canSort?.() === false) return false;
+    const settings = this.d.settings();
+    return settings?.enabled !== false && Boolean(settings?.command?.trim());
+  }
+
   start(): void {
+    this.started = true;
+    this.failures = this.read().failures ?? 0;
     // What the commands and decisions are now is pinned straight away, not
     // at the first look a minute in (or the first email, for the decisions).
     try {
@@ -518,10 +537,10 @@ export class MailWatch {
         if (failed !== undefined) throw failed;
         emails = parseEmails(printed ?? '');
         delete s.lastError;
-        s.failures = 0;
+        this.failures = s.failures = 0;
       } catch (e) {
         s.lastError = String((e as Error)?.message ?? e).slice(0, 500);
-        s.failures = (s.failures ?? 0) + 1;
+        this.failures = s.failures = (s.failures ?? 0) + 1;
         // Said once a run of failures, not every five minutes.
         if (s.failures === 1 || s.failures % 12 === 0) this.d.log.warn('email watch: the command failed', { error: s.lastError, failures: s.failures });
       }

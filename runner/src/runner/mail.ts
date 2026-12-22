@@ -64,6 +64,20 @@ export const mailPart = {
     return out.slice(0, MAIL_THREADS_MAX).map(({ at: _at, ...t }) => t);
   },
 
+  // Whether an email or message can wake this thread while it hibernates
+  // (wakeForMail): this runner's own watcher is looking (main.ts sets
+  // mailWatching), and is shown this thread (not a sample or in a private
+  // folder).
+  mailMayWake(this: Runner, st: ThreadState): boolean {
+    return !st.rec.sample && Boolean(this.mailWatching?.()) && !this.models?.isPrivateFolder?.(st.rec.cwd);
+  },
+
+  // And with a turn to read it, which a Codex thread doesn't get.
+  repliesWake(this: Runner, threadId: string): boolean {
+    const st = this.threads.get(threadId);
+    return st?.rec.provider === 'claude' && this.mailMayWake(st);
+  },
+
   // Whether an open thread is working or waiting on Mike (its last card
   // asks him something he hasn't answered), for the sorter.
   mailState(this: Runner, st: ThreadState): { working?: true; waiting?: string } {

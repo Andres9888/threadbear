@@ -28,7 +28,7 @@ function fakeClock(start = Date.parse('2026-11-20T01:30:00Z')) {
 }
 
 // A watcher over a fake host, mailbox and model.
-function watcher(opts: { emails?: Email[][]; answers?: string[]; settings?: MailWatchSettings; threads?: MailThread[]; check?: boolean; decisions?: string; home?: string; run?: () => Promise<string>; mark?: MailWatchDeps['mark']; log?: Logger; clock?: Clock; bell?: MailWatchDeps['bell']; looks?: () => boolean; passes?: boolean; pins?: MailWatchDeps['pins']; userHome?: string } = {}) {
+function watcher(opts: { emails?: Email[][]; answers?: string[]; settings?: MailWatchSettings; threads?: MailThread[]; check?: boolean; decisions?: string; home?: string; run?: () => Promise<string>; mark?: MailWatchDeps['mark']; log?: Logger; clock?: Clock; bell?: MailWatchDeps['bell']; looks?: () => boolean; canSort?: () => boolean; passes?: boolean; pins?: MailWatchDeps['pins']; userHome?: string } = {}) {
   const home = opts.home ?? tmpDir();
   const userHome = opts.userHome ?? tmpDir();
   // Tests that pass their own clock (the doorbell's) never call set.
@@ -56,6 +56,7 @@ function watcher(opts: { emails?: Email[][]; answers?: string[]; settings?: Mail
     log: opts.log ?? quietLog,
     timeZone: 'Australia/Perth',
     looks: opts.looks ?? (() => true),
+    ...(opts.canSort ? { canSort: opts.canSort } : {}),
     ...(opts.bell ? { bell: opts.bell } : {}),
     ...(opts.pins ? { pins: opts.pins } : {}),
     settings: () => ({ command: 'fetch', ...(decisionsFile ? { decisions: [decisionsFile] } : {}), ...opts.settings }),
@@ -95,6 +96,42 @@ const PARKED: MailThread = { id: '403bb720-e49c-4011-8603-52ab5ace4fa5', title: 
 const WALKIES: MailThread = { id: '105a9cba-0000-4000-8000-000000000000', title: 'Walkies release', brief: 'Build 2611122341 in review' };
 
 const sortAnswer = (rows: object[]) => JSON.stringify({ emails: rows });
+
+test('mailWatch: it counts as watching only where its looks really happen', async () => {
+  const on = watcher();
+  assert.equal(on.w.watching(), false, 'never started: a box, or a copy of real data');
+  on.w.start();
+  assert.equal(on.w.watching(), true);
+  on.w.stop();
+  assert.equal(on.w.watching(), false, 'handed over to another runner');
+  for (const [name, opts] of [
+    ['a second runner', { looks: () => false }],
+    ['no model to sort with', { canSort: () => false }],
+    ['paused', { settings: { enabled: false } }],
+    ['no command', { settings: { command: ' ' } }],
+  ] as const) {
+    const t = watcher(opts);
+    t.w.start();
+    assert.equal(t.w.watching(), false, name);
+  }
+  // Its command failing once is a blip; again and again, nothing is read.
+  let fails = true;
+  const bad = watcher({ run: async () => { if (fails) throw new Error('signed out'); return '[]'; } });
+  bad.w.start();
+  const seen: boolean[] = [];
+  for (let i = 0; i < 4; i++) {
+    await bad.w.look();
+    seen.push(bad.w.watching());
+  }
+  assert.deepEqual(seen, [true, true, false, false]);
+  // Still so for a runner that starts meanwhile, and until a look works.
+  const next = watcher({ home: bad.home });
+  next.w.start();
+  assert.equal(next.w.watching(), false);
+  fails = false;
+  await bad.w.look();
+  assert.equal(bad.w.watching(), true);
+});
 
 test('mailWatch: the command prints a list of emails, and junk entries are dropped', () => {
   const list = parseEmails(JSON.stringify([PETER, { id: 'x' }, { from: 'no id' }, 'nope', { id: 'y', subject: 'ok', snippet: 'from snippet' }]));

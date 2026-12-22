@@ -207,6 +207,20 @@ starred or for another runner (`scheduleHereNudge`), as a check on the
 thread's own work belongs in that thread. Since 5 Dec 2026: on 3 and 4 Dec Mike
 opened such threads four times to say another thread had it.
 
+It refuses, once a turn too, a schedule back to the thread making it that reads
+as a look for a named person's reply by email or direct message
+(`replyCheckNudge`, `checksForReply` in `needs.ts`), and says to end the turn
+with a snooze in words instead ("until Priya replies on Slack about the export
+bug, or Friday"): the email watcher wakes the thread on that message, and the
+latest time still gives it a turn to check (hibernation.md, "Waiting on a
+person"). Only while this runner's own watcher is looking, for a Claude thread
+outside a private folder (`Runner.repliesWake`), as nothing else would wake it
+with a turn. It leaves alone what the watcher doesn't see (a pull request
+review, a build, a Slack channel), going through everyone's messages (a triage,
+a digest), jobs for a set time (a post to publish, a reminder) and a schedule
+with a shell `check`, which starts no turn until it finds something. A bad time,
+cron or time zone is said first, and calling again as it was books it.
+
 ## Agent plugins
 
 Support for local [agent-plugins.org](https://agent-plugins.org/) v1.0.0

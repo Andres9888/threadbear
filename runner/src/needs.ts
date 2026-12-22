@@ -712,7 +712,7 @@ const END_TURN_BACKGROUND =
 // Hibernating itself, in every form's description (snoozeFromTool).
 const END_TURN_SNOOZE =
   END_TURN_BACKGROUND +
-  'snooze hibernates this thread once the turn is over, with needs "nothing" only, until a time ("2h", "1d", "tomorrow", an ISO time with its offset, "restart", or "release" for a new release) or words saying when ("when the phone arrives"). Use it when the user asks for this thread to be snoozed or hibernated, or when the rest waits on a message (one wakes it), until it should have come; it only brings the thread back, so a step of your own later is a schedule_message, except words for something to happen ("until X ships"), which wake you with a turn to check. waitFor names threads it waits on, which wake it when they finish. ';
+  'snooze hibernates this thread once the turn is over, with needs "nothing" only, until a time ("2h", "1d", "tomorrow", an ISO time with its offset, "restart", or "release" for a new release) or words saying when ("until Tom replies on Slack, or Friday"). Use it when the user asks for this thread to be snoozed or hibernated, or when the rest waits on a message (one wakes it, as does the email or DM you name), until it should have come; it only brings the thread back, so a step of your own later is a schedule_message, except words for something to happen ("until X ships"), which wake you with a turn to check. waitFor names threads it waits on, which wake it when they finish. ';
 
 // Handing a step over, in every form's description. This used to say to offer
 // "Can you do it?" when the agent could plausibly do the step itself, which told
@@ -832,6 +832,61 @@ export function scheduleHereNudge(): string {
 }
 export function scheduleHereNudged(events: PersistedEvent[]): boolean {
   return nudgedSince(events, SCHEDULE_HERE_NUDGE);
+}
+
+// A schedule_message back to its own thread to look whether someone has
+// replied. The email watcher already reads every new email and direct
+// message beside what each hibernating thread waits for, and wakes it within
+// minutes, but in the week to 22 Dec 2026 no agent used it: three threads
+// booked themselves a look at a person's DM or email instead, one of them
+// every few minutes. Asked once a turn, and only while the watcher is on.
+export const REPLY_CHECK_NUDGE = "Not scheduled: this looks like a check for someone's reply by email or direct message, which Threadbear already watches for.";
+export function replyCheckNudge(): string {
+  return `${REPLY_CHECK_NUDGE} End this turn with needs "nothing" and snooze "until <who> replies on <app> about <what>, or <the latest worth waiting>" instead: their message wakes this thread with a turn to read it, and at the latest time you get a turn to check for yourself. If it's for something else (a pull request review, a build, a Slack channel, a job to do at that time), or this turn still needs the user, call schedule_message again as it was: this note comes once a turn.`;
+}
+export function replyCheckNudged(events: PersistedEvent[]): boolean {
+  return nudgedSince(events, REPLY_CHECK_NUDGE);
+}
+// Only a look for a named person's reply: a wrong refusal costs a turn's
+// time and sounds sure of itself, and one it misses is booked as it always
+// was. Read from how it starts, where it says what it's for; what follows
+// is often rules for the job ("don't reply to them", "post the reply too").
+// Only that much is matched, of the title as well: a name's pattern goes
+// back over a long run of capitals and hyphens once for each of them.
+const REPLY_CHECK_TITLE = 200;
+const REPLY_CHECK_HEAD = 500;
+// Where a person writes to the user that the watcher sees. A Slack DM's
+// link has a D id; a channel's has a C.
+const PERSON_INBOX = /\b(?:dms?|direct messages?|e-?mails?|gmail|inbox|messenger|whatsapp|imessage|instagram|telegram|signal)\b|\/archives\/d[a-z0-9]{6,}/i;
+// Things the watcher doesn't see, and going through everyone's messages.
+const NOT_A_REPLY_CHECK = /\bprs?\b|\bpull requests?\b|\bgithub\b|\bmerge queue\b|\bci\b|(?:^|\s)#[a-z0-9]|\bchannels?\b|\/archives\/c[a-z0-9]{6,}|\b(?:tweet|x\.com|youtube)\b|\b(?:triage|digest|summary|summari[sz]e|brief|briefing|round-?up|unanswered)\b/i;
+const A_JOB = /^\W*(?:post|publish|upload|send|tweet|deploy|run|remind(?:er)?)\b/i;
+// A person's name, by its capital: not an app, an agent or a word that
+// starts a sentence.
+const NAME = "(?!(?:The|This|That|Any|Anyone|Someone|Everyone|Nobody|It|They|We|You|If|Slack|Gmail|Google|Messenger|WhatsApp|Telegram|Signal|Instagram|Discord|Notion|Linear|Threadbear|Claude|Codex|Gemini|Grok|Opus|Connectors?|API|CLI)\\b)\\p{Lu}(?:['\u2019]\\p{Lu})?[\\p{L}\\p{M}-]+";
+const NAMES = `${NAME}(?:(?: |, | and | or )${NAME}){0,5}`;
+const A_REPLY = '(?:[Rr]epl(?:y|ies)|[Rr]esponses?|[Aa]nswers?)';
+const NAMED_REPLY = new RegExp(
+  [
+    // "for a reply from Dana Hill"
+    `\\b[Ff]or\\s+(?:(?:a|an|any|new)\\s+)?${A_REPLY}\\s+from\\s+${NAMES}`,
+    // "Check for Elm Beds' reply", "Watch Dana's Slack reply"
+    `\\b(?:[Ff]or|[Cc]heck|[Ww]atch)\\s+${NAMES}['\\u2019]s?\\s+(?:\\p{L}+\\s+)?${A_REPLY}\\b`,
+    // "Has Dana replied", "if Dana or Tom has written back"
+    `\\b(?:[Hh]as|[Hh]ave|[Dd]id|[Ww]hether|[Ii]f|[Oo]nce|[Uu]ntil)\\s+${NAMES}\\s+(?:(?:has|have)\\s+)?(?:replie[sd]|reply|respond(?:s|ed)?|answer(?:s|ed)?|sends|sent|(?:got|gets|written|writes|wrote)\\s+back)\\b`,
+    // "Tom's measurements once he sends the files"
+    `\\b${NAME}['\\u2019]s?\\s[^.\\n]{0,80}\\bonce\\s+(?:he|she|they)\\s+(?:ha(?:s|ve)\\s+)?(?:replie[sd]|reply|sends?|sent|answers?|answered)\\b`,
+    // "the Slack DMs to Dana, Priya Shah and Tom for replies about"
+    `\\b(?:DMs?|[Dd]irect messages?|[Ee]mails?)\\s+(?:to|with|from)\\s+(?:\\p{Ll}+,? (?:and )?)?${NAMES}\\b[^.\\n]{0,80}?\\bfor\\s+(?:(?:a|any)\\s+)?${A_REPLY}\\b`,
+  ].join('|'),
+  'u',
+);
+export function checksForReply(m: { text: string; title?: string }): boolean {
+  const title = cutSafely((m.title ?? '').trim(), REPLY_CHECK_TITLE);
+  const text = cutSafely(m.text.trim(), REPLY_CHECK_HEAD);
+  const head = `${title}\n${text}`;
+  if (A_JOB.test(title) || A_JOB.test(text) || NOT_A_REPLY_CHECK.test(head)) return false;
+  return PERSON_INBOX.test(head) && NAMED_REPLY.test(head);
 }
 
 // An answer that hands a step back to the agent. By its label, as the wording

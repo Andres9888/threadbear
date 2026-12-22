@@ -1782,8 +1782,10 @@ async function main(): Promise<void> {
     looks: () => !sync.secondRunner(),
     settings: () => mailWatchSettings(cfg.home),
     generate: (p) => models.generate(p),
+    canSort: () => models.unavailable() === undefined,
     isPrivate: (cwd) => models.isPrivateFolder(cwd),
   });
+  runner.mailWatching = () => mailWatch.watching();
   // Agent Archive through Threadbear (agent-archive.ts, docs/agent-archive-plan.md).
   const agentArchive = new AgentArchive({
     home: cfg.home,

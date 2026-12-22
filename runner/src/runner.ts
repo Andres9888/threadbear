@@ -7128,6 +7128,10 @@ export class Runner {
   // (runner/new-threads.ts checkCreator).
   modeElsewhere?: (threadId: string) => PermissionMode | undefined;
 
+  // Whether this runner's own email watcher is looking for new emails and
+  // messages (set by main.ts from it: MailWatch.watching).
+  mailWatching?: () => boolean;
+
   // Follow-ups being started now, by thread, row and words: a second tap
   // while the first is still going gets the same thread.
   followUpsGoing = new Map<string, Promise<{ thread: ThreadSummary }>>();

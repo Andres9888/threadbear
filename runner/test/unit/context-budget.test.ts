@@ -37,14 +37,13 @@ function norm(s: string): string {
 const bytes = (s: string) => Buffer.byteLength(norm(s), 'utf8');
 
 // Every optional tool on (schedules, projects, app restarts, secrets, tasks
-// with the Tasks page's own fields, event watches, the archive's search, the
+// with the Tasks page's own fields, the archive's search, the
 // council): the most a thread gets. Nothing is called while building. The memory vault's remember and
 // propose_rule go to every thread (main.ts, vaultTools).
 function stub<T extends object>(): T {
   return new Proxy({}, { get: () => () => undefined }) as T;
 }
-// Asked while building, unlike the rest: watch_for_event is offered on a yes.
-const control = new Proxy({}, { get: (_, name) => () => (name === 'eventWatchesEnabled' ? true : undefined) }) as ThreadControl;
+const control = stub<ThreadControl>();
 function tools(provider: 'claude' | 'codex', oneReply: boolean): ToolDefinition[] {
   const built = buildThreadbearTools(control, SELF, () => 0, stub(), stub(), stub(), {
     provider,
