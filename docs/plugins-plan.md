@@ -2,7 +2,9 @@
 
 Status: a plan, 22 Dec 2026 (thread eef61e14). Nothing here is built. Mike has
 decided that patches go and plugins replace them. The rest is a proposal, from
-a council of Codex, Grok and Gemini and then a look at Mike's own patches.
+a council of Codex, Grok and Gemini, a look at Mike's own patches, and a read of
+Ghostex's public extension catalogue. Plugins get a page of their own on the left
+bar (Mike's pick, 22 Dec), which can be hidden like any other button there.
 
 ## What a plugin is for
 
@@ -153,7 +155,7 @@ couldn't enforce them, and a switch that does nothing is worse than none.
 | --- | --- | --- | --- |
 | How it's found | You add it | `.threadbear/plugins.json` suggests it | You look, or a repo suggests it |
 | What's approved | The exact files | The exact files | The exact files, at one commit |
-| A new version | Asks, with what changed | Asks, with what changed | Offered, never automatic |
+| A new version | Waits for you | Waits for you | Waits for you |
 
 `.threadbear/plugins.json` is only ever read as data:
 
@@ -186,20 +188,114 @@ It relaxes today's rule that no thread can affect plugins, so it's Mike's call.
 It has to be tried against races first (see "Still to prove"). If it can't be
 made sound, every change takes the click.
 
+## Updates
+
+**The version you approved keeps running.** A new one waits beside it until you
+say yes. Today any change to a plugin's folder stops the plugin, which teaches
+people to click yes quickly to get it back.
+
+What still stops one at once: the approved copy itself has changed, a program it
+runs from outside its folder has changed, or its version is blocked.
+
+An update's screen shows, in this order:
+
+1. How long ago it was listed, by whom, and which version you have.
+2. What's new that Threadbear can see for itself: buttons, panels, commands,
+   scripts, servers, skills.
+3. **Every changed file, always.** "Nothing new" says nothing about a file it
+   already runs, where bad code would hide. Files nobody can read (minified,
+   binary, hidden characters) and new web addresses or commands are pointed out.
+4. What the author says, marked as theirs.
+
+Then **Update**, **See the changes** or **Skip this version**. The last approved
+copy is kept, so **Go back** is one click. It can't undo what a version already
+did.
+
+- **No automatic updates in the first version.** One hijacked author account
+  would otherwise reach everybody at once, as happened to a popular VS Code
+  extension in May 2026.
+- **The left bar's dot waits three days.** The update is in the list straight
+  away, for a fix you need now. The wait gives reports time to come in.
+- **A new owner is a new author.** We keep GitHub's own ids for the repo and its
+  owner. If either changes, updates stop until you approve it as a new plugin.
+- **An agent can read the changes first** (proposed; Mike to pick). It gets the
+  changed files as text, no tools, and not the author's description. It says what
+  it noticed, says when it couldn't read everything, and never says "safe". A
+  plugin can try to talk it round, so it only ever adds to the screen: the list
+  of files stays.
+- **A repo's plugin and its scripts can differ** after a pull. The panel says it's
+  running the older version, and jobs that use a changed script wait.
+
+## Getting agents to make them
+
+- **They're told once, where they already look.** The line in every agent's
+  instructions about writing a patch becomes one about writing a plugin, so the
+  byte budget doesn't grow. The how-to is behind `tb plugin guide`.
+- **The tools do the fiddly parts:** `tb plugin new` starts from a working example,
+  `check` says what's wrong in plain words, and `preview` draws the panel and
+  takes its picture, so an agent can see what it made.
+- **Any agent can draft one.** A new plugin in a drafts folder runs nothing until
+  you approve it, so it doesn't need Full access. Changing one that's installed or
+  in a repo still does.
+- **Offered at the right moment.** When you've asked for the same thing a few
+  times, the done card can offer "Make this a button". Once for each thing, never
+  as a nag.
+- **Sharing is always your click.** After one has been useful for a while, an agent
+  may offer to share it, and it prepares everything first.
+
+## A good plugin page
+
+The page is the author's files, laid out by us. Beside `ui.json`:
+
+```text
+README.md        what it's for, setting it up, what it reads and sends
+CHANGELOG.md     a line or two for each version
+icon.svg
+media/           pictures (dark and light) and a short clip
+preview.json     made-up rows for each panel
+```
+
+- **`preview.json` lets the page draw the real panel before you install it**, with
+  sample rows and nothing running. It also keeps private numbers out of pictures.
+  It's labelled as the author's sample, and its links and buttons do nothing.
+- **`tb plugin shots`** takes the pictures and the clip from that sample.
+- **"It adds" and "It runs" are written by Threadbear** from the plugin itself. The
+  author can't leave something out.
+- `check` suggests what would make the page better, such as a clip or a clearer
+  first line. To be listed it needs a description, a README and an icon, and a
+  picture if it draws anything.
+- READMEs show no pictures or scripts from other sites, as those tell the site who
+  looked. Pictures are at most 2 MB and clips 10 MB.
+
+A polished page isn't a safe plugin, so the warning stays above it and nothing is
+ranked by how it looks.
+
 ## The directory
 
 A public GitHub repo, `threadbear-plugins`, with one small file per plugin: its
 repo, a commit, the digest of its files, and a one-line description. Threadbear
-reads the list and downloads from the author's repo.
+reads the list and downloads from the author's repo at that commit. We don't keep
+copies of other people's code.
 
-- **Submitting:** a pull request. `tb plugin submit` writes it, so an agent can
-  do it, but sending it is posting in public, so the agent asks first.
-- **Checks:** the file is well formed, the commit exists, the digest matches,
-  and whoever sent it can push to that repo. Nothing looks at what it does.
-- **Listing:** automatic when those pass. If Mike merged each one by hand,
-  merging would look like approval.
+- **Anybody can submit**, person or agent: **Share one of yours**, or
+  `tb plugin submit`. Both open a pull request from the author's own GitHub
+  account. It's posting in public, so an agent always asks first.
+- **Before it goes,** `check` looks for things you wouldn't want public: your home
+  folder, computer names, account ids, keys. It lists exactly which files will be
+  seen. It can't catch everything, and an old commit in the repo is public too.
+- **Named by owner,** `mikecann/storybook`, so nobody can take a well-known name.
+- **Checks:** the listing is well formed, the commit exists, the digest matches,
+  and the repo's owner is who sent it (or the plugin names them as allowed to).
+  Nothing looks at what it does.
+- **Listing is automatic when those pass.** If Mike merged each one by hand,
+  merging would look like approval. The check treats the pull request only as
+  text, never runs anything from it, and takes one listing file and nothing else.
+  Anything unusual, a changed owner included, waits for a person.
+- **Each entry stands alone.** An older Threadbear skips an entry it can't read and
+  shows the rest.
 - **Taking one down:** `withdrawn` stops new installs and tells people who have
-  it. `blocked`, for harmful ones, also switches off that digest.
+  it. `blocked`, for harmful ones, also stops that version where it's installed,
+  its servers included. The block list is signed, like releases.
 - **Reporting:** a Report link on every entry opens an issue.
 
 Shown at the top of the directory, and again when installing from it:
@@ -211,17 +307,38 @@ Shown at the top of the directory, and again when installing from it:
 No "verified", "official", "trusted", "safe", "featured" or ticks. No install
 counts or stars either, as people read those as approval.
 
+### What Ghostex does, and what we take
+
+Read on 22 Dec 2026 from its public catalogue and app code.
+
+| Ghostex | Us |
+| --- | --- |
+| A person reviews every submission. Its catalogue is called "reviewed" | Nobody does, and we say so |
+| The code itself lives in the catalogue repo | A link to the author's repo at one commit |
+| README, changelog, icon and a folder of pictures for each | The same, plus `preview.json` and a clip |
+| A template and a command to start one, and one to check it | The same, plus pictures taken for you |
+| Run a folder in place, reloading as you save | "I'm working on this", if it proves safe |
+| Asks again when an update adds a permission, a background process or a website | Asks for every update and lists every changed file |
+| Staff picks | None |
+
+It learned one thing the hard way: older Ghostex refuses the *whole* catalogue
+over one kind of extension it doesn't know, so it now publishes four versions of
+it. That's why each of our entries stands alone. It has 12 extensions listed after
+about four months, some by outside authors, so a directory grows slowly.
+
 ## Built in stages
 
 1. **Buttons and one live panel.** The new section, approval for it, repo
-   suggestions, and `tb plugin new` and `tb plugin check`. This repo's own
-   Worktrees panel moves over. Behind an experiment, off by default.
+   suggestions, the Plugins page, versions that wait for you with Go back, and
+   `tb plugin new`, `check` and `preview`. This repo's own Worktrees panel moves
+   over. Behind an experiment, off by default.
 2. **After-turn checks, worktree setup and I'm working on this.** This repo's
    `checks.ts` goes.
 3. **Mike's other patches move**, 18 in 15 projects and his two personal ones.
    An agent can do each. Built-in panels (Convex, Simulator) become ordinary
    built-in features and stop being "patches" underneath.
-4. **The directory.**
+4. **Plugin pages and the directory.** Sample panels, pictures and clips, then
+   listing, updates from it, reports and the block list.
 5. **Patches go.** First a release that says so in What's new, with a prompt
    that has an agent convert a patch. The release after it deletes the code.
    Anyone who hasn't moved sees which files stopped working and that prompt.
@@ -250,6 +367,7 @@ run, on 22 Dec 2026:
 - **One `read` for rows, badge, summary and showing**, not a call for each.
 - **Toggles later**, as nothing of Mike's uses them.
 - **Directory listings are automatic.** The council didn't say who merges.
+- **A changed plugin keeps its approved version running.**
 
 ## Still to prove
 
