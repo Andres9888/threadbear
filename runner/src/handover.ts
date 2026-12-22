@@ -346,6 +346,8 @@ export class Peers {
   // taken in here (lost), or handed over and not taken in yet: not on any
   // runner for those few seconds, or till a restart if they can't be.
   private arriving = new Set<string>();
+  // Those of them that won't be tried again (takeInOne).
+  private givenUp = new Set<string>();
   private retryTimers = new Set<ReturnType<typeof setTimeout>>();
   private closing = false;
   // From connectAll until startAdopting: adoptions waiting for Runner.start,
@@ -703,7 +705,10 @@ export class Peers {
         this.arriving.delete(id);
         this.deps.log.error('took in a thread, but not everything after it worked', extra);
       } else if (this.takeInLater(id, failed, opts, tries)) this.deps.log.warn(`${failed}; trying again`, extra);
-      else this.deps.log.error(failed, extra);
+      else {
+        this.givenUp.add(id);
+        this.deps.log.error(failed, extra);
+      }
     }
   }
 
@@ -886,6 +891,19 @@ export class Peers {
   // A thread a draining runner had when it went, until it's taken in here.
   isArriving(threadId: string): boolean {
     return this.arriving.has(threadId);
+  }
+
+  // Why a thread on that list can't be reached now, for whoever writes to
+  // it: a moment's wait, or, once it's been given up on, a restart.
+  notHereYet(threadId: string): RpcError | undefined {
+    if (!this.arriving.has(threadId)) return undefined;
+    // Its first words are what the Mac app goes by to hold a send and make it again (client/src/runner.rs).
+    if (this.arrivingSoon(threadId)) return new RpcError(ErrorCode.busy, 'The runner is handing over to a new one and this thread is still on its way; try again in a moment.');
+    return new RpcError(ErrorCode.other, "That thread couldn't be opened after an update, so this didn't reach it. Nothing in it is lost: restarting Threadbear's runner tries again.");
+  }
+
+  arrivingSoon(threadId: string): boolean {
+    return this.arriving.has(threadId) && !this.givenUp.has(threadId);
   }
 
   arrivingIds(): string[] {
@@ -1301,8 +1319,15 @@ export class ThreadRouter implements ThreadControl {
 // directly, and one a draining runner still has over there, as the app's
 // RPCs go (rpc.ts's forward). Without this a command for a thread
 // finishing its turn on the old runner failed with "Thread not found".
-export function phoneCommands(runner: Runner, remote?: Pick<Peers, 'owns' | 'call'>): CommandHost {
+export function phoneCommands(runner: Runner, remote?: Pick<Peers, 'owns' | 'call'> & Partial<Pick<Peers, 'notHereYet'>>): CommandHost {
+  // On no runner for now: said so, never "Thread not found" (sync.ts leaves
+  // one that's only a moment away for later, so this is mostly the rest).
+  const reachable = (threadId: string) => {
+    const e = runner.has(threadId) ? undefined : remote?.notHereYet?.(threadId);
+    if (e) throw e;
+  };
   const at = <T>(threadId: string, method: string, params: Record<string, unknown>, here: () => T): T | Promise<unknown> => {
+    reachable(threadId);
     if (runner.has(threadId) || !remote?.owns(threadId)) return here();
     // Just handed over (-32030): this runner has it by now.
     return remote.call(threadId, method, { threadId, ...params }).catch((e) => {
@@ -1312,6 +1337,7 @@ export function phoneCommands(runner: Runner, remote?: Pick<Peers, 'owns' | 'cal
   };
   return {
     send: (id, text, images, o) => {
+      reachable(id);
       if (runner.has(id) || !remote?.owns(id)) return runner.send(id, text, images, o);
       // Draining peer on this same Mac: copy any phone videos into the shared
       // thread media folder and inline their paths before forwarding threads.send,
@@ -1342,6 +1368,7 @@ export function phoneCommands(runner: Runner, remote?: Pick<Peers, 'owns' | 'cal
     create: (p) => runner.createAfterModelProbe(p),
     // A draining runner makes no threads: wait for the thread to move (round-two review).
     startFollowUp: async (p) => {
+      reachable(p.threadId);
       if (!runner.has(p.threadId) && remote?.owns(p.threadId)) throw new RpcError(ErrorCode.busy, CARRY_ON_MOVING);
       return runner.startFollowUp(p);
     },

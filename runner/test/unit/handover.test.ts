@@ -1219,6 +1219,20 @@ test('Peers: once closed (this runner is draining), a thread coming across is no
   assert.deepEqual(adopted, []);
 });
 
+test("the phone's commands to a thread on neither runner yet say it's still moving, not that it isn't there", async () => {
+  const h = makeHarness();
+  const here = create(h).thread;
+  const moving = new RpcError(ErrorCode.busy, 'That thread is still moving');
+  const host = phoneCommands(h.runner, { owns: () => false, call: async () => assert.fail('no runner has it'), notHereYet: () => moving });
+  const said = async (f: () => unknown) => assert.rejects(async () => f(), (e) => e === moving);
+  await said(() => host.send('away', 'hello', [], { origin: 'phone' }));
+  await said(() => host.respondApproval({ threadId: 'away', approvalId: 'a1', decision: 'allow' }));
+  await said(() => host.update({ threadId: 'away', archived: true }));
+  await said(() => host.startFollowUp!({ threadId: 'away', index: 0, text: 'Ship it', origin: 'phone' } as never));
+  await host.update({ threadId: here.id, title: 'Named' });
+  assert.equal(h.runner.get(here.id).title, 'Named', 'one here is reached whatever the list says');
+});
+
 test("the phone's commands reach a thread a draining runner still has", async () => {
   // 28 Oct: the phone's markSeen for a thread finishing its turn on the
   // old runner went to the primary's own runner and failed, again and
@@ -1854,8 +1868,15 @@ test("Peers: a thread that couldn't be taken in is tried again a few times, then
   assert.deepEqual([tries, peers.isArriving('unread')], [[], true], 'read again only after a wait');
   for (const threadId of ids) say('drain.handedOver', { threadId });
   assert.deepEqual(peers.arrivingIds(), ['unread', 'later', 'never', 'gone']);
+  // Whoever writes to one is told to wait, never that it isn't there.
+  assert.deepEqual([peers.notHereYet('never')?.code, peers.arrivingSoon('never')], [ErrorCode.busy, true]);
+  assert.match(peers.notHereYet('never')!.message, /^The runner is handing over to a new one/);
   await patiently(() => lines.some((l) => l.level === 'error' && l.msg.startsWith('could not')));
   assert.deepEqual(peers.arrivingIds(), ['never']);
+  // Out of tries: it says so rather than wait for ever.
+  assert.deepEqual([peers.notHereYet('never')?.code, peers.arrivingSoon('never')], [ErrorCode.other, false]);
+  assert.match(peers.notHereYet('never')!.message, /couldn't be opened.*restarting/);
+  assert.deepEqual([peers.notHereYet('later'), peers.arrivingSoon('later')], [undefined, false]);
   const count = (t: string) => tries.filter((x) => x === t).length;
   assert.deepEqual([count('later'), count('never'), count('loaded'), count('gone'), count('unread crashed')], [3, 4, 1, 2, 2]);
   assert.deepEqual(lines.filter((l) => l.level === 'error').map((l) => l.msg), ['took in a thread, but not everything after it worked', 'could not take in a thread a draining runner handed over']);

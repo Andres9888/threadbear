@@ -81,6 +81,8 @@ const CALL_ENTRIES = 500;
 // thread's preview and working line change many times a second.
 export const SYNC_COALESCE_MS = 2000;
 export const HEARTBEAT_MS = 60_000;
+// How soon a command for a thread between two runners is looked at again.
+export const ARRIVING_RETRY_MS = 5_000;
 // How many heartbeats a finishCommand that failed is tried again with.
 const FINISH_TRIES = 60;
 // How often other runners' usage readings are read (followSharedUsage).
@@ -1208,6 +1210,9 @@ export type SyncDeps = {
   // full write's prune. Absent in small tests.
   elsewhere?: (threadId: string) => boolean;
   elsewhereIds?: () => string[];
+  // One of those on its way here from a runner that's done with it: a
+  // command for it waits (takeAndRun).
+  arrivingSoon?: (threadId: string) => boolean;
   // That thread as the draining runner has it, for its folder: a card it
   // puts up is checked against it (remoteCardShowsAll).
   elsewhereThread?: (threadId: string) => ThreadSummary | undefined;
@@ -2435,6 +2440,7 @@ export class ConvexSync {
   private unsubCommands?: () => void;
   private intake = new CommandIntake<Command>();
   private cloudIdleMs?: number;
+  private arrivingTimer?: TimerHandle;
   private commandGeneration = 0;
   // Each thread's command being applied, so the next one for that thread
   // waits for it: every update of the pending list starts its own run of
@@ -2724,6 +2730,8 @@ export class ConvexSync {
     this.heartbeatTimer?.cancel();
     this.badgeTimer?.cancel();
     this.badgeTimer = undefined;
+    this.arrivingTimer?.cancel();
+    this.arrivingTimer = undefined;
     this.sharedUsageTimer?.cancel();
     this.sharedUsageTimer = undefined;
     this.presenceTimer?.cancel();
@@ -6743,6 +6751,15 @@ export class ConvexSync {
       this.intake.deferTake(c.commandId);
       return;
     }
+    // Its thread is between two runners: left untaken till it's here.
+    if (c.threadId && this.deps.arrivingSoon?.(c.threadId)) {
+      this.intake.deferTake(c.commandId);
+      this.arrivingTimer ??= this.deps.clock.setTimeout(() => {
+        this.arrivingTimer = undefined;
+        if (this.running) this.retryTakes();
+      }, ARRIVING_RETRY_MS);
+      return;
+    }
     // Not before a heartbeat this start has said which backend it is: a
     // version from the cache may be out of date either way, and a take
     // without an attempt is the one a lost answer drops (Codex's review).
@@ -6853,10 +6870,13 @@ export class ConvexSync {
     for (const { commandId, args } of this.intake.retryableFinishes(boxSaving)) {
       void this.finishCommand(commandId, args, { retry: true });
     }
-    if (this.deps.commands) {
-      const again = this.intake.retryableTakes();
-      if (again.length) void this.takeCommands(again);
-    }
+    this.retryTakes();
+  }
+
+  private retryTakes(): void {
+    if (!this.deps.commands) return;
+    const again = this.intake.retryableTakes();
+    if (again.length) void this.takeCommands(again);
   }
 
   // Fetches a command's photos and (API 114) videos into inbox/ for as long as

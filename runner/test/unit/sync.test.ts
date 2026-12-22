@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { FakeAccounts, FakeAdapter, makeHarness, tick, tmpDir, withCodex } from '../helpers/fakes.ts';
-import { ConvexSync, forBackend, APPROVAL_REASON_API_VERSION, RELAY_CARDS_API_VERSION, ASKED_API_VERSION, LINKS_API_VERSION, PROJECTS_DIFF_API_VERSION, STARS_API_VERSION, NETWORK_WAIT_API_VERSION, OPTION_NOTES_API_VERSION, NEXT_PICK_API_VERSION, NEXT_NOTES_API_VERSION, MOBILE_PICKER_API_VERSION, BACKEND_API_VERSION, MAC_RUNNER_STATS_API_VERSION, TURNS_API_VERSION, ICONS_API_VERSION, RUNNER_ICON_API_VERSION, SCHEDULES_API_VERSION, SHARE_API_VERSION, WOKE_API_VERSION, STARTED_BY_API_VERSION, SECTIONS_API_VERSION, MODELS_API_VERSION, REPLY_IMAGES_API_VERSION, REPLY_IMAGES_LOOKBACK_MS, REPLY_IMAGES_SCANS_PER_FLUSH, toAccountDoc, PRESENCE_MS, SYNC_COALESCE_MS, HEARTBEAT_MS, SHARED_USAGE_POLL_MS, SYNC_BATCH, ensureRunnerId, toThreadDoc, ruleAskSent, ASK_RULE_API_VERSION, convexPoster, convexUploader, indexPartTimeoutMs, pictureName, type ThreadDoc } from '../../src/sync.ts';
+import { ConvexSync, forBackend, APPROVAL_REASON_API_VERSION, RELAY_CARDS_API_VERSION, ASKED_API_VERSION, LINKS_API_VERSION, PROJECTS_DIFF_API_VERSION, STARS_API_VERSION, NETWORK_WAIT_API_VERSION, OPTION_NOTES_API_VERSION, NEXT_PICK_API_VERSION, NEXT_NOTES_API_VERSION, MOBILE_PICKER_API_VERSION, BACKEND_API_VERSION, MAC_RUNNER_STATS_API_VERSION, TURNS_API_VERSION, ICONS_API_VERSION, RUNNER_ICON_API_VERSION, SCHEDULES_API_VERSION, SHARE_API_VERSION, WOKE_API_VERSION, STARTED_BY_API_VERSION, SECTIONS_API_VERSION, MODELS_API_VERSION, REPLY_IMAGES_API_VERSION, REPLY_IMAGES_LOOKBACK_MS, REPLY_IMAGES_SCANS_PER_FLUSH, toAccountDoc, PRESENCE_MS, SYNC_COALESCE_MS, HEARTBEAT_MS, ARRIVING_RETRY_MS, SHARED_USAGE_POLL_MS, SYNC_BATCH, ensureRunnerId, toThreadDoc, ruleAskSent, ASK_RULE_API_VERSION, convexPoster, convexUploader, indexPartTimeoutMs, pictureName, type ThreadDoc } from '../../src/sync.ts';
 import type { ModelChoice, Project, ThreadSummary } from '../../src/protocol.ts';
 import { phoneCommands } from '../../src/handover.ts';
 import { Scheduler, type ScheduleBackend } from '../../src/schedules.ts';
@@ -823,7 +823,7 @@ type Fake = { h: ReturnType<typeof makeHarness>; sync: ConvexSync; calls: Call[]
 // What the fake deployment's photos were fetched from, across setupFull calls in a test.
 const downloads: string[] = [];
 
-function setupFull(opts: { cloudMachineId?: string; threadIsPrivate?: (threadId: string) => boolean; elsewhereThread?: (threadId: string) => ThreadSummary | undefined; heads?: { threadId: string; lastSeq: number }[]; taken?: Set<string>; failApply?: boolean | 'async'; log?: Logger; apiVersion?: number; hold?: (fn: string, args: Record<string, unknown>) => Promise<void> | undefined; holdDownload?: (url: string) => Promise<void> | undefined; answer?: (fn: string, args: Record<string, unknown>) => unknown; loginsShare?: (logins: { email: unknown; box: unknown }[], sentAt: number) => Promise<unknown> } = {}, h = makeHarness()): Fake {
+function setupFull(opts: { cloudMachineId?: string; threadIsPrivate?: (threadId: string) => boolean; elsewhereThread?: (threadId: string) => ThreadSummary | undefined; arrivingSoon?: (threadId: string) => boolean; heads?: { threadId: string; lastSeq: number }[]; taken?: Set<string>; failApply?: boolean | 'async'; log?: Logger; apiVersion?: number; hold?: (fn: string, args: Record<string, unknown>) => Promise<void> | undefined; holdDownload?: (url: string) => Promise<void> | undefined; answer?: (fn: string, args: Record<string, unknown>) => unknown; loginsShare?: (logins: { email: unknown; box: unknown }[], sentAt: number) => Promise<unknown> } = {}, h = makeHarness()): Fake {
   const calls: Call[] = [];
   // In the order they finish, with hold() keeping some back.
   const landed: Call[] = [];
@@ -964,6 +964,7 @@ function setupFull(opts: { cloudMachineId?: string; threadIsPrivate?: (threadId:
     clock: h.clock,
     log: opts.log ?? nullLogger,
     ...(opts.elsewhereThread ? { elsewhereThread: opts.elsewhereThread } : {}),
+    ...(opts.arrivingSoon ? { arrivingSoon: opts.arrivingSoon } : {}),
     post,
     subscriber,
     secretBox: h.runner.secrets,
@@ -5008,6 +5009,34 @@ test("commands: a thread's command whose take failed still goes before the threa
   h.clock.advance(HEARTBEAT_MS);
   await tick(20);
   assert.deepEqual(applied.filter((a) => a.startsWith(`send ${t.id}`)).map((a) => a.split(' ')[2]), ['one', 'two']);
+  await sync.stop();
+});
+
+// Finished as failed ("Thread not found"), a message sent from the phone
+// while its thread was on neither runner was lost (the review of S7b).
+test('commands: one for a thread between two runners is left untaken till the thread is here, in order, and nothing else waits', async () => {
+  const moving = new Set<string>();
+  const { h, sync, push, applied, calls } = setupFull({ apiVersion: BACKEND_API_VERSION, arrivingSoon: (id) => moving.has(id) });
+  sync.start();
+  await sync.flushNow();
+  const create = (text: string) => h.runner.create({ text, cwd: h.cfg.defaults.cwd, accountId: 'claude-3' }).thread.id;
+  const [a, b] = [create('hello'), create('other')];
+  await tick();
+  moving.add(a);
+  const send = (commandId: string, threadId: string, createdAt: number) => ({ commandId, kind: 'send', threadId, args: { text: commandId }, createdAt });
+  push([send('one', a, 1), send('two', a, 2), send('three', b, 3)]);
+  await tick(10);
+  const said = () => applied.filter((x) => x.startsWith('send')).map((x) => x.split(' ')[2]);
+  const taken = () => calls.filter((c) => c.fn === 'sync:takeCommand').map((c) => c.args.commandId);
+  assert.deepEqual([said(), taken()], [['three'], ['three']]);
+  h.clock.advance(ARRIVING_RETRY_MS);
+  await tick(10);
+  assert.deepEqual(taken(), ['three'], 'looked at again, still moving');
+  moving.clear();
+  h.clock.advance(ARRIVING_RETRY_MS);
+  await tick(20);
+  assert.deepEqual(said(), ['three', 'one', 'two'], 'soon after, not at the next heartbeat');
+  assert.deepEqual(taken(), ['three', 'one', 'two']);
   await sync.stop();
 });
 
