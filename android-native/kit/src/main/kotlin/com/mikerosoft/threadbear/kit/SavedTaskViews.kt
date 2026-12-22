@@ -18,9 +18,9 @@ import kotlinx.serialization.json.JsonPrimitive
 // (`{ "any": [...] }`; a non-empty `any` wins over `all` beside it), and an
 // entry is a clause or a group of clauses joined either way. What this
 // version can't read is ignored when matching: an entry that is neither a
-// clause nor a group, a clause with a field or op it doesn't know, a group
-// with no clause it knows, and a clause or group inside a group. A value it
-// doesn't know matches nothing. The phone only reads views: `json` is the
+// clause nor a group, a clause with a field or op it doesn't know (a date op
+// with anything but its days too), a group with no clause it knows, and a
+// clause or group inside a group. A value it doesn't know matches nothing. The phone only reads views: `json` is the
 // view as it came, for keeping between launches.
 
 /** One saved view. ([TaskView] is the list's own logic.) */
@@ -110,14 +110,21 @@ private class ViewGroup(val any: Boolean, val clauses: List<ViewClause>) {
     }
 }
 
-/** One condition of a filter, read from its JSON. */
-private class ViewClause(val field: Field, val isNot: Boolean, val values: List<String>) {
+/**
+ * One condition of a filter, read from its JSON. [onDay]: whether a date op
+ * holds for a due day; null for is and isNot.
+ */
+private class ViewClause(val field: Field, val isNot: Boolean, val values: List<String>, private val onDay: ((LocalDate) -> Boolean)?) {
     enum class Field(val wire: String) {
         STATUS("status"), LIST("list"), PRIORITY("priority"), DUE("due"), PROJECT("project"), TAG("tag"), KIND("kind"),
         OWNER("owner"), ADDED_BY("addedBy"), THREADS("threads"), TITLE("title"), ADDED("added"), CHANGED("changed"),
     }
 
-    fun holds(t: PhoneTask, status: TaskStatus, clock: TaskClock): Boolean = values.any { matches(it, t, status, clock) } != isNot
+    fun holds(t: PhoneTask, status: TaskStatus, clock: TaskClock): Boolean {
+        // A task with no due day, or one that can't be read, is on no day.
+        if (onDay != null) return ViewTimes.findDueDay(t.due?.trim() ?: "", clock.zone)?.let(onDay) ?: false
+        return values.any { matches(it, t, status, clock) } != isNot
+    }
 
     /** Whether the task matches one value. */
     private fun matches(value: String, t: PhoneTask, status: TaskStatus, clock: TaskClock): Boolean {
@@ -173,10 +180,29 @@ private class ViewClause(val field: Field, val isNot: Boolean, val values: List<
         fun read(json: JsonElement): ViewClause? {
             val o = json as? JsonObject ?: return null
             val field = Field.entries.firstOrNull { it.wire == o.str("field") } ?: return null
-            val op = o.str("op")
-            if (op != "is" && op != "isNot") return null
+            val op = o.str("op") ?: return null
             val values = o.arr("values")?.map { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content ?: return null } ?: return null
-            return ViewClause(field, op == "isNot", values)
+            if (op == "is" || op == "isNot") return ViewClause(field, op == "isNot", values, null)
+            if (field != Field.DUE) return null
+            return ViewClause(field, false, values, readDateOp(op, values) ?: return null)
+        }
+
+        /**
+         * A date op, on one real day written YYYY-MM-DD and nothing else, or
+         * for `between` two, in either order. Null for anything else.
+         */
+        private fun readDateOp(op: String, values: List<String>): ((LocalDate) -> Boolean)? {
+            val days = values.map { TaskDates.findPlainDay(it) ?: return null }.sorted()
+            if (days.size != (if (op == "between") 2 else 1)) return null
+            val (first, last) = days.first() to days.last()
+            return when (op) {
+                "on", "between" -> { day -> day in first..last }
+                "before" -> { day -> day < first }
+                "after" -> { day -> day > first }
+                "onOrBefore" -> { day -> day <= first }
+                "onOrAfter" -> { day -> day >= first }
+                else -> null
+            }
         }
     }
 }
