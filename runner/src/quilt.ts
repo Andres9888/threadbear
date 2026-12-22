@@ -38,7 +38,7 @@ const own = (name: string) => `threadbear.${name}`;
 const threadSquare = (n: number) => own(`threads-${n}`);
 
 // Every square, in the quilt's order.
-export const SQUARES: readonly string[] = [
+const SQUARES: readonly string[] = [
   ...THREAD_COUNTS.map(threadSquare),
   ...DAY_RUNS.map((n) => own(`days-${n}`)),
   ...['day-100', 'agents-5', 'night', 'away', 'month', 'max', 'allowance', 'plugin', 'asleep', 'inbox'].map(own),
@@ -47,8 +47,8 @@ export const SQUARES: readonly string[] = [
 // ---- what the records earn ---------------------------------------------------
 
 export type QuiltThread = Pick<ThreadRecord, 'id' | 'provider' | 'createdAt' | 'lastActivityAt'> & Partial<Pick<ThreadRecord, 'startedBy' | 'sample' | 'effort' | 'effortInUse'>>;
-export type Progress = { have: number; of: number };
-export type QuiltStats = { threads: number; daysInARow: number; mostInADay: number; agents: number };
+type Progress = { have: number; of: number };
+type QuiltStats = { threads: number; daysInARow: number; mostInADay: number; agents: number };
 
 export type Facts = {
   threads: readonly QuiltThread[];
