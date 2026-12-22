@@ -200,10 +200,18 @@ object Turns {
         if (notes.isEmpty()) return foldTurns(body, busy, keepTurn)
         val out = foldTurns(body, busy, keepTurn).toMutableList()
         for (note in notes) {
-            var at = out.indexOfFirst { (it.placedSeq ?: Int.MIN_VALUE) > note.seq }.takeIf { it >= 0 } ?: out.size
-            // The message that started the work goes over it, when it's all from after.
-            val above = out.getOrNull(at - 1) as? ThreadItem.Worked
-            if (above != null && bringsReply(note) && (above.worked.items.firstOrNull()?.placedSeq ?: Int.MIN_VALUE) > note.seq) at--
+            val at = out.indexOfFirst { (it.placedSeq ?: Int.MIN_VALUE) > note.seq }.takeIf { it >= 0 } ?: out.size
+            if (bringsReply(note)) {
+                // The message that started the work goes over it, with the
+                // notes from before it, when the work is all from after.
+                val k = out.subList(0, at).indexOfLast { it !is ThreadItem.Note && it !is ThreadItem.Reply }
+                val above = out.getOrNull(k) as? ThreadItem.Worked
+                if (above != null && (above.worked.items.firstOrNull()?.placedSeq ?: Int.MIN_VALUE) > note.seq) {
+                    out.removeAt(k)
+                    out.addAll(at - 1, listOf(ThreadItem.Reply(note), above))
+                    continue
+                }
+            }
             out.add(at, if (bringsReply(note)) ThreadItem.Reply(note) else ThreadItem.Note(note))
         }
         return out
@@ -277,12 +285,13 @@ object Turns {
             if (reply.isEmpty()) { out += shownWhole(body); continue }
             val replySet = reply.toSet()
             val folded = body.filterIndexed { k, _ -> k !in replySet }
-            if (folded.isNotEmpty() && folded.any { it.role == Role.TOOL || it.role == Role.ASSISTANT || isReviewMessage(it) }) {
+            val work = ThreadItem.group(folded)
+            if (work.isNotEmpty() && folded.any { it.role == Role.TOOL || it.role == Role.ASSISTANT || isReviewMessage(it) }) {
                 val end = body[(reply + foldedReviewEnds).max()].at
                 val duration = starter?.let { (end.toEpochMilli() - it.at.toEpochMilli()) / 1000.0 }
-                out += ThreadItem.Worked(WorkedTurn(ThreadItem.group(folded), duration))
+                out += ThreadItem.Worked(WorkedTurn(work, duration))
             } else {
-                out += ThreadItem.group(folded)
+                out += work
             }
             val walls = dividers(body, replySet)
             for (r in reply.sorted()) {

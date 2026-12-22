@@ -3,6 +3,8 @@
 // person_wait.rs, WokenBy). A stranger wrote it: its words are only ever
 // plain text, and its link is one of two kinds or none. The apps' copies run
 // the same cases (shared/cases/woken-by.json).
+import { MAX_ASK_CHARS } from './link-policy.ts';
+
 export type MailReply = { id: string; from: string; app?: string; subject?: string; text?: string; at?: string; url?: string };
 
 export type WokenBy = {
@@ -52,7 +54,7 @@ function shown(s: string): string {
 // One line, trimmed and capped.
 function oneLine(s: unknown, max: number): string {
   if (typeof s !== 'string') return '';
-  const words = shown(s.trim().replace(/\s+/g, ' ')).trim();
+  const words = shown(s.trim().replace(/[\s\u0085]+/g, ' ')).trim();
   const chars = [...words];
   return chars.length <= max ? words : `${chars.slice(0, max).join('').trimEnd()}…`;
 }
@@ -69,8 +71,11 @@ const SLACK_APP = 'slack:';
 // before it, which can pass for one), or a slack:// one. None for the rest.
 function linkHost(url: string | undefined): string | undefined {
   if (typeof url !== 'string' || url.length > 2048 || !/^[\x21-\x7e]+$/.test(url) || url.includes('\\')) return undefined;
-  if (/^slack:\/\//i.test(url)) return SLACK_APP;
-  return /^https:\/\/([a-z0-9.-]+)(?::\d*)?(?:[/?#]|$)/i.exec(url)?.[1]?.toLowerCase();
+  // One that asks first is opened only up to its own cap.
+  if (/^slack:\/\//i.test(url)) return url.length <= MAX_ASK_CHARS ? SLACK_APP : undefined;
+  const to = /^https:\/\/([a-z0-9-]+(?:\.[a-z0-9-]+)*)(?::(\d{1,5}))?(?:[/?#]|$)/i.exec(url);
+  const port = Number(to?.[2] ?? 443);
+  return port > 0 && port <= 65535 ? to?.[1]?.toLowerCase() : undefined;
 }
 
 const OWN: Record<string, string[]> = {

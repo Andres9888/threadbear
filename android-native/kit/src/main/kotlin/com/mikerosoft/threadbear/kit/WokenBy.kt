@@ -2,6 +2,7 @@ package com.mikerosoft.threadbear.kit
 
 import kotlinx.serialization.json.JsonObject
 import java.time.Instant
+import java.time.OffsetDateTime
 
 /**
  * The email or message that woke a thread, as the runner hands it on
@@ -12,7 +13,7 @@ data class MailReply(
     val text: String? = null, val at: String? = null, val url: String? = null,
 ) {
     /** When it was sent, when the runner's ISO time reads. */
-    val sentAt: Instant? get() = at?.let { runCatching { Instant.parse(it) }.getOrNull() }
+    val sentAt: Instant? get() = at?.let { runCatching { OffsetDateTime.parse(it).toInstant() }.getOrNull() }
 
     companion object {
         fun read(o: JsonObject) = MailReply(
@@ -56,13 +57,16 @@ data class WokenBy(
                 from, initials(from),
                 hue = (from.encodeToByteArray().fold(7u) { h, b -> h * 31u + b.toUByte() } % 360u).toInt(),
                 subject = oneLine(reply.subject, 200).ifEmpty { null },
-                text = reply.text?.let { capped(shown(it), TEXT_CHARS).trim() }?.ifEmpty { null },
+                text = reply.text?.let { trimmed(capped(shown(it), TEXT_CHARS)) }?.ifEmpty { null },
                 app = app.ifEmpty { null },
                 link = if (url == null) null else linkHost(url)?.let { Link(url, label(app, it)) },
             )
         }
 
-        private val space = Regex("""\s+""")
+        // Unicode's spaces too (a no-break one), as the other apps' trims take.
+        private val space = Regex("""[\s\u0085\p{Z}]+""")
+        private val ends = Regex("""^[\s\u0085\p{Z}]+|[\s\u0085\p{Z}]+$""")
+        private fun trimmed(s: String): String = ends.replace(s, "")
 
         /** The runner sends about 2,000 of a message; more than this isn't drawn. */
         private const val TEXT_CHARS = 4000
@@ -85,7 +89,7 @@ data class WokenBy(
 
         /** One line, trimmed and capped. */
         private fun oneLine(s: String?, max: Int): String {
-            val words = shown(s?.trim()?.replace(space, " ").orEmpty()).trim()
+            val words = trimmed(shown(s.orEmpty().replace(space, " ")))
             val cut = capped(words, max)
             return if (cut.length == words.length) words else cut.trimEnd() + "…"
         }
@@ -97,7 +101,7 @@ data class WokenBy(
         }
 
         private const val SLACK_APP = "slack:"
-        private val plain = Regex("""^https://([a-z0-9.-]+)(?::[0-9]*)?(?:[/?#]|$)""", RegexOption.IGNORE_CASE)
+        private val plain = Regex("""^https://([a-z0-9-]+(?:\.[a-z0-9-]+)*)(?::([0-9]{1,5}))?(?:[/?#]|$)""", RegexOption.IGNORE_CASE)
 
         /**
          * Where the link goes: an https:// one to a plain host (no name or
@@ -106,8 +110,10 @@ data class WokenBy(
          */
         private fun linkHost(url: String): String? {
             if (url.length > 2048 || !url.all { it in '!'..'~' } || '\\' in url) return null
-            if (url.startsWith("slack://", ignoreCase = true)) return SLACK_APP
-            return plain.find(url)?.groupValues?.get(1)?.lowercase()
+            // One that asks first is opened only up to its own cap.
+            if (url.startsWith("slack://", ignoreCase = true)) return if (url.length <= LinkPolicy.MAX_ASK_LINK) SLACK_APP else null
+            val (host, port) = plain.find(url)?.destructured ?: return null
+            return if (port.isEmpty() || port.toInt() in 1..65535) host.lowercase() else null
         }
 
         private val own = mapOf(

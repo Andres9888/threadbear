@@ -4877,6 +4877,13 @@ test("loose ends go up on a done thread's row for the phone's done card, and not
   ]);
   // Nothing left still goes, so the phone knows it checked.
   assert.deepEqual(toThreadDoc({ ...base, looseEnds: { ...base.looseEnds, ends: [] } }, 'r', now).looseEnds, []);
+  // The check on the work it's waiting for goes only while its line says that:
+  // a job of the CLI's own has the line, and one with no words yet has none.
+  const uploading = { ...base, waitState: 'job' as const, waitingForWork: { what: 'the upload', line: 'Checked every 5 minutes.' },
+    looseEnds: { ...base.looseEnds, ends: [{ kind: 'scheduled' as const, text: 'Upload over', at: '2026-11-13T01:30:00Z', work: true as const }] } };
+  const job = (description: string) => toThreadDoc({ ...uploading, background: [{ id: 'a', kind: 'agent' as const, description, startedAt: base.updatedAt }] } as never, 'r', now);
+  assert.deepEqual([toThreadDoc(uploading, 'r', now)].map((d) => [d.working, d.looseEnds?.length]), [['Waiting for the upload', 0]]);
+  assert.deepEqual([job('Mine the repo'), job('')].map((d) => [d.working, d.looseEnds?.length]), [['Mine the repo', 1], ['Waiting for the upload', 0]]);
   // Only on the done card it was checked for.
   assert.equal(toThreadDoc({ ...base, status: 'running' }, 'r', now).looseEnds, undefined);
   assert.equal(toThreadDoc({ ...base, archivedAt: '2026-11-11T09:40:00.000Z' }, 'r', now).looseEnds, undefined);

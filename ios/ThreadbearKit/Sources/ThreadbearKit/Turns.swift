@@ -94,9 +94,17 @@ public enum Turns {
         guard !notes.isEmpty else { return foldTurns(body, busy: busy, keepTurn: keepTurn) }
         var out = foldTurns(body, busy: busy, keepTurn: keepTurn)
         for note in notes {
-            var at = out.firstIndex { ($0.placedSeq ?? .min) > note.seq } ?? out.count
-            // The message that started the work goes over it, when it's all from after.
-            if bringsReply(note), at > 0, case let .worked(w) = out[at - 1], let first = w.items.first?.placedSeq, first > note.seq { at -= 1 }
+            let at = out.firstIndex { ($0.placedSeq ?? .min) > note.seq } ?? out.count
+            if bringsReply(note) {
+                // The message that started the work goes over it, with the
+                // notes from before it, when the work is all from after.
+                let above = out[..<at].lastIndex { if case .note = $0 { false } else if case .reply = $0 { false } else { true } }
+                if let above, case let .worked(w) = out[above], let first = w.items.first?.placedSeq, first > note.seq {
+                    let work = out.remove(at: above)
+                    out.insert(contentsOf: [.reply(note), work], at: at - 1)
+                    continue
+                }
+            }
             out.insert(bringsReply(note) ? .reply(note) : .note(note), at: at)
         }
         return out
@@ -176,12 +184,13 @@ public enum Turns {
             }
             let folded = body.enumerated().filter { !reply.contains($0.offset) }.map(\.element)
             // Nothing to fold (a quick answer, no tools): just the reply.
-            if !folded.isEmpty, folded.contains(where: { $0.role == .tool || $0.role == .assistant || isReviewMessage($0) }) {
+            let work = ThreadItem.group(folded)
+            if !work.isEmpty, folded.contains(where: { $0.role == .tool || $0.role == .assistant || isReviewMessage($0) }) {
                 let end = body[(reply + picked.foldedReviewEnds).max()!].at
                 let start = starter?.at
-                out.append(.worked(WorkedTurn(items: ThreadItem.group(folded), duration: start.map { end.timeIntervalSince($0) })))
+                out.append(.worked(WorkedTurn(items: work, duration: start.map { end.timeIntervalSince($0) })))
             } else {
-                out += ThreadItem.group(folded)
+                out += work
             }
             // A wait between two of the replies gets its divider before
             // the reply after it.

@@ -12,7 +12,7 @@ import * as Icon from './icons';
 export function WokenByRow({ m, unread }: { m: Pick<TurnMessage, 'reply' | 'at'>; unread: boolean }) {
   const by = wokenBy(m.reply);
   if (!by) return null;
-  const time = noteTime(m.reply?.at ?? m.at);
+  const time = noteTime(m.reply?.at) ?? noteTime(m.at);
   return (
     <div className="woken-by">
       <span className="woken-face" style={{ background: `hsl(${by.hue} 48% 46%)` }} aria-hidden="true">

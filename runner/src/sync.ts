@@ -258,6 +258,7 @@ const SPEND_LIMIT_API_VERSION = 139;
 // API 172: the owner's cloud runner (CLOUD_HOST_API_VERSION).
 // API 173: message and note rows carry `reply`, the email or message that woke
 // the thread, and thread rows `keepWaiting` (KEEP_WAITING_API_VERSION).
+// API 174: phone:messages returns a row's `reply` too.
 export const BACKEND_API_VERSION = 174;
 // An index segment's part (up to 8 MiB) is given the time it takes at a
 // slow uplink (1 Mbit/s: a phone hotspot, hotel wifi), never less than any
@@ -1555,7 +1556,7 @@ export function toThreadDoc(t: ThreadSummary, runnerId: string, now: number, pen
   if (t.projects?.length) doc.projects = t.projects.map((p) => ({ id: p.id, title: p.title }));
   // Or its own work outside the CLI: the phone and website draw these words
   // on its row, as they do a job's.
-  const job = t.background?.find((b) => !b.finished)?.description;
+  const job = t.background?.find((b) => !b.finished)?.description || undefined;
   const ownWork = !job && t.waitState === 'job' ? t.waitingForWork : undefined;
   const working = job ?? (ownWork ? `${WAITING_FOR}${ownWork.what}` : undefined);
   if (working) doc.working = working;

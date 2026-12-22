@@ -56,9 +56,9 @@ public struct WokenBy: Equatable, Sendable {
         self.app = app.isEmpty ? nil : app
         self.subject = subject.isEmpty ? nil : subject
         self.text = text.isEmpty ? nil : text
-        let letters = from.split(separator: " ").compactMap { word in word.first { $0.isLetter || $0.isNumber } }
+        let letters = from.split(separator: " ").compactMap { word in word.unicodeScalars.first { $0.properties.isAlphabetic || $0.properties.numericType != nil } }
         let picked = letters.count > 1 ? [letters[0], letters[letters.count - 1]] : letters
-        initials = picked.isEmpty ? "?" : picked.map { $0.uppercased() }.joined()
+        initials = picked.isEmpty ? "?" : picked.map { String($0).uppercased() }.joined()
         hue = Int(from.utf8.reduce(UInt32(7)) { $0 &* 31 &+ UInt32($1) } % 360)
         if let host = Self.linkHost(reply.url), let url = reply.url.flatMap({ URL(string: $0) }) {
             link = Link(url: url, label: Self.label(app: app, host: host))
@@ -109,9 +109,14 @@ public struct WokenBy: Equatable, Sendable {
     /// for the rest.
     private static func linkHost(_ url: String?) -> String? {
         guard let url, url.utf8.count <= 2048, url.utf8.allSatisfy({ (0x21...0x7e).contains($0) }), !url.contains("\\") else { return nil }
-        if url.lowercased().hasPrefix("slack://") { return slackApp }
-        let plain = /https:\/\/([A-Za-z0-9.\-]+)(?::[0-9]*)?(?:[\/?#].*)?/
-        return url.wholeMatch(of: plain.ignoresCase()).map { $0.1.lowercased() }
+        if url.lowercased().hasPrefix("slack://") {
+            // One that asks first is opened only up to its own cap.
+            return url.utf8.count <= LinkCheck.maxAskLink ? slackApp : nil
+        }
+        let plain = /https:\/\/([A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*)(?::([0-9]{1,5}))?(?:[\/?#].*)?/
+        guard let to = url.wholeMatch(of: plain.ignoresCase()) else { return nil }
+        if let port = to.2, !(1...65535).contains(Int(port) ?? 0) { return nil }
+        return to.1.lowercased()
     }
 
     private static let own: [String: [String]] = [

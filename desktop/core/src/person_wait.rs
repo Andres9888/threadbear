@@ -410,27 +410,39 @@ const SLACK_APP: &str = "slack:";
 /// (no name or password before it, which can pass for one) or a `slack://`
 /// one. None for anything else, which isn't offered.
 fn link_host(url: &str) -> Option<String> {
-    if url.len() > 2_048
-        || crate::open_policy::hides_text(url)
-        || url.chars().any(|c| c.is_whitespace() || c == '\\')
-    {
+    if url.len() > 2_048 || !url.bytes().all(|b| b.is_ascii_graphic() && b != b'\\') {
         return None;
     }
     let (scheme, rest) = url.split_once("://")?;
     if scheme.eq_ignore_ascii_case("slack") {
-        return Some(SLACK_APP.to_owned());
+        // One that asks first is opened only up to its own cap.
+        return (url.len() <= crate::open_policy::MAX_ASK_LINK).then(|| SLACK_APP.to_owned());
     }
     if !scheme.eq_ignore_ascii_case("https") {
         return None;
     }
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     let host = match authority.split_once(':') {
-        Some((host, port)) if port.chars().all(|c| c.is_ascii_digit()) => host,
+        Some((host, port))
+            if port.bytes().all(|b| b.is_ascii_digit())
+                && port.len() <= 5
+                && port.parse::<u16>().is_ok_and(|p| p > 0) =>
+        {
+            host
+        }
         Some(_) => return None,
         None => authority,
     };
-    let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '.';
-    (!host.is_empty() && host.chars().all(plain)).then(|| host.to_ascii_lowercase())
+    // A dot with nothing before it (".slack.com") isn't that site.
+    let plain = |label: &str| {
+        !label.is_empty()
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    };
+    host.split('.')
+        .all(plain)
+        .then(|| host.to_ascii_lowercase())
 }
 
 /// A thread's note as it's copied with the thread: one can name an email's

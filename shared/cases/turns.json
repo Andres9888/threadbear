@@ -349,6 +349,18 @@
       "expect": ["reply 4", "Worked: tools 6", "m7"]
     },
     {
+      "name": "notes from before it stay over it, and the work it started under it",
+      "input": { "busy": false, "messages": [
+        {"seq": 1, "role": "user", "text": "Wait for Priya", "at": 0, "turn": "t1"},
+        {"seq": 2, "role": "note", "text": "Hibernating until Priya writes.", "at": 60},
+        {"seq": 3, "role": "note", "text": "Woke up: a Slack message came in.", "at": 609},
+        {"seq": 4, "role": "user", "text": "You hibernated this thread until Priya replies", "at": 610, "turn": "t2", "origin": "runner", "reply": {"id": "r1", "from": "Priya", "app": "Slack", "text": "Here are the files."}},
+        {"seq": 5, "role": "tool", "text": "Open the files", "at": 612, "turn": "t2"},
+        {"seq": 6, "role": "assistant", "text": "They're here.", "at": 620, "turn": "t2"}
+      ] },
+      "expect": ["m1", "note 2", "reply 4", "Worked for 10m 20s: tools 5", "m6"]
+    },
+    {
       "name": "one kept for an agent that waits for the user is drawn from its note",
       "input": { "busy": false, "messages": [
         {"seq": 1, "role": "user", "text": "Ask Priya", "at": 0, "turn": "t1"},

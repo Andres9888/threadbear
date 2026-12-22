@@ -68,7 +68,7 @@ export function isNote(m: TurnMessage): boolean {
 
 // Whether a row is drawn as the message that woke the thread. Only the
 // runner says who that was, never a message anyone sent.
-export function bringsReply(m: TurnMessage): boolean {
+function bringsReply(m: TurnMessage): boolean {
   return (m.role === 'note' || (m.role === 'user' && m.origin === 'runner')) && wokenBy(m.reply) !== undefined;
 }
 
@@ -200,10 +200,19 @@ export function fold<M extends TurnMessage>(messages: M[], busy: boolean, keepTu
   const out = foldTurns(body, busy, keepTurn);
   for (const m of notes) {
     const after = out.findIndex((item) => (placedSeq(item) ?? -Infinity) > m.seq);
-    let at = after < 0 ? out.length : after;
-    // The message that started the work goes over it, when it's all from after.
-    const above = out[at - 1];
-    if (bringsReply(m) && above?.kind === 'worked' && startsAt(above) > m.seq) at -= 1;
+    const at = after < 0 ? out.length : after;
+    if (bringsReply(m)) {
+      // The message that started the work goes over it, with the notes from
+      // before it, when the work is all from after.
+      let k = at - 1;
+      while (out[k]?.kind === 'note' || out[k]?.kind === 'reply') k -= 1;
+      const above = out[k];
+      if (above?.kind === 'worked' && startsAt(above) > m.seq) {
+        out.splice(k, 1);
+        out.splice(at - 1, 0, { kind: 'reply', m }, above);
+        continue;
+      }
+    }
     out.splice(at, 0, { kind: bringsReply(m) ? 'reply' : 'note', m });
   }
   return out;
@@ -264,11 +273,12 @@ function foldTurns<M extends TurnMessage>(messages: M[], busy: boolean, keepTurn
     const keep = new Set(reply);
     const folded = body.filter((_, j) => !keep.has(j));
     // Nothing to fold (a quick answer, no tools): just the reply.
-    if (folded.some((m) => m.role === 'tool' || m.role === 'assistant' || isReviewMessage(m))) {
+    const work = group(folded);
+    if (work.length && folded.some((m) => m.role === 'tool' || m.role === 'assistant' || isReviewMessage(m))) {
       const end = Date.parse(body[Math.max(...reply, ...foldedReviewEnds)]!.at);
       const ms = starter ? end - Date.parse(starter.at) : undefined;
-      out.push({ kind: 'worked', items: group(folded), ms, key: folded[0]!.seq });
-    } else out.push(...group(folded));
+      out.push({ kind: 'worked', items: work, ms, key: placedSeq(work[0]!) ?? folded[0]!.seq });
+    } else out.push(...work);
     // A wait between two of the replies gets its divider before the reply after it.
     const walls = dividers(body, new Set(reply));
     const placed = new Set<number>();
