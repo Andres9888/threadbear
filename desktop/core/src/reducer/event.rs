@@ -2339,8 +2339,8 @@ pub enum EventPayload {
     },
     TurnCompleted(TurnCompletion),
     /// `started_thread`: the thread a done card's follow-up was started in
-    /// (`startedThreadId`, `threads.carryOn`), named only on this runner's
-    /// own events.
+    /// (`startedThreadId`, `threads.carryOn`). Another runner's note names it
+    /// from backend API 167.
     SystemNote {
         text: String,
         started_thread: Option<String>,

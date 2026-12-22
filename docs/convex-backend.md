@@ -288,8 +288,9 @@ Queries:
   the divider before the turn it started ("5 min later · Codex
   answered"), as the Mac does. A note carries `noteCard` (API 149), what
   its pill shows (kind, `warning`, headline, detail, facts; docs/protocol/moves.md,
-  "Messages"); one without it is drawn as a plain pill of its words. It
-  reads Convex alone, so it works while the Mac is asleep. The website watches only the newest 30 with it and
+  "Messages"); one without it is drawn as a plain pill of its words. A
+  follow-up's note carries `startedThreadId` (API 167), the thread its pill
+  opens. It reads Convex alone, so it works while the Mac is asleep. The website watches only the newest 30 with it and
   reads older pages once, with `beforeSeq` (`web/src/transcript.ts`). The
   iPhone does the same with an 80-row live page and chunks of 200
   (`MessageHistory.swift`), watching `phone:images` from the first row read

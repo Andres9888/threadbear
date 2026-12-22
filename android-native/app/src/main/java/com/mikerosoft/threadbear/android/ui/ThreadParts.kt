@@ -145,7 +145,11 @@ fun LoginNoteView(m: PhoneMessage) {
     val view = remember(m) { NoteView.of(m) }
     val actions = LocalNoteActions.current
     val buttons = actions?.buttons?.invoke(m, view).orEmpty()
-    NoteLine(view, m.at, "note-${m.seq}", buttons = buttons, press = { actions?.press?.invoke(it) })
+    val push = LocalPushThread.current
+    NoteLine(
+        view, m.at, "note-${m.seq}", buttons = buttons, press = { actions?.press?.invoke(it) },
+        link = m.startedThreadId?.let { id -> { push(id) } },
+    )
 }
 
 /**

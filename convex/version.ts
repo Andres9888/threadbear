@@ -839,4 +839,9 @@
 //    rather than starting a plain thread, as the row's text is only in
 //    `carryOn`. The apps show the menu item only from 166
 //    (CARRY_ON_API_VERSION in each app; runner/src/protocol.ts).
-export const API_VERSION = 166;
+// 167: a note row (role "note") can carry `startedThreadId`, the thread a done
+//    card's follow-up was started in (166), and phone:messages and the relay's
+//    pages return it: the note's pill opens that thread on the phones, the
+//    website and another Mac. A runner sends it only to 167 or later; a note
+//    without it is only words. The shared page has no notes.
+export const API_VERSION = 167;

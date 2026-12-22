@@ -482,7 +482,10 @@ the mirror back as state. The Mac app doesn't use it.
   and the relay's pages return it. A runner sends it only to a backend of
   149 or later, and a note from before, another runner's from before, or one
   that had no room for it has none: an app draws that as a plain pill of its
-  words. `phone:thread`,
+  words. A follow-up's note ("Started a new thread from a follow-up") also
+  carries `startedThreadId` (API 167, sent only to a backend of 167 or
+  later), the thread its pill opens; without it the note is only words.
+  `phone:thread`,
   the phone's search and the shared page leave them out: a note names logins or folders. A note a
   backend from before 78 couldn't take waits on the runner and goes up once
   it can. No other note goes up. The mirror keeps every one, and each

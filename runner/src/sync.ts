@@ -241,7 +241,9 @@ const SPEND_LIMIT_API_VERSION = 139;
 // API 166: phone:carryOn, and a `create` with `carryOn` naming its source
 // thread: a done-card follow-up started in a new thread (protocol.ts
 // CARRY_ON_API_VERSION, threads.carryOn).
-export const BACKEND_API_VERSION = 166;
+// API 167: a note row carries `startedThreadId`, the thread its follow-up was
+// started in (STARTED_THREAD_API_VERSION).
+export const BACKEND_API_VERSION = 167;
 // From this one the backend takes the archive's text files (archive:textUploadUrl,
 // the /archive/upload route, archive:addText; archive-upload.ts). Older, nothing uploads.
 const ARCHIVE_TEXT_API_VERSION = 151;
@@ -268,6 +270,10 @@ export const NOTE_CARD_API_VERSION = 149;
 // aren't the whole note) and the kind `model`; before it the validator
 // refuses `full`, and a kind it doesn't know is kept as "other".
 export const NOTE_CARD_FULL_API_VERSION = 165;
+// From this one a follow-up's note row can carry `startedThreadId`, so its
+// pill opens that thread on the phones, the website and another Mac; before
+// it the validator refuses the field, and the note is only words.
+export const STARTED_THREAD_API_VERSION = 167;
 const beforeFull = ({ full: _, ...card }: NoteCard): NoteCard => (card.kind === 'model' ? { ...card, kind: 'other' } : card);
 export const TASK_WORKSPACE_API_VERSION = 141;
 export const TASK_DELETE_API_VERSION = 146;
@@ -871,7 +877,7 @@ export type PhoneAsk = { action: string; why?: string; reply?: string; options?:
 // A text message, or one line for a tool call (role "tool", since backend
 // API 2): what the phone and the website show of a thread.
 type WokeByDoc = { kind: string; description: string };
-export type MessageDoc = { threadId: string; seq: number; role: 'user' | 'assistant' | 'tool' | 'note'; text: string; origin?: string; toolKind?: string; summary?: true; plan?: true; planDecision?: 'go' | 'revise'; turn?: string; wokeBy?: WokeByDoc[]; buttons?: MessageButton[]; pictures?: number; answers?: AskAnswer[]; wakeReason?: string; noteCard?: NoteCard; at: string; pagedAt?: number };
+export type MessageDoc = { threadId: string; seq: number; role: 'user' | 'assistant' | 'tool' | 'note'; text: string; origin?: string; toolKind?: string; summary?: true; plan?: true; planDecision?: 'go' | 'revise'; turn?: string; wokeBy?: WokeByDoc[]; buttons?: MessageButton[]; pictures?: number; answers?: AskAnswer[]; wakeReason?: string; noteCard?: NoteCard; startedThreadId?: string; at: string; pagedAt?: number };
 // A reply button as a message row carries it (API 59): enough to draw it
 // and say where it goes, never its brief or message, which stay on the Mac.
 // target: the new thread's folder name, or the title of the thread it messages.
@@ -1918,7 +1924,7 @@ export function toMessageDoc(threadId: string, e: PersistedEvent, scrub: (text: 
     // (elsewhere, cross-thread.ts): the card changes there too, so why does.
     // And that a follow-up was started in a new thread (threads.carryOn).
     const text = e.login || e.folder || e.savedMessage || e.boxLost || e.outside || e.elsewhere || e.startedThreadId || isPlaceNote(e.text) ? scrub(e.text).trim().slice(0, NOTE_CHARS) : '';
-    return text ? { threadId, seq: e.seq, role: 'note', text, noteCard: noteCard(text), ...turn, at: e.ts } : undefined;
+    return text ? { threadId, seq: e.seq, role: 'note', text, noteCard: noteCard(text), ...(e.startedThreadId ? { startedThreadId: e.startedThreadId } : {}), ...turn, at: e.ts } : undefined;
   }
   if (e.type === 'plan.proposed') {
     // The plan in full (up to PLAN_CHARS), scrubbed as a reply is, so the
@@ -5678,6 +5684,8 @@ export class ConvexSync {
     // Before API 165 it has no `full` (the apps' box shows the whole note)
     // and no kind `model`.
     else if (v < NOTE_CARD_FULL_API_VERSION) messages = messages.map((m) => (m.noteCard ? { ...m, noteCard: beforeFull(m.noteCard) } : m));
+    // Before API 167 the validator has no `startedThreadId`; the note doesn't link.
+    if (v === undefined || v < STARTED_THREAD_API_VERSION) messages = messages.map((m) => (m.startedThreadId ? (({ startedThreadId, ...rest }) => rest)(m) : m));
     // The buttons' state as it is now, not when the row was made: a press
     // while the row waited would otherwise go up stale.
     if (v !== undefined && v >= BUTTONS_API_VERSION) messages = messages.map((m) => this.withButtons(m));

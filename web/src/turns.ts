@@ -33,6 +33,8 @@ export type TurnMessage = {
   // A note's pill and box, read by the runner (note-card.ts). Older rows
   // and other runners' notes have only the sentence.
   noteCard?: NoteCard;
+  // The thread a note's follow-up was started in (API 167): its pill opens it.
+  startedThreadId?: string;
   at: string;
 };
 

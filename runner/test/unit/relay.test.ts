@@ -1567,13 +1567,14 @@ test('a watch from before the backend had login notes asks for them once it does
   assert.equal(tails()[1]!.args.notes, true);
   assert.equal(h.subs.get('relay:remoteThread')!.at(-1)!.closed, false);
   // The note in the new watch's tail shows, and nothing watches a third time.
-  const moved: RelayRow = { seq: 15, role: 'note', text: 'Moved to alex@example.org: alex@example.net hit its 5-hour limit.', at: at(30) };
+  const moved: RelayRow = { seq: 15, role: 'note', text: 'Moved to alex@example.org: alex@example.net hit its 5-hour limit.', startedThreadId: 'th_new', at: at(30) };
   tails()[1]!.onUpdate({ messages: [...rows.slice(-2), moved], hasMore: true });
   await new Promise((r) => setImmediate(r));
   assert.equal(tails().length, 2);
-  const { events } = (await h.relay.call(T, 'threads.events', { threadId: T })) as { events: { type: string; text?: string; login?: boolean }[] };
+  const { events } = (await h.relay.call(T, 'threads.events', { threadId: T })) as { events: { type: string; text?: string; login?: boolean; startedThreadId?: string }[] };
   const note = events.find((e) => e.type === 'system.note');
   assert.equal(note?.text, moved.text);
+  assert.equal(note?.startedThreadId, 'th_new', "a follow-up's note still opens its thread");
   assert.equal(note?.login, true);
 });
 

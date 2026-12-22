@@ -115,9 +115,10 @@ export function TranscriptRows({
     const m = item.m;
     if (item.kind === 'note') {
       const view = noteView(m.text, m.noteCard);
+      const started = m.startedThreadId && threadPath ? threadPath(m.startedThreadId) : undefined;
       return (
         <div key={m.seq} id={anchorId} data-seq={m.seq}>
-          <NoteRow view={view} time={noteTime(m.at)} buttons={noteActions ? noteButtons(view, m.seq, noteActions.now) : undefined} actions={noteActions} />
+          <NoteRow view={view} time={noteTime(m.at)} link={started ? { href: started, open: () => go(started) } : undefined} buttons={noteActions ? noteButtons(view, m.seq, noteActions.now) : undefined} actions={noteActions} />
         </div>
       );
     }

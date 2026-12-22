@@ -464,6 +464,8 @@ data class PhoneMessage(
      * the note's sentence (NoteView.sentence), and a bad one is dropped, not the row.
      */
     val noteCard: NoteCard? = null,
+    /** On a note: the thread its follow-up was started in (backend API 167), which its pill opens. */
+    val startedThreadId: String? = null,
 ) {
     companion object {
         fun read(o: JsonObject): PhoneMessage = PhoneMessage(
@@ -491,6 +493,7 @@ data class PhoneMessage(
             wakeReason = o.str("wakeReason"),
             answers = o.arr("answers")?.lossy { val a = it as JsonObject; AskAnswer(a.needStr("action"), a.needStr("answer")) },
             noteCard = o.obj("noteCard")?.let { runCatching { NoteCard.read(it) }.getOrNull() },
+            startedThreadId = o.str("startedThreadId")?.ifEmpty { null },
         )
     }
 }

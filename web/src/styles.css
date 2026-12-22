@@ -558,8 +558,9 @@ a.thread-chip:hover { text-decoration: underline; }
 /* Hugs the pill in the page's colour, so the line stops at its edges. */
 .note-lg { position: absolute; left: 50%; top: 0; transform: translate(-50%, -50%); max-width: 90%; display: flex; border-radius: 999px; background: var(--bg); }
 .note-pill { display: flex; align-items: center; gap: 7px; min-width: 0; height: 26px; padding: 0 11px; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--card-bg); font: inherit; font-size: 12px; line-height: 16px; color: var(--muted); white-space: nowrap; text-align: left; transition: border-color 0.3s, background-color 0.15s; }
-button.note-pill { cursor: pointer; user-select: none; }
-button.note-pill:hover { background: var(--fill); }
+button.note-pill, a.note-pill { cursor: pointer; user-select: none; }
+a.note-pill { text-decoration: none; }
+button.note-pill:hover, a.note-pill:hover { background: var(--fill); }
 .note-pill:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .note-row.open .note-pill { border-color: color-mix(in srgb, var(--tint) 40%, transparent); }
 .note-row.warn .note-pill { border-color: color-mix(in srgb, var(--tint) 35%, transparent); background: color-mix(in srgb, var(--tint) 8%, transparent); }
@@ -567,9 +568,14 @@ button.note-pill:hover { background: var(--fill); }
 .note-ic { flex: none; display: flex; color: var(--tint); }
 .note-ic svg { width: 13px; height: 13px; }
 .note-head { flex: 0 0.001 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; color: var(--text); }
+/* A detail gives way first. With none the headline shortens itself, or a long
+   one pushes the time and arrow off the pill on a phone. */
+.note-head:not(:has(+ .note-detail)) { flex-shrink: 1; }
 .note-row.warn .note-head { color: var(--tint); }
 .note-detail { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .note-time { flex: none; color: var(--faint); }
+.note-go { flex: none; display: flex; color: var(--faint); }
+.note-go svg { width: 11px; height: 11px; }
 .note-chev { flex: none; width: 11px; height: 11px; color: var(--faint); transition: transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1); }
 .note-row.open .note-chev { transform: rotate(90deg); }
 .note-row.open .note-ic svg { animation: note-rock 0.6s cubic-bezier(0.34, 1.56, 0.64, 1); }

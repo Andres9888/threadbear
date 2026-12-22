@@ -1319,6 +1319,9 @@ export const appSchema = defineSchema({
     // What a note's pill shows on the phones and the website (since API
     // 149), only on a note row (sync.ts fitNoteCard).
     noteCard: v.optional(noteCard),
+    // The thread a done card's follow-up was started in (since API 167), only
+    // on its note row: the note's pill opens it.
+    startedThreadId: v.optional(v.string()),
     at: v.string(),
     pagedAt: v.optional(v.number()),
     // The runner key's runner that wrote it, so past its message budget its

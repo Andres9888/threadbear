@@ -391,6 +391,8 @@ public final class FakeBackend: Backend, @unchecked Sendable {
                          wokeBy: [WokeTask(kind: "agent", description: "Check the store listing"), WokeTask(kind: "agent", description: "Read the release notes")], at: ago(33)),
             PhoneMessage(seq: 9, role: .note, text: "Out of Claude: now on Gemini Neon.\nYour Google login ran out of its Claude allowance (Google keeps it separate from Gemini's). The pool carried on with Gemini Neon on the same login.\nModel: Claude Opus 5.5 → Gemini Neon.\nClaude back: Thu 24 Dec, 2:36 pm.", noteCard: outOf, at: ago(32.5)),
             PhoneMessage(seq: 10, role: .note, text: "Archived by Quiet inbox: it finished with nothing for you, and Opus judged you didn't need to see it.", noteCard: archived, at: ago(32)),
+            PhoneMessage(seq: 11, role: .note, text: "Started a new thread from a follow-up: \"Check the release notes on the store listing\".",
+                         noteCard: NoteCard(kind: "other", headline: "Started a new thread", detail: "Check the release notes on the store listing"), startedThreadId: "nap", at: ago(31)),
         ]
         return (thread, messages)
     }
@@ -980,9 +982,9 @@ public final class FakeBackend: Backend, @unchecked Sendable {
         return id
     }
 
-    private func append(_ threadId: String, role: PhoneMessage.Role, text: String, origin: String? = nil, answers: [AskAnswer] = []) {
+    private func append(_ threadId: String, role: PhoneMessage.Role, text: String, origin: String? = nil, answers: [AskAnswer] = [], startedThreadId: String? = nil) {
         var list = messagesById[threadId] ?? []
-        list.append(PhoneMessage(seq: (list.last?.seq ?? 0) + 1, role: role, text: text, origin: origin, answers: answers.isEmpty ? nil : answers, at: .now))
+        list.append(PhoneMessage(seq: (list.last?.seq ?? 0) + 1, role: role, text: text, origin: origin, answers: answers.isEmpty ? nil : answers, startedThreadId: startedThreadId, at: .now))
         messagesById[threadId] = list
     }
 
@@ -1486,7 +1488,7 @@ public final class FakeBackend: Backend, @unchecked Sendable {
                 )
                 s.append(id, role: .user, text: message, origin: "phone")
                 // The source keeps its card, with a note under it naming the new one.
-                s.append(threadId, role: .note, text: "Started a new thread from a follow-up: \"\(text)\".")
+                s.append(threadId, role: .note, text: "Started a new thread from a follow-up: \"\(text)\".", startedThreadId: id)
                 s.commands[commandId] = CommandStatus(state: .done, threadId: id)
             }
             runTurn(id, reply: newThreadReply, after: newThreadTurn)

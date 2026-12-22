@@ -57,11 +57,14 @@ const relayRow = v.object({
   // What a note's pill shows (API 149). The desktop reads it from the
   // words itself; passed on whole for any other reader.
   noteCard: v.optional(noteCard),
+  // The thread a note's follow-up was started in (API 167), so its pill
+  // opens it on another Mac too.
+  startedThreadId: v.optional(v.string()),
   at: v.string(),
 });
 
 type Button = { id: string; title: string; kind: 'start' | 'send'; target?: string; pressedThreadId?: string; failed?: string };
-type Row = { seq: number; role: 'user' | 'assistant' | 'tool' | 'note'; text: string; origin?: string; toolKind?: string; summary?: boolean; plan?: boolean; planDecision?: 'go' | 'revise'; turn?: string; wokeBy?: { kind: string; description: string }[]; buttons?: Button[]; pictures?: number; answers?: { action: string; answer: string }[]; wakeReason?: string; noteCard?: Doc<'messages'>['noteCard']; at: string };
+type Row = { seq: number; role: 'user' | 'assistant' | 'tool' | 'note'; text: string; origin?: string; toolKind?: string; summary?: boolean; plan?: boolean; planDecision?: 'go' | 'revise'; turn?: string; wokeBy?: { kind: string; description: string }[]; buttons?: Button[]; pictures?: number; answers?: { action: string; answer: string }[]; wakeReason?: string; noteCard?: Doc<'messages'>['noteCard']; startedThreadId?: string; at: string };
 function toRow(m: Row): Row {
   return {
     seq: m.seq,
@@ -82,6 +85,7 @@ function toRow(m: Row): Row {
     ...(m.role === 'user' && m.answers?.length ? { answers: m.answers } : {}),
     ...(m.role === 'user' && m.origin === 'runner' && m.wakeReason ? { wakeReason: m.wakeReason } : {}),
     ...(m.role === 'note' && m.noteCard ? { noteCard: m.noteCard } : {}),
+    ...(m.role === 'note' && m.startedThreadId ? { startedThreadId: m.startedThreadId } : {}),
     at: m.at,
   };
 }

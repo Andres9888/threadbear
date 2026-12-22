@@ -125,6 +125,7 @@ const archive = row({
 const fallback = row({ role: 'note', at: today(10, 40), text: 'Closed with this thread: #12 notes look, and the three follow-ups it named.' });
 const plain = row({ role: 'note', at: today(10, 41), text: 'Compacted the conversation' });
 const warning = row({ role: 'note', at: today(10, 42), text: "Couldn't resume the earlier session, so this turn started a fresh one with the thread's history." });
+const started = row({ role: 'note', at: today(10, 43), text: 'Started a new thread from a follow-up: "Run the upload end-to-end test against the staging bucket".', noteCard: { kind: 'other', headline: 'Started a new thread', detail: 'Run the upload end-to-end test against the staging…' }, startedThreadId: 'th_new' });
 const schedule = row({
   role: 'user',
   origin: 'schedule',
@@ -160,10 +161,11 @@ const items: Item<PageMessage>[] = [
   { kind: 'note', m: fallback },
   { kind: 'note', m: plain },
   { kind: 'note', m: warning },
+  { kind: 'note', m: started },
   { kind: 'message', m: schedule },
   { kind: 'message', m: brief },
 ];
-const messages = [reply, ...notes, archive, fallback, plain, warning, schedule, brief];
+const messages = [reply, ...notes, archive, fallback, plain, warning, started, schedule, brief];
 
 // Once, though StrictMode runs the effect twice.
 let opened = false;
@@ -181,6 +183,7 @@ function Page() {
         messages={messages}
         pictures={[]}
         busy={false}
+        threadPath={(id) => `/t/${id}`}
         noteActions={{ now: { asleep: true, archived: true, canSayShouldHaveShown: true }, busy: false, press: (id) => console.log('pressed', id) }}
       />
     </div>

@@ -242,6 +242,8 @@ export type RelayRow = {
   answers?: AskAnswer[];
   // Why the runner sent its own message (API 98): its note's header.
   wakeReason?: string;
+  // The thread a note's follow-up was started in (API 167): its pill opens it.
+  startedThreadId?: string;
   at: string;
 };
 type RowButton = { id: string; title: string; kind: 'start' | 'send'; target?: string; pressedThreadId?: string; failed?: string };
@@ -531,7 +533,7 @@ export function relayEvents(threadId: string, rows: RelayRow[], row: RelayThread
       // That runner's thread moved to another login, or is waiting for
       // room: the app keeps these on show (is_login_note in
       // desktop/core/src/reducer/row.rs). Saved-message notices come over too.
-      out.push(env(base + 1, r, { type: 'system.note', text: r.text, login: true }));
+      out.push(env(base + 1, r, { type: 'system.note', text: r.text, login: true, ...(r.startedThreadId ? { startedThreadId: r.startedThreadId } : {}) }));
     } else if (r.role !== 'tool') {
       // A kind of row from a newer backend than this runner knows: left
       // out, not drawn as a tool call.

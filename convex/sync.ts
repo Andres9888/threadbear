@@ -1096,11 +1096,18 @@ function fitNoteCard(out: Record<string, unknown>): void {
   };
 }
 
+// The thread a note's follow-up was started in (API 167) only on a note row,
+// and only an id: the apps open it as a link.
+function fitStartedThread(out: Record<string, unknown>): void {
+  if (out.role !== 'note' || !isThreadId(out.startedThreadId)) delete out.startedThreadId;
+}
+
 function ownerMessage<T extends Record<string, unknown>>(m: T): T {
-  if (m.wakeReason === undefined && m.noteCard === undefined) return m;
+  if (m.wakeReason === undefined && m.noteCard === undefined && m.startedThreadId === undefined) return m;
   const out: Record<string, unknown> = { ...m };
   fitWakeReason(out);
   fitNoteCard(out);
+  fitStartedThread(out);
   return out as T;
 }
 
@@ -1118,6 +1125,7 @@ function fitMessage<T extends Record<string, any>>(m: T): T | undefined {
   if (Array.isArray(out.buttons)) out.buttons = out.buttons.slice(0, MESSAGE_BUTTONS).map((b: any) => fitButton(b));
   fitWakeReason(out);
   fitNoteCard(out);
+  fitStartedThread(out);
   // Only a user's message answers asks; a card has at most a handful.
   const cap = plan ? CAP.planDoc : CAP.messageDoc;
   // They repeat the start of the text, so they're what goes when the row
@@ -2431,6 +2439,7 @@ const messageDoc = v.object({
   answers: v.optional(v.array(v.object({ action: v.string(), answer: v.string() }))), // API 89: the asks a user's message answered
   wakeReason: v.optional(v.string()), // API 98: why the runner sent its own message
   noteCard: v.optional(noteCardSent), // API 149: what a note's pill shows (fitNoteCard)
+  startedThreadId: v.optional(v.string()), // API 167: the thread a note's follow-up was started in
   at: v.string(),
   pagedAt: v.optional(v.number()), // an old phone asked for it (loadEarlier): phone:thread shows it for a day
 });
