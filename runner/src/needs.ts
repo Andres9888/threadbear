@@ -882,8 +882,10 @@ const NAMED_REPLY = new RegExp(
   'u',
 );
 export function checksForReply(m: { text: string; title?: string }): boolean {
-  const title = cutSafely((m.title ?? '').trim(), REPLY_CHECK_TITLE);
-  const text = cutSafely(m.text.trim(), REPLY_CHECK_HEAD);
+  // A plain cut: these are only matched, never kept or shown, and cutSafely's
+  // look for secrets took 25 ms each on a run of capitals and hyphens.
+  const title = (m.title ?? '').trim().slice(0, REPLY_CHECK_TITLE);
+  const text = m.text.trim().slice(0, REPLY_CHECK_HEAD);
   const head = `${title}\n${text}`;
   if (A_JOB.test(title) || A_JOB.test(text) || NOT_A_REPLY_CHECK.test(head)) return false;
   return PERSON_INBOX.test(head) && NAMED_REPLY.test(head);
