@@ -178,6 +178,9 @@ const USERS_ALONE: [method: string, params: Params, says: RegExp][] = [
   ['artifacts.list', {}, /Live pages list is kept in Threadbear/],
   ['artifacts.recordOpen', { path: '/tmp/a.html' }, /Live pages list is kept in Threadbear/],
   ['artifacts.forget', { id: 'a'.repeat(64) }, /Live pages list is kept in Threadbear/],
+  ['quilt.get', { threads: 10_000 }, /quilt is the user's/],
+  ['quilt.shown', { ids: [] }, /quilt is the user's/],
+  ['quilt.seen', { ids: [] }, /quilt is the user's/],
   ['threads.warm', { cwd: '/tmp' }, /the app's to do/],
   // A follow-up's new thread is Mike's own (no startedBy): a thread asking would pass for him.
   ['threads.carryOn', { threadId: THEM.full, index: 0, text: 'Ship it' }, /new thread is the user's/],

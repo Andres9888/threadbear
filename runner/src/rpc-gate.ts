@@ -158,6 +158,8 @@ export class CallerGate {
     if (method === 'artifacts.data' || method === 'artifacts.watchData') throw new RpcError(ErrorCode.notAllowed, 'Open the page\'s Data view in Threadbear.');
     if (method === 'artifacts.accessRequests' || method === 'artifacts.resolveAccessRequest') throw new RpcError(ErrorCode.notAllowed, 'Page access requests are answered in Threadbear.');
     if (method === 'artifacts.list' || method === 'artifacts.preview' || method === 'artifacts.recordOpen' || method === 'artifacts.forget') throw new RpcError(ErrorCode.notAllowed, 'The Live pages list is kept in Threadbear.');
+    // Looking at the quilt is the user's, and so is the count its squares go by.
+    if (method.startsWith('quilt.')) throw new RpcError(ErrorCode.notAllowed, 'The quilt is the user\'s, in Threadbear.');
     const known = this.authority(threadId);
     // Any agent's move, Full's too: it never starts a turn by itself
     // (Runner.update's carry-on after a limit is Mike's pick from the menu).

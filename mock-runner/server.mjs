@@ -973,6 +973,44 @@ function livePagesRequest(method, p) {
   }
   throw rpcError(-32601, `Unknown method ${method}`);
 }
+// The quilt (docs/protocol/quilt.md): off unless TB_MOCK_QUILT is set or
+// `mock.quilt { on: true }` asks. It has someone's 11 squares, all looked at but
+// the 5,000 threads one, which the app hasn't celebrated yet (`celebrated: true`
+// for one that has nothing waiting). `mock.quiltEarn { id }` earns another now.
+const QUILT_AT = '2026-12-01T02:00:00.000Z';
+const QUILT_SQUARES = [
+  ['threads-100'], ['threads-1000'], ['threads-5000'], ['threads-10000', { have: 5000, of: 10000 }],
+  ['days-30'], ['days-100', { have: 58, of: 100 }], ['day-100'], ['agents-5'],
+  ['night'], ['away'], ['month'], ['max'], ['allowance'], ['plugin'], ['asleep'], ['inbox'],
+].map(([name, progress]) => ({ id: `threadbear.${name}`, progress }));
+const QUILT_UNEARNED = ['threads-10000', 'days-100', 'allowance', 'asleep', 'inbox'].map((name) => `threadbear.${name}`);
+let mockQuilt = makeQuilt({ on: Boolean(process.env.TB_MOCK_QUILT) });
+function makeQuilt({ on, celebrated = false }) {
+  const earned = new Map(QUILT_SQUARES.filter((s) => !QUILT_UNEARNED.includes(s.id)).map((s) => [s.id, { at: QUILT_AT, shownAt: QUILT_AT, seenAt: QUILT_AT }]));
+  if (!celebrated) earned.set('threadbear.threads-5000', { at: iso() });
+  return { on, earned, threads: 5000 };
+}
+function quiltNow() {
+  if (!mockQuilt.on) return { on: false };
+  const squares = QUILT_SQUARES.map(({ id, progress }) => {
+    const square = mockQuilt.earned.get(id);
+    return { id, ...(square ?? (progress ? { progress } : {})) };
+  });
+  return { on: true, squares, stats: { threads: mockQuilt.threads, daysInARow: 58, mostInADay: 120, agents: 5 } };
+}
+function markQuilt(ids, fields) {
+  if (!Array.isArray(ids)) throw rpcError(-32602, 'ids is the list of squares.');
+  if (!mockQuilt.on) return quiltNow();
+  let changed = false;
+  for (const id of ids) {
+    const square = mockQuilt.earned.get(id);
+    if (!square || fields.every((f) => square[f])) continue;
+    for (const f of fields) square[f] ??= iso();
+    changed = true;
+  }
+  if (changed) broadcast('quilt.updated', quiltNow());
+  return quiltNow();
+}
 // `artifacts.manage` with `source`, a row's id, in place of a path: a web
 // copy with no file on this Mac is looked up, shared, made private or taken
 // down by it.
@@ -1283,6 +1321,23 @@ async function dispatch(client, method, p) {
       broadcast('artifacts.accessRequests', { requests: mockAccessRequests });
       return { ok: true, slug: req.slug, changed: true };
     }
+    case 'quilt.get':
+    case 'quilt.shown':
+    case 'quilt.seen':
+      if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
+      if (method === 'quilt.shown') return markQuilt(p.ids, ['shownAt']);
+      if (method === 'quilt.seen') return markQuilt(p.ids, ['shownAt', 'seenAt']);
+      mockQuilt.threads = Math.max(mockQuilt.threads, p.threads ?? 0);
+      return quiltNow();
+    case 'mock.quilt':
+      mockQuilt = makeQuilt({ on: p.on !== false, celebrated: p.celebrated === true });
+      broadcast('quilt.updated', quiltNow());
+      return quiltNow();
+    case 'mock.quiltEarn':
+      if (!QUILT_SQUARES.some((square) => square.id === p.id)) throw rpcError(-32602, 'No such square.');
+      if (!mockQuilt.earned.has(p.id)) mockQuilt.earned.set(p.id, { at: iso() });
+      broadcast('quilt.updated', quiltNow());
+      return quiltNow();
     case 'artifacts.list':
     case 'artifacts.preview':
     case 'artifacts.recordOpen':

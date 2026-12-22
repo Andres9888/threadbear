@@ -64,6 +64,7 @@ import { Projects, drainProjectMethods, projectMethods } from './projects.ts';
 import { ProjectTaskStore, answerParseView, drainTaskMethods, taskMethods, type ReadView, type TasksSource } from './project-tasks-store.ts';
 import { fillTask, tagExamples } from './task-autofill.ts';
 import { parseView, viewContext } from './task-views.ts';
+import { Quilt, quiltMethods } from './quilt.ts';
 import { LivePagesStore, livePageMethods, wireLivePages, type HostedPage } from './live-pages-store.ts';
 import { Librarian, librarianMethods } from './librarian.ts';
 import { SharedConnectors } from './shared-connectors.ts';
@@ -1524,6 +1525,21 @@ async function main(): Promise<void> {
   // Pages an agent shows (a reply's ![title](page.html), a pinned .html)
   // go on the Live pages list with their thread, opened or not.
   wireLivePages(runner, livePages, livePagesOn);
+  // The quilt's squares (quilt.ts, experiment quilt). Not in a box, which has no one at it.
+  const quilt = new Quilt({
+    file: path.join(cfg.home, 'quilt.json'),
+    clock: realClock,
+    log,
+    on: () => !box && experimentOn(cfg.home, 'quilt'),
+    threads: () => [...runner.threads.values()].map((t) => t.rec),
+    eventsFile: (id) => path.join(store.threadDir(id), 'events.ndjson'),
+    inboxCount: () => runner.inboxCount(),
+    idleMs: hidIdleMs,
+    publish: (n) => runner.publish(n),
+  });
+  runner.onNotification((n) => quilt.hear(n));
+  runner.onThreadActivity((a) => quilt.turnEnded(a));
+  quilt.start();
   // Counts only, and off unless runner.json asks (src/secret-check.ts).
   const secretCheck = new SecretCheck({ home: cfg.home, enabled: cfg.secretCheck === true, log });
   if (secretCheck.on) {
@@ -2046,6 +2062,7 @@ async function main(): Promise<void> {
     ...projectMethods(projects),
     ...taskMethods(taskStore, { parseView: readView }),
     ...livePageMethods(livePages, livePagesOn),
+    ...quiltMethods(quilt),
     ...drainProjectMethods(projects),
     ...drainTaskMethods(taskStore),
     ...librarianMethods(librarian),
@@ -3178,6 +3195,7 @@ async function main(): Promise<void> {
       projects.freeze();
       await taskStore.freeze();
       livePages.stop();
+      quilt.stop();
       webRuntimeUpdates.stop();
       updates.stop();
       extraUpdates.stop();
