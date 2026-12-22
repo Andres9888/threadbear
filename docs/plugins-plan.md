@@ -16,8 +16,9 @@ Rules everything below follows:
 
 1. **Opening a repo never runs its code.** A repo can suggest plugins. You
    install them, on a screen that says what they do.
-2. **What you approved is what runs.** A plugin runs from a read-only copy of
-   the exact files you approved.
+2. **You approve what a plugin can reach, not every version of it.** Threadbear
+   enforces the list, and asks again when it grows. A plugin that can't be held to
+   a list says so, and is treated differently.
 3. **A plugin needn't be published.** A folder on your computer or in a repo is
    as good as one from the directory.
 4. **The directory never vouches for anything.**
@@ -36,7 +37,7 @@ walkies-stats/
 ├── mcp.json                     optional, as now
 └── app.mikecann.threadbear/     our files (the spec names the folder after the namespace)
     ├── ui.json                  what it adds: data, read without running anything
-    └── stats.mjs                the program behind a live panel, if it has one
+    └── stats.js                 the script behind a live panel, if it has one
 ```
 
 ```json
@@ -70,7 +71,7 @@ your settings and other plugins may refer to it.
 | --- | --- | --- |
 | `button` | A chip above the message box: a `url`, a `prompt`, or a `run` command | Only when pressed, and only `run` |
 | `panel` with `url` | A web page beside the thread | No |
-| `panel` with `read` | Rows, a badge and a summary from the plugin's program | Yes |
+| `panel` with `read` | Rows, a badge and a summary from the plugin's script | Yes, held to its list |
 | `afterTurn` | A command after a turn that changed matching files | Yes, by itself |
 | `worktree` | Setup, check and teardown for new worktrees | Yes, by itself |
 
@@ -80,7 +81,7 @@ your settings and other plugins may refer to it.
     { "id": "site", "kind": "button", "title": "Website", "url": "https://example.com" },
     {
       "id": "stats", "kind": "panel", "title": "Walkies stats", "icon": "chart.bar",
-      "read": { "program": "stats.mjs", "cacheMs": 300000 },
+      "read": { "script": "stats.js", "cacheMs": 300000 },
       "where": { "repo": true }
     },
     {
@@ -94,49 +95,81 @@ your settings and other plugins may refer to it.
 
 `where` says which threads it's for without running anything: this plugin's
 own repo, a file name such as `*.tandem`, a project, a platform. A live
-condition ("only while a release is waiting") comes from the program.
+condition ("only while a release is waiting") comes from the script.
 
 **Row toggles wait.** The council had them in the first version. None of Mike's
 20 patches uses one, so they're API 1.1.
 
 ### Live panels
 
-Threadbear starts the program, writes one JSON message to it and reads one back:
+Threadbear gives the script one request and takes one answer:
 
-```json
-{ "api": 1, "method": "read", "contribution": "stats", "cwd": "/…/walkies", "thread": { "id": "…", "title": "…" }, "features": ["rows", "badge", "summary"] }
+```js
+export async function read({ panel, thread, run, fetch }) {
+  const o = JSON.parse(await run("overview"));
+  return { badge: o.waiting, summary: [`${o.users} people`], items: [{ title: `${o.users} people`, icon: "person.2" }] };
+}
 ```
 
-```json
-{ "api": 1, "show": true, "badge": 2, "summary": ["41 people"], "items": [{ "title": "41 people", "icon": "person.2" }] }
-```
-
-- **One answer for everything.** Rows, badge, summary and whether to show come
-  back together. Patches ask for each separately, which is why so many of
-  Mike's have the same hand-written cache.
+- **One answer for everything:** rows, badge, summary and whether to show.
+  Patches ask for each separately, which is why so many of Mike's have the same
+  hand-written cache.
 - **Threadbear keeps the answer** for `cacheMs`, and callers who ask meanwhile
   share the run in progress.
-- **The program may be stopped after any answer.** The first version starts it
-  each time. Keeping it alive later then breaks nobody.
-- **Any language.** `.mjs` and `.ts` run on Threadbear's own Node. We give out
-  a small helper file to copy in, so an author writes one function and never
-  sees the messages.
-- **Rows are data, not drawing.** Every app can draw them, so the phone and
-  website can show the same panel later without the plugin changing.
+- **Nothing is kept between reads** except what the script saves through Threadbear.
+- **Rows are data, not drawing**, so the phone and website can show the same panel
+  later without the plugin changing.
 
-### What this protects, honestly
+## What a plugin can reach
 
-A separate process means a broken plugin can't crash Threadbear or change its
-memory. It is **not** a sandbox: the program runs as you and can read your
-files. The approval screen says so. API 1 has no permission switches, as we
-couldn't enforce them, and a switch that does nothing is worse than none.
+Mike, 22 Dec 2026: nobody should have to approve every update, only when a
+plugin's permissions grow, as with OAuth. That works for OAuth because the other
+side refuses anything you didn't grant. A list nobody enforces would be worse than
+none. So a plugin is one of two kinds, and Threadbear works out which.
+
+**Limited.** Its scripts run in a small JavaScript engine (QuickJS, compiled to
+WebAssembly) with no files, network, programs or Node. The only way out is a
+handful of functions Threadbear provides, each checked against the plugin's list:
+
+| It asks for | You see | What's enforced |
+| --- | --- | --- |
+| `fetch: ["api.example.com"]` | Talks to api.example.com | Exact hosts, https, no redirects elsewhere, nothing on your own network |
+| `run: { "overview": ["npx","convex","run","--prod","stats:overview"] }` | Runs `npx convex run --prod stats:overview` | The whole command, fixed. The script picks one by name and can't add to it |
+| `files: ["docs/*.md"]` | Reads docs/*.md in this project | Inside the project, never hidden files or keys |
+| `git: true` | Reads this project's history | A few set questions, with the project's own git settings ignored |
+| `thread: ["title"]` | Sees thread titles | Only the named fields |
+
+**Full access.** Anything with its own native program, an MCP server, a skill, a
+command that runs one of the plugin's own files, or jobs that run by themselves.
+The screen says "It can do anything you can do on this computer". No list is
+shown, as it would promise something we can't keep.
+
+Rules that make Limited mean something:
+
+- **Commands run by themselves only in projects you've turned the plugin on for.**
+  Even `npm run storybook` runs whatever that project's files say, so a plugin on
+  everywhere must not do it in a repo you've just opened.
+- **What it reads and where it talks are shown together:** "Can send what it reads
+  to api.example.com".
+- **A prompt button's words are part of the list**, as they tell an agent with your
+  access what to do.
+- **The engine has a process of its own.** In a trial on 22 Dec 2026 it held:
+  a command not on the list was refused, a script had no Node, files or network,
+  and an endless loop was stopped. A read took under 1 ms and loading the engine
+  10 ms. But a script filling memory took the process past 2 GB despite a 32 MB
+  limit, so it can't live in the runner: its process is capped and restarted.
+
+A Limited plugin can still show you something false, or misuse what you did
+allow. The engine could have a bug. This is much less than running as you, not
+nothing.
 
 ## Versions
 
 - **`api`** is a whole number. Additions never change it.
-- **Features have names** (`rows`, `badge`, `toggle`). A contribution can list
+- **Features have names** (`rows`, `badge`, `toggle`, and each thing it can ask to
+  reach). A contribution can list
   `needs` (without these it's off, and Threadbear says why) and `uses` (nice to
-  have). The program is told what this Threadbear has.
+  have). The script is told what this Threadbear has.
 - **Old plugin, new Threadbear:** API 1 is kept for at least two years after an
   API 2, with a recorded plugin from each version in the tests.
 - **New plugin, old Threadbear:** it skips what it doesn't know, one
@@ -154,8 +187,9 @@ couldn't enforce them, and a switch that does nothing is worse than none.
 | | A folder on your computer | Inside a repo | The directory |
 | --- | --- | --- | --- |
 | How it's found | You add it | `.threadbear/plugins.json` suggests it | You look, or a repo suggests it |
-| What's approved | The exact files | The exact files | The exact files, at one commit |
-| A new version | Waits for you | Waits for you | Waits for you |
+| What's approved | What it can reach | What it can reach | What it can reach |
+| A new version, Limited | Loads as you save | Loads | Goes in after 3 days |
+| A new version, Full access | Waits for you | Waits for you | Waits for you, unless you've let it follow |
 
 `.threadbear/plugins.json` is only ever read as data:
 
@@ -176,55 +210,55 @@ it runs by itself, as patches do now. So `script-trust.ts` stays.
 
 ### Working on your own plugin
 
-Asking after every save would make this unbearable. The proposal is a switch on
-each plugin, **I'm working on this**, that only Mike can turn on:
+A Limited plugin on your computer just reloads as you or an agent save it. It
+can't reach anything you didn't allow, so there's nothing to ask. This is most
+plugins an agent will write for you, and it replaces the "I'm working on this"
+switch for them.
 
-- An edit by a Full access thread's edit tools loads straight away. That thread
-  could already run anything.
-- A change from anywhere else (your editor, a shell, a thread with less access)
-  shows what changed and takes one click.
-
-It relaxes today's rule that no thread can affect plugins, so it's Mike's call.
-It has to be tried against races first (see "Still to prove"). If it can't be
-made sound, every change takes the click.
+A Full access one still waits for a click on each change. Whether a Full access
+agent's own edits can skip that is Mike's to decide in stage 2, once it's been
+tried against races.
 
 ## Updates
 
-**The version you approved keeps running.** A new one waits beside it until you
-say yes. Today any change to a plugin's folder stops the plugin, which teaches
-people to click yes quickly to get it back.
+VS Code installs updates by itself, 12 hours after they come out, and has no
+permissions at all. Chrome installs them too, but switches an extension off until
+you accept if it now wants more. We take Chrome's rule.
 
-What still stops one at once: the approved copy itself has changed, a program it
-runs from outside its folder has changed, or its version is blocked.
+**Limited: updates go in by themselves.** They ask only when the list grows:
 
-An update's screen shows, in this order:
+- a new or wider host, command, file pattern or thread field
+- a prompt button whose words change
+- showing in more projects than before
+- becoming Full access
+- the repo or its owner changing (we keep GitHub's own ids for both)
 
-1. How long ago it was listed, by whom, and which version you have.
-2. What's new that Threadbear can see for itself: buttons, panels, commands,
-   scripts, servers, skills.
-3. **Every changed file, always.** "Nothing new" says nothing about a file it
-   already runs, where bad code would hide. Files nobody can read (minified,
-   binary, hidden characters) and new web addresses or commands are pointed out.
-4. What the author says, marked as theirs.
+Fewer permissions, new text, new pictures and changed code all go in.
 
-Then **Update**, **See the changes** or **Skip this version**. The last approved
-copy is kept, so **Go back** is one click. It can't undo what a version already
-did.
+**They wait three days first**, and Update now skips that. When a popular VS Code
+extension was hijacked on 18 May 2026, the bad version was up for well under an
+hour, and automatic updates were part of how it spread. A three-day wait would
+have missed it.
 
-- **No automatic updates in the first version.** One hijacked author account
-  would otherwise reach everybody at once, as happened to a popular VS Code
-  extension in May 2026.
-- **The left bar's dot waits three days.** The update is in the list straight
-  away, for a fix you need now. The wait gives reports time to come in.
-- **A new owner is a new author.** We keep GitHub's own ids for the repo and its
-  owner. If either changes, updates stop until you approve it as a new plugin.
-- **An agent can read the changes first** (proposed; Mike to pick). It gets the
-  changed files as text, no tools, and not the author's description. It says what
-  it noticed, says when it couldn't read everything, and never says "safe". A
-  plugin can try to talk it round, so it only ever adds to the screen: the list
-  of files stays.
-- **A repo's plugin and its scripts can differ** after a pull. The panel says it's
-  running the older version, and jobs that use a changed script wait.
+**Full access: you choose, per plugin.** By default a new version waits for your
+click. **Keep this one up to date** lets it follow like a VS Code extension, a week
+behind. We say plainly that this trusts the author with your computer.
+
+**An agent reads what's worth reading** (Mike's pick). When an update does need
+you, it gets the changed files as text, no tools, and not the author's
+description, and says what it noticed. For a Full access plugin that follows by
+itself, it reads each new version too, and anything it's unsure of makes that
+version wait for you. It can hold an update back, never let one in, and never says
+"safe". It can be fooled.
+
+In every case:
+
+- **The version you have keeps running** while a new one waits.
+- **Go back** is one click. It can't undo what a version already did.
+- **Installed shows what went in and when**, with every changed file.
+- **A blocked version stops at once**, as does an approved copy that's been
+  tampered with, or a program outside the folder that has changed.
+- **Nothing pops up** for an update that went in by itself.
 
 ## Getting agents to make them
 
@@ -235,8 +269,8 @@ did.
   `check` says what's wrong in plain words, and `preview` draws the panel and
   takes its picture, so an agent can see what it made.
 - **Any agent can draft one.** A new plugin in a drafts folder runs nothing until
-  you approve it, so it doesn't need Full access. Changing one that's installed or
-  in a repo still does.
+  you approve it, so it doesn't need Full access. Changing a Full
+  access one still does.
 - **Offered at the right moment.** When you've asked for the same thing a few
   times, the done card can offer "Make this a button". Once for each thing, never
   as a nag.
@@ -301,8 +335,7 @@ copies of other people's code.
 Shown at the top of the directory, and again when installing from it:
 
 > **Nobody has checked these plugins.** Anyone can list one. We only check that
-> the listing is filled in properly. A plugin can do anything you can do on this
-> computer.
+> the listing is filled in properly. Each one says what it can reach.
 
 No "verified", "official", "trusted", "safe", "featured" or ticks. No install
 counts or stars either, as people read those as approval.
@@ -317,8 +350,8 @@ Read on 22 Dec 2026 from its public catalogue and app code.
 | The code itself lives in the catalogue repo | A link to the author's repo at one commit |
 | README, changelog, icon and a folder of pictures for each | The same, plus `preview.json` and a clip |
 | A template and a command to start one, and one to check it | The same, plus pictures taken for you |
-| Run a folder in place, reloading as you save | "I'm working on this", if it proves safe |
-| Asks again when an update adds a permission, a background process or a website | Asks for every update and lists every changed file |
+| Run a folder in place, reloading as you save | The same, for Limited plugins |
+| Asks again when an update adds a permission, a background process or a website | The same idea, plus a three-day wait. A command server there isn't sandboxed, and ours counts as Full access |
 | Staff picks | None |
 
 It learned one thing the hard way: older Ghostex refuses the *whole* catalogue
@@ -328,11 +361,12 @@ about four months, some by outside authors, so a directory grows slowly.
 
 ## Built in stages
 
-1. **Buttons and one live panel.** The new section, approval for it, repo
-   suggestions, the Plugins page, versions that wait for you with Go back, and
+1. **Buttons and one live panel.** The new section, the Limited engine in its own
+   process with `run` and `git`, the list of what it can reach, repo
+   suggestions, the Plugins page, asking only when the list grows, Go back, and
    `tb plugin new`, `check` and `preview`. This repo's own Worktrees panel moves
    over. Behind an experiment, off by default.
-2. **After-turn checks, worktree setup and I'm working on this.** This repo's
+2. **After-turn checks, worktree setup.** The first Full access jobs. This repo's
    `checks.ts` goes.
 3. **Mike's other patches move**, 18 in 15 projects and his two personal ones.
    An agent can do each. Built-in panels (Convex, Simulator) become ordinary
@@ -355,15 +389,19 @@ run, on 22 Dec 2026:
 - 14 of the 20 run live code. The other six are only links, pages or checks.
 - That code joins, sorts, counts and words things. A data-only format, the
   other design, would need most of a programming language to match it.
-- 9 of the 14 keep answers for minutes, so a program started per read is enough.
+- 9 of the 14 keep answers for minutes, so a fresh run for each read is enough.
 - None writes files. None uses toggles.
-- A short Node program took about 25 ms to start, read a request and answer with
-  20 rows on the M5 (30 runs, median), and 83 ms at background priority.
+- Most only run a fixed command and lay out the answer, which fits Limited. The
+  ones that run a script from another folder (App Store status) or a shell
+  pipeline (Worktrees, until it uses `git`) need Full access or a small rewrite.
 
 ## Where this departs from the council
 
 - **Namespace** `app.mikecann.threadbear`, not `app.threadbear.ui`: a domain
   Mike owns, and room for more than UI.
+- **Scripts run in an engine that holds them to a list**, not as programs with your
+  full access. The council chose a native program and said permissions couldn't be
+  enforced. That was true of its design, and it meant approving every update.
 - **One `read` for rows, badge, summary and showing**, not a call for each.
 - **Toggles later**, as nothing of Mike's uses them.
 - **Directory listings are automatic.** The council didn't say who merges.
@@ -371,9 +409,10 @@ run, on 22 Dec 2026:
 
 ## Still to prove
 
-1. **I'm working on this holds.** From an Ask thread, change a plugin through the
-   shell just before and just after a Full access edit. None of it may run. On
-   Mac, Linux and Windows. Before stage 2.
+1. **The list holds.** A hostile test plugin that tries to reach files, programs and
+   hosts it didn't ask for, redirects, addresses on your own network, project git
+   settings, and engine escapes. Reviewed by another lab. Before stage 1 is on for
+   anybody but Mike.
 2. **Opening a repo runs nothing.** A suggested plugin that would write a marker
    file: no marker, no process. Stage 1.
 3. **An old copy is safe with a mixed plugin.** Install one on
