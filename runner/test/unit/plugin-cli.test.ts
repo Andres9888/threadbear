@@ -39,9 +39,10 @@ test('the example it starts from passes its own check and draws a page', { skip:
   git('init', '-q');
   git('commit', '-q', '--allow-empty', '-m', 'first <b>one</b>');
   const out = path.join(root, 'page.html');
-  const shown = await run(['preview', dir], { in: repo, out });
-  assert.equal(shown.code, 0, shown.err);
-  assert.match(shown.out, /first <b>one<\/b>/);
+  // Through tb itself, which reads the options before any of this does.
+  const tb = path.join(import.meta.dirname, '../../src/cli.ts');
+  const shown = execFileSync(process.execPath, [tb, 'plugin', 'preview', dir, '--in', repo, '--panel', 'recent', '--out', out], { encoding: 'utf8', stdio: 'pipe', env: { ...process.env, THREADBEAR_HOME: path.join(root, 'home') } });
+  assert.match(shown, /first <b>one<\/b>/);
   const page = fs.readFileSync(out, 'utf8');
   assert.match(page, /first &#60;b&#62;one/);
   assert.doesNotMatch(page, /<b>one/);

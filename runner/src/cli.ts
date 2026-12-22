@@ -92,6 +92,9 @@ const OPTIONS = {
   last: { type: 'string' },
   tools: { type: 'boolean' },
   out: { type: 'string' },
+  // tb plugin preview
+  panel: { type: 'string' },
+  in: { type: 'string' },
   // tb archive build
   period: { type: 'string' },
   keep: { type: 'string' },
@@ -244,7 +247,9 @@ ${DEV_HELP}`;
 
 // The flags each command reads. Any other is refused rather than ignored:
 // `tb events <id> --from 3` used to print every event as if it had worked.
-const COMMAND_FLAGS: Record<string, string[]> = {
+// Typed by OPTIONS, as one that isn't there is refused before it gets here.
+type Flag = keyof typeof OPTIONS;
+const COMMAND_FLAGS: Record<string, Flag[]> = {
   new: ['cwd', 'account', 'pool', 'model', 'effort', 'ask', 'auto', 'plan', 'full', 'image', 'wait', 'json', 'from', 'why', 'icon'],
   send: ['image', 'wait', 'json'],
   list: ['snoozed', 'archived', 'all', 'json'],
@@ -324,7 +329,7 @@ async function main(argv: string[]): Promise<number> {
   }
   const allowed = COMMAND_FLAGS[cmd];
   if (allowed) {
-    const wrong = Object.keys(values).filter((k) => values[k as keyof typeof values] !== undefined && !allowed.includes(k));
+    const wrong = (Object.keys(values) as Flag[]).filter((k) => values[k] !== undefined && !allowed.includes(k));
     if (wrong.length) {
       const names = wrong.map((k) => `--${k}`).join(', ');
       const shown = allowed.filter((k) => !HIDDEN_FLAGS.has(k));
