@@ -426,6 +426,11 @@ rest, and `tb <command> --help` explains one.
   same trusted Mac. A new cache needs 20 GiB free. This keeps the app building
   if the main cache volume is waiting on a permission prompt. A transfer
   times out after three minutes without data. The host queue and the build have their usual time to finish.
+  A run waits in the host's queue once: it copies the checkout first, then
+  gives back idle build folders and runs in the same turn. It takes a turn
+  of its own before the copy only with `--try`, or when the host has under
+  3 GiB free or this checkout hasn't run there for days (it says so, and
+  then waits twice).
 - Tinker Desk's GPUI build folder (`~/.cache/threadbear-check/gpui`) is a
   volume on its external SSD mounted there, not a link (remote.sh refuses
   links on that path). A `--desk` run that sits with no output may be waiting
