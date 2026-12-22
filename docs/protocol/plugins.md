@@ -100,7 +100,8 @@ an MCP server it's `"full"`, and it's trusted by its digest as in "Agent plugins
 a changed one waits, and `fullWhy` says what makes it so.
 
 A Limited plugin is approved by what it can **reach**, not by its version. `reach`
-is a list, each `{ key, kind, text }`: `text` is what the app shows and `key`
+is a list, each `{ key, kind, text, code? }`: the app shows `text`, then `code` (a
+command, a message, a page or a host, whole and as written), and `key`
 identifies it. Kinds: `run` (each command, by its words), `git`, `thread` (each
 field), `links` (each host), `prompt` (a prompt button's words), `open` (a button's
 page), `page` (a web panel's page), `press` (a run button's command). A version whose

@@ -2958,6 +2958,21 @@ test('the patches line sends button and panel asks to a patch file, by the proto
   assert.equal(patchesLine('/nowhere/docs/guide.md', () => false), '');
 });
 
+test('with the plugins experiment on, those asks go to a plugin instead, in no more words', async () => {
+  const { patchesLine, pluginsLine, serverInstructions } = await import('../../src/threadbear-mcp.ts');
+  const guide = '/Users/someone/threadbear/docs/guide.md';
+  const line = pluginsLine(guide, () => true);
+  assert.ok(line.includes(path.join('/Users/someone/threadbear', 'docs', 'writing-plugins.md')), line);
+  assert.match(line, /Only the user can turn it on/);
+  assert.ok(line.length <= patchesLine(guide, () => true).length, String(line.length));
+  assert.equal(pluginsLine('/nowhere/docs/guide.md', () => false), '');
+  const said = (plugins: boolean) => serverInstructions('self', { one: true, bulletReplies: true, projects: true, plugins });
+  assert.match(said(true), /tb plugin new/);
+  assert.doesNotMatch(said(true), /Threadbear patch:/);
+  assert.match(said(false), /Threadbear patch:/);
+  assert.doesNotMatch(said(false), /tb plugin/);
+});
+
 test("a Claude or Codex thread's instructions point at the guide", async () => {
   const { guidePath, threadbearMcpServer } = await import('../../src/threadbear-mcp.ts');
   const { TOOL_GUIDANCE } = await import('../../src/adapters/codex/tools.ts');

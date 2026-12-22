@@ -1,0 +1,5 @@
+{
+  "suggests": [
+    { "path": "./.threadbear/plugins/worktrees", "why": "Which worktrees still have work that isn't on main" }
+  ]
+}

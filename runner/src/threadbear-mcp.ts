@@ -3429,6 +3429,17 @@ export function patchesLine(guide = guidePath(), exists: (p: string) => boolean 
   );
 }
 
+// Instead of patchesLine while the plugins experiment is on.
+export function pluginsLine(guide = guidePath(), exists: (p: string) => boolean = fs.existsSync): string {
+  const how = path.join(path.dirname(guide), 'writing-plugins.md');
+  if (!exists(how)) return '';
+  return (
+    'When the user asks for a button above the message box (one that runs a command or sends you a message) or a panel beside the thread (a web page, or a list of rows), for this folder or a project, make it a Threadbear plugin: ' +
+    `\`tb plugin new .threadbear/plugins/<name>\` in that folder, then as ${how} describes. Look at it with \`tb plugin preview\`. ` +
+    'Only the user can turn it on, in Plugins on the left bar: tell them it is there and what it can reach. Not a Claude Code plugin, hook, mod or slash command, and not a pin.'
+  );
+}
+
 // What a Claude session's threadbear server tells it, standing in every
 // turn's context. Measured by the context budget test with the tools
 // (test/unit/context-budget.test.ts), so growth is a choice.
@@ -3437,9 +3448,9 @@ export function patchesLine(guide = guidePath(), exists: (p: string) => boolean 
 // council experiment is on).
 const COUNCIL_LINE = 'When the user asks for a council on something ("run a council on this", "ask the council", /council partway through a message), call ask_council with the question, then end your turn.';
 
-export function serverInstructions(selfId: string, o: { one: boolean; bulletReplies: boolean; projects: boolean; council?: boolean }): string {
+export function serverInstructions(selfId: string, o: { one: boolean; bulletReplies: boolean; projects: boolean; council?: boolean; plugins?: boolean }): string {
   const guide = guideLine();
-  const patches = patchesLine();
+  const patches = (o.plugins && pluginsLine()) || patchesLine();
   return (
     `This session is a thread in Threadbear, the app the user runs agent threads in (thread id ${selfId}). ` +
     userLine() +
@@ -3485,13 +3496,13 @@ export function settlingNames(t: SdkTool): SdkTool {
   return { ...t, inputSchema: letAnythingThrough(shape), handler } as unknown as SdkTool;
 }
 
-export function threadbearMcpServer(control: ThreadControl, selfId: string, schedules?: ScheduleControl, projects?: ProjectControl, appRestarts?: AppRestartControl, bulletReplies: () => boolean = () => true, oneReply: () => boolean = () => false, gateway?: () => string | undefined, gatewayHealth?: (shared?: boolean) => Promise<ConnectorService[] | undefined>, remote?: () => RemoteControl | undefined, memory?: () => MemoryToolControl | undefined, tasks?: () => TaskControl | undefined, archive?: () => ArchiveToolControl | undefined, council = false): McpSdkServerConfigWithInstance {
+export function threadbearMcpServer(control: ThreadControl, selfId: string, schedules?: ScheduleControl, projects?: ProjectControl, appRestarts?: AppRestartControl, bulletReplies: () => boolean = () => true, oneReply: () => boolean = () => false, gateway?: () => string | undefined, gatewayHealth?: (shared?: boolean) => Promise<ConnectorService[] | undefined>, remote?: () => RemoteControl | undefined, memory?: () => MemoryToolControl | undefined, tasks?: () => TaskControl | undefined, archive?: () => ArchiveToolControl | undefined, council = false, plugins = false): McpSdkServerConfigWithInstance {
   const one = oneReply();
   const tools = buildThreadbearTools(control, selfId, Date.now, schedules, projects, appRestarts, { bulletReplies, oneReply: () => one, gateway, gatewayHealth, remote, memory, tasks, archive, council });
   const server = createSdkMcpServer({
     name: SERVER_NAME,
     version: RUNNER_VERSION,
-    instructions: serverInstructions(selfId, { one, bulletReplies: bulletReplies(), projects: Boolean(projects), council }),
+    instructions: serverInstructions(selfId, { one, bulletReplies: bulletReplies(), projects: Boolean(projects), council, plugins }),
     tools: tools.map(settlingNames),
   });
   server.tools = [...ALWAYS_ASK_TOOLS].map((name) => ({ name: name.split('__').at(-1)!, permission_policy: 'always_ask' as const }));

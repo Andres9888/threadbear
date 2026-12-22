@@ -2012,8 +2012,12 @@ function gitNewEnough(): boolean {
 // 20 s, not 5: on a busy Mac (load 25) git took longer, and a timeout
 // refuses the command. Refusing is safe, so waiting only costs time. The
 // git and its settings are those of the environment before any patch ran.
+export const GIT_CONFIG_ARGS = ['config', '--list', '--show-scope', '--includes', '-z'];
 function gitConfig(cwd: string, env: Record<string, string | undefined> = startupEnv()): { scope: string; key: string; value?: string }[] {
-  const out = execFileSync('git', ['config', '--list', '--show-scope', '--includes', '-z'], { cwd, env: env as NodeJS.ProcessEnv, stdio: ['ignore', 'pipe', 'pipe'], timeout: 20_000, maxBuffer: 4 * 1024 * 1024 }).toString();
+  return parseGitConfig(execFileSync('git', GIT_CONFIG_ARGS, { cwd, env: env as NodeJS.ProcessEnv, stdio: ['ignore', 'pipe', 'pipe'], timeout: 20_000, maxBuffer: 4 * 1024 * 1024 }).toString());
+}
+
+function parseGitConfig(out: string): { scope: string; key: string; value?: string }[] {
   const items = out.split('\0');
   const list: { scope: string; key: string; value?: string }[] = [];
   for (let i = 0; i + 1 < items.length; i += 2) {
@@ -2028,16 +2032,27 @@ function gitConfig(cwd: string, env: Record<string, string | undefined> = startu
 // git too old for liveCommandEnv, or the repo's own config sets something
 // off LOCAL_GIT_KEYS.
 export function repoGitConfigProblem(cwd: string): string | undefined {
-  if (!gitNewEnough()) return "with git older than 2.31, which can't be told to leave the repo's hooks and fsmonitor off";
-  let list;
+  if (!gitNewEnough()) return GIT_TOO_OLD;
   try {
-    list = gitConfig(cwd);
+    return listedGitConfigProblem(gitConfig(cwd));
   } catch {
     return "whose git config can't be read";
   }
+}
+
+const GIT_TOO_OLD = "with git older than 2.31, which can't be told to leave the repo's hooks and fsmonitor off";
+
+// The same, for a caller that ran `git` with GIT_CONFIG_ARGS itself so as not
+// to hold up the runner. `also`: settings that add nothing its own set
+// commands run, though they would for others on the live list.
+export function gitConfigTextProblem(out: string, also: RegExp[] = []): string | undefined {
+  return gitNewEnough() ? listedGitConfigProblem(parseGitConfig(out), also) : GIT_TOO_OLD;
+}
+
+function listedGitConfigProblem(list: { scope: string; key: string; value?: string }[], also: RegExp[] = []): string | undefined {
   for (const { scope, key, value } of list) {
     if (scope !== 'local' && scope !== 'worktree') continue;
-    if (!LOCAL_GIT_KEYS.some((re) => re.test(key))) return `whose own git config sets ${key.slice(0, 80)}, which isn't one of the settings patch trust knows add nothing git runs`;
+    if (![...LOCAL_GIT_KEYS, ...also].some((re) => re.test(key))) return `whose own git config sets ${key.slice(0, 80)}, which isn't one of the settings patch trust knows add nothing git runs`;
     if (/^remote\..+\.(url|pushurl)$/.test(key) && !REMOTE_URL.test(value ?? '')) return `whose remote ${key.slice(7, key.lastIndexOf('.')).slice(0, 60)} isn't reached over https or ssh`;
     if (/^remote\..+\.fetch$/.test(key) && !REMOTE_FETCH.test(value ?? '')) return `whose remote ${key.slice(7, -6).slice(0, 60)} fetches into your own branches`;
   }

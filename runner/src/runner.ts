@@ -1077,6 +1077,9 @@ export class Runner {
   // Every added agent plugin's folder (main.ts sets it from AgentPluginsStore),
   // for writeRunsAsCode: its skills and MCP servers are code (Daybreak 249).
   pluginFolders?: () => string[];
+  // The buttons and panels plugins add (plugin-panels.ts; main.ts sets it, and a
+  // test its own). Without it, none.
+  pluginPanels?: import('./plugin-panels.ts').PluginPanels;
   // The release this runner runs (none from a source checkout), for
   // threads hibernating until a new one (snoozedUntil "release"). Tests set it.
   release: string | undefined = RELEASE.release;

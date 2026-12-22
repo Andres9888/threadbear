@@ -1512,7 +1512,7 @@ export async function applyLive(set: PatchSet, ctx: LiveContext): Promise<PatchS
 // A summary function's answer as the card's text: a string, or a list of
 // lines (empty ones dropped), at most SUMMARY_LINES lines of 120 characters.
 const SUMMARY_LINES = 4;
-function summaryText(v: unknown): string | undefined {
+export function summaryText(v: unknown): string | undefined {
   const lines = (Array.isArray(v) ? v : typeof v === 'string' ? v.split('\n') : [])
     .filter((l): l is string => typeof l === 'string')
     .map((l) => l.trim().slice(0, 120))
@@ -1531,7 +1531,7 @@ function labelText(v: unknown): string | undefined {
 
 // A badge function's answer as a count: a number, a numeric string or a
 // list (its length), rounded down; nothing for zero or less.
-function badgeCount(v: unknown): number | undefined {
+export function badgeCount(v: unknown): number | undefined {
   const n = Array.isArray(v) ? v.length : typeof v === 'string' && v.trim() ? Number(v) : typeof v === 'number' ? v : NaN;
   if (!Number.isFinite(n) || n < 1) return undefined;
   return Math.min(Math.floor(n), 9999);

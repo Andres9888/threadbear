@@ -52,6 +52,8 @@ import { experimentOn } from './experiments.ts';
 import { AgentArchive, ARCHIVE_EXPERIMENT, ARCHIVE_MCP_NAME, archiveMcpServer, archiveMethods } from './agent-archive.ts';
 import { ARCHIVE_SEARCH_EXPERIMENT, ArchiveSearch, FolderPrivacy, keptThreadIds, lockHolderAlive, type IndexedThread } from './archive-search.ts';
 import { askMethods, ThreadAsk } from './thread-ask.ts';
+import { PluginEngine } from './plugin-engine.ts';
+import { PluginPanels } from './plugin-panels.ts';
 import { AgentPluginsStore, agentPluginMethods, wrapStdioWithCwd, type RunnerMcpServer } from './agent-plugins.ts';
 import { MemorySync } from './memory-sync.ts';
 import { listMemoryAccess, setMemoryAccess, type MemoryAccessDeps } from './memory-access.ts';
@@ -524,6 +526,9 @@ async function main(): Promise<void> {
     claudeMainDir: cfg.claudeMainDir,
     codexMainDir: cfg.codexMainDir,
     publish: (payload) => runner.publish({ method: 'plugins.updated', params: payload }),
+    uiOn: () => !box && experimentOn(cfg.home, 'plugins'),
+    threadFolders: () => [...(runner?.threads.values() ?? [])].filter((st) => !st.rt.deleted && !st.rec.archivedAt).map((st) => st.rec.cwd),
+    uiChanged: () => runner?.rereadAllPatches(),
   });
   agentPlugins.syncSkills();
   const shared = new SharedConnectors({
@@ -563,7 +568,7 @@ async function main(): Promise<void> {
     registry,
     log,
     mcpServersFor: (threadId) => ({
-      [SERVER_NAME]: threadbearMcpServer(router(), threadId, scheduleControl(), projectControl(), appRestarts, () => cfg.bulletReplies, () => cfg.oneReply, () => cfg.connectorsUrl, gatewayHealth, remoteControl, vaultTools, () => taskControl, archiveTools, runner.councilToolFor(threadId)),
+      [SERVER_NAME]: threadbearMcpServer(router(), threadId, scheduleControl(), projectControl(), appRestarts, () => cfg.bulletReplies, () => cfg.oneReply, () => cfg.connectorsUrl, gatewayHealth, remoteControl, vaultTools, () => taskControl, archiveTools, runner.councilToolFor(threadId), !box && experimentOn(cfg.home, 'plugins')),
       ...Object.fromEntries(
         Object.entries(sessionMcpServers({threadId,provider:'claude'})).map(([name, server]) => [
           name,
@@ -1030,6 +1035,8 @@ async function main(): Promise<void> {
   runner.recheckWaitStates();
   runner.scheduleChecks = () => scheduler.localChecks();
   runner.pluginFolders = () => agentPlugins.sourceDirs();
+  const pluginEngine = new PluginEngine({ log });
+  runner.pluginPanels = new PluginPanels({ plugins: agentPlugins, engine: pluginEngine, log, changed: (cwd) => runner.rereadPluginPanels(cwd) });
   // Never in a box, which keeps no vault (vaultTools).
   const ensureVaultImported = () => {
     if (box) return;

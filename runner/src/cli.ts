@@ -18,6 +18,7 @@ import { parseIsoTime, parseWhen as parseLater, relativeFuture } from './when.ts
 import { DEV_HELP, formatModels, logsCommand, runDev } from './tb-dev.ts';
 import { findWorktreePatch, isInside } from './patches.ts';
 import { patchCheckCommand } from './patch-check.ts';
+import { pluginCommand } from './plugin-cli.ts';
 import { TRUST_ALL } from './patch-trust.ts';
 import { checkHostSet, checkoutTop, land, landTargetFromGit, preflightLand, realpath, type LandTarget } from './worktrees.ts';
 import { isInsideMacSandbox } from './sandbox-ready.ts';
@@ -159,6 +160,10 @@ const HELP = `tb: talk to the Threadbear runner
   tb pools [--json]               the pools, their logins and room (* new threads start on it)
   tb actions <threadId> [--json]  the thread's actions, panels and patches (from its folder)
   tb patch-check <file.ts>... [--json]  loads patch files now: each one's load error, or the ids it gives
+  tb plugin new <folder>          starts a plugin there from a working example (docs/writing-plugins.md)
+  tb plugin check <folder> [--json]  what it adds, what it can reach and what's wrong with it. Runs none of it
+  tb plugin preview <folder> [--panel ID] [--in FOLDER] [--out FILE] [--json]
+                                  runs a panel's script as Threadbear would, here, and draws its rows on a page
   tb untrust-patches <threadId> <patch file>  stops trusting the repo that patch is in: its patches wait in Patches again
   tb highlights <threadId> [--json]  what the thread made, shared and pinned, and the librarian's brief
   tb pr-watch on|off <threadId> <pr url>...  a PR's auto-fix wand, for that thread
@@ -256,6 +261,7 @@ const COMMAND_FLAGS: Record<string, string[]> = {
   delete: [],
   accounts: ['json'],
   'patch-check': ['json'],
+  plugin: ['json', 'panel', 'in', 'out'],
   'untrust-patches': [],
   pools: ['json'],
   schedule: ['at', 'cron', 'tz', 'title', 'thread', 'cwd', 'account', 'pool', 'model', 'effort', 'ask', 'auto', 'full', 'json'],
@@ -349,6 +355,7 @@ async function main(argv: string[]): Promise<number> {
   if (cmd === 'logs') return logsCommand(cfg, values);
   // Loads patch files here, not in the runner: no runner needed.
   if (cmd === 'patch-check') return patchCheckCommand(args, Boolean(values.json));
+  if (cmd === 'plugin') return pluginCommand(args, values);
   // The app's activity log is files on this Mac: no runner needed.
   if (cmd === 'activity') return activityCommand(cfg, values);
   // Works with no runner too: from any thread/ worktree, by git alone.
