@@ -79,7 +79,8 @@ for them. So:
 - Name the narrowest command that does the job, and prefer `git` to running git yourself.
 - Don't add skills or an MCP server to a plugin that's only a panel: that makes it Full
   access, and then every change waits. Make two plugins.
-- Give things ids you'll never change.
+- Give things ids you'll never change. The plugin's `name` is one too; the `title` beside
+  `api` in `plugin.json` is what people see, so make it a proper name ("Build times").
 
 ## Old and new Threadbears
 

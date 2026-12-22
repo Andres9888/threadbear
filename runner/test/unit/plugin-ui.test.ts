@@ -29,8 +29,8 @@ const write = (p: string, text: string) => {
 };
 type Ui = { reach?: unknown; contributions: unknown };
 const SCRIPT = 'export async function read() { return { items: [{ title: "row" }] } }';
-function plugin(dir: string, ui: Ui | string, opts: { version?: string; api?: unknown; scripts?: Record<string, string>; name?: string } = {}): string {
-  write(path.join(dir, 'plugin.json'), JSON.stringify({ $schema: PLUGIN_SCHEMA_V1, name: opts.name ?? 'stats', version: opts.version ?? '1.0.0', extensions: { [PLUGIN_NAMESPACE]: { api: opts.api ?? 1, ui: `${PLUGIN_NAMESPACE}/ui.json` } } }));
+function plugin(dir: string, ui: Ui | string, opts: { version?: string; api?: unknown; scripts?: Record<string, string>; name?: string; title?: unknown } = {}): string {
+  write(path.join(dir, 'plugin.json'), JSON.stringify({ $schema: PLUGIN_SCHEMA_V1, name: opts.name ?? 'stats', version: opts.version ?? '1.0.0', extensions: { [PLUGIN_NAMESPACE]: { api: opts.api ?? 1, title: opts.title, ui: `${PLUGIN_NAMESPACE}/ui.json` } } }));
   write(path.join(dir, PLUGIN_NAMESPACE, 'ui.json'), typeof ui === 'string' ? ui : JSON.stringify(ui));
   for (const [f, text] of Object.entries(opts.scripts ?? { 'read.js': SCRIPT })) write(path.join(dir, PLUGIN_NAMESPACE, f), text);
   return dir;
@@ -416,6 +416,36 @@ test("a kept version that isn't what you allowed shows nothing", () => {
   fs.chmodSync(kept, 0o600);
   fs.writeFileSync(kept, 'export const read = () => ({ items: ["mine"] })');
   assert.deepEqual(t.store().activeUi(), []);
+});
+
+test("a plugin's title is its own words cleaned, and what it adds says how each part works", () => {
+  const t = setup('ui-title');
+  const project = repo(path.join(t.root, 'project'));
+  const read = `${PLUGIN_NAMESPACE}/read.js`;
+  plugin(path.join(project, 'tools', 'a'), { reach: {}, contributions: [
+    panel({ id: 'live', read: { script: read, cacheMs: 300_000, live: true } }),
+    panel({ id: 'often', read: { script: read, cacheMs: 5_000, live: true } }),
+    panel({ id: 'minute', read: { script: read, live: true } }),
+    panel({ id: 'open' }),
+    { id: 'page', kind: 'panel', title: 'Page', url: 'http://localhost:6006/{threadId}' },
+    { id: 'site', kind: 'button', title: 'Site', url: 'https://example.com/a?b' },
+    { id: 'say', kind: 'button', title: 'Say', prompt: 'Hi' },
+    { id: 'go', kind: 'button', title: 'Go', run: ['npm', 'test'] },
+    { id: 'map', kind: 'map', title: 'Map' },
+  ] }, { name: 'a', title: `Build\u202e\n times ${'x'.repeat(80)}` });
+  plugin(path.join(project, 'tools', 'b'), { contributions: [panel()] }, { name: 'b', title: { not: 'words' } });
+  write(path.join(project, '.threadbear', 'plugins.json'), JSON.stringify({ suggests: [{ path: './tools/a' }, { path: './tools/b' }] }));
+  t.folders.push(project);
+  const [a, b] = t.s.list().suggested!;
+  assert.equal(a!.title, `Build times ${'x'.repeat(48)}`);
+  assert.equal(a!.name, 'a');
+  assert.equal('title' in b!, false);
+  assert.deepEqual(a!.adds.map((x) => [x.id, x.detail]), [
+    ['live', 'reads by itself, at most every 5 minutes'], ['often', 'reads by itself, at most every 20 seconds'], ['minute', 'reads by itself, at most every minute'],
+    ['open', "reads while it's open"], ['page', 'shows localhost:6006'], ['site', 'opens example.com'], ['say', 'sends a message'], ['go', 'runs a command'], ['map', ''],
+  ]);
+  const added = t.s.addSuggested(a!.dir, a!.digest!, a!.repo).plugins[0]!;
+  assert.equal(added.title, a!.title);
 });
 
 test('a repo only suggests: looking at one adds nothing, and one click turns it on there', () => {

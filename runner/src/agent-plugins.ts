@@ -14,7 +14,7 @@ import { atomicWriteFileSync, readJsonSync } from './fsutil.ts';
 import { startupEnv } from './startup-env.ts';
 import type { Logger } from './log.ts';
 import { ErrorCode, RpcError } from './protocol.ts';
-import { PLUGIN_NAMESPACE, SCRIPT_RE, commandsOf, namesOwnFile, needsProject, newReach, parsePluginUi, whereAdded, type PluginContribution, type PluginReach, type PluginUi } from './plugin-ui.ts';
+import { LIVE_MIN_MS, PLUGIN_NAMESPACE, SCRIPT_RE, commandsOf, namesOwnFile, needsProject, newReach, parsePluginUi, shownLine, whereAdded, type PluginContribution, type PluginReach, type PluginUi } from './plugin-ui.ts';
 import { mainProject, projectHas } from './plugin-projects.ts';
 import { readSuggestions } from './plugin-suggestions.ts';
 
@@ -61,6 +61,8 @@ export type LoadedPlugin = {
   valid: boolean;
   rootReal?: string;
   name?: string;
+  /** What our section calls it: its own words, cleaned (shownLine). */
+  title?: string;
   version?: string;
   description?: string;
   skills: PluginSkillSummary[];
@@ -113,6 +115,7 @@ export type SuggestedPlugin = {
   dir: string;
   why?: string;
   name: string;
+  title?: string;
   version?: string;
   description?: string;
   access: 'limited' | 'full';
@@ -149,6 +152,7 @@ export type PluginView = {
   // Only for a plugin with our section, while the `plugins` experiment is on
   // (docs/protocol/plugins.md, "Requests").
   access?: 'limited' | 'full';
+  title?: string;
   fullWhy?: string[];
   adds?: PluginAdds[];
   uiProblem?: string;
@@ -832,6 +836,7 @@ export function loadAgentPlugin(dir: string, pluginDataDir: string, opts: Plugin
     }
   }
   const section = isPlainObject(manifest.extensions) && Object.hasOwn(manifest.extensions, PLUGIN_NAMESPACE) ? manifest.extensions[PLUGIN_NAMESPACE] : undefined;
+  const title = isPlainObject(section) ? shownLine(section.title, 60) : undefined;
   const ui = section === undefined ? undefined : parsePluginUi(section, (rel) => readPluginFile(rootReal, rel));
   // Whether or not anything in them can be used: a server left out today (its
   // program isn't installed) could start tomorrow.
@@ -1125,6 +1130,7 @@ export function loadAgentPlugin(dir: string, pluginDataDir: string, opts: Plugin
     mcpCommands,
     ignoredExtensions,
     ...(ui ? { ui, uiOnly } : {}),
+    ...(title ? { title } : {}),
     warnings,
     errors,
   };
@@ -1542,6 +1548,7 @@ export class AgentPluginsStore {
     const version = loaded.version ? { version: loaded.version } : {};
     return {
       access: loaded.uiOnly ? 'limited' : 'full',
+      ...(loaded.title ? { title: loaded.title } : {}),
       ...(loaded.uiOnly ? {} : { fullWhy: fullWhy(loaded) }),
       adds: ui ? addsOf(ui) : [],
       ...(ui?.problem ? { uiProblem: ui.problem } : {}),
@@ -1588,6 +1595,7 @@ export class AgentPluginsStore {
         list.push({
           ...s,
           name: loaded.name ?? path.basename(s.dir),
+          ...(loaded.title ? { title: loaded.title } : {}),
           ...(loaded.version ? { version: loaded.version } : {}),
           ...(loaded.description ? { description: loaded.description } : {}),
           access: loaded.uiOnly ? 'limited' : 'full',
@@ -2168,12 +2176,28 @@ export class AgentPluginsStore {
   }
 }
 
+// How a contribution comes to do anything, beside its title. Commands and
+// addresses are whole in the list of what it reaches.
+function detailOf(c: PluginContribution): string {
+  if (c.read) return c.read.live ? `reads by itself, at most every ${every(Math.max(LIVE_MIN_MS, c.read.cacheMs))}` : "reads while it's open";
+  if (c.url !== undefined) return `${c.kind === 'panel' ? 'shows' : 'opens'} ${new URL(c.url).host}`;
+  if (c.prompt !== undefined) return 'sends a message';
+  return c.run ? 'runs a command' : '';
+}
+
+function every(ms: number): string {
+  const secs = Math.round(ms / 1000);
+  if (secs < 60) return `${secs} seconds`;
+  const mins = Math.round(secs / 60);
+  return mins === 1 ? 'minute' : mins === 60 ? 'hour' : `${mins} minutes`;
+}
+
 function addsOf(ui: PluginUi): PluginAdds[] {
   return ui.contributions.map((c) => ({
     id: c.id,
     kind: c.kind,
     title: c.title,
-    detail: c.kind === 'panel' ? (c.read ? 'A panel beside the thread' : 'A page beside the thread') : c.kind === 'button' ? (c.prompt !== undefined ? 'A button that sends a message' : c.run ? 'A button that runs a command' : 'A button that opens a page') : 'Something this Threadbear doesn\'t know',
+    detail: detailOf(c),
     ...(c.off ? { off: c.off } : {}),
   }));
 }

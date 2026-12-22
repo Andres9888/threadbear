@@ -31,10 +31,12 @@ function newPlugin(dir: string): number {
     return 1;
   }
   const name = path.basename(dir).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64) || 'my-plugin';
+  const words = name.replace(/[.-]+/g, ' ');
+  const title = words[0]!.toUpperCase() + words.slice(1);
   const ours = path.join(dir, PLUGIN_NAMESPACE);
   fs.mkdirSync(ours, { recursive: true });
   const json = (v: unknown) => `${JSON.stringify(v, null, 2)}\n`;
-  fs.writeFileSync(path.join(dir, 'plugin.json'), json({ $schema: PLUGIN_SCHEMA_V1, name, version: '0.1.0', description: 'What it shows, in one line.', extensions: { [PLUGIN_NAMESPACE]: { api: PLUGIN_API, ui: `${PLUGIN_NAMESPACE}/ui.json` } } }));
+  fs.writeFileSync(path.join(dir, 'plugin.json'), json({ $schema: PLUGIN_SCHEMA_V1, name, version: '0.1.0', description: 'What it shows, in one line.', extensions: { [PLUGIN_NAMESPACE]: { api: PLUGIN_API, title: title.slice(0, 60), ui: `${PLUGIN_NAMESPACE}/ui.json` } } }));
   fs.writeFileSync(
     path.join(ours, 'ui.json'),
     json({
@@ -79,9 +81,9 @@ function checkPlugin(dir: string, json: boolean): number {
   const p = loadAgentPlugin(dir, path.join(os.tmpdir(), 'plugin-data'));
   const problems = problemsOf(p, dir);
   if (json) {
-    console.log(JSON.stringify({ name: p.name, version: p.version, access: p.uiOnly ? 'limited' : 'full', adds: p.ui?.contributions.map(({ id, kind, title, off }) => ({ id, kind, title, off })) ?? [], reach: p.ui?.reach ?? [], problems }, null, 2));
+    console.log(JSON.stringify({ name: p.name, title: p.title, version: p.version, access: p.uiOnly ? 'limited' : 'full', adds: p.ui?.contributions.map(({ id, kind, title, off }) => ({ id, kind, title, off })) ?? [], reach: p.ui?.reach ?? [], problems }, null, 2));
   } else {
-    if (p.name) console.log(`${p.name}${p.version ? ` ${p.version}` : ''}`);
+    if (p.name) console.log(`${p.title ? `${p.title} (${p.name})` : p.name}${p.version ? ` ${p.version}` : ''}`);
     if (p.ui && !p.ui.problem) {
       console.log(`\nAdds:\n${p.ui.contributions.filter((c) => !c.off).map((c) => `  ${c.kind} "${c.title}" (${c.id})`).join('\n') || '  nothing'}`);
       console.log(`\nCan reach:\n${p.ui.reach.map((r) => `  ${r.text}${r.code === undefined ? '' : ` ${r.code}`}`).join('\n') || '  nothing'}`);

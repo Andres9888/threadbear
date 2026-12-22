@@ -13,12 +13,11 @@ import { isLocalPath } from './platform.ts';
 import { PluginReadError, type PluginEngine } from './plugin-engine.ts';
 import { gitAnswer, runWords } from './plugin-host.ts';
 import { projectHas, repoCheckouts } from './plugin-projects.ts';
-import { commandLine, namesOwnFile, needsProject, PLUGIN_FEATURES, shownLine, type PluginContribution } from './plugin-ui.ts';
+import { commandLine, LIVE_MIN_MS, namesOwnFile, needsProject, PLUGIN_FEATURES, shownLine, type PluginContribution } from './plugin-ui.ts';
 import type { Action, Panel, PanelItem } from './protocol.ts';
 import { untrustedGit } from './safe-git.ts';
 import { globMatch } from './plugin-words.ts';
 
-const LIVE_MIN_MS = 20_000;
 const ITEMS_KEPT = 200;
 const ANSWERS_KEPT = 500;
 // A read that failed isn't tried again by itself for this long at least.

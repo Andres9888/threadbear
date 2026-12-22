@@ -25,6 +25,8 @@ const MAX_PROMPT_CHARS = 8000;
 const MIN_CACHE_MS = 5_000;
 const MAX_CACHE_MS = 60 * 60_000;
 const DEFAULT_CACHE_MS = 60_000;
+/** A live panel is read by itself no more often than this. */
+export const LIVE_MIN_MS = 20_000;
 
 /** What a contribution's `needs` and `uses` can name, and a script's `features`. */
 export const PLUGIN_FEATURES: readonly string[] = [

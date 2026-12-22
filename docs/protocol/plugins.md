@@ -18,9 +18,12 @@ for clients. `ui` is a path inside the plugin folder:
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "worktrees", "version": "1.0.0",
-  "extensions": { "app.mikecann.threadbear": { "api": 1, "ui": "app.mikecann.threadbear/ui.json" } }
+  "extensions": { "app.mikecann.threadbear": { "api": 1, "title": "Worktrees", "ui": "app.mikecann.threadbear/ui.json" } }
 }
 ```
+
+`title`, at most 60 characters, is what the Plugins page calls it. `name` is an id
+(lowercase, no spaces), shown where there's no title.
 
 `ui.json`:
 
@@ -140,6 +143,7 @@ reads git.
 access?: 'limited' | 'full';
 fullWhy?: string[];
 adds?: { id: string; kind: 'button' | 'panel' | 'other'; title: string; detail: string; off?: string }[];
+title?: string;               // what to call it: its own word, so untrusted; without one, `name`
 uiProblem?: string;           // why none of what it adds works
 reach?: PluginReach[];        // what the folder's version can reach
 more?: PluginReach[];         // of those, what you haven't allowed (after the first time)
@@ -153,7 +157,11 @@ versions?: { digest: string; version?: string; at: number; how: 'you' | 'itself'
 readProblem?: string;         // its last read failed: why
 ```
 
-`suggested`: `{ repo, repoName, path, dir, why?, name, version?, description?,
+`detail` says in a few words how it comes to do anything (`reads while it's open`,
+`shows localhost:6006`, `runs a command`), and is empty for a kind this Threadbear
+doesn't know.
+
+`suggested`: `{ repo, repoName, path, dir, why?, name, title?, version?, description?,
 access, fullWhy?, skills?, mcpCommands?, adds, reach, digest?, problem? }[]`, from
 `.threadbear/plugins.json` at the top of the main checkout of repos your threads
 are in, without the ones already added:
