@@ -1961,7 +1961,8 @@ export function toMessageDoc(threadId: string, e: PersistedEvent, scrub: (text: 
     // And that an ask was ticked off the card as handled in another thread
     // (elsewhere, cross-thread.ts): the card changes there too, so why does.
     // And that a follow-up was started in a new thread (threads.carryOn).
-    const text = e.login || e.folder || e.savedMessage || e.boxLost || e.outside || e.elsewhere || e.startedThreadId || isPlaceNote(e.text) ? scrub(e.text).trim().slice(0, NOTE_CHARS) : '';
+    // And that it woke with nothing after it to say so (woke, hibernation.ts).
+    const text = e.login || e.folder || e.savedMessage || e.boxLost || e.outside || e.elsewhere || e.startedThreadId || e.woke || isPlaceNote(e.text) ? scrub(e.text).trim().slice(0, NOTE_CHARS) : '';
     return text ? { threadId, seq: e.seq, role: 'note', text, noteCard: noteCard(text), ...(e.startedThreadId ? { startedThreadId: e.startedThreadId } : {}), ...turn, at: e.ts } : undefined;
   }
   if (e.type === 'plan.proposed') {

@@ -43,6 +43,11 @@ test('a move to or from Hibernating or the archive goes up as a note row too, as
     unscheduledNote({ now: Date.parse(at(0)), timeZone: 'UTC' }),
   ]) assert.deepEqual(note(text), { threadId: 't1', seq: 8, role: 'note', text, noteCard: noteCard(text), at: at(0) }, text);
   assert.equal(note('Resumed session'), undefined);
+  // One that woke by itself says so; one a message follows has that message's divider.
+  const text = 'Woke up after hibernating for a day.';
+  const woke = { type: 'system.note', seq: 9, ts: at(0), threadId: 't1', text };
+  assert.equal(toMessageDoc('t1', { ...woke, woke: true } as never)?.noteCard?.headline, 'Woke up');
+  assert.equal(toMessageDoc('t1', woke as never), undefined);
 });
 
 test("a login's note goes up as a note row, and no other note does", () => {

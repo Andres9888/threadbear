@@ -1041,7 +1041,7 @@ export type EventBody =
   // recovery leaves for queued messages a restart stopped, true when any was
   // someone's own (restart.ts). startedThreadId: a follow-up on the done
   // card was started in this new thread (threads.carryOn), for the app to link.
-  | { type: 'system.note'; text: string; wake?: true; login?: true; folder?: true; savedMessage?: true; boxLost?: true; outside?: true; elsewhere?: true; supersededReminder?: string; queuedUserInput?: boolean; startedThreadId?: string }
+  | { type: 'system.note'; text: string; wake?: true; woke?: true; login?: true; folder?: true; savedMessage?: true; boxLost?: true; outside?: true; elsewhere?: true; supersededReminder?: string; queuedUserInput?: boolean; startedThreadId?: string }
   | { type: 'error'; message: string; loginNotice?: string }
   // A command action that ran (patches.ts): its output, truncated like a
   // tool result. Outside any turn.

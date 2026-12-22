@@ -438,7 +438,7 @@ the mirror back as state. The Mac app doesn't use it.
   cut at 8,000 characters with a note; never a delta, with one row per tool
   call (`role: "tool"`, one line), and one per `system.note` with `login`, `folder`, `savedMessage`, `boxLost`, `outside`, `elsewhere` or `startedThreadId`,
   or that is a move to or from Hibernating or the archive (`isPlaceNote` in
-  runner/src/place-notes.ts, the Mac's `is_place_note` list)
+  runner/src/place-notes.ts, the Mac's `is_place_note` list), or `woke`
   (`role: "note"`, since backend API 78: a thread on another runner changed
   login and nothing on the Mac said so, 13 Nov 2026).
   A `login` note also covers an agent changing the model. For an actual

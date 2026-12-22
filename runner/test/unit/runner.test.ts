@@ -535,6 +535,7 @@ test('snooze releases the CLI, hides the thread, and brings it back unread', asy
   assert.equal(t.needsYou, true);
   // It says it woke, and for how long it was away, until he looks.
   assert.equal(h.events(thread.id).at(-1).text, 'Woke up after hibernating for an hour.');
+  assert.equal(h.events(thread.id).at(-1).woke, true, 'the phone shows it too');
   assert.deepEqual(t.woke, { at: new Date(h.clock.now()).toISOString(), since: new Date(h.clock.now() - 60 * MIN).toISOString() });
   const seen = h.runner.markSeen(thread.id, t.lastSeq).thread;
   assert.equal(seen.needsYou, false);

@@ -1638,6 +1638,11 @@ async function main(): Promise<void> {
       onMain: (commit) => commitOnMain(updateCheckout, commit),
       before: (a, b) => commitBefore(updateCheckout, a, b),
       ownAt: (commit) => updateFixer.openAt(commit),
+      asleep: (threadId) => {
+        const st = runner.threads.get(threadId);
+        return Boolean(st && !st.rec.archivedAt && st.rec.status === 'idle' && !st.rt.turn && !st.rec.queue.length && runner.agentTimeSnooze(st));
+      },
+      ownFailing: (threadId) => updateFixer.isOn(threadId) && !['idle', 'waiting'].includes(updater.status().state),
     });
     // Its own timer, not the app's list of other runners: that's watched
     // only while an app is connected.
@@ -1648,8 +1653,10 @@ async function main(): Promise<void> {
       const seen = await sync.readFailedRunners();
       if (seen && !draining) fixer.consider(seen.failed, seen.through);
     };
-    setTimeout(() => void lookAtFailures(), 30_000).unref();
-    setInterval(() => void lookAtFailures(), 2 * 60_000).unref();
+    // A look that throws is logged, not an unhandled rejection (a restart).
+    const look = () => void lookAtFailures().catch((e) => log.warn("could not look at the other runners' failed updates", { error: String(e) }));
+    setTimeout(look, 30_000).unref();
+    setInterval(look, 2 * 60_000).unref();
   }
   // Stale desktop, worktree, iPhone and local-check build caches cleared
   // before the disk fills (build-cache-cleanup.ts).

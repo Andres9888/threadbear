@@ -171,7 +171,7 @@ export const hibernationPart = {
     if (shown && (shown.topic !== topic || shown.happened !== (wakeWhen.by === 'agent'))) return false;
     const where = this.threads.get(inThreadId)?.rec.title;
     if (wakeWhen.by !== 'agent') {
-      this.wake(st, { why: `you talked about ${topic}${where ? ` in "${where}"` : ' in another thread'}` });
+      this.wake(st, { why: `you talked about ${topic}${where ? ` in "${where}"` : ' in another thread'}`, alone: true });
       this.armSnoozeTimer();
       this.log.info('woke for a topic', { threadId, inThreadId, topic });
       return true;
@@ -660,7 +660,7 @@ export const hibernationPart = {
       const names = held.map((x) => `"${x.title}"`).join(', ');
       const one = held.length === 1;
       if (placeOf(st.rec).kind === 'snoozed') {
-        this.wake(st, { why: one ? `${names} finished` : 'the threads it was waiting on finished' });
+        this.wake(st, { why: one ? `${names} finished` : 'the threads it was waiting on finished', alone: true });
         this.armSnoozeTimer();
       } else {
         st.rec.forceUnread = true;
@@ -742,7 +742,7 @@ export const hibernationPart = {
       // Woken for Mike instead, with no turn: he reads them and says what next.
       const names = held.map((x) => `"${x.title}"`).join(', ');
       const one = held.length === 1;
-      this.wake(st, { why: wokeFor(held) });
+      this.wake(st, { why: wokeFor(held), alone: true });
       this.armSnoozeTimer();
       this.emit(st, { type: 'system.note', text: `${names} ${one ? 'has' : 'have'} less access than this thread, so what ${one ? 'it' : 'they'} said wasn't passed to this thread's agent without you. Read ${one ? 'it' : 'them'}, and send a message here to carry on.` });
       this.log.info('woke without passing on a reply from a thread with less access', { threadId: st.rec.id, held: held.map((x) => x.threadId) });
@@ -1011,7 +1011,7 @@ export const hibernationPart = {
       if (!st) return;
       try {
         this.log.info('woke a thread as the inbox emptied', { threadId: st.rec.id });
-        this.wake(st, { why: 'your Inbox emptied' });
+        this.wake(st, { why: 'your Inbox emptied', alone: true });
       } catch (e) {
         // Its log couldn't be written, say: still armed, tried again in a minute.
         this.log.error("couldn't wake a thread as the inbox emptied", { threadId: st.rec.id, error: String(e) });
@@ -1073,7 +1073,7 @@ export const hibernationPart = {
   // itself instead of sitting in the inbox, LATE_CHECKS_MAX times in a row.
   wakeAtTime(this: Runner, st: ThreadState): void {
     const { rec } = st;
-    if (rec.eventWatch?.phase === 'watching') return this.wake(st, { why: 'the watch reached its deadline without a match' });
+    if (rec.eventWatch?.phase === 'watching') return this.wake(st, { why: 'the watch reached its deadline without a match', alone: true });
     const wait = this.lateWaitOf(rec);
     // Archived since it went to sleep: its sleep just ends, quietly (wake).
     if (!wait || rec.archivedAt || st.rt.turn) return this.wake(st, 'time');
@@ -1088,7 +1088,7 @@ export const hibernationPart = {
       // Before the wake, which may start a message it had queued.
       rec.wakeNews = { text: lateNews(wait, timeZone, now, stopped ? { stopped } : undefined), at, ...withCeiling(this.snoozeCeiling(st, wait)) };
       try {
-        this.wake(st, { why: lateWhy(wait, timeZone, stopped ? { stopped, now } : undefined) });
+        this.wake(st, { why: lateWhy(wait, timeZone, stopped ? { stopped, now } : undefined), alone: true });
       } catch (e) {
         // Not woken (its log can't be written): still asleep, tried again.
         if (had) rec.wakeNews = had;
@@ -1138,7 +1138,12 @@ export const hibernationPart = {
   // inbox with nothing to say why (30 Oct).
   // `check`: wakeToCheck's, for a turn to check: not marked unread (how the
   // turn ends says), and what it had queued starts with the check's send.
-  wake(this: Runner, st: ThreadState, cause: 'time' | 'restart' | { why: string }, check = false): void {
+  // `alone`: no message to its agent follows, so this line is the last thing
+  // in it. A wake by time or a restart always is. Those go to the phones and
+  // other Macs too (`woke`, sync.ts): without it a thread back in the inbox
+  // there still ended "Hibernating until 6:10 pm" (Mike, 22 Dec 2026). The
+  // others have the message's own divider there, saying why.
+  wake(this: Runner, st: ThreadState, cause: 'time' | 'restart' | { why: string; alone?: true }, check = false): void {
     const { rec } = st;
     // Read before the wake ends the sleep: its agent's own plain snooze.
     const agentSnooze = cause === 'time' && this.agentTimeSnooze(st);
@@ -1176,7 +1181,7 @@ export const hibernationPart = {
     const quiet = agentSnooze && !check && this.quietWake(st);
     // Starting "Woke up" is what gives it the bear in the app (RowContent.isWakeNote).
     // One staying under Hibernating gets the line for that instead (sayScheduled).
-    if (!(quiet && this.hibernatesForSchedule(rec.id))) this.emit(st, { type: 'system.note', text });
+    if (!(quiet && this.hibernatesForSchedule(rec.id))) this.emit(st, { type: 'system.note', text, ...((typeof cause === 'string' || cause.alone) && !rec.queue.length ? { woke: true as const } : {}) });
     // Already drawn under Hibernating for its schedule (its time passed
     // while a start held the wake), so no move will say it: said here.
     else if (st.rt.waitState === 'scheduled') queueMicrotask(() => this.sayScheduled(st, true));

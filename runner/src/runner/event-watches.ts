@@ -144,7 +144,7 @@ export const eventWatchesPart = {
     const watch = st.rec.eventWatch;
     if (!watch || !isCurrent(this, st, watch)) return;
     if (!this.eventWatchesEnabled()) {
-      this.wake(st, { why: 'event watches were turned off' });
+      this.wake(st, { why: 'event watches were turned off', alone: true });
       return;
     }
     if (watch.sources.some(s => s.kind === 'thread')) this.askAboutWaits(st);
@@ -159,7 +159,7 @@ export const eventWatchesPart = {
     st.rt.eventTimer?.cancel();
     st.rt.eventTimer = this.clock.setTimeout(() => {
       if (!isCurrent(this, st, watch)) return;
-      if (!this.eventWatchesEnabled()) return this.wake(st, { why: 'event watches were turned off' });
+      if (!this.eventWatchesEnabled()) return this.wake(st, { why: 'event watches were turned off', alone: true });
       const due = watch.sources.filter(s => delayUntilCheck(s, this.clock.now()) === 0);
       for (const s of due) {
         s.checkedAt = this.isoNow();

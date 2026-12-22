@@ -206,7 +206,7 @@ export const ceilingPart = {
   // hibernating). No turn: he reads it, and a message from him carries on.
   withhold(this: Runner, st: ThreadState, why: string, note: string): void {
     if (st.rec.snoozedUntil && !st.rec.archivedAt) {
-      this.wake(st, { why });
+      this.wake(st, { why, alone: true });
       this.armSnoozeTimer();
     } else {
       st.rec.forceUnread = true;

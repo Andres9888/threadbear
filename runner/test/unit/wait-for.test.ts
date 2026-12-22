@@ -56,7 +56,7 @@ test('waitFor: hibernates until the thread finishes, then wakes and carries on w
   const sent = msg.text as string;
   assert.match(sent, /Saved 4\.1 MB on the restart\./);
   assert.match(sent, /Carry on from here/);
-  assert.ok(h.events(waiter).some((e) => e.type === 'system.note' && /^Woke up.*: ".+" finished\.$/.test(e.text)));
+  assert.ok(h.events(waiter).some((e) => e.type === 'system.note' && /^Woke up.*: ".+" finished\.$/.test(e.text) && !e.woke));
 });
 
 test('waitFor: a target that ends needing Alex, or hibernates itself, has not finished', () => {
