@@ -30,7 +30,7 @@ import { DocBuilder, exactMatch, fold, inputText, rankedMatch, RECENCY_BOOST, re
 import { SCRUB_RULES_VERSION, scrubEveryString } from './redaction.ts';
 import { firstOwnSeq, MAX_BLOCK_TEXT, type ArchiveBlock } from './archive-format.ts';
 import { endOf, layout, UNDATED_END, type Period } from './archive-periods.ts';
-import type { DirtOf, PeriodState, Wait } from './archive-schedule.ts';
+import type { DirtOf, PeriodState, Last } from './archive-schedule.ts';
 import { applySpans, clipSpans, mergeSpans, sameSpans, unionSpans, type Span } from './secret-values.ts';
 
 // Bumped when what a document holds changes: the index is built again.
@@ -103,8 +103,8 @@ const MAX_N = 2 ** 21 - 1;
 // What a known value is masked as (secret-values.ts): a stage 1 piece, with
 // no `vm`, that has none had no known value masked in it.
 const MASKED = '[REDACTED]';
-// seg_waits: the row that stands for every period.
-const WAIT_ALL = -1;
+// seg_tries: the row that stands for every period.
+const EVERY = -1;
 
 export type Cut = { from: number; to: number };
 // A piece of an event a rebuild kept (keptTextTable).
@@ -518,17 +518,12 @@ export class ArchiveIndex {
     // NULL is long ago.
     const dirtCols = (this.db.prepare('PRAGMA table_info(dirt)').all() as { name: string }[]).map((c) => c.name);
     for (const [name, type] of [['kind', 'TEXT'], ['dropped', 'INTEGER'], ['since', 'INTEGER'], ['at', 'INTEGER'], ['drop_at', 'INTEGER']] as const) if (!dirtCols.includes(name)) this.db.exec(`ALTER TABLE dirt ADD COLUMN ${name} ${type}`);
-    // The last put Convex took of each period (its start), or a build of it
-    // that found nothing to put (`bytes` 0: no words): when, and its
-    // segment's size. With the dirt, all the schedule knows of what's done,
-    // so a restart builds nothing again.
-    this.db.exec('CREATE TABLE IF NOT EXISTS seg_puts(t0 INTEGER PRIMARY KEY, t1 INTEGER, at INTEGER NOT NULL, bytes INTEGER NOT NULL)');
+    // Each period's last try (archive-schedule.ts, Last; a `t0` of EVERY: the
+    // last failure that was no period's own). With the dirt, all the schedule
+    // knows of what's done, so a restart builds nothing again.
+    this.db.exec('CREATE TABLE IF NOT EXISTS seg_tries(t0 INTEGER PRIMARY KEY, t1 INTEGER, at INTEGER NOT NULL, fails INTEGER NOT NULL, dseq INTEGER NOT NULL, needs INTEGER, put INTEGER, early INTEGER)');
     // Spans whose segment was too big for one put: laid out smaller from then on (archive-periods.ts, layout).
     this.db.exec('CREATE TABLE IF NOT EXISTS seg_big(t0 INTEGER NOT NULL, t1 INTEGER NOT NULL, PRIMARY KEY(t0, t1))');
-    // Periods left for now: their build or put begun and not ended well,
-    // `until` when, or no room in Convex, until `room` bytes are free there;
-    // `dropped`: the last touch then. A `t0` of WAIT_ALL: every one.
-    this.db.exec('CREATE TABLE IF NOT EXISTS seg_waits(t0 INTEGER PRIMARY KEY, t1 INTEGER, fails INTEGER NOT NULL, at INTEGER NOT NULL, until INTEGER NOT NULL, room INTEGER, dropped INTEGER NOT NULL)');
     // Two counters that only go up: a touch's (`dseq`) and a build's (`buildSeq`).
     this.db.exec("INSERT OR IGNORE INTO meta(key, value) VALUES('dseq', '0'); INSERT OR IGNORE INTO meta(key, value) VALUES('buildSeq', '0')");
     // Threads a snapshot left out whole that it would otherwise have built
@@ -1044,6 +1039,11 @@ export class ArchiveIndex {
     const r = this.row(id);
     if (!r) return st.size > 0;
     return st.size !== r.size || String(st.ino) !== r.ino || st.mtimeMs !== r.mtime || r.cuts !== JSON.stringify(cuts);
+  }
+
+  /** Whether it has been read to its end since the index was made (one with more to read since has). */
+  readWhole(id: string): boolean {
+    return (this.row(id)?.size ?? -1) >= 0;
   }
 
   /** Takes a thread out: deleted, moved away or no longer this runner's. */
@@ -2193,10 +2193,15 @@ export class ArchiveIndex {
     return this.read('SELECT 1 AS x FROM dirt WHERE day >= ? AND day < ? LIMIT 1').get(...dirtRange(p)) !== undefined;
   }
 
-  // The last put (or build with nothing to put) of this period, or of what it was before (holdsAll).
-  private putOf(p: Period): { at: number; bytes: number } | undefined {
-    const r = this.read('SELECT t1, at, bytes FROM seg_puts WHERE t0 = ?').get(p.t0) as { t1: number | null; at: number; bytes: number } | undefined;
-    return r && this.holdsAll({ t0: p.t0, t1: r.t1 }, p) ? { at: r.at, bytes: r.bytes } : undefined;
+  /** The last try at a period, or at what it was before (holdsAll); undefined: the last failure that was no period's own. */
+  lastOf(p: Period | undefined): Last | undefined {
+    const r = this.read('SELECT t1, at, fails, dseq, needs, put, early FROM seg_tries WHERE t0 = ?').get(p?.t0 ?? EVERY) as { t1: number | null; at: number; fails: number; dseq: number; needs: number | null; put: number | null; early: number | null } | undefined;
+    if (!r || (p && !this.holdsAll({ t0: p.t0, t1: r.t1 }, p))) return undefined;
+    return { at: r.at, fails: r.fails, dseq: r.dseq, ...(r.needs !== null ? { needs: r.needs } : {}), ...(r.put !== null ? { put: r.put } : {}), ...(r.early !== null ? { early: r.early } : {}) };
+  }
+
+  setLast(p: Period | undefined, l: Last): void {
+    this.write('INSERT OR REPLACE INTO seg_tries(t0, t1, at, fails, dseq, needs, put, early) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', p?.t0 ?? EVERY, p?.t1 ?? null, l.at, l.fails, l.dseq, l.needs ?? null, l.put ?? null, l.early ?? null);
   }
 
   private anyRow(from: number, to: number): boolean {
@@ -2276,9 +2281,9 @@ export class ArchiveIndex {
       const now = this.clock();
       for (const p of periods) {
         // What it retired, or stood in the place of.
-        this.write('DELETE FROM seg_puts WHERE t0 >= ? AND t0 < ?', p.t0, rowsTo(p));
-        this.write('DELETE FROM seg_waits WHERE (t0 >= ? AND t0 < ?) OR t0 = ?', p.t0, rowsTo(p), WAIT_ALL);
-        this.write('INSERT INTO seg_puts(t0, t1, at, bytes) VALUES (?, ?, ?, ?)', p.t0, p.t1, now, p.bytes ?? 0);
+        const early = this.lastOf(p)?.early;
+        this.write('DELETE FROM seg_tries WHERE (t0 >= ? AND t0 < ?) OR t0 = ?', p.t0, rowsTo(p), EVERY);
+        this.setLast(p, { at: now, fails: 0, dseq, needs: p.bytes ?? 0, put: now, ...(early !== undefined ? { early } : {}) });
         const [from, to] = dirtRange(p);
         n += Number(this.write('DELETE FROM dirt WHERE day >= ? AND day < ? AND dseq <= ?', from, to, dseq).changes);
         this.write("UPDATE dirt SET kind = 'grew', dropped = NULL, drop_at = NULL WHERE day >= ? AND day < ? AND kind = 'drop' AND dropped <= ?", from, to, dseq);
@@ -2352,17 +2357,17 @@ export class ArchiveIndex {
    * What the schedule goes by (archive-schedule.ts), of each period laid
    * out now, given what Convex holds `live` (undefined: not asked yet, so
    * none is said to be covered or not): all from what's stored here, so a
-   * restart changes none of it. `wait`: every one waits.
+   * restart changes none of it. `all`: the last failure that was none's own.
    */
-  periodStates(live: readonly Period[]): { periods: PeriodState[]; all?: Wait } {
+  periodStates(live: readonly Period[]): { periods: PeriodState[]; all: Last | undefined } {
     const periods = this.periods().map((p): PeriodState => {
       const [from, to] = dirtRange(p);
-      const put = this.putOf(p);
+      const last = this.lastOf(p);
       const d = this.read(
         "SELECT max(dseq) AS dseq, min(coalesce(since, 0)) AS since, max(coalesce(at, 0)) AS at, min(CASE WHEN kind IS NOT 'grew' THEN coalesce(drop_at, 0) END) AS dropAt, max(CASE WHEN kind IS NOT 'grew' THEN coalesce(dropped, dseq) END) AS dropped FROM dirt WHERE day >= ? AND day < ?",
       ).get(from, to) as { dseq: number | null; since: number; at: number; dropAt: number | null; dropped: number | null };
       // Never since before its last put: what that didn't take came after it (or as it was built).
-      const since = (t: number) => Math.max(t, put?.at ?? 0);
+      const since = (t: number) => Math.max(t, last?.put ?? 0);
       const dirt: DirtOf | undefined = d.dseq === null ? undefined : { since: since(d.since), at: d.at, ...(d.dropped !== null ? { drop: { since: since(d.dropAt ?? 0), seq: d.dropped } } : {}) };
       const starts = live.filter((s) => s.t0 >= p.t0 && s.t0 < rowsTo(p));
       const matched = starts.length === 1 && this.holdsAll(starts[0]!, p);
@@ -2370,29 +2375,13 @@ export class ArchiveIndex {
         t0: p.t0,
         t1: p.t1,
         // Covered: its own segment and no other, or none and nothing to put.
-        covered: matched || (!starts.length && (put?.bytes === 0 || !this.anyRow(rowsFrom(p), rowsTo(p)))),
+        covered: matched || (!starts.length && (last?.needs === 0 || !this.anyRow(rowsFrom(p), rowsTo(p)))),
         held: live.some((s) => s.t0 < rowsTo(p) && (s.t1 === null || s.t1 > p.t0)),
         ...(dirt ? { dirt } : {}),
-        ...(put ? { put: { at: put.at, bytes: put.bytes } } : {}),
-        ...this.waitOf(p),
+        ...(last ? { last } : {}),
       };
     });
-    const all = this.waitOf(undefined).wait;
-    return { periods, ...(all ? { all } : {}) };
-  }
-
-  /** What holds a period back (undefined: every one), if anything. */
-  waitOf(p: Period | undefined): { wait?: Wait } {
-    const w = this.read('SELECT t1, fails, at, until, room, dropped FROM seg_waits WHERE t0 = ?').get(p?.t0 ?? WAIT_ALL) as { t1: number | null; fails: number; at: number; until: number; room: number | null; dropped: number } | undefined;
-    // As putOf: a week block a quiet day longer waits as it did.
-    return w && (!p || this.holdsAll({ t0: p.t0, t1: w.t1 }, p)) ? { wait: { fails: w.fails, at: w.at, until: w.until, dropped: w.dropped, ...(w.room !== null ? { room: w.room } : {}) } } : {};
-  }
-
-  /** A period (undefined: every one) left for now, or (`w` undefined) not any more. */
-  setWait(p: Period | undefined, w: Wait | undefined): void {
-    const t0 = p?.t0 ?? WAIT_ALL;
-    if (!w) this.write('DELETE FROM seg_waits WHERE t0 = ?', t0);
-    else this.write('INSERT OR REPLACE INTO seg_waits(t0, t1, fails, at, until, room, dropped) VALUES (?, ?, ?, ?, ?, ?, ?)', t0, p?.t1 ?? null, w.fails, w.at, w.until, w.room ?? null, w.dropped);
+    return { periods, all: this.lastOf(undefined) };
   }
 
   /** The last touch's number so far: every drop to come has a later one. */

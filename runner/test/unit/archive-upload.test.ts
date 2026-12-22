@@ -18,7 +18,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { inflateRaw, packFiles, readHeader } from '../../src/archive-format.ts';
 import { ArchiveSearch, formatArchiveSearch, type IndexedThread } from '../../src/archive-search.ts';
 import { buildExit, formatBuild, type BuildResult } from '../../src/archive-build.ts';
-import { periodOf, plan } from '../../src/archive-periods.ts';
+import { periodOf, periodSpan, plan } from '../../src/archive-periods.ts';
 import { partsReader, SegmentReader } from '../../src/archive-segment.ts';
 import { ArchiveUploader, IndexStopped, formatArchiveUpload, type ArchiveTextBackend, type BuiltChunk, type TextSource } from '../../src/archive-upload.ts';
 import { applySpans, clipSpans, KnownValues, unionSpans } from '../../src/secret-values.ts';
@@ -1193,8 +1193,8 @@ test("the workers' young generation is held to a few MiB, and nothing else is: w
 test('tb archive build: each period is its own build, its slices in calls that each answer in time; what changes under one period costs only that period; the total line', async () => {
   const home = tmpDir();
   const threadsDir = path.join(home, 'threads');
-  new Thread(threadsDir, A).add({ ...user('october words'), ts: '2026-10-15T12:00:00Z' }, { ...turnEnd, ts: '2026-10-15T12:01:00Z' });
-  new Thread(threadsDir, B).add(user('december words'), turnEnd);
+  new Thread(threadsDir, A).add(user('december words'), turnEnd);
+  new Thread(threadsDir, B).add({ ...user('october words'), ts: '2026-10-15T12:00:00Z' }, { ...turnEnd, ts: '2026-10-15T12:01:00Z' });
   const recs = new Map<string, IndexedThread>([[A, meta(A)], [B, meta(B)]]);
   const be = new FakeBackend();
   const privateNow = new Set<string>();
@@ -2547,10 +2547,10 @@ test('--keep: a later period failing says which periods\' files are there', asyn
     }, 'uploaded');
     const keep = path.join(tmpDir(), 'kept');
     fs.mkdirSync(keep, { mode: 0o700 });
-    fs.writeFileSync(path.join(keep, `${periodOf(plan(Date.now()), T0 + 60_000).t0}.0`), 'in the way');
+    fs.writeFileSync(path.join(keep, `${periodOf(plan(Date.now()), Date.UTC(2026, 9, 15)).t0}.0`), 'in the way');
     const r = await s.build({ keep });
     assert.ok('failed' in r, JSON.stringify(r));
-    assert.match(r.failed, /none of this period's were kept \(after 1 period built; the files of 2026-10-01\.\.2026-11-01 are in /);
+    assert.ok(r.failed.includes(`none of this period's were kept (after 1 period built; the files of ${periodSpan(periodOf(plan(Date.now()), T0 + 60_000))} are in `), r.failed);
     assert.equal(buildExit(r), 1);
   } finally {
     await s.close();
@@ -2579,7 +2579,7 @@ test("--keep: a later period throwing still says which periods' files are there"
       return nums(ids);
     };
     const keep = path.join(tmpDir(), 'kept');
-    await assert.rejects(s.build({ keep }), /Convex is unreachable \(the files of 2026-10-01\.\.2026-11-01 are in /);
+    await assert.rejects(s.build({ keep }), (e: Error) => e.message.includes(`Convex is unreachable (the files of ${periodSpan(periodOf(plan(Date.now()), T0 + 60_000))} are in `));
   } finally {
     await s.close();
   }
@@ -3970,27 +3970,6 @@ test('past 65% of the limit the backfill stops while a live thread goes on, says
   assert.ok(be.stored.has(B), 'the backfill goes on');
   assert.equal(u.status().state, 'up');
   assert.deepEqual([be.marksCalls, be.usageCalls], [reads, 1]);
-});
-
-test("S7: with the search index past its share of the limit the backfill stops too, however little text there is; a live thread goes on into what's kept for it", async () => {
-  const clock = { t: T0 };
-  const { index, threadsDir } = setup();
-  new Thread(threadsDir, B).add(user('from before'), user('old'));
-  new Thread(threadsDir, A).add(user('being worked on'), turnEnd);
-  index.catchUp(A);
-  index.catchUp(B);
-  const be = new FakeBackend();
-  Object.assign(be, { total: 10, index: 585, limit: 700 });
-  const u = uploader({ index, backend: () => be.api, clock });
-  u.noteEvent(A, 'turn.completed');
-  clock.t += 6 * 60_000;
-  await u.run();
-  assert.ok(be.stored.has(A) && !be.stored.has(B));
-  assert.equal(u.status().state, 'stopped');
-  be.index = 584;
-  clock.t += 16 * 60_000;
-  await u.run();
-  assert.ok(be.stored.has(B));
 });
 
 test('at the limit new text pauses while a redo drops and goes again up to its high; past high waits with the rest', async () => {

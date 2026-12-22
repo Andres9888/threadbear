@@ -7,14 +7,22 @@
 // only text Convex held before; live threads go on up to the limit.
 // Measured on text bytes.
 export const BACKFILL_SHARE = 0.65;
-// Past this share of the limit, text and index together, only live text
-// goes on (and what takes no more room, or is sent again): the last 15%
-// (about 67 MiB of the default 450) is kept for it, a little more than one
-// segment. The backfill's own stop above leaves the index 20% at the least.
-// Convex holds the index to it (convex/archiveFiles.ts indexRoom), the
-// runner the backfill, and the runner asks it before it builds again a
-// period there was no room for (archive-schedule.ts).
-export const INDEX_SHARE = 0.85;
+// The search index's own share, whatever the text takes: so text always has
+// the other 80%, the last 15% of it for live threads once the backfill has
+// stopped. Convex holds the index to it (convex/archiveFiles.ts indexRoom).
+export const INDEX_SHARE = 0.2;
+// Periods before this week are only added while the index is under this, so
+// today and the week have as much again to grow into (archive-schedule.ts roomLeft).
+const OLDER_SHARE = 0.1;
+export type Free = { recent: number; older: number };
+/** The bytes of new index segments there's room for, by the archive's usage (one that doesn't say its limit: any). */
+export function indexFree(u: { total?: number; textTotal?: number; limit?: number; leaving?: number } | undefined): Free {
+  if (u?.total === undefined || u.textTotal === undefined || u.limit === undefined) return { recent: Infinity, older: Infinity };
+  // What's on its way out of Convex already (retired, or staged by a put given up) counts for nothing.
+  const total = u.total - (u.leaving ?? 0);
+  const free = (share: number) => Math.min(share * u.limit!, u.limit! - u.textTotal!) - (total - u.textTotal!);
+  return { recent: free(INDEX_SHARE), older: free(OLDER_SHARE) };
+}
 
 // A piece compressed bigger than this goes up as a note, and isn't in a
 // segment (archive-index.ts pieceFate, for chunk and the build alike).
@@ -43,7 +51,7 @@ export function formatArchiveLimits(l: ArchiveLimits): string {
   const pct = Math.round((l.textTotal / l.text) * 100);
   return [
     `archive text limit: ${size(l.text)}${l.isDefault ? ' (the default)' : ''}`,
-    `in use: ${size(l.textTotal)} (${pct}%); the backfill stops at ${Math.round(BACKFILL_SHARE * 100)}% (${size(BACKFILL_SHARE * l.text)}), or with the search index at ${Math.round(INDEX_SHARE * 100)}%, as the index does, new text pauses at the limit, text sent again goes on up to 64 MiB past it, drops never wait`,
+    `in use: ${size(l.textTotal)} (${pct}%); the backfill stops at ${Math.round(BACKFILL_SHARE * 100)}% (${size(BACKFILL_SHARE * l.text)}), the search index at ${Math.round(INDEX_SHARE * 100)}%, new text pauses at the limit, text sent again goes on up to 64 MiB past it, drops never wait`,
     `set it with tb archive limits <size> (from ${size(l.min)} to ${size(l.max)}, e.g. 10G), or tb archive limits default`,
   ].join('\n');
 }

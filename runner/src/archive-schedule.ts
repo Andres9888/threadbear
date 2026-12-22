@@ -1,9 +1,9 @@
 // When the archive's index segments are built and put on their own
-// (docs/archive-search-plan.md, stage 3, S7): which period is due now, and
-// how long one that didn't go is left. Pure: all it goes by is what the
-// index stores (ArchiveIndex.periodStates: each period's dirt, its last put,
-// what holds it back) and what Convex holds live, so a restart changes
-// nothing. The runner's side (archive-search.ts, scheduleNow) asks a minute
+// (docs/archive-search-plan.md, stage 3, S7): which period is due now. Pure:
+// it goes by what the index stores (ArchiveIndex.periodStates: each period's
+// dirt and its last try) and what Convex says it holds and has room for, so
+// a restart, a raised limit or a new deployment only changes the next
+// answer. The runner's side (archive-search.ts, scheduleNow) asks a minute
 // apart, and builds and puts one at a time.
 //
 // A period is due when, most pressing first:
@@ -11,112 +11,127 @@
 //   once it's been quiet two minutes (a drop is mostly sent again, masked,
 //   straight after) or waited ten, the oldest first;
 // - it's today and there is new text: every 15 minutes, less often as it
-//   grows (TODAY_PER_MIB_MS), as each build uploads the whole of it again;
+//   grows (TODAY_PER_MIB_MS), as each build uploads the whole of it again. A
+//   drop goes before that is up at most once an hour;
 // - Convex has no segment that is exactly it (the first run, a midnight, a
 //   week block's or a month's end, a period cut smaller): newest first;
 // - it's an older period and has new text: an hour after the last of it,
 //   or six after the first.
-// None sooner than 15 minutes after its last put. One not put waits:
-// - its build or put failed: 10 minutes, doubling to 6 hours, and then
-//   after the others due;
-// - Convex had no room for it: until there is as much as it needs, however
-//   long, so nothing is built to find that out again. One too big for a
-//   segment and not to be cut smaller (a day) waits for room there never is.
-// A drop in it since ends either: it's built again, smaller. A drop also
-// ends a newer period's failure wait when that one has to be put first.
-import { allListed, putOrder, type Live } from './archive-put.ts';
+// One whose last try didn't end in a put goes after the others, so none is
+// picked first for ever. Left out are:
+// - one tried in the last 15 minutes, doubling to 6 hours as it fails;
+// - one that doesn't fit (roomLeft), or is too big for a segment, by the size
+//   its last try came to: with no drop since, it's no smaller now;
+// - one that needs a newer one put first (putOrder) that is left out.
+import { allListed, inPeriod, putOrder, type Live, type LiveSegment } from './archive-put.ts';
+import type { Free } from './archive-limits.ts';
 import type { Period } from './archive-periods.ts';
+import { SEG_MAX_BYTES } from './archive-segment.ts';
 
 const MIN = 60_000;
-/** The least time between a period's puts. */
-const GAP_MS = 15 * MIN;
+const HOUR = 60 * MIN;
 // Today's: longer the bigger it is, so a day uploads at most about 480 MiB
 // (20 MiB an hour) however busy, up to TODAY_MOST_MS.
 const TODAY_PER_MIB_MS = 3 * MIN;
-const TODAY_MOST_MS = 2 * 60 * MIN;
+const TODAY_MOST_MS = 2 * HOUR;
 const DROP_QUIET_MS = 2 * MIN;
 const DROP_MOST_MS = 10 * MIN;
 const NEW_QUIET_MS = 15 * MIN;
-const NEW_MOST_MS = 2 * 60 * MIN;
-const GREW_QUIET_MS = 60 * MIN;
-const GREW_MOST_MS = 6 * 60 * MIN;
-const FAIL_MS = 10 * MIN;
-const FAIL_MOST_MS = 6 * 60 * MIN;
-// When it was no period's own (Convex not answering), every one waits, but
-// not so long: all it costs to ask again is one build or one call.
-const ALL_MOST_MS = 60 * MIN;
-/** The room a period too big for a segment waits for: never there. */
-export const NEVER_ROOM = Number.MAX_SAFE_INTEGER;
-// However new a drop, one that failed isn't tried again sooner than this:
-// drops coming all through a build end it each time.
-const RETRY_LEAST_MS = 5 * MIN;
+const NEW_MOST_MS = 2 * HOUR;
+const GREW_QUIET_MS = HOUR;
+const GREW_MOST_MS = 6 * HOUR;
+// How far back a week block of today's week can start.
+const RECENT_MS = 7 * 24 * HOUR;
+// A wait after a try, the least and the most: a period's own, and every
+// period's after a failure that was none's own (Convex not answering).
+const OWN: [number, number] = [15 * MIN, 6 * HOUR];
+export const SHARED: [number, number] = [10 * MIN, HOUR];
 
-// Why a period (or every one) waits: `fails` in a row, since `at`, `until`;
-// `dropped` the last touch then, so a drop with a later one ends it.
-// `room`: not until a time, but until Convex has this many bytes free.
-export type Wait = { fails: number; at: number; until: number; dropped: number; room?: number };
+// The last try at a period (or, for all of them, the last failure that was
+// none's own): when it began, how many failed in a row, the last touch then
+// (a drop with a later one came since), the size its build came to (0: no
+// words; none: it never ended), when it was last put (or there was nothing
+// to), and when a drop last had it put ahead of its time.
+export type Last = { at: number; fails: number; dseq: number; needs?: number; put?: number; early?: number };
 // A period's dirt since its last put: its first touch and its last, and,
 // if anything was taken out, when that was first and its last touch's number.
 export type DirtOf = { since: number; at: number; drop?: { since: number; seq: number } };
 // `covered`: Convex holds exactly its segment, or none and there's nothing
 // to put. `held`: some live segment reaches into it, so what was dropped may still be found.
-export type PeriodState = Period & { covered: boolean; held: boolean; dirt?: DirtOf; put?: { at: number; bytes: number }; wait?: Wait };
+export type PeriodState = Period & { covered: boolean; held: boolean; dirt?: DirtOf; last?: Last };
 
 // How long ago `t` was; a time ahead of the clock (it was set back) counts as long ago.
-const age = (t: number, now: number) => (t > now ? Infinity : now - t);
+const age = (t: number | undefined, now: number) => (t === undefined || t > now ? Infinity : now - t);
 
-/** Whether a wait still holds; `drop`: the newest drop's number, if any; `free`: the bytes free in Convex, if known. */
-export function waits(w: Wait | undefined, now: number, drop?: number, free?: number): boolean {
-  if (!w || w.at > now) return false;
-  if (drop !== undefined && drop > w.dropped && now - w.at >= RETRY_LEAST_MS) return false;
-  return w.room === undefined ? now < w.until : free === undefined || free < w.room;
+/** Whether it's too soon after its last try; `drop`: the newest drop's number, if any (one since cuts it to the least). */
+export function waits(l: Last | undefined, now: number, drop = -1, [least, most] = OWN): boolean {
+  // One that found nothing to put holds nothing up.
+  if (!l || (l.put !== undefined && l.needs === 0)) return false;
+  return age(l.at, now) < (drop > l.dseq ? least : Math.min(most, least * 2 ** Math.max(0, Math.min(20, l.fails - 1))));
 }
 
-/** The wait after `fails` failures in a row (`all`: of no one period's own). */
-export function waitAfter(fails: number, now: number, dropped: number, all = false): Wait {
-  return { fails, at: now, until: now + Math.min(all ? ALL_MOST_MS : FAIL_MOST_MS, FAIL_MS * 2 ** Math.min(20, fails - 1)), dropped };
+/**
+ * What's free once `p`, `needs` bytes of it, is put in the place of the live
+ * segments starting in it; undefined: it doesn't fit. One that takes no
+ * more room than those always does, and one of a size not known (none) when
+ * there are any, or any room. Before this week less is free, so today and
+ * the week have room to grow (archive-limits.ts).
+ */
+export function roomLeft(p: Period, needs: number | undefined, live: readonly LiveSegment[], free: Free, now: number): Free | undefined {
+  const old = live.reduce((n, s) => n + (inPeriod(s.t0, p) ? (s.bytes ?? 0) : 0), 0);
+  const more = needs === undefined ? Number(!old) : needs - old;
+  const recent = p.t0 >= Math.floor(now / (24 * HOUR)) * 24 * HOUR - RECENT_MS;
+  if (more > 0 && more > (recent ? free.recent : free.older)) return undefined;
+  return { recent: free.recent - more, older: free.older - more };
 }
 
-// How pressing it is now (0 first; undefined: not due), and its place among
-// those as pressing. Whether it waits is nextDue's to ask, of it and of what goes before it.
-function pressing(s: PeriodState, now: number): [number, number] | undefined {
-  // A build that found nothing to put (a day's first text not in Convex yet) holds nothing up.
-  const since = s.put?.bytes ? age(s.put.at, now) : Infinity;
-  if (since < GAP_MS) return undefined;
+// How pressing it is now (0 first; undefined: not due), its place among
+// those as pressing, and whether it's a drop going before today's time is up.
+function pressing(s: PeriodState, now: number): { at: [number, number]; early?: true } | undefined {
   const d = s.dirt;
-  if (d?.drop && s.held) return age(d.at, now) >= DROP_QUIET_MS || age(d.drop.since, now) >= DROP_MOST_MS ? [0, d.drop.since] : undefined;
-  if (s.t1 === null && d) return since >= Math.min(TODAY_MOST_MS, ((s.put?.bytes ?? 0) / 2 ** 20) * TODAY_PER_MIB_MS) ? [1, 0] : undefined;
+  const l = s.last;
+  // Today's time: since its last put, by its size.
+  const soon = s.t1 === null && l?.needs !== 0 && age(l?.put, now) < Math.min(TODAY_MOST_MS, ((l?.needs ?? 0) / 2 ** 20) * TODAY_PER_MIB_MS);
+  if (d?.drop && s.held) {
+    if (soon && age(l?.early, now) < HOUR) return undefined;
+    return age(d.at, now) >= DROP_QUIET_MS || age(d.drop.since, now) >= DROP_MOST_MS ? { at: [0, d.drop.since], ...(soon ? { early: true } : {}) } : undefined;
+  }
+  if (s.t1 === null && d) return soon ? undefined : { at: [1, 0] };
   const quiet = (ms: number, most: number) => !d || age(d.at, now) >= ms || age(d.since, now) >= most;
-  if (!s.covered) return quiet(NEW_QUIET_MS, NEW_MOST_MS) ? [2, -s.t0] : undefined;
-  return d && quiet(GREW_QUIET_MS, GREW_MOST_MS) ? [3, -s.t0] : undefined;
+  if (!s.covered) return quiet(NEW_QUIET_MS, NEW_MOST_MS) ? { at: [2, -s.t0] } : undefined;
+  return d && quiet(GREW_QUIET_MS, GREW_MOST_MS) ? { at: [3, -s.t0] } : undefined;
 }
 
 /**
  * The most pressing period due now, with any newer one its put needs put
- * first (putOrder: newest first, `period` last), or undefined. One that
- * needs a period still waiting is passed over: it would be built for
- * nothing. Of a list with `more` live segments than Convex gives at once,
- * only periods wholly within what it did give are due (allListed): their
- * puts retire what's left over, until the list is whole again. `free`:
- * the bytes Convex has for new segments, if known.
+ * first (putOrder: newest first, `period` last), or undefined. Of a list
+ * with `more` live segments than Convex gives at once, only periods wholly
+ * within what it did give are due (allListed): their puts retire what's
+ * left over, until the list is whole again.
  */
-export function nextDue(periods: readonly PeriodState[], live: Live, now: number, free?: number): { period: Period; order: Period[] } | undefined {
+export function nextDue(periods: readonly PeriodState[], { live, free }: { live: Live; free: Free }, now: number): { period: Period; order: Period[]; early?: true } | undefined {
   const due = periods
     .flatMap((s) => {
-      const at = pressing(s, now);
-      return at ? [{ s, at, failed: s.wait?.fails ? 1 : 0 }] : [];
+      const p = pressing(s, now);
+      const l = s.last;
+      return p ? [{ s, ...p, tried: l && l.at > (l.put ?? -1) ? l.at : 0 }] : [];
     })
-    .sort((a, b) => a.failed - b.failed || a.at[0] - b.at[0] || a.at[1] - b.at[1]);
+    .sort((a, b) => a.tried - b.tried || a.at[0] - b.at[0] || a.at[1] - b.at[1]);
   const bare = (p: Period): Period => ({ t0: p.t0, t1: p.t1 });
-  for (const { s, at } of due) {
+  for (const { s, at, early } of due) {
     const order = putOrder([s], live.segments, periods);
-    const drop = at[0] === 0 ? s.dirt?.drop?.seq : undefined;
-    const held = (q: Period) => {
+    // A drop cuts short the wait of what has to go before it, too.
+    const drop = (at[0] === 0 && s.dirt?.drop?.seq) || -1;
+    let left: Free | undefined = free;
+    for (const q of order) {
       const p = periods.find((x) => x.t0 === q.t0)!;
-      const own = p.dirt?.drop?.seq;
-      return !allListed(live, p) || waits(p.wait, now, p.wait?.room === undefined && drop !== undefined ? Math.max(own ?? 0, drop) : own, free);
-    };
-    if (!order.some(held)) return { period: bare(s), order: order.map(bare) };
+      const own = p.dirt?.drop?.seq ?? -1;
+      // Not built since a drop: it may be any size.
+      const needs = p.last && own <= p.last.dseq ? p.last.needs : undefined;
+      const goes = allListed(live, p) && (needs ?? 0) <= SEG_MAX_BYTES && !waits(p.last, now, Math.max(own, drop));
+      left = goes && left ? roomLeft(p, needs, live.segments, left, now) : undefined;
+    }
+    if (left) return { period: bare(s), order: order.map(bare), ...(early ? { early } : {}) };
   }
   return undefined;
 }

@@ -40,12 +40,13 @@ export function putId(): string {
   return crypto.randomBytes(12).toString('base64url');
 }
 
-const inSpan = (t: number, p: Period) => t >= p.t0 && (p.t1 === null || t < p.t1);
+/** Whether `t` is in the period. */
+export const inPeriod = (t: number, p: Period) => t >= p.t0 && (p.t1 === null || t < p.t1);
 
 /** The live segments a put of `p` must name: exactly those whose t0 is in it, sorted. */
 export function replacesFor(live: LiveSegment[], p: Period): string[] {
   return live
-    .filter((s) => inSpan(s.t0, p))
+    .filter((s) => inPeriod(s.t0, p))
     .map((s) => s.id)
     .sort();
 }
@@ -86,7 +87,7 @@ export function leavesGap(live: LiveSegment[], p: Period, done: readonly Period[
 function gapAt(live: LiveSegment[], p: Period, done: readonly Period[]): number | undefined {
   if (p.t1 === null) return undefined;
   const end = p.t1;
-  const gone = live.filter((s) => inSpan(s.t0, p));
+  const gone = live.filter((s) => inPeriod(s.t0, p));
   const later = [...live.filter((s) => s.t0 >= end), ...done];
   const gaps = gone.filter((s) => s.t1 === null || s.t1 > end).flatMap((s) => firstUncovered(later, end, s.t1) ?? []);
   return gaps.length ? Math.min(...gaps) : undefined;
@@ -141,13 +142,11 @@ class PutStopped extends Error {}
 
 // How one period's put ended. `done`: Convex took it (`id`: the segment,
 // none for a put that only retired, `none` when there was nothing to put
-// or retire). `room`: no room for it now, by so many bytes more than what it
-// replaces. `stopped`: the handover
+// or retire). `room`: Convex had no room for it. `stopped`: the handover
 // guard said no, so no other period goes either. `lost`: its last try had
 // no answer from Convex (or no more upload URLs this hour), so another
-// period's wouldn't either. Anything but
-// done keeps the period's dirt.
-export type PutOutcome = { done: true; id?: string; none?: true; replaced: string[]; tries: number } | { done: false; why: string; room?: number; stopped?: true; lost?: true; refused?: PutRefused; tries: number };
+// period's may not either. Anything but done keeps the period's dirt.
+export type PutOutcome = { done: true; id?: string; none?: true; replaced: string[]; tries: number } | { done: false; why: string; room?: true; stopped?: true; lost?: true; refused?: PutRefused; tries: number };
 
 const MORE_LIVE = 'Convex has more live segments of this runner than it lists';
 
@@ -185,12 +184,8 @@ export async function putPeriod(
   // A retire-only put whose answer was lost: what it named, so a later
   // look that finds them gone says it retired them.
   let retiring: string[] = [];
-  const give = (why: string, more: { room?: number; stopped?: true; lost?: true; refused?: PutRefused } = {}): PutOutcome => ({ done: false, why, tries, ...more });
-  const size = built.parts.reduce((n, x) => n + x.length, 0);
-  const noRoom = (e: unknown) => {
-    const old = state.live.segments.filter((s) => inSpan(s.t0, p)).reduce((n, s) => n + (s.bytes ?? 0), 0);
-    return give(`no room for it in Convex now (${messageOf(e)})`, { room: Math.max(1, size - old) });
-  };
+  const give = (why: string, more: { room?: true; stopped?: true; lost?: true; refused?: PutRefused } = {}): PutOutcome => ({ done: false, why, tries, ...more });
+  const noRoom = (e: unknown) => give(`no room for it in Convex now (${messageOf(e)})`, { room: true });
   const guard = () => {
     const busy = o.mayPut();
     if (busy) throw new PutStopped(busy);
@@ -278,7 +273,7 @@ export async function putPeriod(
         continue;
       }
       if ('ok' in a) {
-        state.live.segments = [...state.live.segments.filter((s) => !replaces.includes(s.id)), ...(a.id ? [{ id: a.id, t0: p.t0, t1: p.t1, bytes: size }] : [])].sort((x, y) => x.t0 - y.t0);
+        state.live.segments = [...state.live.segments.filter((s) => !replaces.includes(s.id)), ...(a.id ? [{ id: a.id, t0: p.t0, t1: p.t1, bytes: built.parts.reduce((n, x) => n + x.length, 0) }] : [])].sort((x, y) => x.t0 - y.t0);
         return { done: true, ...(a.id ? { id: a.id } : {}), replaced: replaces, tries };
       }
       if (a.refused !== 'stale' && a.refused !== 'gone') return give(`Convex refused it as ${a.refused} (${a.message})`, { refused: a.refused });
