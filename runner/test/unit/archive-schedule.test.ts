@@ -312,19 +312,31 @@ test("S7: Convex holding more live segments than it lists: only periods wholly w
 
 // ---- periods cut smaller
 
-test('S7: a month too big keeps its week blocks, a week its days, a day and today stay whole, undated text too; what holds a big span is big; no gap or overlap; a clock set back changes nothing of today', () => {
+test('S7: a month too big keeps its week blocks, a week its first four days and last three, those two and two, or two and one, a day and today stay whole, undated text too; what holds a big span is big; no gap or overlap; a clock set back changes nothing of today', () => {
   const now = Date.UTC(2027, 0, 3, 9);
   const dec = Date.UTC(2026, 11, 1);
   const day = { t0: Date.UTC(2026, 11, 8), t1: Date.UTC(2026, 11, 9) };
   const of = (at: number, ...big: { t0: number; t1: number }[]) => spans(layout(at, big).filter((p) => p.t0 >= dec));
   const month = { t0: dec, t1: Date.UTC(2027, 0, 1) };
+  // Periods in December, each up to the next.
+  const days = (...at: number[]) => at.slice(1).map((d, i) => span({ t0: Date.UTC(2026, 11, at[i]!), t1: Date.UTC(2026, 11, d) }));
   const blocks = ['2026-12-01..2026-12-08', '2026-12-08..2026-12-15', '2026-12-15..2026-12-22', '2026-12-22..2026-12-29', '2026-12-29..2027-01-01'];
   assert.deepEqual(of(now, month).slice(0, 5), blocks);
   // The blocks it had while it was open, so their segments stay.
   assert.deepEqual(spans(plan(Date.UTC(2026, 11, 31, 9))).slice(-6, -2), blocks.slice(0, 4));
   assert.equal(layout(now, [{ t0: Date.UTC(2026, 1, 1), t1: Date.UTC(2026, 2, 1) }]).length, plan(now).length + 3, 'February has no fifth');
-  // A day: its week in days, the month's others whole.
-  assert.deepEqual(of(now, day), [blocks[0], ...[8, 9, 10, 11, 12, 13, 14].map((d) => span({ t0: Date.UTC(2026, 11, d), t1: Date.UTC(2026, 11, d + 1) })), ...blocks.slice(2), '2027-01-01..2027-01-03', '2027-01-03..now']);
+  // A day: its week cut down to it, the month's others whole.
+  assert.deepEqual(of(now, day), [blocks[0], ...days(8, 9, 10, 12, 15), ...blocks.slice(2), '2027-01-01..2027-01-03', '2027-01-03..now']);
+  const week = (from: number, to: number) => ({ t0: Date.UTC(2026, 11, from), t1: Date.UTC(2026, 11, to) });
+  assert.deepEqual(of(now, week(8, 15)), [blocks[0], ...days(8, 12, 15), ...blocks.slice(2), '2027-01-01..2027-01-03', '2027-01-03..now']);
+  assert.deepEqual(of(now, week(12, 15)).slice(1, 5), days(8, 12, 14, 15).concat(blocks[2]!));
+  assert.deepEqual(of(now, week(29, 32)).slice(4, 6), ['2026-12-29..2026-12-31', '2026-12-31..2027-01-01']);
+  // The open week, big from its second, fourth or fifth day on: what's closed of it stays as it is laid out,
+  // and its last days go together only once they're over.
+  const open = (big: number, to: number) => of(Date.UTC(2026, 11, to, 9), week(8, big)).slice(1, to < 15 ? -1 : 1 + 7).filter((x) => x < '2026-12-15');
+  assert.deepEqual([9, 10, 11, 12, 13, 14, 15].map((to) => open(13, to)), [days(8, 9), days(8, 10), days(8, 11), days(8, 12), days(8, 12, 13), days(8, 12, 13, 14), days(8, 12, 15)]);
+  assert.deepEqual([10, 11, 12, 13].map((to) => open(10, to)), [days(8, 9, 10), days(8, 9, 10, 11), days(8, 9, 10, 12), days(8, 9, 10, 12, 13)]);
+  assert.deepEqual([12, 13, 14, 15].map((to) => open(12, to)), [days(8, 10, 12), days(8, 10, 12, 13), days(8, 10, 12, 13, 14), days(8, 10, 12, 15)]);
   const today = { t0: Date.UTC(2027, 0, 3), t1: Date.UTC(2027, 0, 4) };
   const all = layout(now, [day, today, { t0: 0, t1: Date.UTC(2024, 0, 1) }]);
   assert.deepEqual(all, layout(now, [day]), 'today and undated text are never cut');
@@ -333,6 +345,36 @@ test('S7: a month too big keeps its week blocks, a week its days, a day and toda
   // The clock set back before a big day.
   assert.deepEqual(layout(Date.UTC(2026, 11, 7, 9), [day, today]), plan(Date.UTC(2026, 11, 7, 9)));
   assert.deepEqual(layout(now), plan(now));
+});
+
+test('S9: one Convex holds all of in smaller segments: last of all, 15 minutes after any but today was tried, newest first; with new text or a drop, as any older period is', () => {
+  const q = quiet();
+  for (const p of [NOV, OCT]) Object.assign(at(q, p), { covered: false, inParts: true });
+  assert.equal(due(q), NOV);
+  const today = at(q, TODAY);
+  Object.assign(today, { dirt: { since: NOW, at: NOW } });
+  assert.equal(due(q), TODAY);
+  Object.assign(today, { dirt: undefined, last: put(NOW) });
+  assert.equal(due(q), NOV, "today's own puts don't hold it up");
+  at(q, BLOCK).last = put(NOW);
+  assert.equal(due(q, NOW + 15 * MIN - 1), undefined);
+  assert.equal(due(q, NOW + 15 * MIN), NOV);
+  at(q, NOV).last = { at: NOW + MIN, fails: 1, dseq: 0 };
+  assert.equal(due(q, NOW + 16 * MIN - 1), undefined, 'a failed try counts');
+  at(q, NOV).last = undefined;
+  at(q, NOV).dirt = { since: NOW, at: NOW };
+  assert.equal(due(q, NOW + 15 * MIN), OCT, 'new text: when the last of it is an hour old');
+  assert.equal(due(q, NOW + HOUR), NOV);
+  Object.assign(at(q, BLOCK), { covered: false });
+  assert.equal(due(q, NOW + HOUR), BLOCK, 'what Convex lacks before either');
+  at(q, BLOCK).covered = true;
+  at(q, NOV).dirt = { since: NOW, at: NOW, drop: { since: NOW, seq: 3 } };
+  assert.equal(due(q, NOW + 2 * MIN), NOV);
+  // Said as behind only for what its segments lack.
+  at(q, NOV).dirt = undefined;
+  assert.deepEqual(progressOf(q.periods, q, NOW).behind, []);
+  at(q, NOV).dirt = { since: NOW, at: NOW };
+  assert.deepEqual(progressOf(q.periods, q, NOW).behind.map(span), [NOV]);
 });
 
 // ---- what the index stores
@@ -473,6 +515,28 @@ test("S7: covered: a period's own segment and no other; one that stops short wit
   o.index.buildDone([{ ...o.state(BLOCK), bytes: 0 }], o.index.lastTouch());
   assert.equal(covered([]), true, 'built, and it had no words');
   assert.deepEqual(o.index.lastOf(o.state(BLOCK)), { at: NOW, fails: 0, dseq: o.index.lastTouch(), needs: 0, put: NOW, early: 5 });
+});
+
+test('S9: in parts: smaller segments within the period, with no text between them, before or after; never one that runs out of it, nor a period covered', () => {
+  const o = openIndex();
+  const t = new Thread(o.threadsDir, A);
+  for (const day of [16, 18, 20]) t.add(Date.UTC(2026, 11, day), user('words'));
+  o.catchUp(A);
+  const d = (n: number) => Date.UTC(2026, 11, n);
+  const seg = (from: number, to: number | null) => ({ t0: d(from), t1: to === null ? null : d(to) });
+  const got = (...live: Period[]) => o.state(BLOCK, live).inParts;
+  assert.equal(got(seg(15, 17), seg(17, 19), seg(19, 22)), true);
+  assert.equal(got(seg(20, 21), seg(16, 17), seg(18, 19)), true, 'in any order, none where there is no text');
+  assert.equal(got(seg(16, 19), seg(18, 21)), true, 'over each other');
+  assert.equal(got(seg(16, 21), seg(18, 19)), true, 'one within another');
+  assert.equal(got(), undefined);
+  assert.equal(got(seg(18, 21)), undefined, 'text before');
+  assert.equal(got(seg(16, 17), seg(20, 21)), undefined, 'text between');
+  assert.equal(got(seg(16, 19)), undefined, 'text after');
+  assert.equal(got(seg(16, 19), seg(20, null)), undefined);
+  assert.equal(got(seg(16, 19), seg(20, 23)), undefined);
+  assert.equal(got(seg(15, 22)), undefined, 'covered');
+  assert.equal(o.state(TODAY, [seg(22, 23)]).inParts, undefined);
 });
 
 test("S7: a revision lower than the one known: taken only from Convex's marks read whole (its count gone back), as a drop; one of a thread it has no text of goes too", () => {
@@ -938,7 +1002,7 @@ test('S7: a put that takes no more room goes though today has none; one that nee
     assert.deepEqual(await c.find('daysecret'), []);
   }));
 
-test('S7: a week cut to days with room for only some of them beside it: the old segment stays till the rest have room, and nothing is unfindable', () =>
+test('S7: a week cut smaller with room for only some of its pieces beside it: the old segment stays till the rest have room, and nothing is unfindable', () =>
   using({ start: Date.UTC(2026, 11, 28, 12), maxSegment: SMALL }, async (c) => {
     fifty(c, 'x', 16);
     await c.say(A, 'today');
@@ -946,14 +1010,14 @@ test('S7: a week cut to days with room for only some of them beside it: the old 
     fifty(c, 'y', 18);
     fifty(c, 'z', 20);
     await c.uploaded(A);
-    // For one day's segment, not two.
+    // For one piece's segment, not two.
     await indexFree(c, 38_000);
     await c.pass(3 * HOUR);
-    assert.deepEqual(await c.live(), [BLOCK, '2026-12-20..2026-12-21', '2026-12-28..now']);
+    assert.deepEqual(await c.live(), [BLOCK, '2026-12-19..2026-12-22', '2026-12-28..now']);
     assert.ok((await c.find('xword0')).length);
     await indexFree(c, 200_000);
     await c.pass(65 * MIN);
-    assert.deepEqual(await c.live(), ['2026-12-16..2026-12-17', '2026-12-18..2026-12-19', '2026-12-20..2026-12-21', '2026-12-28..now']);
+    assert.deepEqual(await c.live(), ['2026-12-15..2026-12-17', '2026-12-17..2026-12-19', '2026-12-19..2026-12-22', '2026-12-28..now']);
     for (const w of ['xword0', 'yword0', 'zword0', 'today']) assert.equal((await c.find(w)).length, 1, w);
   }));
 
@@ -1057,7 +1121,7 @@ test('S7: a period too big for a segment is cut until each piece fits, all of it
       for (const k of ['x', 'y']) for (const i of [0, 99]) assert.equal((await c.find(`${k}word${i}`)).length, 1, `${k}${i}`);
     };
     await all();
-    const weeks = ['2026-12-01..2026-12-08', '2026-12-09..2026-12-10', '2026-12-11..2026-12-12'];
+    const weeks = ['2026-12-01..2026-12-08', '2026-12-08..2026-12-10', '2026-12-10..2026-12-12'];
     assert.deepEqual(await c.live(), [...weeks, '2026-12-30..now']);
     let built = c.builds();
     assert.deepEqual(await c.pass(25 * MIN), []);
@@ -1073,7 +1137,7 @@ test('S7: a period too big for a segment is cut until each piece fits, all of it
   }));
 
 for (const how of ['by itself', 'asked for'] as const)
-  test(`S7: a week already put grows too big, its last days quiet: its days go in one pass and the old segment with them, ${how}`, () =>
+  test(`S7: a week already put grows too big, its last days quiet: its pieces go in one pass and the old segment with them, ${how}`, () =>
     using({ start: Date.UTC(2026, 11, 16, 12), maxSegment: SMALL }, async (c) => {
       const week = '2026-12-08..2026-12-15';
       fifty(c, 'x', 9);
@@ -1082,15 +1146,89 @@ for (const how of ['by itself', 'asked for'] as const)
       assert.deepEqual(await c.live(), [week, '2026-12-16..now']);
       fifty(c, 'y', 11);
       await c.uploaded(A);
-      const days = ['2026-12-08..2026-12-09', '2026-12-09..2026-12-10', '2026-12-10..2026-12-11', '2026-12-11..2026-12-12'];
       if (how === 'asked for') {
         const r = await c.s.build({ upload: true });
         assert.ok('periods' in r && !r.gaveUp, JSON.stringify(r));
       } else await c.pass(70 * MIN);
-      assert.deepEqual(await c.live(), [days[1], days[3], '2026-12-16..now']);
+      assert.deepEqual(await c.live(), ['2026-12-08..2026-12-10', '2026-12-10..2026-12-12', '2026-12-16..now']);
       for (const w of ['xword0', 'xword99', 'yword0', 'yword99']) assert.equal((await c.find(w)).length, 1, w);
       assert.deepEqual(c.said, []);
     }));
+
+// Only these noted as too big, days of December.
+function noted(c: Runner, big: [number, number][]): void {
+  const db = new DatabaseSync(path.join(c.home, 'archive-search', 'index.db'));
+  db.exec('DELETE FROM seg_big');
+  for (const days of big) db.prepare('INSERT INTO seg_big(t0, t1) VALUES (?, ?)').run(...(days.map((n) => Date.UTC(2026, 11, n)) as [number, number]));
+  db.close();
+}
+
+test('S9: a build asked for, new text in four days live one by one and too big together: the two with it are joined at once, the two without left for the schedule', () =>
+  using({ start: Date.UTC(2026, 11, 22, 12), maxSegment: SMALL }, async (c) => {
+    noted(c, [[8, 10], [10, 12]]);
+    fifty(c, 'x', 8);
+    c.threads[A]!.add(Date.UTC(2026, 11, 9, 2), user('ninth'));
+    fifty(c, 'y', 10);
+    c.threads[A]!.add(Date.UTC(2026, 11, 11, 2), user('eleventh'));
+    await c.say(A, 'today');
+    await c.pass(20 * MIN);
+    assert.equal((await c.live()).length, 5);
+    noted(c, [[8, 15]]);
+    await c.say(A, 'late', Date.UTC(2026, 11, 9, 3));
+    const r = await c.s.build({ upload: true });
+    assert.ok('periods' in r && !r.gaveUp, JSON.stringify(r));
+    const at = ['2026-12-08..2026-12-10', '2026-12-10..2026-12-11', '2026-12-11..2026-12-12', TODAY];
+    assert.deepEqual(await c.live(), at);
+    assert.deepEqual(await c.find('late'), [at[0]]);
+    for (const w of ['xword0', 'ninth', 'yword0', 'eleventh', 'today']) assert.equal((await c.find(w)).length, 1, w);
+    await c.pass(20 * MIN);
+    assert.deepEqual(await c.live(), [at[0], '2026-12-10..2026-12-12', TODAY]);
+  }));
+
+test('S9: weeks live as single days, from before: joined one each 15 minutes, newest first, today going on as ever, nothing unfindable at any step; one too big together goes as two and two; then nothing more is built', () =>
+  using({ start: Date.UTC(2026, 11, 22, 12), maxSegment: SMALL }, async (c) => {
+    const d = (n: number) => Date.UTC(2026, 11, n);
+    const big = (...of: [number, number][]) => noted(c, of);
+    // Each day by itself, as every week too big was laid out before.
+    big(...[1, 3, 5, 8, 10, 12, 15, 17, 19].map((n): [number, number] => [n, n + 2]));
+    const words: string[] = [];
+    for (let n = 1; n < 22; n++) {
+      if (n === 1 || n === 3) fifty(c, n === 1 ? 'x' : 'y', n);
+      c.threads[A]!.add(d(n) + HOUR, user(`day${n}`));
+      words.push(`day${n}`);
+    }
+    await c.say(A, 'today');
+    words.push('xword0', 'yword99', 'today');
+    await c.pass(20 * MIN);
+    assert.equal((await c.live()).length, 22);
+    big([1, 8], [8, 15], [15, 22]);
+    await c.restart();
+    const from = c.puts.length;
+    const built = c.builds();
+    const todays: number[] = [];
+    for (let m = 0; m < 180; m++) {
+      if (m % 5 === 0) await c.say(A, `more${m}`);
+      const n = c.puts.length;
+      await c.pass(MIN, MIN);
+      if (m === 50) await c.restart();
+      for (const p of c.puts.slice(n)) if (p.span === TODAY) todays.push(p.at);
+      if (c.puts.length > n) for (const w of words) assert.equal((await c.find(w)).length, 1, `${w} in minute ${m}`);
+      assert.deepEqual((await status(c)).progress?.behind ?? [], [], `minute ${m}`);
+    }
+    const joins = c.puts.slice(from).filter((p) => p.span !== TODAY);
+    const want = ['2026-12-19..2026-12-22', '2026-12-15..2026-12-19', '2026-12-12..2026-12-15', '2026-12-08..2026-12-12', '2026-12-05..2026-12-08', '2026-12-03..2026-12-05', '2026-12-01..2026-12-03'];
+    assert.deepEqual(spanOf(joins), want);
+    assert.ok(minutesApart(joins).every((x) => x >= 15 && x <= 17), minutesApart(joins).join());
+    assert.ok(todays.length >= 11 && todays.slice(1).every((t, i) => t - todays[i]! <= 17 * MIN), `${todays.length} of today`);
+    assert.deepEqual(await c.live(), [...want.reverse(), TODAY]);
+    // Four days found too big together, once.
+    assert.equal(c.builds() - built, joins.length + 1 + todays.length);
+    const after = c.builds();
+    await c.pass(8 * HOUR, HOUR);
+    assert.ok(c.builds() - after <= 1);
+    assert.deepEqual(await c.live(), [...want, TODAY]);
+    assert.deepEqual(c.said, []);
+  }));
 
 test('S7: a day too big for a segment is built once, named, and left as it was put until something is taken out of it', () =>
   using({ start: Date.UTC(2026, 11, 22, 11), maxSegment: SMALL }, async (c) => {
@@ -1806,7 +1944,7 @@ test('S7: a period cut smaller does not bring back a newer one that was refused 
     const from = c.puts.length;
     const r = await c.s.build({ upload: true });
     assert.ok('periods' in r, JSON.stringify(r));
-    assert.deepEqual(spanOf(c.puts.slice(from)), ['2026-12-23..now', '2026-12-18..2026-12-19', '2026-12-16..2026-12-17']);
+    assert.deepEqual(spanOf(c.puts.slice(from)), ['2026-12-23..now', '2026-12-17..2026-12-19', '2026-12-15..2026-12-17']);
     assert.equal(r.gaveUp?.length, 2, JSON.stringify(r.gaveUp));
     // What needs today put first keeps its old segment.
     assert.equal((await c.live())[0], '2026-12-14..now');
@@ -1831,7 +1969,7 @@ test('S7: a trial build with an older period too big for a segment builds that o
     await c.say(A, 'today');
     const r = await c.s.build();
     assert.ok('periods' in r && !r.gaveUp, JSON.stringify(r));
-    assert.deepEqual(spans(r.periods), [TODAY, BLOCK, '2026-12-11..2026-12-12', '2026-12-09..2026-12-10', NOV]);
+    assert.deepEqual(spans(r.periods), [TODAY, BLOCK, '2026-12-10..2026-12-12', '2026-12-08..2026-12-10', NOV]);
   }));
 
 test('S7: 40 threads writing every 20 seconds for an hour, all listed again every ten minutes: the schedule is never held up by them, and a long thread new to the index is read beside them', async () => {

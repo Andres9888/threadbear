@@ -54,7 +54,8 @@ export function progressOf(states: readonly PeriodState[], look: { live: Live; f
   const behind: Behind[] = [];
   let next: number | undefined;
   for (const p of [...periods].reverse()) {
-    if (p.covered && !p.dirt) continue;
+    // Held in parts, it's all there: joining them is no news.
+    if ((p.covered || p.inParts) && !p.dirt) continue;
     const drop = p.dirt?.drop?.seq ?? -1;
     // What time alone won't mend (no room, too big), whatever its last try and wait.
     const stays = (order: readonly Period[]) => {

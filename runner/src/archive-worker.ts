@@ -546,12 +546,13 @@ function answer(req: ArchiveRequest): unknown {
     case 'buildPieces': {
       // A period too big for one segment, laid out smaller from now on: its
       // pieces, and which of them to build (not one Convex holds as it is,
-      // given what it holds, or with no text). None when it can't be cut.
+      // given what it holds, or with no text; nor one it holds in parts, which
+      // the schedule joins in its own time). None when it can't be cut.
       const p = { t0: req.t0, t1: req.t1 };
       if (!index.noteBig(p)) return undefined;
       const all = index.periodStates(req.live ?? []).periods.filter((q) => inPeriod(q.t0, p));
       const bare = (q: Period): Period => ({ t0: q.t0, t1: q.t1 });
-      return { all: all.map(bare), build: all.filter((q) => !q.covered || q.dirt).map(bare) } satisfies Pieces;
+      return { all: all.map(bare), build: all.filter((q) => (!q.covered && !q.inParts) || q.dirt).map(bare) } satisfies Pieces;
     }
     case 'buildStart': {
       // Step 2 for one period, as the build laid it out (buildPlan): one

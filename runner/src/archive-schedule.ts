@@ -16,7 +16,11 @@
 // - Convex has no segment that is exactly it (the first run, a midnight, a
 //   week block's or a month's end, a period cut smaller): newest first;
 // - it's an older period and has new text: an hour after the last of it,
-//   or six after the first.
+//   or six after the first;
+// - Convex has all of it, in smaller segments (a month that fits in one, a
+//   layout from before): put as one, so that a search reads fewer. Nothing
+//   is missing meanwhile, so one goes 15 minutes after any but today's was
+//   last tried, newest first, and today's text never waits for more than one.
 // One whose put got no answer goes after the others until one of them is put,
 // so a period Convex never answers for (a slow link) doesn't hold them up.
 // Left out are:
@@ -41,6 +45,7 @@ const NEW_QUIET_MS = 15 * MIN;
 const NEW_MOST_MS = 2 * HOUR;
 const GREW_QUIET_MS = HOUR;
 const GREW_MOST_MS = 6 * HOUR;
+const JOIN_MS = 15 * MIN;
 // How far back a week block of today's week can start.
 const RECENT_MS = 7 * 24 * HOUR;
 // A wait after a try, the least and the most: a period's own, and every
@@ -60,8 +65,9 @@ export type Last = { at: number; fails: number; dseq: number; needs?: number; pu
 // if anything was taken out, when that was first and its last touch's number.
 export type DirtOf = { since: number; at: number; drop?: { since: number; seq: number } };
 // `covered`: Convex holds exactly its segment, or none and there's nothing
-// to put. `held`: some live segment reaches into it, so what was dropped may still be found.
-export type PeriodState = Period & { covered: boolean; held: boolean; dirt?: DirtOf; last?: Last };
+// to put. `inParts`: it's not covered, but smaller ones within it hold all of
+// its text between them. `held`: some live segment reaches into it, so what was dropped may still be found.
+export type PeriodState = Period & { covered: boolean; inParts?: true; held: boolean; dirt?: DirtOf; last?: Last };
 
 // How long ago `t` was; a time ahead of the clock (it was set back) counts as long ago.
 const age = (t: number | undefined, now: number) => (t === undefined || t > now ? Infinity : now - t);
@@ -93,7 +99,8 @@ export const lastPut = (periods: readonly PeriodState[]): number => Math.max(0, 
 
 // How pressing it is now (0 first; undefined: not due), its place among
 // those as pressing, and whether it's a drop going before today's time is up.
-function pressing(s: PeriodState, now: number): { at: [number, number]; early?: true } | undefined {
+// `tried`: when one before today was last tried.
+function pressing(s: PeriodState, now: number, tried = 0): { at: [number, number]; early?: true } | undefined {
   const d = s.dirt;
   const l = s.last;
   // Today's time: since its last put, by its size.
@@ -104,7 +111,8 @@ function pressing(s: PeriodState, now: number): { at: [number, number]; early?: 
   }
   if (s.t1 === null && d) return soon ? undefined : { at: [1, 0] };
   const quiet = (ms: number, most: number) => !d || age(d.at, now) >= ms || age(d.since, now) >= most;
-  if (!s.covered) return quiet(NEW_QUIET_MS, NEW_MOST_MS) ? { at: [2, -s.t0] } : undefined;
+  if (s.inParts && !d) return age(tried, now) >= JOIN_MS ? { at: [4, -s.t0] } : undefined;
+  if (!s.covered && !s.inParts) return quiet(NEW_QUIET_MS, NEW_MOST_MS) ? { at: [2, -s.t0] } : undefined;
   return d && quiet(GREW_QUIET_MS, GREW_MOST_MS) ? { at: [3, -s.t0] } : undefined;
 }
 
@@ -149,9 +157,10 @@ export function blocker(order: readonly Period[], periods: readonly PeriodState[
  */
 export function nextDue(periods: readonly PeriodState[], look: Room, now: number): { period: Period; order: Period[]; early?: true } | undefined {
   const answered = lastPut(periods);
+  const tried = Math.max(0, ...periods.map((p) => (p.t1 === null ? 0 : (p.last?.at ?? 0))));
   const due = periods
     .flatMap((s) => {
-      const p = pressing(s, now);
+      const p = pressing(s, now, tried);
       return p ? [{ s, ...p, yields: Number((s.last?.lost ?? 0) > answered) }] : [];
     })
     .sort((a, b) => a.yields - b.yields || a.at[0] - b.at[0] || a.at[1] - b.at[1]);

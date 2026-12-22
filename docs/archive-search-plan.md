@@ -1298,7 +1298,8 @@ stops offering Agent Archive's thread search.
        closed month is merged into one segment only if it
        fits; otherwise its weeks stay. The cost: a heavy user's searches
        read more segments, perhaps 30 to 40 after a year rather than 16,
-       near the 30 that "What it costs" assumes.
+       near the 30 that "What it costs" assumes. (Mike's had 45 after two
+       months: S9.)
      - **What another computer can't find, and for how long.** New text:
        up to the upload's 5-minute hold, then today's next build (10 to 15
        minutes) and its put, so 5 to 20 minutes. A stretch dropped and
@@ -2304,7 +2305,7 @@ stops offering Agent Archive's thread search.
        the leftovers. Such a list is never kept for the next period: it's
        asked for again after each, until it's whole.
      - Too big: the span is noted and laid out smaller from then on, a
-       month as its week blocks, a week as its days; whatever holds a noted
+       month as its week blocks, a week as its days (since S9, runs of days); whatever holds a noted
        span is cut too, so a month isn't tried again. The pieces go in
        `putOrder`'s order against the new layout, as any periods do, so an
        empty newest piece still goes before the one that retires the old
@@ -2485,6 +2486,22 @@ stops offering Agent Archive's thread search.
        or the next. The format is the same: a reader takes the slot count
        from the header, on a stored one as well, so segments already in
        Convex stay as they are and shrink only when they're next built.
+     - A week too big for one segment is cut into its first four days and
+       its last three, no longer into days; those, if still too big, two
+       and two, or two and one, then a day each. The open week is cut at
+       the same days, and its last days go together only once all are over,
+       so nothing is sent again each midnight for being joined. Mike's
+       index had 45 live segments for under two months, as most weeks are
+       past 64 MiB: about 30 more a month, each costing every search a
+       read a word.
+     - What is live as single days is joined slowly. A period that Convex
+       holds all of in smaller segments (`inParts`) isn't missing anything,
+       so it goes last, newest first, one 15 minutes after any but today's
+       was last tried, and today's text never waits for more than one of
+       them. The days go in the same step that brings their join in. Four
+       days found too big together are noted, once, and go as two and two.
+       With new text or a drop it's as urgent as a covered one. `tb status`
+       doesn't name one as behind, as all of its text can be found.
    - Open for piece B (from A5): ~~each thread left out costs a full
      rebuild of its period, to settle before builds are scheduled (A6
      moves the file check to the snapshot; a thread written during the

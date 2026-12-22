@@ -2254,6 +2254,17 @@ export class ArchiveIndex {
     return s.t1 === p.t1 || (s.t1 !== null && p.t1 !== null && s.t1 < p.t1 && !this.anyRow(s.t1, p.t1));
   }
 
+  // Whether these live segments, starting in `p`, end in it too and hold all of its text between them.
+  private inParts(starts: readonly Period[], p: Period): boolean {
+    if (!starts.length || p.t1 === null) return false;
+    let at = rowsFrom(p);
+    for (const s of [...starts].sort((a, b) => a.t0 - b.t0)) {
+      if (s.t1 === null || s.t1 > p.t1 || (s.t0 > at && this.anyRow(at, s.t0))) return false;
+      at = Math.max(at, s.t1);
+    }
+    return at >= p.t1 || !this.anyRow(at, p.t1);
+  }
+
   // The days of what this runner holds in Convex of a thread (as clearRedo
   // has it: from its own first seq to Convex's mark or what it sent), but
   // those in `skip`.
@@ -2412,11 +2423,13 @@ export class ArchiveIndex {
       const dirt: DirtOf | undefined = d.dseq === null ? undefined : { since: since(d.since), at: d.at, ...(d.dropped !== null ? { drop: { since: since(d.dropAt ?? 0), seq: d.dropped } } : {}) };
       const starts = live.filter((s) => s.t0 >= p.t0 && s.t0 < rowsTo(p));
       const matched = starts.length === 1 && this.holdsAll(starts[0]!, p);
+      // Covered: its own segment and no other, or none and nothing to put.
+      const covered = matched || (!starts.length && (last?.needs === 0 || !this.anyRow(rowsFrom(p), rowsTo(p))));
       return {
         t0: p.t0,
         t1: p.t1,
-        // Covered: its own segment and no other, or none and nothing to put.
-        covered: matched || (!starts.length && (last?.needs === 0 || !this.anyRow(rowsFrom(p), rowsTo(p)))),
+        covered,
+        ...(!covered && this.inParts(starts, p) ? { inParts: true as const } : {}),
         held: live.some((s) => s.t0 < rowsTo(p) && (s.t1 === null || s.t1 > p.t0)),
         ...(dirt ? { dirt } : {}),
         ...(last ? { last } : {}),

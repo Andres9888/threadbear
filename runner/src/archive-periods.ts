@@ -58,8 +58,12 @@ export function endOf(p: Period): number {
 /**
  * What a period too big for one segment is laid out as instead: a month
  * its week blocks (the ones it had while it was open, so their segments
- * stay), a few days a day each. Empty: a day, or the undated text, which
- * stay whole, whatever their size (days are what changes are kept by).
+ * stay), a week its first four days and its last three, four days two and
+ * two, three two and one, two a day each. The open week block is cut at the
+ * same days, so what it had stays as it closes; of its last three days, none
+ * go together until all are over, or they'd be sent again each midnight.
+ * Empty: a day, or the undated text, which stay whole, whatever their size
+ * (days are what changes are kept by).
  */
 function cut(p: Period): Period[] {
   const end = endOf(p);
@@ -68,7 +72,10 @@ function cut(p: Period): Period[] {
   const y = d.getUTCFullYear();
   const m = d.getUTCMonth();
   const month = d.getUTCDate() === 1 && end === Date.UTC(y, m + 1, 1);
-  const starts = month ? BLOCK_DAYS.map((day) => Date.UTC(y, m, day)).filter((t) => t < end) : Array.from({ length: (end - p.t0) / DAY_MS }, (_, i) => p.t0 + i * DAY_MS);
+  const days = (end - p.t0) / DAY_MS;
+  // Where the pieces start, in days from the period's start.
+  const at = days === 6 ? [0, 4, 5] : [0, days > 4 ? 4 : days > 2 ? 2 : 1];
+  const starts = month ? BLOCK_DAYS.map((day) => Date.UTC(y, m, day)).filter((t) => t < end) : at.map((i) => p.t0 + i * DAY_MS);
   return starts.map((t0, i) => ({ t0, t1: starts[i + 1] ?? end }));
 }
 
@@ -76,7 +83,7 @@ function cut(p: Period): Period[] {
  * plan(now) with every period that can't be one segment cut smaller: one
  * holding a span known to be `big` (built once, too big for one put). A
  * span once too big stays so for whatever holds it, so a month with a big
- * day keeps its weeks, and that day's week its days.
+ * day keeps its weeks, and that day's week is cut down to it.
  */
 export function layout(now: number, big: readonly { t0: number; t1: number }[] = []): Period[] {
   const split = (p: Period): Period[] => {
