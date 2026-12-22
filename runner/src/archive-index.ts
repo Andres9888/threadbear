@@ -2239,9 +2239,10 @@ export class ArchiveIndex {
   }
 
   /**
-   * The periods of plan(now) with a dirty day. (Piece B adds those with no
+   * The periods of plan(now) with a dirty day. (S7 adds those with no
    * live segment that matches them: a layout that changed at a midnight or
-   * a month end, with nothing touched since.)
+   * a month end, with nothing touched since. Until then old-layout
+   * segments pile up towards MAX_LIVE; docs/archive-search-plan.md, S6b.)
    */
   dirtyPeriods(now = this.clock()): Period[] {
     return plan(now).filter((p) => this.isDirty(p));

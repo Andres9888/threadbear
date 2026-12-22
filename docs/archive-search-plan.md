@@ -2148,10 +2148,53 @@ stops offering Agent Archive's thread search.
        is logged and the run goes on, the period staying dirty. A crash
        between the put and `buildDone` leaves the period dirty, and the
        next run puts it again, replacing the segment the crash left.
-     - Handover guard: `--upload` is refused (and a run stops before its
-       next put) while this runner isn't writing the index, is draining
-       to a newer runner, or still has another runner's threads being
-       handed over (`kept`).
+     - Handover guard: `--upload` is refused, and a run stops, while this
+       runner isn't writing the index, is draining to a newer runner, or
+       still has another runner's threads being handed over (`kept`). It is
+       asked before every ticket, every part's upload and every
+       `putSegment` (review round 1: once a try let up to 8 parts and the
+       put go after a handover began); a put whose answer is pending as
+       the handover starts goes on. For S7: a take-over that fails leaves
+       its thread in `arriving`, so `kept()` stays above 0 and `--upload`
+       is refused until the runner restarts.
+     - The gap rule (review round 1): only live segments starting at or
+       after a period's end, and periods done this run, count as covering
+       what a segment it retires holds past that end. A live segment
+       starting before the period (an old today whose period's put failed)
+       was put before the one retired, so it doesn't hold that one's later
+       rows; one starting at or after the end was put after it (that put
+       would have replaced it otherwise). `putOrder` needs no such rule: it
+       adds every later period of the layout the retired segment reaches
+       into, whatever is live. Newest first can't deadlock: today never
+       leaves a gap, and each older period waits only on newer ones.
+     - Answers past the first round: a listing failing after `stale` or
+       `gone` is a try (`forbidden` there ends the run); the last try
+       waits for nothing and lists nothing; a ticket refused as `badArgs`
+       is a replan when listing again shows what it replaces changed (a
+       segment retired since), and given up otherwise; an upload refused
+       (403: a lapsed claim, a segment it replaces retired) is a fresh put.
+       A retire-only put whose answer was lost, found to have gone in, is
+       reported as retiring what it named.
+     - An index part's upload has the time its size takes at 1 Mbit/s
+       (`indexPartTimeoutMs`, 67 s for 8 MiB), never less than the 15 s of
+       any POST: at 15 s a part needed 4.5 Mbit/s.
+     - A runner key at API 169 is told only the main Mac's runner puts
+       segments yet (`segmentsOwnerOnly`), not that the backend is old.
+     - What a put does to a thread left out of its build (held, part read,
+       `again`): it is in no live segment of that period once the period is
+       put, until the reason ends (then its days are touched and the next
+       build has it). So its text is in Convex but not findable from other
+       runners meanwhile. S8's status must name those threads. Held, in
+       practice, is a thread whose folder's look hasn't answered
+       (`KnownValues.folderRead`: never looked at yet, or the look timed out
+       on a stuck disk or network mount); a folder that no longer exists
+       reads at once with no values, so its threads are built (tested), and
+       one under /Volumes/ is never looked at, so never held.
+     - Old-layout segments pile up until S7: a closed block or month
+       nothing touches keeps its old todays live (one a day it was put), up
+       to `MAX_LIVE` (512), when `liveSegments` says `more` and nothing is
+       put. S7's planned-period check (a period of plan(now) with no live
+       segment matching it) replaces them.
      - Fold-ins from S6a's reviews: the worker runs `unheld` after an
        `update`'s or `threads` list's own work, and a failure of it is
        logged (tried again when the thread is next sent); `left_out`
@@ -2190,8 +2233,12 @@ stops offering Agent Archive's thread search.
      index reads it, `catchUp`).
    - Open for piece B (from A3's review): a build "ends" as the main
      thread's last look at the values and private threads starts, so
-     piece B checks the worker's mark (`buildMark`) once more just before
-     it uploads a segment, and throws it away if it changed; a build of a month as big as the real November peaks at about
+     ~~piece B checks the worker's mark (`buildMark`) once more just before
+     it uploads a segment, and throws it away if it changed~~ (dropped in
+     S6b: a removal or a value found between a build's end and its put
+     touches the period above its snapshot, so the period stays dirty and
+     the next build replaces the segment, and the show step (guard 8)
+     decides what a hit in it shows meanwhile); a build of a month as big as the real November peaks at about
      385 MiB (A4, from 518), so plan for 450 MB; `sendValues` may start a look at the folders it
      doesn't wait for, when the sweep crosses the refresh time (as the
      uploader does); a planned period with no live segment that matches it (a layout

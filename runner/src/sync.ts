@@ -251,6 +251,14 @@ const SPEND_LIMIT_API_VERSION = 139;
 // archive:indexUploadUrl and the archive:putSegment action
 // (ARCHIVE_SEGMENTS_API_VERSION).
 export const BACKEND_API_VERSION = 169;
+// An index segment's part (up to 8 MiB) is given the time it takes at a
+// slow uplink (1 Mbit/s: a phone hotspot, hotel wifi), never less than any
+// other POST: at 15 s a part needs 4.5 Mbit/s, so a slower link could never
+// put a period of more than a small part.
+const INDEX_PART_BITS_A_SECOND = 1_000_000;
+export function indexPartTimeoutMs(bytes: number): number {
+  return Math.max(POST_TIMEOUT_MS, Math.ceil((bytes * 8 * 1000) / INDEX_PART_BITS_A_SECOND));
+}
 // From this one the backend takes the archive's text files (archive:textUploadUrl,
 // the /archive/upload route, archive:addText; archive-upload.ts). Older, nothing uploads.
 const ARCHIVE_TEXT_API_VERSION = 151;
@@ -971,7 +979,8 @@ export type Subscribe = (fn: string, args: Record<string, unknown>, onUpdate: (v
 export type Subscriber = { subscribe: Subscribe; close(): Promise<void> | void; reconnect?(): void };
 // Puts a picture's bytes at the upload URL the backend gave (file storage)
 // and returns its storage id. Tests pass a fake.
-export type Upload = (url: string, bytes: Uint8Array, mediaType: string) => Promise<string>;
+// `timeoutMs`: the whole POST's limit (POST_TIMEOUT_MS when none).
+export type Upload = (url: string, bytes: Uint8Array, mediaType: string, timeoutMs?: number) => Promise<string>;
 export type Download = (url: string) => Promise<Uint8Array>;
 const MAX_PHONE_IMAGE_BYTES = 25 * 1024 * 1024;
 
@@ -1280,10 +1289,10 @@ export function retryLater(e: unknown): boolean {
 // in it, but the bytes are a thread's pictures: the same rule as the
 // poster's, https or this Mac, and no redirects.
 export function convexUploader(fetchFn: typeof fetch = fetch): Upload {
-  return async (url, bytes, mediaType) => {
+  return async (url, bytes, mediaType, timeoutMs = POST_TIMEOUT_MS) => {
     const problem = credentialUrlProblem(url);
     if (problem) throw new Error(`The upload URL ${problem}.`);
-    const res = await fetchFn(url, { method: 'POST', headers: { 'Content-Type': mediaType }, body: bytes, redirect: 'error', signal: AbortSignal.timeout(POST_TIMEOUT_MS) });
+    const res = await fetchFn(url, { method: 'POST', headers: { 'Content-Type': mediaType }, body: bytes, redirect: 'error', signal: AbortSignal.timeout(timeoutMs) });
     const body = (await res.json().catch(() => undefined)) as { storageId?: unknown } | undefined;
     // The upload route refusing (403: a used or dead ticket, or over the
     // allowance; 413: too big) won't change on a retry: said as a refusal
@@ -3575,12 +3584,13 @@ export class ConvexSync {
       runnerId,
       ...(this.backendApiVersion >= ARCHIVE_NUMS_API_VERSION ? { nums: async (threadIds: string[]) => (await post('mutation', 'archive:nums', { threadIds })) as { threadId: string; num: number }[] } : {}),
       // Only the owner key's: Convex takes index segments from no other yet (stage 4).
+      ...(this.backendApiVersion >= ARCHIVE_SEGMENTS_API_VERSION && !this.ownerKey() ? { segmentsOwnerOnly: true as const } : {}),
       ...(this.backendApiVersion >= ARCHIVE_SEGMENTS_API_VERSION && this.ownerKey()
         ? {
             segments: {
               liveSegments: async () => (await post('query', 'archive:liveSegments', {})) as Live,
               indexUploadUrl: async (a) => (await post('mutation', 'archive:indexUploadUrl', a)) as string,
-              upload: (url, bytes) => this.upload(url, bytes, 'application/octet-stream'),
+              upload: (url, bytes) => this.upload(url, bytes, 'application/octet-stream', indexPartTimeoutMs(bytes.length)),
               // An action: as a query goes, never scrubbed (it holds no text).
               putSegment: async (a) => (await (this.post as (k: string, f: string, x: Record<string, unknown>) => Promise<unknown>)('action', 'archive:putSegment', { key, runnerId, ...a })) as PutAnswer,
             } satisfies SegmentBackend,

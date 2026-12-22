@@ -3,7 +3,7 @@
 // a midnight or a month end leaves time no live segment covers.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { leavesGap, putId, putOrder, putPeriod, replacesFor, type Live, type LiveSegment, type PutAnswer, type SegmentBackend } from '../../src/archive-put.ts';
+import { leavesGap, putId, putOrder, putPeriod, PutForbidden, replacesFor, type Live, type LiveSegment, type PutAnswer, type SegmentBackend } from '../../src/archive-put.ts';
 import { plan, type Period } from '../../src/archive-periods.ts';
 
 const H = 3_600_000;
@@ -101,17 +101,39 @@ test('S6b: a put that would retire a segment reaching past it is refused until s
   assert.equal(leavesGap(live, { t0: 0, t1: null }, []), false);
 });
 
-// A backend that answers putSegment from `answers` in turn and lists `lists` in turn, logging each call.
-function fakeBackend(answers: PutAnswer[], lists: Live[] = []) {
+// A backend that answers putSegment from `answers` in turn and lists `lists`
+// in turn, logging each call; `fail` throws for the call it names, once each.
+function fakeBackend(answers: (PutAnswer | Error)[], lists: (Live | Error)[] = [], fail: { ticket?: Error[]; upload?: Error[] } = {}) {
   const calls: string[] = [];
   const be: SegmentBackend = {
-    liveSegments: async () => (calls.push('live'), lists.shift() ?? { segments: [], more: false }),
-    indexUploadUrl: async (a) => (calls.push(`ticket ${a.put}`), `url-${a.put}`),
-    upload: async (url) => (calls.push(`upload ${url}`), `stored-${url}`),
-    putSegment: async (a) => (calls.push(`put ${a.put}`), answers.shift() ?? { ok: true, id: 'new' }),
+    liveSegments: async () => {
+      calls.push('live');
+      const l = lists.shift() ?? { segments: [], more: false };
+      if (l instanceof Error) throw l;
+      return l;
+    },
+    indexUploadUrl: async (a) => {
+      calls.push(`ticket ${a.put}`);
+      const e = fail.ticket?.shift();
+      if (e) throw e;
+      return `url-${a.put}`;
+    },
+    upload: async (url) => {
+      calls.push(`upload ${url}`);
+      const e = fail.upload?.shift();
+      if (e) throw e;
+      return `stored-${url}`;
+    },
+    putSegment: async (a) => {
+      calls.push(`put ${a.put}`);
+      const x = answers.shift() ?? { ok: true, id: 'new' };
+      if (x instanceof Error) throw x;
+      return x;
+    },
   };
   return { be, calls };
 }
+const kind = (k: string) => Object.assign(new Error(`refused: ${k}`), { data: { kind: k } });
 const go = { mayPut: () => undefined, wait: async () => undefined };
 const built = { builtRev: 1, buildSeq: 1, parts: [new Uint8Array(8)] };
 
@@ -141,4 +163,108 @@ test('S6b: putPeriod after `stale`, Convex listing more live segments than it re
   assert.ok(!out.done && /more live segments/.test(out.why), JSON.stringify(out));
   assert.equal(calls.filter((c) => c.startsWith('put ')).length, 1);
   assert.equal(calls.at(-1), 'live');
+});
+
+test("S6b (B2): an older live today doesn't count as covering what a newer one retired holds past the period: Neon's case is refused", () => {
+  const D = (d: number) => Date.UTC(2026, 11, d);
+  // Nov 30's today still live (November's put failed), Dec 1's today with
+  // future-stamped rows, Dec 2 not put: [Dec 1, Dec 2) would retire Dec 1's today.
+  const live: LiveSegment[] = [
+    { id: 'nov30', t0: Date.UTC(2026, 10, 30), t1: null },
+    { id: 'dec1', t0: D(1), t1: null },
+  ];
+  assert.equal(leavesGap(live, { t0: D(1), t1: D(2) }, []), true);
+  // Once Dec 2 is put (or found empty this run), it goes.
+  assert.equal(leavesGap([...live, { id: 'dec2', t0: D(2), t1: null }], { t0: D(1), t1: D(2) }, []), false);
+  assert.equal(leavesGap(live, { t0: D(1), t1: D(2) }, [{ t0: D(2), t1: null }]), false);
+});
+
+test('S6b (B2): catching up after days of only today being put (several old layouts live), and the first run: newest first never needs a refusal and covers all time at every step', () => {
+  // Days of only today put, from Nov 24: an old today a day, all live.
+  let live: LiveSegment[] = [];
+  let n = 0;
+  for (let d = 24; d <= 37; d++) {
+    const now = Date.UTC(2026, 10, d, 12);
+    const today = plan(now).find((p) => p.t1 === null)!;
+    const gone = new Set(replacesFor(live, today));
+    live = [...live.filter((s) => !gone.has(s.id)), seg(today, n++)];
+  }
+  assert.ok(live.length > 5);
+  // Then everything as laid out a week on (a month end and two midnights past).
+  const layout = plan(Date.UTC(2026, 11, 14, 1));
+  const order = putOrder(layout, live, layout);
+  const done: Period[] = [];
+  for (const p of order) {
+    assert.equal(leavesGap(live, p, done), false, new Date(p.t0).toISOString());
+    const gone = new Set(replacesFor(live, p));
+    live = [...live.filter((s) => !gone.has(s.id)), seg(p, n++)];
+    done.push(p);
+  }
+  // The first run (nothing live): no refusal either.
+  const first: Period[] = [];
+  for (const p of putOrder(layout, [], layout)) {
+    assert.equal(leavesGap([], p, first), false);
+    first.push(p);
+  }
+});
+
+test('S6b (F2, F3): a listing failing after `stale` is a try, not the end of the run; forbidden there stops it; the last try waits for nothing and lists nothing', async () => {
+  const P = { t0: 0, t1: 10 * H };
+  const state = () => ({ live: { segments: [], more: false } as Live, done: [] as Period[] });
+  const stale: PutAnswer = { refused: 'stale', message: 'moved' };
+  {
+    const { be, calls } = fakeBackend([stale], [new Error('fetch failed')]);
+    const out = await putPeriod(be, P, built, state(), go);
+    assert.ok(out.done && out.id === 'new', JSON.stringify(out));
+    assert.ok(calls.filter((c) => c === 'live').length >= 2);
+  }
+  {
+    // The listing failing again as it's tried at once: still a try, never the end of the run.
+    const { be } = fakeBackend([stale], [new Error('fetch failed'), new Error('fetch failed')]);
+    const out = await putPeriod(be, P, built, state(), go);
+    assert.ok(out.done && out.id === 'new', JSON.stringify(out));
+  }
+  {
+    const { be } = fakeBackend([stale], [kind('forbidden')]);
+    await assert.rejects(putPeriod(be, P, built, state(), go), PutForbidden);
+  }
+  {
+    const waits: number[] = [];
+    const { be, calls } = fakeBackend(Array.from({ length: 3 }, () => kind('retryLater')));
+    const out = await putPeriod(be, P, built, state(), { ...go, tries: 3, retryMs: 1, wait: async (ms) => void waits.push(ms) });
+    assert.ok(!out.done && /tried 3 times/.test(out.why));
+    assert.deepEqual(waits, [1, 2], 'none after the last');
+    assert.equal(calls.filter((c) => c.startsWith('put ')).length, 3);
+  }
+  {
+    const { be, calls } = fakeBackend([stale, stale]);
+    const out = await putPeriod(be, P, built, state(), { ...go, tries: 2 });
+    assert.ok(!out.done && /tried 2 times \(Convex said stale/.test(out.why), JSON.stringify(out));
+    assert.deepEqual(calls.filter((c) => c === 'live'), ['live'], 'listed after the first, not the last');
+  }
+});
+
+test('S6b (F4): a ticket refused as badArgs because a segment it replaces went since the listing is a replan; one whose replaces still stand is given up; a refused upload (403) is a fresh put', async () => {
+  const P = { t0: 0, t1: 10 * H };
+  const old: LiveSegment = { id: 'old', t0: H, t1: 2 * H };
+  {
+    const state = { live: { segments: [old], more: false } as Live, done: [] as Period[] };
+    const { be, calls } = fakeBackend([], [{ segments: [], more: false }], { ticket: [kind('badArgs')] });
+    const out = await putPeriod(be, P, built, state, go);
+    assert.ok(out.done && out.replaced.length === 0 && out.tries === 2, JSON.stringify(out));
+    assert.equal(new Set(calls.filter((c) => c.startsWith('ticket ')).map((c) => c.slice(7))).size, 2, 'a fresh name');
+  }
+  {
+    const state = { live: { segments: [old], more: false } as Live, done: [] as Period[] };
+    const { be } = fakeBackend([], [{ segments: [old], more: false }], { ticket: [kind('badArgs')] });
+    const out = await putPeriod(be, P, built, state, go);
+    assert.ok(!out.done && out.refused === 'badArgs' && /refused a ticket/.test(out.why), JSON.stringify(out));
+  }
+  {
+    const state = { live: { segments: [], more: false } as Live, done: [] as Period[] };
+    const { be, calls } = fakeBackend([], [], { upload: [kind('tooMany')] });
+    const out = await putPeriod(be, P, built, state, go);
+    assert.ok(out.done && out.tries === 2, JSON.stringify(out));
+    assert.equal(new Set(calls.filter((c) => c.startsWith('ticket ')).map((c) => c.slice(7))).size, 2);
+  }
 });

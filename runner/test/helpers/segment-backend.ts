@@ -5,6 +5,7 @@
 // with hooks to lose answers, refuse or throw at each call.
 import { call, load, memoryBackend } from './convex-memory.ts';
 import type { Live, PutAnswer, SegmentBackend } from '../../src/archive-put.ts';
+import { convexUploader } from '../../src/sync.ts';
 
 const OWNER = 'owner-key';
 const archive = load('archive');
@@ -104,11 +105,13 @@ export async function convexSegments(runnerId = 'laptop000001') {
     },
     upload: async (url, bytes) => {
       calls.push('upload');
-      return hooked(await hooks.upload?.(), async () => {
-        const r = await viaRoute(url, bytes);
-        if (r.status !== 200) throw Object.assign(new Error(`upload refused: HTTP ${r.status}`), { data: { kind: r.status === 429 ? 'retryLater' : 'tooMany' } });
-        return r.id!;
-      });
+      // The runner's own uploader (sync.ts), its statuses mapped as in production, over the route.
+      return hooked(await hooks.upload?.(), () =>
+        convexUploader((async (u: string | URL, init?: RequestInit) => {
+          const r = await viaRoute(String(u), init!.body as Uint8Array);
+          return new Response(JSON.stringify(r.id ? { storageId: r.id } : {}), { status: r.status });
+        }) as typeof fetch)(url, bytes, 'application/octet-stream'),
+      );
     },
     putSegment: async (a) => {
       calls.push(`putSegment ${a.put}`);

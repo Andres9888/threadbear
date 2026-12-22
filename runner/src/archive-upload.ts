@@ -149,6 +149,8 @@ export type ArchiveTextBackend = {
   // The index segments' put (169; archive-put.ts): undefined before, so
   // nothing is put and `tb archive build --upload` says why.
   segments?: SegmentBackend;
+  // At 169 on a runner key of its own: none, as Convex takes them only from the owner key yet.
+  segmentsOwnerOnly?: true;
 };
 export type BuiltChunk = { fromSeq: number; toSeq: number; files: Uint8Array[]; events: number; chars: number; full: boolean; rules: number };
 /** The thread index's writer (archive-worker.ts), as archive-search.ts asks it. */

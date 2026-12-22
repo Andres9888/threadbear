@@ -116,6 +116,7 @@ const NUMS_A_CALL = 200;
 // its values, private set, or something taken away).
 const BUILD_TRIES = 3;
 const SEGMENTS_TOO_OLD = 'the Convex backend is older than API 154 (it deploys with the next update)';
+const PUT_NOT_OWNER = "only the main Mac's runner (on the owner key) puts index segments into Convex yet; nothing was built or put";
 const PUT_TOO_OLD = "the Convex backend is older than API 169, so it can't take index segments yet (it deploys with the next update); nothing was built or put";
 // How long read_thread waits for its thread to be caught up.
 const RANGE_CATCH_UP_MS = 5000;
@@ -517,7 +518,7 @@ export class ArchiveSearch implements ArchiveToolControl {
     const seg = o.upload ? backend.segments : undefined;
     if (o.upload) {
       if (o.keep) throw new Error('a build that uploads keeps no files: --keep is for a trial build');
-      if (!seg) throw new Error(PUT_TOO_OLD);
+      if (!seg) throw new Error(backend.segmentsOwnerOnly ? PUT_NOT_OWNER : PUT_TOO_OLD);
       const busy = this.mayPut();
       if (busy) throw new Error(`nothing is put: ${busy}`);
     }
@@ -681,9 +682,11 @@ export class ArchiveSearch implements ArchiveToolControl {
           if (!('wait' in start)) break;
           const wait = start.wait;
           await new Promise((r) => setTimeout(r, Math.min(wait + 100, 5_000)));
-          // Taken again after the wait: one unheld meanwhile (its `unheld`
-          // already run) is built, never noted held after it.
-          held = this.heldNow();
+          // All of it again after the wait, not only the held set: a folder
+          // read meanwhile is unheld only once its values are in the worker
+          // (sendValuesNow) and what was heard is flushed, as before the
+          // first start.
+          held = await this.freshForBuild();
         }
         started = true;
         // Step 4: a number for every thread to build that has none (archive:nums answers only those with a mark of this runner's).

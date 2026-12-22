@@ -1214,10 +1214,10 @@ function patchedWorker(patch: string): URL {
 // `stale`: the runner's record of a thread made private is still returned
 // for a while (main.ts's lists catch up after the folder's look), so only
 // isPrivate says it's private: the fallbacks that check it are what's tested.
-type SideExtra = Partial<ConstructorParameters<typeof ArchiveSearch>[0]> & { stale?: boolean; segments?: SegmentBackend };
+type SideExtra = Partial<ConstructorParameters<typeof ArchiveSearch>[0]> & { stale?: boolean; segments?: SegmentBackend; segmentsOwnerOnly?: true };
 function sideWith(home: string, recs: Map<string, IndexedThread>, be: FakeBackend, privateNow: Set<string>, extra: SideExtra = {}) {
   const known = extra.known ?? new KnownValues({ env: {}, folders: false });
-  const api: ArchiveTextBackend = { ...be.api, runnerId: 'laptop000001', nums: async (ids) => ids.map((threadId) => ({ threadId, num: threadId === A ? 1 : 2 })), ...(extra.segments ? { segments: extra.segments } : {}) };
+  const api: ArchiveTextBackend = { ...be.api, runnerId: 'laptop000001', nums: async (ids) => ids.map((threadId) => ({ threadId, num: threadId === A ? 1 : 2 })), ...(extra.segments ? { segments: extra.segments } : {}), ...(extra.segmentsOwnerOnly ? { segmentsOwnerOnly: true as const } : {}) };
   const s = new ArchiveSearch({
     home,
     log: extra.log ?? nullLogger,
@@ -2204,7 +2204,8 @@ for (const how of ['this runner handing over', "another runner's threads still b
       if (how === 'this runner handing over') handing = 'this runner is handing over to a newer one';
       if (how === "another runner's threads still being handed over") kept = ['33333333-cccc-4000-8000-000000000003'];
       if (how === 'a handover starting mid-sequence') {
-        c.cs.hooks.ticket = () => ((handing = 'this runner is handing over to a newer one'), { throw: new Error('fetch failed') });
+        // During the part's upload, with no error: nothing after it goes, putSegment least of all.
+        c.cs.hooks.upload = () => ((handing = 'this runner is handing over to a newer one'), undefined);
         const r = await c.s.build({ upload: true });
         assert.match(decGave(r)?.why ?? '', /built, not put: this runner is handing over/, JSON.stringify(r));
         assert.deepEqual(putNames(c.cs), []);
@@ -2218,6 +2219,69 @@ for (const how of ['this runner handing over', "another runner's threads still b
     }
   });
 }
+
+// A's thread given `n` words no other has, uploaded: a segment
+// of December's period then too big for one part.
+async function manyWords(c: Awaited<ReturnType<typeof withConvex>>, n: number): Promise<string[]> {
+  // Long ones (the dictionary holds each whole), so fewer make a big segment.
+  const words = Array.from({ length: n }, (_, i) => `zq${i.toString(36)}x${crypto.createHash('sha256').update(String(i)).digest('hex').slice(0, 36)}`);
+  // A few thousand to an event, each well under a piece's limit.
+  const seq = c.a.add(...Array.from({ length: Math.ceil(n / 4000) }, (_, i) => agent(words.slice(i * 4000, (i + 1) * 4000).join(' '))), turnEnd);
+  await c.s.range(A, { fromSeq: seq - 1 });
+  await until(async () => {
+    await c.s.uploadNow();
+    return (c.be.stored.get(A)?.throughSeq ?? -1) >= seq;
+  }, 'uploaded');
+  await idle(c);
+  return words;
+}
+
+test('S6b: a segment of several parts goes up end to end: a ticket and an upload each, one put naming them in order, its words found', async () => {
+  const c = await withConvex();
+  try {
+    const words = await manyWords(c, 180_000);
+    const r = await c.s.build({ upload: true });
+    const dec = 'periods' in r ? r.periods.find(DEC) : undefined;
+    assert.ok(dec?.put?.id && dec.parts >= 2, JSON.stringify(r).slice(0, 2000));
+    assert.equal(c.cs.calls.filter((x) => x === 'upload').length, dec.parts);
+    const files = c.cs.b.rows('archiveSegmentFiles').filter((f) => f.segmentId === dec.put!.id);
+    assert.equal(files.length, dec.parts);
+    assert.deepEqual(await liveWords(c.cs, [words[0]!, words.at(-1)!, 'alpha']), [words[0]!, words.at(-1)!, 'alpha']);
+    assert.equal(await decDirty(c), false);
+  } finally {
+    await c.s.close();
+  }
+});
+
+test('S6b: the handover guard between the parts of a put: a handover during part 0\'s upload sends no other part and no putSegment', async () => {
+  let handing: string | undefined;
+  const c = await withConvex({ handingOver: () => handing });
+  try {
+    await manyWords(c, 180_000);
+    c.cs.hooks.upload = () => ((handing = 'this runner is handing over to a newer one'), undefined);
+    const r = await c.s.build({ upload: true });
+    assert.match(decGave(r)?.why ?? '', /built, not put: this runner is handing over/, JSON.stringify(r).slice(0, 2000));
+    assert.deepEqual(c.cs.calls.filter((x) => x === 'upload' || x === 'indexUploadUrl'), ['indexUploadUrl', 'upload']);
+    assert.deepEqual(putNames(c.cs), []);
+    assert.ok(await decDirty(c));
+  } finally {
+    await c.s.close();
+  }
+});
+
+test('S6b: the handover guard between a ticket and its upload: a handover during the ticket sends no part and no putSegment', async () => {
+  let handing: string | undefined;
+  const c = await withConvex({ handingOver: () => handing });
+  try {
+    c.cs.hooks.ticket = () => ((handing = 'this runner is handing over to a newer one'), undefined);
+    const r = await c.s.build({ upload: true });
+    assert.match(decGave(r)?.why ?? '', /built, not put: this runner is handing over/, JSON.stringify(r));
+    assert.ok(!c.cs.calls.includes('upload'));
+    assert.deepEqual(putNames(c.cs), []);
+  } finally {
+    await c.s.close();
+  }
+});
 
 test('S6b: `forbidden` stops the whole sequence; `front`, `badArgs` and `tooMany` give the period up (said, dirt kept) and the next goes on', async () => {
   for (const kind of ['forbidden', 'front', 'badArgs', 'tooMany'] as const) {
@@ -2256,9 +2320,12 @@ test('S6b: `forbidden` stops the whole sequence; `front`, `badArgs` and `tooMany
   }
 });
 
-test('S6b: a period with no words now retires what Convex has for it (a put with no segment), and one with nothing to replace puts nothing; both go clean', async () => {
+for (const lost of [false, true]) {
+test(`S6b: a period with no words now retires what Convex has for it (a put with no segment${lost ? ', its answer lost' : ''}), and one with nothing to replace puts nothing; both go clean`, async () => {
   const c = await withConvex();
   try {
+    // The retire-only put's answer lost (it went in): told so, never "nothing to put".
+    if (lost) c.cs.hooks.put = (_a, n) => (n === 2 ? { lose: true } : undefined);
     const one = await c.s.build({ upload: true });
     const first = 'periods' in one ? one.periods.find(DEC)?.put?.id : undefined;
     assert.ok(first);
@@ -2277,6 +2344,7 @@ test('S6b: a period with no words now retires what Convex has for it (a put with
     await c.s.close();
   }
 });
+}
 
 test('S6b: Convex listing more live segments than it returns: nothing is built or put, and it says so', async () => {
   const c = await withConvex();
@@ -2320,6 +2388,76 @@ test("S6b: a midnight passed since a segment was put as today's: the newer perio
     const after = r.periods.filter((p) => p.t0 > dec.t0);
     assert.ok(after.length && after.every((p) => p.put?.none), JSON.stringify(after));
     assert.deepEqual(r.periods.map((p) => p.t0), [...r.periods.map((p) => p.t0)].sort((x, y) => y - x));
+  } finally {
+    await c.s.close();
+  }
+});
+
+test('S6b: --upload with a period (`at`) puts that period alone, and it goes clean', async () => {
+  const c = await withConvex();
+  try {
+    const r = await c.s.build({ at: T0 + 60_000, upload: true });
+    assert.ok('periods' in r && r.periods.length === 1 && r.periods[0]!.put?.id && !r.gaveUp, JSON.stringify(r));
+    assert.ok(DEC(r.periods[0]!));
+    assert.equal(await decDirty(c), false);
+  } finally {
+    await c.s.close();
+  }
+});
+
+test("S6b: a runner on a key of its own (Convex at 169) is told only the main Mac's runner puts segments yet, not that the backend is old", async () => {
+  const c = await twoUploaded({ segmentsOwnerOnly: true });
+  try {
+    await assert.rejects(c.s.build({ upload: true }), /only the main Mac's runner \(on the owner key\) puts index segments/);
+  } finally {
+    await c.s.close();
+  }
+});
+
+test("S6b (B3): a folder read during the wait at a build's start, with a new value: the build waits for that value in the worker, so the segment doesn't hold it", async () => {
+  const V = 'Kp9vN3xT7wQ2mR5zL8bY';
+  const c = await twoUploaded();
+  try {
+    // A's words with V, uploaded before anyone knew V was a secret.
+    const seq = c.a.add(user(`the token is ${V}`), turnEnd);
+    await c.s.range(A, { fromSeq: seq - 1 });
+    await until(async () => {
+      await c.s.uploadNow();
+      return (c.be.stored.get(A)?.throughSeq ?? -1) >= seq;
+    }, 'uploaded');
+    await holdA(c);
+    const call = c.inner.index.call.bind(c.inner.index);
+    let waited = false;
+    c.inner.index.call = (async (ask: unknown, ms: number) => {
+      if ((ask as { kind: string }).kind === 'buildStart' && !waited) {
+        waited = true;
+        // During the wait: A's folder read, finding V; the tick lets the held set go.
+        c.known.folderRead = () => true;
+        c.known.add(V);
+        (c.inner as unknown as { held: Set<string> }).held.clear();
+        return { wait: 0 };
+      }
+      return call(ask, ms);
+    }) as typeof c.inner.index.call;
+    const r = await c.s.build({ at: T0 + 60_000, keep: c.keep });
+    assert.ok(waited && 'periods' in r, JSON.stringify(r));
+    assert.deepEqual(await wordIn(c.keep, r, V.toLowerCase()), []);
+  } finally {
+    await c.s.close();
+  }
+});
+
+test('S6b: a thread whose folder is gone (a deleted worktree) is not held: its folder counts as read, with no values, and it is built', async () => {
+  const known = new KnownValues({ env: {}, folders: true, home: tmpDir(), folderMs: 30_000 });
+  const c = await twoUploaded({ known });
+  try {
+    const gone = path.join(tmpDir(), 'deleted-worktree');
+    c.recs.set(A, { ...meta(A), cwd: gone });
+    const r = await c.s.build({ at: T0 + 60_000, keep: c.keep });
+    assert.ok('periods' in r && !r.gaveUp, JSON.stringify(r));
+    assert.equal(known.folderRead(gone), true);
+    assert.equal((c.inner as unknown as { held: Set<string> }).held.has(A), false);
+    assert.deepEqual(await wordIn(c.keep, r, 'alpha'), [1]);
   } finally {
     await c.s.close();
   }

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { FakeAccounts, FakeAdapter, makeHarness, tick, tmpDir, withCodex } from '../helpers/fakes.ts';
-import { ConvexSync, forBackend, APPROVAL_REASON_API_VERSION, RELAY_CARDS_API_VERSION, ASKED_API_VERSION, LINKS_API_VERSION, PROJECTS_DIFF_API_VERSION, STARS_API_VERSION, NETWORK_WAIT_API_VERSION, OPTION_NOTES_API_VERSION, NEXT_PICK_API_VERSION, NEXT_NOTES_API_VERSION, MOBILE_PICKER_API_VERSION, BACKEND_API_VERSION, MAC_RUNNER_STATS_API_VERSION, TURNS_API_VERSION, ICONS_API_VERSION, RUNNER_ICON_API_VERSION, SCHEDULES_API_VERSION, SHARE_API_VERSION, WOKE_API_VERSION, STARTED_BY_API_VERSION, SECTIONS_API_VERSION, MODELS_API_VERSION, REPLY_IMAGES_API_VERSION, REPLY_IMAGES_LOOKBACK_MS, REPLY_IMAGES_SCANS_PER_FLUSH, toAccountDoc, PRESENCE_MS, SYNC_COALESCE_MS, HEARTBEAT_MS, SHARED_USAGE_POLL_MS, SYNC_BATCH, ensureRunnerId, toThreadDoc, ruleAskSent, ASK_RULE_API_VERSION, convexPoster, convexUploader, pictureName, type ThreadDoc } from '../../src/sync.ts';
+import { ConvexSync, forBackend, APPROVAL_REASON_API_VERSION, RELAY_CARDS_API_VERSION, ASKED_API_VERSION, LINKS_API_VERSION, PROJECTS_DIFF_API_VERSION, STARS_API_VERSION, NETWORK_WAIT_API_VERSION, OPTION_NOTES_API_VERSION, NEXT_PICK_API_VERSION, NEXT_NOTES_API_VERSION, MOBILE_PICKER_API_VERSION, BACKEND_API_VERSION, MAC_RUNNER_STATS_API_VERSION, TURNS_API_VERSION, ICONS_API_VERSION, RUNNER_ICON_API_VERSION, SCHEDULES_API_VERSION, SHARE_API_VERSION, WOKE_API_VERSION, STARTED_BY_API_VERSION, SECTIONS_API_VERSION, MODELS_API_VERSION, REPLY_IMAGES_API_VERSION, REPLY_IMAGES_LOOKBACK_MS, REPLY_IMAGES_SCANS_PER_FLUSH, toAccountDoc, PRESENCE_MS, SYNC_COALESCE_MS, HEARTBEAT_MS, SHARED_USAGE_POLL_MS, SYNC_BATCH, ensureRunnerId, toThreadDoc, ruleAskSent, ASK_RULE_API_VERSION, convexPoster, convexUploader, indexPartTimeoutMs, pictureName, type ThreadDoc } from '../../src/sync.ts';
 import type { ModelChoice, Project, ThreadSummary } from '../../src/protocol.ts';
 import { phoneCommands } from '../../src/handover.ts';
 import { Scheduler, type ScheduleBackend } from '../../src/schedules.ts';
@@ -768,6 +768,29 @@ test('the uploader never follows a redirect with the bytes, nor posts them in th
   }) as unknown as typeof fetch;
   await assert.rejects(convexUploader(fake)('http://x.convex.site/upload?ticket=t', new Uint8Array([1]), 'image/png'), /plain http/);
   assert.equal(fetched, 0);
+});
+
+test("the uploader's statuses as the archive's put reads them (403 and 413 a refusal, 429 later, anything else no answer), and its time limit as given", async () => {
+  const answering = (status: number) => (async () => new Response(status === 200 ? '{"storageId":"st_1"}' : '{}', { status })) as unknown as typeof fetch;
+  const kindOf = async (status: number) => convexUploader(answering(status))('https://x.convex.site/archive/upload?ticket=t', new Uint8Array([1]), 'application/octet-stream').then(
+    (id) => id,
+    (e: { data?: { kind?: string } }) => e.data?.kind ?? 'none',
+  );
+  assert.deepEqual(await Promise.all([200, 403, 413, 429, 400, 500, 502].map(kindOf)), ['st_1', 'tooMany', 'tooMany', 'retryLater', 'none', 'none', 'none']);
+  // A body slower than the limit given is cut off; the same under a longer one goes.
+  const slow = (async (_u: unknown, init: RequestInit) =>
+    new Promise<Response>((resolve, reject) => {
+      const t = setTimeout(() => resolve(new Response('{"storageId":"st_2"}')), 300);
+      init.signal?.addEventListener('abort', () => (clearTimeout(t), reject(init.signal!.reason)));
+    })) as unknown as typeof fetch;
+  await assert.rejects(convexUploader(slow)('https://x.convex.site/u', new Uint8Array([1]), 'application/octet-stream', 50));
+  assert.equal(await convexUploader(slow)('https://x.convex.site/u', new Uint8Array([1]), 'application/octet-stream', 5_000), 'st_2');
+});
+
+test("an index part's time limit scales with its size at 1 Mbit/s, never under the 15 s of any POST", () => {
+  assert.equal(indexPartTimeoutMs(1), 15_000);
+  assert.equal(indexPartTimeoutMs(8 * 1024 * 1024), Math.ceil(8 * 1024 * 1024 * 8 / 1000));
+  assert.ok(indexPartTimeoutMs(8 * 1024 * 1024) > 60_000);
 });
 
 // ------------------------------------------------------------ step 2 and 3
