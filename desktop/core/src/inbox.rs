@@ -55,6 +55,15 @@ impl EventSource {
     }
 }
 
+/// `ThreadSummary::waiting_for_work`: "the YouTube upload", and "Checked
+/// every 5 minutes. Carries on by itself once it's over."
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct WaitingForWork {
+    pub what: String,
+    #[serde(default)]
+    pub line: String,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct EventWatch {
     pub id: String,
@@ -244,6 +253,11 @@ pub struct ThreadSummary {
     /// waitForRuns): its work isn't over until they have.
     #[serde(default, deserialize_with = "crate::wire::field")]
     pub awaiting_runs: Option<bool>,
+    /// Work it started outside its CLI (an upload) that a schedule it booked
+    /// watches: what, and a line on when that's looked at. Says why it's
+    /// under Running while its wait state is `job` with no background job.
+    #[serde(default, deserialize_with = "crate::wire::field")]
+    pub waiting_for_work: Option<WaitingForWork>,
     /// Waiting to hear the app restarted onto a build with this commit
     /// (wait_for_app_restart), hibernating or not: the Updates panel lists
     /// it with whether the build on its way has it.
@@ -500,7 +514,7 @@ impl ThreadSummary {
     }
 
     pub fn hides_done_archive(&self) -> bool {
-        self.find_local_watch().is_some_and(|w| !w.stopped)
+        self.find_local_watch().is_some_and(|w| !w.stopped) || self.own_work().is_some()
     }
 
     /// While it's on its way to another machine, what its box says in place
@@ -669,7 +683,9 @@ impl ThreadSummary {
     /// The runner only sends either while the thread is hibernating.
     pub fn waiting_on_work(&self) -> bool {
         if let Some(s) = self.wait_state() {
-            return !self.is_archived() && matches!(s, "onThreads" | "landing" | "appRestart");
+            return !self.is_archived()
+                && (matches!(s, "onThreads" | "landing" | "appRestart")
+                    || self.own_work().is_some());
         }
         if self.is_archived()
             || (self.snoozed_until.is_none() && self.snoozed_until_restart != Some(true))
@@ -684,6 +700,14 @@ impl ThreadSummary {
                 .flatten()
                 .any(|w| w.get("done").and_then(Value::as_bool) != Some(true))
             || self.waiting_to_land().is_some()
+    }
+    /// Its own work outside its CLI that it's waiting on, while nothing it
+    /// runs itself is still going (that has its own words).
+    pub fn own_work(&self) -> Option<&WaitingForWork> {
+        let going = self.background.as_ref().is_some_and(|b| !b.is_empty());
+        self.waiting_for_work
+            .as_ref()
+            .filter(|_| self.wait_state() == Some("job") && !going)
     }
     /// Hibernating until something its own agent is watching for ("when the
     /// landing finishes") while its commits aren't on main yet: waiting to

@@ -259,6 +259,14 @@ impl Composer {
         threadbear_core::sidebar::work_wait_row(thread, &threadbear_core::chrono::Local::now())
     }
 
+    /// The line under the card's title while it waits on its own work.
+    fn own_work_line(&self, cx: &App) -> Option<String> {
+        let app = self.app.upgrade()?;
+        let thread = app.read(cx).threads.get(self.thread_id.as_ref()?)?;
+        let line = &thread.own_work()?.line;
+        (!line.is_empty()).then(|| line.clone())
+    }
+
     /// The done card's title: Done, or what it's waiting on with a spinner.
     /// A long thread title ends in "…" short of Archive, the whole of it in
     /// the tip (25 Nov: one ran on under the button).
@@ -1248,7 +1256,7 @@ impl Composer {
     /// of the transcript viewport: shows its status, follow-up/still-open
     /// count, a Jump ↓ pill back to the card, and the Archive button.
     fn render_sticky_done_bar(&self, card: &AsksCard, cx: &mut Context<Self>) -> AnyElement {
-        let subtitle = sticky_done_subtitle(card);
+        let subtitle = sticky_done_subtitle(card, self.own_work_line(cx).is_some());
         let accent = style::accent(cx);
         let pane = self.pane.clone();
         let archive = (!card.still_running() && !self.done_heading_dropped(cx))
@@ -1530,7 +1538,8 @@ impl Composer {
         Some((summary.hides_done_archive(), summary.is_archived()))
     }
 
-    /// A watch replaces the Done heading and archive button while it waits,
+    /// A watch replaces the Done heading and archive button while it waits
+    /// (its own work outside its CLI hides only the button),
     /// and with no follow-ups or loose ends its done card has nothing to
     /// show at all. Waiting on its own work, it still says what for.
     fn done_heading_dropped(&self, cx: &App) -> bool {
@@ -1554,7 +1563,11 @@ impl Composer {
         let Some(card) = self.open_card(cx) else {
             return false;
         };
-        card.is_done() && !card.still_running() && !self.done_heading_dropped(cx)
+        card.is_done()
+            && !card.still_running()
+            && self
+                .thread_flags(cx)
+                .is_some_and(|(hides_done_archive, _)| !hides_done_archive)
     }
 
     fn render_done_archive(&self, id: &'static str, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1646,9 +1659,17 @@ impl Composer {
                     ),
             );
         }
+        // Work it started and is waiting on (an upload): how often that's
+        // looked at. Its check's next run isn't when the thread is back, so
+        // it isn't under "Coming back" (22 Dec 2026).
+        let work = self.own_work_line(cx);
+        if let Some(line) = &work {
+            column = column.child(small_label(line.clone(), cx));
+        }
         // What's still open (doneText): a booked check-in alone goes under
         // "Coming back", as it doesn't stop an archive.
-        if let Some(ends) = &card.loose_ends {
+        let shown_ends = card_ends(card, work.is_some());
+        if let Some(ends) = &shown_ends {
             if !ends.is_empty() {
                 let open = ends.iter().any(|e| !e.is_booked());
                 column = column.child(small_label(
@@ -3626,6 +3647,9 @@ impl Composer {
                         .unwrap_or_else(|| "Done".to_owned()),
                 );
             }
+            if let Some(line) = self.own_work_line(cx) {
+                lines.push(line);
+            }
             // What closes with the thread, ticked unless he unticked it.
             for (_, number, title, on) in self.task_close_rows(cx) {
                 let tick = if on { "[x]" } else { "[ ]" };
@@ -3716,7 +3740,7 @@ impl Composer {
             } else {
                 None
             };
-            let sub = sticky_done_subtitle(&card);
+            let sub = sticky_done_subtitle(&card, self.own_work_line(cx).is_some());
             return match (title, sub) {
                 (Some(title), Some(sub)) => Some(format!("{title}: {sub}")),
                 (Some(title), None) => Some(title),
@@ -3757,11 +3781,23 @@ pub(crate) fn done_card_empty_for(
         && done_heading_dropped_for(summary)
 }
 
+/// The loose ends the card lists: without the check on the work it's waiting
+/// on while its heading says that (`waiting`).
+fn card_ends(card: &AsksCard, waiting: bool) -> Option<Vec<threadbear_core::reducer::LooseEnd>> {
+    let ends = card.loose_ends.as_ref()?;
+    Some(
+        ends.iter()
+            .filter(|e| !(waiting && e.work))
+            .cloned()
+            .collect(),
+    )
+}
+
 /// Short count subtitle for the sticky Done bar when the card is scrolled out
 /// of view (e.g. "3 follow-ups", "2 still open · 3 follow-ups").
-fn sticky_done_subtitle(card: &AsksCard) -> Option<String> {
+fn sticky_done_subtitle(card: &AsksCard, waiting: bool) -> Option<String> {
     let mut parts = Vec::new();
-    if let Some(ends) = &card.loose_ends {
+    if let Some(ends) = &card_ends(card, waiting) {
         if !ends.is_empty() {
             let open = ends.iter().filter(|e| !e.is_booked()).count();
             if open > 0 {
@@ -4429,14 +4465,14 @@ fn radio_circle(picked: bool, cx: &App) -> impl IntoElement {
 
 /// "Or carry on" and the like: small, secondary, on a 19 pt line 10 under
 /// what's above, in by the rows' inset.
-fn small_label(text: &'static str, cx: &App) -> impl IntoElement {
+fn small_label(text: impl Into<SharedString>, cx: &App) -> impl IntoElement {
     div()
         .mt(px(10.))
         .pl(px(metrics::ROW_INSET))
         .text_size(px(style::size::SMALL))
         .line_height(px(metrics::WHERE_LINE))
         .text_color(style::secondary_label(cx))
-        .child(text)
+        .child(text.into())
 }
 
 /// The done card's button: Archive, or Back to Inbox on a thread that's

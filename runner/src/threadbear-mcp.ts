@@ -1251,9 +1251,10 @@ export function buildThreadbearTools(
           .string()
           .optional()
           .describe("With new_thread: the runner (machine) it runs on, by name, e.g. studio-mac. Default: this thread's runner. Only when the user asks for another machine; the folder and account are then that machine's (a path there, or left out for its default)."),
+        waitingFor: z.string().optional().describe('Set when this thread waits on work it started outside its turn (an upload, a render): 2-5 words, "the YouTube upload". It stays in Running. The check must also print if the work fails or stalls. Never for waits on people or reviews.'),
         ...checkArg(false),
       },
-      handle(async ({ text, when, cron, timezone, title, threadId, id: alias, new_thread, folder: f, account: acc, pool: pl, model, modelFallback, effort, permissionMode, star, runner, ...rest }, extra) => {
+      handle(async ({ text, when, cron, timezone, title, threadId, id: alias, new_thread, folder: f, account: acc, pool: pl, model, modelFallback, effort, permissionMode, star, runner, waitingFor, ...rest }, extra) => {
         const { check, checkTimeoutSecs } = rest as { check?: string; checkTimeoutSecs?: number };
         if ((when === undefined) === (cron === undefined)) throw new Error('Give exactly one of when (once) and cron (repeating).');
         if (runner && !new_thread) throw new Error("runner is for new_thread schedules; one that sends to a thread runs on that thread's runner.");
@@ -1270,6 +1271,7 @@ export function buildThreadbearTools(
             throw new Error(scheduleHereNudge());
           }
         }
+        if (waitingFor?.trim() && (new_thread || (await resolve(threadId ?? alias)) !== selfId)) throw new Error("waitingFor is for this thread's own work: leave it out for another or a new thread.");
         // From a thread not in full mode, new threads get its mode unless
         // the call says otherwise, and anything above it asks (raising access).
         const caller = await restricted();
@@ -1313,11 +1315,15 @@ export function buildThreadbearTools(
           ...(new_thread && star ? { starThreads: true } : {}),
           ...(check?.trim() ? { check, ...card } : {}),
           ...(checkTimeoutSecs !== undefined ? { checkTimeoutSecs } : {}),
+          ...(waitingFor?.trim() ? { waitingFor } : {}),
           createdBy: selfId,
           creatorMode: caller?.mode ?? 'full',
           ...(ceiling ? { ceiling } : {}),
         });
-        return `Scheduled ${sc.id.slice(0, 8)}: ${await scheduleLine(sc)}`;
+        // Its waits on work it started look the same as ones on people
+        // unless it says so (22 Dec 2026: an upload read Done).
+        const own = check?.trim() && toThread === selfId && !sc.waitingFor ? ' If it watches work you started (an upload, a render), set waitingFor on it with update_schedule.' : '';
+        return `Scheduled ${sc.id.slice(0, 8)}: ${await scheduleLine(sc)}${own}`;
       }),
     ),
     tool(
@@ -1349,12 +1355,14 @@ export function buildThreadbearTools(
         effort: effortEnum.nullable().optional(),
         permissionMode: z.enum(['full', 'ask', 'auto']).optional(),
         star: z.boolean().optional(),
+        waitingFor: z.string().nullable().optional().describe('As in schedule_message; null removes it.'),
         ...checkArg(true),
       },
-      handle(async ({ scheduleId, text, title, when, cron, timezone, paused, folder: f, account: acc, pool: pl, model, modelFallback, effort, permissionMode, star, ...rest }, extra) => {
+      handle(async ({ scheduleId, text, title, when, cron, timezone, paused, folder: f, account: acc, pool: pl, model, modelFallback, effort, permissionMode, star, waitingFor, ...rest }, extra) => {
         const { check, checkTimeoutSecs } = rest as { check?: string | null; checkTimeoutSecs?: number | null };
         const s = mustSchedules();
         const current = await s.find(scheduleId);
+        if (waitingFor?.trim() && current.threadId !== selfId) throw new Error("waitingFor is for a schedule that messages this thread about its own work.");
         // Raising access (above): from a thread not in full mode, raising a
         // schedule's mode, changing one whose runs have more access than
         // this thread or that has a check, or adding a check, asks.
@@ -1444,6 +1452,7 @@ export function buildThreadbearTools(
           effort,
           permissionMode,
           ...(star !== undefined ? { starThreads: star } : {}),
+          ...(waitingFor !== undefined ? { waitingFor } : {}),
           // Moving it to another folder takes its check along, approved
           // there as this call's card showed it (from a thread that asks
           // first) or as it is (Full): the Scheduler approves nothing for a

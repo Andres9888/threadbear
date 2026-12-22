@@ -50,6 +50,7 @@ import type { RemoteThread, RemoteThreads } from './thread-index.ts';
 import type { Download, Post, Subscribe, Upload } from './sync.ts';
 import { picturesSaid, withoutCountLine } from './pictures.ts';
 import { CARRY_ON_API_VERSION, CARRY_ON_GONE, CARRY_ON_TEXT_MAX, EFFORT_LEVELS, ErrorCode, MISSING_LOGIN_PREFIX, RpcError, isEffortLevel, isPermissionMode, remoteCreateMode, type Account, type AgentMark, type AskAnswer, type CouncilProgress, type DesignReview, type ImageRef, type LabReviewLedger, type ReviewDraft, type ReviewShot } from './protocol.ts';
+import { WAITING_FOR } from './wait-state.ts';
 import { PUT_AWAY, RelayOverrides, UNTIL_RESTART, type OverrideKey, type OverridePatch } from './relay-overrides.ts';
 import { seal } from './secrets.ts';
 
@@ -320,6 +321,9 @@ export type RelayThreadRow = {
   nextSuggested?: number;
   // The done card's loose ends (backend API 73), while that card stands.
   looseEnds?: { kind: string; text: string; threadId?: string; at?: string }[];
+  // The working line, and the wait state it goes with (API 99).
+  working?: string;
+  waitState?: string;
   // Another lab's review of the last turn (backend API 76).
   review?: LabReviewLedger;
   // The turn review and looseEnds are from (API 76): they go on its end only.
@@ -332,6 +336,14 @@ export type RelayThreadRow = {
   // Whether it's shared (the threads row's `share`; the sidebar's table has none).
   share?: { access?: string; slug?: unknown };
 };
+
+// The work of its own a watched thread waits on, from the working line its
+// runner writes for one ("Waiting for the YouTube upload", sync.ts), so its
+// card here doesn't say Done either.
+function workOf(row: RelayThreadRow | null | undefined): { what: string } | undefined {
+  const what = row?.waitState === 'job' && row.working?.startsWith(WAITING_FOR) ? row.working.slice(WAITING_FOR.length).trim() : '';
+  return what ? { what } : undefined;
+}
 
 // slot: the request's relay seq; the answer goes at slot + 1.
 export type Card = { pending: Pending; slot: number; resolved?: { decision: string; message?: string } };
@@ -937,6 +949,8 @@ export class Relay {
     const w = this.watches.get(threadId);
     const ends = w && this.looseEndsOf(w);
     if (ends) thread.looseEnds = ends;
+    const work = workOf(w?.row);
+    if (work && thread.waitState === 'job') thread.waitingForWork = work;
     const pendingReviews = pendingReviewsOf(w?.row);
     if (pendingReviews) thread.pendingReviews = pendingReviews;
     if (w?.row?.council) thread.council = w.row.council;
@@ -960,15 +974,16 @@ export class Relay {
     return end && end.turnId === w.row.cardTurn ? { seq: end.seq, ends } : undefined;
   }
 
-  /** The loose ends, said to the app as they change (thread.updated), as noteShare says the share. */
+  /** The loose ends, and the work it waits on, said to the app as they change (thread.updated), as noteShare says the share. */
   private noteLooseEnds(w: Watch): void {
     if (!this.active(w) || !this.find(w.threadId)) return;
     const ends = this.looseEndsOf(w);
-    const said = JSON.stringify(ends ?? null);
+    const work = workOf(w.row);
+    const said = JSON.stringify([ends ?? null, work ?? null]);
     if (said === w.endsSaid) return;
     const first = w.endsSaid === undefined;
     w.endsSaid = said;
-    if (first && !ends) return;
+    if (first && !ends && !work) return;
     const share = w.row ? toShare(w.row.share) : undefined;
     this.deps.publish({ method: 'thread.updated', params: { thread: { ...this.summary(w.threadId), ...(share ? { share } : {}) } } } as unknown as Notification);
   }
@@ -1057,6 +1072,7 @@ export class Relay {
     const ends = new Map<string, unknown>();
     const pendingReviews = new Map<string, number>();
     const councils = new Map<string, CouncilProgress>();
+    const works = new Map<string, { what: string }>();
     const watchedSettings = new Set<string>();
     for (const w of this.watches.values()) {
       if (w.shareDeferred && remote.threads.some((t) => t.threadId === w.threadId)) this.noteShare(w);
@@ -1065,10 +1081,12 @@ export class Relay {
       const pr = pendingReviewsOf(w.row);
       if (pr) pendingReviews.set(w.threadId, pr);
       if (w.row?.council) councils.set(w.threadId, w.row.council);
+      const work = workOf(w.row);
+      if (work) works.set(w.threadId, work);
       const rs = this.rowSettingsOf(w);
       if (rs.modelInUse || rs.effort || rs.effortInUse) watchedSettings.add(w.threadId);
     }
-    if (!this.overrides.size && !ends.size && !pendingReviews.size && !councils.size && !watchedSettings.size) return remote;
+    if (!this.overrides.size && !ends.size && !pendingReviews.size && !councils.size && !works.size && !watchedSettings.size) return remote;
     return {
       ...remote,
       threads: remote.threads.map((t) => {
@@ -1076,6 +1094,7 @@ export class Relay {
         if (ends.has(t.threadId)) row = { ...row, looseEnds: ends.get(t.threadId) };
         if (pendingReviews.has(t.threadId)) row = { ...row, pendingReviews: pendingReviews.get(t.threadId) };
         if (councils.has(t.threadId)) row = { ...row, council: councils.get(t.threadId) };
+        if (works.has(t.threadId) && row.waitState === 'job') row = { ...row, waitingForWork: works.get(t.threadId) };
         return row as RemoteThread;
       }),
     };

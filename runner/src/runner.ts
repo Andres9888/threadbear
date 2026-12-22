@@ -824,6 +824,8 @@ export type Runtime = {
   // The wait state its last summary said (wait-state.ts), so a move the
   // table doesn't list is logged.
   waitState?: WaitState;
+  // The work of its own its last summary said a schedule watches (Runner.workKey).
+  workKey?: string;
   // A loose-ends check is running: opening the thread doesn't start another.
   looseEndsBusy?: boolean;
   // That check's look at git, while it's going (LooseEndsPart.checkLooseEnds).
@@ -2328,28 +2330,36 @@ export class Runner {
   // record didn't change. Compared with the last list, not with a summary,
   // as any summary made meanwhile would already have the new state.
   recheckWaitStates(): void {
-    const now = new Set<string>();
-    for (const st of this.threads.values()) if (this.hibernatesForSchedule(st.rec.id)) now.add(st.rec.id);
+    const now = new Map<string, string>();
+    for (const st of this.threads.values()) if (this.hibernatesForSchedule(st.rec.id)) now.set(st.rec.id, this.workKey(st.rec.id));
     // The first time, every thread a summary has said is scheduled counts
     // as before, so the first schedule removed after a start is sent too.
     // A thread adopted since (a handover) was never in the last list: what
     // its summary said counts too.
-    const before = new Set([...(this.scheduledThreads ?? []), ...[...this.threads.values()].filter((st) => st.rt.waitState === 'scheduled').map((st) => st.rec.id)]);
+    const before = new Map(this.scheduledThreads ?? []);
+    for (const st of this.threads.values()) {
+      if (before.has(st.rec.id)) continue;
+      if (st.rt.waitState === 'scheduled' || st.rt.workKey) before.set(st.rec.id, st.rt.workKey ?? '');
+    }
     this.scheduledThreads = now;
-    for (const id of new Set([...now, ...before])) {
-      if (now.has(id) === before.has(id)) continue;
+    for (const id of new Set([...now.keys(), ...before.keys()])) {
+      if (now.get(id) === before.get(id)) continue;
       const st = this.threads.get(id);
-      if (st && !st.rt.deleted) this.markSummaryDirty(st);
+      if (!st || st.rt.deleted) continue;
+      this.markSummaryDirty(st);
+      // Its card's booked check says whether it's for that work.
+      this.recheckLooseEnds(st);
     }
   }
 
   // The threads a schedule would message, as of the last schedules.updated.
-  private scheduledThreads?: Set<string>;
+  // Each with the work it watches (workKey), as that decides its section and words.
+  private scheduledThreads?: Map<string, string>;
 
   // The soonest booked schedule that will message the thread.
-  nextSchedule(threadId: string): Schedule | undefined {
+  nextSchedule(threadId: string, only: (s: Schedule) => boolean = () => true): Schedule | undefined {
     return (this.schedulesFor?.(threadId) ?? [])
-      .filter((x) => x.threadId === threadId && !x.paused && !x.finishedAt && x.nextRunAt && !Number.isNaN(Date.parse(x.nextRunAt)))
+      .filter((x) => x.threadId === threadId && !x.paused && !x.finishedAt && x.nextRunAt && !Number.isNaN(Date.parse(x.nextRunAt)) && only(x))
       .sort((a, b) => Date.parse(a.nextRunAt!) - Date.parse(b.nextRunAt!))[0];
   }
 
@@ -2360,6 +2370,22 @@ export class Runner {
   // Whether a booked schedule moves this thread under Hibernating.
   hibernatesForSchedule(threadId: string): boolean {
     return this.scheduled(threadId);
+  }
+
+  // The thread's own work that a schedule it booked watches (waitingFor),
+  // and when it's looked at. The soonest, when several do. A one-off's time
+  // is its own; a repeating one's next run is only the next look, so its
+  // line says how often instead.
+  workWatched(threadId: string): { what: string; line: string } | undefined {
+    const sc = this.nextSchedule(threadId, (x) => Boolean(x.waitingFor));
+    if (!sc?.waitingFor) return undefined;
+    const every = sc.cron && /^Every (?:\d+ )?(?:minutes?|hours?)\b/.test(sc.whenText) ? sc.whenText.replace(/^E/, 'e').replace(/ \(.*\)$/, '') : undefined;
+    const line = every ? `Checked ${every}. Carries on by itself once it's over.` : sc.cron ? "Checked regularly. Carries on by itself once it's over." : `Checks again: ${sc.whenText.replace(/^Once, /, '')}.`;
+    return { what: sc.waitingFor, line };
+  }
+
+  private workKey(threadId: string): string {
+    return workKeyOf(this.workWatched(threadId)) ?? '';
   }
 
   // The line for a move into or out of Hibernating for a schedule, once
@@ -2399,6 +2425,7 @@ export class Runner {
       now: this.clock.now(),
       scheduled: this.hibernatesForSchedule(st.rec.id) && !starting,
       queued: this.queueStarts(st),
+      agentSnooze: Boolean(st.rec.snoozedByAgent) || st.rec.wakeWhen?.by === 'agent',
     });
   }
 
@@ -7435,6 +7462,9 @@ export class Runner {
     // it came isn't told, and its watch is spent (Codex's review, 19 Nov).
     if (rec.hibernatedForApp && rec.snoozedUntil && this.awaitingAppRestart?.(rec.id)) s.awaitingAppRestart = true;
     if (rec.waitingOnRuns && rec.snoozedUntil) s.awaitingRuns = true;
+    const work = rec.archivedAt ? undefined : this.workWatched(rec.id);
+    if (work) s.waitingForWork = work;
+    rt.workKey = workKeyOf(work);
     // Any thread waiting on the app, hibernating or not: the Updates panel
     // lists them with whether the build on its way has their commit.
     const appWant = rec.archivedAt ? undefined : this.appRestartWant?.(rec.id);
@@ -8482,6 +8512,11 @@ for (const part of [eventWatchesPart, looseEndsPart, quietInboxPart, inboxGuessP
 // no wait after the tool's own check (a handover's reconnect) lets it through
 // (finding 226, checkSender).
 export type SendOptions = { persistentOnce?: true; fastOnce?: 'claude' | 'codex'; outside?: string; notOwner?: true; mikesAct?: true; ceiling?: PermissionMode; sender?: { threadId: string; mode: PermissionMode }; origin?: MessageOrigin; wakeReason?: string; scheduleId?: string; preserveSchedule?: boolean; queue?: boolean; answers?: AskAnswer[]; askViews?: AskViews; editOf?: number; messageId?: string; scheduledSince?: number; videos?: PhoneVideoInput[] };
+
+// What recheckWaitStates compares: a change to either is a new summary.
+function workKeyOf(work: { what: string; line: string } | undefined): string | undefined {
+  return work && `${work.what}\n${work.line}`;
+}
 
 type ScheduledDelivery = { seq: number; started: boolean; text: string; images: ImageRef[]; superseded?: false } | { superseded: true; started: true };
 

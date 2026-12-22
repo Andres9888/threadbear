@@ -683,7 +683,8 @@ pub const RUNS_WAIT_ROW: &str = "Until its GitHub workflows finish";
 
 /// What a thread waiting on its own work is waiting for, and the tooltip
 /// (`ThreadSummary::waiting_on_work`): threads it waits to hear from, as a
-/// Hibernating row says them, GitHub workflows finishing, or Mike's app
+/// Hibernating row says them, work a schedule watches (an upload), GitHub
+/// workflows finishing, or Mike's app
 /// restarting onto what it landed.
 pub fn work_wait_row<Tz: TimeZone>(
     t: &ThreadSummary,
@@ -695,6 +696,9 @@ pub fn work_wait_row<Tz: TimeZone>(
         .any(|w| w.get("done").and_then(serde_json::Value::as_bool) != Some(true))
     {
         return wake_row(t, now);
+    }
+    if let Some(work) = t.own_work() {
+        return Some((format!("Waiting for {}", work.what), work.line.clone()));
     }
     if t.awaiting_runs == Some(true) {
         let mut tip = "Back when the GitHub workflow runs it waits on finish".to_string();
@@ -1693,6 +1697,7 @@ mod tests {
             text: "Look at the nightly run".into(),
             thread_id: None,
             at: at.map(String::from),
+            work: false,
             pr: None,
         };
         assert_eq!(
@@ -1881,6 +1886,19 @@ mod tests {
         assert!(out.tip.as_deref().is_some_and(
             |t| t.starts_with("Back when the GitHub workflow runs it waits on finish, or ")
         ));
+        let uploading = json!({ "needs": "nothing", "waitState": "job", "waitingForWork": { "what": "the YouTube upload", "line": "Checked every 5 minutes. Carries on by itself once it's over." } });
+        let for_upload = thread(uploading.clone());
+        let look = RowLook::of(&for_upload, Some("running"));
+        assert!(!look.done, "no tick: it's still uploading");
+        let out = trailing(&for_upload, &look, RowMode::Inbox, &now, None);
+        assert_eq!(
+            (out.text.as_str(), out.kind),
+            ("Waiting for the YouTube upload", TrailingKind::Background)
+        );
+        // Put away by hand, it's Hibernating like any other.
+        let mut put_away = uploading;
+        put_away["waitState"] = json!("hibernating");
+        assert!(!thread(put_away).waiting_on_work());
         let landing = thread(
             json!({ "needs": "nothing", "snoozedUntil": "9999-12-31T00:00:00.000Z", "wakeWhen": { "said": "when the landing finishes", "topic": "the landing has finished", "agent": true }, "looseEnds": { "seq": 4, "ends": [{ "kind": "unlanded", "text": "1 commit on thread/x isn't on main" }] } }),
         );

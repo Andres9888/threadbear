@@ -3256,6 +3256,7 @@ const ownedScheduleDoc = v.object({
   provider: v.optional(v.string()),
   starThreads: v.optional(v.boolean()),
   modelFallback: v.optional(v.boolean()),
+  waitingFor: v.optional(v.string()),
 });
 
 const lastRunDoc = v.object({ at: v.string(), outcome: v.string(), threadId: v.optional(v.string()), note: v.optional(v.string()) });

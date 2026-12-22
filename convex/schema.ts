@@ -1767,6 +1767,8 @@ export const appSchema = defineSchema({
     starThreads: v.optional(v.boolean()),
     // Since API 115: a scheduled model can fall back within its named pool.
     modelFallback: v.optional(v.boolean()),
+    // Since API 168: the thread's own work it watches ("the YouTube upload").
+    waitingFor: v.optional(v.string()),
     claim: v.optional(v.object({ holder: v.string(), until: v.number() })),
     runRequestedAt: v.optional(v.string()),
     runRequestedAuthority: v.optional(v.string()),

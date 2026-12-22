@@ -2334,6 +2334,26 @@ test('the Mac still hears a slow cloud wake succeed or fail after a normal send 
   assert.equal(subs.length, 2);
 });
 
+test("a watched remote thread's own work reaches the app, and goes when it's over", async () => {
+  const h = harness();
+  await h.relay.call(T, 'threads.subscribe', { threadId: T, afterSeq: 119 });
+  const watch = h.subs.get('relay:remoteThread')![0]!;
+  type Sent = { waitingForWork?: { what: string } };
+  const updates = () => h.published.filter((event) => (event as { method: string }).method === 'thread.updated') as unknown as { params: { thread: Sent } }[];
+  h.remote.threads[0]!.waitState = 'job';
+  watch.onUpdate({ ...idle, waitState: 'job', working: 'Waiting for the YouTube upload' });
+  assert.deepEqual(updates().at(-1)?.params.thread.waitingForWork, { what: 'the YouTube upload' });
+  assert.deepEqual((h.relay.overlay(h.remote).threads[0] as Sent).waitingForWork, { what: 'the YouTube upload' }, 'the sidebar list keeps it');
+  // A job its CLI runs has its own words.
+  watch.onUpdate({ ...idle, waitState: 'job', working: 'npm run build' });
+  assert.equal(updates().at(-1)?.params.thread.waitingForWork, undefined);
+  watch.onUpdate({ ...idle, waitState: 'job', working: 'Waiting for the YouTube upload' });
+  h.remote.threads[0]!.waitState = 'done';
+  watch.onUpdate({ ...idle, waitState: 'done' });
+  assert.equal(updates().at(-1)?.params.thread.waitingForWork, undefined);
+  assert.equal((h.relay.overlay(h.remote).threads[0] as Sent).waitingForWork, undefined);
+});
+
 test("a watched remote thread's council stage bar reaches the app as it changes, and goes when it ends", async () => {
   const h = harness();
   await h.relay.call(T, 'threads.subscribe', { threadId: T, afterSeq: 119 });

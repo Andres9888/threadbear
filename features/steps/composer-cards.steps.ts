@@ -546,6 +546,19 @@ Then("the done card's button is {string}", async function (this: ThreadbearWorld
   assert.fail(`the done card's button wasn't "${label}": ${seen.filter((l) => l.endsWith('this thread')).join(', ')}`);
 });
 
+// Called once the card's heading has changed, so the button had its turn to go.
+Then('the done card has no Archive button', async function (this: ThreadbearWorld) {
+  let seen: string[] = [];
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    const labels = JSON.parse(await this.app.do({ cmd: 'labels' })) as { label: string }[];
+    seen = labels.map((control) => control.label);
+    if (seen.length && !seen.includes('Archive this thread')) return;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.fail(`the done card still has "Archive this thread"`);
+});
+
 When('the next turn asks about the beta group again before a new question', async function (this: ThreadbearWorld) {
   const { selection } = await this.app.dump();
   const asks = [

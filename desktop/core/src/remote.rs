@@ -292,6 +292,11 @@ fn summary(row: &Value) -> Option<ThreadSummary> {
             .get("council")
             .filter(|v| v.is_object())
             .and_then(|v| serde_json::from_value(v.clone()).ok()),
+        // The work of its own it waits on, overlaid while watched (relay.ts).
+        waiting_for_work: row
+            .get("waitingForWork")
+            .filter(|v| v.is_object())
+            .and_then(|v| serde_json::from_value(v.clone()).ok()),
         // What it's waiting on, as its runner worked it out (API 99).
         wait_state: row["waitState"]
             .as_str()
@@ -777,6 +782,25 @@ mod tests {
         assert_eq!(list.threads[2].model_in_use, None);
         assert_eq!(list.threads[2].effort, None);
         assert_eq!(list.threads[2].effort_in_use, None);
+    }
+
+    #[test]
+    fn the_work_a_row_waits_on_reaches_the_summary() {
+        let list = decode_remote_threads(&json!({
+            "runners": [{ "id": "r", "name": "mac-mini" }],
+            "threads": [
+                { "runnerId": "r", "threadId": "t1", "status": "idle", "createdAt": "2026-11-09T01:00:00.000Z",
+                  "waitState": "job", "waitingForWork": { "what": "the upload" } },
+                { "runnerId": "r", "threadId": "t2", "status": "idle", "createdAt": "2026-11-09T01:00:00.000Z",
+                  "waitState": "job", "waitingForWork": "junk" },
+            ],
+        }));
+        assert_eq!(
+            list.threads[0].own_work().map(|w| w.what.as_str()),
+            Some("the upload")
+        );
+        assert!(list.threads[0].hides_done_archive());
+        assert!(list.threads[1].own_work().is_none());
     }
 
     #[test]

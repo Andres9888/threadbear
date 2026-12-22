@@ -90,9 +90,11 @@ showing only how many; click a heading to open or fold it. A thread whose agent
 is waiting on its own work stays under Running too, with a grey spinner and
 what it's waiting for: on other threads to finish (a fix it needs, a review of
 its change), for something it's watching for while its commits aren't on
-main yet ("Waiting to land"), or for your app to restart onto what it landed.
-Its card says
-that rather than Done, as the job isn't over until it is. Hibernating also
+main yet ("Waiting to land"), for your app to restart onto what it landed, or
+for something else it started, such as an upload or a render ("Waiting for the
+YouTube upload"). Its card says that rather than Done, as the job isn't over
+until it is, and for an upload or a render how often it's checked. A thread
+waiting on someone else, such as a PR review, is under Hibernating. Hibernating also
 has the threads that have booked a message to themselves for later (an
 agent saying "I'll check again in 20 minutes") and have nothing for you
 until then. Each row says when it wakes, soonest first. When the time comes

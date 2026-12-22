@@ -267,6 +267,17 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    // Watching its own upload (22 Dec 2026): it's under Running and says so,
+    // on the Mac's card in place of Done, and on the phone's and website's working line.
+    name: 'a thread waiting on its own upload',
+    shows: ['Uploading it now.', 'Waiting for the YouTube upload'],
+    play: (p) => {
+      p.looseEnds({ title: 'Upload finished', at: '2099-11-15T01:30:00.000Z', waitingFor: 'the YouTube upload' });
+      p.say('Uploading it now.');
+      p.endTurn({ needs: 'nothing' });
+    },
+  },
+  {
     // An open PR it pushed (17 Dec 2026): the Mac draws its label as a chip
     // opening its url, then its after; the phone, the website and another
     // Mac show its text, as Convex keeps only that.

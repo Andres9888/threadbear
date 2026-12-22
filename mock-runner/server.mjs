@@ -2990,6 +2990,12 @@ async function dispatch(client, method, p) {
       const s = entry.summary;
       s.needs = 'nothing';
       s.needsYou = false;
+      // Its own work outside its CLI (`work`), as a schedule's waitingFor says.
+      if (p.work) {
+        Object.assign(s, { waitState: 'job', waitingForWork: { what: p.work, line: "Checked every 5 minutes. Carries on by itself once it's over." } });
+        broadcastSummary(s.id);
+        return { thread: s };
+      }
       s.snoozedUntil = new Date(Date.now() + 86_400_000).toISOString();
       if (p.app) s.awaitingAppRestart = true;
       else {

@@ -11,6 +11,7 @@
 // key the deployment's RUNNER_KEY was set to (`npx convex env set`).
 // THREADBEAR_SYNC=off turns it off whatever runner.json says, which
 // check.sh sets so no test runner ever writes to the real project.
+import { WAITING_FOR } from './wait-state.ts';
 import { CommandIntake } from './command-intake.ts';
 import { cloudDelay } from './cloud-idle.ts';
 import { MEMORY_ACCESS_API_VERSION, MEMORY_API_VERSION, memoryAccessFrom, memoryAnyOn, VAULT_SYNC_API_VERSION, type MemoryBackend, type MemoryOffer, type MemoryRow } from './memory-sync.ts';
@@ -243,7 +244,9 @@ const SPEND_LIMIT_API_VERSION = 139;
 // CARRY_ON_API_VERSION, threads.carryOn).
 // API 167: a note row carries `startedThreadId`, the thread its follow-up was
 // started in (STARTED_THREAD_API_VERSION).
-export const BACKEND_API_VERSION = 167;
+// API 168: an owned schedule carries `waitingFor`
+// (SCHEDULE_WAITING_FOR_API_VERSION).
+export const BACKEND_API_VERSION = 168;
 // From this one the backend takes the archive's text files (archive:textUploadUrl,
 // the /archive/upload route, archive:addText; archive-upload.ts). Older, nothing uploads.
 const ARCHIVE_TEXT_API_VERSION = 151;
@@ -386,6 +389,8 @@ export const SCHEDULE_PROVIDER_API_VERSION = 97;
 // From this one it can carry `starThreads`: each new thread starts starred.
 export const SCHEDULE_STAR_API_VERSION = 100;
 export const SCHEDULE_MODEL_FALLBACK_API_VERSION = 115;
+// From this one it can carry `waitingFor`, the thread's own work it watches.
+export const SCHEDULE_WAITING_FOR_API_VERSION = 168;
 // Pools shared between runners: the pools table (shared-pools.ts).
 const SHARED_POOLS_API_VERSION = 38;
 // From this one sync:pools gives other runners' keys a member that has an
@@ -1494,7 +1499,9 @@ export function toThreadDoc(t: ThreadSummary, runnerId: string, now: number, pen
   // doesn't need a write for the fourth decimal.
   if (t.costUsd !== undefined) doc.costUsd = Math.round(t.costUsd * 100) / 100;
   if (t.projects?.length) doc.projects = t.projects.map((p) => ({ id: p.id, title: p.title }));
-  const working = t.background?.find((b) => !b.finished)?.description;
+  // Or its own work outside the CLI: the phone and website draw these words
+  // on its row, as they do a job's.
+  const working = t.background?.find((b) => !b.finished)?.description ?? (t.waitState === 'job' && t.waitingForWork ? `${WAITING_FOR}${t.waitingForWork.what}` : undefined);
   if (working) doc.working = working;
   if (pending) doc.pendingApproval = pending;
   if (earliestSeq !== undefined) doc.earliestSeq = earliestSeq;
@@ -2111,6 +2118,7 @@ export function toOwnedScheduleDoc(s: StoredSchedule, apiVersion = BACKEND_API_V
   if (s.provider !== undefined && apiVersion >= SCHEDULE_PROVIDER_API_VERSION) out.provider = s.provider;
   if (s.starThreads && apiVersion >= SCHEDULE_STAR_API_VERSION) out.starThreads = true;
   if (s.modelFallback !== undefined && apiVersion >= SCHEDULE_MODEL_FALLBACK_API_VERSION) out.modelFallback = s.modelFallback;
+  if (s.waitingFor !== undefined && apiVersion >= SCHEDULE_WAITING_FOR_API_VERSION) out.waitingFor = s.waitingFor;
   if (s.lastRun) {
     out.lastRun = { at: s.lastRun.at, outcome: s.lastRun.outcome, ...(s.lastRun.threadId ? { threadId: s.lastRun.threadId } : {}), ...(s.lastRun.note ? { note: s.lastRun.note } : {}) };
   }

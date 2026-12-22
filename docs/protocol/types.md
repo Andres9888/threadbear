@@ -236,6 +236,10 @@ type ThreadSummary = {
   awaitingRuns?: true   // hibernating until GitHub workflow runs finish
                         // (end_turn's waitForRuns); only while snoozedUntil
                         // is set. Under Running as "Until its GitHub workflows finish".
+  waitingForWork?: { what: string, line: string } // its own work a schedule
+                        // it booked watches (Schedule.waitingFor), and a line
+                        // on when that's looked at. Drawn "Waiting for <what>"
+                        // while waitState is job. The phone's row says it as `working`.
   awaitingApp?: { commit?, short? } // waiting to hear the app restarted onto
                         // a build with this commit (wait_for_app_restart),
                         // hibernating or not, and under a day old; {} when
@@ -702,6 +706,9 @@ type Schedule = {
                         // against this; one not known counts as Ask for
                         // raising it and Full for what its runs reach.
                         // Never stored.
+  waitingFor?: string   // only with threadId: the work that thread started
+                        // outside its CLI and is waiting on ("the YouTube
+                        // upload"); puts it under Running (Wait state)
   paused: boolean
   createdAt: string
   updatedAt: string

@@ -458,7 +458,7 @@ function ThreadView({ token, threadId }: { token: string; threadId: string }) {
           noteActions={noteActions}
         />
         {meta ? <div className="meta">{meta}</div> : null}
-        {busy(t) ? (
+        {busy(t) || (t.working && stillWorking(t)) ? (
           <WorkingLine text={t.working} />
         ) : t.status === 'error' ? (
           <div className="failed-note">The last turn failed. Send a message to try again.</div>

@@ -844,4 +844,8 @@
 //    pages return it: the note's pill opens that thread on the phones, the
 //    website and another Mac. A runner sends it only to 167 or later; a note
 //    without it is only words. The shared page has no notes.
-export const API_VERSION = 167;
+// 168: an owned schedule can carry `waitingFor`, the work its thread started
+//    and is waiting on ("the YouTube upload"), which puts the thread under
+//    Running (docs/protocol/needs-you.md, "Wait state"). A runner sends it
+//    only to 168 or later; without it the thread hibernates as before.
+export const API_VERSION = 168;

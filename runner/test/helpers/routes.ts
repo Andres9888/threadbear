@@ -89,8 +89,8 @@ export type Play = {
   approvePlan(): void;
   /** The agent puts a Plan first plan to Alex (plan.proposed). */
   proposePlan(text: string): void;
-  /** Turns on the done card's loose ends, with a check-in booked for this thread. */
-  looseEnds(checkIn: { title: string; at: string }): void;
+  /** Turns on the done card's loose ends, with a check-in booked for this thread (watching this work of its own). */
+  looseEnds(checkIn: { title: string; at: string; waitingFor?: string }): void;
   /** The done card's check also finds this (an open PR it pushed, which needs git and GitHub to find for real). */
   openPr(end: LooseEnd): void;
   /** A review by another lab has given this ledger's findings to the
@@ -404,7 +404,7 @@ export async function playInto(post: Post, runner: { key: string; runnerId: stri
       looseEnds: (checkIn) => {
         const mine = thread.id;
         const others = h.runner.schedulesFor;
-        h.runner.schedulesFor = (t) => (t === mine ? [{ id: `s-${mine}`, title: checkIn.title, text: '', whenText: '', paused: false, createdAt: '', updatedAt: '', runs: 0, threadId: t, nextRunAt: checkIn.at }] : (others?.(t) ?? []));
+        h.runner.schedulesFor = (t) => (t === mine ? [{ id: `s-${mine}`, title: checkIn.title, text: '', whenText: '', paused: false, createdAt: '', updatedAt: '', runs: 0, threadId: t, nextRunAt: checkIn.at, ...(checkIn.waitingFor ? { waitingFor: checkIn.waitingFor } : {}) }] : (others?.(t) ?? []));
       },
       openPr: (end) => {
         const mine = thread.id;

@@ -244,6 +244,9 @@ pub struct LooseEnd {
     pub text: String,
     pub thread_id: Option<String>,
     pub at: Option<String>,
+    /// A booked one watching the thread's own work: the card's heading says
+    /// it instead, while it waits.
+    pub work: bool,
     /// The PR an `unmerged` one names, drawn as its chip in the words.
     pub pr: Option<LooseEndPr>,
 }
@@ -281,6 +284,7 @@ impl LooseEnd {
             text: text.to_owned(),
             thread_id: None,
             at: None,
+            work: false,
             pr: None,
         }
     }
@@ -321,6 +325,7 @@ impl LooseEnd {
             text: c.get("text")?.as_str()?.to_owned(),
             thread_id: string_strict(c, "threadId").ok()?,
             at: string_strict(c, "at").ok()?,
+            work: c.get("work").and_then(Value::as_bool) == Some(true),
             // A runner from before has none; one that's odd is left out,
             // and the line is its words.
             pr: LooseEndPr::decode(c),

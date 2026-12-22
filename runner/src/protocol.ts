@@ -325,6 +325,9 @@ export type ThreadSummary = {
   wakeWhen?: { said: string; topic?: string; pending?: true; agent?: true };
   waitingOn?: { threadId: string; title: string; until?: string; done?: true }[]; // hibernating until these finish (or do `until`)
   awaitingAppRestart?: true; // hibernating until the Mac app restarts onto what this thread landed
+  // Its own work outside its CLI, that a schedule it booked watches
+  // (Schedule.waitingFor): what, and a line on when it's next looked at.
+  waitingForWork?: { what: string; line: string };
   awaitingRuns?: true; // hibernating until GitHub workflow runs finish (end_turn's waitForRuns)
   awaitingApp?: { commit?: string; short?: string }; // waiting to hear the app restarted onto this commit (wait_for_app_restart), for the Updates panel
   woke?: { at: string; since?: string }; // woke from hibernating by itself, not looked at yet
@@ -425,7 +428,9 @@ export type ThreadSummary = {
 // PR's address), label (the chip's words, "<repo> #59") and after (the
 // words after the chip); text is still the whole line. Not sent to Convex.
 type LooseEndKind = 'unlanded' | 'uncommitted' | 'unpushed' | 'unmerged' | 'thread' | 'running' | 'scheduled';
-export type LooseEnd = { kind: LooseEndKind; text: string; threadId?: string; at?: string; url?: string; label?: string; after?: string };
+// `work`: a scheduled one watching the thread's own work, which its card says
+// instead (ThreadSummary.waitingForWork). Not sent to Convex.
+export type LooseEnd = { kind: LooseEndKind; text: string; threadId?: string; at?: string; url?: string; label?: string; after?: string; work?: true };
 
 export type ShareAccess = 'off' | 'link';
 
@@ -1143,6 +1148,11 @@ export type Schedule = {
   check?: string;
   // How long the check may take, in seconds (at most 300); absent, 60.
   checkTimeoutSecs?: number;
+  // Only for one that messages the thread that booked it: the work that
+  // thread started outside its CLI and is waiting on, in a few words ("the
+  // YouTube upload"). The thread is under Running until then, not
+  // Hibernating (docs/protocol/needs-you.md, "Wait state").
+  waitingFor?: string;
   paused: boolean;
   createdAt: string;
   updatedAt: string;

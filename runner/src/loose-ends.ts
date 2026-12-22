@@ -399,7 +399,7 @@ export function scheduleLooseEnds(threadId: string, schedules: Schedule[]): Loos
     .filter((s) => s.threadId === threadId && !s.paused && s.nextRunAt)
     .sort((a, b) => (a.nextRunAt! < b.nextRunAt! ? -1 : 1))
     .slice(0, 3)
-    .map((s) => ({ kind: 'scheduled' as const, text: s.title, at: s.nextRunAt }));
+    .map((s) => ({ kind: 'scheduled' as const, text: s.title, at: s.nextRunAt, ...(s.waitingFor ? { work: true as const } : {}) }));
 }
 
 // Whether any of them should stop a plain Archive: a booked check-in doesn't.
