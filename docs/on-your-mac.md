@@ -1217,8 +1217,10 @@ output cannot renew image work. Rejected oversized output imports no images.
   after its last change, and one something was taken out of within about
   15 minutes. Each upload is the whole period again, so a busy day comes
   to a few hundred MiB, at most about 480 for today's; the first time, every period goes up once.
-  They count against the archive's limit above, and a period with no room
-  waits, asked again each hour. When each was last put, its size and what
+  They count against the archive's limit above, up to 85% of it with the
+  text: the rest is kept for new text, and older threads stop going up
+  there too. The newest periods go first, and one with no room waits until
+  there is, by what Convex says is in use, asked at most hourly. When each was last put, its size and what
   waits are in the index file. With the experiment or sync to Convex off,
   or during an update, none is built or uploaded.
 - **Recipes** (`runner/src/recipes.ts`): every 30 seconds the
