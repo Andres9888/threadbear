@@ -240,7 +240,7 @@ extension was hijacked on 18 May 2026, the bad version was up for well under an
 hour, and automatic updates were part of how it spread. A three-day wait would
 have missed it.
 
-**Full access: you choose, per plugin.** By default a new version waits for your
+**Full access: you choose, per plugin** (Mike's pick, 22 Dec). By default a new version waits for your
 click. **Keep this one up to date** lets it follow like a VS Code extension, a week
 behind. We say plainly that this trusts the author with your computer.
 
