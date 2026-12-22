@@ -151,7 +151,13 @@ to make the card. Updates replace the card and making a page private takes
 it down. Chat apps may keep copies they already fetched.
 
 Hosted artifacts take one UTF-8 HTML file up to 10 MB, stored in Convex file
-storage (`_storage`). Opening a local HTML preview in the desktop app uploads
+storage (`_storage`). Inline uploads up to 512 KiB live in `artifactBodies`.
+The gate and status poll read only the page metadata. A private page reads
+its HTML after the browser has presented a valid ticket. The first deploy
+moves existing inline copies automatically. Page requests return 503 with
+a retry time during that step.
+
+Opening a local HTML preview in the desktop app uploads
 it automatically as **Private** (viewable only when signed in to Threadbear in
 that browser via a one-use HttpOnly ticket cookie) and shows **Open on web**,
 a visibility menu (**Private** / **Anyone with link**), and **Copy link**.
@@ -192,6 +198,13 @@ get a push when away, throttled per page, using an opaque push id so the page sl
 owner runner, deployment admins, and signed-in owner phones/browsers answering
 an access request can change visibility; only the owner runner and deployment
 admins can upload or remove artifacts.
+
+For each page, one source can request 120 page loads or preview cards
+a minute and make another 120 status polls. A tab waiting for approval
+polls 20 times a minute. Visitors without a trusted address share larger
+allowances of 1,200 per page per minute for each. When a limit is reached,
+the server returns 429 with `Retry-After` before reading the
+page contents. Sign-ins and table operations have separate limits.
 
 A page can declare tables of its own (API 121; the guide's "Pages with
 data"), parsed from its `<script id="threadbear-tables">` block by the runner

@@ -11,7 +11,7 @@ import { moveStateV } from './moveStates';
 import { requestStateV } from './requestStates';
 import { clearStateV } from './clearStates';
 import { boxStateV } from './boxStates';
-import { requiredUnlessStepping } from './stepping';
+import { requiredUnlessStepping, steppingFor } from './stepping';
 import { tokenStateV } from './cloudTokenStates';
 import { hostStateV } from './cloudHostStates';
 import { installStateV } from './relayInstallStates';
@@ -437,15 +437,19 @@ export const appSchema = defineSchema({
   // Keep the PNG off the rows the Live pages list reads.
   artifactCards: defineTable({ png: v.bytes() }),
 
+  // The gate and access-status poll only need the metadata, even on old links.
+  artifactBodies: defineTable({ html: v.string() }),
+
   // One current version of each uploaded HTML artifact (API 109, file storage +
   // private/public visibility since API 110, optional component tables since API 121).
-  // Legacy rows keep inline `html` and default to public; new rows store bytes in `_storage`.
+  // Legacy rows default to public. The backfill moves their HTML off this row.
   artifacts: defineTable({
     previewId: v.optional(v.id('artifactCards')),
     previewVersion: v.optional(v.number()),
     slug: v.string(),
     title: v.string(),
-    html: v.optional(v.string()),
+    html: v.optional(steppingFor('artifactBodies') ? v.string() : v.null()),
+    bodyId: v.optional(v.id('artifactBodies')),
     storageId: v.optional(v.id('_storage')),
     bytes: v.optional(v.number()),
     digest: v.optional(v.string()),

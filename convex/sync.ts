@@ -54,7 +54,8 @@ import {
   readArtifactDataHttp,
   readArtifactTables,
   readArtifactVisibility,
-  readPublished as readPublishedArtifact,
+  openHostedPage,
+  readOwnerPreview,
   requestArtifactAccess as createArtifactAccessRequest,
   resolveArtifactAccessRequest as settleArtifactAccessRequest,
   runArtifactData,
@@ -96,20 +97,22 @@ export const artifactDataWatch = query({
   },
 });
 
-export const hostedArtifact = internalQuery({
-  args: { slug: v.string() },
+export const hostedArtifact = internalMutation({
+  args: { slug: v.string(), ticket: v.optional(v.string()), owner: v.optional(v.boolean()) },
   returns: v.union(
     v.null(),
+    v.object({ gate: artifactVisibility }),
     v.object({
       title: v.string(),
       html: v.optional(v.string()),
+      dataToken: v.optional(v.string()),
       storageId: v.optional(v.id('_storage')),
       visibility: artifactVisibility,
       previewVersion: v.optional(v.number()),
       hasTables: v.optional(v.boolean()),
     }),
   ),
-  handler: (ctx, { slug }) => readPublishedArtifact(ctx, slug),
+  handler: (ctx, { slug, ticket, owner }) => openHostedPage(ctx, slug, ticket, owner),
 });
 
 export const artifactTablesForViewer = internalQuery({
@@ -202,12 +205,7 @@ export const artifactPreview = query({
   returns: v.union(v.null(), v.object({ html: v.string() }), v.object({ download: v.string() })),
   handler: async (ctx, { key, slug }) => {
     await runnerAuth(ctx, key, 'artifactPreview');
-    const page = await readPublishedArtifact(ctx, slug);
-    if (page?.storageId) {
-      const download = await ctx.storage.getUrl(page.storageId);
-      return download ? { download } : null;
-    }
-    return page?.html ? { html: page.html } : null;
+    return readOwnerPreview(ctx, slug);
   },
 });
 
