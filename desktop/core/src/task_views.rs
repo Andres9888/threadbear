@@ -350,7 +350,11 @@ impl Serialize for Group {
     }
 }
 
+/// A date op reads only as the contract has it (`due`, and as many real days
+/// as it takes): anything off is no condition, so the clause is one this
+/// version doesn't know.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "RawCondition")]
 pub struct Condition {
     pub field: Field,
     pub op: Op,
@@ -359,20 +363,95 @@ pub struct Condition {
     pub extra: Map<String, Value>,
 }
 
+/// A condition as written, before its days are checked.
+#[derive(Deserialize)]
+struct RawCondition {
+    field: Field,
+    op: Op,
+    values: Vec<String>,
+    #[serde(flatten)]
+    extra: Map<String, Value>,
+}
+
+impl TryFrom<RawCondition> for Condition {
+    type Error = &'static str;
+
+    fn try_from(raw: RawCondition) -> Result<Self, Self::Error> {
+        let RawCondition {
+            field,
+            op,
+            values,
+            extra,
+        } = raw;
+        let c = Self {
+            field,
+            op,
+            values,
+            extra,
+        };
+        if op.is_date_op() && c.days().is_none() {
+            return Err("a date op without the days it takes");
+        }
+        Ok(c)
+    }
+}
+
+/// How a condition compares, as the wire has it. The date ops are `due`'s
+/// alone, and compare with days that stay put.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Op {
     Is,
     IsNot,
+    On,
+    Before,
+    After,
+    OnOrBefore,
+    OnOrAfter,
+    /// From its first day to its last, both included.
+    Between,
 }
 
-/// A chip's op as its menu offers it (Notion's): Is and Is not are the
-/// wire's own; Is empty and Is not empty are values on the wire (`is [none]`,
+impl Op {
+    /// Takes days picked from a calendar, not values ticked in a menu.
+    pub fn is_date_op(self) -> bool {
+        !matches!(self, Self::Is | Self::IsNot)
+    }
+}
+
+/// A day as a date op's value: `YYYY-MM-DD` and nothing else, and a real one.
+fn read_day(value: &str) -> Option<NaiveDate> {
+    let shaped = value.len() == 10
+        && value.bytes().enumerate().all(|(i, b)| match i {
+            4 | 7 => b == b'-',
+            _ => b.is_ascii_digit(),
+        });
+    shaped.then(|| value.parse().ok())?
+}
+
+/// A day as a chip shows it: "25 Dec", with the year when it isn't this one.
+pub fn day_label(day: NaiveDate, today: NaiveDate) -> String {
+    let format = if day.year() == today.year() {
+        "%-d %b"
+    } else {
+        "%-d %b %Y"
+    };
+    day.format(format).to_string()
+}
+
+/// A chip's op as its menu offers it (Notion's): Is, Is not and the date ops
+/// are the wire's own; Is empty and Is not empty are values on the wire (`is [none]`,
 /// `isNot [none]`, or `is [any]` for `due` and `threads`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ChipOp {
     Is,
     IsNot,
+    On,
+    Before,
+    After,
+    OnOrBefore,
+    OnOrAfter,
+    Between,
     IsEmpty,
     IsNotEmpty,
 }
@@ -386,6 +465,12 @@ impl ChipOp {
             (Self::IsNot, true) => "Does not contain",
             (Self::Is, false) => "Is",
             (Self::IsNot, false) => "Is not",
+            (Self::On, _) => "Is on",
+            (Self::Before, _) => "Is before",
+            (Self::After, _) => "Is after",
+            (Self::OnOrBefore, _) => "Is on or before",
+            (Self::OnOrAfter, _) => "Is on or after",
+            (Self::Between, _) => "Is between",
             (Self::IsEmpty, _) => "Is empty",
             (Self::IsNotEmpty, _) => "Is not empty",
         }
@@ -398,16 +483,28 @@ impl ChipOp {
             (Self::IsNot, true) => "does not contain",
             (Self::Is, false) => "is",
             (Self::IsNot, false) => "is not",
+            (Self::On, _) => "is on",
+            (Self::Before, _) => "is before",
+            (Self::After, _) => "is after",
+            (Self::OnOrBefore, _) => "is on or before",
+            (Self::OnOrAfter, _) => "is on or after",
+            (Self::Between, _) => "is between",
             (Self::IsEmpty, _) => "is empty",
             (Self::IsNotEmpty, _) => "is not empty",
         }
     }
 
-    /// The wire's op, for the two that take values.
+    /// The wire's op, for those that take values or days.
     pub fn wire(self) -> Option<Op> {
         match self {
             Self::Is => Some(Op::Is),
             Self::IsNot => Some(Op::IsNot),
+            Self::On => Some(Op::On),
+            Self::Before => Some(Op::Before),
+            Self::After => Some(Op::After),
+            Self::OnOrBefore => Some(Op::OnOrBefore),
+            Self::OnOrAfter => Some(Op::OnOrAfter),
+            Self::Between => Some(Op::Between),
             Self::IsEmpty | Self::IsNotEmpty => None,
         }
     }
@@ -423,6 +520,12 @@ impl From<Op> for ChipOp {
         match op {
             Op::Is => Self::Is,
             Op::IsNot => Self::IsNot,
+            Op::On => Self::On,
+            Op::Before => Self::Before,
+            Op::After => Self::After,
+            Op::OnOrBefore => Self::OnOrBefore,
+            Op::OnOrAfter => Self::OnOrAfter,
+            Op::Between => Self::Between,
         }
     }
 }
@@ -505,20 +608,27 @@ impl Field {
 
     /// The ops its chip's menu offers, in order.
     pub fn ops(self) -> &'static [ChipOp] {
-        use ChipOp::{Is, IsEmpty, IsNot, IsNotEmpty};
+        use ChipOp::{
+            After, Before, Between, Is, IsEmpty, IsNot, IsNotEmpty, On, OnOrAfter, OnOrBefore,
+        };
         match self {
             Self::Status | Self::AddedBy | Self::Added | Self::Changed | Self::Title => {
                 &[Is, IsNot]
             }
-            Self::Priority
-            | Self::Kind
-            | Self::Owner
-            | Self::List
-            | Self::Due
-            | Self::Tag
-            | Self::Project => &[Is, IsNot, IsEmpty, IsNotEmpty],
+            Self::Priority | Self::Kind | Self::Owner | Self::List | Self::Tag | Self::Project => {
+                &[Is, IsNot, IsEmpty, IsNotEmpty]
+            }
+            Self::Due => &[
+                Is, IsNot, On, Before, After, OnOrBefore, OnOrAfter, Between, IsEmpty, IsNotEmpty,
+            ],
             Self::Threads => &[IsEmpty, IsNotEmpty],
         }
+    }
+
+    /// Whether `op` starts a new part of its op menu, a line above it:
+    /// `due`'s has three (its words, days, set or not), the rest one.
+    pub fn op_starts_part(self, op: ChipOp) -> bool {
+        self == Self::Due && matches!(op, ChipOp::On | ChipOp::IsEmpty)
     }
 
     /// Whether a task can leave it unset, so it offers Is empty.
@@ -643,8 +753,7 @@ impl Field {
                 Some(p) => token(p.wire()),
             },
             Self::Due => {
-                let text = task.due.as_deref().map(str::trim).filter(|d| !d.is_empty());
-                let Some(text) = text else {
+                let Some(text) = due_text(task) else {
                     return token("none");
                 };
                 let Some(day) = due_day(text, &clock.zone) else {
@@ -728,6 +837,11 @@ impl Field {
     }
 }
 
+/// A task's due as written, when it has one.
+fn due_text(task: &ProjectTask) -> Option<&str> {
+    task.due.as_deref().map(str::trim).filter(|d| !d.is_empty())
+}
+
 /// A status as the `status` field names it.
 pub fn status_word(status: Status) -> &'static str {
     match status {
@@ -782,18 +896,87 @@ impl Condition {
     }
 
     fn holds(&self, task: &ProjectTask, status: Status, clock: &Clock) -> bool {
-        let any = self
-            .values
-            .iter()
-            .any(|v| self.field.matches(v, task, status, clock));
+        let any = || {
+            self.values
+                .iter()
+                .any(|v| self.field.matches(v, task, status, clock))
+        };
         match self.op {
-            Op::Is => any,
-            Op::IsNot => !any,
+            Op::Is => any(),
+            Op::IsNot => !any(),
+            op => self.holds_on_day(op, task, clock),
         }
     }
 
+    /// A date op: never holds for a task with no due date, or one that
+    /// can't be read.
+    fn holds_on_day(&self, op: Op, task: &ProjectTask, clock: &Clock) -> bool {
+        let day = due_text(task).and_then(|text| due_day(text, &clock.zone));
+        let (Some((first, last)), Some(day)) = (self.days(), day) else {
+            return false;
+        };
+        match op {
+            Op::Before => day < first,
+            Op::After => day > first,
+            Op::OnOrBefore => day <= first,
+            Op::OnOrAfter => day >= first,
+            _ => first <= day && day <= last,
+        }
+    }
+
+    /// The first and last day of a date op, the same one twice when it
+    /// takes one, `between`'s earliest first however they were written.
+    /// None for the other ops, and for days that aren't as the contract has
+    /// them.
+    pub fn days(&self) -> Option<(NaiveDate, NaiveDate)> {
+        if self.field != Field::Due {
+            return None;
+        }
+        match (self.op, self.values.as_slice()) {
+            (Op::Is | Op::IsNot, _) => None,
+            (Op::Between, [a, b]) => {
+                let (a, b) = (read_day(a)?, read_day(b)?);
+                Some((a.min(b), a.max(b)))
+            }
+            (Op::Between, _) => None,
+            (_, [one]) => read_day(one).map(|day| (day, day)),
+            _ => None,
+        }
+    }
+
+    /// Days picked for a date op: `between` written earliest first, any
+    /// other with the first alone. The days it already has change nothing,
+    /// `between`'s written the other way round too.
+    pub fn set_days(&mut self, op: Op, a: NaiveDate, b: NaiveDate) {
+        if self.op == op && self.days() == Some((a.min(b), a.max(b))) {
+            return;
+        }
+        let days = if op == Op::Between {
+            vec![a.min(b), a.max(b)]
+        } else {
+            vec![a]
+        };
+        self.op = op;
+        self.values = days
+            .into_iter()
+            .map(|day| day.format("%Y-%m-%d").to_string())
+            .collect();
+    }
+
+    /// A date op's days as its chip shows them: "25 Dec", or "25 Dec – 3
+    /// Jan" (one day when both are the same). None for the other ops.
+    pub fn days_label(&self, today: NaiveDate) -> Option<String> {
+        let (first, last) = self.days()?;
+        let first_label = day_label(first, today);
+        Some(if first == last {
+            first_label
+        } else {
+            format!("{first_label} – {}", day_label(last, today))
+        })
+    }
+
     /// A condition for an empty op on `field`, as the wire has it. None for
-    /// Is and Is not, which need a value.
+    /// the others, which need a value or a day.
     pub fn empty(field: Field, op: ChipOp) -> Option<Self> {
         if !field.ops().contains(&op) {
             return None;
@@ -802,7 +985,7 @@ impl Condition {
             ChipOp::IsEmpty => (Op::Is, "none"),
             ChipOp::IsNotEmpty if matches!(field, Field::Due | Field::Threads) => (Op::Is, "any"),
             ChipOp::IsNotEmpty => (Op::IsNot, "none"),
-            ChipOp::Is | ChipOp::IsNot => return None,
+            _ => return None,
         };
         Some(Self::new(field, op, vec![value.to_owned()]))
     }
@@ -835,18 +1018,24 @@ impl Condition {
         if !self.field.ops().contains(&op) {
             return Err(Refused::Gone);
         }
-        match (op.wire(), Self::empty(self.field, op)) {
-            (_, Some(empty)) => {
-                self.op = empty.op;
-                self.values = empty.values;
+        if let Some(empty) = Self::empty(self.field, op) {
+            self.op = empty.op;
+            self.values = empty.values;
+            return Ok(());
+        }
+        let wire = op.wire().ok_or(Refused::Gone)?;
+        match self.days() {
+            // Its day (between's first) kept.
+            Some((first, _)) if wire.is_date_op() && wire != Op::Between => {
+                self.set_days(wire, first, first);
                 Ok(())
             }
-            (Some(_), None) if now.is_empty_op() => Err(Refused::NeedsValue),
-            (Some(wire), None) => {
+            // Is ⇄ Is not.
+            None if !wire.is_date_op() && !now.is_empty_op() => {
                 self.op = wire;
                 Ok(())
             }
-            (None, None) => Err(Refused::Gone),
+            _ => Err(Refused::NeedsValue),
         }
     }
 
@@ -883,8 +1072,10 @@ impl Condition {
 pub enum Refused {
     /// No condition there, or no group to add to.
     Gone,
-    /// Is or Is not picked on a chip that's an empty op: it needs a value
-    /// ticked before there's a condition to save.
+    /// An op what the chip has now can't fill: Is or Is not on an empty op
+    /// or a date op, a date op on any of those, or between on one day. It
+    /// needs a value ticked, or its days picked, before there's a condition
+    /// to save.
     NeedsValue,
     /// Over 12 entries, 6 in a group or 20 values.
     Full,
@@ -999,9 +1190,10 @@ impl ViewFilter {
             .collect()
     }
 
-    /// A chip's op menu. Is ⇄ Is not keeps the values; Is empty and Is not
-    /// empty set them to the one that says so. Is or Is not on a chip that's
-    /// an empty op needs a value first (`set_op_value`), and changes nothing.
+    /// A chip's op menu. Is ⇄ Is not keeps the values, a date op to one that
+    /// takes a day keeps its (first) day; Is empty and Is not empty set them
+    /// to the one that says so. Anything else needs a value (`set_op_value`)
+    /// or days (`Condition::set_days`) first, and changes nothing.
     pub fn set_op(&mut self, at: At, op: ChipOp) -> Result<(), Refused> {
         self.condition_mut(at).ok_or(Refused::Gone)?.set_op(op)
     }
@@ -1012,8 +1204,9 @@ impl ViewFilter {
         Ok(())
     }
 
-    /// The first value ticked on a chip whose op was just changed from an
-    /// empty one to `op`: the condition is that op with that value.
+    /// The first value ticked on a chip whose op was just changed to Is or
+    /// Is not (`Refused::NeedsValue`): the condition is that op with that
+    /// value.
     pub fn set_op_value(&mut self, at: At, op: Op, value: &str) -> Result<(), Refused> {
         self.condition_mut(at)
             .ok_or(Refused::Gone)?
@@ -1828,6 +2021,20 @@ impl ParsedView {
             );
         }
         (!unused.is_empty()).then(|| format!("Couldn't use: {}", unused.join(", ")))
+    }
+}
+
+/// Said of a change in words that this runner is too old for.
+pub const OLD_RUNNER: &str = "The runner needs updating to change this view in words.";
+
+/// Why `tasks.parseView` refused, in words. One changing a view gets a
+/// `-32602` naming `current` from a runner that can't read all of the view
+/// (it's from before a date op, say).
+pub fn parse_refusal(code: i64, message: &str, changing: bool) -> String {
+    if changing && code == -32602 && message.contains("current") {
+        OLD_RUNNER.to_owned()
+    } else {
+        format!("Couldn't read that: {message}.")
     }
 }
 
@@ -3149,6 +3356,136 @@ mod tests {
     }
 
     #[test]
+    fn a_date_op_with_anything_off_is_kept_as_it_came_and_has_no_chip() {
+        let bad = [
+            clause("added", "before", &["2026-12-25"]),
+            clause("due", "before", &[]),
+            clause("due", "before", &["2026-12-25", "2026-12-26"]),
+            clause("due", "on", &["today"]),
+            clause("due", "on", &["2026-02-31"]),
+            clause("due", "on", &["2026-1-01"]),
+            clause("due", "on", &["+026-01-01"]),
+            clause("due", "on", &[" 2026-12-25"]),
+            clause("due", "on", &["2026-12-25T00:00:00Z"]),
+            clause("due", "OnOrBefore", &["2026-12-25"]),
+            clause("due", "between", &["2026-12-25"]),
+            clause("due", "between", &["2026-12-25", "2027-13-01"]),
+            json!({ "field": "due", "op": "on", "values": "2026-12-25", "x": 1 }),
+        ];
+        for value in &bad {
+            assert!(
+                serde_json::from_value::<Condition>(value.clone()).is_err(),
+                "{value}"
+            );
+        }
+        let text = json!({ "all": bad });
+        let f = filter(text.clone());
+        assert_eq!(f.conditions().count(), 0);
+        assert_eq!(serde_json::to_value(&f).unwrap(), text);
+        // In a group too, with the good one beside it as it was written.
+        let text = json!({ "all": [{ "any": [
+            clause("due", "before", &["soon"]),
+            { "field": "due", "op": "between", "values": ["2027-01-03", "2026-12-25"], "x": 1 },
+        ] }] });
+        let f = filter(text.clone());
+        assert_eq!(f.conditions().count(), 1);
+        assert_eq!(serde_json::to_value(&f).unwrap(), text);
+        // And none of them goes to the runner to be changed.
+        let v = view(json!([bad[3], clause("due", "after", &["2026-12-25"])]));
+        assert_eq!(
+            v.as_current()["filter"],
+            json!({ "all": [clause("due", "after", &["2026-12-25"])] })
+        );
+    }
+
+    #[test]
+    fn every_op_move_on_due_keeps_a_day_or_needs_one() {
+        const ONE_DAY: [ChipOp; 5] = [
+            ChipOp::On,
+            ChipOp::Before,
+            ChipOp::After,
+            ChipOp::OnOrBefore,
+            ChipOp::OnOrAfter,
+        ];
+        let due = |op: Op, values: &[&str]| {
+            let values = values.iter().map(|v| (*v).to_owned()).collect();
+            Condition::new(Field::Due, op, values)
+        };
+        let empties = [ChipOp::IsEmpty, ChipOp::IsNotEmpty];
+        let mut starts = vec![
+            due(Op::Is, &["today", "overdue"]),
+            due(Op::IsNot, &["today"]),
+            due(Op::Between, &["2027-01-03", "2026-12-25"]),
+            due(Op::Is, &["none"]),
+            due(Op::Is, &["any"]),
+        ];
+        starts.extend(ONE_DAY.map(|op| due(op.wire().unwrap(), &["2026-12-25"])));
+        for c in &starts {
+            for &to in Field::Due.ops() {
+                let from = c.chip_op();
+                let mut moved = c.clone();
+                let got = moved.set_op(to);
+                let day_now = ONE_DAY.contains(&from) || from == ChipOp::Between;
+                let words = [ChipOp::Is, ChipOp::IsNot];
+                let keeps = from == to
+                    || empties.contains(&to)
+                    || (day_now && ONE_DAY.contains(&to))
+                    || (words.contains(&from) && words.contains(&to));
+                if !keeps {
+                    assert_eq!(got, Err(Refused::NeedsValue), "{from:?} to {to:?}");
+                    assert_eq!(moved, *c, "{from:?} to {to:?} changed it");
+                    continue;
+                }
+                assert_eq!(got, Ok(()), "{from:?} to {to:?}");
+                assert_eq!(moved.chip_op(), to);
+                if from != to && ONE_DAY.contains(&to) {
+                    assert_eq!(moved.values, ["2026-12-25"], "{from:?} to {to:?}");
+                }
+            }
+        }
+        // No other field takes them.
+        let mut added = Condition::new(Field::Added, Op::Is, vec!["today".into()]);
+        assert_eq!(added.set_op(ChipOp::Before), Err(Refused::Gone));
+        assert!(Field::PICKABLE
+            .iter()
+            .filter(|f| **f != Field::Due)
+            .all(|f| !f.ops().iter().any(|op| ONE_DAY.contains(op))));
+    }
+
+    #[test]
+    fn picked_days_are_written_earliest_first_and_read_as_a_person_says_them() {
+        let today = day("2026-12-22");
+        let mut c = is(Field::Due, "today");
+        assert_eq!(c.days_label(today), None);
+        c.set_days(Op::Between, day("2027-01-03"), day("2026-12-25"));
+        assert_eq!(
+            serde_json::to_value(&c).unwrap(),
+            clause("due", "between", &["2026-12-25", "2027-01-03"])
+        );
+        assert_eq!(c.days_label(today).unwrap(), "25 Dec – 3 Jan 2027");
+        // The same day twice is two days on the wire, and one on the chip.
+        c.set_days(Op::Between, day("2026-12-25"), day("2026-12-25"));
+        assert_eq!(c.values, ["2026-12-25", "2026-12-25"]);
+        assert_eq!(c.days_label(today).unwrap(), "25 Dec");
+        c.set_days(Op::OnOrAfter, day("2027-12-25"), day("2027-12-25"));
+        assert_eq!(c.values, ["2027-12-25"]);
+        assert_eq!(c.days_label(today).unwrap(), "25 Dec 2027");
+        assert_eq!(c.chip_op().word(c.field), "is on or after");
+        // Picking the days it has, written backwards, isn't a change.
+        let mut back = Condition::new(
+            Field::Due,
+            Op::Between,
+            vec!["2027-01-03".into(), "2026-12-25".into()],
+        );
+        assert_eq!(back.days_label(today).unwrap(), "25 Dec – 3 Jan 2027");
+        let was = back.clone();
+        back.set_days(Op::Between, day("2026-12-25"), day("2027-01-03"));
+        assert_eq!(back, was);
+        // Never one a new task can take as its value.
+        assert_eq!(ViewFilter::of(vec![c]).find_only_value(Field::Due), None);
+    }
+
+    #[test]
     fn switching_the_line_spreads_groups_that_join_its_new_way() {
         let mut f = filter(json!({ "all": [
             clause("status", "isNot", &["done"]),
@@ -3523,6 +3860,21 @@ mod tests {
         assert_eq!(
             tidy_name(&"x".repeat(60)).unwrap().chars().count(),
             NAME_CHARS_MAX
+        );
+    }
+
+    #[test]
+    fn a_runner_too_old_for_the_view_says_so_plainly() {
+        let old = "current.filter.all[0] is not a clause or group a view can hold.";
+        assert_eq!(parse_refusal(-32602, old, true), OLD_RUNNER);
+        let said = "Say what the view shows, in 1 to 500 characters";
+        assert_eq!(
+            parse_refusal(-32602, said, true),
+            format!("Couldn't read that: {said}.")
+        );
+        assert_eq!(
+            parse_refusal(-1, "current connection lost", true),
+            "Couldn't read that: current connection lost."
         );
     }
 

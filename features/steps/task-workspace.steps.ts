@@ -124,6 +124,42 @@ function localDay(days: number): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
+const DAYS_FROM_NOW: Record<string, number> = { yesterday: -1, today: 0, tomorrow: 1 };
+function dayNamed(word: string): string {
+  const days = DAYS_FROM_NOW[word];
+  assert.ok(days !== undefined, `no day called "${word}"`);
+  return localDay(days);
+}
+
+// A day in the calendar a Due chip opens (task_views/days.rs). Each day is
+// named by its date, and one the month doesn't show is an arrow away.
+When('I pick {string} in the calendar', async function (this: ThreadbearWorld, word: string) {
+  const day = dayNamed(word);
+  await this.until(`${day} in the calendar`, async () => {
+    const labels = JSON.parse(await this.app.do({ cmd: 'labels' })) as Label[];
+    if (labels.some((item) => item.label === day)) return true;
+    const shown = labels.map((item) => item.label).filter((l) => /^\d{4}-\d\d-\d\d$/.test(l)).sort();
+    const first = shown[0];
+    if (first) await this.app.do({ cmd: 'click', tip: day < first ? '‹' : '›' });
+    return false;
+  });
+  await this.app.do({ cmd: 'click', tip: day });
+});
+
+// A condition by its chip's ×, with <today> and the like as the chip says
+// that day: "25 Dec", and the year when it isn't this one.
+Then('the view has the condition {string}', async function (this: ThreadbearWorld, condition: string) {
+  const said = condition.replace(/<(\w+)>/g, (_, word: string) => {
+    const [year, month, day] = dayNamed(word).split('-').map(Number) as [number, number, number];
+    const name = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][month - 1];
+    return `${day} ${name}${year === new Date().getFullYear() ? '' : ` ${year}`}`;
+  });
+  await this.until(`the condition "${said}"`, async () => {
+    const labels = JSON.parse(await this.app.do({ cmd: 'labels' })) as Label[];
+    return labels.some((item) => item.label === `Remove ${said}`);
+  });
+});
+
 Given('the task {string} is due on another day in the current calendar grid', async function (this: ThreadbearWorld, title: string) {
   // Yesterday can be outside the calendar grid when the first falls on Monday.
   const today = new Date();

@@ -357,6 +357,107 @@ Feature: Tasks across projects
     Then the thread has 1 task control named "Remove List is Backlog"
     And the thread has 1 task control named "Open task Compare SQLite and plain files"
 
+  # Due compares with days of your own too (Notion's): the op opens a month
+  # calendar where the values would be, and the day picked saves at once.
+  @projects.tasks @task-workspace
+  Scenario: A Due chip is before a day I pick from the calendar
+    When I click "Tasks" in the activity bar
+    And I press the control "Show Backlog in Tasks"
+    And I press the control "Add a condition"
+    And I choose "Due date" in the menu
+    And I choose "Today" in the menu
+    And I press the control "Due date is: choose how it compares"
+    Then the menu lists "[x] Is | Is not | Is on | Is before | Is after | Is on or before | Is on or after | Is between | Is empty | Is not empty"
+    When I choose "Is before" in the menu
+    Then the thread has 1 task control named "Pick the date for tomorrow"
+    And the thread has 1 task control named "Due date is before: choose how it compares"
+    And the thread has 1 task control named "Remove Due date is Today"
+    When I pick "tomorrow" in the calendar
+    Then the view has the condition "Due date is before <tomorrow>"
+    And the thread has 0 task controls named "Pick the date for tomorrow"
+    And the thread has 1 task control named "Open task Compare SQLite and plain files"
+    When I press the control "Pick the day it compares with"
+    And I press the control "Pick the date for today"
+    Then the view has the condition "Due date is before <today>"
+    And the thread has 0 task controls named "Open task Compare SQLite and plain files"
+    When I press the control "Due date is before: choose how it compares"
+    And I choose "Is on or before" in the menu
+    Then the view has the condition "Due date is on or before <today>"
+    And the thread has 0 task controls named "Pick the date for tomorrow"
+    And the thread has 1 task control named "Open task Compare SQLite and plain files"
+    When I press the control "Put the views back as they were before that change"
+    Then the view has the condition "Due date is before <today>"
+
+  # Between takes two clicks, in either order; a first day alone isn't saved.
+  @projects.tasks @task-workspace
+  Scenario: A new Due chip is between two days, picked last day first
+    When I click "Tasks" in the activity bar
+    And I press the control "Show Backlog in Tasks"
+    And I press the control "Add a condition"
+    And I choose "Due date" in the menu
+    And I press the control "Due date is: choose how it compares"
+    And I choose "Is between" in the menu
+    Then the thread has 1 task control named "Pick the first day"
+    When I pick "tomorrow" in the calendar
+    Then the thread has 1 task control named "Pick the last day"
+    And the thread has 1 task control named "Drop this due date condition"
+    And the thread has 0 task controls named "Put the views back as they were before that change"
+    When I pick "today" in the calendar
+    Then the view has the condition "Due date is between <today> – <tomorrow>"
+    And the thread has 0 task controls named "Pick the last day"
+    And the thread has 1 task control named "Open task Compare SQLite and plain files"
+    When I press the control "Due date is between: choose how it compares"
+    And I choose "Is after" in the menu
+    Then the view has the condition "Due date is after <today>"
+    And the thread has 0 task controls named "Open task Compare SQLite and plain files"
+
+  @projects.tasks @task-workspace
+  Scenario: Closing the calendar without picking leaves the chip as it was
+    When I click "Tasks" in the activity bar
+    And I press the control "Show Backlog in Tasks"
+    And I press the control "Add a condition"
+    And I choose "Due date" in the menu
+    And I press the control "Due date is: choose how it compares"
+    And I choose "Is on" in the menu
+    Then the thread has 1 task control named "Drop this due date condition"
+    When I close the menu
+    Then the thread has 0 task controls named "Pick the date for tomorrow"
+    And the thread has 0 task controls named "Drop this due date condition"
+    And the thread has 0 task controls named "Put the views back as they were before that change"
+    When I press the control "Add a condition"
+    And I choose "Due date" in the menu
+    And I press the control "Due date is: choose how it compares"
+    And I choose "Is on" in the menu
+    And I press the control "Pick the date for today"
+    And I press the control "Due date is on: choose how it compares"
+    And I choose "Is between" in the menu
+    Then the thread has 1 task control named "Pick the last day"
+    And the thread has 1 task control named "Due date is between: choose how it compares"
+    # A press on the chip's own days closes it too, and doesn't open it again.
+    When I press the control "Pick its first and last day"
+    Then the thread has 0 task controls named "Pick the last day"
+    And the thread has 0 task controls named "Pick the first day"
+    And the thread has 1 task control named "Due date is on: choose how it compares"
+    And the view has the condition "Due date is on <today>"
+
+  @projects.tasks @task-workspace
+  Scenario: A Due chip goes from a day back to Is once a value is ticked
+    When I click "Tasks" in the activity bar
+    And I press the control "Show Backlog in Tasks"
+    And I press the control "Add a condition"
+    And I choose "Due date" in the menu
+    And I press the control "Due date is: choose how it compares"
+    And I choose "Is after" in the menu
+    And I press the control "Pick the date for today"
+    Then the thread has 0 task controls named "Open task Compare SQLite and plain files"
+    When I press the control "Due date is after: choose how it compares"
+    And I choose "Is" in the menu
+    Then the menu lists "Overdue | Today | Tomorrow | This week | Next 7 days | This month"
+    And the view has the condition "Due date is after <today>"
+    When I choose "Today" in the menu
+    Then the thread has 1 task control named "Remove Due date is Today"
+    And the thread has 1 task control named "Open task Compare SQLite and plain files"
+
   # ＋ puts a dashed chip on the line with its values open; it's saved once
   # a value is ticked, and goes if its menu closes with none.
   @projects.tasks @task-workspace
@@ -513,12 +614,23 @@ Feature: Tasks across projects
     And I press the control "Say what to change"
     And I type "old runner" where the cursor is
     And I press Return
-    Then the thread has 1 task control named "The runner needs updating to change a view in words."
+    Then the thread has 1 task control named "The runner needs updating to change this view in words."
     When I press the control "Leave the view as it is"
     Then the thread has 1 task control named "Show Backlog in Tasks"
     And the thread has 0 task controls named "Show High, no date in Tasks"
     And the thread has 1 task control named "Open task Compare SQLite and plain files"
     And the thread has 0 task controls named "Remove Priority is High"
+
+  @projects.tasks @task-workspace
+  Scenario: A runner too old for a view's dates says it needs updating
+    When I click "Tasks" in the activity bar
+    And I press the control "Show Backlog in Tasks"
+    And I press the control "Say what to change"
+    And I type "runner from before dates" where the cursor is
+    And I press Return
+    Then the thread has 1 task control named "The runner needs updating to change this view in words."
+    When I press the control "Leave the view as it is"
+    Then the thread has 1 task control named "Open task Compare SQLite and plain files"
 
   @projects.tasks @task-workspace
   Scenario: Each view keeps its own layout, and All tasks keeps the app's

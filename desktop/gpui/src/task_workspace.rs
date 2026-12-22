@@ -413,6 +413,7 @@ impl Threadbear {
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.tasks.page.filter = filter.clone();
+                this.drop_pending();
                 this.cancel_view_edit(cx);
                 this.set_mode(crate::shell::SidebarMode::Tasks, cx);
             }))

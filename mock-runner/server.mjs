@@ -4865,7 +4865,8 @@ function parseOrView(said) {
 // With `current`, a change to that view: a few fixed sentences, each
 // answered with the whole view after it and `changed: true`, read or not.
 // "old runner" answers as a runner from before changes did, with no
-// `changed`, so a spec can see the app refuse it.
+// `changed`, so a spec can see the app refuse it; "runner from before
+// dates" refuses the view itself.
 const VIEW_CHANGES = {
   // "also X": another choice beside the first condition.
   'also anything urgent': (filter) => addChoice(filter, { field: 'priority', op: 'is', values: ['urgent'] }),
@@ -4885,6 +4886,8 @@ function changeView(said, current) {
   }
   const [key, unused] = said.endsWith(' by friday') ? [said.slice(0, -' by friday'.length), ['by friday']] : [said, []];
   if (key === 'old runner') return PARSED_VIEWS['high priority with no due date'];
+  // As a runner from before the date ops refuses a view that has one.
+  if (key === 'runner from before dates') throw rpcError(-32602, 'current.filter.all[0] is not a clause or group a view can hold.');
   const change = VIEW_CHANGES[key];
   if (!change) return { unused: [], reason: 'Nothing in that could be read as a change.', changed: true };
   const view = structuredClone({ name: current.name, filter: current.filter, sort: current.sort, group: current.group });

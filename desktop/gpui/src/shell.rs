@@ -1519,6 +1519,7 @@ impl Threadbear {
     /// thread opened before its page goes back over it) aren't places, and
     /// recording one cut off the history ahead.
     pub(crate) fn note_navigation(&mut self) {
+        self.drop_day_picker_off_page();
         if self.restoring_place {
             return;
         }
@@ -1628,6 +1629,9 @@ impl Threadbear {
         self.shows_home = place.home;
         self.projects.home_mode = place.projects_home_mode;
         if let Some(filter) = place.task_filter {
+            if self.tasks.page.filter != filter {
+                self.drop_pending();
+            }
             // A project's list whose project has gone since shows them all.
             self.tasks.page.filter = match filter {
                 crate::task_workspace::Filter::Project(id) if self.project(&id).is_none() => {
@@ -1666,6 +1670,7 @@ impl Threadbear {
         // keeping Forward, rather than recorded as somewhere new.
         let now = self.place();
         self.history.settle_current(now);
+        self.drop_day_picker_off_page();
         cx.notify();
     }
 
