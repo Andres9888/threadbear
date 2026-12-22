@@ -565,6 +565,13 @@ Only a catalog entry for the service's own server (Slack's
 `https://mcp.slack.com/mcp`) takes keys. `connectors.serviceStatus` (`id`) returns that
 service's `id`, `state` and `message?`, for any thread. A client that doesn't
 know `setup` shows the row with Add, which then says to set it up first. Local held calls use thread approval cards.
+
+On a Tailscale host the gateway checks that the client end of the loopback
+connection belongs to Tailscale Serve before accepting its login on
+`/admin`, `/admin/*` and `/oauth/*`. An unknown peer gets a 403.
+The public host, login allowlist and form checks still apply. The local
+mode sign-in code and cookie work as before.
+
 On hosts with provider limits,
 each session gets only services allowed for its provider and its runner.
 Clients with `sendProvider` set include the provider ID in the signed `tb1`
