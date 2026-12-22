@@ -312,7 +312,7 @@ impl Threadbear {
         cx: &mut Context<Self>,
     ) {
         let pending = &mut self.tasks.page.pending;
-        let open = |days: &DayPicker| days.pressed_out && days.state.entity_id() == opened;
+        let open = move |days: &DayPicker| days.pressed_out && days.state.entity_id() == opened;
         if !pending.days.as_ref().is_some_and(open) {
             return;
         }
