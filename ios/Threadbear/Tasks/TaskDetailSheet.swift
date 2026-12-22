@@ -61,6 +61,7 @@ struct TaskDetailSheet: View {
                 .font(.title2.bold())
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
+            if store.getNeedsYou(task) { NeedsYouBadge() }
             FlowLayout(spacing: 8) {
                 statusChip(task, status: status)
                 priorityChip(task)
@@ -91,21 +92,16 @@ struct TaskDetailSheet: View {
 
     private func statusChip(_ task: PhoneTask, status: TaskStatus) -> some View {
         Menu {
-            Button(task.isClosed ? "Reopen" : "Mark done", systemImage: task.isClosed ? "arrow.uturn.backward.circle" : "checkmark.circle") {
-                local.tick(task)
-            }
-            ForEach(TaskStatusPick.allCases, id: \.self) { pick in
-                Button { local.pick(task, pick) } label: {
-                    if pick.isCurrent(for: task) { Label(pick.title, systemImage: "checkmark") } else { Text(pick.title) }
-                }
-            }
+            TaskStatusItems(task: task, actions: local)
         } label: {
             DetailChip {
-                TaskStatusCircle(task: task, status: status).font(.body)
-                Text(TaskView.heading(task, status))
+                TaskStatusMark(status: status, size: 16)
+                Text(status.title)
             }
         }
-        .accessibilityLabel("Status: \(TaskView.heading(task, status))")
+        // The menu's own order, whichever way it opens.
+        .menuOrder(.fixed)
+        .accessibilityLabel("Status: \(status.title)")
     }
 
     private func priorityChip(_ task: PhoneTask) -> some View {
@@ -210,6 +206,7 @@ struct TaskDetailSheet: View {
                         .buttonStyle(.borderless)
                         .tint(.primary)
                         .accessibilityHint("Opens the subtask")
+                        if store.getNeedsYou(kid) { NeedsYouBadge() }
                     }
                     .padding(.leading, -8)
                     if kid.id != kids.last?.id { Divider().padding(.leading, 40) }

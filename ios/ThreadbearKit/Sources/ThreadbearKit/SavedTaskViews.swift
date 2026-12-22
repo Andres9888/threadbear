@@ -127,12 +127,12 @@ public struct SavedTaskView: Codable, Sendable, Hashable {
     /// filter's way, a group's clauses joined the group's. A filter with
     /// nothing it can read shows every task, whichever way it joins.
     /// `timeZone` at `now` turns times into days.
-    public func matches(_ task: PhoneTask, status: TaskStatus, now: Date, timeZone: TimeZone = .current) -> Bool {
+    public func matches(_ task: PhoneTask, status: TaskStatus, needsYou: Bool, now: Date, timeZone: TimeZone = .current) -> Bool {
         if let builtin {
             return builtin == Self.pressing && TaskFilters.isPressing(task, today: TaskDay(date: now, timeZone: timeZone), timeZone: timeZone)
         }
         let clock = ViewClock(now: now, timeZone: timeZone)
-        let holds = { (c: ViewClause) in c.holds(task, status, clock) }
+        let holds = { (c: ViewClause) in c.holds(task, status, needsYou, clock) }
         let (join, entries) = entries
         // Each entry it can read: a clause, or a group with a clause it knows.
         let known = entries.compactMap { entry -> Bool? in
@@ -219,22 +219,26 @@ struct ViewClause {
         return nil
     }
 
-    func holds(_ t: PhoneTask, _ status: TaskStatus, _ clock: ViewClock) -> Bool {
+    func holds(_ t: PhoneTask, _ status: TaskStatus, _ needsYou: Bool, _ clock: ViewClock) -> Bool {
         if let days {
             let due = t.due?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return ViewDays.findDueDay(due, clock).map(days.contains) ?? false
         }
-        let any = values.contains { matches($0, t, status, clock) }
+        let any = values.contains { matches($0, t, status, needsYou, clock) }
         return isNot ? !any : any
     }
 
     /// Whether the task matches one value.
-    private func matches(_ value: String, _ t: PhoneTask, _ status: TaskStatus, _ clock: ViewClock) -> Bool {
+    private func matches(_ value: String, _ t: PhoneTask, _ status: TaskStatus, _ needsYou: Bool, _ clock: ViewClock) -> Bool {
         let same = { (want: String) in ViewDays.same(value, want) }
         let today = clock.today
         switch field {
         case .status:
-            return same(Self.word(status))
+            // Not a status, but written as one since before it was split off.
+            if same("needsYou") { return needsYou }
+            // The whole group, as it was before Backlog and Up next were statuses.
+            if same("todo") { return status.group == .toDo }
+            return same(status == .todo ? "plainTodo" : status.rawValue)
         case .list:
             let list = t.list?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return list.isEmpty ? same("none") : list.lowercased() == value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -278,18 +282,6 @@ struct ViewClause {
             let back: Int64? = same("today") ? 0 : same("last7Days") ? 6 : same("last30Days") ? 29 : nil
             guard ms > 0, let back else { return false }
             return clock.day(ofMs: ms) >= today - back
-        }
-    }
-
-    /// A status as the `status` field names it.
-    static func word(_ s: TaskStatus) -> String {
-        switch s {
-        case .needsYou: "needsYou"
-        case .doing: "doing"
-        case .waiting: "waiting"
-        case .todo: "todo"
-        case .done: "done"
-        case .dropped: "dropped"
         }
     }
 }

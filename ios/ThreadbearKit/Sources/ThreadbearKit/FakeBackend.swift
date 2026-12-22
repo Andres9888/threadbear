@@ -1549,9 +1549,9 @@ public final class FakeBackend: Backend, @unchecked Sendable {
         func ago(_ hours: Double) -> String { ISODate.string(now.addingTimeInterval(-hours * 3600)) }
         func task(_ n: Int, _ project: String, _ title: String, state: PhoneTask.State = .todo, priority: String? = nil,
                   due: String? = nil, parent: Int? = nil, list: String? = nil, tags: [String]? = nil, details: String? = nil,
-                  hours: Double) -> PhoneTask {
+                  threads: [String] = [], hours: Double) -> PhoneTask {
             var t = PhoneTask(id: "t_work\(n)", number: 100 + n, projectId: project, title: title, state: state,
-                              parentId: parent.map { "t_work\($0)" }, priority: priority, due: due, by: "you", details: details,
+                              parentId: parent.map { "t_work\($0)" }, threadIds: threads, priority: priority, due: due, by: "you", details: details,
                               createdAt: ago(hours), updatedAt: ago(hours / 2))
             t.list = list
             t.tags = tags
@@ -1573,6 +1573,10 @@ public final class FakeBackend: Backend, @unchecked Sendable {
             task(12, "p_site", "Rename the Settings tabs", priority: "low", list: "Backlog", hours: 80),
             task(13, "p_site", "Tidy the old screenshots", due: due(-30), hours: 900),
             task(14, "unfiled", "Book the dentist", due: due(10), hours: 4),
+            // Under way, one with its thread waiting on you and one with its thread running, and one waiting.
+            task(15, "p_site", "Date picker on small screens", state: .doing, due: due(1), threads: ["a3"], hours: 2),
+            task(16, "p_site", "Search box for the docs", threads: ["a5"], hours: 3),
+            task(17, "p_home", "New door handles to arrive", state: .waiting, hours: 25),
         ]
     }
 
