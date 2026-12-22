@@ -161,6 +161,9 @@ export type UntrustedGitOptions = {
   network?: 'bundle' | 'remote';
   // A cloud box must clone the given HTTPS address directly.
   boxClone?: boolean;
+  // With boxClone: the box's own credential helper for https://github.com,
+  // the one global setting its clone keeps (box-mode.ts gitCredentialHelper).
+  boxCredentialHelper?: string;
   // For the whole call, reading the repo's config included.
   timeoutMs?: number;
   bytes?: boolean;
@@ -1572,6 +1575,7 @@ function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOption
         if (sub !== 'clone' || transport !== 'network' || opts.network !== 'remote') throw refuse('A cloud box needs a direct HTTPS clone.');
         env.GIT_ALLOW_PROTOCOL = 'https';
         config.push('-c', 'http.followRedirects=false');
+        if (opts.boxCredentialHelper) config.push('-c', `credential.https://github.com.helper=${opts.boxCredentialHelper}`, '-c', 'credential.https://github.com.useHttpPath=true');
       }
     } catch (e) {
       return { result: { ok: false, code: 1, stdout: '', stderr: e instanceof Error ? e.message : String(e) } };

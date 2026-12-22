@@ -203,7 +203,8 @@ the machine stops.
   repo>` (`.git` or not, any case) it asks `boxes:gitToken` and gives git
   the token; it answers nothing for any other host or repo, and ignores
   `store` and `erase`. It never writes or logs the token. A refusal is its
-  first line on stderr, which is what a failed clone then says. So a
+  first line on stderr, which is what a failed clone then says. The first
+  clone reads no global git config, so it's handed this helper itself. So a
   private repo clones and fetches; a public one never asks. With no save, that's all: the thread's `create` command
   makes the thread under the id the backend named, in `subfolder`, on
   claude-main, and its first turn makes a worktree as a new thread in that

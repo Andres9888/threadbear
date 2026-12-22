@@ -305,16 +305,18 @@ export function setSaveHold(home: string, state: 'saving' | 'settled' | undefine
 
 export const GIT_CREDENTIAL_HELPER = path.join(import.meta.dirname, 'box-git-credential.ts');
 const shQuote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+const gitCredentialHelper = (home: string, node = process.execPath) => `!${shQuote(node)} ${shQuote(GIT_CREDENTIAL_HELPER)} ${shQuote(boxFile(home))}`;
 
 /**
  * The box user's own git config (`~/.gitconfig`, which untrustedGit's
  * network commands still read) sends https://github.com's credential asks
  * to box-git-credential.ts, with the repo's path, so a private repo clones
  * and fetches on a token for that repo alone. Every start sets it again,
- * replacing what was there.
+ * replacing what was there. The first clone reads no global config, so
+ * prepareBoxFolder hands it the same helper itself.
  */
 export function setGitCredentialHelper(home: string, o: { userHome?: string; node?: string } = {}): void {
-  const helper = `!${shQuote(o.node ?? process.execPath)} ${shQuote(GIT_CREDENTIAL_HELPER)} ${shQuote(boxFile(home))}`;
+  const helper = gitCredentialHelper(home, o.node);
   const userHome = o.userHome ?? os.homedir();
   const env: NodeJS.ProcessEnv = { ...untrustedGitEnv(), HOME: userHome };
   delete env.XDG_CONFIG_HOME;
@@ -334,7 +336,7 @@ export function repoFolderName(origin: string): string {
   return /^[A-Za-z0-9._-]+$/.test(name) && !name.startsWith('.') ? name : 'repo';
 }
 
-export type Cloner = (url: string, to: string, destination?: 'box') => Promise<{ ok: true } | { ok: false; reason: string }>;
+export type Cloner = (url: string, to: string, destination?: 'box', boxCredentialHelper?: string) => Promise<{ ok: true } | { ok: false; reason: string }>;
 export type Downloader = (url: string) => Promise<Buffer>;
 
 // The last save, from file storage: https (or this machine), no redirects,
@@ -379,7 +381,7 @@ export async function prepareBoxFolder(o: { secrets: BoxSecrets; fresh: boolean;
   const there = [checkout, `${checkout}-threads`, paths.thread(o.home, s.threadId)].filter((p) => fs.existsSync(p));
   if (there.length) throw new BoxFolderBroken(`the place for its folder isn't empty, so nothing is cloned or restored over it. ${found()}`);
   fs.mkdirSync(o.workRoot, { recursive: true });
-  const cloned = await (o.clone ?? cloneRepo)(s.repo.origin, checkout, 'box');
+  const cloned = await (o.clone ?? cloneRepo)(s.repo.origin, checkout, 'box', gitCredentialHelper(o.home));
   if (!cloned.ok) throw new Error(cloned.reason);
   const top = realpath(checkout);
   const on = await git(top, ['rev-parse', '--abbrev-ref', 'HEAD']);

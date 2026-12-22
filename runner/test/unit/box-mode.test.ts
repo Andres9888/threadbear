@@ -25,6 +25,8 @@ import { paths } from '../../src/config.ts';
 import { load } from '../helpers/convex-memory.ts';
 import { Scheduler } from '../../src/schedules.ts';
 import { CrossRunner } from '../../src/cross-runner.ts';
+import { cloneRepo } from '../../src/move-git.ts';
+import { gitStepsForTests } from '../../src/safe-git.ts';
 import { asksForOwnRepo, runHelper } from '../../src/box-git-credential.ts';
 import { BOX_NO_SCHEDULES, BOOT_ENV, BoxBootRefused, BoxFolderBroken, GIT_CREDENTIAL_HELPER, markSetUp, setGitCredentialHelper, setBaseline, setSaveHold, MACHINE_ID_ENV, bootBox, boxFile, enterBoxEnv, exchangeBoot, prepareBoxFolder, readBoxBoot, readBoxSecrets, repoFolderName, writeBoxSecrets, type ActionPost, type BoxSecrets, type Cloner } from '../../src/box-mode.ts';
 
@@ -1346,9 +1348,9 @@ test("box mode's git config sends github.com's asks to the helper, set once howe
     const env: NodeJS.ProcessEnv = { ...process.env, HOME: userHome, GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1' };
     delete env.XDG_CONFIG_HOME;
     delete env.GIT_CONFIG_GLOBAL;
-    const fill = (url: string) =>
+    const fill = (url: string, settings: readonly string[] = [], extra: NodeJS.ProcessEnv = {}) =>
       new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
-        const p = spawn('git', ['credential', 'fill'], { env, cwd: userHome });
+        const p = spawn('git', [...settings, 'credential', 'fill'], { env: { ...env, ...extra }, cwd: userHome });
         let out = '';
         let err = '';
         p.stdout.on('data', (c) => (out += c));
@@ -1368,11 +1370,30 @@ test("box mode's git config sends github.com's asks to the helper, set once howe
     assert.notEqual(other.code, 0);
     assert.deepEqual(posted, [], 'another repo never reaches the backend');
 
+    // The first clone reads no global config, so it must carry the helper
+    // itself. Git gets the clone's own settings, without the network.
+    let ran: readonly string[] = [];
+    gitStepsForTests.ran = (args) => { ran = args; };
+    const clone: Cloner = (_url, to, destination, helper) => cloneRepo('https://127.0.0.1:1/example.git', to, destination, helper);
+    await assert.rejects(prepareBoxFolder({ secrets: readBoxSecrets(home)!, fresh: true, home, claudeDir: tmpDir(), workRoot: tmpDir(), log: nullLogger, clone }), /Couldn't clone/);
+    const settings = ran.slice(0, ran.indexOf('-C'));
+    assert.ok(settings.includes('http.followRedirects=false'));
+    const cloneFill = (repo: string) => fill(repo, settings, { GIT_CONFIG_GLOBAL: '/dev/null' });
+    assert.notEqual((await cloneFill('https://github.com/mikecann/other.git')).code, 0);
+    assert.notEqual((await cloneFill('https://example.org/mikecann/threadbear.git')).code, 0);
+    assert.deepEqual(posted, [], 'the clone asks for no other repo or host');
+    answers.push({ status: 200, body: { status: 'success', value: { username: 'x-access-token', password: 'ghs_FOR_CLONE', expiresAt: Date.parse('2027-01-15T09:00:00Z') } } });
+    const forClone = await cloneFill('https://github.com/mikecann/threadbear.git');
+    assert.equal(forClone.code, 0, forClone.err);
+    assert.match(forClone.out, /^password=ghs_FOR_CLONE$/m);
+    assert.deepEqual(posted, [['/api/action', { path: 'boxes:gitToken', args: { key }, format: 'json' }]]);
+
     answers.push({ status: 400, body: { status: 'error', errorMessage: 'Server Error', errorData: { kind: 'notConfigured', message: 'GITHUB_APP_ID must be set on this deployment.' } } });
     const refused = await fill('https://github.com/mikecann/threadbear');
     assert.notEqual(refused.code, 0);
     assert.equal(refused.err.split('\n')[0], "Threadbear couldn't get a GitHub token for this box's repo: GITHUB_APP_ID must be set on this deployment.");
   } finally {
+    delete gitStepsForTests.ran;
     server.close();
   }
 });
