@@ -29,7 +29,7 @@ import { startArchivedWorktreeSweep, startBorrowSweep } from './runner/worktrees
 import { win32Helper } from './win32-helper.ts';
 import { RELEASE, markConfigStop, markGoodLater, onStopRequest, onSupervisorGone, ownCheckout, readRelease, readState, requestHandover, supervised, takeRollbackNotice, tellLaunchListening } from './release.ts';
 import type { RunnerUpdates } from './runner.ts';
-import { dropScheduled, outsideElsewhere, scheduledSendMethods, sendScheduled, Peers, PrimaryLink, ThreadRouter, drainChildrenName, drainFile, listDrainInfos, peersElsewhere, phoneCommands, runnerAlive, processRegistryProof, primaryElsewhere, primaryRemote, projectRouter, removeDrainInfo, scheduleRouter, taskRouter, writeDrainInfo, type CrossRunnerHooks, type Elsewhere } from './handover.ts';
+import { dropScheduled, outsideElsewhere, scheduledSendMethods, sendScheduled, Peers, PrimaryLink, ThreadRouter, drainChildrenName, drainFile, listDrainInfos, peersElsewhere, phoneCommands, runnerAlive, takeOver, processRegistryProof, primaryElsewhere, primaryRemote, projectRouter, removeDrainInfo, scheduleRouter, taskRouter, writeDrainInfo, type CrossRunnerHooks, type Elsewhere } from './handover.ts';
 import { RunnerUpdater, releaseTreeAt, releaseTreeAtAsync } from './update.ts';
 import { forgetProven, noteProven, readProven } from './proven-runners.ts';
 import { RELEASE_NOTES_SYSTEM, SETTLE_MS, Upstream } from './upstream.ts';
@@ -422,6 +422,9 @@ async function main(): Promise<void> {
   let crossHooks: CrossRunnerHooks | undefined;
   let routerCache: ThreadRouter | undefined;
   let updaterReady = false;
+  // Set once it's made, further down. Declared here as `adopt` below reads it
+  // from peers.startAdopting() on (a `let` read before its line throws).
+  let relayRef: Relay | undefined;
   // Set once this runner has handed over and is finishing its kept turns.
   let draining = false;
   const scheduleControl = () => scheduleRouter(scheduler, () => primaryLink);
@@ -915,19 +918,25 @@ async function main(): Promise<void> {
         // Only the primary takes threads in. A draining runner has closed
         // its peers, but one already on its way in mustn't land here.
         if (draining) return undefined;
-        relayRef?.forget(threadId);
-        const t = handover.adopt(threadId, o);
-        // A review the old runner couldn't start (runner/lab-review.ts),
-        // after the resume, which it would otherwise turn away.
-        runner.startOwedReviews(threadId);
-        // It may have finished on the old runner while a thread waiting on
-        // it had already come across. After its own carry-ons, which are
-        // new work, so a finish they replace doesn't count.
-        runner.reconcileWaits();
-        // Told now if the app restarted while it was over there.
-        if (t) appRestarts.adopted(threadId);
-        return t;
+        return takeOver(threadId, {
+          runner,
+          log,
+          before: ['forget it as another runner\'s', () => relayRef?.forget(threadId)],
+          adopt: () => handover.adopt(threadId, o),
+          after: [
+            // A review the old runner couldn't start (runner/lab-review.ts),
+            // after the resume, which it would otherwise turn away.
+            ['owed reviews', () => runner.startOwedReviews(threadId)],
+            // It may have finished on the old runner while a thread waiting on
+            // it had already come across. After its own carry-ons, which are
+            // new work, so a finish they replace doesn't count.
+            ['reconcile waits', () => runner.reconcileWaits()],
+            // Told now if the app restarted while it was over there.
+            ['app restarts', () => runner.has(threadId) && appRestarts.adopted(threadId)],
+          ],
+        });
       },
+      has: (threadId) => runner.has(threadId),
       // A thread here may be waiting on one deleted over there.
       waitedOnDeleted: (threadId) => runner.waitedOnDeleted(threadId),
       publish: (n) => runner.publish(n),
@@ -1252,8 +1261,6 @@ async function main(): Promise<void> {
       throw e;
     }
   };
-  // Set once the relay is made, further down; sync's list goes through it.
-  let relayRef: Relay | undefined;
   // Other runners' threads that are moving, as this (the main Mac's) runner
   // knows: one it started between two other runners, or one coming here
   // (docs/protocol/moves.md, "Moving a thread to another runner"). The backend's

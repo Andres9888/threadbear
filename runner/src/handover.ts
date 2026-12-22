@@ -248,7 +248,7 @@ export type PeersDeps = {
   log: Logger;
   // Where handed-over threads go, and how the peers' notifications reach
   // this runner's clients (and its schedules and restarter).
-  runner: Pick<Runner, 'adopt' | 'publish' | 'waitedOnDeleted'>;
+  runner: Pick<Runner, 'adopt' | 'publish' | 'waitedOnDeleted'> & Partial<Pick<Runner, 'has'>>;
   // Usage readings from the draining runners' turns (drain.usage).
   usage?: (accountId: string, reading: UsageReading) => void;
   registryKey?: string;
@@ -276,7 +276,37 @@ export type PeersDeps = {
   killWaitMs?: number;
   sigkillWaitMs?: number;
   retryWaitMs?: number;
+  takeInWaitsMs?: readonly number[];
 };
+
+type Step = [what: string, run: () => unknown];
+
+/**
+ * A thread taken in with all that goes with it (main.ts's `adopt`). Only
+ * failing to load it throws: once it's here, what fails after (its carry-on,
+ * a step of `after`) is logged and the rest goes on.
+ */
+export function takeOver(threadId: string, o: { runner: Pick<Runner, 'has' | 'get'>; log: Logger; before: Step; adopt: () => ThreadSummary | undefined; after: Step[] }): ThreadSummary | undefined {
+  const failed = (what: string, e: unknown) => o.log.error('a step of taking in a thread failed', { threadId, what, error: String((e as Error)?.message ?? e) });
+  const step = ([what, run]: Step) => {
+    try {
+      run();
+    } catch (e) {
+      failed(what, e);
+    }
+  };
+  step(o.before);
+  let t: ThreadSummary | undefined;
+  try {
+    t = o.adopt();
+  } catch (e) {
+    if (!o.runner.has(threadId)) throw e;
+    failed('carry on', e);
+    t = o.runner.get(threadId);
+  }
+  o.after.forEach(step);
+  return t;
+}
 
 // The primary's side: one connection per draining runner.
 // What drain.openCards answered for one thread. A release from the morning
@@ -304,6 +334,9 @@ type Failure = { msg: string; extra: Record<string, unknown> };
 // between attempts.
 const ATTEMPT_MS = 10_000;
 const RETRY_MS = 200;
+// How long after each failed try a thread that couldn't be taken in is tried
+// again: one error that passes (too many files open, say) doesn't cost it till a restart.
+const TAKE_IN_WAITS_MS = [2_000, 10_000, 60_000, 120_000];
 
 export class Peers {
   private deps: PeersDeps;
@@ -647,15 +680,43 @@ export class Peers {
     });
   }
 
+  // Threads of this runner's own whose records couldn't be read as it
+  // started: on this list till they can be, and recovered as start does.
+  keepArriving(ids: readonly string[]): void {
+    for (const id of ids) {
+      this.arriving.add(id);
+      this.takeInLater(id, "could not take in a thread whose record couldn't be read at start", { crashed: true }, 0);
+    }
+  }
+
   // One that can't be taken in stays arriving, so its row isn't taken for
-  // stale, nor its text out of the index.
-  private takeInOne(id: string, failed: string, opts?: { crashed: true }): void {
+  // stale, nor its text out of the index, and is tried again a few times,
+  // then left till a restart. (One whose folder is gone doesn't throw.)
+  private takeInOne(id: string, failed: string, opts?: { crashed: true }, tries = 0): void {
     try {
       this.deps.runner.adopt(id, opts);
       this.arriving.delete(id);
     } catch (e) {
-      this.deps.log.error(failed, { threadId: id, error: String((e as Error)?.message ?? e) });
+      const extra = { threadId: id, error: String((e as Error)?.message ?? e) };
+      if (this.deps.runner.has?.(id)) {
+        // Here all the same: only something after it failed.
+        this.arriving.delete(id);
+        this.deps.log.error('took in a thread, but not everything after it worked', extra);
+      } else if (this.takeInLater(id, failed, opts, tries)) this.deps.log.warn(`${failed}; trying again`, extra);
+      else this.deps.log.error(failed, extra);
     }
+  }
+
+  private takeInLater(id: string, failed: string, opts: { crashed: true } | undefined, tries: number): boolean {
+    const wait = (this.deps.takeInWaitsMs ?? TAKE_IN_WAITS_MS)[tries];
+    if (wait === undefined || this.closing) return false;
+    const timer = setTimeout(() => {
+      this.retryTimers.delete(timer);
+      if (this.arriving.has(id)) this.takeInOne(id, failed, opts, tries + 1);
+    }, wait);
+    timer.unref?.();
+    this.retryTimers.add(timer);
+    return true;
   }
 
   private async cleanUp(pid: number): Promise<void> {

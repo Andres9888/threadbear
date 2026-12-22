@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { openCardEvents, phoneCommands, primaryRemote, runnerAlive, ThreadRouter, type PeerClient } from '../../src/handover.ts';
+import { openCardEvents, phoneCommands, primaryRemote, runnerAlive, takeOver, ThreadRouter, type PeerClient } from '../../src/handover.ts';
 import { handoverResumes, Restarter, restartPath, type RestartFile } from '../../src/restart.ts';
 import type { PersistedEvent } from '../../src/protocol.ts';
 import { FakeAccounts, FakeAdapter, makeHarness, testConfig, tick, type Harness } from '../helpers/fakes.ts';
@@ -14,6 +14,7 @@ import { MailWatch } from '../../src/mail-watch.ts';
 import { ThreadStore } from '../../src/store.ts';
 import { FakeClock } from '../../src/clock.ts';
 import { nullLogger } from '../../src/log.ts';
+import { patiently } from '../helpers/patience.ts';
 import { RpcClientError } from '../../src/client.ts';
 import { CARRY_ON_MOVING, ErrorCode, RpcError } from '../../src/protocol.ts';
 
@@ -1743,19 +1744,80 @@ test("Peers: a thread handed over that can't be taken in stays arriving, before 
       peers.startAdopting();
     }
     assert.deepEqual([adopted, peers.arrivingIds(), peers.owns('bad'), peers.owns('stays')], [['good'], ['bad'], false, true]);
-    assert.deepEqual(lines.filter((l) => l.level === 'error').map((l) => l.msg), ['could not take in a thread a draining runner handed over']);
+    assert.deepEqual(lines.filter((l) => l.level === 'warn').map((l) => l.msg), ['could not take in a thread a draining runner handed over; trying again']);
     peers.close();
   }
 });
 
-test('adopt: a thread whose folder is there but gives nothing to read is refused, not taken for gone; one whose folder went is gone', async () => {
+test("Peers: a thread that couldn't be taken in is tried again a few times, then left on the list; one that's here all the same comes off it", async () => {
+  const { writeDrainInfo, Peers } = await import('../../src/handover.ts');
   const h = makeHarness();
-  const id = '55555555-eeee-4000-8000-000000000001';
-  assert.equal(h.runner.adopt(id), undefined);
-  fs.mkdirSync(path.join(h.home, 'threads', id), { recursive: true });
-  fs.writeFileSync(path.join(h.home, 'threads', id, 'thread.json'), '{"id":');
-  assert.throws(() => h.runner.adopt(id), /can't be read/);
-  assert.equal(h.runner.threads.has(id), false);
+  const ids = ['later', 'never', 'loaded', 'gone'];
+  writeDrainInfo(h.home, { pid: 424271, port: 1, version: 'old', since: new Date().toISOString(), threads: ids });
+  let say!: (m: string, p: unknown) => void;
+  const tries: string[] = [];
+  const { lines, log } = recordingLog();
+  const here = new Set<string>();
+  const peers = new Peers({
+    home: h.home, token: 't', log, alive: () => true, identified: () => true, sweep: async () => {}, takeInWaitsMs: [5, 10, 15],
+    runner: {
+      adopt: (id, o) => {
+        tries.push(`${id}${o?.crashed ? ' crashed' : ''}`);
+        const n = tries.filter((t) => t.startsWith(id)).length;
+        // Its folder went between the two: adopt says so by giving nothing.
+        if ((id === 'later' && n === 3) || (id === 'gone' && n === 2) || (id === 'unread' && n === 2)) return undefined;
+        if (id === 'loaded') here.add(id);
+        throw new Error('too many open files');
+      },
+      has: (id) => here.has(id), publish: () => {}, waitedOnDeleted: () => {},
+    },
+    connect: async () => fakePeer({ threads: ids, notify: (fn) => (say = fn) }).client as unknown as PeerClient,
+  });
+  await peers.connectAll();
+  peers.startAdopting();
+  peers.keepArriving(['unread']);
+  assert.deepEqual([tries, peers.isArriving('unread')], [[], true], 'read again only after a wait');
+  for (const threadId of ids) say('drain.handedOver', { threadId });
+  assert.deepEqual(peers.arrivingIds(), ['unread', 'later', 'never', 'gone']);
+  await patiently(() => lines.some((l) => l.level === 'error' && l.msg.startsWith('could not')));
+  assert.deepEqual(peers.arrivingIds(), ['never']);
+  const count = (t: string) => tries.filter((x) => x === t).length;
+  assert.deepEqual([count('later'), count('never'), count('loaded'), count('gone'), count('unread crashed')], [3, 4, 1, 2, 2]);
+  assert.deepEqual(lines.filter((l) => l.level === 'error').map((l) => l.msg), ['took in a thread, but not everything after it worked', 'could not take in a thread a draining runner handed over']);
+  peers.close();
+});
+
+test('Peers: closed, it tries no thread again', async (t) => {
+  const { Peers } = await import('../../src/handover.ts');
+  const tries: string[] = [];
+  const peers = new Peers({ home: makeHarness().home, token: 't', log: nullLogger, sweep: async () => {}, takeInWaitsMs: [5], runner: { adopt: (id) => (tries.push(id), undefined), publish: () => {}, waitedOnDeleted: () => {} } });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  peers.keepArriving(['x']);
+  peers.close();
+  t.mock.timers.tick(1_000);
+  assert.deepEqual(tries, []);
+});
+
+test('takeOver: only a thread that did not load throws; once it is here every other step runs, whichever fail', () => {
+  const here = new Set<string>();
+  const ran: string[] = [];
+  const { lines, log } = recordingLog();
+  const boom = (what: string) => () => {
+    ran.push(what);
+    throw new Error(what);
+  };
+  const go = (adopt: () => undefined) =>
+    takeOver('t', { runner: { has: (id) => here.has(id), get: (id) => ({ id }) as never }, log, before: ['forget', boom('forget')], adopt, after: [['reviews', boom('reviews')], ['waits', () => ran.push('waits')], ['restarts', boom('restarts')]] });
+  assert.throws(() => go(boom('load') as () => undefined), /load/);
+  assert.deepEqual(ran, ['forget', 'load']);
+  ran.length = 0;
+  const t = go(() => {
+    here.add('t');
+    return boom('carry on')() as undefined;
+  });
+  assert.equal(t?.id, 't');
+  assert.deepEqual(ran, ['forget', 'carry on', 'reviews', 'waits', 'restarts']);
+  assert.equal(lines.filter((l) => l.level === 'error').length, 5);
 });
 
 test("Peers: a thread that can't be taken in stays arriving, and one being handed over itself stops nothing", async () => {
