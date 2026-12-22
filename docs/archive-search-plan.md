@@ -1288,9 +1288,9 @@ stops offering Agent Archive's thread search.
        goes, even past a limit the owner lowered, while every segment it
        names is still live, unless the runner pays from an allowance the
        owner has taken back; a new segment, or what a replacement grows
-       by, needs `total + new ≤ 85% of L`, the rest kept for live text
-       (S7's review; before it, `L`, and growth the shared margin); otherwise the
-       put waits, the period stays dirty, and status says so. No hollow
+       by, needs `index + new ≤ 20% of L`, and all of it within `L` (S7's
+       review; before it, `L`, and growth the shared margin); otherwise the
+       put waits, the period stays dirty, and the log says so. No hollow
        segments.
      - **The swap's peak.** Old and new files are both stored from the
        upload until the old ones go 30 s after the put, so a segment is at
@@ -1772,12 +1772,14 @@ stops offering Agent Archive's thread search.
          with no clean-up job to wait for. Within a put every part names
          the same segments.
        - Of a put's staging, as much as the segments it replaces (bytes
-         and files) needs no room. What's past them must fit, with
-         everything else stored, under 85% of the limit (`INDEX_SHARE`;
-         since S7's review), the files cap and a charged runner's
+         and files) needs no room. What's past them must fit: the index
+         under 20% of the limit (`INDEX_SHARE`; since S7's review) and
+         everything stored under the limit, both leaving out retired
+         segments not purged yet, and under the files cap and a charged runner's
          allowance; a replacement may use the 64 MiB and 2,000-file margin
          of the last two, a segment where there's none may not.
-         The same count at the ticket, the claim and the finish.
+         The same count at the ticket, the claim and the finish; no room at
+         either of the last two drops the whole put's staging.
        - Each check reads the named segments again, and refuses if one
          isn't a live one of this runner's any more (retired since the
          ticket: no exemption and no margin). A charged runner whose
@@ -2143,7 +2145,7 @@ stops offering Agent Archive's thread search.
        the run. One budget per period per run (6 tries) covers all of
        these together, so the retryLater, gone, replan cycle is bounded.
        No room (a ticket's `retryLater`) gives the period up for this run
-       with `room` (S7 waits for room); `tooBig` was skipped and said
+       with `room` (S7 looks for room before it builds); `tooBig` was skipped and said
        (since S7 the period is cut smaller, down to a day).
      - Dirt: only a period Convex took calls `buildDone`; a refusal of it
        is logged and the run goes on, the period staying dirty. A crash
@@ -2213,25 +2215,34 @@ stops offering Agent Archive's thread search.
        after the start's hold, and never during a handover or beside a
        build asked for. Each is asked again before every period and every
        step of a put. Off means no call and no log line.
-     - What's due comes from the index file and Convex's live list, never
-       from memory, so a restart builds nothing again. The file holds each
-       dirty day's `kind` (`drop` or `grew`; none, from before S7, is a
-       drop), its first and last touch and its last drop; `seg_puts` (each
-       period's last put: when, and its size), `seg_waits` (what's left
-       for now) and `seg_big` (spans too big for one put). A drop is
-       never made `grew` by a later touch, only by a put whose build began
-       after it.
-     - Cadence, never two puts of a period within 15 minutes (a build
+     - What's due comes from the index file and Convex's answer (what it
+       holds live and what's in use, asked together, at most an hour old
+       and always again after a put), never from memory, so a restart
+       builds nothing again. The file holds each dirty day's `kind`
+       (`drop` or `grew`; none, from before S7, is a drop), its first and
+       last touch and its last drop; `seg_big` (spans too big for one
+       put); and in `seg_tries` a row a period, only facts about its last
+       try: `at` (when it began), `fails` (how many in a row), `dseq` (the
+       last touch then), `needs` (the size its build came to), `put` (when
+       it was last put) and `early` (when a drop last had today put ahead
+       of its time). One more row there is the last failure that was no
+       period's own. A drop is never made `grew` by a later touch, only by
+       a put whose build began after it.
+     - Cadence, never two tries of a period within 15 minutes (a build
        that found nothing to put doesn't count): a drop in a
        period some live segment reaches into, 2 minutes quiet or 10 after
        it, oldest first; today, every 15 minutes or 3 minutes a MiB of its
-       last segment, 2 hours at most; a period with no live segment that
+       last segment, 2 hours at most, a drop going before that is up once
+       an hour at most; a period with no live segment that
        is exactly it, newest first, 15 minutes quiet or 2 hours; more text
        in an older period, an hour quiet or 6 hours.
-     - While threads are still being read in (the first time, or the index
-       built again), nothing is built, drops included: a period built then
-       would lack them and take the whole one's place. That always ends: a
-       thread that can't be read leaves the queue for its own retries.
+     - While a thread hasn't been read whole since the index was made (the
+       first time, or built again), nothing is built, drops included: a
+       period built then would lack it and take the whole one's place. That
+       always ends: these reads get one turn in 4 beside live threads, and a
+       thread that can't be read leaves the queue for its own retries. One
+       that only has something new to read holds nothing up, however many
+       threads are writing.
        Meanwhile only the show step (guard 8, piece C) hides what was
        dropped; nothing searches segments before it.
      - Why today slows as it grows: each build uploads the whole day
@@ -2241,24 +2252,50 @@ stops offering Agent Archive's thread search.
        up to 60 MiB. The first run on that index puts 46 segments, 686
        MiB, in about 6 minutes of CPU, half of it on 7 periods found too
        big; so the default limit of 450 MiB has no room for it all.
-     - Room (review round 1). The index may take text and index together to
-       85% of the limit (`INDEX_SHARE`); live text alone goes past it. The
-       backfill stops at 65% text, so the index has at least 20%, and the
-       last 15% (about 67 MiB of 450) is a little over one segment. The
-       backfill stops at that 85% too, or it would fill what's kept. Convex
-       checks the index's share, the runner its backfill's. A replacement
-       that doesn't grow always goes, so a drop does.
-     - So at the default limit the newest periods are indexed until text
-       and index reach 85%, and the older ones wait, each said once in the
-       log with what to do (`tb archive limits`). From there on what today
-       and each new day grow by waits too, and so does a period something
-       was dropped from if it also grew by more than was taken out: no
-       older segment is taken out to make room.
-     - A period with no room waits until Convex has the bytes it was short
-       of, or a drop in it, however long that is. The runner asks Convex's
-       usage for that, at most once an hour and only while one waits: it
-       never builds or uploads to find out. Every ticket of a put is taken
-       before any part goes, so a refusal uploads nothing.
+     - Room is a filter, never a wait (review round 2). Each time it
+       looks, a period fits if what it needs (its last build's size), less
+       the live segments its put replaces, is within what's free by
+       Convex's answer. Nothing about room is stored but that size, so a
+       limit raised, a purge or a new deployment changes the next answer.
+       A size not known (never built, or not since a drop) is tried if
+       there's any room. A build that turns out not to fit is noted and
+       nothing of it is sent.
+     - The shares. The index has 20% of the limit of its own
+       (`INDEX_SHARE`), whatever the text takes; Convex checks it. Periods
+       before this week are only added while the index is under 10%
+       (`OLDER_SHARE`, the runner's), so today and the week have as much
+       again to grow into: about 45 MiB of 450, more than the heaviest
+       real day (28). The backfill of text stops at 65%, as before S7, and
+       never for the index: text that isn't in Convex can't be shown from
+       another computer at all, while the index can be built again. At the
+       default limit:
+
+       | What | Goes on until |
+       | --- | --- |
+       | Text from before (backfill) | text is at 65%, 292 MiB |
+       | Index of periods before this week | the index is at 10%, 45 MiB |
+       | Index of today and this week | the index is at 20%, 90 MiB |
+       | Live text | text and index are at 100%, so text always has 80%, 360 MiB |
+
+     - No older segment is taken out to make room. So as weeks close, the
+       index of a heavy user nears its 20% and what today grows by waits,
+       until the limit is raised (`tb archive limits`; said once in the
+       log).
+     - Segments retired and not purged yet, and parts staged by a put given
+       up, count as gone: `textUsage` says how much that is (`leaving`; an
+       older backend doesn't, and a put it then refuses is tried again like
+       any failure). So for the 30 s until a purge, more than the share may
+       be stored, by what was just replaced.
+     - A put refused for room at a part's claim or finish drops all it had
+       staged there and then. Every ticket is taken before any part goes, so
+       most refusals upload nothing.
+     - A replacement that needs no more room goes whatever is free, so a
+       drop does, but for two cases R3 makes. A week block whose old
+       segment reaches into today (just after a midnight) needs today's put
+       first: with no room for that, both wait. And a week cut into days
+       needs room for its later days beside the old segment, which stays
+       until its first day is put. In both the old segment is kept, nothing
+       goes missing, and the show step (piece C) hides what was dropped.
      - Covered: a period's own live segment and no other in its span, or
        one with the same start and no text between its end and the
        period's (so a quiet midnight builds nothing), or none and nothing
@@ -2280,17 +2317,25 @@ stops offering Agent Archive's thread search.
      - A day is never cut (review round 1 took that out): changes are kept
        by UTC day, so pieces of one were all built again for text in any of
        them. The heaviest real day so far is about 28 MiB of 64. A day past
-       64 MiB is built once, said in the log, and waits for a drop in it;
-       the segment it last had stays. Pieces of a day want changes kept by
-       the hour (`dirt`'s key, `dirtRange` and `cut`): a slice of its own.
-     - Failures: a period left 10 minutes, doubling to 6 hours, and then
-       after the others due; a newer drop ends the wait after 5 minutes,
-       also that of a newer period its own put has to wait for. Convex not
-       answering makes every period wait, 10 minutes to an hour, and the
-       one it happened to goes after the others, as a part too slow for its
-       time looks the same. A build is noted before it starts, and the note stands
-       unless it's put or refused for room, so one that throws or crashes
-       the runner waits too.
+       64 MiB is built once, said in the log, and not again until a drop in
+       it; the segment it last had stays. Pieces of a day want changes kept
+       by the hour (`dirt`'s key, `dirtRange` and `cut`): a slice of its own.
+     - Failures, one rule. One that's the period's own (its build threw or
+       was given up, or Convex refused that put) holds back that period
+       only: 15 minutes, doubling to 6 hours, cut to 15 minutes by a newer
+       drop (one in an older period its put has to go before, too). One that
+       isn't (no answer, too many uploads this hour, the live list or the
+       thread numbers failing) holds back every period, 10 minutes doubling
+       to an hour, and counts against none; a newer drop in something Convex
+       has cuts it to 10 minutes. No order charges a period either: one
+       whose last try didn't end in a put goes after the others due, the
+       longest ago first. So a link too slow for one period's part never
+       keeps the rest back. A try is noted before it starts and counts as
+       failed until it's put or excused, so one that crashes the runner
+       waits too.
+     - A build asked for (`tb archive build`) waits for the period the
+       schedule is on, then goes before its next. With or without
+       `--upload` its periods go newest first.
      - Convex's count of revisions gone back (a backup restored, a new
        deployment under the same runner): the marks read whole, at a start
        and each hour, set the index's own back, or every segment would say
