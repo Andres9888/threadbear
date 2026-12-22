@@ -320,7 +320,6 @@ export type ThreadSummary = {
   // When the turn under way started: what a working row's timer counts from.
   // lastActivityAt also moves with each message sent into the turn.
   turnStartedAt?: string;
-  eventWatch?: WatchView;
   snoozedUntil?: string;
   snoozedUntilRestart?: boolean; // hibernating until the runner next starts
   snoozedUntilRelease?: true; // with snoozedUntilRestart: until it starts on a new release
@@ -1239,18 +1238,4 @@ export const LIMITS = {
   previewChars: 140,
   titleChars: 60,
   defaultEventsLimit: 500,
-};
-
-/** What a thread shows of a watch_for_event wait. Kept here, not in
- * event-watch.ts, so the features typecheck needn't resolve zod. */
-export type WatchView = {
-  id: string;
-  title: string;
-  since: string;
-  until: string;
-  person?: string;
-  photo?: string;
-  sources: { kind: 'slack' | 'email' | 'chat' | 'github' | 'thread'; label: string; url?: string; threadId?: string; status?: string; checkedAt?: string; condition?: string; directMessage?: true }[];
-  stopped?: true;
-  undo?: true;
 };

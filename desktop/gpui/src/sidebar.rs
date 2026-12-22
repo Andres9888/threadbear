@@ -3931,31 +3931,20 @@ impl Threadbear {
             }
             _ => None,
         };
-        let watch = t
-            .event_watch
-            .as_ref()
-            .filter(|watch| mode == RowMode::Hibernating && !watch.stopped && !t.is_remote());
         // The thread's most pressing open task, as a pill before the place
-        // (inbox_priority.rs): not on a nested thread's line, a watch's, or
-        // an archived row.
-        let task_pill = (child.is_none() && watch.is_none() && !t.is_archived())
+        // (inbox_priority.rs): not on a nested thread's line or an
+        // archived row.
+        let task_pill = (child.is_none() && !t.is_archived())
             .then(|| self.render_row_task_pill(&t.id, cx))
             .flatten();
         let second_line = h_flex()
             .items_baseline()
             .gap(px(6.))
             .children(task_pill)
-            .child(match (watch, child) {
-                (Some(watch), _) => div()
-                    .id(place_id)
-                    .min_w_0()
-                    .overflow_hidden()
-                    .tip(watch.title.clone())
-                    .child(crate::scheduled::render_watch_sources(watch, p, cx))
-                    .into_any_element(),
+            .child(match child {
                 // A nested thread: its question in orange while it waits on
                 // Mike, else where it's up to.
-                (_, Some((line, question))) => div()
+                Some((line, question)) => div()
                     .id(place_id)
                     .min_w_0()
                     .truncate()
@@ -3965,7 +3954,7 @@ impl Threadbear {
                     .tip(line.clone())
                     .child(line)
                     .into_any_element(),
-                (_, None) => h_flex()
+                None => h_flex()
                     .id(place_id)
                     .min_w_0()
                     .items_baseline()
@@ -4036,7 +4025,7 @@ impl Threadbear {
                         .child(crate::spinner::TurningArc::new(10., p.faint).layered()),
                 )
             })
-            .when(!show_buttons && watch.is_none(), |s| {
+            .when(!show_buttons, |s| {
                 s.child(render_trailing(
                     &trailing,
                     id.clone(),

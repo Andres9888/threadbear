@@ -1481,7 +1481,6 @@ impl Threadbear {
     /// main panel too (`showSchedules`); picking a thread puts the thread back.
     pub(crate) fn set_mode(&mut self, mode: SidebarMode, cx: &mut Context<Self>) {
         if mode == SidebarMode::Scheduled {
-            self.scheduled.watch_thread = None;
             self.scheduled.detail = None;
         }
         let home = mode != SidebarMode::Inbox;

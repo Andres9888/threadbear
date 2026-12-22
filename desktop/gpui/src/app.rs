@@ -203,7 +203,6 @@ pub struct Threadbear {
     pub(crate) supports_persistent_once: bool,
     /// The Scheduled view: the list, its folded headings, what's on the way
     /// (scheduled.rs).
-    pub(crate) editing_watches: HashSet<String>,
     pub(crate) scheduled: crate::scheduled::ScheduledState,
     /// The schedule editor, while it's up (schedule_editor.rs).
     pub(crate) schedule_editor: Option<Entity<crate::schedule_editor::ScheduleEditor>>,
@@ -736,7 +735,6 @@ impl Threadbear {
             website_url: None,
             schedules_supported: false,
             supports_persistent_once: false,
-            editing_watches: HashSet::new(),
             scheduled,
             schedule_editor: None,
             shows_home: false,

@@ -1274,11 +1274,6 @@ impl ThreadPane {
                 || self.summary.waiting_on_work() != t.waiting_on_work()
                 || self.summary.waiting_on != t.waiting_on
                 || self.summary.hides_done_archive() != t.hides_done_archive();
-            let watch_changed = self.summary.event_watch.as_ref().map(|w| &w.id)
-                != t.event_watch.as_ref().map(|w| &w.id);
-            if watch_changed {
-                self.rows.watch = Default::default();
-            }
             self.summary = t.clone();
             if self.load.is_shown() {
                 self.mark_seen();
@@ -1288,21 +1283,6 @@ impl ThreadPane {
                 // finishing) or none (a turn starting): AppModel+Connection.
                 let change = self.feed.set_loose_ends(self.summary.loose_ends_check());
                 self.apply(change, cx);
-                if watch_changed {
-                    // A note may arrive before the summary that replaces it.
-                    // Restore the history when the rich watch goes away.
-                    let rows = self.feed.model().rows();
-                    let first = rows
-                        .iter()
-                        .rposition(|r| {
-                            matches!(&r.content, RowContent::User(_) | RowContent::Assistant(_))
-                        })
-                        .map_or(0, |i| i + 1);
-                    if first < rows.len() {
-                        self.scroller
-                            .update(cx, |s, cx| s.remeasure_items(first..rows.len(), cx));
-                    }
-                }
                 if card_summary_changed {
                     self.remeasure_open_asks_row(cx);
                     self.sync_asks_card_offscreen(cx);
@@ -1943,10 +1923,7 @@ impl ThreadPane {
         let Some(row) = self.feed.model().open_card() else {
             return false;
         };
-        let RowContent::Asks(card) = &row.content else {
-            return false;
-        };
-        if card.is_done() && crate::composer_card::done_card_empty_for(&self.summary, card) {
+        if !matches!(&row.content, RowContent::Asks(_)) {
             return false;
         }
         let Some(ix) = self.feed.model().index_of(&row.id) else {
@@ -2024,9 +2001,11 @@ impl ThreadPane {
     /// Zero-size post-list watch so a window resize or first paint updates the
     /// composer's sticky bar if the open card row crossed in or out of view.
     fn asks_card_visibility_watch(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let open_card = self.feed.model().open_card().is_some_and(|r| {
-            matches!(&r.content, RowContent::Asks(a) if a.is_open && !crate::composer_card::done_card_empty_for(&self.summary, a))
-        });
+        let open_card = self
+            .feed
+            .model()
+            .open_card()
+            .is_some_and(|r| matches!(&r.content, RowContent::Asks(a) if a.is_open));
         if !open_card {
             return None;
         }
@@ -2991,12 +2970,6 @@ impl Render for ThreadPane {
                     }
                 }
             })
-            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && this.rows.watch.dismiss_popup() {
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            }))
             .child(crate::selection_bar::watch(cx.weak_entity()))
             // Whether the left button's down, so asking which link is under
             // the pointer never lands in a click (reply_links.rs).
@@ -3042,8 +3015,6 @@ impl Render for ThreadPane {
                 )),
             })
             .children(self.render_task_suggestion(cx))
-            .children(self.render_watch_fallback(cx))
-            .children(self.render_watch_popup(cx))
             // A sub-agent can't be written to: it takes its brief from the
             // agent that started it.
             // Dropping from the new-thread page, when it was started there.

@@ -70,7 +70,6 @@ export type Play = {
   /** The agent writes text. */
   say(text: string): void;
   output(item: AdapterOutput): void;
-  watchEmail(): void;
   /** The agent proposes a standing rule (propose_rule), which the runner
    * puts on the card the turn ends with as an Add or Skip ask (rule-cards.ts). */
   // A rule proposed for the global rules; with `replaces`, in place of those lines.
@@ -255,13 +254,6 @@ export async function playInto(post: Post, runner: { key: string; runnerId: stri
     let n = 0;
     let lastPlan = '';
     await play({
-      watchEmail: () => {
-        fs.writeFileSync(path.join(h.home, 'runner.json'), JSON.stringify({ experiments: { eventWatches: true }, mailWatch: { command: 'unused' } }));
-        h.runner.stageEventWatch(thread.id, {
-          title: 'Review comments', person: 'Alex', until: '1d',
-          sources: [{ kind: 'email', from: 'alex@example.org', mailThreadId: 'review', label: 'Review' }],
-        });
-      },
       read: () => { h.runner.markSeen(thread.id, h.runner.get(thread.id).lastSeq); },
       proposeRule: (line, replaces) => {
         const id = `${String(rules.size + 1).padStart(12, '0')}-global__RULES.md.append`;

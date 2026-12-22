@@ -1158,9 +1158,6 @@ impl Composer {
             return None;
         };
         self.sync_card(&card, cx);
-        if self.done_card_empty(&card, cx) {
-            return None;
-        }
         if !self.card.offscreen {
             return None;
         }
@@ -1259,7 +1256,7 @@ impl Composer {
         let subtitle = sticky_done_subtitle(card, self.own_work_line(cx).is_some());
         let accent = style::accent(cx);
         let pane = self.pane.clone();
-        let archive = (!card.still_running() && !self.done_heading_dropped(cx))
+        let archive = (!card.still_running())
             .then(|| self.render_done_archive("sticky-done-archive", cx))
             .flatten();
         let left = if card.still_running() {
@@ -1319,7 +1316,7 @@ impl Composer {
                             .child(sub),
                     )
                 })
-        } else if !self.done_heading_dropped(cx) {
+        } else {
             h_flex()
                 .flex_1()
                 .min_w_0()
@@ -1347,24 +1344,6 @@ impl Composer {
                             .truncate()
                             .text_size(px(style::size::SMALL))
                             .text_color(style::secondary_label(cx))
-                            .child(sub),
-                    )
-                })
-        } else {
-            h_flex()
-                .flex_1()
-                .min_w_0()
-                .items_center()
-                .gap(px(6.))
-                .when_some(subtitle, |row, sub| {
-                    row.child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(style::size::LABEL))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(style::label_text(cx))
                             .child(sub),
                     )
                 })
@@ -1538,24 +1517,6 @@ impl Composer {
         Some((summary.hides_done_archive(), summary.is_archived()))
     }
 
-    /// A watch replaces the Done heading and archive button while it waits
-    /// (its own work outside its CLI hides only the button),
-    /// and with no follow-ups or loose ends its done card has nothing to
-    /// show at all. Waiting on its own work, it still says what for.
-    fn done_heading_dropped(&self, cx: &App) -> bool {
-        self.thread_flags(cx)
-            .is_some_and(|(hides_done_archive, _)| hides_done_archive)
-            && self.waiting_on_work(cx).is_none()
-    }
-
-    fn done_card_empty(&self, card: &AsksCard, cx: &App) -> bool {
-        card.is_done()
-            && !card.still_running()
-            && card.next.is_empty()
-            && card.loose_ends.as_ref().is_none_or(|ends| ends.is_empty())
-            && self.done_heading_dropped(cx)
-    }
-
     /// Whether this composer is currently drawing an open Done card with its
     /// Archive / Back to Inbox button (for key-hint automation dump).
     #[cfg(feature = "automation")]
@@ -1644,7 +1605,7 @@ impl Composer {
         // from, or the app restarting onto what it landed): what for, with a
         // spinner, as it hasn't finished (19 Nov: one waiting to land read
         // Done and was archived with nothing landed).
-        if !card.still_running() && !self.done_heading_dropped(cx) {
+        if !card.still_running() {
             let heading = self.done_heading(tick, cx);
             column = column.child(
                 h_flex()
@@ -3635,13 +3596,10 @@ impl Composer {
                     .read(cx)
                     .ask_link_words(&link.title, &target)
             });
-        if self.done_card_empty(&card, cx) {
-            return None;
-        }
         if card.is_done() {
             if card.still_running() {
                 lines.push("Still running".to_owned());
-            } else if !self.done_heading_dropped(cx) {
+            } else {
                 lines.push(
                     self.waiting_on_work(cx)
                         .map(|(words, _)| words)
@@ -3728,18 +3686,13 @@ impl Composer {
             return None;
         }
         let card = self.open_card(cx)?;
-        if self.done_card_empty(&card, cx) {
-            return None;
-        }
         if card.is_done() {
             let title = if card.still_running() {
                 Some("Still running".to_owned())
             } else if let Some((words, _)) = self.waiting_on_work(cx) {
                 Some(words)
-            } else if !self.done_heading_dropped(cx) {
-                Some("Done".to_owned())
             } else {
-                None
+                Some("Done".to_owned())
             };
             let sub = sticky_done_subtitle(&card, self.own_work_line(cx).is_some());
             return match (title, sub) {
@@ -3755,31 +3708,6 @@ impl Composer {
             None => title.to_owned(),
         })
     }
-}
-
-/// Summary-based check matching `Composer::done_heading_dropped`, safe to call
-/// from `ThreadPane` without borrowing `Composer`.
-pub(crate) fn done_heading_dropped_for(summary: &threadbear_core::inbox::ThreadSummary) -> bool {
-    summary.hides_done_archive()
-        && (!summary.waiting_on_work()
-            || threadbear_core::sidebar::work_wait_row(
-                summary,
-                &threadbear_core::chrono::Local::now(),
-            )
-            .is_none())
-}
-
-/// Summary-based check matching `Composer::done_card_empty`, safe to call from
-/// `ThreadPane` without borrowing `Composer`.
-pub(crate) fn done_card_empty_for(
-    summary: &threadbear_core::inbox::ThreadSummary,
-    card: &AsksCard,
-) -> bool {
-    card.is_done()
-        && !card.still_running()
-        && card.next.is_empty()
-        && card.loose_ends.as_ref().is_none_or(|ends| ends.is_empty())
-        && done_heading_dropped_for(summary)
 }
 
 /// The loose ends the card lists: without the check on the work it's waiting

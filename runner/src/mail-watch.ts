@@ -188,7 +188,6 @@ const DECISIONS_CHARS = 32_000;
 const COMMAND_TIMEOUT_MS = 120_000;
 
 type MailWatchHost = {
-  matchWatchEmail?(email: Email, text: string): { id: string; title: string }[];
   mailThreads(): MailThread[];
   wakeForMail(threadId: string, text: string, source?: string): boolean;
   holdMail(threadId: string, text: string, line: string): boolean;
@@ -528,35 +527,28 @@ export class MailWatch {
       }
       const seen = new Set(s.seen);
       const fresh: Email[] = [];
-      const directDecisions: MailDecision[] = [];
+      const buildDecisions: MailDecision[] = [];
       const loggedDecisions: Array<{ id: string; outcome: MailDecisionOutcome; actions: MailDecisionAction[]; why?: string }> = [];
       let ignored = 0;
       for (const email of emails) {
         if (seen.has(email.id)) continue;
-        const matches = this.d.host.matchWatchEmail?.(email, emailBlock(email));
-        if (matches?.length) {
-          seen.add(email.id);
-          s.seen.push(email.id);
-          out.woke += matches.length;
-          out.emails++;
-          directDecisions.push({ email: decisionEmail(email), outcome: 'handled', actions: ['woke'], threads: matches, why: 'Matched an explicit event watch' });
-        } else if (isBuildEmail(email)) {
+        if (isBuildEmail(email)) {
           seen.add(email.id);
           s.seen.push(email.id);
           ignored++;
           const d: MailDecision = { email: decisionEmail(email), outcome: 'ignored', actions: ['build'], why: 'Automated CI/build notification' };
-          directDecisions.push(d);
+          buildDecisions.push(d);
           loggedDecisions.push({ id: d.email.id, outcome: d.outcome, actions: d.actions, why: d.why });
         } else if (fresh.length < PER_LOOK) {
           seen.add(email.id);
           fresh.push(email);
         }
       }
-      out.emails += fresh.length + ignored;
+      out.emails = fresh.length + ignored;
       if (ignored) out.ignored = ignored;
-      if (directDecisions.length) {
+      if (buildDecisions.length) {
         this.write(s);
-        await this.markDecisions(settings, directDecisions);
+        await this.markDecisions(settings, buildDecisions);
         this.carryOn();
       }
       if (fresh.length) {

@@ -421,16 +421,6 @@ output cannot renew image work. Rejected oversized output imports no images.
 
 ## What runs in the background
 
-The **Event watches** experiment stores the sources you specify in the
-thread's own file until the watch ends. The runner checks a GitHub Actions run
-with gh every 30 seconds and a Slack conversation via `~/.local/bin/slack-read`
-about every five minutes. This starts a read-only Codex request with workspace,
-channel, member ID and the thread timestamp or the start time for a direct
-message watch. Small Slack profile photos are fetched
-from Slack's CDN and cached under `watch-photos/` in the runner data folder.
-Email comes from the existing email watcher. Other Threadbear reports use the
-same checks as waiting for a thread. The first match stops the remaining checks.
-
 - **Plugins' panels (an experiment, off by default)**
   A plugin you've turned on can have a script that fills its panel
   (`runner/src/plugin-engine.ts`). Each plugin's run in a process of its own,

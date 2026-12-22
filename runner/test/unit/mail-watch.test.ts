@@ -28,7 +28,7 @@ function fakeClock(start = Date.parse('2026-11-20T01:30:00Z')) {
 }
 
 // A watcher over a fake host, mailbox and model.
-function watcher(opts: { matchWatchEmail?: (email: Email, text: string) => { id: string; title: string }[]; emails?: Email[][]; answers?: string[]; settings?: MailWatchSettings; threads?: MailThread[]; check?: boolean; decisions?: string; home?: string; run?: () => Promise<string>; mark?: MailWatchDeps['mark']; log?: Logger; clock?: Clock; bell?: MailWatchDeps['bell']; looks?: () => boolean; passes?: boolean; pins?: MailWatchDeps['pins']; userHome?: string } = {}) {
+function watcher(opts: { emails?: Email[][]; answers?: string[]; settings?: MailWatchSettings; threads?: MailThread[]; check?: boolean; decisions?: string; home?: string; run?: () => Promise<string>; mark?: MailWatchDeps['mark']; log?: Logger; clock?: Clock; bell?: MailWatchDeps['bell']; looks?: () => boolean; passes?: boolean; pins?: MailWatchDeps['pins']; userHome?: string } = {}) {
   const home = opts.home ?? tmpDir();
   const userHome = opts.userHome ?? tmpDir();
   // Tests that pass their own clock (the doorbell's) never call set.
@@ -71,7 +71,6 @@ function watcher(opts: { matchWatchEmail?: (email: Email, text: string) => { id:
       return a === undefined ? { ok: false, reason: 'off', message: 'no model' } : { ok: true, value: a, model: 'haiku' };
     },
     host: {
-      matchWatchEmail: opts.matchWatchEmail,
       mailThreads: () => threads,
       wakeForMail: (id, text) => (woke.push({ id, text }), true),
       holdMail: (id, text) => (held.push({ id, text }), true),
@@ -120,23 +119,6 @@ test('mailWatch: a chat message keeps a plain source name, and an email has none
   assert.equal(messageNoun(chat), 'a Messenger message');
   assert.equal(messageNoun({ source: 'Instagram' }), 'an Instagram message');
   assert.equal(messageNoun(mail), 'an email');
-});
-
-test('mailWatch: an explicit event match is marked once and never sorted or passed again', async () => {
-  const seen: string[] = [];
-  const t = watcher({
-    emails: [[PETER], [PETER]],
-    matchWatchEmail: (mail, text) => {
-      assert.ok(text.startsWith(UNTRUSTED));
-      seen.push(mail.id);
-      return [{ id: PARKED.id, title: PARKED.title }];
-    },
-  });
-  assert.equal((await t.w.look())?.woke, 1);
-  assert.equal((await t.w.look())?.woke, 0);
-  assert.deepEqual(seen, [PETER.id]);
-  assert.deepEqual(t.state().seen, seen);
-  assert.deepEqual(t.calls, []);
 });
 
 test('mailWatch: an email a hibernating thread waits on wakes it, with the email', async () => {
@@ -1203,7 +1185,7 @@ test('mailWatch runner: a chat message wakes a hibernating thread saying what it
   finish(h, id);
   await until(() => h.runner.get(id).status === 'idle', 'idle');
   h.runner.update({ threadId: id, snoozedUntil: new Date(Date.now() + 86_400_000).toISOString() });
-  assert.equal(h.runner.wakeForMail(id, '---- Email ----\nFrom: Chris (Messenger)', undefined, 'Messenger'), true);
+  assert.equal(h.runner.wakeForMail(id, '---- Email ----\nFrom: Chris (Messenger)', 'Messenger'), true);
   await until(() => sentTexts(h, id).some((t) => t.includes('From: Chris')), 'the wake message');
   assert.match(sentTexts(h, id).find((t) => t.includes('From: Chris'))!, /woke it because this Messenger message looks like/);
   const note = h.events(id).map((e) => String((e as { text?: string }).text ?? '')).find((t) => /^Woke up/.test(t));
