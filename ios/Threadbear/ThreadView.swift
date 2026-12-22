@@ -377,9 +377,10 @@ struct ThreadView: View {
                         }
                     }
                     // The transcript can be tapped to put the reply keyboard away.
-                    // Keep this off the cards below, which have their own text fields.
+                    // Only the reply box answers this: a tap into a live page's
+                    // own field mustn't take the focus from it.
                     .simultaneousGesture(TapGesture().onEnded {
-                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                        UIApplication.shared.sendAction(#selector(PastingTextView.putKeyboardAway), to: nil, from: nil, for: nil)
                     })
                     ForEach(pins.trailing) { PinnedPicture(image: $0) }
                     let offline = model.offlineRunner(of: thread)
