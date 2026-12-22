@@ -16,7 +16,7 @@ import { FakeBackend } from '../helpers/archive-text-backend.ts';
 import { convexSegments } from '../helpers/segment-backend.ts';
 import { ArchiveIndex } from '../../src/archive-index.ts';
 import { Peers, writeDrainInfo, type PeerClient } from '../../src/handover.ts';
-import { ArchiveSearch, formatArchiveSearch, keptThreadIds, type IndexedThread } from '../../src/archive-search.ts';
+import { ArchiveSearch, formatArchiveSearch, keptThreadIds, type IndexedThread, type IndexState } from '../../src/archive-search.ts';
 import { layout, periodSpan, plan, type Period } from '../../src/archive-periods.ts';
 import { formatIndex, progressOf, type Behind, type IndexStatus } from '../../src/archive-progress.ts';
 import { nextDue, roomLeft, SHARED, waits, type Last, type PeriodState } from '../../src/archive-schedule.ts';
@@ -2323,6 +2323,9 @@ test('S8: which periods are behind, and why: no room and a day too big before a 
   Object.assign(oct, { covered: false, last: { at: NOW - MIN, fails: 1, dseq: 0, was: { at: 0, fails: 0, dseq: -1 } } });
   assert.deepEqual(progressOf(q.periods, q, NOW, undefined, oct.t0).behind, [past(oct)]);
   assert.deepEqual(behind(), [past(oct, { why: 'failed' })]);
+  // Put once, and gone from Convex since.
+  oct.last = put(week);
+  assert.deepEqual(behind(), [past(oct)]);
   oct.last = { at: NOW - MIN, fails: 2, dseq: 0 };
   assert.deepEqual(behind(), [past(oct, { why: 'failed' })]);
   Object.assign(oct.last, { fails: 0, needs: 65 * MIB });
@@ -2501,12 +2504,13 @@ test("S8: what tb archive build put is known to tb status; how much room there i
     await c.pass();
     const before = (await status(c)).progress!;
     assert.deepEqual(before.behind.map((b) => b.why), ['room']);
+    // The next day, which the schedule hasn't seen.
+    c.advance(13 * HOUR);
     await c.say(A, 'more');
-    c.advance(5 * MIN);
     await c.s.build({ upload: true, at: c.now() });
     const after = (await status(c)).progress!;
-    assert.ok((after.built as number) >= (before.built as number) + 5 * MIN);
-    assert.deepEqual(after.behind.map((b) => b.why), ['room']);
+    assert.ok((after.built as number) >= (before.built as number) + 13 * HOUR);
+    assert.equal(after.behind.find((b) => span(b) === OCT)!.why, 'room');
   }));
 
 test("S8: a period being built and put is said as uploading now, not as failed; tb archive build's too", () =>
@@ -2514,14 +2518,22 @@ test("S8: a period being built and put is said as uploading now, not as failed; 
     c.threads[A]!.add(Date.UTC(2026, 9, 5), user('october'));
     await c.say(A, 'today');
     const during: string[][] = [];
+    let failed = false;
     const count = c.cs.hooks.put!;
+    const indexState = () => (c.s as unknown as { indexState: IndexState }).indexState;
     c.cs.hooks.put = async (a, n) => {
       during.push((await status(c)).progress?.behind.map((b) => `${span(b)} ${b.why}`) ?? []);
+      failed ||= Boolean(indexState().progress?.behind.some((b) => b.why === 'failed'));
       return count(a, n);
     };
+    await c.pass();
+    // Said once it's put, not at the next minute's look.
+    await until(() => typeof said(c).progress?.built === 'number', 'said');
     await c.pass(20 * MIN);
     assert.deepEqual(during, [[`${TODAY} now`, `${OCT} undefined`], [`${OCT} now`]]);
-    assert.deepEqual((await status(c)).progress!.behind, []);
+    assert.equal(failed, false, 'nor by the worker, of what an older one waits for');
+    const done = (await status(c)).progress!;
+    assert.deepEqual([done.behind, typeof done.built], [[], 'number'], "an older one put since leaves today's time");
     await c.say(A, 'more');
     during.length = 0;
     await c.s.build({ upload: true });
@@ -2565,8 +2577,9 @@ test('S8: a new limit is what tb status goes by at once, and Convex is asked aga
     assert.deepEqual((await c.pass(20 * MIN)).map((p) => p.span), [OCT], 'not an hour later');
   }));
 
-test('S8: why there is no index at all: a key other than the main Mac\'s, or a backend too old; and threads still being read in', () =>
+test("S8: why there is no index at all: a key other than the main Mac's, or a backend too old", () =>
   using({}, async (c) => {
+    await until(() => c.s.status()?.index !== undefined, "said at the start, not a minute after");
     c.sw.owner = false;
     assert.deepEqual(c.s.status()!.index, { none: 'notOwner' });
     c.sw.owner = true;
@@ -2625,9 +2638,9 @@ test("S8: threads left out are named, never one that's private: its number only"
     await c.pass();
     assert.equal((await status(c)).leftOut.noNum, 0, 'numbered by the build');
     db.prepare('UPDATE threads SET again = 1 WHERE id = ?').run(A);
-    db.prepare('INSERT INTO left_out(id, t0, t1, why) VALUES (?, 0, 1, 1)').run(A);
+    db.prepare('INSERT INTO left_out(id, t0, t1, why) VALUES (?, 0, 1, 3)').run(A);
     const out = (await status(c)).leftOut;
-    assert.deepEqual([out.again, out.part, out.held], [{ n: 1, names: ['Open one here [masked]'] }, { n: 1, names: ['Open one here [masked]'] }, { n: 0, names: [] }]);
+    assert.deepEqual([out.again, out.part, out.held], [{ n: 1, names: ['Open one here [masked]'] }, { n: 1, names: ['Open one here [masked]'] }, { n: 1, names: ['Open one here [masked]'] }]);
     db.close();
     // The first three of many, and no more records read than that; one with no title.
     c.stuck.clear();
@@ -2639,7 +2652,7 @@ test("S8: threads left out are named, never one that's private: its number only"
     let reads = 0;
     c.recs.get = (id) => (reads++, get(id));
     assert.deepEqual(said(c).leftOut.stuck, { n: 50, names: ['(untitled)', 'T1', 'T2'] });
-    assert.equal(reads, 5, 'three of these, and one each of the two above');
+    assert.equal(reads, 6, 'three of these, and one each of the three above');
   }));
 
 test("S8: a period not put for another reason than last time is said again; the same reason with other numbers isn't", () =>
