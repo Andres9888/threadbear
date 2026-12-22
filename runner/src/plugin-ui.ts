@@ -8,6 +8,7 @@
 // let in by itself only when it's empty.
 import fs from 'node:fs';
 import path from 'node:path';
+import { realpath, repoTop } from './module-scan.ts';
 import { shellWord } from './plugin-words.ts';
 
 export const PLUGIN_NAMESPACE = 'app.mikecann.threadbear';
@@ -123,7 +124,8 @@ function readPage(v: unknown, what: string, plain: boolean): string {
     throw new Bad(`${what} needs a page's address`);
   }
   if ((u.protocol !== 'https:' && u.protocol !== 'http:') || !u.hostname || u.username || u.password) throw new Bad(`${what} needs an http or https page`);
-  if (!plain && /\{threadId\}/.test(v) && !v.slice(v.indexOf('//') + 2).replace(/^[^/?#]*/, '').includes('{threadId}')) throw new Bad(`${what} can't have {threadId} in its host`);
+  // Backslashes too, which a browser reads as slashes.
+  if (!plain && v.slice(0, v.indexOf('//') + 2 + v.slice(v.indexOf('//') + 2).search(/[/?#\\]|$/)).includes('{threadId}')) throw new Bad(`${what} can't have {threadId} in its host`);
   return v;
 }
 
@@ -305,10 +307,19 @@ export function commandsOf(ui: PluginUi): string[][] {
   return [...Object.values(ui.run), ...ui.contributions.flatMap((c) => (c.run && !c.off ? [c.run] : []))];
 }
 
+/** Where to look from for a plugin's own files before it's known where it will be on: the repo it's in, or the folder it's in. */
+export function whereAdded(dir: string): string {
+  const real = realpath(dir);
+  const top = repoTop(real);
+  return top === real ? path.dirname(real) : top;
+}
+
 /**
  * Whether a command names one of the plugin's own files, so that approving
  * its words wouldn't cover what's in the file (an update could change it).
- * `cwd` is where it would run; `dirs` the plugin's folders. A word is looked
+ * `cwd` is where it would run; `dirs` the plugin's folders. Run inside the
+ * plugin's folder, any command counts: `node helper` and `npm test` both go by
+ * what's there. A word is looked
  * at whole, after an `=`, and in the pieces a shell or a program would split
  * it into (`sh -c "node tools/x/run.js"`). A project script that runs one in
  * turn can't be seen: that script is the project's.
@@ -336,7 +347,7 @@ export function namesOwnFile(words: string[], cwd: string, dirs: string[]): stri
   for (const word of words) {
     const pieces = new Set([word, ...word.split(/[\s'"`;|&()<>=,:]+/)]);
     for (const p of pieces) {
-      if (!p || p === '.' || p === '..' || !/[\\/.]/.test(p) || p.includes('\0')) continue;
+      if (!p || p.includes('\0')) continue;
       if (inside(p)) return p;
     }
   }

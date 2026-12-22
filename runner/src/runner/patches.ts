@@ -999,10 +999,13 @@ export const patchesPart = {
     const action = this.actionsOf(st, set).find((a) => a.id === actionId);
     if (!action) throw new RpcError(ErrorCode.badParams, `This thread has no action called ${actionId}`);
     // A plugin turned off, changed or gone since the thread's list was read.
-    if (action.patch.startsWith('plugin:') && !this.pluginPanels?.gives(this.pluginThread(st.rec), action)) {
+    const plugin = action.patch.startsWith('plugin:');
+    const stillGiven = () => {
+      if (!plugin || this.pluginPanels?.gives(this.pluginThread(st.rec), action)) return;
       this.rereadPatches(st);
       throw new RpcError(ErrorCode.other, `Didn't run ${action.title}: its plugin isn't on here now, or it runs one of the plugin's own files. Look in Plugins.`);
-    }
+    };
+    stillGiven();
     if (action.kind === 'prompt') return this.send(threadId, action.prompt ?? '');
     if (action.kind === 'url') {
       // Apps that know url actions open the page themselves, on the device
@@ -1018,6 +1021,7 @@ export const patchesPart = {
     // thread's or a borrower's by now, so nothing runs there (Codex, 8 Nov).
     // An archive's cleanup running now decides whether the folder stays.
     while (st.rt.cleaning) await st.rt.cleaning;
+    stillGiven();
     const gone = st.rec.worktree;
     if (gone?.removedAt && isInside(action.folder ?? st.rec.cwd, gone.path)) {
       throw new RpcError(ErrorCode.other, `Didn't run ${action.title}: this thread's worktree at ${gone.path} was removed when it was archived, and the folder may be another thread's now. Send the thread a message first, and it carries on in a fresh worktree.`);
@@ -1037,11 +1041,13 @@ export const patchesPart = {
     running.add(actionId);
     try {
       const actionCwd = (Object.hasOwn(action, 'folder') && typeof action.folder === 'string' ? action.folder : undefined) ?? st.rec.cwd;
-      const env = { ...process.env, ...threadEnv(threadId, this.cfg.home) };
+      // A plugin's isn't the thread's agent: no thread key, and nothing in the
+      // project ahead of your own programs on PATH, as its panels' commands run.
+      const env = plugin ? trustBoundEnv(() => ({}), { home: os.homedir(), top: repoTop(realpath(actionCwd)) }) : { ...process.env, ...threadEnv(threadId, this.cfg.home) };
       const outcome = await runCommand(command, {
         cwd: actionCwd,
         env,
-        shell: this.actionShell,
+        shell: plugin ? (this.actionShell ?? plainShell()) : this.actionShell,
         // Landing waits for the repo lock as well as the remote check
         // queue. The ordinary ten-minute action limit can kill it before
         // validation has even started.

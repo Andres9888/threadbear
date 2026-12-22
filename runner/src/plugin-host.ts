@@ -3,22 +3,20 @@
 // the runner, after plugin-panels.ts has checked the ask against what you
 // allowed.
 import { spawn } from 'node:child_process';
-import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { repoTop, realpath } from './module-scan.ts';
 import { killGroup } from './proc.ts';
 import { trustBoundEnv } from './script-trust.ts';
-import { GIT_CONFIG_ARGS, gitConfigTextProblem, liveCommandEnv } from './shell-allowlist.ts';
-import { parseCheckouts } from './worktrees.ts';
+import { untrustedGit } from './safe-git.ts';
+import { liveCommandEnv } from './shell-allowlist.ts';
+import { repoCheckouts } from './plugin-projects.ts';
 
 const COMMAND_MS = 20_000;
 const MAX_OUT = 2 * 1024 * 1024;
 const WORKTREES_KEPT = 100;
 // How long what a command printed may take to arrive once it has ended.
 const DRAIN_MS = 5_000;
-// Git runs a merge driver only to merge, which none of GIT_QUESTIONS does.
-const HARMLESS_HERE = [/^merge\..+\.(name|driver|recursive)$/];
 
 export type HostOptions = { cwd: string; signal?: AbortSignal; timeoutMs?: number; home?: string };
 
@@ -91,18 +89,6 @@ export function runWords(words: string[], opts: HostOptions): Promise<string> {
   });
 }
 
-// Looked at before each question, not kept: the config can change under it.
-async function gitProblem(cwd: string, opts: HostOptions): Promise<string | undefined> {
-  let out;
-  try {
-    out = await runWords(['git', ...GIT_CONFIG_ARGS], { ...opts, cwd });
-  } catch (e) {
-    if (opts.signal?.aborted) throw e;
-    return "whose git config can't be read";
-  }
-  return gitConfigTextProblem(out, HARMLESS_HERE);
-}
-
 async function mapLimit<T, R>(list: T[], limit: number, fn: (x: T) => Promise<R>): Promise<R[]> {
   const out: R[] = new Array(list.length) as R[];
   let next = 0;
@@ -122,9 +108,14 @@ export const GIT_QUESTIONS = ['branch', 'log', 'status', 'worktrees'] as const;
 /** One of GIT_QUESTIONS about the project `cwd` is in, as data. */
 export async function gitAnswer(question: string, opts: HostOptions): Promise<unknown> {
   if (!(GIT_QUESTIONS as readonly string[]).includes(question)) throw new Error(`git can be asked for ${GIT_QUESTIONS.join(', ')}`);
-  const problem = await gitProblem(opts.cwd, opts);
-  if (problem) throw new Error(`git isn't run in a repo ${problem}`);
-  const git = (args: string[], cwd = opts.cwd) => runWords(['git', '--no-optional-locks', '--no-pager', ...args], { ...opts, cwd });
+  // Through safe-git.ts, so nothing the repo's own config names is run,
+  // whatever it says and whenever it's changed.
+  const git = async (args: string[], cwd = opts.cwd) => {
+    if (opts.signal?.aborted) throw new Error('stopped');
+    const r = await untrustedGit(cwd, args, { env: { GIT_OPTIONAL_LOCKS: '0' }, timeoutMs: opts.timeoutMs ?? COMMAND_MS, maxOutputBytes: MAX_OUT });
+    if (!r.ok) throw new Error(`git ${args[0]} failed${r.stderr.trim() ? `: ${r.stderr.trim().split('\n').at(-1)!.slice(0, 200)}` : ''}`);
+    return r.stdout;
+  };
   const line = async (args: string[], cwd?: string) => (await git(args, cwd)).trim();
   const quiet = (p: Promise<string>) => p.catch(() => '');
   const base = async () => {
@@ -138,7 +129,7 @@ export async function gitAnswer(question: string, opts: HostOptions): Promise<un
       return { name: (await line(['branch', '--show-current'])) || null, base: from ?? null, ahead: await count(from, 'HEAD') };
     }
     case 'log':
-      return (await git(['log', '-50', '--no-show-signature', '--format=%H%x09%cI%x09%s'])).split('\n').filter(Boolean).map((l) => {
+      return (await git(['log', '-50', '--format=%H%x09%cI%x09%s'])).split('\n').filter(Boolean).map((l) => {
         const [sha, at, ...subject] = l.split('\t');
         return { sha, at, subject: subject.join('\t') };
       });
@@ -155,18 +146,16 @@ export async function gitAnswer(question: string, opts: HostOptions): Promise<un
     }
     default: {
       const from = await base();
-      const list = parseCheckouts(await git(['worktree', 'list', '--porcelain'])).filter((c) => fs.existsSync(c.path)).slice(0, WORKTREES_KEPT);
+      const list = repoCheckouts(opts.cwd, await git(['worktree', 'list', '--porcelain'])).slice(0, WORKTREES_KEPT);
       const here = realpath(opts.cwd);
       return mapLimit(list, 4, async (c) => {
-        // A worktree can have settings of its own on top of the repo's.
-        const own = await gitProblem(c.path, opts);
-        const changes = own ? undefined : (await quiet(git(['status', '--porcelain'], c.path))).split('\n').filter(Boolean).length;
+        const changes = await git(['status', '--porcelain'], c.path).then((out) => out.split('\n').filter(Boolean).length, () => null);
         return {
           path: c.path,
           name: c.path.split(path.sep).slice(-2).join('/'),
           branch: c.branch ?? null,
           ahead: c.head ? await count(from, c.head) : 0,
-          changes: changes ?? null,
+          changes,
           ...(c.locked === undefined ? {} : { locked: c.locked }),
           here: here === realpath(c.path) || here.startsWith(realpath(c.path) + path.sep),
         };

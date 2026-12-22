@@ -67,6 +67,7 @@ export async function read({ run }) {
 - `"live": true` keeps the badge and summary fresh while the panel is closed, for every
   thread in the inbox. Leave it out unless the badge matters.
 - A read gets 25 seconds in all, and each command 20.
+- Scripts run only where the runner is on Node 25 or newer. Elsewhere the panel says so.
 
 ## Ask for as little as you can
 

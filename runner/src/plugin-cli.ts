@@ -8,8 +8,7 @@ import { loadAgentPlugin, readPluginFile, PLUGIN_SCHEMA_V1, type LoadedPlugin } 
 import { PluginEngine, PluginReadError } from './plugin-engine.ts';
 import { gitAnswer, runWords } from './plugin-host.ts';
 import { readAnswer } from './plugin-panels.ts';
-import { commandsOf, namesOwnFile, needsProject, PLUGIN_API, PLUGIN_FEATURES, PLUGIN_NAMESPACE } from './plugin-ui.ts';
-import { repoTop } from './module-scan.ts';
+import { commandsOf, namesOwnFile, needsProject, PLUGIN_API, PLUGIN_FEATURES, PLUGIN_NAMESPACE, whereAdded } from './plugin-ui.ts';
 import type { PanelItem } from './protocol.ts';
 
 type Flags = Record<string, unknown>;
@@ -70,7 +69,7 @@ function problemsOf(p: LoadedPlugin, dir: string): string[] {
   if (p.ui?.problem) out.push(p.ui.problem);
   for (const c of p.ui?.contributions ?? []) if (c.off) out.push(`${c.title}: ${c.off}`);
   for (const words of p.ui ? commandsOf(p.ui) : []) {
-    const own = namesOwnFile(words, repoTop(dir), [dir]);
+    const own = namesOwnFile(words, whereAdded(dir), [dir]);
     if (own) out.push(`A command runs ${own}, one of the plugin's own files, which isn't supported yet.`);
   }
   return out;
@@ -116,6 +115,7 @@ async function previewPlugin(dir: string, flags: Flags): Promise<number> {
   const started = Date.now();
   try {
     const { value, logs } = await engine.read({
+      owner: dir,
       script: script.bytes.toString('utf8'),
       ctx: { panel: panel.id, features: PLUGIN_FEATURES, thread: { ...(ui.thread.includes('title') ? { title: 'A thread' } : {}), ...(ui.thread.includes('projects') ? { projects: ['A project'] } : {}) } },
       host: async (kind, arg, signal) => {
@@ -125,6 +125,8 @@ async function previewPlugin(dir: string, flags: Flags): Promise<number> {
         }
         const words = Object.hasOwn(ui.run, arg) ? ui.run[arg] : undefined;
         if (!words) throw new Error(`"${arg}" isn't a command in its reach`);
+        const own = namesOwnFile(words, cwd, [dir]);
+        if (own) throw new Error(`it runs ${own}, one of the plugin's own files`);
         return runWords(words, { cwd, signal });
       },
     });

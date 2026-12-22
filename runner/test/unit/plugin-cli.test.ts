@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { engineProblem } from '../../src/plugin-engine.ts';
 import { pluginCommand, previewPage } from '../../src/plugin-cli.ts';
 import { tmpDir } from '../helpers/tmp.ts';
 
@@ -21,7 +22,7 @@ async function run(args: string[], flags: Record<string, unknown> = {}): Promise
 }
 const ui = (dir: string) => path.join(dir, 'app.mikecann.threadbear', 'ui.json');
 
-test('the example it starts from passes its own check and draws a page', { skip: process.platform === 'win32' }, async () => {
+test('the example it starts from passes its own check and draws a page', { skip: process.platform === 'win32' || engineProblem() }, async () => {
   const root = tmpDir();
   const dir = path.join(root, 'Build times');
   assert.equal((await run(['new', dir])).code, 0);
@@ -46,7 +47,7 @@ test('the example it starts from passes its own check and draws a page', { skip:
   assert.doesNotMatch(page, /<b>one/);
 });
 
-test("check says what's wrong and runs none of it; preview stays in the plugin's reach", { skip: process.platform === 'win32' }, async () => {
+test("check says what's wrong and runs none of it; preview stays in the plugin's reach", { skip: process.platform === 'win32' || engineProblem() }, async () => {
   const root = tmpDir();
   const dir = path.join(root, 'p');
   await run(['new', dir]);

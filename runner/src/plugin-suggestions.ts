@@ -10,6 +10,7 @@ import { shownLine } from './plugin-ui.ts';
 const MAX_BYTES = 64 * 1024;
 const MAX_ENTRIES = 20;
 const MAX_REPOS = 200;
+const MAX_IN_ALL = 40;
 
 export type Suggestion = { repo: string; repoName: string; path: string; dir: string; why?: string };
 
@@ -22,16 +23,25 @@ export function readSuggestions(folders: string[]): Suggestion[] {
     const top = worktreeOf(real)?.main ?? repoTop(real);
     if (fs.existsSync(path.join(top, '.git'))) repos.add(top);
   }
-  return [...repos].flatMap(suggestedBy);
+  return [...repos].flatMap(suggestedBy).slice(0, MAX_IN_ALL);
 }
 
 function suggestedBy(repo: string): Suggestion[] {
   const out: Suggestion[] = [];
   try {
     const file = path.join(repo, '.threadbear', 'plugins.json');
-    const st = fs.statSync(file);
-    if (!st.isFile() || st.size > MAX_BYTES) return [];
-    const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as { suggests?: unknown };
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
+    let text: string;
+    try {
+      if (!fs.fstatSync(fd).isFile()) return [];
+      const bytes = Buffer.alloc(MAX_BYTES + 1);
+      const got = fs.readSync(fd, bytes, 0, bytes.length, 0);
+      if (got > MAX_BYTES) return [];
+      text = bytes.toString('utf8', 0, got);
+    } finally {
+      fs.closeSync(fd);
+    }
+    const raw = JSON.parse(text) as { suggests?: unknown };
     if (!Array.isArray(raw?.suggests)) return [];
     for (const s of raw.suggests.slice(0, MAX_ENTRIES) as unknown[]) {
       const at = (s as { path?: unknown })?.path;

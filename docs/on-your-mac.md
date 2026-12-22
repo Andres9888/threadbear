@@ -433,9 +433,9 @@ same checks as waiting for a thread. The first match stops the remaining checks.
 
 - **Plugins' panels (an experiment, off by default)**
   A plugin you've turned on can have a script that fills its panel
-  (`runner/src/plugin-engine.ts`). They all run in one extra process,
-  `plugin-engine-child.mjs`, started when a panel is read and ended five
-  minutes after the last read. It's Node with its permission model on: no files
+  (`runner/src/plugin-engine.ts`). Each plugin's run in a process of its own,
+  `plugin-engine-child.mjs`, started when a panel is read and ended a minute
+  after the last read, four at most. It's Node with its permission model on: no files
   but its own code, no other programs, no network, and none of your environment.
   Each read is a fresh JavaScript engine in WebAssembly with at most 64 MB. What
   a script asks for, the runner does, if it's on the list you allowed: one of

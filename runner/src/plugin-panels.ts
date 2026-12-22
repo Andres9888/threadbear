@@ -11,10 +11,10 @@ import { realpath, repoTop } from './module-scan.ts';
 import { badgeCount, isInside, panelItem, summaryText, type PanelRender } from './patches.ts';
 import { PluginReadError, type PluginEngine } from './plugin-engine.ts';
 import { gitAnswer, runWords } from './plugin-host.ts';
-import { projectHas } from './plugin-projects.ts';
+import { projectHas, repoCheckouts } from './plugin-projects.ts';
 import { commandLine, namesOwnFile, needsProject, PLUGIN_FEATURES, shownLine, type PluginContribution } from './plugin-ui.ts';
 import type { Action, Panel, PanelItem } from './protocol.ts';
-import { listCheckouts } from './worktrees.ts';
+import { untrustedGit } from './safe-git.ts';
 import { globMatch } from './plugin-words.ts';
 
 const LIVE_MIN_MS = 20_000;
@@ -136,6 +136,8 @@ export class PluginPanels {
     const had = this.answers.get(this.key(found.plugin, found.c, t));
     const fresh = had && !had.error && this.now() - had.at < found.c.read.cacheMs;
     const a = fresh ? had : await this.read(found.plugin, found.c, t);
+    // Turned off, or changed, while it was being read.
+    if (!this.deps.plugins.stillOn(found.plugin.id, found.plugin.digest, t.cwd)) return { note: 'This plugin was turned off or updated. Open the panel again.' };
     return a.error ? { note: `Couldn't fill this panel: ${a.error}` } : { items: a.items, ...(a.items.length ? {} : { note: 'Nothing to show just now.' }) };
   }
 
@@ -172,6 +174,7 @@ export class PluginPanels {
       if (p.ui.thread.includes('title')) thread.title = t.title;
       if (p.ui.thread.includes('projects')) thread.projects = t.projects;
       const { value } = await this.deps.engine.read({
+        owner: `${p.id}@${p.digest}`,
         script,
         ctx: { panel: c.id, thread, features: PLUGIN_FEATURES },
         host: (kind, arg, signal) => this.answer(p, t.cwd, kind, arg, signal),
@@ -231,7 +234,7 @@ export async function readAnswer(value: unknown, links: string[], cwd: string): 
     const page = url && allowedLink(url, links);
     if (page) item.url = page;
     if (file && path.isAbsolute(file)) {
-      folders ??= [realpath(repoTop(realpath(cwd))), ...((await listCheckouts(cwd).catch(() => undefined)) ?? []).map((c) => realpath(c.path))];
+      folders ??= [realpath(repoTop(realpath(cwd))), ...repoCheckouts(cwd, (await untrustedGit(cwd, ['worktree', 'list', '--porcelain'], { timeoutMs: 10_000 })).stdout).map((c) => realpath(c.path))];
       const real = realpath(file);
       if (folders.some((f) => isInside(real, f))) item.path = real;
     }

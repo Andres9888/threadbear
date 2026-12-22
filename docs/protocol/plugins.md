@@ -77,17 +77,22 @@ is read when it's opened; with `live`, also by itself every `cacheMs` (at least
 `show` fresh.
 
 The script runs in QuickJS compiled to WebAssembly, a new one for each read
-with 64 MB of memory and a second of computing, in a process of its own
+with 64 MB of memory and a second of computing, in a process
 (`runner/src/plugin-engine-child.mjs`) that Node's permission model keeps from
-files, other programs and the network. It's killed if it stops answering. A read
-gets 25 seconds in all. The script has only what its context holds, and the
-runner, not that process, checks each call against what you allowed:
+files, other programs and the network. One process only ever serves one version
+of one plugin, so a script that took it over could ask for nothing another was
+allowed. There are four at most, each ended after a minute with nothing to read,
+or if it stops answering. Before Node 25 the permission model leaves the network
+open, so there no script runs and the panel says why. A read gets 25 seconds in
+all. The script has only what its context holds, and the runner, not that
+process, checks each call against what you allowed:
 
 - `run(name)`: starts that command of `reach.run`, exactly those words, with no
   shell, in the thread's folder, and gives what it printed. `name` is all a
   script can choose. Not on Windows yet.
-- `git(question)`: `branch`, `log`, `status` or `worktrees`, as data. Refused in a
-  repo whose own git config would run something (`repoGitConfigProblem`).
+- `git(question)`: `branch`, `log`, `status` or `worktrees`, as data, through
+  `safe-git.ts`, so nothing the repo's own config names is run. A worktree counts
+  only if it names the repo back.
 - `thread`: only the fields in `reach.thread` (`title`, `projects`).
 - A row's `url` is dropped unless its host is in `reach.links` and it's https (or
   http to this computer), and its `path` unless it's inside the thread's folder
@@ -107,8 +112,11 @@ field), `links` (each host), `prompt` (a prompt button's words), `open` (a butto
 page), `page` (a web panel's page), `press` (a run button's command). A version whose
 every key is allowed goes in by itself once its folder has been still for two
 seconds; anything else leaves the version you have running and waits, with the
-new ones in `more`. A command that names a file of the plugin's own is refused:
-approving words wouldn't cover what's in the file.
+new ones in `more`. A command that names a file of the plugin's own, or would run
+in the plugin's folder, is refused: approving words wouldn't cover what's in the
+file. A button's command gets no thread key, and finds programs as you do rather
+than in the project first. A Limited plugin is at most 1,000 files and 10 MB, and
+so is one that's only suggested.
 
 It's on for the projects you turn it on for (`projects`: main checkouts, their
 worktrees counting as them), or `everywhere` if it neither runs commands nor
@@ -150,7 +158,8 @@ the repo. Entries of a kind it doesn't know (the directory's, later) are skipped
 
 - **`plugins.trust`** also takes `folder` (a folder in the project to turn it on
   for) or `everywhere: true`. For a Limited plugin it allows what `digest`'s
-  version can reach.
+  version can reach. `digest`, the version on the screen, is required for one with
+  our section.
 - **`plugins.addSuggested`** `{ dir, digest, repo }` -> `PluginsListResponse`. Adds
   a suggested plugin, allows it and turns it on for that repo, in one press.
 - **`plugins.setProjects`** `{ id, projects: string[], everywhere?: boolean }` ->

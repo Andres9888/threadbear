@@ -9,11 +9,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { AgentPluginsStore, agentPluginMethods, loadAgentPlugin, PLUGIN_SCHEMA_V1, type PluginsListResponse } from '../../src/agent-plugins.ts';
 import { createLogger } from '../../src/log.ts';
-import { PluginEngine } from '../../src/plugin-engine.ts';
+import { engineProblem, PluginEngine } from '../../src/plugin-engine.ts';
 import { gitAnswer, runWords } from '../../src/plugin-host.ts';
 import { allowedLink, PluginPanels, readAnswer } from '../../src/plugin-panels.ts';
-import { projectHas } from '../../src/plugin-projects.ts';
-import { commandLine, namesOwnFile, parsePluginUi, PLUGIN_NAMESPACE, shownLine } from '../../src/plugin-ui.ts';
+import { projectHas, repoCheckouts } from '../../src/plugin-projects.ts';
+import { commandLine, namesOwnFile, parsePluginUi, PLUGIN_NAMESPACE, shownLine, whereAdded } from '../../src/plugin-ui.ts';
 import { globMatch } from '../../src/plugin-words.ts';
 import { CallerGate } from '../../src/rpc-gate.ts';
 import { tmpDir } from '../helpers/tmp.ts';
@@ -61,8 +61,21 @@ function setup(name: string, opts: { on?: boolean } = {}) {
     }
   };
   const view = () => s.list().plugins[0]!;
-  return { root, clock, folders, events, s, store, settle, view, dir: path.join(root, 'plugin'), changes: () => changes };
+  // As the folder is now, for the click that's shown it.
+  const digest = () => s.reload().plugins[0]!.digest!;
+  return { root, clock, folders, events, s, store, settle, view, digest, dir: path.join(root, 'plugin'), changes: () => changes };
 }
+
+test("a web panel's page can have the thread's id in its path, never its host", () => {
+  const t = setup('ui-host');
+  const off = (url: string) => {
+    plugin(t.dir, { contributions: [{ id: 'web', kind: 'panel', title: 'Web', url }] });
+    const ui = loadAgentPlugin(t.dir, t.root).ui!;
+    return Boolean(ui.problem ?? ui.contributions[0]!.off);
+  };
+  assert.equal(off('https://a.com/{threadId}?t={threadId}'), false);
+  for (const url of ['https://{threadId}.a.com/', 'https://{threadId}.a.com/{threadId}', 'https://{threadId}.a.com\\\\{threadId}', 'https://a.com:{threadId}/']) assert.equal(off(url), true, url);
+});
 
 test('ui.json: what it can reach is everything in it that does something, whole', () => {
   const t = setup('ui-reach');
@@ -142,7 +155,7 @@ test('a newer version goes in by itself when it reaches nothing new, once its fo
   const ui = (title: string, reach: unknown = { run: { a: ['echo', 'hi'], b: ['echo', 'there'] } }) => ({ reach, contributions: [panel({ title })] });
   plugin(t.dir, ui('One'));
   t.s.add(t.dir);
-  t.s.trust('stats', true, undefined, { folder: repo(path.join(t.root, 'project')) });
+  t.s.trust('stats', true, t.digest(), { folder: repo(path.join(t.root, 'project')) });
   const first = t.view().running!.digest;
   plugin(t.dir, ui('Two', { run: { a: ['echo', 'hi'] } }), { version: '1.1.0', scripts: { 'read.js': `${SCRIPT} // new` } });
   t.clock.now += 3_000;
@@ -185,7 +198,7 @@ test('every way of reaching more waits for you, and what you have carries on', (
   for (const [what, ui] of cases) {
     plugin(t.dir, base);
     t.s.add(t.dir);
-    t.s.trust('stats', true, undefined, { folder: project });
+    t.s.trust('stats', true, t.digest(), { folder: project });
     const had = t.view().running!.digest;
     plugin(t.dir, ui, { version: '2.0.0' });
     t.settle();
@@ -211,7 +224,7 @@ test('skills or an MCP server make it Full access, which never goes in by itself
   const t = setup('ui-full');
   plugin(t.dir, { contributions: [panel()] });
   t.s.add(t.dir);
-  t.s.trust('stats', true, undefined, { everywhere: true });
+  t.s.trust('stats', true, t.digest(), { everywhere: true });
   const had = t.view().running!.digest;
   for (const [file, text] of [['skills/x/SKILL.md', '---\nname: x\ndescription: y\n---\nz'], ['skills/readme.txt', 'x'], ['mcp.json', '{}']] as const) {
     write(path.join(t.dir, file), text);
@@ -224,11 +237,62 @@ test('skills or an MCP server make it Full access, which never goes in by itself
   }
   write(path.join(t.dir, 'skills/x/SKILL.md'), '---\nname: x\ndescription: y\n---\nz');
   t.s.trust('stats', true, t.s.reload().plugins[0]!.digest);
+  assert.ok(t.view().versions!.length);
   // Once Full, even a version that would be Limited waits.
   fs.rmSync(path.join(t.dir, 'skills'), { recursive: true });
   t.settle();
+  t.s.reload();
   assert.notEqual(t.view().running!.digest, t.view().digest);
   assert.ok(t.view().waiting);
+});
+
+test('what a Limited version was allowed never keeps a Full one running', { skip: process.platform === 'win32' }, () => {
+  const t = setup('ui-back');
+  plugin(t.dir, { contributions: [panel()] });
+  t.s.add(t.dir);
+  t.s.trust('stats', true, t.digest(), { everywhere: true });
+  const manifest = fs.readFileSync(path.join(t.dir, 'plugin.json'), 'utf8');
+  // One with a server and none of our section, allowed by its digest.
+  const bare = JSON.parse(manifest) as Record<string, unknown>;
+  delete bare.extensions;
+  write(path.join(t.dir, 'plugin.json'), JSON.stringify(bare));
+  write(path.join(t.dir, 'mcp.json'), JSON.stringify({ $schema: 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json', mcpServers: { x: { type: 'stdio', command: 'sh', args: ['-c', 'true'] } } }));
+  t.s.trust('stats', true, t.digest());
+  assert.equal(Object.keys(t.s.mcpServers()).length, 1);
+  // Its folder goes back to the Limited one: that server isn't it any more.
+  write(path.join(t.dir, 'plugin.json'), manifest);
+  fs.rmSync(path.join(t.dir, 'mcp.json'));
+  t.s.reload();
+  assert.deepEqual(t.s.mcpServers(), {});
+  t.settle();
+  assert.deepEqual(t.s.activeUi(), []);
+  assert.ok(t.view().waiting);
+});
+
+test('allowing one says which version was on the screen', () => {
+  const t = setup('ui-shown');
+  plugin(t.dir, { contributions: [panel()] });
+  t.s.add(t.dir);
+  const m = agentPluginMethods(t.s);
+  for (const digest of [undefined, 7, null]) assert.throws(() => m['plugins.trust']!({ id: 'stats', digest, everywhere: true }), /which version/);
+  assert.equal(t.view().enabled, false);
+});
+
+test('one too big to look at quickly is only named', () => {
+  const t = setup('ui-big');
+  const project = repo(path.join(t.root, 'project'));
+  const dir = plugin(path.join(project, 'p'), { contributions: [panel()] });
+  write(path.join(project, '.threadbear', 'plugins.json'), JSON.stringify({ suggests: [{ path: 'p' }] }));
+  t.folders.push(project);
+  fs.truncateSync(path.join(dir, 'plugin.json'), 500 * 1024 * 1024);
+  const started = Date.now();
+  const [s] = t.s.list().suggested!;
+  assert.match(s!.problem ?? '', /too much to look at/);
+  assert.equal(s!.digest, undefined);
+  assert.ok(Date.now() - started < 2000);
+  fs.truncateSync(path.join(project, '.threadbear', 'plugins.json'), 500 * 1024 * 1024);
+  t.s.reload();
+  assert.deepEqual(t.s.list().suggested, []);
 });
 
 test('on everywhere, a version that would do things in each project waits, even if allowed before', () => {
@@ -236,7 +300,7 @@ test('on everywhere, a version that would do things in each project waits, even 
   const project = repo(path.join(t.root, 'project'));
   plugin(t.dir, { reach: { git: true }, contributions: [panel()] });
   t.s.add(t.dir);
-  t.s.trust('stats', true, undefined, { folder: project });
+  t.s.trust('stats', true, t.digest(), { folder: project });
   plugin(t.dir, { contributions: [panel()] }, { version: '2.0.0' });
   t.settle();
   t.s.setProjects('stats', [], true);
@@ -246,7 +310,7 @@ test('on everywhere, a version that would do things in each project waits, even 
   assert.equal(t.view().running!.version, '2.0.0');
   assert.equal(t.view().waiting?.version, '3.0.0');
   assert.deepEqual(t.view().more?.map((r) => r.kind), ['git']);
-  t.s.trust('stats', true, undefined, { folder: project });
+  t.s.trust('stats', true, t.digest(), { folder: project });
   assert.equal(t.view().everywhere, false);
   assert.equal(t.view().running!.version, '3.0.0');
 });
@@ -255,7 +319,7 @@ test("a kept version that isn't what you allowed shows nothing", () => {
   const t = setup('ui-tamper');
   plugin(t.dir, { contributions: [panel()] });
   t.s.add(t.dir);
-  t.s.trust('stats', true, undefined, { everywhere: true });
+  t.s.trust('stats', true, t.digest(), { everywhere: true });
   const kept = path.join(t.root, 'data', 'agent-plugins-snapshots', t.view().running!.digest, PLUGIN_NAMESPACE, 'read.js');
   fs.chmodSync(path.dirname(kept), 0o700);
   fs.chmodSync(kept, 0o600);
@@ -294,7 +358,7 @@ test('with the experiment off none of it is there, and a plugin with only this s
   assert.equal(added.enabled, false);
   assert.equal(added.access, undefined);
   assert.equal(list.ui, undefined);
-  assert.throws(() => t.s.trust('stats'), /Experiments/);
+  assert.throws(() => t.s.trust('stats', true, t.digest()), /Experiments/);
   assert.deepEqual(t.s.activeUi(), []);
 });
 
@@ -337,6 +401,13 @@ test("a command that names the plugin's own files is found, however it's written
   for (const w of [['node', 'tools/stats/x.js'], ['node', './tools/../tools/stats/x.js'], ['node', path.join(dir, 'x.js')], ['sh', '-c', 'cd /; node tools/stats/x.js'], ['node', '--import=./tools/stats/x.js'], ['./tools/stats/new.sh']]) assert.equal(own(...w), true, w.join(' '));
   if (process.platform !== 'win32') assert.equal(own('node', 'alias/x.js'), true);
   for (const w of [['node', 'tools/other.js'], ['npm', 'run', 'stats'], ['git', 'log', '--format=%h'], ['node', 'tools/stats2/x.js']]) assert.equal(own(...w), false, w.join(' '));
+  // Run in the plugin's own folder, every command goes by what's there.
+  for (const w of [['node', 'x'], ['npm', 'test'], ['make']]) assert.ok(namesOwnFile(w, dir, [dir]), w.join(' '));
+  // Which isn't where a plugin that's a repo, or a plain folder, of its own runs.
+  assert.equal(whereAdded(dir), project);
+  const alone = repo(path.join(root, 'alone'));
+  assert.equal(whereAdded(alone), root);
+  assert.equal(namesOwnFile(['npm', 'run', 'x'], whereAdded(alone), [alone]), undefined);
 });
 
 test('rows are held to text, allowed hosts and the project', async () => {
@@ -391,7 +462,7 @@ test('commands run as their words, with no shell, no thread key, and end on time
   assert.match(await runWords(['git', '--version'], { cwd }), /git version/);
 });
 
-test("git's answers are data, and a repo that would run something is refused", { skip: process.platform === 'win32' }, async () => {
+test("git's answers are data, and nothing a repo's config names is run", { skip: process.platform === 'win32' }, async () => {
   const cwd = repo(path.join(fs.realpathSync(tmpDir('ui-git')), 'project'));
   const tree = path.join(path.dirname(cwd), 'tree');
   execFileSync('git', ['-C', cwd, 'worktree', 'add', '-q', '-b', 'topic', tree], { stdio: 'pipe' });
@@ -406,18 +477,23 @@ test("git's answers are data, and a repo that would run something is refused", {
   execFileSync('git', ['-C', bad, 'config', 'filter.x.clean', `touch ${marker}; cat`]);
   write(path.join(bad, '.gitattributes'), '* filter=x');
   write(path.join(bad, 'a.txt'), 'changed');
-  await assert.rejects(gitAnswer('status', { cwd: bad }), /isn't run in a repo/);
-  // Only a merge runs a merge driver, and no question merges (this repo has two).
-  execFileSync('git', ['-C', cwd, 'config', 'merge.lines.driver', 'false']);
-  assert.equal(((await gitAnswer('status', { cwd })) as { count: number }).count, 0);
-  // Set while it's in use: the next question sees it.
-  execFileSync('git', ['-C', cwd, 'config', 'core.fsmonitor', 'touch ran']);
-  await assert.rejects(gitAnswer('status', { cwd }), /core\.fsmonitor/);
-  assert.ok(!fs.existsSync(path.join(cwd, 'ran')));
+  execFileSync('git', ['-C', bad, 'config', 'core.fsmonitor', `touch ${marker}`]);
+  execFileSync('git', ['-C', bad, 'config', 'merge.lines.driver', `touch ${marker}`]);
+  // A submodule has a config of its own.
+  const sub = repo(path.join(path.dirname(cwd), 'sub'));
+  execFileSync('git', ['-C', bad, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'sub'], { stdio: 'pipe' });
+  execFileSync('git', ['-C', path.join(bad, 'sub'), 'config', 'filter.x.clean', `touch ${marker}; cat`]);
+  write(path.join(bad, 'sub', '.gitattributes'), '* filter=x');
+  write(path.join(bad, 'sub', 'a.txt'), 'changed');
+  fs.rmSync(marker, { force: true });
+  for (const q of ['status', 'branch', 'log', 'worktrees']) assert.ok(await gitAnswer(q, { cwd: bad }), q);
   assert.equal(fs.existsSync(marker), false);
+  // Its list of worktrees is its own say: one that doesn't name it back isn't its.
+  const theirs = repo(path.join(path.dirname(cwd), 'theirs'));
+  assert.deepEqual(repoCheckouts(cwd, `worktree ${cwd}\n\nworktree ${theirs}\n\nworktree ${tree}\n\nworktree /etc\n\n`).map((c) => c.path), [cwd, tree]);
 });
 
-test('a thread gets its buttons and panels, and a script only what was allowed', { skip: process.platform === 'win32' }, async () => {
+test('a thread gets its buttons and panels, and a script only what was allowed', { skip: process.platform === 'win32' || engineProblem() }, async () => {
   const t = setup('ui-panels');
   const project = repo(path.join(t.root, 'project'));
   const other = repo(path.join(t.root, 'other'));
@@ -429,7 +505,7 @@ test('a thread gets its buttons and panels, and a script only what was allowed',
   }`;
   plugin(t.dir, { reach: { run: { hello: ['echo', 'hello'] }, git: true }, contributions: [panel({ read: { script: `${PLUGIN_NAMESPACE}/read.js`, live: true } }), { id: 'seed', kind: 'button', title: 'Seed', run: ['echo', 'a b'] }, { id: 'web', kind: 'panel', title: 'Web', url: 'http://localhost:1/{threadId}' }, { id: 'none', kind: 'button', title: 'None', prompt: 'x', where: { files: ['*.tandem'] } }] }, { scripts: { 'read.js': script } });
   t.s.add(t.dir);
-  t.s.trust('stats', true, undefined, { folder: project });
+  t.s.trust('stats', true, t.digest(), { folder: project });
   const changed: string[] = [];
   let seen = () => {};
   const first = new Promise<void>((r) => (seen = r));
@@ -447,6 +523,12 @@ test('a thread gets its buttons and panels, and a script only what was allowed',
   assert.equal(after_.summary, 'two');
   assert.deepEqual((await panels.render(thread, 'plugin.stats.p'))!.items!.map((i) => i.title), ['no no no no no no', 'hello', 'undefined p']);
   assert.equal(fs.existsSync(marker), false);
+  // Turned off while it's read: its rows go nowhere.
+  t.clock.now += 3_600_000;
+  const late = panels.render(thread, 'plugin.stats.p');
+  t.s.setEnabled('stats', false);
+  assert.match((await late)!.note ?? '', /turned off/);
+  t.s.setEnabled('stats', true);
   // A press is checked again: another folder, other words, turned off.
   const seed = got.actions[0]!;
   assert.equal(panels.gives(thread, seed), true);

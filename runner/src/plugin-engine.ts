@@ -1,11 +1,14 @@
-// Runs plugins' panel scripts (docs/protocol/plugins.md, "A read") in a
-// process of their own, plugin-engine-child.mjs, started when one is wanted
+// Runs plugins' panel scripts (docs/protocol/plugins.md, "A read") in
+// processes of their own, plugin-engine-child.mjs, started when one is wanted
 // and stopped when none has been for a while.
 //
-// That process is treated as if the script had taken it over: it's given a
+// Such a process is treated as if the script had taken it over: it's given a
 // script and what the script may know, it can ask for things by name, and
 // everything it sends is read as untrusted and in bounds. What an ask does
 // is up to the caller's `host`, which holds it to what the user allowed.
+// So one process only ever serves one version of one plugin (`owner`):
+// sharing it, a script that took it over could ask for things as whichever
+// plugin was read next (Codex's review, 22 Dec 2026).
 import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -13,19 +16,24 @@ import type { Logger } from './log.ts';
 
 const CHILD = path.join(import.meta.dirname, 'plugin-engine-child.mjs');
 const READ_MS = 25_000;
-const IDLE_MS = 5 * 60_000;
+const IDLE_MS = 60_000;
+// Each is some 60 MB: past this, a read waits for one that's free.
+const MAX_PROCESSES = 4;
 // How often it's asked if it's still there while it has reads, and how long
 // it gets: a script's computing stops after a second, so a longer silence is
 // something its interrupt can't reach.
 const PING_MS = 1_000;
 const SILENT_MS = 15_000;
 const MAX_LINE = 8 * 1024 * 1024;
+// Between two pings.
+const MAX_HEARD = 32 * 1024 * 1024;
 const MAX_ASKS = 50;
 const MAX_RUNNING = 4;
 const MAX_GIVEN_CHARS = 2 * 1024 * 1024;
 
 export type EngineHost = (kind: 'run' | 'git', arg: string, signal: AbortSignal) => Promise<unknown>;
-export type EngineRead = { script: string; ctx: Record<string, unknown>; host: EngineHost };
+/** `owner`: whose script it is, as what it was allowed goes by (plugin and version). */
+export type EngineRead = { owner: string; script: string; ctx: Record<string, unknown>; host: EngineHost };
 export type EngineAnswer = { value: unknown; logs: string[] };
 export class PluginReadError extends Error {
   logs: string[];
@@ -48,6 +56,11 @@ type Job = {
 
 export type PluginEngineOptions = { log?: Logger; readMs?: number; idleMs?: number; silentMs?: number; child?: string };
 
+/** Why scripts can't run here: before Node 25 its permission model leaves the network open. */
+export function engineProblem(flags: { has(flag: string): boolean } = process.allowedNodeEnvironmentFlags): string | undefined {
+  return flags.has('--allow-net') ? undefined : "it needs Node 25 or newer, which can keep a plugin's script off the network";
+}
+
 /** How the engine's process starts: Node, kept from files (but its own code), programs and the network. */
 export function engineArgs(child = CHILD): string[] {
   const dir = path.dirname(child);
@@ -67,27 +80,93 @@ export function engineArgs(child = CHILD): string[] {
 }
 
 export class PluginEngine {
+  private readonly opts: PluginEngineOptions;
+  private processes = new Map<string, EngineProcess>();
+  private queue: { r: EngineRead; resolve: (a: Promise<EngineAnswer>) => void; reject: (e: Error) => void }[] = [];
+  private stopped = false;
+
+  constructor(opts: PluginEngineOptions = {}) {
+    this.opts = opts;
+  }
+
+  /** The processes there are now. */
+  get pids(): number[] {
+    return [...this.processes.values()].flatMap((p) => (p.pid === undefined ? [] : [p.pid]));
+  }
+
+  read(r: EngineRead): Promise<EngineAnswer> {
+    if (this.stopped) return Promise.reject(new PluginReadError('Threadbear is stopping'));
+    const problem = this.opts.child ? undefined : engineProblem();
+    if (problem) return Promise.reject(new PluginReadError(problem));
+    return new Promise((resolve, reject) => {
+      this.queue.push({ r, resolve, reject });
+      this.place();
+    });
+  }
+
+  stop(): void {
+    this.stopped = true;
+    for (const p of this.processes.values()) p.stop();
+    this.processes.clear();
+    for (const q of this.queue.splice(0)) q.reject(new PluginReadError('Threadbear is stopping'));
+  }
+
+  // In turn, so a plugin that's read all the time can't keep the others out:
+  // each read ends within its time, and then a process is free.
+  private place(): void {
+    while (this.queue.length && !this.stopped) {
+      const { r, resolve } = this.queue[0]!;
+      let p = this.processes.get(r.owner);
+      if (!p) {
+        if (this.processes.size >= MAX_PROCESSES) {
+          const free = [...this.processes].find(([, x]) => !x.busy);
+          if (!free) return;
+          this.processes.delete(free[0]);
+          free[1].stop();
+        }
+        const owner = r.owner;
+        const made = new EngineProcess(this.opts, () => {
+          if (!made.pid && !made.busy && this.processes.get(owner) === made) this.processes.delete(owner);
+          this.place();
+        });
+        p = made;
+        this.processes.set(owner, p);
+      }
+      this.queue.shift();
+      resolve(p.read(r));
+    }
+  }
+}
+
+// One process, for one owner.
+class EngineProcess {
   private child?: ChildProcess;
   private jobs = new Map<number, Job>();
   private next = 1;
   private buffer = '';
   private heardAt = 0;
+  private heardChars = 0;
   private on?: number;
   private watch?: NodeJS.Timeout;
   private idle?: NodeJS.Timeout;
-  private stopped = false;
   private readonly opts: PluginEngineOptions;
+  private freed: () => void;
 
-  constructor(opts: PluginEngineOptions = {}) {
+  /** `freed`: it has nothing to do, or has ended. */
+  constructor(opts: PluginEngineOptions, freed: () => void) {
     this.opts = opts;
+    this.freed = freed;
   }
 
   get pid(): number | undefined {
     return this.child?.pid;
   }
 
+  get busy(): boolean {
+    return this.jobs.size > 0;
+  }
+
   read(r: EngineRead): Promise<EngineAnswer> {
-    if (this.stopped) return Promise.reject(new PluginReadError('Threadbear is stopping'));
     const id = this.next++;
     return new Promise((resolve, reject) => {
       const ms = this.opts.readMs ?? READ_MS;
@@ -105,8 +184,9 @@ export class PluginEngine {
     });
   }
 
+  /** For its pool, which knows it's gone: it isn't told. */
   stop(): void {
-    this.stopped = true;
+    this.freed = () => {};
     this.end('Threadbear is stopping');
   }
 
@@ -121,6 +201,7 @@ export class PluginEngine {
     this.child = child;
     this.buffer = '';
     this.heardAt = Date.now();
+    this.heardChars = 0;
     this.on = undefined;
     let said = '';
     child.stdout.setEncoding('utf8');
@@ -135,6 +216,7 @@ export class PluginEngine {
       this.end('the engine it runs in stopped');
     });
     this.watch = setInterval(() => {
+      this.heardChars = 0;
       if (!this.jobs.size) return;
       if (Date.now() - this.heardAt > (this.opts.silentMs ?? SILENT_MS)) {
         this.opts.log?.warn('plugin engine stopped answering, so it was ended');
@@ -154,8 +236,9 @@ export class PluginEngine {
     clearTimeout(this.idle);
     child?.kill('SIGKILL');
     for (const id of [...this.jobs.keys()]) {
-      this.settle(id, new PluginReadError(blame === undefined || blame === id ? why : 'another plugin stopped the engine, so this is read again'));
+      this.settle(id, new PluginReadError(blame === undefined || blame === id ? why : 'another of its panels stopped the engine, so this is read again'));
     }
+    this.freed();
   }
 
   private settle(id: number, out: EngineAnswer | PluginReadError): void {
@@ -171,6 +254,7 @@ export class PluginEngine {
       clearTimeout(this.idle);
       this.idle = setTimeout(() => this.end(''), this.opts.idleMs ?? IDLE_MS);
       this.idle.unref();
+      this.freed();
     }
   }
 
@@ -181,18 +265,17 @@ export class PluginEngine {
   private heard(d: string): void {
     this.heardAt = Date.now();
     this.buffer += d;
-    if (this.buffer.length > MAX_LINE) return this.end('it sent too much', this.on);
+    this.heardChars += d.length;
+    if (this.buffer.length > MAX_LINE || this.heardChars > MAX_HEARD) return this.end('it sent too much', this.on);
     let at: number;
     while ((at = this.buffer.indexOf('\n')) >= 0) {
       const line = this.buffer.slice(0, at);
       this.buffer = this.buffer.slice(at + 1);
-      let m: Record<string, unknown>;
       try {
-        m = JSON.parse(line) as Record<string, unknown>;
+        this.message(JSON.parse(line) as Record<string, unknown>);
       } catch {
         return this.end('it sent something unreadable', this.on);
       }
-      this.message(m);
       if (!this.child) return;
     }
   }
@@ -214,7 +297,9 @@ export class PluginEngine {
   }
 
   private ask(id: number, job: Job, m: Record<string, unknown>): void {
+    // Sent back as it came, so only ever a number.
     const n = m.n;
+    if (!Number.isSafeInteger(n)) throw new Error('not an ask');
     const got = (ok: boolean, value: string) => this.jobs.has(id) && this.send({ t: 'got', id, n, ok, value });
     if (++job.asks > MAX_ASKS) return void got(false, `asked for over ${MAX_ASKS} things`);
     if ((m.kind !== 'run' && m.kind !== 'git') || typeof m.arg !== 'string') return void got(false, "that isn't something a plugin can ask for");

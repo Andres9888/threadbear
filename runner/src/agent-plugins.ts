@@ -14,10 +14,9 @@ import { atomicWriteFileSync, readJsonSync } from './fsutil.ts';
 import { startupEnv } from './startup-env.ts';
 import type { Logger } from './log.ts';
 import { ErrorCode, RpcError } from './protocol.ts';
-import { PLUGIN_NAMESPACE, commandsOf, namesOwnFile, needsProject, newReach, parsePluginUi, type PluginContribution, type PluginReach, type PluginUi } from './plugin-ui.ts';
+import { PLUGIN_NAMESPACE, commandsOf, namesOwnFile, needsProject, newReach, parsePluginUi, whereAdded, type PluginContribution, type PluginReach, type PluginUi } from './plugin-ui.ts';
 import { mainProject, projectHas } from './plugin-projects.ts';
 import { readSuggestions } from './plugin-suggestions.ts';
-import { repoTop } from './module-scan.ts';
 
 export const PLUGIN_SCHEMA_V1 = 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json';
 export const MCP_SCHEMA_V1 = 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json';
@@ -261,6 +260,11 @@ function parseSkillFrontmatter(text: string): Record<string, string> | null {
 // `.DS_Store` aren't copied (nothing can run from what isn't in the snapshot).
 const TREE_MAX_ENTRIES = 10_000;
 const TREE_MAX_BYTES = 100 * 1024 * 1024;
+const TREE_LIMIT = { entries: TREE_MAX_ENTRIES, bytes: TREE_MAX_BYTES };
+// One that only adds buttons and panels, which is read again every few
+// seconds, and one that's only suggested, which anybody could have written:
+// reading either mustn't hold the runner up.
+const SMALL_TREE = { entries: 1000, bytes: 10 * 1024 * 1024 };
 const TREE_SKIP_LOWER = new Set(['.git', '.ds_store']);
 // Any case, as macOS and Windows disks find `.GIT` as `.git`.
 const skipped = (name: string) => TREE_SKIP_LOWER.has(name.toLowerCase());
@@ -297,6 +301,10 @@ export type PluginLoadOptions = {
   /** Loading a snapshot: the folder it was copied from, which no program may start from either. */
   sourceRoot?: string;
   platform?: NodeJS.Platform;
+  /** Hold it to SMALL_TREE, looked at before anything in it is read. */
+  small?: boolean;
+  /** Handed each file's bytes as they're hashed for the digest. */
+  onFile?: (rel: string, bytes: Buffer) => void;
 };
 
 /** A path that names one place: on Windows one with a drive letter (not `\dir`, on whichever drive is current, nor a `\\host` share). */
@@ -605,7 +613,7 @@ type TreeSink = {
  * The digest of everything in a plugin folder; with `sink`, also hands each
  * entry over as it's read, so a snapshot holds exactly the bytes hashed.
  */
-function pluginTreeDigest(rootReal: string, sink?: TreeSink): { digest: string } | { error: string } {
+function pluginTreeDigest(rootReal: string, sink?: TreeSink, max = TREE_LIMIT): { digest: string } | { error: string } {
   const hash = crypto.createHash('sha256');
   hash.update('agent-plugin-tree/2\0');
   let entries = 0;
@@ -617,7 +625,7 @@ function pluginTreeDigest(rootReal: string, sink?: TreeSink): { digest: string }
       if (skipped(name)) continue;
       const rel = relDir ? `${relDir}/${name}` : name;
       const abs = path.join(absDir, name);
-      if (++entries > TREE_MAX_ENTRIES) return `it has more than ${TREE_MAX_ENTRIES} files`;
+      if (++entries > max.entries) return `it has more than ${max.entries} files`;
       const st = fs.lstatSync(abs, { bigint: true });
       if (st.isSymbolicLink()) {
         let real: string;
@@ -641,8 +649,8 @@ function pluginTreeDigest(rootReal: string, sink?: TreeSink): { digest: string }
         const err = walk(rel);
         if (err) return err;
       } else if (st.isFile()) {
-        const read = readTreeFile(abs, st, TREE_MAX_BYTES - bytes, Boolean(sink));
-        if ('error' in read) return read.error === TOO_BIG ? `it holds more than ${Math.round(TREE_MAX_BYTES / 1024 / 1024)} MB` : `${rel} could not be read (${read.error})`;
+        const read = readTreeFile(abs, st, max.bytes - bytes, Boolean(sink));
+        if ('error' in read) return read.error === TOO_BIG ? `it holds more than ${Math.round(max.bytes / 1024 / 1024)} MB` : `${rel} could not be read (${read.error})`;
         bytes += read.size;
         const exec = (Number(st.mode) & 0o111) !== 0;
         hash.update(`f\0${rel}\0${exec ? 'x' : '-'}\0${read.size}\0${read.sha}\0`);
@@ -660,6 +668,29 @@ function pluginTreeDigest(rootReal: string, sink?: TreeSink): { digest: string }
     return { error: (e as Error).message };
   }
   return { digest: hash.digest('hex') };
+}
+
+// Whether a folder is over SMALL_TREE, by its listing alone.
+function overSmall(rootReal: string): boolean {
+  let entries = 0;
+  let bytes = 0;
+  const walk = (dir: string): boolean => {
+    const d = fs.opendirSync(dir);
+    try {
+      for (let e = d.readSync(); e; e = d.readSync()) {
+        if (skipped(e.name)) continue;
+        const at = path.join(dir, e.name);
+        if (++entries > SMALL_TREE.entries) return true;
+        if (e.isDirectory()) {
+          if (walk(at)) return true;
+        } else if ((bytes += fs.lstatSync(at).size) > SMALL_TREE.bytes) return true;
+      }
+      return false;
+    } finally {
+      d.closeSync();
+    }
+  };
+  return walk(rootReal);
 }
 
 /**
@@ -719,6 +750,12 @@ export function loadAgentPlugin(dir: string, pluginDataDir: string, opts: Plugin
     return fail(`Could not open plugin folder: ${(e as Error).message}`);
   }
 
+  try {
+    if (opts.small && overSmall(rootReal)) return fail('It has over 1,000 files or 10 MB, too much to look at before you add it. Add its folder yourself.');
+  } catch (e) {
+    return fail(`Could not read the plugin folder: ${(e as Error).message}`);
+  }
+
   // 1. Root plugin.json (§5)
   const manifestPath = path.join(rootReal, 'plugin.json');
   if (!fs.existsSync(manifestPath)) return fail('Missing plugin.json at the plugin root.');
@@ -732,7 +769,7 @@ export function loadAgentPlugin(dir: string, pluginDataDir: string, opts: Plugin
 
   let manifest: unknown;
   try {
-    manifest = JSON.parse(fs.readFileSync(manifestReal, 'utf8'));
+    manifest = JSON.parse(readBounded(manifestReal).toString('utf8'));
   } catch (e) {
     return fail(`plugin.json is not valid JSON: ${(e as Error).message}`);
   }
@@ -1036,7 +1073,8 @@ export function loadAgentPlugin(dir: string, pluginDataDir: string, opts: Plugin
 
   // 4. What trusting it binds, when it has anything to trust.
   if (skills.length > 0 || Object.keys(mcpServers).length > 0 || ui) {
-    const tree = pluginTreeDigest(rootReal);
+    const { onFile } = opts;
+    const tree = pluginTreeDigest(rootReal, onFile && { dir: () => {}, link: () => {}, file: (rel, bytes) => onFile(rel, bytes) }, uiOnly ? SMALL_TREE : TREE_LIMIT);
     if ('error' in tree) {
       // Nothing it can't bind is used: no skills, no servers, nothing to trust.
       trustError = `This plugin can't be trusted: ${tree.error}.`;
@@ -1072,6 +1110,26 @@ export function loadAgentPlugin(dir: string, pluginDataDir: string, opts: Plugin
   };
 }
 
+// A file no bigger than PLUGIN_FILE_MAX, however it changes as it's read.
+function readBounded(real: string): Buffer {
+  const fd = fs.openSync(real, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) throw new Error("isn't a file");
+    if (st.size > PLUGIN_FILE_MAX) throw new Error('is over 1 MB');
+    const bytes = Buffer.alloc(st.size);
+    let got = 0;
+    while (got < bytes.length) {
+      const n = fs.readSync(fd, bytes, got, bytes.length - got, got);
+      if (!n) break;
+      got += n;
+    }
+    return bytes.subarray(0, got);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 // One file of a plugin's by its path in the folder, as plugin-ui.ts reads
 // ui.json and scripts: a plain file, not through anything skipped by the
 // digest, nor out of the folder.
@@ -1081,15 +1139,7 @@ export function readPluginFile(rootReal: string, rel: string): { bytes: Buffer }
   const real = resolveContained(rootReal, rel, true);
   if (!real || path.relative(rootReal, real).split(path.sep).some(skipped)) return { error: "isn't in the plugin" };
   try {
-    const fd = fs.openSync(real, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
-    try {
-      const st = fs.fstatSync(fd);
-      if (!st.isFile()) return { error: "isn't a file" };
-      if (st.size > PLUGIN_FILE_MAX) return { error: 'is over 1 MB' };
-      return { bytes: fs.readFileSync(fd) };
-    } finally {
-      fs.closeSync(fd);
-    }
+    return { bytes: readBounded(real) };
   } catch (e) {
     return { error: `can't be read (${(e as Error).message})` };
   }
@@ -1136,7 +1186,7 @@ export type AgentPluginsDeps = {
 const STILL_MS = 2_000;
 const LOOK_MS = 2_000;
 const VERSIONS_KEPT = 10;
-const SUGGESTED_KEPT_MS = 5_000;
+const SUGGESTED_KEPT_MS = 15_000;
 
 function defaultSkillRoots(claudeMainDir?: string, codexMainDir?: string, homeDir = os.homedir()): string[] {
   const roots: string[] = [];
@@ -1261,8 +1311,8 @@ export class AgentPluginsStore {
     return { pathEnv: this.deps.pathEnv ? this.deps.pathEnv() : pathOf(startupEnv(), this.deps.platform), ...(this.deps.platform ? { platform: this.deps.platform } : {}) };
   }
 
-  private load(dir: string, id: string, sourceRoot?: string): LoadedPlugin {
-    return loadAgentPlugin(dir, this.pluginDataDir(id), { ...this.loadOpts(), ...(sourceRoot ? { sourceRoot } : {}) });
+  private load(dir: string, id: string, sourceRoot?: string, onFile?: PluginLoadOptions['onFile']): LoadedPlugin {
+    return loadAgentPlugin(dir, this.pluginDataDir(id), { ...this.loadOpts(), ...(sourceRoot ? { sourceRoot } : {}), ...(onFile ? { onFile } : {}) });
   }
 
   /** The read-only copy a trusted plugin's MCP servers start from and its skills are linked to. */
@@ -1486,7 +1536,7 @@ export class AgentPluginsStore {
     if (!this.suggestedCache || now - this.suggestedCache.at >= SUGGESTED_KEPT_MS) {
       const list: SuggestedPlugin[] = [];
       for (const s of readSuggestions(this.deps.threadFolders?.() ?? [])) {
-        const loaded = loadAgentPlugin(s.dir, path.join(this.dataRoot, '_probe'), this.loadOpts());
+        const loaded = loadAgentPlugin(s.dir, path.join(this.dataRoot, '_probe'), { ...this.loadOpts(), small: true });
         const ui = loaded.ui;
         const problem = loaded.errors[0] ?? loaded.trustError ?? ui?.problem ?? this.ownFileProblem(loaded, s.dir);
         list.push({
@@ -1513,31 +1563,31 @@ export class AgentPluginsStore {
   // and from the folder it would run in just before it does (plugin-panels.ts).
   private ownFileProblem(loaded: LoadedPlugin, dir: string): string | undefined {
     for (const words of loaded.ui ? commandsOf(loaded.ui) : []) {
-      const own = namesOwnFile(words, repoTop(dir), [dir]);
+      const own = namesOwnFile(words, whereAdded(dir), [dir]);
       if (own) return `It runs ${own}, one of its own files, which isn't supported yet.`;
     }
     return undefined;
   }
 
-  // The version allowed, from its snapshot, with its scripts: read into
-  // memory first and then checked to be the bytes allowed, so what runs is
-  // what was checked whatever happens to the copy later.
+  // The version allowed, from its snapshot, with its scripts: the very bytes
+  // that were hashed to check it's the one allowed, kept in memory, so what
+  // runs is what was checked whatever happens to the copy.
   private uiRun(entry: StoredPlugin): { run: LoadedPlugin; scripts: Map<string, string> } | undefined {
     const digest = entry.trustedDigest;
     if (!digest) return undefined;
     const known = this.uiRuns.get(digest);
     if (known) return known;
     const dir = this.snapshotDir(digest);
-    const first = this.load(dir, entry.id, entry.dir);
-    if (!first.valid || !first.ui || !first.rootReal) return undefined;
+    const files = new Map<string, Buffer>();
+    // As they're hashed; a plugin's scripts are never over PLUGIN_FILE_MAX.
+    const run = this.load(dir, entry.id, entry.dir, (rel, bytes) => bytes.length <= PLUGIN_FILE_MAX && rel.endsWith('js') && files.set(rel, bytes));
     const scripts = new Map<string, string>();
-    for (const c of first.ui.contributions) {
-      if (!c.read || c.off) continue;
-      const file = readPluginFile(first.rootReal, c.read.script);
-      if ('error' in file) return undefined;
-      scripts.set(c.read.script, file.bytes.toString('utf8'));
+    for (const c of run.ui?.contributions ?? []) {
+      if (!c.read || c.off || !run.rootReal) continue;
+      const real = resolveContained(run.rootReal, c.read.script, true);
+      const bytes = real && files.get(path.relative(run.rootReal, real).split(path.sep).join('/'));
+      if (bytes) scripts.set(c.read.script, bytes.toString('utf8'));
     }
-    const run = this.load(dir, entry.id, entry.dir);
     if (!run.valid || run.digest !== digest) {
       this.deps.log.warn('agent-plugins: a kept version no longer matches what was allowed, so nothing of it shows', { id: entry.id });
       return undefined;
@@ -1580,7 +1630,9 @@ export class AgentPluginsStore {
     let changed = false;
     let went = false;
     for (const entry of this.stored) {
-      if (!entry.ui || !entry.enabled) continue;
+      // A Full access one never goes in by itself, and can be big: it's read
+      // when a session starts or you reload, as ever.
+      if (!entry.ui || !entry.enabled || entry.ui.full) continue;
       const before = this.cache.get(entry.id)?.digest;
       const loaded = this.load(entry.dir, entry.id);
       this.cache.set(entry.id, loaded);
@@ -1591,7 +1643,7 @@ export class AgentPluginsStore {
         continue;
       }
       if (now - seen.at < STILL_MS || !loaded.digest || loaded.digest === entry.trustedDigest || loaded.digest === entry.ui.held?.digest) continue;
-      if (entry.ui.full || !loaded.uiOnly || !loaded.rootReal || !this.fits(entry.ui, loaded) || this.ownFileProblem(loaded, entry.dir)) continue;
+      if (!loaded.uiOnly || !loaded.rootReal || !this.fits(entry.ui, loaded) || this.ownFileProblem(loaded, entry.dir)) continue;
       try {
         // As the user's click does: a copy, checked to be what was just read.
         this.goTo(entry, this.snapshot(loaded.rootReal, entry.id, loaded.digest), loaded.version, 'itself');
@@ -1802,6 +1854,8 @@ export class AgentPluginsStore {
       throw new RpcError(ErrorCode.badParams, loaded.errors[0] ?? 'This plugin is not valid and cannot be trusted.');
     }
     if (loaded.trustError) throw new RpcError(ErrorCode.badParams, loaded.trustError);
+    // What it reaches was on the screen the click came from, so which version that was isn't optional.
+    if (loaded.ui && shown === undefined) throw new RpcError(ErrorCode.badParams, 'Say which version was shown (digest).');
     if (shown !== undefined && shown !== loaded.digest) {
       const list = this.list();
       this.deps.publish?.(list);
@@ -1816,6 +1870,10 @@ export class AgentPluginsStore {
           this.pruneSnapshots();
           throw e;
         }
+      } else if (entry.ui) {
+        // Only skills or servers now: nothing about what it could reach before
+        // lets a version of it in (Codex's review, 22 Dec 2026).
+        entry.ui.full = true;
       }
       entry.trustedDigest = digest;
       if (entry.ui) this.goTo(entry, digest, loaded.version, 'you');
@@ -1846,7 +1904,8 @@ export class AgentPluginsStore {
    */
   private verifiedRun(entry: StoredPlugin): LoadedPlugin | undefined {
     const loaded = this.cache.get(entry.id);
-    if (!loaded?.valid || !entry.trustedDigest || this.trustStateOf(entry, loaded) !== 'trusted') return undefined;
+    // A Limited plugin has no skills or servers to run.
+    if (!loaded?.valid || loaded.uiOnly || !entry.trustedDigest || this.trustStateOf(entry, loaded) !== 'trusted') return undefined;
     const run = this.load(this.snapshotDir(entry.trustedDigest), entry.id, entry.dir);
     if (!run.valid || run.digest !== entry.trustedDigest) {
       this.brokenSnapshots.add(entry.trustedDigest);
