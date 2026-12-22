@@ -229,7 +229,7 @@ you accept if it now wants more. We take Chrome's rule.
 **Limited: updates go in by themselves.** They ask only when the list grows:
 
 - a new or wider host, command, file pattern or thread field
-- a prompt button whose words change
+- a button whose message or command changes, or the title on one
 - showing in more projects than before
 - becoming Full access
 - the repo or its owner changing (we keep GitHub's own ids for both)

@@ -8,6 +8,7 @@
 // let in by itself only when it's empty.
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { realpath, repoTop } from './module-scan.ts';
 import { shellWord } from './plugin-words.ts';
 
@@ -46,7 +47,7 @@ const HOST_RE = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][
 // C1 controls, zero-width, direction marks and overrides, line separators,
 // tags, variation selectors past the emoji one, fillers. A tab and a line
 // break are fine in a message, never in a command.
-const HIDDEN = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0e\ufeff\uffa0\ufff0-\ufffb\u{e0000}-\u{e0fff}]/u;
+const HIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0e\ufeff\uffa0\ufff0-\ufffb\u{e0000}-\u{e0fff}]/u;
 const HIDDEN_ALL = new RegExp(HIDDEN.source, 'gu');
 
 export type ReachKind = 'run' | 'git' | 'thread' | 'links' | 'prompt' | 'open' | 'page' | 'press';
@@ -95,6 +96,23 @@ export function shownLine(v: unknown, max: number): string | undefined {
   return s ? s.slice(0, max) : undefined;
 }
 
+const SHELLS = /^(?:ba|z|da|k|mk|c|tc|fi)?sh$|^(?:cmd|powershell|pwsh)$/;
+const TAKES_CODE: [RegExp, RegExp][] = [
+  [SHELLS, /^(?:-[a-z]*c[a-z]*|\/c|\/k|-(?:enc|encodedcommand|command))$/i],
+  [/^(?:node|nodejs|bun|deno|tsx)$/, /^(?:-p?e|-p|--eval|--print|eval)(?:=|$)/],
+  [/^(?:python|pypy)[\d.]*$/, /^-[a-z]*c/i],
+  [/^(?:perl|ruby|osascript|lua|Rscript)[\d.]*$/i, /^-[a-z]*e/i],
+  [/^php[\d.]*$/, /^-r/],
+];
+/** The program a command hands code to in its own words (`sh -c "..."`), even through another (`env`, `nice`). */
+function inlineCode(words: string[]): string | undefined {
+  for (const [i, w] of words.entries()) {
+    const name = w.split(/[\\/]/).at(-1)!.replace(/\.exe$/i, '');
+    if (TAKES_CODE.some(([program, flag]) => program.test(name) && words.slice(i + 1).some((x) => flag.test(x)))) return name;
+  }
+  return undefined;
+}
+
 // A command as an array of words. Kept exactly, so anything that couldn't be
 // shown as it is refuses the command rather than changing it.
 function readWords(v: unknown, what: string): string[] {
@@ -109,6 +127,8 @@ function readWords(v: unknown, what: string): string[] {
     words.push(w);
   }
   if (!words[0]!.trim() || words[0]!.startsWith('-')) throw new Bad(`${what} starts with no program`);
+  const inline = inlineCode(words);
+  if (inline) throw new Bad(`${what} gives ${inline} code to run, which can't be checked for the plugin's own files. Put it in a script in the project and run that`);
   return words;
 }
 
@@ -247,8 +267,9 @@ function readContribution(c: Record<string, unknown>, kind: PluginContribution['
     else {
       if (typeof c.prompt !== 'string' || !c.prompt.trim()) throw new Bad(`${what} has no message`);
       if (c.prompt.length > MAX_PROMPT_CHARS) throw new Bad(`${what}'s message is over ${MAX_PROMPT_CHARS} characters`);
-      if (HIDDEN.test(c.prompt)) throw new Bad(`${what}'s message has hidden characters in it`);
-      out.prompt = c.prompt.trim();
+      const prompt = c.prompt.replace(/\r\n/g, '\n').trim();
+      if (HIDDEN.test(prompt)) throw new Bad(`${what}'s message has hidden characters in it`);
+      out.prompt = prompt;
     }
     return out;
   }
@@ -279,8 +300,9 @@ function reachOf(ui: PluginUi): PluginReach[] {
   for (const h of ui.links) add('links', h, 'Show links to', h);
   for (const c of ui.contributions) {
     if (c.off) continue;
-    if (c.prompt !== undefined) add('prompt', c.prompt, `Send this message when you press ${c.title}:`, c.prompt);
-    else if (c.run) add('press', c.run, `Run, when you press ${c.title},`, commandLine(c.run));
+    // By what the button says too, or "Deploy" could become "Refresh".
+    if (c.prompt !== undefined) add('prompt', [c.title, c.prompt], `Send this message when you press ${c.title}:`, c.prompt);
+    else if (c.run) add('press', [c.title, ...c.run], `Run, when you press ${c.title},`, commandLine(c.run));
     else if (c.url !== undefined && c.kind === 'button') add('open', c.url, `Open, when you press ${c.title},`, c.url);
     else if (c.url !== undefined) add('page', c.url, 'Show the page', c.url);
   }
@@ -325,30 +347,42 @@ export function whereAdded(dir: string): string {
  * turn can't be seen: that script is the project's.
  */
 export function namesOwnFile(words: string[], cwd: string, dirs: string[]): string | undefined {
-  const real = (p: string) => {
+  // By file number, not name: the disk may not mind the case of a letter.
+  const idOf = (p: string) => {
     try {
-      return fs.realpathSync(p);
+      const st = fs.statSync(p, { bigint: true });
+      return `${st.dev}:${st.ino}`;
     } catch {
-      return path.resolve(p);
+      return undefined;
     }
   };
-  const roots = dirs.map(real);
+  const roots = new Set(dirs.map(idOf).filter(Boolean));
+  const seen = new Map<string, boolean>();
   const inside = (p: string) => {
     // A file that isn't there yet still counts, by its nearest folder that is.
     let at = path.resolve(cwd, p);
-    const rest: string[] = [];
-    while (!fs.existsSync(at) && path.dirname(at) !== at) {
-      rest.unshift(path.basename(at));
-      at = path.dirname(at);
+    while (!fs.existsSync(at) && path.dirname(at) !== at) at = path.dirname(at);
+    const start = realpath(at);
+    const had = seen.get(start);
+    if (had !== undefined) return had;
+    let is = false;
+    for (let d = start; !is; d = path.dirname(d)) {
+      is = roots.has(idOf(d));
+      if (path.dirname(d) === d) break;
     }
-    const full = path.join(real(at), ...rest);
-    return roots.some((r) => full === r || full.startsWith(r + path.sep));
+    seen.set(start, is);
+    return is;
   };
   for (const word of words) {
-    const pieces = new Set([word, ...word.split(/[\s'"`;|&()<>=,:]+/)]);
-    for (const p of pieces) {
-      if (!p || p.includes('\0')) continue;
-      if (inside(p)) return p;
+    for (const p of new Set([word, ...word.split(/[\s'"`;|&()<>=,:]+/)])) if (p && !p.includes('\0') && inside(p)) return p;
+    // A file: address, which can spell a name in other ways.
+    for (const [url] of word.matchAll(/file:[^\s'"`<>]+/gi)) {
+      try {
+        const p = fileURLToPath(url);
+        if (inside(p)) return p;
+      } catch {
+        return url;
+      }
     }
   }
   return undefined;

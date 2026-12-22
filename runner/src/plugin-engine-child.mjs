@@ -85,10 +85,28 @@ class Read {
     this.finish({ ok: false, error: this.tooLong() ? 'took over a second of computing' : String(error).slice(0, 500) });
   }
 
+  // Text from the script, unless it's over `max`: looked at before it's
+  // copied out, as it can be most of the engine's memory.
+  text(handle, max) {
+    if (this.vm.typeof(handle) !== 'string' || this.vm.getNumber(this.vm.getProp(handle, 'length')) > max) return undefined;
+    return this.vm.getString(handle);
+  }
+
+  // What went wrong, in its words. An error can be anything the script made,
+  // so only its two bits of text are looked at.
   say(handle) {
-    // Its message, read by the engine: an error can be anything the script made.
-    const v = this.slice(() => this.vm.dump(handle));
-    return v && typeof v === 'object' && typeof v.message === 'string' ? `${typeof v.name === 'string' && v.name !== 'Error' ? `${v.name}: ` : ''}${v.message}` : typeof v === 'string' ? v : 'it failed, maybe out of memory';
+    const unsaid = 'it failed, maybe out of memory';
+    return this.slice(() => {
+      try {
+        const own = this.text(handle, 10_000);
+        if (own !== undefined || this.vm.typeof(handle) !== 'object') return own ?? unsaid;
+        const message = this.text(this.vm.getProp(handle, 'message'), 10_000);
+        const name = this.text(this.vm.getProp(handle, 'name'), 100);
+        return message === undefined ? unsaid : `${name && name !== 'Error' ? `${name}: ` : ''}${message}`;
+      } catch {
+        return unsaid;
+      }
+    });
   }
 
   // Lets the script carry on until it's waiting again.
@@ -101,8 +119,8 @@ class Read {
     const state = this.vm.getPromiseState(this.answer);
     if (state.type === 'rejected') return this.fail(this.say(state.error));
     if (state.type === 'fulfilled') {
-      const text = this.vm.getString(state.value);
-      if (text.length > MAX_ANSWER_CHARS) return this.fail('its answer is over 1 MB');
+      const text = this.text(state.value, MAX_ANSWER_CHARS);
+      if (text === undefined) return this.fail('its answer is over 1 MB');
       return this.finish({ ok: true, value: text });
     }
     // Waiting on nothing the runner will answer: it would wait for ever.

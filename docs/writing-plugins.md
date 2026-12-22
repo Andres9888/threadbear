@@ -59,7 +59,8 @@ export async function read({ run }) {
 - The script is one file with no imports, files, network or timers. It has `run(name)`,
   `git("branch" | "log" | "status" | "worktrees")` and the `thread` fields it asked for.
 - A command is a list of words, run as they are with no shell: no pipes, `$VARS` or `~`. Put
-  anything longer in a script in the repo and run that.
+  anything longer in a script in the repo and run that. `sh -c`, `node -e` and the like are
+  refused: the user can't judge code in a list of commands.
 - A command can't run a file in the plugin's own folder yet. The user approves the command's
   words, and those don't say what's in the file.
 - A row has `title` and any of `detail`, `trailing`, `section`, `icon`, `url`, `path` and

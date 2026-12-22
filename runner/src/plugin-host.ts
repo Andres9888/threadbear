@@ -27,7 +27,7 @@ export type HostOptions = { cwd: string; signal?: AbortSignal; timeoutMs?: numbe
  * thread's own key: a command a plugin runs isn't the thread's agent.
  */
 export function runWords(words: string[], opts: HostOptions): Promise<string> {
-  if (process.platform === 'win32' && words[0] !== 'git') return Promise.reject(new Error("a plugin can't run commands on Windows yet"));
+  if (process.platform === 'win32') return Promise.reject(new Error("a plugin can't run commands on Windows yet"));
   const env = trustBoundEnv(() => ({}), { home: opts.home ?? os.homedir(), top: repoTop(realpath(opts.cwd)) });
   return new Promise((resolve, reject) => {
     if (opts.signal?.aborted) return reject(new Error('stopped'));
@@ -152,7 +152,7 @@ export async function gitAnswer(question: string, opts: HostOptions): Promise<un
         const changes = await git(['status', '--porcelain'], c.path).then((out) => out.split('\n').filter(Boolean).length, () => null);
         return {
           path: c.path,
-          name: c.path.split(path.sep).slice(-2).join('/'),
+          name: c.path.split(/[\/]/).slice(-2).join('/'),
           branch: c.branch ?? null,
           ahead: c.head ? await count(from, c.head) : 0,
           changes,

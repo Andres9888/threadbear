@@ -235,8 +235,15 @@ export async function readAnswer(value: unknown, links: string[], cwd: string): 
     if (page) item.url = page;
     if (file && path.isAbsolute(file)) {
       folders ??= [realpath(repoTop(realpath(cwd))), ...repoCheckouts(cwd, (await untrustedGit(cwd, ['worktree', 'list', '--porcelain'], { timeoutMs: 10_000 })).stdout).map((c) => realpath(c.path))];
-      const real = realpath(file);
-      if (folders.some((f) => isInside(real, f))) item.path = real;
+      // One that's there: a link to nothing yet, or to what can't be read,
+      // can't be told to stay inside.
+      let real: string | undefined;
+      try {
+        real = fs.realpathSync.native(file);
+      } catch {
+        real = undefined;
+      }
+      if (real && shownLine(real, 4096) === real && folders.some((f) => isInside(real, f))) item.path = real;
     }
     items.push(item);
   }

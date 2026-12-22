@@ -26,7 +26,10 @@ const PING_MS = 1_000;
 const SILENT_MS = 15_000;
 const MAX_LINE = 8 * 1024 * 1024;
 // Between two pings.
-const MAX_HEARD = 32 * 1024 * 1024;
+const MAX_HEARD = 16 * 1024 * 1024;
+const MAX_MESSAGES = 5000;
+// Sent but not yet taken in by the process.
+const MAX_UNREAD = 32 * 1024 * 1024;
 const MAX_ASKS = 50;
 const MAX_RUNNING = 4;
 const MAX_GIVEN_CHARS = 2 * 1024 * 1024;
@@ -146,6 +149,7 @@ class EngineProcess {
   private buffer = '';
   private heardAt = 0;
   private heardChars = 0;
+  private messages = 0;
   private on?: number;
   private watch?: NodeJS.Timeout;
   private idle?: NodeJS.Timeout;
@@ -202,6 +206,7 @@ class EngineProcess {
     this.buffer = '';
     this.heardAt = Date.now();
     this.heardChars = 0;
+    this.messages = 0;
     this.on = undefined;
     let said = '';
     child.stdout.setEncoding('utf8');
@@ -217,6 +222,7 @@ class EngineProcess {
     });
     this.watch = setInterval(() => {
       this.heardChars = 0;
+      this.messages = 0;
       if (!this.jobs.size) return;
       if (Date.now() - this.heardAt > (this.opts.silentMs ?? SILENT_MS)) {
         this.opts.log?.warn('plugin engine stopped answering, so it was ended');
@@ -259,7 +265,10 @@ class EngineProcess {
   }
 
   private send(m: Record<string, unknown>): void {
-    if (this.child?.stdin?.writable) this.child.stdin.write(`${JSON.stringify(m)}\n`);
+    const to = this.child?.stdin;
+    if (!to?.writable) return;
+    to.write(`${JSON.stringify(m)}\n`);
+    if (to.writableLength > MAX_UNREAD) this.end('it stopped taking in what it asked for', this.on);
   }
 
   private heard(d: string): void {
@@ -267,10 +276,10 @@ class EngineProcess {
     this.buffer += d;
     this.heardChars += d.length;
     if (this.buffer.length > MAX_LINE || this.heardChars > MAX_HEARD) return this.end('it sent too much', this.on);
-    let at: number;
-    while ((at = this.buffer.indexOf('\n')) >= 0) {
-      const line = this.buffer.slice(0, at);
-      this.buffer = this.buffer.slice(at + 1);
+    const lines = this.buffer.split('\n');
+    this.buffer = lines.pop()!;
+    for (const line of lines) {
+      if (++this.messages > MAX_MESSAGES) return this.end('it sent too much', this.on);
       try {
         this.message(JSON.parse(line) as Record<string, unknown>);
       } catch {

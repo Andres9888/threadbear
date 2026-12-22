@@ -90,6 +90,10 @@ test('filling memory fails the read, and leaves the process small', old, async (
 test("an answer that isn't data, or is huge, fails", old, async () => {
   await assert.rejects(read(body(`return 'x'.repeat(2 << 20)`)), /over 1 MB/);
   await assert.rejects(read(body('const a = {}; a.a = a; return a')), /circular/i);
+  // Nor an error it could hang or fill the process with.
+  await assert.rejects(read(body('let o = {}; for (let i = 0; i < 40; i++) o = { a: o, b: o }; throw o')), /it failed/);
+  await assert.rejects(read(body(`throw 'x'.repeat(30e6)`)), /it failed|memory/);
+  await assert.rejects(read(body(`throw { get message() { for (;;); } }`)), /second of computing|it failed/);
   assert.equal((await read(body('return undefined'))).value, null);
   assert.equal((await read(body('return () => 1'))).value, null);
   await assert.rejects(read('export const notRead = 1'), /no read function/);
@@ -199,6 +203,7 @@ process.stdin.on('data', (d) => { for (const l of String(d).split('\\n').filter(
     odd: "say(`{\"t\":\"ask\",\"id\":${id},\"kind\":\"rm\",\"arg\":\"x\",\"n\":{\"a\":1}}`)",
     none: 'say(`null`)',
     text: 'say(`nonsense`)',
+    chatty: 'const s = `{"t":"pong"}\\n`.repeat(4000); const go = () => { while (process.stdout.write(s)); process.stdout.once("drain", go); }; go()',
     flood: 'const s = "x".repeat(1 << 20); const go = () => { while (process.stdout.write(`{\"t\":\"pong\",\"s\":\"${s}\"}\\n`)); process.stdout.once("drain", go); }; go()',
     endless: 'const s = "x".repeat(1 << 20); const go = () => { while (process.stdout.write(s)); process.stdout.once("drain", go); }; go()',
   };

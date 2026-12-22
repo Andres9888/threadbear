@@ -117,6 +117,9 @@ export type SuggestedPlugin = {
   description?: string;
   access: 'limited' | 'full';
   fullWhy?: string[];
+  /** What a Full access one starts and tells your agents, as in PluginView. */
+  skills?: { name: string; description: string }[];
+  mcpCommands?: string[];
   adds: PluginAdds[];
   reach: PluginReach[];
   digest?: string;
@@ -1494,10 +1497,13 @@ export class AgentPluginsStore {
     const running = mine && entry.trustedDigest ? mine.versions.find((v) => v.digest === entry.trustedDigest) : undefined;
     const differs = loaded.valid && loaded.digest !== undefined && loaded.digest !== entry.trustedDigest;
     const held = mine?.held && mine.held.digest === loaded.digest ? mine.held : undefined;
-    const waits = differs && mine && !held && (!loaded.uiOnly || mine.full || !this.fits(mine, loaded));
+    // Trusted for its skills or servers with the experiment off: what it adds
+    // to threads is still to be allowed.
+    const unseen = !mine && ui !== undefined && entry.trustedDigest !== undefined;
+    const waits = unseen || (differs && mine && !held && (!loaded.uiOnly || mine.full || !this.fits(mine, loaded)));
     // On everywhere, and now wanting what's allowed a project at a time.
     const widened = mine?.everywhere && ui && needsProject(ui) ? ui.reach.filter((r) => r.kind === 'run' || r.kind === 'git' || r.kind === 'press') : [];
-    const more = mine && ui ? [...new Set([...newReach(ui, mine.allowed), ...widened])] : [];
+    const more = unseen ? ui.reach : mine && ui ? [...new Set([...newReach(ui, mine.allowed), ...widened])] : [];
     const readProblem = this.readProblems.get(entry.id);
     const version = loaded.version ? { version: loaded.version } : {};
     return {
@@ -1511,7 +1517,7 @@ export class AgentPluginsStore {
       projects: mine?.projects ?? [],
       everywhere: mine?.everywhere ?? false,
       ...(running ? { running: { digest: running.digest, ...(running.version ? { version: running.version } : {}), at: running.at } } : {}),
-      ...(waits ? { waiting: { digest: loaded.digest!, ...version } } : {}),
+      ...(waits && loaded.digest ? { waiting: { digest: loaded.digest, ...version } } : {}),
       ...(held ? { held } : {}),
       versions: (mine?.versions ?? []).map((v) => ({
         ...v,
@@ -1545,7 +1551,7 @@ export class AgentPluginsStore {
           ...(loaded.version ? { version: loaded.version } : {}),
           ...(loaded.description ? { description: loaded.description } : {}),
           access: loaded.uiOnly ? 'limited' : 'full',
-          ...(loaded.uiOnly ? {} : { fullWhy: fullWhy(loaded) }),
+          ...(loaded.uiOnly ? {} : { fullWhy: fullWhy(loaded), skills: loaded.skills.map((k) => ({ name: k.name, description: k.description })), mcpCommands: loaded.mcpCommands }),
           adds: ui ? addsOf(ui) : [],
           reach: ui?.reach ?? [],
           ...(loaded.digest ? { digest: loaded.digest } : {}),
@@ -1735,14 +1741,20 @@ export class AgentPluginsStore {
     return this.saveUi();
   }
 
-  /** Adds a plugin a repo suggests, as it was shown, on for that repo. */
+  /**
+   * Adds a plugin a repo suggests. A Limited one is allowed as it was shown and
+   * on for that repo. A Full access one is only added, off: trusting it is a
+   * click of its own, on the page that says what it starts.
+   */
   addSuggested(dir: string, digest: string, repo: string): PluginsListResponse {
     if (!this.uiOn()) throw new RpcError(ErrorCode.badParams, 'The Plugins experiment is off.');
     this.suggestedCache = undefined;
     const found = this.suggested().find((s) => s.dir === dir && s.repo === repo);
     if (!found) throw new RpcError(ErrorCode.badParams, "That repo doesn't suggest this plugin now. Look again.");
     if (found.problem) throw new RpcError(ErrorCode.badParams, found.problem);
-    const { plugin } = this.add(dir);
+    if (found.digest !== digest) throw new RpcError(ErrorCode.badParams, 'The plugin changed since it was shown. Look at it again.');
+    const { plugin, list } = this.add(dir);
+    if (found.access === 'full') return list;
     try {
       return this.trust(plugin.id, true, digest, { folder: repo });
     } catch (e) {

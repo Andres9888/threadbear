@@ -95,8 +95,8 @@ process, checks each call against what you allowed:
   only if it names the repo back.
 - `thread`: only the fields in `reach.thread` (`title`, `projects`).
 - A row's `url` is dropped unless its host is in `reach.links` and it's https (or
-  http to this computer), and its `path` unless it's inside the thread's folder
-  or its repo's worktrees.
+  http to this computer), and its `path` unless it exists, links followed, inside
+  the thread's folder or its repo's worktrees.
 
 ### Limited and Full access
 
@@ -108,13 +108,15 @@ A Limited plugin is approved by what it can **reach**, not by its version. `reac
 is a list, each `{ key, kind, text, code? }`: the app shows `text`, then `code` (a
 command, a message, a page or a host, whole and as written), and `key`
 identifies it. Kinds: `run` (each command, by its words), `git`, `thread` (each
-field), `links` (each host), `prompt` (a prompt button's words), `open` (a button's
-page), `page` (a web panel's page), `press` (a run button's command). A version whose
+field), `links` (each host), `prompt` (a prompt button's title and words), `open` (a
+button's page), `page` (a web panel's page), `press` (a run button's title and
+command). A version whose
 every key is allowed goes in by itself once its folder has been still for two
 seconds; anything else leaves the version you have running and waits, with the
 new ones in `more`. A command that names a file of the plugin's own, or would run
 in the plugin's folder, is refused: approving words wouldn't cover what's in the
-file. A button's command gets no thread key, and finds programs as you do rather
+file. So is one with code in its words (`sh -c`, `node -e`, `python -c`), which
+nobody can judge from a list. A button's command gets no thread key, and finds programs as you do rather
 than in the project first. A Limited plugin is at most 1,000 files and 10 MB, and
 so is one that's only suggested.
 
@@ -138,14 +140,14 @@ needsProject?: boolean;       // it can't be on everywhere
 projects?: string[];
 everywhere?: boolean;
 running?: { digest: string; version?: string; at: number };
-waiting?: { digest: string; version?: string };   // a version that wants your OK
+waiting?: { digest: string; version?: string };   // a version that wants your OK; with no `running`, nothing it adds is on yet
 held?: { digest: string; version?: string };      // one you went back from
 versions?: { digest: string; version?: string; at: number; how: 'you' | 'itself' | 'back'; running?: boolean; gone?: boolean }[]; // newest first, 10 at most; gone: can't go back to it
 readProblem?: string;         // its last read failed: why
 ```
 
 `suggested`: `{ repo, repoName, path, dir, why?, name, version?, description?,
-access, fullWhy?, adds, reach, digest?, problem? }[]`, from
+access, fullWhy?, skills?, mcpCommands?, adds, reach, digest?, problem? }[]`, from
 `.threadbear/plugins.json` at the top of the main checkout of repos your threads
 are in, without the ones already added:
 
@@ -161,7 +163,9 @@ the repo. Entries of a kind it doesn't know (the directory's, later) are skipped
   version can reach. `digest`, the version on the screen, is required for one with
   our section.
 - **`plugins.addSuggested`** `{ dir, digest, repo }` -> `PluginsListResponse`. Adds
-  a suggested plugin, allows it and turns it on for that repo, in one press.
+  a suggested plugin, allows it and turns it on for that repo, in one press. A Full
+  access one (its `skills` and `mcpCommands` say why) is only added, off: it's
+  trusted on its own page, like any other.
 - **`plugins.setProjects`** `{ id, projects: string[], everywhere?: boolean }` ->
   `PluginsListResponse`.
 - **`plugins.goBack`** `{ id, digest }` -> `PluginsListResponse`. Runs an earlier

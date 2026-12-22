@@ -3089,6 +3089,7 @@ async function main(): Promise<void> {
     // launch.mjs gives a runner 20 s after its own SIGTERM (STOP_GRACE_MS);
     // a restart of its own has no deadline.
     const checksDone = scheduler.settled(/^SIG|supervisor/.test(signal) || leavingAfterError ? 15_000 : undefined);
+    pluginEngine.stop();
     librarian.stop();
     memorySync.stop();
     vaultRules?.stop();
