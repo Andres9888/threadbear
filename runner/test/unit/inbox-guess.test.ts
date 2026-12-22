@@ -12,6 +12,7 @@ import { ThreadStore } from '../../src/store.ts';
 import { FakeClock } from '../../src/clock.ts';
 import { nullLogger } from '../../src/log.ts';
 import { PATIENCE_MS } from '../helpers/patience.ts';
+import { OPUS } from '../../src/models/index.ts';
 import type { GenerateParams, ModelResult } from '../../src/models/index.ts';
 import { GUESS_CATCH_UP_MS, INBOX_GUESS_FILE, pendingStepWhy, readGuess, replyHasVisuals } from '../../src/runner/inbox-guess.ts';
 import { codeModeGeneratesVisual } from '../../src/visual-tool.ts';
@@ -44,7 +45,7 @@ function setup(o: { quiet?: boolean; strong?: Answer | ((n: number) => Answer); 
       asked.push(p);
       if (o.hold) await o.hold;
       const a = (typeof o.strong === 'function' ? o.strong(asked.length) : o.strong) ?? '{"guess":"skip","why":"It only did what he picked."}';
-      return typeof a === 'string' ? { ok: true, value: a, model: 'claude-opus-5-5' } : a;
+      return typeof a === 'string' ? { ok: true, value: a, model: OPUS } : a;
     },
   };
   const h = makeHarness(home, {}, { models, ...(o.taskWaitWhy ? { taskWaitWhy: o.taskWaitWhy } : {}), ...(o.forgetTaskRowsWith ? { forgetTaskRowsWith: o.forgetTaskRowsWith } : {}) });
@@ -80,7 +81,7 @@ test("a finished thread asks only the strong model, and Opus's show keeps it in 
   assert.equal(line.threadId, id);
   assert.equal(typeof line.seq, 'number');
   assert.deepEqual(line.guesses, [
-    { by: 'claude-opus-5-5', skip: false, why: 'It landed past failing tests, which he may want to know.', strong: true },
+    { by: OPUS, skip: false, why: 'It landed past failing tests, which he may want to know.', strong: true },
   ]);
   // Only the strong model is asked, shown what he asked and what came back as data.
   assert.equal(h.asked.length, 1);
@@ -406,7 +407,7 @@ function next(home: string, skip: string[], answer = '{"guess":"skip","why":"A r
       generate: async (p: GenerateParams): Promise<ModelResult<string>> => {
         if (p.feature !== 'inboxGuess') return { ok: false, reason: 'off', message: 'not the guess' };
         asked.push(p);
-        return { ok: true, value: answer, model: 'claude-opus-5-5' };
+        return { ok: true, value: answer, model: OPUS };
       },
     },
   });

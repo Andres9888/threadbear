@@ -221,7 +221,8 @@ where it installs (Antigravity: `~/.local/bin/agy`, `agy` on the PATH on a Mac, 
 The runner makes small model calls of its own (classify, extract,
 summarise, generate) for features like titles, the librarian and "wake
 when" (`src/models/`). Features ask for a job, not a model: `ROUTES` says
-which model answers it, Haiku for everything but `decide`, which is Opus.
+which model answers it, Haiku for everything but `decide`, which is Opus
+(the CLI's `opus`, so always the newest one).
 Every call runs on the official `claude` CLI on one of the Claude logins
 in the pool `models.pool` names: the same CLI and logins as threads, so
 it needs no key and costs nothing beyond the login's usage.

@@ -133,7 +133,7 @@ test('models: classify answers one of the labels or fails', async () => {
 test('models: strong generates go to Opus', async () => {
   const s = setup();
   await s.models.generate({ feature: 'wake', prompt: 'x', strong: true });
-  assert.equal(s.cli[0].model, 'claude-opus-5-5');
+  assert.equal(s.cli[0].model, 'opus', 'the newest Opus, not a pinned version');
   assert.equal(s.ledger()[0].job, 'decide');
 });
 

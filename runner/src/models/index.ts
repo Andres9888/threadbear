@@ -29,7 +29,8 @@ export type ModelJob = 'classify' | 'extract' | 'summarize' | 'generate' | 'deci
 // more than speed (a generate with `strong`: Mike's words for when to wake
 // a thread).
 export const HAIKU = 'claude-haiku-5-5';
-export const OPUS = 'claude-opus-5-5';
+// The CLI's own name for the newest Opus, so a new one needs no edit here.
+export const OPUS = 'opus';
 
 const ROUTES: Record<ModelJob, string> = {
   classify: HAIKU,
