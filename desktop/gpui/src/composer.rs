@@ -52,6 +52,8 @@ pub(crate) struct PictureChip {
     /// (juice::picture_drop), timed from the first frame that draws it.
     /// None for one that came with a draft, and under Reduce Motion.
     pub(crate) dropping: Option<Cell<Option<Instant>>>,
+    /// Its thumbnail's, which the viewer grows it out of.
+    pub(crate) place: crate::viewer::Place,
 }
 
 pub struct Composer {
@@ -1674,6 +1676,7 @@ impl Composer {
                     source: path.clone(),
                     image: None,
                     dropping,
+                    place: Default::default(),
                 },
             );
         }
@@ -2136,12 +2139,14 @@ impl Composer {
         self.hover_serial += 1;
         self.hovered_chip = None;
         self.peek_shown = None;
-        let paths = Self::chips_in(target, cx)
+        let pictures = Self::chips_in(target, cx)
             .iter()
-            .filter_map(|(_, chip)| self.picture_path(chip))
-            .map(|p| p.to_string_lossy().into_owned())
+            .filter_map(|(_, chip)| {
+                let path = self.picture_path(chip)?.to_string_lossy().into_owned();
+                Some((path, self.pictures.get(chip)?.place.clone()))
+            })
             .collect();
-        let opened = crate::viewer::open_from_composer(paths, &chosen, window, cx);
+        let opened = crate::viewer::open_from_composer(pictures, &chosen, window, cx);
         let ok = opened.is_some();
         #[cfg(feature = "automation")]
         {
@@ -2305,7 +2310,8 @@ impl Composer {
                 .border_1()
                 .border_color(edge)
                 .overflow_hidden()
-                .bg(style::chip_fill(cx));
+                .bg(style::chip_fill(cx))
+                .children(chip.map(|c| c.place.tracker()));
             let tile = match image {
                 Some(image) => tile.child(
                     img(crate::rows::markdown::file_picture(&image.path))

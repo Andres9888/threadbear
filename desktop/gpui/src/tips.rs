@@ -24,6 +24,7 @@ pub(crate) trait Tip: ParentElement + StatefulInteractiveElement + Sized {
             // A right-click menu takes the keys, even while the pointer
             // still rests on the control that opened it.
             if any_menu_up()
+                || covered(&shown)
                 || window
                     .context_stack()
                     .iter()
@@ -53,6 +54,21 @@ const TIP_TEXT_WIDTH: f32 = 464.;
 thread_local! {
     /// Which of the app's own menus are up, one bit each (`menu_up`).
     static MENU_UP: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    /// What covers the whole window, by its own controls' tooltips.
+    static COVER: std::cell::Cell<Option<&'static [&'static str]>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Something is over the whole window (the picture viewer), or has gone
+/// (None): only its own controls' tooltips, `own`, show meanwhile. One due on
+/// the control that was clicked to open it came up over it, as GPUI goes by
+/// where the pointer is, not by what's on top (22 Dec).
+pub(crate) fn cover(own: Option<&'static [&'static str]>) {
+    COVER.with(|c| c.set(own));
+}
+
+fn covered(tip: &str) -> bool {
+    COVER.with(|c| c.get().is_some_and(|own| !own.contains(&tip)))
 }
 
 /// A menu of the app's is up (or has gone): no tooltip shows meanwhile, as

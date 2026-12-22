@@ -641,6 +641,7 @@ impl ThreadPane {
         let chip = chip_face(&key, &kind, retina, cx);
         let origin = self.origin();
         let name = kind.label();
+        let place = crate::viewer::Place::default();
         let chip = match kind {
             // Another Mac's picture: its path names a file on that Mac, and
             // read here it's whatever this Mac has at that path (Codex's review
@@ -650,9 +651,18 @@ impl ThreadPane {
             ChipKind::Picture(index) if origin != Origin::ThisMac => {
                 let runner = self.summary.runner_id.clone();
                 let images = images.to_vec();
-                chip.tip(crate::viewer::TILE_TIP)
+                let places = crate::viewer::Places::only(index, place.clone());
+                chip.child(place.tracker())
+                    .tip(crate::viewer::TILE_TIP)
                     .on_click(move |_, window, cx| {
-                        crate::viewer::open_from_tile(&images, index, runner.as_deref(), window, cx)
+                        crate::viewer::open_from_tile(
+                            &images,
+                            index,
+                            &places,
+                            runner.as_deref(),
+                            window,
+                            cx,
+                        )
                     })
             }
             ChipKind::Picture(index) => {
@@ -661,11 +671,13 @@ impl ThreadPane {
                     .filter(|_| card_shown(&key, QUICK))
                     .map(|p| under_chip(picture_card(p, cx)));
                 let images = images.to_vec();
+                let places = crate::viewer::Places::only(index, place.clone());
                 let hover_key = key;
-                chip.on_hover(move |on, window, cx| hover(&hover_key, *on, QUICK, window, cx))
+                chip.child(place.tracker())
+                    .on_hover(move |on, window, cx| hover(&hover_key, *on, QUICK, window, cx))
                     // The in-app viewer, as a click on the picture over the words does.
                     .on_click(move |_, window, cx| {
-                        crate::viewer::open_from_tile(&images, index, None, window, cx)
+                        crate::viewer::open_from_tile(&images, index, &places, None, window, cx)
                     })
                     .children(shown)
             }

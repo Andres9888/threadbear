@@ -3188,6 +3188,7 @@ impl AskHost for Composer {
                     .border(gpui_kit::px(0.5))
                     .border_color(style::hairline(cx))
                     .bg(style::chip_fill(cx))
+                    .children(self.pictures.get(&id).map(|c| c.place.tracker()))
                     .when_some(path, |d, path| {
                         d.child(
                             img(crate::rows::markdown::file_picture(&path.to_string_lossy()))

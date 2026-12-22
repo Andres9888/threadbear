@@ -868,6 +868,9 @@ fn step(
             crate::highlights::automation(app, cmd, window, cx)
         }
         "viewer" => {
+            // Its flights go by frames, which a window behind others draws
+            // only when asked.
+            window.render_frame(cx);
             let side = app.read(cx).side.clone();
             crate::viewer::viewer_command(&side, cmd, cx)
         }
@@ -999,7 +1002,14 @@ fn step(
                         .map(|images| (images, p.summary.runner_id.clone()))
                 })
             })??;
-            crate::viewer::open_from_tile(&images, index, runner.as_deref(), window, cx);
+            crate::viewer::open_from_tile(
+                &images,
+                index,
+                &crate::viewer::Places::default(),
+                runner.as_deref(),
+                window,
+                cx,
+            );
             let side = app.read(cx).side.clone();
             crate::viewer::viewer_command(&side, &json!({}), cx)
         }

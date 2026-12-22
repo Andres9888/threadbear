@@ -719,13 +719,13 @@ To share a file somewhere else, drag it out of the app: a file link in a
 reply, a picture in the transcript, a file in Highlights, a row in a folder
 in the side pane, or the picture showing there. It drops as the file itself, so you can
 drag a clip straight into a post on X, or onto the Finder.
-To paste a picture instead, right-click it in the transcript and choose
-Copy image, or in the side pane and choose Copy Image. Reveal in Finder is
+To paste a picture instead, right-click it in the transcript, or once it's
+open over the window, and choose Copy image, or in the side pane and choose Copy Image. Reveal in Finder is
 in the panel's bar.
 
 On the desktop, a picture on its own line in a reply (or several, one per
-line) shows full size, with a thin frame that lights up under the pointer. Click it to see it over the
-window and press Escape to close. When you open a picture from a grid,
+line) shows full size, with a thin frame that lights up under the pointer. Click it and it
+grows to fill the window; press Escape and it goes back to its place. When you open a picture from a grid,
 use the arrows or the left and right keys to see the others in the grid.
 
 In the viewer or the side pane, pinch

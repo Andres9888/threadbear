@@ -332,6 +332,7 @@ impl Composer {
                             source: PathBuf::from(&image.path),
                             image: Some(image),
                             dropping: None,
+                            place: Default::default(),
                         },
                     );
                 }
@@ -388,6 +389,7 @@ impl Composer {
                             source: PathBuf::from(&image.path),
                             image: Some(image),
                             dropping: None,
+                            place: Default::default(),
                         },
                     );
                     Some(crate::composer::picture_token(&id))
