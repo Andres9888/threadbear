@@ -16,7 +16,7 @@ import { RpcServer } from '../../src/rpc.ts';
 import { writeDrainInfo } from '../../src/handover.ts';
 import { nullLogger } from '../../src/log.ts';
 
-test('threads handed over all through startup are taken in by the real runner', { timeout: 120_000 }, async (t) => {
+test('threads handed over all through startup are taken in by the real runner', { timeout: 240_000 }, async (t) => {
   const h = makeHarness();
   const { home } = h;
   const token = readToken(home);
@@ -75,16 +75,30 @@ test('threads handed over all through startup are taken in by the real runner', 
   t.after(() => proc.kill('SIGKILL'));
   proc.stdout.on('data', (d) => (out += d));
   proc.stderr.on('data', (d) => (out += d));
-  await patiently(() => /listening on (\d+)/.test(out) || proc.exitCode !== null);
-  const at = /listening on (\d+)/.exec(out);
-  assert.ok(at, out);
+  const logged = () => {
+    try {
+      return fs.readFileSync(path.join(home, 'runner.log'), 'utf8');
+    } catch {
+      return '(no log yet)\n';
+    }
+  };
+  const cameAcross = () => logged().match(/a thread came across/g)?.length ?? 0;
+  // How far it got, said by whichever wait runs out (each well inside the
+  // test's own limit, which would say nothing): "started in" has the
+  // milliseconds to each step.
+  const reached = async (what: string, cond: () => boolean) => {
+    await patiently(cond, 20, 60_000);
+    const last = logged().split('\n').filter((l) => !/a thread came across|adopted a thread/.test(l)).slice(-25).join('\n');
+    assert.ok(cond(), `never ${what}. ${left.size} threads still on the older runner, ${cameAcross()} of ${ids.length} came across, exit code ${proc.exitCode}, signal ${proc.signalCode}\n${out}\n${last}`);
+  };
+  await reached('listening', () => /listening on (\d+)/.test(out));
+  const at = /listening on (\d+)/.exec(out)!;
   const inTime = ids.length - left.size;
-  await patiently(() => !left.size);
+  await reached('let go of by the older runner', () => !left.size);
   const client = await RunnerClient.connect(`ws://127.0.0.1:${at[1]}/rpc`, token);
   t.after(() => client.close());
-  const log = () => fs.readFileSync(path.join(home, 'runner.log'), 'utf8');
-  await patiently(() => (log().match(/a thread came across/g)?.length ?? 0) === ids.length);
-  assert.doesNotMatch(log(), /could not take in|a step of taking in/);
+  await reached('all taken in', () => cameAcross() === ids.length);
+  assert.doesNotMatch(logged(), /could not take in|a step of taking in/);
   assert.ok(inTime > 2, `some while it started (${inTime})`);
   // Its own now: an older runner's are listed too, but its drain port has let go of them all.
   const { threads } = await client.call<{ threads: { id: string }[] }>('threads.list', { include: ['inbox', 'snoozed', 'archived'] });

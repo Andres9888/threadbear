@@ -25,6 +25,7 @@ import { partsReader, SegmentReader } from '../../src/archive-segment.ts';
 import type { ArchiveTextBackend } from '../../src/archive-upload.ts';
 import { KnownValues } from '../../src/secret-values.ts';
 import { nullLogger } from '../../src/log.ts';
+import { PATIENCE_MS } from '../helpers/patience.ts';
 import { ThreadStore, type ThreadRecord } from '../../src/store.ts';
 
 const MIN = 60_000;
@@ -503,7 +504,8 @@ test('S7: what is known of a period stands while its period grows by days with n
 
 const meta = (id: string): IndexedThread => ({ id, title: id.slice(0, 4), cwd: '/tmp/repo', lastActivityAt: new Date(0).toISOString() });
 async function until(f: () => Promise<boolean> | boolean, what: string): Promise<void> {
-  for (let i = 0; i < 400; i++) {
+  const end = Date.now() + PATIENCE_MS;
+  while (Date.now() < end) {
     if (await f()) return;
     await new Promise((r) => setTimeout(r, 25));
   }
@@ -1645,7 +1647,10 @@ test("S7b: a cut in a kept thread nobody told of is found by the minute's look, 
     await c.say(B, 'goneone');
     const one = c.threads[B]!.seq;
     await c.say(B, 'stays');
-    await until(async () => (c.advance(MIN), (await c.find('stays')).length === 1), 'put');
+    // The clock moves between passes only: run on during a slow put, its
+    // ticket would be out of date, or the next build due already.
+    const step = async () => (c.advance(MIN), await c.s.scheduleNow());
+    await until(async () => (await step(), (await c.find('stays')).length === 1), 'put');
     assert.deepEqual(await c.find('goneone'), [TODAY]);
     cutTo(c, B, 1, one);
     // The clock stands, so nothing is built (which would look too) till the index has it out.
@@ -1655,7 +1660,7 @@ test("S7b: a cut in a kept thread nobody told of is found by the minute's look, 
     await until(async () => !JSON.stringify(await indexed()).includes('goneone'), 'out of the index');
     assert.equal(c.builds(), built);
     await c.uploaded(B);
-    await until(async () => (c.advance(MIN), (await c.find('goneone')).length === 0 && (await c.find('stays')).length === 1), 'built again without it');
+    await until(async () => (await step(), (await c.find('goneone')).length === 0 && (await c.find('stays')).length === 1), 'built again without it');
   });
 });
 
