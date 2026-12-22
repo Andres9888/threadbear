@@ -2,6 +2,7 @@
 // Part of the Runner (runner.ts), split out on 4 Nov 2026 as a plain move so a
 // fork's change to one area doesn't clash with another's. Each method's `this`
 // is the Runner; runner.ts puts them on its prototype.
+import fs from 'node:fs';
 import { neutraliseCopied, realCopy } from '../real-copy.ts';
 import { openCardEvents } from '../open-cards.ts';
 import { movingFreezes } from '../moves.ts';
@@ -355,6 +356,7 @@ export const handoversPart = {
       this.settleUnvouched(all.records, all.broken);
     }
     this.store.forget(threadId);
+    const there = fs.existsSync(this.store.threadDir(threadId));
     let rec: ThreadRecord | undefined;
     try {
       rec = this.store.load(threadId) ?? this.rebuild(threadId);
@@ -362,6 +364,8 @@ export const handoversPart = {
       this.log.error("couldn't rebuild a handed-over thread's record", { threadId, error: String(e) });
     }
     if (!rec) {
+      // Its folder there but nothing to be read of it now: not gone, so Peers keeps it as arriving.
+      if (there) throw new Error("its record can't be read or rebuilt");
       this.log.warn('a handed-over thread is gone', { threadId });
       return undefined;
     }

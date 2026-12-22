@@ -2394,6 +2394,8 @@ stops offering Agent Archive's thread search.
        - `buildStart` asks to be tried again (`{ wait, cuts }`) while a cut
          the worker has been sent isn't applied; for a minute or so, then
          the try is given up.
+       - One handed over that can't be taken in stays on the arriving list
+         till a restart, not on none.
      - Left as they are:
        - A thread whose events file can't be read is tried again less and
          less often, up to an hour apart. What was taken out of it meanwhile

@@ -310,7 +310,8 @@ export class Peers {
   private peers = new Map<number, Peer>();
   private registryTimer?: NodeJS.Timeout;
   // Threads of a draining runner that went, between it going and them being
-  // taken in here (lost): not on any runner for those few seconds.
+  // taken in here (lost), or handed over and not taken in yet: not on any
+  // runner for those few seconds, or till a restart if they can't be.
   private arriving = new Set<string>();
   private retryTimers = new Set<ReturnType<typeof setTimeout>>();
   private closing = false;
@@ -500,8 +501,10 @@ export class Peers {
         this.deps.log.info('a thread came across from the draining runner', { threadId, pid: peer.info.pid });
         // Loads it from disk; its thread.updated goes out from here.
         if (this.deferring) this.cameAcross.set(threadId, peer);
+        this.arriving.add(threadId);
         this.adoptWhenStarted(() => {
-          if (!peer.abandoned) this.deps.runner.adopt(threadId);
+          if (peer.abandoned) this.arriving.delete(threadId);
+          else this.takeInOne(threadId, 'could not take in a thread a draining runner handed over');
         });
         this.deps.onChange?.();
         return;
@@ -639,17 +642,20 @@ export class Peers {
     if (finished) this.deps.log.info('a draining runner finished before its last word was read; taking its threads from disk', { pid: peer.info.pid, threads: left });
     else this.deps.log.warn('a draining runner went away with threads on it; taking them as after a crash', { pid: peer.info.pid, threads: left });
     await this.cleanUp(peer.info.pid);
-    // One that can't be taken in stays arriving, so its row isn't taken for stale.
     this.adoptWhenStarted(() => {
-      for (const id of left) {
-        try {
-          this.deps.runner.adopt(id, { crashed: true });
-          this.arriving.delete(id);
-        } catch (e) {
-          this.deps.log.error('could not take in a thread a draining runner left', { threadId: id, error: String((e as Error)?.message ?? e) });
-        }
-      }
+      for (const id of left) this.takeInOne(id, 'could not take in a thread a draining runner left', { crashed: true });
     });
+  }
+
+  // One that can't be taken in stays arriving, so its row isn't taken for
+  // stale, nor its text out of the index.
+  private takeInOne(id: string, failed: string, opts?: { crashed: true }): void {
+    try {
+      this.deps.runner.adopt(id, opts);
+      this.arriving.delete(id);
+    } catch (e) {
+      this.deps.log.error(failed, { threadId: id, error: String((e as Error)?.message ?? e) });
+    }
   }
 
   private async cleanUp(pid: number): Promise<void> {
