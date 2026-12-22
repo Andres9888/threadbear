@@ -24,8 +24,9 @@ import { KnownValues, SecretCheckError, type Span } from './secret-values.ts';
 import { redactSecrets, SCRUB_RULES_VERSION } from './redaction.ts';
 import { packFiles } from './archive-format.ts';
 import { buildDir, SegmentBuild, type BuildResult, type BuildStep } from './archive-build.ts';
-import { plan, periodOf, stillPlanned, type Period } from './archive-periods.ts';
-import type { ArchiveReply, ArchiveRequest } from './archive-search.ts';
+import { periodOf, stillPlanned, type Period } from './archive-periods.ts';
+import { nextDue, waitAfter, waits } from './archive-schedule.ts';
+import type { ArchiveReply, ArchiveRequest, BuildDue } from './archive-search.ts';
 import { failWords, maskFailWords } from './archive-fail-words.ts';
 
 const SLICE_MS = 50;
@@ -82,7 +83,7 @@ let snapshot: BuildSnapshot | undefined;
 // The last build that ended finished (buildEnd), until buildDone or another
 // build: the periods it built and its snapshot's `dseq`, so that only that
 // build, and only once Convex took its segments, clears its dirt (guard 7).
-let finished: { buildSeq: number; dseq: number; periods: Period[] } | undefined;
+let finished: { buildSeq: number; dseq: number; periods: (Period & { bytes: number })[] } | undefined;
 let building: { build: SegmentBuild; dseq: number; id?: number; since: number; answerMs: number; sliceMs: number; ready?: boolean; stopped?: BuildStep } | undefined;
 const RUN_CALL_MS = 20_000;
 let heapPeak = 0;
@@ -470,17 +471,55 @@ function answer(req: ArchiveRequest): unknown {
       return undefined;
     case 'buildPlan':
       // Step 1: every dirty period, or the one holding `at`, as laid out now:
-      // only ever periods of plan(now), whatever the layout was when their days were touched.
-      return req.at !== undefined ? [periodOf(plan(Date.now()), req.at)] : index.dirtyPeriods(Date.now());
+      // only ever periods laid out now, whatever the layout was when their days were touched.
+      return req.at !== undefined ? [periodOf(index.periods(), req.at)] : index.dirtyPeriods();
+    case 'buildLayout':
+      return index.periods();
+    case 'buildDue': {
+      // The schedule's next period (archive-schedule.ts), by this worker's
+      // clock and what's stored: none while a build runs, before the values
+      // arrive or while a start's hold lasts (guard 3), or while every
+      // period waits; only a drop's while threads are still being read in. `list`: it needs Convex's live segments to say.
+      if (!known || building || snapshot || index.holdLeft() !== undefined) return {} satisfies BuildDue;
+      const now = Date.now();
+      const { periods, all } = index.periodStates(req.live?.segments ?? []);
+      if (waits(all, now, Math.max(-1, ...periods.map((p) => p.dirt?.drop?.seq ?? -1)))) return {} satisfies BuildDue;
+      if (!req.live) return { list: true } satisfies BuildDue;
+      const due = nextDue(periods, req.live, now, backfill.length > 0);
+      return (due ? { due: { ...due, layout: index.periods() } } : {}) satisfies BuildDue;
+    }
+    case 'buildNote': {
+      // What the schedule makes of a period (none: every one). `begun`,
+      // before its build: counted as a failure until it's put, so one that
+      // ends the runner or this worker isn't begun again at each start.
+      // `failed`: from now, and only a drop after now cuts it short.
+      const now = Date.now();
+      const p = req.period;
+      const before = index.waitOf(p).wait?.fails ?? 0;
+      if (req.how === 'clear') index.setWait(p, undefined);
+      else if (req.how === 'room') index.setWait(p, waitAfter(0, now, index.lastTouch(), { room: true }));
+      else index.setWait(p, waitAfter(req.how === 'begun' || !p ? before + 1 : Math.max(1, before), now, index.lastTouch(), { all: !p }));
+      return undefined;
+    }
+    case 'buildPieces': {
+      // A period too big for one segment, laid out smaller from now on: its
+      // pieces to build, newest first (those Convex holds as they are left
+      // out, given what it holds). None when it can't be cut.
+      const p = { t0: req.t0, t1: req.t1 };
+      if (!index.noteBig(p)) return undefined;
+      const inside = (q: Period) => q.t0 >= p.t0 && (p.t1 === null || q.t0 < p.t1);
+      const pieces = index.periodStates(req.live ?? []).periods.filter((q) => inside(q) && (!q.covered || q.dirt));
+      return pieces.map((q) => ({ t0: q.t0, t1: q.t1 })).reverse();
+    }
     case 'buildStart': {
       // Step 2 for one period, as the build laid it out (buildPlan): one
-      // no longer in plan(now) is stale, never built as another.
+      // no longer laid out is stale, never built as another.
       if (building || snapshot) throw new Error('a build is already running');
       finished = undefined;
       // Before the values arrive every row would look clean of them: nothing is built.
       if (!known) throw new Error('no secret values yet');
       const period = { t0: req.t0, t1: req.t1 };
-      if (!stillPlanned(period, Date.now())) return { stale: true };
+      if (!stillPlanned(period, index.periods())) return { stale: true };
       // Guard 4: the main thread's held threads left out (archive-build.ts).
       const s = index.buildSnapshot([period], new Set(req.held));
       if ('wait' in s) return s;
@@ -525,7 +564,7 @@ function answer(req: ArchiveRequest): unknown {
         const r = b.build.finish(req.keep);
         noteHeap();
         if (!('periods' in r)) return r;
-        finished = { buildSeq: r.buildSeq, dseq: b.dseq, periods: r.periods.map((p) => ({ t0: p.t0, t1: p.t1 })) };
+        finished = { buildSeq: r.buildSeq, dseq: b.dseq, periods: r.periods.map((p) => ({ t0: p.t0, t1: p.t1, bytes: p.empty ? 0 : p.bytes })) };
         return { ...r, heapPeak };
       } catch (e) {
         // The check or the last write threw: its temp files go all the same.

@@ -46,19 +46,19 @@
 // build) or adds to it (its days are dirty again).
 //
 // A period's segment may be at most SEG_MAX_BYTES (what Convex takes in a
-// put): one that would be more isn't written, and says so (`tooBig`), its
-// period left dirty; S7 splits such a period's span.
+// put): one that would be more isn't written, and says so (`tooBig`), and
+// its period is laid out as smaller ones from then on (archive-periods.ts, layout).
 //
 // Each period's segment is written into temporary files under the index's
 // folder (`build/`, the folder 0700, each file 0600), removed when the
 // build ends, however it ends, and at the worker's start. Steps 3 and 6
 // (Convex's live segments, the upload and putSegment) are the runner's
-// (archive-put.ts, run by archive-search.ts for `tb archive build
-// --upload`); step 7, recording the periods clean, is the worker's
+// (archive-put.ts, run by archive-search.ts for its schedule and for `tb
+// archive build --upload`); step 7, recording the periods clean, is the worker's
 // buildDone (guard 7), called only after Convex took a period's put.
 // Without --upload a finished build is thrown away (or moved to --keep)
-// and its days stay dirty. Nothing in a build itself clears dirt. Only
-// `tb archive build` and tests start one: nothing schedules one yet (S7).
+// and its days stay dirty. Nothing in a build itself clears dirt. The
+// schedule (archive-schedule.ts) starts most builds, `tb archive build` the others.
 import fs from 'node:fs';
 import path from 'node:path';
 import { isLeftOutNote, newEvent, pieceFate, sentZ, type ArchiveIndex, type BuildSnapshot, type EventFates, type Hole } from './archive-index.ts';
@@ -84,10 +84,11 @@ type Out = { part: number; fd: number; inPart: number; buf: Uint8Array; used: nu
 // the worker's heap and buffers held, `heapPeak`), or of every period from
 // archive-search.ts build(), with those it gave up on after BUILD_TRIES
 // (`gaveUp`) and its totals. `tooBig`: its segment would pass
-// SEG_MAX_BYTES, so it isn't built, nor tried again.
+// SEG_MAX_BYTES, so it isn't built; its period is cut smaller, and only one
+// that can't be is given up.
 type BuildTotal = { built: number; empty: number; retried: number; aborted: number; ms: number; heapPeak: number };
-// `stale`: past a UTC midnight or a month end, no longer one of plan(now)'s
-// periods (stillPlanned), so not built and not tried again. `tooBig`: as
+// `stale`: past a UTC midnight or a month end, no longer one of the periods
+// laid out (stillPlanned), so not built and not tried again. `tooBig`: as
 // BuildResult's.
 // `put`: built, but not put (its dirt kept): `room` none in Convex now,
 // `refused` how Convex refused it.
@@ -247,8 +248,8 @@ export class SegmentBuild {
       }
       return undefined;
     } catch (e) {
-      // Too big for Convex to take: not tried again (it would be as big).
-      if (e instanceof SegmentTooBig) return this.end({ tooBig: `its segment would be too big for one put (${e.message}; S7 splits a period this big)` });
+      // Too big for Convex to take: this one isn't tried again (it would be as big).
+      if (e instanceof SegmentTooBig) return this.end({ tooBig: `its segment would be too big for one put (${e.message})` });
       return this.end({ failed: e instanceof Error ? e.message : String(e) });
     }
   }
@@ -327,7 +328,7 @@ export class SegmentBuild {
     this.out.fd = -1;
   }
 
-  // However it ends, its files go (piece B uploads them first, finish() moves them to --keep).
+  // However it ends, its files go (finish() moves them first, to where they are put from or to --keep).
   private end<R extends BuildResult>(r: R): R {
     this.over = true;
     try {
@@ -400,7 +401,7 @@ export function formatBuild(r: BuildResult): string {
   if ('tooBig' in r) return `archive build: not built, ${r.tooBig}`;
   const mib = (n: number) => `${(n / 1024 ** 2).toFixed(2)} MiB`;
   const spanOf = periodSpan;
-  const lines = [`archive build ${r.buildSeq}: ${r.periods.length} period${r.periods.length === 1 ? '' : 's'}${r.uploaded ? ' put into Convex' : ', nothing uploaded (piece B)'}${r.kept ? `, files kept in ${r.kept}` : ''}`];
+  const lines = [`archive build ${r.buildSeq}: ${r.periods.length} period${r.periods.length === 1 ? '' : 's'}${r.uploaded ? ' put into Convex' : ', nothing uploaded'}${r.kept ? `, files kept in ${r.kept}` : ''}`];
   for (const p of r.periods) {
     const span = spanOf(p);
     if (p.put) {

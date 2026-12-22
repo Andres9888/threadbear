@@ -42,8 +42,8 @@ export const MAX_SEGMENT_BYTES = PART_BYTES * MAX_PARTS;
 // definition for both sides, Convex's put (convex/archiveFiles.ts
 // PUT_MAX_PARTS, PUT_MAX_BYTES) importing it from here, and a test holding
 // them together. A build stops at it (archive-build.ts, S5): a period
-// whose segment would pass it isn't built and says so, `tooBig` (S7 splits
-// such a period's span). The writer's own limit above bounds what any
+// whose segment would pass it isn't built and says so, `tooBig`, and is
+// cut smaller (archive-periods.ts, layout). The writer's own limit above bounds what any
 // segment may be, read or written.
 export const SEG_MAX_PARTS = 8;
 export const SEG_MAX_BYTES = PART_BYTES * SEG_MAX_PARTS;

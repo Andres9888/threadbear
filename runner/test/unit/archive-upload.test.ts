@@ -15,17 +15,18 @@ import { ArchiveIndex, maskedEpoch, type ScanCursor, type UploadState } from '..
 import { Looks, MAX_WAITS } from '../../src/archive-looks.ts';
 import { formatArchiveLimits, parseSize } from '../../src/archive-limits.ts';
 import { DatabaseSync } from 'node:sqlite';
-import { blockText, inflateRaw, packFiles, readHeader } from '../../src/archive-format.ts';
+import { inflateRaw, packFiles, readHeader } from '../../src/archive-format.ts';
 import { ArchiveSearch, formatArchiveSearch, type IndexedThread } from '../../src/archive-search.ts';
 import { buildExit, formatBuild, type BuildResult } from '../../src/archive-build.ts';
 import { periodOf, plan } from '../../src/archive-periods.ts';
 import { partsReader, SegmentReader } from '../../src/archive-segment.ts';
-import { ArchiveUploader, IndexStopped, formatArchiveUpload, type AddText, type AddTextAnswer, type ArchiveTextBackend, type BuiltChunk, type DropAnswer, type TextMark, type TextSource, type TextThreadAnswer } from '../../src/archive-upload.ts';
+import { ArchiveUploader, IndexStopped, formatArchiveUpload, type ArchiveTextBackend, type BuiltChunk, type TextSource } from '../../src/archive-upload.ts';
 import { applySpans, clipSpans, KnownValues, unionSpans } from '../../src/secret-values.ts';
 import { redactSecrets, SCRUB_RULES_VERSION } from '../../src/redaction.ts';
 import { nullLogger } from '../../src/log.ts';
 import { failWords } from '../../src/archive-fail-words.ts';
 import type { PutAnswer, SegmentBackend } from '../../src/archive-put.ts';
+import { blocksOf, FakeBackend, textsOf } from '../helpers/archive-text-backend.ts';
 import { convexSegments, type ConvexSegments } from '../helpers/segment-backend.ts';
 
 const T0 = Date.parse('2026-12-01T00:00:00Z');
@@ -140,21 +141,6 @@ function scanAll(index: ArchiveIndex, known: KnownValues, maxMs = 60_000): numbe
 }
 const stateOf = (index: ArchiveIndex, id: string) => index.uploadState().find((s) => s.id === id);
 
-// Every block of a stretch's files, as Convex would read them back.
-function blocksOf(files: Uint8Array[]) {
-  return files.flatMap((f) => {
-    const h = readHeader(f);
-    assert.ok('header' in h);
-    return h.blocks.map((b) => ({ seq: b.seq, piece: b.piece, kind: b.kind, tool: b.tool, text: blockText(f.subarray(b.start, b.end)) }));
-  });
-}
-// An event's text in the files, its pieces joined, by seq.
-const textsOf = (files: Uint8Array[]) => {
-  const out = new Map<number, string>();
-  for (const b of blocksOf(files)) out.set(b.seq, (out.get(b.seq) ?? '') + b.text);
-  return out;
-};
-
 // ---- what the index says can go
 
 test('a stretch is settled up to the oldest tool still running; a turn\'s end lets a stuck one go', () => {
@@ -246,177 +232,6 @@ test('what changes after it was in is marked to redo: a tool withheld at last, a
 });
 
 // ---- the uploader, against a backend that behaves as convex/archive.ts
-
-// As convex/archive.ts has it: a page of files a dropText, stretches whole.
-const DROP_ROWS = 200;
-
-type Row = { threadId: string; fromSeq: number; toSeq: number; part: number; storageId: string; sha256: string };
-type Mark = TextMark & { holes?: { from: number; to: number }[] };
-// What a 151 backend answers: no `high`, a drop to nothing deletes the mark, no re-send tickets.
-// A re-send, as archiveFiles.ts isResendOf has it: past what's held, up to `high`.
-const isResend = (m: Mark | undefined, toSeq: number) => Boolean(m && toSeq > m.throughSeq && toSeq <= (m.high ?? -1));
-
-class FakeBackend {
-  files = new Map<string, Uint8Array>();
-  rows: Row[] = [];
-  stored = new Map<string, Mark>();
-  urls: string[] = [];
-  calls: string[] = [];
-  fail?: string;
-  // Threads no longer this runner's (dropText refuses them), and whether the owner allows it at all.
-  notMine = new Set<string>();
-  allowed = true;
-  // An upload the route turns away for good (413), by the bytes.
-  refuseUpload?: (bytes: Uint8Array) => boolean;
-  // Uploads no stretch named, deleted by discard.
-  discarded: string[] = [];
-  // API 152 (high, keep, resend, the limit); false: as 151 answers.
-  v152 = true;
-  // The deployment's text and its limit, as usage says them; `full`: new text refused (at the limit).
-  total = 0;
-  limit = 700;
-  full = false;
-  // Tickets asked as re-sends, and those Convex took as such (by its own mark).
-  resends: string[] = [];
-  // Each stretch stored adds its bytes to the deployment's total.
-  grow = false;
-  // The route turning away every upload's body as over (a 429, finishTextUpload's 'later').
-  routeFull = false;
-  // Sizes said with tickets (152).
-  sizes: (number | undefined)[] = [];
-  private n = 0;
-  rev = 0;
-  async uploadUrl(resend?: { threadId: string; toSeq: number }, bytes?: number): Promise<string> {
-    this.calls.push(resend ? 'uploadUrl resend' : 'uploadUrl');
-    this.sizes.push(bytes);
-    if (!this.allowed) throw Object.assign(new Error('not allowed'), { data: { kind: 'forbidden' } });
-    if (this.fail === 'later') throw Object.assign(new Error('at the cap'), { data: { kind: 'retryLater' } });
-    if (this.fail === 'rateLimited') throw Object.assign(new Error('600 an hour'), { data: { kind: 'rateLimited' } });
-    const m = resend && this.v152 ? this.stored.get(resend.threadId) : undefined;
-    const again = isResend(m, resend?.toSeq ?? -1);
-    if (again) this.resends.push(`${resend!.threadId} ${resend!.toSeq}`);
-    if (this.full && !again) throw Object.assign(new Error('at the limit'), { data: { kind: 'retryLater' } });
-    const url = `https://site.example/archive/upload?ticket=${++this.n}`;
-    this.urls.push(url);
-    return url;
-  }
-  async upload(url: string, bytes: Uint8Array): Promise<string> {
-    this.calls.push('upload');
-    if (this.fail === 'network') throw new Error('fetch failed');
-    if (this.routeFull) throw Object.assign(new Error('upload refused: HTTP 429'), { data: { kind: 'retryLater' } });
-    if (this.refuseUpload?.(bytes)) throw Object.assign(new Error('upload refused: HTTP 413'), { data: { kind: 'tooMany' } });
-    const id = `s${url.split('=')[1]}`;
-    this.files.set(id, bytes);
-    return id;
-  }
-  async addText(a: AddText): Promise<AddTextAnswer> {
-    this.calls.push(`addText ${a.fromSeq}${a.gap ? ' gap' : ''}`);
-    const discard = () => a.files.forEach((f) => this.files.delete(f.storageId));
-    if (!this.allowed) return (discard(), { notAllowed: true });
-    if (this.closedAdd) return (discard(), { closed: true });
-    if (this.notMine.has(a.threadId)) return (discard(), { refused: "not this runner's thread" });
-    const m = this.stored.get(a.threadId);
-    const expected = (m?.throughSeq ?? -1) + 1;
-    const overlaps = this.rows.some((r) => r.threadId === a.threadId && r.toSeq >= a.fromSeq);
-    if ((m && a.fromSeq < expected) || (a.fromSeq > expected && !a.gap) || overlaps) return (discard(), { stale: true, throughSeq: m?.throughSeq ?? -1, ...(m ? { rev: m.rev ?? 0, holes: m.holes ?? [] } : {}) });
-    if (this.full && a.files.length && !(this.v152 && isResend(m, a.toSeq))) return (discard(), { over: true });
-    for (const [part, f] of a.files.entries()) this.rows.push({ threadId: a.threadId, fromSeq: a.fromSeq, toSeq: a.toSeq, part, storageId: f.storageId, sha256: f.sha256 });
-    const holes = a.fromSeq > expected ? [...(m?.holes ?? []), { from: expected, to: a.fromSeq - 1 }] : m?.holes;
-    if (this.grow) this.total += a.files.reduce((n, f) => n + (this.files.get(f.storageId)?.length ?? 0), 0);
-    const high = a.files.length ? Math.max(m?.high ?? -1, a.toSeq) : m?.high;
-    const h = this.v152 && high !== undefined ? { high } : {};
-    // The deployment's revision, one more a stretch (stage 3).
-    const rev = ++this.rev;
-    this.stored.set(a.threadId, { threadId: a.threadId, throughSeq: a.toSeq, rules: a.rules, rev, ...(holes ? { holes } : {}), ...h });
-    return { ok: true, throughSeq: a.toSeq, rev, holes: holes ?? [], ...h, usage: this.usage() };
-  }
-  usage() {
-    return { bytes: 0, files: this.rows.length, total: this.total, ...(this.v152 ? { textTotal: this.total, limit: this.limit } : {}), cap: this.limit, allowance: this.limit };
-  }
-  async dropText(threadId: string, fromSeq: number, keep?: boolean): Promise<DropAnswer> {
-    this.calls.push(`dropText ${fromSeq}`);
-    if (keep) this.kept.push(threadId);
-    if (this.notMine.has(threadId)) return { refused: "not this runner's thread" };
-    const mine = this.rows.filter((r) => r.threadId === threadId && r.toSeq >= fromSeq).sort((x, y) => y.fromSeq - x.fromSeq || y.part - x.part);
-    let low = Infinity;
-    let more = false;
-    let last: number | undefined;
-    let top = -1;
-    const gone = new Set<Row>();
-    for (const r of mine) {
-      if (gone.size >= DROP_ROWS && r.fromSeq !== last) {
-        more = true;
-        break;
-      }
-      top = Math.max(top, r.toSeq);
-      gone.add(r);
-      this.files.delete(r.storageId);
-      low = Math.min(low, r.fromSeq);
-      last = r.fromSeq;
-    }
-    this.rows = this.rows.filter((r) => !gone.has(r));
-    const m = this.stored.get(threadId);
-    if (!m) return { throughSeq: -1, more };
-    const through = Math.max(-1, Math.min(m.throughSeq, low - 1, more ? Infinity : fromSeq - 1));
-    const top2 = Math.max(m.high ?? -1, top);
-    if (through < 0 && !(keep && this.v152 && top2 >= 0)) {
-      this.stored.delete(threadId);
-      return { throughSeq: -1, more };
-    }
-    const high = this.v152 && top2 >= 0 ? { high: top2 } : {};
-    this.stored.set(threadId, { ...m, throughSeq: through, ...high });
-    // The mark's own, as markOut gives them (stage 3).
-    return { throughSeq: through, more, ...high, ...(m.rev !== undefined ? { rev: m.rev, holes: m.holes ?? [] } : {}) };
-  }
-  // Threads dropped with `keep`.
-  kept: string[] = [];
-  marksCalls = 0;
-  async marksPage(): Promise<{ marks: TextMark[]; usage: { bytes: number; files: number; cap: number; allowance: number } }> {
-    this.marksCalls++;
-    return { marks: [...this.stored.values()].map((m) => ({ threadId: m.threadId, throughSeq: m.throughSeq, ...(m.rules !== undefined ? { rules: m.rules } : {}), ...(this.v152 && m.high !== undefined ? { high: m.high } : {}), ...(m.rev !== undefined ? { rev: m.rev } : {}) })), usage: this.usageAlone() };
-  }
-  usageCalls = 0;
-  usageAlone() {
-    return { ...this.usage(), files: 0, allowance: this.allowed ? this.limit : 0 };
-  }
-  // Every thread closed (being cleared): asked about, and never uploaded.
-  closedAll = false;
-  // Closed only to addText (cleared after the question).
-  closedAdd = false;
-  asked: string[] = [];
-  async thread(threadId: string): Promise<TextThreadAnswer> {
-    this.calls.push('thread');
-    this.asked.push(threadId);
-    if (this.closedAll) return { closed: true };
-    if (this.notMine.has(threadId)) return { refused: "not this runner's thread" };
-    const m = this.stored.get(threadId);
-    return { throughSeq: m?.throughSeq ?? -1, ...(m?.rules !== undefined ? { rules: m.rules } : {}), ...(m?.high !== undefined && this.v152 ? { high: m.high } : {}) };
-  }
-  async discard(ids: string[]): Promise<void> {
-    this.calls.push('discard');
-    for (const id of ids) {
-      if (this.rows.some((r) => r.storageId === id)) continue;
-      this.files.delete(id);
-      this.discarded.push(id);
-    }
-  }
-  get api(): ArchiveTextBackend {
-    return {
-      uploadUrl: (r, n) => this.uploadUrl(r, n),
-      upload: (u, b) => this.upload(u, b),
-      addText: (a) => this.addText(a),
-      dropText: (t, f, k) => this.dropText(t, f, k),
-      marks: () => this.marksPage(),
-      thread: (t) => this.thread(t),
-      discard: (ids) => this.discard(ids),
-      ...(this.v152 ? { usage: async () => (this.usageCalls++, this.usageAlone()) } : {}),
-    };
-  }
-  // The text Convex holds of a thread, by seq.
-  texts(threadId: string): Map<number, string> {
-    return textsOf(this.rows.filter((r) => r.threadId === threadId).sort((a, b) => a.fromSeq - b.fromSeq || a.part - b.part).map((r) => this.files.get(r.storageId)!));
-  }
-}
 
 // An index of its own as the uploader's source, as the worker answers.
 function source(index: ArchiveIndex, excluded?: () => string[]): TextSource {
@@ -1795,14 +1610,16 @@ test("S5: the end reads nothing: an event with a value no one knows yet, written
   assert.ok(!localTexts(c.home).some((t) => t.includes(V)));
 });
 
-test("S5: a period too big for one put is given up at once, not tried again, and said so; buildExit fails when nothing else was built", async () => {
+test("S5, S7: a period too big for one put is cut smaller, each piece tried once; text no cut makes fit is given up and said so, and buildExit fails when nothing else was built", async () => {
   const c = await twoUploaded({ limits: { buildMaxSegment: 1 } });
   try {
     const r = await c.s.build({ keep: c.keep });
-    assert.ok('periods' in r && r.gaveUp?.length === 1 && r.gaveUp[0]!.tooBig, JSON.stringify(r));
-    assert.equal(c.kinds.filter((k) => k === 'buildStart').length, 1, 'one try');
+    // No segment is under a byte: cut down to the two seconds with words.
+    assert.ok('periods' in r && r.gaveUp?.length === 2 && r.gaveUp.every((g) => g.tooBig && g.t1! - g.t0 === 1000), JSON.stringify(r));
+    assert.ok(r.periods.length && r.periods.every((p) => p.empty));
+    assert.ok(c.kinds.filter((k) => k === 'buildStart').length < 60);
     assert.equal(r.total!.retried, 0);
-    assert.match(formatBuild(r), /not built, its segment would be too big for one put \(the period's postings alone are past 1 bytes; S7 splits a period this big\)$/m);
+    assert.match(formatBuild(r), /not built, its segment would be too big for one put \(the period's postings alone are past 1 bytes\), and it can't be cut any smaller$/m);
     assert.equal(buildExit(r), 1);
   } finally {
     await c.s.close();
@@ -1911,7 +1728,8 @@ for (const how of ['aborted three times', 'too big', 'cancelled', 'followed by a
         await assert.rejects(w.done(w.starts[0]!), /no finished build/);
         await c.inner.index.call({ kind: 'buildCancel' }, 10_000);
       }
-      await assert.rejects(w.done(w.starts.at(-1)!), /no finished build/);
+      // (Too big: the first, cut into pieces since.)
+      await assert.rejects(w.done(w.starts.at(how === 'too big' ? 0 : -1)!), /no finished build/);
       assert.ok(await w.planned());
     } finally {
       await c.s.close();
@@ -2190,13 +2008,13 @@ test('S6b: retryLater, gone and the replan are one budget a period a run: a back
   }
 });
 
-test('S6b: a period too big for one put is skipped and said, never ticketed or put, its dirt kept', async () => {
+test("S6b, S7: a period too big for one put, however small it's cut, is said, never ticketed or put, its dirt kept", async () => {
   const c = await withConvex({ limits: { buildMaxSegment: 1 } });
   try {
     const r = await c.s.build({ upload: true });
-    assert.ok(decGave(r)?.tooBig, JSON.stringify(r));
+    assert.ok('periods' in r && r.gaveUp?.length === 2 && r.gaveUp.every((g) => g.tooBig), JSON.stringify(r));
     assert.deepEqual(c.cs.calls, ['liveSegments']);
-    assert.ok(await decDirty(c));
+    assert.equal((await c.inner.index.call<unknown[]>({ kind: 'buildPlan' }, 10_000)).length, 2, 'the two, still to be put');
   } finally {
     await c.s.close();
   }
@@ -2215,7 +2033,7 @@ test('S6b: an older backend (no segment calls) puts nothing: --upload says why b
   }
 });
 
-test('S6b: nothing is put on its own: started, uploading text and building without --upload, Convex hears no segment call', async () => {
+test('S6b: uploading text and building without --upload puts nothing: Convex hears no segment call', async () => {
   const c = await withConvex();
   try {
     await c.s.uploadNow();
@@ -6959,7 +6777,7 @@ test('S1b: the worker lets go of what a rebuild kept for a thread its first list
     await until(() => {
       const d = db();
       try {
-        return (d.prepare("SELECT value FROM meta WHERE key = 'format'").get() as { value: string }).value !== 'old' && Boolean(d.prepare('SELECT 1 FROM threads WHERE id = ? AND size >= 0').get(A));
+        return !['old', 'rebuilding'].includes((d.prepare("SELECT value FROM meta WHERE key = 'format'").get() as { value: string }).value) && Boolean(d.prepare('SELECT 1 FROM threads WHERE id = ? AND size >= 0').get(A));
       } catch {
         // Its tables dropped and not made again yet.
         return false;

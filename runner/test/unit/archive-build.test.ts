@@ -799,13 +799,13 @@ test("a period laid out before a UTC midnight or a month end is stale after it: 
   const p = plan(before);
   const iso = (x: { t0: number; t1: number | null }) => `${new Date(x.t0).toISOString().slice(0, 10)}..${x.t1 === null ? 'now' : new Date(x.t1).toISOString().slice(0, 10)}`;
   const after = at('2026-12-08T00:00:01Z');
-  assert.deepEqual(p.filter((x) => !stillPlanned(x, after)).map(iso), ['2026-12-01..2026-12-07', '2026-12-07..now']);
-  assert.ok(p.every((x) => stillPlanned(x, before)));
+  assert.deepEqual(p.filter((x) => !stillPlanned(x, plan(after))).map(iso), ['2026-12-01..2026-12-07', '2026-12-07..now']);
+  assert.ok(p.every((x) => stillPlanned(x, plan(before))));
   // A month end: every block of November and today merge into the month.
   const nov = plan(at('2026-11-30T23:59:59Z'));
   const dec = at('2026-12-01T00:00:01Z');
-  assert.deepEqual(nov.filter((x) => !stillPlanned(x, dec)).map(iso), ['2026-11-01..2026-11-08', '2026-11-08..2026-11-15', '2026-11-15..2026-11-22', '2026-11-22..2026-11-29', '2026-11-29..2026-11-30', '2026-11-30..now']);
-  assert.ok(stillPlanned({ t0: at('2026-10-01T00:00:00Z'), t1: at('2026-11-01T00:00:00Z') }, dec), 'a closed month stays');
+  assert.deepEqual(nov.filter((x) => !stillPlanned(x, plan(dec))).map(iso), ['2026-11-01..2026-11-08', '2026-11-08..2026-11-15', '2026-11-15..2026-11-22', '2026-11-22..2026-11-29', '2026-11-29..2026-11-30', '2026-11-30..now']);
+  assert.ok(stillPlanned({ t0: at('2026-10-01T00:00:00Z'), t1: at('2026-11-01T00:00:00Z') }, plan(dec)), 'a closed month stays');
 });
 
 test("tb archive build's exit code: 1 when it failed, or built nothing and gave a period up; 0 otherwise", () => {
@@ -1230,7 +1230,7 @@ test("S5: a period whose segment would be more than Convex takes in a put (SEG_M
   const o = busy();
   const big = build(o.index, o.dbFile, { maxSegment: 4096 });
   assert.ok('tooBig' in big.r, JSON.stringify(big.r));
-  assert.match(big.r.tooBig, /too big for one put \(the segment would be \d+ bytes, past 4096; S7 splits/);
+  assert.match(big.r.tooBig, /too big for one put \(the segment would be \d+ bytes, past 4096\)/);
   assert.ok(!fs.existsSync(big.dir) && !fs.existsSync(big.keep));
   assert.deepEqual(dirty(o.index), ['2026-10-01', '2026-11-01']);
   assert.match(formatBuild(big.r), /^archive build: not built, its segment would be too big/);

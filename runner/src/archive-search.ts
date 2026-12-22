@@ -33,8 +33,8 @@ import type { StartedByLink } from './memory-vault.ts';
 import { ArchiveUploader, IndexStopped, formatArchiveUpload, type ArchiveTextBackend, type BuiltChunk, type UploadStatus } from './archive-upload.ts';
 import type { Confirm, Refusal, UploadState } from './archive-index.ts';
 import type { BuildResult, BuildStep, GaveUp, PeriodBuilt } from './archive-build.ts';
-import { periodSpan, plan as layoutOf, type Period } from './archive-periods.ts';
-import { putOrder, putPeriod, PutForbidden, type PutOutcome } from './archive-put.ts';
+import { periodSpan, type Period } from './archive-periods.ts';
+import { putOrder, putPeriod, PutForbidden, waitsOn, type Live, type LiveSegment, type PutOutcome, type SegmentBackend } from './archive-put.ts';
 import { keepFolder } from './archive-keep.ts';
 
 export const ARCHIVE_SEARCH_EXPERIMENT = 'archiveSearch';
@@ -58,6 +58,11 @@ export type ArchiveRequest = { id: number } & (
   | { kind: 'sent'; marks: [string, number][]; doubt?: boolean }
   | { kind: 'confirm'; marks: Confirm[]; stretch?: { id: string; from: number; to: number }; complete?: boolean }
   | { kind: 'buildPlan'; at?: number }
+  | { kind: 'buildLayout' }
+  // The schedule's (S7): what's due, what became of it, and a period cut smaller.
+  | { kind: 'buildDue'; live?: Live }
+  | { kind: 'buildNote'; period?: Period; how: 'begun' | 'failed' | 'room' | 'clear' }
+  | { kind: 'buildPieces'; t0: number; t1: number | null; live?: LiveSegment[] }
   | { kind: 'buildStart'; t0: number; t1: number | null; held: string[] }
   | { kind: 'buildRun'; nums: { threadId: string; num: number }[]; runnerId: string; answerMs?: number; sliceMs?: number; maxSegment?: number }
   | { kind: 'buildMore' }
@@ -77,6 +82,10 @@ export type ArchiveReply =
   | { ready: true }
   | { status: ArchiveStats }
   | { log: string; threadId?: string; tries?: number; error?: string };
+// The schedule's next period: `order`, it and any newer one to put before
+// it, newest first, of the periods laid out (`layout`). `list`: it needs
+// Convex's live segments first. Neither: nothing's due.
+export type BuildDue = { due?: { period: Period; order: Period[]; layout: Period[] }; list?: true };
 type Ask = ArchiveRequest extends infer R ? (R extends { id: number } ? Omit<R, 'id'> : never) : never;
 
 // What it needs to know of a thread: this runner's own (or one a draining
@@ -115,6 +124,12 @@ const NUMS_A_CALL = 200;
 // A period's tries: each ended by something changed under it (buildMark:
 // its values, private set, or something taken away).
 const BUILD_TRIES = 3;
+// The schedule: most periods a pass (it stops when none is due; the next
+// tick goes on), and how long what Convex said it holds live is gone by.
+// Only this runner's puts change that, each kept up with.
+const MOST_A_PASS = 200;
+const LIVE_MS = 6 * 60 * 60_000;
+type NumberedBackend = ArchiveTextBackend & { nums: NonNullable<ArchiveTextBackend['nums']> };
 const SEGMENTS_TOO_OLD = 'the Convex backend is older than API 154 (it deploys with the next update)';
 const PUT_NOT_OWNER = "only the main Mac's runner (on the owner key) puts index segments into Convex yet; nothing was built or put";
 const PUT_TOO_OLD = "the Convex backend is older than API 169, so it can't take index segments yet (it deploys with the next update); nothing was built or put";
@@ -367,6 +382,8 @@ export class ArchiveSearch implements ArchiveToolControl {
     thread: (id: string) => IndexedThread | undefined;
     // Threads a draining runner keeps: indexed here, as it no longer writes.
     kept?: () => string[];
+    // Those of them that couldn't be taken in, their runner gone (Peers.stuckIds): no handover goes on for them.
+    stuck?: () => string[];
     // Why this runner is handing over now (main.ts: draining), or undefined: nothing is put meanwhile.
     handingOver?: () => string | undefined;
     // Every thread this runner has or indexes for a draining one (cheap: ids only).
@@ -390,7 +407,11 @@ export class ArchiveSearch implements ArchiveToolControl {
   };
   private uploader?: ArchiveUploader;
   // A segment build under way (build): one at a time.
-  private buildingNow = false;
+  private buildingNow?: 'asked' | 'schedule';
+  // What Convex holds live, as last listed and as each put since left it; undefined: to be listed.
+  private live?: { live: Live; at: number };
+  // What the schedule last said of each period not put (noted).
+  private unputSaid = new Map<string, string>();
   private index: Side;
   private query: Side;
   private writing = true;
@@ -493,28 +514,17 @@ export class ArchiveSearch implements ArchiveToolControl {
   /**
    * A build of index segments into temporary files (archive-build.ts;
    * `tb archive build`): every dirty period, or the one holding `at` (ms
-   * since 1970), laid out as now. Piece B uploads them; until then each is
-   * thrown away (or kept in `keep`) and its days stay dirty. One build at a
-   * time; each period its own build from its own snapshot to its own end
-   * (buildPeriod), so a time limit or a change under it costs one period.
-   * The periods are laid out once, and each built as laid out: one no
-   * longer in plan(now) when its turn comes (a UTC midnight or a month end
-   * passed) is skipped as stale. With `keep`, each period's files go there
-   * as it ends, so a later one failing says which are there.
-   *
-   * With `upload` (`tb archive build --upload`, the only way anything is
-   * put until S7 schedules it): the put sequence (archive-put.ts). Convex's
-   * live segments first (none built when it lists more than it returns),
-   * the periods newest first with any a retired segment reaches into, and
-   * each period, once built, put on its own; only a put Convex took clears
-   * its dirt (buildDone). Never while this runner hands the index over or
-   * takes threads over from another (mayPut), checked before each put.
+   * since 1970), laid out as now. Without `upload` each is thrown away (or
+   * kept in `keep`) and its days stay dirty. One build at a time, the
+   * schedule's (scheduleNow) too. With `upload`, the put sequence (run): Convex's
+   * live segments first, and the periods newest first with any newer one a
+   * put needs before it.
    */
   async build(o: { at?: number; keep?: string; upload?: boolean } = {}): Promise<BuildResult> {
     const backend = this.deps.text?.backend();
     if (!this.writing || !this.index.ready) throw new Error("the thread index isn't running here (thread search is off, or another runner writes it)");
     if (!backend || backend === 'tooOld' || !backend.nums) throw new Error(SEGMENTS_TOO_OLD);
-    if (this.buildingNow) throw new Error('a build is already running');
+    if (this.buildingNow) throw new Error(this.buildingNow === 'schedule' ? 'the runner is building one on its own just now; try again in a minute' : 'a build is already running');
     const seg = o.upload ? backend.segments : undefined;
     if (o.upload) {
       if (o.keep) throw new Error('a build that uploads keeps no files: --keep is for a trial build');
@@ -524,22 +534,47 @@ export class ArchiveSearch implements ArchiveToolControl {
     }
     // Before anything is built: a folder it can't keep the files in is said now.
     if (o.keep) keepFolder(o.keep);
-    const dir = seg ? this.putDir() : o.keep;
-    this.buildingNow = true;
-    const began = Date.now();
+    this.buildingNow = 'asked';
     try {
-      if (seg) {
+      // Step 1: the periods, laid out now. Step 3: what Convex holds live, and the order the puts go in.
+      const plan = await this.index.call<Period[]>({ kind: 'buildPlan', ...(o.at !== undefined ? { at: o.at } : {}) }, 60_000);
+      if (!seg) return await this.run(backend as NumberedBackend, plan, { ...(o.keep ? { keep: o.keep } : {}) });
+      const layout = await this.index.call<Period[]>({ kind: 'buildLayout' }, 60_000);
+      const live = await seg.liveSegments();
+      if (live.more) return { failed: "Convex lists more live index segments of this runner than it gives at once (512), so nothing is built or put; the runner's own builds take the old ones out first" };
+      return await this.run(backend as NumberedBackend, putOrder(plan, live.segments, layout), { put: { seg, live, layout, guard: () => this.mayPut() } });
+    } finally {
+      this.buildingNow = undefined;
+    }
+  }
+
+  /**
+   * Periods built in the order given, each its own build from its own
+   * snapshot to its own end (buildPeriod), so a time limit or a change
+   * under it costs one period. The periods are laid out once, and each
+   * built as laid out: one no longer laid out when its turn comes (a UTC
+   * midnight or a month end passed) is skipped as stale; one too big for a
+   * segment is cut smaller, and its pieces built in its place. With `keep`,
+   * each period's files go there as it ends, so a later one failing says
+   * which are there.
+   *
+   * With `put`, the put sequence (archive-put.ts): each period, once
+   * built, is put on its own; only a put Convex took clears its dirt
+   * (buildDone). Never while this runner hands the index over or takes
+   * threads over from another (`guard`), checked before each period and
+   * each step of a put. `noted`: the schedule's, told what becomes of each.
+   */
+  private async run(backend: NumberedBackend, plan: Period[], o: { keep?: string; put?: { seg: SegmentBackend; live: Live; layout: Period[]; guard: () => string | undefined }; noted?: (p: Period, how: 'begun' | 'failed' | 'room' | 'clear', why?: string) => Promise<void> }): Promise<BuildResult> {
+    const { put: to, noted } = o;
+    const dir = to ? this.putDir() : o.keep;
+    const state = to ? { live: to.live, done: [] as Period[] } : undefined;
+    const began = Date.now();
+    this.live = undefined;
+    try {
+      if (to) {
         fs.rmSync(dir!, { recursive: true, force: true });
         keepFolder(dir!);
       }
-      // Step 1: the periods, laid out now.
-      let plan = await this.index.call<{ t0: number; t1: number | null }[]>({ kind: 'buildPlan', ...(o.at !== undefined ? { at: o.at } : {}) }, 60_000);
-      // Step 3: what Convex holds live, and the order the puts go in.
-      const state = seg ? { live: await seg.liveSegments(), done: [] as Period[] } : undefined;
-      if (state?.live.more) return { failed: 'Convex lists more live index segments of this runner than it gives at once (512), so nothing is built or put; tb status will say more' };
-      const layout = layoutOf(Date.now());
-      if (state) plan = putOrder(plan, state.live.segments, layout);
-      let put = 0;
       const periods: PeriodBuilt[] = [];
       const gaveUp: GaveUp[] = [];
       let buildSeq = 0;
@@ -547,17 +582,29 @@ export class ArchiveSearch implements ArchiveToolControl {
       let heapPeak = 0;
       let kept: string | undefined;
       const keptSpans: string[] = [];
-      for (const p of plan) {
-        // Handing over since the last one was put: nothing more is built, as nothing would be put.
-        const busy = seg && this.mayPut();
+      const queue = [...plan];
+      for (let p = queue.shift(); p; p = queue.shift()) {
+        // Handing over (or switched off) since the last one was put: nothing more is built, as nothing would be put.
+        const busy = to?.guard();
         if (busy) {
           gaveUp.push({ ...p, why: `not built: ${busy}`, put: true });
           break;
         }
+        // A newer one it needs wasn't put after all: built for nothing.
+        const behind = to && state && waitsOn(state.live.segments, p, state.done, to.layout);
+        if (behind) {
+          await noted?.(p, 'failed', behind);
+          gaveUp.push({ ...p, why: `not built: ${behind}`, put: true });
+          continue;
+        }
+        await noted?.(p, 'begun');
         let got: Awaited<ReturnType<typeof this.buildPeriod>>;
         try {
-          got = await this.buildPeriod(backend as ArchiveTextBackend & { nums: NonNullable<ArchiveTextBackend['nums']> }, p, dir);
+          got = await this.buildPeriod(backend, p, dir);
         } catch (e) {
+          // The worker still there: not its build's doing (Convex, say), so
+          // not held against the period. One that ended the worker stays counted.
+          if (this.index.ready) await noted?.(p, 'clear');
           if (!keptSpans.length) throw e;
           throw new Error(`${e instanceof Error ? e.message : String(e)} (the files of ${keptSpans.join(', ')} are in ${kept})`);
         }
@@ -565,45 +612,63 @@ export class ArchiveSearch implements ArchiveToolControl {
         retried += Math.max(0, tries - 1);
         if ('failed' in result) {
           const before = periods.length ? ` (after ${periods.length} period${periods.length === 1 ? '' : 's'} built${keptSpans.length ? `; the files of ${keptSpans.join(', ')} are in ${kept}` : ''})` : '';
+          if (noted) {
+            // The schedule's: this period's own trouble, the others go on.
+            await noted(p, 'failed', result.failed);
+            gaveUp.push({ ...p, why: result.failed });
+            continue;
+          }
           return { failed: `${result.failed}${before}` };
         }
         if ('stale' in result) {
+          await noted?.(p, 'clear');
           gaveUp.push({ ...p, why: 'laid out differently now (a UTC midnight or a month end passed); the next build lays it out again', stale: true });
           continue;
         }
         if ('aborted' in result) {
+          await noted?.(p, 'failed', result.aborted);
           gaveUp.push({ ...p, why: result.aborted });
           continue;
         }
         if ('tooBig' in result) {
-          gaveUp.push({ ...p, why: result.tooBig, tooBig: true });
+          const pieces = await this.index.call<Period[] | undefined>({ kind: 'buildPieces', ...p, ...(state ? { live: state.live.segments } : {}) }, 60_000);
+          await noted?.(p, pieces ? 'clear' : 'failed', result.tooBig);
+          if (pieces) queue.unshift(...pieces);
+          else gaveUp.push({ ...p, why: `${result.tooBig}, and it can't be cut any smaller`, tooBig: true });
           continue;
         }
-        if (seg && state) {
+        if (to && state) {
           // Steps 6 and 7: put, then (only once Convex took it) its dirt cleared.
           const built = result.periods[0]!;
           let out: PutOutcome;
           try {
-            out = await putPeriod(seg, p, { builtRev: result.builtRev ?? 0, buildSeq: result.buildSeq, parts: this.partsOf(dir!, built) }, state, {
-              mayPut: () => this.mayPut(),
-              layout,
+            out = await putPeriod(to.seg, p, { builtRev: result.builtRev ?? 0, buildSeq: result.buildSeq, parts: this.partsOf(dir!, built) }, state, {
+              mayPut: to.guard,
+              layout: to.layout,
               wait: (ms) => new Promise((r) => setTimeout(r, ms)),
               ...(this.deps.limits?.putRetryMs !== undefined ? { retryMs: this.deps.limits.putRetryMs } : {}),
             });
           } catch (e) {
             if (!(e instanceof PutForbidden)) throw e;
+            const put = periods.length;
+            await noted?.(p, 'clear');
             return { failed: `Convex refused this runner's segments (${e.message}); ${put} period${put === 1 ? '' : 's'} put before it` };
           } finally {
             for (let i = 0; i < built.parts; i++) fs.rmSync(path.join(dir!, `${p.t0}.${i}`), { force: true });
           }
+          if (!out.done && out.lost && noted) {
+            // Convex isn't answering: every period would go the same way.
+            await noted(p, 'clear');
+            return { failed: out.why };
+          }
           if (!out.done) {
+            await noted?.(p, out.stopped ? 'clear' : out.room ? 'room' : 'failed', out.why);
             gaveUp.push({ ...p, why: `built, not put: ${out.why}`, put: true, ...(out.room ? { room: true } : {}), ...(out.refused ? { refused: out.refused } : {}) });
             // The handover guard: no other period would be put either, so none is built.
             if (out.stopped) break;
             continue;
           }
           state.done.push(p);
-          put++;
           await this.buildDone(result.buildSeq);
           periods.push({ ...built, put: { ...(out.id ? { id: out.id } : {}), ...(out.none ? { none: true } : {}), replaced: out.replaced.length, tries: out.tries } });
           buildSeq = result.buildSeq;
@@ -616,19 +681,93 @@ export class ArchiveSearch implements ArchiveToolControl {
         heapPeak = Math.max(heapPeak, result.heapPeak ?? 0);
         kept = result.kept ?? kept;
       }
+      // What Convex holds now is as each answer left it, unless one was never heard.
+      if (state && gaveUp.every((g) => g.stale || g.room || !g.put)) this.live = { live: state.live, at: this.now() };
       const empty = periods.filter((p) => p.empty).length;
       return {
         buildSeq,
         periods,
         ...(kept ? { kept } : {}),
-        ...(seg ? { uploaded: true as const } : {}),
+        ...(to ? { uploaded: true as const } : {}),
         ...(gaveUp.length ? { gaveUp } : {}),
         total: { built: periods.length - empty, empty, retried, aborted: gaveUp.length, ms: Date.now() - began, heapPeak },
       };
     } finally {
-      this.buildingNow = false;
-      if (seg) fs.rmSync(dir!, { recursive: true, force: true });
+      if (to) fs.rmSync(dir!, { recursive: true, force: true });
     }
+  }
+
+  /**
+   * The schedule (S7; archive-schedule.ts says what's due when): asked
+   * each tick, it builds and puts one due period after another until none
+   * is. What's due comes from what the index stores and what Convex holds,
+   * so a restart builds nothing again. It runs only while this runner may
+   * put segments (scheduleGuard), asked again before each and at each step
+   * of a put, and never beside a build asked for. A failure of its own is
+   * left as a period's is (every period waits, 10 minutes to an hour).
+   */
+  async scheduleNow(): Promise<void> {
+    if (this.buildingNow || this.scheduleGuard()) return;
+    this.buildingNow = 'schedule';
+    try {
+      for (let i = 0; i < MOST_A_PASS; i++) {
+        // Room for a build asked for between two periods: the next tick goes on.
+        const seg = this.scheduleGuard() ? undefined : this.segmentsNow();
+        if (!seg) return;
+        if (this.live && (this.now() < this.live.at || this.now() - this.live.at >= LIVE_MS)) this.live = undefined;
+        let ask = await this.index.call<BuildDue>({ kind: 'buildDue', ...(this.live ? { live: this.live.live } : {}) }, 60_000);
+        if (ask.list) {
+          this.live = { live: await seg.segments.liveSegments(), at: this.now() };
+          ask = await this.index.call<BuildDue>({ kind: 'buildDue', live: this.live.live }, 60_000);
+        }
+        if (!ask.due) return;
+        const { period, order, layout } = ask.due;
+        const r = await this.run(seg, order, {
+          put: { seg: seg.segments, live: this.live!.live, layout, guard: () => this.scheduleGuard() },
+          noted: (p, how, why) => this.noted(p, how, why),
+        });
+        // The worker or Convex as a whole, not a period: every one waits.
+        if ('failed' in r) throw new Error(r.failed);
+        if (!('periods' in r)) return;
+        for (const p of r.periods) this.unputSaid.delete(periodSpan(p));
+        this.deps.log.info('thread index: put into Convex', { period: periodSpan(period), put: r.periods.filter((p) => p.put?.id).length, bytes: r.periods.reduce((n, p) => n + p.bytes, 0), ms: r.total?.ms });
+      }
+    } catch (e) {
+      this.live = undefined;
+      // Stopped on purpose (a handover, switched off, closing) is no failure.
+      if (e instanceof IndexStopped || !this.index.ready || this.scheduleGuard()) return;
+      await this.noted(undefined, 'failed', e instanceof Error ? e.message : String(e)).catch(() => undefined);
+    } finally {
+      this.buildingNow = undefined;
+    }
+  }
+
+  // What the schedule makes of a period (undefined: every one), kept by the
+  // index; one that failed or has no room is said once, until its reason changes or it's put.
+  private async noted(p: Period | undefined, how: 'begun' | 'failed' | 'room' | 'clear', why?: string): Promise<void> {
+    await this.index.call<void>({ kind: 'buildNote', ...(p ? { period: p } : {}), how }, 30_000);
+    if (how !== 'failed' && how !== 'room') return;
+    const what = p ? periodSpan(p) : 'every period';
+    if (this.unputSaid.get(what) === how) return;
+    this.unputSaid.set(what, how);
+    this.deps.log.warn('thread index: not put into Convex, tried again later', { period: what, ...(why ? { why } : {}) });
+  }
+
+  // The backend, if segments can be put through it now: the owner key's, at API 169 or later.
+  private segmentsNow(): (NumberedBackend & { segments: SegmentBackend }) | undefined {
+    const b = this.deps.text?.backend();
+    return b && b !== 'tooOld' && b.nums && b.segments ? { ...b, nums: b.nums, segments: b.segments } : undefined;
+  }
+
+  // Why the schedule may not run now: off (the experiment, sync, an older
+  // backend or another key), or as a build asked for may not (mayPut).
+  private scheduleGuard(): string | undefined {
+    if (!this.on() || !this.segmentsNow()) return 'putting index segments into Convex is off';
+    return this.mayPut();
+  }
+
+  private now(): number {
+    return this.deps.now?.() ?? Date.now();
   }
 
   // Where a build that uploads leaves each period's files for its put (the
@@ -656,13 +795,16 @@ export class ArchiveSearch implements ArchiveToolControl {
   /**
    * Why nothing may be put now, or undefined: the handover guard. This
    * runner handing the index over (or not writing it), or a handover
-   * under way into it (another runner's threads still kept here).
+   * under way into it (another runner's threads still kept here). One that
+   * couldn't be taken in (its record wouldn't load, say) holds nothing up:
+   * its runner is gone, so nothing writes it, and it waits for a restart.
    */
   private mayPut(): string | undefined {
     if (!this.writing || !this.index.ready) return 'this runner no longer writes the thread index (a handover)';
     const handing = this.deps.handingOver?.();
     if (handing) return handing;
-    if (this.deps.kept?.().length) return "another runner's threads are still being handed over to this one";
+    const stuck = new Set(this.deps.stuck?.());
+    if (this.deps.kept?.().some((id) => !stuck.has(id))) return "another runner's threads are still being handed over to this one";
     return undefined;
   }
 
@@ -676,7 +818,7 @@ export class ArchiveSearch implements ArchiveToolControl {
    * each answer within RUN_CALL_MS or say it's going on (archive-worker.ts),
    * so a call's time limit ends only a stuck worker.
    */
-  private async buildPeriod(backend: ArchiveTextBackend & { nums: NonNullable<ArchiveTextBackend['nums']> }, period: { t0: number; t1: number | null }, keep: string | undefined): Promise<{ result: BuildResult | { stale: true }; tries: number }> {
+  private async buildPeriod(backend: NumberedBackend, period: { t0: number; t1: number | null }, keep: string | undefined): Promise<{ result: BuildResult | { stale: true }; tries: number }> {
     let last: BuildResult = { aborted: 'not started' };
     let tries = 0;
     while (tries < BUILD_TRIES) {
@@ -824,6 +966,7 @@ export class ArchiveSearch implements ArchiveToolControl {
           for (const id of this.held) this.mark(id);
           this.held.clear();
           this.heldKeys.clear();
+          void this.scheduleNow();
         }
       } else void this.stopAll('switched off');
       this.tickTimer = setTimeout(tick, this.deps.limits?.tickMs ?? TICK_MS);

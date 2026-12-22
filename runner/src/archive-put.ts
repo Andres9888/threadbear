@@ -92,31 +92,39 @@ function gapAt(live: LiveSegment[], p: Period, done: readonly Period[]): number 
   return gaps.length ? Math.min(...gaps) : undefined;
 }
 
+/** Why `p` may not be put yet (leavesGap), naming the newer period it waits on (of `layout`, if given), or undefined. */
+export function waitsOn(live: LiveSegment[], p: Period, done: readonly Period[], layout: readonly Period[] = []): string | undefined {
+  const gap = gapAt(live, p, done);
+  if (gap === undefined) return undefined;
+  const first = layout.length ? periodSpan(periodOf([...layout], gap)) : `the one holding ${new Date(gap).toISOString().slice(0, 10)}`;
+  return `putting it now would retire a segment whose later part no newer put holds yet: it waits on a newer period, ${first}`;
+}
+
 /**
  * The periods to put, newest first (R3): the dirty ones, and every period
- * of the layout covering what a segment one of them retires holds past its
- * end (a midnight or a month end passed since it was put), so that part is
- * put before it.
+ * of the layout that has to be put before one of them, as it holds what a
+ * segment that one retires has past its end and nothing newer does (gapAt:
+ * a midnight or a month end passed since it was put).
  */
 export function putOrder(dirty: readonly Period[], live: LiveSegment[], layout: readonly Period[]): Period[] {
-  const want = new Map(dirty.map((p) => [p.t0, p]));
-  for (let changed = true; changed; ) {
-    changed = false;
-    for (const p of [...want.values()]) {
-      if (p.t1 === null) continue;
-      for (const s of live) {
-        if (!inSpan(s.t0, p) || (s.t1 !== null && s.t1 <= p.t1)) continue;
-        for (const q of layout) {
-          const overlaps = (q.t1 === null || q.t1 > p.t1) && (s.t1 === null || q.t0 < s.t1);
-          if (overlaps && !want.has(q.t0)) {
-            want.set(q.t0, q);
-            changed = true;
-          }
-        }
-      }
+  const want = [...dirty];
+  for (let i = 0; i < want.length; i++) {
+    const p = want[i]!;
+    // Each turn adds a period of the layout, so it ends.
+    for (;;) {
+      const gap = gapAt(live, p, want.filter((q) => p.t1 !== null && q.t0 >= p.t1));
+      const first = gap === undefined ? undefined : periodOf([...layout], gap);
+      if (!first || want.some((q) => q.t0 === first.t0)) break;
+      want.push(first);
     }
   }
-  return [...want.values()].sort((a, b) => b.t0 - a.t0);
+  return want.sort((a, b) => b.t0 - a.t0);
+}
+
+/** Whether `live` lists every live segment starting in `p` (all of them do, unless Convex has `more` than it lists, oldest first). */
+export function allListed(live: Live, p: Period): boolean {
+  const last = live.segments.at(-1);
+  return !live.more || (p.t1 !== null && last !== undefined && p.t1 <= last.t0);
 }
 
 // A thrown error's kind (ConvexError's `data.kind`, or as convexPoster words it).
@@ -134,9 +142,10 @@ class PutStopped extends Error {}
 // How one period's put ended. `done`: Convex took it (`id`: the segment,
 // none for a put that only retired, `none` when there was nothing to put
 // or retire). `room`: no room for it now (waiting). `stopped`: the handover
-// guard said no, so no other period goes either. Anything but done keeps
-// the period's dirt.
-export type PutOutcome = { done: true; id?: string; none?: true; replaced: string[]; tries: number } | { done: false; why: string; room?: true; stopped?: true; refused?: PutRefused; tries: number };
+// guard said no, so no other period goes either. `lost`: its last try had
+// no answer from Convex, so another period's wouldn't either. Anything but
+// done keeps the period's dirt.
+export type PutOutcome = { done: true; id?: string; none?: true; replaced: string[]; tries: number } | { done: false; why: string; room?: true; stopped?: true; lost?: true; refused?: PutRefused; tries: number };
 
 const MORE_LIVE = 'Convex has more live segments of this runner than it lists';
 
@@ -164,6 +173,7 @@ export async function putPeriod(
   let put = putId();
   let stored: string[] | undefined;
   let last = '';
+  let lost = false;
   let later = 0;
   // `state.live` is out of date: the next try reads it before anything else.
   let relist = false;
@@ -173,7 +183,7 @@ export async function putPeriod(
   // A retire-only put whose answer was lost: what it named, so a later
   // look that finds them gone says it retired them.
   let retiring: string[] = [];
-  const give = (why: string, more: { room?: true; stopped?: true; refused?: PutRefused } = {}): PutOutcome => ({ done: false, why, tries, ...more });
+  const give = (why: string, more: { room?: true; stopped?: true; lost?: true; refused?: PutRefused } = {}): PutOutcome => ({ done: false, why, tries, ...more });
   const guard = () => {
     const busy = o.mayPut();
     if (busy) throw new PutStopped(busy);
@@ -194,16 +204,13 @@ export async function putPeriod(
     const lastTry = tries >= most;
     try {
       if (relist) await list();
-      if (state.live.more) return give(MORE_LIVE);
+      if (!allListed(state.live, p)) return give(MORE_LIVE);
       guard();
       const replaces = replacesFor(state.live.segments, p);
       if (ticketRefused && sameIds(replaces, ticketRefused.replaces)) return give(`Convex refused a ticket for a part (${ticketRefused.why})`, { refused: 'badArgs' });
       ticketRefused = undefined;
-      const gap = gapAt(state.live.segments, p, state.done);
-      if (gap !== undefined) {
-        const first = o.layout?.length ? periodSpan(periodOf([...o.layout], gap)) : `the one holding ${new Date(gap).toISOString().slice(0, 10)}`;
-        return give(`putting it now would retire a segment whose later part no newer put holds yet: it waits on a newer period, ${first}`);
-      }
+      const behind = waitsOn(state.live.segments, p, state.done, o.layout);
+      if (behind) return give(behind);
       if (!built.parts.length && !replaces.length) {
         // A lost retire-only answer that did go in: the segments it named are gone.
         const retired = retiring.filter((id) => !state.live.segments.some((s) => s.id === id));
@@ -225,6 +232,7 @@ export async function putPeriod(
             // too: the next try reads the live set again, and if what it
             // replaces changed, that was it (a replan); if not, the call
             // itself is wrong (ticketRefused). Not known on the last try.
+            lost = false;
             last = `Convex refused a ticket for a part, or a segment it replaces went since the listing (${messageOf(e)})`;
             ticketRefused = { replaces, why: messageOf(e) };
             afresh();
@@ -250,6 +258,7 @@ export async function putPeriod(
         const kind = errorKind(e);
         if (kind === 'forbidden') throw e;
         // retryLater (its front couldn't be read), or no answer: the same put again.
+        lost = kind === undefined;
         last = kind === 'retryLater' ? `Convex couldn't read it back yet (${messageOf(e)})` : `putSegment got no answer (${messageOf(e)})`;
         if (!stored && kind !== 'retryLater') retiring = replaces;
         if (kind === 'retryLater' && !lastTry) await o.wait((o.retryMs ?? PUT_RETRY_MS) * 2 ** later++);
@@ -261,6 +270,7 @@ export async function putPeriod(
       }
       if (a.refused !== 'stale' && a.refused !== 'gone') return give(`Convex refused it as ${a.refused} (${a.message})`, { refused: a.refused });
       // What's live changed (or the put went): read it again, and a fresh put.
+      lost = false;
       last = `Convex said ${a.refused} (${a.message})`;
       afresh();
     } catch (e) {
@@ -272,11 +282,12 @@ export async function putPeriod(
       // upload): the part may be stored or not, so the put is abandoned and
       // a fresh one started (its first ticket drops this one), from what's
       // live then.
+      lost = kind === undefined;
       last = `a call got no answer, or an upload was refused (${messageOf(e)})`;
       afresh();
     }
   }
-  return give(`tried ${most} times (${last})`);
+  return give(`tried ${most} times (${last})`, lost ? { lost } : {});
 }
 
 const sameIds = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
