@@ -1216,7 +1216,11 @@ pub(crate) async fn row_drag_command(
         }
     }
     if let Some(key) = cmd["key"].as_str() {
-        let key = Keystroke::parse(key).map_err(|e| e.to_string())?;
+        // Not Keystroke::parse, which only takes words known when it's built.
+        let key = Keystroke {
+            key: key.to_owned(),
+            ..Default::default()
+        };
         cx.update_window(window, |_, window, cx| {
             crate::thread::scripted_input(|| window.dispatch_keystroke(key, cx))
         })
