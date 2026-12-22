@@ -879,54 +879,13 @@ impl Threadbear {
         // Recipes (recipes.rs): how many are on, plus a blue star when any
         // recipe needs attention (e.g. updated habit wording to approve).
         if shows(self, LeftButton::Recipes, cx) {
-            let attention = self
-                .recipes
-                .list
-                .as_ref()
-                .map_or(0, |l| threadbear_core::recipes::attention_count(l));
-            let mut button = view_button(
+            let button = view_button(
                 "rail-recipes",
                 "book",
                 "Recipes",
                 mode == SidebarMode::Recipes,
             );
-            button.tip = if attention > 0 {
-                format!(
-                    "Recipes: {} waiting for your approval",
-                    if attention == 1 {
-                        "1 recipe has updated wording".to_owned()
-                    } else {
-                        format!("{attention} recipes have updated wording")
-                    }
-                )
-            } else {
-                self.shortcut_tip("Recipes", ShortcutCommand::ShowRecipes)
-            };
-            button.hint = self.shortcut_display(ShortcutCommand::ShowRecipes);
-            button.badge = self
-                .recipes
-                .list
-                .as_ref()
-                .map(|l| threadbear_core::recipes::on_count(l))
-                .filter(|n| *n > 0);
-            button.star = attention > 0;
-            let el = rail_button(
-                button,
-                |this, window, cx| {
-                    this.unfold_threads(cx);
-                    let page = this.recipes.open.clone();
-                    this.show_recipes(page, cx);
-                    window.focus(&this.sidebar.focus, cx);
-                    crate::web_panels::keyboard_to_app(window);
-                },
-                cx,
-            );
-            views.push(self.with_left_bar_menu(
-                el,
-                "rail-recipes-wrap",
-                Some(LeftButton::Recipes),
-                cx,
-            ));
+            views.push(self.recipes_view(button, cx));
         }
         // Live pages (live_pages_list.rs): how many pages are on the list.
         if self.live_pages.on && shows(self, LeftButton::LivePages, cx) {
@@ -982,6 +941,47 @@ impl Threadbear {
         };
         let el = rail_button(button, |this, _, cx| this.show_quilt(cx), cx);
         self.with_left_bar_menu(el, "rail-quilt-wrap", Some(LeftButton::Quilt), cx)
+    }
+
+    /// The Recipes button, with its right-click menu.
+    fn recipes_view(&mut self, mut button: RailButton, cx: &mut Context<Self>) -> AnyElement {
+        let attention = self
+            .recipes
+            .list
+            .as_ref()
+            .map_or(0, |l| threadbear_core::recipes::attention_count(l));
+        button.tip = if attention > 0 {
+            format!(
+                "Recipes: {} waiting for your approval",
+                if attention == 1 {
+                    "1 recipe has updated wording".to_owned()
+                } else {
+                    format!("{attention} recipes have updated wording")
+                }
+            )
+        } else {
+            self.shortcut_tip("Recipes", ShortcutCommand::ShowRecipes)
+        };
+        button.hint = self.shortcut_display(ShortcutCommand::ShowRecipes);
+        button.badge = self
+            .recipes
+            .list
+            .as_ref()
+            .map(|l| threadbear_core::recipes::on_count(l))
+            .filter(|n| *n > 0);
+        button.star = attention > 0;
+        let el = rail_button(
+            button,
+            |this, window, cx| {
+                this.unfold_threads(cx);
+                let page = this.recipes.open.clone();
+                this.show_recipes(page, cx);
+                window.focus(&this.sidebar.focus, cx);
+                crate::web_panels::keyboard_to_app(window);
+            },
+            cx,
+        );
+        self.with_left_bar_menu(el, "rail-recipes-wrap", Some(LeftButton::Recipes), cx)
     }
 
     /// The Librarian's button, with its right-click menu.
