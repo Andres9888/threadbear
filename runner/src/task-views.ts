@@ -263,7 +263,7 @@ function listBadDays(entries: readonly unknown[]): string[] {
   const clauses = entries.filter(isRecord).flatMap((e) => ('field' in e ? [e] : readJoin(e).entries.filter(isRecord)));
   return clauses
     .filter((c) => c.field === 'due' && (DATE_OPS as readonly unknown[]).includes(c.op) && !findDateRange(c.field, c.op, c.values))
-    .map((c) => (Array.isArray(c.values) ? c.values.filter((v) => typeof v === 'string').join(' to ') : '') || 'the due date');
+    .map((c) => (Array.isArray(c.values) ? c.values.filter((v) => typeof v === 'string' && v.trim()).join(' to ') : '') || 'the due date');
 }
 
 // A filter's or a group's entries and how they join: a non-empty `any`

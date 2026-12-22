@@ -2066,8 +2066,8 @@ test("a saved view's sentence becomes a filter the model can't stretch past the 
   answer = '{"name":"Cats","filter":{"all":[{"field":"tag","op":"is","values":["cats"]}]},"unused":["about cats"]}';
   assert.deepEqual(await parseView(deps, 'about cats'), { unused: ['about cats'], reason: 'Nothing in that could be made into a filter.' });
   // A day that isn't real takes its condition out, and is said to have been.
-  answer = JSON.stringify({ name: 'Urgent', filter: { all: [{ field: 'priority', op: 'is', values: ['urgent'] }, { any: [{ field: 'due', op: 'on', values: ['2027-02-29'] }, { field: 'due', op: 'between', values: ['2027-01-01'] }] }] }, unused: [] });
-  assert.deepEqual((await parseView(deps, 'urgent, on 29 feb')).unused, ['2027-02-29', '2027-01-01']);
+  answer = JSON.stringify({ name: 'Urgent', filter: { all: [{ field: 'priority', op: 'is', values: ['urgent'] }, { any: [{ field: 'due', op: 'on', values: ['2027-02-29'] }, { field: 'due', op: 'between', values: ['2027-01-01'] }, { field: 'due', op: 'on', values: [' '] }] }] }, unused: [] });
+  assert.deepEqual((await parseView(deps, 'urgent, on 29 feb')).unused, ['2027-02-29', '2027-01-01', 'the due date']);
 
   // An unreadable reply, a model out of room, and no model at all.
   answer = 'Sure! Here is your view: high priority';

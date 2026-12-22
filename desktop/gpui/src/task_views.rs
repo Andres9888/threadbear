@@ -1246,6 +1246,7 @@ impl Threadbear {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.close_other_day_picker(chip, window, cx);
         let op = self.find_shown_op(chip).and_then(ChipOp::wire);
         if let Some(op) = op.filter(|op| op.is_date_op()) {
             self.open_day_picker(chip, op, position, window, cx);
@@ -1272,6 +1273,7 @@ impl Threadbear {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.close_other_day_picker(chip, window, cx);
         let Some(menu) = self.chip_op_menu(chip, position) else {
             return;
         };
@@ -1604,9 +1606,12 @@ impl Threadbear {
     /// the line (a dashed chip in a group, an op with no value) would point
     /// at the wrong one, so it goes. The new group stays.
     fn drop_pending_on_line(&mut self) {
+        let days = self.tasks.page.pending.days.take();
+        if let Some(days) = days {
+            self.end_days(&days);
+        }
         let pending = &mut self.tasks.page.pending;
         pending.op = None;
-        pending.days = None;
         if pending
             .chip
             .is_some_and(|c| matches!(c.place, Place::Group(_)))
@@ -2089,11 +2094,12 @@ impl Threadbear {
             .child(label);
         // A press on a pending chip keeps it while its menu goes; one on any
         // other chip lets the open menu close, and what it left unfinished
-        // goes with it. A calendar closes after the click instead, so there
-        // only the click keeps it (one dragged off is no click).
-        let mine = self.is_chip_unsaved(chip) && !self.has_day_picker(chip);
+        // goes with it. A calendar (this chip's or another's) closes after
+        // the click instead, so there only the click keeps it (one dragged
+        // off is no click).
+        let mine = self.is_chip_unsaved(chip);
         let keep_mine = move |this: &mut Self| {
-            if mine {
+            if mine && this.tasks.page.pending.days.is_none() {
                 this.keep_pending();
             }
         };

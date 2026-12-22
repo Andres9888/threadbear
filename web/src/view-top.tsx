@@ -157,13 +157,15 @@ export function useOutside(ref: RefObject<HTMLElement | null>, open: boolean, cl
     const shut = () => latest.current?.();
     // A click comes straight after its release, so a timer runs after it.
     const letGo = () => {
-      window.removeEventListener('mouseup', letGo, true);
+      stop();
       setTimeout(shut);
     };
+    // A link dragged gives no mouseup, only the end of its drag.
+    const stop = () => ['mouseup', 'dragend'].forEach((type) => window.removeEventListener(type, letGo, true));
     const down = (e: MouseEvent) => {
-      window.removeEventListener('mouseup', letGo, true);
+      stop();
       if (!ref.current || ref.current.contains(e.target as Node)) return;
-      if (e.button === 0) window.addEventListener('mouseup', letGo, true);
+      if (e.button === 0) ['mouseup', 'dragend'].forEach((type) => window.addEventListener(type, letGo, true));
       else shut();
     };
     const key = (e: KeyboardEvent) => {
@@ -173,7 +175,7 @@ export function useOutside(ref: RefObject<HTMLElement | null>, open: boolean, cl
     window.addEventListener('keydown', key);
     return () => {
       window.removeEventListener('mousedown', down);
-      window.removeEventListener('mouseup', letGo, true);
+      stop();
       window.removeEventListener('keydown', key);
     };
   }, [ref, open]);

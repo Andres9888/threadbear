@@ -106,6 +106,13 @@ impl Threadbear {
             return;
         };
         match due_calendar::read_range_click(days.first, now) {
+            // One `pick_days` would refuse: as if it wasn't clicked.
+            Some(RangeClick::First(day)) if write_day(day).is_none() => {
+                let state = days.state.clone();
+                state.update(cx, |state, cx| {
+                    state.set_date(Date::Range(None, None), window, cx);
+                });
+            }
             Some(RangeClick::First(day)) => {
                 days.first = Some(day);
                 cx.notify();
@@ -168,7 +175,21 @@ impl Threadbear {
         cx.notify();
     }
 
-    fn end_days(&mut self, days: &DayPicker) {
+    /// A menu or calendar opening on `chip`: a calendar on another one
+    /// closes, and takes what it left unfinished.
+    pub(super) fn close_other_day_picker(
+        &mut self,
+        chip: ChipRef,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.has_day_picker(chip) {
+            self.close_day_picker(window, cx);
+        }
+    }
+
+    /// What its closing with nothing picked ends.
+    pub(super) fn end_days(&mut self, days: &DayPicker) {
         let pending = &mut self.tasks.page.pending;
         if days.ends == Some(pending.menu) {
             pending.close_unfinished();
