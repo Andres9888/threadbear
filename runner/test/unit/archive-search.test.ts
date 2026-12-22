@@ -5,6 +5,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { Worker } from 'node:worker_threads';
+import { once } from 'node:events';
 import { tmpDir } from '../helpers/tmp.ts';
 import { exactMatch, rankedMatch, recencyFactor, snippet, words } from '../../src/archive-docs.ts';
 import { ArchiveIndex, cleanCut, type Cut } from '../../src/archive-index.ts';
@@ -1247,4 +1249,25 @@ test("the runner's notifications cost no settings read each: streamed text and o
   }
   assert.equal(reads, after);
   await s.close();
+});
+
+test('the index waits for a lock another connection holds for a moment as it opens, rather than failing', async () => {
+  const dir = tmpDir();
+  const dbFile = path.join(dir, 'index.db');
+  const open = () => new ArchiveIndex({ dbFile, threadsDir: path.join(dir, 'threads'), scrub: (t) => t });
+  open().close();
+  // Held by another thread, as opening blocks this one.
+  const holder = new Worker(
+    `const { DatabaseSync } = require('node:sqlite');
+     const { parentPort, workerData } = require('node:worker_threads');
+     const db = new DatabaseSync(workerData);
+     db.exec('PRAGMA locking_mode=EXCLUSIVE; BEGIN IMMEDIATE; CREATE TABLE held(x); COMMIT');
+     parentPort.postMessage('held');
+     setTimeout(() => db.close(), 300);`,
+    { eval: true, workerData: dbFile },
+  );
+  const gone = once(holder, 'exit');
+  await once(holder, 'message');
+  open().close();
+  await gone;
 });

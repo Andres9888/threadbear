@@ -307,7 +307,10 @@ export class ArchiveIndex {
     }
     fs.mkdirSync(path.dirname(o.dbFile), { recursive: true });
     this.db = openSqlite(o.dbFile);
-    this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;');
+    // The wait first: asking for WAL can find the file locked for a moment
+    // (the other worker's or another runner's connection), and fails at once
+    // without it.
+    this.db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;');
     this.db.exec('CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)');
     const have = this.metaValue('format');
     // Thread numbers near their end: built again, numbered from 1.
