@@ -947,8 +947,12 @@ thread to another login when the one it's on runs out of room.
 - **Where it moves.** A pool thread whose request chose a specific model
   prefers logins of the same provider that list that model and have room
   for it (native choices made before a list arrived match picker ids
-  first, then resolved ids). When no login in the pool has room for that
-  model, the thread falls back to the next available model on a login in
+  first, then resolved ids). A thread running Claude through a Google
+  (Antigravity) login, with no Google login in the pool left to run it, moves
+  to one of the pool's Claude logins with room for the same model (the same
+  version, else that family's own row, `opus`), keeping its effort (since 22
+  Dec 2026; it used to switch to Gemini). When no login in the pool has room
+  for that model, the thread falls back to the next available model on a login in
   the pool (first on the same provider — for example Opus when Claude's
   Weekly Fable quota runs out — then the first other provider in pool
   order with room, main providers before backups), unless a schedule

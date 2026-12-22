@@ -429,6 +429,7 @@ export const newThreadsPart = {
     let accountId = params.accountId;
     let model = params.model;
     let usesFallback = false;
+    let movedOffGoogle = false;
     const strictModel = params.origin === 'schedule' && params.modelFallback === false;
     const scheduleFallback = Boolean(params.origin === 'schedule' && params.poolId && params.model && params.modelFallback === true && !accountId);
     const allowFallback = Boolean(model && !accountId && !strictModel);
@@ -437,6 +438,10 @@ export const newThreadsPart = {
       if (picked) {
         ({ poolId, accountId } = picked);
         usesFallback = picked.useDefaultModel === true;
+        if (picked.model) {
+          model = picked.model;
+          movedOffGoogle = true;
+        }
       }
     }
     // A schedule pinned to a signed-out login runs this time on a pool
@@ -493,6 +498,7 @@ export const newThreadsPart = {
     };
     const selectedModel = usesFallback ? model : model || this.defaultModelFor(account.provider);
     const checked = this.checkSettings(account, selectedModel, params.effort ?? this.defaultEffortFor(account.provider));
+    if (movedOffGoogle) checked.notes.unshift(`Your Google login has no room for Claude right now, so this thread runs on ${account.title}.`);
     if (usesFallback && fallbackModel !== null) {
       const uses = checked.model ?? account.defaultModel;
       const where = params.origin === 'schedule' ? "the schedule's pool" : 'the pool';

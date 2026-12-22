@@ -16,7 +16,7 @@ import { MAX_IMAGES_PER_SEND } from '../media-quota.ts';
 import type { ThreadState } from '../runner.ts';
 import type { ThreadRecord } from '../store.ts';
 import { CARRY_ON_BACK, CARRY_ON_MOVED, CARRY_ON_SIGNED_OUT } from './carry-on.ts';
-import { antigravityBestGroupRoom, antigravityGroupWindows, antigravityModelGroup, antigravityRunsBothGroups, exhaustedModelWindow, isExhaustedModelWindow, modelAccounts, modelLoginOk, modelRow, modelTitle, ModelListsPending, nativeModelProvider, pickerModelRow, viewForModel, type AntigravityModelGroup } from './models.ts';
+import { antigravityBestGroupRoom, antigravityGroupWindows, antigravityModelGroup, antigravityRunsBothGroups, exhaustedModelWindow, explicitModelKind, isExhaustedModelWindow, modelAccounts, modelLoginOk, modelRow, modelTitle, ModelListsPending, nativeModelProvider, pickerModelRow, viewForModel, type AntigravityModelGroup } from './models.ts';
 import { providerName } from '../providers.ts';
 import { refusalHoldMs } from '../sign-in-state.ts';
 
@@ -315,7 +315,7 @@ export const poolsPart = {
   // Start in the named, folder or default pool. An advertised model prefers
   // logins with room for it; when none has room and fallback is allowed,
   // picks the next best model/login in the pool instead of starting dry.
-  pickForNew(this: Runner, p: { poolId?: string; cwd: string; model?: string; modelFallback?: boolean; scheduleFallback?: boolean; provider?: Provider; onlyProvider?: Provider; probed?: ReadonlySet<string> }): { poolId?: string; accountId: string; useDefaultModel?: true } | undefined {
+  pickForNew(this: Runner, p: { poolId?: string; cwd: string; model?: string; modelFallback?: boolean; scheduleFallback?: boolean; provider?: Provider; onlyProvider?: Provider; probed?: ReadonlySet<string> }): { poolId?: string; accountId: string; useDefaultModel?: true; model?: string } | undefined {
     const accounts = this.usableAccounts().filter((a) => !p.onlyProvider || a.provider === p.onlyProvider);
     const pools = this.pools().filter((x) => poolAccounts(x, accounts).length);
     const named = p.poolId !== undefined;
@@ -374,6 +374,15 @@ export const poolsPart = {
         }
         if (withoutRoom) return withoutRoom;
         return { accountId: pickLogin(seen, { provider: first.provider, prefer, now }) ?? first.id };
+      }
+
+      // Claude picked on a Google login whose Claude quota is out: the same
+      // model on one of the pool's Claude logins, as a thread already there
+      // moves (sameClaudeModel), before Gemini.
+      if (pool && hint === 'antigravity' && p.modelFallback && known[0] && !p.onlyProvider) {
+        const on = (a: Account) => this.claudeModelOn(known[0], model, a, now);
+        const accountId = pickInPool(pool, accounts.filter((a) => on(a) !== undefined), { provider: 'claude', prefer, now });
+        if (accountId) return { poolId: pool.id, accountId, model: on(accounts.find((a) => a.id === accountId)!)! };
       }
 
       // Prefixes are a cold native fallback only once ACP lists are known.
@@ -450,7 +459,32 @@ export const poolsPart = {
       const model = rec.model ?? account.defaultModel;
       if (!fallback || !model || !exhaustedModelWindow(account, model, now)) return model;
     }
-    return this.newThreadModel(account, now, fallback);
+    return this.sameClaudeModel(rec, account, now) ?? this.newThreadModel(account, now, fallback);
+  },
+
+  // The Claude model a thread runs through a Google login, as a Claude login
+  // offers it, while that login has the model's quota left. Google's Claude
+  // allowance is small and apart from Gemini's, and when it ran out the
+  // thread went to Gemini though a Claude login in its pool had room (Mike,
+  // 22 Dec 2026: keep Opus). The same version, else the family's own row
+  // ("opus"). Undefined for any other move.
+  sameClaudeModel(this: Runner, rec: ThreadRecord, account: Account, now: number): string | undefined {
+    if (rec.provider !== 'antigravity' || account.provider !== 'claude' || !this.allowsModelFallback(rec)) return undefined;
+    const own = this.accounts.get(rec.accountId);
+    const model = rec.model ?? own?.defaultModel;
+    return model ? this.claudeModelOn(own, model, account, now) : undefined;
+  },
+
+  // A Google login's Claude model as this Claude login offers it, with quota.
+  claudeModelOn(this: Runner, from: Account | undefined, model: string, account: Account, now: number): string | undefined {
+    const id = ((from && modelRow(from, model)?.model) ?? model).toLowerCase();
+    const family = /^claude-(fable|opus|sonnet|haiku|mythos)(?:$|-)/.exec(id)?.[1];
+    if (account.provider !== 'claude' || !family) return undefined;
+    const rows = account.models;
+    const same = rows
+      ? (rows.find((m) => (m.model ?? m.id).toLowerCase() === id) ?? rows.find((m) => m.id === family))?.id
+      : this.modelFits(account, family) ? family : undefined;
+    return same && !exhaustedModelWindow(account, same, now) ? same : undefined;
   },
 
   // The model a thread new to this login runs there (a new thread naming
@@ -569,8 +603,15 @@ export const poolsPart = {
     const preferred = matches.filter(a => this.poolSelectedModelHasRoom(rec, a, now));
     const fallback = this.allowsModelFallback(rec);
     if (!fallback || (rec.explicitModel && preferred.some((a) => modelLoginOk(a, rec.model ?? a.defaultModel)))) return preferred;
-    return accounts.filter(a => (a.provider === rec.provider && preferred.includes(a) && !this.needsScheduledFallback(rec, a))
-      || this.scheduleFallbackModel(a, now) !== null);
+    const runsOwn = (a: Account) => a.provider === rec.provider && preferred.includes(a) && !this.needsScheduledFallback(rec, a);
+    // Claude on a Google login, with no Google login left to run it: the
+    // pool's Claude logins with room for the same model, before any other model.
+    const members = poolAccounts(pool, accounts);
+    if (!members.some((a) => runsOwn(a) && modelLoginOk(a, rec.model ?? a.defaultModel))) {
+      const same = members.filter((a) => loginOk(a) && this.sameClaudeModel(rec, a, now) !== undefined);
+      if (same.length) return same;
+    }
+    return accounts.filter(a => runsOwn(a) || this.scheduleFallbackModel(a, now) !== null);
   },
 
   // A pool wait can wait for a model reset even when the login still
@@ -690,7 +731,7 @@ export const poolsPart = {
       ? this.usableAccounts().map((a) => (a.id === was.id ? overlayWindow(a, modelLimit) : a))
       : this.usableAccounts();
     const accounts = this.poolTurnAccounts(rec, pool, rawAccounts);
-    const after = accounts.find((a) => a.id === rec.accountId) ?? was;
+    const after = rawAccounts.find((a) => a.id === rec.accountId) ?? was;
     const title = was?.title ?? rec.accountId;
     const waits = rec.carryOnAtReset !== false;
     // A carry-on that runs dry too moves on again while another login has
@@ -984,6 +1025,8 @@ export const poolsPart = {
     const fromLogin = fromAccount?.title ?? rec.accountId;
     const fromModel = modelName(fromAccount);
     const modelUnavailable = this.needsScheduledFallback(rec, to);
+    // Read before the thread changes login and provider below.
+    const sameModel = this.sameClaudeModel(rec, to, this.clock.now());
     const accountChanged = rec.accountId !== to.id;
     if (accountChanged) {
       if (rec.sessionUsed || rt.session) rec.handoff ??= { fromCwd: rec.moved?.fromCwd ?? rec.cwd, fromAccountId: rec.accountId };
@@ -1002,9 +1045,11 @@ export const poolsPart = {
     }
     if (providerChanged || modelUnavailable) {
       const fallback = this.allowsModelFallback(rec);
-      const model = fallback ? this.scheduleFallbackModel(to, this.clock.now()) ?? undefined : this.defaultModelFor(to.provider);
-      if (fallback) delete rec.explicitModel;
-      const checked = this.checkSettings(to, model, this.defaultEffortFor(to.provider));
+      const model = sameModel ?? (fallback ? this.scheduleFallbackModel(to, this.clock.now()) ?? undefined : this.defaultModelFor(to.provider));
+      // The same model there is still the one picked; any other isn't.
+      if (sameModel && rec.explicitModel) rec.explicitModel = explicitModelKind(to, sameModel);
+      else if (fallback) delete rec.explicitModel;
+      const checked = this.checkSettings(to, model, (sameModel && rec.effort) || this.defaultEffortFor(to.provider));
       if (checked.model) rec.model = checked.model;
       else delete rec.model;
       if (checked.effort) rec.effort = checked.effort;
@@ -1022,16 +1067,18 @@ export const poolsPart = {
     const nowModel = modelName(to);
     const modelChanged = nowModel !== undefined && nowModel !== fromModel;
     if (ranOut && (accountChanged || modelChanged)) {
+      // Still on Claude, so "Out of Claude" alone would read wrong.
+      const where = sameModel && ranOut.what === 'Claude' ? ' on Google' : '';
       const summary = providerChanged && rec.sessionUsed ? ', with a summary of the thread so far' : '';
       const carried = !accountChanged ? `${nowModel} on the same login` : modelChanged ? `${nowModel} on ${to.title}` : to.title;
       note = outOfNote({
-        what: ranOut.what,
+        what: `${ranOut.what}${where}`,
         now: accountChanged ? to.title : nowModel!,
         said: `${ranOut.said} The pool carried on with ${carried}${summary}.`,
         change: accountChanged
           ? { login: true, from: modelChanged && fromModel ? `${fromLogin} (${fromModel})` : fromLogin, to: modelChanged ? `${to.title} (${nowModel})` : to.title }
           : { login: false, from: fromModel ?? previousModel, to: nowModel! },
-        ...(ranOut.back ? { back: ranOut.back } : {}),
+        ...(ranOut.back ? { back: { ...ranOut.back, label: `${ranOut.back.label}${where}` } } : {}),
       }, Intl.DateTimeFormat().resolvedOptions().timeZone);
     } else if (accountChanged) note = poolLoginNote(to.title, note, this.clock.now());
     else if (previousModel !== this.modelLabel(rec)) {

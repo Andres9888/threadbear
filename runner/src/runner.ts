@@ -5474,7 +5474,7 @@ export class Runner {
       return;
     }
     const why = !current ? `${rec.accountId} isn't available on ${this.ownName ?? 'this runner'}` : !inPool ? `${current.title} isn't in ${pool.title}`
-      : !eligible.includes(current) ? `${current.title} no longer lists the selected model`
+      : !eligible.includes(current) && modelLoginOk(current, threadModel) ? `${current.title} no longer lists the selected model`
         : current.planEnded ? `${current.title}'s plan has ended` : current.signedOut ? `${current.title} is signed out` : `${current.title} ${limitWhy(viewForModel(current, threadModel), now)}`;
     // Out because a turn hit its limit (a message was queued as it did):
     // the same amber note as a move at the limit.

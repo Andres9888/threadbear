@@ -2018,6 +2018,125 @@ test('Antigravity\'s Third-party quota banner puts its Claude and GPT quota out 
   assert.deepEqual(card.facts?.map((f) => f.label), ['Model', 'Claude back']);
 });
 
+// Mike, 22 Dec 2026: "When my Google login runs out of Claude, move Opus
+// threads to a Claude login instead of switching them to Gemini".
+test('a thread on Claude through a Google login keeps its model on a Claude login when Google\'s Claude quota runs out, and only then goes to Gemini', async () => {
+  const DAY = 24 * 60 * MIN;
+  const said = 'antigravity-main is out of its Claude and GPT quota on Antigravity, so Antigravity stopped partway through (Third-party quota reached. Resets in 77h19m34s).';
+  const titled = (id: string, model: string, title: string): ModelChoice => ({ id, model, title, effortLevels: ['low', 'medium', 'high', 'max'] });
+  const google = [titled('gemini-4-neon', 'gemini-4-neon', 'Gemini Neon'), titled('claude-opus-5-5', 'claude-opus-5-5', 'Claude Opus 5.5')];
+  const claudeModels = [titled('sonnet', 'claude-sonnet-5-5', 'Sonnet 5.5'), titled('opus', 'claude-opus-5-5', 'Opus 5.5')];
+  const usage = (weekly: number, resetDays: number, more: NonNullable<Account['usage']>['windows'] = []): NonNullable<Account['usage']> => ({
+    readAt: new Date(START).toISOString(), source: 'live',
+    windows: [{ kind: 'weekly', title: 'Weekly', remainingPercent: weekly, resetsAt: new Date(START + resetDays * DAY).toISOString() }, ...more],
+  });
+  const googleLogin = (id: string, claudeLeft: number): Account => ({ ...listedLogin(id, 'antigravity', google), title: 'Gemini', defaultModel: 'gemini-4-neon',
+    usage: usage(93, 6, [
+      { kind: 'five_hour', title: '5-hour', remainingPercent: 93, resetsAt: new Date(START + 2 * 60 * MIN).toISOString() },
+      { kind: 'weekly_model', title: 'Weekly Claude and GPT', remainingPercent: claudeLeft, resetsAt: new Date(START + 3 * DAY).toISOString() },
+      { kind: 'other', title: '5-hour Claude and GPT', remainingPercent: 100 },
+    ]) });
+  const claudeLogin = (id: string, u: NonNullable<Account['usage']>, models = claudeModels): Account => ({ ...listedLogin(id, 'claude', models), usage: u });
+  const setup = (accounts: Account[], accountIds = accounts.map((a) => a.id)) => {
+    const agy = new FakeAdapter('antigravity');
+    const claude = new FakeAdapter('claude');
+    // Usage from a real UsageStore, so a limit a turn hits shows in the next look.
+    const dir = tmpDir();
+    let store!: UsageStore;
+    const fake = new FakeAccounts(accounts);
+    fake.list = () => accounts.map((b) => ({ ...b, usage: store.usageFor(b) }));
+    fake.get = (id) => fake.list().find((x) => x.id === id);
+    const h = makeHarness(tmpDir(), { pools: [{ id: 'main', title: 'Main', accountIds }] }, { accounts: fake, adapters: { antigravity: agy, claude } });
+    store = new UsageStore({ limitsFile: path.join(dir, 'limits.json'), dataDir: dir, clock: h.clock, log: nullLogger });
+    for (const x of accounts) store.record(x.id, { windows: x.usage!.windows, blocked: false, ...(x.provider === 'antigravity' ? { aside: ['Weekly Claude and GPT', '5-hour Claude and GPT'] } : {}) });
+    (h.runner as unknown as { usage: UsageStore }).usage = store;
+    // What a thread new to Claude would get: not what this one was on.
+    h.cfg.defaults.models = { claude: 'sonnet' };
+    return { h, agy, claude };
+  };
+  const start = (o: ReturnType<typeof setup>, more: Partial<Parameters<typeof o.h.runner.create>[0]> = {}) =>
+    o.h.runner.create({ text: 'Write the intro script', poolId: 'main', provider: 'antigravity', model: 'claude-opus-5-5', effort: 'max', ...more }).thread;
+  const runOut = async (o: ReturnType<typeof setup>) => {
+    o.agy.last.init();
+    o.agy.last.result('failed', undefined, said, { errorKind: 'usageLimit' });
+    await tick();
+  };
+  const outNotes = (o: ReturnType<typeof setup>, id: string) => notes(o.h, id).filter((n) => /^(?:Out of|Moved|Model changed)/.test(n));
+
+  // At the limit: the Claude login the pool would pick (soonest weekly
+  // reset with room), on Opus at the thread's own effort.
+  const a = setup([claudeLogin('claude-4', usage(0, 1)), googleLogin('antigravity-main', 60), claudeLogin('claude-1', usage(54, 5)), claudeLogin('claude-3', usage(74, 2))]);
+  const t1 = start(a);
+  assert.equal(t1.accountId, 'antigravity-main');
+  await runOut(a);
+  const moved = a.h.runner.get(t1.id);
+  assert.deepEqual([moved.accountId, moved.provider, moved.model, moved.effort], ['claude-3', 'claude', 'opus', 'max']);
+  assert.equal(a.claude.last.opts.model, 'opus');
+  assert.ok(a.claude.last.sent[0].text.endsWith(CARRY_ON_MOVED), 'and carries on there');
+  const resetAt = a.h.clock.now() + (77 * 60 + 19) * MIN + 34_000;
+  assert.deepEqual(outNotes(a, t1.id), [
+    `Out of Claude on Google: now on claude-3.\nYour Google login ran out of its Claude allowance (Google keeps it separate from Gemini's). The pool carried on with Opus 5.5 on claude-3, with a summary of the thread so far.\nLogin: Gemini (Claude Opus 5.5) → claude-3 (Opus 5.5).\nClaude on Google back: ${shortWhen(resetAt, Intl.DateTimeFormat().resolvedOptions().timeZone)}.`,
+  ]);
+
+  // A message queued as the limit hit: the next turn's own check moves it.
+  const q = setup([googleLogin('antigravity-main', 60), claudeLogin('claude-3', usage(74, 2))]);
+  const tq = start(q);
+  q.agy.last.init();
+  q.h.runner.send(tq.id, 'And a title', [], { queue: true });
+  q.agy.last.result('failed', undefined, said, { errorKind: 'usageLimit' });
+  await tick();
+  assert.deepEqual([q.h.runner.get(tq.id).accountId, q.h.runner.get(tq.id).model], ['claude-3', 'opus']);
+  assert.match(outNotes(q, tq.id)[0]!, /^Out of Claude on Google: now on claude-3\./);
+
+  // Its reading says the quota is out already: the first turn starts there.
+  const r = setup([googleLogin('antigravity-main', 0), claudeLogin('claude-3', usage(74, 2))]);
+  const tr = start(r);
+  assert.deepEqual([r.h.runner.get(tr.id).accountId, r.h.runner.get(tr.id).model], ['claude-3', 'opus']);
+  assert.equal(r.agy.sessions.length, 0);
+  assert.ok(notes(r.h, tr.id).includes('Your Google login has no room for Claude right now, so this thread runs on claude-3.'));
+  // A strict schedule waits for its own login, as before.
+  assert.equal(start(r, { origin: 'schedule', modelFallback: false }).provider, 'antigravity');
+  // A Gemini thread there stays put.
+  assert.equal(start(r, { model: 'gemini-4-neon' }).accountId, 'antigravity-main');
+
+  // Another Google login with Claude left comes before a Claude login.
+  const two = setup([googleLogin('antigravity-main', 60), googleLogin('antigravity-2', 0), claudeLogin('claude-3', usage(74, 2))]);
+  const t2 = start(two);
+  await runOut(two);
+  assert.equal(two.h.runner.get(t2.id).accountId, 'claude-3', 'not the Google login whose Claude is out too');
+  const spare = setup([googleLogin('antigravity-main', 60), googleLogin('antigravity-2', 50), claudeLogin('claude-3', usage(74, 2))]);
+  const t3 = start(spare);
+  const first = t3.accountId;
+  await runOut(spare);
+  assert.equal(spare.h.runner.get(t3.id).provider, 'antigravity');
+  assert.notEqual(spare.h.runner.get(t3.id).accountId, first);
+
+  // A Claude login that no longer lists that version takes the family's own row.
+  const newer = setup([googleLogin('antigravity-main', 60), claudeLogin('claude-3', usage(74, 2), [titled('opus', 'claude-opus-5-6', 'Opus 5.6')])]);
+  const t4 = start(newer);
+  await runOut(newer);
+  assert.equal(newer.h.runner.get(t4.id).model, 'opus');
+
+  // No Claude login can run Opus (no room, its Weekly Opus out, signed out,
+  // or not in this pool): Gemini on the same login, as before.
+  const opusOut = usage(74, 2, [{ kind: 'weekly_model', title: 'Weekly Opus', remainingPercent: 0, resetsAt: new Date(START + 2 * DAY).toISOString() }]);
+  const cases: [string, Account, string[]?][] = [
+    ['no room', claudeLogin('claude-3', usage(0, 2))],
+    ['Weekly Opus out', claudeLogin('claude-3', opusOut)],
+    ['signed out', { ...claudeLogin('claude-3', usage(74, 2)), signedOut: true }],
+    ['outside the pool', claudeLogin('claude-2', usage(74, 2)), ['antigravity-main']],
+  ];
+  for (const [why, login, ids] of cases) {
+    const g = setup([googleLogin('antigravity-main', 60), login], ids);
+    const t = start(g);
+    await runOut(g);
+    const now = g.h.runner.get(t.id);
+    // No model of its own: the login's default, Gemini Neon.
+    assert.deepEqual([now.accountId, now.model ?? 'gemini-4-neon'], ['antigravity-main', 'gemini-4-neon'], why);
+    assert.match(outNotes(g, t.id)[0]!, /^Out of Claude: now on Gemini Neon\./, why);
+  }
+});
+
 test('Antigravity usageLimit with relative reset time blocks for that duration and fails over in the pool', async () => {
   const agy: Account = { id: 'antigravity-main', provider: 'antigravity', title: 'Gemini', configDir: '/tmp/agy' };
   const claudeAdapter = new FakeAdapter('claude');
