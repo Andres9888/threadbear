@@ -27,7 +27,7 @@ const KNOWN: Record<string, { everywhere: true } | { linux: string; files: strin
   '/bin/zsh': { linux: 'only on darwin; Linux gets loginShell()', files: ['system-tools.ts'] },
   '/usr/sbin/lsof': { linux: "lsofPath's Mac place", files: ['handover.ts'] },
   '/usr/bin/lsof': { linux: "lsofPath's Linux place", files: ['handover.ts'] },
-  '/usr/bin/sips': { linux: 'behind MAC; ImageMagick on Linux', files: ['images.ts'] },
+  '/usr/bin/sips': { linux: 'behind MAC; ImageMagick on Linux, or a plain card for a review page', files: ['images.ts', 'review-media.ts'] },
   '/usr/bin/qlmanage': { linux: 'behind MAC; rsvg-convert on Linux, or ffmpeg for a review clip', files: ['images.ts', 'review-media.ts'] },
   '/usr/sbin/system_profiler': { linux: 'behind a darwin check', files: ['machine.ts'] },
   '/usr/bin/vm_stat': { linux: 'behind a darwin check; /proc/meminfo on Linux', files: ['runner-stats.ts'] },
