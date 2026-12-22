@@ -419,21 +419,11 @@ impl Op {
     }
 }
 
-/// A day as a date op's value: `YYYY-MM-DD` and nothing else, and a real one.
-pub(crate) fn read_day(value: &str) -> Option<NaiveDate> {
-    let shaped = value.len() == 10
-        && value.bytes().enumerate().all(|(i, b)| match i {
-            4 | 7 => b == b'-',
-            _ => b.is_ascii_digit(),
-        });
-    shaped.then(|| value.parse().ok())?
-}
-
 /// A day as a date op's value holds it. None for one in a year four digits
 /// can't say (a calendar pages past 9999).
 pub fn write_day(day: NaiveDate) -> Option<String> {
     let text = day.format("%Y-%m-%d").to_string();
-    read_day(&text).map(|_| text)
+    crate::task_badge::read_day(&text).map(|_| text)
 }
 
 /// A day as a chip shows it: "25 Dec", with the year when it isn't this one.
@@ -942,11 +932,14 @@ impl Condition {
         match (self.op, self.values.as_slice()) {
             (Op::Is | Op::IsNot, _) => None,
             (Op::Between, [a, b]) => {
-                let (a, b) = (read_day(a)?, read_day(b)?);
+                let (a, b) = (
+                    crate::task_badge::read_day(a)?,
+                    crate::task_badge::read_day(b)?,
+                );
                 Some((a.min(b), a.max(b)))
             }
             (Op::Between, _) => None,
-            (_, [one]) => read_day(one).map(|day| (day, day)),
+            (_, [one]) => crate::task_badge::read_day(one).map(|day| (day, day)),
             _ => None,
         }
     }
