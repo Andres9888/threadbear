@@ -15,6 +15,8 @@ import type { RemoteThreads } from '../../src/thread-index.ts';
 import { hasDeadEnd, HANDOFF_NUDGE, needsFromTool, PLAIN_CARD_NUDGE, SCHEDULE_HERE_NUDGE, SETTLED_ELSEWHERE_NUDGE, SETTLED_HERE_NUDGE, KEEPS_ANSWER, threadsMikeLinked, unreadMessageRefusal } from '../../src/needs.ts';
 import { toPhoneAsk } from '../../src/sync.ts';
 import { CodexTools, type ToolDefinition } from '../../src/adapters/codex/tools.ts';
+import { AcpMcpServer } from '../../src/adapters/acp/mcp-http.ts';
+import { findServerArgProblem, settleToolArgs } from '../../src/tool-args.ts';
 import { toolTitle } from '../../src/tools.ts';
 import { ThreadRouter } from '../../src/handover.ts';
 import { startedHeader } from '../../src/cross-runner.ts';
@@ -2595,12 +2597,96 @@ function mcpClient(h: ReturnType<typeof makeHarness>, selfId: string, oneReply: 
   };
   return {
     endTurnShown: async () => (await request('tools/list', {})).result!.tools!.find((t) => t.name === 'end_turn')!,
+    call: async (name: string, args: Record<string, unknown>) => {
+      const { result } = await request('tools/call', { name, arguments: args });
+      return { text: result!.content!.map((c) => c.text).join('\n'), error: Boolean(result!.isError) };
+    },
     endTurn: async (args: Record<string, unknown>) => {
       const { result } = await request('tools/call', { name: 'end_turn', arguments: args });
       return { text: result!.content!.map((c) => c.text).join('\n'), error: Boolean(result!.isError) };
     },
   };
 }
+
+// Until 22 Dec 2026 a name the schema didn't have was dropped without a word,
+// so read_thread with `thread` showed the agent its own thread. Each through
+// its real server, as that is where the name was lost.
+test('a misnamed argument reads the thread it names, or is refused by name, on Claude, Codex and ACP', async () => {
+  const h = makeHarness();
+  const { thread: me } = start(h, 'My own thread');
+  const { thread: other } = start(h, 'The other thread');
+  const asked: string[] = [];
+  const deps = {
+    requestApproval: async (r: { name: string }) => {
+      asked.push(r.name);
+      return { decision: 'allow' as const };
+    },
+    cwd: () => '/tmp',
+    mode: () => 'ask' as const,
+    rules: () => [],
+    addRules: () => {},
+  };
+  const list = () => buildThreadbearTools(h.runner, me.id, Date.now, undefined, undefined, undefined, { provider: 'codex', sleep: async () => {} }) as unknown as ToolDefinition[];
+  const codex = new CodexTools(list(), deps);
+  const acp = new AcpMcpServer(list(), { ...deps, log: nullLogger, label: 't' });
+  const url = await acp.listen();
+  type Call = (name: string, args: Record<string, unknown>) => Promise<{ text: string; error: boolean }>;
+  const servers: Record<string, Call> = {
+    claude: mcpClient(h, me.id, true).call,
+    codex: async (tool, args) => {
+      const r = await codex.call({ threadId: 'n', turnId: 't', callId: 'c', namespace: 'threadbear', tool, arguments: args }, { fromChild: false, signal: new AbortController().signal });
+      return { text: r.contentItems.map((c) => ('text' in c ? c.text : '')).join(''), error: !r.success };
+    },
+    acp: async (name, args) => {
+      const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${acp.token}` }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) });
+      const { result } = (await r.json()) as { result: { content: { text: string }[]; isError?: boolean } };
+      return { text: result.content.map((c) => c.text).join(''), error: Boolean(result.isError) };
+    },
+  };
+  try {
+    for (const [on, call] of Object.entries(servers)) {
+      for (const named of [{ threadId: other.id }, { id: other.id }, { thread: other.id }, { thread_id: other.id, limit: 5 }, { thread: other.id, threadId: other.id }]) {
+        const r = await call('read_thread', named);
+        assert.equal(r.error, false, `${on}: ${r.text}`);
+        assert.match(r.text, new RegExp(`id: ${other.id}`), `${on} ${JSON.stringify(named)}`);
+      }
+      // Left out, null, or a client's own field: still this thread.
+      for (const none of [{}, { thread: null }, { _meta: { progressToken: 1 } }]) assert.match((await call('read_thread', none)).text, new RegExp(`id: ${me.id}`), on);
+      // Two threads named, or a name nothing explains: refused, never a guess.
+      for (const [args, said] of [[{ thread: other.id, id: me.id }, /"thread" \(did you mean threadId\?\)/], [{ threadName: 'x' }, /no argument called "threadName"\. It takes threadId, id, messages/]] as const) {
+        const r = await call('read_thread', args);
+        assert.equal(r.error, true, on);
+        assert.match(r.text, said, on);
+      }
+      // One that changes something says which name it wants and does nothing.
+      const renamed = await call('update_thread', { thread: other.id, title: 'Renamed' });
+      assert.equal(renamed.error, true, on);
+      assert.match(renamed.text, /^Nothing was done: update_thread has no argument called "thread" \(did you mean threadId\?\)/, on);
+      const sent = await call('send_message', { threadId: other.id, message: 'Hi' });
+      assert.match(sent.text, /"message" \(did you mean text\?\)/, on);
+      // What's missing or wrong is still said.
+      const bad = await call('read_thread', { messages: 500 });
+      assert.equal(bad.error, true, on);
+      assert.match(bad.text, /don't fit read_thread[\s\S]*messages/, on);
+    }
+  } finally {
+    acp.close();
+  }
+  // What Claude's adapter asks before it puts up a card (adapter.test.ts).
+  const server = threadbearMcpServer(h.runner, me.id);
+  assert.match(findServerArgProblem(server, 'update_thread', { thread: other.id }) ?? '', /did you mean threadId/);
+  assert.equal(findServerArgProblem(server, 'update_thread', { threadId: other.id }), undefined);
+  assert.deepEqual(asked, [], 'a call that will be refused never puts up a card');
+  assert.notEqual(h.runner.get(me.id).title, 'Renamed');
+  assert.equal(toolTitle('mcp__threadbear__read_thread', { thread: other.id }, '/tmp'), `Read thread ${other.id.slice(0, 8)}`);
+});
+
+test('update_project: a misnamed note is refused, and a coordinator from an old session is still taken', () => {
+  const takes = ['project', 'appendNote', 'notes'];
+  assert.match((settleToolArgs('update_project', takes, { project: 'p', appendNotes: 'x' }) as { problem: string }).problem, /"appendNotes" \(did you mean appendNote\?\)/);
+  assert.deepEqual(settleToolArgs('update_project', takes, { project: 'p', coordinator: {} }), { args: { project: 'p', coordinator: {} } });
+  assert.deepEqual(settleToolArgs('read_project', ['project'], { projectId: 'p' }), { args: { project: 'p' } });
+});
 
 // The plain-card note (needs.ts) comes once a turn to a card with answers to
 // pick from; these tests are about other things, so they answer it first, as

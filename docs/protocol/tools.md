@@ -50,7 +50,19 @@ agent; moving another thread, it starts with the sending thread's line, then
 `It moved this thread to <folder> and sent this with the move:`. The
 runner doesn't take either kind for Mike's: they leave reviews open and
 don't stop a turn for a waiting login switch, and `read_thread` and the
-handoff note label them as the agent's. `delete_thread` always asks for approval,
+handoff note label them as the agent's.
+
+Every tool but `end_turn`, which checks its own, settles the names in a
+call's arguments before anything else reads them (`runner/src/tool-args.ts`,
+since 22 Dec 2026). A name the tool doesn't have used to be dropped in
+silence, so `read_thread` with `thread` showed the agent its own thread.
+`read_thread` and `read_project`, which only read, take the names agents reach
+for (`thread`, `thread_id`, `limit`; `projectId`, `project_id`, `id`). Any
+other is an error result naming it, the argument probably meant and the ones
+the tool takes, with nothing done and no approval card. A null, a blank, a name starting `_` and an argument the tool used to have
+(`RETIRED`) are let through and ignored.
+
+`delete_thread` always asks for approval,
 even in a thread with full access. Outside full access the tools that
 change something or act elsewhere ask too (`pin`, `show_options` and
 `show_panel` among them, as they can open a URL or a panel that runs

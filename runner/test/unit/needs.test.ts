@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { PersistedEvent } from '../../src/protocol.ts';
 import { AGENT_MESSAGE_PREFIX } from '../../src/protocol.ts';
-import { EMPTY_STOP_NOTE, endTurnMessageStands, oneReplyAlreadyWritten, handsOverAStep, offersToTakeItBack, PLAIN_CARD_NUDGE, plainCardNudge, plainCardNudged, wantsPlainCard, defersPicture, picksFromSeveral, TRY_IT_FIRST, tryFirstNudge, archiveFromTool, snoozeFromTool, bylineFromTool, endedThisTurn, CODEX_END_TURN_DESCRIPTION, CODEX_ONE_REPLY_DESCRIPTION, END_TURN_DESCRIPTION, END_TURN_FULL_NAME, endTurnDescription, needsFromText, needsFromTool, ONE_REPLY_DESCRIPTION, replyAsks, replyAsksNudge, replyWithoutRepeat, splitReplySection, projectStepNudge, summaryFromTool, summaryMarkdown, turnReply, unansweredItems } from '../../src/needs.ts';
+import { dismissedProjectStep, EMPTY_STOP_NOTE, endTurnMessageStands, oneReplyAlreadyWritten, handsOverAStep, offersToTakeItBack, PLAIN_CARD_NUDGE, plainCardNudge, plainCardNudged, wantsPlainCard, defersPicture, picksFromSeveral, TRY_IT_FIRST, tryFirstNudge, archiveFromTool, snoozeFromTool, bylineFromTool, endedThisTurn, CODEX_END_TURN_DESCRIPTION, CODEX_ONE_REPLY_DESCRIPTION, END_TURN_DESCRIPTION, END_TURN_FULL_NAME, endTurnDescription, needsFromText, needsFromTool, ONE_REPLY_DESCRIPTION, replyAsks, replyAsksNudge, replyWithoutRepeat, splitReplySection, projectStepNudge, summaryFromTool, summaryMarkdown, turnReply, unansweredItems } from '../../src/needs.ts';
 import { END_TURN_TOOL } from '../../src/needs.ts';
 import { SERVER_NAME } from '../../src/threadbear-mcp.ts';
 import { ClaudeNormalizer, fileContext } from '../../src/adapters/claude/normalize.ts';
@@ -803,6 +803,29 @@ test('replyAsksNudge quotes the sentence, clipped, and says the reply stands', (
   // a thread sent ask and options as end_turn's own keys (19 Nov).
   assert.match(n, /asks: \[\{ question, options: \[\{ label, does \}\] \}\]/);
   assert.ok(replyAsksNudge(`Should I ${'really '.repeat(60)}do it?`).length < 800);
+});
+
+// Codex's and Gemini's reviews, 22 Dec 2026: what else silenced the note.
+test('dismissedProjectStep: only a plain Done straight after the note, about the same projects', () => {
+  let seq = 0;
+  const ev = (e: Record<string, unknown>) => ({ seq: ++seq, ts: '', threadId: 't', ...e }) as unknown as PersistedEvent;
+  const note = projectStepNudge([{ title: 'Website', state: 'Coordinate with "Shop"' }, { title: 'Blog', state: '' }], []);
+  const call = (id: string, name = 'end_turn', input: Record<string, unknown> = { needs: 'nothing' }) => ev({ type: 'tool.call', itemId: id, name: `mcp__threadbear__${name}`, input });
+  const result = (id: string, ok: boolean, text: string) => ev({ type: 'tool.result', itemId: id, ok, text });
+  const turn = (between: PersistedEvent[], last: Record<string, unknown> = { needs: 'nothing' }, told = note, ok = false) => [ev({ type: 'turn.started' }), call('a'), result('a', ok, told), ...between, call('b', 'end_turn', last), result('b', true, 'Noted: done.'), ev({ type: 'turn.completed', needs: last.needs })];
+  assert.equal(dismissedProjectStep(turn([]), ['Website']), true);
+  assert.equal(dismissedProjectStep(turn([]), ['Website', 'Blog']), true);
+  assert.equal(dismissedProjectStep(turn([], undefined, `Encountered error in step execution: ${note}`, true), ['Website']), true, 'as an ACP agent reports it');
+  assert.equal(dismissedProjectStep(turn([]), ['Shop']), false, "named in another's state only");
+  assert.equal(dismissedProjectStep(turn([]), ['Website', 'Shop']), false);
+  assert.equal(dismissedProjectStep(turn([call('w', 'watch_for_event', {}), result('w', true, 'Watching.')]), ['Website']), false, 'set a watch');
+  assert.equal(dismissedProjectStep(turn([], { needs: 'nothing', snooze: '2h' }), ['Website']), false, 'snoozed');
+  // A Codex sub-agent told and done, then the thread itself, never told.
+  const child = [ev({ type: 'turn.started' }), call('sub/a'), result('sub/a', false, note), call('sub/b'), result('sub/b', true, 'Noted: done.'), call('b'), result('b', true, 'Noted: done.'), ev({ type: 'turn.completed', needs: 'nothing' })];
+  assert.equal(dismissedProjectStep(child, ['Website']), false);
+  // A command that prints the words isn't the note.
+  const printed = [ev({ type: 'turn.started' }), ev({ type: 'tool.call', itemId: 'c', name: 'Bash', input: {} }), result('c', false, note), call('b'), result('b', true, 'Noted: done.'), ev({ type: 'turn.completed', needs: 'nothing' })];
+  assert.equal(dismissedProjectStep(printed, ['Website']), false);
 });
 
 // The Done-in-a-project note's list of earlier items (needs.ts, unansweredItems).

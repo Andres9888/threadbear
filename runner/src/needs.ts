@@ -933,6 +933,18 @@ export function projectStepNudged(events: PersistedEvent[]): boolean {
   return nudgedSince(events, PROJECT_STEP_NUDGE);
 }
 
+// Whether an earlier turn in `events` was told about these same projects and
+// ended Done all the same. With nothing of Mike's left unanswered, telling it
+// again only repeats: of 470 such repeats up to 21 Dec 2026, 5 turned into an
+// ask and 429 came straight back unchanged, whether or not the project's state
+// had moved on (threadbear-mcp.ts, projectStepNote). One that asked, waited,
+// did anything else first or was stopped dismissed nothing.
+export function dismissedProjectStep(events: PersistedEvent[], titles: string[]): boolean {
+  // Where projectStepNudge names them: a project's state can quote another's.
+  const names = (note: string, title: string) => note.includes(` It's in "${title}"`) || note.includes(`") and "${title}"`);
+  return readEarlierCards(events).dismissed.some((note) => titles.every((t) => names(note, t)));
+}
+
 function isNudgeText(text: string, note: string): boolean {
   return text.startsWith(note) || text.startsWith(`${ACP_ERROR_PREFIX}${note}`);
 }
@@ -968,38 +980,59 @@ function listedInEarlier(earlier: string, item: string): boolean {
 // What `now` already lists is left out.
 const plainKey = (t: string) => t.toLowerCase().replace(/\s+/g, ' ').trim();
 export function unansweredItems(events: PersistedEvent[], now: string[] = []): string[] {
+  const { open } = readEarlierCards(events);
+  for (const t of now) open.delete(plainKey(t));
+  return [...open.values()].map((i) => i.text).slice(-MAX_OPEN_ITEMS);
+}
+
+// Those items, and the project-step notes a turn was given and ended plain
+// Done after.
+function readEarlierCards(events: PersistedEvent[]): { open: Map<string, { text: string; reviews: string[] }>; dismissed: string[] } {
   const cuts = events.flatMap((e) => (e.type === 'thread.rewound' ? [{ from: e.fromSeq, to: e.toSeq }] : []));
   // Each open item's words, and the show_options reviews its ask links to:
   // picking in the review window answers it, with words of its own.
   const open = new Map<string, { text: string; reviews: string[] }>();
+  const dismissed: string[] = [];
+  let toldThisTurn: string[] = [];
   let notedThisTurn: string[] = [];
   const endCalls = new Map<string, Record<string, unknown>>();
   let doneAfterNote = false;
   for (const e of events) {
     if (cuts.some((c) => e.seq >= c.from && e.seq <= c.to)) continue;
+    // A Codex sub-agent's calls carry its prefix: what it was told, this
+    // thread wasn't.
+    if ((e.type === 'tool.call' || e.type === 'tool.result') && e.itemId.includes('/')) continue;
     if (e.type === 'turn.started') {
+      toldThisTurn = [];
       notedThisTurn = [];
       endCalls.clear();
       doneAfterNote = false;
     } else if (e.type === 'tool.call' && (e.name === END_TURN_TOOL || e.name.endsWith(`__${END_TURN_TOOL}`))) {
       endCalls.set(e.itemId, e.input);
+    } else if (e.type === 'tool.call') {
+      // Booked a check, set a watch, did the work: it acted on the note.
+      toldThisTurn = [];
     } else if (e.type === 'tool.result') {
       if (typeof e.text === 'string') {
+        // Only end_turn's own: a command can print the same words.
+        if (endCalls.has(e.itemId) && isNudgeText(e.text, PROJECT_STEP_NUDGE)) toldThisTurn.push(e.text);
         const noted = notedEarlierItems(e.text);
         if (noted) notedThisTurn.push(noted);
       }
       const call = endCalls.get(e.itemId);
-      if (notedThisTurn.length && call && endTurnTaken(e)) {
+      if ((toldThisTurn.length || notedThisTurn.length) && call && endTurnTaken(e)) {
         const deferred = Boolean(archiveFromTool(call) || snoozeFromTool({ ...call, needs: 'nothing' }) || waitForFromTool(call)?.length || runsFromTool(call));
         const parsed = needsFromTool(call);
         if (!deferred && (!parsed || parsed.needs === 'nothing')) doneAfterNote = true;
       }
     } else if (e.type === 'turn.completed') {
       if (e.needs === 'nothing' && doneAfterNote) {
+        dismissed.push(...toldThisTurn);
         for (const [k, item] of [...open]) {
           if (notedThisTurn.some((s) => listedInEarlier(s, item.text))) open.delete(k);
         }
       }
+      toldThisTurn = [];
       notedThisTurn = [];
       endCalls.clear();
       doneAfterNote = false;
@@ -1009,6 +1042,7 @@ export function unansweredItems(events: PersistedEvent[], now: string[] = []): s
         open.set(plainKey(item.text), item);
       }
     } else if (e.type === 'user.message') {
+      toldThisTurn = [];
       notedThisTurn = [];
       endCalls.clear();
       doneAfterNote = false;
@@ -1022,8 +1056,7 @@ export function unansweredItems(events: PersistedEvent[], now: string[] = []): s
       }
     }
   }
-  for (const t of now) open.delete(plainKey(t));
-  return [...open.values()].map((i) => i.text).slice(-MAX_OPEN_ITEMS);
+  return { open, dismissed };
 }
 
 // Whether this turn has had the note (connectors.ts, nudgedThisTurn, is the same).

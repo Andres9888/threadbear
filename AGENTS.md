@@ -93,7 +93,8 @@ tinker-desk '~/.local/bin/desk "<cmd>"'`), removed after. How: features/README.m
   both sides tolerant of unknown fields and event types.
 - Changing a threadbear tool's arguments: keep taking the old ones. A resumed session
   keeps the definition it first loaded and goes on calling the old form
-  (docs/protocol/needs-you.md, "One reply").
+  (docs/protocol/needs-you.md, "One reply"). One taken out goes in `RETIRED`
+  (`runner/src/tool-args.ts`), or those calls are refused.
 - What every agent is handed (the threadbear tools, the standing instructions) has a byte
   budget, `runner/context-budget.json` (`context-budget.test.ts`). Before accepting
   growth, see if it can be shorter or go behind something agents look up.

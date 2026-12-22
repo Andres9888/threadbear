@@ -217,7 +217,12 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   out don't count towards the ten. A project it can't read within 2 seconds
   is left out. Since 23 Nov 2026 it's also left alone while something will
   run the thread again: a background job or sub-agent of its own still
-  going, or a schedule sending to it that isn't paused or finished. Called again, it's taken as it is. Since 20 Nov
+  going, or a schedule sending to it that isn't paused or finished. Since 22 Dec 2026
+  it comes once while there's nothing unanswered to list: not again if a
+  turn it looks back over was told about the same projects and ended plain
+  Done straight after it (`dismissedProjectStep`), as agents sent the same card
+  straight back 9 times in 10. An ask or follow-up left
+  unanswered brings it back. Called again, it's taken as it is. Since 20 Nov
   2026: the calendar site's thread said Done twice with its project's state
   saying "Next is Peter's review of the live site" and three follow-ups
   never answered, and Mike nearly archived it. He didn't want old questions

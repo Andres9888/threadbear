@@ -15,6 +15,7 @@ import { diffLines, splitLines } from './diff.ts';
 import type { Ask, Account, EffortLevel, ImageRef, PermissionMode, PersistedEvent, Project, Schedule, ThreadSummary } from './protocol.ts';
 import type { ToolApprovalAnswer } from './adapters/types.ts';
 import { cardInput, tooLongForCard } from './tools.ts';
+import { noteServerTakes, settleToolArgs } from './tool-args.ts';
 import { resetTime, usageLine } from './usage.ts';
 import { resetHintWords } from './reset-hint.ts';
 import { signInWords } from './sign-in-state.ts';
@@ -34,7 +35,7 @@ export { parseWhen };
 import { RUNNER_VERSION, expandHome } from './config.ts';
 import { COUNCIL_ASK_FACTS, COUNCIL_STARTING, userAskedForCouncil } from './council.ts';
 import type { OpenPr } from './loose-ends.ts';
-import { archiveFromTool, askWhenFromTool, awayNudge, awayNudged, jobsNudge, jobsNudged, runsFromTool, waitForFromTool, heldNudge, heldNudged, droppedOpenLines, OPEN_GONE, ALREADY_ENDED, ARCHIVE_ADDED, MAX_UNTIL, MAX_WAIT_FOR, SNOOZE_ADDED, snoozeFromTool, endTurnDescription, endTurnForm, endTurnMisfit, endTurnTaken, strayAskFields, strayAskProblem, openCardsNote, ANSWER_DESCRIPTION_REQUIRED, NEXT_WHY_REQUIRED, END_TURN_TOOL, BULLETS_ONLY, ENDED, takenEndTurn, MAX_BYLINE, NARRATION_ONLY, NO_REPLY, needsFromTool, oneReplyAccepted, APPROVAL_CHOICES_REQUIRED, isMissingApprovalChoices, handsOverAStep, oneReplyAlreadyWritten, summaryFromTool, triedFirstNudged, tryFirstNudge, projectStepNudge, projectStepNudged, openPrNudge, openPrNudged, unansweredItems, deadEndNudge, deadEndNudged, hasDeadEnd, handoffNudge, handoffNudged, settledElsewhereNudge, settledElsewhereNudged, settledHereNudge, settledHereNudged, KEEPS_ANSWER, threadsMikeLinked, scheduleHereNudge, scheduleHereNudged, plainCardNudge, plainCardNudged, wantsPlainCard, defersPicture, picksFromSeveral, turnReply, unreadMessageRefusal, type TurnReply, type UnreadRefusal } from './needs.ts';
+import { archiveFromTool, askWhenFromTool, awayNudge, awayNudged, jobsNudge, jobsNudged, runsFromTool, waitForFromTool, heldNudge, heldNudged, droppedOpenLines, OPEN_GONE, ALREADY_ENDED, ARCHIVE_ADDED, MAX_UNTIL, MAX_WAIT_FOR, SNOOZE_ADDED, snoozeFromTool, endTurnDescription, endTurnForm, endTurnMisfit, endTurnTaken, strayAskFields, strayAskProblem, openCardsNote, ANSWER_DESCRIPTION_REQUIRED, NEXT_WHY_REQUIRED, END_TURN_TOOL, BULLETS_ONLY, ENDED, takenEndTurn, MAX_BYLINE, NARRATION_ONLY, NO_REPLY, needsFromTool, oneReplyAccepted, APPROVAL_CHOICES_REQUIRED, isMissingApprovalChoices, handsOverAStep, oneReplyAlreadyWritten, summaryFromTool, triedFirstNudged, tryFirstNudge, projectStepNudge, projectStepNudged, dismissedProjectStep, openPrNudge, openPrNudged, unansweredItems, deadEndNudge, deadEndNudged, hasDeadEnd, handoffNudge, handoffNudged, settledElsewhereNudge, settledElsewhereNudged, settledHereNudge, settledHereNudged, KEEPS_ANSWER, threadsMikeLinked, scheduleHereNudge, scheduleHereNudged, plainCardNudge, plainCardNudged, wantsPlainCard, defersPicture, picksFromSeveral, turnReply, unreadMessageRefusal, type TurnReply, type UnreadRefusal } from './needs.ts';
 
 // end_turn's needs, both forms: "done" meant this turn's step until 11 Nov
 // 2026, when thread 0222c475 said nothing with three draft PRs unmerged in
@@ -222,6 +223,13 @@ function handle<A>(fn: (args: A, extra?: { signal?: AbortSignal }) => string | P
       return fail((e as Error).message ?? String(e));
     }
   };
+}
+
+// A schema that lists `shape` and takes any call, for a handler that checks
+// the call itself: .catch leaves what's listed alone, and loose keeps names
+// the shape doesn't have.
+function letAnythingThrough(shape: z.ZodRawShape): z.ZodObject {
+  return z.looseObject(Object.fromEntries(Object.entries(shape).map(([k, v]) => [k, (v as z.ZodType).catch((ctx: { input: unknown } | undefined) => ctx?.input)])));
 }
 
 // Models sometimes say `id` for a thread id; take it rather than quietly
@@ -574,8 +582,11 @@ export function buildThreadbearTools(
       live.push({ title: b?.title || 'this project', state: b?.state ?? '' });
     }
     if (!live.length) return undefined;
+    const recent = await recentEvents();
+    const unanswered = unansweredItems(recent, next ?? []);
+    if (!unanswered.length && dismissedProjectStep(recent, live.map((p) => p.title))) return undefined;
     markNoted('project', events);
-    return projectStepNudge(live, unansweredItems(await recentEvents(), next ?? []));
+    return projectStepNudge(live, unanswered);
   };
 
   // The threads this one sent a message to here, and its last seq then, for the
@@ -2316,11 +2327,10 @@ export function buildThreadbearTools(
     // publishes today's form and lets anything through (.catch leaves the
     // published schema alone, and loose keeps fields it doesn't name), and the
     // handler does the checking and says what's wrong in words.
-    const published = Object.fromEntries(Object.entries(today.inputSchema).map(([k, v]) => [k, (v as z.ZodType).catch((ctx: { input: unknown } | undefined) => ctx?.input)]));
     const shapes = { today: today.inputSchema, other: other.inputSchema };
     const run = today.handler as (args: unknown, extra: unknown) => Promise<Result>;
     return Object.assign(today, {
-      inputSchema: z.looseObject(published) as never,
+      inputSchema: letAnythingThrough(today.inputSchema as z.ZodRawShape) as never,
       handler: (async (args: unknown, extra: unknown) => {
         const stray = strayAskFields(args);
         if (stray.length) return fail(endTurnMisfit(strayAskProblem(stray, oneReply), oneReply));
@@ -3427,15 +3437,41 @@ export function serverInstructions(selfId: string, o: { one: boolean; bulletRepl
   );
 }
 
+// The SDK drops a name a tool's schema doesn't have before the handler runs,
+// so the schema it's given lists the same arguments and lets anything
+// through, and the call is checked here, as CodexTools.call and AcpMcpServer
+// check theirs. end_turn does this for itself (above).
+type SdkTool = ReturnType<typeof buildThreadbearTools>[number];
+// create_project, update_project and end_turn are whole loose objects
+// already, and check what they're given (coordinatorsGone, endTurn).
+const wholeSchema = (t: SdkTool): z.ZodObject | undefined => ('_zod' in t.inputSchema ? (t.inputSchema as unknown as z.ZodObject) : undefined);
+const shapeOf = (t: SdkTool): z.ZodRawShape => (wholeSchema(t)?.shape ?? t.inputSchema) as z.ZodRawShape;
+export function settlingNames(t: SdkTool): SdkTool {
+  if (t.name === END_TURN_TOOL) return t;
+  const whole = wholeSchema(t);
+  const shape = shapeOf(t);
+  const run = t.handler as (args: unknown, extra: unknown) => Promise<Result>;
+  const handler = async (args: Record<string, unknown>, extra: unknown): Promise<Result> => {
+    const settled = settleToolArgs(t.name, Object.keys(shape), args);
+    if ('problem' in settled) return fail(settled.problem);
+    if (whole) return run(settled.args, extra);
+    const fits = z.object(shape).safeParse(settled.args);
+    return fits.success ? run(fits.data, extra) : fail(`Those arguments don't fit ${t.name}: ${z.prettifyError(fits.error)}`);
+  };
+  return { ...t, inputSchema: letAnythingThrough(shape), handler } as unknown as SdkTool;
+}
+
 export function threadbearMcpServer(control: ThreadControl, selfId: string, schedules?: ScheduleControl, projects?: ProjectControl, appRestarts?: AppRestartControl, bulletReplies: () => boolean = () => true, oneReply: () => boolean = () => false, gateway?: () => string | undefined, gatewayHealth?: (shared?: boolean) => Promise<ConnectorService[] | undefined>, remote?: () => RemoteControl | undefined, memory?: () => MemoryToolControl | undefined, tasks?: () => TaskControl | undefined, archive?: () => ArchiveToolControl | undefined, council = false): McpSdkServerConfigWithInstance {
   const one = oneReply();
+  const tools = buildThreadbearTools(control, selfId, Date.now, schedules, projects, appRestarts, { bulletReplies, oneReply: () => one, gateway, gatewayHealth, remote, memory, tasks, archive, council });
   const server = createSdkMcpServer({
     name: SERVER_NAME,
     version: RUNNER_VERSION,
     instructions: serverInstructions(selfId, { one, bulletReplies: bulletReplies(), projects: Boolean(projects), council }),
-    tools: buildThreadbearTools(control, selfId, Date.now, schedules, projects, appRestarts, { bulletReplies, oneReply: () => one, gateway, gatewayHealth, remote, memory, tasks, archive, council }),
+    tools: tools.map(settlingNames),
   });
   server.tools = [...ALWAYS_ASK_TOOLS].map((name) => ({ name: name.split('__').at(-1)!, permission_policy: 'always_ask' as const }));
+  noteServerTakes(server, new Map(tools.filter((t) => t.name !== END_TURN_TOOL).map((t) => [t.name, Object.keys(shapeOf(t))])));
   return server;
 }
 
