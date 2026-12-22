@@ -324,7 +324,9 @@ rest, and `tb <command> --help` explains one.
   it builds the app for the simulator with `xcodebuild` ("iphone app
   build": arm64 only, unsigned, no simulator booted, its derived data kept
   in `~/.cache/threadbear-check/build/iphone-app` on a check host),
-  skipping with a note on a host with no Xcode or no iOS Simulator SDK. It lints the code files a landing changed (everything
+  skipping with a note on a host with no Xcode or no iOS Simulator SDK.
+  Intel Macs skip both iPhone steps because the Convex library requires
+  Apple silicon. The check lints the code files a landing changed (everything
   when the lint setup or packages change) with mikecann-lint
   (`eslint.config.mjs`): fix the cause the message names; old problems are
   exempt in `eslint-suppressions.json`, and a disable comment needs a reason
