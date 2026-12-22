@@ -1463,8 +1463,10 @@ same checks as waiting for a thread. The first match stops the remaining checks.
   its own folder there (its sign-in, conversations and settings).
 - **Shared memory**, once your Convex deployment is connected: on your
   main Mac, each Claude login's `CLAUDE.md` (the one the memory vault
-  writes, once it does) and the memory files under `projects/*/memory/` for
-  folders in your home folder, with the memory vault's files, once a minute,
+  writes, once it does) with the memory vault's files (and, only until the
+  vault has taken them in, the memory files under `projects/*/memory/` for
+  folders in your home folder; after that their copies are deleted from your
+  other runners, and marked gone in the deployment), once a minute,
   which go to your Convex deployment with known secret values masked, but
   only while at least one other runner is switched on to get them: nothing
   goes up before you switch one on, and once the last one is switched off
@@ -1472,8 +1474,8 @@ same checks as waiting for a thread. The first match stops the remaining checks.
   until one is switched on again, when what changed meanwhile goes (each
   check is one call listing the switches; a backend from before API 144 has
   none, so nothing goes up). On your other
-  runners it writes those into each Claude login (`CLAUDE.md`,
-  `projects/<folder>/memory/`) and Codex's `AGENTS.md`, leaving alone any file
+  runners it writes those into each Claude login (`CLAUDE.md`, and
+  `projects/<folder>/memory/` while those still go) and Codex's `AGENTS.md`, leaving alone any file
   that was there first, and sends their own new or changed memory files back
   to your main Mac, which saves them under `memory-offers/` in its data folder.
   It keeps the main Mac's copy in `memory-cache/` and what it last synced in `memory-sync.json` there

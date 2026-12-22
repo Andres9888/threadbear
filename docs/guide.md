@@ -2183,9 +2183,10 @@ with what would change), Open folder, and Update memory now.
 
 Your other machines get your memory only if you choose them: switch on Get
 this Mac's memory on a machine's card in Settings > Runners.
-A machine switched on gets your global `CLAUDE.md`, Claude Code's memory
-folders for folders in your home folder (under its own home folder there)
-and the memory files. Nothing goes up to your backend until you switch a
+A machine switched on gets your global `CLAUDE.md` and your memory notes.
+Claude Code's own older memory folders go too only until your main Mac has
+brought them into those notes; after that, the copies on your other machines
+are removed, except files changed there. Nothing goes up to your backend until you switch a
 machine on. From then your main Mac puts them up once a minute, with known
 secrets masked. Switching the last machine off stops that, but your backend
 keeps the copy it already has; switch one on again and your main Mac sends

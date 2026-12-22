@@ -1277,9 +1277,9 @@ async function main(): Promise<void> {
     if (scheduler.forMove(id).some((sc) => sc.check)) leftBehind.push("its schedules' shell checks");
     return { ...info, leftBehind };
   };
-  // Shared memory (memory-sync.ts): the main Mac's global CLAUDE.md, memory
-  // folders and Memory Vault, on each other runner it has switched on
-  // (memory-access.ts).
+  // Shared memory (memory-sync.ts): the main Mac's global CLAUDE.md and Memory
+  // Vault (and Claude's memory folders until the vault has taken them in), on
+  // each other runner it has switched on (memory-access.ts).
   const memorySync = new MemorySync({
     home: os.homedir(),
     dataDir: cfg.home,
@@ -1298,6 +1298,7 @@ async function main(): Promise<void> {
         return files;
       },
       scanLocal: () => memoryVault.scanLocalForOffers(),
+      reconciled: () => memoryVault.reconciled(),
       isVerified: (p) => memoryVault.isVerified(p),
       apply: (p, text) => memoryVault.applySynced(p, text),
       removed: (p) => memoryVault.removedThroughVault(p),
