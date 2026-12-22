@@ -78,33 +78,88 @@ data class PhoneTask(
     }
 }
 
-/** Where a task goes on the page. `word` is what a saved view's status field calls it. */
-enum class TaskStatus(val word: String, val heading: String) {
-    NEEDS_YOU("needsYou", "Needs you"),
+/**
+ * How far a task's work is, as every app shows it (docs/protocol/task-workspace.md,
+ * "Status, and whether it needs you"). Backlog and Up next are To do on that
+ * list. Whether it needs the user is apart ([ProjectTasks.needsYou]). `word`
+ * is the protocol's name for it.
+ */
+enum class TaskStatus(val word: String, val title: String) {
+    UP_NEXT("upNext", "Up next"),
+    TODO("todo", "To do"),
+    BACKLOG("backlog", "Backlog"),
     DOING("doing", "In progress"),
     WAITING("waiting", "Waiting"),
-    TODO("todo", "To do"),
     DONE("done", "Done"),
     DROPPED("dropped", "Dropped");
 
-    val isClosed: Boolean get() = this == DONE || this == DROPPED
+    val group: TaskStatusGroup
+        get() = when (this) {
+            UP_NEXT, TODO, BACKLOG -> TaskStatusGroup.TO_DO
+            DOING, WAITING -> TaskStatusGroup.IN_PROGRESS
+            DONE, DROPPED -> TaskStatusGroup.COMPLETE
+        }
+
+    val isClosed: Boolean get() = group == TaskStatusGroup.COMPLETE
+
+    /**
+     * What a row says beside its mark: nothing for the status its group is
+     * named after, nor for Done, which is ticked and struck through.
+     */
+    val rowTitle: String? get() = if (this == DOING || this == TODO || this == DONE) null else title
+
+    companion object {
+        /** The status a To do task on this list has, null on a list of the user's own. */
+        fun ofList(list: String?): TaskStatus? = when (list?.trim()?.lowercase()) {
+            "up next" -> UP_NEXT
+            "backlog" -> BACKLOG
+            else -> null
+        }
+    }
+}
+
+/** The three groups the statuses come in, in the order a menu lists them. */
+enum class TaskStatusGroup(val word: String, val title: String) {
+    TO_DO("toDo", "To do"),
+    IN_PROGRESS("inProgress", "In progress"),
+    COMPLETE("complete", "Complete");
+
+    val statuses: List<TaskStatus> get() = TaskStatus.entries.filter { it.group == this }
+
+    companion object {
+        /** The order a list's headings take: what's under way first. */
+        val listOrder = listOf(IN_PROGRESS, TO_DO, COMPLETE)
+    }
 }
 
 /** What a task's thread is doing, for its status. */
 enum class TaskThreadLive { NEEDS_YOU, RUNNING }
 
 object ProjectTasks {
-    fun status(t: PhoneTask, thread: (String) -> TaskThreadLive?): TaskStatus {
-        if (t.state == PhoneTask.State.DONE) return TaskStatus.DONE
-        if (t.state == PhoneTask.State.DROPPED) return TaskStatus.DROPPED
+    fun status(t: PhoneTask, thread: (String) -> TaskThreadLive?): TaskStatus = when (t.state) {
+        PhoneTask.State.DONE -> TaskStatus.DONE
+        PhoneTask.State.DROPPED -> TaskStatus.DROPPED
+        PhoneTask.State.DOING -> TaskStatus.DOING
+        PhoneTask.State.WAITING, PhoneTask.State.TODO -> when {
+            t.threadIds.any { thread(it) == TaskThreadLive.RUNNING } -> TaskStatus.DOING
+            t.state == PhoneTask.State.WAITING -> TaskStatus.WAITING
+            else -> TaskStatus.ofList(t.list) ?: TaskStatus.TODO
+        }
+    }
+
+    /**
+     * Whether it's the user's turn: a thread waits on them, or with none
+     * running, it's a question or a job somebody else left them. One they
+     * wrote themselves, started or put in the Backlog doesn't ask.
+     */
+    fun needsYou(t: PhoneTask, thread: (String) -> TaskThreadLive?): Boolean {
+        if (t.isClosed) return false
         val lives = t.threadIds.mapNotNull(thread)
-        if (TaskThreadLive.NEEDS_YOU in lives) return TaskStatus.NEEDS_YOU
-        val running = TaskThreadLive.RUNNING in lives
-        // A question or task on Mike whose thread is running is in progress
-        // until the thread stops, as on the Mac.
-        if (t.type == PhoneTask.Kind.QUESTION || t.ownerKind == "you") return if (running) TaskStatus.DOING else TaskStatus.NEEDS_YOU
-        if (t.state == PhoneTask.State.DOING || running) return TaskStatus.DOING
-        return if (t.state == PhoneTask.State.WAITING) TaskStatus.WAITING else TaskStatus.TODO
+        if (TaskThreadLive.NEEDS_YOU in lives) return true
+        if (TaskThreadLive.RUNNING in lives) return false
+        if (t.type == PhoneTask.Kind.QUESTION) return true
+        if (t.ownerKind != "you" || t.by == null || t.by == "you") return false
+        return status(t, thread).let { it == TaskStatus.UP_NEXT || it == TaskStatus.TODO || it == TaskStatus.WAITING }
     }
 }
 

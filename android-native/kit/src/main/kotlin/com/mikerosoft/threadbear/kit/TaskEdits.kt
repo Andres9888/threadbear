@@ -13,7 +13,7 @@ import kotlinx.serialization.json.JsonPrimitive
  */
 sealed class TaskEdit {
     data class State(val state: PhoneTask.State) : TaskEdit()
-    /** "Up next", "Backlog" and the like; null is plain To do. */
+    /** Backlog and Up next go here too, with their status ([listEdits]). */
     data class ToList(val list: String?) : TaskEdit()
     data class Priority(val priority: String?) : TaskEdit()
     /** YYYY-MM-DD. */
@@ -29,27 +29,24 @@ sealed class TaskEdit {
 }
 
 /**
- * Where the Status menu can move a task. "Up next" and "Backlog" are To do
- * tasks on that list, as on the Mac.
+ * What picking this status for the task writes. Backlog and Up next are To do
+ * on that list, so an open status takes it off either; any other list stays,
+ * and Done and Dropped leave the list alone.
  */
-enum class TaskStatusPick(val title: String, val edits: List<TaskEdit>) {
-    UP_NEXT("Up next", listOf(TaskEdit.State(PhoneTask.State.TODO), TaskEdit.ToList("Up next"))),
-    TODO("To do", listOf(TaskEdit.State(PhoneTask.State.TODO), TaskEdit.ToList(null))),
-    BACKLOG("Backlog", listOf(TaskEdit.State(PhoneTask.State.TODO), TaskEdit.ToList("Backlog"))),
-    IN_PROGRESS("In progress", listOf(TaskEdit.State(PhoneTask.State.DOING))),
-    WAITING("Waiting", listOf(TaskEdit.State(PhoneTask.State.WAITING))),
-    DROPPED("Dropped", listOf(TaskEdit.State(PhoneTask.State.DROPPED)));
-
-    /** Whether the task is there now (by its own state and list, not its thread). */
-    fun isCurrent(task: PhoneTask): Boolean = when (this) {
-        UP_NEXT -> task.state == PhoneTask.State.TODO && task.list == "Up next"
-        TODO -> task.state == PhoneTask.State.TODO && task.list != "Up next" && task.list != "Backlog"
-        BACKLOG -> task.state == PhoneTask.State.TODO && task.list == "Backlog"
-        IN_PROGRESS -> task.state == PhoneTask.State.DOING
-        WAITING -> task.state == PhoneTask.State.WAITING
-        DROPPED -> task.state == PhoneTask.State.DROPPED
+fun TaskStatus.listEdits(task: PhoneTask): List<TaskEdit> {
+    fun open(state: PhoneTask.State) = listOfNotNull(TaskEdit.State(state), if (TaskStatus.ofList(task.list) == null) null else TaskEdit.ToList(null))
+    return when (this) {
+        TaskStatus.UP_NEXT, TaskStatus.BACKLOG -> listOf(TaskEdit.State(PhoneTask.State.TODO), TaskEdit.ToList(title))
+        TaskStatus.TODO -> open(PhoneTask.State.TODO)
+        TaskStatus.DOING -> open(PhoneTask.State.DOING)
+        TaskStatus.WAITING -> open(PhoneTask.State.WAITING)
+        TaskStatus.DONE -> listOf(TaskEdit.State(PhoneTask.State.DONE))
+        TaskStatus.DROPPED -> listOf(TaskEdit.State(PhoneTask.State.DROPPED))
     }
 }
+
+/** Whether the task is there now (by its own state and list, not its thread). */
+fun TaskStatus.isCurrent(task: PhoneTask): Boolean = ProjectTasks.status(task) { null } == this
 
 /** The task as it will be once the edits land, for showing at once. */
 fun PhoneTask.applyingEdits(edits: List<TaskEdit>, now: Instant = Instant.now()): PhoneTask = edits.fold(this) { t, edit ->

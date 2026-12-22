@@ -4,10 +4,11 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
@@ -33,9 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -55,7 +54,6 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mikerosoft.threadbear.kit.DueTone
@@ -65,65 +63,26 @@ import com.mikerosoft.threadbear.kit.TaskDates
 import com.mikerosoft.threadbear.kit.TaskEdit
 import com.mikerosoft.threadbear.kit.TaskLine
 import com.mikerosoft.threadbear.kit.TaskStatus
-import com.mikerosoft.threadbear.kit.TaskStatusPick
 import com.mikerosoft.threadbear.kit.TaskView
 import com.mikerosoft.threadbear.kit.TasksState
 import com.mikerosoft.threadbear.kit.TasksStore
 
 // What a task's row is made of, in every layout of the Tasks page (the
-// iPhone's TaskRowParts.swift): its circle, its quiet line and its menu.
+// iPhone's TaskRowParts.swift): its tick button, its quiet line and its menu.
 
 /** What a row can do, the same in every layout. */
 class TaskActions(val store: TasksStore, val open: (PhoneTask) -> Unit, val showDue: (PhoneTask) -> Unit)
 
-private val Yellow: Color @Composable get() = if (isSystemInDarkTheme()) Color(0xFFFFD60A) else Color(0xFFD29B00)
 private val Orange = Color(0xFFFF9500)
 
-/** A status as its circle, as the Mac draws it. */
-@Composable
-fun StatusCircle(status: TaskStatus, size: Dp = 22.dp) {
-    val signals = LocalSignals.current
-    val grey = MaterialTheme.colorScheme.onSurfaceVariant
-    if (status == TaskStatus.NEEDS_YOU) {
-        Icon(Line.HelpCircle, null, Modifier.size(size), tint = signals.needsYou)
-        return
-    }
-    val color = when (status) {
-        TaskStatus.DONE -> signals.done
-        TaskStatus.DOING -> signals.accent
-        TaskStatus.WAITING -> Yellow
-        else -> grey
-    }
-    Canvas(Modifier.size(size)) {
-        val line = this.size.width * 1.6f / 24
-        val r = this.size.width * 10 / 24
-        fun at(x: Float, y: Float) = Offset(center.x + x * r, center.y + y * r)
-        fun stroke(color: Color, from: Offset, to: Offset, width: Float = line) = drawLine(color, from, to, width, StrokeCap.Round)
-        if (status == TaskStatus.DONE) {
-            drawCircle(color, r)
-            stroke(Color.White, at(-0.42f, 0.04f), at(-0.1f, 0.36f), line * 1.2f)
-            stroke(Color.White, at(-0.1f, 0.36f), at(0.44f, -0.3f), line * 1.2f)
-            return@Canvas
-        }
-        val dash = (2 * Math.PI * r / 16).toFloat()
-        drawCircle(color, r, style = Stroke(line, pathEffect = if (status == TaskStatus.WAITING) PathEffect.dashPathEffect(floatArrayOf(dash, dash)) else null))
-        if (status == TaskStatus.DOING) drawArc(color, 90f, 180f, true, at(-0.62f, -0.62f), androidx.compose.ui.geometry.Size(r * 1.24f, r * 1.24f))
-        if (status == TaskStatus.DROPPED) {
-            stroke(color, at(-0.32f, -0.32f), at(0.32f, 0.32f))
-            stroke(color, at(0.32f, -0.32f), at(-0.32f, 0.32f))
-        }
-    }
-}
-
-/** The circle a task shows: its own when it's closed or a question, else its status. */
-fun circleOf(task: PhoneTask, status: TaskStatus): TaskStatus = when {
-    task.state == PhoneTask.State.DONE -> TaskStatus.DONE
-    task.state == PhoneTask.State.DROPPED -> TaskStatus.DROPPED
-    task.type == PhoneTask.Kind.QUESTION -> TaskStatus.NEEDS_YOU
+/** The status to show: closed at once, while the row keeps its place for a moment. */
+fun statusNow(task: PhoneTask, status: TaskStatus): TaskStatus = when (task.state) {
+    PhoneTask.State.DONE -> TaskStatus.DONE
+    PhoneTask.State.DROPPED -> TaskStatus.DROPPED
     else -> status
 }
 
-/** The circle as a button: ticks the task off, or opens a closed one again. */
+/** The status mark as a button: ticks the task off, or opens a closed one again. */
 @Composable
 fun TickButton(task: PhoneTask, status: TaskStatus, store: TasksStore) {
     val haptics = LocalHapticFeedback.current
@@ -135,7 +94,7 @@ fun TickButton(task: PhoneTask, status: TaskStatus, store: TasksStore) {
             }
             .semantics { contentDescription = if (task.isClosed) "Open ${task.title} again" else "Tick off ${task.title}" },
         contentAlignment = Alignment.Center,
-    ) { StatusCircle(circleOf(task, status)) }
+    ) { TaskStatusMark(statusNow(task, status)) }
 }
 
 /** The Mac's priority bars: three for high, two medium, one low; urgent is an orange mark. */
@@ -176,13 +135,18 @@ fun dueColor(tone: DueTone, closed: Boolean): Color = when {
 }
 
 /**
- * A task's title and its one quiet line: priority, projects, Needs you or
- * Waiting ("Agent finished" when an agent says so), the due date and the
- * subtasks done. `showsProjects`: not under its parent, where the project is
- * the parent's. `showsDue`: not under a day's heading, where the day says it.
+ * A task's title and its one quiet line: Needs you, priority, projects, the
+ * status when its group doesn't say it ("Agent finished" when an agent says
+ * so), the due date and the subtasks done. `showsProjects`: not under its
+ * parent, where the project is the parent's. `showsDue`: not under a day's
+ * heading, where the day says it. `showsStatus`: not on the Board, whose
+ * column says it.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun TaskRowLabel(line: TaskLine, state: TasksState, modifier: Modifier = Modifier, showsProjects: Boolean = true, showsDue: Boolean = true) {
+fun TaskRowLabel(
+    line: TaskLine, state: TasksState, modifier: Modifier = Modifier, showsProjects: Boolean = true, showsDue: Boolean = true, showsStatus: Boolean = true,
+) {
     val colors = MaterialTheme.colorScheme
     val signals = LocalSignals.current
     val t = line.task
@@ -192,8 +156,7 @@ fun TaskRowLabel(line: TaskLine, state: TasksState, modifier: Modifier = Modifie
     val parts = listOfNotNull(
         when {
             t.id in state.finished -> tinted("● Agent finished", signals.done)
-            line.status == TaskStatus.NEEDS_YOU -> tinted("Needs you", signals.needsYou)
-            line.status == TaskStatus.WAITING -> AnnotatedString("Waiting")
+            showsStatus -> line.status.rowTitle?.let(::AnnotatedString)
             else -> null
         },
         due?.let { tinted(it.text, dueTint!!) },
@@ -204,8 +167,12 @@ fun TaskRowLabel(line: TaskLine, state: TasksState, modifier: Modifier = Modifie
             color = if (t.isClosed) colors.onSurfaceVariant else colors.onSurface,
             textDecoration = if (t.state == PhoneTask.State.DONE) TextDecoration.LineThrough else null,
         )
-        if (t.priority != null || projects != null || parts.isNotEmpty() || line.subtasks != null) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        val hasDetails = t.priority != null || projects != null || parts.isNotEmpty() || line.subtasks != null
+        val needsYou = line.needsYou && !t.isClosed
+        // The rest goes on a line of its own rather than being cut short beside the badge.
+        if (hasDetails || needsYou) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (needsYou) NeedsYouBadge(Modifier.align(Alignment.CenterVertically))
+            if (hasDetails) Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 PriorityMark(t.priority)
                 // Short of room, the project's name gives way before the due date does.
                 if (projects != null) {
@@ -250,7 +217,8 @@ private fun spoken(line: TaskLine, state: TasksState): String {
     return listOfNotNull(
         t.priority?.let { "$it priority" },
         TaskView.memberships(t).takeIf { it.isNotEmpty() }?.joinToString(", ", transform = state::projectTitle),
-        TaskView.heading(t, line.status),
+        statusNow(t, line.status).title,
+        if (line.needsYou && !t.isClosed) "Needs you" else null,
         if (t.id in state.finished) "an agent says it's finished" else null,
         due?.let { if (it.text == "Yesterday") "due yesterday" else if (it.tone == DueTone.LATE) it.text else "due ${it.text}" },
         line.subtasks?.let { "${it.done} of ${it.total} subtasks done" },
@@ -261,10 +229,11 @@ private fun spoken(line: TaskLine, state: TasksState): String {
 
 /** A menu's row with what's picked now ticked. */
 @Composable
-fun PickItem(text: String, picked: Boolean, enabled: Boolean = true, detail: String? = null, onClick: () -> Unit) {
+fun PickItem(text: String, picked: Boolean, enabled: Boolean = true, detail: String? = null, leading: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
     DropdownMenuItem(
         text = { Text(text, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         enabled = enabled,
+        leadingIcon = leading,
         trailingIcon = {
             if (picked) Icon(Line.Check, "Picked", Modifier.size(16.dp), tint = LocalSignals.current.accent)
             else if (detail != null) Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -294,11 +263,6 @@ fun MoreItem(text: String, icon: ImageVector? = null, now: String? = null, onCli
 fun BackItem(title: String, onClick: () -> Unit) {
     DropdownMenuItem(text = { Text(title, style = MaterialTheme.typography.titleMedium) }, leadingIcon = { Icon(Line.ChevronLeft, "Back", Modifier.size(18.dp)) }, onClick = onClick)
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-}
-
-@Composable
-fun StatusItems(task: PhoneTask, store: TasksStore, close: () -> Unit) {
-    for (pick in TaskStatusPick.entries) PickItem(pick.title, pick.isCurrent(task)) { close(); store.pick(task, pick) }
 }
 
 val priorityPicks = listOf("Urgent" to "urgent", "High" to "high", "Medium" to "medium", "Low" to "low", "No priority" to null)

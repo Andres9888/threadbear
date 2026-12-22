@@ -26,7 +26,8 @@ class SavedTaskViewsTest {
             }
             val at = OffsetDateTime.parse(c.needStr("now"))
             val status = TaskStatus.entries.first { it.word == c.needStr("status") }
-            assertEquals((c["expect"] as JsonPrimitive).booleanOrNull, view.matches(PhoneTask.read(task), status, TaskClock(at.toInstant(), at.offset)), name)
+            val pair = TaskPair(PhoneTask.read(task), status, c.bool("needsYou") == true)
+            assertEquals((c["expect"] as JsonPrimitive).booleanOrNull, view.matches(pair, TaskClock(at.toInstant(), at.offset)), name)
         }
     }
 

@@ -1,5 +1,6 @@
 package com.mikerosoft.threadbear.kit
 
+import java.io.File
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -29,7 +30,7 @@ internal fun task(
 
 /** The phone Tasks page's logic, as the iPhone's TaskPageTests, TaskViewTests and TaskCaptureTests have it. */
 class TasksTest {
-    private fun pairs(tasks: List<PhoneTask>) = tasks.map { TaskPair(it, ProjectTasks.status(it) { null }) }
+    private fun pairs(tasks: List<PhoneTask>) = tasks.map { t -> TaskPair(t, ProjectTasks.status(t) { null }, ProjectTasks.needsYou(t) { null }) }
     private fun lines(tasks: List<PhoneTask>, show: TaskShow = TaskShow(), sort: TaskSort = TaskSort.ADDED): List<TaskLine> =
         pairs(tasks).let { TaskView.lines(it, TaskView.Kids(it), show, sort) }
     private fun titles(lines: List<TaskLine>) = lines.map { it.task.title }
@@ -55,14 +56,32 @@ class TasksTest {
         assertEquals(emptyList(), TaskView.memberships(task))
     }
 
-    @Test fun aThreadsStateIsItsTasksStatus() {
-        fun status(t: PhoneTask, live: TaskThreadLive?) = ProjectTasks.status(t) { live }
-        val mine = task(1, owner = "you", threadIds = listOf("a"))
-        assertEquals(TaskStatus.NEEDS_YOU, status(mine, null))
-        assertEquals(TaskStatus.DOING, status(mine, TaskThreadLive.RUNNING))
-        val waiting = task(2, state = PhoneTask.State.WAITING, threadIds = listOf("a"))
-        assertEquals(listOf(TaskStatus.WAITING, TaskStatus.DOING, TaskStatus.NEEDS_YOU), listOf(null, TaskThreadLive.RUNNING, TaskThreadLive.NEEDS_YOU).map { status(waiting, it) })
-        assertEquals(TaskStatus.DONE, status(waiting.copy(state = PhoneTask.State.DONE), TaskThreadLive.NEEDS_YOU))
+    /** The cases every copy of the rule runs. */
+    @Test fun statusAndNeedsYouAsTheSharedCases() {
+        val cases = (parseJson(File("../../shared/cases/task-status.json").readText()) as JsonObject).arr("cases")!!.map { it as JsonObject }
+        assertTrue(cases.size >= 30)
+        for (c in cases) {
+            val task = PhoneTask.read(c.obj("task")!!)
+            val threads = c.obj("threads")!!
+            val live = { id: String ->
+                when (threads.str(id)) {
+                    "running" -> TaskThreadLive.RUNNING
+                    "needsYou" -> TaskThreadLive.NEEDS_YOU
+                    else -> null
+                }
+            }
+            val want = c.obj("expect")!!
+            assertEquals(want.str("status") to want.bool("needsYou"), ProjectTasks.status(task, live).word to ProjectTasks.needsYou(task, live), c.str("name"))
+        }
+    }
+
+    @Test fun theGroupsAndTheirStatuses() {
+        assertEquals(
+            listOf("To do" to listOf("Up next", "To do", "Backlog"), "In progress" to listOf("In progress", "Waiting"), "Complete" to listOf("Done", "Dropped")),
+            TaskStatusGroup.entries.map { g -> g.title to g.statuses.map { it.title } },
+        )
+        // A row names its status only when its group doesn't.
+        assertEquals(listOf("Up next", "Backlog", "Waiting", "Dropped"), TaskStatus.entries.mapNotNull { it.rowTitle })
     }
 
     // Days
@@ -147,7 +166,7 @@ class TasksTest {
         val counts = TaskFilters.countOpenTasks(tasks, TaskFilter.listChips(views), CLOCK, views)
         // Open tasks only, as every chip counts.
         assertEquals(listOf(5, 2, 2, 0, 1), TaskFilter.listChips(views).map { counts[it] })
-        assertFalse(TaskFilter.View("v_gone").matches(task(1), TaskStatus.TODO, CLOCK, views))
+        assertFalse(TaskFilter.View("v_gone").matches(tasks[0], CLOCK, views))
     }
 
     @Test fun aRememberedChipFallsBackWhenTheListChanges() {
@@ -223,9 +242,24 @@ class TasksTest {
         assertEquals(listOf("b", "a"), titles(lines(listOf(task(6, "a", added = hoursAgo(1), changed = hoursAgo(1)), task(7, "b", added = hoursAgo(9), changed = hoursAgo(0))), sort = TaskSort.CHANGED)))
     }
 
-    @Test fun headingsFollowTheMac() {
-        val byStatus = lines(listOf(task(1, "backlog", list = "Backlog"), task(2, "doing", PhoneTask.State.DOING), task(3, "question", type = PhoneTask.Kind.QUESTION)))
-        assertEquals(listOf("Needs you", "In progress", "Backlog"), TaskView.sections(byStatus, TaskGroup.STATUS, emptyList()).map { it.title })
+    @Test fun groupingByStatusIsAHeadingPerGroupInStatusOrderKeepingTheSort() {
+        val tasks = listOf(
+            task(1, "backlog", list = "Backlog"), task(2, "waiting", PhoneTask.State.WAITING), task(3, "doing", PhoneTask.State.DOING),
+            task(4, "question", type = PhoneTask.Kind.QUESTION), task(5, "plain"), task(6, "next", list = "Up next"),
+            task(7, "dropped", PhoneTask.State.DROPPED), task(8, "done", PhoneTask.State.DONE),
+        ).map { it.copy(createdAt = hoursAgo(it.number.toLong())) }
+        fun grouped(show: TaskShow, sort: TaskSort) = TaskView.sections(lines(tasks, show, sort), TaskGroup.STATUS, emptyList())
+        val s = grouped(TaskShow(closed = true), TaskSort.ADDED)
+        // Added an hour apart, 1 the latest: newest first within a status.
+        assertEquals(
+            listOf("In progress" to listOf("doing", "waiting"), "To do" to listOf("next", "question", "plain", "backlog"), "Complete" to listOf("done", "dropped")),
+            s.map { it.title to titles(it.lines) },
+        )
+        assertEquals(listOf(false, true, false, false), s[1].lines.map { it.needsYou })
+        assertEquals(listOf("next", "plain", "question", "backlog"), titles(grouped(TaskShow(), TaskSort.OLDEST)[1].lines))
+    }
+
+    @Test fun groupingByProjectShowsATaskInTwoProjectsUnderBoth() {
         val both = task(1, "both", projectIds = listOf("p1", "p2"))
         val s = TaskView.sections(
             lines(listOf(both, task(2, "loose", projectId = "unfiled"), task(3, "stray", projectId = "p9"))), TaskGroup.PROJECT, listOf(ProjectName("p1", "One"), ProjectName("p2", "Two")),
@@ -254,15 +288,33 @@ class TasksTest {
         assertEquals(listOf("parent@0 open", "live@1", "finished@1", "quiet 1@1", "stale@1 dim"), shape("k1", TaskView.quietKey("k1")))
         // Tasks nested in a ring stop unfolding rather than going round for good.
         val ring = pairs(listOf(task(1, parent = 2), task(2, parent = 1)))
-        assertTrue(TaskView.rows(listOf(TaskLine(ring[0].task, ring[0].status, SubtaskCount(0, 1))), TaskView.Kids(ring), setOf("k1", "k2"), TaskShow(), now).size < 20)
+        assertTrue(TaskView.rows(listOf(TaskLine(ring[0].task, ring[0].status, ring[0].needsYou, SubtaskCount(0, 1))), TaskView.Kids(ring), setOf("k1", "k2"), TaskShow(), now).size < 20)
+    }
+
+    @Test fun quietCoversTheToDoGroupButNeverOneNeedingYou() {
+        fun old(n: Int, title: String, state: PhoneTask.State = PhoneTask.State.TODO, type: PhoneTask.Kind = PhoneTask.Kind.TASK, list: String? = null) =
+            task(n, title, state, type, list = list, parent = 1, by = "agent", added = hoursAgo(20 * 24))
+        val all = pairs(
+            listOf(
+                task(1, "parent"), old(2, "backlog", list = "Backlog"), old(3, "next", list = "Up next"), old(4, "waiting", PhoneTask.State.WAITING),
+                old(5, "doing", PhoneTask.State.DOING), old(6, "asks", type = PhoneTask.Kind.QUESTION),
+            ),
+        )
+        val kids = TaskView.Kids(all)
+        assertEquals(listOf("backlog", "next", "waiting"), all.filter { kids.isQuiet(it, Instant.parse("2026-12-17T12:00:00Z")) }.map { it.task.title })
     }
 
     // Board
 
     @Test fun boardColumnsGoInTheMacsOrderAndSkipEmptyOnes() {
-        val tasks = listOf(task(1, state = PhoneTask.State.WAITING), task(2, list = "Backlog"), task(3, state = PhoneTask.State.DOING), task(4), task(5, state = PhoneTask.State.DONE))
-        assertEquals(listOf("Backlog", "To do", "In progress", "Waiting"), TaskFilters.listBoardColumns(lines(tasks)).map { it.title })
-        assertEquals("Done", TaskFilters.listBoardColumns(lines(tasks, TaskShow(closed = true))).last().title)
+        val tasks = listOf(
+            task(1, state = PhoneTask.State.WAITING), task(2, list = "Backlog"), task(3, state = PhoneTask.State.DOING), task(4),
+            task(5, state = PhoneTask.State.DONE), task(6, type = PhoneTask.Kind.QUESTION, list = "Up next"),
+        )
+        assertEquals(
+            listOf(TaskStatus.BACKLOG, TaskStatus.TODO, TaskStatus.UP_NEXT, TaskStatus.DOING, TaskStatus.WAITING), TaskFilters.listBoardColumns(lines(tasks)).map { it.status },
+        )
+        assertEquals(TaskStatus.DONE, TaskFilters.listBoardColumns(lines(tasks, TaskShow(closed = true))).last().status)
     }
 
     // Month
@@ -307,15 +359,32 @@ class TasksTest {
     @Test fun editsApplyAtOnceAndClosingStampsIt() {
         val t = task(1, priority = "low", due = "2026-12-20", list = "Backlog")
         val moved = t.applyingEdits(
-            TaskStatusPick.UP_NEXT.edits + listOf(TaskEdit.Priority(null), TaskEdit.Due("2026-12-24"), TaskEdit.Projects(listOf("p2")), TaskEdit.Tags(listOf("a"))), CLOCK.now,
+            TaskStatus.UP_NEXT.listEdits(t) + listOf(TaskEdit.Priority(null), TaskEdit.Due("2026-12-24"), TaskEdit.Projects(listOf("p2")), TaskEdit.Tags(listOf("a"))), CLOCK.now,
         )
         assertEquals(t.copy(list = "Up next", priority = null, due = "2026-12-24", projectIds = listOf("p2"), tags = listOf("a")), moved)
-        assertTrue(TaskStatusPick.UP_NEXT.isCurrent(moved) && !TaskStatusPick.TODO.isCurrent(moved))
+        assertTrue(TaskStatus.UP_NEXT.isCurrent(moved) && !TaskStatus.TODO.isCurrent(moved))
         val done = t.applyingEdits(TaskEdits.listTickEdits(t), CLOCK.now)
         assertEquals(PhoneTask.State.DONE to "2026-12-19T12:00:00.000Z", done.state to done.closedAt)
         val reopened = done.applyingEdits(TaskEdits.listTickEdits(done), CLOCK.now)
         assertEquals(PhoneTask.State.TODO to null, reopened.state to reopened.closedAt)
         assertTrue(TaskEdits.listTickEdits(t).all { it.isTick } && !TaskEdit.State(PhoneTask.State.DOING).isTick)
+    }
+
+    @Test fun pickingAStatusWritesItsStateAndItsList() {
+        val backlog = task(1, list = " backlog ")
+        val ideas = task(2, state = PhoneTask.State.DOING, list = "Ideas")
+        fun to(state: PhoneTask.State) = TaskEdit.State(state)
+        assertEquals(listOf(to(PhoneTask.State.TODO), TaskEdit.ToList("Backlog")), TaskStatus.BACKLOG.listEdits(ideas))
+        assertEquals(listOf(to(PhoneTask.State.TODO), TaskEdit.ToList("Up next")), TaskStatus.UP_NEXT.listEdits(backlog))
+        for ((status, state) in listOf(TaskStatus.TODO to PhoneTask.State.TODO, TaskStatus.DOING to PhoneTask.State.DOING, TaskStatus.WAITING to PhoneTask.State.WAITING)) {
+            assertEquals(listOf(to(state), TaskEdit.ToList(null)), status.listEdits(backlog), "off the Backlog")
+            assertEquals(listOf<TaskEdit>(to(state)), status.listEdits(ideas), "a list of the user's own stays")
+        }
+        for ((status, state) in listOf(TaskStatus.DONE to PhoneTask.State.DONE, TaskStatus.DROPPED to PhoneTask.State.DROPPED)) {
+            assertEquals(listOf<TaskEdit>(to(state)), status.listEdits(backlog))
+        }
+        // Each lands on the status picked.
+        for (status in TaskStatus.entries) assertTrue(status.isCurrent(backlog.applyingEdits(status.listEdits(backlog), CLOCK.now)), status.title)
     }
 
     @Test fun convexGetsUpdateTaskWithTheRevAndOnePatchField() = runTest {
@@ -354,6 +423,14 @@ class TasksTest {
         assertEquals("Look into why the phone app shows the Mac as offline after", TaskCapture.roughTitle("look into why the phone app shows the Mac as offline after three minutes even when it is fine"))
         val emoji = TaskCapture.roughTitle("a" + "🌱".repeat(70))
         assertTrue(emoji.length in 1..TaskCapture.KEEP_AS_TITLE && !emoji.last().isHighSurrogate())
+    }
+
+    @Test fun aNewTasksListIsItsStatusWhenItIsOne() {
+        fun read(list: TaskChoice<String>) = TaskPicks(list = list).let { it.status to it.ownList }
+        assertEquals(null to null, read(TaskChoice.Auto))
+        assertEquals(TaskStatus.UP_NEXT to null, read(TaskChoice.Chosen("Up next")))
+        assertEquals(TaskStatus.TODO to "Ideas", read(TaskChoice.Chosen("Ideas")))
+        assertTrue(TaskCapture.lists.all { TaskStatus.ofList(it) == null })
     }
 
     @Test fun everyChipLeftAloneIsFilledInAndPickedOnesAreSent() = runTest {

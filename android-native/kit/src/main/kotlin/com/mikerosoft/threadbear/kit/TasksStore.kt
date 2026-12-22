@@ -299,8 +299,8 @@ class TasksStore(
      * A status picked from a menu: the one it has, on a task an agent
      * finished, says it isn't; any other moves it.
      */
-    fun pick(task: PhoneTask, pick: TaskStatusPick) {
-        if (pick.isCurrent(task) && task.id in flow.value.finished) notFinished(task) else change(task, pick.edits)
+    fun pick(task: PhoneTask, status: TaskStatus) {
+        if (status.isCurrent(task) && task.id in flow.value.finished) notFinished(task) else change(task, status.listEdits(task))
     }
 
     /** The user says it isn't finished, as on the Mac: the runner drops its note, and the mark goes at once. */
@@ -364,16 +364,17 @@ class TasksStore(
         val clock = TaskClock(now(), zone())
         val views = s.input.views ?: emptyList()
         val server = serverTasks ?: emptyList()
-        val status = { t: PhoneTask -> ProjectTasks.status(t) { s.input.threadLive[it] } }
+        val live = { id: String -> s.input.threadLive[id] }
         val all = server.map { was ->
             val edits = s.runnerId?.let { pending[Key(it, was.id)] }.orEmpty()
             val t = edits.fold(was) { task, e -> task.applyingEdits(e.edits, clock.now) }
             // Just ticked off: still in its place for a moment, ticked.
-            TaskPair(t, status(if (was.id in lingering && t.isClosed && !was.isClosed) was else t))
+            val from = if (was.id in lingering && t.isClosed && !was.isClosed) was else t
+            TaskPair(t, ProjectTasks.status(from, live), ProjectTasks.needsYou(from, live))
         }
         val filter = s.choices.filter.resolve(s.input.views)
         val chips = TaskFilter.listChips(s.input.views)
-        val matching = all.filter { filter.matches(it.task, it.status, clock, views) && TaskFilters.matchesSearch(it.task, s.query) }
+        val matching = all.filter { filter.matches(it, clock, views) && TaskFilters.matchesSearch(it.task, s.query) }
         val kids = TaskView.Kids(all)
         val next = s.copy(
             loaded = serverTasks != null,

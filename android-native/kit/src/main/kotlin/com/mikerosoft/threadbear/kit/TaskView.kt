@@ -45,13 +45,13 @@ data class TaskShow(
         if (view == null) this else copy(closed = closed || view.showsClosed, agentAdded = agentAdded || view.showsAgentAdded)
 }
 
-data class TaskPair(val task: PhoneTask, val status: TaskStatus)
+data class TaskPair(val task: PhoneTask, val status: TaskStatus, val needsYou: Boolean)
 
 /** How many of a task's subtasks are done, of how many that weren't dropped. */
 data class SubtaskCount(val done: Int, val total: Int)
 
 /** One row of the list. `subtasks`: the ones folded into it. */
-data class TaskLine(val task: PhoneTask, val status: TaskStatus, val subtasks: SubtaskCount? = null)
+data class TaskLine(val task: PhoneTask, val status: TaskStatus, val needsYou: Boolean, val subtasks: SubtaskCount? = null)
 
 /** The rows under one heading. `title` is empty when nothing is grouped. */
 data class TaskSection(val key: String, val title: String, val lines: List<TaskLine>)
@@ -123,12 +123,6 @@ object TaskView {
 
     fun memberships(t: PhoneTask): List<String> = t.projectIds ?: if (t.projectId == "unfiled") emptyList() else listOf(t.projectId)
 
-    /** The status heading a task sits under: a To do one by its list. */
-    fun heading(t: PhoneTask, status: TaskStatus): String =
-        if (status == TaskStatus.TODO && (t.list == "Backlog" || t.list == "Up next")) t.list else status.heading
-
-    private val statusOrder = listOf("Needs you", "In progress", "Waiting", "Up next", "To do", "Backlog", "Done", "Dropped")
-
     /** Every task's subtasks, by the parent's project and id. */
     class Kids(val all: List<TaskPair>) {
         private val by = all.filter { it.task.parentId != null }.groupBy { it.task.projectId to it.task.parentId }
@@ -145,8 +139,8 @@ object TaskView {
          * worked on, has nothing open under it, and nobody has touched for two weeks.
          */
         fun isQuiet(p: TaskPair, now: Instant): Boolean {
-            if (p.task.by == null || p.task.by == "you") return false
-            if (p.status != TaskStatus.TODO && p.status != TaskStatus.WAITING) return false
+            if (p.task.by == null || p.task.by == "you" || p.needsYou) return false
+            if (p.status.group != TaskStatusGroup.TO_DO && p.status != TaskStatus.WAITING) return false
             val changed = changed(p.task) ?: return false
             return Duration.between(changed, now) > quietAfter && of(p.task).all { it.status.isClosed }
         }
@@ -162,21 +156,24 @@ object TaskView {
         val visible = matching.filter { (show.closed || !it.status.isClosed) && (show.agentAdded || it.task.by == null || it.task.by == "you") }
         val shown = visible.mapTo(HashSet()) { it.task.projectId to it.task.id }
         return visible
-            .filter { (t, status) ->
-                show.subtaskRows || status == TaskStatus.NEEDS_YOU || t.parentId == null || (t.projectId to t.parentId) !in shown
+            .filter { (t, _, needsYou) ->
+                show.subtaskRows || needsYou || t.parentId == null || (t.projectId to t.parentId) !in shown
             }
-            .map { TaskLine(it.task, it.status, if (show.subtaskRows) null else kids.count(it.task)) }
+            .map { TaskLine(it.task, it.status, it.needsYou, if (show.subtaskRows) null else kids.count(it.task)) }
             .sortedWith(comparator(sort))
     }
 
     /**
      * The lines under their headings. `projects` gives each project's name,
      * in the order the headings take; a task in two projects shows under both.
+     * By status is a heading per group, its rows by status inside it.
      */
     fun sections(lines: List<TaskLine>, group: TaskGroup, projects: List<ProjectName>): List<TaskSection> {
         val out = when (group) {
             TaskGroup.NONE -> return listOf(TaskSection("", "", lines))
-            TaskGroup.STATUS -> statusOrder.map { title -> TaskSection("status:$title", title, lines.filter { heading(it.task, it.status) == title }) }
+            TaskGroup.STATUS -> TaskStatusGroup.listOrder.map { g ->
+                TaskSection("status:${g.word}", g.title, g.statuses.flatMap { s -> lines.filter { it.status == s } })
+            }
             TaskGroup.PRIORITY -> priorityTitles.mapIndexed { rank, title ->
                 TaskSection("priority:$title", title, lines.filter { priorityRank(it.task.priority) == rank })
             }
@@ -203,7 +200,7 @@ object TaskView {
             val open = if (line.subtasks == null) null else depth < DEPTH_MAX && line.task.id in unfolded
             out += TaskViewRow.Task(line, depth, open, quiet)
             if (open != true) return
-            fun under(p: TaskPair, quiet: Boolean) = push(TaskLine(p.task, p.status, kids.count(p.task)), depth + 1, quiet)
+            fun under(p: TaskPair, quiet: Boolean) = push(TaskLine(p.task, p.status, p.needsYou, kids.count(p.task)), depth + 1, quiet)
             val (sunk, live) = kids.of(line.task).filter { show.closed || it.status != TaskStatus.DROPPED }
                 .sortedWith(compareBy({ it.status.isClosed }, { it.task.order }, { it.task.number }))
                 .partition { kids.isQuiet(it, now) }

@@ -217,7 +217,13 @@ fun NewTaskScreen(openedFrom: String?, close: () -> Unit) {
                     }
                 }
                 if (autoFill) {
-                    one("List", Line.Inbox, picks.list, TaskCapture.lists.map { it to it }, "Backlog") { picks = picks.copy(list = it) }
+                    // Saved as the task's list, so one picked here takes it off a
+                    // list picked in the next chip, and the other way round.
+                    FieldChip("Status", Line.Circle, picks.status?.title ?: "Status", picks.list.isAuto, !saving) { close ->
+                        AutoItem(picks.list.isAuto) { close(); picks = picks.copy(list = TaskChoice.Auto) }
+                        for (s in TaskCapture.statuses) StatusItem(s, picks.status == s) { close(); picks = picks.copy(list = TaskChoice.Chosen(s.title)) }
+                    }
+                    one("List", Line.Inbox, picks.list, TaskCapture.lists.map { it to it }, "No list") { picks = picks.copy(list = it) }
                     one("Priority", Line.Flag, picks.priority, priorityPicks, "No priority") { picks = picks.copy(priority = it) }
                 }
                 val project = picks.projects.value?.firstOrNull()

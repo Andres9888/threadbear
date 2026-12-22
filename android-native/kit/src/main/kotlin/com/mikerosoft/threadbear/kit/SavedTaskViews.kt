@@ -20,8 +20,9 @@ import kotlinx.serialization.json.JsonPrimitive
 // version can't read is ignored when matching: an entry that is neither a
 // clause nor a group, a clause with a field or op it doesn't know (a date op
 // with anything but its days too), a group with no clause it knows, and a
-// clause or group inside a group. A value it doesn't know matches nothing. The phone only reads views: `json` is the
-// view as it came, for keeping between launches.
+// clause or group inside a group. A value it doesn't know matches nothing. The
+// phone only reads views: `json` is the view as it came, for keeping between
+// launches.
 
 /** One saved view. ([TaskView] is the list's own logic.) */
 class SavedTaskView private constructor(
@@ -50,11 +51,11 @@ class SavedTaskView private constructor(
      * way, a group's clauses joined the group's. A filter with nothing it can
      * read shows every task, whichever way it joins.
      */
-    fun matches(task: PhoneTask, status: TaskStatus, clock: TaskClock): Boolean {
-        if (builtin != null) return builtin == PRESSING && TaskFilters.isPressing(task, clock)
+    fun matches(pair: TaskPair, clock: TaskClock): Boolean {
+        if (builtin != null) return builtin == PRESSING && TaskFilters.isPressing(pair.task, clock)
         if (known.isEmpty()) return true
         val holds = { g: ViewGroup ->
-            if (g.any) g.clauses.any { it.holds(task, status, clock) } else g.clauses.all { it.holds(task, status, clock) }
+            if (g.any) g.clauses.any { it.holds(pair, clock) } else g.clauses.all { it.holds(pair, clock) }
         }
         return if (joinAny) known.any(holds) else known.all(holds)
     }
@@ -120,18 +121,25 @@ private class ViewClause(val field: Field, val isNot: Boolean, val values: List<
         OWNER("owner"), ADDED_BY("addedBy"), THREADS("threads"), TITLE("title"), ADDED("added"), CHANGED("changed"),
     }
 
-    fun holds(t: PhoneTask, status: TaskStatus, clock: TaskClock): Boolean {
+    fun holds(p: TaskPair, clock: TaskClock): Boolean {
         // A task with no due day, or one that can't be read, is on no day.
-        if (onDay != null) return ViewTimes.findDueDay(t.due?.trim() ?: "", clock.zone)?.let(onDay) ?: false
-        return values.any { matches(it, t, status, clock) } != isNot
+        if (onDay != null) return ViewTimes.findDueDay(p.task.due?.trim() ?: "", clock.zone)?.let(onDay) ?: false
+        return values.any { matches(it, p, clock) } != isNot
     }
 
     /** Whether the task matches one value. */
-    private fun matches(value: String, t: PhoneTask, status: TaskStatus, clock: TaskClock): Boolean {
+    private fun matches(value: String, p: TaskPair, clock: TaskClock): Boolean {
+        val t = p.task
         fun same(want: String) = sameWord(value, want)
         val today = clock.today
         return when (field) {
-            Field.STATUS -> same(status.word)
+            Field.STATUS -> when {
+                // Not a status, but written as one since before it was split off.
+                same("needsYou") -> p.needsYou
+                // The whole group, as it was before Backlog and Up next were statuses.
+                same("todo") -> p.status.group == TaskStatusGroup.TO_DO
+                else -> same(if (p.status == TaskStatus.TODO) "plainTodo" else p.status.word)
+            }
             Field.LIST -> {
                 val list = t.list?.trim() ?: ""
                 if (list.isEmpty()) same("none") else sameWord(list, value.trim())

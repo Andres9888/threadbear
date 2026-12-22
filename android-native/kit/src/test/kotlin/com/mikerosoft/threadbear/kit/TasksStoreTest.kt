@@ -166,7 +166,7 @@ class TasksStoreTest {
         p.send(task(1), task(2), task(3))
         assertEquals(setOf("k1", "k2"), p.state.finished)
         // The status it has, picked again: it isn't finished.
-        p.store.pick(p.shown(1), TaskStatusPick.TODO)
+        p.store.pick(p.shown(1), TaskStatus.TODO)
         assertEquals(setOf("k2"), p.state.finished)
         runCurrent()
         assertEquals("phone:update" to "\"th1\"", p.server.calls[0].let { it.name to it.args["threadId"].toString() })
@@ -174,7 +174,7 @@ class TasksStoreTest {
         runCurrent()
         assertEquals(setOf("k1", "k2"), p.state.finished, "put back")
         // Another status moves it, and the mark goes.
-        p.store.pick(p.shown(2), TaskStatusPick.IN_PROGRESS)
+        p.store.pick(p.shown(2), TaskStatus.DOING)
         assertEquals(setOf("k1") to PhoneTask.State.DOING, p.state.finished to p.shown(2).state)
         // The runner's list drops it, then says so again later: marked again.
         p.store.give(given.copy(agentFinished = emptyMap()))

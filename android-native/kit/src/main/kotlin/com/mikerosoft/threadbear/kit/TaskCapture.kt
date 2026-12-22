@@ -28,6 +28,11 @@ data class TaskPicks(
     val due: TaskChoice<String> = TaskChoice.Auto,
     val kind: TaskChoice<String> = TaskChoice.Auto,
 ) {
+    /** The status the list picked stands for; To do on a list of the user's own. */
+    val status: TaskStatus? get() = list.value?.let { TaskStatus.ofList(it) ?: TaskStatus.TODO }
+    /** The list picked, when it isn't a status. */
+    val ownList: String? get() = list.value?.takeIf { TaskStatus.ofList(it) == null }
+
     /** The fields still on automatic, in the Mac's chip order. */
     val autoFields: List<String>
         get() = listOf("list" to list, "priority" to priority, "projects" to projects, "tags" to tags, "due" to due, "kind" to kind)
@@ -60,7 +65,12 @@ data class CapturedTask(
 object TaskCapture {
     val priorities = listOf("urgent", "high", "medium", "low")
     val kinds = listOf("feature", "bug", "chore")
-    val lists = listOf("Backlog", "Up next", "Ideas")
+    /**
+     * The statuses a new task can start in. Saved as its list, and one with no
+     * list goes in the Backlog, so plain To do isn't one.
+     */
+    val statuses = listOf(TaskStatus.UP_NEXT, TaskStatus.BACKLOG)
+    val lists = listOf("Ideas")
 
     /**
      * Typed text this short (in UTF-16 units, as the runner counts a title)

@@ -130,7 +130,7 @@ private fun noteIcon(view: NoteView): ImageVector = if (view.warning && view.kin
 
 /** The phone's "Remove animations" (animator duration scale 0). */
 @Composable
-private fun animationsOff(): Boolean {
+fun animationsOff(): Boolean {
     val resolver = LocalContext.current.contentResolver
     return remember(resolver) { Settings.Global.getFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f }
 }

@@ -29,15 +29,15 @@ sealed class TaskFilter(val title: String, val storageKey: String) {
     data class Project(val id: String) : TaskFilter("Project", "project:$id")
     data class View(val id: String) : TaskFilter("View", "view:$id")
 
-    fun matches(task: PhoneTask, status: TaskStatus, clock: TaskClock, views: List<SavedTaskView> = emptyList()): Boolean = when (this) {
+    fun matches(pair: TaskPair, clock: TaskClock, views: List<SavedTaskView> = emptyList()): Boolean = when (this) {
         All -> true
-        NeedsYou -> status == TaskStatus.NEEDS_YOU
-        Pressing -> TaskFilters.isPressing(task, clock)
-        UpNext -> TaskView.heading(task, status) == "Up next"
-        Backlog -> TaskView.heading(task, status) == "Backlog"
-        NoProject -> TaskView.memberships(task).isEmpty()
-        is Project -> id in TaskView.memberships(task)
-        is View -> findView(views)?.matches(task, status, clock) ?: false
+        NeedsYou -> pair.needsYou
+        Pressing -> TaskFilters.isPressing(pair.task, clock)
+        UpNext -> pair.status == TaskStatus.UP_NEXT
+        Backlog -> pair.status == TaskStatus.BACKLOG
+        NoProject -> TaskView.memberships(pair.task).isEmpty()
+        is Project -> id in TaskView.memberships(pair.task)
+        is View -> findView(views)?.matches(pair, clock) ?: false
     }
 
     /**
@@ -79,8 +79,8 @@ sealed class TaskFilter(val title: String, val storageKey: String) {
     }
 }
 
-/** A Board column: one status heading and its rows. */
-data class TaskBoardColumn(val title: String, val lines: List<TaskLine>)
+/** A Board column: one status and its rows. */
+data class TaskBoardColumn(val status: TaskStatus, val lines: List<TaskLine>)
 
 object TaskFilters {
     /** An open task overdue, due today or urgent (runner/src/task-badge.ts). */
@@ -94,7 +94,7 @@ object TaskFilters {
     /** Each chip's number: its open tasks, subtasks and agents' too, so a badge's view shows the badge's number. */
     fun countOpenTasks(all: List<TaskPair>, filters: List<TaskFilter>, clock: TaskClock, views: List<SavedTaskView> = emptyList()): Map<TaskFilter, Int> {
         val open = all.filter { !it.status.isClosed }
-        return filters.associateWith { f -> open.count { f.matches(it.task, it.status, clock, views) } }
+        return filters.associateWith { f -> open.count { f.matches(it, clock, views) } }
     }
 
     private val marks = Regex("\\p{M}+")
@@ -108,15 +108,17 @@ object TaskFilters {
         return words.all { it in text }
     }
 
-    /** The Mac's columns, left to right. */
-    private val boardOrder = listOf("Backlog", "To do", "Up next", "In progress", "Needs you", "Waiting", "Done", "Dropped")
+    /** The Mac's columns, left to right: each group's together. */
+    private val boardOrder = listOf(
+        TaskStatus.BACKLOG, TaskStatus.TODO, TaskStatus.UP_NEXT, TaskStatus.DOING, TaskStatus.WAITING, TaskStatus.DONE, TaskStatus.DROPPED,
+    )
 
     /**
      * The lines in their columns, leaving out empty ones. Done and Dropped
      * only come with done and dropped tasks switched on, as `lines` has them.
      */
     fun listBoardColumns(lines: List<TaskLine>): List<TaskBoardColumn> {
-        val by = lines.groupBy { TaskView.heading(it.task, it.status) }
-        return boardOrder.mapNotNull { title -> by[title]?.let { TaskBoardColumn(title, it) } }
+        val by = lines.groupBy { it.status }
+        return boardOrder.mapNotNull { status -> by[status]?.let { TaskBoardColumn(status, it) } }
     }
 }

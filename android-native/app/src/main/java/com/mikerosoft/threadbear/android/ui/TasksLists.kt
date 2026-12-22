@@ -85,7 +85,7 @@ fun TasksList(state: TasksState, actions: TaskActions) {
     }
     LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(bottom = 16.dp)) {
         for ((section, rows) in state.sections) {
-            if (section.title.isNotEmpty()) stickyHeader(key = "h:${section.key}") { ListHeading(section.title) }
+            if (section.title.isNotEmpty()) stickyHeader(key = "h:${section.key}") { ListHeading(section.title, section.lines.size) }
             // Its heading too: a task in two projects is under both.
             items(rows, key = { "${section.key}/${it.id}" }) { row ->
                 when (row) {
@@ -119,11 +119,15 @@ private fun NoTasks(state: TasksState) {
 }
 
 @Composable
-private fun ListHeading(title: String) {
-    Text(
-        title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).padding(start = 20.dp, top = 12.dp, bottom = 6.dp).semantics { heading() },
-    )
+private fun ListHeading(title: String, count: Int) {
+    Row(
+        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).padding(start = 20.dp, top = 12.dp, bottom = 6.dp)
+            .semantics(mergeDescendants = true) { heading() },
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("$count", style = MaterialTheme.typography.labelLarge, color = LocalSignals.current.faint)
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -184,8 +188,9 @@ private fun TaskListRow(row: TaskViewRow.Task, state: TasksState, actions: TaskA
 
 /**
  * The Board: one status column a screen, the next one peeking in, swiped
- * between or picked from the tabs above. No swipes on the cards, which would
- * fight the paging: tap one to open it, hold for its menu.
+ * between or picked from the tabs above, which sit under their status group.
+ * No swipes on the cards, which would fight the paging: tap one to open it,
+ * hold for its menu.
  */
 @Composable
 fun TasksBoard(state: TasksState, actions: TaskActions) {
@@ -194,19 +199,24 @@ fun TasksBoard(state: TasksState, actions: TaskActions) {
     val pager = rememberPagerState { columns.size }
     val scope = rememberCoroutineScope()
     // The column you're on stays on screen when one before it comes or goes.
-    var shown by remember { mutableStateOf<String?>(null) }
-    val titles = columns.map { it.title }
-    LaunchedEffect(titles) { titles.indexOf(shown).takeIf { it >= 0 && it != pager.currentPage }?.let { pager.scrollToPage(it) } }
-    LaunchedEffect(pager.settledPage, titles) { if (!pager.isScrollInProgress) shown = titles.getOrNull(pager.settledPage) }
+    var shown by remember { mutableStateOf<TaskStatus?>(null) }
+    val statuses = columns.map { it.status }
+    LaunchedEffect(statuses) { statuses.indexOf(shown).takeIf { it >= 0 && it != pager.currentPage }?.let { pager.scrollToPage(it) } }
+    LaunchedEffect(pager.settledPage, statuses) { if (!pager.isScrollInProgress) shown = statuses.getOrNull(pager.settledPage) }
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-            columns.forEachIndexed { i, column ->
-                BoardTab(column, i == pager.currentPage) { scope.launch { pager.animateScrollToPage(i) } }
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 4.dp), horizontalArrangement = Arrangement.spacedBy(28.dp)) {
+            for ((group, own) in columns.withIndex().groupBy { it.value.status.group }) {
+                Column {
+                    Text(group.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                        for ((i, column) in own) BoardTab(column, i == pager.currentPage) { scope.launch { pager.animateScrollToPage(i) } }
+                    }
+                }
             }
         }
         HorizontalPager(
             pager, Modifier.weight(1f).padding(top = 8.dp), contentPadding = PaddingValues(start = 16.dp, end = 32.dp), pageSpacing = 12.dp,
-            key = { columns.getOrNull(it)?.title ?: it },
+            key = { columns.getOrNull(it)?.status?.word ?: it },
         ) { page -> columns.getOrNull(page)?.let { BoardColumn(it, state, actions) } }
     }
 }
@@ -222,8 +232,8 @@ private fun BoardTab(column: TaskBoardColumn, on: Boolean, pick: () -> Unit) {
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             Text(
-                column.title, style = MaterialTheme.typography.bodyLarge, fontWeight = if (on) FontWeight.SemiBold else null, maxLines = 1,
-                color = if (column.title == TaskStatus.NEEDS_YOU.heading) LocalSignals.current.needsYou else if (on) colors.onSurface else colors.onSurfaceVariant,
+                column.status.title, style = MaterialTheme.typography.bodyLarge, fontWeight = if (on) FontWeight.SemiBold else null, maxLines = 1,
+                color = if (on) colors.onSurface else colors.onSurfaceVariant,
             )
             Text("${column.lines.size}", style = MaterialTheme.typography.bodyLarge, color = colors.onSurfaceVariant)
         }
@@ -239,12 +249,8 @@ private fun BoardColumn(column: TaskBoardColumn, state: TasksState, actions: Tas
             Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 10.dp).semantics(mergeDescendants = true) { heading() },
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            when (column.title) {
-                "Backlog" -> Icon(Line.Inbox, null, Modifier.size(20.dp), tint = colors.onSurfaceVariant)
-                "Up next" -> Icon(Line.ArrowUpCircle, null, Modifier.size(20.dp), tint = colors.onSurfaceVariant)
-                else -> StatusCircle(TaskStatus.entries.firstOrNull { it.heading == column.title } ?: TaskStatus.TODO, 20.dp)
-            }
-            Text(column.title, style = MaterialTheme.typography.titleMedium)
+            TaskStatusMark(column.status, 20.dp)
+            Text(column.status.title, style = MaterialTheme.typography.titleMedium)
             Text("${column.lines.size}", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
         }
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -263,6 +269,7 @@ private fun BoardCard(line: TaskLine, state: TasksState, actions: TaskActions, m
             Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh)
                 .combinedClickable(onLongClick = { menu = true }) { actions.open(line.task) }
                 .taskSemantics(line, state, actions) { menu = true }.padding(horizontal = 14.dp, vertical = 12.dp),
+            showsStatus = false,
         )
         TaskMenu(line.task, state, actions, menu) { menu = false }
     }

@@ -66,6 +66,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mikerosoft.threadbear.android.LocalModel
@@ -94,7 +95,7 @@ private const val COMMENT_MAX = 2000
 /**
  * An open task (the iPhone's TaskDetailSheet): its title, a chip for each of
  * status, priority, due date, projects and tags (each changes it), its
- * details, its subtasks with their own circles, then a comment box and its
+ * details, its subtasks with their own marks, then a comment box and its
  * activity. Live: a change from anywhere shows here.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -128,7 +129,7 @@ private fun TaskHead(pair: TaskPair, state: TasksState, actions: TaskActions, sh
     val colors = MaterialTheme.colorScheme
     val signals = LocalSignals.current
     val store = actions.store
-    val (task, status) = pair
+    val (task, status, needsYou) = pair
     val canEdit = state.input.canEdit
     task.parentId?.let { state.tasks[it] }?.task?.let { parent ->
         Row(
@@ -142,10 +143,11 @@ private fun TaskHead(pair: TaskPair, state: TasksState, actions: TaskActions, sh
     }
     Text(task.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
     if (task.id in state.finished) Text("● Agent finished", style = MaterialTheme.typography.bodyMedium, color = signals.done)
+    if (needsYou && !task.isClosed) NeedsYouBadge()
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        val heading = TaskView.heading(task, status)
-        MenuChip("Status: $heading", canEdit, { StatusCircle(circleOf(task, status), 17.dp); ChipText(heading) }) { close ->
-            ActionItem(if (task.isClosed) "Reopen" else "Mark done", if (task.isClosed) Line.Reload else Line.CheckCircle) { close(); store.tick(task) }
+        val now = statusNow(task, status)
+        // Tall enough for all seven without scrolling.
+        MenuChip("Status: ${now.title}", canEdit, { TaskStatusMark(now, 17.dp); ChipText(now.title) }, maxHeight = 520.dp) { close ->
             StatusItems(task, store, close)
         }
         val priority = priorityPicks.firstOrNull { it.second == task.priority }?.first ?: "No priority"
@@ -184,7 +186,7 @@ private fun TaskHead(pair: TaskPair, state: TasksState, actions: TaskActions, sh
     if (kids.isNotEmpty()) {
         Column {
             SheetHeading("Subtasks", "${kids.count { it.task.state == PhoneTask.State.DONE }} of ${kids.count { it.task.state != PhoneTask.State.DROPPED }}")
-            kids.forEachIndexed { i, (kid, kidStatus) ->
+            kids.forEachIndexed { i, (kid, kidStatus, kidNeedsYou) ->
                 if (i > 0) HorizontalDivider(Modifier.padding(start = 40.dp), color = colors.outlineVariant)
                 Row(Modifier.offset(x = (-10).dp), verticalAlignment = Alignment.CenterVertically) {
                     TickButton(kid, kidStatus, store)
@@ -193,6 +195,7 @@ private fun TaskHead(pair: TaskPair, state: TasksState, actions: TaskActions, sh
                         style = MaterialTheme.typography.bodyLarge, color = if (kid.isClosed) colors.onSurfaceVariant else colors.onSurface,
                         textDecoration = if (kid.state == PhoneTask.State.DONE) TextDecoration.LineThrough else null,
                     )
+                    if (kidNeedsYou && !kid.isClosed) NeedsYouBadge(Modifier.padding(start = 8.dp))
                 }
             }
         }
@@ -227,11 +230,13 @@ private fun DetailChip(spoken: String, enabled: Boolean, onClick: () -> Unit, co
 
 /** One that opens a menu. */
 @Composable
-private fun MenuChip(spoken: String, enabled: Boolean, face: @Composable RowScope.() -> Unit, items: @Composable ColumnScope.(close: () -> Unit) -> Unit) {
+private fun MenuChip(
+    spoken: String, enabled: Boolean, face: @Composable RowScope.() -> Unit, maxHeight: Dp = 420.dp, items: @Composable ColumnScope.(close: () -> Unit) -> Unit,
+) {
     var open by remember { mutableStateOf(false) }
     Box {
         DetailChip(spoken, enabled, { open = true }, face)
-        DropdownMenu(open, onDismissRequest = { open = false }, modifier = Modifier.heightIn(max = 420.dp)) { items { open = false } }
+        DropdownMenu(open, onDismissRequest = { open = false }, modifier = Modifier.heightIn(max = maxHeight)) { items { open = false } }
     }
 }
 
@@ -414,7 +419,7 @@ private fun ActivityMark(turn: TaskActivityWords.Turn, tone: String?) {
     }
     val change = turn.change ?: return SmallMark(Line.Message)
     when (TaskActivityWords.mark(change.kind, change.body)) {
-        TaskActivityWords.Mark.STATUS -> StatusCircle(TaskStatus.entries.firstOrNull { tone == "status:${it.word}" } ?: TaskStatus.TODO, 14.dp)
+        TaskActivityWords.Mark.STATUS -> TaskStatusMark(TaskStatus.entries.firstOrNull { tone == "status:${it.word}" } ?: TaskStatus.TODO, 14.dp, turns = false)
         TaskActivityWords.Mark.CREATED -> SmallMark(Line.Plus)
         TaskActivityWords.Mark.PRIORITY -> SmallMark(Line.Flag)
         TaskActivityWords.Mark.DUE -> SmallMark(Line.Calendar)
