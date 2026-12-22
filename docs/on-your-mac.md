@@ -1203,12 +1203,24 @@ output cannot renew image work. Rejected oversized output imports no images.
   month's weeks, and today, is to build when any of its days has). `tb archive build [--period <date>] [--keep <folder>]` runs a
   trial build of those periods' search segments (backend API 154) into
   `archive-search/build/`, prints each one's sizes and timings, never its
-  text, and deletes the files, or moves them to `--keep`. Nothing builds
-  one on its own and nothing of it is uploaded yet; a period with no
+  text, and deletes the files, or moves them to `--keep`; with `--upload`
+  it puts them into Convex. A period with no
   words writes none and says it's empty, and one build runs at a time,
   a period at a time; it ends with a total line (periods built, empty,
   not built, built again, the time, and the worker's memory at most).
   Against an older backend `tb status` says none is built.
+  On the main Mac (owner key, backend API 169) the runner also builds and
+  uploads these by itself (`runner/src/archive-schedule.ts`): once a
+  minute it looks whether a period is due, and it puts only the ones that
+  changed. Today's goes up every 15 minutes while there is new text, less
+  often as the day grows (every 2 hours at the most), an older one an hour
+  after its last change, and one something was taken out of within about
+  15 minutes. Each upload is the whole period again, so a busy day comes
+  to a few hundred MiB, at most about 480 for today's; the first time, every period goes up once.
+  They count against the archive's limit above, and a period with no room
+  waits, asked again each hour. When each was last put, its size and what
+  waits are in the index file. With the experiment or sync to Convex off,
+  or during an update, none is built or uploaded.
 - **Recipes** (`runner/src/recipes.ts`): every 30 seconds the
   runner reads the recipes that come with Threadbear (`runner/src/recipes/`)
   and your own, in `~/ThreadbearThreads/recipes` (runner.json's

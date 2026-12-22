@@ -1802,8 +1802,7 @@ stops offering Agent Archive's thread search.
        and 256 MiB (`MAX_SEGMENT_BYTES`). A built segment must be capped
        at `SEG_MAX` (64 MiB, 8 parts), so nothing is built that can't be
        put; a closed month past it isn't merged (its weeks stay), and a
-       single week past it fails its build, stays dirty, and status says
-       so.
+       single week past it is cut into its days, a day into halves (S7).
      - Left to S4: the segment's front (the header fields a search reads),
        writing, retiring and purging segments, and moving `actionAuth` to
        `lib.ts` with the put's action.
@@ -2052,7 +2051,7 @@ stops offering Agent Archive's thread search.
      - A period whose segment would pass `SEG_MAX_BYTES` (what Convex
        takes in one put) isn't written: `tooBig`, said in `tb archive
        build`'s lines, given up at once (it would be as big again), its
-       days left dirty. S7 splits such a period's span; a build splitting
+       days left dirty. S7 lays such a period out as smaller ones; a build splitting
        a period into segments by time would break "one put is one segment
        covering exactly its span" (section f, Decision 1) or change the
        layout, so it isn't done here.
@@ -2116,7 +2115,7 @@ stops offering Agent Archive's thread search.
      Only `tb archive build --upload` puts anything, on the main Mac's
      owner key against a backend at 169 or later; an older backend, or a
      runner key, leaves the segment calls off (none are made), and
-     `--upload` says why before anything is built. S7 adds the schedule.
+     `--upload` says why before anything is built. S7 added the schedule.
      - The sequence, on the runner's main thread: `liveSegments` (with
        `more`: nothing built or put, said); the dirty periods of
        plan(now), plus any later period of the layout a put would leave
@@ -2142,8 +2141,8 @@ stops offering Agent Archive's thread search.
        the run. One budget per period per run (6 tries) covers all of
        these together, so the retryLater, gone, replan cycle is bounded.
        No room (a ticket's `retryLater` or `rateLimited`) gives the period
-       up for this run with `room` (S7 waits for room); `tooBig` is
-       skipped and said, never tried again in the same run.
+       up for this run with `room` (S7 waits for room); `tooBig` was
+       skipped and said (since S7 the period is cut smaller).
      - Dirt: only a period Convex took calls `buildDone`; a refusal of it
        is logged and the run goes on, the period staying dirty. A crash
        between the put and `buildDone` leaves the period dirty, and the
@@ -2154,9 +2153,9 @@ stops offering Agent Archive's thread search.
        asked before every ticket, every part's upload and every
        `putSegment` (review round 1: once a try let up to 8 parts and the
        put go after a handover began); a put whose answer is pending as
-       the handover starts goes on. For S7: a take-over that fails leaves
-       its thread in `arriving`, so `kept()` stays above 0 and `--upload`
-       is refused until the runner restarts.
+       the handover starts goes on. A take-over that fails leaves its
+       thread in `arriving` until the runner restarts; since S7 such a
+       thread (`stuck`) holds nothing up.
      - The gap rule (review round 1): only live segments starting at or
        after a period's end, and periods done this run, count as covering
        what a segment it retires holds past that end. A live segment
@@ -2190,11 +2189,8 @@ stops offering Agent Archive's thread search.
        on a stuck disk or network mount); a folder that no longer exists
        reads at once with no values, so its threads are built (tested), and
        one under /Volumes/ is never looked at, so never held.
-     - Old-layout segments pile up until S7: a closed block or month
-       nothing touches keeps its old todays live (one a day it was put), up
-       to `MAX_LIVE` (512), when `liveSegments` says `more` and nothing is
-       put. S7's planned-period check (a period of plan(now) with no live
-       segment matching it) replaces them.
+     - Old-layout segments (a closed block's or month's old todays) are
+       replaced by S7's check for a period with no live segment matching it.
      - Fold-ins from S6a's reviews: the worker runs `unheld` after an
        `update`'s or `threads` list's own work, and a failure of it is
        logged (tried again when the thread is next sent); `left_out`
@@ -2206,6 +2202,62 @@ stops offering Agent Archive's thread search.
        row the build would have taken in that period (holes not looked
        at, so a thread whose rows there are all in holes is still noted:
        its unheld touches days that are then built clean).
+   - S7 (22 Dec), the schedule (runner only, no API change;
+     `archive-schedule.ts` decides, `scheduleNow` in archive-search.ts
+     runs it from the index's tick).
+     - When: only with the experiment on, the owner key, a backend at 169
+       or later and sync to Convex running (the segment calls exist only
+       then; the archive has no switch of its own),
+       after the start's hold, and never during a handover or beside a
+       build asked for. Each is asked again before every period and every
+       step of a put. Off means no call and no log line.
+     - What's due comes from the index file and Convex's live list, never
+       from memory, so a restart builds nothing again. The file holds each
+       dirty day's `kind` (`drop` or `grew`; none, from before S7, is a
+       drop), its first and last touch and its last drop; `seg_puts` (each
+       period's last put: its snapshot, time and size), `seg_waits` (what's
+       left for now) and `seg_big` (spans too big for one put). A drop is
+       never made `grew` by a later touch, only by a put whose build began
+       after it.
+     - Cadence, never two puts of a period within 15 minutes (a build
+       that found nothing to put doesn't count): a drop in a
+       period some live segment reaches into, 2 minutes quiet or 10 after
+       it, oldest first; today, every 15 minutes or 3 minutes a MiB of its
+       last segment, 2 hours at most; a period with no live segment that
+       is exactly it, newest first, 15 minutes quiet or 2 hours; more text
+       in an older period, an hour quiet or 6 hours. While the index is
+       still reading threads in, only drops go.
+     - Why today slows as it grows: each build uploads the whole day
+       again. On the real index (16 days) a flat 15 minutes came to a
+       median 410 MiB a day and 1.3 GiB on the worst; this way it's 336
+       and 462. Each midnight adds the week block with yesterday in it,
+       up to 60 MiB. The first run on that index puts 46 segments, 686
+       MiB, in about 6 minutes of CPU, half of it on 7 periods found too
+       big; so the default limit of 450 MiB has no room for it all.
+     - Covered: a period's own live segment and no other in its span, or
+       one with the same start and no text between its end and the
+       period's (so a quiet midnight builds nothing), or none and nothing
+       to put. Anything else is due, so a first run, days asleep, a
+       midnight, a week block and a month end all come to the layout.
+     - `more` (over 512 live): Convex lists the oldest first, so the
+       periods wholly within the list are due as ever; their puts retire
+       the leftovers, and the list is whole again.
+     - Too big: the span is noted and laid out smaller from then on, a
+       month as its week blocks, a week as its days, a day as halves by
+       time, down to a second; whatever holds a noted span is cut too, so
+       a month isn't tried again. Each piece is a period of its own, one
+       put and one segment covering exactly its span, so R1 to R3 and
+       `leavesGap` hold as they are. A week of the real index is past 64
+       MiB about every other week, so this is an ordinary case.
+     - Failures: a period left 10 minutes, doubling to 6 hours; a newer
+       drop ends the wait after 5 minutes. Convex not answering makes
+       every period wait, 10 minutes to an hour. No room: that period an
+       hour at a time, whatever is dropped. A build is noted before it
+       starts, so one that crashes the runner waits too instead of
+       starting again at each start.
+     - Still so: uploads pause while a draining runner finishes a thread
+       here, however long that takes; a new index format or newer scrub
+       rules read everything in again, and every period is built once more.
    - Open for piece B (from A5): ~~each thread left out costs a full
      rebuild of its period, to settle before builds are scheduled (A6
      moves the file check to the snapshot; a thread written during the
@@ -2243,7 +2295,7 @@ stops offering Agent Archive's thread search.
      doesn't wait for, when the sweep crosses the refresh time (as the
      uploader does); a planned period with no live segment that matches it (a layout
      changed at a midnight or a month end, nothing touched since) is
-     also to build (S7); the uploader now waits on the index taking each of
+     also to build (done in S7); the uploader now waits on the index taking each of
      Convex's answers (`confirm`) before its own bookkeeping, and a
      failed index call holds that up until the next look; and ~~a piece
      cut short in Convex (`TOO_BIG`, `CUT_SHORT`) is built from its whole
