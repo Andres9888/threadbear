@@ -863,7 +863,9 @@ export class ArchiveSearch implements ArchiveToolControl {
    * so a restart builds nothing again. It runs only while this runner may
    * put segments (scheduleGuard), asked again before each and at each step
    * of a put. A build asked for goes between two periods. A failure that is
-   * no period's own makes them all wait, 10 minutes to an hour.
+   * no period's own makes them all wait, 10 minutes to an hour; but one of
+   * a join (what Convex has already, in parts) is only ever its own: what
+   * matters finds out for itself whether Convex answers.
    */
   async scheduleNow(): Promise<void> {
     for (let i = 0; i < MOST_A_PASS; i++) {
@@ -878,6 +880,7 @@ export class ArchiveSearch implements ArchiveToolControl {
   private async scheduleOne(): Promise<boolean> {
     const seg = this.segmentsNow();
     if (!seg) return false;
+    let join: Period | undefined;
     try {
       if (this.look && (this.now() < this.look.at || this.now() - this.look.at >= LOOK_MS)) this.look = undefined;
       const ask = () => this.index.call<BuildDue>({ kind: 'buildDue', ...(this.look ? { look: this.look } : {}) }, 60_000);
@@ -894,7 +897,8 @@ export class ArchiveSearch implements ArchiveToolControl {
       }
       if (!due || !this.look) return false;
       const { live, free } = this.look;
-      const r = await this.run(seg, due.order, { put: { seg: seg.segments, live, layout: due.layout, guard: () => this.scheduleGuard() }, free, ...(due.early ? { early: due.early } : {}), ...(due.join ? { tries: 1 } : {}) });
+      if (due.join) join = due.period;
+      const r = await this.run(seg, due.order, { put: { seg: seg.segments, live, layout: due.layout, guard: () => this.scheduleGuard() }, free, ...(due.early ? { early: due.early } : {}), ...(join ? { tries: 1 } : {}) });
       if ('failed' in r) throw new Error(r.failed);
       if (!('periods' in r)) return false;
       const put = r.periods.filter((p) => p.put && !p.put.none);
@@ -904,9 +908,10 @@ export class ArchiveSearch implements ArchiveToolControl {
       this.look = undefined;
       // Stopped on purpose (a handover, switched off, closing) is no failure.
       if (e instanceof IndexStopped || !this.index.ready || this.scheduleGuard()) return false;
-      this.failing = { why: e instanceof Error ? e.message : String(e) };
-      this.say(EVERY, this.failing.why);
-      await this.index.call<void>({ kind: 'buildNote', how: 'failed' }, 30_000).catch(() => undefined);
+      const why = e instanceof Error ? e.message : String(e);
+      if (!join) this.failing = { why };
+      this.say(join ? periodSpan(join) : EVERY, why);
+      await this.index.call<void>({ kind: 'buildNote', ...(join ? { period: join } : {}), how: 'failed' }, 30_000).catch(() => undefined);
       return false;
     }
   }

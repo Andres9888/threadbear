@@ -21,8 +21,8 @@
 //   layout from before): put as one, so that a search reads fewer. Nothing
 //   is missing meanwhile, so one goes 15 minutes after any but today's was
 //   last tried, newest first, and today's text never waits for more than one.
-//   None goes while anything else due is one whose put got no answer.
-// One whose put got no answer goes after the others until one of them is put,
+//   One that fails holds nothing else up, whatever it failed for.
+// One whose put got no answer goes after the others (but joins) until one is put,
 // so a period Convex never answers for (a slow link) doesn't hold them up.
 // Left out are:
 // - one tried in the last 15 minutes, doubling to 6 hours as it fails;
@@ -168,9 +168,8 @@ export function nextDue(periods: readonly PeriodState[], look: Room, now: number
       const p = pressing(s, now, tried);
       return p ? [{ s, ...p, yields: Number((s.last?.lost ?? 0) > answered) }] : [];
     })
-    // So a join, going by how pressing it is, is after all the others.
-    .filter((x, _, all) => !joins(x) || !all.some((y) => !joins(y) && y.yields))
-    .sort((a, b) => a.yields - b.yields || a.at[0] - b.at[0] || a.at[1] - b.at[1]);
+    // Joins after all the others, those that got no answer too: a join that fails holds up nothing (archive-search.ts).
+    .sort((a, b) => Number(joins(a)) - Number(joins(b)) || a.yields - b.yields || a.at[0] - b.at[0] || a.at[1] - b.at[1]);
   const bare = (p: Period): Period => ({ t0: p.t0, t1: p.t1 });
   for (const { s, at, early } of due) {
     const order = putOrder([s], look.live.segments, periods);

@@ -376,19 +376,27 @@ test('S9: one Convex holds all of in smaller segments: last of all, 15 minutes a
   assert.equal(nextDue(q.periods, q, NOW + HOUR)!.join, undefined);
 });
 
-test('S9: a put that got no answer, of today or a drop: no join goes before it, nor while it waits; among joins, one that got none goes last', () => {
+test('S9: a put that got no answer, of today or a drop: no join goes before it; one that can\'t go, for its wait, no room, or being past what Convex lists, holds no join off; among joins, one that got none goes last', () => {
   const q = quiet();
   for (const p of [NOV, OCT]) Object.assign(at(q, p), { covered: false, inParts: true });
   const lost = (name: string, more: object) => Object.assign(at(q, name), { last: { ...put(NOW - HOUR), lost: NOW - 10 * MIN }, ...more });
   lost(TODAY, { dirt: { since: NOW - MIN, at: NOW - MIN } });
   assert.equal(due(q), TODAY);
-  // It's not to be tried yet: no join instead.
+  // It can't go now.
   Object.assign(at(q, TODAY).last!, { at: NOW - MIN, fails: 1 });
-  assert.equal(due(q), undefined);
-  // Another put since: Convex answers, so they go on.
-  at(q, BLOCK).last = put(NOW - MIN);
   assert.equal(due(q), NOV);
-  at(q, BLOCK).last = put(0);
+  Object.assign(at(q, TODAY).last!, { at: NOW - HOUR, fails: 0, needs: 9 * MIB });
+  assert.equal(due(q), TODAY);
+  q.free = { recent: MIB, older: 0 };
+  assert.equal(due(q), NOV);
+  at(q, TODAY).last!.needs = 65 * MIB;
+  q.free = ANY;
+  assert.equal(due(q), NOV);
+  // The 513th went in, with no answer: only joining the older ones makes the list whole.
+  at(q, TODAY).last!.needs = MIB;
+  q.live = { segments: q.live.segments.slice(0, -1), more: true };
+  assert.equal(due(q), NOV);
+  q.live = quiet().live;
   at(q, TODAY).dirt = undefined;
   lost(BLOCK, { dirt: { since: NOW - HOUR, at: NOW - HOUR, drop: { since: NOW - HOUR, seq: 3 } } });
   assert.equal(due(q), BLOCK);
@@ -1284,7 +1292,104 @@ test("S9: something taken out of a week live as days while Convex answers nothin
     assert.deepEqual(await c.find('out'), []);
   }));
 
-test('S9: a join gets one try at its put, where anything else gets six; one that failed, or has no room, is said in tb status as all in the index', () =>
+// Fails every put of a join, by what `how` does of one; the rest go as they are.
+const joinsFail = (c: Runner, how: (n: number) => unknown = () => undefined) => {
+  const at: number[] = [];
+  c.cs.hooks.ticket = (a) => (a.replaces.length > 1 && how(at.push(c.now())) !== true ? { throw: new Error('fetch failed') } : undefined);
+  return at;
+};
+
+test('S9: one blip on a join: noted as its own, and what is taken out a minute later goes as soon as ever', () =>
+  using({}, async (c) => {
+    c.threads[B]!.add(Date.UTC(2026, 10, 5), user('november'), user('stays'));
+    await inDays(c);
+    const at = joinsFail(c);
+    assert.deepEqual(await c.pass(), []);
+    assert.equal(at.length, 1);
+    assert.equal(tryOf(c, -1), undefined, 'nothing waits for it');
+    const t0 = Date.UTC(2026, 11, 19);
+    const { fails, at: tried } = tryOf(c, t0)!;
+    assert.equal(fails, 1);
+    assert.ok(Math.abs(tried - at[0]!) < MIN);
+    const s = await status(c);
+    assert.equal(s.failing, undefined);
+    assert.match(formatIndex(s, c.now()), /slower: 2026-12-19\.\.2026-12-22 \(failed, will try again: .*fetch failed.*\)$/m);
+    c.advance(MIN);
+    await cutOut(c, B);
+    assert.equal(spanOf(await c.pass(3 * MIN, MIN))[0], NOV);
+    assert.deepEqual(await c.find('november'), []);
+    assert.equal(at.length, 1, 'the next join 15 minutes after it');
+  }));
+
+test('S9: something taken out of a week while a join of it fails, for the third time: 15 minutes, not an hour', () =>
+  using({}, async (c) => {
+    await inDays(c);
+    let cut = false;
+    c.cs.hooks.ticket = async (a) => {
+      if (a.replaces.length < 2) return undefined;
+      if (cut) await cutOut(c);
+      return { throw: new Error('fetch failed') };
+    };
+    const week = Date.UTC(2026, 11, 8);
+    await c.pass(8 * HOUR, 5 * MIN);
+    const { fails } = tryOf(c, week)!;
+    assert.ok(fails >= 3, `${fails}`);
+    c.advance(6 * HOUR);
+    cut = true;
+    for (let i = 0; i < 60 && tryOf(c, week)!.fails !== 1; i++) await c.pass(5 * MIN);
+    assert.equal(tryOf(c, week)!.fails, 1);
+    cut = false;
+    c.cs.hooks.ticket = undefined;
+    assert.ok(spanOf(await c.pass(17 * MIN, MIN)).includes('2026-12-08..2026-12-12'));
+    assert.deepEqual(await c.find('out'), []);
+  }));
+
+test('S9: joins failing while today is quiet, one each 15 minutes: new text goes at once', () =>
+  using({}, async (c) => {
+    await inDays(c);
+    const at = joinsFail(c);
+    assert.deepEqual(await c.pass(70 * MIN, MIN), []);
+    assert.ok(at.length >= 4, `${at.length}`);
+    for (const [i, t] of at.slice(1).entries()) assert.ok(t - at[i]! >= 15 * MIN, `${(t - at[i]!) / MIN} minutes`);
+    assert.equal(tryOf(c, -1), undefined);
+    await c.say(B, 'more');
+    assert.deepEqual(spanOf(await c.pass()), [TODAY]);
+    assert.equal((await c.find('more')).length, 1);
+  }));
+
+test('S9: a join built, its files gone before its put: one failure, its own, and nothing else is said to fail', () =>
+  using({}, async (c) => {
+    await inDays(c);
+    const { index } = c.inner;
+    const call = index.call;
+    index.call = async (ask, ms) => {
+      const r = await call(ask, ms);
+      if ((ask as { kind: string }).kind === 'buildEnd') fs.rmSync(path.join(c.home, 'archive-search', 'put'), { recursive: true });
+      return r as never;
+    };
+    assert.deepEqual(await c.pass(), []);
+    assert.equal(said(c).failing, undefined);
+    assert.equal(tryOf(c, -1), undefined);
+    const db = new DatabaseSync(path.join(c.home, 'archive-search', 'index.db'), { readOnly: true });
+    const row = db.prepare('SELECT fails, was FROM seg_tries WHERE t0 = ?').get(Date.UTC(2026, 11, 19));
+    db.close();
+    assert.deepEqual({ ...row }, { fails: 1, was: null });
+  }));
+
+for (const how of ['no more uploads', 'refused altogether'] as const)
+  test(`S9: a join failing for what would fail any (${how}): its own too, once; what matters finds the same out for itself`, () =>
+    using({}, async (c) => {
+      await inDays(c);
+      c.cs.hooks.ticket = () => refusal(how === 'no more uploads' ? 'rateLimited' : 'forbidden');
+      assert.deepEqual(await c.pass(), []);
+      assert.equal(tryOf(c, -1), undefined);
+      assert.equal(tryOf(c, Date.UTC(2026, 11, 19))?.fails, 1);
+      await c.say(B, 'more');
+      assert.deepEqual(await c.pass(), []);
+      assert.equal(tryOf(c, -1)?.fails, 1);
+    }));
+
+test('S9: a join gets one try at its put, where anything else gets six; one that failed, or has no room, is said in tb status as in the index', () =>
   using({}, async (c) => {
     await inDays(c);
     let tickets = 0;
@@ -1292,7 +1397,7 @@ test('S9: a join gets one try at its put, where anything else gets six; one that
     assert.deepEqual(await c.pass(), []);
     assert.equal(tickets, 1);
     // An answer now, but one that's its own trouble.
-    c.advance(11 * MIN);
+    c.advance(16 * MIN);
     c.cs.hooks.ticket = undefined;
     c.cs.hooks.put = () => ({ answer: { refused: 'front', message: 'no' } });
     await c.pass();
@@ -1301,7 +1406,7 @@ test('S9: a join gets one try at its put, where anything else gets six; one that
     const name = '2026-12-15..2026-12-19';
     assert.deepEqual(s.progress!.behind, []);
     assert.deepEqual(s.progress!.joins!.map((b) => [span(b), b.why]), [[name, 'failed']]);
-    assert.match(formatIndex(s, c.now()), /^    all in the index, but still in smaller pieces, which makes searches a little slower: 2026-12-15\.\.2026-12-19 \(failed, will try again: .*front.*\)$/m);
+    assert.match(formatIndex(s, c.now()), /^    in the index, but in smaller pieces, which makes searches a little slower: 2026-12-15\.\.2026-12-19 \(failed, will try again: .*front.*\)$/m);
     const noRoom = { ...s, progress: { ...s.progress!, joins: s.progress!.joins!.map((b) => ({ ...b, why: 'room' as const })) } };
     assert.match(formatIndex(noRoom, c.now()), /slower: 2026-12-15\.\.2026-12-19 \(no room\)$/m);
     // Tried again in 15 minutes.

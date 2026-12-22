@@ -174,7 +174,7 @@ export function formatIndex(s: IndexStatus | NoIndex, now = Date.now()): string 
   const joins = p?.joins ?? [];
   if (joins.length) {
     const each = joins.slice(0, SPANS).map((b) => `${name(b)} (${b.why === 'room' ? 'no room' : `failed, will try again${b.reason ? `: ${b.reason}` : ''}`})`);
-    lines.push(`    all in the index, but still in smaller pieces, which makes searches a little slower: ${each.join('; ')}${joins.length > SPANS ? `; and ${joins.length - SPANS} more` : ''}`);
+    lines.push(`    in the index, but in smaller pieces, which makes searches a little slower: ${each.join('; ')}${joins.length > SPANS ? `; and ${joins.length - SPANS} more` : ''}`);
   }
   const out = (what: string, o: Named) => {
     if (!o.n) return;

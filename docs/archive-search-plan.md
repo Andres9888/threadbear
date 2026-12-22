@@ -2504,8 +2504,14 @@ stops offering Agent Archive's thread search.
        doesn't name one as behind, as all of its text can be found; one that
        failed or has no room has a line of its own that says so.
      - Joins never hold up what matters (review round 1): they go after
-       everything else, none at all while something else due had a put with
-       no answer, and each gets one try at its put, not six. One
+       everything else, and each gets one try at its put, not six. One that
+       fails, for whatever reason, is noted as its own failure, never the
+       wait shared by every period: if Convex is down, the next upload that
+       matters finds that out. So a failed join costs the others that one
+       try. (Holding joins off while something else had a put with no
+       answer, as round 1 had it, could hold them off for good: one with no
+       room, or past the 512 segments Convex lists at once, which only
+       joins bring down.) One
        found too big counts for the 15 minutes too. A drop cuts the wait
        shared by every period short if Convex was given any segment starting
        in its period, not only the period's own.

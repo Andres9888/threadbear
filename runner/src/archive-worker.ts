@@ -525,15 +525,16 @@ function answer(req: ArchiveRequest): unknown {
       // doesn't build it each minute. `refused`: Convex had no room for
       // `needs` after all: its own failure. `lost`: its put got no answer:
       // its own (true) only if Convex has taken another since the last time.
-      // No period: a failure of none's own.
+      // `failed`: a failure that stands, whatever its try was noted as since:
+      // a join's, or with no period, none's own.
       const { period: p, how, needs, early } = req;
       const l = index.lastOf(p);
       const now = Date.now();
       if (how === 'begun' || how === 'failed' || !l) {
-        const { was: _, ...was } = l ?? { was: undefined, at: 0, fails: 0, dseq: -1 };
+        const { was: _, ...was } = (how === 'failed' && l?.was) || (l ?? { was: undefined, at: 0, fails: 0, dseq: -1 });
         // A drop since the last try starts the count again, so it's never left for hours by what failed before it.
         const drop = p && index.periodStates([]).periods.find((q) => q.t0 === p.t0)?.dirt?.drop?.seq;
-        index.setLast(p, { ...was, at: now, fails: (drop ?? -1) > was.dseq ? 1 : was.fails + 1, dseq: index.lastTouch(), needs: undefined, ...(early ? { early: now } : {}), ...(p ? { was } : {}) });
+        index.setLast(p, { ...was, at: now, fails: (drop ?? -1) > was.dseq ? 1 : was.fails + 1, dseq: index.lastTouch(), needs: undefined, ...(early ? { early: now } : {}), ...(how === 'begun' && p ? { was } : {}) });
         return undefined;
       }
       const was: Last = l.was ?? l;
