@@ -29,6 +29,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -296,7 +297,7 @@ fun DayPicker(start: LocalDate, set: (LocalDate) -> Unit) {
     // Material's days are midnights in UTC.
     val state = rememberDatePickerState(start.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli())
     val day = state.selectedDateMillis?.let { Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate() }
-    DatePicker(state, title = null, headline = null, showModeToggle = false)
+    DatePicker(state, title = null, headline = null, showModeToggle = false, colors = DatePickerDefaults.colors(containerColor = Color.Transparent))
     Pill(if (day == null) "Pick a day" else "Set ${TaskDates.mediumTitle(day)}", { day?.let(set) }, Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), filled = true, enabled = day != null)
 }
 

@@ -188,8 +188,8 @@ fun TaskRowLabel(line: TaskLine, state: TasksState, modifier: Modifier = Modifie
     val t = line.task
     val due = if (showsDue) TaskDates.findDueDay(t.due)?.let { TaskDates.getDueLabel(it, state.today) } else null
     val dueTint = due?.let { dueColor(it.tone, t.isClosed) }
+    val projects = TaskView.memberships(t).takeIf { showsProjects && it.isNotEmpty() }?.joinToString(", ", transform = state::projectTitle)
     val parts = listOfNotNull(
-        TaskView.memberships(t).takeIf { showsProjects && it.isNotEmpty() }?.let { ids -> AnnotatedString(ids.joinToString(", ", transform = state::projectTitle)) },
         when {
             t.id in state.finished -> tinted("● Agent finished", signals.done)
             line.status == TaskStatus.NEEDS_YOU -> tinted("Needs you", signals.needsYou)
@@ -204,14 +204,22 @@ fun TaskRowLabel(line: TaskLine, state: TasksState, modifier: Modifier = Modifie
             color = if (t.isClosed) colors.onSurfaceVariant else colors.onSurface,
             textDecoration = if (t.state == PhoneTask.State.DONE) TextDecoration.LineThrough else null,
         )
-        if (t.priority != null || parts.isNotEmpty() || line.subtasks != null) {
+        if (t.priority != null || projects != null || parts.isNotEmpty() || line.subtasks != null) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 PriorityMark(t.priority)
+                // Short of room, the project's name gives way before the due date does.
+                if (projects != null) {
+                    Text(
+                        projects, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 if (parts.isNotEmpty()) {
                     Text(
-                        buildAnnotatedString { parts.forEachIndexed { i, p -> if (i > 0) withStyle(SpanStyle(signals.faint)) { append("  ·  ") }; append(p) } },
-                        Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        buildAnnotatedString {
+                            parts.forEachIndexed { i, p -> if (i > 0 || projects != null) withStyle(SpanStyle(signals.faint)) { append(if (i > 0) "  ·  " else "·  ") }; append(p) }
+                        },
+                        style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant, maxLines = 1,
                     )
                 }
                 line.subtasks?.let { SubtaskBadge(it) }

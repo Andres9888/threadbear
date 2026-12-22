@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -28,7 +29,6 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SwipeToDismissBox
@@ -42,6 +42,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,7 +74,16 @@ import kotlinx.coroutines.launch
 fun TasksList(state: TasksState, actions: TaskActions) {
     val store = actions.store
     if (state.sections.all { it.rows.isEmpty() } && state.hiddenClosedCount == 0) return NoTasks(state)
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
+    val list = rememberLazyListState()
+    // A different view, order or grouping starts at its top; coming back to this one doesn't.
+    val shown = "${state.filter.storageKey} ${state.sort.wire} ${state.group.wire}"
+    var last by rememberSaveable { mutableStateOf(shown) }
+    LaunchedEffect(shown) {
+        if (last == shown) return@LaunchedEffect
+        last = shown
+        list.scrollToItem(0)
+    }
+    LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(bottom = 16.dp)) {
         for ((section, rows) in state.sections) {
             if (section.title.isNotEmpty()) stickyHeader(key = "h:${section.key}") { ListHeading(section.title) }
             // Its heading too: a task in two projects is under both.
