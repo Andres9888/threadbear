@@ -5,11 +5,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { pageSize } from '../../src/review-media.ts';
 
 const KIT = path.resolve(import.meta.dirname, '../../../shared/mock-kit');
-const { build, icon } = (await import(path.join(KIT, 'mock.mjs'))) as { build: (source: string) => string; icon: (name: string) => string };
-const tokens = (await import(path.join(KIT, 'tokens.mjs'))) as {
+const { build, icon } = (await import(pathToFileURL(path.join(KIT, 'mock.mjs')).href)) as { build: (source: string) => string; icon: (name: string) => string };
+const tokens = (await import(pathToFileURL(path.join(KIT, 'tokens.mjs')).href)) as {
   colours: () => Record<string, [string, string]>;
   sizes: () => Record<string, number>;
   symbols: () => Record<string, string>;
