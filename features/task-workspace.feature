@@ -617,7 +617,10 @@ Feature: Tasks across projects
     And the thread has 1 task control named "Remove Priority is Low"
     And the thread has 1 task control named "Put the views back as they were before that change"
     And the thread has 1 task control named "Open task Compare SQLite and plain files"
-    When I press the control "Remove Priority is Low"
+    # Low's menu is still up, and in a window 1,000 or so wide (GitHub's
+    # Windows) it covers the chip's ×.
+    When I close the menu
+    And I press the control "Remove Priority is Low"
     Then the thread has 0 task controls named "A group joins the other way to the line: a task shows when any of these holds"
     And the thread has 0 task controls named "Open task Compare SQLite and plain files"
 
