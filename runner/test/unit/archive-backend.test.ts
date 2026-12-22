@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { call, claimAndFinish, load, memoryBackend, outcome, THREAD_BASICS } from '../helpers/convex-memory.ts';
 import { ARCHIVE_FORMAT, MAX_PARTS } from '../../src/archive-format.ts';
 import { frontBytes, MAX_SEGMENT_BYTES, PART_BYTES, readFront, SegmentReader, SEG_MAX_BYTES, SEG_MAX_PARTS, SLOT_BYTES, type SegmentHeader } from '../../src/archive-segment.ts';
+import { INDEX_SHARE } from '../../src/archive-limits.ts';
 import { SegmentWriter } from '../../src/archive-segment-build.ts';
 import { actionCtx, boxBackend, BOX_RUNNER } from '../helpers/box-backend.ts';
 
@@ -1046,6 +1047,8 @@ async function filed(b: B, runnerId: string, bytes: number, parts: number, o: { 
 // The purges puts scheduled (archive.ts purgeRetired), oldest first.
 const purgeJobs = (b: B) => (b.scheduled as { fn: string; args: { due: number } }[]).filter((j) => j.fn.endsWith('purgeRetired'));
 // The deployment's total brought to `bytes` and `files` by another runner's text.
+// What the index may take the total to (archiveFiles.ts indexRoom).
+const SHARE = Math.floor(INDEX_SHARE * ARCHIVE_CAP_BYTES);
 async function fill(b: B, bytes: number, files = 1) {
   const row = b.rows('archiveUsage').find((u) => u.runnerId === FILL);
   if (row) await b.ctx.db.patch(row._id, { bytes, files });
@@ -1161,22 +1164,27 @@ test("S3: replaces names live segments of the runner's only, the same answer for
   assert.doesNotMatch(await said([mine], 'put2'), /^badArgs/, 'another put may');
 });
 
-test('S3: a segment where there is none fits under the limit, never the margin; a growing replacement may use the margin and no more; a put stages at most PUT_MAX_PARTS and PUT_MAX_BYTES', async () => {
+test("S3, S7: a segment where there is none, and what a replacement grows by, fit under the index's share of the limit, the rest kept for live text; a put stages at most PUT_MAX_PARTS and PUT_MAX_BYTES", async () => {
   const b = await setup();
-  await fill(b, L - MiB);
-  assert.equal(await part(b, LAPTOP, 'n1', 2 * MiB, [], { put: 'new' }), 'retryLater', 'net-new past L');
-  assert.equal(await part(b, LAPTOP, 'n2', MiB / 2, [], { put: 'new' }), true, 'net-new within L');
+  await fill(b, SHARE - MiB);
+  assert.equal(await part(b, LAPTOP, 'n1', 2 * MiB, [], { put: 'new' }), 'retryLater', 'net-new past the share');
+  assert.equal(await part(b, LAPTOP, 'n2', MiB / 2, [], { put: 'new' }), true, 'net-new within it');
   assert.equal(await part(b, LAPTOP, 'n3', MiB / 2 + 1, [], { put: 'new' }), 'retryLater', "its put's parts so far count");
-  // A replacement of a small segment grows: into the margin, up to L + RESEND_BYTES after the swap.
+  // A replacement of a small segment grows: up to the share after the swap.
   const old = await segment(b, LAPTOP, MIN, 1, { counted: true });
-  await fill(b, L + 20 * MiB);
+  await fill(b, SHARE - 44 * MiB);
   let n = 0;
   while ((await part(b, LAPTOP, `g${n}`, 8 * MiB, [old], { put: 'grow' })) === true) n++;
-  assert.equal(n, 5, "five 8 MiB parts fill what's left of the margin (44 MiB); the put before is dropped");
+  assert.equal(n, 5, 'five 8 MiB parts fit the 44 MiB; the put before is dropped');
   assert.equal(b.hasFile('n2'), false);
-  assert.ok(total(b) - MIN <= L + RESEND_BYTES && total(b) - MIN + 8 * MiB > L + RESEND_BYTES);
-  // Net-new can't go there at all.
-  assert.equal(await part(b, LAPTOP, 'n4', MIN, [], { put: 'new2' }), 'retryLater');
+  // Every ticket of a put before any part: the last one is refused, for the whole of it.
+  await fill(b, SHARE - 12 * MiB);
+  await indexUrl(b, OWNER, LAPTOP, 8 * MiB, [], 'whole');
+  assert.equal(await outcome(indexUrl(b, OWNER, LAPTOP, 8 * MiB, [], 'whole')), 'retryLater');
+  // Live text goes on past the share, to the limit.
+  await fill(b, SHARE);
+  assert.equal(await outcome(indexUrl(b, OWNER, LAPTOP, MIN, [], 'new2')), 'retryLater');
+  assert.match(await call(b.ctx, archive.textUploadUrl, { key: OWNER, runnerId: LAPTOP, bytes: 8 * MiB }), /ticket=/);
   // The put's caps, whatever the room.
   await fill(b, 0);
   for (let i = 0; i < PUT_MAX_PARTS; i++) assert.equal(await part(b, LAPTOP, `c${i}`, MiB, [], { put: 'caps' }), true);
@@ -1234,7 +1242,7 @@ test("S3: one put staged at a time: another put's ticket drops what the one befo
   assert.equal(await call(b.ctx, archive.claimTextUpload, { ticket: ticketOf(old) }), false);
 });
 
-test('S3: a random run of tickets, claims, finishes and retirements never takes the total past L + RESEND_BYTES, nor the files past the cap and theirs, but by what the one put in flight replaces', async () => {
+test('S3: a random run of tickets, claims, finishes and retirements never takes the total past the index share of the limit, nor the files past the cap and theirs, but by what the one put in flight replaces', async () => {
   let seed = 11;
   const r = () => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31);
   const b = await setup();
@@ -1247,7 +1255,7 @@ test('S3: a random run of tickets, claims, finishes and retirements never takes 
     segs.push(id);
     sizes.set(id, [bytes, parts]);
   }
-  await fill(b, L - total(b) + Math.floor(r() * 20 * MiB), ARCHIVE_CAP_FILES - 40);
+  await fill(b, SHARE - total(b) - Math.floor(r() * 4 * MiB), ARCHIVE_CAP_FILES - 40);
   // Time goes on as it runs: tickets lapse, claims time out, parts' hours come.
   const realNow = Date.now;
   let off = 0;
@@ -1318,14 +1326,14 @@ test('S3: a random run of tickets, claims, finishes and retirements never takes 
     const replaced = [...new Set(inFlight.flatMap((u) => u.replaces ?? []))].filter(live);
     const exempt = replaced.reduce((n, id) => n + sizes.get(id)![0], 0);
     const exemptFiles = replaced.reduce((n, id) => n + sizes.get(id)![1], 0);
-    assert.ok(total(b) <= L + RESEND_BYTES + exempt, `step ${step}: ${total(b) - L - RESEND_BYTES - exempt} bytes past`);
-    closest = Math.max(closest, total(b) - L);
+    assert.ok(total(b) <= SHARE + exempt, `step ${step}: ${total(b) - SHARE - exempt} bytes past`);
+    closest = Math.max(closest, total(b) - SHARE);
     assert.ok(totalFiles(b) <= ARCHIVE_CAP_FILES + RESEND_FILES + exemptFiles, `step ${step}: files`);
     assert.ok(inFlight.length <= PUT_MAX_PARTS && inFlight.reduce((n, u) => n + Math.max(MIN, u.bytes ?? 0), 0) <= PUT_MAX_BYTES);
   }
   assert.ok(files > 40, `${files} parts tried`);
-  // It went past the limit, into the margin and the exemption.
-  assert.ok(closest > RESEND_BYTES / 4, `${closest / MiB} MiB past L at most`);
+  // It went past the share, into the exemption.
+  assert.ok(closest > 0, `${closest / MiB} MiB past the share at most`);
   } finally {
     Date.now = realNow;
   }
@@ -2067,11 +2075,11 @@ test("S4a: a new put's room counts the put it drops once", async () => {
   const b = await setup4();
   // The old put's part, stored: its MiB counted.
   assert.equal(await part(b, LAPTOP, 'o0', MiB, [], { put: 'old' }), true);
-  // With the old put's MiB given back, a net-new MiB is 1 byte over the limit.
-  await fill(b, L + 1 - MiB);
+  // With the old put's MiB given back, a net-new MiB is 1 byte over the index's share.
+  await fill(b, SHARE + 1 - MiB);
   assert.equal(await outcome(indexUrl(b, OWNER, LAPTOP, MiB, [], 'new')), 'retryLater');
   assert.deepEqual([b.hasFile('o0'), b.rows('archiveStaging')[0]!.put], [true, 'old']);
-  await fill(b, L - MiB);
+  await fill(b, SHARE - MiB);
   assert.match(await indexUrl(b, OWNER, LAPTOP, MiB, [], 'new'), /ticket=/);
   assert.equal(b.hasFile('o0'), false);
 });
@@ -2140,7 +2148,7 @@ test('S4a F8: for its 30 s a retired segment still counts: net-new is refused wh
   const next = await putWhole(b, LAPTOP, 'new', span, padded(LAPTOP, span, s), [old.answer.id]);
   assert.ok(next.answer.ok);
   assert.deepEqual(indexUsage(b, LAPTOP), [2 * s, 2]);
-  await fill(b, L - 3 * s + 1);
+  await fill(b, SHARE - 3 * s + 1);
   assert.equal(await outcome(indexUrl(b, OWNER, LAPTOP, s, [], 'netnew')), 'retryLater');
   const again = await putWhole(b, LAPTOP, 'again', span, padded(LAPTOP, span, s), [next.answer.id]);
   assert.ok(again.answer.ok, JSON.stringify(again.answer));

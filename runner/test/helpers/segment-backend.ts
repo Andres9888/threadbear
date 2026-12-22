@@ -5,11 +5,13 @@
 // with hooks to lose answers, refuse or throw at each call.
 import { call, load, memoryBackend } from './convex-memory.ts';
 import type { Live, PutAnswer, SegmentBackend } from '../../src/archive-put.ts';
+import type { ArchiveUsage } from '../../src/archive-upload.ts';
 import { convexUploader } from '../../src/sync.ts';
 
 const OWNER = 'owner-key';
 const archive = load('archive');
 const { takeUpload } = load('uploads');
+const { archiveRoom } = load('archiveFiles');
 
 type PutArgs = Parameters<SegmentBackend['putSegment']>[0];
 // What a hook may do instead of the call going as asked: `lose` runs it and
@@ -119,6 +121,12 @@ export async function convexSegments(runnerId = 'laptop000001') {
     },
   };
   const live = async () => (await call(b.ctx, archive.liveSegments, { key: OWNER, runnerId })) as Live;
-  return { b, api, calls, hooks, blobs, live, retired: () => b.rows('archiveSegments').filter((s) => s.retireAt) };
+  const usage = async () => {
+    calls.push('usage');
+    return (await call(b.ctx, archive.textUsage, { key: OWNER, runnerId })) as ArchiveUsage;
+  };
+  // Whether a text file of `bytes` would be given a ticket now.
+  const textRoom = async (bytes: number): Promise<boolean> => call(b.ctx, { handler: (ctx) => archiveRoom(ctx, runnerId, bytes, false) }, {});
+  return { b, api, usage, textRoom, calls, hooks, blobs, live, retired: () => b.rows('archiveSegments').filter((s) => s.retireAt) };
 }
 export type ConvexSegments = Awaited<ReturnType<typeof convexSegments>>;

@@ -7,6 +7,14 @@
 // only text Convex held before; live threads go on up to the limit.
 // Measured on text bytes.
 export const BACKFILL_SHARE = 0.65;
+// Past this share of the limit, text and index together, only live text
+// goes on (and what takes no more room, or is sent again): the last 15%
+// (about 67 MiB of the default 450) is kept for it, a little more than one
+// segment. The backfill's own stop above leaves the index 20% at the least.
+// Convex holds the index to it (convex/archiveFiles.ts indexRoom), the
+// runner the backfill, and the runner asks it before it builds again a
+// period there was no room for (archive-schedule.ts).
+export const INDEX_SHARE = 0.85;
 
 // A piece compressed bigger than this goes up as a note, and isn't in a
 // segment (archive-index.ts pieceFate, for chunk and the build alike).
@@ -35,7 +43,7 @@ export function formatArchiveLimits(l: ArchiveLimits): string {
   const pct = Math.round((l.textTotal / l.text) * 100);
   return [
     `archive text limit: ${size(l.text)}${l.isDefault ? ' (the default)' : ''}`,
-    `in use: ${size(l.textTotal)} (${pct}%); the backfill stops at ${Math.round(BACKFILL_SHARE * 100)}% (${size(BACKFILL_SHARE * l.text)}), new text pauses at the limit, text sent again goes on up to 64 MiB past it, drops never wait`,
+    `in use: ${size(l.textTotal)} (${pct}%); the backfill stops at ${Math.round(BACKFILL_SHARE * 100)}% (${size(BACKFILL_SHARE * l.text)}), or with the search index at ${Math.round(INDEX_SHARE * 100)}%, as the index does, new text pauses at the limit, text sent again goes on up to 64 MiB past it, drops never wait`,
     `set it with tb archive limits <size> (from ${size(l.min)} to ${size(l.max)}, e.g. 10G), or tb archive limits default`,
   ].join('\n');
 }

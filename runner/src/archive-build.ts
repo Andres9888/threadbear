@@ -84,8 +84,8 @@ type Out = { part: number; fd: number; inPart: number; buf: Uint8Array; used: nu
 // the worker's heap and buffers held, `heapPeak`), or of every period from
 // archive-search.ts build(), with those it gave up on after BUILD_TRIES
 // (`gaveUp`) and its totals. `tooBig`: its segment would pass
-// SEG_MAX_BYTES, so it isn't built; its period is cut smaller, and only one
-// that can't be is given up.
+// SEG_MAX_BYTES, so it isn't built; its period is cut smaller, and only a
+// day, which can't be, is given up.
 type BuildTotal = { built: number; empty: number; retried: number; aborted: number; ms: number; heapPeak: number };
 // `stale`: past a UTC midnight or a month end, no longer one of the periods
 // laid out (stillPlanned), so not built and not tried again. `tooBig`: as

@@ -10,12 +10,13 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { Worker } from 'node:worker_threads';
 import { tmpDir } from '../helpers/tmp.ts';
 import { FakeBackend } from '../helpers/archive-text-backend.ts';
 import { convexSegments } from '../helpers/segment-backend.ts';
 import { ArchiveIndex } from '../../src/archive-index.ts';
 import { ArchiveSearch, type IndexedThread } from '../../src/archive-search.ts';
-import { cut, layout, periodSpan, plan, type Period } from '../../src/archive-periods.ts';
+import { layout, periodSpan, plan, type Period } from '../../src/archive-periods.ts';
 import { nextDue, waitAfter, waits, type PeriodState } from '../../src/archive-schedule.ts';
 import type { Live } from '../../src/archive-put.ts';
 import { partsReader, SegmentReader } from '../../src/archive-segment.ts';
@@ -90,12 +91,14 @@ test('S7: a drop: two minutes quiet or ten since it, whichever is first, the old
   at(q, NOV).held = false;
   assert.equal(due(q, NOW + 10 * MIN), TODAY);
   at(q, NOV).held = true;
-  // Threads still being read in: a drop goes all the same, nothing else does.
-  assert.equal(span(nextDue(q.periods, q.live, NOW + 10 * MIN, true)!.period), NOV);
   at(q, NOV).put = { at: NOW, bytes: 1 };
-  assert.equal(nextDue(q.periods, q.live, NOW + 14 * MIN, true), undefined);
   assert.equal(due(q, NOW + 14 * MIN), TODAY);
   assert.equal(due(q, NOW + 15 * MIN), NOV);
+  // In today too: its text sent again is waited for.
+  at(q, NOV).dirt = undefined;
+  drop(TODAY, NOW, NOW);
+  assert.equal(due(q, NOW + 2 * MIN - 1), undefined);
+  assert.equal(due(q, NOW + 2 * MIN), TODAY);
 });
 
 test("S7: more text in an older period: an hour after the last of it, six after the first however busy; one Convex has no segment of: 15 minutes and 2 hours, newest first, at once if nothing's touching it", () => {
@@ -120,21 +123,24 @@ test("S7: more text in an older period: an hour after the last of it, six after 
   assert.equal(due(q, NOW + 2 * HOUR), BLOCK);
 });
 
-test('S7: a failure waits 10 minutes, doubling to 6 hours; a drop since ends it (not in the first 5 minutes); no room waits an hour, whatever is dropped; a clock set back holds nothing up', () => {
+test('S7: a failure waits 10 minutes, doubling to 6 hours; a drop since ends it (not in the first 5 minutes); no room waits until there is enough, however long, or a drop; a clock set back holds nothing up', () => {
   assert.deepEqual([1, 2, 3, 6, 7, 40].map((n) => (waitAfter(n, 0, 0).until / MIN)), [10, 20, 40, 320, 360, 360]);
-  assert.equal(waitAfter(9, 0, 0, { all: true }).until, HOUR, "not one period's own: an hour at most");
+  assert.equal(waitAfter(9, 0, 0, true).until, HOUR, "not one period's own: an hour at most");
   const w = waitAfter(3, NOW, 7);
   assert.equal(waits(w, NOW + 40 * MIN - 1), true);
   assert.equal(waits(w, NOW + 40 * MIN), false);
   assert.equal(waits(w, NOW + 6 * MIN, 7), true, 'a drop it knew of');
   assert.equal(waits(w, NOW + 6 * MIN, 8), false, 'one since');
   assert.equal(waits(w, NOW + 5 * MIN - 1, 8), true);
-  const room = waitAfter(0, NOW, 7, { room: true });
-  assert.equal(waits(room, NOW + HOUR - 1, 8), true);
-  assert.equal(waits(room, NOW + HOUR, 8), false);
+  const room = { fails: 0, at: NOW, until: 0, dropped: 7, room: 1000 };
+  assert.equal(waits(room, NOW + 9 * DAY, 7), true, 'not known what is free');
+  assert.equal(waits(room, NOW + 9 * DAY, 7, 999), true);
+  assert.equal(waits(room, NOW, 7, 1000), false);
+  assert.equal(waits(room, NOW + 5 * MIN - 1, 8, 0), true);
+  assert.equal(waits(room, NOW + 5 * MIN, 8, 0), false, 'one since');
   assert.equal(waits(w, NOW - 1), false);
   const q = quiet();
-  Object.assign(at(q, NOV), { dirt: { since: NOW, at: NOW, drop: { since: NOW, seq: 8 } }, wait: room });
+  Object.assign(at(q, NOV), { dirt: { since: NOW, at: NOW, drop: { since: NOW, seq: 8 } }, wait: { ...room, dropped: 8 } });
   assert.equal(due(q, NOW + 30 * MIN), undefined);
   at(q, NOV).wait = w;
   assert.equal(due(q, NOW + 30 * MIN), NOV);
@@ -154,8 +160,29 @@ test('S7: a period needing a newer one put first brings only that one, and is pa
   // None of today's: today before it.
   q.live.segments = q.live.segments.filter((s) => s.t0 !== Date.UTC(2026, 11, 22));
   assert.deepEqual(spans(nextDue(q.periods, q.live, NOW)!.order), [TODAY, BLOCK]);
-  at(q, TODAY).wait = waitAfter(0, NOW - 1, 0, { room: true });
+  at(q, TODAY).wait = { ...waitAfter(0, NOW - 1, 0), room: 1 };
   assert.equal(due(q), undefined);
+  // A drop in the older one ends the newer one's wait after a failure, not one for room.
+  Object.assign(at(q, BLOCK), { dirt: { since: 0, at: 0, drop: { since: 0, seq: 5 } } });
+  at(q, TODAY).wait = { ...waitAfter(4, NOW - 6 * MIN, 4), room: 1 };
+  assert.equal(due(q), undefined);
+  at(q, TODAY).wait = waitAfter(4, NOW - 6 * MIN, 5);
+  assert.equal(due(q), undefined, 'one it knew of');
+  at(q, TODAY).wait = waitAfter(4, NOW - 6 * MIN, 4);
+  assert.deepEqual(spans(nextDue(q.periods, q.live, NOW)!.order), [TODAY, BLOCK]);
+  // More text alone doesn't.
+  at(q, BLOCK).dirt = { since: 0, at: 0 };
+  assert.equal(due(q), undefined);
+});
+
+test('S7: one whose last try failed goes after the others due', () => {
+  const q = quiet();
+  for (const p of [NOV, OCT]) at(q, p).covered = false;
+  assert.equal(due(q), NOV);
+  at(q, NOV).wait = waitAfter(1, NOW - HOUR, 0);
+  assert.equal(due(q), OCT);
+  at(q, OCT).covered = true;
+  assert.equal(due(q), NOV);
 });
 
 test("S7: Convex holding more live segments than it lists: only periods wholly within the list, so the ones left over there go and the list is whole again", () => {
@@ -183,30 +210,26 @@ test("S7: Convex holding more live segments than it lists: only periods wholly w
 
 // ---- periods cut smaller
 
-test('S7: a month too big keeps its week blocks, a week its days, a day its halves, today open-ended still; what holds a big span is big too; every cut covers its period exactly', () => {
-  const iso = (t: string) => Date.parse(`${t}Z`);
+test('S7: a month too big keeps its week blocks, a week its days, a day and today stay whole, undated text too; what holds a big span is big; no gap or overlap; a clock set back changes nothing of today', () => {
   const now = Date.UTC(2027, 0, 3, 9);
-  const dec = { t0: iso('2026-12-01T00:00:00'), t1: iso('2027-01-01T00:00:00') };
-  assert.deepEqual(spans(cut(dec)), ['2026-12-01..2026-12-08', '2026-12-08..2026-12-15', '2026-12-15..2026-12-22', '2026-12-22..2026-12-29', '2026-12-29..2027-01-01']);
+  const dec = Date.UTC(2026, 11, 1);
+  const day = { t0: Date.UTC(2026, 11, 8), t1: Date.UTC(2026, 11, 9) };
+  const of = (at: number, ...big: { t0: number; t1: number }[]) => spans(layout(at, big).filter((p) => p.t0 >= dec));
+  const month = { t0: dec, t1: Date.UTC(2027, 0, 1) };
+  const blocks = ['2026-12-01..2026-12-08', '2026-12-08..2026-12-15', '2026-12-15..2026-12-22', '2026-12-22..2026-12-29', '2026-12-29..2027-01-01'];
+  assert.deepEqual(of(now, month).slice(0, 5), blocks);
   // The blocks it had while it was open, so their segments stay.
-  assert.deepEqual(spans(plan(Date.UTC(2026, 11, 31, 9))).slice(-6, -2), spans(cut(dec)).slice(0, 4));
-  assert.equal(cut({ t0: Date.UTC(2026, 1, 1), t1: Date.UTC(2026, 2, 1) }).length, 4, 'February has no fifth');
-  const day = { t0: iso('2026-12-08T00:00:00'), t1: iso('2026-12-09T00:00:00') };
-  const big = [day];
-  const laid = layout(now, big);
-  assert.deepEqual(spans(laid.filter((p) => p.t0 >= dec.t0)).slice(0, 5), ['2026-12-01..2026-12-08', '2026-12-08..2026-12-08T12:00:00', '2026-12-08T12:00:00..2026-12-09', '2026-12-09..2026-12-10', '2026-12-10..2026-12-11']);
-  assert.ok(spans(laid).includes('2026-12-15..2026-12-22'), 'a week with none stays whole');
-  // Today: halved as it was, and the same when it's yesterday.
-  const t0 = Date.UTC(2027, 0, 3);
-  assert.deepEqual(spans(layout(now, [{ t0, t1: t0 + DAY }]).slice(-2)), ['2027-01-03..2027-01-03T12:00:00', '2027-01-03T12:00:00..now']);
-  assert.deepEqual(spans(layout(now + DAY, [{ t0, t1: t0 + DAY }]).slice(-3)), ['2027-01-03..2027-01-03T12:00:00', '2027-01-03T12:00:00..2027-01-04', '2027-01-04..now']);
-  // No gap or overlap, however much is big; and it ends (seconds can't be cut).
-  const many = [day, { t0: day.t0, t1: day.t0 + 1000 }, { t0: 0, t1: 1000 }, { t0, t1: t0 + 1000 }];
-  const all = layout(now, many);
+  assert.deepEqual(spans(plan(Date.UTC(2026, 11, 31, 9))).slice(-6, -2), blocks.slice(0, 4));
+  assert.equal(layout(now, [{ t0: Date.UTC(2026, 1, 1), t1: Date.UTC(2026, 2, 1) }]).length, plan(now).length + 3, 'February has no fifth');
+  // A day: its week in days, the month's others whole.
+  assert.deepEqual(of(now, day), [blocks[0], ...[8, 9, 10, 11, 12, 13, 14].map((d) => span({ t0: Date.UTC(2026, 11, d), t1: Date.UTC(2026, 11, d + 1) })), ...blocks.slice(2), '2027-01-01..2027-01-03', '2027-01-03..now']);
+  const today = { t0: Date.UTC(2027, 0, 3), t1: Date.UTC(2027, 0, 4) };
+  const all = layout(now, [day, today, { t0: 0, t1: Date.UTC(2024, 0, 1) }]);
+  assert.deepEqual(all, layout(now, [day]), 'today and undated text are never cut');
   assert.equal(all[0]!.t0, 0);
-  assert.equal(all.at(-1)!.t1, null);
   for (let i = 1; i < all.length; i++) assert.equal(all[i]!.t0, all[i - 1]!.t1);
-  assert.deepEqual(cut({ t0: day.t0, t1: day.t0 + 1000 }), []);
+  // The clock set back before a big day.
+  assert.deepEqual(layout(Date.UTC(2026, 11, 7, 9), [day, today]), plan(Date.UTC(2026, 11, 7, 9)));
   assert.deepEqual(layout(now), plan(now));
 });
 
@@ -325,29 +348,6 @@ test('S7: a dirt row from before S7 has no kind: it counts as a drop, from long 
   assert.deepEqual(o.state(TODAY).dirt, { since: 0, at: NOW, drop: { since: 0, seq: 5 } });
 });
 
-test("S7: a day cut into pieces: each piece's put cleans only its own, the day goes clean once all have been, and new text dirties each again", () => {
-  const o = openIndex();
-  const t = new Thread(o.threadsDir, A);
-  const day = Date.UTC(2026, 11, 22);
-  t.add(day + HOUR, user('morning'));
-  t.add(day + 11 * HOUR, user('noon'));
-  o.catchUp(A);
-  o.index.confirm([{ id: A, through: 2, rev: 1, holes: [] }]);
-  assert.equal(o.index.noteBig(o.state(TODAY)), true);
-  const [am, pm] = ['2026-12-22..2026-12-22T12:00:00', '2026-12-22T12:00:00..now'];
-  const dirty = () => spans(o.index.dirtyPeriods());
-  assert.deepEqual(dirty(), [am, pm]);
-  const seq = o.index.lastTouch();
-  o.index.buildDone([{ ...o.state(pm!), bytes: 0 }], seq);
-  assert.deepEqual(dirty(), [am]);
-  assert.deepEqual([o.state(am!).dirt !== undefined, o.state(pm!).dirt], [true, undefined]);
-  o.index.buildDone([{ ...o.state(am!), bytes: 9 }], seq);
-  assert.deepEqual(dirty(), []);
-  assert.equal(o.index.db.prepare('SELECT count(*) AS n FROM dirt').get()!.n, 0);
-  o.index.confirm([{ id: A, through: 2, rev: 2, holes: [] }]);
-  assert.deepEqual(dirty(), [am, pm]);
-});
-
 test("S7: covered: a period's own segment and no other; one that stops short with no text after it; none, with no words or no text", () => {
   const o = openIndex();
   const t = new Thread(o.threadsDir, A);
@@ -369,6 +369,31 @@ test("S7: covered: a period's own segment and no other; one that stops short wit
   assert.deepEqual([held([]), held([{ t0: d(1), t1: null }]), held([{ t0: d(1), t1: d(15) }]), held([{ t0: d(22), t1: null }]), held([{ t0: d(16), t1: d(17) }])], [false, true, false, false, true]);
   o.index.buildDone([{ ...o.state(BLOCK), bytes: 0 }], o.index.lastTouch());
   assert.equal(covered([]), true, 'built, and it had no words');
+});
+
+test("S7: a revision lower than the one known: taken only from Convex's marks read whole (its count gone back), as a drop; one of a thread it has no text of goes too", () => {
+  const o = openIndex();
+  const t = new Thread(o.threadsDir, A);
+  t.add(NOW, user('one'), user('two'));
+  o.catchUp(A);
+  const newest = () => (o.index.db.prepare('SELECT max(rev) AS r FROM confirmed').get() as { r: number }).r;
+  o.index.confirm([{ id: A, through: 2, rev: 900, holes: [] }, { id: B, through: -1, rev: 950, holes: [] }]);
+  o.index.buildDone([{ ...o.state(TODAY), bytes: 1 }], o.index.lastTouch());
+  o.index.confirm([{ id: A, through: 2, rev: 3, holes: [] }]);
+  assert.deepEqual([newest(), o.state(TODAY).dirt], [950, undefined], 'an older answer, come late');
+  o.index.confirm([{ id: A, through: 2, rev: 3, holes: [] }], { complete: true });
+  assert.equal(newest(), 3);
+  assert.ok(o.state(TODAY).dirt?.drop, 'all of it again');
+});
+
+test('S7: a wait stands while its period grows by days with no text, not once there is some', () => {
+  const o = openIndex();
+  const d = (n: number) => Date.UTC(2026, 11, n);
+  new Thread(o.threadsDir, A).add(d(18), user('one'));
+  o.catchUp(A);
+  o.index.setWait({ t0: d(15), t1: d(17) }, { fails: 0, at: NOW, until: 0, dropped: 0, room: 5 });
+  assert.equal(o.index.waitOf({ t0: d(15), t1: d(18) }).wait?.room, 5);
+  assert.equal(o.index.waitOf({ t0: d(15), t1: d(19) }).wait, undefined);
 });
 
 // ---- end to end
@@ -406,6 +431,7 @@ async function runner(extra: Extra = {}) {
   const threads: Record<string, Thread> = { [A]: new Thread(threadsDir, A), [B]: new Thread(threadsDir, B) };
   const puts: Put[] = [];
   const said: string[] = [];
+  const told: string[] = [];
   const sw = { on: true, sync: true, segments: true, owner: true, tooOld: false };
   cs.hooks.put = (a) => (puts.push({ span: span(a.span), at: now(), words: Boolean(a.segment), replaced: a.replaces.length }), undefined);
   const kinds: string[] = [];
@@ -413,7 +439,7 @@ async function runner(extra: Extra = {}) {
   const make = () => {
     const s = new ArchiveSearch({
       home,
-      log: { ...nullLogger, warn: (m: string, x?: object) => void said.push(`${m} ${JSON.stringify(x ?? {})}`) },
+      log: { ...nullLogger, info: (m: string) => void (m.includes('put into Convex') && told.push(m)), warn: (m: string, x?: object) => void said.push(`${m} ${JSON.stringify(x ?? {})}`) },
       on: () => sw.on,
       known: known.now,
       scrub: (t) => t,
@@ -428,14 +454,14 @@ async function runner(extra: Extra = {}) {
       ...(extra.handingOver ? { handingOver: extra.handingOver } : {}),
       text: {
         backend: (): ArchiveTextBackend | 'tooOld' | undefined =>
-          !sw.sync ? undefined : sw.tooOld ? 'tooOld' : { ...be.api, runnerId: 'laptop000001', nums: async (ids) => ids.map((threadId) => ({ threadId, num: threadId === A ? 1 : 2 })), ...(sw.segments && sw.owner ? { segments: cs.api } : {}), ...(sw.owner ? {} : { segmentsOwnerOnly: true as const }) },
+          !sw.sync ? undefined : sw.tooOld ? 'tooOld' : { ...be.api, runnerId: 'laptop000001', usage: cs.usage, nums: async (ids) => ids.map((threadId) => ({ threadId, num: threadId === A ? 1 : 2 })), ...(sw.segments && sw.owner ? { segments: cs.api } : {}), ...(sw.owner ? {} : { segmentsOwnerOnly: true as const }) },
         sha256: (x) => crypto.createHash('sha256').update(x).digest('hex'),
       },
     });
     const inner = s as unknown as { index: { ready: boolean; call: <T>(ask: unknown, ms: number) => Promise<T> }; ensure: () => Promise<void> };
     return { s, inner };
   };
-  const c = { ...make(), known, cs, be, recs, puts, said, sw, kinds, now };
+  const c = { ...make(), known, cs, be, recs, puts, said, told, sw, kinds, now };
   const up = async () => {
     c.s.start();
     await until(() => c.inner.index.ready, 'the worker up');
@@ -544,6 +570,7 @@ test('S7: a quiet week, three restarts in it and every midnight: nothing is buil
     const built = c.builds();
     const listed = () => c.cs.calls.filter((x) => x === 'liveSegments').length;
     const before = listed();
+    const from = { index: c.cs.calls.length, text: c.be.calls.length };
     for (let i = 0; i < 4; i++) {
       // The upload's own looks go on too (Convex's marks read again each hour).
       for (let h = 0; h < 48; h++) {
@@ -554,6 +581,8 @@ test('S7: a quiet week, three restarts in it and every midnight: nothing is buil
     }
     assert.equal(c.builds(), built);
     assert.ok(listed() - before <= 40, `${listed() - before} listings`);
+    assert.deepEqual([...new Set(c.cs.calls.slice(from.index))], ['liveSegments'], 'nothing written, nor asked');
+    assert.deepEqual(c.be.calls.slice(from.text), [], 'nor any text');
     assert.deepEqual(c.said.filter((m) => m.includes('not put')), []);
   }));
 
@@ -651,29 +680,109 @@ test('S7: Convex refusing a period: tried again after 10 minutes, then 20, 40; a
     assert.deepEqual(await c.find('secretword'), []);
   }));
 
-test('S7: no room in Convex: the period waits an hour at a time, a drop in it no sooner, its changes kept; the rest go on; it goes once there is room', () =>
+// Text in Convex, as much as leaves the index `free` bytes under its share
+// (the fake text backend's own counts for nothing).
+async function indexFree(c: Runner, free: number): Promise<void> {
+  const row = c.cs.b.rows('archiveUsage')[0];
+  const bytes = SHARE - free - (row?.indexBytes ?? 0);
+  if (row) await c.cs.b.ctx.db.patch(row._id, { bytes });
+  else await c.cs.b.ctx.db.insert('archiveUsage', { runnerId: 'laptop000001', bytes, files: 1 });
+}
+const MIB = 1024 * 1024;
+const SHARE = Math.floor(0.85 * 450 * MIB);
+
+test('S7: no room in Convex: the newest go, up to the share kept from the index, live text still goes; then nothing is built or sent for days, until there is room; a drop in one Convex holds goes all the same', () =>
   using({}, async (c) => {
-    c.threads[A]!.add(Date.UTC(2026, 10, 5), user('secretword'), user('november'));
+    for (const m of [8, 9, 10]) c.threads[A]!.add(Date.UTC(2026, m, 5), user('secretword'), user(`month${m}`));
     await c.say(A, 'today');
-    let full = true;
-    const asked: number[] = [];
-    c.cs.hooks.ticket = () => {
-      if (!full) return undefined;
-      asked.push(c.now());
-      return { throw: Object.assign(new Error('No room for the archive index now'), { data: { kind: 'retryLater' } }) };
-    };
+    // Room under the share for two segments, of a little over 2 MiB each; much more under the limit.
+    await indexFree(c, 5 * MIB);
     await c.pass(20 * MIN);
-    assert.equal(asked.length, 2, 'today and November, once each');
-    await cutFirst(c);
-    await c.pass(35 * MIN);
-    assert.equal(asked.length, 2, 'the drop waits too');
-    await c.pass(3 * HOUR);
-    assert.ok(asked.length >= 6 && asked.length <= 9, `${asked.length} asked`);
-    assert.deepEqual(await c.live(), []);
-    full = false;
+    assert.deepEqual(await c.live(), [NOV, TODAY]);
+    assert.equal(await c.cs.textRoom(60 * MIB), true, 'new text has its share');
+    assert.equal(c.said.filter((m) => m.includes('no room in Convex')).length, 2, c.said.join('\n'));
+    // A little more: still too little.
+    const some = c.builds();
+    await indexFree(c, 1.5 * MIB);
+    await c.pass(65 * MIN);
+    assert.equal(c.builds(), some);
+    const at = { builds: c.builds(), calls: c.cs.calls.length };
+    assert.deepEqual(await c.pass(9 * HOUR, 20 * MIN), []);
+    assert.equal(c.builds(), at.builds, 'not built to find out');
+    const calls = c.cs.calls.slice(at.calls);
+    assert.deepEqual([...new Set(calls)].sort(), ['liveSegments', 'usage']);
+    assert.ok(calls.filter((x) => x === 'usage').length <= 12, `${calls.length} calls`);
+    // Today is in the week block from midnight on; quiet days after change nothing.
+    await c.pass(5 * HOUR, HOUR);
+    at.builds = c.builds();
+    assert.deepEqual(await c.pass(4 * DAY, HOUR), []);
+    assert.equal(c.builds(), at.builds);
+    // The day "today" was said on, in the week block as far as it goes when it's put.
+    const week = '2026-12-22..2026-12-27';
+    // Restarted: the same.
+    await c.restart();
+    await c.pass(2 * HOUR);
+    assert.equal(c.builds(), at.builds);
+    // November has less now: no more room than it had, so it goes.
+    c.recs.set(A, { ...c.recs.get(A)!, rewinds: [{ from: 5, to: 5 }] });
+    await c.s.range(A, { fromSeq: 6 });
+    await c.uploaded(A);
+    assert.deepEqual((await c.pass(15 * MIN)).filter((p) => p.span === NOV).length, 1);
+    assert.deepEqual(await c.live(), [NOV, week]);
+    // Some made: as much as fits goes, the newest first.
+    await indexFree(c, 2.5 * MIB);
+    at.builds = c.builds();
+    await c.pass(65 * MIN);
+    assert.deepEqual(await c.live(), [OCT, NOV, week]);
+    assert.equal(c.builds() - at.builds, 1, 'what the first left is asked before the next is built');
+    await indexFree(c, 100 * MIB);
+    await c.pass(65 * MIN);
+    assert.equal((await c.live()).length, 4);
+  }));
+
+test('S7: a segment of several parts there is no room for: none of it is sent, and it is built once, not every hour', () =>
+  using({}, async (c) => {
+    let n = 0;
+    const words = () => Array.from({ length: 60_000 }, () => crypto.createHash('md5').update(String(n++)).digest('hex').slice(0, 12)).join(' ');
+    for (let i = 0; i < 8; i++) c.threads[A]!.add(Date.UTC(2026, 10, 5), user(words()));
+    await c.say(A, 'today');
+    await indexFree(c, 12 * MIB);
+    await c.pass(20 * MIN);
+    const sent = c.cs.calls.filter((x) => x === 'upload').length;
+    assert.deepEqual(await c.live(), [TODAY]);
+    assert.equal(sent, 1, "today's alone");
+    assert.ok(c.cs.calls.filter((x) => x === 'indexUploadUrl').length >= 3, 'some of its tickets had room');
+    const built = c.builds();
+    await c.pass(6 * HOUR);
+    assert.equal(c.builds(), built);
+    assert.equal(c.cs.calls.filter((x) => x === 'upload').length, sent);
+    await indexFree(c, 100 * MIB);
     await c.pass(65 * MIN);
     assert.deepEqual(await c.live(), [NOV, TODAY]);
-    assert.deepEqual(await c.find('secretword'), []);
+  }));
+
+test('S7: refused for room though there seems to be enough: tried again only once there is more', () =>
+  using({}, async (c) => {
+    await indexFree(c, 100 * MIB);
+    await c.say(A, 'today');
+    let full = true;
+    c.cs.hooks.ticket = () => (full ? { throw: Object.assign(new Error('No room'), { data: { kind: 'retryLater' } }) } : undefined);
+    await c.pass(10 * HOUR, 30 * MIN);
+    assert.equal(c.builds(), 1);
+    full = false;
+    await indexFree(c, 101 * MIB);
+    assert.equal((await c.pass(65 * MIN)).length, 1);
+  }));
+
+test('S7: no more upload URLs this hour is no lack of room: every period waits as after any failure', () =>
+  using({}, async (c) => {
+    await c.say(A, 'today');
+    let spent = true;
+    c.cs.hooks.ticket = () => (spent ? { throw: Object.assign(new Error('600 an hour'), { data: { kind: 'rateLimited' } }) } : undefined);
+    await c.pass();
+    assert.equal(c.builds(), 1);
+    spent = false;
+    assert.equal((await c.pass(15 * MIN)).length, 1);
   }));
 
 test('S7: Convex not answering: every period waits, not each tried in turn, 10 minutes to an hour; then all go', () =>
@@ -719,19 +828,26 @@ test('S7: a restart in the middle: what was put is not built again, the rest goe
     assert.deepEqual(await c.pass(HOUR), []);
   }));
 
+// A segment is 2 MiB of dictionary at the least; past it, room for the postings of 50 such messages, not of 100.
+const SMALL = 2_101_248 + 24_000;
+const hundred = (k: string) => Array.from({ length: 100 }, (_, i) => `${k}word${i}`).join(' ');
+const fifty = (c: Runner, k: string, day: number) => {
+  for (let i = 0; i < 50; i++) c.threads[A]!.add(Date.UTC(2026, 11, day, 1, i), user(hundred(k)));
+};
+
 test('S7: a period too big for a segment is cut until each piece fits, all of its text findable; no piece is built again while nothing changes; a month with one keeps its weeks', () =>
-  // A segment is 2 MiB of dictionary at the least; past it, room for the postings of one of the thirds below, not of two.
-  using({ start: Date.UTC(2026, 11, 30, 23), maxSegment: 2_101_248 + 24_000 }, async (c) => {
-    const words = (k: string) => Array.from({ length: 100 }, (_, i) => `${k}word${i}`).join(' ');
+  using({ start: Date.UTC(2026, 11, 30, 23), maxSegment: SMALL }, async (c) => {
     c.threads[A]!.add(Date.UTC(2026, 11, 3), user('week'));
-    for (const [k, h] of [['x', 1], ['y', 7], ['z', 13]] as const) for (let i = 0; i < 50; i++) c.threads[A]!.add(Date.UTC(2026, 11, 9, h, i), user(words(k)));
+    fifty(c, 'x', 9);
+    fifty(c, 'y', 11);
     await c.say(A, 'today');
     await c.pass(30 * MIN);
     const all = async () => {
-      for (const k of ['x', 'y', 'z']) for (const i of [0, 99]) assert.equal((await c.find(`${k}word${i}`)).length, 1, `${k}${i}`);
+      for (const k of ['x', 'y']) for (const i of [0, 99]) assert.equal((await c.find(`${k}word${i}`)).length, 1, `${k}${i}`);
     };
     await all();
-    assert.deepEqual(await c.live(), ['2026-12-01..2026-12-08', '2026-12-09..2026-12-09T06:00:00', '2026-12-09T06:00:00..2026-12-09T12:00:00', '2026-12-09T12:00:00..2026-12-10', '2026-12-30..now']);
+    const weeks = ['2026-12-01..2026-12-08', '2026-12-09..2026-12-10', '2026-12-11..2026-12-12'];
+    assert.deepEqual(await c.live(), [...weeks, '2026-12-30..now']);
     let built = c.builds();
     assert.deepEqual(await c.pass(25 * MIN), []);
     assert.equal(c.builds(), built);
@@ -739,11 +855,52 @@ test('S7: a period too big for a segment is cut until each piece fits, all of it
     const puts = await c.pass(3 * DAY, HOUR);
     assert.deepEqual(puts.map((p) => p.span), ['2026-12-29..2026-12-31']);
     await all();
-    assert.deepEqual(await c.find('week'), ['2026-12-01..2026-12-08']);
     built = c.builds();
     assert.deepEqual(await c.pass(2 * DAY, HOUR), []);
     assert.equal(c.builds(), built);
-    assert.deepEqual(c.said.filter((m) => m.includes('not put')), []);
+    assert.deepEqual(c.said, []);
+  }));
+
+for (const how of ['by itself', 'asked for'] as const)
+  test(`S7: a week already put grows too big, its last days quiet: its days go in one pass and the old segment with them, ${how}`, () =>
+    using({ start: Date.UTC(2026, 11, 16, 12), maxSegment: SMALL }, async (c) => {
+      const week = '2026-12-08..2026-12-15';
+      fifty(c, 'x', 9);
+      await c.say(A, 'today');
+      await c.pass(20 * MIN);
+      assert.deepEqual(await c.live(), [week, '2026-12-16..now']);
+      fifty(c, 'y', 11);
+      await c.uploaded(A);
+      const days = ['2026-12-08..2026-12-09', '2026-12-09..2026-12-10', '2026-12-10..2026-12-11', '2026-12-11..2026-12-12'];
+      if (how === 'asked for') {
+        const r = await c.s.build({ upload: true });
+        assert.ok('periods' in r && !r.gaveUp, JSON.stringify(r));
+      } else await c.pass(70 * MIN);
+      assert.deepEqual(await c.live(), [days[1], days[3], '2026-12-16..now']);
+      for (const w of ['xword0', 'xword99', 'yword0', 'yword99']) assert.equal((await c.find(w)).length, 1, w);
+      assert.deepEqual(c.said, []);
+    }));
+
+test('S7: a day too big for a segment is built once, named, and left as it was put until something is taken out of it', () =>
+  using({ start: Date.UTC(2026, 11, 22, 11), maxSegment: SMALL }, async (c) => {
+    fifty(c, 'x', 22);
+    await c.uploaded(A);
+    assert.deepEqual(spanOf(await c.pass()), [TODAY]);
+    fifty(c, 'y', 22);
+    await c.uploaded(A);
+    const built = c.builds();
+    assert.deepEqual(await c.pass(3 * HOUR), []);
+    assert.equal(c.builds() - built, 1);
+    assert.equal(c.said.length, 1);
+    assert.match(c.said[0]!, /a day too big for one index segment.*2026-12-22\.\.now/);
+    await c.say(A, 'more');
+    await c.pass(3 * HOUR);
+    assert.equal(c.builds() - built, 1);
+    assert.deepEqual(await c.find('xword0'), [TODAY]);
+    await cutFirst(c, 60);
+    assert.deepEqual(spanOf(await c.pass(15 * MIN)), [TODAY]);
+    for (const w of ['yword0', 'more']) assert.deepEqual(await c.find(w), [TODAY]);
+    assert.deepEqual(await c.find('xword0'), []);
   }));
 
 for (const what of ['the experiment', 'sync', 'an older backend (the archive)', 'an older backend (its segments)', 'a runner key', 'a handover', "another runner's threads still coming over"] as const) {
@@ -877,27 +1034,71 @@ test('S7: a newer period Convex refuses: the older one that needs it first is no
     // The block's drop is the most pressing, today first for it.
     assert.deepEqual(spanOf(await c.pass()), [TODAY]);
     assert.equal(c.builds() - built, 1);
+    const db = new DatabaseSync(path.join(c.home, 'archive-search', 'index.db'), { readOnly: true });
+    assert.deepEqual((db.prepare('SELECT t0 FROM seg_waits').all() as { t0: number }[]).map((w) => w.t0), [Date.UTC(2026, 11, 22)], 'only the one refused waits');
+    db.close();
     refuse = false;
     assert.deepEqual(spanOf(await c.pass(25 * MIN)), [TODAY, BLOCK]);
     assert.deepEqual(await c.find('secretword'), []);
     assert.deepEqual(await c.find('monday'), [BLOCK]);
   }));
 
-test('S7: today, already put, grown too big: its pieces go newest first in one pass, none failing, everything findable', () =>
-  using({ start: Date.UTC(2026, 11, 22, 11), maxSegment: 2_101_248 + 24_000 }, async (c) => {
-    const words = (k: string) => Array.from({ length: 100 }, (_, i) => `${k}word${i}`).join(' ');
-    const t0 = Date.UTC(2026, 11, 22);
-    for (let i = 0; i < 50; i++) c.threads[A]!.add(t0 + HOUR + i * 1000, user(words('x')));
+test('S7: a drop coming while a period is built that there turns out to be no room for ends its wait', () =>
+  using({}, async (c) => {
+    c.threads[A]!.add(Date.UTC(2026, 10, 5), user('secretword'), user('november'));
+    await c.say(A, 'today');
+    await c.pass(20 * MIN);
+    const period = { t0: Date.UTC(2026, 10, 1), t1: Date.UTC(2026, 11, 1) };
+    await c.inner.index.call({ kind: 'buildNote', period, how: 'begun' }, 10_000);
+    await cutFirst(c);
+    await c.inner.index.call({ kind: 'buildNote', period, how: 'room', needs: 1e12 }, 10_000);
+    assert.ok(spanOf(await c.pass(15 * MIN)).includes(NOV));
+    assert.deepEqual(await c.find('secretword'), []);
+  }));
+
+test('S7: a period cut smaller does not bring back a newer one that was refused before it', () =>
+  using({ start: Date.UTC(2026, 11, 14, 12), maxSegment: SMALL }, async (c) => {
+    await c.say(B, 'monday');
+    await c.pass();
+    assert.deepEqual(await c.live(), ['2026-12-14..now']);
+    c.advance(8.5 * DAY);
+    fifty(c, 'x', 16);
+    fifty(c, 'y', 18);
     await c.uploaded(A);
-    assert.deepEqual(spanOf(await c.pass()), [TODAY]);
-    c.advance(2 * HOUR);
-    for (let i = 0; i < 50; i++) c.threads[A]!.add(t0 + 13 * HOUR + i * 1000, user(words('y')));
-    await c.uploaded(A);
-    const built = c.builds();
-    assert.deepEqual(spanOf(await c.pass()), ['2026-12-22T12:00:00..now', '2026-12-22..2026-12-22T12:00:00']);
-    assert.equal(c.builds() - built, 3);
-    assert.deepEqual(c.said, []);
-    for (const w of ['xword0', 'xword99', 'yword0', 'yword99']) assert.equal((await c.find(w)).length, 1, w);
+    await c.say(B, 'late', Date.UTC(2026, 11, 14, 13));
+    await c.say(B, 'today');
+    const count = c.cs.hooks.put!;
+    c.cs.hooks.put = (a, n) => (void count(a, n), a.span.t1 === null ? { answer: { refused: 'front', message: 'no' } } : undefined);
+    const from = c.puts.length;
+    const r = await c.s.build({ upload: true });
+    assert.ok('periods' in r, JSON.stringify(r));
+    assert.deepEqual(spanOf(c.puts.slice(from)), ['2026-12-23..now', '2026-12-18..2026-12-19', '2026-12-16..2026-12-17']);
+    assert.equal(r.gaveUp?.length, 2, JSON.stringify(r.gaveUp));
+    // What needs today put first keeps its old segment.
+    assert.equal((await c.live())[0], '2026-12-14..now');
+  }));
+
+test('S7: nothing is due before the threads are listed, however empty the queue; once they are, it is', () =>
+  using({}, async (c) => {
+    await c.say(A, 'today');
+    await c.s.close();
+    const w = new Worker(new URL('../../src/archive-worker.ts', import.meta.url), { workerData: { role: 'index' }, execArgv: [] });
+    let id = 0;
+    const call = (ask: object) =>
+      new Promise<unknown>((res) => {
+        const mine = ++id;
+        w.on('message', (m: { id?: number; value?: unknown }) => m.id === mine && res(m.value));
+        w.postMessage({ ...ask, id: mine });
+      });
+    try {
+      await call({ kind: 'values', values: [] });
+      await call({ kind: 'init', dbFile: path.join(c.home, 'archive-search', 'index.db'), threadsDir: path.join(c.home, 'threads') });
+      assert.deepEqual(await call({ kind: 'buildDue' }), {});
+      await call({ kind: 'threads', threads: [A, B].map((x) => ({ id: x, cuts: [] })) });
+      await until(async () => Boolean(((await call({ kind: 'buildDue' })) as { list?: true }).list), 'due once listed');
+    } finally {
+      await w.terminate();
+    }
   }));
 
 test('S7: segments gone from Convex some other way are put again, once it is next asked what it holds', () =>
@@ -911,19 +1112,105 @@ test('S7: segments gone from Convex some other way are put again, once it is nex
     assert.deepEqual(await c.find('today'), [TODAY]);
   }));
 
-test('S7: while the index still reads threads in, no period is built short of them; once read, it goes', () =>
+test('S7: while the index still reads threads in (built again, say), no period is built short of them, a drop pending or not; once read, it goes, and nothing is lost from Convex meanwhile', () =>
   using({}, async (c) => {
+    const nov = Date.UTC(2026, 10, 5);
+    c.threads[B]!.add(nov, ...Array.from({ length: 4000 }, (_, i) => user(`${'long words here '.repeat(40)}n${i}`)));
+    await c.uploaded(B);
+    c.threads[A]!.add(nov, user('secretword'), user('november'));
     await c.say(A, 'today');
+    await c.pass(20 * MIN);
+    assert.deepEqual(await c.find('n3999'), [NOV]);
+    await cutFirst(c);
     await c.s.close();
-    const line = (seq: number) => JSON.stringify({ seq, ts: new Date(NOW - 40 * DAY).toISOString(), threadId: B, ...user(`${'long words here '.repeat(40)}${seq}`) }) + '\n';
-    fs.writeFileSync(c.threads[B]!.file, Array.from({ length: 8000 }, (_, i) => line(i + 1)).join(''));
+    // As a new index format has it: every row to be read again, the drop still pending.
+    const db = new DatabaseSync(path.join(c.home, 'archive-search', 'index.db'));
+    assert.equal((db.prepare("SELECT count(*) AS n FROM dirt WHERE kind = 'drop'").get() as { n: number }).n > 0, true);
+    db.exec("UPDATE meta SET value = 'older' WHERE key = 'format'");
+    db.close();
     await c.restart();
+    c.advance(HOUR);
     const pending = async () => (await c.inner.index.call<{ pending: number }>({ kind: 'status' }, 60_000)).pending;
     assert.deepEqual(await c.pass(), []);
     assert.ok((await pending()) > 0, 'read too soon to tell');
-    for (let i = 0; i < 1200 && (await pending()); i++) await new Promise((r) => setTimeout(r, 25));
+    for (let i = 0; i < 4000 && (await pending()); i++) await new Promise((r) => setTimeout(r, 25));
     assert.equal(await pending(), 0);
-    assert.deepEqual(spanOf(await c.pass()), [TODAY]);
+    await c.pass(15 * MIN);
+    assert.deepEqual(await c.find('n3999'), [NOV]);
+    assert.deepEqual(await c.find('secretword'), []);
+  }));
+
+test('S7: more live segments than Convex lists: as the oldest go, it is asked again at once, so today is put in the same pass', () =>
+  using({}, async (c) => {
+    // A year and a half of old todays, on days with no text here.
+    for (let i = 520; i > 0; i--) await c.cs.b.ctx.db.insert('archiveSegments', { runnerId: 'laptop000001', put: `o${i}`, replaces: [], t0: Date.UTC(2026, 11, 22) - i * DAY, t1: null, builtRev: 1, buildSeq: 1, parts: 1, bytes: 1, at: 1, front: { format: 1, tokenizer: '', rules: 1, seed: 1, docs: 1, tokens: 1, slots: 1, postingsStart: 1, bytes: 1 } });
+    await c.say(A, 'today');
+    assert.ok((await c.cs.live()).more);
+    const puts = await c.pass();
+    assert.ok(spanOf(puts).includes(TODAY), spanOf(puts).join());
+    assert.deepEqual(await c.live(), [TODAY]);
+  }));
+
+test("S7: Convex's own count of revisions gone back (another deployment): its marks read again put it right, and segments go", () =>
+  using({}, async (c) => {
+    await c.say(A, 'today');
+    await c.inner.index.call({ kind: 'confirm', marks: [{ id: B, through: 1, rev: 2_000_000, holes: [] }] }, 10_000);
+    await c.pass(30 * MIN);
+    assert.deepEqual(await c.live(), [], 'a revision past any it gave');
+    // Its marks, whole: none of B's.
+    await c.inner.index.call({ kind: 'confirm', marks: [{ id: A, through: 2, rev: 1, holes: [] }], complete: true }, 10_000);
+    await c.pass(HOUR);
+    assert.deepEqual(await c.live(), [TODAY]);
+  }));
+
+test('S7: Convex out twice: said each time; and a pass that puts nothing says nothing was put', () =>
+  using({}, async (c) => {
+    c.cs.hooks.live = () => ({ throw: new Error('fetch failed') });
+    await c.say(A, 'today');
+    const out = () => c.said.filter((m) => m.includes('every period')).length;
+    await c.pass(3 * HOUR);
+    assert.equal(out(), 1);
+    c.cs.hooks.live = undefined;
+    await c.pass(65 * MIN);
+    assert.deepEqual(await c.live(), [TODAY]);
+    assert.equal(c.told.length, 1, c.told.join());
+    c.advance(7 * HOUR);
+    c.cs.hooks.live = () => ({ throw: new Error('fetch failed') });
+    await c.say(A, 'more');
+    await c.pass(HOUR);
+    assert.equal(out(), 2);
+    // Refused: built, and nothing put.
+    c.cs.hooks.live = undefined;
+    c.cs.hooks.put = () => ({ answer: { refused: 'front', message: 'no' } });
+    await c.pass(65 * MIN);
+    assert.equal(c.told.length, 1);
+  }));
+
+test('S7: a period whose build fails every time, or whose upload never gets an answer: the others go first next time', () =>
+  using({}, async (c) => {
+    c.threads[A]!.add(Date.UTC(2026, 10, 5), user('november'));
+    c.threads[A]!.add(Date.UTC(2026, 9, 5), user('october'));
+    await c.say(A, 'today');
+    c.advance(20 * MIN);
+    c.cs.hooks.put = (a) => (span(a.span) === NOV ? { throw: new Error('timed out') } : undefined);
+    await c.pass();
+    assert.deepEqual(await c.live(), [TODAY]);
+    await c.pass(10 * MIN);
+    assert.deepEqual(await c.live(), [OCT, TODAY]);
+    c.cs.hooks.put = undefined;
+    const inner = c.inner.index;
+    const call = inner.call;
+    let nov = false;
+    inner.call = async (ask, ms) => {
+      const a = ask as { kind: string; t0?: number };
+      if (a.kind === 'buildStart') nov = a.t0 === Date.UTC(2026, 10, 1);
+      if (a.kind === 'buildStart' && nov) throw new Error('some fault');
+      return call(ask, ms);
+    };
+    await c.say(A, 'more', Date.UTC(2026, 9, 6));
+    await c.pass(2 * HOUR);
+    assert.deepEqual(await c.find('more'), [OCT]);
+    assert.deepEqual(await c.live(), [OCT, TODAY]);
   }));
 
 test('S7: the runner looks for itself, each tick', () =>

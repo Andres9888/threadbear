@@ -586,6 +586,41 @@ test("a folder counts as read only once its look has answered: not while a new o
   assert.equal(known.folderRead(repo), true);
 });
 
+test('a folder looked at only once that did not answer is looked at again an hour later, not sooner; one that answered never is', async () => {
+  const home = path.join(tmpDir(), 'home');
+  const [slow, fine] = ['slow', 'fine'].map((n) => path.join(home, n));
+  const value = rand();
+  files(slow!, { '.git/HEAD': 'x', '.env': `A_SECRET=${value}\n` });
+  files(fine!, { '.git/HEAD': 'x' });
+  let now = 1000;
+  const known = new KnownValues({ env: {}, home, now: () => now, folderMs: 200 });
+  const inner = known as unknown as { lookInFolder(dir: string): Promise<void> };
+  const real = inner.lookInFolder.bind(known);
+  let stuck = true;
+  const looked: string[] = [];
+  inner.lookInFolder = (dir) => {
+    looked.push(path.basename(dir));
+    return stuck && dir === slow ? new Promise(() => undefined) : real(dir);
+  };
+  known.noteFolder(slow, true);
+  known.noteFolder(fine, true);
+  await known.settled();
+  assert.deepEqual([known.folderRead(slow!), known.folderRead(fine!)], [false, true]);
+  stuck = false;
+  for (const at of [REFRESH_MS + 1, 60 * 60_000 - 1]) {
+    now = 1000 + at;
+    known.refreshIfDue();
+    await known.settled();
+  }
+  assert.deepEqual(looked, ['slow', 'fine']);
+  now += REFRESH_MS + 1;
+  known.refreshIfDue();
+  await known.settled();
+  assert.deepEqual(looked, ['slow', 'fine', 'slow']);
+  assert.equal(known.folderRead(slow!), true);
+  assert.ok(!known.mask(value).includes(value));
+});
+
 test('more folders than any limit are all looked at', async () => {
   const root = tmpDir();
   const home = path.join(root, 'home');

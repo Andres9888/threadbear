@@ -49,33 +49,27 @@ export function periodOf(periods: Period[], ts: number): Period {
 }
 
 const DAY_MS = 86_400_000;
-const dayOf = (t: number) => Math.floor(t / DAY_MS) * DAY_MS;
-// A piece is never cut shorter than this: whole seconds, so halving ends.
-const MIN_PIECE_MS = 1000;
 
-/** The end of a period as a time: its own, or for the open-ended one the end of the day it starts in. */
+/** The end of a period as a time: its own, or for today the end of the day. */
 export function endOf(p: Period): number {
-  return p.t1 ?? dayOf(p.t0) + DAY_MS;
+  return p.t1 ?? p.t0 + DAY_MS;
 }
 
 /**
  * What a period too big for one segment is laid out as instead: a month
  * its week blocks (the ones it had while it was open, so their segments
- * stay), a few days a day each, and a day (or undated text) its two halves
- * by time, the last of them open-ended if it was. Empty: can't be cut smaller.
+ * stay), a few days a day each. Empty: a day, or the undated text, which
+ * stay whole, whatever their size (days are what changes are kept by).
  */
-export function cut(p: Period): Period[] {
+function cut(p: Period): Period[] {
   const end = endOf(p);
+  if (p.t0 < UNDATED_END || end - p.t0 <= DAY_MS) return [];
   const d = new Date(p.t0);
   const y = d.getUTCFullYear();
   const m = d.getUTCMonth();
-  if (p.t0 >= UNDATED_END && d.getUTCDate() === 1 && p.t0 === dayOf(p.t0) && p.t1 === Date.UTC(y, m + 1, 1)) {
-    const starts = BLOCK_DAYS.map((day) => Date.UTC(y, m, day)).filter((t) => t < end);
-    return starts.map((t0, i) => ({ t0, t1: starts[i + 1] ?? end }));
-  }
-  if (p.t0 >= UNDATED_END && end - p.t0 > DAY_MS) return Array.from({ length: (end - p.t0) / DAY_MS }, (_, i) => ({ t0: p.t0 + i * DAY_MS, t1: p.t0 + (i + 1) * DAY_MS }));
-  const mid = Math.floor((p.t0 + end) / 2 / MIN_PIECE_MS) * MIN_PIECE_MS;
-  return mid > p.t0 ? [{ t0: p.t0, t1: mid }, { t0: mid, t1: p.t1 }] : [];
+  const month = d.getUTCDate() === 1 && end === Date.UTC(y, m + 1, 1);
+  const starts = month ? BLOCK_DAYS.map((day) => Date.UTC(y, m, day)).filter((t) => t < end) : Array.from({ length: (end - p.t0) / DAY_MS }, (_, i) => p.t0 + i * DAY_MS);
+  return starts.map((t0, i) => ({ t0, t1: starts[i + 1] ?? end }));
 }
 
 /**
@@ -104,8 +98,8 @@ export function stillPlanned(p: Period, periods: readonly Period[]): boolean {
   return periods.some((x) => x.t0 === p.t0 && x.t1 === p.t1);
 }
 
-/** A period as a build's lines name it: `undated..2024-01-01`, `2026-12-01..2026-12-08`, `2026-12-19..now`, with the time where one isn't a midnight. */
+/** A period as a build's lines name it: `undated..2024-01-01`, `2026-12-01..2026-12-08`, `2026-12-19..now`. */
 export function periodSpan(p: Period): string {
-  const day = (t: number) => new Date(t).toISOString().slice(0, t % DAY_MS ? 19 : 10);
+  const day = (t: number) => new Date(t).toISOString().slice(0, 10);
   return p.t0 === 0 ? `undated..${day(p.t1!)}` : `${day(p.t0)}..${p.t1 === null ? 'now' : day(p.t1)}`;
 }

@@ -141,11 +141,13 @@ class PutStopped extends Error {}
 
 // How one period's put ended. `done`: Convex took it (`id`: the segment,
 // none for a put that only retired, `none` when there was nothing to put
-// or retire). `room`: no room for it now (waiting). `stopped`: the handover
+// or retire). `room`: no room for it now, by so many bytes more than what it
+// replaces. `stopped`: the handover
 // guard said no, so no other period goes either. `lost`: its last try had
-// no answer from Convex, so another period's wouldn't either. Anything but
+// no answer from Convex (or no more upload URLs this hour), so another
+// period's wouldn't either. Anything but
 // done keeps the period's dirt.
-export type PutOutcome = { done: true; id?: string; none?: true; replaced: string[]; tries: number } | { done: false; why: string; room?: true; stopped?: true; lost?: true; refused?: PutRefused; tries: number };
+export type PutOutcome = { done: true; id?: string; none?: true; replaced: string[]; tries: number } | { done: false; why: string; room?: number; stopped?: true; lost?: true; refused?: PutRefused; tries: number };
 
 const MORE_LIVE = 'Convex has more live segments of this runner than it lists';
 
@@ -183,7 +185,12 @@ export async function putPeriod(
   // A retire-only put whose answer was lost: what it named, so a later
   // look that finds them gone says it retired them.
   let retiring: string[] = [];
-  const give = (why: string, more: { room?: true; stopped?: true; lost?: true; refused?: PutRefused } = {}): PutOutcome => ({ done: false, why, tries, ...more });
+  const give = (why: string, more: { room?: number; stopped?: true; lost?: true; refused?: PutRefused } = {}): PutOutcome => ({ done: false, why, tries, ...more });
+  const size = built.parts.reduce((n, x) => n + x.length, 0);
+  const noRoom = (e: unknown) => {
+    const old = state.live.segments.filter((s) => inSpan(s.t0, p)).reduce((n, s) => n + (s.bytes ?? 0), 0);
+    return give(`no room for it in Convex now (${messageOf(e)})`, { room: Math.max(1, size - old) });
+  };
   const guard = () => {
     const busy = o.mayPut();
     if (busy) throw new PutStopped(busy);
@@ -217,15 +224,18 @@ export async function putPeriod(
         return retired.length ? { done: true, replaced: retired, tries } : { done: true, none: true, replaced: [], tries };
       }
       if (built.parts.length && !stored) {
-        const ids: string[] = [];
+        // Every part's ticket before any part goes: Convex counts the
+        // tickets of a put as if stored, so the last one asks for room for
+        // the whole segment, and none of it is sent when there isn't any.
+        const urls: string[] = [];
         for (const bytes of built.parts) {
           guard();
-          let url: string;
           try {
-            url = await be.indexUploadUrl({ bytes: bytes.length, replaces, put });
+            urls.push(await be.indexUploadUrl({ bytes: bytes.length, replaces, put }));
           } catch (e) {
             const kind = errorKind(e);
-            if (kind === 'retryLater' || kind === 'rateLimited') return give(`no room for it in Convex now (${messageOf(e)})`, { room: true });
+            if (kind === 'retryLater') return noRoom(e);
+            if (kind === 'rateLimited') return give(`no more uploads for now (${messageOf(e)})`, { lost: true });
             if (kind === 'tooMany') return give(`Convex refused a ticket for a part (${messageOf(e)})`, { refused: 'badArgs' });
             if (kind !== 'badArgs') throw e;
             // A segment it names retired since the listing reads as badArgs
@@ -238,9 +248,12 @@ export async function putPeriod(
             afresh();
             continue tryLoop;
           }
+        }
+        const ids: string[] = [];
+        for (const [i, bytes] of built.parts.entries()) {
           guard();
           try {
-            ids.push(await be.upload(url, bytes));
+            ids.push(await be.upload(urls[i]!, bytes));
           } catch (e) {
             // The route refused it (a lapsed claim, a segment it replaces
             // retired since, or for good): one fresh put, never every part again and again.
@@ -265,7 +278,7 @@ export async function putPeriod(
         continue;
       }
       if ('ok' in a) {
-        state.live.segments = [...state.live.segments.filter((s) => !replaces.includes(s.id)), ...(a.id ? [{ id: a.id, t0: p.t0, t1: p.t1 }] : [])].sort((x, y) => x.t0 - y.t0);
+        state.live.segments = [...state.live.segments.filter((s) => !replaces.includes(s.id)), ...(a.id ? [{ id: a.id, t0: p.t0, t1: p.t1, bytes: size }] : [])].sort((x, y) => x.t0 - y.t0);
         return { done: true, ...(a.id ? { id: a.id } : {}), replaced: replaces, tries };
       }
       if (a.refused !== 'stale' && a.refused !== 'gone') return give(`Convex refused it as ${a.refused} (${a.message})`, { refused: a.refused });
@@ -277,7 +290,7 @@ export async function putPeriod(
       if (e instanceof PutStopped) return give(e.message, { stopped: true });
       const kind = errorKind(e);
       if (kind === 'forbidden') throw new PutForbidden(messageOf(e));
-      if (kind === 'retryLater') return give(`no room for it in Convex now (${messageOf(e)})`, { room: true });
+      if (kind === 'retryLater') return noRoom(e);
       // A part's upload, or a listing, with no answer (or a refused
       // upload): the part may be stored or not, so the put is abandoned and
       // a fresh one started (its first ticket drops this one), from what's

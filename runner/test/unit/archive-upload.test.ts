@@ -1610,16 +1610,16 @@ test("S5: the end reads nothing: an event with a value no one knows yet, written
   assert.ok(!localTexts(c.home).some((t) => t.includes(V)));
 });
 
-test("S5, S7: a period too big for one put is cut smaller, each piece tried once; text no cut makes fit is given up and said so, and buildExit fails when nothing else was built", async () => {
+test("S5, S7: a period too big for one put is cut smaller, each piece tried once; a day that doesn't fit is given up and said so, and buildExit fails when nothing else was built", async () => {
   const c = await twoUploaded({ limits: { buildMaxSegment: 1 } });
   try {
     const r = await c.s.build({ keep: c.keep });
-    // No segment is under a byte: cut down to the two seconds with words.
-    assert.ok('periods' in r && r.gaveUp?.length === 2 && r.gaveUp.every((g) => g.tooBig && g.t1! - g.t0 === 1000), JSON.stringify(r));
-    assert.ok(r.periods.length && r.periods.every((p) => p.empty));
-    assert.ok(c.kinds.filter((k) => k === 'buildStart').length < 60);
+    // No segment is under a byte: cut down to the days with words.
+    assert.ok('periods' in r && r.gaveUp?.length && r.gaveUp.every((g) => g.tooBig && g.t1! - g.t0 === 86_400_000), JSON.stringify(r));
+    assert.ok(r.periods.every((p) => p.empty));
+    assert.ok(c.kinds.filter((k) => k === 'buildStart').length <= 9, 'its month, its week, its days');
     assert.equal(r.total!.retried, 0);
-    assert.match(formatBuild(r), /not built, its segment would be too big for one put \(the period's postings alone are past 1 bytes\), and it can't be cut any smaller$/m);
+    assert.match(formatBuild(r), /not built, its segment would be too big for one put \(the period's postings alone are past 1 bytes\), and a day isn't cut any smaller$/m);
     assert.equal(buildExit(r), 1);
   } finally {
     await c.s.close();
@@ -2008,13 +2008,13 @@ test('S6b: retryLater, gone and the replan are one budget a period a run: a back
   }
 });
 
-test("S6b, S7: a period too big for one put, however small it's cut, is said, never ticketed or put, its dirt kept", async () => {
+test("S6b, S7: a day too big for one put is said, never ticketed or put, its dirt kept", async () => {
   const c = await withConvex({ limits: { buildMaxSegment: 1 } });
   try {
     const r = await c.s.build({ upload: true });
-    assert.ok('periods' in r && r.gaveUp?.length === 2 && r.gaveUp.every((g) => g.tooBig), JSON.stringify(r));
+    assert.ok('periods' in r && r.gaveUp?.length === 1 && r.gaveUp.every((g) => g.tooBig), JSON.stringify(r));
     assert.deepEqual(c.cs.calls, ['liveSegments']);
-    assert.equal((await c.inner.index.call<unknown[]>({ kind: 'buildPlan' }, 10_000)).length, 2, 'the two, still to be put');
+    assert.equal((await c.inner.index.call<unknown[]>({ kind: 'buildPlan' }, 10_000)).length, 1, 'still to be put');
   } finally {
     await c.s.close();
   }
@@ -2139,7 +2139,7 @@ test('S6b: the handover guard between the parts of a put: a handover during part
     c.cs.hooks.upload = () => ((handing = 'this runner is handing over to a newer one'), undefined);
     const r = await c.s.build({ upload: true });
     assert.match(decGave(r)?.why ?? '', /built, not put: this runner is handing over/, JSON.stringify(r).slice(0, 2000));
-    assert.deepEqual(c.cs.calls.filter((x) => x === 'upload' || x === 'indexUploadUrl'), ['indexUploadUrl', 'upload']);
+    assert.deepEqual(c.cs.calls.filter((x) => x === 'upload' || x === 'indexUploadUrl'), ['indexUploadUrl', 'indexUploadUrl', 'upload'], 'its tickets first, then a part at a time');
     assert.deepEqual(putNames(c.cs), []);
     assert.ok(await decDirty(c));
   } finally {
@@ -3970,6 +3970,27 @@ test('past 65% of the limit the backfill stops while a live thread goes on, says
   assert.ok(be.stored.has(B), 'the backfill goes on');
   assert.equal(u.status().state, 'up');
   assert.deepEqual([be.marksCalls, be.usageCalls], [reads, 1]);
+});
+
+test("S7: with the search index past its share of the limit the backfill stops too, however little text there is; a live thread goes on into what's kept for it", async () => {
+  const clock = { t: T0 };
+  const { index, threadsDir } = setup();
+  new Thread(threadsDir, B).add(user('from before'), user('old'));
+  new Thread(threadsDir, A).add(user('being worked on'), turnEnd);
+  index.catchUp(A);
+  index.catchUp(B);
+  const be = new FakeBackend();
+  Object.assign(be, { total: 10, index: 585, limit: 700 });
+  const u = uploader({ index, backend: () => be.api, clock });
+  u.noteEvent(A, 'turn.completed');
+  clock.t += 6 * 60_000;
+  await u.run();
+  assert.ok(be.stored.has(A) && !be.stored.has(B));
+  assert.equal(u.status().state, 'stopped');
+  be.index = 584;
+  clock.t += 16 * 60_000;
+  await u.run();
+  assert.ok(be.stored.has(B));
 });
 
 test('at the limit new text pauses while a redo drops and goes again up to its high; past high waits with the rest', async () => {
@@ -7453,6 +7474,32 @@ const scanNext = ArchiveIndex.prototype.scanNext;
 ArchiveIndex.prototype.scanNext = function (...a) {
   return fs.existsSync(M + '/hold') ? undefined : scanNext.apply(this, a);
 };`;
+// The worker's clock an hour on as its first backfill slice ends (a Mac asleep, say).
+const JUMP = `const realNow = Date.now;
+let jumped = 0;
+Date.now = () => realNow() + jumped;
+const catchUp = ArchiveIndex.prototype.catchUp;
+ArchiveIndex.prototype.catchUp = function (...a) {
+  const r = catchUp.apply(this, a);
+  jumped ||= 3600_000;
+  return r;
+};`;
+
+test('S7: the clock jumping as a thread is read in (a Mac asleep) does not leave the others unread as long again', async () => {
+  const home = tmpDir();
+  const threads = [A, B].map((id) => new Thread(path.join(home, 'threads'), id));
+  for (const t of threads) t.add(user('marmot words'));
+  const known = new KnownValues({ env: {}, folders: false });
+  known.adopt([LATER]);
+  const { s } = patchedSearch(home, [A, B], known, JUMP);
+  try {
+    s.start();
+    await until(() => threads.every((t) => readWhole(home, t.file, t.id)), 'both read');
+  } finally {
+    await s.close();
+  }
+});
+
 const MOVED_IN = { type: 'system.note', text: 'Moved from Laptop to Mini, in /x.' } as unknown as Ev;
 
 for (const how of ['a value known as it went in, forgotten before the look', "a value cut off at a call's input field's end, not the text's"] as const) {

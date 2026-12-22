@@ -39,6 +39,9 @@ const SKIP_FOLDERS = new Set(['node_modules', 'dist', 'build', 'vendor', 'Pods',
 const MIN_CUT_OFF = 12;
 // How long one folder gets before it's left for the next look.
 const FOLDER_MS = 5000;
+// A folder looked at only once (its threads archived) that didn't answer is
+// looked at again after this: until it has, its threads are in no index segment.
+const ONCE_AGAIN_MS = 60 * 60_000;
 const CUT_ENDING = /(?:…|\.\.\.|\n\n\[cut: [^\]\n]*\](?:\n\n\[\d+ pictures?\])?)?\s*$/;
 
 // Examples and templates hold placeholders, not values.
@@ -370,7 +373,7 @@ export class KnownValues {
       lookedIn.add(this.owner);
       await this.lookInSecrets(this.answersDir, 3, true);
     }
-    const due = [...this.folders.entries()].filter(([d, at]) => at === -Infinity || (started - at >= REFRESH_MS && !this.onceOnly.has(d))).map(([d]) => d);
+    const due = [...this.folders.entries()].filter(([d, at]) => at === -Infinity || started - at >= (this.onceOnly.has(d) ? (this.unreadFolders.has(d) ? ONCE_AGAIN_MS : Infinity) : REFRESH_MS)).map(([d]) => d);
     for (const dir of due) {
       // Set first: one marked due again during its look gets looked at again.
       this.folders.set(dir, started);

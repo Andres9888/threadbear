@@ -47,6 +47,8 @@ export class FakeBackend {
   v152 = true;
   // The deployment's text and its limit, as usage says them; `full`: new text refused (at the limit).
   total = 0;
+  // Its search index's bytes, in the total beside the text.
+  index = 0;
   limit = 700;
   full = false;
   // Tickets asked as re-sends, and those Convex took as such (by its own mark).
@@ -104,7 +106,7 @@ export class FakeBackend {
     return { ok: true, throughSeq: a.toSeq, rev, holes: holes ?? [], ...h, usage: this.usage() };
   }
   usage() {
-    return { bytes: 0, files: this.rows.length, total: this.total, ...(this.v152 ? { textTotal: this.total, limit: this.limit } : {}), cap: this.limit, allowance: this.limit };
+    return { bytes: 0, files: this.rows.length, total: this.total + this.index, ...(this.v152 ? { textTotal: this.total, limit: this.limit } : {}), cap: this.limit, allowance: this.limit };
   }
   async dropText(threadId: string, fromSeq: number, keep?: boolean): Promise<DropAnswer> {
     this.calls.push(`dropText ${fromSeq}`);
