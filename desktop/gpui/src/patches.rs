@@ -1694,7 +1694,11 @@ fn chip_tip(action: &Action) -> String {
         .as_deref()
         .map(|f| format!(", in {}", threadbear_core::inbox::folder_name(f)))
         .unwrap_or_default();
-    format!("{what}\nFrom the {} patch{folder}", action.patch)
+    let from = match action.patch.strip_prefix("plugin:") {
+        Some(name) => format!("{} plugin", words::plain(name)),
+        None => format!("{} patch", action.patch),
+    };
+    format!("{what}\nFrom the {from}{folder}")
 }
 
 /// A changed file's lines since it was last trusted: `-` red, `+` green,

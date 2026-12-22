@@ -222,6 +222,8 @@ pub struct Threadbear {
     pub(crate) live_pages: crate::live_pages_list::LivePagesState,
     /// The quilt of earned squares (quilt.rs).
     pub(crate) quilt: crate::quilt::QuiltState,
+    /// The Plugins page (plugins_page.rs).
+    pub(crate) plugins_page: crate::plugins_page::PluginsState,
     /// The Memory Vault browser view (memory_vault.rs).
     pub(crate) memory_vault: crate::memory_vault::MemoryVaultState,
     /// Bumped on every `plugins.updated` notification so Settings › Plugins refreshes.
@@ -743,6 +745,7 @@ impl Threadbear {
             recipes: crate::recipes::RecipesState::new(),
             live_pages: crate::live_pages_list::LivePagesState::new(live_pages_hide_one_offs),
             quilt: Default::default(),
+            plugins_page: Default::default(),
             memory_vault: crate::memory_vault::MemoryVaultState::new(),
             agent_plugins_rev: 0,
             librarian_pokes: crate::home_page::Pokes::new(crate::home_page::Art::Librarian),
@@ -1207,6 +1210,7 @@ impl Threadbear {
                     self.load_recipes(cx);
                     self.load_live_pages(false, cx);
                     self.quilt_connected(cx);
+                    self.load_plugins_page(cx);
                     self.load_memory_vault(cx);
                     self.load_artifact_access_requests(cx);
                     self.load_setup_devices(cx);
@@ -1379,6 +1383,7 @@ impl Threadbear {
                 "memoryVault.updated" => self.load_memory_vault(cx),
                 "plugins.updated" => {
                     self.agent_plugins_rev = self.agent_plugins_rev.wrapping_add(1);
+                    self.load_plugins_page(cx);
                 }
                 "settings.updated" => {
                     self.runner_settings_state
@@ -1386,8 +1391,10 @@ impl Threadbear {
                     self.sync_default_folder(cx);
                     self.load_memory_vault(cx);
                     self.load_project_tasks(cx);
-                    // The Live pages list's experiment may have been switched.
+                    // The Live pages list's experiment may have been switched,
+                    // or the Plugins page's.
                     self.load_live_pages(false, cx);
+                    self.load_plugins_page(cx);
                     // Small jobs may have a pool now: ⌘K asks again.
                     self.anything_ask_off = false;
                 }
@@ -2731,6 +2738,7 @@ impl Threadbear {
         }
         sidebar["recipes"] = self.recipes_dump();
         sidebar["livePages"] = self.live_pages_dump(cx);
+        sidebar["plugins"] = self.plugins_dump();
         if self.archive_on() {
             sidebar["archive"] = self.archive_search_dump(cx);
         }
@@ -2751,6 +2759,7 @@ impl Threadbear {
                 Some(SidebarMode::Projects) => json!({ "title": "Projects" }),
                 Some(SidebarMode::Tasks) => json!({"title":"Tasks"}),
                 Some(SidebarMode::LivePages) => json!({ "title": threadbear_core::live_pages::TITLE }),
+                Some(SidebarMode::Plugins) => json!({ "title": threadbear_core::plugins_page::TITLE }),
                 Some(_) => self.librarian_home_dump(),
                 None => Value::Null,
             },

@@ -529,6 +529,13 @@ impl Threadbear {
         if self.quilt_on() {
             pages.push(entry(Page::Quilt, "Quilt and achievements", None));
         }
+        if self.plugins_page.on {
+            pages.push(entry(
+                Page::Plugins,
+                threadbear_core::plugins_page::TITLE,
+                Some(ShortcutCommand::ShowPlugins),
+            ));
+        }
         pages.push(entry(
             Page::Settings(None),
             "Settings",
@@ -642,6 +649,7 @@ impl Threadbear {
             Page::Librarian => Command::ShowLibrarian,
             Page::Recipes => Command::ShowRecipes,
             Page::LivePages => Command::ShowLivePages,
+            Page::Plugins => Command::ShowPlugins,
             Page::Settings(tab) => {
                 self.open_settings(
                     tab.as_deref()

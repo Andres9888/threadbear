@@ -22,13 +22,14 @@ pub enum Button {
     LivePages,
     /// The quilt (quilt.rs), while its experiment is on.
     Quilt,
+    Plugins,
     Updates,
     Usage,
 }
 
 impl Button {
     /// In the bar's order, top to foot.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Tasks,
         Self::Scheduled,
         Self::Projects,
@@ -36,6 +37,7 @@ impl Button {
         Self::Recipes,
         Self::LivePages,
         Self::Quilt,
+        Self::Plugins,
         Self::Updates,
         Self::Usage,
     ];
@@ -50,6 +52,7 @@ impl Button {
             Self::Recipes => "recipes",
             Self::LivePages => "livePages",
             Self::Quilt => "quilt",
+            Self::Plugins => "plugins",
             Self::Updates => "updates",
             Self::Usage => "usage",
         }
@@ -64,6 +67,7 @@ impl Button {
             Self::Recipes => "Recipes",
             Self::LivePages => crate::live_pages::TITLE,
             Self::Quilt => crate::quilt::TITLE,
+            Self::Plugins => crate::plugins_page::TITLE,
             Self::Updates => "Updates",
             Self::Usage => "Usage",
         }
@@ -79,6 +83,8 @@ impl Button {
             Self::Recipes => "book",
             Self::LivePages => "macwindow",
             Self::Quilt => "square.grid.2x2",
+            // As Settings' section of the same name.
+            Self::Plugins => "shippingbox",
             Self::Updates => "arrow.down.circle",
             Self::Usage => "gauge.with.dots.needle.33percent",
         }
@@ -254,6 +260,13 @@ mod tests {
         // Nor read as it from a hand-edited file.
         let rules: Rules = serde_json::from_str(r#"{"projects":"needsYou"}"#).unwrap();
         assert_eq!(rules.get(Button::Projects), Show::Always);
+    }
+
+    #[test]
+    fn plugins_can_need_you() {
+        let mut rules = Rules::default();
+        rules.set(Button::Plugins, Show::NeedsYou);
+        assert_eq!(rules.get(Button::Plugins), Show::NeedsYou);
     }
 
     #[test]

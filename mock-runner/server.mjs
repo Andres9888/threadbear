@@ -1037,6 +1037,252 @@ function manageLivePage(p) {
   return { ...now(), changed: true };
 }
 
+// TB_MOCK_PLUGINS: the Plugins page (docs/protocol/plugins.md) with made-up
+// plugins. Walkies suggests two and Threadbear one with Full access. Added
+// already: Rust checks, whose 1.4.0 wants to reach more; Worktrees, which
+// updated itself; Tandem, with Full access; and Dev server, a folder that's
+// never been allowed and has to be told its projects. `off` lists the added
+// ones without `ui`, as a runner with the experiment off does. Without the
+// switch there's no `plugins.list` at all, as on a runner from before it.
+const pluginDigest = (name, version) => crypto.createHash('sha256').update(`${name} ${version}`).digest('hex');
+const mockPlugins = process.env.TB_MOCK_PLUGINS ? pluginsDemo() : null;
+function pluginsDemo() {
+  const reach = (kind, text, code) => ({ key: `${kind}:${code ?? text}`, kind, text, ...(code ? { code } : {}) });
+  const run = (command) => reach('run', 'Run, by itself,', command);
+  const git = reach('git', "Read this project's git branches, history and worktrees");
+  const title = reach('thread', "See the thread's title");
+  const links = (host) => reach('links', 'Show links to', host);
+  const open = (name, url) => reach('open', `Open, when you press ${name},`, url);
+  const day = 24 * 60 * 60_000;
+  const at = (days) => Date.now() - days * day;
+  const version = (name, v, days, how) => ({ digest: pluginDigest(name, v), version: v, at: at(days), how });
+  const walkies = '/Users/alex/dev/walkies';
+  const threadbear = '/Users/alex/code/threadbear';
+  const files = {
+    // What each folder holds now, and what it can reach.
+    stats: {
+      name: 'Walkies stats', version: '1.2.0', description: 'Live numbers from production',
+      adds: [
+        { id: 'stats', kind: 'panel', title: 'Walkies stats', detail: 'reads by itself, at most every 5 minutes' },
+        { id: 'site', kind: 'button', title: 'Website', detail: 'opens walkies.example' },
+        { id: 'map', kind: 'other', title: 'Walk map', detail: '', off: "Needs a newer Threadbear: this one doesn't know a map contribution" },
+      ],
+      reach: [run('npx convex run --prod stats:overview'), title, open('Website', 'https://walkies.example/')],
+    },
+    storybook: {
+      name: 'Storybook', version: '1.8.0', description: 'Your Storybook beside the thread',
+      adds: [{ id: 'book', kind: 'panel', title: 'Storybook', detail: 'shows localhost:6006' }],
+      reach: [reach('page', 'Show the page', 'http://localhost:6006')],
+    },
+    release: {
+      name: 'Release tools', version: '0.9.0', description: 'Cuts a release and writes its notes', access: 'full',
+      adds: [], reach: [], fullWhy: ["It gives your agents instructions, which they follow with your threads' access."],
+      skills: [{ name: 'Cut a release', description: 'Tags the version and writes the notes' }],
+    },
+    rust: {
+      name: 'Rust checks', version: '1.4.0', description: 'Clippy warnings beside the thread',
+      adds: [{ id: 'clippy', kind: 'panel', title: 'Clippy', detail: 'reads by itself, at most every 10 minutes' }],
+      reach: [links('github.com'), run('cargo audit --json'), run('cargo clippy --message-format=json')],
+    },
+    worktrees: {
+      name: 'Worktrees', version: '2.0.2', description: 'Which worktrees have work left',
+      adds: [{ id: 'trees', kind: 'panel', title: 'Worktrees', detail: 'reads by itself, at most every minute' }],
+      reach: [git, run('git log -1 --format=%cd'), title],
+    },
+    tandem: {
+      name: 'Tandem', version: '3.1.0', description: 'Your turn, for video folders', access: 'full',
+      adds: [{ id: 'turn', kind: 'button', title: 'Your turn', detail: 'sends you a message' }], reach: [reach('prompt', 'Send this message when you press Your turn:', 'It is my turn in Tandem.')], fullWhy: ['It runs a program of its own as you, for your agents to use.'],
+      mcpCommands: ['tandem: node ./server.mjs --folder ~/Movies'], skills: [],
+    },
+    dev: {
+      name: 'Dev server', version: '0.1.0', description: 'Starts the project and shows its page',
+      adds: [
+        { id: 'start', kind: 'button', title: 'Start', detail: 'runs npm run dev' },
+        { id: 'page', kind: 'panel', title: 'Page', detail: 'shows localhost:5173' },
+      ],
+      reach: [reach('press', 'Run, when you press Start,', 'npm run dev'), reach('page', 'Show the page', 'http://localhost:5173')],
+    },
+  };
+  for (const f of Object.values(files)) f.digest = pluginDigest(f.name, f.version);
+  const allowed = (file, { without = [], versions, projects }) => ({
+    allowed: file.reach.filter((r) => !without.includes(r.code)).map((r) => r.key), projects, everywhere: false, versions, runs: versions[0].digest,
+  });
+  return {
+    files,
+    suggested: [
+      { repo: walkies, repoName: 'Walkies', path: 'tools/walkies-stats', why: 'How many walks are on right now', file: files.stats },
+      { repo: walkies, repoName: 'Walkies', path: 'tools/storybook', why: 'Our component gallery', file: files.storybook },
+      { repo: threadbear, repoName: 'Threadbear', path: 'tools/release', why: 'How we cut a release', file: files.release },
+    ],
+    added: [
+      { id: 'rust-checks', dir: '/Users/alex/plugins/rust-checks', enabled: true, file: files.rust,
+        mine: allowed(files.rust, { without: ['github.com', 'cargo audit --json'], projects: [threadbear], versions: [version('Rust checks', '1.3.0', 13, 'you')] }) },
+      { id: 'worktrees', dir: '/Users/alex/plugins/worktrees', enabled: true, file: files.worktrees,
+        mine: allowed(files.worktrees, { projects: [walkies, threadbear], versions: [version('Worktrees', '2.0.2', 2, 'itself'), version('Worktrees', '2.0.1', 13, 'you')] }) },
+      { id: 'tandem', dir: '/Users/alex/plugins/tandem', enabled: true, file: files.tandem,
+        mine: { ...allowed(files.tandem, { projects: [walkies], versions: [version('Tandem', '3.1.0', 20, 'you')] }), full: true } },
+      { id: 'dev-server', dir: '/Users/alex/plugins/dev-server', enabled: false, file: files.dev },
+    ],
+  };
+}
+const eachProject = (file) => file.reach.some((r) => r.kind === 'run' || r.kind === 'git' || r.kind === 'press');
+function pluginsNow() {
+  const off = process.env.TB_MOCK_PLUGINS === 'off';
+  const plugins = mockPlugins.added.map(({ id, dir, enabled, file, mine, trusted }) => {
+    // `trusted`: for its skills alone, with nothing it adds allowed.
+    const full = file.access === 'full';
+    const runs = trusted ?? mine?.runs;
+    const base = {
+      id, dir, name: file.name, version: file.version, description: file.description, enabled, valid: true,
+      trustState: !runs ? 'untrusted' : runs === file.digest ? 'trusted' : 'changed', digest: file.digest,
+      mcpCommands: file.mcpCommands ?? [], skills: file.skills ?? [], mcpServers: [], ignoredExtensions: [], warnings: [], errors: [],
+    };
+    // One that adds nothing you see has none of the rest.
+    if (off || !file.adds.length) return base;
+    const running = mine?.versions.find((v) => v.digest === mine.runs);
+    const more = mine || trusted ? file.reach.filter((r) => !mine?.allowed.includes(r.key)) : [];
+    const held = mine?.held?.digest === file.digest ? mine.held : undefined;
+    return {
+      ...base, access: full ? 'full' : 'limited', ...(full ? { fullWhy: file.fullWhy } : {}), adds: file.adds, reach: file.reach,
+      ...(more.length ? { more } : {}), needsProject: eachProject(file), projects: mine?.projects ?? [], everywhere: mine?.everywhere ?? false,
+      ...(running ? { running: { digest: running.digest, version: running.version, at: running.at } } : {}),
+      ...((trusted && !mine) || (mine && mine.runs !== file.digest && !held) ? { waiting: { digest: file.digest, version: file.version } } : {}),
+      ...(held ? { held } : {}),
+      versions: (mine?.versions ?? []).map((v) => ({ ...v, ...(v === running ? { running: true } : {}), ...(mine.full ? { gone: true } : {}) })),
+    };
+  });
+  if (off) return { enabled: true, plugins };
+  const suggested = mockPlugins.suggested.filter((s) => !mockPlugins.added.some((a) => a.dir === path.posix.join(s.repo, s.path))).map(({ file, ...s }) => ({
+    ...s, dir: path.posix.join(s.repo, s.path), name: file.name, version: file.version, description: file.description,
+    access: file.access ?? 'limited', ...(file.fullWhy ? { fullWhy: file.fullWhy, skills: file.skills ?? [], mcpCommands: file.mcpCommands ?? [] } : {}),
+    adds: file.adds, reach: file.reach, digest: file.digest,
+  }));
+  return { enabled: true, plugins, ui: true, suggested };
+}
+function pluginsChanged() {
+  broadcast('plugins.updated', {});
+  return pluginsNow();
+}
+// The runner's own rules and words (runner/src/agent-plugins.ts), as far as
+// the page can meet them.
+async function pluginsRequest(method, p) {
+  if (!mockPlugins || oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
+  // Long enough to see a button spin.
+  if (method !== 'plugins.list') await sleep(150);
+  const bad = (message) => rpcError(-32602, message);
+  const now = Date.now();
+  const allow = (entry, digest, folder, everywhere) => {
+    const { file } = entry;
+    const full = file.access === 'full';
+    if (file.adds.length && digest === undefined) throw bad('Say which version was shown (digest).');
+    if (digest !== undefined && digest !== file.digest) {
+      broadcast('plugins.updated', {});
+      throw bad('The plugin changed since it was shown. Look at it again, then trust it.');
+    }
+    if (full && !file.adds.length) {
+      entry.trusted = file.digest;
+      return;
+    }
+    delete entry.trusted;
+    const had = entry.mine;
+    const projects = [...new Set([...(had?.projects ?? []), ...(folder ? [folder] : [])])];
+    const all = everywhere ?? (folder ? false : had?.everywhere ?? false);
+    if (all && eachProject(file)) throw bad("It runs commands or reads git, so it can't be on everywhere. Pick the projects to turn it on for.");
+    if (!full && !all && !projects.length) throw bad('Pick a project to turn it on for.');
+    entry.mine = {
+      allowed: [...new Set([...(had?.allowed ?? []), ...file.reach.map((r) => r.key)])], projects, everywhere: all, runs: digest, ...(full ? { full } : {}),
+      versions: [{ digest, version: file.version, at: now, how: 'you' }, ...(had?.versions ?? []).filter((v) => v.digest !== digest)].slice(0, 10),
+    };
+  };
+  const mustGet = () => {
+    const entry = mockPlugins.added.find((a) => a.id === p.id);
+    if (!entry) throw bad('No such plugin.');
+    return entry;
+  };
+  switch (method) {
+    case 'plugins.list':
+    case 'plugins.reload':
+      return pluginsNow();
+    case 'plugins.add': {
+      if (typeof p.dir !== 'string' || !path.posix.isAbsolute(p.dir)) throw bad('Pick a folder.');
+      const suggested = mockPlugins.suggested.find((s) => path.posix.join(s.repo, s.path) === p.dir);
+      if (!suggested && !p.dir.includes('plugin')) throw bad('No plugin.json in that folder.');
+      let entry = mockPlugins.added.find((a) => a.dir === p.dir);
+      if (!entry) {
+        const id = path.posix.basename(p.dir);
+        entry = { id, dir: p.dir, enabled: false, file: suggested?.file ?? { ...mockPlugins.files.storybook, name: id, digest: pluginDigest(id, '1.0.0'), version: '1.0.0' } };
+        mockPlugins.added.push(entry);
+      }
+      const list = pluginsChanged();
+      return { plugin: list.plugins.find((x) => x.id === entry.id), list };
+    }
+    case 'plugins.addSuggested': {
+      const s = mockPlugins.suggested.find((x) => x.repo === p.repo && path.posix.join(x.repo, x.path) === p.dir);
+      if (!s) throw bad("That repo doesn't suggest this plugin now. Look again.");
+      if (p.digest !== s.file.digest) throw bad('The plugin changed since it was shown. Look at it again.');
+      const entry = { id: path.posix.basename(s.path), dir: p.dir, enabled: false, file: s.file };
+      // Full access is only added: it's trusted on its own page.
+      if (s.file.access !== 'full') {
+        allow(entry, p.digest, p.repo);
+        entry.enabled = true;
+      }
+      mockPlugins.added.push(entry);
+      return pluginsChanged();
+    }
+    case 'plugins.trust': {
+      const entry = mustGet();
+      allow(entry, p.digest, p.folder, p.everywhere);
+      if (p.enable !== false) entry.enabled = true;
+      return pluginsChanged();
+    }
+    case 'plugins.setEnabled':
+      mustGet().enabled = p.enabled === true;
+      return pluginsChanged();
+    case 'plugins.setProjects': {
+      const entry = mustGet();
+      if (!entry.mine) throw bad('Turn this plugin on first.');
+      if (p.everywhere && eachProject(entry.file)) throw bad("It runs commands or reads git, so it can't be on everywhere.");
+      entry.mine.projects = [...new Set(p.projects)];
+      entry.mine.everywhere = p.everywhere === true;
+      return pluginsChanged();
+    }
+    case 'plugins.goBack': {
+      const entry = mustGet();
+      const to = entry.mine?.versions.find((v) => v.digest === p.digest);
+      if (entry.mine?.full) throw bad("A Full access plugin can't go back to an earlier version yet.");
+      if (!to) throw bad("That version isn't kept any more.");
+      const { file, mine } = entry;
+      mine.versions = [{ ...to, at: now, how: 'back' }, ...mine.versions.filter((v) => v !== to)];
+      mine.runs = to.digest;
+      if (file.digest === to.digest) delete mine.held;
+      else mine.held = { digest: file.digest, version: file.version };
+      return pluginsChanged();
+    }
+    case 'plugins.remove': {
+      const entry = mustGet();
+      mockPlugins.added = mockPlugins.added.filter((a) => a !== entry);
+      return pluginsChanged();
+    }
+    // Specs only: trusted with the experiment off, so what it adds to
+    // threads has never been allowed.
+    case 'mock.pluginUnseen': {
+      const entry = mustGet();
+      entry.trusted = entry.file.digest;
+      delete entry.mine;
+      pluginsChanged();
+      return {};
+    }
+    // Specs only: the folder's files change, unannounced, as they can between
+    // your reading what a plugin reaches and turning it on.
+    case 'mock.pluginFilesChanged': {
+      const file = Object.values(mockPlugins.files).find((f) => f.name === p.name);
+      if (!file) throw bad('No such demo plugin.');
+      file.digest = pluginDigest(file.name, `${file.version}+${now}`);
+      return {};
+    }
+  }
+  throw rpcError(-32601, `Unknown method ${method}`);
+}
 // TB_MOCK_LIVE_PAGES=<an .html file>: demo_live_page, a thread whose reply
 // shows that page as a live page.
 function addLivePageDemo(page) {
@@ -1349,6 +1595,18 @@ async function dispatch(client, method, p) {
     case 'artifacts.recordOpen':
     case 'artifacts.forget':
       return livePagesRequest(method, p);
+    case 'plugins.list':
+    case 'plugins.reload':
+    case 'plugins.add':
+    case 'plugins.addSuggested':
+    case 'plugins.trust':
+    case 'plugins.setEnabled':
+    case 'plugins.setProjects':
+    case 'plugins.goBack':
+    case 'plugins.remove':
+    case 'mock.pluginFilesChanged':
+    case 'mock.pluginUnseen':
+      return pluginsRequest(method, p);
     case 'artifacts.manage': {
       if (p.path === undefined && typeof p.source === 'string' && SOURCE_RE.test(p.source)) return manageLivePage(p);
       if (typeof p.path !== 'string' || !path.isAbsolute(p.path) || !/\.html?$/i.test(p.path) || p.path.length > 4096) {

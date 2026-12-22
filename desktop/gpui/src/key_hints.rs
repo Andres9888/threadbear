@@ -162,6 +162,9 @@ impl Threadbear {
         if self.live_pages.on {
             add(&mut out, "Live pages", C::ShowLivePages);
         }
+        if self.plugins_page.on {
+            add(&mut out, "Plugins", C::ShowPlugins);
+        }
         add(&mut out, "Settings", C::Settings);
         // Search and New thread in the Inbox's list.
         if self.mode == crate::shell::SidebarMode::Inbox && self.threads_showing(cx) {

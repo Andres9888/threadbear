@@ -115,6 +115,7 @@ mod panel_pins;
 mod patch_icons;
 mod patches;
 mod pinned_panels;
+mod plugins_page;
 mod popup_host;
 mod pr_pills;
 mod pr_view;

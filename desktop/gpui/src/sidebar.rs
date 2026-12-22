@@ -551,6 +551,8 @@ pub(crate) enum MenuAction {
     DeleteSchedule(String),
     /// A page's row menu on the Live pages list (live_pages_list.rs).
     LivePage(crate::live_pages_list::PageAction),
+    /// The Plugins page's Add a project (plugins_page.rs).
+    Plugin(crate::plugins_page::PluginAction),
     /// A left-bar button's rule, and Edit Left Bar… (left_bar.rs).
     LeftBar(
         threadbear_core::left_bar::Button,
@@ -1632,6 +1634,7 @@ impl Threadbear {
             }
             MenuAction::DeleteSchedule(id) => return self.delete_schedule(id, window, cx),
             MenuAction::LivePage(action) => return self.run_live_page_action(action, window, cx),
+            MenuAction::Plugin(action) => return self.run_plugin_action(action, window, cx),
             MenuAction::LeftBar(..) | MenuAction::EditLeftBar => {
                 return self.run_left_bar_menu(action, window, cx)
             }
@@ -1734,6 +1737,7 @@ impl Threadbear {
             | MenuAction::PauseSchedule(..)
             | MenuAction::DeleteSchedule(_)
             | MenuAction::LivePage(_)
+            | MenuAction::Plugin(_)
             | MenuAction::LeftBar(..)
             | MenuAction::EditLeftBar
             | MenuAction::Project(_)

@@ -63,6 +63,8 @@ pub(crate) enum SidebarMode {
     /// The Live pages page (live_pages_list.rs), while the runner keeps the
     /// list.
     LivePages,
+    /// The Plugins page (plugins_page.rs), while the runner has it.
+    Plugins,
 }
 
 impl SidebarMode {
@@ -75,6 +77,7 @@ impl SidebarMode {
             SidebarMode::Librarian => "librarian",
             SidebarMode::Recipes => "recipes",
             SidebarMode::LivePages => "livepages",
+            SidebarMode::Plugins => "plugins",
         }
     }
 
@@ -88,6 +91,7 @@ impl SidebarMode {
             "librarian" => SidebarMode::Librarian,
             "recipes" => SidebarMode::Recipes,
             "livepages" => SidebarMode::LivePages,
+            "plugins" => SidebarMode::Plugins,
             _ => SidebarMode::Inbox,
         }
     }
@@ -468,6 +472,7 @@ actions!(
         ShowLibrarian,
         ShowRecipes,
         ShowLivePages,
+        ShowPlugins,
         ShowHibernating,
         ShowArchived,
         OpenSettings,
@@ -613,6 +618,7 @@ commands!(
         ShowLivePages,
         Some(ShortcutCommand::ShowLivePages)
     ),
+    (ShowPlugins, ShowPlugins, Some(ShortcutCommand::ShowPlugins)),
     (
         ShowHibernating,
         ShowHibernating,
@@ -783,6 +789,7 @@ impl Threadbear {
             SidebarMode::Recipes => "Recipes".into(),
             SidebarMode::Tasks => "Tasks".into(),
             SidebarMode::LivePages => threadbear_core::live_pages::TITLE.into(),
+            SidebarMode::Plugins => threadbear_core::plugins_page::TITLE.into(),
             SidebarMode::Scheduled => "Scheduled".into(),
             SidebarMode::Inbox => match self.open_thread() {
                 Some(t) if t.title.is_empty() => "Untitled".into(),
@@ -1282,11 +1289,16 @@ impl Threadbear {
             | Command::ShowLibrarian
             | Command::ShowRecipes
             | Command::ShowLivePages
+            | Command::ShowPlugins
             | Command::ShowHibernating
             | Command::ShowArchived => {
                 // Its key and menu item do nothing when the runner keeps no
                 // list (for example a box runner or an older runner).
                 if matches!(command, Command::ShowLivePages) && !self.live_pages.on {
+                    return;
+                }
+                // Nor Plugins' while the runner hasn't got the page.
+                if matches!(command, Command::ShowPlugins) && !self.plugins_page.on {
                     return;
                 }
                 self.unfold_threads(cx);
@@ -1299,6 +1311,7 @@ impl Threadbear {
                         self.show_recipes(page, cx);
                     }
                     Command::ShowLivePages => self.show_live_pages(None, cx),
+                    Command::ShowPlugins => self.show_plugins_page(cx),
                     Command::ShowHibernating => self.show_folded_section("hibernating", cx),
                     Command::ShowArchived => self.show_folded_section("archived", cx),
                     _ => self.set_mode(SidebarMode::Inbox, cx),
@@ -1720,6 +1733,7 @@ impl Threadbear {
                 },
                 (Some(SidebarMode::Recipes), _) => "Recipes".to_string(),
                 (Some(SidebarMode::LivePages), _) => "Live pages".to_string(),
+                (Some(SidebarMode::Plugins), _) => "Plugins".to_string(),
                 (Some(_), _) => "Librarian".to_string(),
                 (None, Some(t)) if t.title.is_empty() => "Untitled".to_string(),
                 (None, Some(t)) => t.title.clone(),
@@ -2180,7 +2194,7 @@ impl Threadbear {
         let terminal_shown = self.is_panel_showing(TERMINAL, cx);
         let archived = t.is_some_and(|t| t.is_archived());
         let busy = t.is_some_and(|t| t.busy());
-        let live_pages_on = self.live_pages.on;
+        let (live_pages_on, plugins_on) = (self.live_pages.on, self.plugins_page.on);
         use MenuEntry::*;
         let item = |title: &str, command: Command| MenuEntry::item(title, command);
         // Restart to Update is there only while a newer build is staged
@@ -2335,21 +2349,24 @@ impl Threadbear {
                     item("Show Librarian", Command::ShowLibrarian).enabled(self.projects_supported),
                     item("Show Recipes", Command::ShowRecipes),
                     item("Show Live Pages", Command::ShowLivePages),
+                    item("Show Plugins", Command::ShowPlugins),
                     Separator,
                     item("Show Hibernating", Command::ShowHibernating),
                     item("Show Archived", Command::ShowArchived),
                 ]
                 .into_iter()
-                // Only while the runner keeps the list (live_pages_list.rs).
-                .filter(|entry| {
-                    live_pages_on
-                        || !matches!(
-                            entry,
-                            MenuEntry::Item {
-                                command: Command::ShowLivePages,
-                                ..
-                            }
-                        )
+                // Only while the runner keeps the list (live_pages_list.rs)
+                // or has the page (plugins_page.rs).
+                .filter(|entry| match entry {
+                    MenuEntry::Item {
+                        command: Command::ShowLivePages,
+                        ..
+                    } => live_pages_on,
+                    MenuEntry::Item {
+                        command: Command::ShowPlugins,
+                        ..
+                    } => plugins_on,
+                    _ => true,
                 })
                 .collect(),
             ),
@@ -2758,6 +2775,7 @@ impl Threadbear {
             SidebarMode::Recipes => self.render_recipes_list(cx),
             SidebarMode::Tasks => self.render_task_filters(cx),
             SidebarMode::LivePages => self.render_live_pages_list(window, cx),
+            SidebarMode::Plugins => self.render_plugins_list(cx),
             SidebarMode::Projects => self.render_projects_list(cx),
         };
         // A view the activity bar's just switched to fades up into place
@@ -2821,6 +2839,7 @@ impl Threadbear {
             (_, Some(SidebarMode::Recipes)) => self.render_recipes_home(cx),
             (_, Some(SidebarMode::Tasks)) => self.render_all_tasks(window, cx),
             (_, Some(SidebarMode::LivePages)) => self.render_live_pages_home(window, cx),
+            (_, Some(SidebarMode::Plugins)) => self.render_plugins_home(cx),
             (_, Some(_)) => self.render_projects_home(window, cx),
             // An archived session read-only in the thread's place (archive_search.rs).
             (None, None) if self.archive_page_showing() => self.render_archive_page(cx),

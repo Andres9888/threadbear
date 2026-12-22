@@ -3502,6 +3502,7 @@ key:
 - Show Librarian: `showLibrarian`, ⌘4
 - Show Recipes: `showRecipes`, ⌘5
 - Show Live Pages: `showLivePages`, ⌘6
+- Show Plugins: `showPlugins`, ⌘7 (while the Plugins experiment is on)
 - Show Hibernating: `showHibernating`, no key
 - Show Archived: `showArchived`, no key
 - Settings: `settings`, ⌘,
@@ -3644,6 +3645,15 @@ my-plugin/
 4. Click **Reload** after editing `plugin.json`, `mcp.json` or a skill on disk. Trusting covers every file in the plugin folder, not just the ones `mcp.json` names, and the program each command finds on PATH (so after upgrading node or Python with Homebrew, trust the plugin again). If any of them changes after you trusted it, Threadbear unlinks its skills and stops injecting its MCP servers (checked again as each thread's session starts) until you review and click **Trust changes**.
 
 Skills and MCP servers both come from a read-only copy of the folder Threadbear makes when you trust it, so a later edit to the folder (yours, a contributor's, or an agent's) reaches no thread until you trust it again, and put anything a server writes in `${PLUGIN_DATA}`. Outside Full access, an agent's edit of any file in an added plugin's folder always asks you first. A server started through a package runner that downloads code as it starts (`npx`, `pnpm dlx`, `bunx`, `uvx` and the like) is skipped, even with a pinned version: install the package into the plugin folder and run it from there (for example `./node_modules/.bin/<tool>`). A folder bigger than 10,000 files or 100 MB, or with a link pointing outside it (a Python venv made without `--copies`, say), can't be trusted to run servers, and a server whose arguments or environment name a file outside the folder (other than in `${PLUGIN_DATA}`) is skipped.
+
+### The Plugins page
+
+While the **Plugins** experiment is on (Settings > Advanced > Experiments), plugins can also add buttons and side panels to your threads, and **Plugins** in the left bar (⌘7) has a page for them:
+
+- **Suggested** lists the ones your repos suggest. Pick one to see what it adds, what it can reach and what it can't, then **Turn on**: it's on for that repo. Nothing runs before that. One with Full access (below) is only added, turned off, and you trust it on its own page.
+- **Installed** lists the ones you've added, and **Add a folder** adds another. One that runs commands or reads git has to be told which projects it's on for. Each has a switch, its projects, its versions with **Go back**, and **Remove**.
+- One that only adds buttons and panels updates itself. If a new version wants to reach more, it waits: the button gets a dot, and the page shows what's new beside what it had, with **Allow and update** or staying on the version you have.
+- A plugin with skills or MCP servers is **Full access**: it can do anything you can do on this computer, and it waits for you to trust it again whenever its files change.
 
 ### How plugins bridge across harnesses
 
