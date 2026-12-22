@@ -4127,6 +4127,12 @@ impl Threadbear {
                     let before = this.place();
                     this.row_pressed(&select_id, swipe_action, ev.position, before);
                     this.open(select_id.clone(), window, cx);
+                    // The press is the row's: held a moment before it was
+                    // dragged, it picked up the whole Threads panel (the
+                    // dock's `background_moves`). Stopped, it doesn't reach
+                    // the panel's focus either, so that's given here.
+                    window.focus(&this.sidebar.focus, cx);
+                    cx.stop_propagation();
                 }),
             )
             // Dragged any way but left, it's the thread, to drop into a

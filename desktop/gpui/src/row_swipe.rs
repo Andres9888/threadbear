@@ -1144,7 +1144,8 @@ pub(crate) async fn swipe_command(
 /// dispatch: left is the swipe, any other way the thread dragged out.
 /// `"above"`/`"below"` another thread's row is a drop at its place in
 /// Starred; `"key": "escape"` presses Escape first, and `"drop": false`
-/// leaves it held there, for a picture (`"release": true` lets go). Says
+/// leaves it held there, for a picture (`"release": true` lets go).
+/// `"hold"` rests that many milliseconds between the press and the drag. Says
 /// how far the row got, then whether letting go archived it.
 #[cfg(feature = "automation")]
 pub(crate) async fn row_drag_command(
@@ -1187,6 +1188,11 @@ pub(crate) async fn row_drag_command(
         })
     })
     .map_err(|e| e.to_string())?;
+    if let Some(hold) = cmd["hold"].as_u64() {
+        cx.background_executor()
+            .timer(Duration::from_millis(hold))
+            .await;
+    }
     let to = match (cmd["x"].as_f64(), cmd["y"].as_f64()) {
         _ if beside.is_some() => beside.unwrap_or(from),
         (Some(x), Some(y)) => point(gpui_kit::px(x as f32), gpui_kit::px(y as f32)),

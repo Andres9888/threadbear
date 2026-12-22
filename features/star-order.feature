@@ -5,10 +5,8 @@ Feature: Putting starred threads in your own order
 
   Background:
     Given the app is connected to a runner with the demo threads
-    When I hover the row "Morning brief"
-    And I press the row button "Star: keep at the top"
-    And I hover the row "Rebuild the three landing pages"
-    And I press the row button "Star: keep at the top"
+    When I star the row "Morning brief"
+    And I star the row "Rebuild the three landing pages"
     Then the "Starred" section is in the order "Morning brief, Rebuild the three landing pages"
 
   @sidebar.starredorder
@@ -27,3 +25,8 @@ Feature: Putting starred threads in your own order
   Scenario: Escape leaves the order as it was
     When I drag the row "Rebuild the three landing pages" to just above "Morning brief" and press Escape
     Then the "Starred" section is in the order "Morning brief, Rebuild the three landing pages"
+
+  @sidebar.starredorder
+  Scenario: Resting on a row before dragging it still drags the row
+    When I hold the row "Rebuild the three landing pages" a moment, then drag it to just above "Morning brief"
+    Then the "Starred" section is in the order "Rebuild the three landing pages, Morning brief"
