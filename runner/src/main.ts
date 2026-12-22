@@ -425,6 +425,8 @@ async function main(): Promise<void> {
   // Set once it's made, further down. Declared here as `adopt` below reads it
   // from peers.startAdopting() on (a `let` read before its line throws).
   let relayRef: Relay | undefined;
+  // Likewise, for when a draining runner goes (onLost).
+  let knownValues: Scrubber['known'] | undefined;
   // Set once this runner has handed over and is finishing its kept turns.
   let draining = false;
   const scheduleControl = () => scheduleRouter(scheduler, () => primaryLink);
@@ -917,7 +919,7 @@ async function main(): Promise<void> {
       adopt: (threadId, o) => {
         // Only the primary takes threads in. A draining runner has closed
         // its peers, but one already on its way in mustn't land here.
-        if (draining) return undefined;
+        if (draining) return false;
         return takeOver(threadId, {
           runner,
           log,
@@ -942,6 +944,7 @@ async function main(): Promise<void> {
       publish: (n) => runner.publish(n),
     },
     usage: (accountId, reading) => usage.record(accountId, reading),
+    onLost: () => knownValues?.answerSoon(),
     onChange: () => publishUpdates(),
     sweep: async (pid) => {
       const theirs = new ProcessRegistry(paths.run(cfg.home), log, drainChildrenName(pid));
@@ -1144,6 +1147,7 @@ async function main(): Promise<void> {
     runner.sharedPools = sharedPools;
   }
   const scrubber = new Scrubber({ secretsDir: paths.secrets(cfg.home), ...(answersInUse ? { answersDir: paths.answers(cfg.home) } : {}), log });
+  knownValues = scrubber.known;
   // A login's year-long token, whole and without its fixed prefix.
   onYearToken((t) => {
     scrubber.known.add(t);

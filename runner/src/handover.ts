@@ -248,7 +248,12 @@ export type PeersDeps = {
   log: Logger;
   // Where handed-over threads go, and how the peers' notifications reach
   // this runner's clients (and its schedules and restarter).
-  runner: Pick<Runner, 'adopt' | 'publish' | 'waitedOnDeleted'> & Partial<Pick<Runner, 'has'>>;
+  // `adopt` answers false when it takes nothing in for now (this runner is
+  // handing over itself): the thread is still on its way.
+  runner: Pick<Runner, 'publish' | 'waitedOnDeleted'> & Partial<Pick<Runner, 'has'>> & { adopt(...a: Parameters<Runner['adopt']>): ReturnType<Runner['adopt']> | false };
+  // A draining runner's connection closed with threads still on it: what it
+  // didn't get to say (an ask_secret answered) is to be looked for on disk.
+  onLost?: () => void;
   // Usage readings from the draining runners' turns (drain.usage).
   usage?: (accountId: string, reading: UsageReading) => void;
   registryKey?: string;
@@ -349,6 +354,9 @@ export class Peers {
   // Those of them that won't be tried again (takeInOne).
   private givenUp = new Set<string>();
   private retryTimers = new Set<ReturnType<typeof setTimeout>>();
+  // Threads to be tried again, each from its `due`, by one timer (tryDue).
+  private waiting: { id: string; failed: string; opts?: { crashed: true }; tries: number; due: number }[] = [];
+  private nextTry?: ReturnType<typeof setTimeout>;
   private closing = false;
   // From connectAll until startAdopting: adoptions waiting for Runner.start,
   // and the threads they're for.
@@ -585,6 +593,7 @@ export class Peers {
     // so, or the mirror would take their rows (and messages) for stale.
     for (const id of left) this.arriving.add(id);
     this.peers.delete(peer.info.pid);
+    if (left.length) this.deps.onLost?.();
     this.deps.onChange?.();
     if (left.length === 0) {
       this.deps.log.info('a draining runner finished', { pid: peer.info.pid });
@@ -696,8 +705,7 @@ export class Peers {
   // then left till a restart. (One whose folder is gone doesn't throw.)
   private takeInOne(id: string, failed: string, opts?: { crashed: true }, tries = 0): void {
     try {
-      this.deps.runner.adopt(id, opts);
-      this.arriving.delete(id);
+      if (this.deps.runner.adopt(id, opts) !== false) this.arriving.delete(id);
     } catch (e) {
       const extra = { threadId: id, error: String((e as Error)?.message ?? e) };
       if (this.deps.runner.has?.(id)) {
@@ -715,13 +723,29 @@ export class Peers {
   private takeInLater(id: string, failed: string, opts: { crashed: true } | undefined, tries: number): boolean {
     const wait = (this.deps.takeInWaitsMs ?? TAKE_IN_WAITS_MS)[tries];
     if (wait === undefined || this.closing) return false;
-    const timer = setTimeout(() => {
-      this.retryTimers.delete(timer);
-      if (this.arriving.has(id)) this.takeInOne(id, failed, opts, tries + 1);
-    }, wait);
-    timer.unref?.();
-    this.retryTimers.add(timer);
+    this.waiting.push({ id, failed, opts, tries: tries + 1, due: Date.now() + wait });
+    this.armTries();
     return true;
+  }
+
+  private armTries(): void {
+    clearTimeout(this.nextTry);
+    if (this.closing || !this.waiting.length) return;
+    this.nextTry = setTimeout(() => void this.tryDue(), Math.max(0, Math.min(...this.waiting.map((w) => w.due)) - Date.now()));
+    this.nextTry.unref?.();
+  }
+
+  // Those due, one at a time with a turn for everything else between them:
+  // a disk that can't be read has them all fail, and come due, together.
+  private async tryDue(): Promise<void> {
+    for (;;) {
+      const i = this.waiting.findIndex((w) => w.due <= Date.now());
+      if (i < 0) break;
+      const [w] = this.waiting.splice(i, 1);
+      this.takeInOne(w!.id, w!.failed, w!.opts, w!.tries);
+      await new Promise((r) => setImmediate(r));
+    }
+    this.armTries();
   }
 
   private async cleanUp(pid: number): Promise<void> {
@@ -897,7 +921,7 @@ export class Peers {
   // it: a moment's wait, or, once it's been given up on, a restart.
   notHereYet(threadId: string): RpcError | undefined {
     if (!this.arriving.has(threadId)) return undefined;
-    // Its first words are what the Mac app goes by to hold a send and make it again (client/src/runner.rs).
+    // Shown as it is: the Mac app gives a refused message back with it.
     if (this.arrivingSoon(threadId)) return new RpcError(ErrorCode.busy, 'The runner is handing over to a new one and this thread is still on its way; try again in a moment.');
     return new RpcError(ErrorCode.other, "That thread couldn't be opened after an update, so this didn't reach it. Nothing in it is lost: restarting Threadbear's runner tries again.");
   }
@@ -963,6 +987,8 @@ export class Peers {
     this.closing = true;
     for (const timer of this.retryTimers) clearTimeout(timer);
     this.retryTimers.clear();
+    this.waiting = [];
+    clearTimeout(this.nextTry);
     this.deferring = undefined;
     this.cameAcross.clear();
     for (const p of this.peers.values()) p.client.close();

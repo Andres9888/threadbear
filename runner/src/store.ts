@@ -914,7 +914,7 @@ export class EventLog {
   }
 }
 
-// A thread.json that can't be read just now (loadSure): reads in all, and the wait between them.
+// A thread.json that can't be read as the runner starts (loadAll): reads in all, and the wait between them.
 const READ_TRIES = 4;
 const READ_WAIT_MS = 50;
 
@@ -973,7 +973,7 @@ export class ThreadStore {
       if (i) sleepSync(READ_WAIT_MS);
       unread = unread.filter((name) => {
         try {
-          const rec = this.read(name);
+          const rec = this.loadSure(name);
           if (rec) records.push(rec);
           else if (fs.existsSync(path.join(dir, name, 'events.ndjson'))) broken.push(name);
           return false;
@@ -989,28 +989,16 @@ export class ThreadStore {
   // that thread's.
   load(id: string): ThreadRecord | undefined {
     try {
-      return this.read(id);
+      return this.loadSure(id);
     } catch {
       return undefined;
     }
   }
 
-  // As load, for whoever would rebuild one that's missing or corrupt: a
-  // read that fails otherwise is tried again briefly, then thrown.
+  // As load, for whoever would write over one that's missing or corrupt:
+  // throws when the file may well be there and whole (any error reading it
+  // but there being none). Never waits: many threads may be read in a row.
   loadSure(id: string): ThreadRecord | undefined {
-    for (let i = 1; ; i++) {
-      try {
-        return this.read(id);
-      } catch (e) {
-        if (i >= READ_TRIES) throw e;
-        sleepSync(READ_WAIT_MS);
-      }
-    }
-  }
-
-  // Throws only when the file may well be there and whole: any error reading
-  // it but there being none.
-  private read(id: string): ThreadRecord | undefined {
     let text: string;
     try {
       text = fs.readFileSync(path.join(paths.threads(this.home), id, 'thread.json'), 'utf8');
@@ -1052,7 +1040,19 @@ export class ThreadStore {
     }
   }
 
+  // A new thread's folder and record. One on disk already is never written
+  // over: a box makes its thread under the id it's given (boxThreadLost),
+  // and has none loaded when its record couldn't be read as it started.
   create(rec: ThreadRecord): void {
+    let there = true;
+    try {
+      there = this.loadSure(rec.id) !== undefined;
+    } catch {
+      // there, and can't be read
+    }
+    if (there) throw new Error("This thread is on this computer already but couldn't be opened, so nothing was written over it. Restarting Threadbear's runner tries again.");
+    // One that isn't a record any more is kept for a look later.
+    this.setAside(rec.id);
     fs.mkdirSync(this.mediaDir(rec.id), { recursive: true });
     fs.mkdirSync(this.blobsDir(rec.id), { recursive: true });
     this.save(rec);

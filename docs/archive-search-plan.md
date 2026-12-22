@@ -2405,7 +2405,8 @@ stops offering Agent Archive's thread search.
          After that it waits for a restart.
        - An ask_secret answered on a kept thread: the answers folder is
          read as its event passes through, before the agent has the answer,
-         and once more when a kept thread leaves its runner.
+         and once more as its runner's connection closes and as a kept
+         thread leaves its runner.
      - Left as they are:
        - A thread whose events file can't be read is tried again less and
          less often, up to an hour apart. What was taken out of it meanwhile
@@ -2417,6 +2418,13 @@ stops offering Agent Archive's thread search.
        - A build reads each kept thread's record nine times. With 10 kept
          that's 2 to 8 ms, with 40 it's 8 to 32 ms (records of 4 and 13 KB,
          the usual and the large), so each isn't read once and kept.
+     - For after S8:
+       - A plain notice to the user when a thread still can't be opened
+         after its tries.
+       - A sentence in a rebuilt thread's note that it's now treated as
+         private, and a way to undo that.
+       - A time limit on `arrivingSoon` when an old runner can't be killed:
+         phone commands for its threads wait as long as it lives.
    - Open for piece B (from A5): ~~each thread left out costs a full
      rebuild of its period, to settle before builds are scheduled (A6
      moves the file check to the snapshot; a thread written during the

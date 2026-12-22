@@ -727,6 +727,22 @@ test("a box whose thread never reached it makes it again, so it saves and the ne
   assert.ok(events.some((e) => e.type === 'system.note' && /earlier messages are gone/.test(e.text ?? '')), 'it says what was lost');
 });
 
+// Its record there but not to be read as the box started, so it has none loaded.
+test("a box never makes its thread again over a record it couldn't read", async () => {
+  const a = await boxOn(originRepo(), null);
+  // A folder in its place can't be read, whoever runs this.
+  const file = path.join(a.h.home, 'threads', THREAD, 'thread.json');
+  fs.mkdirSync(file, { recursive: true });
+  const lost = { id: THREAD, cwd: a.folder.cwd, title: 'Test message' };
+  assert.throws(() => a.h.runner.boxThreadLost(lost), /nothing was written over it/);
+  assert.throws(() => a.h.runner.create({ ...lost, text: 'go', accountId: 'claude-main', worktree: false }), /nothing was written over it/);
+  assert.ok(fs.statSync(file).isDirectory());
+  assert.equal(a.h.runner.has(THREAD), false);
+  fs.rmdirSync(file);
+  a.h.runner.boxThreadLost(lost);
+  assert.equal(a.h.runner.get(THREAD).title, 'Test message');
+});
+
 test('boxThreadLost fails closed to ask when permissionMode is unknown, preserves plan, seeds seqs past mirrored history, and mirrors the loss note', async () => {
   const origin = originRepo();
   // Omitted permissionMode fails closed to 'ask', never escalating to 'full'.

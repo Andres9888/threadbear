@@ -1708,8 +1708,11 @@ test('Peers: the threads of a draining runner that went are arriving until they 
   let seenWhileWaiting: boolean | undefined;
   let alive = true;
   let gone = false;
+  // What the old runner didn't get to say is looked for at once, not once they're taken in.
+  const lost: string[][] = [];
   const peers = new Peers({
     home: h.home, token: 't', log: nullLogger, sweep: async () => {}, goneWaitMs: 400,
+    onLost: () => lost.push([...peers.arrivingIds(), ...adopted]),
     alive: () => {
       if (gone && alive) seenWhileWaiting ??= peers.isArriving('t-old') && !peers.owns('t-old');
       return alive;
@@ -1724,6 +1727,7 @@ test('Peers: the threads of a draining runner that went are arriving until they 
   closed();
   await new Promise((r) => setTimeout(r, 50));
   assert.equal(seenWhileWaiting, true, 'between the socket closing and being taken in');
+  assert.deepEqual(lost, [['t-old']]);
   assert.deepEqual(peers.arrivingIds(), ['t-old']);
   alive = false;
   await new Promise((r) => setTimeout(r, 600));
@@ -1806,14 +1810,18 @@ test("adopt and start: a record that can't be read just now is tried again, then
     }
     kept();
   }
-  // Readable by the last try: loaded as it is, by both.
+  // Readable by start's last try, or by the next time adopt is asked (it
+  // reads once: Peers tries again, and a wait here would stop the runner): loaded as it is.
   for (const how of ['adopt', 'start']) {
     // (start reads every record too, so adopt's reads fail only after it.)
     const early = how === 'adopt' ? primary(h, [bad]) : undefined;
-    const m = failingReads([bad], 3);
+    const m = failingReads([bad], early ? 1 : 3);
     try {
       const b = early ?? primary(h, []);
-      if (early) early.runner.adopt(bad);
+      if (early) {
+        assert.throws(() => early.runner.adopt(bad), /EMFILE/);
+        early.runner.adopt(bad);
+      }
       const rec = b.runner.threads.get(bad)!.rec;
       assert.deepEqual([rec.wasPrivate, rec.withheldSeqs, rec.cwd, b.runner.unread], [true, [1], h.home, []], how);
     } finally {
@@ -1883,11 +1891,43 @@ test("Peers: a thread that couldn't be taken in is tried again a few times, then
   peers.close();
 });
 
+test('Peers: many threads that cannot be read are tried again one at a time, with a turn for everything else between them', async () => {
+  const { Peers } = await import('../../src/handover.ts');
+  const ids = Array.from({ length: 20 }, (_, i) => `t${i}`);
+  const order: string[] = [];
+  const peers = new Peers({
+    home: makeHarness().home, token: 't', log: nullLogger, sweep: async () => {}, takeInWaitsMs: [5, 5],
+    runner: {
+      adopt: (id) => {
+        order.push(id);
+        setImmediate(() => order.push('turn'));
+        throw new Error('EIO');
+      },
+      publish: () => {}, waitedOnDeleted: () => {},
+    },
+  });
+  peers.keepArriving(ids);
+  await patiently(() => !ids.some((id) => peers.arrivingSoon(id)));
+  assert.deepEqual(order.filter((x) => x !== 'turn').sort(), [...ids, ...ids].sort());
+  assert.ok(!order.some((x, i) => x !== 'turn' && i > 0 && order[i - 1] !== 'turn'), order.join(' '));
+  peers.close();
+});
+
+test('Peers: a thread this runner takes in no more, as it hands over itself, is still on its way', async () => {
+  const { Peers } = await import('../../src/handover.ts');
+  let asked = 0;
+  const peers = new Peers({ home: makeHarness().home, token: 't', log: nullLogger, sweep: async () => {}, takeInWaitsMs: [5], runner: { adopt: () => (asked++, false), publish: () => {}, waitedOnDeleted: () => {} } });
+  peers.keepArriving(['x']);
+  await patiently(() => asked > 0);
+  assert.deepEqual([asked, peers.isArriving('x'), peers.arrivingSoon('x')], [1, true, true]);
+  peers.close();
+});
+
 test('Peers: closed, it tries no thread again', async (t) => {
   const { Peers } = await import('../../src/handover.ts');
   const tries: string[] = [];
   const peers = new Peers({ home: makeHarness().home, token: 't', log: nullLogger, sweep: async () => {}, takeInWaitsMs: [5], runner: { adopt: (id) => (tries.push(id), undefined), publish: () => {}, waitedOnDeleted: () => {} } });
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   peers.keepArriving(['x']);
   peers.close();
   t.mock.timers.tick(1_000);

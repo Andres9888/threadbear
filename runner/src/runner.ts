@@ -1387,10 +1387,11 @@ export class Runner {
     // disk, a draining runner's included, and before a record that can't be
     // read is rebuilt without its worktree.
     this.settleUnvouched(records, [...broken, ...unread]);
-    // Left as they are for the next start, never rebuilt: what only
-    // thread.json holds (its folder, that it's private) would be lost.
+    // Left as they are, never rebuilt: what only thread.json holds (its
+    // folder, that it's private) would be lost. Peers tries them again
+    // for a few minutes (keepArriving), then the next start does.
     this.unread = unread.filter((id) => !opts.skip?.has(id));
-    if (this.unread.length) this.log.error("some threads' records couldn't be read, so they're left till the next start", { threads: this.unread });
+    if (this.unread.length) this.log.error("some threads' records couldn't be read, so they're left for now and tried again", { threads: this.unread });
     for (const id of broken) {
       if (opts.skip?.has(id)) continue;
       // One at a time too: a log that can't be rebuilt from stays as it is.
