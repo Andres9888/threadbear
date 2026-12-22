@@ -6,7 +6,7 @@
 // (allocator_shim_override_apple_default_zone.h), with an empty zone standing
 // in for its own.
 #[cfg(target_os = "macos")]
-fn main() {
+fn main() -> Result<(), std::io::Error> {
     use std::ffi::{c_char, c_uint, c_void, CStr};
 
     extern "C" {
@@ -61,15 +61,14 @@ fn main() {
         // SAFETY: the closure does nothing. It's there because Rust only
         // forks, rather than calling posix_spawn, when there is one.
         unsafe { child.pre_exec(|| Ok(())) };
-        let forked = child.status().expect("a forked child starts");
+        let forked = child.status()?;
         assert!(forked.success(), "a forked child: {forked}");
-        let own = std::env::current_exe().expect("this test's path");
+        let own = std::env::current_exe()?;
         let swap = std::process::Command::new(own)
             .env("MallocNanoZone", "0")
-            .status()
-            .expect("this test starts again");
+            .status()?;
         assert!(swap.success(), "with nano off: {swap}");
-        return;
+        return Ok(());
     }
 
     // Every size malloc treats differently, from before the load.
@@ -119,6 +118,7 @@ fn main() {
         assert_eq!((block[0], block[block.len() - 1]), (7, 9));
     }
     drop(grown);
+    Ok(())
 }
 
 #[cfg(not(target_os = "macos"))]
