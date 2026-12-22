@@ -27,7 +27,8 @@ import { buildDir, SegmentBuild, type BuildResult, type BuildStep } from './arch
 import { periodOf, stillPlanned, type Period } from './archive-periods.ts';
 import { lastPut, nextDue, SHARED, waits, type Last } from './archive-schedule.ts';
 import { inPeriod } from './archive-put.ts';
-import type { ArchiveReply, ArchiveRequest, BuildDue, Pieces } from './archive-search.ts';
+import { progressOf } from './archive-progress.ts';
+import type { ArchiveReply, ArchiveRequest, BuildDue, IndexState, Pieces } from './archive-search.ts';
 import { failWords, maskFailWords } from './archive-fail-words.ts';
 
 const SLICE_MS = 50;
@@ -508,6 +509,11 @@ function answer(req: ArchiveRequest): unknown {
       const due = nextDue(periods, req.look, now);
       return (due ? { due: { ...due, layout: index.periods() } } : {}) satisfies BuildDue;
     }
+    case 'indexState':
+      // For tb status (archive-progress.ts): nothing written.
+      return { ...(req.look ? { progress: progressOf(index.periodStates(req.look.live.segments).periods, req.look, Date.now()) } : {}), leftOut: index.leftOut() } satisfies IndexState;
+    case 'notFindable':
+      return index.notFindable(req.threadId);
     case 'buildNote': {
       // The schedule's tries. `begun`, before a build: a failure unless it's
       // put or said not to be its own, so one that ends the runner or this
@@ -530,7 +536,9 @@ function answer(req: ArchiveRequest): unknown {
       }
       const was: Last = l.was ?? l;
       const own = how === 'refused' || (how === 'lost' && lastPut(index.periodStates([]).periods) > (was.lost ?? Infinity));
-      index.setLast(p, { ...(own ? l : was), ...(how === 'lost' ? { lost: now } : {}), ...(how === 'sized' ? { at: l.at, fails: 0, dseq: l.dseq } : {}), ...(needs !== undefined ? { needs } : {}) });
+      // Its own: it stands, and there's nothing to go back to any more.
+      const { was: _, ...stands } = l;
+      index.setLast(p, { ...(own ? stands : was), ...(how === 'lost' ? { lost: now } : {}), ...(how === 'sized' ? { at: l.at, fails: 0, dseq: l.dseq } : {}), ...(needs !== undefined ? { needs } : {}) });
       return own;
     }
     case 'buildPieces': {

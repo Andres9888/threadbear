@@ -866,10 +866,11 @@ test('kind: text counts as text, index as index, stage 2 uploads with none as te
   assert.ok('ok' in (await add(b, OWNER, LAPTOP, T, 0, 2, [{ storageId: 't2', sha256: SHA('d') }])));
   assert.equal(await outcome(add(b, OWNER, LAPTOP, T, 0, 2, [{ storageId: 'i2', sha256: SHA('d') }])), 'forbidden');
   assert.ok(b.hasFile('i2'), 'the index upload is still there');
-  // The owner's limits say the text alone, as usage's textTotal does.
+  // The owner's limits say the text alone, as usage's textTotal does, and the index beside it.
   const textRow = usage(b, LAPTOP) as { _id: string };
   await b.ctx.db.patch(textRow._id, { indexBytes: 50_000, indexFiles: 1 });
-  assert.equal((await call(b.ctx, archive.textLimits, { key: OWNER })).textTotal, (usage(b, LAPTOP) as { bytes: number }).bytes);
+  const limits = await call(b.ctx, archive.textLimits, { key: OWNER });
+  assert.deepEqual([limits.textTotal, limits.indexTotal], [(usage(b, LAPTOP) as { bytes: number }).bytes, 50_000]);
 });
 
 // A seeded random number generator (mulberry32): the same run each time.

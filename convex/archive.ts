@@ -996,14 +996,15 @@ export const allowTextUploads = mutation({
   },
 });
 
-const limitsOut = v.object({ text: v.number(), isDefault: v.boolean(), textTotal: v.number(), min: v.number(), max: v.number() });
+const limitsOut = v.object({ text: v.number(), isDefault: v.boolean(), textTotal: v.number(), indexTotal: v.optional(v.number()), min: v.number(), max: v.number() });
 
 async function limitsOf(ctx: QueryCtx | MutationCtx) {
   const row = await ctx.db.query('archiveSettings').first();
-  return { text: row?.textLimit ?? DEFAULT_TEXT_LIMIT, isDefault: !row, textTotal: (await archiveTotal(ctx)).textBytes, min: MIN_TEXT_LIMIT, max: MAX_TEXT_LIMIT };
+  const t = await archiveTotal(ctx);
+  return { text: row?.textLimit ?? DEFAULT_TEXT_LIMIT, isDefault: !row, textTotal: t.textBytes, indexTotal: t.bytes - t.textBytes, min: MIN_TEXT_LIMIT, max: MAX_TEXT_LIMIT };
 }
 
-/** The archive's limits (API 152), and how much text it holds: the owner's to see (`tb archive limits`). */
+/** The archive's limits (API 152), and how much text and index it holds: the owner's to see (`tb archive limits`). */
 export const textLimits = query({
   args: { key: v.string() },
   returns: limitsOut,

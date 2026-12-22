@@ -1209,6 +1209,10 @@ output cannot renew image work. Rejected oversized output imports no images.
   a period at a time; it ends with a total line (periods built, empty,
   not built, built again, the time, and the worker's memory at most).
   Against an older backend `tb status` says none is built.
+  `tb status` and `tb archive limits` say how far that index goes, which
+  periods wait and why (no room, a day too big, a failure), which threads
+  are left out of it (by title, never a private one's) and how much was
+  sent since midnight UTC or the runner's start.
   On the main Mac (owner key, backend API 169) the runner also builds and
   uploads these by itself (`runner/src/archive-schedule.ts`): once a
   minute it looks whether a period is due, and it puts only the ones that

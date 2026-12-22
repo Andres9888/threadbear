@@ -2348,7 +2348,7 @@ stops offering Agent Archive's thread search.
        a revision Convex hasn't reached and be refused. What's put between
        the restore and that read is refused (`badArgs`) and waits as a
        failure.
-     - Left for S8 (review round 3): a drop in a period Convex holds only
+     - Left (review round 3): a drop in a period Convex holds only
        under another's segment (after a midnight, a cut or an update)
        doesn't hurry the wait for every period; going back to a runner from
        before S7 and forward again can leave a drop marked `grew`; the
@@ -2356,10 +2356,9 @@ stops offering Agent Archive's thread search.
        whole; more than 64 big threads with new text at one listing can
        starve each other's reads, and builds with them; near the limit,
        replacing a big segment can pause new text 15 minutes, as text's
-       room counts the old one until it's purged; a second reason for a
-       period not being put isn't logged when it's worded the same; and the
-       test of an index read in again can find it read already on a fast
-       machine.
+       room counts the old one until it's purged. (~~A second reason for a
+       period not being put isn't logged~~ and ~~the test of an index read
+       in again can find it read already on a fast machine~~: S8.)
      - Still so: a new index format or newer scrub
        rules read everything in again, and every period is built once more.
    - S7b (22 Dec), threads an older runner still finishes: no longer a
@@ -2425,6 +2424,34 @@ stops offering Agent Archive's thread search.
          private, and a way to undo that.
        - A time limit on `arrivingSoon` when an old runner can't be killed:
          phone commands for its threads wait as long as it lives.
+   - S8 (23 Dec), what `tb status` and `tb archive limits` say of the
+     index (`archive-progress.ts`): a read-out of what the schedule keeps,
+     no new column and nothing new sent. The worker is asked each minute, so
+     the command never waits for it.
+     - How far today's segment goes: the time of the first text it lacks.
+       Each older period behind, once, under the first reason that holds
+       it: no room, a day too big, a failure, a newer period to go first
+       (named), or only its turn; with how long ago it last went up, or
+       never. The reasons are the schedule's own (`blocker`, which
+       `nextDue` asks too).
+     - Threads left out of a segment (their folder's secrets or their record
+       unread, not read to the end, being sent again), those a handover
+       couldn't bring over (till a restart) and those with no number: how
+       many, and the first three by title. A title is looked up as it's
+       shown, masked as search masks it, with search's check and the
+       folder's privacy asked again, so a private thread is only counted.
+       A thread is numbered as a period of its is built, so many have none
+       while months wait for room.
+     - What was sent since midnight UTC or the runner's start, whichever is
+       later: kept in memory, a failed put's parts counted as well.
+     - `textLimits` says the index's bytes beside the text's
+       (`indexTotal`, optional, so no new API version).
+     - `notFindable(threadId)`, for piece C: from which seq a thread's text
+       isn't in Convex or goes up again, and why all of it is left out. Text
+       Convex took since its period was last built isn't in that: the
+       segment's `builtRev` says it.
+     - The same period failing for a new reason is logged (its numbers and
+       ids aside).
    - Open for piece B (from A5): ~~each thread left out costs a full
      rebuild of its period, to settle before builds are scheduled (A6
      moves the file check to the snapshot; a thread written during the

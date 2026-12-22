@@ -935,7 +935,8 @@ export function formatArchiveUpload(s: UploadStatus): string {
   const mb = (n: number) => `${(n / 1024 / 1024).toFixed(1)} MiB`;
   const total = s.usage?.textTotal ?? s.usage?.total;
   const limit = s.usage ? (s.usage.limit ?? s.usage.cap) : undefined;
-  const usage = total !== undefined && limit !== undefined ? `; ${mb(total)} of the archive's ${mb(limit)} text limit in use` : '';
+  const index = s.usage?.total !== undefined && s.usage.textTotal !== undefined ? s.usage.total - s.usage.textTotal : 0;
+  const usage = total === undefined || limit === undefined ? '' : index ? `; ${mb(total)} of text and ${mb(index)} of search index in use, of the archive's ${mb(limit)} limit` : `; ${mb(total)} of the archive's ${mb(limit)} text limit in use`;
   const skipped = s.skipped ? `, ${s.skipped} left for an hour (${s.skipReason ?? 'refused'})` : '';
   const sent = `${s.sent} files (${mb(s.bytes)}) sent since start, ${s.behind} threads behind${skipped}`;
   switch (s.state) {

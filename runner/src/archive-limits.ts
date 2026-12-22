@@ -33,8 +33,9 @@ export const MAX_BLOCK = 9 * 1024 * 1024;
 // files, far under MAX_PARTS (archive-format.ts), which the backend takes.
 export const MAX_EVENT = 16 * 1024 * 1024;
 
-// The archive's limits as convex/archive.ts textLimits and setLimits answer, in bytes.
-export type ArchiveLimits = { text: number; isDefault: boolean; textTotal: number; min: number; max: number };
+// The archive's limits as convex/archive.ts textLimits and setLimits answer, in
+// bytes. `indexTotal`: the search index's; a backend from before S8 doesn't say.
+export type ArchiveLimits = { text: number; isDefault: boolean; textTotal: number; indexTotal?: number; min: number; max: number };
 
 /** A size the owner writes: bytes, or with K, M, G or T (powers of 1024, an optional B or iB). Undefined if it isn't one. */
 export function parseSize(text: string): number | undefined {
@@ -48,10 +49,12 @@ export function parseSize(text: string): number | undefined {
 /** `tb archive limits`'s answer. */
 export function formatArchiveLimits(l: ArchiveLimits): string {
   const size = (n: number) => (n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(n % 1024 ** 3 ? 2 : 0)} GiB` : `${(n / 1024 ** 2).toFixed(n % 1024 ** 2 ? 1 : 0)} MiB`);
-  const pct = Math.round((l.textTotal / l.text) * 100);
+  const total = l.textTotal + (l.indexTotal ?? 0);
+  const pct = (n: number) => `${Math.round((n / l.text) * 100)}%`;
   return [
     `archive text limit: ${size(l.text)}${l.isDefault ? ' (the default)' : ''}`,
-    `text in use: ${size(l.textTotal)} (${pct}%); the backfill stops at ${Math.round(BACKFILL_SHARE * 100)}% (${size(BACKFILL_SHARE * l.text)}). With the search index counted too: new index stops at ${Math.round(INDEX_SHARE * 100)}% (${Math.round(OLDER_SHARE * 100)}% for weeks before this one), new text pauses at the limit, text sent again goes on up to 64 MiB past it, drops never wait`,
+    l.indexTotal === undefined ? `text in use: ${size(l.textTotal)} (${pct(l.textTotal)})` : `in use: ${size(total)} (${pct(total)}): ${size(l.textTotal)} of text, ${size(l.indexTotal)} of search index`,
+    `the backfill stops with text at ${Math.round(BACKFILL_SHARE * 100)}% (${size(BACKFILL_SHARE * l.text)}). With the search index counted too: new index stops at ${Math.round(INDEX_SHARE * 100)}% (${Math.round(OLDER_SHARE * 100)}% for weeks before this one), new text pauses at the limit, text sent again goes on up to 64 MiB past it, drops never wait`,
     `set it with tb archive limits <size> (from ${size(l.min)} to ${size(l.max)}, e.g. 10G), or tb archive limits default`,
   ].join('\n');
 }

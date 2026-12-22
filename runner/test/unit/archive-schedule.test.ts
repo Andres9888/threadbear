@@ -16,8 +16,9 @@ import { FakeBackend } from '../helpers/archive-text-backend.ts';
 import { convexSegments } from '../helpers/segment-backend.ts';
 import { ArchiveIndex } from '../../src/archive-index.ts';
 import { Peers, writeDrainInfo, type PeerClient } from '../../src/handover.ts';
-import { ArchiveSearch, keptThreadIds, type IndexedThread } from '../../src/archive-search.ts';
+import { ArchiveSearch, formatArchiveSearch, keptThreadIds, type IndexedThread } from '../../src/archive-search.ts';
 import { layout, periodSpan, plan, type Period } from '../../src/archive-periods.ts';
+import { formatIndex, progressOf, type IndexStatus } from '../../src/archive-progress.ts';
 import { nextDue, roomLeft, SHARED, waits, type Last, type PeriodState } from '../../src/archive-schedule.ts';
 import type { Live } from '../../src/archive-put.ts';
 import { BACKFILL_SHARE, indexFree as freeOf, OLDER_SHARE, type Free } from '../../src/archive-limits.ts';
@@ -523,17 +524,20 @@ async function runner(extra: Extra = {}) {
   const home = tmpDir();
   const threadsDir = path.join(home, 'threads');
   const workerFile = path.join(tmpDir(), 'worker.mjs');
-  const shared = new BigInt64Array(new SharedArrayBuffer(8));
+  const shared = new BigInt64Array(new SharedArrayBuffer(16));
   setEnvironmentData(workerFile, shared.buffer);
   let ahead = (extra.start ?? NOW) - Date.now();
   const write = () => void Atomics.store(shared, 0, BigInt(ahead));
   write();
   const now = () => Date.now() + ahead;
   const src = new URL('../../src/', import.meta.url).href;
-  fs.writeFileSync(workerFile, `import { getEnvironmentData } from 'node:worker_threads';\nconst ahead = new BigInt64Array(getEnvironmentData(${JSON.stringify(workerFile)}));\nconst real = Date.now;\nDate.now = () => real() + Number(Atomics.load(ahead, 0));\nawait import('${src}archive-worker.ts');\n`);
+  // While its second number is 1, the worker reads a long file a little at a time, longer than a slice for each.
+  fs.writeFileSync(workerFile, `import fs from 'node:fs';\nimport { getEnvironmentData } from 'node:worker_threads';\nconst ahead = new BigInt64Array(getEnvironmentData(${JSON.stringify(workerFile)}));\nconst real = Date.now;\nDate.now = () => real() + Number(Atomics.load(ahead, 0));\nconst read = fs.readSync;\nfs.readSync = (fd, buf, at, len, pos) => {\n  if (len <= 65536 || Atomics.load(ahead, 1) !== 1n) return read(fd, buf, at, len, pos);\n  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 120);\n  return read(fd, buf, at, 65536, pos);\n};\nawait import('${src}archive-worker.ts');\n`);
   const cs = await convexSegments();
   const be = new FakeBackend();
   const recs = new Map<string, IndexedThread>([[A, meta(A)], [B, meta(B)]]);
+  const secret = new Set<string>();
+  const stuck = new Set<string>();
   const threads: Record<string, Thread> = { [A]: new Thread(threadsDir, A), [B]: new Thread(threadsDir, B) };
   const puts: Put[] = [];
   const said: string[] = [];
@@ -560,11 +564,12 @@ async function runner(extra: Extra = {}) {
       log: { ...nullLogger, info: (m: string) => void (m.includes('put into Convex') && told.push(m)), warn: (m: string, x?: object) => void said.push(`${m} ${JSON.stringify(x ?? {})}`) },
       on: () => sw.on,
       known: known.now,
-      scrub: (t) => t,
+      scrub: (t) => t.replaceAll('hunter2', '[masked]'),
+      stuck: () => [...stuck],
       threads: () => [...recs.values(), ...keptIds().flatMap((id) => keptRec(id) ?? [])],
       thread: (id) => recs.get(id) ?? keptRec(id),
       ids: () => [...recs.keys(), ...keptIds()],
-      ...(extra.disk ? { isPrivate: (id: string) => (recs.has(id) ? false : ((r) => r && Boolean(r.wasPrivate))(load(id))) } : {}),
+      isPrivate: (id) => (secret.has(id) ? true : !extra.disk || recs.has(id) ? false : ((r) => r && Boolean(r.wasPrivate))(load(id))),
       now,
       script: new URL(`file://${workerFile}`),
       limits: { tickMs: extra.tickMs ?? 3_600_000, putRetryMs: 0, ...(extra.cutWaitMs === undefined ? {} : { cutWaitMs: extra.cutWaitMs }), ...(extra.maxSegment ? { buildMaxSegment: extra.maxSegment } : {}) },
@@ -579,7 +584,7 @@ async function runner(extra: Extra = {}) {
     const inner = s as unknown as { index: { ready: boolean; call: <T>(ask: unknown, ms: number) => Promise<T> }; ensure: () => Promise<void> };
     return { s, inner };
   };
-  const c = { ...make(), known, cs, be, recs, puts, said, told, sw, kinds, now };
+  const c = { ...make(), secret, stuck, known, cs, be, recs, puts, said, told, sw, kinds, now };
   const up = async () => {
     c.s.start();
     await until(() => c.inner.index.ready, 'the worker up');
@@ -601,6 +606,7 @@ async function runner(extra: Extra = {}) {
     home,
     threads,
     advance,
+    slowly: (on: boolean) => void Atomics.store(shared, 1, on ? 1n : 0n),
     uploaded,
     // Words said now (or at `ts`) and uploaded.
     say: async (id: string, words: string, ts = now()) => {
@@ -1905,11 +1911,13 @@ test('S7: while the index still reads threads in (built again, say), no period i
     assert.equal((db.prepare("SELECT count(*) AS n FROM dirt WHERE kind = 'drop'").get() as { n: number }).n > 0, true);
     db.exec("UPDATE meta SET value = 'older' WHERE key = 'format'");
     db.close();
+    c.slowly(true);
     await c.restart();
     c.advance(HOUR);
     const pending = async () => (await c.inner.index.call<{ pending: number }>({ kind: 'status' }, 60_000)).pending;
     assert.deepEqual(await c.pass(), []);
     assert.ok((await pending()) > 0, 'read too soon to tell');
+    c.slowly(false);
     for (let i = 0; i < 4000 && (await pending()); i++) await new Promise((r) => setTimeout(r, 25));
     assert.equal(await pending(), 0);
     await c.pass(15 * MIN);
@@ -2110,6 +2118,13 @@ test("S7: a try's note: begun, a failure that stands; excused, all as it was bef
     await note({ how: 'begun' });
     await note({ how: 'refused', needs: 8 });
     assert.deepEqual([row().fails, row().needs, row().dseq >= 0], [5, 8, true]);
+    const was = () => {
+      const db = new DatabaseSync(path.join(home, 'archive-search', 'index.db'));
+      const r = db.prepare('SELECT was FROM seg_tries WHERE t0 = ?').get(period.t0) as { was: string | null };
+      db.close();
+      return r.was;
+    };
+    assert.equal(was(), null, 'nothing left to go back to');
     // No answer: as it was, but for when.
     set();
     await note({ how: 'begun' });
@@ -2261,4 +2276,195 @@ test('S7: a build that ends the worker each time is not begun again at every sta
     await c.pass(13 * MIN, MIN);
     assert.equal(c.builds(), built);
     assert.equal((await c.pass(4 * MIN, MIN)).length, 1);
+  }));
+
+// ---- what tb status says (S8)
+
+test('S8: which periods are behind, and why: no room, a day too big, a failure, a newer one first, or only its turn; today to the first text its segment lacks', () => {
+  const q = quiet();
+  const behind = (now = NOW) => progressOf(q.periods, q, now);
+  assert.deepEqual(behind(), { today: true, behind: [] });
+  Object.assign(at(q, TODAY), { dirt: { since: NOW - 5 * MIN, at: NOW }, last: put(NOW - 6 * MIN) });
+  assert.deepEqual(behind(), { today: NOW - 5 * MIN, behind: [] }, 'not for its usual wait');
+  Object.assign(at(q, TODAY), { covered: false, last: undefined });
+  assert.deepEqual(behind(), { behind: [] });
+  q.free = { recent: 5 * MIB, older: 0 };
+  Object.assign(at(q, TODAY), { last: { at: 0, fails: 0, dseq: 0, needs: 7 * MIB } });
+  assert.deepEqual(behind().behind, [{ span: TODAY, why: 'room' }]);
+  Object.assign(at(q, TODAY), { covered: true, dirt: undefined, last: put(0) });
+  // Put a week ago, text since.
+  const week = NOW - 7 * DAY;
+  at(q, NOV).dirt = { since: NOW - MIN, at: NOW - MIN };
+  assert.deepEqual(behind().behind, [{ span: NOV, put: week }]);
+  at(q, NOV).last!.needs = 3 * MIB;
+  assert.deepEqual(behind().behind, [{ span: NOV, put: week, why: 'room' }]);
+  // Something dropped since: it may be any size, so it's tried.
+  at(q, NOV).dirt!.drop = { since: NOW - MIN, seq: 3 };
+  assert.deepEqual(behind().behind, [{ span: NOV, put: week }]);
+  at(q, NOV).dirt = undefined;
+  Object.assign(at(q, OCT), { covered: false, last: { at: NOW - MIN, fails: 2, dseq: 0 } });
+  assert.deepEqual(behind().behind, [{ span: OCT, why: 'failed' }]);
+  Object.assign(at(q, OCT).last!, { fails: 0, needs: 65 * MIB });
+  assert.deepEqual(behind().behind, [{ span: OCT, why: 'tooBig' }]);
+  Object.assign(at(q, OCT), { covered: true });
+  // An old today reaches out of the block, so today goes first, and there's no room for that.
+  q.live.segments = [...q.live.segments.filter((x) => x.t1 !== null), { id: 'old', t0: Date.UTC(2026, 11, 16), t1: null, bytes: MIB }].sort((x, y) => x.t0 - y.t0);
+  q.free = { recent: MIB, older: 0 };
+  Object.assign(at(q, BLOCK), { covered: false });
+  Object.assign(at(q, TODAY), { last: { at: 0, fails: 0, dseq: 0, needs: 3 * MIB } });
+  assert.deepEqual(behind().behind, [{ span: BLOCK, put: week, why: 'room', on: TODAY }]);
+  // Its own trouble is what's said, not the newer one's.
+  at(q, BLOCK).last!.needs = 65 * MIB;
+  assert.deepEqual(behind().behind, [{ span: BLOCK, put: week, why: 'tooBig' }]);
+});
+
+test('S8: the lines of tb status: short, the first few of each kind, and none for what there is none of', () => {
+  const none = { n: 0, names: [] };
+  const s: IndexStatus = { leftOut: { held: none, part: none, again: none, noNum: none, stuck: none }, sent: { since: NOW - 3 * HOUR, puts: 1, bytes: 1.5 * MIB } };
+  assert.equal(formatIndex(s, NOW), '  search index in Convex: waiting to hear what Convex holds; 1.5 MiB sent in 1 put since 2026-12-22 09:00Z');
+  s.progress = { today: true, behind: [] };
+  assert.equal(formatIndex(s, NOW), '  search index in Convex: today up to date; 1.5 MiB sent in 1 put since 2026-12-22 09:00Z');
+  s.failing = 'fetch failed';
+  s.progress = {
+    today: NOW - 10 * MIN,
+    behind: [...['a', 'b', 'c', 'd', 'e'].map((x) => ({ span: x, why: 'room' as const })), { span: 'big', put: NOW - 72 * HOUR, why: 'tooBig' }, { span: 'f', put: NOW - 90 * MIN, why: 'failed' }, { span: 'w', put: NOW - 5 * MIN }, { span: 'old', why: 'room', on: 'new' }],
+  };
+  s.leftOut = { held: { n: 5, names: ['One', 'Two', 'Three'] }, part: none, again: { n: 1, names: ['Four'] }, noNum: { n: 2, names: [] }, stuck: { n: 1, names: ['Five'] } };
+  assert.deepEqual(formatIndex(s, NOW).split('\n'), [
+    '  search index in Convex: today up to 2026-12-22 11:50Z; 1.5 MiB sent in 1 put since 2026-12-22 09:00Z',
+    '    failing, tried again: fetch failed',
+    '    no room (tb archive limits raises the limit): 6 periods: a (never uploaded), b (never uploaded), c (never uploaded), d (never uploaded), and 2 more',
+    '    a day too big to upload: 1 period: big (uploaded 3 days ago)',
+    '    failed, tried again later: 1 period: f (uploaded 1 h ago)',
+    '    waiting for its turn: 1 period: w (uploaded 5 min ago)',
+    '    left out until its folder\'s secrets and its record can be read: 5 threads: "One", "Two", "Three", and 2 more',
+    '    left out until its text is sent again: 1 thread: "Four"',
+    '    couldn\'t be opened after an update (restarting the runner tries again): 1 thread: "Five"',
+    '    no number yet (given as a period of theirs is next built): 2 threads',
+  ]);
+  s.progress = { behind: [{ span: 'old', why: 'room', on: 'new' }] };
+  assert.match(formatIndex(s, NOW), /nothing of today yet;.*\n.*\n    no room .*: 1 period: old \(never uploaded, needs new first\)/);
+});
+
+// tb status's own words, the worker asked first (as each minute's tick does).
+async function status(c: Runner): Promise<IndexStatus> {
+  await (c.s as unknown as { lookAtIndex: () => Promise<void> }).lookAtIndex();
+  const s = c.s.status()!.index;
+  assert.ok(s);
+  return s;
+}
+
+test('S8: tb status end to end: how far the index goes, what waits for room, and what was sent since midnight, a put that failed counted too', () =>
+  using({}, async (c) => {
+    c.threads[A]!.add(Date.UTC(2026, 9, 5), user('october'));
+    await c.say(A, 'today');
+    assert.equal((await status(c)).progress, undefined, 'Convex not asked yet');
+    const began = c.now();
+    await indexFree(c, 0);
+    await c.pass();
+    const first = await status(c);
+    assert.equal(first.progress!.today, true);
+    assert.deepEqual(first.progress!.behind, [{ span: OCT, why: 'room' }]);
+    const bytes = (await c.cs.live()).segments[0]!.bytes!;
+    assert.deepEqual([first.sent.puts, first.sent.bytes], [1, bytes]);
+    assert.ok(first.sent.since <= began && first.sent.since > began - HOUR, 'since the start');
+    const at = c.now();
+    await c.say(A, 'more');
+    const upTo = (await status(c)).progress!.today as number;
+    assert.ok(upTo >= at - 1000 && upTo <= c.now(), 'to the first it lacks');
+    // Refused once uploaded: sent all the same.
+    const count = c.cs.hooks.put!;
+    c.cs.hooks.put = (a, n) => (void count(a, n), { answer: { refused: 'front', message: 'no' } });
+    await c.pass(15 * MIN);
+    const after = (await status(c)).sent;
+    assert.equal(after.puts, 1);
+    assert.ok(after.bytes >= 2 * bytes, `${after.bytes}`);
+    assert.match(formatArchiveSearch(c.s.status()!), /\n {2}search index in Convex: today up to .*\n(.*\n)*.*2026-10-01\.\.2026-11-01 \(never uploaded\)/);
+    c.advance(13 * HOUR);
+    assert.deepEqual((await status(c)).sent, { since: Date.UTC(2026, 11, 23), puts: 0, bytes: 0 });
+    c.sw.sync = false;
+    assert.equal(c.s.status()!.index, undefined, 'nothing said while it is off');
+  }));
+
+test("S8: what tb archive build put is known to tb status, though the schedule has asked Convex nothing since", () =>
+  using({}, async (c) => {
+    await c.say(A, 'today');
+    const r = await c.s.build({ upload: true });
+    assert.ok('periods' in r && r.periods.length === 1, JSON.stringify(r));
+    assert.deepEqual((await status(c)).progress, { today: true, behind: [] });
+  }));
+
+test("S8: threads left out are named, never one that's private: its number only; what of a thread can't be found yet", () =>
+  using({}, async (c) => {
+    c.recs.set(A, { ...meta(A), title: 'Open  one\nhere hunter2' });
+    c.recs.set(B, { ...meta(B), title: 'Hidden one' });
+    await c.say(A, 'today');
+    await c.say(B, 'today too');
+    // Its number not given yet: in no segment.
+    const db = new DatabaseSync(path.join(c.home, 'archive-search', 'index.db'));
+    db.exec('DELETE FROM nums');
+    assert.deepEqual((await status(c)).leftOut.noNum, { n: 2, names: (db.prepare('SELECT id FROM threads ORDER BY last_ts DESC').all() as { id: string }[]).map((r) => (r.id === A ? 'Open one here [masked]' : 'Hidden one')) });
+    assert.deepEqual(await c.s.notFindable(A), { out: 'noNum' });
+    // Private since the worker was asked: gone from the next answer, before any sweep.
+    c.secret.add(B);
+    c.stuck.add(A).add(B);
+    const now = c.s.status()!;
+    assert.deepEqual(now.index!.leftOut.stuck, { n: 2, names: ['Open one here [masked]'] });
+    assert.deepEqual(now.index!.leftOut.noNum, { n: 2, names: ['Open one here [masked]'] });
+    assert.doesNotMatch(JSON.stringify(now) + formatArchiveSearch(now), /Hidden/);
+    await assert.rejects(c.s.notFindable(B), /isn't one this computer's index has/);
+    c.secret.delete(B);
+    await c.pass();
+    assert.deepEqual((await status(c)).leftOut.noNum, { n: 0, names: [] }, 'numbered by the build');
+    assert.equal(await c.s.notFindable(A), undefined);
+    await assert.rejects(c.s.notFindable('nobody'), /isn't one/);
+    // The rest, as the index keeps it.
+    const n = (db.prepare('SELECT n FROM threads WHERE id = ?').get(A) as { n: number }).n;
+    db.prepare('UPDATE threads SET redo = 1 WHERE n = ?').run(n);
+    assert.deepEqual(await c.s.notFindable(A), { resend: 1 });
+    db.prepare('UPDATE threads SET redo = NULL, again = 1 WHERE n = ?').run(n);
+    db.prepare('INSERT INTO left_out(id, t0, t1, why) VALUES (?, 0, 1, 2), (?, 1, 2, 2), (?, 0, 1, 1)').run(B, B, A);
+    const out = (await status(c)).leftOut;
+    assert.deepEqual([out.again, out.held, out.part], [{ n: 1, names: ['Open one here [masked]'] }, { n: 1, names: ['Hidden one'] }, { n: 1, names: ['Open one here [masked]'] }]);
+    assert.deepEqual([await c.s.notFindable(A), await c.s.notFindable(B)], [{ out: 'again' }, { out: 'held' }]);
+    db.exec('UPDATE threads SET again = 0; DELETE FROM left_out');
+    // Text the index has and Convex doesn't.
+    const seq = c.threads[A]!.seq + 1;
+    c.threads[A]!.add(c.now(), user('later'));
+    await c.s.range(A, { fromSeq: seq });
+    assert.deepEqual(await c.s.notFindable(A), { unsent: seq });
+    db.close();
+  }));
+
+test("S8: a period not put for another reason than last time is said again; the same reason with other numbers isn't", () =>
+  using({}, async (c) => {
+    await c.say(A, 'today');
+    let message = 'busy [Request ID: 1f2a] at 10';
+    c.cs.hooks.put = () => ({ answer: { refused: 'front', message } });
+    await c.pass(20 * MIN);
+    assert.equal(reasons(c, TODAY), 1);
+    message = 'busy [Request ID: a93bc] at 2222';
+    c.advance(HOUR);
+    await c.pass();
+    assert.equal(reasons(c, TODAY), 1);
+    message = 'its first part is damaged';
+    c.advance(3 * HOUR);
+    await c.pass();
+    assert.equal(reasons(c, TODAY), 2, c.said.join('\n'));
+    assert.equal(reasons(c, 'damaged'), 1);
+  }));
+
+test('S8: the read-out is asked for each minute, with nothing else to do', () =>
+  using({ tickMs: 20 }, async (c) => {
+    await c.say(A, 'today');
+    // The pass that puts it over, and one more that finds nothing due.
+    await until(async () => (await c.live()).length === 1, 'put');
+    await c.s.scheduleNow();
+    await c.s.scheduleNow();
+    const built = c.builds();
+    const asked = () => c.kinds.filter((k) => k === 'indexState').length;
+    const from = asked();
+    await until(() => asked() > from + 5, 'asked');
+    assert.equal(c.s.status()!.index!.progress!.today, true);
+    assert.equal(c.builds(), built);
   }));

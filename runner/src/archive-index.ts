@@ -30,6 +30,7 @@ import { DocBuilder, exactMatch, fold, inputText, rankedMatch, RECENCY_BOOST, re
 import { SCRUB_RULES_VERSION, scrubEveryString } from './redaction.ts';
 import { firstOwnSeq, MAX_BLOCK_TEXT, type ArchiveBlock } from './archive-format.ts';
 import { endOf, layout, UNDATED_END, type Period } from './archive-periods.ts';
+import { NAMES, type LeftOut, type NotFindable } from './archive-progress.ts';
 import type { DirtOf, PeriodState, Last } from './archive-schedule.ts';
 import { applySpans, clipSpans, mergeSpans, sameSpans, unionSpans, type Span } from './secret-values.ts';
 
@@ -2415,6 +2416,40 @@ export class ArchiveIndex {
       };
     });
     return { periods, all: this.lastOf(undefined) };
+  }
+
+  /** Threads Convex holds text of that a segment built now lacks, by why, or that one before did and nothing has built since. */
+  leftOut(): LeftOut {
+    const out = (sql: string, ...a: number[]) => {
+      const ids = (this.read(sql).all(...a) as { id: string }[]).map((r) => r.id);
+      return { n: ids.length, ids: ids.slice(0, 4 * NAMES) };
+    };
+    const why = 'SELECT DISTINCT id FROM left_out WHERE why & ? != 0 ORDER BY id';
+    const held = (and: string) => `SELECT t.id FROM threads t JOIN confirmed c ON c.id = t.id LEFT JOIN nums m ON m.id = t.id WHERE min(c.through, t.sent) >= max(0, t.moved_in + 1) AND ${and} ORDER BY t.last_ts DESC`;
+    return { held: out(why, LEFT_HELD), part: out(why, LEFT_PART), again: out(held('t.again != 0')), noNum: out(held('m.num IS NULL')) };
+  }
+
+  /**
+   * What of a thread other computers can't find yet, from which seq: text
+   * Convex doesn't hold (`unsent`) or is to be sent again (`resend`), all
+   * of it while it's left out (leftOut's reasons). Undefined: nothing, but
+   * for what Convex took since its period's segment was built, which that
+   * segment's builtRev says. For search_threads (piece C).
+   */
+  notFindable(id: string): NotFindable | undefined {
+    const t = this.read('SELECT t.n, t.sent, t.moved_in, t.size, t.redo, t.again, c.through, m.num FROM threads t LEFT JOIN confirmed c ON c.id = t.id LEFT JOIN nums m ON m.id = t.id WHERE t.id = ?').get(id) as { n: number; sent: number; moved_in: number; size: number; redo: number | null; again: number; through: number | null; num: number | null } | undefined;
+    if (!t) return { out: 'unread' };
+    const from = Math.max(0, firstOwnSeq(t.moved_in));
+    const through = Math.max(from - 1, Math.min(t.through ?? -1, t.sent));
+    const next = this.read('SELECT id FROM rows WHERE id >= ? AND id < ? ORDER BY id LIMIT 1').get(t.n * THREAD + (through + 1) * PIECES, (t.n + 1) * THREAD) as { id: number } | undefined;
+    const held = this.read('SELECT 1 AS x FROM left_out WHERE id = ? AND why & ? != 0').get(id, LEFT_HELD);
+    const out: NotFindable['out'] = !wholeFile(t.size) ? 'unread' : held ? 'held' : t.again ? 'again' : through >= from && t.num === null ? 'noNum' : undefined;
+    const r = {
+      ...(next ? { unsent: Math.floor((next.id - t.n * THREAD) / PIECES) } : {}),
+      ...(t.redo !== null && t.redo <= through ? { resend: Math.max(from, t.redo) } : {}),
+      ...(out ? { out } : {}),
+    };
+    return Object.keys(r).length ? r : undefined;
   }
 
   /** The last touch's number so far: every drop to come has a later one. */

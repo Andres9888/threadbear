@@ -1854,6 +1854,7 @@ async function main(): Promise<void> {
           threads: () => [...[...runner.threads.values()].flatMap((st) => indexedThread(st) ?? []), ...keptIds().flatMap((id) => keptThread(id) ?? [])],
           thread: (id) => indexedThread(runner.threads.get(id)) ?? keptThread(id),
           kept: keptIds,
+          stuck: () => peers.stuckIds(),
           // Nothing is put into Convex while this runner hands over (archive-put.ts).
           handingOver: () => (draining ? 'this runner is handing over to a newer one' : undefined),
           isPrivate: (id) => {
@@ -2358,7 +2359,9 @@ async function main(): Promise<void> {
     const text = (p as { text?: unknown } | undefined)?.text;
     if (text !== undefined && text !== null && (typeof text !== 'number' || !Number.isSafeInteger(text) || text <= 0)) throw new RpcError(ErrorCode.badParams, 'text must be a whole number of bytes, or null for the default');
     try {
-      return { limits: await sync.archiveLimits(text as number | null | undefined) };
+      const limits = await sync.archiveLimits(text as number | null | undefined);
+      const index = archiveSearch?.status()?.index;
+      return { limits, ...(index ? { index } : {}) };
     } catch (e) {
       throw new RpcError(ErrorCode.badParams, e instanceof Error ? e.message : String(e));
     }

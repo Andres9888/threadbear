@@ -934,6 +934,11 @@ export class Peers {
     return this.arriving.has(threadId) && !this.givenUp.has(threadId);
   }
 
+  // Those given up on till a restart, for tb status.
+  stuckIds(): string[] {
+    return [...this.givenUp].filter((id) => this.arriving.has(id));
+  }
+
   arrivingIds(): string[] {
     return [...this.arriving];
   }

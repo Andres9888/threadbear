@@ -39,6 +39,7 @@ import { keepFolder } from './archive-keep.ts';
 import { indexFree, INDEX_SHARE, OLDER_SHARE, type Free } from './archive-limits.ts';
 import { roomLeft } from './archive-schedule.ts';
 import { SEG_MAX_BYTES } from './archive-segment.ts';
+import { formatIndex, NAMES, type IndexStatus, type LeftOut, type NotFindable, type Out, type Progress } from './archive-progress.ts';
 
 export const ARCHIVE_SEARCH_EXPERIMENT = 'archiveSearch';
 
@@ -64,6 +65,9 @@ export type ArchiveRequest = { id: number } & (
   | { kind: 'buildLayout' }
   // The schedule's (S7): what's due, what became of it, and a period cut smaller.
   | { kind: 'buildDue'; look?: Look }
+  // For tb status and, later, search_threads (S8).
+  | { kind: 'indexState'; look?: Look }
+  | { kind: 'notFindable'; threadId: string }
   | { kind: 'buildNote'; period?: Period; how: Noted; needs?: number; early?: true }
   | { kind: 'buildPieces'; t0: number; t1: number | null; live?: LiveSegment[] }
   | { kind: 'buildStart'; t0: number; t1: number | null; held: string[] }
@@ -80,7 +84,7 @@ export type ArchiveRequest = { id: number } & (
 export type ArchiveStats = { pending: number; failed: number; threads: number; bytes: number };
 // tb status's: whether it's up, and how far it's got.
 // `segments`: 'tooOld' when the backend can't give thread numbers yet (API 154), so no index segment is built.
-export type ArchiveStatus = { on: true; state: 'up' | 'starting' | 'down' | 'waiting'; error?: string; upload?: UploadStatus; segments?: 'tooOld' } & Partial<ArchiveStats>;
+export type ArchiveStatus = { on: true; state: 'up' | 'starting' | 'down' | 'waiting'; error?: string; upload?: UploadStatus; segments?: 'tooOld'; index?: IndexStatus } & Partial<ArchiveStats>;
 export type ArchiveReply =
   | { id: number; ok: true; value: unknown }
   | { id: number; ok: false; error: string }
@@ -93,6 +97,8 @@ export type Look = { live: Live; free: Free };
 // it, newest first, of the periods laid out (`layout`); `early`: before
 // today's time. `look`: it needs a Look first. Neither: nothing's due.
 export type BuildDue = { due?: { period: Period; order: Period[]; layout: Period[]; early?: true }; look?: true };
+// How far the index in Convex goes, as the worker sees it (archive-progress.ts).
+export type IndexState = { progress?: Progress; leftOut: LeftOut };
 // What the schedule notes of a try (archive-worker.ts buildNote).
 type Noted = 'begun' | 'excused' | 'sized' | 'refused' | 'lost' | 'failed';
 // A period cut smaller: all its pieces, and those to build.
@@ -398,6 +404,8 @@ export class ArchiveSearch implements ArchiveToolControl {
     thread: (id: string) => IndexedThread | undefined;
     // Threads a draining runner keeps: indexed here, as it no longer writes.
     kept?: () => string[];
+    // Those that couldn't be taken in from one and wait for a restart (Peers.stuckIds), for tb status.
+    stuck?: () => string[];
     // Why this runner is handing over now (main.ts: draining), or undefined: nothing is put meanwhile.
     handingOver?: () => string | undefined;
     // Every thread this runner has or indexes for a draining one (cheap: ids only).
@@ -426,7 +434,13 @@ export class ArchiveSearch implements ArchiveToolControl {
   // What Convex last said it holds and has room for; undefined: to be asked (after any put).
   private look?: Look & { at: number };
   // What the schedule last said of each period not put (say).
-  private unputSaid = new Map<string, string>();
+  private unputSaid = new Map<string, { said: string; why: string }>();
+  // For tb status: what Convex held and had room for when last heard (the
+  // schedule's `look` goes with each put), what the worker made of it, and
+  // what was sent since midnight UTC or the start.
+  private lastLook?: Look;
+  private indexState?: IndexState;
+  private sent = { since: 0, puts: 0, bytes: 0 };
   private index: Side;
   private query: Side;
   private writing = true;
@@ -474,6 +488,7 @@ export class ArchiveSearch implements ArchiveToolControl {
   constructor(deps: ArchiveSearch['deps']) {
     if (spawnGateInstalled()) throw new Error(BOX_REFUSED);
     this.deps = deps;
+    this.sent.since = this.now();
     const script = deps.script ?? new URL('./archive-worker.ts', import.meta.url);
     const lost = (role: string) => (why: string) => {
       if (this.closed) return;
@@ -686,7 +701,8 @@ export class ArchiveSearch implements ArchiveToolControl {
           }
           let out: PutOutcome;
           try {
-            out = await putPeriod(to.seg, p, { builtRev: result.builtRev ?? 0, buildSeq: result.buildSeq, parts: this.partsOf(dir!, built) }, state, {
+            const seg: SegmentBackend = { ...to.seg, upload: (url, bytes) => (this.noteSent(0, bytes.length), to.seg.upload(url, bytes)) };
+            out = await putPeriod(seg, p, { builtRev: result.builtRev ?? 0, buildSeq: result.buildSeq, parts: this.partsOf(dir!, built) }, state, {
               mayPut: to.guard,
               layout: to.layout,
               wait: (ms) => new Promise((r) => setTimeout(r, ms)),
@@ -713,6 +729,7 @@ export class ArchiveSearch implements ArchiveToolControl {
           }
           free = left;
           state.done.push(p);
+          if (!out.none) this.noteSent(1, 0);
           await this.buildDone(result.buildSeq);
           periods.push({ ...built, put: { ...(out.id ? { id: out.id } : {}), ...(out.none ? { none: true } : {}), replaced: out.replaced.length, tries: out.tries } });
           buildSeq = result.buildSeq;
@@ -736,7 +753,51 @@ export class ArchiveSearch implements ArchiveToolControl {
       };
     } finally {
       if (to) fs.rmSync(dir!, { recursive: true, force: true });
+      if (state) this.lastLook = { live: state.live, free: free ?? this.lastLook?.free ?? indexFree(undefined) };
     }
+  }
+
+  // Bytes as each part goes, its put failing after or not: that's what was sent.
+  private noteSent(puts: number, bytes: number): void {
+    const { since, ...was } = this.sentNow();
+    this.sent = { since, puts: was.puts + puts, bytes: was.bytes + bytes };
+  }
+
+  private sentNow(): IndexStatus['sent'] {
+    const midnight = Math.floor(this.now() / 86_400_000) * 86_400_000;
+    return this.sent.since >= midnight ? this.sent : { since: midnight, puts: 0, bytes: 0 };
+  }
+
+  // What tb status says of the index in Convex, asked each minute, so it never waits for the worker.
+  private async lookAtIndex(): Promise<void> {
+    if (!this.segmentsNow()) return;
+    this.indexState = await this.index.call<IndexState>({ kind: 'indexState', ...(this.lastLook ? { look: this.lastLook } : {}) }, 60_000).catch(() => this.indexState);
+  }
+
+  // As search has it, each name asked for as it's shown: never a thread
+  // that's private now, or was (meta), whatever the worker still lists.
+  private names(o: Out): { n: number; names: string[] } {
+    const titles = o.ids.flatMap((id) => (this.deps.isPrivate?.(id) === true ? [] : (this.meta(id)?.title ?? [])));
+    return { n: o.n, names: titles.slice(0, NAMES).map((t) => short(this.deps.scrub(t).replace(/\s+/g, ' ').trim(), 60)) };
+  }
+
+  private indexStatus(): IndexStatus | undefined {
+    const s = this.indexState;
+    if (!s || !this.segmentsNow()) return undefined;
+    const { held, part, again, noNum } = s.leftOut;
+    const failing = this.unputSaid.get(EVERY)?.why;
+    const stuck = this.deps.stuck?.() ?? [];
+    return { ...(s.progress ? { progress: s.progress } : {}), leftOut: { held: this.names(held), part: this.names(part), again: this.names(again), noNum: this.names(noNum), stuck: this.names({ n: stuck.length, ids: stuck }) }, sent: this.sentNow(), ...(failing ? { failing } : {}) };
+  }
+
+  /**
+   * What of a thread other computers can't find yet, and from which seq
+   * (ArchiveIndex.notFindable); undefined: nothing known to be missing.
+   * One this runner doesn't have, or that's private, is refused as search_threads would.
+   */
+  async notFindable(threadId: string): Promise<NotFindable | undefined> {
+    if (this.deps.isPrivate?.(threadId) === true || !this.meta(threadId)) throw new Error(`${threadId} isn't one this computer's index has`);
+    return this.index.call({ kind: 'notFindable', threadId }, 30_000);
   }
 
   /**
@@ -768,6 +829,7 @@ export class ArchiveSearch implements ArchiveToolControl {
       if (look) {
         const [live, usage] = await Promise.all([seg.segments.liveSegments(), seg.usage?.()]);
         this.look = { live, free: indexFree(usage), at: this.now() };
+        this.lastLook = this.look;
         ({ due, look } = await ask());
       }
       if (!due || !this.look) return false;
@@ -789,10 +851,13 @@ export class ArchiveSearch implements ArchiveToolControl {
     }
   }
 
-  // Why a period (or every one) wasn't put: once, until it's another reason or it's put.
+  // Why a period (or every one) wasn't put: once, until it's another reason
+  // or it's put. The same words with other numbers (a size, a request's id) are the same reason.
   private say(period: string, why: string, what = 'thread index: not put into Convex, tried again later'): void {
-    if (this.unputSaid.get(period) === what) return;
-    this.unputSaid.set(period, what);
+    const said = `${what} ${why.replace(/\b(?=[a-z]*\d)[\da-z]+\b/gi, '#')}`;
+    const was = this.unputSaid.get(period)?.said;
+    this.unputSaid.set(period, { said, why });
+    if (said === was) return;
     this.deps.log.warn(what, { period, why });
   }
 
@@ -1063,6 +1128,7 @@ export class ArchiveSearch implements ArchiveToolControl {
           // Held till a flush finds them readable, not from here: a build
           // may be part way through asking what's held (freshForBuild).
           for (const id of this.held) this.mark(id);
+          void this.lookAtIndex();
           void this.scheduleNow();
         }
       } else void this.stopAll('switched off');
@@ -1164,7 +1230,8 @@ export class ArchiveSearch implements ArchiveToolControl {
     const side = this.writing ? this.index : this.query;
     const b = this.deps.text?.backend();
     const upload = this.writing && this.uploader ? { upload: this.uploader.status(), ...(b && b !== 'tooOld' && !b.nums ? { segments: 'tooOld' as const } : {}) } : {};
-    if (side.ready && (!this.writing || this.stats)) return { on: true, state: 'up', ...(this.stats ?? {}), ...upload };
+    const index = this.writing ? this.indexStatus() : undefined;
+    if (side.ready && (!this.writing || this.stats)) return { on: true, state: 'up', ...(this.stats ?? {}), ...upload, ...(index ? { index } : {}) };
     if (side.error) return { on: true, state: 'down', error: side.error };
     return { on: true, state: 'starting' };
   }
@@ -1877,7 +1944,7 @@ export function formatArchiveSearch(s: ArchiveStatus): string {
   const behind = [s.pending ? `${s.pending} to catch up` : '', s.failed ? `${s.failed} failed (tried again later)` : ''].filter(Boolean).join(', ');
   const line = `Thread search: ${s.threads} threads indexed (${mb} MB)${behind ? `, ${behind}` : ', up to date'}.`;
   const segments = s.segments === 'tooOld' ? `\n  archive index segments: none built: ${SEGMENTS_TOO_OLD}` : '';
-  return s.upload ? `${line}\n${formatArchiveUpload(s.upload)}${segments}` : line;
+  return s.upload ? `${line}\n${formatArchiveUpload(s.upload)}${segments}${s.index ? `\n${formatIndex(s.index)}` : ''}` : line;
 }
 
 function when(ts: number): string {

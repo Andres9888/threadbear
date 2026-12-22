@@ -1884,6 +1884,7 @@ test("Peers: a thread that couldn't be taken in is tried again a few times, then
   // Out of tries: it says so rather than wait for ever.
   assert.deepEqual([peers.notHereYet('never')?.code, peers.arrivingSoon('never')], [ErrorCode.other, false]);
   assert.match(peers.notHereYet('never')!.message, /couldn't be opened.*restarting/);
+  assert.deepEqual(peers.stuckIds(), ['never']);
   assert.deepEqual([peers.notHereYet('later'), peers.arrivingSoon('later')], [undefined, false]);
   const count = (t: string) => tries.filter((x) => x === t).length;
   assert.deepEqual([count('later'), count('never'), count('loaded'), count('gone'), count('unread crashed')], [3, 4, 1, 2, 2]);

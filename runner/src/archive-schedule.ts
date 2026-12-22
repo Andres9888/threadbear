@@ -108,6 +108,31 @@ function pressing(s: PeriodState, now: number): { at: [number, number]; early?: 
   return d && quiet(GREW_QUIET_MS, GREW_MOST_MS) ? { at: [3, -s.t0] } : undefined;
 }
 
+// Why one can't go now: too big for one segment, no room, or tried too lately.
+export type Blocked = 'tooBig' | 'room' | 'again';
+type Room = { live: Live; free: Free };
+
+/**
+ * The first of `order` (periods put one after another) that can't be put
+ * now, and why; undefined: all may. `drop`: the number of the drop they're
+ * put for, if one, which cuts short the wait of what has to go first, too.
+ */
+export function blocker(order: readonly Period[], periods: readonly PeriodState[], { live, free }: Room, now: number, drop = -1): { p: PeriodState; why: Blocked } | undefined {
+  let left = free;
+  for (const q of order) {
+    const p = periods.find((x) => x.t0 === q.t0)!;
+    const own = p.dirt?.drop?.seq ?? -1;
+    // Not built since a drop: it may be any size.
+    const needs = p.last && own <= p.last.dseq ? p.last.needs : undefined;
+    if ((needs ?? 0) > SEG_MAX_BYTES) return { p, why: 'tooBig' };
+    if (!allListed(live, p) || waits(p.last, now, Math.max(own, drop))) return { p, why: 'again' };
+    const then = roomLeft(p, needs, live.segments, left, now);
+    if (!then) return { p, why: 'room' };
+    left = then;
+  }
+  return undefined;
+}
+
 /**
  * The most pressing period due now, with any newer one its put needs put
  * first (putOrder: newest first, `period` last), or undefined. Of a list
@@ -115,7 +140,7 @@ function pressing(s: PeriodState, now: number): { at: [number, number]; early?: 
  * within what it did give are due (allListed): their puts retire what's
  * left over, until the list is whole again.
  */
-export function nextDue(periods: readonly PeriodState[], { live, free }: { live: Live; free: Free }, now: number): { period: Period; order: Period[]; early?: true } | undefined {
+export function nextDue(periods: readonly PeriodState[], look: Room, now: number): { period: Period; order: Period[]; early?: true } | undefined {
   const answered = lastPut(periods);
   const due = periods
     .flatMap((s) => {
@@ -125,19 +150,8 @@ export function nextDue(periods: readonly PeriodState[], { live, free }: { live:
     .sort((a, b) => a.yields - b.yields || a.at[0] - b.at[0] || a.at[1] - b.at[1]);
   const bare = (p: Period): Period => ({ t0: p.t0, t1: p.t1 });
   for (const { s, at, early } of due) {
-    const order = putOrder([s], live.segments, periods);
-    // A drop cuts short the wait of what has to go before it, too.
-    const drop = (at[0] === 0 && s.dirt?.drop?.seq) || -1;
-    let left: Free | undefined = free;
-    for (const q of order) {
-      const p = periods.find((x) => x.t0 === q.t0)!;
-      const own = p.dirt?.drop?.seq ?? -1;
-      // Not built since a drop: it may be any size.
-      const needs = p.last && own <= p.last.dseq ? p.last.needs : undefined;
-      const goes = allListed(live, p) && (needs ?? 0) <= SEG_MAX_BYTES && !waits(p.last, now, Math.max(own, drop));
-      left = goes && left ? roomLeft(p, needs, live.segments, left, now) : undefined;
-    }
-    if (left) return { period: bare(s), order: order.map(bare), ...(early ? { early } : {}) };
+    const order = putOrder([s], look.live.segments, periods);
+    if (!blocker(order, periods, look, now, (at[0] === 0 && s.dirt?.drop?.seq) || -1)) return { period: bare(s), order: order.map(bare), ...(early ? { early } : {}) };
   }
   return undefined;
 }

@@ -3955,6 +3955,7 @@ test('past 45% of the limit the backfill stops while a live thread goes on, says
   assert.ok(!be.stored.has(B) && !be.asked.includes(B), 'the backfill stopped, not even asked about');
   assert.equal(u.status().state, 'stopped');
   assert.match(formatArchiveUpload(u.status()), /backfill stopped, text is at 45% of the archive's limit or more/);
+  assert.match(formatArchiveUpload({ state: 'up', sent: 1, bytes: 0, behind: 0, usage: { bytes: 0, files: 0, total: 3 * 1024 ** 2, textTotal: 1024 ** 2, limit: 9 * 1024 ** 2, cap: 9 * 1024 ** 2, allowance: 0 } }), /; 1\.0 MiB of text and 2\.0 MiB of search index in use, of the archive's 9\.0 MiB limit$/);
   assert.match(formatArchiveUpload(u.status()), /MiB of the archive's 0\.0 MiB text limit in use/);
   const reads = be.marksCalls;
   // The owner raises the limit: seen at the next read of the usage (not every mark), within PAUSE_MS.
@@ -4077,7 +4078,10 @@ test('tb archive limits reads a size as the owner writes it, and says the limit,
   const text = formatArchiveLimits({ text: 650 * 1024 ** 2, isDefault: true, textTotal: 455 * 1024 ** 2, min: 64 * 1024 ** 2, max: 1024 * G });
   assert.match(text, /650 MiB \(the default\)/);
   assert.match(text, /455 MiB \(70%\)/);
-  assert.match(text, /backfill stops at 45% \(292\.5 MiB\)\. .*new index stops at 92% \(85% for weeks before this one\)/);
+  assert.match(text, /backfill stops with text at 45% \(292\.5 MiB\)\. .*new index stops at 92% \(85% for weeks before this one\)/);
+  // A backend that says the index too.
+  const both = formatArchiveLimits({ text: 650 * 1024 ** 2, isDefault: true, textTotal: 455 * 1024 ** 2, indexTotal: 65 * 1024 ** 2, min: 64 * 1024 ** 2, max: 1024 * G });
+  assert.match(both, /^in use: 520 MiB \(80%\): 455 MiB of text, 65 MiB of search index$/m);
 });
 
 // ---- stage 3 A1 review: drops Convex refuses, re-sends at the route, the margin
