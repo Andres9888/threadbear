@@ -107,7 +107,8 @@ test('the quick tests turn a broken branch away before the queue, and leave anyt
     return { code: await land(t, { ...c.opts, readCheck: async () => './check.sh --quick', ...more }), said: c.err.join('\n') };
   };
   const t = makeBranch(main);
-  fs.mkdirSync(path.join(t.path, 'runner', 'node_modules'), { recursive: true });
+  const packages = (at: string) => ['.', 'runner'].forEach((d) => fs.mkdirSync(path.join(at, d, 'node_modules'), { recursive: true }));
+  packages(t.path);
   commit(t.path, { 'broken.txt': 'x\n' }, 'Break it');
   const refused = await go(t);
   assert.equal(refused.code, 1);
@@ -131,6 +132,23 @@ test('the quick tests turn a broken branch away before the queue, and leave anyt
   const bare = makeBranch(main, 'bare0000000');
   commit(bare.path, { 'broken.txt': 'x\n' }, 'Break it');
   assert.equal((await go(bare)).code, 0);
+  sh(main, 'git rm -q broken.txt && git commit -qm "Fix main"');
+  // Nor when the branch asks for others: only the full check installs them.
+  const other = makeBranch(main, 'other000000');
+  packages(other.path);
+  commit(other.path, { 'broken.txt': 'x\n', 'runner/package.json': '{"type":"module","version":"2.0.0"}' }, 'New packages');
+  assert.equal((await go(other)).code, 0);
+  sh(main, 'git rm -q broken.txt && git commit -qm "Fix main again"');
+  // And when main moves while they run, they said nothing about what lands.
+  const moved = makeBranch(main, 'moved000000');
+  packages(moved.path);
+  commit(moved.path, {
+    'runner/test/unit/whole-repo.test.ts': `import { test } from 'node:test'; import { execSync } from 'node:child_process';\ntest('guard', () => { execSync('git commit -q --allow-empty -m "Main moves"', { cwd: '${main}' }); throw Error('no'); });\n`,
+  }, 'Move main');
+  const before = checks();
+  const on = await go(moved);
+  assert.equal(on.code, 0, on.said);
+  assert.equal(checks(), before + 1);
 });
 
 test('the quick tests listed are all there', () => {

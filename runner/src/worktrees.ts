@@ -1525,9 +1525,9 @@ export async function land(t: LandTarget, opts: LandOptions = {}): Promise<numbe
       err(`Couldn't read the repo's patches for its check: ${(e as Error).message}`);
       return 1;
     }
-    const problem = (opts.again || opts.full ? undefined : failedBefore(timesFile, ready.commit, check)) ??
+    const problem = (opts.again || opts.full ? undefined : failedBefore(timesFile, ready.commit, check, opts.checkHost ?? process.env.THREADBEAR_CHECK_HOST)) ??
       (await findUnusedExportsProblem(t, ready, check)) ??
-      (opts.again ? undefined : await quickGuardsProblem(t, ready.commit, timesFile, check));
+      (opts.again ? undefined : await quickGuardsProblem(t, ready, timesFile, check));
     if (problem) {
       // A stopped tb may have left this very commit for another holder.
       // Don't let it rejoin a later batch after we refused it here.
@@ -2389,19 +2389,20 @@ export function parseCheckTimes(text: string): CheckTimes {
 // Never in a landing's way: anything that goes wrong here is only a line
 // missing from a log. Not following a link and not waiting on a fifo, as
 // opening one would hold the landing lock for good.
-function logCheckTimes(file: string, entry: Record<string, unknown>): void {
+// `cut` false for a line written without the landing lock: cutting the log
+// back rewrites it, and could lose a line the lock's holder adds meanwhile.
+function logCheckTimes(file: string, entry: Record<string, unknown>, cut = true): void {
   try {
     const { O_WRONLY, O_APPEND, O_CREAT, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
     const fd = fs.openSync(file, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK, 0o644);
     try {
       if (!fs.fstatSync(fd).isFile()) return;
       fs.writeSync(fd, `${JSON.stringify(entry)}\n`);
-      if (fs.fstatSync(fd).size <= LAND_TIMES_MAX_BYTES) return;
+      if (!cut || fs.fstatSync(fd).size <= LAND_TIMES_MAX_BYTES) return;
     } finally {
       fs.closeSync(fd);
     }
-    // Only one landing at a time gets here, the landing lock held, but for
-    // quickGuardsProblem's line: two at once could lose a line, no more.
+    // Only one landing at a time gets here: the landing lock is held.
     const kept = fs.readFileSync(file, 'utf8').trimEnd().split('\n').slice(-LAND_TIMES_KEEP);
     fs.writeFileSync(file, `${kept.join('\n')}\n`);
   } catch {
@@ -2688,11 +2689,12 @@ async function findUnusedExportsProblem(t: LandTarget, ready: { base: string; co
 // The few quick tests that break landings most (runner/test/quick-guards.txt
 // says which and why), run here before the branch joins the line. They're in
 // the full check too, so this only ever says sooner what it would have said:
-// a file has to fail twice, and anything else that goes wrong (no packages, a
-// time limit, a run that names no file) is left to the full check.
+// a file has to fail twice, on the commit and the main it was asked about,
+// and anything else that goes wrong (packages missing or changed, a time
+// limit, a run that names no file) is left to the full check.
 const QUICK_GUARDS = 'test/quick-guards.txt';
-async function quickGuardsProblem(t: LandTarget, commit: string, timesFile: string, check?: string): Promise<string | undefined> {
-  if (check !== './check.sh --quick' && check !== './check.sh') return;
+async function quickGuardsProblem(t: LandTarget, ready: { base: string; commit: string }, timesFile: string, check?: string): Promise<string | undefined> {
+  if (process.platform === 'win32' || (check !== './check.sh --quick' && check !== './check.sh')) return;
   const runner = path.join(t.path, 'runner');
   let files: string[];
   try {
@@ -2701,31 +2703,46 @@ async function quickGuardsProblem(t: LandTarget, commit: string, timesFile: stri
   } catch {
     return;
   }
-  if (!files.length || !fs.existsSync(path.join(runner, 'node_modules'))) return;
+  if (!files.length || ![t.path, runner].every((d) => fs.existsSync(path.join(d, 'node_modules')))) return;
+  // The full check installs the packages a branch asks for; this doesn't.
+  const changed = await gitOut(t.path, ['diff', '--name-only', ready.base, ready.commit]);
+  if (changed === undefined || /(^|\/)package(-lock)?\.json$/m.test(changed)) return;
+  const gitDir = await gitOut(t.path, ['rev-parse', '--absolute-git-dir']);
+  if (!gitDir) return;
   const started = Date.now();
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-quick-guards-'));
+  // One name, as the worktree's landing lock is held: a tb killed partway
+  // leaves one small file, which the next run writes over.
+  const list = path.join(gitDir, 'threadbear-quick-guards-failed');
+  const real = fs.realpathSync(runner);
+  const run = async (which: string[], concurrency: number): Promise<{ failed: string[]; text: string }> => {
+    fs.rmSync(list, { force: true });
+    const r = await runCheck(which.at(-1)!, runner, [
+      // runCheck sets these itself, for a check that goes to a host.
+      '/usr/bin/env', '-u', 'THREADBEAR_CHECK_BUSY_EXIT', '-u', 'THREADBEAR_CHECK_OFFLINE_EXIT', '-u', 'THREADBEAR_CHECK_FIRST',
+      // A test's own limit is past the run's, so a slow machine stops the run
+      // (left to the full check) and never reads as a failed test.
+      process.execPath, '--import=./test/helpers/clean-env.ts', '--test', `--test-concurrency=${concurrency}`, '--test-timeout=300000', '--test-force-exit',
+      '--test-reporter=spec', '--test-reporter-destination=stdout',
+      '--test-reporter=./test/helpers/failed-files-reporter.mjs', `--test-reporter-destination=${list}`,
+      ...which.slice(0, -1),
+    ], quickGuardsEnv(), 90_000, 180_000);
+    if (r.ok || r.stopped || /ERR_MODULE_NOT_FOUND|Cannot find (module|package)/.test(r.text) || !fs.existsSync(list)) return { failed: [], text: r.text };
+    const named = new Set(fs.readFileSync(list, 'utf8').split('\n').map((f) => path.relative(real, f.trim()).split(path.sep).join('/')));
+    return { failed: which.filter((f) => named.has(f)), text: r.text };
+  };
   try {
-    const list = path.join(dir, 'failed');
-    const real = fs.realpathSync(runner);
-    const run = async (which: string[]): Promise<{ failed: string[]; text: string }> => {
-      fs.rmSync(list, { force: true });
-      const r = await runCheck(which.at(-1)!, runner, [
-        process.execPath, '--import=./test/helpers/clean-env.ts', '--test', '--test-concurrency=6', '--test-timeout=60000', '--test-force-exit',
-        '--test-reporter=spec', '--test-reporter-destination=stdout',
-        '--test-reporter=./test/helpers/failed-files-reporter.mjs', `--test-reporter-destination=${list}`,
-        ...which.slice(0, -1),
-      ], { NODE_TEST_CONTEXT: undefined }, 90_000, 180_000);
-      if (r.ok || r.stopped || !fs.existsSync(list)) return { failed: [], text: r.text };
-      const named = new Set(fs.readFileSync(list, 'utf8').split('\n').map((f) => path.relative(real, f.trim()).split(path.sep).join('/')));
-      return { failed: which.filter((f) => named.has(f)), text: r.text };
-    };
-    const first = await run(files);
+    const first = await run(files, 6);
     if (!first.failed.length) return;
-    const again = await run(first.failed);
+    const again = await run(first.failed, 1);
     if (!again.failed.length) return;
+    // main moved on, or the worktree did: this says nothing about what would
+    // land now, and the full check rebases first.
+    if ((await gitOut(t.path, ['rev-parse', '--verify', `refs/heads/${MAIN}`])) !== ready.base ||
+      (await gitOut(t.path, ['rev-parse', 'HEAD'])) !== ready.commit ||
+      (await gitOut(t.path, ['status', '--porcelain', '--untracked-files=all'])) !== '') return;
     // `tookSeconds`, and no `ok`: nothing that reads this log for checks may
     // take it for one (checkup.ts counts every line with `seconds`).
-    logCheckTimes(timesFile, { at: new Date().toISOString(), branch: t.branch, commit, quickGuards: again.failed, tookSeconds: Math.round((Date.now() - started) / 1000) });
+    logCheckTimes(timesFile, { at: new Date().toISOString(), branch: t.branch, commit: ready.commit, quickGuards: again.failed, tookSeconds: Math.round((Date.now() - started) / 1000) }, false);
     return [
       `Quick tests failed before the full check, twice: ${again.failed.join(', ')}. ${t.branch} didn't join the landing queue and nothing landed. The last lines:`,
       '',
@@ -2735,8 +2752,24 @@ async function quickGuardsProblem(t: LandTarget, commit: string, timesFile: stri
       'Fix it, commit, and run tb land again. (tb land --again goes straight to the full check.)',
     ].join('\n');
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(list, { force: true });
   }
+}
+
+// The environment check.sh gives the tests: nothing that names the live
+// runner, this thread or how a check was asked for, and nothing that has a
+// test write its files afresh (UPDATE_*).
+function quickGuardsEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { NODE_TEST_CONTEXT: undefined, NODE_V8_COVERAGE: undefined };
+  for (const k of Object.keys(process.env)) if (/^(THREADBEAR|THREADBARE|UPDATE)_/.test(k)) env[k] = undefined;
+  return {
+    ...env,
+    PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH ?? ''}`,
+    THREADBEAR_NODE: process.execPath,
+    THREADBEAR_JOB_PRIORITY: 'normal',
+    THREADBEAR_CLI_UPDATES: 'off',
+    THREADBEAR_SYNC: 'off',
+  };
 }
 
 // Why what `from...to` changes can't land now (opts.hold), or undefined.
@@ -3485,9 +3518,13 @@ async function landLocked(
       // proof for that commit (update.ts, landChecked), and a check of files
       // edited meanwhile proves nothing about it (Codex, 13 Nov). The same
       // questions are asked again below, where they stop the landing.
-      const intact = r.ok &&
+      const unchanged =
         (await gitOut(t.path, ['rev-parse', 'HEAD'])) === checked &&
         (await gitOut(t.path, ['status', '--porcelain', '--untracked-files=all'])) === '';
+      const intact = r.ok && unchanged;
+      // Failed on this very commit, and not for the check host's own trouble:
+      // what failedBefore (land-queue.ts) needs to turn it away next time.
+      const failedClean = !r.ok && !r.stopped && unchanged && !HOST_TROUBLE.test(r.text);
       logCheckTimes(times.file, {
         at: new Date().toISOString(),
         branch: t.branch,
@@ -3508,6 +3545,7 @@ async function landLocked(
         // After what the check printed, so nothing it prints can be these.
         check,
         ...(intact ? { intact: true } : {}),
+        ...(failedClean ? { failedClean: true } : {}),
       });
       if (!r.ok && r.stopped) {
         runState = moveLandRun(runState, { kind: 'check_timed_out' }, runLimits());
@@ -4144,6 +4182,11 @@ export const CHECK_HOSTS_UNAVAILABLE = 69;
 // from laptop sleep), rather than falling back to run the full suite on this
 // Mac. EX_NOHOST.
 export const CHECK_HOSTS_OFFLINE = 68;
+
+// What a check prints when a step failed for the host's sake, not the
+// change's: over its time limit, or out of disk (scripts/check-remote.sh), or
+// without cargo (check.sh).
+const HOST_TROUBLE = /^This check has been going for \d+ minutes, .*so it was stopped\.|ran out of disk during|^\s*No cargo on this check host/m;
 
 // Guard wrapper for Unix checks run in their own detached process group:
 //   - Keeps the guard process (PID == PGID) alive after the check command
