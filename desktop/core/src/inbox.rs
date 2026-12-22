@@ -1377,7 +1377,12 @@ fn section_of_legacy(
         && t.waiting_for_room.is_none()
         && wakes.contains_key(&t.id)
     {
-        "hibernating"
+        // Its own work that the schedule watches: still going.
+        if t.waiting_for_work.is_some() {
+            "running"
+        } else {
+            "hibernating"
+        }
     } else {
         "inbox"
     }
