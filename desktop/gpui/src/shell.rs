@@ -764,17 +764,23 @@ impl Threadbear {
             BROWSER => "Browser".into(),
             LIVE_PAGES => threadbear_core::live_pages::TITLE.into(),
             PATCHES => "Patches".into(),
-            _ => self
-                .pane_thread()
-                .and_then(|t| {
+            _ => {
+                let titled = |t: &threadbear_core::inbox::ThreadSummary| {
                     t.panels
                         .iter()
                         .flatten()
                         .find(|p| p["id"].as_str() == Some(panel))
                         .and_then(|p| p["title"].as_str())
                         .map(String::from)
-                })
-                .unwrap_or_else(|| panel.to_string()),
+                };
+                // With no thread open it's still called what it was in
+                // whichever has it, never by its id.
+                self.pane_thread()
+                    .as_ref()
+                    .and_then(titled)
+                    .or_else(|| self.threads.values().find_map(|t| titled(t)))
+                    .unwrap_or_else(|| "Panel".to_string())
+            }
         }
     }
 

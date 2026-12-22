@@ -1529,7 +1529,9 @@ export class AgentPluginsStore {
   }
 
   private uiViewOf(entry: StoredPlugin, loaded: LoadedPlugin): Partial<PluginView> {
-    if (!this.uiOn() || !(loaded.ui || entry.ui)) return {};
+    if (!this.uiOn()) return {};
+    // Without our section, only why it's Full access: `access` says it has one.
+    if (!loaded.ui && !entry.ui) return loaded.skills.length || loaded.mcpSummaries.length ? { fullWhy: fullWhy(loaded) } : {};
     const ui = loaded.ui;
     const mine = entry.ui;
     const running = mine && entry.trustedDigest ? mine.versions.find((v) => v.digest === entry.trustedDigest) : undefined;

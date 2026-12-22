@@ -1140,8 +1140,9 @@ function pluginsNow() {
       trustState: !runs ? 'untrusted' : runs === file.digest ? 'trusted' : 'changed', digest: file.digest,
       mcpCommands: file.mcpCommands ?? [], skills: file.skills ?? [], mcpServers: [], ignoredExtensions: [], warnings: [], errors: [],
     };
-    // One that adds nothing you see has none of the rest.
-    if (off || !file.adds.length) return base;
+    // One that adds nothing you see has none of the rest, but why it's Full access.
+    if (off) return base;
+    if (!file.adds.length) return { ...base, ...(full ? { fullWhy: file.fullWhy } : {}) };
     const running = mine?.versions.find((v) => v.digest === mine.runs);
     const more = mine || trusted ? file.reach.filter((r) => !mine?.allowed.includes(r.key)) : [];
     const held = mine?.held?.digest === file.digest ? mine.held : undefined;

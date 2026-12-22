@@ -1887,12 +1887,13 @@ mod tests {
     fn full_access_shows_its_commands_and_no_list() {
         let p = plugin(json!({
             "id": "convex", "dir": "/w/convex", "name": "convex", "valid": true, "trustState": "untrusted", "digest": "c",
-            "mcpCommands": ["convex: ./bin mcp start"], "skills": [{ "name": "auth", "description": "Add auth" }]
+            "mcpCommands": ["convex: ./bin mcp start"], "skills": [{ "name": "auth", "description": "Add auth" }],
+            "fullWhy": ["It runs a program"]
         }));
         assert!(p.full() && p.first_time() && !p.has_ui);
         let d = detail(&p);
         assert_eq!(d.main.as_ref().unwrap().label, "Trust");
-        assert_eq!(d.full, Some(Vec::new()));
+        assert_eq!(d.full.as_deref().unwrap(), ["It runs a program"]);
         let titles: Vec<&str> = d.sections.iter().map(|s| s.title).collect();
         assert_eq!(titles, ["It runs", "Skills it gives your agents"]);
         assert_eq!(

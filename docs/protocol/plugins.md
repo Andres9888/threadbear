@@ -137,7 +137,8 @@ reads git.
 ### Requests
 
 `PluginsListResponse` gains `ui: true` while the experiment is on, and
-`suggested`. `PluginView` gains, for a plugin with our section:
+`suggested`. A plugin with only skills or MCP servers gains just `fullWhy`.
+`PluginView` gains, for a plugin with our section:
 
 ```ts
 access?: 'limited' | 'full';

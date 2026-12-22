@@ -369,6 +369,23 @@ test('a plugin of only skills can say as much as it likes in plugin.json', () =>
   assert.deepEqual(loadAgentPlugin(t.dir, t.root).skills.map((s) => s.name), ['s']);
 });
 
+test("one with only skills says why it's Full access, and nothing about a page it hasn't", () => {
+  for (const on of [true, false]) {
+    const t = setup(`ui-skills-${on}`, { on });
+    write(path.join(t.dir, 'plugin.json'), JSON.stringify({ $schema: PLUGIN_SCHEMA_V1, name: 'stats' }));
+    write(path.join(t.dir, 'skills/s/SKILL.md'), '---\nname: s\ndescription: Notes.\n---\nx');
+    t.s.add(t.dir);
+    const { fullWhy, access, adds, reach } = t.view();
+    assert.equal(fullWhy?.length, on ? 1 : undefined);
+    assert.deepEqual([access, adds, reach], [undefined, undefined, undefined]);
+  }
+  // With nothing in it there's nothing to say.
+  const t = setup('ui-nothing');
+  write(path.join(t.dir, 'plugin.json'), JSON.stringify({ $schema: PLUGIN_SCHEMA_V1, name: 'stats' }));
+  t.s.add(t.dir);
+  assert.equal(t.view().fullWhy, undefined);
+});
+
 test('one too big to look at quickly is only named', () => {
   const t = setup('ui-big');
   const project = repo(path.join(t.root, 'project'));
