@@ -82,6 +82,9 @@ try {
   await press('Show All tasks in Tasks');
   await press('Open task Make uploads resume after a crash');
   await shot('06-drawer.png');
+  await press('Open task Pick a sidebar layout for tasks');
+  await shot('06b-drawer-question.png');
+  await press('Open task An idea for later');
   await press('Change task status');
   await shot('07-status-menu.png', false);
   await app.do({ cmd: 'escape' });
