@@ -135,8 +135,8 @@ changes in the main checkout. A failed check ends with the `./check.sh
 see your fix work, then commit and run `tb land` again. The same commit on the
 same main isn't checked twice: `tb land` refuses at once, saying what failed
 and when (`failedBefore`, `runner/src/land-queue.ts`). That's only when its
-own check finished with a step failed: not a timeout, a host in trouble, files
-changed under it, or a different check host asked for since. `tb land --again`
+own check finished with a step failed: not a timeout, a host in trouble or
+files changed under it, nor when `THREADBEAR_CHECK_HOST` says where to check. `tb land --again`
 checks it anyway, for a failure that wasn't the branch's. Don't edit the
 worktree while its own `tb land` is still running: it uses it for retries.
 
@@ -305,8 +305,8 @@ their own (`runner/src/land-queue.ts`):
   when code changed, then runs the few quick tests that break landings most
   (`runner/test/quick-guards.txt`, about 6 seconds) in the worktree. A branch
   that fails either never joins the line. Fix it in the branch and land again.
-  The quick tests are left to the full check on Windows, without packages in
-  the worktree, and for a branch that changes a `package.json` or its lock.
+  The quick tests are left to the full check on Windows, and when the
+  worktree's packages aren't the ones its `package-lock.json` asks for.
 
 If a group's check fails, nothing lands. The holder looks for the landing
 that broke it (next section). When that can't say, the group is halved:
@@ -371,7 +371,7 @@ when, branch, commit, `ok`, `seconds`, how long it waited, the host, the
 steps and their times, `together` (the other branches in the check), and
 `intact` (the worktree was unchanged when it ended). A failure has `exit`,
 and `failedClean` when it was the commit's own (same worktree, no trouble on
-the host), a dry run `dryRun: true`, a step that passed on a second run of its failing
+the host), with the main it was on as `base`, a dry run `dryRun: true`, a step that passed on a second run of its failing
 files `secondRun`, and a run looking for who broke a group `alone: true`.
 A branch the quick tests turned away has only `quickGuards` (the files) and
 `tookSeconds`: it was never checked. Rows with the same `landingId`, in

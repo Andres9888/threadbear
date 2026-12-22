@@ -88,9 +88,12 @@ echo checked >> '${root}/checks'
 test('the quick tests turn a broken branch away before the queue, and leave anything else to the full check', async () => {
   const { root, main } = makeRepo();
   const helpers = path.resolve(import.meta.dirname, '../helpers');
+  const lock = (version: string) => JSON.stringify({ packages: { '': {}, 'node_modules/zod': { version }, 'node_modules/other-os': { version: '1.0.0', optional: true } } });
   const guard = (body: string) => `import { test } from 'node:test'; import fs from 'node:fs';\ntest('guard', () => { ${body} });\n`;
   commit(main, {
     'runner/package.json': '{"type":"module"}',
+    'package-lock.json': lock('4.0.0'),
+    'runner/package-lock.json': lock('4.0.0'),
     'runner/test/helpers/clean-env.ts': '',
     'runner/test/helpers/failed-files-reporter.mjs': fs.readFileSync(path.join(helpers, 'failed-files-reporter.mjs'), 'utf8'),
     'runner/test/quick-guards.txt': '# why\ntest/unit/whole-repo.test.ts\ntest/unit/flaky.test.ts\ntest/unit/gone.test.ts\n../../../escape.test.ts\n',
@@ -107,7 +110,10 @@ test('the quick tests turn a broken branch away before the queue, and leave anyt
     return { code: await land(t, { ...c.opts, readCheck: async () => './check.sh --quick', ...more }), said: c.err.join('\n') };
   };
   const t = makeBranch(main);
-  const packages = (at: string) => ['.', 'runner'].forEach((d) => fs.mkdirSync(path.join(at, d, 'node_modules'), { recursive: true }));
+  const packages = (at: string) => ['.', 'runner'].forEach((d) => {
+    fs.mkdirSync(path.join(at, d, 'node_modules'), { recursive: true });
+    fs.writeFileSync(path.join(at, d, 'node_modules', '.package-lock.json'), JSON.stringify({ packages: { 'node_modules/zod': { version: '4.0.0' } } }));
+  });
   packages(t.path);
   commit(t.path, { 'broken.txt': 'x\n' }, 'Break it');
   const refused = await go(t);
@@ -133,12 +139,12 @@ test('the quick tests turn a broken branch away before the queue, and leave anyt
   commit(bare.path, { 'broken.txt': 'x\n' }, 'Break it');
   assert.equal((await go(bare)).code, 0);
   sh(main, 'git rm -q broken.txt && git commit -qm "Fix main"');
-  // Nor when the branch asks for others: only the full check installs them.
+  // Nor with others than the lock asks for: only the full check installs them.
   const other = makeBranch(main, 'other000000');
   packages(other.path);
-  commit(other.path, { 'broken.txt': 'x\n', 'runner/package.json': '{"type":"module","version":"2.0.0"}' }, 'New packages');
+  commit(other.path, { 'broken.txt': 'x\n', 'runner/package-lock.json': lock('5.0.0') }, 'New packages');
   assert.equal((await go(other)).code, 0);
-  sh(main, 'git rm -q broken.txt && git commit -qm "Fix main again"');
+  sh(main, 'git rm -q broken.txt && git checkout -q HEAD~1 -- runner/package-lock.json && git commit -qm "Fix main again"');
   // And when main moves while they run, they said nothing about what lands.
   const moved = makeBranch(main, 'moved000000');
   packages(moved.path);

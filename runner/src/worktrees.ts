@@ -1525,7 +1525,10 @@ export async function land(t: LandTarget, opts: LandOptions = {}): Promise<numbe
       err(`Couldn't read the repo's patches for its check: ${(e as Error).message}`);
       return 1;
     }
-    const problem = (opts.again || opts.full ? undefined : failedBefore(timesFile, ready.commit, check, opts.checkHost ?? process.env.THREADBEAR_CHECK_HOST)) ??
+    // Asking for a check host, or for none, is a second look elsewhere.
+    const lookAgain = opts.again || opts.full || (opts.checkHost ?? process.env.THREADBEAR_CHECK_HOST) !== undefined;
+    const failed = lookAgain ? undefined : failedBefore(timesFile, ready, check);
+    const problem = (failed && (await stillAsAsked(t, ready)) ? failed : undefined) ??
       (await findUnusedExportsProblem(t, ready, check)) ??
       (opts.again ? undefined : await quickGuardsProblem(t, ready, timesFile, check));
     if (problem) {
@@ -2703,10 +2706,7 @@ async function quickGuardsProblem(t: LandTarget, ready: { base: string; commit: 
   } catch {
     return;
   }
-  if (!files.length || ![t.path, runner].every((d) => fs.existsSync(path.join(d, 'node_modules')))) return;
-  // The full check installs the packages a branch asks for; this doesn't.
-  const changed = await gitOut(t.path, ['diff', '--name-only', ready.base, ready.commit]);
-  if (changed === undefined || /(^|\/)package(-lock)?\.json$/m.test(changed)) return;
+  if (!files.length || ![t.path, runner].every(packagesInstalled)) return;
   const gitDir = await gitOut(t.path, ['rev-parse', '--absolute-git-dir']);
   if (!gitDir) return;
   const started = Date.now();
@@ -2737,9 +2737,7 @@ async function quickGuardsProblem(t: LandTarget, ready: { base: string; commit: 
     if (!again.failed.length) return;
     // main moved on, or the worktree did: this says nothing about what would
     // land now, and the full check rebases first.
-    if ((await gitOut(t.path, ['rev-parse', '--verify', `refs/heads/${MAIN}`])) !== ready.base ||
-      (await gitOut(t.path, ['rev-parse', 'HEAD'])) !== ready.commit ||
-      (await gitOut(t.path, ['status', '--porcelain', '--untracked-files=all'])) !== '') return;
+    if (!(await stillAsAsked(t, ready))) return;
     // `tookSeconds`, and no `ok`: nothing that reads this log for checks may
     // take it for one (checkup.ts counts every line with `seconds`).
     logCheckTimes(timesFile, { at: new Date().toISOString(), branch: t.branch, commit: ready.commit, quickGuards: again.failed, tookSeconds: Math.round((Date.now() - started) / 1000) }, false);
@@ -2753,6 +2751,29 @@ async function quickGuardsProblem(t: LandTarget, ready: { base: string; commit: 
     ].join('\n');
   } finally {
     fs.rmSync(list, { force: true });
+  }
+}
+
+// Whether main and the worktree are still as `prepare` left them.
+async function stillAsAsked(t: LandTarget, ready: { base: string; commit: string }): Promise<boolean> {
+  return (await gitOut(t.path, ['rev-parse', '--verify', `refs/heads/${MAIN}`])) === ready.base &&
+    (await gitOut(t.path, ['rev-parse', 'HEAD'])) === ready.commit &&
+    (await gitOut(t.path, ['status', '--porcelain', '--untracked-files=all'])) === '';
+}
+
+// Whether `dir`'s node_modules is what its package-lock.json asks for, by the
+// copy of it npm leaves there. The full check installs them first; the quick
+// tests don't, and a worktree's are often the main checkout's, linked.
+function packagesInstalled(dir: string): boolean {
+  try {
+    type Packages = Record<string, { version?: string; optional?: boolean }>;
+    const read = (f: string) => (JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')) as { packages: Packages }).packages;
+    const asked = read('package-lock.json');
+    const installed = read('node_modules/.package-lock.json');
+    return Object.entries(installed).every(([k, p]) => asked[k] && asked[k].version === p.version) &&
+      Object.entries(asked).every(([k, p]) => !k || installed[k] || p.optional);
+  } catch {
+    return false;
   }
 }
 
@@ -3545,7 +3566,8 @@ async function landLocked(
         // After what the check printed, so nothing it prints can be these.
         check,
         ...(intact ? { intact: true } : {}),
-        ...(failedClean ? { failedClean: true } : {}),
+        // With the main it was on: the steps go by what changes from there.
+        ...(failedClean ? { failedClean: true, base: main } : {}),
       });
       if (!r.ok && r.stopped) {
         runState = moveLandRun(runState, { kind: 'check_timed_out' }, runLimits());
@@ -4184,9 +4206,9 @@ export const CHECK_HOSTS_UNAVAILABLE = 69;
 export const CHECK_HOSTS_OFFLINE = 68;
 
 // What a check prints when a step failed for the host's sake, not the
-// change's: over its time limit, or out of disk (scripts/check-remote.sh), or
-// without cargo (check.sh).
-const HOST_TROUBLE = /^This check has been going for \d+ minutes, .*so it was stopped\.|ran out of disk during|^\s*No cargo on this check host/m;
+// change's: over the check's time limit or a step's (limit-step.mjs), out of
+// disk or low on it (scripts/check-remote.sh), or without cargo (check.sh).
+const HOST_TROUBLE = /^This check has been going for \d+ minutes, .*so it was stopped\.|limit-step: error: |ran out of disk during|GiB free when this failed|^\s*No cargo on this check host/m;
 
 // Guard wrapper for Unix checks run in their own detached process group:
 //   - Keeps the guard process (PID == PGID) alive after the check command

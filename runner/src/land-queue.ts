@@ -206,7 +206,7 @@ export function typicalCheckSeconds(timesFile: string): number | undefined {
 }
 
 // Why this commit isn't checked again: its own whole check already failed at
-// a step, and a commit names its base, so nothing it checks has changed. On
+// a step on the same main, so nothing it checks has changed. On
 // 22 Dec 2026 a `tb land || tb land` checked one twice, 14 minutes with two
 // landings behind it; of the 20 such repeats since 4 December none passed.
 // Only what's sure to be the commit's own: never a group's check, a run of
@@ -214,7 +214,7 @@ export function typicalCheckSeconds(timesFile: string): number | undefined {
 // was stopped, which says nothing about it. The newest check counts, so a
 // pass since clears it.
 const NO_HOST_EXITS = new Set([68, 69]);
-export function failedBefore(timesFile: string, commit: string, check: string | undefined, hosts?: string, now = Date.now()): string | undefined {
+export function failedBefore(timesFile: string, { commit, base }: { commit: string; base: string }, check: string | undefined, now = Date.now()): string | undefined {
   if (!check) return undefined;
   let text: string;
   try {
@@ -222,7 +222,7 @@ export function failedBefore(timesFile: string, commit: string, check: string | 
   } catch {
     return undefined;
   }
-  type Row = { at?: string; commit?: string; ok?: boolean; exit?: number | null; failedClean?: boolean; host?: string; alone?: boolean; together?: string[]; check?: string; steps?: { name?: string; status?: string; why?: string }[] };
+  type Row = { at?: string; commit?: string; ok?: boolean; exit?: number | null; failedClean?: boolean; base?: string; alone?: boolean; together?: string[]; check?: string; steps?: { name?: string; status?: string; why?: string }[] };
   let last: Row | undefined;
   for (const line of text.split('\n')) {
     if (!line.includes(commit)) continue;
@@ -233,10 +233,7 @@ export function failedBefore(timesFile: string, commit: string, check: string | 
       // A line cut short.
     }
   }
-  if (!last || last.ok || !last.failedClean || typeof last.exit !== 'number' || last.exit >= 128 || NO_HOST_EXITS.has(last.exit)) return undefined;
-  // Asked for on another machine than it failed on: a fair second look.
-  const asked = (hosts ?? '').split(/[,+]/).map((h) => h.trim()).filter(Boolean);
-  if (asked.length && !asked.includes(last.host ?? '')) return undefined;
+  if (!last || last.ok || !last.failedClean || last.base !== base || typeof last.exit !== 'number' || last.exit >= 128 || NO_HOST_EXITS.has(last.exit)) return undefined;
   const failed = (last.steps ?? []).filter((s) => s.status === 'FAIL' && s.name);
   if (!failed.length) return undefined;
   const ago = Math.round((now - Date.parse(last.at ?? '')) / 1000);

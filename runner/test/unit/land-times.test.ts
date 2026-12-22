@@ -201,6 +201,8 @@ test('a commit that failed its own check is refused at once, unchecked, until it
   assert.equal(runs(), 2, '--again checks it');
   await go({ full: true });
   assert.equal(runs(), 3, 'and so does --full');
+  await go({ checkHost: '' });
+  assert.equal(runs(), 4, 'and asking where it runs, or for no host');
   // A new commit is checked, and lands.
   fs.writeFileSync(path.join(t.path, 'fixed'), 'x\n');
   sh(t.path, 'git add fixed && git commit -qm Fix');
@@ -211,10 +213,10 @@ test('a commit that failed its own check is refused at once, unchecked, until it
 test('failedBefore counts only the commit\'s own finished check', () => {
   const log = path.join(tmpDir('failed-before-'), 'times.log');
   const now = Date.parse('2026-12-22T02:00:00Z');
-  const own = { at: '2026-12-22T01:46:00Z', commit: 'c'.repeat(40), ok: false, exit: 1, failedClean: true, host: 'cloud', check: './check.sh', steps: [{ name: 'lint', status: 'FAIL' }] };
+  const own = { at: '2026-12-22T01:46:00Z', commit: 'c'.repeat(40), ok: false, exit: 1, failedClean: true, base: 'b'.repeat(40), check: './check.sh', steps: [{ name: 'lint', status: 'FAIL' }] };
   const says = (...rows: object[]) => {
     fs.writeFileSync(log, rows.map((r) => JSON.stringify(r)).join('\n') + '\n{"cut sho');
-    return failedBefore(log, own.commit, './check.sh', undefined, now);
+    return failedBefore(log, own, './check.sh', now);
   };
   assert.match(says(own)!, /^ccccccccc already failed this check 14 min ago \(lint\)/);
   assert.match(says({ ...own, at: '2026-12-21T22:00:00Z' })!, /4 hours ago/);
@@ -227,15 +229,13 @@ test('failedBefore counts only the commit\'s own finished check', () => {
     'hosts full': { exit: 69 },
     'stopped by a signal': { exit: 143 },
     'timed out': { exit: null },
+    'on another main': { base: 'a'.repeat(40) },
     'no step named': { steps: [] },
     'files changed under it, or the host was in trouble': { failedClean: undefined },
   })) assert.equal(says({ ...own, ...row }), undefined, why);
   assert.equal(says(own, { ...own, ok: true, exit: undefined }), undefined, 'it passed since');
-  says(own);
-  const on = (hosts: string) => failedBefore(log, own.commit, './check.sh', hosts, now) !== undefined;
-  assert.deepEqual([on('cloud'), on('tinker-desk,cloud'), on('tinker-desk'), on('')], [true, true, false, true], 'another host asked for');
-  assert.equal(failedBefore(path.join(path.dirname(log), 'none'), own.commit, './check.sh', undefined, now), undefined);
-  assert.equal(failedBefore(log, own.commit, undefined, undefined, now), undefined, 'no check');
+  assert.equal(failedBefore(path.join(path.dirname(log), 'none'), own, './check.sh', now), undefined);
+  assert.equal(failedBefore(log, own, undefined, now), undefined, 'no check');
 });
 
 test('a failure that may not be the commit\'s own is checked again', async () => {
@@ -246,9 +246,11 @@ test('a failure that may not be the commit\'s own is checked again', async () =>
   const go = (check: string) => land({ ...t, check }, { ...capture().opts, shell: ['/bin/sh', '-c'] });
   const late = `${fail}; echo 'This check has been going for 60 minutes, waiting in line included, so it was stopped.'; exit 1`;
   assert.deepEqual([await go(late), await go(late), runs()], [1, 1, 2], 'over its time limit');
+  const slow = `${fail}; echo 'limit-step: error: no output for 600 s, so it was killed.'; exit 1`;
+  assert.deepEqual([await go(slow), await go(slow), runs()], [1, 1, 4], 'a step over its own');
   const dirty = `${fail}; echo x > left-behind; exit 1`;
   assert.equal(await go(dirty), 1);
   fs.rmSync(path.join(t.path, 'left-behind'));
   assert.equal(await go(dirty), 1);
-  assert.equal(runs(), 4, 'files changed under it');
+  assert.equal(runs(), 6, 'files changed under it');
 });

@@ -4,7 +4,8 @@
 #
 # What belongs here: a file that takes 2 seconds or less and has failed a
 # landing. Of the 75 landings the unit tests failed from 4 to 22 Dec 2026 these
-# would have caught 51. Picking the tests near a change (those importing what it
+# would have caught 51 (all but system-tools, added when this list's own landing
+# failed it). Picking the tests near a change (those importing what it
 # touched) caught 21 and ran dozens of files: what breaks is mostly tests that
 # read the whole repo, which import nothing. The full check still runs them all.
 test/unit/cli-session.test.ts
@@ -26,3 +27,4 @@ test/unit/sentry.test.ts
 test/unit/shared-cases.test.ts
 test/unit/site-build-check.test.ts
 test/unit/spawn-gate.test.ts
+test/unit/system-tools.test.ts
