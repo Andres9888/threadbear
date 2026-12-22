@@ -2128,6 +2128,21 @@ test('a thread on Claude through a Google login keeps its model on a Claude logi
   const t4 = start(newer);
   await runOut(newer);
   assert.equal(newer.h.runner.get(t4.id).model, 'opus');
+  // Listed only with its long context: that row.
+  const long = setup([googleLogin('antigravity-main', 60), claudeLogin('claude-3', usage(74, 2), [titled('sonnet', 'claude-sonnet-5-5', 'Sonnet 5.5'), titled('claude-opus-5-6[1m]', 'claude-opus-5-6[1m]', 'Opus 5.6 (1M)')])]);
+  const t6 = start(long);
+  await runOut(long);
+  assert.equal(long.h.runner.get(t6.id).model, 'claude-opus-5-6[1m]');
+  // Google has no Gemini left either and Opus is out on the Claude login:
+  // another Claude model there, and the note still says whose Claude ran out.
+  const noOpus = usage(74, 2, [{ kind: 'weekly_model', title: 'Weekly Opus', remainingPercent: 0, resetsAt: new Date(START + 2 * DAY).toISOString() }]);
+  const dryGoogle = googleLogin('antigravity-main', 60);
+  dryGoogle.usage!.windows = dryGoogle.usage!.windows.map((w) => (w.title === 'Weekly' ? { ...w, remainingPercent: 0 } : w));
+  const other = setup([dryGoogle, claudeLogin('claude-3', noOpus)]);
+  const t7 = start(other);
+  await runOut(other);
+  assert.deepEqual([other.h.runner.get(t7.id).accountId, other.h.runner.get(t7.id).model], ['claude-3', 'sonnet']);
+  assert.match(outNotes(other, t7.id)[0]!, /^Out of Claude on Google: now on claude-3\./);
 
   // No Claude login can run Opus (no room, its Weekly Opus out, signed out,
   // or not in this pool): Gemini on the same login, as before.

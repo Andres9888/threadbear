@@ -8,6 +8,7 @@ import type { Account, ImageRef, Pool, Provider, UsageWindow } from '../protocol
 import { ErrorCode, RpcError } from '../protocol.ts';
 import { outOfNote, poolLoginNote, shortWhen, stoppedOutOfNote } from '../place-notes.ts';
 import { cutOut } from '../store.ts';
+import { stripModelSuffix } from '../accounts.ts';
 import { accountRoom, MIN_ROOM_PERCENT, resetTime, spendLimited, type UsageReading } from '../usage.ts';
 import { DEFAULT_POOL_FOLDERS, peekRunnerJson, readRunnerJson, writeRunnerJson } from '../config.ts';
 import { UNKNOWN_WAIT_MS, WAIT_SLACK_MS, backAt, blockedUntil, limitWhy, isBackup, isClaudeSpendLimit, loginOk, nextLogin, nextSpendLimitWait, parseResetAt, parseResetIn, pickInPool, pickLogin, poolAccounts, poolForFolder, poolProviders, readPools, roomWait, validatePools } from '../pools.ts';
@@ -379,7 +380,7 @@ export const poolsPart = {
       // Claude as only Google logins list it (named, or by their own id for
       // it) and none can run it: the same model on one of the pool's Claude
       // logins, as a thread already there moves (sameClaudeModel), before Gemini.
-      if (pool && known[0]?.provider === 'antigravity' && p.modelFallback && !p.onlyProvider) {
+      if (pool && known[0]?.provider === 'antigravity' && poolAccounts(pool, known).length && p.modelFallback && !p.onlyProvider) {
         const on = (a: Account) => this.claudeModelOn(known[0], model, a, now);
         const accountId = pickInPool(pool, accounts.filter((a) => on(a) !== undefined), { provider: 'claude', prefer, now });
         if (accountId) return { poolId: pool.id, accountId, model: on(accounts.find((a) => a.id === accountId)!)! };
@@ -477,12 +478,16 @@ export const poolsPart = {
 
   // A Google login's Claude model as this Claude login offers it, with quota.
   claudeModelOn(this: Runner, from: Account | undefined, model: string, account: Account, now: number): string | undefined {
-    const id = ((from && modelRow(from, model)?.model) ?? model).toLowerCase();
-    const family = /^claude-(fable|opus|sonnet|haiku|mythos)(?:$|-)/.exec(id)?.[1];
+    const bare = (m: string) => stripModelSuffix(m).toLowerCase();
+    const familyOf = (m: string) => /^claude-(fable|opus|sonnet|haiku|mythos)(?:$|-)/.exec(bare(m))?.[1];
+    const id = bare((from && modelRow(from, model)?.model) ?? model);
+    const family = familyOf(id);
     if (account.provider !== 'claude' || !family) return undefined;
     const rows = account.models;
     const same = rows
-      ? (rows.find((m) => (m.model ?? m.id).toLowerCase() === id) ?? rows.find((m) => m.id === family))?.id
+      // The plain row before a [1m] one.
+      ? (rows.find((m) => (m.model ?? m.id).toLowerCase() === id && m.id === stripModelSuffix(m.id)) ?? rows.find((m) => bare(m.model ?? m.id) === id)
+        ?? rows.find((m) => bare(m.id) === family) ?? rows.find((m) => familyOf(m.model ?? m.id) === family))?.id
       : this.modelFits(account, family) ? family : undefined;
     return same && !exhaustedModelWindow(account, same, now) ? same : undefined;
   },
@@ -1072,7 +1077,7 @@ export const poolsPart = {
     const modelChanged = nowModel !== undefined && nowModel !== fromModel;
     if (ranOut && (accountChanged || modelChanged)) {
       // Still on Claude, so "Out of Claude" alone would read wrong.
-      const where = sameModel && ranOut.what === 'Claude' ? ' on Google' : '';
+      const where = to.provider === 'claude' && ranOut.what === 'Claude' ? ' on Google' : '';
       const summary = providerChanged && rec.sessionUsed ? ', with a summary of the thread so far' : '';
       const carried = !accountChanged ? `${nowModel} on the same login` : modelChanged ? `${nowModel} on ${to.title}` : to.title;
       note = outOfNote({
