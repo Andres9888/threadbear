@@ -1061,7 +1061,7 @@ function pluginsDemo() {
   const files = {
     // What each folder holds now, and what it can reach.
     stats: {
-      name: 'Walkies stats', version: '1.2.0', description: 'Live numbers from production',
+      name: 'walkies-stats', title: 'Walkies stats', version: '1.2.0', description: 'Live numbers from production',
       adds: [
         { id: 'stats', kind: 'panel', title: 'Walkies stats', detail: 'reads by itself, at most every 5 minutes' },
         { id: 'site', kind: 'button', title: 'Website', detail: 'opens walkies.example' },
@@ -1070,34 +1070,37 @@ function pluginsDemo() {
       reach: [run('npx convex run --prod stats:overview'), title, open('Website', 'https://walkies.example/')],
     },
     storybook: {
-      name: 'Storybook', version: '1.8.0', description: 'Your Storybook beside the thread',
+      name: 'storybook', title: 'Storybook', version: '1.8.0', description: 'Your Storybook beside the thread',
       adds: [{ id: 'book', kind: 'panel', title: 'Storybook', detail: 'shows localhost:6006' }],
       reach: [reach('page', 'Show the page', 'http://localhost:6006')],
     },
     release: {
-      name: 'Release tools', version: '0.9.0', description: 'Cuts a release and writes its notes', access: 'full',
-      adds: [], reach: [], fullWhy: ["It gives your agents instructions, which they follow with your threads' access."],
+      name: 'release-tools', title: 'Release tools', version: '0.9.0', description: 'Cuts a release and writes its notes', access: 'full',
+      adds: [], reach: [], fullWhy: ['It runs a program of its own as you, for your agents to use.', "It gives your agents instructions, which they follow with your threads' access."],
+      // Too long for a line, its last word too long for one by itself: the
+      // page has to wrap it, as a cut one could hide its end.
+      mcpCommands: [`release: node ./server.mjs --repo threadbear --channel stable --notes ./notes/next.md --also ${'very-'.repeat(30)}long --then ./last-thing-it-does.sh`],
       skills: [{ name: 'Cut a release', description: 'Tags the version and writes the notes' }],
     },
     rust: {
-      name: 'Rust checks', version: '1.4.0', description: 'Clippy warnings beside the thread',
+      name: 'rust-checks', title: 'Rust checks', version: '1.4.0', description: 'Clippy warnings beside the thread',
       adds: [{ id: 'clippy', kind: 'panel', title: 'Clippy', detail: 'reads by itself, at most every 10 minutes' }],
       reach: [links('github.com'), run('cargo audit --json'), run('cargo clippy --message-format=json')],
     },
     worktrees: {
-      name: 'Worktrees', version: '2.0.2', description: 'Which worktrees have work left',
+      name: 'worktrees', title: 'Worktrees', version: '2.0.2', description: 'Which worktrees have work left',
       adds: [{ id: 'trees', kind: 'panel', title: 'Worktrees', detail: 'reads by itself, at most every minute' }],
       reach: [git, run('git log -1 --format=%cd'), title],
     },
     tandem: {
-      name: 'Tandem', version: '3.1.0', description: 'Your turn, for video folders', access: 'full',
-      adds: [{ id: 'turn', kind: 'button', title: 'Your turn', detail: 'sends you a message' }], reach: [reach('prompt', 'Send this message when you press Your turn:', 'It is my turn in Tandem.')], fullWhy: ['It runs a program of its own as you, for your agents to use.'],
+      name: 'tandem', title: 'Tandem', version: '3.1.0', description: 'Your turn, for video folders', access: 'full',
+      adds: [{ id: 'turn', kind: 'button', title: 'Your turn', detail: 'sends a message' }], reach: [reach('prompt', 'Send this message when you press Your turn:', 'It is my turn in Tandem.')], fullWhy: ['It runs a program of its own as you, for your agents to use.'],
       mcpCommands: ['tandem: node ./server.mjs --folder ~/Movies'], skills: [],
     },
     dev: {
-      name: 'Dev server', version: '0.1.0', description: 'Starts the project and shows its page',
+      name: 'dev-server', title: 'Dev server', version: '0.1.0', description: 'Starts the project and shows its page',
       adds: [
-        { id: 'start', kind: 'button', title: 'Start', detail: 'runs npm run dev' },
+        { id: 'start', kind: 'button', title: 'Start', detail: 'runs a command' },
         { id: 'page', kind: 'panel', title: 'Page', detail: 'shows localhost:5173' },
       ],
       reach: [reach('press', 'Run, when you press Start,', 'npm run dev'), reach('page', 'Show the page', 'http://localhost:5173')],
@@ -1116,11 +1119,11 @@ function pluginsDemo() {
     ],
     added: [
       { id: 'rust-checks', dir: '/Users/alex/plugins/rust-checks', enabled: true, file: files.rust,
-        mine: allowed(files.rust, { without: ['github.com', 'cargo audit --json'], projects: [threadbear], versions: [version('Rust checks', '1.3.0', 13, 'you')] }) },
+        mine: allowed(files.rust, { without: ['github.com', 'cargo audit --json'], projects: [threadbear], versions: [version('rust-checks', '1.3.0', 13, 'you')] }) },
       { id: 'worktrees', dir: '/Users/alex/plugins/worktrees', enabled: true, file: files.worktrees,
-        mine: allowed(files.worktrees, { projects: [walkies, threadbear], versions: [version('Worktrees', '2.0.2', 2, 'itself'), version('Worktrees', '2.0.1', 13, 'you')] }) },
+        mine: allowed(files.worktrees, { projects: [walkies, threadbear], versions: [version('worktrees', '2.0.2', 2, 'itself'), version('worktrees', '2.0.1', 13, 'you')] }) },
       { id: 'tandem', dir: '/Users/alex/plugins/tandem', enabled: true, file: files.tandem,
-        mine: { ...allowed(files.tandem, { projects: [walkies], versions: [version('Tandem', '3.1.0', 20, 'you')] }), full: true } },
+        mine: { ...allowed(files.tandem, { projects: [walkies], versions: [version('tandem', '3.1.0', 20, 'you')] }), full: true } },
       { id: 'dev-server', dir: '/Users/alex/plugins/dev-server', enabled: false, file: files.dev },
     ],
   };
@@ -1133,7 +1136,7 @@ function pluginsNow() {
     const full = file.access === 'full';
     const runs = trusted ?? mine?.runs;
     const base = {
-      id, dir, name: file.name, version: file.version, description: file.description, enabled, valid: true,
+      id, dir, name: file.name, ...(file.title ? { title: file.title } : {}), version: file.version, description: file.description, enabled, valid: true,
       trustState: !runs ? 'untrusted' : runs === file.digest ? 'trusted' : 'changed', digest: file.digest,
       mcpCommands: file.mcpCommands ?? [], skills: file.skills ?? [], mcpServers: [], ignoredExtensions: [], warnings: [], errors: [],
     };
@@ -1153,7 +1156,7 @@ function pluginsNow() {
   });
   if (off) return { enabled: true, plugins };
   const suggested = mockPlugins.suggested.filter((s) => !mockPlugins.added.some((a) => a.dir === path.posix.join(s.repo, s.path))).map(({ file, ...s }) => ({
-    ...s, dir: path.posix.join(s.repo, s.path), name: file.name, version: file.version, description: file.description,
+    ...s, dir: path.posix.join(s.repo, s.path), name: file.name, ...(file.title ? { title: file.title } : {}), version: file.version, description: file.description,
     access: file.access ?? 'limited', ...(file.fullWhy ? { fullWhy: file.fullWhy, skills: file.skills ?? [], mcpCommands: file.mcpCommands ?? [] } : {}),
     adds: file.adds, reach: file.reach, digest: file.digest,
   }));
@@ -1210,7 +1213,7 @@ async function pluginsRequest(method, p) {
       let entry = mockPlugins.added.find((a) => a.dir === p.dir);
       if (!entry) {
         const id = path.posix.basename(p.dir);
-        entry = { id, dir: p.dir, enabled: false, file: suggested?.file ?? { ...mockPlugins.files.storybook, name: id, digest: pluginDigest(id, '1.0.0'), version: '1.0.0' } };
+        entry = { id, dir: p.dir, enabled: false, file: suggested?.file ?? { ...mockPlugins.files.storybook, name: id, title: undefined, digest: pluginDigest(id, '1.0.0'), version: '1.0.0' } };
         mockPlugins.added.push(entry);
       }
       const list = pluginsChanged();
@@ -1275,7 +1278,7 @@ async function pluginsRequest(method, p) {
     // Specs only: the folder's files change, unannounced, as they can between
     // your reading what a plugin reaches and turning it on.
     case 'mock.pluginFilesChanged': {
-      const file = Object.values(mockPlugins.files).find((f) => f.name === p.name);
+      const file = Object.values(mockPlugins.files).find((f) => f.title === p.title);
       if (!file) throw bad('No such demo plugin.');
       file.digest = pluginDigest(file.name, `${file.version}+${now}`);
       return {};

@@ -174,8 +174,8 @@ When('I press {string} beside version {string}', async function (this: Threadbea
   await this.app.do({ cmd: 'click', title: line.tip });
 });
 
-When("the plugin {string}'s files change", async function (this: ThreadbearWorld, name: string) {
-  await this.app.do({ cmd: 'mock', method: 'pluginFilesChanged', params: { name } });
+When("the plugin {string}'s files change", async function (this: ThreadbearWorld, title: string) {
+  await this.app.do({ cmd: 'mock', method: 'pluginFilesChanged', params: { title } });
 });
 
 Then('the Plugins page says no with {string}', async function (this: ThreadbearWorld, message: string) {

@@ -304,6 +304,7 @@ pub struct Installed {
     pub id: String,
     /// Raw, to open.
     pub dir: String,
+    /// Its title, or its name (an id) without one.
     pub name: String,
     pub version: Option<String>,
     pub description: Option<String>,
@@ -351,7 +352,7 @@ impl Installed {
         let ui_problem = words(v, "uiProblem");
         let shown = |s: &Vec<String>| s.iter().map(|s| line(s)).collect();
         Some(Self {
-            name: line(&base.name),
+            name: words(v, "title").unwrap_or_else(|| line(&base.name)),
             version: base.version.as_deref().map(line),
             description: base.description.as_deref().map(line),
             enabled: base.enabled,
@@ -525,6 +526,7 @@ pub struct Suggested {
     /// Raw, to send back.
     pub dir: String,
     pub why: Option<String>,
+    /// Its title, or its name (an id) without one.
     pub name: String,
     pub version: Option<String>,
     pub description: Option<String>,
@@ -547,7 +549,9 @@ impl Suggested {
                 .map(|p| exact(p.trim_start_matches("./")))
                 .unwrap_or_default(),
             why: words(v, "why"),
-            name: words(v, "name").unwrap_or_else(|| line(&folder_name(&dir))),
+            name: words(v, "title")
+                .or_else(|| words(v, "name"))
+                .unwrap_or_else(|| line(&folder_name(&dir))),
             version: words(v, "version"),
             description: words(v, "description"),
             // Unsaid is the most it could be, never the least.
@@ -1803,6 +1807,35 @@ mod tests {
         assert!(!Place::of(&p).everywhere);
         assert_eq!(trust_request(&p, &Place::of(&p)), Err(PICK_A_PROJECT));
         assert_eq!(detail(&p).choose.unwrap().everywhere, Some(false));
+    }
+
+    #[test]
+    fn a_title_is_shown_and_the_id_only_without_one() {
+        assert_eq!(plugin(weather()).name, "weather");
+        let titled = |title: Value| plugin(with(weather(), json!({ "title": title })));
+        assert_eq!(titled(json!("Suburb weather")).name, "Suburb weather");
+        assert_eq!(
+            detail(&titled(json!("Suburb weather"))).title,
+            "Suburb weather"
+        );
+        // It's the plugin's own words, so an empty or odd one isn't used.
+        for odd in [json!(""), json!("  "), json!(7), Value::Null] {
+            assert_eq!(titled(odd).name, "weather");
+        }
+        assert!(!titled(json!("Rain\u{202E}y")).name.contains('\u{202E}'));
+
+        let suggested = |v: Value| {
+            let base = json!({ "repo": "/w/a", "dir": "/w/a/tools/stats", "access": "limited", "digest": "s" });
+            Suggested::decode(&with(base, v)).unwrap()
+        };
+        let s = suggested(json!({ "name": "walkies-stats", "title": "Walkies stats" }));
+        assert_eq!(s.name, "Walkies stats");
+        assert_eq!(suggested_detail(&s).title, "Turn on Walkies stats?");
+        assert_eq!(
+            suggested(json!({ "name": "walkies-stats" })).name,
+            "walkies-stats"
+        );
+        assert_eq!(suggested(json!({})).name, "stats");
     }
 
     #[test]

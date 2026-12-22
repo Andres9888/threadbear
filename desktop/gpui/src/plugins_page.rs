@@ -1263,7 +1263,7 @@ impl Threadbear {
                 row(cx)
                     .items_center()
                     .child(add)
-                    .children(at.note.map(|n| quiet(cx).flex_1().child(n))),
+                    .children(at.note.map(|n| quiet(cx).flex_1().min_w_0().child(n))),
             );
         }
         rows.children(refused.map(|m| div().pt(px(6.)).child(problem_line(&m, cx))))
