@@ -75,7 +75,13 @@ through a patch. That is what the rest of this section holds.
   must be approved in their own repo (below, "The short list of shell").
 - A runner's first start with patch trust (no `patch-trust.json` yet)
   trusts the repos of every thread's folder and every project's, since it
-  was already running them.
+  was already running them. A virtual runner's box skips this step,
+  including on restore. It has no always-trusted checkout. It keeps
+  approvals in `box-patch-trust.json` and its companion files because
+  older boxes recorded automatic trust for their clones in the original files.
+  In a box, approval covers just the named patch at that path and the
+  hash of its contents and dependencies. A different version waits
+  for approval, even if a Full access agent made the change.
 - Carried over: the first start with repo trust (no
   `patch-trust-repos.json`) makes every repo with a patch version trusted
   in `patch-trust.json` a trusted repo, so you see no new asks (not one

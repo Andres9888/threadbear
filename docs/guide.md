@@ -2501,6 +2501,9 @@ With the `virtualRunners` experiment on and a virtual runner set up in your
 backend (docs/virtual-runners.md), Runs on also lists it after the Macs,
 for example "Cloud (Fly)": the thread gets a machine of its own in the
 cloud, made from the folder's git repo on this Mac and your Claude login.
+The machine starts in its own clone. It doesn't inherit your Mac's trust
+in the repo's patches, so it skips their worktree setup. You may need
+to install packages again when a saved thread starts on a new machine.
 Its row says "Starting a machine" while it boots, "Asleep" once it's been
 idle a while, and "Waking" when a message brings it back. The first time a
 login runs there, the thread asks for a cloud token in a card on its

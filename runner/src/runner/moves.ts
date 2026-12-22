@@ -1529,8 +1529,7 @@ export const movesPart = {
   // thread's turns are held ('setup', set as it loaded: RunnerDeps
   // boxHolds) until it's done; a setup that fails says so, and the turns go
   // ahead all the same. It's a writer a stopping save waits for
-  // (rt.restoreSetup). The checkout is the box's own clone, trusted as the
-  // runner's own checkout is.
+  // (rt.restoreSetup). Only a patch trusted on this machine can run.
   async setUpRestored(this: Runner, threadId: string): Promise<void> {
     const st = this.threads.get(threadId);
     const run = async () => {
@@ -1538,7 +1537,7 @@ export const movesPart = {
       if (!st || !w || w.removedAt || !w.patchFile) return;
       const patch = await findWorktreePatch(w.mainCheckout, this.panelsRoot, this.patchCache, undefined, this.patchTrust).catch(() => undefined);
       if (!patch) {
-        this.emit(st, { type: 'system.note', text: "Couldn't find the worktree's patch after restoring this thread, so its setup didn't run again. Run it yourself if the thread needs it." });
+        this.emit(st, { type: 'system.note', text: "The worktree's setup didn't run after restore because its patch is missing or unapproved on this machine. Run setup yourself if the thread needs it." });
         return;
       }
       const ok = await this.setUpWorktree(st, { worktree: w, patchFile: path.join(w.path, w.patchFile) }, patch);

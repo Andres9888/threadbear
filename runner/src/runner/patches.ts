@@ -763,7 +763,8 @@ export const patchesPart = {
   // are, since this runner was already running them. Anything new after
   // this asks.
   seedPatchTrust(this: Runner, threadFolders: string[]): void {
-    if (this.patchTrust.existed) return;
+    // A saved thread on a new box brings its folder, never an approval.
+    if (this.boxThread !== undefined || this.patchTrust.existed) return;
     const home = this.panelsRoot ?? os.homedir();
     const folders = new Set<string>(threadFolders);
     for (const f of Projects.savedFolders(this.cfg.home)) folders.add(f);

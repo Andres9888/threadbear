@@ -6,7 +6,7 @@ import { HELD_EXTRA } from './schedule-check.ts';
 // release and snoozes. Providers plug in through AgentAdapter; the WebSocket
 // server in rpc.ts is a thin layer over the public methods here.
 import type { ReinstallStatus } from './reinstall.ts';
-import { RELEASE } from './release.ts';
+import { RELEASE, ownCheckout } from './release.ts';
 import { Exposure } from './patch-exposure.ts';
 import { mailPins } from './mail-pins.ts';
 import type { StartSessionOptions, UserInput } from './adapters/types.ts';
@@ -939,8 +939,8 @@ export type RunnerDeps = {
   screenshot?: Screenshot;
   // Where patches stop being looked for up the folder tree (the home folder).
   panelsRoot?: string;
-  // Which project patch files may load (patch-trust.ts). Defaults to
-  // patch-trust.json in the data dir; tests not about trust pass TRUST_ALL.
+  // Which project patch files may load (patch-trust.ts). Tests that
+  // don't exercise trust pass TRUST_ALL.
   patchTrust?: PatchTrustStore;
   // The trust worker (trust-off-thread.ts) for the slow parts of reading a
   // folder's patches; without one they run on the main thread (tests).
@@ -1292,7 +1292,15 @@ export class Runner {
     this.opencodeDbPath = deps.opencodeDbPath;
     this.screenshot = deps.screenshot ?? simctlScreenshot;
     this.panelsRoot = deps.panelsRoot;
-    this.patchTrust = deps.patchTrust ?? new PatchTrust({ file: path.join(deps.config.home, 'patch-trust.json') });
+    // Older boxes recorded automatic approvals for their clones. Start a
+    // separate store so those don't become user approvals on restart.
+    const inBox = this.boxThread !== undefined;
+    this.patchTrust = deps.patchTrust ?? new PatchTrust({
+      file: path.join(deps.config.home, inBox ? 'box-patch-trust.json' : 'patch-trust.json'),
+      always: inBox ? [] : [ownCheckout()],
+      exactPatches: inBox,
+      offThread: deps.offThread,
+    });
     this.offThread = deps.offThread;
     this.actionShell = deps.actionShell;
     this.actionTimeoutMs = deps.actionTimeoutMs;
