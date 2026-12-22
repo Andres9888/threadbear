@@ -401,8 +401,6 @@ function answer(req: ArchiveRequest): unknown {
       const keep = new Set(req.threads.map((t) => t.id));
       const hold = new Set(req.hold ?? []);
       for (const t of req.threads) setCuts(t.id, t.cuts, !hold.has(t.id));
-      // Readable now: one a snapshot left out for being held is built again.
-      index.unheld(req.threads.filter((t) => !hold.has(t.id)).map((t) => t.id));
       for (const id of index.ids()) {
         if (keep.has(id)) continue;
         index.drop(id);
@@ -414,17 +412,19 @@ function answer(req: ArchiveRequest): unknown {
       index.keepTextOf(keep);
       backfill = req.threads.filter((t) => !hold.has(t.id) && !failed.has(t.id) && index!.needs(t.id, t.cuts)).map((t) => t.id);
       statusDue = true;
+      // Readable now: one a snapshot left out for being held is built again.
+      unheld(req.threads.filter((t) => !hold.has(t.id)).map((t) => t.id));
       return undefined;
     }
     case 'update':
-      // Only ever a thread whose folder's values are read (archive-search.ts flushIds).
-      index.unheld(req.threads.map((t) => t.id));
       for (const t of req.threads) {
         setCuts(t.id, t.cuts, true);
         // A failed one waits its turn to be tried again (setCuts).
         if (!failed.has(t.id)) live.add(t.id);
       }
       statusDue = true;
+      // Only ever a thread whose folder's values are read (archive-search.ts flushIds).
+      unheld(req.threads.map((t) => t.id));
       return undefined;
     case 'drop':
     case 'exclude':
@@ -575,6 +575,17 @@ function answer(req: ArchiveRequest): unknown {
 const LATER = Symbol('later');
 let dbFile: string | undefined;
 let threadsDir: string | undefined;
+
+// Threads readable now (ArchiveIndex.unheld), after the message's own work:
+// one that fails (a full disk) is said, its notes kept, so the next update
+// or reconcile listing it touches its days then.
+function unheld(ids: string[]): void {
+  try {
+    index!.unheld(ids);
+  } catch (e) {
+    post({ log: `noting threads readable again failed (tried again when they are next sent): ${e instanceof Error ? e.message : String(e)}` });
+  }
+}
 
 function stopBuild(why: string): void {
   snapshot = undefined;

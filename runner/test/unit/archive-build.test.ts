@@ -1245,9 +1245,10 @@ test("S5: a period whose segment would be more than Convex takes in a put (SEG_M
 
 // ---- S6a: clearing dirt (guard 7), and the threads a snapshot leaves out
 
-// The dirt days in a period, each with whether it was touched after `dseq`.
+// The dirt days in a period, each with whether it was touched after `dseq`
+// (the undated period's one day is -1, as the index has it).
 const daysIn = (index: ArchiveIndex, p: Period, dseq = Infinity) =>
-  (index.db.prepare('SELECT day, dseq FROM dirt WHERE day >= ? AND day < ? ORDER BY day').all(Math.floor(p.t0 / 86_400_000), p.t1 === null ? Number.MAX_SAFE_INTEGER : Math.floor(p.t1 / 86_400_000)) as { day: number; dseq: number }[]).map((d) => (d.dseq > dseq ? `${d.day}+` : `${d.day}`));
+  (index.db.prepare('SELECT day, dseq FROM dirt WHERE day >= ? AND day < ? ORDER BY day').all(p.t0 === 0 ? -1 : Math.floor(p.t0 / 86_400_000), p.t1 === null ? Number.MAX_SAFE_INTEGER : p.t1 === UNDATED_END ? 0 : Math.floor(p.t1 / 86_400_000)) as { day: number; dseq: number }[]).map((d) => (d.dseq > dseq ? `${d.day}+` : `${d.day}`));
 const dayOf = (ts: number) => String(Math.floor(ts / 86_400_000));
 
 test('S6a (guard 7): a build put clears only its periods\' days touched at or before its snapshot; a day touched since stays dirty, and so does every other period', () => {
@@ -1389,4 +1390,112 @@ test('S6a: the first-number rule with buildDone: spared in a dirty period, a bui
     else if (how === 'put') assert.deepEqual(left, [], 'built with it, clean');
     else assert.deepEqual(left, [`${dayOf(OCT4 + 86_400_000)}+`], 'touched after its snapshot: dirty after the put');
   }
+});
+
+// ---- S6b fold-ins: left_out notes and the edges of buildDone
+
+const leftOut = (index: ArchiveIndex) => (index.db.prepare('SELECT id, t0, why FROM left_out ORDER BY id, t0').all() as { id: string; t0: number; why: number }[]).map((r) => `${r.id.slice(0, 1)}@${new Date(r.t0).toISOString().slice(0, 10)}:${r.why}`);
+
+test('S6b: a held thread with nothing a build would take in the period (all of it there past what Convex holds) gets no left-out note; one with a row there does', () => {
+  const o = open();
+  new Thread(o.threadsDir, A).add(OCT, user('alpha words'));
+  const t = new Thread(o.threadsDir, B);
+  t.add(Date.UTC(2026, 10, 14), user('bravo november'));
+  t.add(OCT, user('bravo october, not held by Convex'));
+  for (const id of [A, B]) o.catchUp(id);
+  held(o.index, [{ id: A, through: 1, rev: 1 }, { id: B, through: 1, rev: 1 }]);
+  build(o.index, o.dbFile, { at: OCT, held: [A, B] });
+  assert.deepEqual(leftOut(o.index), [`1@2026-10-01:2`], 'A noted, B not');
+  build(o.index, o.dbFile, { at: Date.UTC(2026, 10, 14), held: [B] });
+  assert.deepEqual(leftOut(o.index), [`1@2026-10-01:2`, `2@2026-11-01:2`], 'B, held in November where Convex holds it');
+});
+
+test('S6b: left-out notes go with their thread however it goes: a rebuild (openMore), and drop or exclude of one the index has no row of', () => {
+  const o = open();
+  new Thread(o.threadsDir, A).add(OCT, user('alpha words'));
+  o.catchUp(A);
+  held(o.index, [{ id: A, through: 1, rev: 1 }]);
+  build(o.index, o.dbFile, { at: OCT, held: [A] });
+  assert.equal(leftOut(o.index).length, 1);
+  o.index.db.prepare("UPDATE meta SET value = 'old' WHERE key = 'format'").run();
+  o.index.close();
+  const again = open({ dbFile: o.dbFile, threadsDir: o.threadsDir });
+  assert.deepEqual(leftOut(again.index), [], 'gone with the rows they were of');
+  // Notes of threads with no row (as one a rebuild before this left).
+  const note = again.index.db.prepare('INSERT INTO left_out(id, t0, t1, why) VALUES (?, ?, NULL, 2)');
+  note.run(A, OCT);
+  note.run(B, OCT);
+  again.index.drop(A);
+  again.index.exclude(B);
+  assert.deepEqual(leftOut(again.index), []);
+});
+
+test('S6b: buildDone clears the undated period (day -1) and the open-ended newest one, future-stamped rows too', () => {
+  const o = open();
+  const OLD = Date.UTC(2020, 5, 1);
+  const FUTURE = Date.UTC(2027, 5, 1);
+  new Thread(o.threadsDir, A).add(OLD, user('undated words'));
+  new Thread(o.threadsDir, B).add(FUTURE, user('future words'));
+  for (const id of [A, B]) o.catchUp(id);
+  held(o.index, [{ id: A, through: 1, rev: 1 }, { id: B, through: 1, rev: 1 }]);
+  const days = () => (o.index.db.prepare('SELECT day FROM dirt ORDER BY day').all() as { day: number }[]).map((d) => d.day);
+  assert.deepEqual(days(), [-1, Math.floor((FUTURE + 86_400_000) / 86_400_000)]);
+  assert.deepEqual(dirty(o.index), ['1970-01-01', '2026-12-19'], 'undated, and today');
+  const u = build(o.index, o.dbFile, { at: OLD });
+  assert.equal(o.index.buildDone(u.periods, u.dseq), 1);
+  assert.deepEqual(days(), [Math.floor((FUTURE + 86_400_000) / 86_400_000)]);
+  const today = build(o.index, o.dbFile, { at: NOW });
+  assert.equal(today.periods[0]!.t1, null);
+  assert.equal(o.index.buildDone(today.periods, today.dseq), 1);
+  assert.deepEqual(days(), []);
+});
+
+test('S6b: a thread unheld while a build of its period runs: the put leaves that period dirty, and the next build has it', () => {
+  const o = open();
+  new Thread(o.threadsDir, A).add(OCT, user('alpha words'));
+  new Thread(o.threadsDir, B).add(OCT, user('bravo words'), user('bravo more'));
+  for (const id of [A, B]) o.catchUp(id);
+  held(o.index, [{ id: A, through: 1, rev: 1 }, { id: B, through: 2, rev: 1 }]);
+  clean(o.index);
+  let unheld = false;
+  const b = build(o.index, o.dbFile, { at: OCT, held: [B], sliceMs: 0, between: () => !unheld && (o.index.unheld([B]), (unheld = true)) });
+  assert.ok(unheld && periodsOf(b.r)[0]!.threads === 1, JSON.stringify(b.r));
+  o.index.buildDone(b.periods, b.dseq);
+  assert.deepEqual(dirty(o.index), ['2026-10-01'], 'touched after its snapshot');
+  const next = build(o.index, o.dbFile, { at: OCT });
+  assert.equal(periodsOf(next.r)[0]!.threads, 2);
+  o.index.buildDone(next.periods, next.dseq);
+  assert.deepEqual(dirty(o.index), []);
+});
+
+test('S6b: a thread read again (`again`) and held: left out of each build, and built once both have ended', () => {
+  const o = busy();
+  new Thread(o.threadsDir, B).add(OCT, user('other words'));
+  o.catchUp(B);
+  held(o.index, [{ id: B, through: 1, rev: 1 }]);
+  fs.writeFileSync(o.t.file, '');
+  o.t.seq = 0;
+  o.t.add(OCT, ...Array.from({ length: 30 }, (_, i) => user(`plain words again ${i}`)));
+  o.catchUp(A);
+  const st = o.index.uploadState().find((x) => x.id === A)!;
+  assert.ok(st.again);
+  // October's period alone (November holds the rows of A's file as it was).
+  const oct = () => dirty(o.index).filter((d) => d === '2026-10-01');
+  const put = (held: string[]) => {
+    const b = build(o.index, o.dbFile, { at: OCT, held });
+    o.index.buildDone(b.periods, b.dseq);
+    return periodsOf(b.r)[0]!.threads;
+  };
+  assert.equal(put([A]), 1, 'again: left out');
+  assert.deepEqual(oct(), []);
+  // The upload does what was owed: its days touched; still held, left out and noted.
+  o.index.clearRedo(A, st.redo, st.again);
+  assert.deepEqual(oct(), ['2026-10-01']);
+  assert.equal(put([A]), 1, 'held: left out');
+  assert.deepEqual(oct(), []);
+  assert.deepEqual(leftOut(o.index), [`1@2026-10-01:2`]);
+  o.index.unheld([A]);
+  assert.deepEqual(oct(), ['2026-10-01'], 'recovered');
+  assert.equal(put([]), 2);
+  assert.deepEqual(oct(), []);
 });

@@ -1973,6 +1973,95 @@ test("S6a (guard 4): the held set is looked at afresh for every thread before a 
   }
 });
 
+// ---- S6b fold-ins through the worker and the build's start
+
+test('S6b: noting threads readable again failing (a full disk) never stops what the message itself does: an update is read, a reconcile goes on, and it is said', async () => {
+  const warns: string[] = [];
+  const c = await twoUploaded(
+    { log: { ...nullLogger, warn: (m: string) => void warns.push(m) } },
+    `const unheld0 = ArchiveIndex.prototype.unheld;
+ArchiveIndex.prototype.unheld = function (ids) {
+  if (fs.existsSync(M + '/unheld-throws')) throw new Error('disk full');
+  return unheld0.call(this, ids);
+};`,
+  );
+  try {
+    await idle(c);
+    c.mark('unheld-throws');
+    const w = workerOf(c);
+    const seq = c.a.add(agent('more alpha'));
+    c.inner.notify({ method: 'thread.event', params: { threadId: A, event: { seq, type: 'assistant.text' } } });
+    await c.inner.flush();
+    await until(async () => (await c.inner.index.call<{ threads: UploadState[] }>({ kind: 'uploadState' }, 10_000)).threads.find((t) => t.id === A)?.seq === seq, 'read by the worker');
+    w.post({ kind: 'threads', threads: [A, B].map((id) => ({ id, cuts: [] })) });
+    await w.status();
+    await until(async () => warns.filter((m) => /^noting threads readable again failed \(tried again when they are next sent\): disk full$/.test(m)).length >= 2, 'said for both');
+  } finally {
+    await c.s.close();
+  }
+});
+
+test("S6b: a build's held set is taken again after a wait at its start: a thread held during the wait is left out", async () => {
+  const c = await twoUploaded();
+  try {
+    await idle(c);
+    const helds: string[][] = [];
+    const call = c.inner.index.call.bind(c.inner.index);
+    c.inner.index.call = (async (ask: unknown, ms: number) => {
+      const a = ask as { kind: string; held?: string[] };
+      if (a.kind === 'buildStart') {
+        helds.push([...a.held!]);
+        if (helds.length === 1) {
+          // Held while the build waits: its folder stopped answering.
+          c.known.folderRead = (cwd) => cwd !== '/tmp/held';
+          c.recs.set(A, { ...meta(A), cwd: '/tmp/held' });
+          return { wait: 0 };
+        }
+      }
+      return call(ask, ms);
+    }) as typeof c.inner.index.call;
+    const r = await c.s.build({ at: T0 + 60_000, keep: c.keep });
+    assert.deepEqual(helds, [[], [A]]);
+    assert.deepEqual(await wordIn(c.keep, r, 'alpha'), [], 'A left out');
+    assert.deepEqual(await wordIn(c.keep, r, 'bravo'), [2]);
+  } finally {
+    await c.s.close();
+  }
+});
+
+test('S6b: the secret values still being read as a build starts gives that try up, and the period is tried again (not a failed build)', async () => {
+  const c = await twoUploaded();
+  try {
+    await idle(c);
+    const settled = c.known.settled.bind(c.known);
+    let n = 0;
+    c.known.settled = (ms) => (++n === 1 ? Promise.resolve(false) : settled(ms));
+    const r = await c.s.build({ at: T0 + 60_000 });
+    assert.ok('periods' in r && !r.gaveUp && r.total!.retried === 1, JSON.stringify(r));
+  } finally {
+    await c.s.close();
+  }
+});
+
+test('S6b: the index opened again forgets the build that ended finished: buildDone refuses it, and its period stays dirty', async () => {
+  const c = await twoUploaded();
+  try {
+    await idle(c);
+    const w = workerOf(c);
+    const r = await c.s.build({ at: T0 + 60_000 });
+    assert.ok('periods' in r && !r.gaveUp, JSON.stringify(r));
+    let a = await c.inner.index.call<{ more?: boolean }>({ kind: 'init', dbFile: path.join(c.home, 'archive-search', 'index.db'), threadsDir: path.join(c.home, 'threads') }, 10_000);
+    for (let i = 0; a && a.more; i++) {
+      assert.ok(i < 10);
+      a = await c.inner.index.call<{ more?: boolean }>({ kind: 'initMore' }, 10_000);
+    }
+    await assert.rejects(w.done(w.starts[0]!), /no finished build/);
+    assert.ok(await w.planned());
+  } finally {
+    await c.s.close();
+  }
+});
+
 test("a flush that keeps throwing is tried again less and less often, and said once; one that gets through puts the pace back", async () => {
   const warns: string[] = [];
   const c = await twoUploaded({ log: { ...nullLogger, warn: (m: string) => void warns.push(m) } });

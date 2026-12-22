@@ -578,7 +578,7 @@ export class ArchiveSearch implements ArchiveToolControl {
       tries++;
       let started = false;
       try {
-        const held = await this.freshForBuild();
+        let held = await this.freshForBuild();
         type Start = { wait: number } | { stale: true } | { buildSeq: number; periods: number; needNums: string[] };
         let start: Start;
         for (;;) {
@@ -587,6 +587,9 @@ export class ArchiveSearch implements ArchiveToolControl {
           if (!('wait' in start)) break;
           const wait = start.wait;
           await new Promise((r) => setTimeout(r, Math.min(wait + 100, 5_000)));
+          // Taken again after the wait: one unheld meanwhile (its `unheld`
+          // already run) is built, never noted held after it.
+          held = this.heldNow();
         }
         started = true;
         // Step 4: a number for every thread to build that has none (archive:nums answers only those with a mark of this runner's).
@@ -650,7 +653,9 @@ export class ArchiveSearch implements ArchiveToolControl {
 
   private async valuesSettled(): Promise<void> {
     this.deps.known.refreshIfDue();
-    if (!(await this.deps.known.settled(30_000))) throw new Error('the secret values are still being read; try again');
+    // A look still going (a folder slow to answer, one just noted): this try
+    // is given up and the period tried again, as a flush that threw is.
+    if (!(await this.deps.known.settled(30_000))) throw new FlushFailed('the secret values are still being read');
   }
 
   private async flushForBuild(): Promise<void> {

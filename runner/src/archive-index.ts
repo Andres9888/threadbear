@@ -372,6 +372,8 @@ export class ArchiveIndex {
     const carried = this.metaValue('carryAt') === 'done';
     if (!this.carryText(maxMs) || (!carried && maxMs !== Infinity)) return false;
     this.db.exec('DROP TABLE IF EXISTS docs_v; DROP TABLE IF EXISTS docs; DROP TABLE IF EXISTS texts; DROP TABLE IF EXISTS rows; DROP TABLE IF EXISTS threads;');
+    // Notes of threads left out (left_out) go with the rows they were of: read again, they're touched as they go in.
+    if (this.db.prepare("SELECT 1 AS x FROM sqlite_master WHERE name = 'left_out'").get()) this.db.exec('DELETE FROM left_out');
     // Dropping a contentless_unindexed FTS5 table leaves its docs_content
     // behind (SQLite 3.54), which then stops it being made again, and
     // defensive mode won't drop a shadow table: let it, for this.
@@ -965,6 +967,7 @@ export class ArchiveIndex {
       // In the index (or known to the upload), so maybe uploaded: made sure gone from Convex once.
       const maybe = r || kept ? 1 : 0;
       if (r) this.dropThread(r);
+      this.write('DELETE FROM left_out WHERE id = ?', id);
       this.write('DELETE FROM kept WHERE id = ?', id);
       this.dropKept(id);
       this.write('DELETE FROM refusals WHERE id = ?', id);
@@ -1018,6 +1021,8 @@ export class ArchiveIndex {
     this.states.delete(id);
     if (!r) {
       this.dropKept(id);
+      // A note of it left (its row gone some other way): nothing to touch any more.
+      this.write('DELETE FROM left_out WHERE id = ?', id);
       return;
     }
     this.db.exec('BEGIN');
@@ -2047,7 +2052,10 @@ export class ArchiveIndex {
           // out whole, and noted, so its days in this period are touched as
           // that ends (left_out).
           const why = (wholeFile(t.size) ? 0 : LEFT_PART) | (held.has(t.id) ? LEFT_HELD : 0);
-          if (why) {
+          // Noted only with a row this build would have taken (its own, up
+          // to the bound, in the period): one with none there has nothing
+          // to touch later. A look at its rows in that range, rarely made.
+          if (why && this.read('SELECT 1 AS x FROM rows WHERE id BETWEEN ? AND ? AND ts >= ? AND ts < ? LIMIT 1').get(n * THREAD + Math.max(0, from) * PIECES, n * THREAD + Math.min(MAX_SEQ, through) * PIECES + PIECES - 1, p.t0 === 0 ? -Number.MAX_SAFE_INTEGER : p.t0, p.t1 ?? Number.MAX_SAFE_INTEGER)) {
             this.write(
               'INSERT INTO left_out(id, t0, t1, why) VALUES (?, ?, ?, ?) ON CONFLICT(id, t0) DO UPDATE SET why = why | excluded.why, t1 = CASE WHEN t1 IS NULL OR excluded.t1 IS NULL THEN NULL ELSE max(t1, excluded.t1) END',
               t.id,
@@ -2055,8 +2063,8 @@ export class ArchiveIndex {
               p.t1,
               why,
             );
-            continue;
           }
+          if (why) continue;
           threads.push({ n, id: t.id, from, through, holes: t.holes ? (JSON.parse(t.holes) as Hole[]) : [], ...(t.num !== null ? { num: t.num } : {}) });
         }
         snap.periods.push({ ...p, threads });
