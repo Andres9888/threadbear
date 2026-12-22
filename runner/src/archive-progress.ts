@@ -19,7 +19,8 @@ export type Behind = Period & { put?: number | true; why?: Exclude<Blocked, 'aga
 // `open`: when today's period starts (midnight UTC). `built`: when what
 // Convex holds of it was built, by its snapshot (true: at a time not kept; none: it holds none).
 // `next`: when it's next due, if it has text that isn't in that.
-export type Progress = { open: number; built?: number | true; next?: number; behind: Behind[] };
+// `joins`: held in parts, all of it, and what keeps it from being put as one.
+export type Progress = { open: number; built?: number | true; next?: number; behind: Behind[]; joins?: Behind[] };
 
 /** Threads not in the index, or not all of them: how many, and the first few. */
 type Out = { n: number; ids: string[] };
@@ -52,10 +53,10 @@ export function progressOf(states: readonly PeriodState[], look: { live: Live; f
   const periods = states.map((p) => (p.t0 === going && p.last?.was ? { ...p, last: p.last.was } : p));
   const there = (p: Period) => look.live.segments.some((s) => inPeriod(s.t0, p));
   const behind: Behind[] = [];
+  const joins: Behind[] = [];
   let next: number | undefined;
   for (const p of [...periods].reverse()) {
-    // Held in parts, it's all there: joining them is no news.
-    if ((p.covered || p.inParts) && !p.dirt) continue;
+    if (p.covered && !p.dirt) continue;
     const drop = p.dirt?.drop?.seq ?? -1;
     // What time alone won't mend (no room, too big), whatever its last try and wait.
     const stays = (order: readonly Period[]) => {
@@ -69,6 +70,11 @@ export function progressOf(states: readonly PeriodState[], look: { live: Live; f
     // Its own trouble first, then that of a newer one its put needs.
     const order = putOrder([p], look.live.segments, periods);
     const by = stays([p]) ?? failed([p]) ?? stays(order) ?? failed(order);
+    // Held in parts, it's all there: only what keeps them from being joined is news.
+    if (p.inParts && !p.dirt) {
+      if (by) joins.push({ t0: p.t0, t1: p.t1, why: by.why });
+      continue;
+    }
     // Today is always a little behind: listed only for a reason.
     if (p.t1 === null && !by) {
       if (p.t0 !== going) next = nextAt(p, now);
@@ -78,7 +84,7 @@ export function progressOf(states: readonly PeriodState[], look: { live: Live; f
   }
   const today = periods.at(-1)!;
   const has = look.live.segments.filter((s) => inPeriod(s.t0, today));
-  return { open: today.t0, ...(has.length ? { built: builtAt && has.at(-1)!.buildSeq === builtAt.buildSeq ? builtAt.at : true } : {}), ...(next !== undefined ? { next } : {}), behind };
+  return { open: today.t0, ...(has.length ? { built: builtAt && has.at(-1)!.buildSeq === builtAt.buildSeq ? builtAt.at : true } : {}), ...(next !== undefined ? { next } : {}), behind, ...(joins.length ? { joins } : {}) };
 }
 
 // Periods listed of each kind, and names of threads.
@@ -165,6 +171,11 @@ export function formatIndex(s: IndexStatus | NoIndex, now = Date.now()): string 
   say("too much text in one day, so what's new that day can't be searched from other computers", 'tooBig');
   say('failed, will try again', 'failed');
   say('waiting for its turn', undefined);
+  const joins = p?.joins ?? [];
+  if (joins.length) {
+    const each = joins.slice(0, SPANS).map((b) => `${name(b)} (${b.why === 'room' ? 'no room' : `failed, will try again${b.reason ? `: ${b.reason}` : ''}`})`);
+    lines.push(`    all in the index, but still in smaller pieces, which makes searches a little slower: ${each.join('; ')}${joins.length > SPANS ? `; and ${joins.length - SPANS} more` : ''}`);
+  }
   const out = (what: string, o: Named) => {
     if (!o.n) return;
     const names = o.names.map((n) => `"${n}"`).join(', ');

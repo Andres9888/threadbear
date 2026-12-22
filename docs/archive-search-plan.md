@@ -2501,7 +2501,20 @@ stops offering Agent Archive's thread search.
        them. The days go in the same step that brings their join in. Four
        days found too big together are noted, once, and go as two and two.
        With new text or a drop it's as urgent as a covered one. `tb status`
-       doesn't name one as behind, as all of its text can be found.
+       doesn't name one as behind, as all of its text can be found; one that
+       failed or has no room has a line of its own that says so.
+     - Joins never hold up what matters (review round 1): they go after
+       everything else, none at all while something else due had a put with
+       no answer, and each gets one try at its put, not six. One
+       found too big counts for the 15 minutes too. A drop cuts the wait
+       shared by every period short if Convex was given any segment starting
+       in its period, not only the period's own.
+     - Left as they are: near the limit, text added to one day of a half
+       week can leave no room for the half, and so for something taken out
+       of another of its days, as in any whole week or month (taking the
+       oldest out when full settles it); and going back to an older runner
+       undoes the joins at full speed (about 0.5 GB for Mike), as it lays
+       those weeks out in days again.
    - Open for piece B (from A5): ~~each thread left out costs a full
      rebuild of its period, to settle before builds are scheduled (A6
      moves the file check to the snapshot; a thread written during the

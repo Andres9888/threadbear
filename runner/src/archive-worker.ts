@@ -502,11 +502,11 @@ function answer(req: ArchiveRequest): unknown {
       if (!known || building || snapshot || index.holdLeft() !== undefined || !listed || backfill.length) return {} satisfies BuildDue;
       const now = Date.now();
       const { periods, all } = index.periodStates(req.look?.live.segments ?? []);
-      // Only a drop of something Convex has hurries that.
-      const drops = periods.map((p) => (p.last?.put !== undefined && p.last.needs !== 0 ? (p.dirt?.drop?.seq ?? -1) : -1));
+      // Only a drop of something Convex has hurries that (asked of what's kept here: this is before the look).
+      const drops = periods.map((p) => (p.dirt?.drop && index!.everPut(p) ? p.dirt.drop.seq : -1));
       if (waits(all, now, Math.max(-1, ...drops), SHARED)) return {} satisfies BuildDue;
       if (!req.look) return { look: true } satisfies BuildDue;
-      const due = nextDue(periods, req.look, now);
+      const due = nextDue(periods, req.look, now, index.lastTried(now));
       return (due ? { due: { ...due, layout: index.periods() } } : {}) satisfies BuildDue;
     }
     case 'indexState': {

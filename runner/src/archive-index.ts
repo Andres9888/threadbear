@@ -2238,6 +2238,16 @@ export class ArchiveIndex {
     return { at: r.at, fails: r.fails, dseq: r.dseq, ...(r.needs !== null ? { needs: r.needs } : {}), ...(r.put !== null ? { put: r.put } : {}), ...(r.early !== null ? { early: r.early } : {}), ...(r.lost !== null ? { lost: r.lost } : {}), ...(r.was !== null ? { was: JSON.parse(r.was) as Last } : {}) };
   }
 
+  /** When a period before today was last tried, one no longer laid out too (too big for a segment); a time ahead of the clock doesn't count. */
+  lastTried(now = this.clock()): number {
+    return (this.read('SELECT max(at) AS at FROM seg_tries WHERE t0 != ? AND t1 IS NOT NULL AND at <= ?').get(EVERY, now) as { at: number | null }).at ?? 0;
+  }
+
+  /** Whether Convex was ever given a segment starting in it, as far as the tries kept say: its own, or a smaller one it holds in parts. */
+  everPut(p: Period): boolean {
+    return this.read('SELECT 1 AS x FROM seg_tries WHERE t0 >= ? AND t0 < ? AND put IS NOT NULL AND needs IS NOT 0 LIMIT 1').get(p.t0, rowsTo(p)) !== undefined;
+  }
+
   setLast(p: Period | undefined, l: Last): void {
     this.write('INSERT OR REPLACE INTO seg_tries(t0, t1, at, fails, dseq, needs, put, early, lost, was) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', p?.t0 ?? EVERY, p?.t1 ?? null, l.at, l.fails, l.dseq, l.needs ?? null, l.put ?? null, l.early ?? null, l.lost ?? null, l.was ? JSON.stringify(l.was) : null);
   }

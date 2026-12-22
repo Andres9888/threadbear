@@ -21,6 +21,7 @@
 //   layout from before): put as one, so that a search reads fewer. Nothing
 //   is missing meanwhile, so one goes 15 minutes after any but today's was
 //   last tried, newest first, and today's text never waits for more than one.
+//   None goes while anything else due is one whose put got no answer.
 // One whose put got no answer goes after the others until one of them is put,
 // so a period Convex never answers for (a slow link) doesn't hold them up.
 // Left out are:
@@ -46,6 +47,8 @@ const NEW_MOST_MS = 2 * HOUR;
 const GREW_QUIET_MS = HOUR;
 const GREW_MOST_MS = 6 * HOUR;
 const JOIN_MS = 15 * MIN;
+// How pressing joining what Convex has in parts is: after everything (pressing).
+const JOIN = 4;
 // How far back a week block of today's week can start.
 const RECENT_MS = 7 * 24 * HOUR;
 // A wait after a try, the least and the most: a period's own, and every
@@ -97,6 +100,8 @@ export function roomLeft(p: Period, needs: number | undefined, live: readonly Li
 /** When Convex last took a segment, by what's kept of these: it answers, whatever a put got since. */
 export const lastPut = (periods: readonly PeriodState[]): number => Math.max(0, ...periods.map((p) => (p.last?.needs === 0 ? 0 : (p.last?.put ?? 0))));
 
+const joins = (d: { at: readonly [number, number] }) => d.at[0] === JOIN;
+
 // How pressing it is now (0 first; undefined: not due), its place among
 // those as pressing, and whether it's a drop going before today's time is up.
 // `tried`: when one before today was last tried.
@@ -111,7 +116,7 @@ function pressing(s: PeriodState, now: number, tried = 0): { at: [number, number
   }
   if (s.t1 === null && d) return soon ? undefined : { at: [1, 0] };
   const quiet = (ms: number, most: number) => !d || age(d.at, now) >= ms || age(d.since, now) >= most;
-  if (s.inParts && !d) return age(tried, now) >= JOIN_MS ? { at: [4, -s.t0] } : undefined;
+  if (s.inParts && !d) return age(tried, now) >= JOIN_MS ? { at: [JOIN, -s.t0] } : undefined;
   if (!s.covered && !s.inParts) return quiet(NEW_QUIET_MS, NEW_MOST_MS) ? { at: [2, -s.t0] } : undefined;
   return d && quiet(GREW_QUIET_MS, GREW_MOST_MS) ? { at: [3, -s.t0] } : undefined;
 }
@@ -153,21 +158,23 @@ export function blocker(order: readonly Period[], periods: readonly PeriodState[
  * first (putOrder: newest first, `period` last), or undefined. Of a list
  * with `more` live segments than Convex gives at once, only periods wholly
  * within what it did give are due (allListed): their puts retire what's
- * left over, until the list is whole again.
+ * left over, until the list is whole again. `tried`: when one before today
+ * was last tried. `join`: Convex has all of it already.
  */
-export function nextDue(periods: readonly PeriodState[], look: Room, now: number): { period: Period; order: Period[]; early?: true } | undefined {
+export function nextDue(periods: readonly PeriodState[], look: Room, now: number, tried = 0): { period: Period; order: Period[]; early?: true; join?: true } | undefined {
   const answered = lastPut(periods);
-  const tried = Math.max(0, ...periods.map((p) => (p.t1 === null ? 0 : (p.last?.at ?? 0))));
   const due = periods
     .flatMap((s) => {
       const p = pressing(s, now, tried);
       return p ? [{ s, ...p, yields: Number((s.last?.lost ?? 0) > answered) }] : [];
     })
+    // So a join, going by how pressing it is, is after all the others.
+    .filter((x, _, all) => !joins(x) || !all.some((y) => !joins(y) && y.yields))
     .sort((a, b) => a.yields - b.yields || a.at[0] - b.at[0] || a.at[1] - b.at[1]);
   const bare = (p: Period): Period => ({ t0: p.t0, t1: p.t1 });
   for (const { s, at, early } of due) {
     const order = putOrder([s], look.live.segments, periods);
-    if (!blocker(order, periods, look, now, (at[0] === 0 && s.dirt?.drop?.seq) || -1)) return { period: bare(s), order: order.map(bare), ...(early ? { early } : {}) };
+    if (!blocker(order, periods, look, now, (at[0] === 0 && s.dirt?.drop?.seq) || -1)) return { period: bare(s), order: order.map(bare), ...(early ? { early } : {}), ...(at[0] === JOIN ? { join: true as const } : {}) };
   }
   return undefined;
 }

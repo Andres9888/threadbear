@@ -94,7 +94,7 @@ export type Look = { live: Live; free: Free };
 // The schedule's next period: `order`, it and any newer one to put before
 // it, newest first, of the periods laid out (`layout`); `early`: before
 // today's time. `look`: it needs a Look first. Neither: nothing's due.
-export type BuildDue = { due?: { period: Period; order: Period[]; layout: Period[]; early?: true }; look?: true };
+export type BuildDue = { due?: { period: Period; order: Period[]; layout: Period[]; early?: true; join?: true }; look?: true };
 // How far the index in Convex goes, as the worker sees it (archive-progress.ts).
 export type IndexState = Pick<IndexStatus, 'progress' | 'wait'> & { leftOut: LeftOut };
 // What the schedule notes of a try (archive-worker.ts buildNote).
@@ -600,9 +600,10 @@ export class ArchiveSearch implements ArchiveToolControl {
    * (buildDone). Never while this runner hands the index over (`guard`),
    * checked before each period and each step of a put. `free`: the schedule's, the room it has: each try is
    * noted (buildNote), and one that doesn't fit, once built, isn't sent.
-   * `early`: it goes before today's time.
+   * `early`: it goes before today's time. `tries`: of a put, fewer than
+   * usual (one of what Convex has in parts: a bad link mustn't be busy with it).
    */
-  private async run(backend: NumberedBackend, plan: Period[], o: { keep?: string; put?: { seg: SegmentBackend; live: Live; layout: Period[]; guard: () => string | undefined }; free?: Free; early?: true }): Promise<BuildResult> {
+  private async run(backend: NumberedBackend, plan: Period[], o: { keep?: string; put?: { seg: SegmentBackend; live: Live; layout: Period[]; guard: () => string | undefined }; free?: Free; early?: true; tries?: number }): Promise<BuildResult> {
     const { put: to } = o;
     let free = o.free;
     const note = async (period: Period, how: Noted, more: { needs?: number; early?: true } = {}) => {
@@ -709,6 +710,7 @@ export class ArchiveSearch implements ArchiveToolControl {
             out = await putPeriod(seg, p, { builtRev: result.builtRev ?? 0, buildSeq: result.buildSeq, parts: this.partsOf(dir!, built) }, state, {
               mayPut: to.guard,
               layout: to.layout,
+              ...(o.tries ? { tries: o.tries } : {}),
               wait: (ms) => new Promise((r) => setTimeout(r, ms)),
               ...(this.deps.limits?.putRetryMs !== undefined ? { retryMs: this.deps.limits.putRetryMs } : {}),
             });
@@ -821,7 +823,7 @@ export class ArchiveSearch implements ArchiveToolControl {
     const stuck = this.deps.stuck?.() ?? [];
     const held = new Set([...this.held, ...s.leftOut.held]);
     for (const id of stuck) held.delete(id);
-    const progress = s.progress && { ...s.progress, behind: this.behindNow(s.progress.behind) };
+    const progress = s.progress && { ...s.progress, behind: this.behindNow(s.progress.behind), ...(s.progress.joins ? { joins: s.progress.joins.map((b) => this.whyFailed(b)) } : {}) };
     return {
       ...(progress ? { progress } : {}),
       ...(s.wait ? { wait: s.wait } : {}),
@@ -837,11 +839,15 @@ export class ArchiveSearch implements ArchiveToolControl {
     const { going } = this;
     const list = behind.map((b): Behind => {
       if (going && b.t0 === going.t0) return { t0: b.t0, t1: b.t1, ...(b.put !== undefined ? { put: b.put } : {}), why: 'now' };
-      const reason = b.why === 'failed' && this.unputSaid.get(periodSpan(b.on ?? b))?.why;
-      return reason ? { ...b, reason: this.brief(reason, 120) } : b;
+      return this.whyFailed(b);
     });
     // Today's, with no reason to be listed before.
     return going?.t1 === null && !list.some((b) => b.why === 'now') ? [{ t0: going.t0, t1: null, why: 'now' }, ...list] : list;
+  }
+
+  private whyFailed(b: Behind): Behind {
+    const reason = b.why === 'failed' && this.unputSaid.get(periodSpan(b.on ?? b))?.why;
+    return reason ? { ...b, reason: this.brief(reason, 120) } : b;
   }
 
   /** The archive's limit was set (tb archive limits): what Convex has room for is asked again at the schedule's next look. */
@@ -888,7 +894,7 @@ export class ArchiveSearch implements ArchiveToolControl {
       }
       if (!due || !this.look) return false;
       const { live, free } = this.look;
-      const r = await this.run(seg, due.order, { put: { seg: seg.segments, live, layout: due.layout, guard: () => this.scheduleGuard() }, free, ...(due.early ? { early: due.early } : {}) });
+      const r = await this.run(seg, due.order, { put: { seg: seg.segments, live, layout: due.layout, guard: () => this.scheduleGuard() }, free, ...(due.early ? { early: due.early } : {}), ...(due.join ? { tries: 1 } : {}) });
       if ('failed' in r) throw new Error(r.failed);
       if (!('periods' in r)) return false;
       const put = r.periods.filter((p) => p.put && !p.put.none);
