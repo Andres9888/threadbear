@@ -2114,6 +2114,19 @@ test('a thread on Claude through a Google login keeps its model on a Claude logi
   assert.equal(spare.h.runner.get(t3.id).provider, 'antigravity');
   assert.notEqual(spare.h.runner.get(t3.id).accountId, first);
 
+  // Also for a queued message on a thread whose model was the runner's
+  // default, not picked: Opus on the spare, not Gemini where it is.
+  const spareQ = setup([googleLogin('antigravity-main', 60), googleLogin('antigravity-2', 50), claudeLogin('claude-3', usage(74, 2))]);
+  const t8 = start(spareQ);
+  const from = t8.accountId;
+  delete spareQ.h.runner.threads.get(t8.id)!.rec.explicitModel;
+  spareQ.agy.last.init();
+  spareQ.h.runner.send(t8.id, 'And a title', [], { queue: true });
+  spareQ.agy.last.result('failed', undefined, said, { errorKind: 'usageLimit' });
+  await tick();
+  const onSpare = spareQ.h.runner.get(t8.id);
+  assert.deepEqual([onSpare.provider, onSpare.accountId !== from, onSpare.model], ['antigravity', true, 'claude-opus-5-5']);
+
   // On its login's default (Opus), a spare Google login that defaults to
   // Gemini can't run it.
   const byDefault = setup([{ ...googleLogin('antigravity-main', 60), defaultModel: 'claude-opus-5-5' }, googleLogin('antigravity-2', 60), claudeLogin('claude-3', usage(74, 2))]);

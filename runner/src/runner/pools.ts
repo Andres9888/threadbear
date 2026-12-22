@@ -609,14 +609,17 @@ export const poolsPart = {
     const fallback = this.allowsModelFallback(rec);
     if (!fallback || (rec.explicitModel && preferred.some((a) => modelLoginOk(a, rec.model ?? a.defaultModel)))) return preferred;
     const runsOwn = (a: Account) => a.provider === rec.provider && preferred.includes(a) && !this.needsScheduledFallback(rec, a);
-    // Claude on a Google login, with no Google login left to run it: the
+    // Claude on a Google login: another Google login that can run it, else the
     // pool's Claude logins with room for the same model, before any other model.
     const members = poolAccounts(pool, accounts);
     // A thread with no model of its own is on its login's default, so a peer
     // with another default (Gemini) can't run it.
     const ownDefault = this.accounts.get(rec.accountId)?.defaultModel;
     const runsSame = (a: Account) => runsOwn(a) && (Boolean(rec.model) || a.defaultModel === ownDefault);
-    if (!members.some((a) => runsSame(a) && modelLoginOk(a, rec.model ?? a.defaultModel))) {
+    const here = members.filter((a) => runsSame(a) && modelLoginOk(a, rec.model ?? a.defaultModel));
+    // One left to run it: there, not Gemini on the login it's on.
+    if (here.length && rec.provider === 'antigravity' && /^claude-/i.test(rec.model ?? ownDefault ?? '')) return here;
+    if (!here.length) {
       const same = members.filter((a) => loginOk(a) && this.sameClaudeModel(rec, a, now) !== undefined);
       if (same.length) return same;
     }
