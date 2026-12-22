@@ -6707,7 +6707,8 @@ test('S1b: the worker lets go of what a rebuild kept for a thread its first list
     await until(() => {
       const d = db();
       try {
-        return (d.prepare("SELECT value FROM meta WHERE key = 'format'").get() as { value: string }).value !== 'old' && Boolean(d.prepare('SELECT 1 FROM threads WHERE id = ? AND size >= 0').get(A));
+        // 'rebuilding' until the new tables are made: A's old row is still there, read already.
+        return !['old', 'rebuilding'].includes((d.prepare("SELECT value FROM meta WHERE key = 'format'").get() as { value: string }).value) && Boolean(d.prepare('SELECT 1 FROM threads WHERE id = ? AND size >= 0').get(A));
       } catch {
         // Its tables dropped and not made again yet.
         return false;
