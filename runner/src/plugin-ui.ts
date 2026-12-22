@@ -85,7 +85,7 @@ export type PluginUi = {
 
 const EMPTY = (problem: string): PluginUi => ({ problem, contributions: [], run: {}, git: false, thread: [], links: [], reach: [] });
 
-class Bad extends Error {}
+class BadPluginUi extends Error {}
 
 function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -133,43 +133,43 @@ function inlineCode(words: string[]): string | undefined {
 // A command as an array of words. Kept exactly, so anything that couldn't be
 // shown as it is refuses the command rather than changing it.
 function readWords(v: unknown, what: string): string[] {
-  if (!Array.isArray(v) || !v.length) throw new Bad(`${what} is a list of words, like ["npm", "run", "stats"]`);
-  if (v.length > MAX_WORDS) throw new Bad(`${what} has over ${MAX_WORDS} words`);
+  if (!Array.isArray(v) || !v.length) throw new BadPluginUi(`${what} is a list of words, like ["npm", "run", "stats"]`);
+  if (v.length > MAX_WORDS) throw new BadPluginUi(`${what} has over ${MAX_WORDS} words`);
   const words: string[] = [];
   for (const w of v) {
-    if (typeof w !== 'string') throw new Bad(`${what} has a word that isn't text`);
-    if (w.length > MAX_WORD_CHARS) throw new Bad(`${what} has a word over ${MAX_WORD_CHARS} characters`);
-    if (HIDDEN.test(w) || /[\t\r\n]/.test(w)) throw new Bad(`${what} has hidden characters or line breaks in it`);
-    if (/\$\{PLUGIN_(?:ROOT|DATA)\}/.test(w)) throw new Bad(`${what} runs one of the plugin's own files, which isn't supported yet`);
+    if (typeof w !== 'string') throw new BadPluginUi(`${what} has a word that isn't text`);
+    if (w.length > MAX_WORD_CHARS) throw new BadPluginUi(`${what} has a word over ${MAX_WORD_CHARS} characters`);
+    if (HIDDEN.test(w) || /[\t\r\n]/.test(w)) throw new BadPluginUi(`${what} has hidden characters or line breaks in it`);
+    if (/\$\{PLUGIN_(?:ROOT|DATA)\}/.test(w)) throw new BadPluginUi(`${what} runs one of the plugin's own files, which isn't supported yet`);
     words.push(w);
   }
-  if (!words[0]!.trim() || words[0]!.startsWith('-')) throw new Bad(`${what} starts with no program`);
+  if (!words[0]!.trim() || words[0]!.startsWith('-')) throw new BadPluginUi(`${what} starts with no program`);
   const inline = inlineCode(words);
-  if (inline) throw new Bad(`${what} gives ${inline} code to run, which can't be checked for the plugin's own files. Put it in a script in the project and run that`);
+  if (inline) throw new BadPluginUi(`${what} gives ${inline} code to run, which can't be checked for the plugin's own files. Put it in a script in the project and run that`);
   return words;
 }
 
 /** The page a button or panel opens: http or https, shown whole. */
 function readPage(v: unknown, what: string, plain: boolean): string {
-  if (typeof v !== 'string' || v.length > 2000 || HIDDEN.test(v) || /\s/.test(v)) throw new Bad(`${what} needs a page's address`);
+  if (typeof v !== 'string' || v.length > 2000 || HIDDEN.test(v) || /\s/.test(v)) throw new BadPluginUi(`${what} needs a page's address`);
   // `{threadId}` is filled in with the thread's id, and stays as written here.
   const probe = plain ? v : v.replaceAll('{threadId}', 'x');
   let u: URL;
   try {
     u = new URL(probe);
   } catch {
-    throw new Bad(`${what} needs a page's address`);
+    throw new BadPluginUi(`${what} needs a page's address`);
   }
   // Written out in full, as a browser also takes `https:/x` and `https:\\x`:
   // then where the host ends is where it looks to end.
-  if (!/^https?:\/\/[^/?#]/i.test(v) || v.includes('\\') || !u.hostname || u.username || u.password) throw new Bad(`${what} needs an http or https page`);
-  if (!plain && v.split('/')[2]!.split(/[?#]/)[0]!.includes('{threadId}')) throw new Bad(`${what} can't have {threadId} in its host`);
+  if (!/^https?:\/\/[^/?#]/i.test(v) || v.includes('\\') || !u.hostname || u.username || u.password) throw new BadPluginUi(`${what} needs an http or https page`);
+  if (!plain && v.split('/')[2]!.split(/[?#]/)[0]!.includes('{threadId}')) throw new BadPluginUi(`${what} can't have {threadId} in its host`);
   return v;
 }
 
 function readStrings(v: unknown, what: string, max: number): string[] {
   if (v === undefined) return [];
-  if (!Array.isArray(v) || v.length > max || !v.every((x) => typeof x === 'string')) throw new Bad(`${what} is a list of at most ${max} names`);
+  if (!Array.isArray(v) || v.length > max || !v.every((x) => typeof x === 'string')) throw new BadPluginUi(`${what} is a list of at most ${max} names`);
   return [...new Set(v as string[])];
 }
 
@@ -187,61 +187,61 @@ export function parsePluginUi(section: unknown, readFile: (rel: string) => { byt
   try {
     return parse(section, readFile);
   } catch (e) {
-    return EMPTY(e instanceof Bad ? `${e.message}.` : `ui.json couldn't be read: ${(e as Error).message}`);
+    return EMPTY(e instanceof BadPluginUi ? `${e.message}.` : `ui.json couldn't be read: ${(e as Error).message}`);
   }
 }
 
 function parse(section: unknown, readFile: (rel: string) => { bytes: Buffer } | { error: string }): PluginUi {
-  if (!isObject(section)) throw new Bad(`plugin.json's "${PLUGIN_NAMESPACE}" section isn't an object`);
+  if (!isObject(section)) throw new BadPluginUi(`plugin.json's "${PLUGIN_NAMESPACE}" section isn't an object`);
   if (section.api !== PLUGIN_API) {
-    throw new Bad(typeof section.api === 'number' && section.api > PLUGIN_API ? `It needs a newer Threadbear (plugin API ${section.api}, and this one has ${PLUGIN_API})` : `Its api should be ${PLUGIN_API}`);
+    throw new BadPluginUi(typeof section.api === 'number' && section.api > PLUGIN_API ? `It needs a newer Threadbear (plugin API ${section.api}, and this one has ${PLUGIN_API})` : `Its api should be ${PLUGIN_API}`);
   }
-  if (typeof section.ui !== 'string' || !section.ui) throw new Bad('It names no ui file');
+  if (typeof section.ui !== 'string' || !section.ui) throw new BadPluginUi('It names no ui file');
   const file = readFile(section.ui);
-  if ('error' in file) throw new Bad(`${section.ui} ${file.error}`);
-  if (file.bytes.length > MAX_UI_BYTES) throw new Bad(`${section.ui} is over ${MAX_UI_BYTES / 1024} KB`);
+  if ('error' in file) throw new BadPluginUi(`${section.ui} ${file.error}`);
+  if (file.bytes.length > MAX_UI_BYTES) throw new BadPluginUi(`${section.ui} is over ${MAX_UI_BYTES / 1024} KB`);
   let raw: unknown;
   try {
     raw = JSON.parse(file.bytes.toString('utf8'));
   } catch (e) {
-    throw new Bad(`${section.ui} isn't valid JSON (${(e as Error).message})`);
+    throw new BadPluginUi(`${section.ui} isn't valid JSON (${(e as Error).message})`);
   }
-  if (!isObject(raw)) throw new Bad(`${section.ui} isn't an object`);
+  if (!isObject(raw)) throw new BadPluginUi(`${section.ui} isn't an object`);
 
   const asks = raw.reach === undefined ? {} : raw.reach;
-  if (!isObject(asks)) throw new Bad('reach is an object');
+  if (!isObject(asks)) throw new BadPluginUi('reach is an object');
   // One it doesn't know could be anything, so nothing of the plugin's works
   // rather than all but that.
   const unknown = Object.keys(asks).filter((k) => !['run', 'git', 'thread', 'links'].includes(k));
-  if (unknown.length) throw new Bad(`It needs a newer Threadbear, one with ${unknown.map((k) => shownLine(k, 40) ?? '?').join(', ')} in reach`);
+  if (unknown.length) throw new BadPluginUi(`It needs a newer Threadbear, one with ${unknown.map((k) => shownLine(k, 40) ?? '?').join(', ')} in reach`);
   // No prototype: a command named "constructor" is a name like any other.
   const run = Object.create(null) as Record<string, string[]>;
   if (asks.run !== undefined) {
-    if (!isObject(asks.run)) throw new Bad('reach.run gives each command a name');
+    if (!isObject(asks.run)) throw new BadPluginUi('reach.run gives each command a name');
     const entries = Object.entries(asks.run);
-    if (entries.length > MAX_COMMANDS) throw new Bad(`reach.run has over ${MAX_COMMANDS} commands`);
+    if (entries.length > MAX_COMMANDS) throw new BadPluginUi(`reach.run has over ${MAX_COMMANDS} commands`);
     for (const [name, words] of entries) {
-      if (!RUN_NAME_RE.test(name)) throw new Bad('A command in reach.run has a name that is not plain letters and numbers');
+      if (!RUN_NAME_RE.test(name)) throw new BadPluginUi('A command in reach.run has a name that is not plain letters and numbers');
       run[name] = readWords(words, `The command "${name}"`);
     }
   }
-  if (asks.git !== undefined && typeof asks.git !== 'boolean') throw new Bad('reach.git is true or false');
+  if (asks.git !== undefined && typeof asks.git !== 'boolean') throw new BadPluginUi('reach.git is true or false');
   const git = asks.git === true;
   const thread = readStrings(asks.thread, 'reach.thread', 20);
   const strange = thread.filter((f) => !Object.hasOwn(THREAD_FIELDS, f));
-  if (strange.length) throw new Bad(`It needs a newer Threadbear, one that can tell it the thread's ${strange.map((k) => shownLine(k, 40) ?? '?').join(', ')}`);
+  if (strange.length) throw new BadPluginUi(`It needs a newer Threadbear, one that can tell it the thread's ${strange.map((k) => shownLine(k, 40) ?? '?').join(', ')}`);
   const links = readStrings(asks.links, 'reach.links', 20).map((h) => h.toLowerCase());
-  for (const h of links) if (!HOST_RE.test(h) && h !== 'localhost') throw new Bad('reach.links is a list of hosts, like "github.com"');
+  for (const h of links) if (!HOST_RE.test(h) && h !== 'localhost') throw new BadPluginUi('reach.links is a list of hosts, like "github.com"');
 
   const list = raw.contributions;
-  if (!Array.isArray(list) || !list.length) throw new Bad('It has no contributions');
-  if (list.length > MAX_CONTRIBUTIONS) throw new Bad(`It has over ${MAX_CONTRIBUTIONS} contributions`);
+  if (!Array.isArray(list) || !list.length) throw new BadPluginUi('It has no contributions');
+  if (list.length > MAX_CONTRIBUTIONS) throw new BadPluginUi(`It has over ${MAX_CONTRIBUTIONS} contributions`);
   const seen = new Set<string>();
   const contributions = list.map((c, i): PluginContribution => {
-    if (!isObject(c)) throw new Bad(`Contribution ${i + 1} isn't an object`);
+    if (!isObject(c)) throw new BadPluginUi(`Contribution ${i + 1} isn't an object`);
     const id = c.id;
-    if (typeof id !== 'string' || !ID_RE.test(id)) throw new Bad(`Contribution ${i + 1} needs an id of a to z, 0 to 9 and hyphens`);
-    if (seen.has(id)) throw new Bad(`Two contributions are called "${id}"`);
+    if (typeof id !== 'string' || !ID_RE.test(id)) throw new BadPluginUi(`Contribution ${i + 1} needs an id of a to z, 0 to 9 and hyphens`);
+    if (seen.has(id)) throw new BadPluginUi(`Two contributions are called "${id}"`);
     seen.add(id);
     const title = shownLine(c.title, 60) ?? id;
     const kind = c.kind === 'button' || c.kind === 'panel' ? c.kind : 'other';
@@ -251,7 +251,7 @@ function parse(section: unknown, readFile: (rel: string) => { bytes: Buffer } | 
     try {
       return { ...base, ...readContribution(c, kind, `"${title}"`, readFile) };
     } catch (e) {
-      if (!(e instanceof Bad)) throw e;
+      if (!(e instanceof BadPluginUi)) throw e;
       return { ...base, off: `${e.message}.` };
     }
   });
@@ -263,46 +263,46 @@ function parse(section: unknown, readFile: (rel: string) => { bytes: Buffer } | 
 function readContribution(c: Record<string, unknown>, kind: PluginContribution['kind'], what: string, readFile: (rel: string) => { bytes: Buffer } | { error: string }): Partial<PluginContribution> {
   const needs = readStrings(c.needs, `${what}'s needs`, 30);
   const missing = needs.filter((f) => !PLUGIN_FEATURES.includes(f));
-  if (missing.length) throw new Bad(`Needs a newer Threadbear, one with ${missing.map((k) => shownLine(k, 40) ?? '?').join(', ')}`);
-  if (kind === 'other') throw new Bad(`Needs a newer Threadbear: this one doesn't know a ${shownLine(c.kind, 40) ?? 'nameless'} contribution`);
+  if (missing.length) throw new BadPluginUi(`Needs a newer Threadbear, one with ${missing.map((k) => shownLine(k, 40) ?? '?').join(', ')}`);
+  if (kind === 'other') throw new BadPluginUi(`Needs a newer Threadbear: this one doesn't know a ${shownLine(c.kind, 40) ?? 'nameless'} contribution`);
   const out: Partial<PluginContribution> = {};
   if (c.where !== undefined) {
-    if (!isObject(c.where)) throw new Bad(`${what}'s where is an object`);
+    if (!isObject(c.where)) throw new BadPluginUi(`${what}'s where is an object`);
     const known = new Set(['files', 'platform']);
-    if (Object.keys(c.where).some((k) => !known.has(k))) throw new Bad(`Needs a newer Threadbear, one that knows what ${what}'s where asks`);
+    if (Object.keys(c.where).some((k) => !known.has(k))) throw new BadPluginUi(`Needs a newer Threadbear, one that knows what ${what}'s where asks`);
     const files = readStrings(c.where.files, `${what}'s where.files`, 10);
-    if (files.some((f) => !f || f.length > 100 || /[/\\]/.test(f))) throw new Bad(`${what}'s where.files are names, not paths`);
+    if (files.some((f) => !f || f.length > 100 || /[/\\]/.test(f))) throw new BadPluginUi(`${what}'s where.files are names, not paths`);
     if (files.length) out.files = files;
     const platform = readStrings(c.where.platform, `${what}'s where.platform`, 3);
-    if (platform.some((p) => !PLATFORMS.has(p))) throw new Bad(`${what}'s where.platform is darwin, win32 or linux`);
+    if (platform.some((p) => !PLATFORMS.has(p))) throw new BadPluginUi(`${what}'s where.platform is darwin, win32 or linux`);
     if (platform.length) out.platform = platform;
   }
   if (kind === 'button') {
     const ways = (['prompt', 'url', 'run'] as const).filter((k) => c[k] !== undefined);
-    if (ways.length !== 1) throw new Bad(`${what} needs one of prompt, url or run`);
+    if (ways.length !== 1) throw new BadPluginUi(`${what} needs one of prompt, url or run`);
     if (ways[0] === 'url') out.url = readPage(c.url, what, true);
     else if (ways[0] === 'run') out.run = readWords(c.run, `${what}'s command`);
     else {
-      if (typeof c.prompt !== 'string' || !c.prompt.trim()) throw new Bad(`${what} has no message`);
-      if (c.prompt.length > MAX_PROMPT_CHARS) throw new Bad(`${what}'s message is over ${MAX_PROMPT_CHARS} characters`);
+      if (typeof c.prompt !== 'string' || !c.prompt.trim()) throw new BadPluginUi(`${what} has no message`);
+      if (c.prompt.length > MAX_PROMPT_CHARS) throw new BadPluginUi(`${what}'s message is over ${MAX_PROMPT_CHARS} characters`);
       const prompt = c.prompt.replace(/\r\n/g, '\n').trim();
-      if (HIDDEN.test(prompt)) throw new Bad(`${what}'s message has hidden characters in it`);
+      if (HIDDEN.test(prompt)) throw new BadPluginUi(`${what}'s message has hidden characters in it`);
       out.prompt = prompt;
     }
     return out;
   }
-  if ((c.url === undefined) === (c.read === undefined)) throw new Bad(`${what} needs either url or read`);
+  if ((c.url === undefined) === (c.read === undefined)) throw new BadPluginUi(`${what} needs either url or read`);
   if (c.url !== undefined) {
     out.url = readPage(c.url, what, false);
     return out;
   }
-  if (!isObject(c.read) || typeof c.read.script !== 'string') throw new Bad(`${what}'s read needs a script`);
-  if (!SCRIPT_RE.test(c.read.script)) throw new Bad(`${what}'s script needs a name ending in .js or .mjs`);
+  if (!isObject(c.read) || typeof c.read.script !== 'string') throw new BadPluginUi(`${what}'s read needs a script`);
+  if (!SCRIPT_RE.test(c.read.script)) throw new BadPluginUi(`${what}'s script needs a name ending in .js or .mjs`);
   const script = readFile(c.read.script);
-  if ('error' in script) throw new Bad(`${what}'s script ${script.error}`);
-  if (script.bytes.length > MAX_SCRIPT_BYTES) throw new Bad(`${what}'s script is over ${MAX_SCRIPT_BYTES / 1024} KB`);
+  if ('error' in script) throw new BadPluginUi(`${what}'s script ${script.error}`);
+  if (script.bytes.length > MAX_SCRIPT_BYTES) throw new BadPluginUi(`${what}'s script is over ${MAX_SCRIPT_BYTES / 1024} KB`);
   const ms = c.read.cacheMs ?? DEFAULT_CACHE_MS;
-  if (typeof ms !== 'number' || !Number.isFinite(ms)) throw new Bad(`${what}'s cacheMs is a number`);
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) throw new BadPluginUi(`${what}'s cacheMs is a number`);
   out.read = { script: c.read.script, cacheMs: Math.min(MAX_CACHE_MS, Math.max(MIN_CACHE_MS, Math.floor(ms))), live: c.read.live === true };
   return out;
 }
