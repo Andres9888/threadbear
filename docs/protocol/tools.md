@@ -211,7 +211,9 @@ opened such threads four times to say another thread had it.
 
 Support for local [agent-plugins.org](https://agent-plugins.org/) v1.0.0
 folders (`runner/src/agent-plugins.ts`), managed in Settings > Plugins. It was
-the `agentPlugins` experiment until 5 Dec 2026.
+the `agentPlugins` experiment until 5 Dec 2026. The buttons and panels a
+plugin can also add, the `plugins` experiment, are in
+[plugins.md](plugins.md), with the fields and requests it adds to these.
 
 - **`plugins.list`** `{}` -> `{ enabled: boolean, plugins: PluginView[] }`
   (`enabled` is always `true` now, kept for tolerance).
@@ -224,8 +226,9 @@ the `agentPlugins` experiment until 5 Dec 2026.
 - **`plugins.add`** `{ dir }` -> `{ plugin, list }`. Validates `plugin.json`,
   `skills/` and `mcp.json` under v1.0.0. A plugin with skills or MCP
   servers starts disabled until trusted (skills-only ones too since Daybreak
-  249: a skill is instructions agents follow); one with neither starts
-  enabled, with nothing to trust.
+  249: a skill is instructions agents follow), and so does one with our
+  `extensions` section, with the experiment on or off; one with none of those
+  starts enabled, with nothing to trust.
 - **`plugins.trust`** `{ id, enable?, digest? }` -> `PluginsListResponse`.
   With `digest` (the `digest` the app showed), refuses if the folder changed
   since, so nothing is trusted unseen (Settings > Plugins sends it). Records a

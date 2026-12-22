@@ -431,6 +431,19 @@ from Slack's CDN and cached under `watch-photos/` in the runner data folder.
 Email comes from the existing email watcher. Other Threadbear reports use the
 same checks as waiting for a thread. The first match stops the remaining checks.
 
+- **Plugins' panels (an experiment, off by default)**
+  A plugin you've turned on can have a script that fills its panel
+  (`runner/src/plugin-engine.ts`). They all run in one extra process,
+  `plugin-engine-child.mjs`, started when a panel is read and ended five
+  minutes after the last read. It's Node with its permission model on: no files
+  but its own code, no other programs, no network, and none of your environment.
+  Each read is a fresh JavaScript engine in WebAssembly with at most 64 MB. What
+  a script asks for, the runner does, if it's on the list you allowed: one of
+  its commands, word for word, with no shell, in the thread's folder and as you
+  (at most 20 seconds each), or read-only git (`branch`, `log`, `status`,
+  `worktree list` and the like). A panel is read when you open it. One marked
+  live is also read by itself, at most every 20 seconds, for threads in your
+  inbox.
 - **Council (an experiment, off by default)**
   `/council <question>` in a thread starts up to three more threads, one per
   lab on your own logins, then a short chair thread to pick a measurement, a
@@ -1856,6 +1869,13 @@ re-checked as each session starts
 and pass trusted `mcp.json` servers into new threads. Turning a plugin off or
 removing it removes its Threadbear-managed skill symlinks and stops injecting
 its MCP servers.
+
+With the **Plugins** experiment on, a plugin can add buttons and panels too
+(docs/protocol/plugins.md). `agent-plugins.json` then also holds what you allowed
+each to reach, the projects it's on for and its last ten versions, with a
+read-only copy of each version in `agent-plugins-snapshots/`. The runner reads
+`.threadbear/plugins.json` at the top of the repos your threads are in, and the
+folders of the plugins it suggests, to list them. It runs none of them.
 
 For a new stable Codex release, Threadbear checks the launcher and platform
 package against signed provenance from the npm registry. It verifies the

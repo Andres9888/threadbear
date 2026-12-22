@@ -200,9 +200,10 @@ nothing.
 ] }
 ```
 
-**Branches.** A plugin inside a repo can differ between worktrees. A thread uses
-its own worktree's version once that version is approved, and until then the
-last approved one. The panel says when it's showing an older version.
+**Branches.** Every worktree of a repo uses the main checkout's version, so an
+agent changing a plugin in its own worktree tries it with `tb plugin preview`, and
+threads get it once it lands. (The first plan had each thread use its own
+worktree's version. A second list of what's allowed per branch wasn't worth it.)
 
 **After-turn checks and worktree setup** use scripts in the repo, not in the
 plugin. The approval lists those scripts, and a changed one asks again before
@@ -365,7 +366,9 @@ about four months, some by outside authors, so a directory grows slowly.
    process with `run` and `git`, the list of what it can reach, repo
    suggestions, the Plugins page, asking only when the list grows, Go back, and
    `tb plugin new`, `check` and `preview`. This repo's own Worktrees panel moves
-   over. Behind an experiment, off by default.
+   over. Behind an experiment, off by default. Not in it: scripts with imports,
+   `fetch` and `files`, a command that runs the plugin's own files, commands on
+   Windows, and other computers' threads.
 2. **After-turn checks, worktree setup.** The first Full access jobs. This repo's
    `checks.ts` goes.
 3. **Mike's other patches move**, 18 in 15 projects and his two personal ones.
