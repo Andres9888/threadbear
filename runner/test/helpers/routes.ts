@@ -16,6 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { FakeAccounts, makeHarness, tick, tmpDir, withCodex } from './fakes.ts';
 import { call, load, memoryBackend } from './convex-memory.ts';
+import { OPUS } from '../../src/models/index.ts';
 import type { AdapterOutput } from '../../src/adapters/types.ts';
 import { ConvexSync } from '../../src/sync.ts';
 import { Relay } from '../../src/relay.ts';
@@ -358,7 +359,7 @@ export async function playInto(post: Post, runner: { key: string; runnerId: stri
         const st = h.runner.threads.get(thread.id)!;
         const seq = h.runner.looseEndsCard(st);
         if (seq === undefined) throw new Error('quietlyArchived: the thread has no done card');
-        h.runner.quietArchive(st, seq, [{ by: 'claude-opus-5-5', skip: true, why, strong: true }]);
+        h.runner.quietArchive(st, seq, [{ by: OPUS, skip: true, why, strong: true }]);
       },
       shouldHaveShown: () => {
         h.runner.update({ threadId: thread.id, archived: false, verdict: 'shouldHaveShown' });
