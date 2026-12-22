@@ -252,6 +252,35 @@ test('a dictionary that overflows its slots repacks at most 4 times with new see
   assert.ok(build(docs).stats.packings <= MAX_REPACKS + 1);
 });
 
+test('a small period makes a small segment: as many slots as its words need, no repacking, every word found by one read of two slots; one of 1,024 slots, as they were, reads the same', async () => {
+  const r = rng(5);
+  // Short words, and ones whose entry is as long as any may be.
+  const kinds = { short: (i: number) => `w${i}${Math.floor(r() * 1e9).toString(36)}`, long: (i: number) => `${'\u65e5'.repeat(36)}${String(i).padStart(9, '0')}` };
+  for (const [kind, word] of Object.entries(kinds))
+    for (const n of [1, 2, 13, 14, 45, 46, 90, 91, 400, 3000]) {
+      const words = Array.from({ length: n }, (_, i) => word(i));
+      const docs = [{ num: 1, seq: 4, piece: 0, ts: 120_000, text: words.join(' ') }];
+      for (const buildSeq of [1, 2, 3, 4, 5]) assert.equal(build(docs, { buildSeq }).stats.packings, 1, `${kind} ${n}`);
+      const now = build(docs);
+      const old = build(docs, { slots: 1024 });
+      const { slots, dictFill, terms } = now.stats;
+      assert.ok(dictFill <= 0.61 && terms / slots <= 45, `${kind} ${n}: ${slots} slots ${dictFill} full`);
+      assert.ok(slots <= Math.ceil(n / 8), `${kind} ${n}: ${slots} slots`);
+      for (const b of [now, old]) {
+        const { read, reads } = reader(b.bytes, 8 << 20);
+        const seg = SegmentReader.fromHeader(readFront(b.bytes), read);
+        for (const w of words) {
+          const before = reads();
+          const p = (await seg.lookup(w))!;
+          assert.deepEqual([p.df, ...p.hi, ...p.lo, ...p.ts], [1, 1, 4 * 256, 2], w);
+          assert.ok(reads() - before <= 2, 'one of the dictionary, one of its postings if not in it');
+        }
+        assert.equal(await seg.lookup('absent'), undefined);
+      }
+    }
+  assert.equal(build([{ num: 1, seq: 0, piece: 0, ts: 0, text: 'hello world' }]).bytes.length, 3 * SLOT_BYTES, 'the smallest there is');
+});
+
 test('times before 1970 are minute 0; a document with no words takes no place', async () => {
   const { bytes } = build([
     { num: 3, seq: 0, piece: 0, ts: -5, text: 'early' },

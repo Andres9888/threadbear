@@ -32,9 +32,10 @@ import {
 } from './archive-segment.ts';
 
 const ARENA_BLOCK = 4 * 1024 * 1024;
-// Slots for a dictionary: at least this many, and enough that slots are
-// at most 60% full by bytes (1229 of 2048) and hold at most 45 terms each.
-const MIN_SLOTS = 1024;
+// Slots for a dictionary: enough that slots are at most 60% full by bytes
+// (1229 of 2048) and hold at most 45 terms each. One is enough for a few
+// words (what doesn't fit goes to the extra slot after it), so the smallest
+// segment is 6 KiB. No reader assumes a number: the header says it.
 const FILL_BYTES = 1229;
 const FILL_TERMS = 45;
 
@@ -290,7 +291,7 @@ export class SegmentWriter {
       dictBytes += entry.length;
     }
     const terms = entries.length;
-    let slots = this.o.slots ?? Math.max(MIN_SLOTS, Math.ceil(dictBytes / FILL_BYTES), Math.ceil(terms / FILL_TERMS));
+    let slots = this.o.slots ?? Math.max(1, Math.ceil(dictBytes / FILL_BYTES), Math.ceil(terms / FILL_TERMS));
     const home = this.o.home ?? homeSlot;
     let packed: Uint8Array | undefined;
     let seed = 0;

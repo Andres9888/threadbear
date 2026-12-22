@@ -2476,6 +2476,15 @@ stops offering Agent Archive's thread search.
        (`indexTotal`, optional, so no new API version).
      - The same period failing for a new reason is logged (its numbers and
        ids aside).
+   - S9 (23 Dec), smaller and fewer segments (the first two steps towards
+     parts of a day):
+     - The dictionary has no least size any more. It had 1,024 slots
+       however few the words, so every segment was at least 2 MiB. Now it
+       has what its words need (45 terms or 1,229 bytes a slot, as before),
+       and the smallest segment is 6 KiB. A word is still in its home slot
+       or the next. The format is the same: a reader takes the slot count
+       from the header, on a stored one as well, so segments already in
+       Convex stay as they are and shrink only when they're next built.
    - Open for piece B (from A5): ~~each thread left out costs a full
      rebuild of its period, to settle before builds are scheduled (A6
      moves the file check to the snapshot; a thread written during the

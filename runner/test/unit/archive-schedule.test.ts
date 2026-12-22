@@ -809,6 +809,8 @@ async function indexFree(c: Runner, free: number, files = 1): Promise<void> {
   if (row) await c.cs.b.ctx.db.patch(row._id, fields);
   else await c.cs.b.ctx.db.insert('archiveUsage', { runnerId: 'other0000001', ...fields });
 }
+// A segment of a few words: a front and two dictionary slots.
+const LEAST = 6 * 1024;
 const reasons = (c: Runner, what: string) => c.said.filter((m) => m.includes(what)).length;
 const refusal = (kind: string) => ({ throw: Object.assign(new Error(kind), { data: { kind } }) });
 
@@ -816,8 +818,8 @@ test('S7: no room in Convex: the newest go, today and this week have more to gro
   using({}, async (c) => {
     for (const m of [8, 9, 10]) c.threads[A]!.add(Date.UTC(2026, m, 5), user('secretword'), user(`month${m}`));
     await c.say(A, 'today');
-    // Room before this week for one segment, of a little over 2 MiB, once today has gone.
-    await indexFree(c, 5 * MIB);
+    // Room before this week for one segment once today has gone.
+    await indexFree(c, 2.5 * LEAST);
     await c.pass(20 * MIN);
     assert.deepEqual(await c.live(), [NOV, TODAY]);
     assert.equal(await c.cs.textRoom(60 * MIB), true, 'new text has the end of it');
@@ -830,7 +832,7 @@ test('S7: no room in Convex: the newest go, today and this week have more to gro
     }
     // A little more: still too little.
     const some = c.builds();
-    await indexFree(c, 1.5 * MIB);
+    await indexFree(c, 0.7 * LEAST);
     await c.pass(65 * MIN);
     assert.equal(c.builds(), some);
     const at = { builds: c.builds(), calls: c.cs.calls.length };
@@ -857,7 +859,7 @@ test('S7: no room in Convex: the newest go, today and this week have more to gro
     assert.deepEqual((await c.pass(15 * MIN)).filter((p) => p.span === NOV).length, 1);
     assert.deepEqual(await c.live(), [NOV, week]);
     // Some made: as much as fits goes, the newest first.
-    await indexFree(c, 2.5 * MIB);
+    await indexFree(c, 1.25 * LEAST);
     at.builds = c.builds();
     await c.pass(65 * MIN);
     assert.deepEqual(await c.live(), [OCT, NOV, week]);
@@ -944,11 +946,12 @@ test('S7: a week cut to days with room for only some of them beside it: the old 
     fifty(c, 'y', 18);
     fifty(c, 'z', 20);
     await c.uploaded(A);
-    await indexFree(c, 2.5 * MIB);
+    // For one day's segment, not two.
+    await indexFree(c, 38_000);
     await c.pass(3 * HOUR);
     assert.deepEqual(await c.live(), [BLOCK, '2026-12-20..2026-12-21', '2026-12-28..now']);
     assert.ok((await c.find('xword0')).length);
-    await indexFree(c, 20 * MIB);
+    await indexFree(c, 200_000);
     await c.pass(65 * MIN);
     assert.deepEqual(await c.live(), ['2026-12-16..2026-12-17', '2026-12-18..2026-12-19', '2026-12-20..2026-12-21', '2026-12-28..now']);
     for (const w of ['xword0', 'yword0', 'zword0', 'today']) assert.equal((await c.find(w)).length, 1, w);
@@ -1036,8 +1039,8 @@ test('S7: a restart in the middle: what was put is not built again, the rest goe
     assert.deepEqual(await c.pass(HOUR), []);
   }));
 
-// A segment is 2 MiB of dictionary at the least; past it, room for the postings of 50 such messages, not of 100.
-const SMALL = 2_101_248 + 24_000;
+// Room for a segment of 50 such messages (31 KB), not of 100 (56 KB).
+const SMALL = 43_000;
 const hundred = (k: string) => Array.from({ length: 100 }, (_, i) => `${k}word${i}`).join(' ');
 const fifty = (c: Runner, k: string, day: number) => {
   for (let i = 0; i < 50; i++) c.threads[A]!.add(Date.UTC(2026, 11, day, 1, i), user(hundred(k)));
@@ -2182,7 +2185,7 @@ for (const how of ['stopped', 'no more uploads', 'no answer', 'no thread numbers
       }
       if (how !== 'stale') assert.ok(!spanOf(c.puts.slice(puts)).includes(NOV));
       const after = tryOf(c, nov)!;
-      if (how.includes('room')) assert.deepEqual([after.fails, after.needs! > 2 * MIB, after.early], [how === 'no room' ? 0 : 1, true, null]);
+      if (how.includes('room')) assert.deepEqual([after.fails, after.needs! > 30_000, after.early], [how === 'no room' ? 0 : 1, true, null]);
       else if (how === 'a worker lost') assert.equal(after.fails, 1, 'its own, the first since the drop');
       else if (how !== 'stale') assert.deepEqual({ ...after, lost: null }, { ...before });
       if (how !== 'stale') assert.equal(after.lost !== null, how === 'no answer' || how === 'no thread numbers');
