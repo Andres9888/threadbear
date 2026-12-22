@@ -1866,8 +1866,7 @@ impl Composer {
 
     /// The thread follow-up `index` was started in: from the note the
     /// runner leaves on the thread (so after a restart too), else from the
-    /// reply to this app's own `threads.carryOn` (another runner's note
-    /// comes through the backend without the thread's id).
+    /// reply to this app's own `threads.carryOn`.
     fn follow_up_started(&self, card: &AsksCard, index: usize) -> Option<String> {
         match self.card.carried.get(&(index as i64)) {
             Some(CarriedOn::Started(id)) => Some(id.clone()),
@@ -3666,9 +3665,10 @@ impl Composer {
                         threadbear_core::chips::link_words(why)
                     ));
                 }
-                // Started in a new thread from its ⋯ menu.
+                // Started in a new thread from its ⋯ menu, in the row's own
+                // words, which the parity run looks for.
                 if let Some(id) = self.follow_up_started(&card, i) {
-                    lines.push(format!("    new thread: {id}"));
+                    lines.push(format!("    Started in a new thread: {id}"));
                 } else if self.card.carried.contains_key(&(i as i64)) {
                     lines.push("    new thread: starting".to_owned());
                 }
