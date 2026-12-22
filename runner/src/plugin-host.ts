@@ -103,7 +103,7 @@ async function mapLimit<T, R>(list: T[], limit: number, fn: (x: T) => Promise<R>
   return out;
 }
 
-export const GIT_QUESTIONS = ['branch', 'log', 'status', 'worktrees'] as const;
+const GIT_QUESTIONS = ['branch', 'log', 'status', 'worktrees'] as const;
 
 /** One of GIT_QUESTIONS about the project `cwd` is in, as data. */
 export async function gitAnswer(question: string, opts: HostOptions): Promise<unknown> {

@@ -50,10 +50,10 @@ const HOST_RE = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][
 const HIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0e\ufeff\uffa0\ufff0-\ufffb\u{e0000}-\u{e0fff}]/u;
 const HIDDEN_ALL = new RegExp(HIDDEN.source, 'gu');
 
-export type ReachKind = 'run' | 'git' | 'thread' | 'links' | 'prompt' | 'open' | 'page' | 'press';
+type ReachKind = 'run' | 'git' | 'thread' | 'links' | 'prompt' | 'open' | 'page' | 'press';
 export type PluginReach = { key: string; kind: ReachKind; text: string; code?: string };
 
-export type PluginRead = { script: string; cacheMs: number; live: boolean };
+type PluginRead = { script: string; cacheMs: number; live: boolean };
 export type PluginContribution = {
   id: string;
   kind: 'button' | 'panel' | 'other';
