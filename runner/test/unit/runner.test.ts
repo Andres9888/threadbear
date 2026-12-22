@@ -671,6 +671,16 @@ test('a star stays through hibernating, archiving and a restart, keeps its time,
   assert.equal(h2.runner.update({ threadId: thread.id, starred: false }).thread.starredAt, undefined);
 });
 
+test("a star's time can be set, to give the thread its place in Starred", async () => {
+  const h = makeHarness();
+  const { thread } = create(h);
+  h.runner.update({ threadId: thread.id, starred: true });
+  const at = '2026-01-02T03:04:05.678Z';
+  assert.equal(h.runner.update({ threadId: thread.id, starred: true, starredAt: at }).thread.starredAt, at);
+  assert.equal(h.runner.update({ threadId: thread.id, starred: true }).thread.starredAt, at, 'starred again: keeps its place');
+  assert.equal(h.restart().runner.get(thread.id).starredAt, at, 'kept on disk');
+});
+
 test('a dated snooze or a message clears an until-restart snooze', () => {
   const h = makeHarness();
   const { thread } = create(h);

@@ -618,6 +618,8 @@ pub(crate) struct SidebarState {
     pub(crate) gestures: crate::row_swipe::RowGestures,
     /// A section heading dragged to reorder sections (section_drag.rs).
     pub(crate) section_drag: crate::section_drag::SectionDragState,
+    /// A thread held over a place in Starred (star_drag.rs).
+    pub(crate) star_drag: Option<crate::star_drag::StarDrag>,
     /// Where the Inbox's sort button was last drawn, for its menu to hang
     /// from the button, as a macOS pull-down does, wherever the click was.
     sort_button: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
@@ -744,6 +746,7 @@ impl SidebarState {
             far: Default::default(),
             gestures: Default::default(),
             section_drag: Default::default(),
+            star_drag: None,
             sort_button: Default::default(),
             group_button: Default::default(),
             tick_wake: wake,
@@ -2503,7 +2506,31 @@ impl Threadbear {
                     body.child(glided)
                 };
                 let groups = (section.key == "inbox").then(|| self.shown_inbox_groups(cx, now));
+                // A thread held over Starred: its slot, and the row it left.
+                let held = self
+                    .sidebar
+                    .star_drag
+                    .as_ref()
+                    .map(|d| (d.id.clone(), d.index));
+                let slot = held.as_ref().filter(|_| section.key == "starred");
+                let slot_key = |id: &str| {
+                    if section.rows.iter().any(|t| t.id == id) {
+                        id.to_owned()
+                    } else {
+                        crate::star_drag::SLOT_KEY.to_owned()
+                    }
+                };
+                let mut others = 0;
                 for (i, t) in section.rows.iter().take(shown.0).enumerate() {
+                    if let Some((id, index)) = slot {
+                        if t.id == *id {
+                            continue;
+                        }
+                        if others == *index {
+                            body = place(slot_key(id), self.render_star_slot(&p), body);
+                        }
+                        others += 1;
+                    }
                     if let Some(span) = groups
                         .as_ref()
                         .and_then(|g| g.iter().find(|s| s.start == i))
@@ -2554,6 +2581,11 @@ impl Threadbear {
                         };
                         let row =
                             self.render_row_with(t, section.key, wake, now, &clock, &p, nest, cx);
+                        let row = if held.as_ref().is_some_and(|(id, _)| *id == t.id) {
+                            div().opacity(0.4).child(row).into_any_element()
+                        } else {
+                            row
+                        };
                         // The open row closes up as its page flies, lifting the
                         // heading below it, which the flight allows for.
                         if selected {
@@ -2586,6 +2618,9 @@ impl Threadbear {
                             body = place(key, el, body);
                         }
                     }
+                }
+                if let Some((id, _)) = slot.filter(|(_, index)| *index >= others) {
+                    body = place(slot_key(id), self.render_star_slot(&p), body);
                 }
                 if section.key == "archived" && shown.1 > 0 {
                     let more = self.render_show_more(shown.1, &p, cx).into_any_element();
@@ -4096,8 +4131,11 @@ impl Threadbear {
             )
             // Dragged any way but left, it's the thread, to drop into a
             // thread's message as its chip (`drag.threadout`).
-            .on_drag(self.dragged_thread(&id), |drag, grabbed, _, cx| {
-                crate::row_swipe::RowDragChip::new(drag, grabbed, cx)
+            .on_drag(self.dragged_thread(&id), {
+                let app = cx.entity().downgrade();
+                move |drag, grabbed, _, cx| {
+                    crate::row_swipe::RowDragChip::new(app.clone(), drag, grabbed, cx)
+                }
             })
             .on_mouse_down(
                 MouseButton::Right,

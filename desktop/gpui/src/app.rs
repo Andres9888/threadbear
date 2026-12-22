@@ -951,6 +951,7 @@ impl Threadbear {
             self.cancel_page_swipe(cx);
             self.cancel_row_swipe(cx);
             self.cancel_section_drag(cx);
+            self.cancel_star_drag(cx);
         }
         crate::activity::window_active(window, active, cx);
         if let (true, Some(pane)) = (crate::thread::is_looking(), self.pane.clone()) {

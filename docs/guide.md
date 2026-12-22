@@ -108,7 +108,11 @@ it to another login; it carries on by itself when the limit resets.
 To keep a thread at the very top, star it: hover its row and press the star,
 or use its right-click or ... menu. Starred threads sit in a Starred section
 at the top by default (above Inbox), whatever they're doing,
-hibernating ones too, in the order you starred them, so they don't jump around.
+hibernating ones too, in the order you starred them, so they don't jump around. To put them in your
+own order, drag a row up or down to where you want it; drag one up from another
+section to star it there. Press Esc before you let go to leave it where it was.
+Your phone and the website show the same order. A thread on another machine
+stays where its star put it.
 Archiving one moves it to Archived; bring it back and it's starred again.
 You can drag any section heading up or down to rearrange the sidebar's
 sections; open sections fold while you drag and reopen in the new order when

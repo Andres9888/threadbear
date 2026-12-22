@@ -1,0 +1,29 @@
+Feature: Putting starred threads in your own order
+  As someone who keeps a few threads at the top
+  I want to drag them into the order I work in
+  So the one I want next is where I left it
+
+  Background:
+    Given the app is connected to a runner with the demo threads
+    When I hover the row "Morning brief"
+    And I press the row button "Star: keep at the top"
+    And I hover the row "Rebuild the three landing pages"
+    And I press the row button "Star: keep at the top"
+    Then the "Starred" section is in the order "Morning brief, Rebuild the three landing pages"
+
+  @sidebar.star.order
+  Scenario: A starred thread dragged above another stays there
+    When I drag the row "Rebuild the three landing pages" to just above "Morning brief"
+    Then the "Starred" section is in the order "Rebuild the three landing pages, Morning brief"
+    When the app is quit and opened again
+    Then the "Starred" section is in the order "Rebuild the three landing pages, Morning brief"
+
+  @sidebar.star.order
+  Scenario: A thread dragged up from the Inbox is starred where it's dropped
+    When I drag the row "Make uploads resume after a crash" to just below "Morning brief"
+    Then the "Starred" section is in the order "Morning brief, Make uploads resume after a crash, Rebuild the three landing pages"
+
+  @sidebar.star.order
+  Scenario: Escape leaves the order as it was
+    When I drag the row "Rebuild the three landing pages" to just above "Morning brief" and press Escape
+    Then the "Starred" section is in the order "Morning brief, Rebuild the three landing pages"

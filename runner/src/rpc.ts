@@ -1065,6 +1065,13 @@ export class RpcServer {
           if (typeof p.starred !== 'boolean') throw bad('starred must be a boolean');
           upd.starred = p.starred;
         }
+        if (p.starredAt !== undefined) {
+          // Its place in Starred, which sorts by it.
+          const at = typeof p.starredAt === 'string' ? Date.parse(p.starredAt) : NaN;
+          if (!Number.isFinite(at)) throw bad('starredAt must be an ISO time');
+          if (p.starred !== true) throw bad('starredAt goes with starred: true');
+          upd.starredAt = new Date(at).toISOString();
+        }
         if (p.detached !== undefined) {
           if (typeof p.detached !== 'boolean') throw bad('detached must be a boolean');
           upd.detached = p.detached;
