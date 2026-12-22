@@ -1,0 +1,104 @@
+// Loading Chromium swaps malloc's default zone while the app's other threads
+// run. Memory from before the load must belong to a zone at every step of the
+// swap, or a free on another thread stops the app (THREADBEAR-4E).
+//
+// The steps are Chromium 158's InitializeDefaultMallocZoneWithPartitionAlloc
+// (allocator_shim_override_apple_default_zone.h), with an empty zone standing
+// in for its own.
+#[cfg(target_os = "macos")]
+fn main() {
+    use std::ffi::{c_char, c_uint, c_void, CStr};
+
+    extern "C" {
+        fn malloc_create_zone(start: usize, flags: c_uint) -> *mut c_void;
+        fn malloc_zone_unregister(zone: *mut c_void);
+        fn malloc_zone_register(zone: *mut c_void);
+        fn malloc_zone_from_ptr(ptr: *const c_void) -> *mut c_void;
+        fn malloc_get_zone_name(zone: *mut c_void) -> *const c_char;
+        fn malloc_get_all_zones(
+            task: c_uint,
+            reader: *const c_void,
+            zones: *mut *mut *mut c_void,
+            count: *mut c_uint,
+        ) -> i32;
+    }
+    fn default_zone() -> *mut c_void {
+        let (mut zones, mut count) = (std::ptr::null_mut(), 0);
+        // SAFETY: task 0 with no reader means this process, both out pointers
+        // are live, and the list is read only when it has a first entry.
+        unsafe {
+            assert_eq!(
+                malloc_get_all_zones(0, std::ptr::null(), &mut zones, &mut count),
+                0
+            );
+            assert!(count > 0, "no malloc zones");
+            *zones
+        }
+    }
+    fn name(zone: *mut c_void) -> String {
+        // SAFETY: `zone` is a registered zone, whose name is null or a C
+        // string that lives as long as it does.
+        unsafe {
+            let name = malloc_get_zone_name(zone);
+            if name.is_null() {
+                return String::new();
+            }
+            CStr::from_ptr(name).to_string_lossy().into_owned()
+        }
+    }
+
+    threadbear_web::reserve_malloc_zone();
+    // Nothing more the second time.
+    threadbear_web::reserve_malloc_zone();
+
+    // Every size malloc treats differently, from before the load.
+    let before: Vec<Vec<u8>> = [16, 700, 40_000, 9_000_000]
+        .iter()
+        .map(|size| vec![7u8; *size])
+        .collect();
+    let owned = |step: &str| {
+        for block in &before {
+            // SAFETY: it only asks the zones whose the address is.
+            let zone = unsafe { malloc_zone_from_ptr(block.as_ptr().cast()) };
+            assert!(
+                !zone.is_null(),
+                "{step}: nobody owns a block of {}",
+                block.len()
+            );
+        }
+    };
+    owned("before Chromium loads");
+
+    let first = default_zone();
+    let kept = name(first) == "DelegatingDefaultZoneForPartitionAlloc";
+    // SAFETY: a new zone, registered last as Chromium's is, then the first
+    // one taken out, so the new one takes its place. Nothing else runs, and
+    // `first` came from the zone list.
+    let chromium = unsafe {
+        let chromium = malloc_create_zone(0, 0);
+        malloc_zone_unregister(first);
+        chromium
+    };
+    owned("while Chromium swaps the zones");
+    if !kept {
+        // SAFETY: `first` was registered until just now.
+        unsafe { malloc_zone_register(first) };
+    }
+    owned("once Chromium has loaded");
+    assert!(
+        kept,
+        "Chromium didn't find the zone it looks for, so it takes the system's out for a moment"
+    );
+    assert_eq!(default_zone(), chromium, "Chromium's zone is the default");
+
+    // Freed, grown and made by the zones it leaves.
+    let mut grown = before;
+    for block in &mut grown {
+        block.extend_from_slice(&[9; 5_000]);
+        assert_eq!((block[0], block[block.len() - 1]), (7, 9));
+    }
+    drop(grown);
+}
+
+#[cfg(not(target_os = "macos"))]
+fn main() {}

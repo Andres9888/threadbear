@@ -38,6 +38,12 @@ libc = "=0.2.191"
 [dev-dependencies]
 base64 = "=0.22.1"
 
+# A plain main: it has to run before the process has a second thread, and the
+# test harness starts one per test.
+[[test]]
+name = "early_zone"
+harness = false
+
 [build-dependencies]
 # Compiles native/appkit_hooks.m on a Mac. Already in the build.
 cc = "=1.11.0"

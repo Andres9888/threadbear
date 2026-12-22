@@ -402,6 +402,11 @@ fn initial_bounds(settings: &Settings, cx: &App) -> Bounds<Pixels> {
 static ALLOCATOR: svg_worker::Capped = svg_worker::Capped;
 
 fn main() {
+    // Chromium makes its allocator the process's when it loads, which is only
+    // safe with other threads running if its place was kept from the start:
+    // first, while this is the only thread (THREADBEAR-4E).
+    #[cfg(target_os = "macos")]
+    threadbear_web::reserve_malloc_zone();
     // make-bundle.sh asking for the web runtime in a bundle: does that and
     // exits (web_runtime.rs).
     web_runtime::put_in_bundle_if_asked();
