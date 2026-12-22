@@ -178,9 +178,10 @@ impl Threadbear {
             .collect()
     }
 
-    /// Everything a task's row offers on a right-click: open it, start a
-    /// thread, tick it, each field the drawer has, copy, and Delete… (for
-    /// good, after asking; Status › Dropped and the row's × only drop).
+    /// Everything a task’s row offers on a right-click: open it, start it in
+    /// the background, draft a thread, tick it, each field the drawer has,
+    /// copy, and Delete… (for good, after asking; Status › Dropped and the
+    /// row's × only drop).
     pub(crate) fn task_row_menu(&self, task: &ProjectTask) -> Vec<MenuRow> {
         let ids = || (task.project_id.clone(), task.id.clone());
         let closed = task.state.closed();
@@ -193,6 +194,22 @@ impl Threadbear {
                 task_id: tid,
             }),
         )];
+        if !closed {
+            let (pid, tid) = ids();
+            let start = MenuRow::item(
+                "Start work on it",
+                "play",
+                act(TaskMenuAction::Start {
+                    project_id: pid,
+                    task_id: tid,
+                }),
+            );
+            rows.push(if self.can_start_task(task) {
+                start
+            } else {
+                start.disabled()
+            });
+        }
         let (pid, tid) = ids();
         let thread = MenuRow::item(
             if self.task_workspace_on() {

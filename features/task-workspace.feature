@@ -133,7 +133,8 @@ Feature: Tasks across projects
     When I press the control "Show No project in Tasks"
     Then the thread has 1 task control named "Open task Try out the new mailbox"
     When I press the control "Open task Try out the new mailbox"
-    And I press the control "Move to Up next without starting a thread"
+    And I press the control "Change this task's list"
+    And I choose "Up next" in the menu
     And I press the control "Show Up next in Tasks"
     Then the thread has 1 task control named "Open task Try out the new mailbox"
     When I press the control "Draft a thread for #1"
@@ -141,6 +142,29 @@ Feature: Tasks across projects
     And the task "Try out the new mailbox" is todo with 0 linked threads
     When I press Return
     Then the task "Try out the new mailbox" is doing with 1 linked thread
+
+  @projects.tasks @task-workspace
+  Scenario: Start works on a task in the background, and its panel asks and closes it
+    When I click "Tasks" in the activity bar
+    And I press the control "New task from anywhere"
+    And I type "Try out the new mailbox" where the cursor is
+    And I press Return
+    And I press the control "Show No project in Tasks"
+    And I press the control "Open task Try out the new mailbox"
+    And I press the control "Start work on #1 and stay here"
+    Then the task "Try out the new mailbox" is doing with 1 linked thread
+    And the thread has 1 task control named "Close task details (Esc)"
+    And the thread has 0 task controls named "Start work on #1 and stay here"
+    When the agent on the task "Try out the new mailbox" asks "Keep the old mailbox too?" offering "Keep it | Drop it"
+    Then the thread has 1 task control named "Answer “Keep it”"
+    When I press the control "Answer “Keep it”"
+    Then the agent on the task "Try out the new mailbox" was told "Keep it"
+    And the thread has 1 task control named "Close task details (Esc)"
+    When the agent on the task "Try out the new mailbox" finishes it
+    Then the thread has 1 task control named "Mark this task complete"
+    And the thread has 0 task controls named "Answer “Keep it”"
+    When I press the control "Mark this task complete"
+    Then the task "Try out the new mailbox" is done with 1 linked thread
 
   @projects.tasks
   Scenario: Project tasks alone leave the global Tasks rail hidden
@@ -153,9 +177,9 @@ Feature: Tasks across projects
     When I click "Tasks" in the activity bar
     And I press the control "Show Backlog in Tasks"
     And I press the control "Open task Compare SQLite and plain files"
-    Then the thread has 1 task control named "Unlink Compare SQLite and plain files for the runner from this task"
-    When I press the control "Unlink Compare SQLite and plain files for the runner from this task"
-    Then the thread has 0 task controls named "Unlink Compare SQLite and plain files for the runner from this task"
+    And I press the control "This task’s threads"
+    And I choose "Compare SQLite and plain files for the runner > Unlink from this task" in the menu
+    Then the thread has 0 task controls named "This task’s threads"
     And the task "Compare SQLite and plain files" is todo with 0 linked threads
 
   @projects.tasks @task-workspace
@@ -886,7 +910,8 @@ Feature: Tasks across projects
     When the small model fills in "Water the plants" as high priority, due "2026-12-22"
     And I press the control "Show All tasks in Tasks"
     And I press the control "Open task Water the plants"
-    Then the thread has 2 task controls named "Filled in from what you wrote. Change it to make it yours"
+    Then the thread has 1 task control named "Change priority. Filled in from what you wrote"
+    And the thread has 1 task control named "Change the due date. Filled in from what you wrote"
 
   @projects.tasks @task-workspace
   Scenario: A task's due date is picked from a calendar and cleared from its chip
@@ -908,7 +933,7 @@ Feature: Tasks across projects
   Scenario: A task's right-click menu has every field, and Delete removes it for good after asking
     When I click "Tasks" in the activity bar
     And I right-click the task "Relay keys" in Tasks
-    Then the row's menu offers "Open | Draft a thread for it | Mark done | Status | Priority | List | Projects | Owner | Type | Copy title | Copy #5 | Delete…"
+    Then the row's menu offers "Open | Start work on it | Draft a thread for it | Mark done | Status | Priority | List | Projects | Owner | Type | Copy title | Copy #5 | Delete…"
     When I right-click the task "Relay keys" in Tasks and choose "Mark done"
     Then the task "Relay keys" is done with 0 linked threads
     When I press the control "Put the task back as it was"

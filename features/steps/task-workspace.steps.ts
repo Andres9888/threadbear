@@ -269,6 +269,39 @@ When('the agent there finishes my task {string}', async function (this: Threadbe
   await finishTurn(this, d.selection?.id, []);
 });
 
+// The thread a task's Start made, whose id only the runner knows, once its
+// first turn is over.
+async function threadOnTask(world: ThreadbearWorld, title: string): Promise<string> {
+  let id: string | undefined;
+  await world.until(`an idle thread on "${title}"`, async () => {
+    const { task } = JSON.parse(okValue(await world.app.do({ cmd: 'mock', method: 'taskByTitle', params: { title } }))) as { task?: { threadIds: string[] } };
+    id = task?.threadIds[0];
+    if (!id) return false;
+    const { events } = JSON.parse(okValue(await world.app.do({ cmd: 'mock', method: 'threadEvents', params: { threadId: id } }))) as { events: { type: string }[] };
+    return events.at(-1)?.type === 'turn.completed';
+  }, 30_000);
+  assert.ok(id);
+  return id;
+}
+
+When('the agent on the task {string} asks {string} offering {string}', async function (this: ThreadbearWorld, title: string, action: string, options: string) {
+  const threadId = await threadOnTask(this, title);
+  const asks = [{ action, options: options.split(' | '), suggested: 0 }];
+  okValue(await this.app.do({ cmd: 'mock', method: 'stream', params: { threadId, text: 'One thing to settle first.', hz: 120, completed: { needs: 'you', asks } } }));
+});
+
+Then('the agent on the task {string} was told {string}', async function (this: ThreadbearWorld, title: string, answer: string) {
+  const threadId = await threadOnTask(this, title);
+  const { events } = JSON.parse(okValue(await this.app.do({ cmd: 'mock', method: 'threadEvents', params: { threadId } }))) as { events: { type: string; answers?: { answer: string }[] }[] };
+  assert.equal(events.filter((e) => e.type === 'user.message').at(-1)?.answers?.[0]?.answer, answer);
+});
+
+When('the agent on the task {string} finishes it', async function (this: ThreadbearWorld, title: string) {
+  const threadId = await threadOnTask(this, title);
+  okValue(await this.app.do({ cmd: 'mock', method: 'taskClosing', params: { title, threadId } }));
+  okValue(await this.app.do({ cmd: 'mock', method: 'stream', params: { threadId, text: 'The new mailbox works.', hz: 120, completed: { needs: 'nothing' } } }));
+});
+
 // Another device saving the whole saved views list, as the user's synced
 // preferences carry it (mock-runner/server.mjs, mock.userPrefs). Each one
 // shows bugs or urgent tasks in an "or" group, and keeps a layout and a key

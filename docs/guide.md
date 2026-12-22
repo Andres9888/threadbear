@@ -1846,8 +1846,8 @@ already given each tag, so a tag like "weekend" goes on new tasks like
 the ones you put it on. Until it answers, the task's row shows a small
 spinner and a grey title, and each field it's still filling is a pulsing
 grey bar. It never changes one you've set, or one you
-change before it's done. Filled-in fields say "auto" on the task until you
-change them. To set one yourself, click it, or press Shift-Command with B
+change before it's done. Filled-in fields are blue in the task's panel until
+you change them. To set one yourself, click it, or press Shift-Command with B
 (list), P (priority), O (project), L (tags), D (due) or K (kind), then type
 to search. Picking "No priority" (or no project, tags, due date or kind)
 keeps it empty, and Automatic at the top of each menu hands it back. In
@@ -1856,9 +1856,24 @@ The project starts filled in when Threadbear can tell: the open thread's
 project, the project the Tasks list is filtered to, or one whose name and
 tasks share a word with what you typed; the model can still change it if
 your words clearly name another. Command-Return saves from anywhere in the
-box. A task can also have subtasks. Starting work opens a draft holding the
-task's chip, for you to add to; the agent reads the task itself. Only sending
-the draft starts a thread, and it's linked to the task if the chip is still in it.
+box. A task can also have subtasks.
+
+Click a task to open its panel. **Start**, under the title, puts an agent on
+it in the background and leaves you where you are. Beside it are the folder
+and model it will use; click them to choose another folder. The card then
+follows the agent: what it's doing, with Stop and Open; its question, with a
+button for each answer that sends as you click it; and, when it says the task
+is finished, a button to close it. A question that needs more than one click
+says so, and Open takes you to the thread. The card's ⋯ lists every thread on
+the task, to open, unlink or start another. **Draft…** opens a message holding
+the task's chip instead, for you to add to; only sending it starts a thread,
+and it's linked to the task if the chip is still in it. Either way the agent
+reads the task itself. Start is in a task's right-click menu too, as Start
+work on it.
+
+Below the description, the task's fields are a row of chips. The + adds one
+that's empty, such as a priority, an owner or a link. Everything else, such as
+Status and Delete, is in the ⋯ at the top.
 
 To add tasks from an iPhone Shortcut or a script, give it a key that can
 only add tasks: pick a long random key, set `TASK_CAPTURE_KEY_SHA256` (its

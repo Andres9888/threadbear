@@ -1613,19 +1613,36 @@ impl Threadbear {
     ) -> AnyElement {
         let id = task.id.clone();
         let pid = task.project_id.clone();
+        let none = task.memberships().is_empty();
+        let hover = style::hover_fill(cx);
         tipped(
             div()
                 .id("task-projects")
+                .role(Role::Button)
                 .min_w_0()
                 .truncate()
                 .rounded(px(5.))
                 .px(px(7.))
-                .py(px(4.))
-                .bg(style::chip_fill(cx))
-                .text_size(px(style::size::DETAIL))
+                .py(px(3.))
+                .border_1()
+                .border_color(style::card_border(cx))
+                // Always here, dashed while empty: it's where Start runs.
+                .when(none, |s| {
+                    s.border_dashed().text_color(style::secondary_text(cx))
+                })
+                .when(!none, |s| {
+                    s.bg(style::chip_fill(cx))
+                        .text_color(Self::chip_ink(task, "projects", cx))
+                })
+                .hover(move |s| s.bg(hover))
+                .text_size(px(style::size::SMALL))
                 .cursor_pointer()
-                .child(format!("{}  +", self.task_projects_label(task))),
-            "Add or remove projects",
+                .child(if none {
+                    "+  Project".to_owned()
+                } else {
+                    self.task_projects_label(task)
+                }),
+            Self::chip_tip(task, "projects", "Add or remove projects"),
         )
         .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
             let Some(task) = this.task_for(&pid, &id) else {
@@ -1635,6 +1652,19 @@ impl Threadbear {
             this.open_menu(None, rows, ev.position(), false, window, cx);
         }))
         .into_any_element()
+    }
+
+    /// The tags box takes what's typed, once it's drawn.
+    pub(crate) fn focus_task_tags(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((_, _, input, _)) = self.tasks.page.tags.as_ref() {
+            input.update(cx, |s, cx| s.focus(window, cx));
+            crate::web_panels::keyboard_to_app(window);
+        }
+    }
+
+    /// Escape: what was typed goes, and the next box starts from the task.
+    pub(crate) fn forget_task_tags_box(&mut self) {
+        self.tasks.page.tags = None;
     }
 
     pub(crate) fn render_task_tags(
@@ -1666,6 +1696,8 @@ impl Threadbear {
                         let fields = Map::from_iter([("tags".into(), json!(&tags))]);
                         this.patch_project_task(&task, move |t| t.tags = tags, fields, cx);
                     }
+                    this.tasks.tags_editing = None;
+                    cx.notify();
                 }
             });
             self.tasks.page.tags = Some((task.id.clone(), task.tags.clone(), input, sub));

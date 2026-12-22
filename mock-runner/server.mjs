@@ -2208,6 +2208,10 @@ async function dispatch(client, method, p) {
       broadcast('tasks.updated', { projectId: task.projectId, tasks: tasksOf(task.projectId) });
       return { task };
     }
+    // What a thread has been sent, one started in the background and never
+    // opened included.
+    case 'mock.threadEvents':
+      return { events: need(p.threadId).events };
     case 'mock.taskActivity':
       return listTaskActivity(p);
     case 'mock.threadByTitle': {

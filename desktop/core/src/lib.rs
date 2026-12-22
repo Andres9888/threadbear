@@ -111,6 +111,7 @@ pub mod task_capture;
 pub mod task_mentions;
 pub mod task_view;
 pub mod task_views;
+pub mod task_work;
 pub mod terminal;
 pub mod text_file;
 pub mod thread_find;

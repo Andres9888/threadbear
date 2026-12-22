@@ -50,6 +50,24 @@ pub(crate) enum TaskMenuAction {
         project_id: String,
         task_id: String,
     },
+    /// Starts a thread on the task in the background, from the panel's card.
+    Start {
+        project_id: String,
+        task_id: String,
+    },
+    /// The folder the task's next Start runs in.
+    StartIn {
+        task_id: String,
+        folder: String,
+    },
+    OpenThread(String),
+    UnlinkThread {
+        project_id: String,
+        task_id: String,
+        thread_id: String,
+    },
+    /// The panel's + for a field with nothing in it yet.
+    Fill(crate::project_task_drawer::EmptyField, String, String),
     /// Copies the words to the clipboard (a title, `#12`).
     Copy(String),
     /// A row's right-click Delete…: asks, then deletes it for good.
@@ -147,6 +165,8 @@ pub(crate) struct TasksState {
     /// Tasks whose Done card tick is on its way to the runner: a second
     /// click waits for it (`set_task_closing`).
     pub(crate) closing_going: HashSet<String>,
+    /// The task panel's work card: presses on their way (task_work_card.rs).
+    pub(crate) work: crate::task_work_card::TaskWorkState,
     /// Each project's new-task field, made the first time its page draws.
     pub(crate) adding: HashMap<String, (Entity<InputState>, Subscription)>,
     /// Projects whose Done group is open on the page.
@@ -173,6 +193,8 @@ pub(crate) struct TasksState {
     pub(crate) due_picker: Option<crate::due_calendar::DuePicker>,
     pub(crate) due_closed_outside: crate::due_calendar::ClosedOutside,
     pub(crate) link_input: Option<(String, Entity<InputState>, Subscription)>,
+    /// The task whose tags show as a box to type in, not chips.
+    pub(crate) tags_editing: Option<String>,
     pub(crate) subtask_inputs: HashMap<String, (Entity<InputState>, Subscription)>,
     /// Resolution-note fields for open questions.
     pub(crate) answer_inputs: HashMap<String, (Entity<InputState>, Subscription)>,
@@ -1101,6 +1123,7 @@ impl Threadbear {
             self.tasks.custom_list_input = None;
             self.tasks.due_picker = None;
             self.tasks.link_input = None;
+            self.tasks.tags_editing = None;
             self.tasks.drawer_scroll.set_offset(Point::default());
         }
         cx.notify();
@@ -1122,6 +1145,7 @@ impl Threadbear {
             || self.tasks.custom_list_input.is_some()
             || self.tasks.due_picker.is_some()
             || self.tasks.link_input.is_some()
+            || self.tasks.tags_editing.is_some()
     }
 
     /// Applies an optimistic field patch to a task and sends `tasks.update`.
@@ -1391,6 +1415,8 @@ impl Threadbear {
                     );
                 }
             }
+            // The task panel's own.
+            action => self.run_task_panel_menu(action, window, cx),
         }
     }
 
