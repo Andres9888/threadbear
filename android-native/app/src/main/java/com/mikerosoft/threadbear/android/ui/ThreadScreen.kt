@@ -630,6 +630,7 @@ private fun StatusCard(vm: ThreadViewModel, thread: PhoneThread, messages: List<
     Column {
         StatusCardBody(vm, thread, messages, nothingOnItsWay, live, leave)
         thread.council?.takeIf { thread.archivedAt == null }?.let { council ->
+            Spacer(Modifier.height(10.dp))
             CouncilBar(council) { press, failed -> vm.send(press.command, onFailed = { failed() }) }
         }
     }
