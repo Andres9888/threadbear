@@ -19,7 +19,7 @@ import { ArchiveSearch, type IndexedThread } from '../../src/archive-search.ts';
 import { layout, periodSpan, plan, type Period } from '../../src/archive-periods.ts';
 import { nextDue, roomLeft, SHARED, waits, type Last, type PeriodState } from '../../src/archive-schedule.ts';
 import type { Live } from '../../src/archive-put.ts';
-import { indexFree as freeOf, type Free } from '../../src/archive-limits.ts';
+import { BACKFILL_SHARE, indexFree as freeOf, OLDER_SHARE, type Free } from '../../src/archive-limits.ts';
 import { partsReader, SegmentReader } from '../../src/archive-segment.ts';
 import type { ArchiveTextBackend } from '../../src/archive-upload.ts';
 import { KnownValues } from '../../src/secret-values.ts';
@@ -189,14 +189,29 @@ test("S7: room: what a period needs less what it replaces, against what is free,
   assert.equal(due(r), undefined);
 });
 
-test('S7: what is free by the archive\'s usage: a fifth of the limit for the index, half of that before this week, never past the limit; what is leaving Convex counts for nothing', () => {
-  const u = (textTotal: number, index: number, leaving = 0) => freeOf({ total: textTotal + index, textTotal, limit: 1000, leaving });
-  assert.deepEqual(u(0, 0), { recent: 200, older: 100 });
-  assert.deepEqual(u(700, 150), { recent: 50, older: -50 });
-  assert.deepEqual(u(700, 150, 60), { recent: 110, older: 10 });
-  assert.deepEqual(u(850, 100), { recent: 50, older: 0 });
+test('S7: what is free by the archive\'s usage: text and index together to 92% of the limit, 85% before this week; what is leaving Convex counts for nothing', () => {
+  const u = (total: number, leaving = 0) => freeOf({ total, limit: 1000, leaving });
+  assert.deepEqual(u(0), { recent: 920, older: 850 });
+  assert.deepEqual(u(900), { recent: 20, older: -50 });
+  assert.deepEqual(u(900, 60), { recent: 80, older: 10 });
   assert.deepEqual([freeOf(undefined), freeOf({ total: 5 })], [ANY, ANY]);
   assert.deepEqual(roomLeft({ t0: NOW, t1: null }, 30, [{ id: 'a', t0: NOW, t1: null, bytes: 50 }], { recent: 5, older: 1 }, NOW), { recent: 25, older: 21 });
+});
+
+test('S7: text and an index as big as it, whichever goes first: neither waits for the other, and text already at 65% from before leaves room for the newest weeks', () => {
+  for (const had of [0, 650])
+    for (const first of ['text', 'index']) {
+      let [text, index] = [had, 0];
+      const free = () => freeOf({ total: text + index, limit: 1000 });
+      const backfill = () => text < BACKFILL_SHARE * 1000 && ++text;
+      const older = () => index < text && free().older >= 1 && ++index;
+      const both = first === 'text' ? [backfill, older] : [older, backfill];
+      for (let i = 0; i < 2000; i++) both[i % 2]!();
+      assert.deepEqual([text, index], had ? [650, 200] : [450, 425], first);
+      // Then what's new: both, to 92%; then text alone.
+      while (free().recent >= 1) text + index < 919 ? (text++, index++) : index++;
+      assert.equal(text + index, 920);
+    }
 });
 
 test("S7: a drop in today goes ahead of today's time once an hour, the first at once", () => {
@@ -754,11 +769,11 @@ test('S7: Convex refusing a period: tried again after 15 minutes, then 30, 60; a
     assert.deepEqual(await c.find('secretword'), []);
   }));
 
-// The index in Convex, as much as leaves periods before this week `free` bytes (today and the week 45 MiB more).
+// The index in Convex, as much as leaves periods before this week `free` bytes (today and the week 31.5 MiB more).
 async function indexFree(c: Runner, free: number, files = 1): Promise<void> {
   const row = c.cs.b.rows('archiveUsage').find((u) => u.runnerId === 'other0000001');
   const mine = (await c.cs.live()).segments.reduce((n, s) => n + (s.bytes ?? 0), 0);
-  const fields = { bytes: 0, files, indexBytes: Math.floor(0.1 * 450 * MIB) - free - mine };
+  const fields = { bytes: 0, files, indexBytes: Math.floor(OLDER_SHARE * 450 * MIB) - free - mine };
   if (row) await c.cs.b.ctx.db.patch(row._id, fields);
   else await c.cs.b.ctx.db.insert('archiveUsage', { runnerId: 'other0000001', ...fields });
 }
@@ -773,8 +788,9 @@ test('S7: no room in Convex: the newest go, today and this week have more to gro
     await indexFree(c, 5 * MIB);
     await c.pass(20 * MIN);
     assert.deepEqual(await c.live(), [NOV, TODAY]);
-    assert.equal(await c.cs.textRoom(300 * MIB), true, 'new text has its share');
+    assert.equal(await c.cs.textRoom(60 * MIB), true, 'new text has the end of it');
     assert.equal(reasons(c, 'no room in Convex'), 2, c.said.join('\n'));
+    assert.equal(reasons(c, "under 92% of the archive's limit (85% for weeks before this one)"), 2);
     // Today goes on, its old segments no less room for the others while they wait to be purged.
     for (let i = 0; i < 4; i++) {
       await c.say(A, `more${i}`);
@@ -868,7 +884,7 @@ test('S7: a put that takes no more room goes though today has none; one that nee
     await c.pass(20 * MIN);
     assert.deepEqual(await c.live(), [NOV, '2026-12-21..now']);
     c.advance(HOUR);
-    await indexFree(c, -45 * MIB);
+    await indexFree(c, -31.5 * MIB);
     await c.say(B, 'tuesday');
     await cutFirst(c);
     c.recs.set(B, { ...c.recs.get(B)!, rewinds: [{ from: 1, to: 1 }] });

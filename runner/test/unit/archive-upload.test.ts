@@ -3940,7 +3940,7 @@ test('a rewind with a seq below 0 redoes from 0, and the next look drops from th
 
 // ---- stage 3: the limit (API 152)
 
-test('past 65% of the limit the backfill stops while a live thread goes on, says so, and goes on once the limit is raised', async () => {
+test('past 45% of the limit the backfill stops while a live thread goes on, says so, and goes on once the limit is raised', async () => {
   const clock = { t: T0 };
   const { index, threadsDir } = setup();
   new Thread(threadsDir, B).add(user('from before'), user('old'));
@@ -3957,7 +3957,7 @@ test('past 65% of the limit the backfill stops while a live thread goes on, says
   assert.ok(be.stored.has(A), 'the live thread went');
   assert.ok(!be.stored.has(B) && !be.asked.includes(B), 'the backfill stopped, not even asked about');
   assert.equal(u.status().state, 'stopped');
-  assert.match(formatArchiveUpload(u.status()), /backfill stopped at 65%/);
+  assert.match(formatArchiveUpload(u.status()), /backfill stopped, text is at 45% of the archive's limit or more/);
   assert.match(formatArchiveUpload(u.status()), /MiB of the archive's 0\.0 MiB text limit in use/);
   const reads = be.marksCalls;
   // The owner raises the limit: seen at the next read of the usage (not every mark), within PAUSE_MS.
@@ -3970,6 +3970,18 @@ test('past 65% of the limit the backfill stops while a live thread goes on, says
   assert.ok(be.stored.has(B), 'the backfill goes on');
   assert.equal(u.status().state, 'up');
   assert.deepEqual([be.marksCalls, be.usageCalls], [reads, 1]);
+});
+
+test("S7: the backfill goes by the text alone: a search index as big as it doesn't hold it up", async () => {
+  const { index, threadsDir } = setup();
+  new Thread(threadsDir, B).add(user('from before'));
+  index.catchUp(B);
+  const be = new FakeBackend();
+  Object.assign(be, { total: 300, index: 380, limit: 700 });
+  const u = uploader({ index, backend: () => be.api });
+  await u.run();
+  assert.ok(be.stored.has(B));
+  assert.equal(u.status().state, 'up');
 });
 
 test('at the limit new text pauses while a redo drops and goes again up to its high; past high waits with the rest', async () => {
@@ -4060,7 +4072,7 @@ test('against a 151 backend: no high, a drop to the start forgets the mark and i
   assert.equal(u.status().state, 'over');
 });
 
-test('tb archive limits reads a size as the owner writes it, and says the limit, the use and the 65% line', () => {
+test('tb archive limits reads a size as the owner writes it, and says the limit, the use and where each part stops', () => {
   const G = 1024 ** 3;
   assert.deepEqual(['10G', '650M', '650MiB', '1.5g', '2048', ' 1 T '].map(parseSize), [10 * G, 650 * 1024 ** 2, 650 * 1024 ** 2, 1.5 * G, 2048, 1024 * G]);
   for (const bad of ['', 'ten', '10X', '-1G', '1e9', '10ib', '10 iB', 'G']) assert.equal(parseSize(bad), undefined, bad);
@@ -4068,7 +4080,7 @@ test('tb archive limits reads a size as the owner writes it, and says the limit,
   const text = formatArchiveLimits({ text: 650 * 1024 ** 2, isDefault: true, textTotal: 455 * 1024 ** 2, min: 64 * 1024 ** 2, max: 1024 * G });
   assert.match(text, /650 MiB \(the default\)/);
   assert.match(text, /455 MiB \(70%\)/);
-  assert.match(text, /backfill stops at 65% \(422\.5 MiB\)/);
+  assert.match(text, /backfill stops at 45% \(292\.5 MiB\)\. .*new index stops at 92% \(85% for weeks before this one\)/);
 });
 
 // ---- stage 3 A1 review: drops Convex refuses, re-sends at the route, the margin
@@ -4544,7 +4556,7 @@ test('a re-send answered stale while new text waits asks again at once, not at t
   assert.equal(be.stored.get(A)!.throughSeq, 6, be.calls.join());
 });
 
-test('the backfill stops as soon as an answer says 65%, not a few stretches later', async () => {
+test('the backfill stops as soon as an answer says 45%, not a few stretches later', async () => {
   const { index, threadsDir } = setup();
   const b = new Thread(threadsDir, B);
   for (let i = 0; i < 8; i++) b.add(user(`old event ${i} ${'x'.repeat(200)}`));
@@ -4552,13 +4564,13 @@ test('the backfill stops as soon as an answer says 65%, not a few stretches late
   const be = new FakeBackend();
   be.stored.set(B, { threadId: B, throughSeq: -1, rules: SCRUB_RULES_VERSION });
   be.limit = 100_000;
-  be.total = 64_999;
+  be.total = 44_999;
   be.grow = true;
   await uploader({ index, backend: () => be.api, limits: { chunkChars: 1 } }).run();
   assert.equal(be.calls.filter((c) => c.startsWith('addText')).length, 1);
 });
 
-test('against a 151 backend the backfill has no 65% stop', async () => {
+test('against a 151 backend the backfill has no stop', async () => {
   const { index, threadsDir } = setup();
   new Thread(threadsDir, B).add(user('from before'));
   index.catchUp(B);

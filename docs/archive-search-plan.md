@@ -300,10 +300,10 @@ may hold, `L`, 450 MiB unless set (`tb archive limits 10G`). The default
 fits Convex's free plan, 1,000,000,000 bytes of files for everything:
 450 MiB of text, the 64 MiB re-send margin, 150 MiB of pictures for each
 of two runners and a move's 120 MiB come to 934 MiB (979,369,984 bytes).
-Threads from before stop going up at 65% of it, so there's room for
-what's new; live threads go on to `L`; at `L` new text waits. Text sent
+Threads from before stop going up once text is at 45% of it (65% before
+stage 3's S7), so there's room for the search index and what's new; live threads go on to `L`; at `L` new text waits. Text sent
 again (a secret found in it, a tool withheld, a rewind, newer rules)
-isn't held back by the 65% stop or by `L`: Convex knows it's a re-send
+isn't held back by the 45% stop or by `L`: Convex knows it's a re-send
 from the thread's mark, which remembers how far its stored text reached,
 and lets it go up to 64 MiB and 2,000 files past `L`, one margin for the
 whole deployment. Past that it waits too (say `L` was lowered far under what's
@@ -318,7 +318,7 @@ cap) until the owner raises the limit (`tb archive limits 700M` keeps
 the old one); one holding more than 514 MiB (450 + the 64 MiB margin)
 also holds back re-sends, so a redo there waits too, while its drop
 still goes. Nothing is deleted. A runner of 152 against a 151 backend
-behaves as before: no 65% stop, and no re-sends past the cap.
+behaves as before: no stop of the backfill, and no re-sends past the cap.
 
 **A secret found later.** The word is blocked from queries and snippets
 straight away. Then the runner uploads the affected text again and
@@ -937,7 +937,7 @@ stops offering Agent Archive's thread search.
    - A1 (19 Dec, API 152): stage 2's last carry-overs, and the limits.
      The owner's text limit (`archiveSettings`, `archive:setLimits`,
      `tb archive limits`, 450 MiB by default) replaces the fixed 700 MiB
-     cap; the backfill stops at 65% of it, new text pauses at it (the
+     cap; the backfill stops at 65% of it (45% since S7), new text pauses at it (the
      runner's pause is now new text only), re-sends go on up to 64 MiB
      past it, and drops never wait. A mark keeps `high`, how far its
      stored text reached, and a runner's drop keeps the mark at -1 rather
@@ -1288,8 +1288,7 @@ stops offering Agent Archive's thread search.
        goes, even past a limit the owner lowered, while every segment it
        names is still live, unless the runner pays from an allowance the
        owner has taken back; a new segment, or what a replacement grows
-       by, needs `index + new ≤ 20% of L`, and all of it within `L` (S7's
-       review; before it, `L`, and growth the shared margin); otherwise the
+       by, needs `total + new ≤ 92% of L`, the end kept for live text (S7's review; before it, `L`, and growth the shared margin); otherwise the
        put waits, the period stays dirty, and the log says so. No hollow
        segments.
      - **The swap's peak.** Old and new files are both stored from the
@@ -1772,10 +1771,9 @@ stops offering Agent Archive's thread search.
          with no clean-up job to wait for. Within a put every part names
          the same segments.
        - Of a put's staging, as much as the segments it replaces (bytes
-         and files) needs no room. What's past them must fit: the index
-         under 20% of the limit (`INDEX_SHARE`; since S7's review) and
-         everything stored under the limit, both leaving out retired
-         segments not purged yet, and under the files cap and a charged runner's
+         and files) needs no room. What's past them must fit, with
+         everything else stored but retired segments not purged yet, under
+         92% of the limit (`INDEX_SHARE`; since S7's review), and under the files cap and a charged runner's
          allowance; a replacement may use the 64 MiB and 2,000-file margin
          of the last two, a segment where there's none may not.
          The same count at the ticket, the claim and the finish; no room at
@@ -2260,27 +2258,28 @@ stops offering Agent Archive's thread search.
        A size not known (never built, or not since a drop) is tried if
        there's any room. A build that turns out not to fit is noted and
        nothing of it is sent.
-     - The shares. The index has 20% of the limit of its own
-       (`INDEX_SHARE`), whatever the text takes; Convex checks it. Periods
-       before this week are only added while the index is under 10%
-       (`OLDER_SHARE`, the runner's), so today and the week have as much
-       again to grow into: about 45 MiB of 450, more than the heaviest
-       real day (28). The backfill of text stops at 65%, as before S7, and
-       never for the index: text that isn't in Convex can't be shown from
-       another computer at all, while the index can be built again. At the
-       default limit:
+     - The shares, of text and index together but for the first. The index
+       comes to about as much as the text it's of (686 MiB for 793), and
+       text no index covers can't be found from another computer, so each
+       gets about half and the end is kept for what's newest. Convex checks
+       today's (`INDEX_SHARE`), the runner the other two (`OLDER_SHARE`,
+       `BACKFILL_SHARE`, 65% before S7):
 
-       | What | Goes on until |
-       | --- | --- |
-       | Text from before (backfill) | text is at 65%, 292 MiB |
-       | Index of periods before this week | the index is at 10%, 45 MiB |
-       | Index of today and this week | the index is at 20%, 90 MiB |
-       | Live text | text and index are at 100%, so text always has 80%, 360 MiB |
+       | What | Goes on until | 450 MiB | 10 GiB |
+       | --- | --- | --- | --- |
+       | Text from before (backfill) | text is at 45% | 202 MiB | 4.5 GiB |
+       | Index of periods before this week | both are at 85% | 382 MiB | 8.5 GiB |
+       | Index of today and this week | both are at 92% | 414 MiB | 9.2 GiB |
+       | Live text | both are at 100% | 450 MiB | 10 GiB |
 
-     - No older segment is taken out to make room. So as weeks close, the
-       index of a heavy user nears its 20% and what today grows by waits,
-       until the limit is raised (`tb archive limits`; said once in the
-       log).
+     - Neither waits for the other: the backfill looks at text alone, and
+       the index only at what's in use. Text past 45% from before S7 stays:
+       at 65% there's 20% for the newest of the older weeks, then 7% more
+       for this week.
+     - No older segment is taken out to make room. So past 92% what today
+       grows by waits, until the limit is raised (`tb archive limits`; said
+       once in the log). At a heavy user's two months to 1.5 GiB, 10 GiB
+       lasts about a year.
      - Segments retired and not purged yet, and parts staged by a put given
        up, count as gone: `textUsage` says how much that is (`leaving`; an
        older backend doesn't, and a put it then refuses is tried again like

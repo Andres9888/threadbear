@@ -3,25 +3,25 @@
 // `tb archive limits`, and the upload (archive-upload.ts) keeps under it.
 // Apart from archive-upload.ts so the tb command needs nothing more.
 
-// Past this share of the limit, threads from before (the backfill) send
-// only text Convex held before; live threads go on up to the limit.
-// Measured on text bytes.
-export const BACKFILL_SHARE = 0.65;
-// The search index's own share, whatever the text takes: so text always has
-// the other 80%, the last 15% of it for live threads once the backfill has
-// stopped. Convex holds the index to it (convex/archiveFiles.ts indexRoom).
-export const INDEX_SHARE = 0.2;
-// Periods before this week are only added while the index is under this, so
-// today and the week have as much again to grow into (archive-schedule.ts roomLeft).
-const OLDER_SHARE = 0.1;
+// What stops at which share of the limit. The search index comes to about as
+// much as the text it's of, and text with no index can't be found from
+// another computer, so the two get about half each and the end is kept for
+// what's newest. Nothing past its share is taken out again.
+// Text from before (the backfill), by the text alone: past it, only text
+// Convex held before. Live threads go on up to the limit.
+export const BACKFILL_SHARE = 0.45;
+// New index segments, by text and index together: those of periods before
+// this week (archive-schedule.ts roomLeft), and of today and the week, which
+// Convex holds the index to (convex/archiveFiles.ts indexRoom).
+export const OLDER_SHARE = 0.85;
+export const INDEX_SHARE = 0.92;
 export type Free = { recent: number; older: number };
 /** The bytes of new index segments there's room for, by the archive's usage (one that doesn't say its limit: any). */
-export function indexFree(u: { total?: number; textTotal?: number; limit?: number; leaving?: number } | undefined): Free {
-  if (u?.total === undefined || u.textTotal === undefined || u.limit === undefined) return { recent: Infinity, older: Infinity };
+export function indexFree(u: { total?: number; limit?: number; leaving?: number } | undefined): Free {
+  if (u?.total === undefined || u.limit === undefined) return { recent: Infinity, older: Infinity };
   // What's on its way out of Convex already (retired, or staged by a put given up) counts for nothing.
   const total = u.total - (u.leaving ?? 0);
-  const free = (share: number) => Math.min(share * u.limit!, u.limit! - u.textTotal!) - (total - u.textTotal!);
-  return { recent: free(INDEX_SHARE), older: free(OLDER_SHARE) };
+  return { recent: INDEX_SHARE * u.limit - total, older: OLDER_SHARE * u.limit - total };
 }
 
 // A piece compressed bigger than this goes up as a note, and isn't in a
@@ -51,7 +51,7 @@ export function formatArchiveLimits(l: ArchiveLimits): string {
   const pct = Math.round((l.textTotal / l.text) * 100);
   return [
     `archive text limit: ${size(l.text)}${l.isDefault ? ' (the default)' : ''}`,
-    `in use: ${size(l.textTotal)} (${pct}%); the backfill stops at ${Math.round(BACKFILL_SHARE * 100)}% (${size(BACKFILL_SHARE * l.text)}), the search index at ${Math.round(INDEX_SHARE * 100)}%, new text pauses at the limit, text sent again goes on up to 64 MiB past it, drops never wait`,
+    `text in use: ${size(l.textTotal)} (${pct}%); the backfill stops at ${Math.round(BACKFILL_SHARE * 100)}% (${size(BACKFILL_SHARE * l.text)}). With the search index counted too: new index stops at ${Math.round(INDEX_SHARE * 100)}% (${Math.round(OLDER_SHARE * 100)}% for weeks before this one), new text pauses at the limit, text sent again goes on up to 64 MiB past it, drops never wait`,
     `set it with tb archive limits <size> (from ${size(l.min)} to ${size(l.max)}, e.g. 10G), or tb archive limits default`,
   ].join('\n');
 }

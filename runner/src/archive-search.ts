@@ -36,7 +36,7 @@ import type { BuildResult, BuildStep, GaveUp, PeriodBuilt } from './archive-buil
 import { periodSpan, type Period } from './archive-periods.ts';
 import { putOrder, putPeriod, PutForbidden, waitsOn, type Live, type LiveSegment, type PutOutcome, type SegmentBackend } from './archive-put.ts';
 import { keepFolder } from './archive-keep.ts';
-import { indexFree, INDEX_SHARE, type Free } from './archive-limits.ts';
+import { indexFree, INDEX_SHARE, OLDER_SHARE, type Free } from './archive-limits.ts';
 import { roomLeft } from './archive-schedule.ts';
 import { SEG_MAX_BYTES } from './archive-segment.ts';
 
@@ -669,7 +669,7 @@ export class ArchiveSearch implements ArchiveToolControl {
           if (free && !left) {
             const why = 'no room for it in Convex now';
             await note(p, 'excused', { needs: built.bytes });
-            say(p, why, `thread index: no room in Convex for this period's search index, which takes at most ${Math.round(INDEX_SHARE * 100)}% of the archive's limit, the newest first: raise it with tb archive limits`);
+            say(p, why, `thread index: no room in Convex for this period's search index, added only while text and index are under ${Math.round(INDEX_SHARE * 100)}% of the archive's limit (${Math.round(OLDER_SHARE * 100)}% for weeks before this one): raise it with tb archive limits`);
             gaveUp.push({ ...p, why: `built, not put: ${why}`, put: true, room: true });
             continue;
           }

@@ -953,7 +953,7 @@ export function formatArchiveUpload(s: UploadStatus): string {
       if (s.all) return `  archive upload: paused until ${s.retryAt ?? 'later'} (${s.error ?? "at the archive's limit"}), re-sends too, drops go on (tb archive limits raises the limit); ${sent}${usage}`;
       return `  archive upload: new text paused at the archive's limit (or this runner's allowance) until ${s.retryAt ?? 'later'}, re-sends and drops go on (tb archive limits raises it); ${sent}${usage}`;
     case 'stopped':
-      return `  archive upload: backfill stopped at ${Math.round(BACKFILL_SHARE * 100)}% of the archive's limit, live threads and re-sends go on (tb archive limits raises it); ${sent}${usage}`;
+      return `  archive upload: backfill stopped, text is at ${Math.round(BACKFILL_SHARE * 100)}% of the archive's limit or more, live threads and re-sends go on (tb archive limits raises it); ${sent}${usage}`;
     case 'error':
       return `  archive upload: failing (${s.error ?? 'unknown'}), trying again at ${s.retryAt ?? 'soon'}; ${sent}${usage}`;
     default:

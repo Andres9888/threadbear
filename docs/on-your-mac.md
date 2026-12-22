@@ -1190,8 +1190,8 @@ output cannot renew image work. Rejected oversized output imports no images.
   a few short turns go as one file. The deployment's archive text has a
   limit, 450 MiB unless you set another with `tb archive limits` (for
   example `tb archive limits 10G`; backend API 152), which leaves room for
-  pictures on Convex's free plan: past 65% of it older threads stop going
-  up while live ones go on, and at the limit new text waits, which `tb
+  pictures on Convex's free plan: once text is at 45% of it older threads stop going
+  up (the search index below takes about as much again) while live ones go on, and at the limit new text waits, which `tb
   status` says with the numbers. Text sent again (a secret found in it, a
   tool withheld, a rewind) goes on up to 64 MiB past the limit, and
   anything taken out never waits. A runner key uploads nothing until the owner allows
@@ -1217,8 +1217,9 @@ output cannot renew image work. Rejected oversized output imports no images.
   after its last change, and one something was taken out of within about
   15 minutes. Each upload is the whole period again, so a busy day comes
   to a few hundred MiB, at most about 480 for today's; the first time, every period goes up once.
-  They count against the archive's limit above, up to 20% of it (periods
-  before this week only up to 10%, so today and the week can grow). The
+  They count against the archive's limit above: periods before this week
+  are added until it's 85% full, today and the week until 92%, the rest
+  kept for new text. The
   newest periods go first, and one with no room goes once there is, by what
   Convex says is in use, asked hourly and after each upload. When each was
   last tried and put, and its size, are in the index file. With the experiment or sync to Convex off,

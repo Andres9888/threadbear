@@ -700,8 +700,8 @@ experiment. The runner uploads each thread's scrubbed text as files in
   against the limit. An index part's ticket (`archive:indexUploadUrl`,
   owner only until stage 4) says which live segments its put replaces
   (`replaces`), and `archiveFiles.ts indexRoom` admits it: a segment where
-  there's none, or what a replacement grows by, with the index within 20% of
-  the limit, all of it within the limit, and within the allowance (a
+  there's none, or what a replacement grows by, with everything stored within 92% of
+  the limit, and within the allowance (a
   replacement 64 MiB past that last), and one that doesn't grow (its parts
   within the old segments' bytes and files) always. A stored part carries
   `expireAt`, an hour on: no segment names it by then, it's deleted
@@ -722,7 +722,8 @@ experiment. The runner uploads each thread's scrubbed text as files in
   mark's `throughSeq` and up to its `high`, by the mark) may go 64 MiB and
   2,000 files past it, one margin for the deployment, and its file is
   deleted an hour after it came if nothing names it; drops are never
-  checked. The runner stops its backfill itself at 65%.
+  checked. The runner stops its backfill itself once
+  text is at 45%.
 
 Files are never served by URL. Box keys get none of these calls.
 

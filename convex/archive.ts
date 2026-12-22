@@ -62,7 +62,7 @@ const later = (message: string) => new ConvexError({ kind: 'retryLater', message
 
 // `cap` is the limit `L` (API 151's name for it, which older runners read),
 // the default to one that may not upload (the owner's setting is the
-// owner's to tell); `textTotal` and `limit` (152) say the same for the 65%
+// owner's to tell); `textTotal` and `limit` (152) say the same for the backfill's
 // stop, only to one that may upload, as `total` is.
 // `bytes`/`files` are the runner's text; `indexBytes`/`indexFiles` its index.
 // `leaving` (textUsage only): what of `total` is on its way out, retired

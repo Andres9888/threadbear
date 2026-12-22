@@ -1165,7 +1165,7 @@ test("S3: replaces names live segments of the runner's only, the same answer for
   assert.doesNotMatch(await said([mine], 'put2'), /^badArgs/, 'another put may');
 });
 
-test("S3, S7: a segment where there is none, and what a replacement grows by, fit under the index's share of the limit, the rest kept for live text; a put stages at most PUT_MAX_PARTS and PUT_MAX_BYTES", async () => {
+test("S3, S7: a segment where there is none, and what a replacement grows by, fit, with the text, under the index's share of the limit, the rest kept for live text; a put stages at most PUT_MAX_PARTS and PUT_MAX_BYTES", async () => {
   const b = await setup();
   await fillIndex(b, SHARE - MiB);
   assert.equal(await part(b, LAPTOP, 'n1', 2 * MiB, [], { put: 'new' }), 'retryLater', 'net-new past the share');
@@ -1182,6 +1182,11 @@ test("S3, S7: a segment where there is none, and what a replacement grows by, fi
   await fillIndex(b, SHARE - 12 * MiB);
   await indexUrl(b, OWNER, LAPTOP, 8 * MiB, [], 'whole');
   assert.equal(await outcome(indexUrl(b, OWNER, LAPTOP, 8 * MiB, [], 'whole')), 'retryLater');
+  // Text counts as the index does.
+  await fill(b, SHARE - 2 * MiB, 1, MiB);
+  assert.equal(await part(b, LAPTOP, 't0', MiB + 1, [], { put: 'text' }), 'retryLater');
+  await fill(b, SHARE - 3 * MiB, 1, MiB);
+  assert.equal(await part(b, LAPTOP, 't1', MiB + 1, [], { put: 'text' }), true);
   // Live text goes on past the share, to the limit.
   await fillIndex(b, SHARE);
   assert.equal(await outcome(indexUrl(b, OWNER, LAPTOP, MIN, [], 'new2')), 'retryLater');
