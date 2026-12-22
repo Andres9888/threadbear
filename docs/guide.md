@@ -2095,9 +2095,15 @@ supported login in it, it doesn't run. Threads in a private folder
 The librarian also passes news between threads working on the same thing,
 without waking a snoozed or archived one:
 
-- A new thread's first message gets a short list of up to three related
-  recent threads, so its agent can read one instead of redoing its work.
-  This needs no model call.
+- When you start a thread, its agent hears of up to three threads you
+  started in the last month, archived or not, that look to be about the same
+  thing. If one really was, the first reply names it and says what it did,
+  and asks whether to carry on there if it's still open on the same job.
+  If none was, it says nothing. Matching is by the rarer words in your
+  message, so a very short message, or one that's mostly a picture, often
+  finds none. This needs no model call.
+- A thread an agent or a schedule starts gets up to three related recent
+  threads as background instead, so it can read one rather than redo its work.
 - When that first message has a GitHub PR or issue, Slack or Notion link
   another thread worked on in the last month (you sent it there, or its
   agent wrote it in two replies), that thread comes first, archived or not,

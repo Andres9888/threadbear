@@ -112,11 +112,13 @@ import {
   LINK_BY_MESSAGE,
   linkKeys,
   matchLinkSiblings,
+  matchTopicSiblings,
   MAX_KEPT_NOTES,
   MAX_SIBLING_NOTES,
   rankSiblingThreads,
   selectRelatedThreadsLead,
   tallyLinks,
+  topicText,
   type OpenAskCard,
   type RelayAction,
   type RelayDeliveryOutcome,
@@ -677,6 +679,9 @@ export type Runtime = {
   // runner puts anything in front of it (same-link matching, cross-thread.ts).
   // In memory only: a restart before the first send just skips the match.
   typedLinks?: string[];
+  // The start of its latest user message when the user wrote it, kept the
+  // same way (same-topic matching, cross-thread.ts).
+  typedText?: string;
   // When the live CLI last said anything, and whether it looks frozen
   // (frozen-cli.ts): the check's clock, and what an interrupt has to know.
   lastOutputAt?: number;
@@ -7165,7 +7170,10 @@ export class Runner {
     // Same-link matching (cross-thread.ts): a message typed or sent by a
     // thread counts 2, a schedule's or the runner's 1, like an agent's reply,
     // which counts once a turn however often it names the link.
-    if (body.type === 'user.message') st.rt.typedLinks = body.text.includes('://') ? linkKeys(body.text) : undefined;
+    if (body.type === 'user.message') {
+      st.rt.typedLinks = body.text.includes('://') ? linkKeys(body.text) : undefined;
+      st.rt.typedText = body.origin === 'runner' || body.origin === 'schedule' || body.notOwner || sentByAgent(body.text) ? undefined : topicText(body.text);
+    }
     if ((body.type === 'user.message' || (body.type === 'assistant.text' && !body.summary)) && body.text.includes('://') && !st.rec.schedule && this.crossThreadOn?.()) {
       const byMessage = body.type === 'user.message' && body.origin !== 'schedule' && body.origin !== 'runner';
       const seen = body.type === 'assistant.text' && st.rt.turn ? (st.rt.turn.linksTallied ??= new Set()) : undefined;
@@ -8011,6 +8019,7 @@ export class Runner {
       status: this.threadStatus(t.id) ?? 'inbox',
       lastActivityMs: Date.parse(t.lastActivityAt) || nowMs,
       startedBy: t.startedBy?.threadId,
+      ...(t.startedBy || t.schedule ? { automated: true as const } : {}),
       ...(t.links && !t.schedule ? { links: t.links } : {}),
     });
     const source = toCandidate(rec);
@@ -8023,10 +8032,14 @@ export class Runner {
       ceilings.set(other.rec.id, c);
       candidates.push(toCandidate(other.rec));
     }
-    const ranked = rankSiblingThreads(source, candidates, nowMs, { sourceExtraText: messageText });
+    // A thread the user starts hears only of ones that look to be on the same
+    // topic, to name in its reply. One an agent or a schedule started has
+    // nobody to tell, so it gets the looser list, as context.
+    const ranked = source.automated ? rankSiblingThreads(source, candidates, nowMs, { sourceExtraText: messageText }) : [];
+    const sameTopic = !source.automated ? matchTopicSiblings(source, st.rt.typedText ?? '', candidates, nowMs) : [];
     // Links only from what was typed or sent, not what the runner put in
     // front of it (held mail, a handoff's transcript, project news).
-    const picked = selectRelatedThreadsLead(ranked, matchLinkSiblings(source, st.rt.typedLinks ?? [], candidates, nowMs));
+    const picked = selectRelatedThreadsLead(ranked, matchLinkSiblings(source, st.rt.typedLinks ?? [], candidates, nowMs), sameTopic);
     if (!picked) {
       rec.siblingsTold = { seq: this.store.log(rec.id).lastSeq, inFlight: true };
       this.markDirty(st);
