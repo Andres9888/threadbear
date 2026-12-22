@@ -432,8 +432,14 @@ test('Cursor fails closed if it can\'t be put in a read-only mode', async () => 
   assert.match(String(r.exitError()), /ask mode/);
 });
 
+// How Cursor was started each time (the fake logs its arguments).
+function launches(r: ReturnType<typeof rig>): unknown[] {
+  return r.log().flatMap((l) => (l.argv ? [l.argv] : []));
+}
+
 test('Cursor is started with --trust only for a Full thread or a job folder of our own', () => {
-  assert.deepEqual(ACP_AGENTS.cursor.args({ trusted: true }), ['acp', '--trust']);
+  assert.deepEqual(ACP_AGENTS.cursor.args({ trusted: true, full: true }), ['acp', '--trust']);
+  assert.deepEqual(ACP_AGENTS.cursor.args({ trusted: true }), ['acp'], 'trusted already, through a folder above perhaps: no mark of its own');
   assert.deepEqual(ACP_AGENTS.cursor.args({ jobFolder: true }), ['acp', '--trust']);
   assert.deepEqual(ACP_AGENTS.cursor.args({}), ['acp']);
   assert.deepEqual(ACP_AGENTS.cursor.args(), ['acp']);
@@ -456,6 +462,9 @@ test("Cursor's folder trust: its own mark, or a folder above's, but never home's
   fs.rmSync(above);
   trustForCursor(data, home);
   assert.equal(cursorTrusts(work, env, home), false, 'home trusted is not everything in it trusted');
+  const linked = path.join(root, 'linked-home');
+  fs.symlinkSync(home, linked);
+  assert.equal(cursorTrusts(path.join(linked, 'dev', 'app', 'src'), env, linked), false, 'nor is a home behind a link');
   assert.equal(cursorTrusts(path.join(root, 'gone'), env, home), false, 'a folder not there');
   assert.equal(cursorTrusts(work, { CURSOR_DATA_DIR: path.join(root, 'elsewhere') }, home), false, 'read from the data dir Cursor would use');
 });
@@ -484,9 +493,29 @@ test('a Cursor thread started in Full in an untrusted folder can come down to As
   const s = r.start();
   await ready(r, s);
   await s.setPermissionMode('ask');
+  assert.deepEqual(launches(r), [['acp', '--trust']]);
   assert.deepEqual(events(r.outputs, 'system.note'), [], 'started with --trust, so the folder is trusted for its life');
   await turn(r, s, 'hello');
   assert.ok(r.log().some((l) => (l.set as { mode?: string } | undefined)?.mode === 'ask'));
+});
+
+test('Cursor is not told to trust an asking thread\'s folder that a folder above already covers', async () => {
+  const r = rig({ mode: 'ask', env: { FAKE_ACP_NAME: 'Cursor' }, agent: ACP_AGENTS.cursor });
+  fs.rmSync(r.cursorMark);
+  trustForCursor(r.cursorData, r.root);
+  const s = r.start();
+  await ready(r, s);
+  assert.deepEqual(launches(r), [['acp']]);
+  assert.ok(!fs.existsSync(r.cursorMark), 'and its own folder stays unmarked');
+});
+
+test("reading Cursor's models leaves no trust mark behind for its temp folder, and leaves the user's own", async () => {
+  const r = rig({ env: { FAKE_ACP_NAME: 'Cursor' }, agent: ACP_AGENTS.cursor });
+  await r.adapter.models!(r.account);
+  assert.deepEqual(launches(r), [['acp', '--trust']]);
+  const projects = path.join(r.cursorData, 'projects');
+  assert.deepEqual(fs.readdirSync(projects), [path.basename(path.dirname(r.cursorMark))]);
+  assert.ok(fs.existsSync(r.cursorMark));
 });
 
 test('Cursor runs Ask threads in its read-only mode', async () => {

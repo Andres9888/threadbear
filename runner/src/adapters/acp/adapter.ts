@@ -563,6 +563,7 @@ export class AcpAdapter implements AgentAdapter {
     const { deps } = this;
     const bin = this.binary();
     const cwd = jobFolder();
+    const clearMarks = deps.agent.jobMarks?.(cwd, deps.env ?? process.env);
     let p: AcpProcess;
     try {
       p = new AcpProcess({ binary: bin, args: deps.agent.args({ dataDir: deps.dataDir, binary: bin, jobFolder: true, ...(o.noTools ? { noTools: true } : {}) }), env: this.env(account, bin), cwd, registry: deps.registry, log: deps.log, label, timings: deps.timings });
@@ -602,6 +603,7 @@ export class AcpAdapter implements AgentAdapter {
       clearTimeout(deadline);
       await p.close().catch(() => undefined);
       o.signal?.removeEventListener('abort', onAbort);
+      clearMarks?.();
       removeQuietly(cwd);
     }
   }
@@ -905,7 +907,7 @@ export class AcpSession implements AgentSession {
     this.trusted = deps.agent.trusts?.(opts.cwd, { mode: opts.permissionMode, env: this.runnerEnv }) ?? false;
     this.binary = binary;
     this.startRefusal = deps.agent.refuses?.({ cwd: opts.cwd, mode: 'ask', trusted: this.trusted, binary, env: this.runnerEnv });
-    const args = deps.agent.args({ dataDir: deps.dataDir, trusted: this.trusted, binary });
+    const args = deps.agent.args({ dataDir: deps.dataDir, trusted: this.trusted, binary, full: opts.permissionMode === 'full' });
     this.guard = deps.agent.guardName?.(args);
     this.proc = new AcpProcess({ binary, args, env, cwd: opts.cwd, registry: deps.registry, log: deps.log, label: opts.threadId, timings: deps.timings, forms: true, lowered: true, lowerAfterInit: deps.agent.lowerAfterInit === true });
     this.proc.onNotification = (method, params) => this.notification(method, params);

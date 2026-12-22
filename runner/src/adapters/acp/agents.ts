@@ -25,9 +25,10 @@ type AcpLimits = Extract<AdapterOutput, { kind: 'limits' }>;
 // lives), and whether it's a small job that may use no tools at all.
 // trusted: the folder was one the agent trusts when this process started.
 // binary: the program about to be started, for an agent whose flags depend
-// on its version (OpenCode). jobFolder: it runs in an empty folder of
-// Threadbear's own (a model list, a usage read), with nothing to trust or not.
-type AgentRun = { dataDir?: string; noTools?: boolean; trusted?: boolean; binary?: string; jobFolder?: boolean };
+// on its version (OpenCode). full: the thread started in Full access.
+// jobFolder: it runs in an empty folder of Threadbear's own (a model list, a
+// usage read), with nothing to trust or not.
+type AgentRun = { dataDir?: string; noTools?: boolean; trusted?: boolean; binary?: string; full?: boolean; jobFolder?: boolean };
 
 export type AcpAgent = {
   provider: AcpProvider;
@@ -97,6 +98,9 @@ export type AcpAgent = {
   // mode: the thread's mode then. env: the runner's environment, for where
   // the agent keeps its settings.
   trusts?(cwd: string, o?: { mode?: PermissionMode; env?: NodeJS.ProcessEnv }): boolean;
+  // What the agent keeps outside a job folder about it: called before the
+  // job's process starts, it answers with what clears that once it's closed.
+  jobMarks?(cwd: string, env: NodeJS.ProcessEnv): (() => void) | undefined;
   // The agent writes into the folder its session opens in (Antigravity's
   // skills/): each session opens in an empty folder of its own, with the
   // thread's folder passed as an additional directory.
@@ -869,26 +873,51 @@ function cursorProjectName(p: string): string {
   return p.replace(/[^a-zA-Z0-9]/g, '-').replace(/-+/g, '-').replace(/^-+|-+$/g, '');
 }
 
+function cursorProjects(env: NodeJS.ProcessEnv, home: string = os.homedir()): string {
+  return path.join(env.CURSOR_DATA_DIR?.trim() || path.join(home, '.cursor'), 'projects');
+}
+
 // Whether Cursor trusts this folder: as its own check (2026.12.14), a
 // `.workspace-trusted` file in the folder's projects folder, or in one for a
 // folder above it that isn't your home folder, a folder above that, or less
 // than three folders deep. Read on the folder as the disk has it, links
 // followed, as Cursor's sessions are.
 export function cursorTrusts(cwd: string, env: NodeJS.ProcessEnv = process.env, home: string = os.homedir()): boolean {
-  const projects = path.join(env.CURSOR_DATA_DIR?.trim() || path.join(home, '.cursor'), 'projects');
+  const projects = cursorProjects(env, home);
   const marked = (p: string) => fs.existsSync(path.join(projects, cursorProjectName(p), '.workspace-trusted'));
   let here: string;
+  // Home as the disk has it too, or one behind a link (Fedora's /home) would
+  // count as any other folder above.
+  let top = home;
   try {
     here = fs.realpathSync(cwd);
+    if (fs.existsSync(home)) top = fs.realpathSync(home);
   } catch {
     return false;
   }
   if (marked(here)) return true;
   for (let up = path.dirname(here), at = here; up !== at; at = up, up = path.dirname(up)) {
-    const tooHigh = up === home || home.startsWith(up + path.sep) || up.split(path.sep).filter(Boolean).length < 3;
+    const tooHigh = up === top || top.startsWith(up + path.sep) || up.split(path.sep).filter(Boolean).length < 3;
     if (!tooHigh && marked(up)) return true;
   }
   return false;
+}
+
+// Takes back the mark --trust left for one of Threadbear's own job folders, or
+// every read of Cursor's models would leave another in the user's ~/.cursor.
+// Only the mark, and its folder if nothing else is in it. A folder already
+// there is someone else's (two paths can share a name), so it's left alone.
+function cursorJobMark(cwd: string, env: NodeJS.ProcessEnv): (() => void) | undefined {
+  const folder = path.join(cursorProjects(env), cursorProjectName(fs.realpathSync(cwd)));
+  if (fs.existsSync(folder)) return undefined;
+  return () => {
+    try {
+      fs.rmSync(path.join(folder, '.workspace-trusted'), { force: true });
+      fs.rmdirSync(folder);
+    } catch {
+      // No mark, or Cursor keeps something else there.
+    }
+  };
 }
 
 export const ACP_AGENTS: Record<AcpProvider, AcpAgent> = {
@@ -959,11 +988,13 @@ export const ACP_AGENTS: Record<AcpProvider, AcpAgent> = {
     // to trust. --trust trusts the process's folder and marks it trusted for
     // good, as answering Cursor's own question would. Only for a thread in
     // Full access, which lets Cursor do anything there anyway, and for
-    // Threadbear's own empty job folders.
-    args: (run) => (run?.trusted || run?.jobFolder ? ['acp', '--trust'] : ['acp']),
+    // Threadbear's own empty job folders: not an asking thread's whose folder is
+    // only trusted through one above it, which needs no mark of its own.
+    args: (run) => (run?.full || run?.jobFolder ? ['acp', '--trust'] : ['acp']),
     // Full access starts it with --trust (args), so a Full thread's folder
     // counts as trusted for the life of its process, a mode lowered later too.
     trusts: (cwd, o) => o?.mode === 'full' || cursorTrusts(cwd, o?.env),
+    jobMarks: (cwd, env) => cursorJobMark(cwd, env),
     // A trusted folder's own Cursor settings take effect before anything
     // asks, so an asking thread doesn't trust one on your behalf.
     refuses: ({ cwd, mode, trusted, env }) =>

@@ -1401,13 +1401,15 @@ same checks as waiting for a thread. The first match stops the remaining checks.
   `opencode` or `cursor-agent` on your PATH, `~/.local/bin/cursor-agent` and
   `~/.local/bin/agent` or an `agent` on your PATH exist and where they really
   lead, and whether `~/.cursor/cli-config.json` exists (never opened).
-  Before a Cursor thread starts, whether Cursor trusts its folder: whether
-  a `.workspace-trusted` file exists (never opened) in that folder's own
-  folder in `~/.cursor/projects/` (or `$CURSOR_DATA_DIR/projects/`), or in
-  one for a folder above it below your home folder. A Full access thread,
+  Before a Cursor thread below Full access starts, whether Cursor trusts
+  its folder: whether a `.workspace-trusted` file exists (never opened) in
+  that folder's own folder in `~/.cursor/projects/` (or
+  `$CURSOR_DATA_DIR/projects/`), or in one for a folder above it below your
+  home folder. A Full access thread,
   and each short Cursor job in an empty temp folder of the runner's (reading
-  its models), starts Cursor with `--trust`, so Cursor writes that file for
-  the folder itself (`runner/src/adapters/acp/agents.ts`). When
+  its models), starts Cursor with `--trust` without that check, so Cursor
+  writes that file for the folder itself. The temp folder's is deleted again
+  when the job ends (`runner/src/adapters/acp/agents.ts`). When
   a Cursor, OpenCode, Grok or Gemini thread starts, it also reads that
   tool's MCP settings, in your home folder and in the thread's folder, for a
   server with the same name as one of Threadbear's, so a look-alike server
