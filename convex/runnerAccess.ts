@@ -501,7 +501,7 @@ export function holdThreadTimes(t: Record<string, any>, ok: (value: unknown) => 
     t.lastActivityAt = new Date(Number.isFinite(ms) && ms >= 0 && ms <= 8.64e15 ? ms : Date.now()).toISOString();
   }
   if (!ok(t.createdAt)) t.createdAt = t.lastActivityAt;
-  for (const f of ['snoozedUntil', 'archivedAt', 'starredAt']) if (t[f] !== undefined && !ok(t[f])) delete t[f];
+  for (const f of ['snoozedUntil', 'archivedAt', 'starredAt', 'turnStartedAt']) if (t[f] !== undefined && !ok(t[f])) delete t[f];
   if (t.woke && !ok(t.woke.at)) delete t.woke;
   else if (t.woke?.since !== undefined && !ok(t.woke.since)) t.woke = { at: t.woke.at };
 }

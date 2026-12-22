@@ -227,6 +227,14 @@ import Testing
         #expect(Turns.liveStart(noted, now: t0.addingTimeInterval(7200)) == nil)
         // A runner clock ahead of the phone's: the phone's own count, not 0s.
         #expect(Turns.liveStart(rows, now: t0.addingTimeInterval(50)) == nil)
+        // The runner's own word for it: a message into the turn doesn't move it.
+        var row = PhoneThread(threadId: "t", title: "t", status: .running, lastActivityAt: t0.addingTimeInterval(3600), turnStartedAt: t0)
+        let later = t0.addingTimeInterval(7200)
+        #expect(row.turnStart(now: later) == t0)
+        #expect(row.workingSince(now: later) == t0)
+        row.turnStartedAt = t0.addingTimeInterval(-9 * 24 * 3600)
+        #expect(row.turnStart(now: later) == nil)
+        #expect(row.workingSince(now: later) == row.lastActivityAt)
     }
 }
 

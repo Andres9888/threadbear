@@ -241,6 +241,7 @@ Queries:
   rows, newest `lastActivityAt` first; the den is capped at 100. A row is
   `threadId, runnerId, title, cwd, accountId, provider, model?, status,
   needsYou, unread, preview, createdAt, lastActivityAt, lastActivityMs,
+  turnStartedAt? (API 170, during a turn: what a working row's timer counts from),
   snoozedUntil?, snoozedUntilRestart?, archivedAt?, costUsd?, projects?:
   [{ id, title }], working?, pendingApproval?, asks?, asksSeq?, next?,
   needs?, pendingReviews?, waitingForRoom?, links?, view`. `links` (API 28) are an active (unarchived) thread's patch link buttons (`{ title, url, icon? }`, web pages only), which the phone shows over its message box and opens itself. `asks` and `asksSeq`

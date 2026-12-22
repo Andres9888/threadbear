@@ -209,5 +209,13 @@ class TurnsTest {
         assertEquals(null, Turns.liveStart(noted, T0.plusSeconds(7200)))
         // A runner clock ahead of the phone's: the phone's own count, not 0s.
         assertEquals(null, Turns.liveStart(rows, T0.plusSeconds(50)))
+        // The runner's own word for it: a message into the turn doesn't move it.
+        val row = PhoneThread(threadId = "t", title = "t", status = ThreadStatus.RUNNING, lastActivityAt = T0.plusSeconds(3600), turnStartedAt = T0)
+        val later = T0.plusSeconds(7200)
+        assertEquals(T0, row.turnStart(later))
+        assertEquals(T0, row.workingSince(later))
+        val wrong = row.copy(turnStartedAt = T0.minusSeconds(9L * 24 * 3600))
+        assertEquals(null, wrong.turnStart(later))
+        assertEquals(wrong.lastActivityAt, wrong.workingSince(later))
     }
 }

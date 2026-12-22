@@ -250,9 +250,25 @@ data class PhoneThread(
     val effort: String? = null,
     /** Effective effort level in use on this thread (backend API 107). */
     val effortInUse: String? = null,
+    /** When the turn under way started (backend API 170). */
+    val turnStartedAt: Instant? = null,
 ) {
     val id get() = threadId
     val isBusy get() = status == ThreadStatus.RUNNING || status == ThreadStatus.STARTING
+
+    /**
+     * When the turn under way started, as its runner says: what its row and
+     * its "Bear with me" line both count from. Null from a runner that
+     * doesn't say, or for a time that can't be right (as Turns.liveStart).
+     */
+    fun turnStart(now: Instant = Instant.now()): Instant? =
+        turnStartedAt?.takeIf { it <= now && it >= now.minusSeconds(7L * 24 * 3600) }
+
+    /**
+     * What a working row's timer counts from. The last activity, which a
+     * message sent into the turn moves, only when there's no start.
+     */
+    fun workingSince(now: Instant = Instant.now()): Instant = turnStart(now) ?: lastActivityAt
 
     /** Whether the Done card follow-ups are mutually exclusive choices. */
     val nextPickOne: Boolean get() = nextPick == "one" && (next?.size ?: 0) > 1
@@ -362,6 +378,7 @@ data class PhoneThread(
             modelInUse = o.str("modelInUse"),
             effort = o.str("effort"),
             effortInUse = o.str("effortInUse"),
+            turnStartedAt = o.date("turnStartedAt"),
         )
     }
 }

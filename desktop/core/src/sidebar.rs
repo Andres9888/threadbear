@@ -906,7 +906,7 @@ pub fn trailing<Tz: TimeZone>(
             }
         }
         RowStatus::Working => {
-            let elapsed = working_label(t.activity_ms(), now_ms);
+            let elapsed = working_label(t.working_since_ms(now_ms), now_ms);
             let text = if look.labelled {
                 format!("Working {elapsed}")
             } else {
@@ -1652,6 +1652,28 @@ mod tests {
         let busy =
             thread(json!({ "background": [{ "kind": "shell", "description": "npm test" }] }));
         assert_eq!(job_mark(&busy, &RowLook::of(&busy, Some("running"))), None);
+    }
+
+    #[test]
+    fn a_message_into_a_turn_leaves_its_timer_alone() {
+        // Another thread's message 56 minutes in: the row said 39m while the
+        // thread itself said 1h 35m (22 Dec 2026).
+        let now = at("2026-12-22T05:42:41Z");
+        let mut t = thread(json!({
+            "status": "running",
+            "turnStartedAt": "2026-12-22T04:07:41Z",
+            "lastActivityAt": "2026-12-22T05:03:41Z",
+        }));
+        let says = |t: &ThreadSummary| {
+            let look = RowLook::of(t, Some("running"));
+            trailing(t, &look, RowMode::Inbox, &now, None).text
+        };
+        assert_eq!(says(&t), "1h 35m");
+        // A runner from before the field, or a time that can't be right.
+        for bad in [None, Some("0001-01-01T00:00:00Z".to_owned())] {
+            t.turn_started_at = bad;
+            assert_eq!(says(&t), "39m");
+        }
     }
 
     #[test]

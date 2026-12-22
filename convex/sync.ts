@@ -1161,6 +1161,7 @@ function fitIndexRow<T extends Record<string, any>>(r: T): T | undefined {
   if (typeof out.permissionMode === 'string') out.permissionMode = cutBytes(out.permissionMode, 16);
   // A state's name: anything longer is nothing an app draws.
   if (typeof out.waitState === 'string') out.waitState = cutBytes(out.waitState, 32);
+  if (out.turnStartedAt !== undefined && !isIsoTime(out.turnStartedAt)) delete out.turnStartedAt;
   if (out.startedBy) out.startedBy = { ...out.startedBy, label: cutBytes(String(out.startedBy.label ?? ''), 100), ...(out.startedBy.why !== undefined ? { why: cutBytes(String(out.startedBy.why), 300) } : {}), ...(out.startedBy.threadTitle !== undefined ? { threadTitle: cutBytes(String(out.startedBy.threadTitle), 200) } : {}) };
   return docBytes(out) <= CAP.indexRow ? (out as T) : undefined;
 }
@@ -5082,6 +5083,7 @@ const indexDoc = v.object({
   keywords: v.optional(v.string()), // since API 74
   permissionMode: v.optional(v.string()), // since API 88
   waitState: v.optional(v.string()), // since API 99
+  turnStartedAt: v.optional(v.string()), // since API 170
 });
 
 // Rows made or changed, and threads gone. With `keep`, every row of the

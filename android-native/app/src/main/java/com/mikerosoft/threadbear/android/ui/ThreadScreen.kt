@@ -697,7 +697,7 @@ private fun StatusCardBody(vm: ThreadViewModel, thread: PhoneThread, messages: L
             }
         }
         // Its own id per status, so the seconds start again when a stopped one runs.
-        thread.isBusy || (thread.jobGoing && !showsAsks) -> androidx.compose.runtime.key(thread.status == ThreadStatus.RUNNING) { WorkingLine(thread.working, if (thread.isBusy && live) Turns.liveStart(messages) else null) }
+        thread.isBusy || (thread.jobGoing && !showsAsks) -> androidx.compose.runtime.key(thread.status == ThreadStatus.RUNNING) { WorkingLine(thread.working, if (thread.isBusy) thread.turnStart() ?: (if (live) Turns.liveStart(messages) else null) else null) }
         // A finished turn's card shows while its sub-agents still work, with
         // their line above it (the working line alone hid it, ThreadView.swift).
         showsAsks -> Column {

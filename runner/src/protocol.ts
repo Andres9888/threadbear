@@ -315,6 +315,9 @@ export type ThreadSummary = {
   createdAt: string;
   updatedAt: string;
   lastActivityAt: string;
+  // When the turn under way started: what a working row's timer counts from.
+  // lastActivityAt also moves with each message sent into the turn.
+  turnStartedAt?: string;
   eventWatch?: WatchView;
   snoozedUntil?: string;
   snoozedUntilRestart?: boolean; // hibernating until the runner next starts

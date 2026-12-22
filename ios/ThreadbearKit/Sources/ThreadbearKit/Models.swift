@@ -256,6 +256,8 @@ public struct PhoneThread: Codable, Sendable, Hashable, Identifiable {
     public var unread: Bool
     public var preview: String
     @FlexibleDate public var lastActivityAt: Date
+    /// When the turn under way started (backend API 170).
+    @OptionalFlexibleDate public var turnStartedAt: Date?
     @OptionalFlexibleDate public var snoozedUntil: Date?
     public var snoozedUntilRestart: Bool?
     /// What it waits for while hibernating, when that's more than a time
@@ -365,8 +367,9 @@ public struct PhoneThread: Codable, Sendable, Hashable, Identifiable {
         asks: [PhoneAsk]? = nil, asksSeq: Double? = nil, next: [String]? = nil,
         nextPick: String? = nil, nextSuggested: Double? = nil, nextNotes: [String]? = nil,
         needs: String? = nil, pendingReviews: Double? = nil, waitingForRoom: PhoneWaitingForRoom? = nil,
-        links: [PhoneLink]? = nil, asked: String? = nil, looseEnds: [PhoneLooseEnd]? = nil, doneTasks: PhoneDoneTasks? = nil, waitState: String? = nil, coordinatorProjectId: String? = nil
+        links: [PhoneLink]? = nil, asked: String? = nil, looseEnds: [PhoneLooseEnd]? = nil, doneTasks: PhoneDoneTasks? = nil, waitState: String? = nil, coordinatorProjectId: String? = nil, turnStartedAt: Date? = nil
     ) {
+        self._turnStartedAt = OptionalFlexibleDate(wrappedValue: turnStartedAt)
         self._coordinatorProjectId = OptionalCoordinatorProject(wrappedValue: coordinatorProjectId)
         self.doneTasks = doneTasks
         self.waitState = waitState
@@ -411,6 +414,18 @@ public struct PhoneThread: Codable, Sendable, Hashable, Identifiable {
     }
 
     public var isBusy: Bool { status == .running || status == .starting }
+
+    /// When the turn under way started, as its runner says: what its row and
+    /// its "Bear with me" line both count from. Nil from a runner that
+    /// doesn't say, or for a time that can't be right (as Turns.liveStart).
+    public func turnStart(now: Date = .now) -> Date? {
+        guard let start = turnStartedAt, start <= now, start >= now.addingTimeInterval(-7 * 24 * 3600) else { return nil }
+        return start
+    }
+
+    /// What a working row's timer counts from. The last activity, which a
+    /// message sent into the turn moves, only when there's no start.
+    public func workingSince(now: Date = .now) -> Date { turnStart(now: now) ?? lastActivityAt }
 
     /// A design review is waiting on Mike and the thread has finished
     /// working, as the Mac's ThreadSummary.reviewWaiting.

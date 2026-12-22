@@ -397,7 +397,7 @@ struct ThreadView: View {
                             .id(pending.id)
                             .transition(Juice.cardGoes)
                     } else if thread.isBusy || (thread.working != nil && !asksShowing(thread)) {
-                        WorkingLine(text: thread.working, since: thread.isBusy && history.live != nil ? Turns.liveStart(messages) : nil)
+                        WorkingLine(text: thread.working, since: thread.isBusy ? thread.turnStart() ?? (history.live != nil ? Turns.liveStart(messages) : nil) : nil)
                             .id("working:\(thread.status == .running)")
                     } else if let asks = thread.asks, !asks.isEmpty, showsAsks(thread) {
                         // A finished turn's card shows while its sub-agents

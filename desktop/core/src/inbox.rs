@@ -231,6 +231,9 @@ pub struct ThreadSummary {
     pub pending_reviews: Option<u64>,
     #[serde(default, deserialize_with = "crate::wire::field")]
     pub last_activity_at: String,
+    /// When the turn under way started (`turnStartedAt`).
+    #[serde(default, deserialize_with = "crate::wire::field")]
+    pub turn_started_at: Option<String>,
     #[serde(default, deserialize_with = "crate::wire::field")]
     pub updated_at: Option<String>,
     #[serde(default, deserialize_with = "crate::wire::field")]
@@ -793,6 +796,24 @@ impl ThreadSummary {
             .or_else(|| self.updated_at.as_deref().and_then(parse_ms))
             .or_else(|| self.created_at.as_deref().and_then(parse_ms))
             .unwrap_or(0)
+    }
+    /// When the turn under way started (seconds since 1970), as its runner
+    /// says: what its row and its "Bear with me" line both count from. None
+    /// from a runner that doesn't say, or for a time that can't be right.
+    pub fn turn_start(&self, now_ms: i64) -> Option<f64> {
+        let seconds =
+            |at: &Option<String>| at.as_deref().and_then(parse_ms).map(|ms| ms as f64 / 1000.);
+        crate::juice::turn_start(
+            seconds(&self.turn_started_at)?,
+            now_ms as f64 / 1000.,
+            seconds(&self.created_at),
+        )
+    }
+    /// What a working row's timer counts from. The last activity, which a
+    /// message sent into the turn moves, only when there's no start.
+    pub fn working_since_ms(&self, now_ms: i64) -> i64 {
+        self.turn_start(now_ms)
+            .map_or_else(|| self.activity_ms(), |s| (s * 1000.) as i64)
     }
     pub fn archived_ms(&self) -> Option<i64> {
         self.archived_at.as_deref().and_then(parse_ms)

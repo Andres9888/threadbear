@@ -3547,7 +3547,7 @@ export class Runner {
     const reviewMessage = msg.reviewId ? (existingMessage ?? this.store.log(rec.id).read(1, rec.lastSeq).find(e => e.type === 'user.message' && e.reviewId === msg.reviewId && e.turnId === msg.turnId)) : undefined;
     const scheduledMessage = msg.scheduledSince !== undefined ? this.scheduledMessage(st, msg.turnId, msg.scheduledSince) : undefined;
     const messageSeq = existingMessage?.seq ?? reviewMessage?.seq ?? scheduledMessage?.seq ?? this.emit(st, userMessage(msg), msg.turnId).seq;
-    const existingStarted = recent.some(e => e.type === 'turn.started' && e.turnId === msg.turnId);
+    const existingStarted = recent.find(e => e.type === 'turn.started' && e.turnId === msg.turnId);
     try {
       if (!existingStarted) this.emit(st, { type: 'turn.started', turnId: msg.turnId }, msg.turnId);
     } catch (e) {
@@ -3570,7 +3570,10 @@ export class Runner {
     // Emails kept for its next message go with this one (deliver): one that
     // isn't Mike's starts held back as they reach the agent.
     else if (!msg.byOwner && rec.heldMail?.length && rec.provider === 'claude' && !msg.text.trimStart().startsWith('/')) this.markOutside(st, 'email', msg.turnId);
-    rt.turn = { turnId: msg.turnId, startedAt: this.clock.now(), interruptRequested: false, messages: [msg.turnId], edited: new Set(), access: this.modeOf(rec) };
+    // A retry's turn is as old as its turn.started, which is what the
+    // transcript counts from.
+    const startedAt = (existingStarted && Date.parse(existingStarted.ts)) || this.clock.now();
+    rt.turn = { turnId: msg.turnId, startedAt, interruptRequested: false, messages: [msg.turnId], edited: new Set(), access: this.modeOf(rec) };
     // Set as the prompt goes (deliver), after any move or wait before it.
     rt.ranWith = undefined;
     if (msg.persistentOnce) rt.turn.persistentOnce = true;
@@ -7427,6 +7430,7 @@ export class Runner {
       lastSeq: rec.lastSeq,
       lastSeenSeq: rec.lastSeenSeq,
     };
+    if (rt.turn) s.turnStartedAt = new Date(rt.turn.startedAt).toISOString();
     if (rec.poolId) s.poolId = rec.poolId;
     if (rec.waitingForRoom) s.waitingForRoom = { ...rec.waitingForRoom };
     if (rec.carryOnAtReset === false) s.carryOnAtReset = false;

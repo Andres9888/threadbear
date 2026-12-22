@@ -247,6 +247,10 @@ fn summary(row: &Value) -> Option<ThreadSummary> {
         needs_you: row["needsYou"].as_bool().unwrap_or(false),
         preview: text("preview"),
         last_activity_at,
+        turn_started_at: row["turnStartedAt"]
+            .as_str()
+            .filter(|s| parse_ms(s).is_some())
+            .map(str::to_owned),
         snoozed_until,
         snoozed_until_restart: until_restart.then_some(true),
         archived_at: row["archivedAt"]

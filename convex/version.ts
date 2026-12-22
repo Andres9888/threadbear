@@ -853,4 +853,9 @@
 //    action (docs/protocol/keys.md), which a runner calls only from 169 and
 //    then only from `tb archive build --upload`. Against an older backend a
 //    runner builds no segment for Convex and says the backend is too old.
-export const API_VERSION = 169;
+// 170: thread rows and threadIndex rows can carry `turnStartedAt`, when the
+//    turn under way started: what a working row's timer counts from.
+//    lastActivityAt moves with every message sent into the turn, so a row
+//    said 39m of a turn 1h 35m old. A runner sends it only to 170 or later;
+//    an app given a row without it counts from lastActivityAt as before.
+export const API_VERSION = 170;

@@ -1122,11 +1122,11 @@ async function archiveMirrorRows(ctx: MutationCtx, row: Pick<Doc<'boxes'>, 'runn
   const thread = await ctx.db.query('threads').withIndex('by_threadId', (q) => q.eq('threadId', row.threadId)).unique();
   if (thread && thread.runnerId === row.runnerId && thread.view !== 'den') {
     const from = thread.view;
-    await ctx.db.patch('threads', thread._id, { view: 'den', wantView: undefined, archivedAt: thread.archivedAt ?? nowIso, status: 'idle', needsYou: false, updatedMs: now });
+    await ctx.db.patch('threads', thread._id, { view: 'den', wantView: undefined, archivedAt: thread.archivedAt ?? nowIso, status: 'idle', turnStartedAt: undefined, needsYou: false, updatedMs: now });
     await moveView(ctx, row.runnerId, from, 'den');
   }
   const index = await ctx.db.query('threadIndex').withIndex('by_runner_thread', (q) => q.eq('runnerId', row.runnerId).eq('threadId', row.threadId)).unique();
-  if (index && !index.archivedAt && !index.deleted) await ctx.db.patch('threadIndex', index._id, { archivedAt: nowIso, status: 'idle', updatedMs: now });
+  if (index && !index.archivedAt && !index.deleted) await ctx.db.patch('threadIndex', index._id, { archivedAt: nowIso, status: 'idle', turnStartedAt: undefined, updatedMs: now });
 }
 
 /**

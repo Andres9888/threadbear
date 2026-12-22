@@ -53,8 +53,9 @@ because the runner disappeared. It may have acted before the crash.
   `threadIndex` row per thread there: `threadId, title, cwd, accountId,
   provider, model?, status, needsYou, unread, preview, createdAt,
   lastActivityAt, snoozedUntil?, archivedAt?, startedBy?, asked?, keywords?,
-  permissionMode?`
+  permissionMode?, turnStartedAt?`
   (`startedBy` from API 23, without its `threadId`; `asked` from API 32; `keywords` from API 74;
+  `turnStartedAt`, for a working row's timer, from API 170;
   `permissionMode` from API 88, which the backend cuts to 16 bytes for a
   runner key). Another Mac's composer shows a thread's `permissionMode` as
   it is, read-only (a mode can't be changed through the backend), and

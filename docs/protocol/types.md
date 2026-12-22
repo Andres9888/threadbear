@@ -212,7 +212,11 @@ type ThreadSummary = {
   asksAfterJobs?: true  // those asks wait until the thread's own shell jobs end (Needs you)
   createdAt: string
   updatedAt: string
-  lastActivityAt: string
+  lastActivityAt: string // moves as a turn starts and ends, and with each
+                        // message sent into one
+  turnStartedAt?: string // when the turn under way started, only during one:
+                        // what a working row's timer counts from (without
+                        // it, lastActivityAt)
   snoozedUntil?: string
   snoozedUntilRestart?: true // hibernating until the runner next starts;
                         // snoozedUntil is then 9999-12-31T00:00:00.000Z

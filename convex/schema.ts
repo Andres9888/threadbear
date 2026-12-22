@@ -345,6 +345,8 @@ export const threadFields = {
   // (docs/protocol/needs-you.md, "Wait state"). Since API 99; a string, so a
   // state a newer runner adds doesn't turn the row down.
   waitState: v.optional(v.string()),
+  // When the turn under way started, for a working row's timer. Since API 170.
+  turnStartedAt: v.optional(v.string()),
   // The approval or question the thread is waiting on, if any (step 2).
   pendingApproval: v.optional(
     v.union(
@@ -853,6 +855,7 @@ export const appSchema = defineSchema({
     // What it's waiting on (docs/protocol/needs-you.md, "Wait state"), so
     // another Mac sorts it as its own runner does. Since API 99.
     waitState: v.optional(v.string()),
+    turnStartedAt: v.optional(v.string()), // since API 170
     // Since API 29: when the backend last wrote the row, so a watching
     // runner reads only rows changed since its last answer
     // (sync:threadIndexSince), and `deleted` marks a thread that's gone,

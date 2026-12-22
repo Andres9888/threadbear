@@ -747,7 +747,7 @@ fun ThreadRow(
                 val (text, color) = when (kind) {
                     // The gutter dot says it, as on the Mac; the time stays.
                     RowStatus.Kind.NEEDS_YOU -> RelativeTime.short(t.lastActivityAt, now) to faint
-                    RowStatus.Kind.WORKING -> RowStatus.workingLabel(t.lastActivityAt, now).let { if (underRunning) it else "Working $it" } to signals.accent
+                    RowStatus.Kind.WORKING -> RowStatus.workingLabel(t.workingSince(now), now).let { if (underRunning) it else "Working $it" } to signals.accent
                     RowStatus.Kind.FAILED -> "Failed" to signals.failed
                     // Its turn lost the internet; it carries on by itself.
                     RowStatus.Kind.WAITING_FOR_CONNECTION -> RowStatus.text(t, now) to faint
