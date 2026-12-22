@@ -415,10 +415,15 @@ run, on 22 Dec 2026:
 1. **The list holds.** A hostile test plugin that tries to reach files, programs and
    hosts it didn't ask for, redirects, addresses on your own network, project git
    settings, and engine escapes. Reviewed by another lab. Before stage 1 is on for
-   anybody but Mike.
+   anybody but Mike. *Held on a Mac (22 Dec): Codex and Gemini went over it in three
+   rounds, and what they found is fixed, with a test each. Not tried on Windows,
+   where commands are refused anyway. The list holds a plugin's script; a command
+   you allow does whatever it does.*
 2. **Opening a repo runs nothing.** A suggested plugin that would write a marker
-   file: no marker, no process. Stage 1.
+   file: no marker, no process. Stage 1. *Held on a dev runner (22 Dec).*
 3. **An old copy is safe with a mixed plugin.** Install one on
-   `release/2026-12-01` and record what starts and what it asks. Stage 1.
+   `release/2026-12-01` and record what starts and what it asks. Stage 1. *Held
+   there and on `release/2026-12-22`: our section is listed as ignored, nothing
+   starts, and it stays off until it's trusted, as before.*
 4. **Script approval covers real worktree setup.** Change
    `runner/scripts/find-node.sh`, which setup runs, and see it wait. Stage 2.

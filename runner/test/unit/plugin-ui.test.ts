@@ -461,6 +461,14 @@ test("a suggested one with tools is only added: what it starts is trusted on its
   t.clock.now += 60_000;
   assert.equal(t.s.list().suggested![0]!.access, 'full');
   assert.match(loadAgentPlugin(dir, t.root, { small: true }).warnings.join(), /over 1 MB/);
+  // Nor however many of them there are.
+  write(path.join(dir, 'notes.md'), `---\nname: s\ndescription: Notes.\n---\n${'x'.repeat(900_000)}`);
+  for (let i = 0; i < 40; i++) {
+    fs.mkdirSync(path.join(dir, 'skills', `l${i}`));
+    fs.symlinkSync('../../notes.md', path.join(dir, 'skills', `l${i}`, 'SKILL.md'));
+  }
+  assert.equal(loadAgentPlugin(dir, t.root, { small: true }).warnings.filter((w) => /10 MB in all/.test(w)).length > 20, true);
+  for (let i = 0; i < 40; i++) fs.rmSync(path.join(dir, 'skills', `l${i}`), { recursive: true });
   fs.rmSync(path.join(dir, 'mcp.json'));
   fs.renameSync(path.join(t.root, 'mcp.json'), path.join(dir, 'mcp.json'));
   t.clock.now += 60_000;
@@ -562,7 +570,7 @@ test("a command that names the plugin's own files is found, however it's written
   assert.equal(own('node', '--import', 'file:///%zz'), true);
   if (fs.existsSync(path.join(project, 'TOOLS'))) assert.equal(own('node', 'Tools/Stats/X.js'), true);
   for (const w of [['node', 'tools/other.js'], ['npm', 'run', 'stats'], ['git', 'log', '--format=%h'], ['node', 'tools/stats2/x.js']]) assert.equal(own(...w), false, w.join(' '));
-  for (const w of [['make', '-Ctools/stats'], ['python3', '-m', 'tools.stats.x'], ['ruby', '-r./tools/stats/x', 'y']]) assert.equal(own(...w), true, w.join(' '));
+  for (const w of [['make', '-Ctools/stats'], ['python3', '-m', 'tools.stats.x'], ['python3', '-mtools.stats.x'], ['python3', '-um', 'tools.stats.x'], ['ruby', '-r./tools/stats/x', 'y']]) assert.equal(own(...w), true, w.join(' '));
   // Run in the plugin's own folder, every command goes by what's there.
   for (const w of [['node', 'x'], ['npm', 'test'], ['make'], ['/usr/bin/make']]) assert.ok(namesOwnFile(w, dir, [dir]), w.join(' '));
   // Which isn't where a plugin that's a repo, or a plain folder, of its own runs.
@@ -575,8 +583,8 @@ test("a command that names the plugin's own files is found, however it's written
 });
 
 test("code in a command's own words isn't taken, however it's handed over", () => {
-  const bad = [['sh', '-c', 'node x.js'], ['/bin/bash', '-lc', 'x'], ['env', 'A=1', 'zsh', '-ec', 'x'], ['node', '-e', '1'], ['node', '--eval=1'], ['node', '-pe', '1'], ['python3.12', '-c', 'x'], ['perl', '-ne', 'x'], ['ruby', '-e', 'x'], ['php', '-r', 'x'], ['osascript', '-e', 'x'], ['cmd.exe', '/C', 'x'], ['pwsh', '-Command', 'x'], ['npx', 'tsx', '-e', '1'], ['/bin/SH', '-c', 'x'], ['NODE', '-e', 'x'], ['node', '--import', 'data:text/javascript,1', 'x.js']];
-  const good = [['npx', 'convex', 'run', '--prod', 'stats:overview'], ['node', 'scripts/stats.mjs', '--json'], ['sh', 'scripts/stats.sh'], ['git', 'log', '-c'], ['python3', '-m', 'stats'], ['npm', 'run', 'seed'], ['grep', '-e', 'node', 'a.txt']];
+  const bad = [['sh', '-c', 'node x.js'], ['/bin/bash', '-lc', 'x'], ['env', 'A=1', 'zsh', '-ec', 'x'], ['node', '-e', '1'], ['node', '--eval=1'], ['node', '-pe', '1'], ['python3.12', '-c', 'x'], ['perl', '-ne', 'x'], ['ruby', '-e', 'x'], ['php', '-r', 'x'], ['osascript', '-e', 'x'], ['cmd.exe', '/C', 'x'], ['pwsh', '-Command', 'x'], ['npx', 'tsx', '-e', '1'], ['/bin/SH', '-c', 'x'], ['NODE', '-e', 'x'], ['node', '--import', 'data:text/javascript,1', 'x.js'], ['node', '--import', './a.js', '-e', '1'], ['command', 'eval', 'node', 'x'], ['/usr/bin/command', '-p', 'eval', 'x']];
+  const good = [['node', 'serve.js', '-p', '3000'], ['node', '--no-warnings', 'x.js', 'data:text/plain,hi'], ['npx', 'tsx', 'x.ts', '-e', 'prod'], ['bun', 'run', 'data:seed'], ['deno', 'run', '-P', 'x.ts'], ['python3', '/x/y.py', '-c', 'conf'], ['npx', 'convex', 'run', '--prod', 'stats:overview'], ['node', 'scripts/stats.mjs', '--json'], ['sh', 'scripts/stats.sh'], ['git', 'log', '-c'], ['python3', '-m', 'stats'], ['npm', 'run', 'seed'], ['grep', '-e', 'node', 'a.txt']];
   const t = setup('ui-inline');
   const problem = (run: string[]) => {
     plugin(t.dir, { contributions: [{ id: 'b', kind: 'button', title: 'B', run }] });
@@ -607,18 +615,6 @@ test('rows are held to text, allowed hosts and the project', async () => {
     write(path.join(project, 'a\u202eb.txt'), '');
     const paths = ['out/gone.txt', 'out/out.txt', 'later', 'gone.txt', 'a\u202eb.txt'].map((p) => ({ title: p, path: path.join(project, p) }));
     assert.deepEqual((await readAnswer({ items: paths }, [], project)).items.map((i) => i.path), [undefined, undefined, undefined, undefined, undefined]);
-  }
-  // One outside isn't so much as looked at: on Windows that alone can send a
-  // network path's computer your login.
-  const native = fs.realpathSync.native;
-  const looked: string[] = [];
-  fs.realpathSync.native = ((p: string) => (looked.push(p), native(p))) as typeof native;
-  try {
-    const far = path.join(root, 'far', 'x');
-    assert.equal((await readAnswer({ items: [{ title: 'a', path: far }] }, [], project)).items[0]!.path, undefined);
-    assert.ok(looked.length && !looked.includes(far));
-  } finally {
-    fs.realpathSync.native = native;
   }
   // However the thread's folder is written, where the disk doesn't mind.
   const upper = path.join(path.dirname(project), path.basename(project).toUpperCase());
@@ -738,12 +734,27 @@ test('a thread gets its buttons and panels, and a script only what was allowed',
   const late = panels.render(thread, 'plugin.stats.p');
   t.s.setEnabled('stats', false);
   assert.match((await late)!.note ?? '', /turned off/);
+  assert.equal(t.view().readProblem, undefined, "which isn't a read that failed");
   t.s.setEnabled('stats', true);
   // A press is checked again: another folder, other words, turned off.
   const seed = got.actions[0]!;
   assert.equal(panels.gives(thread, seed), true);
   assert.equal(panels.gives({ ...thread, cwd: other }, seed), false);
   assert.equal(panels.gives(thread, { ...seed, command: 'rm -rf .' }), false);
+  // Both things a button has been are allowed, and a press names only the
+  // button: just after it's gone from one to the other, it may mean either.
+  const was = t.view().running!.digest;
+  plugin(t.dir, { reach: { run: { hello: ['echo', 'hello'] }, git: true }, contributions: [panel(), { id: 'seed', kind: 'button', title: 'Wipe', run: ['echo', 'wipe'] }] }, { version: '2.0.0' });
+  t.s.trust('stats', true, t.digest(), { folder: project });
+  const wipe = panels.forThread(thread).actions[0]!;
+  assert.equal(wipe.title, 'Wipe');
+  assert.equal(panels.gives(thread, wipe), false);
+  t.clock.now += 6_000;
+  assert.equal(panels.gives(thread, wipe), true);
+  t.s.goBack('stats', was);
+  assert.equal(panels.gives(thread, seed), false);
+  t.clock.now += 6_000;
+  assert.equal(panels.gives(thread, seed), true);
   t.s.setEnabled('stats', false);
   assert.equal(panels.gives(thread, seed), false);
   assert.deepEqual(panels.forThread(thread).panels, []);

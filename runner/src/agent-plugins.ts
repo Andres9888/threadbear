@@ -759,9 +759,19 @@ export function loadAgentPlugin(dir: string, pluginDataDir: string, opts: Plugin
     return fail(`Could not read the plugin folder: ${(e as Error).message}`);
   }
 
-  // One that's only suggested is never read past what its listing said,
-  // whatever a link leads to or a file turns into meanwhile.
-  const readText = (real: string) => (opts.small ? readBounded(real, PLUGIN_FILE_MAX).toString('utf8') : fs.readFileSync(real, 'utf8'));
+  // One that's only suggested gets so much read in all, whatever its links
+  // lead to (a thousand of them to one file) or a file turns into meanwhile.
+  let left = SMALL_TREE.bytes;
+  const readText = (real: string) => {
+    if (!opts.small) {
+      if (fs.statSync(real).size > SMALL_TREE.bytes) throw new Error('is over 10 MB');
+      return fs.readFileSync(real, 'utf8');
+    }
+    if (left <= 0) throw new Error('is more than 10 MB in all');
+    const bytes = readBounded(real, PLUGIN_FILE_MAX);
+    left -= bytes.length;
+    return bytes.toString('utf8');
+  };
 
   // 1. Root plugin.json (§5)
   const manifestPath = path.join(rootReal, 'plugin.json');
@@ -1566,7 +1576,13 @@ export class AgentPluginsStore {
     if (!this.suggestedCache || now - this.suggestedCache.at >= SUGGESTED_KEPT_MS) {
       const list: SuggestedPlugin[] = [];
       for (const s of readSuggestions(this.deps.threadFolders?.() ?? [])) {
-        const loaded = loadAgentPlugin(s.dir, path.join(this.dataRoot, '_probe'), { ...this.loadOpts(), small: true });
+        let loaded: LoadedPlugin;
+        try {
+          loaded = loadAgentPlugin(s.dir, path.join(this.dataRoot, '_probe'), { ...this.loadOpts(), small: true });
+        } catch {
+          // Changed under the read: it's back the next time they're looked at.
+          continue;
+        }
         const ui = loaded.ui;
         const problem = loaded.errors[0] ?? loaded.trustError ?? ui?.problem ?? this.ownFileProblem(loaded, s.dir);
         list.push({
@@ -1852,8 +1868,8 @@ export class AgentPluginsStore {
     const idx = this.stored.findIndex((p) => p.id === id);
     if (idx === -1) throw new RpcError(ErrorCode.badParams, `Unknown plugin "${id}".`);
     const [gone] = this.stored.splice(idx, 1);
-    this.cache.delete(id);
     this.writeStore();
+    this.cache.delete(id);
     this.pruneSnapshots();
     this.syncSkills(undefined, gone.enabled ? [gone] : []);
     this.still.delete(id);

@@ -9,6 +9,7 @@ import type { ActivePluginUi } from './agent-plugins.ts';
 import type { Logger } from './log.ts';
 import { realpath, repoTop } from './module-scan.ts';
 import { badgeCount, isInside, panelItem, summaryText, type PanelRender } from './patches.ts';
+import { isLocalPath } from './platform.ts';
 import { PluginReadError, type PluginEngine } from './plugin-engine.ts';
 import { gitAnswer, runWords } from './plugin-host.ts';
 import { projectHas, repoCheckouts } from './plugin-projects.ts';
@@ -24,6 +25,10 @@ const ANSWERS_KEPT = 500;
 const FAILED_MS = 60_000;
 // Live reads going at once: threads in a hundred worktrees each have their own.
 const LIVE_AT_ONCE = 2;
+// How long after a button becomes something else a press of it is taken for
+// one of what it was: a press says only which button, and an app on a slow
+// line may not have drawn the new one.
+const JUST_CHANGED_MS = 5_000;
 
 export type PluginThread = { id: string; cwd: string; title: string; projects: string[]; /** In the inbox: live panels are read by themselves. */ live: boolean };
 type Answer = { at: number; items: PanelItem[]; badge?: number; summary?: string; show: boolean; error?: string };
@@ -46,6 +51,7 @@ export class PluginPanels {
   private answers = new Map<string, Answer>();
   private reading = new Map<string, Promise<Answer>>();
   private liveNow = 0;
+  private buttons = new Map<string, { does: string; since: number }>();
 
   constructor(deps: PluginPanelsDeps) {
     this.deps = deps;
@@ -87,6 +93,7 @@ export class PluginPanels {
       for (const c of gives) {
         const base = { id: itemId(plugin, c), title: c.title, patch: patchOf(plugin), ...(c.icon ? { icon: c.icon } : {}), ...(c.note ? { note: c.note } : {}) };
         if (c.kind === 'button') {
+          this.noteButton(base.id, c);
           if (c.prompt !== undefined) actions.push({ ...base, kind: 'prompt', prompt: c.prompt });
           else if (c.url !== undefined) actions.push({ ...base, kind: 'url', url: c.url });
           else if (c.run) actions.push({ ...base, kind: 'command', command: commandLine(c.run) });
@@ -116,6 +123,13 @@ export class PluginPanels {
     return { panels, actions, live };
   }
 
+  private noteButton(id: string, c: PluginContribution): { since: number } {
+    const does = JSON.stringify([c.title, c.prompt, c.url, c.run]);
+    let had = this.buttons.get(id);
+    if (had?.does !== does) this.buttons.set(id, (had = { does, since: had ? this.now() : -Infinity }));
+    return had;
+  }
+
   has(panelId: string): boolean {
     return panelId.startsWith('plugin.');
   }
@@ -125,6 +139,7 @@ export class PluginPanels {
     const found = this.here(t.cwd).flatMap(({ plugin, gives }) => gives.map((c) => ({ plugin, c }))).find(({ plugin, c }) => itemId(plugin, c) === action.id);
     if (!found) return false;
     const { plugin, c } = found;
+    if (this.now() - this.noteButton(action.id, c).since < JUST_CHANGED_MS) return false;
     if (action.kind === 'command') return c.run !== undefined && commandLine(c.run) === action.command && !this.ownFile(plugin, c.run, t.cwd);
     return action.kind === 'prompt' ? c.prompt === action.prompt : c.url === action.url;
   }
@@ -152,13 +167,15 @@ export class PluginPanels {
     const going = this.reading.get(key);
     if (going) return going;
     const read = this.readNow(p, c, t).then((a) => {
+      this.reading.delete(key);
+      // Turned off meanwhile: that isn't a read that failed.
+      if (!this.deps.plugins.stillOn(p.id, p.digest, t.cwd)) return a;
       this.answers.delete(key);
       this.answers.set(key, a);
       for (const k of this.answers.keys()) {
         if (this.answers.size <= ANSWERS_KEPT) break;
         this.answers.delete(k);
       }
-      this.reading.delete(key);
       this.deps.plugins.noteRead(p.id, a.error);
       return a;
     });
@@ -239,7 +256,7 @@ export async function readAnswer(value: unknown, links: string[], cwd: string): 
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new PluginReadError("its answer isn't an object with items");
   const v = value as Record<string, unknown>;
   if (v.items !== undefined && !Array.isArray(v.items)) throw new PluginReadError("its items aren't a list");
-  let folders: { named: string[]; real: string[] } | undefined;
+  let folders: string[] | undefined;
   const items: PanelItem[] = [];
   for (const raw of ((v.items as unknown[] | undefined) ?? []).slice(0, ITEMS_KEPT)) {
     const read = panelItem(raw);
@@ -255,19 +272,16 @@ export async function readAnswer(value: unknown, links: string[], cwd: string): 
     if (icon && /^[a-z0-9][a-z0-9.]{0,79}$/i.test(icon)) item.icon = icon;
     const page = url && allowedLink(url, links);
     if (page) item.url = page;
-    if (file && path.isAbsolute(file)) {
+    // On Windows only looking at a network path sends that computer your login.
+    if (file && path.isAbsolute(file) && isLocalPath(file)) {
       if (!folders) {
         const listed = await untrustedGit(cwd, ['worktree', 'list', '--porcelain'], { timeoutMs: 10_000 });
-        const named = [path.resolve(cwd), repoTop(path.resolve(cwd)), repoTop(realpath(cwd)), ...repoCheckouts(cwd, listed.stdout).map((c) => c.path)];
-        const real = named.flatMap((f) => trueName(f) ?? []);
-        folders = { named: [...named, ...real], real };
+        folders = [repoTop(realpath(cwd)), ...repoCheckouts(cwd, listed.stdout).map((c) => c.path)].flatMap((f) => trueName(f) ?? []);
       }
-      // By its words first: on Windows, only looking at a network path sends
-      // that computer your login. Then one that's there, as a link to nothing
-      // yet, or to what can't be read, can't be told to stay inside.
-      const at = path.resolve(file);
-      const real = folders.named.some((f) => isInside(at, f)) ? trueName(at) : undefined;
-      if (real && shownLine(real, 4096) === real && folders.real.some((f) => isInside(real, f))) item.path = real;
+      // One that's there: a link to nothing yet, or to what can't be read,
+      // can't be told to stay inside.
+      const real = trueName(file);
+      if (real && shownLine(real, 4096) === real && folders.some((f) => isInside(real, f))) item.path = real;
     }
     items.push(item);
   }

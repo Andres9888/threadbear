@@ -123,7 +123,9 @@ way there is: a command can start anything it can find, so allowing one means
 trusting what it runs, as with any script in the project. A button's command gets
 no thread key, starts a program and never one of the shell's own commands, and
 finds programs as you do rather than in the project first. A Limited plugin is at
-most 1,000 files and 10 MB, and so is one that's only suggested.
+most 1,000 files and 10 MB, and so is one that's only suggested. A press within
+five seconds of a button becoming something else is refused, as it names only the
+button and may have meant what it was.
 
 It's on for the projects you turn it on for (`projects`: main checkouts, their
 worktrees counting as them), or `everywhere` if it neither runs commands nor

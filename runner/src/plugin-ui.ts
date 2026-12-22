@@ -102,16 +102,28 @@ export const SCRIPT_RE = /\.m?js$/;
 const SHELLS = /^(?:ba|z|da|k|mk|c|tc|fi)?sh$|^(?:cmd|powershell|pwsh)$/i;
 const TAKES_CODE: [RegExp, RegExp][] = [
   [SHELLS, /^(?:-[a-z]*c[a-z]*|\/c|\/k|-(?:enc|encodedcommand|command))$/i],
-  [/^(?:node|nodejs|bun|deno|tsx)$/i, /^(?:-p?e|-p|--eval|--print|eval)(?:=|$)|(?:^|=)data:/i],
+  [/^(?:node|nodejs|bun|deno|tsx)$/i, /^(?:-p?e|-p|--eval|--print|eval)(?:=|$)|(?:^|=)data:(?:text|application)\/(?:java|ecma|type)script/],
   [/^(?:python|pypy)[\d.]*$/i, /^-[a-z]*c/i],
   [/^(?:perl|ruby|osascript|lua|Rscript)[\d.]*$/i, /^-[a-z]*e/i],
   [/^php[\d.]*$/i, /^-r/],
+  // A program of its own on a Mac, that runs the shell's own commands.
+  [/^(?:command|builtin)$/i, /^(?:eval|source|\.)$/],
 ];
-/** The program a command hands code to in its own words (`sh -c "..."`), even through another (`env`, `nice`). */
+/**
+ * The program a command hands code to in its own words (`sh -c "..."`), even
+ * through another (`env`, `nice`). Only its own flags count: those after its
+ * script are the script's (`node serve.js -p 3000`).
+ */
 function inlineCode(words: string[]): string | undefined {
   for (const [i, w] of words.entries()) {
     const name = w.split(/[\\/]/).at(-1)!.replace(/\.exe$/i, '');
-    if (TAKES_CODE.some(([program, flag]) => program.test(name) && words.slice(i + 1).some((x) => flag.test(x)))) return name;
+    const flag = TAKES_CODE.find(([program]) => program.test(name))?.[1];
+    if (!flag) continue;
+    for (let j = i + 1; j < words.length; j++) {
+      if (flag.test(words[j]!)) return name;
+      // The script, unless it could be what the flag before it takes.
+      if (!/^(?:-|\/[a-z]$)/i.test(words[j]!) && !/^-[^=]*$/.test(words[j - 1]!)) break;
+    }
   }
   return undefined;
 }
@@ -391,8 +403,9 @@ export function namesOwnFile(words: string[], cwd: string, dirs: string[]): stri
     // it's all there is to the word or a flag's value.
     const pieces = word.split(/[\s'"`;|&()<>=,:]+/).filter((p) => /[\\/.]/.test(p));
     const value = /^-[^=]*=(.+)$/.exec(word)?.[1] ?? /^-[a-z](.+)$/i.exec(word)?.[1];
-    // `python -m tools.stats.run` is tools/stats/run.py.
-    const module = words[i - 1] === '-m' ? word.replaceAll('.', '/') : undefined;
+    // `python -m tools.stats.run` is tools/stats/run.py, however it's joined up.
+    const m = /^-[a-z]*m(.*)$/i.exec(word);
+    const module = m ? (m[1] || words[i + 1])?.replaceAll('.', '/') : undefined;
     for (const p of new Set([word, value, module, ...pieces])) if (p && !p.includes('\0') && inside(p)) return p;
     // A file: address, which can spell a name in other ways.
     for (const [url] of word.matchAll(/file:[^\s'"`<>]+/gi)) {

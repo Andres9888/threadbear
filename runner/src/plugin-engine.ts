@@ -112,6 +112,8 @@ export class PluginEngine {
       const timer = setTimeout(() => {
         this.queue = this.queue.filter((q) => q.timer !== timer);
         reject(new PluginReadError(`waited over ${Math.round(ms / 1000)} seconds for its turn`));
+        // It may have been what the ones behind it were waiting for.
+        this.place();
       }, ms);
       this.queue.push({ r, by: Date.now() + ms, timer, resolve, reject });
       this.place();
@@ -245,7 +247,10 @@ class EngineProcess {
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (d: string) => this.child === child && this.heard(d));
     child.stderr.setEncoding('utf8');
-    child.stderr.on('data', (d: string) => (said = (said + d).slice(0, 2000)));
+    child.stderr.on('data', (d: string) => {
+      said = (said + d).slice(0, 2000);
+      if (this.child === child && this.tooMuch(d)) this.end('it sent too much', this.on);
+    });
     child.stdin.on('error', () => {});
     child.on('error', (e) => this.child === child && this.end(`couldn't start: ${e.message}`));
     child.on('exit', (code, signal) => {
@@ -305,13 +310,17 @@ class EngineProcess {
     if (to.writableLength > MAX_UNREAD) this.end('it stopped taking in what it asked for', this.on);
   }
 
-  private heard(d: string): void {
-    this.heardAt = Date.now();
-    this.buffer += d;
+  private tooMuch(d: string): boolean {
     this.heardChars += d.length;
     // With nothing to do it has nothing to say but the end of its last read.
     if (!this.jobs.size) this.idleChars += d.length;
-    if (this.buffer.length > MAX_LINE || this.heardChars > MAX_HEARD || this.idleChars > MAX_LINE) return this.end('it sent too much', this.on);
+    return this.heardChars > MAX_HEARD || this.idleChars > MAX_LINE;
+  }
+
+  private heard(d: string): void {
+    this.heardAt = Date.now();
+    this.buffer += d;
+    if (this.tooMuch(d) || this.buffer.length > MAX_LINE) return this.end('it sent too much', this.on);
     const lines = this.buffer.split('\n');
     this.buffer = lines.pop()!;
     for (const line of lines) {

@@ -1003,7 +1003,7 @@ export const patchesPart = {
     const stillGiven = () => {
       if (!plugin || this.pluginPanels?.gives(this.pluginThread(st.rec), action)) return;
       this.rereadPatches(st);
-      throw new RpcError(ErrorCode.other, `Didn't run ${action.title}: its plugin isn't on here now, or it runs one of the plugin's own files. Look in Plugins.`);
+      throw new RpcError(ErrorCode.other, `Didn't run ${action.title}: its plugin has just changed, isn't on here now, or runs one of its own files. Look at it again, or in Plugins.`);
     };
     stillGiven();
     if (action.kind === 'prompt') return this.send(threadId, action.prompt ?? '');

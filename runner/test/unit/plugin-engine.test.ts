@@ -263,17 +263,20 @@ test('one with nothing to do that keeps talking is ended', async () => {
   fs.writeFileSync(child, `process.stdin.once('data', (d) => {
     process.stdout.write(JSON.stringify({ t: 'done', id: JSON.parse(String(d).split('\\n')[0]).id, ok: true, value: '1' }) + '\\n');
     // Well under what's too much in a second.
-    setInterval(() => process.stdout.write(JSON.stringify({ t: 'pong', s: 'x'.repeat(1 << 20) }) + '\\n'), 100);
+    setInterval(() => process[process.argv[1].endsWith('err.mjs') ? 'stderr' : 'stdout'].write(JSON.stringify({ t: 'pong', s: 'x'.repeat(1 << 20) }) + '\\n'), 100);
   });`);
-  const e = new PluginEngine({ child });
-  try {
-    assert.equal((await e.read({ owner: 'a@1', script: '', ctx: {}, host: refuse })).value, 1);
-    const by = Date.now() + 20_000;
-    while (e.pids.length && Date.now() < by) await new Promise((r) => setTimeout(r, 50));
-    assert.deepEqual(e.pids, []);
-  } finally {
-    e.stop();
-  }
+  fs.copyFileSync(child, path.join(dir, 'src', 'err.mjs'));
+  await Promise.all([child, path.join(dir, 'src', 'err.mjs')].map(async (at) => {
+    const e = new PluginEngine({ child: at });
+    try {
+      assert.equal((await e.read({ owner: 'a@1', script: '', ctx: {}, host: refuse })).value, 1);
+      const by = Date.now() + 20_000;
+      while (e.pids.length && Date.now() < by) await new Promise((r) => setTimeout(r, 50));
+      assert.deepEqual(e.pids, [], at);
+    } finally {
+      e.stop();
+    }
+  }));
 });
 
 test("no script runs on a Node that can't keep it off the network", () => {
