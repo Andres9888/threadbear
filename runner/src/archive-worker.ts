@@ -272,11 +272,16 @@ function setCuts(id: string, cuts: Cut[], due: boolean): void {
   if (heldCuts.delete(id) || changed) f.due = 0;
 }
 
-// How soon a build held up by cuts not applied yet asks again.
-const CUTS_WAIT_MS = 100;
 const NO_CUTS: Cut[] = [];
 function cutsOf(id: string): Cut[] {
   return cutsById.get(id) ?? NO_CUTS;
+}
+
+// Whether a cut sent here is still to be applied. One whose file couldn't be
+// read counts only while its next try is due: that applies it, or not.
+function cutsDue(): boolean {
+  const next = [...live, ...[...failed].flatMap(([id, f]) => (f.due <= Date.now() ? [id] : []))];
+  return next.some((id) => index!.cutsWait(id, cutsOf(id)));
 }
 
 // A read of a thread to its end, with `cuts`: done with only if those are
@@ -549,10 +554,8 @@ function answer(req: ArchiveRequest): unknown {
       if (!stillPlanned(period, index.periods())) return { stale: true };
       // A cut it has been sent and not applied yet (pump, a few threads and
       // the backfill before it): asked again once it's in, or the snapshot
-      // would have what was taken out. One whose file couldn't be read is
-      // waited for only while its next try is due: that applies it, or not.
-      const next = [...live, ...[...failed].flatMap(([id, f]) => (f.due <= Date.now() ? [id] : []))];
-      if (next.some((id) => index!.cutsWait(id, cutsOf(id)))) return { wait: CUTS_WAIT_MS, cuts: true };
+      // would have what was taken out.
+      if (cutsDue()) return { cuts: true };
       // Guard 4: the main thread's held threads left out (archive-build.ts).
       const s = index.buildSnapshot([period], new Set(req.held));
       if ('wait' in s) return s;
@@ -561,6 +564,8 @@ function answer(req: ArchiveRequest): unknown {
       noteHeap();
       return { buildSeq: s.buildSeq, periods: s.periods.length, needNums: [...new Set(s.periods.flatMap((p) => p.threads.filter((t) => t.num === undefined).map((t) => t.id)))] };
     }
+    case 'cutsWait':
+      return cutsDue();
     case 'buildRun': {
       // Step 4's nums in, then step 5, a slice at a time (pump), answered as it ends.
       if (!snapshot || building) throw new Error('no build to run');
@@ -639,7 +644,7 @@ function answer(req: ArchiveRequest): unknown {
     }
     case 'catchUp':
       // Answered by the pump, when it's done or out of time.
-      cutsById.set(req.threadId, req.cuts);
+      setCuts(req.threadId, req.cuts, true);
       urgent.push({ id: req.id, threadId: req.threadId, until: Date.now() + req.maxMs });
       return LATER;
   }

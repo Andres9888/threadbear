@@ -71,6 +71,8 @@ export type ArchiveRequest = { id: number } & (
   | { kind: 'buildMore' }
   | { kind: 'buildEnd'; keep?: string }
   | { kind: 'buildCancel' }
+  // Whether a cut it was sent is still to be applied (a buildStart refused with `cuts`).
+  | { kind: 'cutsWait' }
   // Guard 7: Convex took the segments of build `buildSeq` (S6b's put; tests until then).
   | { kind: 'buildDone'; buildSeq: number }
   | { kind: 'chunk'; threadId: string; from: number; to: number; maxChars: number; maxBlock: number; maxFile: number; maxEvent: number }
@@ -133,8 +135,10 @@ const NUMS_A_CALL = 200;
 // A period's tries: each ended by something changed under it (buildMark:
 // its values, private set, or something taken away).
 const BUILD_TRIES = 3;
-// Times a try asks again for cuts the worker has yet to apply (200 ms or so apart).
+// Times a period's build asks whether the worker has applied the cuts it
+// was sent, and how far apart: a minute in all.
 const CUT_WAITS = 300;
+const CUT_WAIT_MS = 200;
 // The schedule: most periods a pass (it stops when none is due; the next
 // tick goes on), and how long a Look is gone by while nothing is put.
 const MOST_A_PASS = 200;
@@ -410,7 +414,7 @@ export class ArchiveSearch implements ArchiveToolControl {
     script?: URL;
     now?: () => number;
     // Tests' shorter waits.
-    limits?: { searchMs?: number; stuckMs?: number; tickMs?: number; excludeMs?: number; spansAskMs?: number; buildAnswerMs?: number; buildSliceMs?: number; buildCallMs?: number; buildMaxSegment?: number; putRetryMs?: number };
+    limits?: { searchMs?: number; stuckMs?: number; tickMs?: number; excludeMs?: number; spansAskMs?: number; buildAnswerMs?: number; buildSliceMs?: number; buildCallMs?: number; buildMaxSegment?: number; putRetryMs?: number; cutWaitMs?: number };
     // The archive's text to Convex (archive-upload.ts, stage 2): the backend
     // as sync has it, and a file's sha256. None: nothing uploads.
     text?: { backend: () => ArchiveTextBackend | 'tooOld' | undefined; sha256: (bytes: Uint8Array) => string; limits?: ConstructorParameters<typeof ArchiveUploader>[0]['limits'] };
@@ -860,21 +864,30 @@ export class ArchiveSearch implements ArchiveToolControl {
     // It was given up for what holds every period's build up.
     let shared = false;
     let tries = 0;
+    let cutWaits = 0;
     while (tries < BUILD_TRIES) {
       tries++;
       shared = false;
       let started = false;
       try {
         let held = await this.freshForBuild();
-        type Start = { wait: number; cuts?: true } | { stale: true } | { buildSeq: number; periods: number; needNums: string[] };
+        type Start = { wait: number } | { cuts: true } | { stale: true } | { buildSeq: number; periods: number; needNums: string[] };
         let start: Start;
-        for (let cuts = 0; ; ) {
+        for (;;) {
           start = await this.index.call<Start>({ kind: 'buildStart', ...period, held }, 60_000);
           if ('stale' in start) return { result: start, tries };
+          if ('cuts' in start) {
+            // Cuts still being applied: waited for, a minute in all however
+            // many tries, then fresh again and asked again.
+            do {
+              if (++cutWaits > CUT_WAITS) return { result: { aborted: 'what was taken out of a thread is still being taken out of the index' }, tries, shared: true };
+              await new Promise((r) => setTimeout(r, this.deps.limits?.cutWaitMs ?? CUT_WAIT_MS));
+            } while (await this.index.call<boolean>({ kind: 'cutsWait' }, 60_000));
+            held = await this.freshForBuild();
+            continue;
+          }
           if (!('wait' in start)) break;
           const wait = start.wait;
-          // Cuts still being applied: not for ever, whatever else the worker has to do.
-          if (start.cuts && ++cuts > CUT_WAITS) throw new FlushFailed('what was taken out of a thread is still being taken out of the index', true);
           await new Promise((r) => setTimeout(r, Math.min(wait + 100, 5_000)));
           // All of it again after the wait, not only the held set: a folder
           // read meanwhile is unheld only once its values are in the worker
@@ -944,6 +957,8 @@ export class ArchiveSearch implements ArchiveToolControl {
   private keptMarked(): void {
     const kept = this.deps.kept?.() ?? [];
     for (const id of new Set([...kept, ...this.wasKept])) this.mark(id);
+    // An ask_secret answered there as its connection went was never heard of.
+    if (this.wasKept.some((id) => !kept.includes(id))) this.deps.known.answerSoon();
     this.wasKept = kept;
   }
 
@@ -969,11 +984,22 @@ export class ArchiveSearch implements ArchiveToolControl {
   // most, once a period's try. Its folder noted first: one a thread came to
   // since freshForBuild noted them (new, or moved) is not read yet.
   private heldNow(): string[] {
-    for (const t of this.all()) {
+    const all = this.all();
+    this.holdUnread(new Set(all.map((t) => t.id)));
+    for (const t of all) {
       this.deps.known.noteFolder(t.cwd, true);
       if (!this.held.has(t.id) && !this.deps.known.folderRead(t.cwd)) this.hold(t);
     }
     return [...this.held];
+  }
+
+  // The kept threads whose record can't be read now, so in no list of
+  // threads (`listed`) though still there (dropGone): held.
+  private holdUnread(listed: ReadonlySet<string>): string[] {
+    const kept = this.deps.kept?.() ?? [];
+    const unread = kept.filter((id) => !listed.has(id) && !this.excluded.has(id) && this.stillKept(id, kept));
+    for (const id of unread) this.held.add(id);
+    return unread;
   }
 
   private async valuesSettled(): Promise<void> {
@@ -1034,9 +1060,9 @@ export class ArchiveSearch implements ArchiveToolControl {
         if (this.writing && this.index.ready) {
           void this.sweepPrivate();
           this.keptMarked();
+          // Held till a flush finds them readable, not from here: a build
+          // may be part way through asking what's held (freshForBuild).
           for (const id of this.held) this.mark(id);
-          this.held.clear();
-          this.heldKeys.clear();
           void this.scheduleNow();
         }
       } else void this.stopAll('switched off');
@@ -1429,9 +1455,7 @@ export class ArchiveSearch implements ArchiveToolControl {
       this.dropGone(list.filter((t) => !listed.has(t.id)).map((t) => t.id));
       if (this.deps.isPrivate) for (const id of this.deps.ids?.() ?? []) if (!listed.has(id) && !this.excluded.has(id) && this.deps.isPrivate(id) === true) this.exclude(id);
       // A kept one with no record to be read now stays too, held (dropGone).
-      const kept = this.deps.kept?.() ?? [];
-      const unread = kept.filter((id) => !listed.has(id) && !this.excluded.has(id) && this.stillKept(id, kept));
-      for (const id of unread) this.held.add(id);
+      const unread = this.holdUnread(listed);
       const hold = fresh
         .filter((t) => {
           if (looked.get(t.id) === t.cwd) return !this.readable(t);

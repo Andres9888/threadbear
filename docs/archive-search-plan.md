@@ -2391,13 +2391,21 @@ stops offering Agent Archive's thread search.
          the first time is past Convex's mark, so uploads touch nothing.
        - A thread that has just left the older runner is looked at once
          more (`keptMarked`), for a last cut or a delete not heard of.
-       - `buildStart` asks to be tried again (`{ wait, cuts }`) while a cut
-         the worker has been sent isn't applied; for a minute or so, then
-         the try is given up.
-       - One handed over that can't be taken in stays on the arriving list
-         till a restart, not on none.
+       - `buildStart` answers `{ cuts: true }` while a cut the worker has
+         been sent isn't applied. The build then asks for that alone
+         (`cutsWait`), for a minute in all however many tries, and gives up
+         as for anything that holds every period up.
+       - Held threads stay held till a flush finds them readable: the
+         minute's tick only marks them again. It used to clear the list,
+         which a build part way through asking what's held then missed.
+         Kept threads with no record to be read are worked out again just
+         before each snapshot too.
+       - One handed over that can't be taken in stays on the arriving list,
+         not on none, and is tried again four times in about three minutes.
+         After that it waits for a restart.
        - An ask_secret answered on a kept thread: the answers folder is
-         read as its event passes through, before the agent has the answer.
+         read as its event passes through, before the agent has the answer,
+         and once more when a kept thread leaves its runner.
      - Left as they are:
        - A thread whose events file can't be read is tried again less and
          less often, up to an hour apart. What was taken out of it meanwhile

@@ -511,7 +511,7 @@ async function until(f: () => Promise<boolean> | boolean, what: string): Promise
 }
 
 type Put = { span: string; at: number; words: boolean; replaced: number };
-type Extra = { start?: number; tickMs?: number; maxSegment?: number; kept?: () => string[]; handingOver?: () => string | undefined; disk?: true; answers?: string };
+type Extra = { start?: number; tickMs?: number; maxSegment?: number; kept?: () => string[]; handingOver?: () => string | undefined; disk?: true; answers?: string; cutWaitMs?: number };
 // A kept thread's thread.json, as the runner that keeps it writes it.
 const record = (home: string, id: string, more: Partial<ThreadRecord> = {}) => fs.writeFileSync(path.join(home, 'threads', id, 'thread.json'), JSON.stringify({ ...meta(id), status: 'idle', permissionMode: 'ask', ...more }));
 // The runner's side over a clock that runs on from `start`, moved by
@@ -565,7 +565,7 @@ async function runner(extra: Extra = {}) {
       ...(extra.disk ? { isPrivate: (id: string) => (recs.has(id) ? false : ((r) => r && Boolean(r.wasPrivate))(load(id))) } : {}),
       now,
       script: new URL(`file://${workerFile}`),
-      limits: { tickMs: extra.tickMs ?? 3_600_000, putRetryMs: 0, ...(extra.maxSegment ? { buildMaxSegment: extra.maxSegment } : {}) },
+      limits: { tickMs: extra.tickMs ?? 3_600_000, putRetryMs: 0, ...(extra.cutWaitMs === undefined ? {} : { cutWaitMs: extra.cutWaitMs }), ...(extra.maxSegment ? { buildMaxSegment: extra.maxSegment } : {}) },
       ...(extra.kept ? { kept: extra.kept } : {}),
       ...(extra.handingOver ? { handingOver: extra.handingOver } : {}),
       text: {
@@ -1353,6 +1353,32 @@ for (const how of ['a build', 'a look at every thread'] as const)
       assert.equal(c.builds(), built, 'all settled');
     }));
 
+// What happens in the last wait before a build is told what's held.
+for (const during of ['a tick', 'a tick, then its record readable again with more cut', 'its record becoming unreadable'] as const)
+  test(`S7b: a kept thread whose record can't be read as a build starts, ${during} in one of its waits: left out of the segment`, () =>
+    using({ kept: () => [B], disk: true, ...(during.startsWith('a tick') ? { tickMs: 20 } : {}) }, async (c) => {
+      c.sw.segments = false;
+      await c.say(B, 'longrun');
+      await c.say(A, 'other');
+      const s = c.s as unknown as { sweepForBuild: () => Promise<void>; keptMarked: () => void };
+      const file = path.join(c.home, 'threads', B, 'thread.json');
+      if (during.startsWith('a tick')) fs.writeFileSync(file, '{"id":');
+      const [sweep, marked] = [s.sweepForBuild.bind(c.s), s.keptMarked.bind(c.s)];
+      let looks = 0;
+      s.keptMarked = () => (looks++, marked());
+      s.sweepForBuild = async () => {
+        await sweep();
+        if (during.startsWith('a tick')) {
+          const from = looks;
+          await until(() => looks > from, 'a tick');
+          if (during !== 'a tick') record(c.home, B, { rewinds: [{ from: 1, to: 2 }] });
+        } else fs.writeFileSync(file, '{"id":');
+      };
+      c.sw.segments = true;
+      await until(async () => (await c.s.scheduleNow(), c.puts.length > 0), 'put');
+      assert.deepEqual([await c.find('longrun'), await c.find('other')], [[], [TODAY]]);
+    }));
+
 test("S7b: a kept thread made private while its record can't be read: taken out for good once it can, Convex's text with it, never only dropped", () =>
   using({ kept: () => [B], disk: true }, async (c) => {
     await c.say(B, 'secretish');
@@ -1363,6 +1389,8 @@ test("S7b: a kept thread made private while its record can't be read: taken out 
     await c.pass();
     const s = await c.inner.index.call<{ excluded: string[]; uncleared: string[] }>({ kind: 'uploadState' }, 10_000);
     assert.deepEqual([s.excluded, s.uncleared], [[B], [B]], 'known to have been sent');
+    fs.writeFileSync(path.join(c.home, 'threads', B, 'thread.json'), '');
+    assert.deepEqual((c.s as unknown as { heldNow: () => string[] }).heldNow(), [], 'out for good, so not held');
     await until(async () => (await c.s.uploadNow(), (be(c).get(B)?.throughSeq ?? -1) < 0), "out of Convex's text");
   }));
 const be = (c: Runner) => c.be.stored;
@@ -1513,16 +1541,59 @@ test("S7b: a cut in a thread whose file can't be read holds nothing up", () =>
     assert.deepEqual([c.builds(), await c.find('today')], [1, [TODAY]]);
   }));
 
-test('S7b: a cut that never gets applied holds a build up for so long only: given up, put later', () =>
-  using({}, async (c) => {
+test('S7b: a cut that never gets applied holds a build up for a minute, not one for each try: given up, put later', () =>
+  using({ cutWaitMs: 0 }, async (c) => {
+    // Two periods to build: the second waits for the same cut, so isn't tried.
+    c.threads[A]!.add(FIRST, user('november'));
     await c.say(A, 'today');
     const call = c.inner.index.call;
-    c.inner.index.call = async (ask, ms) => ((ask as { kind: string }).kind === 'buildStart' ? (c.kinds.push('buildStart'), { wait: -100, cuts: true } as never) : call(ask, ms));
+    // Said to be in at times, but never for long enough to start.
+    let asks = 0;
+    c.inner.index.call = async (ask, ms) => {
+      const { kind } = ask as { kind: string };
+      if (kind === 'buildStart') return (c.kinds.push(kind), { cuts: true } as never);
+      return kind === 'cutsWait' ? ((++asks % 100 !== 0) as never) : call(ask, ms);
+    };
+    const s = c.s as unknown as { freshForBuild: () => Promise<string[]> };
+    const fresh = s.freshForBuild.bind(c.s);
+    let made = 0;
+    s.freshForBuild = () => (made++, fresh());
+    // And one try ended by something else part way.
+    const settled = c.known.now.settled.bind(c.known.now);
+    c.known.now.settled = async (ms?: number) => (made === 2 ? false : settled(ms));
     assert.deepEqual(await c.pass(), []);
-    assert.ok(c.builds() > 0 && c.builds() < 1_000, `${c.builds()} asks`);
+    assert.ok(asks >= 299 && asks <= 300, `${asks} asks`);
+    assert.equal(tryOf(c, -1)?.fails, 1, 'what holds every period up, not a failure of this one');
+    // Once at each try's start and once each time the cut was said to be in.
+    assert.equal(made, 5, `everything made fresh ${made} times`);
     assert.ok(c.said.some((m) => m.includes('still being taken out of the index')), c.said.join());
     c.inner.index.call = call;
-    assert.deepEqual(spanOf(await c.pass(2 * HOUR)), [TODAY]);
+    assert.deepEqual([...new Set(spanOf(await c.pass(2 * HOUR)))].sort(), [NOV, TODAY].sort());
+  }));
+
+test("S7b: a cut sent with a read_thread's look counts at once for a build, though the thread's file couldn't be read before", () =>
+  using({}, async (c) => {
+    await c.say(B, 'longrun');
+    const { file } = c.threads[B]!;
+    fs.renameSync(file, `${file}.was`);
+    fs.mkdirSync(file);
+    const ask = (more: object) => c.inner.index.call<object>({ threadId: B, ...more }, 10_000);
+    const failed = async () => (await c.inner.index.call<{ failed: number }>({ kind: 'status' }, 10_000)).failed;
+    (c.s as unknown as { mark: (id: string) => void }).mark(B);
+    await flushed(c);
+    await until(async () => (await failed()) === 1, 'tried and failed');
+    fs.rmdirSync(file);
+    fs.renameSync(`${file}.was`, file);
+    const waits = () => c.inner.index.call<boolean>({ kind: 'cutsWait' }, 10_000);
+    assert.equal(await waits(), false);
+    // Behind a look at a big one, so the worker is asked before it gets to this.
+    const big = '44444444-dddd-4000-8000-000000000001';
+    new Thread(path.join(c.home, 'threads'), big).add(FIRST, ...Array.from({ length: 4000 }, (_, i) => user(`filler ${i} ${'x y z '.repeat(200)}`)));
+    const [, , waiting] = await Promise.all([ask({ threadId: big, kind: 'catchUp', cuts: [], maxMs: 5_000 }), ask({ kind: 'catchUp', cuts: [{ from: 1, to: 1 }], maxMs: 5_000 }), waits()]);
+    assert.equal(waiting, true);
+    await until(async () => (await failed()) === 0, 'read again');
+    assert.equal(await waits(), false);
+    assert.equal((await readSeq(c, B)).includes('longrun'), false);
   }));
 
 test("S7b: an ask_secret answered on a kept thread is masked in what's indexed next, and one on this runner's own starts no look", async () => {
@@ -1541,6 +1612,31 @@ test("S7b: an ask_secret answered on a kept thread is masked in what's indexed n
     c.threads[B]!.add(c.now(), user('it is zebra-quartz-lantern ok'));
     await flushed(c);
     assert.deepEqual(c.known.now.values(), ['zebra-quartz-lantern']);
+    await until(async () => (await readSeq(c, B)).includes('it is'), 'indexed');
+    assert.equal((await readSeq(c, B)).includes('zebra-quartz-lantern'), false, 'masked in the rows');
+  });
+});
+
+test("S7b: an ask_secret answered on a kept thread as its runner went, never heard of, is masked in what's built next", async () => {
+  const answers = path.join(tmpDir(), '.asked');
+  fs.mkdirSync(answers, { mode: 0o700 });
+  let kept = [B];
+  await using({ kept: () => kept, answers }, async (c) => {
+    await c.say(B, 'before');
+    await flushed(c);
+    await c.known.now.settled();
+    fs.writeFileSync(path.join(answers, '0'.repeat(32)), 'zebra-quartz-lantern', { mode: 0o600 });
+    const look = () => (c.s as unknown as { keptMarked: () => void }).keptMarked();
+    look();
+    await c.known.now.settled();
+    assert.deepEqual(c.known.now.values(), [], 'no look while it is kept');
+    kept = [];
+    c.threads[B]!.add(c.now(), user('it is zebra-quartz-lantern ok'));
+    look();
+    await flushed(c);
+    assert.deepEqual(c.known.now.values(), ['zebra-quartz-lantern']);
+    await until(async () => (await readSeq(c, B)).includes('it is'), 'indexed');
+    assert.equal((await readSeq(c, B)).includes('zebra-quartz-lantern'), false, 'masked in the rows');
   });
 });
 
