@@ -2869,9 +2869,10 @@ out partway through, it's one amber note where that turn stopped, naming
 what ran out and what the thread is on now: "Out of Claude · now on Gemini
 Neon", say, when a Google login's Claude allowance runs out (Google keeps it
 apart from Gemini's) and the pool carries on with Gemini on the same login,
-or "Out of room · now on claude-3" when a whole login is used up. If the pool
-has a Claude login with room for the same model, the thread moves there and
-stays on it instead ("Out of Claude on Google · now on claude-3"). Open it
+or "Out of room · now on claude-3" when a whole login is used up. Before it
+turns to Gemini, the thread tries the pool's other Google logins with Claude
+left, then its Claude logins with room for the same model, where it stays
+("Out of Claude on Google · now on claude-3"). Open it
 for what happened in a sentence, the model or login before and after, and
 when what ran out is back. **Move to…** in it opens the model picker, to put
 the thread on another login, pool or model, and on the Mac and the website
