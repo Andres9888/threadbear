@@ -94,7 +94,9 @@ public enum Turns {
         guard !notes.isEmpty else { return foldTurns(body, busy: busy, keepTurn: keepTurn) }
         var out = foldTurns(body, busy: busy, keepTurn: keepTurn)
         for note in notes {
-            let at = out.firstIndex { ($0.placedSeq ?? .min) > note.seq } ?? out.count
+            var at = out.firstIndex { ($0.placedSeq ?? .min) > note.seq } ?? out.count
+            // The message that started the work goes over it, when it's all from after.
+            if bringsReply(note), at > 0, case let .worked(w) = out[at - 1], let first = w.items.first?.placedSeq, first > note.seq { at -= 1 }
             out.insert(bringsReply(note) ? .reply(note) : .note(note), at: at)
         }
         return out
@@ -125,12 +127,13 @@ public enum Turns {
             guard let id = m.startedThreadId, !id.isEmpty, m.text.hasPrefix(opening), m.text.hasSuffix(closing),
                   m.text.count >= opening.count + closing.count else { continue }
             let quoted = String(m.text.dropFirst(opening.count).dropLast(closing.count))
-            if let row = next.firstIndex(of: quoted) {
-                out[row] = id
-            } else if quoted.hasSuffix("..."), quoted.count > 3 {
+            // One ending in "..." may have been cut, or be a row's own words.
+            if quoted.hasSuffix("..."), quoted.count > 3 {
                 let start = quoted.dropLast(3)
                 let could = next.indices.filter { next[$0].hasPrefix(start) }
                 if could.count == 1 { out[could[0]] = id }
+            } else if let row = next.firstIndex(of: quoted) {
+                out[row] = id
             }
         }
         return out

@@ -100,6 +100,13 @@ test('looseEnds: threads it started count while working or waiting on Alex; chec
   ]);
   assert.deepEqual(booked, [{ kind: 'scheduled', text: 'Review the week', at: '2026-11-13T01:30:00Z' }]);
   assert.equal(anyOpen(booked), false);
+  // Its waiting line names only the soonest of its own work: the card leaves
+  // that one out (`work`) and still lists the rest.
+  const watching = scheduleLooseEnds('t1', [
+    sched({ id: '1', threadId: 't1', title: 'Render over', waitingFor: 'the render', nextRunAt: '2026-11-13T02:00:00Z' }),
+    sched({ id: '2', threadId: 't1', title: 'Upload over', waitingFor: 'the upload', nextRunAt: '2026-11-13T01:30:00Z' }),
+  ]);
+  assert.deepEqual(watching.map((e) => [e.text, e.work]), [['Upload over', true], ['Render over', undefined]]);
   assert.equal(anyOpen([...booked, ...ends]), true);
 });
 

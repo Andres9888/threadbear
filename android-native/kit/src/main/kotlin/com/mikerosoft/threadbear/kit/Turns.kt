@@ -200,7 +200,10 @@ object Turns {
         if (notes.isEmpty()) return foldTurns(body, busy, keepTurn)
         val out = foldTurns(body, busy, keepTurn).toMutableList()
         for (note in notes) {
-            val at = out.indexOfFirst { (it.placedSeq ?: Int.MIN_VALUE) > note.seq }.takeIf { it >= 0 } ?: out.size
+            var at = out.indexOfFirst { (it.placedSeq ?: Int.MIN_VALUE) > note.seq }.takeIf { it >= 0 } ?: out.size
+            // The message that started the work goes over it, when it's all from after.
+            val above = out.getOrNull(at - 1) as? ThreadItem.Worked
+            if (above != null && bringsReply(note) && (above.worked.items.firstOrNull()?.placedSeq ?: Int.MIN_VALUE) > note.seq) at--
             out.add(at, if (bringsReply(note)) ThreadItem.Reply(note) else ThreadItem.Note(note))
         }
         return out
@@ -237,12 +240,13 @@ object Turns {
             if (m.role != Role.NOTE || m.seq <= card || m.text.length < opening.length + closing.length) continue
             if (!m.text.startsWith(opening) || !m.text.endsWith(closing)) continue
             val quoted = m.text.substring(opening.length, m.text.length - closing.length)
-            val row = next.indexOf(quoted)
-            if (row >= 0) {
-                out[row] = id
-            } else if (quoted.endsWith("...") && quoted.length > 3) {
-                next.indices.filter { next[it].startsWith(quoted.dropLast(3)) }.singleOrNull()?.let { out[it] = id }
+            // One ending in "..." may have been cut, or be a row's own words.
+            val row = if (quoted.endsWith("...") && quoted.length > 3) {
+                next.indices.filter { next[it].startsWith(quoted.dropLast(3)) }.singleOrNull() ?: -1
+            } else {
+                next.indexOf(quoted)
             }
+            if (row >= 0) out[row] = id
         }
         return out
     }

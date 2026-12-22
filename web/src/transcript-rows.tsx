@@ -12,7 +12,7 @@ import { go } from './route';
 import { ReviewRow } from './review-row';
 import { WokenByRow } from './woken-by-row';
 import type { LabReviewLedger } from './lab-review';
-import { bringsReply, duration, startsTurn, type Item } from './turns';
+import { duration, startsTurn, type Item } from './turns';
 import { gapView, noteButtons, noteTime, noteView, scheduleView, type NoteThreadNow } from './note-card';
 import { NoteRow, type NoteButtonPress } from './note-pill';
 import { mapTurnAnchorIds, mapTurnMeta } from './transcript-meta';
@@ -117,7 +117,7 @@ export function TranscriptRows({
     if (item.kind === 'reply') {
       return (
         <div key={m.seq} id={anchorId} data-seq={m.seq}>
-          <WokenByRow m={m} unread={m.role === 'note' && !messages.some((x) => x.seq > m.seq && (x.role === 'user' || bringsReply(x)))} />
+          <WokenByRow m={m} unread={m.role === 'note' && !messages.some((x) => x.seq > m.seq && x.role === 'user') && !items.some((x) => x.kind === 'reply' && x.m.seq > m.seq)} />
         </div>
       );
     }

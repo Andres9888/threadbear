@@ -340,6 +340,15 @@
       "expect": ["m1", "m2", "gap 10 min later · A Slack message it was waiting for came in", "reply 4", "tools 6"]
     },
     {
+      "name": "a page starting at it keeps it over the work it started",
+      "input": { "busy": false, "messages": [
+        {"seq": 4, "role": "user", "text": "You hibernated this thread until Priya replies", "at": 610, "turn": "t2", "origin": "runner", "wakeReason": "A Slack message it was waiting for came in", "reply": {"id": "r1", "from": "Priya", "app": "Slack", "text": "Here are the files."}},
+        {"seq": 6, "role": "tool", "text": "Open the files", "at": 612, "turn": "t2"},
+        {"seq": 7, "role": "assistant", "text": "They're here.", "at": 620, "turn": "t2"}
+      ] },
+      "expect": ["reply 4", "Worked: tools 6", "m7"]
+    },
+    {
       "name": "one kept for an agent that waits for the user is drawn from its note",
       "input": { "busy": false, "messages": [
         {"seq": 1, "role": "user", "text": "Ask Priya", "at": 0, "turn": "t1"},

@@ -763,7 +763,8 @@ private fun StatusCardBody(vm: ThreadViewModel, thread: PhoneThread, messages: L
             carryOnOffer = { i ->
                 thread.next?.getOrNull(i)?.let { CarryOnOffer.of(CarryOnRow(lastSeq, i, it), carrying, carried, started[i]) } ?: CarryOnOffer.Start
             },
-            openCarried = { id -> if (model.knows(id)) push(id) else model.note("That thread isn't on this phone yet.") },
+            // One its note names opens as the note's pill does: put away, it's on no list here.
+            openCarried = { id -> if (id in started.values || model.knows(id)) push(id) else model.note("That thread isn't on this phone yet.") },
             send = {
                 val next = thread.next.orEmpty()
                 vm.sendFollowUps(ticked().sorted().mapNotNull { next.getOrNull(it) }, explained().sorted().mapNotNull { next.getOrNull(it) }, lastSeq)

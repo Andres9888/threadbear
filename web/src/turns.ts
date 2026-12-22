@@ -86,12 +86,9 @@ export function startedRows(next: readonly string[], messages: readonly TurnMess
     if (m.role !== 'note' || !m.startedThreadId || card === undefined || m.seq <= card) continue;
     if (!m.text.startsWith(STARTED) || !m.text.endsWith('".')) continue;
     const quoted = m.text.slice(STARTED.length, -2);
-    let row = next.indexOf(quoted);
-    if (row < 0 && quoted.endsWith('...') && quoted.length > 3) {
-      const start = quoted.slice(0, -3);
-      const could = next.flatMap((n, i) => (n.startsWith(start) ? [i] : []));
-      if (could.length === 1) row = could[0]!;
-    }
+    // One ending in "..." may have been cut, or be a row's own words.
+    const could = quoted.endsWith('...') && quoted.length > 3 ? next.flatMap((n, i) => (n.startsWith(quoted.slice(0, -3)) ? [i] : [])) : [next.indexOf(quoted)];
+    const row = could.length === 1 ? could[0]! : -1;
     if (row >= 0) out.set(row, m.startedThreadId);
   }
   return out;
@@ -202,10 +199,20 @@ export function fold<M extends TurnMessage>(messages: M[], busy: boolean, keepTu
   if (!notes.length) return foldTurns(body, busy, keepTurn);
   const out = foldTurns(body, busy, keepTurn);
   for (const m of notes) {
-    const at = out.findIndex((item) => (placedSeq(item) ?? -Infinity) > m.seq);
-    out.splice(at < 0 ? out.length : at, 0, { kind: bringsReply(m) ? 'reply' : 'note', m });
+    const after = out.findIndex((item) => (placedSeq(item) ?? -Infinity) > m.seq);
+    let at = after < 0 ? out.length : after;
+    // The message that started the work goes over it, when it's all from after.
+    const above = out[at - 1];
+    if (bringsReply(m) && above?.kind === 'worked' && startsAt(above) > m.seq) at -= 1;
+    out.splice(at, 0, { kind: bringsReply(m) ? 'reply' : 'note', m });
   }
   return out;
+}
+
+// The first row in a folded turn's work.
+function startsAt(worked: Extract<Item, { kind: 'worked' }>): number {
+  const first = worked.items[0];
+  return (first && placedSeq(first)) ?? -Infinity;
 }
 
 // Where an item sits among the thread's rows, for placing a note. A turn's

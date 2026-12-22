@@ -129,7 +129,7 @@ fun Pill(
 
 /** A link in a card: accent text with an arrow, no outline. */
 @Composable
-private fun TextLink(title: String, onClick: () -> Unit) {
+internal fun TextLink(title: String, onClick: () -> Unit) {
     val accent = LocalSignals.current.accent
     Row(Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClick = onClick).padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically) {

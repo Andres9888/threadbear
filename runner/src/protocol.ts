@@ -434,7 +434,7 @@ export type ThreadSummary = {
 // PR's address), label (the chip's words, "<repo> #59") and after (the
 // words after the chip); text is still the whole line. Not sent to Convex.
 type LooseEndKind = 'unlanded' | 'uncommitted' | 'unpushed' | 'unmerged' | 'thread' | 'running' | 'scheduled';
-// `work`: a scheduled one watching the thread's own work, which its card says
+// `work`: the scheduled one watching the thread's own work, which its card says
 // instead (ThreadSummary.waitingForWork). Not sent to Convex.
 export type LooseEnd = { kind: LooseEndKind; text: string; threadId?: string; at?: string; url?: string; label?: string; after?: string; work?: true };
 

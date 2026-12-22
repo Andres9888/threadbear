@@ -199,7 +199,7 @@ class TurnsTest {
                 PhoneMessage(m.num("seq")!!.toInt(), Role.NOTE, m.str("text")!!, at = T0, startedThreadId = m.str("startedThreadId"))
             }
             val want = o.obj("expect")!!.let { e -> e.keys.associate { it.toInt() to e.str(it)!! } }
-            assertEquals(want, Turns.startedRows(input.strings("next"), notes, input.num("card")!!.toInt()), o.str("name"))
+            assertEquals(want, Turns.startedRows(input.strings("next")!!, notes, input.num("card")!!.toInt()), o.str("name"))
         }
     }
 

@@ -469,7 +469,7 @@ function ThreadView({ token, threadId }: { token: string; threadId: string }) {
       <div className="dock">
         <CommandNote command={change} sending />
         {t.council ? <CouncilStageBar token={token} threadId={threadId} bar={t.council} /> : null}
-        <Dock token={token} thread={t} cardSeq={cardSeq} onArchive={() => act({ archive: true })} archiving={change.busy} linkTo={linkTo} startedIn={startedRows(t.next ?? [], messages, cardSeq)} />
+        <Dock token={token} thread={t} cardSeq={cardSeq} onArchive={() => act({ archive: true })} archiving={change.busy} linkTo={linkTo} startedIn={startedRows(t.next ?? [], rows, cardSeq)} />
       </div>
       {reviewShown !== undefined ? (
         <Suspense fallback={<div className="rb"><div className="rb-wait center"><span className="spinner" /></div></div>}>

@@ -964,21 +964,22 @@ pub struct AsksCard {
 /// characters with "..." (runner/src/runner/new-threads.ts).
 const STARTED_NOTE: &str = "Started a new thread from a follow-up";
 
-/// Of `rows`, the one the note names: the row its words are, else the only
-/// row they start when the runner cut them short ("Run the tests..." could
-/// be either of two rows, so it names neither).
+/// Of `rows`, the one the note names: the row its words are, or the only
+/// row they start when the runner may have cut them short ("Run the tests..."
+/// could be either of two rows, so it names neither).
 pub(crate) fn started_note_row<'a>(
     note: &str,
-    rows: impl Iterator<Item = (usize, &'a str)> + Clone,
+    rows: impl Iterator<Item = (usize, &'a str)>,
 ) -> Option<usize> {
     let quoted = note
         .strip_prefix(STARTED_NOTE)
         .and_then(|rest| rest.strip_prefix(": \""))
         .and_then(|rest| rest.strip_suffix("\"."))?;
-    if let Some((i, _)) = rows.clone().find(|(_, row)| *row == quoted) {
-        return Some(i);
-    }
-    let start = quoted.strip_suffix("...").filter(|s| !s.is_empty())?;
+    // One ending in "..." may have been cut, or be a row's own words.
+    let Some(start) = quoted.strip_suffix("...").filter(|s| !s.is_empty()) else {
+        let mut rows = rows;
+        return rows.find(|(_, row)| *row == quoted).map(|(i, _)| i);
+    };
     let mut starting = rows.filter(|(_, row)| row.starts_with(start));
     match (starting.next(), starting.next()) {
         (Some((i, _)), None) => Some(i),
@@ -1099,4 +1100,43 @@ pub(crate) fn is_out_of_text(text: &str) -> bool {
         .and_then(|head| head.strip_prefix("Out of "))
         .is_some_and(|head| head.contains(": "))
         && lines.any(|l| l.starts_with("Model: ") || l.starts_with("Login: "))
+}
+
+#[cfg(test)]
+mod started_note_tests {
+    use super::started_note_row;
+    use serde_json::{json, Map, Value};
+
+    /// The phones and the website match the notes by the same cases.
+    #[test]
+    fn a_note_names_its_row_as_the_shared_cases() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../shared/cases/started-rows.json"
+        );
+        let file: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        for case in file["cases"].as_array().unwrap() {
+            let input = &case["input"];
+            let next: Vec<&str> = input["next"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row.as_str().unwrap())
+                .collect();
+            let mut started = Map::new();
+            for note in input["notes"].as_array().unwrap() {
+                // The model only hands it notes under the open card, with a thread.
+                if note["startedThreadId"].is_null()
+                    || note["seq"].as_i64() <= input["card"].as_i64()
+                {
+                    continue;
+                }
+                let text = note["text"].as_str().unwrap();
+                if let Some(i) = started_note_row(text, next.iter().copied().enumerate()) {
+                    started.insert(i.to_string(), json!(note["startedThreadId"]));
+                }
+            }
+            assert_eq!(Value::Object(started), case["expect"], "{}", case["name"]);
+        }
+    }
 }
