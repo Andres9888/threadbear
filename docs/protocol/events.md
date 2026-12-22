@@ -23,7 +23,9 @@ One `reviews.save` draft holds the whole set. Each question has one pick,
 or its name in `noneFor` (reject the choices) or `later` (leave it open).
 An untouched question blocks submission. A global `none` rejects all.
 Older boards show the question in each title and can answer all at once.
-A typed message outside this draft leaves grouped reviews open.
+A typed message outside this draft leaves a review with two or more
+questions open, and one put off with `later`. One with a single question is
+an ordinary review, so the message supersedes it.
 
 One `reviews.respond` commits a single answer and queue entry. Any deferred
 questions get a fresh pending card in the same write, with their own copies

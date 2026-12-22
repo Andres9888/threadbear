@@ -1121,6 +1121,23 @@ test('related choices come through the agent tool as one card and an ordinary me
   assert.match(done.queued!.text, /Less space/);
 });
 
+test('a message closes a review with one named question, not one put off with Decide later', () => {
+  const { h, thread, input } = fixture();
+  fs.writeFileSync(path.join(h.home, 'runner.json'), JSON.stringify({ experiments: { multiReview: true } }));
+  const ask = (questions: string[]) =>
+    h.runner.createReview(thread.id, { title: questions.join(), options: input.options.map((o, i) => ({ ...o, question: questions[i % questions.length] })) }).review;
+  const single = ask(['Faces']);
+  const several = ask(['Shot', 'Light']);
+  h.adapter.last.result();
+  h.runner.send(thread.id, 'They all said yes, no need to hide anyone');
+  assert.equal(h.runner.getReview(thread.id, single.id).review.status, 'superseded');
+  assert.equal(h.runner.getReview(thread.id, several.id).review.status, 'pending');
+  h.runner.respondReview(thread.id, several.id, 0, { pickedId: 'A', notes: {}, later: ['Light'] });
+  h.runner.send(thread.id, 'Carry on');
+  const open = h.runner.listReviews(thread.id).reviews;
+  assert.deepEqual(open.map((r) => r.options.map((o) => o.question)), [['Light']]);
+});
+
 test('deciding later keeps the offline page and its local files after a restart', (t) => {
   t.mock.method(stills, 'quickLook', () => undefined);
   const { h, thread, source } = fixture();
