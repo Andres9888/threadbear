@@ -126,6 +126,9 @@ const fallback = row({ role: 'note', at: today(10, 40), text: 'Closed with this 
 const plain = row({ role: 'note', at: today(10, 41), text: 'Compacted the conversation' });
 const warning = row({ role: 'note', at: today(10, 42), text: "Couldn't resume the earlier session, so this turn started a fresh one with the thread's history." });
 const started = row({ role: 'note', at: today(10, 43), text: 'Started a new thread from a follow-up: "Run the upload end-to-end test against the staging bucket".', noteCard: { kind: 'other', headline: 'Started a new thread', detail: 'Run the upload end-to-end test against the staging…' }, startedThreadId: 'th_new' });
+// The message that woke a thread: from Slack with a link, and an email its
+// agent hasn't read yet (a note, on Codex).
+const slackReply = row({ role: 'user', origin: 'runner', at: today(10, 50), text: 'A Slack message came in.', reply: { id: 'r1', from: 'Priya Shah', app: 'Slack', text: 'Here are the test files.', at: today(10, 49), url: 'https://example.slack.com/archives/C1/p1' } });
 const schedule = row({
   role: 'user',
   origin: 'schedule',
@@ -139,6 +142,8 @@ const brief = row({
   at: today(11, 20),
   text: '[Scheduled: "Check librarian icon sweep", Once, Fri 18 Dec at 18:47]\nLook at the **librarian** icon sweep and say which icons changed:\n\n- the toolbar set\n- the `note` pills',
 });
+
+const emailReply = row({ role: 'note', at: today(10, 52), text: 'Sam wrote.', reply: { id: 'r2', from: 'Sam Okafor', subject: 'The fence', text: 'It comes to **$2,400** with the gate.\nWant me to book it in?', at: today(10, 51), url: 'https://mail.google.com/mail/u/0/#all/1' } });
 
 const items: Item<PageMessage>[] = [
   { kind: 'message', m: reply },
@@ -162,10 +167,12 @@ const items: Item<PageMessage>[] = [
   { kind: 'note', m: plain },
   { kind: 'note', m: warning },
   { kind: 'note', m: started },
+  { kind: 'reply', m: slackReply },
   { kind: 'message', m: schedule },
   { kind: 'message', m: brief },
+  { kind: 'reply', m: emailReply },
 ];
-const messages = [reply, ...notes, archive, fallback, plain, warning, started, schedule, brief];
+const messages = [reply, ...notes, archive, fallback, plain, warning, started, slackReply, schedule, brief, emailReply];
 
 // Once, though StrictMode runs the effect twice.
 let opened = false;
