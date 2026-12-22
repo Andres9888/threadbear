@@ -97,7 +97,7 @@ function gapAt(live: LiveSegment[], p: Period, done: readonly Period[]): number 
 export function waitsOn(live: LiveSegment[], p: Period, done: readonly Period[], layout: readonly Period[] = []): string | undefined {
   const gap = gapAt(live, p, done);
   if (gap === undefined) return undefined;
-  const first = layout.length ? periodSpan(periodOf([...layout], gap)) : `the one holding ${new Date(gap).toISOString().slice(0, 10)}`;
+  const first = layout.length ? periodSpan(periodOf([...layout], gap)) : `the one holding ${new Date(gap).toISOString().slice(0, 16)}`;
   return `putting it now would retire a segment whose later part no newer put holds yet: it waits on a newer period, ${first}`;
 }
 

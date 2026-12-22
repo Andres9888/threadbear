@@ -29,7 +29,7 @@ import type { PersistedEvent } from './protocol.ts';
 import { DocBuilder, exactMatch, fold, inputText, rankedMatch, RECENCY_BOOST, recencyFactor, snippet, type RawDoc } from './archive-docs.ts';
 import { SCRUB_RULES_VERSION, scrubEveryString } from './redaction.ts';
 import { firstOwnSeq, MAX_BLOCK_TEXT, type ArchiveBlock } from './archive-format.ts';
-import { endOf, layout, UNDATED_END, type Period } from './archive-periods.ts';
+import { dayStart, layout, UNDATED_END, type Period } from './archive-periods.ts';
 import { NAMES, type LeftOut } from './archive-progress.ts';
 import type { DirtOf, PeriodState, Last } from './archive-schedule.ts';
 import { applySpans, clipSpans, mergeSpans, sameSpans, unionSpans, type Span } from './secret-values.ts';
@@ -535,6 +535,8 @@ export class ArchiveIndex {
     this.db.exec('CREATE TABLE IF NOT EXISTS seg_tries(t0 INTEGER PRIMARY KEY, t1 INTEGER, at INTEGER NOT NULL, fails INTEGER NOT NULL, dseq INTEGER NOT NULL, needs INTEGER, put INTEGER, early INTEGER, lost INTEGER, was TEXT)');
     // Spans whose segment was too big for one put: laid out smaller from then on (archive-periods.ts, layout).
     this.db.exec('CREATE TABLE IF NOT EXISTS seg_big(t0 INTEGER NOT NULL, t1 INTEGER NOT NULL, PRIMARY KEY(t0, t1))');
+    // When it was found so (a try, for the wait between joins: lastTried).
+    if (!(this.db.prepare('PRAGMA table_info(seg_big)').all() as { name: string }[]).some((c) => c.name === 'at')) this.db.exec('ALTER TABLE seg_big ADD COLUMN at INTEGER');
     // Two counters that only go up: a touch's (`dseq`) and a build's (`buildSeq`).
     this.db.exec("INSERT OR IGNORE INTO meta(key, value) VALUES('dseq', '0'); INSERT OR IGNORE INTO meta(key, value) VALUES('buildSeq', '0')");
     // Threads a snapshot left out whole that it would otherwise have built
@@ -2040,8 +2042,8 @@ export class ArchiveIndex {
         drop ? 'drop' : 'grew',
         drop ? dseq : null,
         now,
-        // Only a number: nothing arrived, so what's waiting for quiet in that day waits no longer for it.
-        how === 'num' ? ((this.read('SELECT coalesce(at, 0) AS at FROM dirt WHERE day = ?').get(dayOf(hour)) as { at: number } | undefined)?.at ?? now) : now,
+        // Only a number: nothing arrived, so what's waiting for quiet in that hour, or its day, waits no longer for it.
+        how === 'num' ? ((this.read('SELECT coalesce(at, 0) AS at FROM (SELECT at, 0 AS n FROM dirt_hour WHERE hour = ? UNION ALL SELECT at, 1 FROM dirt WHERE day = ?) ORDER BY n').get(hour, dayOf(hour)) as { at: number } | undefined)?.at ?? now) : now,
         drop ? now : null,
       );
     }
@@ -2263,25 +2265,37 @@ export class ArchiveIndex {
     return this.read('SELECT 1 AS x FROM dirt_hour WHERE hour >= ? AND hour < ? LIMIT 1').get(...dirtRange(p)) !== undefined;
   }
 
+  /** The last try at whatever began where `p` does (undefined: the last failure that was no period's own), and where that ended. */
+  tryAt(p: Period | undefined): { t1: number | null; last: Last } | undefined {
+    const r = this.read('SELECT t1, at, fails, dseq, needs, put, lost, was FROM seg_tries WHERE t0 = ?').get(p?.t0 ?? EVERY) as { t1: number | null; at: number; fails: number; dseq: number; needs: number | null; put: number | null; lost: number | null; was: string | null } | undefined;
+    return r && { t1: r.t1, last: { at: r.at, fails: r.fails, dseq: r.dseq, ...(r.needs !== null ? { needs: r.needs } : {}), ...(r.put !== null ? { put: r.put } : {}), ...(r.lost !== null ? { lost: r.lost } : {}), ...(r.was !== null ? { was: JSON.parse(r.was) as Last } : {}) } };
+  }
+
   /** The last try at a period, or at what it was before (holdsAll); undefined: the last failure that was no period's own. */
   lastOf(p: Period | undefined): Last | undefined {
-    const r = this.read('SELECT t1, at, fails, dseq, needs, put, early, lost, was FROM seg_tries WHERE t0 = ?').get(p?.t0 ?? EVERY) as { t1: number | null; at: number; fails: number; dseq: number; needs: number | null; put: number | null; early: number | null; lost: number | null; was: string | null } | undefined;
-    if (!r || (p && !this.holdsAll({ t0: p.t0, t1: r.t1 }, p))) return undefined;
-    return { at: r.at, fails: r.fails, dseq: r.dseq, ...(r.needs !== null ? { needs: r.needs } : {}), ...(r.put !== null ? { put: r.put } : {}), ...(r.early !== null ? { early: r.early } : {}), ...(r.lost !== null ? { lost: r.lost } : {}), ...(r.was !== null ? { was: JSON.parse(r.was) as Last } : {}) };
+    const r = this.tryAt(p);
+    return r && (!p || this.holdsAll({ t0: p.t0, t1: r.t1 }, p)) ? r.last : undefined;
+  }
+
+  /** A period tried is laid out no more (cut smaller): its try goes, and what it stood in the place of (tryAt, before it) is back, the first piece's. */
+  untry(p: Period, was: ReturnType<ArchiveIndex['tryAt']>): void {
+    this.write('DELETE FROM seg_tries WHERE t0 = ?', p.t0);
+    if (was) this.setLast({ t0: p.t0, t1: was.t1 }, was.last);
   }
 
   /** When a period before today was last tried, one no longer laid out too (too big for a segment); a time ahead of the clock doesn't count. */
   lastTried(now = this.clock()): number {
-    return (this.read('SELECT max(at) AS at FROM seg_tries WHERE t0 != ? AND t1 IS NOT NULL AND at <= ?').get(EVERY, now) as { at: number | null }).at ?? 0;
+    const today = dayStart(now);
+    return (this.read('SELECT max(at) AS at FROM (SELECT at FROM seg_tries WHERE t0 != ? AND t0 < ? AND t1 IS NOT NULL AND at <= ? UNION ALL SELECT at FROM seg_big WHERE t0 < ? AND at <= ?)').get(EVERY, today, now, today, now) as { at: number | null }).at ?? 0;
   }
 
-  /** Whether Convex was ever given a segment starting in it, as far as the tries kept say: its own, or a smaller one it holds in parts. */
+  /** Whether Convex was ever given a segment reaching into it, as far as the tries kept say: its own, a smaller one, or one from before it (a day not cut up yet). */
   everPut(p: Period): boolean {
-    return this.read('SELECT 1 AS x FROM seg_tries WHERE t0 >= ? AND t0 < ? AND put IS NOT NULL AND needs IS NOT 0 LIMIT 1').get(p.t0, rowsTo(p)) !== undefined;
+    return this.read('SELECT 1 AS x FROM seg_tries WHERE t0 >= 0 AND t0 < ? AND (t0 >= ? OR t1 IS NULL OR t1 > ?) AND put IS NOT NULL AND needs IS NOT 0 LIMIT 1').get(rowsTo(p), p.t0, p.t0) !== undefined;
   }
 
   setLast(p: Period | undefined, l: Last): void {
-    this.write('INSERT OR REPLACE INTO seg_tries(t0, t1, at, fails, dseq, needs, put, early, lost, was) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', p?.t0 ?? EVERY, p?.t1 ?? null, l.at, l.fails, l.dseq, l.needs ?? null, l.put ?? null, l.early ?? null, l.lost ?? null, l.was ? JSON.stringify(l.was) : null);
+    this.write('INSERT OR REPLACE INTO seg_tries(t0, t1, at, fails, dseq, needs, put, lost, was) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', p?.t0 ?? EVERY, p?.t1 ?? null, l.at, l.fails, l.dseq, l.needs ?? null, l.put ?? null, l.lost ?? null, l.was ? JSON.stringify(l.was) : null);
   }
 
   private anyRow(from: number, to: number): boolean {
@@ -2372,12 +2386,12 @@ export class ArchiveIndex {
       let n = 0;
       const now = this.clock();
       for (const p of periods) {
-        // What it retired, or stood in the place of.
-        const early = this.lastOf(p)?.early;
-        this.write('DELETE FROM seg_tries WHERE (t0 >= ? AND t0 < ?) OR t0 = ?', p.t0, rowsTo(p), EVERY);
-        this.setLast(p, { at: now, fails: 0, dseq, needs: p.bytes ?? 0, put: now, ...(early !== undefined ? { early } : {}) });
-        if (p.t1 === null) this.write("DELETE FROM meta WHERE key = 'openBuilt'");
-        if (p.t1 === null && p.bytes && by) this.write("INSERT INTO meta(key, value) VALUES('openBuilt', ?)", JSON.stringify({ buildSeq: by.buildSeq, at: by.at }));
+        // What it retired, or stood in the place of; and every period's wait, but
+        // for one with nothing to put (an hour just begun), which asks nothing of Convex.
+        this.write('DELETE FROM seg_tries WHERE (t0 >= ? AND t0 < ?) OR t0 = ?', p.t0, rowsTo(p), p.bytes ? EVERY : p.t0);
+        this.setLast(p, { at: now, fails: 0, dseq, needs: p.bytes ?? 0, put: now });
+        // Holding the newest text there is (the tail's hour just closed, say).
+        if (p.bytes && by && (p.t1 === null || !this.anyRow(p.t1, Number.MAX_SAFE_INTEGER))) this.write("INSERT OR REPLACE INTO meta(key, value) VALUES('openBuilt', ?)", JSON.stringify({ buildSeq: by.buildSeq, at: by.at }));
         const [from, to] = dirtRange(p);
         const hours = this.read('SELECT hour FROM dirt_hour WHERE hour >= ? AND hour < ?').all(from, to) as { hour: number }[];
         n += Number(this.write('DELETE FROM dirt_hour WHERE hour >= ? AND hour < ? AND dseq <= ?', from, to, dseq).changes);
@@ -2440,9 +2454,14 @@ export class ArchiveIndex {
     return layout(now, this.read('SELECT t0, t1 FROM seg_big').all() as { t0: number; t1: number }[]);
   }
 
-  /** A period's segment came out too big for one put: laid out smaller from now on. False: it can't be. */
+  /**
+   * A period's segment came out too big for one put: laid out smaller from
+   * now on. False: it can't be. The tail isn't noted: it has more than its
+   * hour, so what's too big of it now needn't be once that's closed.
+   */
   noteBig(p: Period): boolean {
-    this.write('INSERT OR IGNORE INTO seg_big(t0, t1) VALUES (?, ?)', p.t0, endOf(p));
+    if (p.t1 === null) return false;
+    this.write('INSERT OR IGNORE INTO seg_big(t0, t1, at) VALUES (?, ?, ?)', p.t0, p.t1, this.clock());
     return !this.periods().some((q) => q.t0 === p.t0 && q.t1 === p.t1);
   }
 
@@ -2471,12 +2490,14 @@ export class ArchiveIndex {
       const matched = starts.length === 1 && this.holdsAll(starts[0]!, p);
       // Covered: its own segment and no other, or none and nothing to put.
       const covered = matched || (!starts.length && (last?.needs === 0 || !this.anyRow(rowsFrom(p), rowsTo(p))));
+      const held = live.some((s) => s.t0 < rowsTo(p) && (s.t1 === null || s.t1 > p.t0));
       return {
         t0: p.t0,
         t1: p.t1,
         covered,
         ...(!covered && this.inParts(starts, p) ? { inParts: true as const } : {}),
-        held: live.some((s) => s.t0 < rowsTo(p) && (s.t1 === null || s.t1 > p.t0)),
+        held,
+        ...(!held && dirt && !this.anyRow(rowsFrom(p), rowsTo(p)) ? { empty: true as const } : {}),
         ...(dirt ? { dirt } : {}),
         ...(last ? { last } : {}),
       };
@@ -2484,7 +2505,7 @@ export class ArchiveIndex {
     return { periods, all: this.lastOf(undefined) };
   }
 
-  /** The build of the segment Convex took last for an open period (today's), and its snapshot's time. */
+  /** The build of the segment Convex took last with the newest text in it, and its snapshot's time. */
   openBuilt(): { buildSeq: number; at: number } | undefined {
     const r = this.read("SELECT value FROM meta WHERE key = 'openBuilt'").get() as { value: string } | undefined;
     return r && (JSON.parse(r.value) as { buildSeq: number; at: number });

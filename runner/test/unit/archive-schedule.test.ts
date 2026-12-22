@@ -17,7 +17,7 @@ import { convexSegments } from '../helpers/segment-backend.ts';
 import { ArchiveIndex } from '../../src/archive-index.ts';
 import { Peers, writeDrainInfo, type PeerClient } from '../../src/handover.ts';
 import { ArchiveSearch, formatArchiveSearch, keptThreadIds, type IndexedThread, type IndexState } from '../../src/archive-search.ts';
-import { layout, periodOf, periodSpan, plan, UNDATED_END, type Period } from '../../src/archive-periods.ts';
+import { dayStart, layout, periodSpan, plan, UNDATED_END, type Period } from '../../src/archive-periods.ts';
 import { formatIndex, formatRecheck, progressOf, type Behind, type IndexStatus } from '../../src/archive-progress.ts';
 import { nextDue, roomLeft, SHARED, waits, type Last, type PeriodState } from '../../src/archive-schedule.ts';
 import type { Live, LiveSegment } from '../../src/archive-put.ts';
@@ -39,7 +39,7 @@ const spans = (ps: readonly Period[]) => ps.map(span);
 
 // ---- what's due (pure)
 
-const NOW = Date.UTC(2026, 11, 22, 12);
+const NOW = Date.UTC(2026, 11, 22, 0, 16);
 // plan(NOW)'s periods, all covered and clean, and Convex holding each.
 const MIB = 1024 * 1024;
 const put = (at: number, mib = 1): Last => ({ at, fails: 0, dseq: 0, needs: mib * MIB, put: at });
@@ -64,8 +64,8 @@ test('S7: nothing dirty and everything covered: nothing due, ever', () => {
   for (let h = 0; h < 24 * 7; h++) assert.equal(due(q, NOW + h * HOUR), undefined);
 });
 
-test('S7: today, dirty: every 15 minutes, 3 a MiB once it is over 5, 2 hours at the most', () => {
-  for (const [mib, minutes] of [[1, 15], [5, 15], [10, 30], [20, 60], [64, 120]] as const) {
+test('S7: the open hour, dirty: every 10 minutes, 3 a MiB once it is over that, an hour at the most', () => {
+  for (const [mib, minutes] of [[1, 10], [3, 10], [5, 15], [10, 30], [19, 57]] as const) {
     const q = quiet();
     Object.assign(at(q, TODAY), { dirt: { since: NOW, at: NOW }, last: put(NOW, mib) });
     assert.equal(due(q, NOW + minutes * MIN - 1), undefined, `${mib} MiB, just before`);
@@ -218,23 +218,6 @@ test('S7: text and an index as big as it, whichever goes first: neither waits fo
     }
 });
 
-test("S7: a drop in today goes ahead of today's time once an hour, the first at once", () => {
-  const q = quiet();
-  const drop = (last: Last) => Object.assign(at(q, TODAY), { dirt: { since: NOW, at: NOW, drop: { since: NOW, seq: 9 } }, last });
-  // 28 MiB: every 84 minutes.
-  drop(put(NOW, 28));
-  assert.equal(due(q, NOW + 14 * MIN), undefined);
-  assert.deepEqual(nextDue(q.periods, q, NOW + 15 * MIN)!.early, true);
-  drop({ ...put(NOW, 28), early: NOW - 15 * MIN });
-  assert.equal(due(q, NOW + 44 * MIN), undefined);
-  assert.equal(due(q, NOW + 45 * MIN), TODAY);
-  drop({ ...put(NOW, 28), early: NOW });
-  assert.equal(due(q, NOW + 59 * MIN), undefined);
-  // In its own time, however lately one went before it.
-  drop({ ...put(NOW, 28), early: NOW + 40 * MIN });
-  assert.deepEqual(nextDue(q.periods, q, NOW + 84 * MIN), { period: { t0: at(q, TODAY).t0, t1: null }, order: [{ t0: at(q, TODAY).t0, t1: null }] });
-});
-
 test('S7: a period needing a newer one put first brings only that one, and is passed over while that one waits', () => {
   const q = quiet();
   // Yesterday's today still live, reaching past the block's end; today's own segment live as well: nothing needed.
@@ -289,7 +272,7 @@ test('S7: how pressing one is goes before how lately it was tried; but one whose
 
 test("S7: Convex holding more live segments than it lists: only periods wholly within the list, so the ones left over there go and the list is whole again", () => {
   // A year and a half of a today a day, never replaced: 550 live, the oldest 512 listed.
-  let all = Array.from({ length: 550 }, (_, i) => ({ id: `d${i}`, t0: NOW - 12 * HOUR - (549 - i) * DAY, t1: null as number | null }));
+  let all = Array.from({ length: 550 }, (_, i) => ({ id: `d${i}`, t0: dayStart(NOW) - (549 - i) * DAY, t1: null as number | null }));
   const list = (): Live => ({ segments: all.slice(0, 512), more: all.length > 512 });
   const periods = plan(NOW).map((p): PeriodState => ({ ...p, covered: false, held: true }));
   let n = 0;
@@ -312,21 +295,22 @@ test("S7: Convex holding more live segments than it lists: only periods wholly w
 
 // ---- periods cut smaller
 
-test('S7: a month too big keeps its week blocks, a week its first four days and last three, those two and two, or two and one, a day and today stay whole, undated text too; what holds a big span is big; no gap or overlap; a clock set back changes nothing of today', () => {
+test('S7: a month too big keeps its week blocks, a week its first four days and last three, those two and two, or two and one, today as it is for a day too big, undated text whole; what holds a big span is big; no gap or overlap; a clock set back changes nothing of today', () => {
   const now = Date.UTC(2027, 0, 3, 9);
   const dec = Date.UTC(2026, 11, 1);
   const day = { t0: Date.UTC(2026, 11, 8), t1: Date.UTC(2026, 11, 9) };
-  const of = (at: number, ...big: { t0: number; t1: number }[]) => spans(layout(at, big).filter((p) => p.t0 >= dec));
+  const of = (at: number, ...big: { t0: number; t1: number }[]) => once(layout(at, big).flatMap((p) => (p.t0 >= dec ? [folded(p, at)] : [])));
   const month = { t0: dec, t1: Date.UTC(2027, 0, 1) };
   // Periods in December, each up to the next.
   const days = (...at: number[]) => at.slice(1).map((d, i) => span({ t0: Date.UTC(2026, 11, at[i]!), t1: Date.UTC(2026, 11, d) }));
+  const six = (d: number) => [0, 6, 12, 18].map((h) => span({ t0: Date.UTC(2026, 11, d, h), t1: Date.UTC(2026, 11, d, h + 6) }));
   const blocks = ['2026-12-01..2026-12-08', '2026-12-08..2026-12-15', '2026-12-15..2026-12-22', '2026-12-22..2026-12-29', '2026-12-29..2027-01-01'];
   assert.deepEqual(of(now, month).slice(0, 5), blocks);
   // The blocks it had while it was open, so their segments stay.
-  assert.deepEqual(spans(plan(Date.UTC(2026, 11, 31, 9))).slice(-6, -2), blocks.slice(0, 4));
+  assert.deepEqual(of(Date.UTC(2026, 11, 31, 9)).slice(0, 4), blocks.slice(0, 4));
   assert.equal(layout(now, [{ t0: Date.UTC(2026, 1, 1), t1: Date.UTC(2026, 2, 1) }]).length, plan(now).length + 3, 'February has no fifth');
-  // A day: its week cut down to it, the month's others whole.
-  assert.deepEqual(of(now, day), [blocks[0], ...days(8, 9, 10, 12, 15), ...blocks.slice(2), '2027-01-01..2027-01-03', '2027-01-03..now']);
+  // A day: its week cut down to it and it into blocks of six hours, the month's others whole.
+  assert.deepEqual(of(now, day), [blocks[0], ...six(8), ...days(9, 10, 12, 15), ...blocks.slice(2), '2027-01-01..2027-01-03', '2027-01-03..now']);
   const week = (from: number, to: number) => ({ t0: Date.UTC(2026, 11, from), t1: Date.UTC(2026, 11, to) });
   assert.deepEqual(of(now, week(8, 15)), [blocks[0], ...days(8, 12, 15), ...blocks.slice(2), '2027-01-01..2027-01-03', '2027-01-03..now']);
   assert.deepEqual(of(now, week(12, 15)).slice(1, 5), days(8, 12, 14, 15).concat(blocks[2]!));
@@ -339,7 +323,7 @@ test('S7: a month too big keeps its week blocks, a week its first four days and 
   assert.deepEqual([12, 13, 14, 15].map((to) => open(12, to)), [days(8, 10, 12), days(8, 10, 12, 13), days(8, 10, 12, 13, 14), days(8, 10, 12, 15)]);
   const today = { t0: Date.UTC(2027, 0, 3), t1: Date.UTC(2027, 0, 4) };
   const all = layout(now, [day, today, { t0: 0, t1: Date.UTC(2024, 0, 1) }]);
-  assert.deepEqual(all, layout(now, [day]), 'today and undated text are never cut');
+  assert.deepEqual(all, layout(now, [day]), 'undated text is never cut, nor today for all of it being too big');
   assert.equal(all[0]!.t0, 0);
   for (let i = 1; i < all.length; i++) assert.equal(all[i]!.t0, all[i - 1]!.t1);
   // The clock set back before a big day.
@@ -420,6 +404,175 @@ test('S9: when one before today was last tried: any of them, one no longer laid 
   o.index.setLast({ t0: d(16), t1: d(17) }, put(NOW, 0));
   const given = (from: number, to: number) => o.index.everPut({ t0: d(from), t1: d(to) });
   assert.deepEqual([given(1, 8), given(2, 3), given(1, 2), given(3, 4), given(8, 15), given(15, 22)], [true, true, false, false, false, false], 'one put; not one too big, nor one with no words');
+  // An hour of a day that went up as one, or as one still open.
+  const hour = (n: number, h: number) => o.index.everPut({ t0: d(n) + h * HOUR, t1: d(n) + (h + 1) * HOUR });
+  assert.deepEqual([hour(2, 9), hour(9, 9), hour(16, 9), hour(22, 9)], [true, false, false, true]);
+});
+
+// ---- today in parts (S9)
+
+test('S9: today by the clock 15 minutes ago: its closed six hours, the closed hours of the open six, and the open hour; no gap or overlap at any minute, and each part once laid out stays till it joins the next size up', () => {
+  const at = (h: number, m: number) => spans(plan(Date.UTC(2026, 11, 22, h, m))).slice(39);
+  assert.deepEqual(at(0, 14), ['2026-12-15..2026-12-21', '2026-12-21..2026-12-21T06:00', '2026-12-21T06:00..2026-12-21T12:00', '2026-12-21T12:00..2026-12-21T18:00', ...[18, 19, 20, 21, 22].map((h) => `2026-12-21T${h}:00..2026-12-21T${h + 1}:00`), '2026-12-21T23:00..now'].slice(1));
+  assert.deepEqual(at(0, 15), [TODAY]);
+  assert.deepEqual(at(1, 14), [TODAY]);
+  assert.deepEqual(at(1, 15), ['2026-12-22..2026-12-22T01:00', '2026-12-22T01:00..now']);
+  assert.deepEqual(at(6, 14).length, 6);
+  assert.deepEqual(at(6, 15), ['2026-12-22..2026-12-22T06:00', '2026-12-22T06:00..now']);
+  assert.deepEqual(at(13, 30), ['2026-12-22..2026-12-22T06:00', '2026-12-22T06:00..2026-12-22T12:00', '2026-12-22T12:00..2026-12-22T13:00', '2026-12-22T13:00..now']);
+  let was = plan(Date.UTC(2026, 11, 27));
+  for (let t = Date.UTC(2026, 11, 27); t < Date.UTC(2027, 0, 3); t += 5 * MIN) {
+    const now = plan(t);
+    for (let i = 1; i < now.length; i++) assert.equal(now[i]!.t0, now[i - 1]!.t1);
+    assert.ok(now.at(-1)!.t1 === null && t - 15 * MIN - now.at(-1)!.t0 < HOUR);
+    // Each of before is whole in one of now.
+    for (const p of was) assert.ok(p.t1 === null || now.some((q) => q.t0 <= p.t0 && (q.t1 === null || q.t1 >= p.t1!)), `${span(p)} at ${new Date(t).toISOString()}`);
+    was = now;
+  }
+});
+
+test('S9: a day too big is its six hours each, one of those too big its hours, whatever holds it later; an hour stays whole, and the open one is never noted as too big', () => {
+  const d = (n: number, h = 0) => Date.UTC(2026, 11, n, h);
+  const of = (now: number, ...big: Period[]) => spans(layout(now, big as { t0: number; t1: number }[]).filter((p) => p.t0 >= d(22) && p.t0 < d(23)));
+  const six = ['2026-12-22..2026-12-22T06:00', '2026-12-22T06:00..2026-12-22T12:00', '2026-12-22T12:00..2026-12-22T18:00', '2026-12-22T18:00..2026-12-23'];
+  const hours = [6, 7, 8, 9, 10, 11].map((h) => span({ t0: d(22, h), t1: d(22, h + 1) }));
+  const later = Date.UTC(2027, 1, 5);
+  assert.deepEqual(of(later, { t0: d(22), t1: d(23) }), six);
+  for (const big of [{ t0: d(22, 6), t1: d(22, 12) }, { t0: d(22, 7), t1: d(22, 8) }]) {
+    assert.deepEqual(of(later, big), [six[0], ...hours, ...six.slice(2)]);
+    assert.deepEqual(of(d(22, 13) + 20 * MIN, big), [six[0], ...hours, '2026-12-22T12:00..2026-12-22T13:00', '2026-12-22T13:00..now']);
+  }
+  const o = openIndex();
+  o.clock.now = d(22, 13) + 20 * MIN;
+  assert.equal(o.index.noteBig({ t0: d(22, 13), t1: null }), false);
+  assert.equal(o.index.db.prepare('SELECT count(*) AS n FROM seg_big').get()!.n, 0);
+  assert.equal(o.index.noteBig({ t0: d(22, 6), t1: d(22, 12) }), true);
+  assert.equal(o.index.noteBig({ t0: d(22, 7), t1: d(22, 8) }), false);
+  o.index.close();
+});
+
+// Its parts at 13:20: two of six hours, 12:00 to 13:00, and the open hour; all but `name` as they are.
+const AFTER = Date.UTC(2026, 11, 22, 13, 20);
+const HOUR12 = '2026-12-22T12:00..2026-12-22T13:00';
+const SIX = '2026-12-22T06:00..2026-12-22T12:00';
+const OPEN = '2026-12-22T13:00..now';
+
+test('S9: a closed part of today: 15 minutes after the last of its new text, 30 after the first, 3 a MiB since its own last put, an hour at the most; no wait for the first upload of one; the open hour before it, whatever its size', () => {
+  const now = AFTER;
+  const first = (p: Partial<PeriodState>, name = HOUR12, busy = false) => {
+    const q = quiet(now);
+    Object.assign(at(q, name), p);
+    for (let m = 0; m <= 90; m++) {
+      if (busy) at(q, name).dirt = { since: now, at: now + m * MIN };
+      if (due(q, now + m * MIN) === name) return m;
+    }
+    return undefined;
+  };
+  const dirt = { since: now, at: now };
+  assert.equal(first({ dirt }), 15);
+  assert.equal(first({ dirt }, HOUR12, true), 30, 'touched all the while');
+  assert.equal(first({ dirt, last: put(now, 8) }), 24);
+  assert.equal(first({ dirt, last: put(now, 8) }, SIX), 24);
+  assert.equal(first({ dirt, last: put(now, 60) }), 60);
+  assert.equal(first({ dirt, covered: false, last: undefined }), 0, 'not in Convex yet: at once');
+  // As it was put with others, or while it was open.
+  assert.equal(first({ dirt, covered: false, last: put(now, 60) }), 0);
+  // A drop: quiet for two minutes, no sooner than its time either.
+  assert.equal(first({ dirt: { ...dirt, drop: { since: now, seq: 5 } } }), 2);
+  assert.equal(first({ dirt: { ...dirt, drop: { since: now, seq: 5 } }, last: put(now, 8) }), 24);
+  // One part's put holds no other up.
+  const q = quiet(now);
+  Object.assign(at(q, SIX), { last: put(now, 60) });
+  Object.assign(at(q, HOUR12), { dirt: { since: now - HOUR, at: now - HOUR } });
+  assert.equal(due(q, now), HOUR12);
+  Object.assign(at(q, OPEN), { dirt, last: put(now - 11 * MIN, 1) });
+  assert.equal(due(q, now), OPEN);
+  Object.assign(at(q, OPEN), { covered: false, last: undefined, dirt: undefined });
+  at(q, HOUR12).covered = false;
+  assert.equal(due(q, now), OPEN, 'newest first');
+});
+
+test('S9: no wait after a try that was put; one after a failure, one that never ended, or one too big or with no room, whatever was put before it', () => {
+  const last = (x: Partial<Last>): Last => ({ at: NOW, fails: 0, dseq: 0, ...x });
+  assert.equal(waits(last({ needs: 1, put: NOW }), NOW), false);
+  assert.equal(waits(last({ needs: 0, put: NOW }), NOW), false);
+  assert.equal(waits(last({ fails: 1, put: NOW - HOUR }), NOW), true);
+  assert.equal(waits(last({ needs: 65 * MIB, put: NOW - HOUR }), NOW + 15 * MIN - 1), true);
+  assert.equal(waits(last({ needs: 65 * MIB, put: NOW - HOUR }), NOW + 15 * MIN), false);
+  assert.equal(waits(last({}), NOW), true);
+});
+
+test('S9: something taken out of a part, or an older period, each minute for hours: put again no sooner than its pace each time', () => {
+  for (const [name, mib, pace] of [[HOUR12, 1, 15], [HOUR12, 12, 36], [SIX, 40, 60], [BLOCK, 60, 15], [NOV, 60, 15]] as const) {
+    const q = quiet(AFTER);
+    const p = at(q, name);
+    const puts: number[] = [];
+    for (let m = 0; m < 600; m++) {
+      const now = AFTER + m * MIN;
+      const since = p.dirt?.since ?? now;
+      p.dirt = { since, at: now, drop: { since, seq: m } };
+      if (due(q, now) !== name) continue;
+      puts.push(m);
+      p.dirt = undefined;
+      p.last = { ...put(now, mib), dseq: m };
+    }
+    assert.ok(puts.length >= 9 && puts.slice(1).every((m, i) => m - puts[i]! === pace), `${name} of ${mib} MiB: ${puts.join()}`);
+  }
+});
+
+test('S9: no room for a closed hour while the open one still goes: said of that hour alone; a try going now is known by both its ends', () => {
+  const q = quiet(AFTER);
+  const [hour, open] = [at(q, HOUR12), at(q, OPEN)];
+  // The hour was the open one: its segment is still live, and now two are wanted for it.
+  q.live.segments = q.live.segments.filter((s) => s.t0 < hour.t0);
+  q.live.segments.push({ id: 'old', t0: hour.t0, t1: null, bytes: 4 * MIB });
+  Object.assign(hour, { covered: false, dirt: { since: AFTER, at: AFTER, drop: { since: AFTER, seq: 9 } }, last: { at: AFTER - MIN, fails: 0, dseq: 9, needs: 4 * MIB } });
+  Object.assign(open, { covered: false, dirt: { since: AFTER, at: AFTER }, last: { at: 0, fails: 0, dseq: 9, needs: 2 * MIB } });
+  q.free = { recent: MIB, older: 0 };
+  const got = (going?: Period) => progressOf(q.periods, q, AFTER, undefined, going).behind.map((b) => [span(b), b.why, b.on && span(b.on)]);
+  assert.equal(due(q, AFTER), undefined);
+  assert.deepEqual(got(), [[OPEN, 'room', undefined], [HOUR12, 'room', OPEN]]);
+  q.free = { recent: 2 * MIB, older: 0 };
+  assert.equal(due(q, AFTER), OPEN);
+  // Begun, so a failure till it ends; going, it isn't, but only as itself, not as another starting there.
+  q.free = ANY;
+  Object.assign(hour, { last: { at: AFTER, fails: 1, dseq: 9, was: { at: 0, fails: 0, dseq: -1 } } });
+  open.covered = true;
+  open.dirt = undefined;
+  q.live.segments.push({ id: 'new', t0: open.t0, t1: null, bytes: MIB });
+  assert.deepEqual(got(), [[HOUR12, 'failed', undefined]]);
+  assert.deepEqual(got({ t0: hour.t0, t1: null }), [[HOUR12, 'failed', undefined]]);
+  assert.deepEqual(got({ t0: hour.t0, t1: hour.t1 }), [[HOUR12, undefined, undefined]]);
+  // By the clock here.
+  const none = { n: 0, names: [] };
+  const s: IndexStatus = { progress: progressOf(q.periods, q, AFTER), leftOut: { held: none, part: none, again: none, noNum: 0, refused: none, unread: none, stuck: none }, sent: { since: AFTER, puts: 0, bytes: 0 } };
+  inZone('Asia/Shanghai', () => assert.match(formatIndex(s, AFTER), /failed, will try again: 20:00 to 21:00 \(uploaded before\)/));
+});
+
+test('S9: when the open hour next goes: its pace, or the end of its hour if that is sooner', () => {
+  const q = quiet(AFTER);
+  const next = (last: Last) => {
+    Object.assign(at(q, OPEN), { dirt: { since: AFTER, at: AFTER }, last });
+    return (progressOf(q.periods, q, AFTER).next! - AFTER) / MIN;
+  };
+  assert.deepEqual([next(put(AFTER)), next(put(AFTER, 10)), next(put(AFTER, 60))], [10, 30, 55]);
+});
+
+test('S9: an index from before hours: when a too-big span was found is not known, and is kept from then on', () => {
+  let o = openIndex();
+  o.index.db.exec('DROP TABLE seg_big; CREATE TABLE seg_big(t0 INTEGER NOT NULL, t1 INTEGER NOT NULL, PRIMARY KEY(t0, t1))');
+  o.index.db.prepare('INSERT INTO seg_big VALUES (?, ?)').run(Date.UTC(2026, 11, 8), Date.UTC(2026, 11, 15));
+  o = o.again();
+  assert.equal(o.index.lastTried(), 0);
+  assert.ok(spans(o.index.periods()).includes('2026-12-08..2026-12-12'));
+  o.index.noteBig({ t0: Date.UTC(2026, 11, 8), t1: Date.UTC(2026, 11, 12) });
+  assert.equal(o.index.lastTried(), NOW);
+  // Today's own say nothing of when an older one was tried.
+  o.clock.now = AFTER;
+  o.index.noteBig({ t0: Date.UTC(2026, 11, 22, 6), t1: Date.UTC(2026, 11, 22, 12) });
+  o.index.setLast({ t0: Date.UTC(2026, 11, 22, 12), t1: Date.UTC(2026, 11, 22, 13) }, put(AFTER));
+  assert.equal(o.index.lastTried(), NOW);
+  o.index.close();
 });
 
 // ---- what the index stores
@@ -543,23 +696,27 @@ test('S7: a dirt row from before S7 has no kind: it counts as a drop, from long 
   assert.deepEqual(o.state(TODAY).dirt, { since: 0, at: NOW, drop: { since: 0, seq: 5 } });
 });
 
-// The dirt as a runner from before S9 kept it, by day: its own statements.
-function dirtByDay() {
+// The dirt as a runner from before S9 kept it: its own statements.
+function dirtByHour() {
   const db = new DatabaseSync(':memory:');
   db.exec('CREATE TABLE dirt(day INTEGER PRIMARY KEY, dseq INTEGER NOT NULL, kind TEXT, dropped INTEGER, since INTEGER, at INTEGER, drop_at INTEGER)');
-  return { db, ...onDays(db) };
+  return { db, ...onDays(db, HOUR) };
 }
-function onDays(db: DatabaseSync) {
-  const range = (p: Period) => [p.t0 === 0 ? -1 : Math.floor(p.t0 / DAY), p.t1 === null ? Number.MAX_SAFE_INTEGER : p.t1 === UNDATED_END ? 0 : Math.floor(p.t1 / DAY)];
+// `unit`: of an hour, the same by the hour.
+function onDays(db: DatabaseSync, unit = DAY) {
+  const range = (p: Period) => [p.t0 === 0 ? -1 : Math.floor(p.t0 / unit), p.t1 === null ? Number.MAX_SAFE_INTEGER : p.t1 === UNDATED_END ? 0 : Math.floor(p.t1 / unit)];
   return {
     touch(touched: { ts: number; how: 'num' | 'grew' | 'drop' }[], dseq: number, now: number) {
       const days = new Map<number, 'num' | 'grew' | 'drop'>();
       const more = ['num', 'grew', 'drop'];
       for (const { ts, how } of touched) {
-        const day = ts < UNDATED_END ? -1 : Math.floor(ts / DAY);
+        const day = ts < UNDATED_END ? -1 : Math.floor(ts / unit);
         if (more.indexOf(how) > more.indexOf(days.get(day) ?? '')) days.set(day, how);
       }
-      for (const [day, how] of days) {
+      // A number alone, new to an hour: as long ago as its day's last touch.
+      const long = (h: number) => (h < 0 || unit === DAY ? undefined : (db.prepare('SELECT max(coalesce(at, 0)) AS at FROM dirt WHERE day BETWEEN ? AND ?').get(h - (h % 24), h - (h % 24) + 23) as { at: number | null }).at) ?? now;
+      const rows = [...days].map(([day, how]) => ({ day, how, at: how === 'num' ? long(day) : now }));
+      for (const { day, how, at } of rows) {
         const drop = how === 'drop';
         db.prepare(
           `INSERT INTO dirt(day, dseq, kind, dropped, since, at, drop_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(day) DO UPDATE SET
@@ -567,7 +724,7 @@ function onDays(db: DatabaseSync) {
             dropped = CASE WHEN excluded.kind = 'drop' THEN excluded.dropped WHEN kind IS NULL THEN coalesce(dropped, dseq) ELSE dropped END,
             kind = CASE WHEN excluded.kind = 'grew' AND kind = 'grew' THEN 'grew' ELSE 'drop' END,
             dseq = excluded.dseq, at = CASE WHEN ? THEN coalesce(at, 0) ELSE excluded.at END`,
-        ).run(day, dseq, drop ? 'drop' : 'grew', drop ? dseq : null, now, now, drop ? now : null, how === 'num' ? 1 : 0);
+        ).run(day, dseq, drop ? 'drop' : 'grew', drop ? dseq : null, now, at, drop ? now : null, how === 'num' ? 1 : 0);
       }
     },
     done(p: Period, dseq: number) {
@@ -588,20 +745,24 @@ function onDays(db: DatabaseSync) {
 }
 type Private = { touchTs: (ts: number, how: string) => void; flushTouch: () => void };
 
-test('S9: dirt by the hour decides just what it did by the day: the same weeks of touches, builds, midnights, restarts and older runners in between, by both, and the same period next each time; but text a put left still counts from that put once its period is another', () => {
+test("S9: dirt by the hour, over weeks of touches, builds, midnights, restarts and older runners in between: just what the old statements keep, by the hour; but text a put left still counts from that put once its period is another, and a day an older runner touched is all as dirty as it was, or more", () => {
   let later = 0;
+  let more = 0;
   for (let seed = 1; seed <= 6; seed++) {
     let x = seed * 7919;
     const r = (n: number) => (x = (Math.imul(x, 1_664_525) + 1_013_904_223) >>> 0) % n;
     let o = openIndex();
-    // An older runner's, all along.
-    const old = dirtByDay();
+    const old = dirtByHour();
     let live: LiveSegment[] = [];
     let builds = 0;
-    let older = 0;
-    // When each day was last put, and as part of what.
+    // When each hour was last put, and as part of what.
     const puts = new Map<number, { as: string; at: number }>();
-    const days = (p: Period) => old.db.prepare('SELECT day FROM dirt WHERE day >= ? AND day < ?').all(p.t0 === 0 ? -1 : p.t0 / DAY, p.t1 === UNDATED_END ? 0 : p.t1 === null ? Number.MAX_SAFE_INTEGER : p.t1 / DAY) as { day: number }[];
+    // The days an older runner touched, till they're clean.
+    const loose = new Set<number>();
+    const hoursIn = (db: DatabaseSync, table: string, col: string, from: number, to: number) => (db.prepare(`SELECT ${col} AS h FROM ${table} WHERE ${col} >= ? AND ${col} < ?`).all(from, to) as { h: number }[]).map((x) => x.h);
+    const from = (p: Period) => (p.t0 === 0 ? -1 : p.t0 / HOUR);
+    const to = (p: Period) => (p.t1 === UNDATED_END ? 0 : p.t1 === null ? Number.MAX_SAFE_INTEGER : p.t1 / HOUR);
+    const dayOf = (hour: number) => (hour < 0 ? -1 : Math.floor(hour / 24));
     const some = () => {
       const how = (['num', 'grew', 'grew', 'grew', 'drop'] as const)[r(5)]!;
       const ts = [o.clock.now, o.clock.now, o.clock.now - r(3 * DAY), o.clock.now - r(80 * DAY), Date.UTC(2020, 1, 1), o.clock.now + r(2 * DAY)][r(6)]!;
@@ -616,10 +777,10 @@ test('S9: dirt by the hour decides just what it did by the day: the same weeks o
     };
     const isPut = (p: Period, seen: number) => {
       old.done(p, seen);
-      for (const { day } of days(p)) puts.set(day, { as: span(p), at: o.clock.now });
+      for (const h of hoursIn(old.db, 'dirt', 'day', from(p), to(p))) puts.set(h, { as: span(p), at: o.clock.now });
       live = [...live.filter((q) => q.t0 < p.t0 || (p.t1 !== null && q.t0 >= p.t1)), { id: `s${builds++}`, ...p, bytes: MIB }].sort((a, b) => a.t0 - b.t0);
     };
-    // The older one has the index for a while: its own statements, on its own table.
+    // The older one has the index for a while: its own statements, on its own table, today one period.
     const away = () => {
       const db = new DatabaseSync(o.dbFile);
       const its = onDays(db);
@@ -631,9 +792,11 @@ test('S9: dirt by the hour decides just what it did by the day: the same weeks o
         if (r(3)) {
           its.touch(all, ++dseq, o.clock.now);
           old.touch(all, dseq, o.clock.now);
+          for (const { ts } of all) loose.add(ts < UNDATED_END ? -1 : Math.floor(ts / DAY));
         }
         if (r(2)) continue;
-        const p = periodOf(plan(o.clock.now), some().ts);
+        const today = dayStart(o.clock.now);
+        const p = [...plan(o.clock.now).filter((q) => q.t0 < today), { t0: today, t1: null }].findLast((q) => q.t0 <= Math.max(0, some().ts))!;
         its.done(p, seen);
         db.prepare('DELETE FROM seg_tries WHERE t0 >= ? AND t0 < ?').run(p.t0, p.t1 ?? Number.MAX_SAFE_INTEGER);
         db.prepare('INSERT INTO seg_tries(t0, t1, at, fails, dseq, needs, put) VALUES (?, ?, ?, 0, ?, 1, ?)').run(p.t0, p.t1, o.clock.now, seen, o.clock.now);
@@ -641,39 +804,39 @@ test('S9: dirt by the hour decides just what it did by the day: the same weeks o
       }
       db.prepare("UPDATE meta SET value = ? WHERE key = 'dseq'").run(String(dseq));
       db.close();
-      older++;
     };
+    const midnight = (t: number | null) => t === null || t % DAY === 0;
     for (let m = 0; m < 700; m++) {
       o.clock.now += (1 + r(40)) * MIN;
       if (r(3)) touch();
       if (!r(60)) o = o.again();
       if (m % 40 === 39) o = o.again(away);
+      for (const day of loose) if (!hoursIn(o.index.db, 'dirt_hour', 'hour', day < 0 ? -1 : day * 24, day < 0 ? 0 : day * 24 + 24).length) loose.delete(day);
       // Every period has text, so one Convex has nothing of is due.
-      const hours = o.index.periodStates(live).periods.map((p): PeriodState => ({ ...p, covered: p.covered && live.some((s) => s.t0 === p.t0) }));
-      const byDay = hours.map(({ dirt: _, ...p }): PeriodState => {
-        const dirt = old.dirt(p, p.last?.put);
-        return { ...p, ...(dirt ? { dirt } : {}) };
-      });
-      // Its day rows, as an older runner would find them.
+      const periods = o.index.periodStates(live).periods.map((p): PeriodState => ({ ...p, covered: p.covered && live.some((s) => s.t0 === p.t0) }));
       const mirror = onDays(o.index.db);
-      let same = true;
-      for (const [i, { dirt: was, ...p }] of byDay.entries()) {
-        const { dirt } = hours[i]!;
-        assert.deepEqual(mirror.dirt(p, p.last?.put), dirt, `seed ${seed}, step ${m}, ${span(p)}`);
-        const moved = days(p).flatMap(({ day }) => puts.get(day) ?? []).filter((x) => x.as !== span(p));
-        const most = Math.max(0, ...moved.map((x) => x.at));
+      for (const p of periods) {
+        const { dirt } = p;
+        const was = old.dirt(p, p.last?.put);
+        const at = `seed ${seed}, step ${m}, ${span(p)}`;
+        // Its day rows, as an older runner would find them.
+        if (midnight(p.t0) && midnight(p.t1)) assert.deepEqual(mirror.dirt(p, p.last?.put), dirt, at);
+        const its = hoursIn(o.index.db, 'dirt_hour', 'hour', from(p), to(p));
+        if (its.some((h) => loose.has(dayOf(h)))) {
+          assert.ok(!was || (dirt && (!was.drop || (dirt.drop && dirt.drop.seq >= was.drop.seq))), at);
+          if (!was) more++;
+          continue;
+        }
         const but = (d: typeof was) => d && { at: d.at, seq: d.drop?.seq };
-        assert.deepEqual(but(dirt), but(was), `seed ${seed}, step ${m}, ${span(p)}`);
+        assert.deepEqual(but(dirt), but(was), at);
+        const most = Math.max(0, ...its.flatMap((h) => puts.get(h) ?? []).flatMap((x) => (x.as === span(p) ? [] : [x.at])));
         for (const [is, had] of [[dirt?.since, was?.since], [dirt?.drop?.since, was?.drop?.since]]) {
           if (is === had) continue;
-          assert.ok(is! > had! && is! <= most, `seed ${seed}, step ${m}, ${span(p)}: ${is} for ${had}, put ${most}`);
-          same = false;
+          assert.ok(is! > had! && is! <= most, `${at}: ${is} for ${had}, put ${most}`);
           later++;
         }
       }
-      const look = { live: { segments: live, more: false }, free: ANY };
-      const next = nextDue(hours, look, o.clock.now);
-      if (same) assert.deepEqual(next, nextDue(byDay, look, o.clock.now));
+      const next = nextDue(periods, { live: { segments: live, more: false }, free: ANY }, o.clock.now);
       // Built and put, more coming meanwhile.
       for (const p of next?.order ?? []) {
         const seen = o.index.lastTouch();
@@ -683,10 +846,10 @@ test('S9: dirt by the hour decides just what it did by the day: the same weeks o
         isPut(p, seen);
       }
     }
-    assert.ok(builds > 150 && older > 3, `${builds} builds, ${older} times to an older runner`);
+    assert.ok(builds > 150, `${builds} builds`);
     o.index.close();
   }
-  assert.ok(later > 10, `${later} times it did`);
+  assert.ok(later > 10 && more > 10, `${later} times later, ${more} times more`);
 });
 
 test('S9: a dirty day, one from before S7 too, whose times are not kept, so long ago: a number since changes nothing of that; what comes as it is built counts from its put, across midnight too', () => {
@@ -773,10 +936,10 @@ test("S7: covered: a period's own segment and no other; one that stops short wit
   // Reached into (what's dropped may still be found) by one from before it too.
   const held = (live: Period[]) => o.state(BLOCK, live).held;
   assert.deepEqual([held([]), held([{ t0: d(1), t1: null }]), held([{ t0: d(1), t1: d(15) }]), held([{ t0: d(22), t1: null }]), held([{ t0: d(16), t1: d(17) }])], [false, true, false, false, true]);
-  o.index.setLast(o.state(BLOCK), { at: 1, fails: 2, dseq: 0, early: 5 });
+  o.index.setLast(o.state(BLOCK), { at: 1, fails: 2, dseq: 0 });
   o.index.buildDone([{ ...o.state(BLOCK), bytes: 0 }], o.index.lastTouch());
   assert.equal(covered([]), true, 'built, and it had no words');
-  assert.deepEqual(o.index.lastOf(o.state(BLOCK)), { at: NOW, fails: 0, dseq: o.index.lastTouch(), needs: 0, put: NOW, early: 5 });
+  assert.deepEqual(o.index.lastOf(o.state(BLOCK)), { at: NOW, fails: 0, dseq: o.index.lastTouch(), needs: 0, put: NOW });
 });
 
 test('S9: in parts: smaller segments within the period, with no text between them, before or after; never one that runs out of it, nor a period covered', () => {
@@ -821,7 +984,7 @@ test('S7: what is known of a period stands while its period grows by days with n
   const d = (n: number) => Date.UTC(2026, 11, n);
   new Thread(o.threadsDir, A).add(d(18), user('one'));
   o.catchUp(A);
-  const l: Last = { at: NOW, fails: 2, dseq: 3, needs: 5, put: NOW - 1, early: 4 };
+  const l: Last = { at: NOW, fails: 2, dseq: 3, needs: 5, put: NOW - 1 };
   o.index.setLast({ t0: d(15), t1: d(17) }, l);
   assert.deepEqual(o.index.lastOf({ t0: d(15), t1: d(18) }), l);
   assert.equal(o.index.lastOf({ t0: d(15), t1: d(19) }), undefined);
@@ -839,7 +1002,12 @@ async function until(f: () => Promise<boolean> | boolean, what: string): Promise
   assert.fail(what);
 }
 
-type Put = { span: string; at: number; words: boolean; replaced: number };
+// `span`: a part of the day it was put in as that day's `..now`, as most of
+// these tests are about other things than how today is laid out; `exact`: as put.
+type Put = { span: string; exact: string; at: number; words: boolean; replaced: number };
+const folded = (p: Period, now: number): string => (p.t0 >= dayStart(now) ? span({ t0: dayStart(now), t1: null }) : span(p));
+// One after another the same, once.
+const once = (names: readonly string[]) => names.filter((x, i) => x !== names[i - 1]);
 type Extra = { start?: number; tickMs?: number; maxSegment?: number; kept?: () => string[]; handingOver?: () => string | undefined; disk?: true; answers?: string; cutWaitMs?: number };
 // A kept thread's thread.json, as the runner that keeps it writes it.
 const record = (home: string, id: string, more: Partial<ThreadRecord> = {}) => fs.writeFileSync(path.join(home, 'threads', id, 'thread.json'), JSON.stringify({ ...meta(id), status: 'idle', permissionMode: 'ask', ...more }));
@@ -869,7 +1037,7 @@ async function runner(extra: Extra = {}) {
   const said: string[] = [];
   const told: string[] = [];
   const sw = { on: true, sync: true, segments: true, owner: true, tooOld: false, nums: true };
-  cs.hooks.put = (a) => (puts.push({ span: span(a.span), at: now(), words: Boolean(a.segment), replaced: a.replaces.length }), undefined);
+  cs.hooks.put = (a) => (puts.push({ span: folded(a.span, now()), exact: span(a.span), at: now(), words: Boolean(a.segment), replaced: a.replaces.length }), undefined);
   const kinds: string[] = [];
   const known = { now: new KnownValues({ env: {}, folders: false, ...(extra.answers ? { answersDir: extra.answers } : {}) }) };
   // `disk`: B isn't this runner's, but the older one's, read from its files as main.ts does.
@@ -949,7 +1117,8 @@ async function runner(extra: Extra = {}) {
       }
       return puts.slice(from);
     },
-    live: async () => spans((await cs.live()).segments),
+    live: async () => once((await cs.live()).segments.map((s) => folded(s, now()))),
+    exactly: async () => spans((await cs.live()).segments),
     builds: () => kinds.filter((k) => k === 'buildStart').length,
     restart: async () => {
       await c.s.close();
@@ -962,9 +1131,9 @@ async function runner(extra: Extra = {}) {
       for (const x of (await cs.live()).segments) {
         const files = cs.b.rows('archiveSegmentFiles').filter((f) => f.segmentId === x.id).sort((p, q) => p.part - q.part);
         const seg = await SegmentReader.open(partsReader(async (part, start, end) => new Uint8Array(cs.blobs.get(files[part]!.storageId)!.subarray(start, end))));
-        if (await seg.lookup(word)) out.push(span(x));
+        if (await seg.lookup(word)) out.push(folded(x, now()));
       }
-      return out;
+      return once(out);
     },
   });
 }
@@ -977,10 +1146,10 @@ async function using(extra: Extra, f: (c: Runner) => Promise<void>): Promise<voi
     await c.s.close();
   }
 }
-const spanOf = (ps: Put[]) => ps.map((p) => p.span);
+const spanOf = (ps: Put[]) => once(ps.map((p) => p.span));
 const minutesApart = (ps: Put[]) => ps.slice(1).map((p, i) => Math.round((p.at - ps[i]!.at) / MIN));
 
-test('S7: the first run puts every period with text, newest first; then today every 15 minutes while there is new text, and nothing while there is none', () =>
+test('S7: the first run puts every period with text, newest first; then the open hour every 10 minutes while there is new text, each hour once more when it is over, and nothing while there is none', () =>
   using({}, async (c) => {
     c.threads[A]!.add(Date.UTC(2026, 9, 5), user('october'));
     c.threads[A]!.add(Date.UTC(2026, 10, 5), user('november'));
@@ -988,25 +1157,27 @@ test('S7: the first run puts every period with text, newest first; then today ev
     c.threads[A]!.add(Date.UTC(2026, 11, 16), user('block'));
     await c.say(A, 'today');
     // Its text is still arriving: Convex hears of nothing yet but today.
-    assert.deepEqual((await c.pass()).map((p) => p.span), [TODAY]);
+    assert.deepEqual(spanOf(await c.pass()), [TODAY]);
     const first = await c.pass(20 * MIN);
-    assert.deepEqual(first.map((p) => p.span), [BLOCK, '2026-12-08..2026-12-15', NOV, OCT]);
+    assert.deepEqual(spanOf(first), [BLOCK, '2026-12-08..2026-12-15', NOV, OCT]);
     assert.deepEqual(await c.live(), [OCT, NOV, '2026-12-08..2026-12-15', BLOCK, TODAY]);
     for (const w of ['october', 'november', 'second', 'block', 'today']) assert.equal((await c.find(w)).length, 1, w);
-    // Busy: a message every 5 minutes for two hours.
+    // Busy: a message every 5 minutes for two hours, 01:15 and 02:15 among them.
     const at = c.puts.length;
     for (let i = 0; i < 24; i++) {
       await c.say(A, `busy${i}`);
       await c.pass(5 * MIN);
     }
     const busy = c.puts.slice(at);
-    assert.ok(busy.every((p) => p.span === TODAY && p.replaced === 1));
-    assert.ok(minutesApart(busy).every((m) => m >= 15 && m <= 20), JSON.stringify(minutesApart(busy)));
-    await c.pass(15 * MIN);
+    assert.ok(busy.every((p) => p.span === TODAY && p.replaced <= 1));
+    const open = busy.filter((p) => p.exact.endsWith('..now'));
+    assert.ok(minutesApart(open).every((m) => m >= 10 && m <= 15), JSON.stringify(minutesApart(open)));
+    assert.deepEqual(busy.filter((p) => !open.includes(p)).map((p) => p.exact), ['2026-12-22..2026-12-22T01:00', '2026-12-22T01:00..2026-12-22T02:00']);
+    await c.pass(65 * MIN);
     assert.deepEqual(await c.find('busy23'), [TODAY]);
-    assert.ok(c.cs.calls.filter((x) => x === 'liveSegments').length <= c.puts.length + 4, 'asked after a put, not each minute');
+    assert.ok(c.cs.calls.filter((x) => x === 'liveSegments').length <= c.puts.length + 6, 'asked after a put, not each minute');
     const built = c.builds();
-    assert.deepEqual(await c.pass(6 * HOUR, 15 * MIN), []);
+    assert.deepEqual(await c.pass(2 * HOUR, 15 * MIN), []);
     assert.equal(c.builds(), built, 'nor built');
   }));
 
@@ -1058,7 +1229,7 @@ test('S7: a midnight, a week block and a month end each converge to exactly the 
   }));
 
 test('S7: catching up after days asleep: newest first, no step leaving anything unfindable', () =>
-  using({ start: Date.UTC(2026, 11, 14, 20) }, async (c) => {
+  using({ start: Date.UTC(2026, 11, 14, 20, 30) }, async (c) => {
     c.threads[A]!.add(Date.UTC(2026, 11, 3), user('week'));
     await c.say(A, 'before');
     await c.pass(HOUR, 15 * MIN);
@@ -1071,8 +1242,8 @@ test('S7: catching up after days asleep: newest first, no step leaving anything 
       for (const w of had) assert.ok((await c.find(w)).length, `${w} before putting ${span(a.span)}`);
       return hook(a, n);
     };
-    const puts = await c.pass(HOUR, 15 * MIN);
-    assert.deepEqual(puts.map((p) => p.span), ['2026-12-17..now', '2026-12-08..2026-12-15']);
+    const puts = await c.pass(40 * MIN, 10 * MIN);
+    assert.deepEqual(spanOf(puts), ['2026-12-17..now', '2026-12-08..2026-12-15']);
     assert.deepEqual(await c.live(), ['2026-12-01..2026-12-08', '2026-12-08..2026-12-15', '2026-12-17..now']);
     for (const w of [...had, 'after']) assert.equal((await c.find(w)).length, 1, w);
   }));
@@ -1102,7 +1273,7 @@ test('S7: something taken out of an older period is out of its segment within 15
     // More, late: quiet for an hour first.
     await c.say(B, 'latecomer', Date.UTC(2026, 10, 6));
     assert.deepEqual(await c.pass(55 * MIN), []);
-    assert.deepEqual((await c.pass(10 * MIN)).map((p) => p.span), [NOV]);
+    assert.deepEqual(spanOf(await c.pass(10 * MIN)), [NOV]);
     assert.deepEqual(await c.find('latecomer'), [NOV]);
   }));
 
@@ -1141,7 +1312,7 @@ const reasons = (c: Runner, what: string) => c.said.filter((m) => m.includes(wha
 const refusal = (kind: string) => ({ throw: Object.assign(new Error(kind), { data: { kind } }) });
 
 test('S7: no room in Convex: the newest go, today and this week have more to grow into, live text still goes; then nothing is built or sent for days, until there is room; a drop in one Convex holds goes all the same', () =>
-  using({}, async (c) => {
+  using({ start: Date.UTC(2026, 11, 22, 18, 16) }, async (c) => {
     for (const m of [8, 9, 10]) c.threads[A]!.add(Date.UTC(2026, m, 5), user('secretword'), user(`month${m}`));
     await c.say(A, 'today');
     // Room before this week for one segment once today has gone.
@@ -1152,17 +1323,19 @@ test('S7: no room in Convex: the newest go, today and this week have more to gro
     assert.equal(reasons(c, 'no room in Convex'), 2, c.said.join('\n'));
     assert.equal(reasons(c, "under 92% of the archive's limit (85% for weeks before this one)"), 2);
     // Today goes on, its old segments no less room for the others while they wait to be purged.
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 3; i++) {
       await c.say(A, `more${i}`);
-      assert.deepEqual(spanOf(await c.pass(15 * MIN)), [TODAY]);
+      assert.deepEqual(spanOf(await c.pass(10 * MIN)), [TODAY]);
     }
+    // Its hour put as one, over.
+    await c.pass(80 * MIN);
     // A little more: still too little.
     const some = c.builds();
     await indexFree(c, 0.7 * LEAST);
     await c.pass(65 * MIN);
     assert.equal(c.builds(), some);
     const at = { builds: c.builds(), calls: c.cs.calls.length };
-    assert.deepEqual(await c.pass(8 * HOUR, 20 * MIN), []);
+    assert.deepEqual(await c.pass(90 * MIN, 10 * MIN), []);
     assert.equal(c.builds(), at.builds, 'not built to find out');
     const calls = c.cs.calls.slice(at.calls);
     assert.deepEqual([...new Set(calls)].sort(), ['liveSegments', 'usage']);
@@ -1201,13 +1374,12 @@ test('S7: a segment of several parts there is no room for: none of it is sent, a
     let n = 0;
     const words = () => Array.from({ length: 60_000 }, () => crypto.createHash('md5').update(String(n++)).digest('hex').slice(0, 12)).join(' ');
     for (let i = 0; i < 8; i++) c.threads[A]!.add(Date.UTC(2026, 10, 5), user(words()));
-    await c.say(A, 'today');
+    await c.uploaded(A);
     await indexFree(c, 12 * MIB);
     await c.pass(20 * MIN);
     const sent = c.cs.calls.filter((x) => x === 'upload').length;
-    assert.deepEqual(await c.live(), [TODAY]);
-    assert.equal(sent, 1, "today's alone");
-    assert.equal(c.cs.calls.filter((x) => x === 'indexUploadUrl').length, 1, 'nor asked for');
+    assert.equal(sent, 0);
+    assert.equal(c.cs.calls.filter((x) => x === 'indexUploadUrl').length, 0, 'nor asked for');
     const built = c.builds();
     await c.pass(6 * HOUR);
     assert.equal(c.builds(), built);
@@ -1215,9 +1387,9 @@ test('S7: a segment of several parts there is no room for: none of it is sent, a
     // Room, but gone again once its first ticket is given: Convex refuses it, a failure as any other.
     await indexFree(c, 44 * MIB);
     let taken = 0;
-    c.cs.hooks.ticket = async () => void (taken++ === 1 && (await indexFree(c, -40 * MIB)));
+    c.cs.hooks.ticket = async () => void (taken++ === 0 && (await indexFree(c, -40 * MIB)));
     await c.pass(65 * MIN);
-    assert.ok(taken >= 2);
+    assert.ok(taken >= 1);
     assert.equal(c.cs.calls.filter((x) => x === 'upload').length, sent, 'no part before every ticket');
     c.cs.hooks.ticket = undefined;
     const refused = c.builds();
@@ -1231,7 +1403,8 @@ test('S7: a segment of several parts there is no room for: none of it is sent, a
 test("S7: refused for something the usage doesn't say (the files there may be): tried again as any failure is, and goes once there is room", () =>
   using({}, async (c) => {
     await indexFree(c, 40 * MIB, 50_000);
-    await c.say(A, 'today');
+    c.threads[A]!.add(Date.UTC(2026, 10, 5), user('november'));
+    await c.uploaded(A);
     await c.pass(6 * HOUR);
     assert.ok(c.builds() >= 4 && c.builds() <= 6, `${c.builds()} builds`);
     assert.equal(reasons(c, 'not put into Convex'), 1);
@@ -1240,14 +1413,14 @@ test("S7: refused for something the usage doesn't say (the files there may be): 
   }));
 
 test('S7: a put that takes no more room goes though today has none; one that needs today put first waits with it, its old segment kept, and goes once there is room', () =>
-  using({ start: Date.UTC(2026, 11, 21, 23) }, async (c) => {
+  using({ start: Date.UTC(2026, 11, 21, 22, 16) }, async (c) => {
     c.threads[A]!.add(Date.UTC(2026, 10, 5), user('novsecret'), user('november'), user('monday'));
     c.threads[B]!.add(Date.UTC(2026, 11, 21, 22), user('daysecret'), user('monday'));
     await c.uploaded(A);
     await c.uploaded(B);
     await c.pass(20 * MIN);
     assert.deepEqual(await c.live(), [NOV, '2026-12-21..now']);
-    c.advance(HOUR);
+    c.advance(2 * HOUR);
     await indexFree(c, -31.5 * MIB);
     await c.say(B, 'tuesday');
     await cutFirst(c);
@@ -1256,8 +1429,8 @@ test('S7: a put that takes no more room goes though today has none; one that nee
     await c.uploaded(B);
     await c.pass(2 * HOUR);
     assert.deepEqual(await c.find('novsecret'), []);
-    assert.deepEqual(await c.live(), [NOV, '2026-12-21..now']);
-    assert.deepEqual(await c.find('monday'), [NOV, '2026-12-21..now']);
+    assert.deepEqual(await c.live(), [NOV, '2026-12-21T22:00..now']);
+    assert.deepEqual(await c.find('monday'), [NOV, '2026-12-21T22:00..now']);
     await indexFree(c, 0);
     await c.pass(65 * MIN);
     assert.deepEqual(await c.live(), [NOV, BLOCK, TODAY]);
@@ -1355,14 +1528,14 @@ test('S7: a restart in the middle: what was put is not built again, the rest goe
       return { throw: new Error('the runner stopped') };
     };
     await c.pass();
-    assert.deepEqual(c.puts.map((p) => p.span), [TODAY, NOV]);
+    assert.deepEqual(spanOf(c.puts), [TODAY, NOV]);
     assert.ok(stopped);
     c.cs.hooks.ticket = undefined;
     await c.restart();
     const rest = await c.pass(5 * MIN, MIN);
-    assert.deepEqual(rest.map((p) => p.span), ['2026-09-01..2026-10-01']);
-    assert.deepEqual((await c.pass(10 * MIN, MIN)).map((p) => p.span), [OCT]);
-    assert.deepEqual(await c.pass(HOUR), []);
+    assert.deepEqual(spanOf(rest), ['2026-09-01..2026-10-01']);
+    assert.deepEqual(spanOf(await c.pass(10 * MIN, MIN)), [OCT]);
+    assert.deepEqual(await c.pass(20 * MIN), []);
   }));
 
 // Room for a segment of 50 such messages (31 KB), not of 100 (56 KB).
@@ -1390,7 +1563,7 @@ test('S7: a period too big for a segment is cut until each piece fits, all of it
     assert.equal(c.builds(), built);
     // The month's end: not one segment, and its weeks and pieces stay as they are.
     const puts = await c.pass(3 * DAY, HOUR);
-    assert.deepEqual(puts.map((p) => p.span), ['2026-12-29..2026-12-31']);
+    assert.deepEqual(spanOf(puts), ['2026-12-29..2026-12-31']);
     await all();
     built = c.builds();
     assert.deepEqual(await c.pass(2 * DAY, HOUR), []);
@@ -1504,6 +1677,8 @@ test("S9: something taken out of a week live as days while Convex answers nothin
     await cutOut(c);
     await c.pass(12 * MIN, 4 * MIN);
     assert.equal(c.builds() - built, 1);
+    // Hours begun meanwhile, with nothing to put, say nothing of Convex: said to fail once.
+    assert.equal(reasons(c, 'every period'), 1, c.said.join('\n'));
     down = false;
     await c.pass(65 * MIN, 5 * MIN);
     assert.deepEqual(await c.find('out'), []);
@@ -1541,13 +1716,13 @@ test('S9: one blip on a join: noted as its own, and what is taken out a minute l
 test('S9: something taken out of a week while a join of it fails, for the third time: 15 minutes, not an hour', () =>
   using({}, async (c) => {
     await inDays(c);
+    const week = Date.UTC(2026, 11, 8);
     let cut = false;
     c.cs.hooks.ticket = async (a) => {
       if (a.replaces.length < 2) return undefined;
-      if (cut) await cutOut(c);
+      if (cut && (c.s as unknown as { going: Period }).going.t0 === week) await cutOut(c);
       return { throw: new Error('fetch failed') };
     };
-    const week = Date.UTC(2026, 11, 8);
     await c.pass(8 * HOUR, 5 * MIN);
     const { fails } = tryOf(c, week)!;
     assert.ok(fails >= 3, `${fails}`);
@@ -1565,7 +1740,7 @@ test('S9: joins failing while today is quiet, one each 15 minutes: new text goes
   using({}, async (c) => {
     await inDays(c);
     const at = joinsFail(c);
-    assert.deepEqual(await c.pass(70 * MIN, MIN), []);
+    assert.deepEqual((await c.pass(70 * MIN, MIN)).filter((p) => p.span !== TODAY), []);
     assert.ok(at.length >= 4, `${at.length}`);
     for (const [i, t] of at.slice(1).entries()) assert.ok(t - at[i]! >= 15 * MIN, `${(t - at[i]!) / MIN} minutes`);
     assert.equal(tryOf(c, -1), undefined);
@@ -1586,6 +1761,8 @@ test('S9: Convex answering nothing for half an hour, first noticed by a join: no
     const at = joinsFail(c);
     // Its second loss, a put since the first, is noted as its own by the put itself.
     for (const more of ['once', 'twice']) {
+      // To after a quarter past, so none of today closes meanwhile.
+      await c.pass(24 * MIN, 2 * MIN);
       // Asked what it holds while it still answers: it isn't again for an hour.
       c.s.limitSet();
       await c.pass();
@@ -1654,9 +1831,9 @@ test('S9: a join gets one try at its put, where anything else gets six; one that
     assert.match(formatIndex(s, c.now()), /^    in the index, but in smaller pieces, which makes searches a little slower: 2026-12-15\.\.2026-12-19 \(failed, will try again: .*front.*\)$/m);
     const noRoom = { ...s, progress: { ...s.progress!, joins: s.progress!.joins!.map((b) => ({ ...b, why: 'room' as const })) } };
     assert.match(formatIndex(noRoom, c.now()), /slower: 2026-12-15\.\.2026-12-19 \(no room\)$/m);
-    // Tried again in 15 minutes.
+    // Tried again in 15 minutes, one or the other first.
     c.cs.hooks.put = undefined;
-    await c.pass(16 * MIN, 4 * MIN);
+    await c.pass(32 * MIN, 4 * MIN);
     assert.ok((await c.live()).includes(name));
     tickets = 0;
     c.cs.hooks.ticket = () => (tickets++, { throw: new Error('fetch failed') });
@@ -1685,13 +1862,13 @@ test('S9: weeks live as single days, from before: joined one each 15 minutes, ne
     await c.restart();
     const from = c.puts.length;
     const built = c.builds();
-    const todays: number[] = [];
+    const todays: Put[] = [];
     for (let m = 0; m < 180; m++) {
       if (m % 5 === 0) await c.say(A, `more${m}`);
       const n = c.puts.length;
       await c.pass(MIN, MIN);
       if (m === 50) await c.restart();
-      for (const p of c.puts.slice(n)) if (p.span === TODAY) todays.push(p.at);
+      for (const p of c.puts.slice(n)) if (p.span === TODAY) todays.push(p);
       if (c.puts.length > n) for (const w of words) assert.equal((await c.find(w)).length, 1, `${w} in minute ${m}`);
       assert.deepEqual((await status(c)).progress?.behind ?? [], [], `minute ${m}`);
     }
@@ -1700,32 +1877,194 @@ test('S9: weeks live as single days, from before: joined one each 15 minutes, ne
     assert.deepEqual(spanOf(joins), want);
     // The sixth waits 15 minutes for the try before it, too.
     assert.ok(minutesApart(joins).every((x, i) => (i === 4 ? x >= 30 && x <= 34 : x >= 15 && x <= 17)), minutesApart(joins).join());
-    assert.ok(todays.length >= 11 && todays.slice(1).every((t, i) => t - todays[i]! <= 17 * MIN), `${todays.length} of today`);
+    const open = todays.filter((p) => p.exact.endsWith('..now'));
+    assert.ok(open.length >= 11 && minutesApart(open).every((m) => m <= 17), minutesApart(open).join());
     assert.deepEqual(await c.live(), [...want.reverse(), TODAY]);
     // Four days found too big together, once.
     assert.equal(c.builds() - built, joins.length + 1 + todays.length);
     const after = c.builds();
     await c.pass(8 * HOUR, HOUR);
-    assert.ok(c.builds() - after <= 1);
+    assert.ok(c.builds() - after <= 3, 'its hours, then the block of them');
     assert.deepEqual(await c.live(), [...want, TODAY]);
     assert.deepEqual(c.said, []);
   }));
 
-test('S7: a day too big for a segment is built once, named, and left as it was put until something is taken out of it', () =>
+// ---- today in parts, end to end (S9)
+
+// As each put is made, every word Convex had is still there.
+const allThere = (c: Runner, had: string[]) => {
+  const hook = c.cs.hooks.put!;
+  c.cs.hooks.put = async (a, n) => {
+    for (const w of had) assert.ok((await c.find(w)).length, `${w} as ${span(a.span)} goes`);
+    return hook(a, n);
+  };
+};
+
+test('S9: said all along over an hour, a block and midnight, a restart at each: each part is put once as it closes, all of it findable at every step, and the pieces go as they join', () =>
+  using({ start: Date.UTC(2026, 11, 22, 4, 50) }, async (c) => {
+    const had: string[] = [];
+    let said: string[] = [];
+    allThere(c, had);
+    const talk = async (minutes: number, restarts: number[]) => {
+      const from = c.puts.length;
+      for (let m = 0; m < minutes; m += 5) {
+        const w = `w${c.now()}x`;
+        await c.say(m % 2 ? A : B, w);
+        said.push(w);
+        await c.pass(5 * MIN);
+        const there = await Promise.all(said.map(async (x) => (await c.find(x)).length > 0));
+        had.push(...said.filter((_, i) => there[i]));
+        said = said.filter((_, i) => !there[i]);
+        assert.ok(said.length <= 3, 'none waits more than 15 minutes');
+        if (restarts.includes(m)) await c.restart();
+      }
+      return c.puts.slice(from).filter((p) => !p.exact.endsWith('..now')).map((p) => p.exact);
+    };
+    // To 07:20: 04:00, 05:00 and 06:00 over, and the six hours at 06:15.
+    const closed = await talk(150, [25, 85]);
+    assert.deepEqual(closed, ['2026-12-22T04:00..2026-12-22T05:00', '2026-12-22..2026-12-22T06:00', '2026-12-22T06:00..2026-12-22T07:00']);
+    assert.deepEqual(await c.exactly(), ['2026-12-22..2026-12-22T06:00', '2026-12-22T06:00..2026-12-22T07:00', '2026-12-22T07:00..now']);
+    // To midnight: the day as one, after what is newer.
+    c.advance(Date.UTC(2026, 11, 22, 23, 50) - c.now());
+    const over = await talk(40, [20]);
+    assert.deepEqual(over.filter((x) => x === '2026-12-22..2026-12-23'), ['2026-12-22..2026-12-23']);
+    assert.equal(over.at(-1), '2026-12-22..2026-12-23');
+    assert.deepEqual(await c.exactly(), ['2026-12-22..2026-12-23', '2026-12-23..now']);
+    await c.pass(10 * MIN);
+    for (const w of [...had, ...said]) assert.equal((await c.find(w)).length, 1, w);
+    assert.deepEqual(c.said, []);
+  }));
+
+test("S9: moving over from a day live as one segment, or waking after hours: the open hour first, then each part back to the first, which takes the day's old segment out; all at once, nothing unfindable, each built once", () =>
+  using({}, async (c) => {
+    // As a runner from before leaves it: all of today in one, open-ended, from midnight.
+    await c.say(A, 'midnight');
+    await c.pass();
+    assert.deepEqual(await c.exactly(), [TODAY]);
+    const had = ['midnight'];
+    for (const h of [1, 2, 7, 8]) {
+      c.advance(Date.UTC(2026, 11, 22, h, 30) - c.now());
+      await c.say(A, `hour${h}`);
+      had.push(`hour${h}`);
+    }
+    allThere(c, ['midnight']);
+    const from = c.puts.length;
+    await c.pass();
+    assert.deepEqual(c.puts.slice(from).map((p) => [p.exact, p.replaced]), [['2026-12-22T08:00..now', 0], ['2026-12-22T07:00..2026-12-22T08:00', 0], ['2026-12-22..2026-12-22T06:00', 1]]);
+    for (const w of had) assert.equal((await c.find(w)).length, 1, w);
+    const built = c.builds();
+    await c.pass(30 * MIN);
+    assert.equal(c.builds(), built);
+  }));
+
+test("S9: today from an older runner, dirty as a whole: its hours to come are clean once the open one is put, those with no text are built once, and none is said to wait", () =>
+  using({ start: Date.UTC(2026, 11, 22, 9, 30) }, async (c) => {
+    await c.say(A, 'early', Date.UTC(2026, 11, 22, 6, 5));
+    await c.say(A, 'today');
+    await c.s.close();
+    const db = new DatabaseSync(path.join(c.home, 'archive-search', 'index.db'));
+    db.exec("DELETE FROM dirt_hour; DELETE FROM seg_tries; DELETE FROM dirt; UPDATE meta SET value = '9' WHERE key = 'dseq'");
+    db.prepare("INSERT INTO dirt(day, dseq, kind, since, at) VALUES (?, 9, 'grew', ?, ?)").run(Date.UTC(2026, 11, 22) / DAY, c.now() - 8 * HOUR, c.now());
+    const dirty = () => (db.prepare('SELECT count(*) AS n FROM dirt_hour').get() as { n: number }).n;
+    try {
+      await c.restart();
+      assert.equal(dirty(), 24);
+      // Convex says what it holds, but takes nothing yet.
+      c.cs.hooks.ticket = () => refusal('rateLimited');
+      await c.pass();
+      assert.deepEqual((await status(c)).progress!.behind.map(span), ['2026-12-22T06:00..2026-12-22T07:00']);
+      c.cs.hooks.ticket = undefined;
+      const from = c.builds();
+      await c.pass(11 * MIN);
+      assert.deepEqual(c.puts.map((p) => p.exact), ['2026-12-22T09:00..now', '2026-12-22T06:00..2026-12-22T07:00']);
+      assert.equal(c.builds() - from, 5, 'the open hour, 08:00, 07:00, 06:00, and the six before');
+      assert.equal(dirty(), 0);
+      const built = c.builds();
+      // Its hour over at 10:15, after the one begun; 11:00 has nothing to do.
+      await c.pass(2 * HOUR);
+      assert.equal(c.builds() - built, 2);
+      assert.deepEqual((await status(c)).progress!.behind, []);
+    } finally {
+      db.close();
+    }
+  }));
+
+test("S9: an hour whose only text is taken out, while Convex won't have it: said to be behind until it goes, with nothing left to put", () =>
+  using({ start: Date.UTC(2026, 11, 22, 9, 30) }, async (c) => {
+    await c.say(B, 'early', Date.UTC(2026, 11, 22, 7, 5));
+    await c.say(A, 'today');
+    await c.pass();
+    assert.deepEqual(await c.find('early'), [TODAY]);
+    c.cs.hooks.ticket = c.cs.hooks.put = () => ({ throw: new Error('fetch failed') });
+    await cutOut(c, B);
+    await c.pass(20 * MIN, 4 * MIN);
+    const down = await status(c);
+    assert.ok(down.progress!.behind.map(span).includes('2026-12-22T07:00..2026-12-22T08:00'));
+    assert.match(down.failing!, /fetch failed/);
+    c.cs.hooks.ticket = c.cs.hooks.put = undefined;
+    await c.pass(65 * MIN, 5 * MIN);
+    assert.deepEqual(await c.find('early'), []);
+    assert.deepEqual((await status(c)).progress!.behind, []);
+  }));
+
+test('S9: today, when it was last uploaded: by whichever part has the newest of it, its hour over too', () =>
+  using({}, async (c) => {
+    await c.say(A, 'today');
+    await c.pass();
+    c.advance(70 * MIN);
+    const from = c.now();
+    await c.pass();
+    assert.deepEqual(await c.exactly(), ['2026-12-22..2026-12-22T01:00']);
+    const { built } = (await status(c)).progress!;
+    assert.ok(typeof built === 'number' && built >= from, String(built));
+    // An older part put again says nothing of the newest.
+    await c.say(A, 'now');
+    await c.pass();
+    const newest = (await status(c)).progress!.built as number;
+    c.advance(20 * MIN);
+    await c.say(A, 'late', Date.UTC(2026, 11, 22, 0, 30));
+    c.advance(16 * MIN);
+    assert.deepEqual((await c.pass()).map((p) => p.exact), ['2026-12-22..2026-12-22T01:00']);
+    assert.equal((await status(c)).progress!.built, newest);
+  }));
+
+test('S9: a build asked for, of a block too big with an hour too big in it: the hour before, which that one holds back, is said to wait on it by its name', () =>
+  using({ start: Date.UTC(2026, 11, 22, 11), maxSegment: SMALL }, async (c) => {
+    c.threads[A]!.add(Date.UTC(2026, 11, 22, 0, 10), user('first'));
+    fifty(c, 'x', 22);
+    await c.uploaded(A);
+    await c.pass();
+    fifty(c, 'y', 22);
+    c.threads[A]!.add(Date.UTC(2026, 11, 22, 0, 20), user('second'));
+    await c.uploaded(A);
+    const r = await c.s.build({ upload: true });
+    assert.ok('periods' in r, JSON.stringify(r));
+    assert.deepEqual(r.gaveUp!.map((g) => [span(g), g.tooBig]), [['2026-12-22T01:00..2026-12-22T02:00', true], ['2026-12-22..2026-12-22T01:00', undefined]]);
+    assert.match(r.gaveUp![1]!.why, /it waits on a newer period, 2026-12-22T01:00\.\.2026-12-22T02:00$/);
+    for (const w of ['first', 'xword0']) assert.deepEqual(await c.find(w), [TODAY]);
+  }));
+
+test('S7: an hour too big for a segment, in a block that was put: each built once, the hour named, the block left as it was put until something is taken out of it', () =>
   using({ start: Date.UTC(2026, 11, 22, 11), maxSegment: SMALL }, async (c) => {
     fifty(c, 'x', 22);
     await c.uploaded(A);
-    assert.deepEqual(spanOf(await c.pass()), [TODAY]);
+    await c.pass();
+    assert.deepEqual(await c.exactly(), ['2026-12-22..2026-12-22T06:00']);
+    c.advance(HOUR);
     fifty(c, 'y', 22);
     await c.uploaded(A);
     const built = c.builds();
     assert.deepEqual(await c.pass(3 * HOUR), []);
-    assert.equal(c.builds() - built, 1);
+    // It and its hours after the first two, those only to see there's nothing in them: the last first, as each needs those after it.
+    assert.equal(c.builds() - built, 6);
     assert.equal(c.said.length, 1);
-    assert.match(c.said[0]!, /a day too big for one index segment.*2026-12-22\.\.now/);
-    await c.say(A, 'more');
+    assert.match(c.said[0]!, /an hour too big for one index segment.*2026-12-22T01:00\.\.2026-12-22T02:00/);
+    // What was kept of the block's last put stands for its first hour's segment still.
+    const { fails, needs, put: last } = tryOf(c, Date.UTC(2026, 11, 22))!;
+    assert.ok(fails === 0 && needs! < SMALL && last! < c.now() - 3 * HOUR, JSON.stringify([fails, needs]));
+    await c.say(A, 'more', Date.UTC(2026, 11, 22, 1, 55));
     await c.pass(3 * HOUR);
-    assert.equal(c.builds() - built, 1);
+    assert.equal(c.builds() - built, 6);
     assert.deepEqual(await c.find('xword0'), [TODAY]);
     await cutFirst(c, 60);
     assert.deepEqual(spanOf(await c.pass(15 * MIN)), [TODAY]);
@@ -1797,6 +2136,8 @@ test('S7b: a thread an older runner keeps for hours holds nothing up: the others
     assert.ok('periods' in r && r.periods.length === 1 && !r.gaveUp, JSON.stringify(r));
     c.cs.hooks.upload = undefined;
     for (const w of ['last', 'longrun', 'longmore']) assert.deepEqual(await c.find(w), [TODAY], w);
+    // The hours of it over.
+    await c.pass(80 * MIN);
     const built = c.builds();
     assert.deepEqual(await c.pass(2 * HOUR), []);
     assert.equal(c.builds(), built);
@@ -1817,8 +2158,9 @@ test('S7b: idle, a kept thread is looked at each minute and nothing is built aga
       await flushed(c);
       await c.s.scheduleNow();
     }
-    assert.equal(c.builds(), built);
-    assert.deepEqual(c.puts.length, 1);
+    // Its hour over, once, after the one begun, which has nothing.
+    assert.equal(c.builds(), built + 2);
+    assert.deepEqual(c.puts.length, 2);
     assert.deepEqual(await c.find('longrun'), [TODAY]);
   });
 });
@@ -1861,6 +2203,8 @@ test("S7b: what's taken out of a kept thread: not in a segment built after it, t
     await c.uploaded(B);
     assert.deepEqual(spanOf(await c.pass(20 * MIN)), [TODAY]);
     assert.deepEqual([await c.find('gonethree'), await c.find('stays')], [[], [TODAY]]);
+    // The hours of it over.
+    await c.pass(80 * MIN);
     const built = c.builds();
     assert.deepEqual(await c.pass(2 * HOUR), []);
     assert.equal(c.builds(), built);
@@ -2309,7 +2653,7 @@ test('S7: a build asked for and the schedule never run together: it goes after t
     const r = await c.s.build({ upload: true });
     assert.ok('periods' in r && !r.gaveUp, JSON.stringify(r));
     assert.equal(c.kinds.filter((k) => k === 'buildDue').length, 0);
-    assert.deepEqual(await c.pass(HOUR), [], 'nothing left for it');
+    assert.deepEqual(await c.pass(20 * MIN), [], 'nothing left for it');
     await c.say(A, 'more');
     await c.say(B, 'more', Date.UTC(2026, 10, 6));
     c.advance(HOUR);
@@ -2371,12 +2715,12 @@ test("S7: a period that keeps failing on Convex's own answers waits by itself, t
   }));
 
 test('S7: a newer period Convex refuses: the older one that needs it first is not built for nothing', () =>
-  using({ start: Date.UTC(2026, 11, 21, 23) }, async (c) => {
+  using({ start: Date.UTC(2026, 11, 21, 22, 16) }, async (c) => {
     c.threads[A]!.add(Date.UTC(2026, 11, 21, 22), user('secretword'), user('monday'));
     await c.uploaded(A);
     await c.pass(20 * MIN);
     assert.deepEqual(await c.live(), ['2026-12-21..now']);
-    c.advance(HOUR);
+    c.advance(2 * HOUR);
     await c.say(B, 'today');
     await cutFirst(c);
     c.advance(5 * MIN);
@@ -2410,7 +2754,7 @@ test('S7: a drop coming while a period is built that there turns out to be no ro
   }));
 
 test('S7: a period cut smaller does not bring back a newer one that was refused before it', () =>
-  using({ start: Date.UTC(2026, 11, 14, 12), maxSegment: SMALL }, async (c) => {
+  using({ start: Date.UTC(2026, 11, 14, 12, 16), maxSegment: SMALL }, async (c) => {
     await c.say(B, 'monday');
     await c.pass();
     assert.deepEqual(await c.live(), ['2026-12-14..now']);
@@ -2428,7 +2772,7 @@ test('S7: a period cut smaller does not bring back a newer one that was refused 
     assert.deepEqual(spanOf(c.puts.slice(from)), ['2026-12-23..now', '2026-12-17..2026-12-19', '2026-12-15..2026-12-17']);
     assert.equal(r.gaveUp?.length, 2, JSON.stringify(r.gaveUp));
     // What needs today put first keeps its old segment.
-    assert.equal((await c.live())[0], '2026-12-14..now');
+    assert.equal((await c.live())[0], '2026-12-14T12:00..now');
   }));
 
 // The index worker on its own.
@@ -2450,7 +2794,7 @@ test('S7: a trial build with an older period too big for a segment builds that o
     await c.say(A, 'today');
     const r = await c.s.build();
     assert.ok('periods' in r && !r.gaveUp, JSON.stringify(r));
-    assert.deepEqual(spans(r.periods), [TODAY, BLOCK, '2026-12-10..2026-12-12', '2026-12-08..2026-12-10', NOV]);
+    assert.deepEqual(once(r.periods.map((p) => folded(p, c.now()))), [TODAY, BLOCK, '2026-12-10..2026-12-12', '2026-12-08..2026-12-10', NOV]);
   }));
 
 test('S7: 40 threads writing every 20 seconds for an hour, all listed again every ten minutes: the schedule is never held up by them, and a long thread new to the index is read beside them', async () => {
@@ -2599,13 +2943,14 @@ test('S7: a period whose build fails every time, or whose upload never gets an a
   using({}, async (c) => {
     c.threads[A]!.add(Date.UTC(2026, 10, 5), user('november'));
     c.threads[A]!.add(Date.UTC(2026, 9, 5), user('october'));
-    await c.say(A, 'today');
+    c.threads[A]!.add(Date.UTC(2026, 11, 16), user('block'));
+    await c.uploaded(A);
     c.advance(20 * MIN);
     c.cs.hooks.put = (a) => (span(a.span) === NOV ? { throw: new Error('timed out') } : undefined);
     await c.pass();
-    assert.deepEqual(await c.live(), [TODAY]);
+    assert.deepEqual(await c.live(), [BLOCK]);
     await c.pass(12 * MIN);
-    assert.deepEqual(await c.live(), [OCT, TODAY]);
+    assert.deepEqual(await c.live(), [OCT, BLOCK]);
     c.cs.hooks.put = undefined;
     const inner = c.inner.index;
     const call = inner.call;
@@ -2621,7 +2966,7 @@ test('S7: a period whose build fails every time, or whose upload never gets an a
     c.advance(65 * MIN);
     await c.pass();
     assert.deepEqual(begun, [oct, nov], 'the one that did not go last');
-    assert.deepEqual(await c.live(), [OCT, TODAY]);
+    assert.deepEqual(await c.live(), [OCT, BLOCK]);
     assert.equal(tryOf(c, -1), undefined, 'no other waits for it');
   }));
 
@@ -2719,21 +3064,21 @@ test("S7: a try's note: begun, a failure that stands; excused, all as it was bef
     await note({ how: 'begun' });
     await note({ how: 'excused' });
     assert.deepEqual(row(), { at: 0, fails: 0, dseq: -1, needs: null, put: null, early: null, lost: null });
-    // Four failures, a size, a put and an early drop, all from before.
-    const before = { at: Date.now() - DAY, fails: 4, dseq: -1, needs: 9, put: 3, early: 2, lost: 5 };
+    // Four failures, a size and a put, all from before.
+    const before = { at: Date.now() - DAY, fails: 4, dseq: -1, needs: 9, put: 3, early: null, lost: 5 };
     const set = () => {
       const db = new DatabaseSync(path.join(home, 'archive-search', 'index.db'));
       db.prepare('UPDATE seg_tries SET at = ?, fails = ?, dseq = ?, needs = ?, put = ?, early = ?, lost = ?, was = NULL WHERE t0 = ?').run(before.at, before.fails, before.dseq, before.needs, before.put, before.early, before.lost, period.t0);
       db.close();
     };
     set();
-    await note({ how: 'begun', early: true });
+    await note({ how: 'begun' });
     const begun = row();
-    assert.ok(begun.at > before.at && begun.dseq >= 0 && begun.early! > 2);
+    assert.ok(begun.at > before.at && begun.dseq >= 0);
     assert.deepEqual([begun.fails, begun.needs, begun.put, begun.lost], [5, null, 3, 5]);
     await note({ how: 'excused' });
     assert.deepEqual(row(), before);
-    await note({ how: 'begun', early: true });
+    await note({ how: 'begun' });
     const { at, dseq } = row();
     await note({ how: 'sized', needs: 7 });
     assert.deepEqual(row(), { ...before, at, dseq, fails: 0, needs: 7 });
@@ -2770,7 +3115,7 @@ for (const how of ['stopped', 'no more uploads', 'no answer', 'no thread numbers
       await c.pass(20 * MIN);
       assert.deepEqual(await c.live(), [NOV, TODAY]);
       const db = new DatabaseSync(path.join(c.home, 'archive-search', 'index.db'));
-      db.prepare('UPDATE seg_tries SET fails = 6, at = ? WHERE t0 = ?').run(c.now() - 20 * MIN, nov);
+      db.prepare('UPDATE seg_tries SET fails = 6, at = ?1, put = ?1 WHERE t0 = ?2').run(c.now() - 20 * MIN, nov);
       db.close();
       // More text too, of a thread with no number yet: it needs one, and more room than it had.
       for (let i = 0; i < 50; i++) c.threads[B]!.add(Date.UTC(2026, 10, 6), user(hundred('more')));
@@ -2917,11 +3262,11 @@ test('S8: which periods are behind, and why: no room and a day too big before a 
   assert.equal(progressOf(q.periods, q, NOW, { buildSeq: 6, at: NOW }).built, true, "another build's time isn't its");
   Object.assign(today, { dirt: { since: NOW - 5 * MIN, at: NOW }, last: put(NOW - 6 * MIN) });
   assert.deepEqual(behind(), [], 'not for its usual wait');
-  // Newer text: due 15 minutes after its last put, by its size when bigger.
-  assert.equal(got().next, NOW + 9 * MIN);
+  // Newer text: due 10 minutes after its last put, by its size when bigger.
+  assert.equal(got().next, NOW + 4 * MIN);
   today.last!.needs = 20 * MIB;
   assert.equal(got().next, NOW + 54 * MIN);
-  assert.equal(progressOf(q.periods, q, NOW, undefined, today.t0).next, undefined, 'going now');
+  assert.equal(progressOf(q.periods, q, NOW, undefined, today).next, undefined, 'going now');
   // Convex holds none of today: nothing uploaded, whatever a build of it came to (0: empty).
   const live = q.live.segments;
   q.live.segments = live.filter((x) => x.t1 !== null);
@@ -2949,7 +3294,7 @@ test('S8: which periods are behind, and why: no room and a day too big before a 
   q.free = { recent: 5 * MIB, older: 5 * MIB };
   // A try still going is no failure: as it was before it.
   Object.assign(oct, { covered: false, last: { at: NOW - MIN, fails: 1, dseq: 0, was: { at: 0, fails: 0, dseq: -1 } } });
-  assert.deepEqual(progressOf(q.periods, q, NOW, undefined, oct.t0).behind, [past(oct)]);
+  assert.deepEqual(progressOf(q.periods, q, NOW, undefined, oct).behind, [past(oct)]);
   assert.deepEqual(behind(), [past(oct, { why: 'failed' })]);
   // Put once, and gone from Convex since.
   oct.last = put(week);
@@ -2985,6 +3330,7 @@ function inZone(zone: string, f: () => void): void {
 }
 
 test('S8: the lines of tb status: short, in local time, the first few of each kind, and none for what there is none of', () => {
+  const NOW = Date.UTC(2026, 11, 22, 12);
   const none = { n: 0, names: [] };
   const open = Date.UTC(2026, 11, 22);
   const s: IndexStatus = { leftOut: { held: none, part: none, again: none, noNum: 0, refused: none, unread: none, stuck: none }, sent: { since: NOW - 3 * HOUR, puts: 1, bytes: 1.5 * MIB } };
@@ -3042,7 +3388,7 @@ test('S8: the lines of tb status: short, in local time, the first few of each ki
     '    the last try failed, will try again: fetch failed',
     '    uploading now: today',
     '    no room (tb archive limits raises the limit): 2026-11-01..2026-11-02 (not uploaded yet); 2026-11-02..2026-11-03 (not uploaded yet); 2026-11-03..2026-11-04 (not uploaded yet); 2026-11-04..2026-11-05 (not uploaded yet); and 2 more',
-    "    too much text in one day, so what's new that day can't be searched from other computers: 2026-11-06..2026-11-07 (uploaded 3 days ago)",
+    "    too much text in one hour, so what's new in it can't be searched from other computers: 2026-11-06..2026-11-07 (uploaded 3 days ago)",
     '    failed, will try again: 2026-11-07..2026-11-08 (uploaded 1 h ago, busy)',
     '    waiting for its turn: 2026-11-08..2026-11-09 (uploaded before)',
     '    left out until their folder can be read: 5 threads: "One", "Two", "Three", and 2 more',
@@ -3060,6 +3406,7 @@ test('S8: the lines of tb status: short, in local time, the first few of each ki
 });
 
 test("S8: a text upload that's paused, failing or behind is said beside the index, as what isn't up can't be in it", () => {
+  const NOW = Date.UTC(2026, 11, 22, 12);
   const none = { n: 0, names: [] };
   const line = (x: Partial<UploadStatus>) => {
     let out = '';
@@ -3108,7 +3455,7 @@ test('S8: tb status end to end: when today last went up, what waits for room, an
     assert.ok(first.sent.since <= began && first.sent.since > began - HOUR, 'since the start');
     // Said long after and confirmed late: the time stays the build's, a restart after too.
     c.threads[A]!.add(c.now(), user('more'));
-    c.advance(5 * HOUR);
+    c.advance(40 * MIN);
     await c.uploaded(A);
     assert.equal((await status(c)).progress!.built, built);
     assert.ok(Math.abs((await status(c)).progress!.next! - c.now()) < MIN, 'due');
@@ -3122,7 +3469,7 @@ test('S8: tb status end to end: when today last went up, what waits for room, an
     assert.deepEqual(after.progress!.behind.filter((b) => b.t1 === null).map((b) => [b.why, b.reason?.includes('no [masked]')]), [['failed', true]]);
     assert.ok(after.sent.bytes >= bytes, `${after.sent.bytes}`);
     assert.match(formatArchiveSearch(c.s.status()!), /\n {2}search index in Convex: .* last uploaded .*\n(.*\n)*.*2026-10-01\.\.2026-11-01 \(not uploaded yet\)/);
-    c.advance(13 * HOUR);
+    c.advance(24 * HOUR);
     const next = await status(c);
     assert.deepEqual(next.sent, { since: Date.UTC(2026, 11, 23), puts: 0, bytes: 0 });
     assert.equal(next.progress!.built, undefined, 'a new day, nothing of it up');
@@ -3242,7 +3589,7 @@ test('S8: a new limit is gone by at the next look, a minute later, and a look on
     const from = asked();
     c.s.limitSet();
     assert.equal(asked(), from, 'nothing asked by the command');
-    assert.deepEqual((await c.pass()).map((p) => p.span), [OCT], 'not an hour later');
+    assert.deepEqual(spanOf(await c.pass()), [OCT], 'not an hour later');
   }));
 
 test("S8: why there is no index at all: a key other than the main Mac's, or a backend too old", () =>
@@ -3320,7 +3667,7 @@ test('S8: a look on its way as a limit is set is thrown away', () =>
       return got;
     };
     assert.deepEqual(await c.pass(), []);
-    assert.deepEqual((await c.pass()).map((p) => p.span), [OCT]);
+    assert.deepEqual(spanOf(await c.pass()), [TODAY, OCT]);
   }));
 
 test("S8: threads Convex won't take, being sent again, or whose file can't be read are said, with names", () =>
@@ -3371,7 +3718,7 @@ test('S8: an older period that waits for the one going up is only waiting its tu
   q.live.segments = [...q.live.segments.filter((x) => x.t1 !== null), { id: 'old', t0: Date.UTC(2026, 11, 16), t1: null, bytes: MIB }].sort((x, y) => x.t0 - y.t0);
   Object.assign(block, { covered: false, last: undefined });
   Object.assign(today, { covered: false, last: { at: NOW - MIN, fails: 1, dseq: 0, was: { at: 0, fails: 0, dseq: -1 } } });
-  assert.equal(progressOf(q.periods, q, NOW, undefined, today.t0).behind[0]!.why, undefined);
+  assert.equal(progressOf(q.periods, q, NOW, undefined, today).behind[0]!.why, undefined);
   assert.deepEqual(progressOf(q.periods, q, NOW).behind.map((b) => b.why), ['failed', 'failed']);
 });
 
@@ -3421,19 +3768,20 @@ test("S8: threads left out are named, never one that's private: its number only"
 
 test("S8: a period not put for another reason than last time is said again; the same reason with other numbers isn't", () =>
   using({}, async (c) => {
-    await c.say(A, 'today');
+    c.threads[A]!.add(Date.UTC(2026, 10, 5), user('november'));
+    await c.uploaded(A);
     let message = 'busy [Request ID: 1f2a] at 10';
     c.cs.hooks.put = () => ({ answer: { refused: 'front', message } });
     await c.pass(20 * MIN);
-    assert.equal(reasons(c, TODAY), 1);
+    assert.equal(reasons(c, NOV), 1);
     message = 'busy [Request ID: a93bc] at 2222';
     c.advance(HOUR);
     await c.pass();
-    assert.equal(reasons(c, TODAY), 1);
+    assert.equal(reasons(c, NOV), 1);
     message = 'its first part is damaged';
     c.advance(3 * HOUR);
     await c.pass();
-    assert.equal(reasons(c, TODAY), 2, c.said.join('\n'));
+    assert.equal(reasons(c, NOV), 2, c.said.join('\n'));
     assert.equal(reasons(c, 'damaged'), 1);
   }));
 

@@ -33,7 +33,7 @@ import type { StartedByLink } from './memory-vault.ts';
 import { ArchiveUploader, IndexStopped, formatArchiveUpload, type ArchiveTextBackend, type BuiltChunk, type UploadStatus } from './archive-upload.ts';
 import type { Confirm, Refusal, UploadState } from './archive-index.ts';
 import type { BuildResult, BuildStep, GaveUp, PeriodBuilt } from './archive-build.ts';
-import { periodSpan, type Period } from './archive-periods.ts';
+import { periodSpan, samePeriod, type Period } from './archive-periods.ts';
 import { putOrder, putPeriod, PutForbidden, waitsOn, type Live, type LiveSegment, type PutOutcome, type SegmentBackend } from './archive-put.ts';
 import { keepFolder } from './archive-keep.ts';
 import { indexFree, INDEX_SHARE, OLDER_SHARE, type Free } from './archive-limits.ts';
@@ -66,8 +66,8 @@ export type ArchiveRequest = { id: number } & (
   // The schedule's (S7): what's due, what became of it, and a period cut smaller.
   | { kind: 'buildDue'; look?: Look }
   // For tb status (S8).
-  | { kind: 'indexState'; look?: Look; going?: number }
-  | { kind: 'buildNote'; period?: Period; how: Noted; needs?: number; early?: true }
+  | { kind: 'indexState'; look?: Look; going?: Period }
+  | { kind: 'buildNote'; period?: Period; how: Noted; needs?: number }
   | { kind: 'buildPieces'; t0: number; t1: number | null; live?: LiveSegment[] }
   | { kind: 'buildStart'; t0: number; t1: number | null; held: string[] }
   | { kind: 'buildRun'; nums: { threadId: string; num: number }[]; runnerId: string; answerMs?: number; sliceMs?: number; maxSegment?: number }
@@ -92,9 +92,9 @@ export type ArchiveReply =
 // What Convex said it holds live and has room for.
 export type Look = { live: Live; free: Free };
 // The schedule's next period: `order`, it and any newer one to put before
-// it, newest first, of the periods laid out (`layout`); `early`: before
-// today's time. `look`: it needs a Look first. Neither: nothing's due.
-export type BuildDue = { due?: { period: Period; order: Period[]; layout: Period[]; early?: true; join?: true }; look?: true };
+// it, newest first, of the periods laid out (`layout`).
+// `look`: it needs a Look first. Neither: nothing's due.
+export type BuildDue = { due?: { period: Period; order: Period[]; layout: Period[]; join?: true }; look?: true };
 // How far the index in Convex goes, as the worker sees it (archive-progress.ts).
 export type IndexState = Pick<IndexStatus, 'progress' | 'wait'> & { leftOut: LeftOut };
 // What the schedule notes of a try (archive-worker.ts buildNote).
@@ -600,13 +600,13 @@ export class ArchiveSearch implements ArchiveToolControl {
    * (buildDone). Never while this runner hands the index over (`guard`),
    * checked before each period and each step of a put. `free`: the schedule's, the room it has: each try is
    * noted (buildNote), and one that doesn't fit, once built, isn't sent.
-   * `early`: it goes before today's time. `tries`: of a put, fewer than
+   * `tries`: of a put, fewer than
    * usual (one of what Convex has in parts: a bad link mustn't be busy with it).
    */
-  private async run(backend: NumberedBackend, plan: Period[], o: { keep?: string; put?: { seg: SegmentBackend; live: Live; layout: Period[]; guard: () => string | undefined }; free?: Free; early?: true; tries?: number }): Promise<BuildResult> {
+  private async run(backend: NumberedBackend, plan: Period[], o: { keep?: string; put?: { seg: SegmentBackend; live: Live; layout: Period[]; guard: () => string | undefined }; free?: Free; tries?: number }): Promise<BuildResult> {
     const { put: to } = o;
     let free = o.free;
-    const note = async (period: Period, how: Noted, more: { needs?: number; early?: true } = {}) => {
+    const note = async (period: Period, how: Noted, more: { needs?: number } = {}) => {
       return free && (await this.index.call<boolean | undefined>({ kind: 'buildNote', period, how, ...more }, 30_000));
     };
     const say = (p: Period, why: string, what?: string) => free && this.say(periodSpan(p), why, what);
@@ -641,7 +641,7 @@ export class ArchiveSearch implements ArchiveToolControl {
           continue;
         }
         if (to) this.going = p;
-        await note(p, 'begun', o.early ? { early: true } : {});
+        await note(p, 'begun');
         let got: Awaited<ReturnType<typeof this.buildPeriod>>;
         try {
           got = await this.buildPeriod(backend, p, dir);
@@ -670,7 +670,7 @@ export class ArchiveSearch implements ArchiveToolControl {
         }
         if ('stale' in result) {
           await note(p, 'excused');
-          gaveUp.push({ ...p, why: 'laid out differently now (a UTC midnight or a month end passed); the next build lays it out again', stale: true });
+          gaveUp.push({ ...p, why: 'laid out differently now (an hour, a day or a month ended); the next build lays it out again', stale: true });
           continue;
         }
         if ('aborted' in result) {
@@ -684,11 +684,14 @@ export class ArchiveSearch implements ArchiveToolControl {
         }
         if ('tooBig' in result) {
           const cut = await this.index.call<Pieces | undefined>({ kind: 'buildPieces', ...p, ...(state ? { live: state.live.segments } : {}) }, 60_000);
-          await note(p, 'sized', { needs: SEG_MAX_BYTES + 1 });
-          if (cut) queue.unshift(...putOrder(cut.build, state?.live.segments ?? [], cut.all));
-          else {
-            const why = `${result.tooBig}, and a day isn't cut any smaller`;
-            say(p, why, "thread index: a day too big for one index segment, so what's new in it can't be found from other computers");
+          if (cut) {
+            queue.unshift(...putOrder(cut.build, state?.live.segments ?? [], cut.all));
+            const was = p;
+            if (to) to.layout = to.layout.flatMap((q) => (samePeriod(q, was) ? cut.all : [q]));
+          } else {
+            await note(p, 'sized', { needs: SEG_MAX_BYTES + 1 });
+            const why = `${result.tooBig}, and an hour isn't cut any smaller`;
+            say(p, why, "thread index: an hour too big for one index segment, so what's new in it can't be found from other computers");
             gaveUp.push({ ...p, why, tooBig: true });
           }
           continue;
@@ -737,8 +740,11 @@ export class ArchiveSearch implements ArchiveToolControl {
           state.done.push(p);
           if (!out.none) this.noteSent(1, 0);
           await this.buildDone(result.buildSeq);
-          this.failing = undefined;
-          for (const what of [EVERY, periodSpan(p)]) this.unputSaid.delete(what);
+          this.unputSaid.delete(periodSpan(p));
+          if (!out.none) {
+            this.failing = undefined;
+            this.unputSaid.delete(EVERY);
+          }
           periods.push({ ...built, put: { ...(out.id ? { id: out.id } : {}), ...(out.none ? { none: true } : {}), replaced: out.replaced.length, tries: out.tries } });
           buildSeq = result.buildSeq;
           heapPeak = Math.max(heapPeak, result.heapPeak ?? 0);
@@ -786,7 +792,7 @@ export class ArchiveSearch implements ArchiveToolControl {
   private async lookAtIndex(): Promise<void> {
     if (!this.segmentsNow()) return;
     const { failing } = this;
-    const s = await this.index.call<IndexState>({ kind: 'indexState', ...(this.lastLook ? { look: this.lastLook } : {}), ...(this.going ? { going: this.going.t0 } : {}) }, 60_000).catch(() => undefined);
+    const s = await this.index.call<IndexState>({ kind: 'indexState', ...(this.lastLook ? { look: this.lastLook } : {}), ...(this.going ? { going: this.going } : {}) }, 60_000).catch(() => undefined);
     if (!s) return;
     this.indexState = s;
     // The wait after a failure is over (not one since this was asked).
@@ -838,7 +844,7 @@ export class ArchiveSearch implements ArchiveToolControl {
   private behindNow(behind: readonly Behind[]): Behind[] {
     const { going } = this;
     const list = behind.map((b): Behind => {
-      if (going && b.t0 === going.t0) return { t0: b.t0, t1: b.t1, ...(b.put !== undefined ? { put: b.put } : {}), why: 'now' };
+      if (going && samePeriod(b, going)) return { t0: b.t0, t1: b.t1, ...(b.put !== undefined ? { put: b.put } : {}), why: 'now' };
       return this.whyFailed(b);
     });
     // Today's, with no reason to be listed before.
@@ -904,7 +910,7 @@ export class ArchiveSearch implements ArchiveToolControl {
         join = due.period;
         before = () => void (limits === this.limits && (this.look = was));
       }
-      const r = await this.run(seg, due.order, { put: { seg: seg.segments, live, layout: due.layout, guard: () => this.scheduleGuard() }, free, ...(due.early ? { early: due.early } : {}), ...(join ? { tries: 1 } : {}) });
+      const r = await this.run(seg, due.order, { put: { seg: seg.segments, live, layout: due.layout, guard: () => this.scheduleGuard() }, free, ...(join ? { tries: 1 } : {}) });
       if ('failed' in r) throw new Error(r.failed);
       if (!('periods' in r)) return false;
       if (r.gaveUp?.some((p) => p.lost)) before?.();

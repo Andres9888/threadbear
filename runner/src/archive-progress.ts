@@ -5,7 +5,7 @@
 // all of something is in it, as text may be waiting anywhere before it.
 // Any of this runner's threads may ask too (runner.status, rpc-gate.ts), as
 // they may for every title but a private thread's, which is never in it.
-import { periodSpan, type Period } from './archive-periods.ts';
+import { dayStart, periodSpan, samePeriod, type Period } from './archive-periods.ts';
 import { inPeriod, putOrder, type Live } from './archive-put.ts';
 import { blocker, nextAt, type Blocked, type PeriodState } from './archive-schedule.ts';
 import type { Free } from './archive-limits.ts';
@@ -16,7 +16,7 @@ import type { UploadStatus } from './archive-upload.ts';
 // `why` it can't go now (none: it goes when it's due), for a newer one that
 // has to go first `on` which, and `reason`, why its last try failed.
 export type Behind = Period & { put?: number | true; why?: Exclude<Blocked, 'again'> | 'failed' | 'now'; on?: Period; reason?: string };
-// `open`: when today's period starts (midnight UTC). `built`: when what
+// `open`: when today starts (midnight UTC). `built`: when the newest text
 // Convex holds of it was built, by its snapshot (true: at a time not kept; none: it holds none).
 // `next`: when it's next due, if it has text that isn't in that.
 // `joins`: held in parts, all of it, and what keeps it from being put as one.
@@ -47,16 +47,16 @@ export type IndexStatus = {
 // This runner puts none: another key than the main Mac's, or a backend that can't take it.
 export type NoIndex = { none: 'notOwner' | 'tooOld' };
 
-/** Which periods are behind, and why, given what Convex holds and has room for; `builtAt`: when that build of today's was; `going`: which is being built and put now. */
-export function progressOf(states: readonly PeriodState[], look: { live: Live; free: Free }, now: number, builtAt?: { buildSeq: number; at: number }, going?: number): Progress {
+/** Which periods are behind, and why, given what Convex holds and has room for; `builtAt`: when that build of its newest text was; `going`: which is being built and put now. */
+export function progressOf(states: readonly PeriodState[], look: { live: Live; free: Free }, now: number, builtAt?: { buildSeq: number; at: number }, going?: Period): Progress {
   // A try counts as failed from its start (buildNote): one still going is as it was before.
-  const periods = states.map((p) => (p.t0 === going && p.last?.was ? { ...p, last: p.last.was } : p));
+  const periods = states.map((p) => (going && samePeriod(p, going) && p.last?.was ? { ...p, last: p.last.was } : p));
   const there = (p: Period) => look.live.segments.some((s) => inPeriod(s.t0, p));
   const behind: Behind[] = [];
   const joins: Behind[] = [];
   let next: number | undefined;
   for (const p of [...periods].reverse()) {
-    if (p.covered && !p.dirt) continue;
+    if ((p.covered && !p.dirt) || p.empty) continue;
     const drop = p.dirt?.drop?.seq ?? -1;
     // What time alone won't mend (no room, too big), whatever its last try and wait.
     const stays = (order: readonly Period[]) => {
@@ -77,14 +77,14 @@ export function progressOf(states: readonly PeriodState[], look: { live: Live; f
     }
     // Today is always a little behind: listed only for a reason.
     if (p.t1 === null && !by) {
-      if (p.t0 !== going) next = nextAt(p, now);
+      if (!going || !samePeriod(p, going)) next = nextAt(p, now);
       continue;
     }
     behind.push({ t0: p.t0, t1: p.t1, ...(there(p) ? { put: p.last?.put ?? true } : {}), ...(by ? { why: by.why } : {}), ...(by && by.p.t0 !== p.t0 ? { on: { t0: by.p.t0, t1: by.p.t1 } } : {}) });
   }
-  const today = periods.at(-1)!;
-  const has = look.live.segments.filter((s) => inPeriod(s.t0, today));
-  return { open: today.t0, ...(has.length ? { built: builtAt && has.at(-1)!.buildSeq === builtAt.buildSeq ? builtAt.at : true } : {}), ...(next !== undefined ? { next } : {}), behind, ...(joins.length ? { joins } : {}) };
+  const open = dayStart(now);
+  const has = look.live.segments.filter((s) => s.t0 >= open);
+  return { open, ...(has.length ? { built: builtAt && has.at(-1)!.buildSeq === builtAt.buildSeq ? builtAt.at : true } : {}), ...(next !== undefined ? { next } : {}), behind, ...(joins.length ? { joins } : {}) };
 }
 
 // Periods listed of each kind, and names of threads.
@@ -139,7 +139,8 @@ export function formatIndex(s: IndexStatus | NoIndex, now = Date.now()): string 
   const reading = typeof s.wait === 'object' ? `still reading your threads in${s.wait.reading ? ` (${s.wait.reading} to go)` : ''}, nothing goes into it until that's done` : undefined;
   // Its day is a UTC one: called today only where that's today here, too.
   const isToday = p?.open === startOfDay(now);
-  const name = (x: Period) => (x.t1 !== null ? periodSpan(x) : x.t0 === startOfDay(now) ? 'today' : `since ${clock(x.t0, now)}`);
+  // A part of a day by its hours here; today's or an older one's day by day.
+  const name = (x: Period) => (x.t1 !== null ? (x.t1 - x.t0 < 86_400_000 ? `${clock(x.t0, now)} to ${clock(x.t1, now)}` : periodSpan(x)) : x.t0 === startOfDay(now) ? 'today' : `since ${clock(x.t0, now)}`);
   const state = !p
     ? (reading ?? (s.wait === 'start' ? 'starts a few minutes after the runner does' : s.wait || s.failing ? "what it holds isn't known yet, as the last try failed (will try again)" : "Convex hasn't been asked what it holds yet"))
     : p.built === undefined
@@ -168,7 +169,7 @@ export function formatIndex(s: IndexStatus | NoIndex, now = Date.now()): string 
   };
   say('uploading now', 'now');
   say('no room (tb archive limits raises the limit)', 'room');
-  say("too much text in one day, so what's new that day can't be searched from other computers", 'tooBig');
+  say("too much text in one hour, so what's new in it can't be searched from other computers", 'tooBig');
   say('failed, will try again', 'failed');
   say('waiting for its turn', undefined);
   const joins = p?.joins ?? [];

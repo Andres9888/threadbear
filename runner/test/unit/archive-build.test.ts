@@ -89,30 +89,21 @@ const plantDirt = (index: ArchiveIndex, ts: number) => {
 // Days of a period touched since (dseq above the planted 0).
 const touchedIn = (index: ArchiveIndex, p: { t0: number; t1: number | null }) => (index.db.prepare('SELECT count(*) AS c FROM dirt WHERE dseq > 0 AND day >= ? AND day < ?').get(Math.floor(p.t0 / 86_400_000), p.t1 === null ? Number.MAX_SAFE_INTEGER : Math.floor(p.t1 / 86_400_000)) as { c: number }).c;
 
-test("periods: undated before 2024, closed months, this month's closed week blocks, the open block, today; -5, 0 and the future land in undated, undated and today", () => {
+test("periods: undated before 2024, closed months, this month's closed week blocks, the open block, today's closed blocks and hours and the open one; -5, 0 and the future land in undated, undated and today", () => {
   const p = plan(NOW);
   const iso = (t: number | null) => (t === null ? null : new Date(t).toISOString().slice(0, 10));
   assert.deepEqual(p[0], { t0: 0, t1: UNDATED_END });
   assert.deepEqual([iso(p[1]!.t0), iso(p[1]!.t1)], ['2024-01-01', '2024-02-01']);
-  assert.deepEqual(
-    p.slice(-4).map((x) => [iso(x.t0), iso(x.t1)]),
-    [
-      ['2026-12-01', '2026-12-08'],
-      ['2026-12-08', '2026-12-15'],
-      ['2026-12-15', '2026-12-19'],
-      ['2026-12-19', null],
-    ],
-  );
-  assert.equal(p.length, 1 + 35 + 3 + 1, 'undated, 35 months, two closed blocks and the open one, today');
+  // As a build's lines name them.
+  assert.deepEqual(p.slice(36).map(periodSpan), ['2026-12-01..2026-12-08', '2026-12-08..2026-12-15', '2026-12-15..2026-12-19', '2026-12-19..2026-12-19T06:00', '2026-12-19T06:00..2026-12-19T12:00', '2026-12-19T12:00..2026-12-19T13:00', '2026-12-19T13:00..2026-12-19T14:00', '2026-12-19T14:00..2026-12-19T15:00', '2026-12-19T15:00..now']);
   for (let i = 1; i < p.length; i++) assert.equal(p[i]!.t0, p[i - 1]!.t1, 'no gaps, no overlaps');
   assert.equal(periodOf(p, -5).t0, 0);
   assert.equal(periodOf(p, 0).t0, 0);
   assert.equal(periodOf(p, NOW + 400 * 86_400_000).t1, null);
-  // As a build's lines name them.
-  assert.deepEqual([p[0]!, p[1]!, p.at(-2)!, p.at(-1)!].map(periodSpan), ['undated..2024-01-01', '2024-01-01..2024-02-01', '2026-12-15..2026-12-19', '2026-12-19..now']);
+  assert.deepEqual([p[0]!, p[1]!].map(periodSpan), ['undated..2024-01-01', '2024-01-01..2024-02-01']);
   // The first of a month: no blocks, last month closed. A block's first day: the block before is closed, none open.
-  assert.deepEqual(plan(Date.UTC(2026, 11, 1, 9)).slice(-2).map((x) => iso(x.t0)), ['2026-11-01', '2026-12-01']);
-  assert.deepEqual(plan(Date.UTC(2026, 11, 29, 9)).slice(-2).map((x) => [iso(x.t0), iso(x.t1)]), [['2026-12-22', '2026-12-29'], ['2026-12-29', null]]);
+  assert.deepEqual(plan(Date.UTC(2026, 11, 1, 0, 20)).slice(-2).map((x) => iso(x.t0)), ['2026-11-01', '2026-12-01']);
+  assert.deepEqual(plan(Date.UTC(2026, 11, 29, 0, 20)).slice(-2).map((x) => [iso(x.t0), iso(x.t1)]), [['2026-12-22', '2026-12-29'], ['2026-12-29', null]]);
 });
 
 test('marks read before the rows are in, a build in between: the rows going in at or below the mark touch their periods', () => {
@@ -796,18 +787,18 @@ test("a build reads a row's text in one piece of zlib's output when it's ASCII, 
   }
 });
 
-test("a period laid out before a UTC midnight or a month end is stale after it: today, the open block and a week's blocks; a closed month isn't", () => {
+test("a period laid out before a UTC midnight or a month end is stale 15 minutes after it: today's, the open block and a week's blocks; a closed month isn't", () => {
   const at = (iso: string) => Date.parse(iso);
-  const before = at('2026-12-07T23:59:59Z');
+  const before = at('2026-12-08T00:14:59Z');
   const p = plan(before);
-  const iso = (x: { t0: number; t1: number | null }) => `${new Date(x.t0).toISOString().slice(0, 10)}..${x.t1 === null ? 'now' : new Date(x.t1).toISOString().slice(0, 10)}`;
-  const after = at('2026-12-08T00:00:01Z');
-  assert.deepEqual(p.filter((x) => !stillPlanned(x, plan(after))).map(iso), ['2026-12-01..2026-12-07', '2026-12-07..now']);
+  const parts = (day: string) => [`${day}..${day}T06:00`, `${day}T06:00..${day}T12:00`, `${day}T12:00..${day}T18:00`, ...[18, 19, 20, 21, 22].map((h) => `${day}T${h}:00..${day}T${h + 1}:00`), `${day}T23:00..now`];
+  const after = at('2026-12-08T00:15:01Z');
+  assert.deepEqual(p.filter((x) => !stillPlanned(x, plan(after))).map(periodSpan), ['2026-12-01..2026-12-07', ...parts('2026-12-07')]);
   assert.ok(p.every((x) => stillPlanned(x, plan(before))));
   // A month end: every block of November and today merge into the month.
-  const nov = plan(at('2026-11-30T23:59:59Z'));
-  const dec = at('2026-12-01T00:00:01Z');
-  assert.deepEqual(nov.filter((x) => !stillPlanned(x, plan(dec))).map(iso), ['2026-11-01..2026-11-08', '2026-11-08..2026-11-15', '2026-11-15..2026-11-22', '2026-11-22..2026-11-29', '2026-11-29..2026-11-30', '2026-11-30..now']);
+  const nov = plan(at('2026-12-01T00:14:59Z'));
+  const dec = at('2026-12-01T00:15:01Z');
+  assert.deepEqual(nov.filter((x) => !stillPlanned(x, plan(dec))).map(periodSpan), ['2026-11-01..2026-11-08', '2026-11-08..2026-11-15', '2026-11-15..2026-11-22', '2026-11-22..2026-11-29', '2026-11-29..2026-11-30', ...parts('2026-11-30')]);
   assert.ok(stillPlanned({ t0: at('2026-10-01T00:00:00Z'), t1: at('2026-11-01T00:00:00Z') }, plan(dec)), 'a closed month stays');
 });
 
@@ -1114,7 +1105,7 @@ test("S4b: a thread's first number touches the days Convex holds of it but those
   assert.deepEqual(dirty(index), ['2026-10-01']);
   // Numbered in a build of the newest period, the one with no end yet: that one spared too.
   const D = '44444444-dddd-4000-8000-000000000004';
-  const LATE = NOW - 3_600_000;
+  const LATE = NOW - 1000;
   const R = periodOf(plan(NOW), LATE);
   assert.equal(R.t1, null);
   const d = new Thread(threadsDir, D);

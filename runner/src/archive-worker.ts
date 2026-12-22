@@ -24,7 +24,7 @@ import { KnownValues, SecretCheckError, type Span } from './secret-values.ts';
 import { redactSecrets, SCRUB_RULES_VERSION } from './redaction.ts';
 import { packFiles } from './archive-format.ts';
 import { buildDir, SegmentBuild, type BuildResult, type BuildStep } from './archive-build.ts';
-import { periodOf, stillPlanned, type Period } from './archive-periods.ts';
+import { periodOf, samePeriod, stillPlanned, type Period } from './archive-periods.ts';
 import { lastPut, nextDue, SHARED, waits, type Last } from './archive-schedule.ts';
 import { inPeriod } from './archive-put.ts';
 import { progressOf } from './archive-progress.ts';
@@ -85,6 +85,8 @@ let maskedSince = 0;
 // for the next. `heapPeak`: the most this worker's heap and buffers held
 // over its slices.
 let snapshot: BuildSnapshot | undefined;
+// The period last begun (buildNote), and what was kept of one starting with it, to put back if it's cut smaller (buildPieces).
+let before: { p: Period; was: ReturnType<ArchiveIndex['tryAt']> } | undefined;
 // The last build that ended finished (buildEnd), until buildDone or another
 // build: the periods it built and its snapshot's `dseq`, so that only that
 // build, and only once Convex took its segments, clears its dirt (guard 7).
@@ -527,14 +529,15 @@ function answer(req: ArchiveRequest): unknown {
       // its own (true) only if Convex has taken another since the last time.
       // `failed`: a failure that stands, whatever its try was noted as since:
       // a join's, or with no period, none's own.
-      const { period: p, how, needs, early } = req;
+      const { period: p, how, needs } = req;
       const l = index.lastOf(p);
       const now = Date.now();
       if (how === 'begun' || how === 'failed' || !l) {
         const { was: _, ...was } = (how === 'failed' && l?.was) || (l ?? { was: undefined, at: 0, fails: 0, dseq: -1 });
         // A drop since the last try starts the count again, so it's never left for hours by what failed before it.
         const drop = p && index.periodStates([]).periods.find((q) => q.t0 === p.t0)?.dirt?.drop?.seq;
-        index.setLast(p, { ...was, at: now, fails: (drop ?? -1) > was.dseq ? 1 : was.fails + 1, dseq: index.lastTouch(), needs: undefined, ...(early ? { early: now } : {}), ...(how === 'begun' && p ? { was } : {}) });
+        if (how === 'begun' && p) before = { p, was: index.tryAt(p) };
+        index.setLast(p, { ...was, at: now, fails: (drop ?? -1) > was.dseq ? 1 : was.fails + 1, dseq: index.lastTouch(), needs: undefined, ...(how === 'begun' && p ? { was } : {}) });
         return undefined;
       }
       const was: Last = l.was ?? l;
@@ -551,6 +554,7 @@ function answer(req: ArchiveRequest): unknown {
       // the schedule joins in its own time). None when it can't be cut.
       const p = { t0: req.t0, t1: req.t1 };
       if (!index.noteBig(p)) return undefined;
+      if (before && samePeriod(before.p, p)) index.untry(p, before.was);
       const all = index.periodStates(req.live ?? []).periods.filter((q) => inPeriod(q.t0, p));
       const bare = (q: Period): Period => ({ t0: q.t0, t1: q.t1 });
       return { all: all.map(bare), build: all.filter((q) => (!q.covered && !q.inParts) || q.dirt).map(bare) } satisfies Pieces;

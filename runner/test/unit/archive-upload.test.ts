@@ -1609,16 +1609,16 @@ test("S5: the end reads nothing: an event with a value no one knows yet, written
   assert.ok(!localTexts(c.home).some((t) => t.includes(V)));
 });
 
-test("S5, S7: a period too big for one put is cut smaller, each piece tried once; a day that doesn't fit is given up and said so, and buildExit fails when nothing else was built", async () => {
+test("S5, S7: a period too big for one put is cut smaller, each piece tried once; an hour that doesn't fit is given up and said so, and buildExit fails when nothing else was built", async () => {
   const c = await twoUploaded({ limits: { buildMaxSegment: 1 } });
   try {
     const r = await c.s.build({ keep: c.keep });
-    // No segment is under a byte: cut down to the days with words.
-    assert.ok('periods' in r && r.gaveUp?.length && r.gaveUp.every((g) => g.tooBig && g.t1! - g.t0 === 86_400_000), JSON.stringify(r));
+    // No segment is under a byte: cut down to the hours with words.
+    assert.ok('periods' in r && r.gaveUp?.length && r.gaveUp.every((g) => g.tooBig && g.t1! - g.t0 === 3_600_000), JSON.stringify(r));
     assert.ok(r.periods.every((p) => p.empty));
     assert.ok(c.kinds.filter((k) => k === 'buildStart').length <= 9, 'its month, its week, its days');
     assert.equal(r.total!.retried, 0);
-    assert.match(formatBuild(r), /not built, its segment would be too big for one put \(the period's postings alone are past 1 bytes\), and a day isn't cut any smaller$/m);
+    assert.match(formatBuild(r), /not built, its segment would be too big for one put \(the period's postings alone are past 1 bytes\), and an hour isn't cut any smaller$/m);
     assert.equal(buildExit(r), 1);
   } finally {
     await c.s.close();
@@ -2484,7 +2484,7 @@ test("a build call waiting behind a long catch-up is told it's going on, and its
   }
 });
 
-test("a period laid out before a UTC midnight is skipped as stale after it, never built as the period that now holds its start", async () => {
+test("a period laid out before 00:15 UTC, as the day closes, is skipped as stale after it, never built as the period that now holds its start", async () => {
   const home = tmpDir();
   const threadsDir = path.join(home, 'threads');
   new Thread(threadsDir, A).add({ ...user('october words'), ts: '2026-10-15T12:00:00Z' }, { ...turnEnd, ts: '2026-10-15T12:01:00Z' });
@@ -2503,13 +2503,13 @@ Date.now = () => now() + Number(fs.readFileSync(${JSON.stringify(clock)}, 'utf8'
       await s.uploadNow();
       return (be.stored.get(A)?.throughSeq ?? -1) >= 2 && (be.stored.get(B)?.throughSeq ?? -1) >= 2;
     }, 'uploaded');
-    // Laid out at 23:59:58 on 7 December (the open block 1-7, today the 7th), each built after midnight.
-    fs.writeFileSync(clock, String(Date.parse('2026-12-07T23:59:58Z') - Date.now()));
+    // Laid out as 7 December is still today (the open block 1-7), just before 00:15, each built after it.
+    fs.writeFileSync(clock, String(Date.parse('2026-12-08T00:14:58Z') - Date.now()));
     const kinds: string[] = [];
     const callWorker = inner.index.call.bind(inner.index);
     inner.index.call = (ask, ms) => {
       const kind = (ask as { kind: string }).kind;
-      if (kind === 'buildStart' && !kinds.includes('buildStart')) fs.writeFileSync(clock, String(Date.parse('2026-12-08T00:00:30Z') - Date.now()));
+      if (kind === 'buildStart' && !kinds.includes('buildStart')) fs.writeFileSync(clock, String(Date.parse('2026-12-08T00:15:30Z') - Date.now()));
       kinds.push(kind);
       return callWorker(ask, ms);
     };

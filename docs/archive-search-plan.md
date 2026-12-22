@@ -274,8 +274,8 @@ only stores and searches.
 - **What's dirty is rebuilt.** Anything that changes what Convex holds for
   a stretch (an upload, a drop, a re-send, a hole, rows read again) marks
   the periods holding those events dirty, in the same transaction as the
-  change. A dirty period is rebuilt: today every 10 to 15 minutes while
-  it's dirty (piece B's design, below: hourly left too much unfindable),
+  change. A dirty period is rebuilt: the open hour about every 10 minutes
+  while it's dirty (today is laid out in parts since S9, below),
   any period within 15 minutes after a drop, a closed one after an hour
   quiet when it only grew. A build that fails, or one interrupted by a
   value learned meanwhile, uploads nothing and leaves its periods dirty.
@@ -1301,8 +1301,9 @@ stops offering Agent Archive's thread search.
        near the 30 that "What it costs" assumes. (Mike's had 45 after two
        months: S9.)
      - **What another computer can't find, and for how long.** New text:
-       up to the upload's 5-minute hold, then today's next build (10 to 15
-       minutes) and its put, so 5 to 20 minutes. A stretch dropped and
+       up to the upload's 5-minute hold, then the open hour's next build
+       (10 minutes, more if it's past 3 MiB: S9) and its put, so 5 to 15
+       minutes. A stretch dropped and
        being sent again: from the drop until it's back and its period is
        built (within 15 minutes of the drop); rows before `redo` stay
        findable; a scrub-rules bump sends everything again, so most history
@@ -2221,12 +2222,12 @@ stops offering Agent Archive's thread search.
        put); and in `seg_tries` a row a period, only facts about its last
        try: `at` (when it began), `fails` (how many in a row), `dseq` (the
        last touch then), `needs` (the size its build came to), `put` (when
-       it was last put), `early` (when a drop last had today put ahead
-       of its time), `lost` (when a put of it last got no answer) and
+       it was last put), `early` (nothing since S9), `lost` (when a put of it last got no answer) and
        `was` (the row before the try, to go back to). One more row there is
        the last failure that was no period's own. A drop is never made
        `grew` by a later touch, only by a put whose build began after it.
-     - Cadence, never two tries of a period within 15 minutes (a build
+     - Cadence (S7's; S9, below, has what it is now): never two tries of a
+       period within 15 minutes (a build
        that found nothing to put doesn't count): a drop in a
        period some live segment reaches into, 2 minutes quiet or 10 after
        it, oldest first; today, every 15 minutes or 3 minutes a MiB of its
@@ -2243,7 +2244,7 @@ stops offering Agent Archive's thread search.
        threads are writing.
        Meanwhile only the show step (guard 8, piece C) hides what was
        dropped; nothing searches segments before it.
-     - Why today slows as it grows: each build uploads the whole day
+     - Why today slows as it grows (before S9, whose parts are small): each build uploads the whole day
        again. On the real index (16 days) a flat 15 minutes came to a
        median 410 MiB a day and 1.3 GiB on the worst; this way it's 336
        and 462. Each midnight adds the week block with yesterday in it,
@@ -2313,7 +2314,8 @@ stops offering Agent Archive's thread search.
        put and one segment covering exactly its span, so R1 to R3 and
        `leavesGap` hold as they are. A week of the real index is past 64
        MiB about every other week, so this is an ordinary case.
-     - A day is never cut (review round 1 took that out): changes are kept
+     - A day is never cut (review round 1 took that out; S9 cuts one, as it
+       keeps changes by the hour): changes are kept
        by UTC day, so pieces of one were all built again for text in any of
        them. The heaviest real day so far is about 28 MiB of 64. A day past
        64 MiB is built once, said in the log, and not again until a drop in
@@ -2521,21 +2523,65 @@ stops offering Agent Archive's thread search.
        oldest out when full settles it); and going back to an older runner
        undoes the joins at full speed (about 0.5 GB for Mike), as it lays
        those weeks out in days again.
-     - What changed is kept by UTC hour (`dirt_hour`), for the same periods,
-       built and put as before. One thing is steadier: text a put left
-       counts as waiting since that put across a midnight too, where S7
-       forgot the put once the period was another. A test runs weeks of
-       touches, builds, midnights and restarts, with an older runner in
-       between at times, through this and through S7's own statements by
-       day. Both have the same dirt and choose the same period each time,
-       but for that: there the time may only be later, and no later than
-       the put.
+     - What changed is kept by UTC hour (`dirt_hour`). While periods were
+       still whole days (piece 2a) everything was built and put as before,
+       but for one thing that is steadier: text a put left counts as
+       waiting since that put across a midnight too, where S7 forgot the put
+       once the period was another. A test runs weeks of touches, builds,
+       midnights and restarts, with an older runner in between at times,
+       beside S7's own statements: by day in 2a, where both chose the same
+       period each time but for that, and by hour since today is in parts
+       (below). A time may only be later, and no later than the put; and a
+       day the older runner touched is as dirty as that or more.
      - Going back to an older runner loses nothing. The day rows (`dirt`)
        are written beside the hours in the same transaction, so it finds
        what's still to go. At every open a day whose last touch isn't its
        hours' last is one an older runner cleared or touched since: its
        hours are dropped, and set again, all 24 of them, if it's still
        dirty.
+   - S9, today in parts (piece 2b). Today was one segment, sent whole each
+     time, so a busy day sent hundreds of MiB, and less often as it grew.
+     - The layout goes by the clock 15 minutes ago: today's closed blocks of
+       six hours (from 00:00, 06:00, 12:00 and 18:00 UTC), the closed hours
+       of the open block, and the open hour, with no end, so text stamped in
+       the future is in it. An hour closes at a quarter past the next one,
+       as text takes some minutes to go up, so by then the last of it is
+       there and the hour is built once. Six hours make one block and four
+       blocks the day, which goes into its week as before. So a search reads
+       at most 9 segments for today (3 blocks, 5 hours, the open one).
+     - A day too big for one segment is laid out as its blocks, and a block
+       too big as its hours. An hour isn't cut (changes are kept by the
+       hour): one past 64 MiB is said in the log and `tb status`, and what
+       is new in it waits until something is taken out. The open hour is
+       never noted as too big, only tried again as it closes.
+     - When each goes. The open hour: 10 minutes since its last put, or 3
+       minutes a MiB, an hour at the most. A closed part with new text: 15
+       minutes after the last of it, 30 after the first, and no sooner than
+       3 minutes a MiB since its own last put. A part Convex has nothing of
+       goes at once, so waking up after hours, or the first run of this
+       version over a day live as one segment, takes one pass, newest
+       first; the day's old segment goes with the last of them. Each part
+       has its own time; none shares one.
+     - After a put that went, only that pace says when the next may go. The
+       waits of 15 minutes to 6 hours are for tries that weren't put: failed,
+       never ended, too big or no room. The pace holds for drops too, and is
+       never under 15 minutes for a period other than the open hour, so
+       nothing that keeps touching a period builds it over and over.
+     - A put with nothing in it (an hour just begun, or a quiet one) asks
+       nothing of Convex, so it doesn't end the wait every period is in
+       while Convex doesn't answer.
+     - A day taken over from an older runner is dirty in all 24 of its
+       hours. The open hour's first put cleans those to come; a closed one
+       with no text here or in Convex is built once, sends nothing, and
+       isn't said to be waiting.
+     - Near the limit an hour that has just closed may not fit beside the
+       segment it's being split from. Then it waits, and with it anything
+       taken out of that hour: `tb status` says there's no room. Search is to
+       hide what was taken out at once whatever a segment still has (guard 8,
+       piece C), and taking the oldest segments out when full is to make the
+       room. That has to be there before this goes to other users.
+     - For piece C: after a split two segments may have the same text at the
+       same `builtRev`. The one with the higher `buildSeq` wins.
    - Open for piece B (from A5): ~~each thread left out costs a full
      rebuild of its period, to settle before builds are scheduled (A6
      moves the file check to the snapshot; a thread written during the
