@@ -160,7 +160,9 @@ export function TasksPage({ token, runnerId, live, names, threads, saved: source
     const changing = dialog?.changing;
     setDialog(undefined);
     if (changing) {
-      change(updateView(list, changing, (v) => takeChange(v, draft)), 'view:' + changing, note);
+      setRenaming(undefined);
+      editing.changeAll(updateView(list, changing, (v) => takeChange(v, draft)), choice, 'view:' + changing, note);
+      setFilter('view:' + changing);
       return;
     }
     const made = makeViewFromDraft(draft, said, makeViewId(makeSeed(), list), list);

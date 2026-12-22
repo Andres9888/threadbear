@@ -26,7 +26,7 @@ export function findPlainDay(text: string): number | undefined {
 // How far into its week a day number is, Monday 0 to Sunday 6.
 export const countFromMonday = (day: number) => (((day + 3) % 7) + 7) % 7;
 
-const FIRST = dayNumber(1, 1, 1);
+const FIRST = dayNumber(0, 1, 1);
 const LAST = dayNumber(9999, 12, 31);
 
 // A day number as text, kept to the years four digits can say.
@@ -49,10 +49,17 @@ export const getMonday = (day: string) => addDays(day, -countFromMonday(numberOf
 export const isSameMonth = (a: string, b: string) => a.slice(0, 7) === b.slice(0, 7);
 
 // The six weeks a month's page shows, Monday first, with the days either
-// side that fill them: always six, so the page keeps its height.
-export function listWeeks(day: string): string[][] {
-  const start = numberOf(getMonday(`${day.slice(0, 8)}01`));
-  return Array.from({ length: 6 }, (_, week) => Array.from({ length: 7 }, (_, n) => writeDay(start + week * 7 + n)));
+// side that fill them: always six, so the page keeps its height. A day
+// outside the years four digits can say is a gap.
+export function listWeeks(day: string): (string | undefined)[][] {
+  const first = numberOf(`${day.slice(0, 8)}01`);
+  const start = first - countFromMonday(first);
+  return Array.from({ length: 6 }, (_, week) =>
+    Array.from({ length: 7 }, (_, n) => {
+      const at = start + week * 7 + n;
+      return at < FIRST || at > LAST ? undefined : writeDay(at);
+    }),
+  );
 }
 
 // The day it is in this browser at `nowMs`.

@@ -439,6 +439,19 @@ Feature: Tasks across projects
     And the thread has 0 task controls named "Pick the first day"
     And the thread has 1 task control named "Due date is on: choose how it compares"
     And the view has the condition "Due date is on <today>"
+    # So does a press that's dragged off what it was on.
+    When I press the control "Due date is on: choose how it compares"
+    And I choose "Is between" in the menu
+    And I press the control "Due date is between: choose how it compares" and let go above it
+    Then the thread has 0 task controls named "Pick the last day"
+    And the thread has 1 task control named "Due date is on: choose how it compares"
+    # Undo is hit where it was pressed, though the chip gets shorter as it goes.
+    When I press the control "Due date is on: choose how it compares"
+    And I choose "Is between" in the menu
+    And I press the control "Put the views back as they were before that change"
+    Then the thread has 0 task controls named "Pick the last day"
+    And the thread has 0 task controls named "Due date is on: choose how it compares"
+    And the thread has 0 task controls named "Due date is between: choose how it compares"
 
   @projects.tasks @task-workspace
   Scenario: A Due chip goes from a day back to Is once a value is ticked

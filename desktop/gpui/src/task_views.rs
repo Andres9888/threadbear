@@ -2089,8 +2089,9 @@ impl Threadbear {
             .child(label);
         // A press on a pending chip keeps it while its menu goes; one on any
         // other chip lets the open menu close, and what it left unfinished
-        // goes with it.
-        let mine = self.is_chip_unsaved(chip);
+        // goes with it. A calendar closes after the click instead, so there
+        // only the click keeps it (one dragged off is no click).
+        let mine = self.is_chip_unsaved(chip) && !self.has_day_picker(chip);
         let keep_mine = move |this: &mut Self| {
             if mine {
                 this.keep_pending();
@@ -2177,13 +2178,7 @@ impl Threadbear {
             if field == Field::Title {
                 return part.into_any_element();
             }
-            // With its calendar up, a press here closes that, like one
-            // anywhere else.
-            let keep = cx.listener(move |this, _: &MouseDownEvent, _, _| {
-                if !this.has_day_picker(chip) {
-                    keep_mine(this);
-                }
-            });
+            let keep = cx.listener(move |this, _: &MouseDownEvent, _, _| keep_mine(this));
             let key = at_id.clone();
             named(
                 part.cursor_pointer()
@@ -2352,9 +2347,10 @@ impl Threadbear {
             (_, false) => "There's room for no more in this group",
         };
         let pending = place == Place::NewGroup;
-        // Only the new group's own ＋ keeps it while its menu goes.
+        // Only the new group's own ＋ keeps it while its menu goes (a
+        // calendar goes after the click, which keeps it then).
         let keep = cx.listener(move |this, _: &MouseDownEvent, _, _| {
-            if pending {
+            if pending && this.tasks.page.pending.days.is_none() {
                 this.keep_pending();
             }
         });

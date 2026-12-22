@@ -16,7 +16,7 @@ import type { ProjectTask } from './project-tasks-store.ts';
 const FIELDS = ['status', 'list', 'priority', 'due', 'project', 'tag', 'kind', 'owner', 'addedBy', 'threads', 'title', 'added', 'changed'] as const;
 type ViewField = (typeof FIELDS)[number];
 // The ops only due takes, on days that stay put.
-const DATE_OPS = ['on', 'before', 'after', 'onOrBefore', 'onOrAfter', 'between'] as const;
+export const DATE_OPS = ['on', 'before', 'after', 'onOrBefore', 'onOrAfter', 'between'] as const;
 export type DateOp = (typeof DATE_OPS)[number];
 // The first and last day (day numbers) a date op holds for, both included.
 type DayRange = { from: number; to: number };

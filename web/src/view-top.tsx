@@ -114,7 +114,13 @@ export function useViewEditing(source: Pick<SavedViews, 'list' | 'rev' | 'save'>
     void write(back.edit, edit);
     return back.pick;
   };
-  return { edit, change, undo, resets, problem, setProblem, clearProblem: () => setProblem(undefined) };
+  // A change made away from the chips (in words): what they hold that isn't
+  // saved may be about a condition that has gone.
+  const changeAll = (...args: Parameters<typeof change>) => {
+    setResets((n) => n + 1);
+    change(...args);
+  };
+  return { edit, change, changeAll, undo, resets, problem, setProblem, clearProblem: () => setProblem(undefined) };
 }
 
 const FIELD_ICONS: Record<ViewField, () => ReactNode> = {
@@ -135,9 +141,9 @@ const FIELD_ICONS: Record<ViewField, () => ReactNode> = {
 const FieldIcon = ({ field }: { field: ViewField }) => FIELD_ICONS[field]();
 
 // Closes on a press outside `ref` or Escape, while `open`. The press closes
-// it once its click has landed: closing can put a chip's words back and move
-// what's beside it (Undo) from under the pointer. Something the click took
-// off the page is closed by that.
+// it once it's let go and its click, if it makes one, has landed: closing can
+// put a chip's words back and move what's beside it (Undo) from under the
+// pointer. Something the click took off the page is closed by that.
 export function useOutside(ref: RefObject<HTMLElement | null>, open: boolean, close: () => void) {
   const latest = useRef<() => void>(undefined);
   useEffect(() => {
@@ -149,10 +155,15 @@ export function useOutside(ref: RefObject<HTMLElement | null>, open: boolean, cl
   useEffect(() => {
     if (!open) return;
     const shut = () => latest.current?.();
+    // A click comes straight after its release, so a timer runs after it.
+    const letGo = () => {
+      window.removeEventListener('mouseup', letGo, true);
+      setTimeout(shut);
+    };
     const down = (e: MouseEvent) => {
-      window.removeEventListener('click', shut);
+      window.removeEventListener('mouseup', letGo, true);
       if (!ref.current || ref.current.contains(e.target as Node)) return;
-      if (e.button === 0) window.addEventListener('click', shut);
+      if (e.button === 0) window.addEventListener('mouseup', letGo, true);
       else shut();
     };
     const key = (e: KeyboardEvent) => {
@@ -162,7 +173,7 @@ export function useOutside(ref: RefObject<HTMLElement | null>, open: boolean, cl
     window.addEventListener('keydown', key);
     return () => {
       window.removeEventListener('mousedown', down);
-      window.removeEventListener('click', shut);
+      window.removeEventListener('mouseup', letGo, true);
       window.removeEventListener('keydown', key);
     };
   }, [ref, open]);

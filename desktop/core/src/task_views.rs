@@ -420,13 +420,20 @@ impl Op {
 }
 
 /// A day as a date op's value: `YYYY-MM-DD` and nothing else, and a real one.
-fn read_day(value: &str) -> Option<NaiveDate> {
+pub(crate) fn read_day(value: &str) -> Option<NaiveDate> {
     let shaped = value.len() == 10
         && value.bytes().enumerate().all(|(i, b)| match i {
             4 | 7 => b == b'-',
             _ => b.is_ascii_digit(),
         });
     shaped.then(|| value.parse().ok())?
+}
+
+/// A day as a date op's value holds it. None for one in a year four digits
+/// can't say (a calendar pages past 9999).
+pub fn write_day(day: NaiveDate) -> Option<String> {
+    let text = day.format("%Y-%m-%d").to_string();
+    read_day(&text).map(|_| text)
 }
 
 /// A day as a chip shows it: "25 Dec", with the year when it isn't this one.
@@ -946,7 +953,8 @@ impl Condition {
 
     /// Days picked for a date op: `between` written earliest first, any
     /// other with the first alone. The days it already has change nothing,
-    /// `between`'s written the other way round too.
+    /// `between`'s written the other way round too, and nor does one
+    /// `write_day` can't say.
     pub fn set_days(&mut self, op: Op, a: NaiveDate, b: NaiveDate) {
         if self.op == op && self.days() == Some((a.min(b), a.max(b))) {
             return;
@@ -956,11 +964,11 @@ impl Condition {
         } else {
             vec![a]
         };
+        let Some(values) = days.into_iter().map(write_day).collect::<Option<Vec<_>>>() else {
+            return;
+        };
         self.op = op;
-        self.values = days
-            .into_iter()
-            .map(|day| day.format("%Y-%m-%d").to_string())
-            .collect();
+        self.values = values;
     }
 
     /// A date op's days as its chip shows them: "25 Dec", or "25 Dec – 3
@@ -3480,6 +3488,11 @@ mod tests {
         assert_eq!(back.days_label(today).unwrap(), "25 Dec – 3 Jan 2027");
         let was = back.clone();
         back.set_days(Op::Between, day("2026-12-25"), day("2027-01-03"));
+        assert_eq!(back, was);
+        // A day in a year four digits can't say is never written.
+        let far = day("9999-12-31").succ_opt().unwrap();
+        assert_eq!(write_day(far), None);
+        back.set_days(Op::Before, far, far);
         assert_eq!(back, was);
         // Never one a new task can take as its value.
         assert_eq!(ViewFilter::of(vec![c]).find_only_value(Field::Due), None);

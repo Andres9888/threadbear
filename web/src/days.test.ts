@@ -13,7 +13,7 @@ test('days and months move across a year end and a leap February', () => {
   assert.equal(addMonths('2027-03-31', -1), '2027-02-28');
   assert.equal(addMonths('2026-12-31', 14), '2028-02-29');
   assert.equal(addDays('9999-12-31', 1), '9999-12-31', 'never a year of five digits');
-  assert.equal(addMonths('0001-01-01', -1), '0001-01-01');
+  assert.equal(addMonths('0000-01-01', -1), '0000-01-01');
 });
 
 test("a month's page: six weeks from the Monday on or before the 1st", () => {
@@ -32,6 +32,11 @@ test("a month's page: six weeks from the Monday on or before the 1st", () => {
   assert.ok(leap.flat().includes('2028-02-29'));
   assert.equal(listWeeks('2027-02-14')[0][0], '2027-02-01', 'a month that starts on a Monday');
   assert.equal(new Set(leap.flat()).size, 42);
+  // Past the years four digits can say there's a gap, not a day twice.
+  const last = listWeeks('9999-12-31').flat();
+  assert.equal(last.filter((day) => day === '9999-12-31').length, 1);
+  assert.equal(last.at(-1), undefined);
+  assert.ok(listWeeks('0000-01-01').flat().includes('0000-01-01'));
 });
 
 test('the quick picks, as the Mac has them', () => {

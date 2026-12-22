@@ -12,7 +12,7 @@ use gpui_kit::component::calendar::{CalendarState, Date};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use threadbear_core::task_capture::NaiveDate;
-use threadbear_core::task_views::{Condition, Join, Op};
+use threadbear_core::task_views::{write_day, Condition, Join, Op};
 
 /// The open calendar.
 pub(super) struct DayPicker {
@@ -28,6 +28,8 @@ pub(super) struct DayPicker {
     ends: Option<u64>,
     /// What had the keyboard before it.
     before: Option<FocusHandle>,
+    /// The mouse went down outside it, and is still down.
+    pressed_out: bool,
     _picked: Subscription,
 }
 
@@ -92,6 +94,7 @@ impl Threadbear {
                 position,
                 ends,
                 before,
+                pressed_out: false,
                 _picked: picked,
             });
         }
@@ -121,6 +124,10 @@ impl Threadbear {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The month pages on past the years a day can be written in.
+        if write_day(a).is_none() || write_day(b).is_none() {
+            return;
+        }
         let Some(DayPicker {
             chip, op, position, ..
         }) = self.tasks.page.pending.days
@@ -238,17 +245,28 @@ impl Threadbear {
                     cx.stop_propagation();
                 }
             }))
-            .on_mouse_down_out(cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                this.tasks.page.pending.closed.note(&key);
-                // After the press has reached what it's on: one on this
-                // chip's op keeps what's pending (`keep_pending`).
-                cx.defer_in(window, move |this, window, cx| {
-                    let open = this.tasks.page.pending.days.as_ref();
-                    if open.is_some_and(|d| d.state.entity_id() == opened) {
-                        this.close_day_picker(window, cx);
-                    }
-                });
+            // A press outside closes it, but only once it's let go:
+            // closing can put the chip's words back, and move what was
+            // pressed (Undo) from under the pointer before its click.
+            .on_mouse_down_out(cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                if ev.button != MouseButton::Left {
+                    this.close_day_picker(window, cx);
+                } else if let Some(days) = this.tasks.page.pending.days.as_mut() {
+                    days.pressed_out = true;
+                }
             }))
+            .capture_any_mouse_up(cx.listener({
+                let key = key.clone();
+                move |this, _: &MouseUpEvent, window, cx| {
+                    this.let_go_outside(&key, opened, window, cx);
+                }
+            }))
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseUpEvent, window, cx| {
+                    this.let_go_outside(&key, opened, window, cx);
+                }),
+            )
             .child(card);
         Some(
             deferred(
@@ -260,6 +278,29 @@ impl Threadbear {
             .with_priority(1)
             .into_any_element(),
         )
+    }
+
+    /// The mouse let go, after a press outside the calendar `opened`: it
+    /// closes after that click has reached what it's on, which may have
+    /// closed it already, or kept what's pending for a menu of its own.
+    fn let_go_outside(
+        &mut self,
+        chip: &str,
+        opened: EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pending = &mut self.tasks.page.pending;
+        let open = |days: &DayPicker| days.pressed_out && days.state.entity_id() == opened;
+        if !pending.days.as_ref().is_some_and(open) {
+            return;
+        }
+        pending.closed.note(chip);
+        cx.defer_in(window, move |this, window, cx| {
+            if this.tasks.page.pending.days.as_ref().is_some_and(open) {
+                this.close_day_picker(window, cx);
+            }
+        });
     }
 
     /// The chip's Or… (And… on an "or" line), when its values menu would

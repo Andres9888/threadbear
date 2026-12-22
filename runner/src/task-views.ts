@@ -12,7 +12,7 @@ import { TASK_KINDS, TASK_PRIORITIES } from './project-task-limits.ts';
 import { localDay, tagExamples, tagLines } from './task-autofill.ts';
 import type { ProjectTask } from './project-tasks-store.ts';
 import { VIEW_TEXT_MAX } from './task-view-limits.ts';
-import { findDateRange, type DateOp } from './task-view-match.ts';
+import { DATE_OPS, findDateRange, type DateOp } from './task-view-match.ts';
 
 export { VIEW_TEXT_MAX };
 const NAME_MAX = 40;
@@ -256,6 +256,16 @@ function readUnused(raw: unknown): string[] {
   return out;
 }
 
+// The days of date ops that can't be read (29 February in a year with none),
+// for `unused`: such a condition is dropped, and saying nothing would leave
+// a view showing more than was asked for.
+function listBadDays(entries: readonly unknown[]): string[] {
+  const clauses = entries.filter(isRecord).flatMap((e) => ('field' in e ? [e] : readJoin(e).entries.filter(isRecord)));
+  return clauses
+    .filter((c) => c.field === 'due' && (DATE_OPS as readonly unknown[]).includes(c.op) && !findDateRange(c.field, c.op, c.values))
+    .map((c) => (Array.isArray(c.values) ? c.values.filter((v) => typeof v === 'string').join(' to ') : '') || 'the due date');
+}
+
 // A filter's or a group's entries and how they join: a non-empty `any`
 // list whatever `all` holds (an older writer can leave "all": [] beside it),
 // else `all`, missing or not a list being none.
@@ -370,7 +380,7 @@ export function readViewAnswer(got: Record<string, unknown>, text: string, ctx: 
   const clauses = entriesOf(filter);
   const sort = (VIEW_SORTS as readonly unknown[]).includes(got.sort) ? (got.sort as ViewSort) : undefined;
   const group = (VIEW_GROUPS as readonly unknown[]).includes(got.group) ? (got.group as ViewGroup) : undefined;
-  const unused = readUnused(got.unused);
+  const unused = readUnused([...listBadDays(entries), ...(Array.isArray(got.unused) ? got.unused : [])]);
   if (current) {
     if (!isRecord(got.filter) || (entries.length && !clauses.length)) return { unused, reason: "Nothing in that could be made into a filter.", changed: true };
     const said = typeof got.name === 'string' ? got.name.trim() : '';

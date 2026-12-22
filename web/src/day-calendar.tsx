@@ -117,7 +117,8 @@ export function DayCalendar({ what, days, today, between, pick, leave, foot }: D
           </div>
           {listWeeks(page).map((week, n) => (
             <div key={n} role="row" className="day-cal-row">
-              {week.map((day) => {
+              {week.map((day, column) => {
+                if (day === undefined) return <span key={`gap-${column}`} role="gridcell" />;
                 const inside = from !== undefined && day >= from && day <= to!;
                 const end = inside && (day === from || day === to);
                 const look = [end ? 'end' : inside ? 'inside' : '', from !== to && day === from ? 'opens' : '', from !== to && day === to ? 'closes' : '', day === today ? 'today' : '', isSameMonth(day, page) ? '' : 'other'];
