@@ -60,6 +60,9 @@ struct Sharing {
     /// be drawing it.
     before: Option<Arc<RenderImage>>,
     drawing: bool,
+    /// Where in the animation the newest frame is from, so a held one is drawn
+    /// only once.
+    drawn_at: Option<f32>,
     saving: Saving,
     done: Option<Done>,
 }
@@ -199,6 +202,7 @@ impl QuiltView {
         let share = Share::new(&Share::order(&self.quilt, self.celebrated), threads);
         self.sharing.share = Some(share.clone());
         self.sharing.saving = Saving::No;
+        self.sharing.drawn_at = None;
         // Twice the points of a 600 point preview, and the size it's copied at.
         let scale = 4. / 3.;
         let made = cx
@@ -345,7 +349,7 @@ impl QuiltView {
     /// The next frame of the share animation, drawn off the main thread one
     /// at a time: a slow machine shows fewer rather than falling behind.
     fn next_share_frame(&mut self, still: bool, cx: &mut Context<Self>) {
-        if self.sharing.drawing || (still && self.sharing.front.is_some()) {
+        if self.sharing.drawing {
             return;
         }
         let (Some(artist), Some(share)) = (self.sharing.artist.clone(), &self.sharing.share) else {
@@ -356,7 +360,11 @@ impl QuiltView {
         } else {
             self.seconds(Instant::now()) % share.length
         };
+        if still && self.sharing.drawn_at == Some(t) {
+            return;
+        }
         self.sharing.drawing = true;
+        self.sharing.drawn_at = Some(t);
         let drawn = cx
             .background_executor()
             .spawn(async move { artist.for_window(t) });
@@ -396,14 +404,7 @@ impl QuiltView {
                     |_, _, _| {},
                     move |bounds, _, window, _| {
                         window
-                            .paint_image(
-                                bounds,
-                                bounds,
-                                Corners::all(px(12.)),
-                                frame,
-                                0,
-                                false,
-                            )
+                            .paint_image(bounds, bounds, Corners::all(px(12.)), frame, 0, false)
                             .ok();
                     },
                 )
@@ -829,7 +830,7 @@ impl Render for QuiltView {
             .left_0()
             .w(viewport.width)
             .h(viewport.height)
-            .bg(rgba(0x080909c8))
+            .bg(rgba(0x080909e0))
             .occlude()
             .track_focus(&self.focus)
             .key_context("Quilt")
