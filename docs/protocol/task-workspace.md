@@ -410,13 +410,31 @@ type TaskView = {
 type Filter =
   | { all: (Clause | AnyGroup)[] }     // "and": every entry holds; up to 12
   | { any: (Clause | AllGroup)[] };    // "or": one entry is enough; up to 12
-type Clause = { field: Field; op: 'is' | 'isNot'; values: string[] };  // 1 to 20 values, each up to 200
+type Clause =
+  | { field: Field; op: 'is' | 'isNot'; values: string[] }   // 1 to 20 values, each up to 200
+  | { field: 'due'; op: DateOp; values: [string] }           // one day, "YYYY-MM-DD"
+  | { field: 'due'; op: 'between'; values: [string, string] };  // first and last day
+type DateOp = 'on' | 'before' | 'after' | 'onOrBefore' | 'onOrAfter';
 type AnyGroup = { any: Clause[] };     // holds when one of its 2 to 6 clauses does
 type AllGroup = { all: Clause[] };     // holds when all of its 2 to 6 clauses do
 ```
 
 A clause with `is` holds when the task matches any of its values, one with
 `isNot` when it matches none. Text values compare without case.
+
+The date ops (22 Dec 2026) compare the task's due day, on this machine's
+clock as for `due`'s values, with days that stay put: `on` that day,
+`before` and `after` it (the day itself doesn't hold), `onOrBefore` and
+`onOrAfter` (it does), and `between` from the first day to the last, both
+included. `between` is written earliest first and read in either order, and
+its two days may be the same. A task with no due date, or one that can't be
+read, holds for none of them. Only `due` takes them, with exactly one value
+(`between` exactly two), each a real day written `YYYY-MM-DD` and nothing
+else; anything off (another field, a time, "today", 31 February, a value too
+many) makes the clause one the reader doesn't know: kept as it is and
+ignored. That is also what a reader from before them does with the op, so an
+older app shows more tasks rather than hiding some, which a day as a value
+of `is` would do.
 
 The filter joins its entries one way, and a group joins its clauses the
 other way. With `all` (and), a group joins with "or": "due today or
@@ -444,7 +462,9 @@ with a value list offers Is and Is not (`tag` and `project`, which a task
 can have several of, say Contains and Does not contain); fields a task can
 leave unset offer Is empty and Is not empty too, which are `is [none]` and
 `isNot [none]` (`due` and `threads` write Is not empty as `is [any]`, and
-read both). There is no op for them on the wire. A clause with `none`
+read both). There is no wire op for those two. `due` also offers the date
+ops, between the two pairs: Is, Is not; Is on, Is before, Is after, Is on or
+before, Is on or after, Is between; Is empty, Is not empty. A clause with `none`
 beside other values (`priority is [high, none]`) is read as it always was
 and shown as its values. `status`, `addedBy`, `added` and `changed` are
 never empty, so they offer Is and Is not only, and `threads` offers only
@@ -506,8 +526,24 @@ filter keeps the empty op until a value is ticked (closing the menu with
 none ticked leaves the chip as it was), as a clause needs a value. ＋ then a field puts a dashed chip for
 it on the line with its values open and nothing ticked; its op can be
 changed first, and it is saved (added to the filter) when a value is ticked
-or an empty op picked, and goes when its menu closes with neither. Between
-the line's entries is the joiner word, "and" or "or"; with two or more
+or an empty op picked, and goes when its menu closes with neither.
+
+A date op's value is a day picked from a month calendar, opened where the
+values menu would be: quick picks beside it (each with its date, as the day
+is kept, not the words) for one day, and for `between` two clicks, the first
+day then the last, in either order. The pick saves and closes it. The chip
+shows the days as "25 Dec", with the year when it isn't this one, and
+`between` as "25 Dec – 3 Jan" (one day when both are the same). Moving
+between two one-day ops keeps the day and saves at once, and so does
+`between` to a one-day op, which keeps the first day. Any other move to or
+from a date op (Is, Is not or an empty op to a date op, a date op to Is or
+Is not, a day to `between`) holds the new op on the chip with its picker
+open, as from an empty op: the saved filter doesn't change until a value
+or day is picked (both, for `between`), and closing first leaves the chip as
+it was. A day going to `between` is shown as the first of the two. The
+calendar has the chip's Or… (And…) at its foot, as the values menu does.
+
+Between the line's entries is the joiner word, "and" or "or"; with two or more
 saved entries the first is a menu (And, Or) switching how the whole line
 joins, and the rest follow it. A line of fewer than two saved entries is
 "and" (an "or" view cut down to one is written and read as `all`). A
@@ -621,14 +657,18 @@ filled, runner/src/task-autofill.ts) to read the sentence, given the
 projects, the tags and list names in use and a few task titles for each tag.
 Every clause is checked against the table: one with an unknown field or op is
 dropped, values not allowed for its field are dropped, a project value must
-be a live project's id, and a clause left with no values is dropped; a group
+be a live project's id, a date op is kept only as the table above has it (its
+two days put in order), and a clause left with no values is dropped; a group
 is kept to 6 clauses that hold up, and one left with a single clause becomes
 it; a group joining the same way as the filter is spread into it when that
 keeps it to 12 entries (else it stays a group, which matches the same). "Or"
 between conditions on different fields makes an `any` group; "or" between
 values of one field stays one clause; the rest is joined by "and". A
 sentence that is mostly "or" ("tagged weekday, or urgent and on Up next")
-makes an `any` filter with `all` groups. `name`
+makes an `any` filter with `all` groups. The model is told today's date, so
+"due before Christmas" and "due in January" become date ops; a stretch that
+moves with today and that no `due` value names ("in the next two weeks") is
+left in `unused`, as a fixed day would go stale. `name`
 is a few words for the left bar. `unused` are the parts of the sentence no
 clause covers, in the user's words, for the app to show ("Couldn't use:
 …"). `view` is left out, with `reason` in plain words, when no model can

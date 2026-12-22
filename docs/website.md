@@ -88,7 +88,9 @@ Built 28 Oct 2026 (thread 66935d23).
   menu (Rename, Duplicate, Delete), its counts and the Mac's named Sort,
   Group and Show tools, then its conditions as chips, edited as on the Mac
   (docs/protocol/task-workspace.md, "Saved views (desktop)", editing by hand): the op ▾ for the
-  field's ops (is, is not, contains, is empty...), the values for a menu
+  field's ops (is, is not, contains, is empty..., and for Due date is on,
+  is before, is after, is between..., with a month calendar for the day),
+  the values for a menu
   to tick several (with Or…, And… on an "or" line, for another condition
   beside it as a group), × to take one away, ＋ for a field (a dashed chip
   saved once a value is ticked) or a Group, the first and ▾ / or ▾ between

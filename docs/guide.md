@@ -1746,7 +1746,11 @@ the field (**is ▾**) to pick **is**, **is not**, **is empty** or **is not
 empty** (tags and projects say **contains** and **does not contain**), click
 the values to pick others, and × to take one away. **＋** and a field adds a
 dashed chip with its values open: pick the word first if you like, then
-tick a value and it's kept (close the menu without one and it goes). The
+tick a value and it's kept (close the menu without one and it goes). For
+**Due date** you can also pick days of your own: **is on**, **is before**,
+**is after**, **is on or before**, **is on or after** or **is between**, then
+a day from the calendar (for **is between**, the first and then the last).
+Those days stay put, where **Today** or **This week** move on with the date. The
 word between chips, **and ▾**, switches the whole line to **or**, so a task
 shows if any chip holds. "Due today or urgent" makes two chips in one
 outline joined the other way to the line: a task shows if either holds.
