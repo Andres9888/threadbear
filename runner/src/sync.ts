@@ -258,7 +258,7 @@ const SPEND_LIMIT_API_VERSION = 139;
 // API 172: the owner's cloud runner (CLOUD_HOST_API_VERSION).
 // API 173: message and note rows carry `reply`, the email or message that woke
 // the thread, and thread rows `keepWaiting` (KEEP_WAITING_API_VERSION).
-export const BACKEND_API_VERSION = 173;
+export const BACKEND_API_VERSION = 174;
 // An index segment's part (up to 8 MiB) is given the time it takes at a
 // slow uplink (1 Mbit/s: a phone hotspot, hotel wifi), never less than any
 // other POST: at 15 s a part needs 4.5 Mbit/s, so a slower link could never
