@@ -11,9 +11,9 @@ import Foundation
 // entry is a clause or a group of clauses joined either way. What this
 // version can't read is kept as it came, so saving a list loses nothing, and
 // is ignored when matching: an entry that is neither a clause nor a group, a
-// clause with a field or op it doesn't know, a group with no clause it
-// knows, and a clause or group inside a group. A value it doesn't know
-// matches nothing.
+// clause with a field or op it doesn't know (a date op with anything but its
+// days too), a group with no clause it knows, and a clause or group inside a
+// group. A value it doesn't know matches nothing.
 
 /// One saved view. (`TaskView` is the list's own logic.)
 public struct SavedTaskView: Codable, Sendable, Hashable {
@@ -167,21 +167,46 @@ struct ViewClause {
         case status, list, priority, due, project, tag, kind, owner, addedBy, threads, title, added, changed
     }
 
+    /// The ops only `due` takes, on days that stay put.
+    enum DateOp: String {
+        case on, before, after, onOrBefore, onOrAfter, between
+    }
+
     var field: Field
     var isNot: Bool
     var values: [String]
+    /// The due days (day numbers) a date op holds for; nil for is and isNot.
+    var days: ClosedRange<Int64>?
 
     init?(json: JSONValue) {
         guard case let .object(o) = json, let field = o["field"]?.string.flatMap(Field.init(rawValue:)),
-              let op = o["op"]?.string, op == "is" || op == "isNot", case let .array(raw)? = o["values"] else { return nil }
+              let op = o["op"]?.string, case let .array(raw)? = o["values"] else { return nil }
         var values: [String] = []
         for v in raw {
             guard let s = v.string else { return nil }
             values.append(s)
         }
+        if op != "is", op != "isNot" {
+            guard field == .due, let days = DateOp(rawValue: op).flatMap({ Self.findDays($0, values) }) else { return nil }
+            self.days = days
+        }
         self.field = field
         isNot = op == "isNot"
         self.values = values
+    }
+
+    /// The days a date op holds for: from one real day written YYYY-MM-DD and
+    /// nothing else, or for `between` two, in either order. Nil otherwise.
+    private static func findDays(_ op: DateOp, _ values: [String]) -> ClosedRange<Int64>? {
+        let days = values.compactMap { ViewDays.findPlainDay(Array($0.utf8)) }
+        guard days.count == values.count, days.count == (op == .between ? 2 : 1), let first = days.min(), let last = days.max() else { return nil }
+        switch op {
+        case .on, .between: return first...last
+        case .before: return Int64.min...(first - 1)
+        case .onOrBefore: return Int64.min...first
+        case .after: return (first + 1)...Int64.max
+        case .onOrAfter: return first...Int64.max
+        }
     }
 
     /// A group's clauses, ignored ones (and groups inside it) left out, and
@@ -195,6 +220,10 @@ struct ViewClause {
     }
 
     func holds(_ t: PhoneTask, _ status: TaskStatus, _ clock: ViewClock) -> Bool {
+        if let days {
+            let due = t.due?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return ViewDays.findDueDay(due, clock).map(days.contains) ?? false
+        }
         let any = values.contains { matches($0, t, status, clock) }
         return isNot ? !any : any
     }

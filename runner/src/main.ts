@@ -665,6 +665,7 @@ async function main(): Promise<void> {
     return parseView({
       generate: (p) => models.generate(p),
       log,
+      now: () => realClock.now(),
       context: () => viewContext(projects.list(), taskStore.list({ all: true }), isPrivate),
     }, text, current);
   };

@@ -7,14 +7,20 @@
 // shared/cases/task-views.json runs through it too, so the copies can't drift.
 //
 // What this version can't read is ignored when matching: an entry that is
-// neither a clause nor a group, a clause with a field or op it doesn't know,
-// a clause or group inside a group, and a group with nothing it can read. A
-// value it doesn't know matches nothing.
+// neither a clause nor a group, a clause with a field or op it doesn't know
+// (a date op with anything but its days too), a clause or group inside a
+// group, and a group with nothing it can read. A value it doesn't know
+// matches nothing.
 import type { ProjectTask } from './project-tasks-store.ts';
 
 const FIELDS = ['status', 'list', 'priority', 'due', 'project', 'tag', 'kind', 'owner', 'addedBy', 'threads', 'title', 'added', 'changed'] as const;
 type ViewField = (typeof FIELDS)[number];
-type ViewClause = { field: ViewField; op: 'is' | 'isNot'; values: string[] };
+// The ops only due takes, on days that stay put.
+const DATE_OPS = ['on', 'before', 'after', 'onOrBefore', 'onOrAfter', 'between'] as const;
+export type DateOp = (typeof DATE_OPS)[number];
+// The first and last day (day numbers) a date op holds for, both included.
+type DayRange = { from: number; to: number };
+type ViewClause = { field: ViewField; op: 'is' | 'isNot'; values: string[] } | { field: 'due'; op: DateOp; range: DayRange };
 
 // The status the list shows, worked out from the task's threads (task-badge.ts statusOf).
 export type ShownStatus = 'needsYou' | 'doing' | 'waiting' | 'todo' | 'done' | 'dropped';
@@ -56,6 +62,8 @@ export function readMatchView(raw: unknown): MatchView | undefined {
 function readClause(entry: unknown): ViewClause | undefined {
   if (!isObject(entry)) return undefined;
   const { field, op, values } = entry;
+  const range = findDateRange(field, op, values);
+  if (range) return { field: 'due', op: op as DateOp, range };
   if (!FIELDS.includes(field as ViewField) || (op !== 'is' && op !== 'isNot')) return undefined;
   if (!Array.isArray(values) || !values.every((v) => typeof v === 'string')) return undefined;
   return { field: field as ViewField, op, values: values as string[] };
@@ -88,6 +96,29 @@ function findPlainDay(text: string): number | undefined {
   const day = dayNumber(y, mo, d);
   const at = new Date(day * DAY_MS);
   return at.getUTCFullYear() === y && at.getUTCMonth() === mo - 1 && at.getUTCDate() === d ? day : undefined;
+}
+
+// The days a date op holds for, or undefined when the clause isn't one: only
+// due takes them, with one real day written YYYY-MM-DD and nothing else, or
+// for between two, in either order.
+export function findDateRange(field: unknown, op: unknown, values: unknown): DayRange | undefined {
+  if (field !== 'due' || !DATE_OPS.includes(op as DateOp) || !Array.isArray(values) || values.length !== (op === 'between' ? 2 : 1)) return undefined;
+  const days = values.map((v) => (typeof v === 'string' ? findPlainDay(v) : undefined)).filter((d) => d !== undefined);
+  if (days.length !== values.length) return undefined;
+  const [first, last] = [Math.min(...days), Math.max(...days)];
+  switch (op as DateOp) {
+    case 'before':
+      return { from: -Infinity, to: first - 1 };
+    case 'onOrBefore':
+      return { from: -Infinity, to: first };
+    case 'after':
+      return { from: first + 1, to: Infinity };
+    case 'onOrAfter':
+      return { from: first, to: Infinity };
+    case 'on':
+    case 'between':
+      return { from: first, to: last };
+  }
 }
 
 // The day a task is due where the clock is, as the Mac's due_day: a time
@@ -183,6 +214,11 @@ function matchesValue(field: ViewField, value: string, t: ProjectTask, status: S
 }
 
 function holds(c: ViewClause, t: ProjectTask, status: ShownStatus, clock: ViewClock): boolean {
+  if ('range' in c) {
+    const due = t.due?.trim();
+    const day = due ? findDueDay(due, clock) : undefined;
+    return day !== undefined && day >= c.range.from && day <= c.range.to;
+  }
   const any = c.values.some((v) => matchesValue(c.field, v, t, status, clock));
   return c.op === 'is' ? any : !any;
 }
