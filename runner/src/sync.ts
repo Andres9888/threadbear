@@ -42,6 +42,7 @@ import { makeFunctionReference } from 'convex/server';
 import type { Clock, TimerHandle } from './clock.ts';
 import type { Logger } from './log.ts';
 import type { AddTextAnswer, DropAnswer, ArchiveTextBackend, TextThreadAnswer } from './archive-upload.ts';
+import type { Live, PutAnswer, SegmentBackend } from './archive-put.ts';
 import type { ArchiveLimits } from './archive-limits.ts';
 import { agentsStillWorking, ARCHIVE_VERDICTS, ErrorCode, isEffortLevel, isPermissionMode, isProvider, remoteCreateModeOf, sentByAgent } from './protocol.ts';
 import { askRuleOf, literal, unliteral, type AskViews } from './rule-cards.ts';
@@ -246,7 +247,10 @@ const SPEND_LIMIT_API_VERSION = 139;
 // started in (STARTED_THREAD_API_VERSION).
 // API 168: an owned schedule carries `waitingFor`
 // (SCHEDULE_WAITING_FOR_API_VERSION).
-export const BACKEND_API_VERSION = 168;
+// API 169: the archive's index segments go up: archive:liveSegments,
+// archive:indexUploadUrl and the archive:putSegment action
+// (ARCHIVE_SEGMENTS_API_VERSION).
+export const BACKEND_API_VERSION = 169;
 // From this one the backend takes the archive's text files (archive:textUploadUrl,
 // the /archive/upload route, archive:addText; archive-upload.ts). Older, nothing uploads.
 const ARCHIVE_TEXT_API_VERSION = 151;
@@ -260,6 +264,10 @@ const ARCHIVE_LIMITS_API_VERSION = 152;
 // (archive-build.ts). Against an older backend no segment is built, and
 // tb status says why; nothing else changes.
 const ARCHIVE_NUMS_API_VERSION = 154;
+// API 169: the index segments' put (archive-put.ts). Against an older
+// backend none is called: `tb archive build --upload` says the backend is
+// too old, and nothing else changes.
+const ARCHIVE_SEGMENTS_API_VERSION = 169;
 const TASK_BADGE_API_VERSION = 148;
 // The heartbeat's taskBadges (docs/protocol/task-workspace.md, "The Tasks badge").
 export const TASK_BADGES_API_VERSION = 164;
@@ -3566,6 +3574,18 @@ export class ConvexSync {
       },
       runnerId,
       ...(this.backendApiVersion >= ARCHIVE_NUMS_API_VERSION ? { nums: async (threadIds: string[]) => (await post('mutation', 'archive:nums', { threadIds })) as { threadId: string; num: number }[] } : {}),
+      // Only the owner key's: Convex takes index segments from no other yet (stage 4).
+      ...(this.backendApiVersion >= ARCHIVE_SEGMENTS_API_VERSION && this.ownerKey()
+        ? {
+            segments: {
+              liveSegments: async () => (await post('query', 'archive:liveSegments', {})) as Live,
+              indexUploadUrl: async (a) => (await post('mutation', 'archive:indexUploadUrl', a)) as string,
+              upload: (url, bytes) => this.upload(url, bytes, 'application/octet-stream'),
+              // An action: as a query goes, never scrubbed (it holds no text).
+              putSegment: async (a) => (await (this.post as (k: string, f: string, x: Record<string, unknown>) => Promise<unknown>)('action', 'archive:putSegment', { key, runnerId, ...a })) as PutAnswer,
+            } satisfies SegmentBackend,
+          }
+        : {}),
     };
   }
 

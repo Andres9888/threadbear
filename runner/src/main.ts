@@ -1791,6 +1791,8 @@ async function main(): Promise<void> {
           threads: () => [...[...runner.threads.values()].flatMap((st) => indexedThread(st) ?? []), ...keptIds().flatMap((id) => keptThread(id) ?? [])],
           thread: (id) => indexedThread(runner.threads.get(id)) ?? keptThread(id),
           kept: keptIds,
+          // Nothing is put into Convex while this runner hands over (archive-put.ts).
+          handingOver: () => (draining ? 'this runner is handing over to a newer one' : undefined),
           isPrivate: (id) => {
             const rec = runner.threads.get(id)?.rec ?? store.load(id);
             return rec ? !searchable(rec) : undefined;
@@ -2290,12 +2292,13 @@ async function main(): Promise<void> {
   // tb archive build (docs/protocol/connection.md, "archive.build"): a trial
   // build of the archive's index segments, its sizes and timings (API 154).
   methods['archive.build'] = async (p) => {
-    const { at, keep } = (p ?? {}) as { at?: unknown; keep?: unknown };
+    const { at, keep, upload } = (p ?? {}) as { at?: unknown; keep?: unknown; upload?: unknown };
     if (at !== undefined && (typeof at !== 'number' || !Number.isFinite(at))) throw new RpcError(ErrorCode.badParams, 'at must be a time in ms');
+    if (upload !== undefined && typeof upload !== 'boolean') throw new RpcError(ErrorCode.badParams, 'upload must be true or false');
     if (keep !== undefined && (typeof keep !== 'string' || !path.isAbsolute(keep))) throw new RpcError(ErrorCode.badParams, 'keep must be an absolute folder');
     if (!archiveSearch) throw new RpcError(ErrorCode.badParams, 'thread search is off on this runner');
     try {
-      return { build: await archiveSearch.build({ ...(at !== undefined ? { at } : {}), ...(keep !== undefined ? { keep } : {}) }) };
+      return { build: await archiveSearch.build({ ...(at !== undefined ? { at } : {}), ...(keep !== undefined ? { keep } : {}), ...(upload ? { upload: true } : {}) }) };
     } catch (e) {
       throw new RpcError(ErrorCode.badParams, e instanceof Error ? e.message : String(e));
     }

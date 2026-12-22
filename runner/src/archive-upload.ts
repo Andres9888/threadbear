@@ -28,6 +28,7 @@
 // runner uploaded: only what came after its "Moved from" note is this
 // runner's to upload, as only the other runner knew its secrets; a secret
 // this runner finds in it, a tool withheld or a rewind still takes it out.
+import type { SegmentBackend } from './archive-put.ts';
 import type { Logger } from './log.ts';
 import type { Confirm, Hole, Refusal, UploadState } from './archive-index.ts';
 import { ARCHIVE_FORMAT, firstOwnSeq } from './archive-format.ts';
@@ -145,6 +146,9 @@ export type ArchiveTextBackend = {
   // (archive-build.ts). Undefined before 154: no segment is built.
   runnerId?: string;
   nums?(threadIds: string[]): Promise<{ threadId: string; num: number }[]>;
+  // The index segments' put (169; archive-put.ts): undefined before, so
+  // nothing is put and `tb archive build --upload` says why.
+  segments?: SegmentBackend;
 };
 export type BuiltChunk = { fromSeq: number; toSeq: number; files: Uint8Array[]; events: number; chars: number; full: boolean; rules: number };
 /** The thread index's writer (archive-worker.ts), as archive-search.ts asks it. */

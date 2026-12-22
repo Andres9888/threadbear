@@ -93,6 +93,7 @@ const OPTIONS = {
   // tb archive build
   period: { type: 'string' },
   keep: { type: 'string' },
+  upload: { type: 'boolean' },
   now: { type: 'boolean' },
   force: { type: 'boolean' },
   resume: { type: 'string' },
@@ -140,10 +141,11 @@ const HELP = `tb: talk to the Threadbear runner
   tb snooze <threadId> <ISO time or 30m, 2h, 1d, or restart>
   tb archive <threadId>      tb unarchive <threadId> [--wrong-hide]
   tb archive limits [<size>|default]  the archive's text limit in Convex (the main Mac's to set, e.g. 10G)
-  tb archive build [--period <date>] [--keep <dir>]
-                                  a trial build of the archive's index segments (every period with a change, or
-                                  the one holding the date): sizes and timings, never the text. Nothing is
-                                  uploaded; --keep keeps the files in that folder
+  tb archive build [--period <date>] [--keep <dir>] [--upload]
+                                  a build of the archive's index segments (every period with a change, or
+                                  the one holding the date): sizes and timings, never the text. Without
+                                  --upload nothing is uploaded, and --keep keeps the files in that folder;
+                                  with it each period built is put into Convex, newest first
   tb move <threadId> <folder>
   tb move <threadId> --to <runner> [--cwd DIR] [--account ID] [--preview]
                                   moves the thread whole to another of your machines
@@ -897,13 +899,13 @@ async function run(client: RunnerClient, cmd: string, args: string[], f: Flags):
       }
       if (cmd === 'archive' && args[0] === 'build') {
         const at = typeof f.period === 'string' ? Date.parse(f.period) : undefined;
-        if (args[1] !== undefined || (at !== undefined && !Number.isFinite(at))) throw new Error('usage: tb archive build [--period <date, e.g. 2026-11-03>] [--keep <dir>]');
+        if (args[1] !== undefined || (at !== undefined && !Number.isFinite(at)) || (f.upload && f.keep !== undefined)) throw new Error('usage: tb archive build [--period <date, e.g. 2026-11-03>] [--keep <dir> | --upload]');
         const keep = typeof f.keep === 'string' ? path.resolve(f.keep) : undefined;
-        const r = await client.call<{ build: BuildResult }>('archive.build', { ...(at !== undefined ? { at } : {}), ...(keep ? { keep } : {}) });
+        const r = await client.call<{ build: BuildResult }>('archive.build', { ...(at !== undefined ? { at } : {}), ...(keep ? { keep } : {}), ...(f.upload ? { upload: true } : {}) });
         console.log(formatBuild(r.build));
         return buildExit(r.build);
       }
-      if ((f.period !== undefined || f.keep !== undefined) && cmd === 'archive') throw new Error('--period and --keep go with tb archive build');
+      if ((f.period !== undefined || f.keep !== undefined || f.upload !== undefined) && cmd === 'archive') throw new Error('--period, --keep and --upload go with tb archive build');
       const id = await resolveId(client, args[0]);
       if (cmd === 'archive') notSelf(id, STOPS_SELF);
       // Run from a thread (its agent), it's the agent archiving or bringing

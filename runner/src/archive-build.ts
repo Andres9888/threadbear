@@ -52,12 +52,13 @@
 // Each period's segment is written into temporary files under the index's
 // folder (`build/`, the folder 0700, each file 0600), removed when the
 // build ends, however it ends, and at the worker's start. Steps 3 and 6
-// (Convex's live segments, the upload and putSegments) are piece B's S6b;
-// step 7, recording the periods clean, is the worker's buildDone (guard 7),
-// which until S6b only tests call: a finished build is thrown away (or
-// moved to --keep) and its days stay dirty. Nothing in a build itself
-// clears dirt. Only `tb archive build` and tests start one: nothing
-// schedules a build whose result goes nowhere.
+// (Convex's live segments, the upload and putSegment) are the runner's
+// (archive-put.ts, run by archive-search.ts for `tb archive build
+// --upload`); step 7, recording the periods clean, is the worker's
+// buildDone (guard 7), called only after Convex took a period's put.
+// Without --upload a finished build is thrown away (or moved to --keep)
+// and its days stay dirty. Nothing in a build itself clears dirt. Only
+// `tb archive build` and tests start one: nothing schedules one yet (S7).
 import fs from 'node:fs';
 import path from 'node:path';
 import { isLeftOutNote, newEvent, pieceFate, sentZ, type ArchiveIndex, type BuildSnapshot, type EventFates, type Hole } from './archive-index.ts';
@@ -74,7 +75,10 @@ const ROWS = 256;
 const WRITE_BYTES = 1 << 20;
 
 // `empty`: no words in the period to build from: no segment written.
-export type PeriodBuilt = SegmentStats & { t0: number; t1: number | null; threads: number; noNum: number; masked: number; stamped: number; parts: number; ms: number; empty?: true };
+// `put` (a build that uploads): Convex took it, as segment `id` (none: a
+// put that only retired what it `replaced`; `none`: nothing to put or
+// retire), after `tries`.
+export type PeriodBuilt = SegmentStats & { t0: number; t1: number | null; threads: number; noNum: number; masked: number; stamped: number; parts: number; ms: number; empty?: true; put?: { id?: string; none?: true; replaced: number; tries: number } };
 type Out = { part: number; fd: number; inPart: number; buf: Uint8Array; used: number; g: Generator<void, { stats: SegmentStats }> };
 // A build's result: of one period from the worker (buildEnd, with the most
 // the worker's heap and buffers held, `heapPeak`), or of every period from
@@ -85,8 +89,12 @@ type BuildTotal = { built: number; empty: number; retried: number; aborted: numb
 // `stale`: past a UTC midnight or a month end, no longer one of plan(now)'s
 // periods (stillPlanned), so not built and not tried again. `tooBig`: as
 // BuildResult's.
-export type GaveUp = { t0: number; t1: number | null; why: string; stale?: true; tooBig?: true };
-export type BuildResult = { buildSeq: number; periods: PeriodBuilt[]; kept?: string; heapPeak?: number; gaveUp?: GaveUp[]; total?: BuildTotal } | { aborted: string } | { failed: string } | { tooBig: string };
+// `put`: built, but not put (its dirt kept): `room` none in Convex now,
+// `refused` how Convex refused it.
+export type GaveUp = { t0: number; t1: number | null; why: string; stale?: true; tooBig?: true; put?: true; room?: true; refused?: string };
+// `builtRev`: of a period's build (the worker's; its segment's header).
+// `uploaded`: a build that put what it built (`tb archive build --upload`).
+export type BuildResult = { buildSeq: number; builtRev?: number; periods: PeriodBuilt[]; kept?: string; heapPeak?: number; gaveUp?: GaveUp[]; total?: BuildTotal; uploaded?: true } | { aborted: string } | { failed: string } | { tooBig: string };
 // What step() says: more to do (undefined), every period written and the
 // final check still to come (finish), or how it ended.
 export type BuildStep = undefined | { ready: true } | { aborted: string } | { failed: string } | { tooBig: string };
@@ -254,7 +262,7 @@ export class SegmentBuild {
   finish(keep?: string): BuildResult {
     if (this.over || this.snap.periods[this.period]) return this.end({ failed: 'the build is not ready to end' });
     if (this.index.buildMark() !== this.snap.mark) return this.end({ aborted: CHANGED });
-    const r: BuildResult = { buildSeq: this.snap.buildSeq, periods: this.done };
+    const r: BuildResult = { buildSeq: this.snap.buildSeq, builtRev: this.snap.builtRev, periods: this.done };
     if (!keep) return this.end(r);
     const moved = moveAll(this.dir, keep);
     return this.end(moved === true ? { ...r, kept: keep } : { failed: `the segments couldn't be moved to ${keep} (${moved}); none of this period's were kept` });
@@ -392,9 +400,13 @@ export function formatBuild(r: BuildResult): string {
   if ('tooBig' in r) return `archive build: not built, ${r.tooBig}`;
   const mib = (n: number) => `${(n / 1024 ** 2).toFixed(2)} MiB`;
   const spanOf = periodSpan;
-  const lines = [`archive build ${r.buildSeq}: ${r.periods.length} period${r.periods.length === 1 ? '' : 's'}, nothing uploaded (piece B)${r.kept ? `, files kept in ${r.kept}` : ''}`];
+  const lines = [`archive build ${r.buildSeq}: ${r.periods.length} period${r.periods.length === 1 ? '' : 's'}${r.uploaded ? ' put into Convex' : ', nothing uploaded (piece B)'}${r.kept ? `, files kept in ${r.kept}` : ''}`];
   for (const p of r.periods) {
     const span = spanOf(p);
+    if (p.put) {
+      const what = p.put.none ? 'nothing to put' : p.put.id ? `put as ${p.put.id}` : 'no words, so only retired what it replaced';
+      lines.push(`  ${span}: ${what}${p.put.replaced ? `, replacing ${p.put.replaced} segment${p.put.replaced === 1 ? '' : 's'}` : ''}${p.put.tries > 1 ? ` (${p.put.tries} tries)` : ''}`);
+    }
     if (p.empty) {
       lines.push(`  ${span}: empty (${p.threads} threads${p.noNum ? `, ${p.noNum} with no number yet` : ''}, no words to index), no segment`);
       continue;
@@ -405,7 +417,7 @@ export function formatBuild(r: BuildResult): string {
       `    ${p.masked} rows masked (${p.stamped} found clean), ${p.ms} ms`,
     );
   }
-  for (const g of r.gaveUp ?? []) lines.push(`  ${spanOf(g)}: not built, ${g.why}${g.stale || g.tooBig ? '' : ' (changed under it three times; the next build tries again)'}`);
+  for (const g of r.gaveUp ?? []) lines.push(g.put ? `  ${spanOf(g)}: ${g.why}${g.room ? ' (it waits for room; its changes stay to be put)' : g.refused ? ' (the build or the plan is wrong; its changes stay to be put)' : ''}` : `  ${spanOf(g)}: not built, ${g.why}${g.stale || g.tooBig ? '' : ' (changed under it three times; the next build tries again)'}`);
   if (r.gaveUp?.some((g) => g.stale)) lines.push('  periods changed while it ran (a UTC midnight or a month end): run it again for them');
   if (r.kept) lines.push("  the kept files are as the build ended: anything withheld since isn't taken out of them");
   const t = r.total;
@@ -422,6 +434,6 @@ export function formatBuild(r: BuildResult): string {
  */
 export function buildExit(r: BuildResult): 0 | 1 {
   if (!('periods' in r)) return 1;
-  return r.gaveUp?.some((g) => !g.stale) && r.periods.every((p) => p.empty) ? 1 : 0;
+  return r.gaveUp?.some((g) => !g.stale) && r.periods.every((p) => p.empty && !p.put?.replaced) ? 1 : 0;
 }
 

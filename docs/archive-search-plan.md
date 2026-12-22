@@ -2062,8 +2062,8 @@ stops offering Agent Archive's thread search.
        thread out of that period for good. Nothing between `buildStart`
        and `buildRun` leaves a snapshot thread out, so the one that took
        the number is the one that indexes it (or is thrown away whole).
-     - Nothing in a build clears dirt (S6's `buildDone` will, for a build
-       that was put).
+     - Nothing in a build clears dirt (S6b's `buildDone` does, for a
+       period that was put).
      - Accepted by the invariant, and said: a withhold, a rewind or a
        value written but not yet read is built as Convex holds it (its
        text went up before), until the read sets `redo` or drops rows
@@ -2079,7 +2079,7 @@ stops offering Agent Archive's thread search.
        and `buildDone { buildSeq }` clears only that build's periods'
        days touched at or before it, once. A build aborted, failed, too
        big or stale never reaches `finished`, so it has nothing to clear.
-       Until S6b only tests call `buildDone`.
+       From S6b the put sequence calls it, after Convex took a period.
      - A thread the snapshot leaves out whole that it would otherwise
        have built (part read, or held) is noted in `left_out` by the
        period it built. As that reason ends (its read reaches the end,
@@ -2112,6 +2112,57 @@ stops offering Agent Archive's thread search.
        away leaves the period dirty for the next (which has the thread),
        one put leaves it clean, and a clean period touched by the number
        stays dirty after the put.
+   - S6b (22 Dec), the put (API 169, runner only; `archive-put.ts`).
+     Only `tb archive build --upload` puts anything, on the main Mac's
+     owner key against a backend at 169 or later; an older backend, or a
+     runner key, leaves the segment calls off (none are made), and
+     `--upload` says why before anything is built. S7 adds the schedule.
+     - The sequence, on the runner's main thread: `liveSegments` (with
+       `more`: nothing built or put, said); the dirty periods of
+       plan(now), plus any later period of the layout a put would leave
+       uncovered (the tail of a live segment it replaces reaching past
+       its end: a month end leaves the old today's `[Dec 1 ... ∞)` under
+       November), newest first. Each period: build (snapshot to end), then
+       tickets and parts, then `putSegment` with `replaces` exactly the
+       live segments starting in its span, then `buildDone { buildSeq }`
+       before the next period's `buildStart`. A period with no words is a
+       retire-only put, or nothing when there is nothing to replace; both
+       go clean. Before each put the runner checks again that it leaves
+       no time uncovered (live segments and the periods done this run),
+       and that it may still put (below).
+     - Names: a fresh random `put` for every try at a period; only
+       `putSegment`'s own repeat after a lost answer (a throw that isn't
+       `forbidden`) uses the same one. A part upload with no answer
+       abandons the put for a fresh name.
+     - Answers: `{ ok }` (the repeat's too) is done; a thrown `retryLater`
+       calls the same put again after a backoff; `stale` or `gone` (after
+       a lost answer too) lists `liveSegments` again and puts the same
+       built files under a new name; `front`, `badArgs` and `tooMany` give
+       the period up for this run, said, its dirt kept; `forbidden` ends
+       the run. One budget per period per run (6 tries) covers all of
+       these together, so the retryLater, gone, replan cycle is bounded.
+       No room (a ticket's `retryLater` or `rateLimited`) gives the period
+       up for this run with `room` (S7 waits for room); `tooBig` is
+       skipped and said, never tried again in the same run.
+     - Dirt: only a period Convex took calls `buildDone`; a refusal of it
+       is logged and the run goes on, the period staying dirty. A crash
+       between the put and `buildDone` leaves the period dirty, and the
+       next run puts it again, replacing the segment the crash left.
+     - Handover guard: `--upload` is refused (and a run stops before its
+       next put) while this runner isn't writing the index, is draining
+       to a newer runner, or still has another runner's threads being
+       handed over (`kept`).
+     - Fold-ins from S6a's reviews: the worker runs `unheld` after an
+       `update`'s or `threads` list's own work, and a failure of it is
+       logged (tried again when the thread is next sent); `left_out`
+       notes go at `openMore`, and at `drop` or `exclude` of a thread with
+       no row; a build's held set is taken again after a wait at its
+       start; the secret values still being read as a try starts gives
+       that try up (`FlushFailed`, tried again) instead of failing the
+       build; and the snapshot notes a left-out thread only when it has a
+       row the build would have taken in that period (holes not looked
+       at, so a thread whose rows there are all in holes is still noted:
+       its unheld touches days that are then built clean).
    - Open for piece B (from A5): ~~each thread left out costs a full
      rebuild of its period, to settle before builds are scheduled (A6
      moves the file check to the snapshot; a thread written during the

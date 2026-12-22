@@ -848,4 +848,9 @@
 //    and is waiting on ("the YouTube upload"), which puts the thread under
 //    Running (docs/protocol/needs-you.md, "Wait state"). A runner sends it
 //    only to 168 or later; without it the thread hibernates as before.
-export const API_VERSION = 168;
+// 169: the archive's index segments go up (stage 3, piece B):
+//    archive:liveSegments, archive:indexUploadUrl and the archive:putSegment
+//    action (docs/protocol/keys.md), which a runner calls only from 169 and
+//    then only from `tb archive build --upload`. Against an older backend a
+//    runner builds no segment for Convex and says the backend is too old.
+export const API_VERSION = 169;

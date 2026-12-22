@@ -618,6 +618,35 @@ test("the archive's text (archive-upload.ts): a 151 backend is sent none of 152'
   }
 });
 
+test("the archive's index segments (archive-put.ts) only from API 169 and the owner key: none of their calls before", async () => {
+  for (const api of [168, 169]) {
+    const { sync, calls } = setup({ apiVersion: api });
+    sync.start();
+    await sync.flushNow();
+    const t = sync.archiveText();
+    assert.ok(t && t !== 'tooOld');
+    assert.equal(t.segments !== undefined, api >= 169, `api ${api}`);
+    if (t.segments) {
+      await t.segments.liveSegments();
+      await t.segments.indexUploadUrl({ bytes: 10, replaces: [], put: 'p1' });
+      await t.segments.putSegment({ put: 'p1', span: { t0: 0, t1: null }, replaces: [] });
+      assert.deepEqual(
+        calls.filter((c) => c.fn.startsWith('archive:') && /Segment|indexUpload/.test(c.fn)).map((c) => [c.fn, c.args.key, c.args.runnerId]),
+        [
+          ['archive:liveSegments', 'k', 'r1'],
+          ['archive:indexUploadUrl', 'k', 'r1'],
+          ['archive:putSegment', 'k', 'r1'],
+        ],
+      );
+      // A runner on a key of its own: none (Convex takes segments from the owner key only).
+      (sync as unknown as { deps: { key: string } }).deps.key = 'tbr_mini';
+      const mine = sync.archiveText();
+      assert.ok(mine && mine !== 'tooOld' && mine.segments === undefined);
+    }
+    await sync.stop();
+  }
+});
+
 // Review, 20 Dec 2026: only a read of a job whose start this runner never saw
 // (since its head, after a restart) is marked `unknownJob`; one whose start it
 // saw and withheld, or that the static rules withhold (a /tasks/<id>.output

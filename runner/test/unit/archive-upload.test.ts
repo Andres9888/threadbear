@@ -25,6 +25,8 @@ import { applySpans, clipSpans, KnownValues, unionSpans } from '../../src/secret
 import { redactSecrets, SCRUB_RULES_VERSION } from '../../src/redaction.ts';
 import { nullLogger } from '../../src/log.ts';
 import { failWords } from '../../src/archive-fail-words.ts';
+import type { PutAnswer, SegmentBackend } from '../../src/archive-put.ts';
+import { convexSegments, type ConvexSegments } from '../helpers/segment-backend.ts';
 
 const T0 = Date.parse('2026-12-01T00:00:00Z');
 const A = '11111111-aaaa-4000-8000-000000000001';
@@ -1212,10 +1214,10 @@ function patchedWorker(patch: string): URL {
 // `stale`: the runner's record of a thread made private is still returned
 // for a while (main.ts's lists catch up after the folder's look), so only
 // isPrivate says it's private: the fallbacks that check it are what's tested.
-type SideExtra = Partial<ConstructorParameters<typeof ArchiveSearch>[0]> & { stale?: boolean };
+type SideExtra = Partial<ConstructorParameters<typeof ArchiveSearch>[0]> & { stale?: boolean; segments?: SegmentBackend };
 function sideWith(home: string, recs: Map<string, IndexedThread>, be: FakeBackend, privateNow: Set<string>, extra: SideExtra = {}) {
   const known = extra.known ?? new KnownValues({ env: {}, folders: false });
-  const api: ArchiveTextBackend = { ...be.api, runnerId: 'laptop000001', nums: async (ids) => ids.map((threadId) => ({ threadId, num: threadId === A ? 1 : 2 })) };
+  const api: ArchiveTextBackend = { ...be.api, runnerId: 'laptop000001', nums: async (ids) => ids.map((threadId) => ({ threadId, num: threadId === A ? 1 : 2 })), ...(extra.segments ? { segments: extra.segments } : {}) };
   const s = new ArchiveSearch({
     home,
     log: extra.log ?? nullLogger,
@@ -1231,6 +1233,7 @@ function sideWith(home: string, recs: Map<string, IndexedThread>, be: FakeBacken
     limits: { tickMs: 3_600_000, ...extra.limits },
     ...(extra.script ? { script: extra.script } : {}),
     ...(extra.kept ? { kept: extra.kept } : {}),
+    ...(extra.handingOver ? { handingOver: extra.handingOver } : {}),
   });
   type Side = { ready: boolean; valuesKey: string; worker?: unknown; send: (ask: { kind: string }, ms: number) => Promise<unknown>; stop: (why: string) => Promise<void>; call: <T>(ask: unknown, ms: number) => Promise<T> };
   const inner = s as unknown as { index: Side; query: Side; exclude: (id: string) => void; ensure: () => Promise<void>; sendValues: () => void; notify: ArchiveSearch['notify']; flush: () => Promise<void> };
@@ -1968,6 +1971,355 @@ test("S6a (guard 4): the held set is looked at afresh for every thread before a 
     // Every thread's folder noted before the look the build waits on (before the first reconcile, none may have been).
     assert.ok(noted.includes('/tmp/repo-a') && noted.includes('/tmp/repo'), JSON.stringify(noted));
     assert.ok(settledAt.length && settledAt[0]! >= 2, JSON.stringify(settledAt));
+  } finally {
+    await c.s.close();
+  }
+});
+
+// ---- S6b: the put sequence (archive-put.ts), end to end: the runner's build
+// and worker, the fake text backend, and the segments through Convex's own
+// functions and upload route (test/helpers/segment-backend.ts).
+
+// Two threads uploaded, and Convex's segment functions behind them.
+async function withConvex(extra: SideExtra = {}) {
+  const cs = await convexSegments();
+  const c = await twoUploaded({ segments: cs.api, limits: { putRetryMs: 0, ...extra.limits }, ...extra });
+  await idle(c);
+  return { ...c, cs };
+}
+const DEC = (x: { t0: number; t1: number | null }) => x.t0 <= T0 && (x.t1 === null || T0 < x.t1);
+// Whether December's first period is still dirty (buildPlan lists it).
+const decDirty = async (c: Awaited<ReturnType<typeof withConvex>>) => (await c.inner.index.call<{ t0: number; t1: number | null }[]>({ kind: 'buildPlan' }, 10_000)).some(DEC);
+// Every word of each live segment's, read back from the stored parts as a search will.
+async function liveWords(cs: ConvexSegments, ws: string[]): Promise<string[]> {
+  const found = new Set<string>();
+  for (const s of (await cs.live()).segments) {
+    const files = cs.b.rows('archiveSegmentFiles').filter((f) => f.segmentId === s.id).sort((x, y) => x.part - y.part);
+    const seg = await SegmentReader.open(partsReader(async (part, start, end) => new Uint8Array(cs.blobs.get(files[part]!.storageId)!.subarray(start, end))));
+    for (const w of ws) if (await seg.lookup(w)) found.add(w);
+  }
+  return ws.filter((w) => found.has(w));
+}
+
+test('S6b: tb archive build --upload puts each dirty period as one segment, clears its dirt, and the words are in Convex', async () => {
+  const c = await withConvex();
+  try {
+    assert.ok(await decDirty(c));
+    const r = await c.s.build({ upload: true });
+    assert.ok('periods' in r && r.uploaded && !r.gaveUp, JSON.stringify(r));
+    const dec = r.periods.find(DEC)!;
+    assert.ok(dec.put?.id, JSON.stringify(dec));
+    assert.deepEqual((await c.cs.live()).segments.map((x) => x.id), [dec.put.id]);
+    assert.deepEqual(await liveWords(c.cs, ['alpha', 'bravo']), ['alpha', 'bravo']);
+    assert.equal(await decDirty(c), false);
+    assert.match(formatBuild(r), /put into Convex/);
+    assert.equal(buildExit(r), 0);
+  } finally {
+    await c.s.close();
+  }
+});
+
+// A live segment of the runner's seeded straight into Convex's table (as another put left it).
+async function seedSegment(cs: ConvexSegments, t0: number, t1: number | null): Promise<string> {
+  return (await cs.b.ctx.db.insert('archiveSegments', { runnerId: 'laptop000001', put: 'seeded', replaces: [], t0, t1, builtRev: 1, buildSeq: 1, parts: 1, bytes: 4096, at: Date.now(), front: { format: 1, tokenizer: 'fts5-unicode61/1', rules: 1, seed: 1, docs: 1, tokens: 1, slots: 1, postingsStart: 6144, bytes: 6144 } })) as string;
+}
+const putNames = (cs: ConvexSegments) => cs.calls.filter((x) => x.startsWith('putSegment ')).map((x) => x.slice(11));
+const decGave = (r: BuildResult) => ('periods' in r ? r.gaveUp?.find(DEC) : undefined);
+
+test('S6b: a removal under the put (Convex holding less of A after the snapshot) leaves the period dirty though the put went', async () => {
+  const c = await withConvex();
+  const side = c.inner.index as unknown as { post: (ask: unknown) => void };
+  try {
+    c.cs.hooks.put = async () => {
+      side.post({ kind: 'confirm', marks: [{ id: A, through: 1, rev: 999, holes: [] }] });
+      await c.inner.index.call({ kind: 'status' }, 10_000);
+      return undefined;
+    };
+    const r = await c.s.build({ upload: true });
+    assert.ok('periods' in r && r.periods.find(DEC)?.put?.id, JSON.stringify(r));
+    assert.ok(await decDirty(c), 'touched after its snapshot: built again next time');
+  } finally {
+    await c.s.close();
+  }
+});
+
+test('S6b: `stale` (a segment put in the span since the live set was read) reads the live set again and puts under a new name, replacing it', async () => {
+  const c = await withConvex();
+  try {
+    let other = '';
+    c.cs.hooks.put = async (_a, n) => {
+      if (n === 1) other = await seedSegment(c.cs, T0, T0 + 3_600_000);
+      return undefined;
+    };
+    const r = await c.s.build({ upload: true });
+    const dec = 'periods' in r ? r.periods.find(DEC) : undefined;
+    assert.ok(dec?.put?.id && dec.put.replaced === 1 && dec.put.tries === 2, JSON.stringify(r));
+    const names = putNames(c.cs);
+    assert.equal(names.length, 2);
+    assert.notEqual(names[0], names[1], 'a fresh name');
+    assert.equal(c.cs.calls.filter((x) => x === 'liveSegments').length, 2);
+    assert.deepEqual((await c.cs.live()).segments.map((x) => x.id), [dec.put.id]);
+    assert.ok(c.cs.retired().some((x) => x._id === other));
+    assert.equal(await decDirty(c), false);
+  } finally {
+    await c.s.close();
+  }
+});
+
+test('S6b: no room for a part (the ticket says retryLater) waits: the period is given up for this run, not tried again in it, its dirt kept', async () => {
+  const c = await withConvex();
+  try {
+    c.cs.hooks.ticket = () => ({ throw: Object.assign(new Error('No room for the archive index now'), { data: { kind: 'retryLater' } }) });
+    const r = await c.s.build({ upload: true });
+    const g = decGave(r);
+    assert.ok(g?.room && g.put, JSON.stringify(r));
+    assert.equal(c.cs.calls.filter((x) => x === 'indexUploadUrl').length, 1, 'once');
+    assert.deepEqual(putNames(c.cs), []);
+    assert.ok(await decDirty(c));
+    assert.match(formatBuild(r), /built, not put: no room for it in Convex now .* \(it waits for room; its changes stay to be put\)/);
+    assert.equal(buildExit(r), 1);
+  } finally {
+    await c.s.close();
+  }
+});
+
+test('S6b: a crash after the put, before buildDone: the period stays dirty, and the next run puts it again, replacing the one before', async () => {
+  const c = await withConvex();
+  try {
+    const call = c.inner.index.call.bind(c.inner.index);
+    let crash = true;
+    c.inner.index.call = (async (ask: unknown, ms: number) => {
+      if ((ask as { kind: string }).kind === 'buildDone' && crash) throw new Error('the runner stopped');
+      return call(ask, ms);
+    }) as typeof c.inner.index.call;
+    const one = await c.s.build({ upload: true });
+    const first = 'periods' in one ? one.periods.find(DEC)?.put?.id : undefined;
+    assert.ok(first, JSON.stringify(one));
+    assert.ok(await decDirty(c));
+    crash = false;
+    const two = await c.s.build({ upload: true });
+    const second = 'periods' in two ? two.periods.find(DEC)?.put : undefined;
+    assert.ok(second?.id && second.replaced === 1, JSON.stringify(two));
+    assert.deepEqual((await c.cs.live()).segments.map((x) => x.id), [second.id]);
+    assert.ok(c.cs.retired().some((x) => x._id === first));
+    assert.equal(await decDirty(c), false);
+    assert.deepEqual(await liveWords(c.cs, ['alpha', 'bravo']), ['alpha', 'bravo']);
+  } finally {
+    await c.s.close();
+  }
+});
+
+test("S6b: a lost answer is asked again under the same name, and Convex's `ok` for it is DONE: one segment", async () => {
+  const c = await withConvex();
+  try {
+    c.cs.hooks.put = (_a, n) => (n === 1 ? { lose: true } : undefined);
+    const r = await c.s.build({ upload: true });
+    const dec = 'periods' in r ? r.periods.find(DEC)?.put : undefined;
+    assert.ok(dec?.id && dec.tries === 2, JSON.stringify(r));
+    const names = putNames(c.cs);
+    assert.deepEqual(names, [names[0], names[0]]);
+    assert.equal((await c.cs.live()).segments.length, 1);
+    assert.equal(await decDirty(c), false);
+  } finally {
+    await c.s.close();
+  }
+});
+
+test('S6b: a lost answer, then `stale` for the same put, is a replan (never DONE): the live set read again, a fresh put replacing what the lost one put', async () => {
+  const c = await withConvex();
+  try {
+    c.cs.hooks.put = (_a, n) => (n === 1 ? { lose: true } : n === 2 ? { answer: { refused: 'stale', message: 'replaces changed' } } : undefined);
+    const r = await c.s.build({ upload: true });
+    const dec = 'periods' in r ? r.periods.find(DEC)?.put : undefined;
+    assert.ok(dec?.id && dec.tries === 3 && dec.replaced === 1, JSON.stringify(r));
+    const names = putNames(c.cs);
+    assert.equal(names[0], names[1]);
+    assert.notEqual(names[2], names[0]);
+    assert.deepEqual((await c.cs.live()).segments.map((x) => x.id), [dec.id]);
+    assert.equal(c.cs.retired().length, 1, 'the lost one, replaced');
+  } finally {
+    await c.s.close();
+  }
+});
+
+test('S6b: retryLater, gone and the replan are one budget a period a run: a backend that never settles is tried PUT_TRIES times in all, then given up, its dirt kept', async () => {
+  const c = await withConvex();
+  try {
+    c.cs.hooks.put = (_a, n) => (n % 2 ? { throw: Object.assign(new Error("part 0's front couldn't be read"), { data: { kind: 'retryLater' } }) } : { answer: { refused: 'gone', message: 'a part expired' } });
+    const r = await c.s.build({ upload: true });
+    const g = decGave(r);
+    assert.ok(g && /tried 6 times/.test(g.why), JSON.stringify(r));
+    assert.equal(putNames(c.cs).length, 6);
+    assert.ok(c.cs.calls.filter((x) => x === 'liveSegments').length <= 4);
+    assert.ok(await decDirty(c));
+  } finally {
+    await c.s.close();
+  }
+});
+
+test('S6b: a period too big for one put is skipped and said, never ticketed or put, its dirt kept', async () => {
+  const c = await withConvex({ limits: { buildMaxSegment: 1 } });
+  try {
+    const r = await c.s.build({ upload: true });
+    assert.ok(decGave(r)?.tooBig, JSON.stringify(r));
+    assert.deepEqual(c.cs.calls, ['liveSegments']);
+    assert.ok(await decDirty(c));
+  } finally {
+    await c.s.close();
+  }
+});
+
+test('S6b: an older backend (no segment calls) puts nothing: --upload says why before anything is built, and the trial build still works', async () => {
+  const c = await twoUploaded();
+  try {
+    await idle(c);
+    await assert.rejects(c.s.build({ upload: true }), /older than API 169/);
+    assert.ok(!c.kinds.includes('buildPlan'));
+    const r = await c.s.build({ keep: c.keep });
+    assert.ok('periods' in r && !r.uploaded);
+  } finally {
+    await c.s.close();
+  }
+});
+
+test('S6b: nothing is put on its own: started, uploading text and building without --upload, Convex hears no segment call', async () => {
+  const c = await withConvex();
+  try {
+    await c.s.uploadNow();
+    const r = await c.s.build({ keep: c.keep });
+    assert.ok('periods' in r && !r.uploaded);
+    assert.deepEqual(c.cs.calls, []);
+    assert.ok(await decDirty(c));
+  } finally {
+    await c.s.close();
+  }
+});
+
+for (const how of ['this runner handing over', "another runner's threads still being handed over", 'a handover starting mid-sequence'] as const) {
+  test(`S6b: the handover guard: ${how} puts nothing`, async () => {
+    let handing: string | undefined;
+    let kept: string[] = [];
+    const c = await withConvex({ handingOver: () => handing, kept: () => kept });
+    try {
+      if (how === 'this runner handing over') handing = 'this runner is handing over to a newer one';
+      if (how === "another runner's threads still being handed over") kept = ['33333333-cccc-4000-8000-000000000003'];
+      if (how === 'a handover starting mid-sequence') {
+        c.cs.hooks.ticket = () => ((handing = 'this runner is handing over to a newer one'), { throw: new Error('fetch failed') });
+        const r = await c.s.build({ upload: true });
+        assert.match(decGave(r)?.why ?? '', /built, not put: this runner is handing over/, JSON.stringify(r));
+        assert.deepEqual(putNames(c.cs), []);
+      } else {
+        await assert.rejects(c.s.build({ upload: true }), /nothing is put: /);
+        assert.deepEqual(c.cs.calls, []);
+      }
+      assert.ok(await decDirty(c));
+    } finally {
+      await c.s.close();
+    }
+  });
+}
+
+test('S6b: `forbidden` stops the whole sequence; `front`, `badArgs` and `tooMany` give the period up (said, dirt kept) and the next goes on', async () => {
+  for (const kind of ['forbidden', 'front', 'badArgs', 'tooMany'] as const) {
+    const c = await withConvex();
+    try {
+      // A November event of B's too, uploaded: two periods, December put first.
+      const seq = c.b.add({ ...user('november words'), ts: '2026-11-15T12:00:00Z' }, { ...turnEnd, ts: '2026-11-15T12:01:00Z' });
+      for (const x of [seq - 1, seq]) c.inner.notify({ method: 'thread.event', params: { threadId: B, event: { seq: x, type: x === seq ? 'turn.completed' : 'user.message' } } });
+      await until(async () => {
+        await c.s.uploadNow();
+        return (c.be.stored.get(B)?.throughSeq ?? -1) >= seq;
+      }, 'uploaded');
+      await idle(c);
+      const spans: number[] = [];
+      c.cs.hooks.put = (a, n) => {
+        spans.push(a.span.t0);
+        if (n > 1) return undefined;
+        return kind === 'forbidden' ? { throw: Object.assign(new Error("This runner's key can't put"), { data: { kind: 'forbidden' } }) } : { answer: { refused: kind, message: 'refused' } };
+      };
+      const r = await c.s.build({ upload: true });
+      assert.ok(spans[0]! > spans.at(-1)! || spans.length === 1, 'newest first');
+      if (kind === 'forbidden') {
+        assert.ok('failed' in r && /refused this runner's segments/.test(r.failed), JSON.stringify(r));
+        assert.equal(spans.length, 1, 'nothing after it');
+      } else {
+        assert.ok('periods' in r, JSON.stringify(r));
+        assert.equal(decGave(r)?.refused, kind);
+        assert.equal(spans.length, 2, 'the next period goes on');
+        assert.ok(r.periods.some((p) => p.put?.id && !DEC(p)), 'November put');
+        assert.match(formatBuild(r), /the build or the plan is wrong/);
+      }
+      assert.ok(await decDirty(c), kind);
+    } finally {
+      await c.s.close();
+    }
+  }
+});
+
+test('S6b: a period with no words now retires what Convex has for it (a put with no segment), and one with nothing to replace puts nothing; both go clean', async () => {
+  const c = await withConvex();
+  try {
+    const one = await c.s.build({ upload: true });
+    const first = 'periods' in one ? one.periods.find(DEC)?.put?.id : undefined;
+    assert.ok(first);
+    // Both threads gone from Convex: the period has nothing to index now.
+    const side = c.inner.index as unknown as { post: (ask: unknown) => void };
+    side.post({ kind: 'confirm', marks: [], complete: true });
+    await c.inner.index.call({ kind: 'status' }, 10_000);
+    assert.ok(await decDirty(c));
+    const two = await c.s.build({ upload: true });
+    const p = 'periods' in two ? two.periods.find(DEC) : undefined;
+    assert.ok(p?.empty && p.put && !p.put.id && p.put.replaced === 1, JSON.stringify(two));
+    assert.deepEqual((await c.cs.live()).segments, []);
+    assert.equal(await decDirty(c), false);
+    assert.match(formatBuild(two), /no words, so only retired what it replaced, replacing 1 segment/);
+  } finally {
+    await c.s.close();
+  }
+});
+
+test('S6b: Convex listing more live segments than it returns: nothing is built or put, and it says so', async () => {
+  const c = await withConvex();
+  try {
+    c.cs.hooks.live = () => ({ answer: { segments: [], more: true } as unknown as PutAnswer });
+    const r = await c.s.build({ upload: true });
+    assert.ok('failed' in r && /more live index segments/.test(r.failed), JSON.stringify(r));
+    assert.ok(!c.kinds.includes('buildStart'));
+  } finally {
+    await c.s.close();
+  }
+});
+
+test("S6b: a part's upload with no answer abandons that put for a fresh one (never a second ticket for the same name)", async () => {
+  const c = await withConvex();
+  try {
+    let n = 0;
+    c.cs.hooks.upload = () => (++n === 1 ? { lose: true } : undefined);
+    const names: string[] = [];
+    c.cs.hooks.ticket = (a) => (names.push(a.put), undefined);
+    const r = await c.s.build({ upload: true });
+    assert.ok('periods' in r && r.periods.find(DEC)?.put?.id, JSON.stringify(r));
+    assert.equal(new Set(names).size, 2);
+    assert.equal(names.filter((x) => x === names[0]).length, 1, 'the first name once');
+  } finally {
+    await c.s.close();
+  }
+});
+
+test("S6b: a midnight passed since a segment was put as today's: the newer periods it reaches into go first (no words there, nothing to put), then the period holding its start retires it with no gap", async () => {
+  const c = await withConvex();
+  try {
+    const old = await seedSegment(c.cs, T0, null);
+    const r = await c.s.build({ upload: true });
+    assert.ok('periods' in r && !r.gaveUp, JSON.stringify(r));
+    const dec = r.periods.find(DEC)!;
+    assert.ok(dec.put?.id && dec.put.replaced === 1, JSON.stringify(dec));
+    assert.deepEqual((await c.cs.live()).segments.map((x) => x.id), [dec.put.id]);
+    assert.ok(c.cs.retired().some((x) => x._id === old));
+    // Every period after it as laid out now, newest first, each with nothing to put.
+    const after = r.periods.filter((p) => p.t0 > dec.t0);
+    assert.ok(after.length && after.every((p) => p.put?.none), JSON.stringify(after));
+    assert.deepEqual(r.periods.map((p) => p.t0), [...r.periods.map((p) => p.t0)].sort((x, y) => y - x));
   } finally {
     await c.s.close();
   }
