@@ -10,7 +10,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { Worker } from 'node:worker_threads';
+import { setEnvironmentData, Worker } from 'node:worker_threads';
 import { tmpDir } from '../helpers/tmp.ts';
 import { FakeBackend } from '../helpers/archive-text-backend.ts';
 import { convexSegments } from '../helpers/segment-backend.ts';
@@ -511,21 +511,20 @@ async function until(f: () => Promise<boolean> | boolean, what: string): Promise
 type Put = { span: string; at: number; words: boolean; replaced: number };
 type Extra = { start?: number; tickMs?: number; maxSegment?: number; kept?: () => string[]; stuck?: () => string[]; handingOver?: () => string | undefined };
 // The runner's side over a clock that runs on from `start`, moved by
-// `advance`: the worker reads how far ahead it is from a file.
+// `advance`: how far ahead it is is in memory the worker shares (not in a file:
+// Windows doesn't let one be replaced while the worker reads it).
 async function runner(extra: Extra = {}) {
   const home = tmpDir();
   const threadsDir = path.join(home, 'threads');
-  const clockFile = path.join(tmpDir(), 'ahead');
+  const workerFile = path.join(tmpDir(), 'worker.mjs');
+  const shared = new BigInt64Array(new SharedArrayBuffer(8));
+  setEnvironmentData(workerFile, shared.buffer);
   let ahead = (extra.start ?? NOW) - Date.now();
-  const write = () => {
-    fs.writeFileSync(`${clockFile}.tmp`, String(ahead));
-    fs.renameSync(`${clockFile}.tmp`, clockFile);
-  };
+  const write = () => void Atomics.store(shared, 0, BigInt(ahead));
   write();
   const now = () => Date.now() + ahead;
   const src = new URL('../../src/', import.meta.url).href;
-  const workerFile = path.join(tmpDir(), 'worker.mjs');
-  fs.writeFileSync(workerFile, `import fs from 'node:fs';\nconst real = Date.now;\nDate.now = () => real() + Number(fs.readFileSync(${JSON.stringify(clockFile)}, 'utf8'));\nawait import('${src}archive-worker.ts');\n`);
+  fs.writeFileSync(workerFile, `import { getEnvironmentData } from 'node:worker_threads';\nconst ahead = new BigInt64Array(getEnvironmentData(${JSON.stringify(workerFile)}));\nconst real = Date.now;\nDate.now = () => real() + Number(Atomics.load(ahead, 0));\nawait import('${src}archive-worker.ts');\n`);
   const cs = await convexSegments();
   const be = new FakeBackend();
   const recs = new Map<string, IndexedThread>([[A, meta(A)], [B, meta(B)]]);
