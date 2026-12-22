@@ -25,7 +25,7 @@ import { redactSecrets, SCRUB_RULES_VERSION } from './redaction.ts';
 import { packFiles } from './archive-format.ts';
 import { buildDir, SegmentBuild, type BuildResult, type BuildStep } from './archive-build.ts';
 import { periodOf, stillPlanned, type Period } from './archive-periods.ts';
-import { nextDue, SHARED, waits } from './archive-schedule.ts';
+import { lastPut, nextDue, SHARED, waits, type Last } from './archive-schedule.ts';
 import { inPeriod } from './archive-put.ts';
 import type { ArchiveReply, ArchiveRequest, BuildDue, Pieces } from './archive-search.ts';
 import { failWords, maskFailWords } from './archive-fail-words.ts';
@@ -503,15 +503,27 @@ function answer(req: ArchiveRequest): unknown {
     case 'buildNote': {
       // The schedule's tries. `begun`, before a build: a failure unless it's
       // put or said not to be its own, so one that ends the runner or this
-      // worker isn't begun again at each start. `excused`: it wasn't, and
-      // what its build came to, if it ended. No period: a failure of none's own.
+      // worker isn't begun again at each start. `excused`: it wasn't, so all
+      // is as it was before. `sized`: its build ended well and came to
+      // `needs`, too much for now: no failure, but a try, so drop after drop
+      // doesn't build it each minute. `refused`: Convex had no room for
+      // `needs` after all: its own failure. `lost`: its put got no answer:
+      // its own (true) only if Convex has taken another since the last time.
+      // No period: a failure of none's own.
       const { period: p, how, needs, early } = req;
-      const was = index.lastOf(p);
+      const l = index.lastOf(p);
       const now = Date.now();
-      if (how === 'excused') {
-        if (was) index.setLast(p, { ...was, fails: Math.max(0, was.fails - 1), ...(needs !== undefined ? { needs } : {}) });
-      } else index.setLast(p, { ...was, at: now, fails: (was?.fails ?? 0) + 1, dseq: index.lastTouch(), needs: undefined, ...(early ? { early: now } : {}) });
-      return undefined;
+      if (how === 'begun' || how === 'failed' || !l) {
+        const { was: _, ...was } = l ?? { was: undefined, at: 0, fails: 0, dseq: -1 };
+        // A drop since the last try starts the count again, so it's never left for hours by what failed before it.
+        const drop = p && index.periodStates([]).periods.find((q) => q.t0 === p.t0)?.dirt?.drop?.seq;
+        index.setLast(p, { ...was, at: now, fails: (drop ?? -1) > was.dseq ? 1 : was.fails + 1, dseq: index.lastTouch(), needs: undefined, ...(early ? { early: now } : {}), ...(p ? { was } : {}) });
+        return undefined;
+      }
+      const was: Last = l.was ?? l;
+      const own = how === 'refused' || (how === 'lost' && lastPut(index.periodStates([]).periods) > (was.lost ?? Infinity));
+      index.setLast(p, { ...(own ? l : was), ...(how === 'lost' ? { lost: now } : {}), ...(how === 'sized' ? { at: l.at, fails: 0, dseq: l.dseq } : {}), ...(needs !== undefined ? { needs } : {}) });
+      return own;
     }
     case 'buildPieces': {
       // A period too big for one segment, laid out smaller from now on: its

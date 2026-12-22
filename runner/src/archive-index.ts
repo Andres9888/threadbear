@@ -521,7 +521,7 @@ export class ArchiveIndex {
     // Each period's last try (archive-schedule.ts, Last; a `t0` of EVERY: the
     // last failure that was no period's own). With the dirt, all the schedule
     // knows of what's done, so a restart builds nothing again.
-    this.db.exec('CREATE TABLE IF NOT EXISTS seg_tries(t0 INTEGER PRIMARY KEY, t1 INTEGER, at INTEGER NOT NULL, fails INTEGER NOT NULL, dseq INTEGER NOT NULL, needs INTEGER, put INTEGER, early INTEGER)');
+    this.db.exec('CREATE TABLE IF NOT EXISTS seg_tries(t0 INTEGER PRIMARY KEY, t1 INTEGER, at INTEGER NOT NULL, fails INTEGER NOT NULL, dseq INTEGER NOT NULL, needs INTEGER, put INTEGER, early INTEGER, lost INTEGER, was TEXT)');
     // Spans whose segment was too big for one put: laid out smaller from then on (archive-periods.ts, layout).
     this.db.exec('CREATE TABLE IF NOT EXISTS seg_big(t0 INTEGER NOT NULL, t1 INTEGER NOT NULL, PRIMARY KEY(t0, t1))');
     // Two counters that only go up: a touch's (`dseq`) and a build's (`buildSeq`).
@@ -2195,13 +2195,13 @@ export class ArchiveIndex {
 
   /** The last try at a period, or at what it was before (holdsAll); undefined: the last failure that was no period's own. */
   lastOf(p: Period | undefined): Last | undefined {
-    const r = this.read('SELECT t1, at, fails, dseq, needs, put, early FROM seg_tries WHERE t0 = ?').get(p?.t0 ?? EVERY) as { t1: number | null; at: number; fails: number; dseq: number; needs: number | null; put: number | null; early: number | null } | undefined;
+    const r = this.read('SELECT t1, at, fails, dseq, needs, put, early, lost, was FROM seg_tries WHERE t0 = ?').get(p?.t0 ?? EVERY) as { t1: number | null; at: number; fails: number; dseq: number; needs: number | null; put: number | null; early: number | null; lost: number | null; was: string | null } | undefined;
     if (!r || (p && !this.holdsAll({ t0: p.t0, t1: r.t1 }, p))) return undefined;
-    return { at: r.at, fails: r.fails, dseq: r.dseq, ...(r.needs !== null ? { needs: r.needs } : {}), ...(r.put !== null ? { put: r.put } : {}), ...(r.early !== null ? { early: r.early } : {}) };
+    return { at: r.at, fails: r.fails, dseq: r.dseq, ...(r.needs !== null ? { needs: r.needs } : {}), ...(r.put !== null ? { put: r.put } : {}), ...(r.early !== null ? { early: r.early } : {}), ...(r.lost !== null ? { lost: r.lost } : {}), ...(r.was !== null ? { was: JSON.parse(r.was) as Last } : {}) };
   }
 
   setLast(p: Period | undefined, l: Last): void {
-    this.write('INSERT OR REPLACE INTO seg_tries(t0, t1, at, fails, dseq, needs, put, early) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', p?.t0 ?? EVERY, p?.t1 ?? null, l.at, l.fails, l.dseq, l.needs ?? null, l.put ?? null, l.early ?? null);
+    this.write('INSERT OR REPLACE INTO seg_tries(t0, t1, at, fails, dseq, needs, put, early, lost, was) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', p?.t0 ?? EVERY, p?.t1 ?? null, l.at, l.fails, l.dseq, l.needs ?? null, l.put ?? null, l.early ?? null, l.lost ?? null, l.was ? JSON.stringify(l.was) : null);
   }
 
   private anyRow(from: number, to: number): boolean {

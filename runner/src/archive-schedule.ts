@@ -17,8 +17,9 @@
 //   week block's or a month's end, a period cut smaller): newest first;
 // - it's an older period and has new text: an hour after the last of it,
 //   or six after the first.
-// One whose last try didn't end in a put goes after the others, so none is
-// picked first for ever. Left out are:
+// One whose put got no answer goes after the others until one of them is put,
+// so a period Convex never answers for (a slow link) doesn't hold them up.
+// Left out are:
 // - one tried in the last 15 minutes, doubling to 6 hours as it fails;
 // - one that doesn't fit (roomLeft), or is too big for a segment, by the size
 //   its last try came to: with no drop since, it's no smaller now;
@@ -51,8 +52,10 @@ export const SHARED: [number, number] = [10 * MIN, HOUR];
 // none's own): when it began, how many failed in a row, the last touch then
 // (a drop with a later one came since), the size its build came to (0: no
 // words; none: it never ended), when it was last put (or there was nothing
-// to), and when a drop last had it put ahead of its time.
-export type Last = { at: number; fails: number; dseq: number; needs?: number; put?: number; early?: number };
+// to), when a drop last had it put ahead of its time, and when a put of it
+// last got no answer. `was`: all of it as it was before the try (none: there
+// was none), to go back to if that ends through no fault of the period's.
+export type Last = { at: number; fails: number; dseq: number; needs?: number; put?: number; early?: number; lost?: number; was?: Last };
 // A period's dirt since its last put: its first touch and its last, and,
 // if anything was taken out, when that was first and its last touch's number.
 export type DirtOf = { since: number; at: number; drop?: { since: number; seq: number } };
@@ -85,6 +88,9 @@ export function roomLeft(p: Period, needs: number | undefined, live: readonly Li
   return { recent: free.recent - more, older: free.older - more };
 }
 
+/** When Convex last took a segment, by what's kept of these: it answers, whatever a put got since. */
+export const lastPut = (periods: readonly PeriodState[]): number => Math.max(0, ...periods.map((p) => (p.last?.needs === 0 ? 0 : (p.last?.put ?? 0))));
+
 // How pressing it is now (0 first; undefined: not due), its place among
 // those as pressing, and whether it's a drop going before today's time is up.
 function pressing(s: PeriodState, now: number): { at: [number, number]; early?: true } | undefined {
@@ -110,13 +116,13 @@ function pressing(s: PeriodState, now: number): { at: [number, number]; early?: 
  * left over, until the list is whole again.
  */
 export function nextDue(periods: readonly PeriodState[], { live, free }: { live: Live; free: Free }, now: number): { period: Period; order: Period[]; early?: true } | undefined {
+  const answered = lastPut(periods);
   const due = periods
     .flatMap((s) => {
       const p = pressing(s, now);
-      const l = s.last;
-      return p ? [{ s, ...p, tried: l && l.at > (l.put ?? -1) ? l.at : 0 }] : [];
+      return p ? [{ s, ...p, yields: Number((s.last?.lost ?? 0) > answered) }] : [];
     })
-    .sort((a, b) => a.tried - b.tried || a.at[0] - b.at[0] || a.at[1] - b.at[1]);
+    .sort((a, b) => a.yields - b.yields || a.at[0] - b.at[0] || a.at[1] - b.at[1]);
   const bare = (p: Period): Period => ({ t0: p.t0, t1: p.t1 });
   for (const { s, at, early } of due) {
     const order = putOrder([s], live.segments, periods);

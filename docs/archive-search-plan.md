@@ -2222,10 +2222,11 @@ stops offering Agent Archive's thread search.
        put); and in `seg_tries` a row a period, only facts about its last
        try: `at` (when it began), `fails` (how many in a row), `dseq` (the
        last touch then), `needs` (the size its build came to), `put` (when
-       it was last put) and `early` (when a drop last had today put ahead
-       of its time). One more row there is the last failure that was no
-       period's own. A drop is never made `grew` by a later touch, only by
-       a put whose build began after it.
+       it was last put), `early` (when a drop last had today put ahead
+       of its time), `lost` (when a put of it last got no answer) and
+       `was` (the row before the try, to go back to). One more row there is
+       the last failure that was no period's own. A drop is never made
+       `grew` by a later touch, only by a put whose build began after it.
      - Cadence, never two tries of a period within 15 minutes (a build
        that found nothing to put doesn't count): a drop in a
        period some live segment reaches into, 2 minutes quiet or 10 after
@@ -2322,16 +2323,24 @@ stops offering Agent Archive's thread search.
      - Failures, one rule. One that's the period's own (its build threw or
        was given up, or Convex refused that put) holds back that period
        only: 15 minutes, doubling to 6 hours, cut to 15 minutes by a newer
-       drop (one in an older period its put has to go before, too). One that
-       isn't (no answer, too many uploads this hour, the live list or the
-       thread numbers failing) holds back every period, 10 minutes doubling
-       to an hour, and counts against none; a newer drop in something Convex
-       has cuts it to 10 minutes. No order charges a period either: one
-       whose last try didn't end in a put goes after the others due, the
-       longest ago first. So a link too slow for one period's part never
-       keeps the rest back. A try is noted before it starts and counts as
-       failed until it's put or excused, so one that crashes the runner
-       waits too.
+       drop (one in an older period its put has to go before, too), which
+       starts the count again. One that isn't (no answer, too many uploads
+       this hour, the live list or the thread numbers failing, secret
+       values still being read) holds back every period, 10 minutes
+       doubling to an hour; a newer drop in something Convex has cuts it to
+       10 minutes.
+     - A try is noted before it starts and counts as failed until it's put
+       or excused, so one that crashes the runner waits too (a runner that
+       stops in the middle of a build is that as well; in the middle of a
+       put, no). Excused (a failure that isn't its own, a handover, a
+       midnight passed) puts the row back as it was before the try, so a
+       drop interrupted goes next. One built that has no room keeps its
+       size, and counts as a try but no failure.
+     - The most pressing goes first, however lately it was tried. Only one
+       whose put got no answer goes after the others, until one of them is
+       put; if it gets none again once one was, that is its own failure. So
+       a link too slow for one period's part never keeps the rest back, nor
+       sends that part again and again.
      - A build asked for (`tb archive build`) waits for the period the
        schedule is on, then goes before its next. With or without
        `--upload` its periods go newest first.
@@ -2341,6 +2350,18 @@ stops offering Agent Archive's thread search.
        a revision Convex hasn't reached and be refused. What's put between
        the restore and that read is refused (`badArgs`) and waits as a
        failure.
+     - Left for S8 (review round 3): a drop in a period Convex holds only
+       under another's segment (after a midnight, a cut or an update)
+       doesn't hurry the wait for every period; going back to a runner from
+       before S7 and forward again can leave a drop marked `grew`; the
+       message of a period waiting on a piece of one just cut names the
+       whole; more than 64 big threads with new text at one listing can
+       starve each other's reads, and builds with them; near the limit,
+       replacing a big segment can pause new text 15 minutes, as text's
+       room counts the old one until it's purged; a second reason for a
+       period not being put isn't logged when it's worded the same; and the
+       test of an index read in again can find it read already on a fast
+       machine.
      - Still so: uploads pause while a draining runner finishes a thread
        here, however long that takes; a new index format or newer scrub
        rules read everything in again, and every period is built once more.

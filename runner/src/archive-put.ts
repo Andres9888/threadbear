@@ -144,9 +144,9 @@ class PutStopped extends Error {}
 // none for a put that only retired, `none` when there was nothing to put
 // or retire). `room`: Convex had no room for it. `stopped`: the handover
 // guard said no, so no other period goes either. `lost`: its last try had
-// no answer from Convex (or no more upload URLs this hour), so another
-// period's may not either. Anything but done keeps the period's dirt.
-export type PutOutcome = { done: true; id?: string; none?: true; replaced: string[]; tries: number } | { done: false; why: string; room?: true; stopped?: true; lost?: true; refused?: PutRefused; tries: number };
+// no answer from Convex, so another period's may not either; `limited`: no
+// more upload URLs this hour, so it wouldn't. Anything but done keeps the period's dirt.
+export type PutOutcome = { done: true; id?: string; none?: true; replaced: string[]; tries: number } | { done: false; why: string; room?: true; stopped?: true; lost?: true; limited?: true; refused?: PutRefused; tries: number };
 
 const MORE_LIVE = 'Convex has more live segments of this runner than it lists';
 
@@ -184,7 +184,7 @@ export async function putPeriod(
   // A retire-only put whose answer was lost: what it named, so a later
   // look that finds them gone says it retired them.
   let retiring: string[] = [];
-  const give = (why: string, more: { room?: true; stopped?: true; lost?: true; refused?: PutRefused } = {}): PutOutcome => ({ done: false, why, tries, ...more });
+  const give = (why: string, more: { room?: true; stopped?: true; lost?: true; limited?: true; refused?: PutRefused } = {}): PutOutcome => ({ done: false, why, tries, ...more });
   const noRoom = (e: unknown) => give(`no room for it in Convex now (${messageOf(e)})`, { room: true });
   const guard = () => {
     const busy = o.mayPut();
@@ -230,7 +230,7 @@ export async function putPeriod(
           } catch (e) {
             const kind = errorKind(e);
             if (kind === 'retryLater') return noRoom(e);
-            if (kind === 'rateLimited') return give(`no more uploads for now (${messageOf(e)})`, { lost: true });
+            if (kind === 'rateLimited') return give(`no more uploads for now (${messageOf(e)})`, { limited: true });
             if (kind === 'tooMany') return give(`Convex refused a ticket for a part (${messageOf(e)})`, { refused: 'badArgs' });
             if (kind !== 'badArgs') throw e;
             // A segment it names retired since the listing reads as badArgs

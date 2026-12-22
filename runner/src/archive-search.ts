@@ -64,7 +64,7 @@ export type ArchiveRequest = { id: number } & (
   | { kind: 'buildLayout' }
   // The schedule's (S7): what's due, what became of it, and a period cut smaller.
   | { kind: 'buildDue'; look?: Look }
-  | { kind: 'buildNote'; period?: Period; how: 'begun' | 'excused' | 'failed'; needs?: number; early?: true }
+  | { kind: 'buildNote'; period?: Period; how: Noted; needs?: number; early?: true }
   | { kind: 'buildPieces'; t0: number; t1: number | null; live?: LiveSegment[] }
   | { kind: 'buildStart'; t0: number; t1: number | null; held: string[] }
   | { kind: 'buildRun'; nums: { threadId: string; num: number }[]; runnerId: string; answerMs?: number; sliceMs?: number; maxSegment?: number }
@@ -91,6 +91,8 @@ export type Look = { live: Live; free: Free };
 // it, newest first, of the periods laid out (`layout`); `early`: before
 // today's time. `look`: it needs a Look first. Neither: nothing's due.
 export type BuildDue = { due?: { period: Period; order: Period[]; layout: Period[]; early?: true }; look?: true };
+// What the schedule notes of a try (archive-worker.ts buildNote).
+type Noted = 'begun' | 'excused' | 'sized' | 'refused' | 'lost' | 'failed';
 // A period cut smaller: all its pieces, and those to build.
 export type Pieces = { all: Period[]; build: Period[] };
 type Ask = ArchiveRequest extends infer R ? (R extends { id: number } ? Omit<R, 'id'> : never) : never;
@@ -580,8 +582,8 @@ export class ArchiveSearch implements ArchiveToolControl {
   private async run(backend: NumberedBackend, plan: Period[], o: { keep?: string; put?: { seg: SegmentBackend; live: Live; layout: Period[]; guard: () => string | undefined }; free?: Free; early?: true }): Promise<BuildResult> {
     const { put: to } = o;
     let free = o.free;
-    const note = async (period: Period, how: 'begun' | 'excused', more: { needs?: number; early?: true } = {}) => {
-      if (free) await this.index.call<void>({ kind: 'buildNote', period, how, ...more }, 30_000);
+    const note = async (period: Period, how: Noted, more: { needs?: number; early?: true } = {}) => {
+      return free && (await this.index.call<boolean | undefined>({ kind: 'buildNote', period, how, ...more }, 30_000));
     };
     const say = (p: Period, why: string, what?: string) => free && this.say(periodSpan(p), why, what);
     const dir = to ? this.putDir() : o.keep;
@@ -619,14 +621,13 @@ export class ArchiveSearch implements ArchiveToolControl {
         try {
           got = await this.buildPeriod(backend, p, dir);
         } catch (e) {
-          const shared = e instanceof SharedFailure;
-          if (free && !shared && this.index.ready) {
+          const own = !(e instanceof SharedFailure) || (await note(p, 'lost'));
+          if (free && own && this.index.ready) {
             const why = e instanceof Error ? e.message : String(e);
             say(p, why);
             gaveUp.push({ ...p, why });
             continue;
           }
-          if (shared) await note(p, 'excused');
           if (!keptSpans.length) throw e;
           throw new Error(`${e instanceof Error ? e.message : String(e)} (the files of ${keptSpans.join(', ')} are in ${kept})`);
         }
@@ -643,17 +644,22 @@ export class ArchiveSearch implements ArchiveToolControl {
           return { failed: `${result.failed}${before}` };
         }
         if ('stale' in result) {
+          await note(p, 'excused');
           gaveUp.push({ ...p, why: 'laid out differently now (a UTC midnight or a month end passed); the next build lays it out again', stale: true });
           continue;
         }
         if ('aborted' in result) {
+          if (free && got.shared) {
+            await note(p, 'excused');
+            return { failed: result.aborted };
+          }
           say(p, result.aborted);
           gaveUp.push({ ...p, why: result.aborted });
           continue;
         }
         if ('tooBig' in result) {
           const cut = await this.index.call<Pieces | undefined>({ kind: 'buildPieces', ...p, ...(state ? { live: state.live.segments } : {}) }, 60_000);
-          await note(p, 'excused', { needs: SEG_MAX_BYTES + 1 });
+          await note(p, 'sized', { needs: SEG_MAX_BYTES + 1 });
           if (cut) queue.unshift(...putOrder(cut.build, state?.live.segments ?? [], cut.all));
           else {
             const why = `${result.tooBig}, and a day isn't cut any smaller`;
@@ -668,7 +674,7 @@ export class ArchiveSearch implements ArchiveToolControl {
           const left = free && roomLeft(p, built.empty ? 0 : built.bytes, state.live.segments, free, this.now());
           if (free && !left) {
             const why = 'no room for it in Convex now';
-            await note(p, 'excused', { needs: built.bytes });
+            await note(p, 'sized', { needs: built.bytes });
             say(p, why, `thread index: no room in Convex for this period's search index, added only while text and index are under ${Math.round(INDEX_SHARE * 100)}% of the archive's limit (${Math.round(OLDER_SHARE * 100)}% for weeks before this one): raise it with tb archive limits`);
             gaveUp.push({ ...p, why: `built, not put: ${why}`, put: true, room: true });
             continue;
@@ -690,10 +696,11 @@ export class ArchiveSearch implements ArchiveToolControl {
             for (let i = 0; i < built.parts; i++) fs.rmSync(path.join(dir!, `${p.t0}.${i}`), { force: true });
           }
           if (!out.done) {
-            if (out.lost || out.stopped) await note(p, 'excused');
-            else say(p, out.why);
-            // No answer, so the next may get none either: every one waits, and the others go first then.
-            if (out.lost && free) return { failed: out.why };
+            if (out.stopped || out.limited) await note(p, 'excused');
+            if (out.room) await note(p, 'refused', { needs: built.bytes });
+            // No answer (or no more uploads this hour), so the next may get none either: every one waits.
+            if (free && (out.limited || (out.lost && !(await note(p, 'lost'))))) return { failed: out.why };
+            if (!out.stopped) say(p, out.why);
             gaveUp.push({ ...p, why: `built, not put: ${out.why}`, put: true, ...(out.room ? { room: true } : {}), ...(out.refused ? { refused: out.refused } : {}) });
             // The handover guard: no other period would be put either, so none is built.
             if (out.stopped) break;
@@ -849,11 +856,14 @@ export class ArchiveSearch implements ArchiveToolControl {
    * each answer within RUN_CALL_MS or say it's going on (archive-worker.ts),
    * so a call's time limit ends only a stuck worker.
    */
-  private async buildPeriod(backend: NumberedBackend, period: { t0: number; t1: number | null }, keep: string | undefined): Promise<{ result: BuildResult | { stale: true }; tries: number }> {
+  private async buildPeriod(backend: NumberedBackend, period: { t0: number; t1: number | null }, keep: string | undefined): Promise<{ result: BuildResult | { stale: true }; tries: number; shared?: boolean }> {
     let last: BuildResult = { aborted: 'not started' };
+    // It was given up for what holds every period's build up.
+    let shared = false;
     let tries = 0;
     while (tries < BUILD_TRIES) {
       tries++;
+      shared = false;
       let started = false;
       try {
         let held = await this.freshForBuild();
@@ -892,12 +902,13 @@ export class ArchiveSearch implements ArchiveToolControl {
         // built as if it had been.
         if (!(e instanceof FlushFailed)) throw e;
         last = { aborted: e.message };
+        shared = e.shared;
       } finally {
         // Failed or timed out between the snapshot and the end: the worker forgets it (and its files).
         if (started) await this.index.call<void>({ kind: 'buildCancel' }, 30_000).catch(() => undefined);
       }
     }
-    return { result: last, tries };
+    return { result: last, tries, shared };
   }
 
   // Before a period's snapshot: the values and the private set as fresh as
@@ -942,7 +953,7 @@ export class ArchiveSearch implements ArchiveToolControl {
     this.deps.known.refreshIfDue();
     // A look still going (a folder slow to answer, one just noted): this try
     // is given up and the period tried again, as a flush that threw is.
-    if (!(await this.deps.known.settled(30_000))) throw new FlushFailed('the secret values are still being read');
+    if (!(await this.deps.known.settled(30_000))) throw new FlushFailed('the secret values are still being read', true);
   }
 
   private async flushForBuild(): Promise<void> {
@@ -1933,6 +1944,13 @@ export function formatRange(t: Pick<IndexedThread, 'id' | 'title'>, fromSeq: num
 }
 
 // A build that couldn't send the worker what the runner had heard (freshForBuild).
-class FlushFailed extends Error {}
+class FlushFailed extends Error {
+  // It would be the same for every period.
+  shared: boolean;
+  constructor(why: string, shared = false) {
+    super(why);
+    this.shared = shared;
+  }
+}
 // Convex gave a build no answer: none of the period's own doing.
 class SharedFailure extends Error {}

@@ -259,19 +259,28 @@ test('S7: a period needing a newer one put first brings only that one, and is pa
   assert.equal(due(q), undefined);
 });
 
-test('S7: one whose last try did not end in a put goes after the others due, drops and today too; of those, the one tried longest ago first', () => {
+test('S7: how pressing one is goes before how lately it was tried; but one whose put got no answer goes after the others until one of them is put', () => {
   const q = quiet();
   for (const p of [NOV, OCT]) at(q, p).covered = false;
+  // Tried since its last put, and its wait over: still the first.
+  at(q, NOV).last = { at: NOW - HOUR, fails: 1, dseq: 0, put: NOW - DAY };
   assert.equal(due(q), NOV);
-  at(q, NOV).last = { at: NOW - HOUR, fails: 0, dseq: 0, put: NOW - DAY };
+  Object.assign(at(q, TODAY), { dirt: { since: 0, at: 0, drop: { since: 0, seq: 5 } }, last: { ...put(NOW - DAY), at: NOW - HOUR, fails: 1 } });
+  assert.equal(due(q), TODAY);
+  Object.assign(at(q, TODAY).last!, { lost: NOW - HOUR });
+  assert.equal(due(q), NOV);
+  // That one got none either: the third, whatever each is.
+  at(q, NOV).last!.lost = NOW - 30 * MIN;
   assert.equal(due(q), OCT);
-  at(q, OCT).last = { at: NOW - 2 * HOUR, fails: 1, dseq: 0 };
-  assert.equal(due(q), OCT);
-  at(q, OCT).last = { at: NOW - 30 * MIN, fails: 1, dseq: 0 };
-  assert.equal(due(q), NOV);
-  at(q, OCT).covered = true;
-  Object.assign(at(q, TODAY), { dirt: { since: 0, at: 0 }, last: { at: NOW - HOUR + 1, fails: 0, dseq: 0 } });
-  assert.equal(due(q), NOV);
+  at(q, OCT).last!.lost = NOW - 20 * MIN;
+  assert.equal(due(q), TODAY, 'each has had its turn');
+  // One put since: Convex answers. One that had nothing to put says nothing of that.
+  at(q, OCT).last = { ...put(NOW - 25 * MIN), needs: 0 };
+  at(q, NOV).covered = true;
+  at(q, BLOCK).covered = false;
+  assert.equal(due(q), BLOCK);
+  at(q, OCT).last = put(NOW - 25 * MIN);
+  assert.equal(due(q), TODAY);
 });
 
 test("S7: Convex holding more live segments than it lists: only periods wholly within the list, so the ones left over there go and the list is whole again", () => {
@@ -859,9 +868,13 @@ test('S7: a segment of several parts there is no room for: none of it is sent, a
     await c.pass(65 * MIN);
     assert.ok(taken >= 2);
     assert.equal(c.cs.calls.filter((x) => x === 'upload').length, sent, 'no part before every ticket');
+    c.cs.hooks.ticket = undefined;
+    const refused = c.builds();
+    await c.pass(4 * HOUR);
+    assert.equal(c.builds(), refused, 'its size is known now');
     await indexFree(c, 44 * MIB);
     await c.pass(65 * MIN);
-    assert.deepEqual(await c.live(), [NOV, TODAY]);
+    assert.equal((await c.live())[0], NOV);
   }));
 
 test("S7: refused for something the usage doesn't say (the files there may be): tried again as any failure is, and goes once there is room", () =>
@@ -1451,7 +1464,7 @@ test('S7: a period whose build fails every time, or whose upload never gets an a
 function tryOf(c: { home: string }, t0: number) {
   const db = new DatabaseSync(path.join(c.home, 'archive-search', 'index.db'), { readOnly: true });
   try {
-    return db.prepare('SELECT fails, needs, put, early FROM seg_tries WHERE t0 = ?').get(t0) as { fails: number; needs: number | null; put: number | null; early: number | null } | undefined;
+    return db.prepare('SELECT at, fails, dseq, needs, put, early, lost FROM seg_tries WHERE t0 = ?').get(t0) as { at: number; fails: number; dseq: number; needs: number | null; put: number | null; early: number | null; lost: number | null } | undefined;
   } finally {
     db.close();
   }
@@ -1467,7 +1480,7 @@ test('S7: Convex giving no thread numbers: every period waits, and it counts aga
     assert.equal(c.builds(), 1);
     assert.deepEqual([tryOf(c, -1)?.fails, tryOf(c, Date.UTC(2026, 11, 22))?.fails], [1, 0]);
     c.sw.nums = true;
-    assert.deepEqual(spanOf(await c.pass(15 * MIN)), [NOV, TODAY]);
+    assert.deepEqual(spanOf(await c.pass(10 * MIN)), [NOV, TODAY]);
     assert.equal(tryOf(c, -1), undefined);
     // Refused altogether: the same.
     c.cs.hooks.ticket = () => refusal('forbidden');
@@ -1518,7 +1531,7 @@ test('S7: switched off while it builds: no failure, and nothing is said', () =>
     assert.deepEqual([c.said, c.puts], [[], []]);
   }));
 
-test("S7: a try's note: begun, its size not known and a failure until it's said not to be; when a drop had it go early, kept", async () => {
+test("S7: a try's note: begun, a failure that stands; excused, all as it was before; its size kept when its build ended", async () => {
   const home = tmpDir();
   const w = worker();
   try {
@@ -1527,20 +1540,171 @@ test("S7: a try's note: begun, its size not known and a failure until it's said 
     while ((up as { more?: true } | undefined)?.more) up = await w.call({ kind: 'initMore' });
     const period = { t0: Date.UTC(2026, 11, 22), t1: null };
     const note = (n: object) => w.call({ kind: 'buildNote', period, ...n });
-    const now = () => tryOf({ home }, period.t0)!;
+    const row = () => ({ ...tryOf({ home }, period.t0)! });
+    // One before any: nothing of it left but that there was one.
+    await note({ how: 'begun' });
+    assert.deepEqual([row().fails, row().needs], [1, null]);
+    for (const how of ['begun', 'begun', 'excused']) await note({ how });
+    assert.equal(row().fails, 2, 'back to the one before it');
+    const db0 = new DatabaseSync(path.join(home, 'archive-search', 'index.db'));
+    await note({ how: 'begun' });
+    assert.doesNotMatch((db0.prepare('SELECT was FROM seg_tries').get() as { was: string }).was, /"was"/, 'only the one before');
+    db0.exec('DELETE FROM seg_tries');
+    db0.close();
+    await note({ how: 'begun' });
+    await note({ how: 'excused' });
+    assert.deepEqual(row(), { at: 0, fails: 0, dseq: -1, needs: null, put: null, early: null, lost: null });
+    // Four failures, a size, a put and an early drop, all from before.
+    const before = { at: Date.now() - DAY, fails: 4, dseq: -1, needs: 9, put: 3, early: 2, lost: 5 };
+    const set = () => {
+      const db = new DatabaseSync(path.join(home, 'archive-search', 'index.db'));
+      db.prepare('UPDATE seg_tries SET at = ?, fails = ?, dseq = ?, needs = ?, put = ?, early = ?, lost = ?, was = NULL WHERE t0 = ?').run(before.at, before.fails, before.dseq, before.needs, before.put, before.early, before.lost, period.t0);
+      db.close();
+    };
+    set();
     await note({ how: 'begun', early: true });
-    const { early } = now();
-    assert.ok(early);
-    assert.deepEqual({ ...now() }, { fails: 1, needs: null, put: null, early });
-    await note({ how: 'excused', needs: 7 });
-    assert.deepEqual({ ...now() }, { fails: 0, needs: 7, put: null, early });
+    const begun = row();
+    assert.ok(begun.at > before.at && begun.dseq >= 0 && begun.early! > 2);
+    assert.deepEqual([begun.fails, begun.needs, begun.put, begun.lost], [5, null, 3, 5]);
+    await note({ how: 'excused' });
+    assert.deepEqual(row(), before);
+    await note({ how: 'begun', early: true });
+    const { at, dseq } = row();
+    await note({ how: 'sized', needs: 7 });
+    assert.deepEqual(row(), { ...before, at, dseq, fails: 0, needs: 7 });
+    // Convex had no room after all: a failure, its size known.
+    set();
     await note({ how: 'begun' });
+    await note({ how: 'refused', needs: 8 });
+    assert.deepEqual([row().fails, row().needs, row().dseq >= 0], [5, 8, true]);
+    // No answer: as it was, but for when.
+    set();
     await note({ how: 'begun' });
-    assert.deepEqual({ ...now() }, { fails: 2, needs: null, put: null, early });
+    assert.equal(await note({ how: 'lost' }), false);
+    assert.ok(row().lost! > 5);
+    assert.deepEqual({ ...row(), lost: 5 }, before);
   } finally {
     await w.close();
   }
 });
+
+for (const how of ['stopped', 'no more uploads', 'no answer', 'no thread numbers', 'refused altogether', 'values still being read', 'stale', 'no room', 'refused for room', 'a worker lost'] as const)
+  test(`S7: a drop in a period that failed before, its build or put ending as ${how}: it goes as soon as that's over`, async () => {
+    let handing: string | undefined;
+    await using({ handingOver: () => handing }, async (c) => {
+      const nov = Date.UTC(2026, 10, 1);
+      c.threads[A]!.add(Date.UTC(2026, 10, 5), user('secretword'), user('november'));
+      await c.say(A, 'today');
+      await c.pass(20 * MIN);
+      assert.deepEqual(await c.live(), [NOV, TODAY]);
+      const db = new DatabaseSync(path.join(c.home, 'archive-search', 'index.db'));
+      db.prepare('UPDATE seg_tries SET fails = 6, at = ? WHERE t0 = ?').run(c.now() - 20 * MIN, nov);
+      db.close();
+      // More text too, of a thread with no number yet: it needs one, and more room than it had.
+      for (let i = 0; i < 50; i++) c.threads[B]!.add(Date.UTC(2026, 10, 6), user(hundred('more')));
+      await c.uploaded(B);
+      await cutFirst(c);
+      const before = tryOf(c, nov);
+      const { index } = c.inner;
+      const call = index.call;
+      const settled = c.known.now.settled.bind(c.known.now);
+      if (how === 'stopped') c.cs.hooks.upload = () => ((handing = 'handing over'), undefined);
+      if (how === 'no more uploads') c.cs.hooks.ticket = () => refusal('rateLimited');
+      if (how === 'refused altogether') c.cs.hooks.ticket = () => refusal('forbidden');
+      if (how === 'no answer') c.cs.hooks.ticket = () => ({ throw: new Error('fetch failed') });
+      if (how === 'no thread numbers') c.sw.nums = false;
+      if (how === 'values still being read') c.known.now.settled = async () => false;
+      if (how === 'stale') index.call = async (ask, ms) => ((ask as { kind: string }).kind === 'buildStart' ? { stale: true } : call(ask, ms)) as never;
+      if (how === 'a worker lost') index.call = async (ask, ms) => ((ask as { kind: string }).kind === 'buildRun' ? Promise.reject(new Error('no answer')) : call(ask, ms));
+      // What Convex last said is gone by for an hour: past that it's known before the put.
+      if (how.includes('room')) await indexFree(c, -40 * MIB);
+      if (how === 'no room') c.advance(HOUR);
+      const from = c.kinds.length;
+      c.advance(3 * MIN);
+      const puts = c.puts.length;
+      if (how !== 'stale') await c.pass();
+      else {
+        // Once: it isn't laid out again as it was, in production.
+        const scheduled = c.s.scheduleNow();
+        await until(() => c.kinds.slice(from).filter((k) => k === 'buildNote').length >= 2, 'noted');
+        index.call = call;
+        await scheduled;
+      }
+      if (how !== 'stale') assert.ok(!spanOf(c.puts.slice(puts)).includes(NOV));
+      const after = tryOf(c, nov)!;
+      if (how.includes('room')) assert.deepEqual([after.fails, after.needs! > 2 * MIB, after.early], [how === 'no room' ? 0 : 1, true, null]);
+      else if (how === 'a worker lost') assert.equal(after.fails, 1, 'its own, the first since the drop');
+      else if (how !== 'stale') assert.deepEqual({ ...after, lost: null }, { ...before });
+      if (how !== 'stale') assert.equal(after.lost !== null, how === 'no answer' || how === 'no thread numbers');
+      const shared = ['no more uploads', 'refused altogether', 'no answer', 'no thread numbers', 'values still being read'].includes(how);
+      assert.equal(tryOf(c, -1)?.fails, shared ? 1 : undefined);
+      if (how === 'a worker lost') {
+        // The same drop, failing on: the waits double again.
+        await c.pass(15 * MIN);
+        assert.equal(tryOf(c, nov)!.fails, 2);
+      }
+      handing = undefined;
+      c.cs.hooks.upload = c.cs.hooks.ticket = undefined;
+      c.sw.nums = true;
+      c.known.now.settled = settled;
+      index.call = call;
+      if (how.includes('room')) await indexFree(c, 40 * MIB);
+      await c.pass(how.includes('room') ? 65 * MIN : how === 'a worker lost' ? 30 * MIN : shared ? 10 * MIN : 0);
+      assert.deepEqual(await c.find('secretword'), []);
+      assert.deepEqual(await c.find('moreword0'), [NOV]);
+    });
+  });
+
+test('S7: a handover in the middle of a drop, 25 older months waiting: the drop goes first after it', async () => {
+  let handing: string | undefined;
+  await using({ handingOver: () => handing }, async (c) => {
+    c.threads[A]!.add(Date.UTC(2026, 10, 5), user('secretword'), user('november'));
+    await c.say(A, 'today');
+    await c.pass(20 * MIN);
+    for (let m = 1; m <= 25; m++) c.threads[B]!.add(Date.UTC(2026, 10 - m, 5), user(`month${m}`));
+    await c.uploaded(B);
+    c.advance(20 * MIN);
+    await cutFirst(c);
+    c.advance(3 * MIN);
+    c.cs.hooks.upload = () => ((handing = 'handing over'), undefined);
+    const from = c.puts.length;
+    await c.pass();
+    assert.equal(c.puts.length, from);
+    handing = undefined;
+    c.cs.hooks.upload = undefined;
+    // Today too: the same thread's text there was sent again.
+    const puts = spanOf(await c.pass());
+    assert.deepEqual(puts.slice(0, 3), [NOV, TODAY, OCT]);
+    assert.equal(puts.length, 27);
+  });
+});
+
+test("S7: a period no put of which is ever answered, while others' are: it backs off as one that fails, not sent again and again", () =>
+  using({}, async (c) => {
+    c.threads[A]!.add(Date.UTC(2026, 10, 5), user('november'));
+    await c.say(A, 'today');
+    const count = c.cs.hooks.put!;
+    const slow = new Set([NOV]);
+    c.cs.hooks.put = (a, n) => (slow.has(span(a.span)) ? { throw: new Error('timed out') } : (count(a, n), undefined));
+    const inner = c.inner.index;
+    const call = inner.call;
+    let tries = 0;
+    inner.call = (ask, ms) => {
+      const a = ask as { kind: string; t0?: number };
+      if (a.kind === 'buildStart' && a.t0 === Date.UTC(2026, 10, 1)) tries++;
+      return call(ask, ms);
+    };
+    for (let i = 0; i < 40; i++) {
+      await c.say(A, `busy${i}`);
+      await c.pass(15 * MIN);
+    }
+    assert.ok(c.puts.length >= 35, `${c.puts.length} of today`);
+    assert.ok(tries >= 4 && tries <= 8, `${tries} tries in 10 hours`);
+    slow.clear();
+    await c.pass(6 * HOUR);
+    assert.equal((await c.live())[0], NOV);
+  }));
+
 
 test('S7: the runner looks for itself, each tick', () =>
   using({ tickMs: 50 }, async (c) => {
