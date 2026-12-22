@@ -189,6 +189,9 @@ Before(async function (this: ThreadbearWorld, { pickle }) {
   else delete process.env.TB_MOCK_RECIPES;
   if (pickle.tags.some((t) => t.name === '@composer.svgpreviews')) process.env.TB_MOCK_SVG_PREVIEWS = '1';
   else delete process.env.TB_MOCK_SVG_PREVIEWS;
+  // The quilt of earned squares, off otherwise (its experiment).
+  if (pickle.tags.some((t) => t.name === '@quilt')) process.env.TB_MOCK_QUILT = '1';
+  else delete process.env.TB_MOCK_QUILT;
   // The Live pages list: seeds the mock's made-up pages (@live-pages), or
   // answers `{ on: false, pages: [] }` as a box runner does (@live-pages-off).
   if (pickle.tags.some((t) => t.name === '@live-pages')) process.env.TB_MOCK_PAGES_LIST = '1';

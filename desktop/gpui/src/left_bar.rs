@@ -65,6 +65,7 @@ impl Threadbear {
             Button::Usage => {
                 threadbear_core::usage::usage_dot(&self.logins.accounts, crate::now_ms())
             }
+            Button::Quilt => self.has_new_square(),
             Button::Scheduled | Button::Projects | Button::LivePages => false,
         }
     }
@@ -80,6 +81,7 @@ impl Threadbear {
             Button::Librarian => page(SidebarMode::Librarian),
             Button::Recipes => page(SidebarMode::Recipes),
             Button::LivePages => page(SidebarMode::LivePages),
+            Button::Quilt => self.quilt.is_open(),
             Button::Updates => {
                 self.updates_panel.popover || self.activity_panel_showing(shell::UPDATES, cx)
             }
@@ -266,6 +268,7 @@ impl Threadbear {
             Button::Scheduled => self.schedules_supported,
             Button::Projects | Button::Librarian => self.projects_supported,
             Button::LivePages => self.live_pages.on,
+            Button::Quilt => self.quilt_on(),
             Button::Recipes | Button::Updates | Button::Usage => true,
         }
     }

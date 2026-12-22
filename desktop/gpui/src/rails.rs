@@ -742,8 +742,8 @@ impl Threadbear {
                 .count()
         };
         // Threads, then Settings, always.
-        let views = 1 + shown(&LeftButton::ALL[..6]);
-        let foot = 1 + usize::from(self.setup_shows_icon()) + shown(&LeftButton::ALL[6..]);
+        let views = 1 + shown(&LeftButton::ALL[..7]);
+        let foot = 1 + usize::from(self.setup_shows_icon()) + shown(&LeftButton::ALL[7..]);
         (views, foot)
     }
 
@@ -959,7 +959,29 @@ impl Threadbear {
                 cx,
             ));
         }
+        // The quilt (quilt.rs): only there for a new square, unless kept.
+        if self.quilt_on() && shows(self, LeftButton::Quilt, cx) {
+            let button = view_button(
+                "rail-quilt",
+                "square.grid.2x2",
+                threadbear_core::quilt::TITLE,
+                self.quilt.is_open(),
+            );
+            views.push(self.quilt_view(button, cx));
+        }
         views
+    }
+
+    /// The quilt's button, with its right-click menu.
+    fn quilt_view(&mut self, mut button: RailButton, cx: &mut Context<Self>) -> AnyElement {
+        button.dot = self.has_new_square();
+        button.tip = if button.dot {
+            "Quilt: a new square".to_owned()
+        } else {
+            "Quilt".to_owned()
+        };
+        let el = rail_button(button, |this, _, cx| this.show_quilt(cx), cx);
+        self.with_left_bar_menu(el, "rail-quilt-wrap", Some(LeftButton::Quilt), cx)
     }
 
     /// The Librarian's button, with its right-click menu.
@@ -1372,6 +1394,13 @@ impl Threadbear {
                 "tip": self.shortcut_tip(threadbear_core::live_pages::TITLE, ShortcutCommand::ShowLivePages),
                 "badge": self.live_pages.pages.len(),
                 "active": mode == SidebarMode::LivePages,
+            }));
+        }
+        if self.quilt_on() {
+            activity.push(json!({
+                "title": threadbear_core::quilt::TITLE,
+                "dot": self.has_new_square(),
+                "active": self.quilt.is_open(),
             }));
         }
         // The foot's panels, with their dots: `dot` the accent, `quietDot` the grey.

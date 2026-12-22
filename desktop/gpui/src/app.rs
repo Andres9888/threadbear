@@ -220,6 +220,8 @@ pub struct Threadbear {
     pub(crate) recipes: crate::recipes::RecipesState,
     /// The Live pages list and its views (live_pages_list.rs).
     pub(crate) live_pages: crate::live_pages_list::LivePagesState,
+    /// The quilt of earned squares (quilt.rs).
+    pub(crate) quilt: crate::quilt::QuiltState,
     /// The Memory Vault browser view (memory_vault.rs).
     pub(crate) memory_vault: crate::memory_vault::MemoryVaultState,
     /// Bumped on every `plugins.updated` notification so Settings › Plugins refreshes.
@@ -740,6 +742,7 @@ impl Threadbear {
             librarian: crate::librarian::LibrarianState::new(),
             recipes: crate::recipes::RecipesState::new(),
             live_pages: crate::live_pages_list::LivePagesState::new(live_pages_hide_one_offs),
+            quilt: Default::default(),
             memory_vault: crate::memory_vault::MemoryVaultState::new(),
             agent_plugins_rev: 0,
             librarian_pokes: crate::home_page::Pokes::new(crate::home_page::Art::Librarian),
@@ -1203,6 +1206,7 @@ impl Threadbear {
                     self.load_connectors(cx);
                     self.load_recipes(cx);
                     self.load_live_pages(false, cx);
+                    self.quilt_connected(cx);
                     self.load_memory_vault(cx);
                     self.load_artifact_access_requests(cx);
                     self.load_setup_devices(cx);
@@ -1349,6 +1353,7 @@ impl Threadbear {
                     ))
                 }
                 "recipes.updated" => self.load_recipes(cx),
+                "quilt.updated" => self.quilt_updated(&params, cx),
                 "artifacts.updated" => self.live_pages_updated(&params["pages"], cx),
                 "artifacts.dataChanged" => {
                     if let Some(path) = params["path"].as_str() {
@@ -2860,6 +2865,7 @@ impl Threadbear {
                 .and_then(|p| p.read(cx).entering.box_drop());
             json!({ "thread": id, "how": how.name(), "boxDrop": dropped })
         });
+        dump["quilt"] = self.quilt_dump(cx);
         dump["milestoneNote"] = json!(self.milestone.note.map(threadbear_core::milestones::title));
         dump["systemAccent"] = json!(Rgba::from(crate::style::control_accent(cx)));
         // The small motions, as last seen (juice.feature): the row a click
@@ -3356,7 +3362,7 @@ impl Render for Threadbear {
         // below (a live page in the transcript drew over the viewer: Gemini's
         // review, 19 Nov).
         let tour = self.updates_panel.tour.is_open();
-        let intro = self.tour.tour.is_on() || self.hello.at.is_some();
+        let intro = self.tour.tour.is_on() || self.hello.at.is_some() || self.quilt.is_open();
         let pages = {
             let side = self.side.read(cx);
             crate::web_panels::sweeper(

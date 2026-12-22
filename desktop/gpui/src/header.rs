@@ -2725,6 +2725,11 @@ impl Threadbear {
                 .child(self.render_milestone_toast(tier, cx))
                 .into_any_element();
         }
+        if let Some((square, view)) = self.quilt.note.clone() {
+            return overlay
+                .child(self.render_quilt_note(square, view, cx))
+                .into_any_element();
+        }
         div().into_any_element()
     }
 

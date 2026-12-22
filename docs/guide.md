@@ -738,6 +738,31 @@ picture first; everywhere else they zoom the app's text). A new picture
 starts fitted. Fitted, dragging the side pane's picture still drags out the
 file.
 
+#### The quilt
+
+An experiment (Settings > Experiments), in the desktop app. You have a quilt
+with 16 felt squares to earn: your 100th, 1,000th, 5,000th and 10,000th thread, a
+thread every day for 30 or 100 days, one started at 3 am, and so on. Ones you
+managed before it was switched on are already there.
+
+1,000 threads and up takes the window over: the new square drops in and is sewn
+on, with confetti. Click to skip to the end, and Esc or a click beside it closes
+it. It waits until you're at the app and have stopped typing. Any other square is
+a small note at the top.
+
+**Quilt** shows in the left bar, with a blue dot, only while there's a square you
+haven't looked at. Right-click it and pick **Always Show** to keep it there. The
+rest of the time it's in ⌘K as **Quilt and achievements**. Point at a square for
+what it is and how far along you are.
+
+**Share** plays your squares going on one by one, with the ones you haven't earned
+greyed out. **Copy picture** copies the finished picture, **Save animation** puts
+a GIF in Downloads, and **Post on X** copies the picture and opens a post for you
+to paste it into. Nothing leaves your computer until you do that.
+
+Deleting threads or missing a day never takes a square away. The iPhone app, the
+Android app and the website don't have the quilt.
+
 #### Live pages
 
 The app keeps one list of every HTML page an agent has shown you in a reply or

@@ -1789,6 +1789,16 @@ fn step(
                 )));
             }
             // `"type": "html"`: the HTML beside the words, as a draft's Copy puts it.
+            // `"type": "image"`: how many bytes of picture are there, or 0.
+            if cmd["type"] == "image" {
+                let picture = cx.read_from_clipboard().and_then(|item| {
+                    item.entries().iter().find_map(|entry| match entry {
+                        ClipboardEntry::Image(image) => Some(image.bytes.len()),
+                        _ => None,
+                    })
+                });
+                return Ok(json!(format!("ok {}", picture.unwrap_or(0))));
+            }
             let words = if cmd["type"] == "html" {
                 crate::draft_boxes::clipboard_html().unwrap_or_default()
             } else {
@@ -1822,6 +1832,7 @@ fn step(
             "ok {}",
             serde_json::to_string(&crate::open_gate::take_opened()).unwrap_or_default()
         ))),
+        "quilt" => Ok(crate::quilt::automation(app, cmd, cx)),
         "milestone" => Ok(crate::milestones::automation(app, cmd, cx)),
         // Thread chips in a row's words, as the Swift app's `chip`.
         "chip" => crate::chips::chip_command(app, cmd, window, cx),

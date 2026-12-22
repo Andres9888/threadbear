@@ -43,6 +43,8 @@ pub enum Page {
     Recipes,
     /// The Live pages page, while the runner keeps the list.
     LivePages,
+    /// The quilt over the window (quilt.rs), while its experiment is on.
+    Quilt,
     /// Settings, on one of its sections (its name, "keyboard") or as it was.
     Settings(Option<String>),
     Usage,
@@ -59,6 +61,7 @@ impl Page {
             Page::Librarian => "librarian".into(),
             Page::Recipes => "recipes".into(),
             Page::LivePages => "livepages".into(),
+            Page::Quilt => "quilt".into(),
             Page::Settings(None) => "settings".into(),
             Page::Settings(Some(tab)) => format!("settings.{tab}"),
             Page::Usage => "usage".into(),
@@ -75,6 +78,7 @@ impl Page {
             Page::Librarian => "books.vertical",
             Page::Recipes => "book",
             Page::LivePages => "macwindow",
+            Page::Quilt => "square.grid.2x2",
             Page::Settings(_) => "gearshape",
             Page::Usage => "gauge.with.dots.needle.33percent",
             Page::Updates => "arrow.down.circle",

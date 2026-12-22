@@ -2604,6 +2604,8 @@ impl Threadbear {
                 self.render_swipe_card(cx)
                     .map(|card| deferred(card).with_priority(1)),
             )
+            // The quilt, and a square being sewn on (quilt.rs).
+            .children(self.render_quilt(window, cx))
             // The tour and the pages' intros, over everything (tour.rs).
             .children(self.render_tour(window, cx))
             // The first launch's setup cards, over all of it (hello.rs).
