@@ -9,7 +9,7 @@ history and working files when the machine stops. The earlier
 **A running machine costs money until it stops.** A stopped machine still
 incurs storage charges. See [Fly pricing](https://fly.io/docs/about/pricing/).
 Automatic wake and sleep are opt-in. Use disposable test data.
-The encrypted 3 GB volume has automatic backups turned off.
+The encrypted 10 GB volume has automatic backups turned off.
 
 ## First setup
 
@@ -57,6 +57,16 @@ can finish a partial setup with an unattached volume. It leaves a matching
 machine alone even when stopped. An unexpected disk or machine needs review.
 Use `flyctl machine stop MACHINE_ID -a "$APP"` and
 `flyctl machine start MACHINE_ID -a "$APP"` to exercise a restart.
+
+### Tools
+
+The image brings Node and git. Each boot then runs the
+[tools script](../runner/scripts/cloud-tools.sh), which puts Claude Code and
+GitHub's `gh` in `/data/.local/bin` when they aren't there, checking each
+download first. The runner installs its own Codex and keeps Claude Code and
+Codex up to date, as on any machine. If a download fails the runner starts
+without that tool and the next boot tries again. Signing in is still by hand.
+The image has no bubblewrap, jq, lsof or rsync.
 
 ## Wake on a message
 
@@ -122,12 +132,12 @@ checks only read existing events. To see the most recent 512 completed
 intervals, run the internal query on the test deployment. Replace the two
 rates with the cost of 30 days of compute and the full volume in your
 region. This example uses [Ashburn rates](https://fly.io/docs/about/pricing/)
-for two shared CPUs, 2 GB of memory and a 3 GB volume.
+for two shared CPUs, 2 GB of memory and a 10 GB volume.
 
 ```bash
 host=${URL#https://}
 npx convex run cloudRunner:usage \
-  "{\"machineId\":\"$MACHINE\",\"computeUsd30Days\":13.39,\"volumeUsd30Days\":0.45}" \
+  "{\"machineId\":\"$MACHINE\",\"computeUsd30Days\":13.39,\"volumeUsd30Days\":1.5}" \
   --deployment "${host%%.*}"
 ```
 

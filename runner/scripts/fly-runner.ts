@@ -39,7 +39,7 @@ export async function provisionRunner({ app, region, runnerId, url, commit }: Sp
   }
   if (volume?.attached_machine_id) throw Error('Existing disk is already in use');
   const storage = volume ?? await api('volumes', {
-    name: disk, region, size_gb: 3, encrypted: true, auto_backup_enabled: false,
+    name: disk, region, size_gb: 10, encrypted: true, auto_backup_enabled: false,
   }) as Volume;
   const created = await api('machines', {
     name: runnerId, region,
@@ -48,7 +48,7 @@ export async function provisionRunner({ app, region, runnerId, url, commit }: Sp
       metadata: { tb_runner: disk, tb_commit: commit },
       mounts: [{ volume: storage.id, path: '/data' }],
       files: [{ guest_path: '/boot-runner.sh', raw_value: script.toString('base64') }],
-      env: { RUNNER_ID: runnerId, SYNC_URL: url, RUNNER_COMMIT: commit, THREADBEAR_SENTRY: 'off', THREADBEAR_CLI_UPDATES: 'off' },
+      env: { RUNNER_ID: runnerId, SYNC_URL: url, RUNNER_COMMIT: commit, THREADBEAR_SENTRY: 'off' },
       init: { cmd: ['bash', '/boot-runner.sh'] },
       // A crash after a take has no pending command to wake the runner.
       restart: crashPolicy, auto_destroy: false, services: [],

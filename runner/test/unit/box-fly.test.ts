@@ -192,6 +192,8 @@ test('a shared Fly runner keeps its private machine and volume on repeated setup
   assert.equal((await provisionRunner(spec, api)).machineId, first.machineId);
   assert.deepEqual(writes, ['volumes', 'machines']);
   assert.equal(volumes[0].encrypted, true);
+  // Left on, or the machine has no Codex: the runner's own updater installs it.
+  assert.equal('THREADBEAR_CLI_UPDATES' in (machines[0].config as { env: object }).env, false);
   const config = machines[0].config as { services: unknown[]; files: { raw_value: string }[] };
   assert.deepEqual(config.services, []);
   assert.match(Buffer.from(config.files[0].raw_value, 'base64').toString(), /exec node .*runner\/src\/main.ts/);

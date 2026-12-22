@@ -36,5 +36,9 @@ if [[ ! -d "$release" ]]; then
   mv "$staging" "$release"
   trap - EXIT
 fi
+# A runner without a CLI can still say so in the app, and the next boot tries
+# again, so a download that fails doesn't stop it.
+export PATH="$HOME/.local/bin:$PATH"
+bash "$release/runner/scripts/cloud-tools.sh" || echo "Starting without every tool"
 cd /data/work
 exec node "$release/runner/src/main.ts"
