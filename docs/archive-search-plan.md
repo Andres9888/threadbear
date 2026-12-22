@@ -2150,14 +2150,12 @@ stops offering Agent Archive's thread search.
        between the put and `buildDone` leaves the period dirty, and the
        next run puts it again, replacing the segment the crash left.
      - Handover guard: `--upload` is refused, and a run stops, while this
-       runner isn't writing the index, is draining to a newer runner, or
-       still has another runner's threads being handed over (`kept`). It is
+       runner isn't writing the index or is draining to a newer runner
+       (and, until S7b, while another runner still kept a thread). It is
        asked before every ticket, every part's upload and every
        `putSegment` (review round 1: once a try let up to 8 parts and the
        put go after a handover began); a put whose answer is pending as
-       the handover starts goes on. A take-over that fails leaves its
-       thread in `arriving` until the runner restarts; since S7 such a
-       thread (`stuck`) holds nothing up.
+       the handover starts goes on.
      - The gap rule (review round 1): only live segments starting at or
        after a period's end, and periods done this run, count as covering
        what a segment it retires holds past that end. A live segment
@@ -2210,7 +2208,7 @@ stops offering Agent Archive's thread search.
      - When: only with the experiment on, the owner key, a backend at 169
        or later and sync to Convex running (the segment calls exist only
        then; the archive has no switch of its own),
-       after the start's hold, and never during a handover or beside a
+       after the start's hold, and never while this runner hands over or beside a
        build asked for. Each is asked again before every period and every
        step of a put. Off means no call and no log line.
      - What's due comes from the index file and Convex's answer (what it
@@ -2362,9 +2360,26 @@ stops offering Agent Archive's thread search.
        period not being put isn't logged when it's worded the same; and the
        test of an index read in again can find it read already on a fast
        machine.
-     - Still so: uploads pause while a draining runner finishes a thread
-       here, however long that takes; a new index format or newer scrub
+     - Still so: a new index format or newer scrub
        rules read everything in again, and every period is built once more.
+   - S7b (22 Dec), threads an older runner still finishes: no longer a
+     reason to put nothing. An older runner was there 55% of a week and all
+     of a day (one long turn is enough), and nothing went up meanwhile.
+     - Only the newer runner writes the index, sends text and notes what
+       Convex confirmed, kept threads' too, under the same runner id. So a
+       kept thread is indexed up to what Convex confirmed, as any running
+       one, and left out for nothing: leaving it out would take it from
+       today's segment for as long as it runs.
+     - What the older runner takes out of one (a rewind, a withheld
+       message, a delete, a move to a private folder) is passed on over the
+       drain connection as it saves it; each minute, and now just before
+       every snapshot, its record is read from disk again (`keptMarked`)
+       and checked for being private. After the snapshot it's dirt above
+       it, so the period is built again (guard 7).
+     - Still so: a withheld message whose record the older runner can't
+       save (a full disk) is known here only once it does save. The text
+       upload has always had that.
+     - An old runner itself puts nothing: it no longer writes the index.
    - Open for piece B (from A5): ~~each thread left out costs a full
      rebuild of its period, to settle before builds are scheduled (A6
      moves the file check to the snapshot; a thread written during the
@@ -2387,9 +2402,8 @@ stops offering Agent Archive's thread search.
      a look at the folders runs~~ (B0: only when their cuts changed); ~~a draining runner's cuts still only in
      its memory are invisible to the end during a handover, and one whose
      `store.save` failed still notifies, so `keptRecord` reads its stale
-     thread.json~~ (piece B's design: nothing builds during a handover
-     (S6), and a rewind only in the events file is applied when the
-     index reads it, `catchUp`).
+     thread.json~~ (a rewind only in the events file is applied when the
+     index reads it, `catchUp`; for the rest see S7b).
    - Open for piece B (from A3's review): a build "ends" as the main
      thread's last look at the values and private threads starts, so
      ~~piece B checks the worker's mark (`buildMark`) once more just before

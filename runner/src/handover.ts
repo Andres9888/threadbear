@@ -312,9 +312,6 @@ export class Peers {
   // Threads of a draining runner that went, between it going and them being
   // taken in here (lost): not on any runner for those few seconds.
   private arriving = new Set<string>();
-  // Those of them that couldn't be taken in, their runner gone (its process
-  // too): nothing more comes of them until this runner starts again.
-  private stuck = new Set<string>();
   private retryTimers = new Set<ReturnType<typeof setTimeout>>();
   private closing = false;
   // From connectAll until startAdopting: adoptions waiting for Runner.start,
@@ -649,7 +646,6 @@ export class Peers {
           this.deps.runner.adopt(id, { crashed: true });
           this.arriving.delete(id);
         } catch (e) {
-          this.stuck.add(id);
           this.deps.log.error('could not take in a thread a draining runner left', { threadId: id, error: String((e as Error)?.message ?? e) });
         }
       }
@@ -827,11 +823,6 @@ export class Peers {
 
   arrivingIds(): string[] {
     return [...this.arriving];
-  }
-
-  /** Arriving threads that couldn't be taken in (left until a restart): no handover goes on for these. */
-  stuckIds(): string[] {
-    return [...this.stuck];
   }
 
   find(threadId: string): ThreadSummary | undefined {

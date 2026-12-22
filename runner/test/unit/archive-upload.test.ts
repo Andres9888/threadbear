@@ -1047,7 +1047,6 @@ function sideWith(home: string, recs: Map<string, IndexedThread>, be: FakeBacken
     text: { backend: () => api, sha256: (x) => crypto.createHash('sha256').update(x).digest('hex') },
     limits: { tickMs: 3_600_000, ...extra.limits },
     ...(extra.script ? { script: extra.script } : {}),
-    ...(extra.kept ? { kept: extra.kept } : {}),
     ...(extra.handingOver ? { handingOver: extra.handingOver } : {}),
   });
   type Side = { ready: boolean; valuesKey: string; worker?: unknown; send: (ask: { kind: string }, ms: number) => Promise<unknown>; stop: (why: string) => Promise<void>; call: <T>(ask: unknown, ms: number) => Promise<T> };
@@ -2046,14 +2045,12 @@ test('S6b: uploading text and building without --upload puts nothing: Convex hea
   }
 });
 
-for (const how of ['this runner handing over', "another runner's threads still being handed over", 'a handover starting mid-sequence'] as const) {
+for (const how of ['this runner handing over', 'a handover starting mid-sequence'] as const) {
   test(`S6b: the handover guard: ${how} puts nothing`, async () => {
     let handing: string | undefined;
-    let kept: string[] = [];
-    const c = await withConvex({ handingOver: () => handing, kept: () => kept });
+    const c = await withConvex({ handingOver: () => handing });
     try {
       if (how === 'this runner handing over') handing = 'this runner is handing over to a newer one';
-      if (how === "another runner's threads still being handed over") kept = ['33333333-cccc-4000-8000-000000000003'];
       if (how === 'a handover starting mid-sequence') {
         // During the part's upload, with no error: nothing after it goes, putSegment least of all.
         c.cs.hooks.upload = () => ((handing = 'this runner is handing over to a newer one'), undefined);

@@ -1840,7 +1840,6 @@ async function main(): Promise<void> {
           threads: () => [...[...runner.threads.values()].flatMap((st) => indexedThread(st) ?? []), ...keptIds().flatMap((id) => keptThread(id) ?? [])],
           thread: (id) => indexedThread(runner.threads.get(id)) ?? keptThread(id),
           kept: keptIds,
-          stuck: () => peers.stuckIds(),
           // Nothing is put into Convex while this runner hands over (archive-put.ts).
           handingOver: () => (draining ? 'this runner is handing over to a newer one' : undefined),
           isPrivate: (id) => {

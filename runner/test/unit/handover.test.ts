@@ -1707,7 +1707,6 @@ test('Peers: the threads of a draining runner that went are arriving until they 
   await new Promise((r) => setTimeout(r, 50));
   assert.equal(seenWhileWaiting, true, 'between the socket closing and being taken in');
   assert.deepEqual(peers.arrivingIds(), ['t-old']);
-  assert.deepEqual(peers.stuckIds(), [], 'still on its way');
   alive = false;
   await new Promise((r) => setTimeout(r, 600));
   assert.deepEqual(adopted, ['t-old']);
@@ -1746,7 +1745,6 @@ test("Peers: a thread that can't be taken in stays arriving, and one being hande
   await new Promise((r) => setTimeout(r, 300));
   assert.deepEqual(adopted, ['good'], 'the rest are still taken in');
   assert.deepEqual(a.peers.arrivingIds(), ['bad']);
-  assert.deepEqual(a.peers.stuckIds(), ['bad'], 'and it is said not to be coming any more');
   removeDrainInfo(h.home, 424250);
 
   // Handing over itself while it waits: the draining runner isn't stopped from here.

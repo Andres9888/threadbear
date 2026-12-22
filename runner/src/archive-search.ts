@@ -392,8 +392,6 @@ export class ArchiveSearch implements ArchiveToolControl {
     thread: (id: string) => IndexedThread | undefined;
     // Threads a draining runner keeps: indexed here, as it no longer writes.
     kept?: () => string[];
-    // Those of them that couldn't be taken in, their runner gone (Peers.stuckIds): no handover goes on for them.
-    stuck?: () => string[];
     // Why this runner is handing over now (main.ts: draining), or undefined: nothing is put meanwhile.
     handingOver?: () => string | undefined;
     // Every thread this runner has or indexes for a draining one (cheap: ids only).
@@ -573,9 +571,8 @@ export class ArchiveSearch implements ArchiveToolControl {
    *
    * With `put`, the put sequence (archive-put.ts): each period, once
    * built, is put on its own; only a put Convex took clears its dirt
-   * (buildDone). Never while this runner hands the index over or takes
-   * threads over from another (`guard`), checked before each period and
-   * each step of a put. `free`: the schedule's, the room it has: each try is
+   * (buildDone). Never while this runner hands the index over (`guard`),
+   * checked before each period and each step of a put. `free`: the schedule's, the room it has: each try is
    * noted (buildNote), and one that doesn't fit, once built, isn't sent.
    * `early`: it goes before today's time.
    */
@@ -832,18 +829,16 @@ export class ArchiveSearch implements ArchiveToolControl {
 
   /**
    * Why nothing may be put now, or undefined: the handover guard. This
-   * runner handing the index over (or not writing it), or a handover
-   * under way into it (another runner's threads still kept here). One that
-   * couldn't be taken in (its record wouldn't load, say) holds nothing up:
-   * its runner is gone, so nothing writes it, and it waits for a restart.
+   * runner handing the index over, or not writing it. Threads an older
+   * runner still keeps (`kept`) hold nothing up, theirs included: only this
+   * runner writes the index and sends their text, their runner's events and
+   * changes are passed on here as they happen, and each is read from disk
+   * again before every snapshot (keptMarked). What's taken out of one after
+   * that is dirt above the snapshot, built again, as for this runner's own.
    */
   private mayPut(): string | undefined {
     if (!this.writing || !this.index.ready) return 'this runner no longer writes the thread index (a handover)';
-    const handing = this.deps.handingOver?.();
-    if (handing) return handing;
-    const stuck = new Set(this.deps.stuck?.());
-    if (this.deps.kept?.().some((id) => !stuck.has(id))) return "another runner's threads are still being handed over to this one";
-    return undefined;
+    return this.deps.handingOver?.();
   }
 
   /**
@@ -914,7 +909,8 @@ export class ArchiveSearch implements ArchiveToolControl {
   // Before a period's snapshot: the values and the private set as fresh as
   // the uploader's when it builds a file, no staler (a look at the folders
   // that's due, started and waited for), what the main thread has heard
-  // posted (a flush, after any already under way), then every thread
+  // posted (a flush, after any already under way) with every kept thread as
+  // its record on disk has it, then every thread
   // looked at for being private now (exclude goes to the worker), and the
   // values known this moment sent straight after. The worker reads its
   // messages in order, so buildStart sees all of it. Returned: the held
@@ -927,10 +923,18 @@ export class ArchiveSearch implements ArchiveToolControl {
     // looked at yet (before the first reconcile, say).
     for (const t of this.all()) this.deps.known.noteFolder(t.cwd, true);
     await this.valuesSettled();
+    this.keptMarked();
     await this.flushForBuild();
     await this.sweepForBuild();
     this.sendValuesNow();
     return this.heldNow();
+  }
+
+  // The threads a draining runner still keeps, each to be read again from its
+  // record on disk: that runner passes on what changes as it happens, and
+  // this is for what wasn't heard (it stopped answering, say).
+  private keptMarked(): void {
+    for (const id of this.deps.kept?.() ?? []) this.mark(id);
   }
 
   // Guard 4's held set as of now, for every thread this runner has, not
@@ -1006,8 +1010,7 @@ export class ArchiveSearch implements ArchiveToolControl {
         void this.ensure();
         if (this.writing && this.index.ready) {
           void this.sweepPrivate();
-          // A draining runner's threads: no live events from it here.
-          for (const id of this.deps.kept?.() ?? []) this.mark(id);
+          this.keptMarked();
           for (const id of this.held) this.mark(id);
           this.held.clear();
           this.heldKeys.clear();
