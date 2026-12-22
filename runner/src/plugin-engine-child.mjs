@@ -144,16 +144,18 @@ class Read {
     const ask = vm.newFunction('ask', (kind, arg) => {
       const promise = vm.newPromise();
       const n = ++this.asks;
-      if (n > MAX_ASKS) {
-        promise.reject(vm.newError(`asked for over ${MAX_ASKS} things`));
+      const what = this.text(kind, 20);
+      const name = this.text(arg, 200);
+      if (n > MAX_ASKS || what === undefined || name === undefined) {
+        promise.reject(vm.newError(n > MAX_ASKS ? `asked for over ${MAX_ASKS} things` : "that isn't the name of anything"));
         return promise.handle;
       }
       this.waiting.set(n, promise);
-      send({ t: 'ask', id: this.id, n, kind: vm.getString(kind).slice(0, 20), arg: vm.getString(arg).slice(0, 200) });
+      send({ t: 'ask', id: this.id, n, kind: what, arg: name });
       return promise.handle;
     });
     const print = vm.newFunction('print', (line) => {
-      if (this.logs.length < MAX_LOGS) this.logs.push(vm.getString(line).slice(0, 2000));
+      if (this.logs.length < MAX_LOGS) this.logs.push((this.text(line, 100_000) ?? '(too long to show)').slice(0, 2000));
     });
     const starter = vm.unwrapResult(vm.evalCode(START, 'threadbear.js'));
     const called = this.slice(() => vm.callFunction(starter, vm.undefined, read, ask, print, vm.newString(JSON.stringify(ctx))));

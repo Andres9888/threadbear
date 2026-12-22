@@ -96,13 +96,16 @@ export function shownLine(v: unknown, max: number): string | undefined {
   return s ? s.slice(0, max) : undefined;
 }
 
-const SHELLS = /^(?:ba|z|da|k|mk|c|tc|fi)?sh$|^(?:cmd|powershell|pwsh)$/;
+/** What a panel's script is called: it's how the runner knows which of a plugin's files to keep as they're hashed. */
+export const SCRIPT_RE = /\.m?js$/;
+
+const SHELLS = /^(?:ba|z|da|k|mk|c|tc|fi)?sh$|^(?:cmd|powershell|pwsh)$/i;
 const TAKES_CODE: [RegExp, RegExp][] = [
   [SHELLS, /^(?:-[a-z]*c[a-z]*|\/c|\/k|-(?:enc|encodedcommand|command))$/i],
-  [/^(?:node|nodejs|bun|deno|tsx)$/, /^(?:-p?e|-p|--eval|--print|eval)(?:=|$)/],
-  [/^(?:python|pypy)[\d.]*$/, /^-[a-z]*c/i],
+  [/^(?:node|nodejs|bun|deno|tsx)$/i, /^(?:-p?e|-p|--eval|--print|eval)(?:=|$)|(?:^|=)data:/i],
+  [/^(?:python|pypy)[\d.]*$/i, /^-[a-z]*c/i],
   [/^(?:perl|ruby|osascript|lua|Rscript)[\d.]*$/i, /^-[a-z]*e/i],
-  [/^php[\d.]*$/, /^-r/],
+  [/^php[\d.]*$/i, /^-r/],
 ];
 /** The program a command hands code to in its own words (`sh -c "..."`), even through another (`env`, `nice`). */
 function inlineCode(words: string[]): string | undefined {
@@ -143,9 +146,10 @@ function readPage(v: unknown, what: string, plain: boolean): string {
   } catch {
     throw new Bad(`${what} needs a page's address`);
   }
-  if ((u.protocol !== 'https:' && u.protocol !== 'http:') || !u.hostname || u.username || u.password) throw new Bad(`${what} needs an http or https page`);
-  // Backslashes too, which a browser reads as slashes.
-  if (!plain && v.slice(0, v.indexOf('//') + 2 + v.slice(v.indexOf('//') + 2).search(/[/?#\\]|$/)).includes('{threadId}')) throw new Bad(`${what} can't have {threadId} in its host`);
+  // Written out in full, as a browser also takes `https:/x` and `https:\\x`:
+  // then where the host ends is where it looks to end.
+  if (!/^https?:\/\/[^/?#]/i.test(v) || v.includes('\\') || !u.hostname || u.username || u.password) throw new Bad(`${what} needs an http or https page`);
+  if (!plain && v.split('/')[2]!.split(/[?#]/)[0]!.includes('{threadId}')) throw new Bad(`${what} can't have {threadId} in its host`);
   return v;
 }
 
@@ -279,6 +283,7 @@ function readContribution(c: Record<string, unknown>, kind: PluginContribution['
     return out;
   }
   if (!isObject(c.read) || typeof c.read.script !== 'string') throw new Bad(`${what}'s read needs a script`);
+  if (!SCRIPT_RE.test(c.read.script)) throw new Bad(`${what}'s script needs a name ending in .js or .mjs`);
   const script = readFile(c.read.script);
   if ('error' in script) throw new Bad(`${what}'s script ${script.error}`);
   if (script.bytes.length > MAX_SCRIPT_BYTES) throw new Bad(`${what}'s script is over ${MAX_SCRIPT_BYTES / 1024} KB`);
@@ -300,10 +305,11 @@ function reachOf(ui: PluginUi): PluginReach[] {
   for (const h of ui.links) add('links', h, 'Show links to', h);
   for (const c of ui.contributions) {
     if (c.off) continue;
-    // By what the button says too, or "Deploy" could become "Refresh".
-    if (c.prompt !== undefined) add('prompt', [c.title, c.prompt], `Send this message when you press ${c.title}:`, c.prompt);
-    else if (c.run) add('press', [c.title, ...c.run], `Run, when you press ${c.title},`, commandLine(c.run));
-    else if (c.url !== undefined && c.kind === 'button') add('open', c.url, `Open, when you press ${c.title},`, c.url);
+    // By which button it is and what it says too, or "Deploy" could become
+    // "Refresh", or two of them swap under a press already on its way.
+    if (c.prompt !== undefined) add('prompt', [c.id, c.title, c.prompt], `Send this message when you press ${c.title}:`, c.prompt);
+    else if (c.run) add('press', [c.id, c.title, ...c.run], `Run, when you press ${c.title},`, commandLine(c.run));
+    else if (c.url !== undefined && c.kind === 'button') add('open', [c.id, c.title, c.url], `Open, when you press ${c.title},`, c.url);
     else if (c.url !== undefined) add('page', c.url, 'Show the page', c.url);
   }
   return [...out.values()];
@@ -329,11 +335,15 @@ export function commandsOf(ui: PluginUi): string[][] {
   return [...Object.values(ui.run), ...ui.contributions.flatMap((c) => (c.run && !c.off ? [c.run] : []))];
 }
 
-/** Where to look from for a plugin's own files before it's known where it will be on: the repo it's in, or the folder it's in. */
+/**
+ * Where to look from for a plugin's own files before it's known where it will
+ * be on: the repo it's in, as that's likely where. One in a folder of its own
+ * will be on somewhere else, where only a whole path names its files.
+ */
 export function whereAdded(dir: string): string {
   const real = realpath(dir);
   const top = repoTop(real);
-  return top === real ? path.dirname(real) : top;
+  return top === real ? path.parse(real).root : top;
 }
 
 /**
@@ -341,10 +351,12 @@ export function whereAdded(dir: string): string {
  * its words wouldn't cover what's in the file (an update could change it).
  * `cwd` is where it would run; `dirs` the plugin's folders. Run inside the
  * plugin's folder, any command counts: `node helper` and `npm test` both go by
- * what's there. A word is looked
- * at whole, after an `=`, and in the pieces a shell or a program would split
- * it into (`sh -c "node tools/x/run.js"`). A project script that runs one in
- * turn can't be seen: that script is the project's.
+ * what's there. A word is looked at whole, after an `=` or a flag's letter,
+ * and in the pieces a program would split it into.
+ *
+ * This catches the ways it's written, not every way there is: a command can
+ * run anything it can find, its words are what the user agreed to, and a
+ * project script that runs one of these files can't be seen from here.
  */
 export function namesOwnFile(words: string[], cwd: string, dirs: string[]): string | undefined {
   // By file number, not name: the disk may not mind the case of a letter.
@@ -373,8 +385,15 @@ export function namesOwnFile(words: string[], cwd: string, dirs: string[]): stri
     seen.set(start, is);
     return is;
   };
-  for (const word of words) {
-    for (const p of new Set([word, ...word.split(/[\s'"`;|&()<>=,:]+/)])) if (p && !p.includes('\0') && inside(p)) return p;
+  if (inside('.')) return words[0];
+  for (const [i, word] of words.entries()) {
+    // A piece with no slash or dot in it is a name (`stats:overview`), unless
+    // it's all there is to the word or a flag's value.
+    const pieces = word.split(/[\s'"`;|&()<>=,:]+/).filter((p) => /[\\/.]/.test(p));
+    const value = /^-[^=]*=(.+)$/.exec(word)?.[1] ?? /^-[a-z](.+)$/i.exec(word)?.[1];
+    // `python -m tools.stats.run` is tools/stats/run.py.
+    const module = words[i - 1] === '-m' ? word.replaceAll('.', '/') : undefined;
+    for (const p of new Set([word, value, module, ...pieces])) if (p && !p.includes('\0') && inside(p)) return p;
     // A file: address, which can spell a name in other ways.
     for (const [url] of word.matchAll(/file:[^\s'"`<>]+/gi)) {
       try {

@@ -152,7 +152,7 @@ export async function gitAnswer(question: string, opts: HostOptions): Promise<un
         const changes = await git(['status', '--porcelain'], c.path).then((out) => out.split('\n').filter(Boolean).length, () => null);
         return {
           path: c.path,
-          name: c.path.split(/[\/]/).slice(-2).join('/'),
+          name: c.path.split(/[\\/]/).slice(-2).join('/'),
           branch: c.branch ?? null,
           ahead: c.head ? await count(from, c.head) : 0,
           changes,

@@ -92,6 +92,8 @@ test("an answer that isn't data, or is huge, fails", old, async () => {
   await assert.rejects(read(body('const a = {}; a.a = a; return a')), /circular/i);
   // Nor an error it could hang or fill the process with.
   await assert.rejects(read(body('let o = {}; for (let i = 0; i < 40; i++) o = { a: o, b: o }; throw o')), /it failed/);
+  const loud = await read(body(`console.log('x'.repeat(30e6)); try { await ctx.run('x'.repeat(30e6)); } catch (e) { return e.message }`));
+  assert.deepEqual([loud.value, loud.logs], ["that isn't the name of anything", ['(too long to show)']]);
   await assert.rejects(read(body(`throw 'x'.repeat(30e6)`)), /it failed|memory/);
   await assert.rejects(read(body(`throw { get message() { for (;;); } }`)), /second of computing|it failed/);
   assert.equal((await read(body('return undefined'))).value, null);
@@ -187,6 +189,41 @@ test('no two plugins, nor two versions, share a process, and there are four at m
   assert.deepEqual(e.pids, []);
 });
 
+test('reads take their turn, four at a time for a plugin, and one turned off meanwhile never starts', old, async () => {
+  const e = new PluginEngine({ readMs: 90_000, silentMs: 60_000 });
+  const asked: string[] = [];
+  let open = () => {};
+  const gate = new Promise<void>((r) => (open = r));
+  let on = true;
+  const go = (owner: string, name = owner) => e.read({ owner, script: body(`await ctx.git('x'); return 1`), ctx: {}, still: () => on || owner !== 'late@1', host: async () => (asked.push(name), gate) });
+  try {
+    const six = Array.from({ length: 6 }, (_, i) => go('a@1', `a${i}`));
+    const others = ['b@1', 'c@1', 'd@1'].map((o) => go(o));
+    const late = go('late@1');
+    late.catch(() => {});
+    while (asked.length < 7) await new Promise((r) => setTimeout(r, 20));
+    // a's fifth and sixth wait for a's own, and held up none of the others:
+    // sent with its first four, they'd have asked before d's process was up.
+    assert.deepEqual([...asked].sort(), ['a0', 'a1', 'a2', 'a3', 'b@1', 'c@1', 'd@1']);
+    on = false;
+    open();
+    await assert.rejects(late, /turned off/);
+    await Promise.all([...six, ...others]);
+    assert.ok(!asked.includes('late@1'));
+  } finally {
+    e.stop();
+  }
+  // Its time runs while it waits, and only so many wait.
+  const f = new PluginEngine({ readMs: 3_000 });
+  const stuck = Array.from({ length: 205 }, () => f.read({ owner: 'a@1', script: body(`await ctx.git('x')`), ctx: {}, host: () => new Promise(() => {}) }).then(() => 'read', (err: Error) => err.message));
+  const got = await Promise.all(stuck);
+  f.stop();
+  // Some get a turn as the first four end, with no time left for it.
+  assert.equal(got.filter((m) => /(?:took|waited) over 3 seconds/.test(m)).length, 204);
+  assert.ok(got.filter((m) => /waited/.test(m)).length > 100);
+  assert.equal(got.filter((m) => /too many/.test(m)).length, 1);
+});
+
 // Stand-in children saying what a script that took the process over could.
 test('whatever the process says, the runner carries on and does nothing off the list', async () => {
   const dir = tmpDir('engine-hostile');
@@ -217,6 +254,26 @@ process.stdin.on('data', (d) => { for (const l of String(d).split('\\n').filter(
       e.stop();
     }
   }));
+});
+
+test('one with nothing to do that keeps talking is ended', async () => {
+  const dir = tmpDir('engine-idle');
+  const child = path.join(dir, 'src', 'idle.mjs');
+  fs.mkdirSync(path.dirname(child), { recursive: true });
+  fs.writeFileSync(child, `process.stdin.once('data', (d) => {
+    process.stdout.write(JSON.stringify({ t: 'done', id: JSON.parse(String(d).split('\\n')[0]).id, ok: true, value: '1' }) + '\\n');
+    // Well under what's too much in a second.
+    setInterval(() => process.stdout.write(JSON.stringify({ t: 'pong', s: 'x'.repeat(1 << 20) }) + '\\n'), 100);
+  });`);
+  const e = new PluginEngine({ child });
+  try {
+    assert.equal((await e.read({ owner: 'a@1', script: '', ctx: {}, host: refuse })).value, 1);
+    const by = Date.now() + 20_000;
+    while (e.pids.length && Date.now() < by) await new Promise((r) => setTimeout(r, 50));
+    assert.deepEqual(e.pids, []);
+  } finally {
+    e.stop();
+  }
 });
 
 test("no script runs on a Node that can't keep it off the network", () => {

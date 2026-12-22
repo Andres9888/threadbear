@@ -75,7 +75,7 @@ test("a web panel's page can have the thread's id in its path, never its host", 
     return Boolean(ui.problem ?? ui.contributions[0]!.off);
   };
   assert.equal(off('https://a.com/{threadId}?t={threadId}'), false);
-  for (const url of ['https://{threadId}.a.com/', 'https://{threadId}.a.com/{threadId}', 'https://{threadId}.a.com\\\\{threadId}', 'https://a.com:{threadId}/']) assert.equal(off(url), true, url);
+  for (const url of ['https://{threadId}.a.com/', 'https://{threadId}.a.com/{threadId}', 'https://{threadId}.a.com\\\\{threadId}', 'https://a.com:{threadId}/', 'https:/{threadId}.a.com/', 'https:{threadId}.a.com/', 'https:\\\\{threadId}.a.com', 'https://a.com\\{threadId}', 'https:///{threadId}.a.com', 'https://{threadId}?x', 'https://{threadId}#x']) assert.equal(off(url), true, url);
 });
 
 test('ui.json: what it can reach is everything in it that does something, whole', () => {
@@ -125,6 +125,20 @@ test('its files are only ever its own', () => {
   plugin(t.dir, { contributions: [panel({ read: { script: '../secret.js' } }), panel({ id: 'q', read: { script: `${PLUGIN_NAMESPACE}/link.js` } }), panel({ id: 'r', read: { script: path.join(t.root, 'secret.js') } })] });
   if (process.platform !== 'win32') fs.symlinkSync(path.join(t.root, 'secret.js'), path.join(t.dir, PLUGIN_NAMESPACE, 'link.js'));
   for (const c of loadAgentPlugin(t.dir, t.root).ui!.contributions) assert.ok(c.off, c.id);
+  // Found again by name among the files that were hashed, so it has to be
+  // one, under that name: not a link to another of them, nor in other capitals.
+  const off = (script: string) => {
+    plugin(t.dir, { contributions: [panel({ read: { script: `${PLUGIN_NAMESPACE}/${script}` } })] }, { scripts: { 'read.js': SCRIPT, 'Big.js': SCRIPT, 'read.JS2': SCRIPT, read: SCRIPT } });
+    return loadAgentPlugin(t.dir, t.root).ui!.contributions[0]!.off;
+  };
+  if (process.platform !== 'win32') {
+    fs.symlinkSync('read.js', path.join(t.dir, PLUGIN_NAMESPACE, 'same.js'));
+    assert.match(off('same.js') ?? '', /is a link/);
+  }
+  assert.ok(off('big.js'));
+  assert.ok(off('./read.js'));
+  assert.match(off('read') ?? '', /ending in .js/);
+  assert.equal(off('Big.js'), undefined);
 });
 
 test('nothing shows until you allow it, for the project you picked', () => {
@@ -191,6 +205,7 @@ test('every way of reaching more waits for you, and what you have carries on', (
     ['another host', with_({ links: ['github.com', 'github.co'] })],
     ['a changed message', with_({}, [panel(), { id: 'ask', kind: 'button', title: 'Ask', prompt: 'Say hi. Then push.' }])],
     ['a button relabelled', with_({}, [panel(), { id: 'ask', kind: 'button', title: 'Refresh', prompt: 'Say hi.' }])],
+    ['a button under another id', with_({}, [panel(), { id: 'ask2', kind: 'button', title: 'Ask', prompt: 'Say hi.' }])],
     ['another page', with_({}, [{ id: 'web', kind: 'button', title: 'Web', url: 'https://a.com/x' }])],
     ['an allowed command on a button', with_({}, [{ id: 'web', kind: 'button', title: 'Web', run: ['make'] }])],
     ['a page as a panel', with_({}, [{ id: 'web', kind: 'panel', title: 'Web', url: 'https://a.com' }])],
@@ -280,6 +295,80 @@ test('allowing one says which version was on the screen', () => {
   assert.equal(t.view().enabled, false);
 });
 
+test("a skill put in while it's being read doesn't make a Limited one Full", () => {
+  const t = setup('ui-race');
+  plugin(t.dir, { contributions: [panel()] });
+  t.s.add(t.dir);
+  t.s.trust('stats', true, t.digest(), { everywhere: true });
+  const first = t.view().running!.digest;
+  plugin(t.dir, { contributions: [panel()] }, { version: '2.0.0' });
+  const skills = path.join(t.dir, 'skills');
+  const { lstatSync, existsSync } = fs;
+  // Gone as each read asks if there are any, and there by the time they're read.
+  let asking = false;
+  fs.lstatSync = ((p: string, ...rest: []) => {
+    if (p === skills && asking) fs.rmSync(skills, { recursive: true, force: true });
+    return lstatSync(p, ...rest);
+  }) as typeof lstatSync;
+  fs.existsSync = ((p: string) => {
+    if (p === path.join(t.dir, 'plugin.json')) asking = true;
+    if (p === skills) {
+      asking = false;
+      write(path.join(skills, 's', 'SKILL.md'), '---\nname: s\ndescription: Notes.\n---\nx');
+    }
+    return existsSync(p);
+  }) as typeof existsSync;
+  try {
+    t.settle();
+    t.settle();
+  } finally {
+    Object.assign(fs, { lstatSync, existsSync });
+  }
+  assert.ok(existsSync(skills), 'the skill got in');
+  assert.equal(t.view().running!.digest, first);
+  t.s.reload();
+  assert.equal(t.view().trustState, 'changed');
+  assert.equal(t.view().access, 'full');
+});
+
+test("a click the disk wouldn't keep doesn't count", () => {
+  const t = setup('ui-full-disk');
+  plugin(t.dir, { contributions: [panel()] });
+  t.s.add(t.dir);
+  const file = path.join(t.root, 'data', 'agent-plugins.json');
+  const kept = fs.readFileSync(file);
+  const broken = (fn: () => void) => {
+    fs.rmSync(file);
+    write(path.join(file, 'x'), '');
+    assert.throws(fn);
+    fs.rmSync(file, { recursive: true });
+    fs.writeFileSync(file, kept);
+  };
+  broken(() => t.s.trust('stats', true, t.digest(), { everywhere: true }));
+  assert.equal(t.view().enabled, false);
+  assert.equal(t.view().running, undefined);
+  assert.deepEqual(t.s.activeUi(), []);
+  t.s.trust('stats', true, t.digest(), { everywhere: true });
+  broken(() => t.s.setProjects('stats', [], false));
+  assert.equal(t.view().everywhere, true);
+  // Nor does a newer version going in, which nobody clicked: it's tried again.
+  plugin(t.dir, { contributions: [panel()] }, { version: '2.0.0' });
+  fs.rmSync(file);
+  write(path.join(file, 'x'), '');
+  t.settle();
+  assert.equal(t.view().running!.version, '1.0.0');
+  fs.rmSync(file, { recursive: true });
+  t.settle();
+  assert.equal(t.view().running!.version, '2.0.0');
+});
+
+test('a plugin of only skills can say as much as it likes in plugin.json', () => {
+  const t = setup('ui-long');
+  write(path.join(t.dir, 'plugin.json'), JSON.stringify({ $schema: PLUGIN_SCHEMA_V1, name: 'stats', extensions: { 'com.example': { x: 'x'.repeat(1_500_000) } } }));
+  write(path.join(t.dir, 'skills/s/SKILL.md'), '---\nname: s\ndescription: Notes.\n---\nx');
+  assert.deepEqual(loadAgentPlugin(t.dir, t.root).skills.map((s) => s.name), ['s']);
+});
+
 test('one too big to look at quickly is only named', () => {
   const t = setup('ui-big');
   const project = repo(path.join(t.root, 'project'));
@@ -365,7 +454,17 @@ test("a suggested one with tools is only added: what it starts is trusted on its
   assert.equal(s!.access, 'full');
   assert.deepEqual(s!.skills, [{ name: 's', description: 'Notes.' }]);
   assert.match(s!.mcpCommands![0]!, /sh -c true/);
-  t.s.addSuggested(s!.dir, s!.digest!, project);
+  // What a link in it leads to is as big as it is, and not in its listing.
+  write(path.join(dir, '.git', 'big'), ' '.repeat(3_000_000));
+  fs.renameSync(path.join(dir, 'mcp.json'), path.join(t.root, 'mcp.json'));
+  fs.symlinkSync('.git/big', path.join(dir, 'mcp.json'));
+  t.clock.now += 60_000;
+  assert.equal(t.s.list().suggested![0]!.access, 'full');
+  assert.match(loadAgentPlugin(dir, t.root, { small: true }).warnings.join(), /over 1 MB/);
+  fs.rmSync(path.join(dir, 'mcp.json'));
+  fs.renameSync(path.join(t.root, 'mcp.json'), path.join(dir, 'mcp.json'));
+  t.clock.now += 60_000;
+  t.s.addSuggested(s!.dir, t.s.list().suggested![0]!.digest!, project);
   assert.equal(t.view().enabled, false);
   assert.equal(t.view().trustState, 'untrusted');
   assert.deepEqual(t.s.mcpServers(), {});
@@ -387,6 +486,24 @@ test('one trusted for its skills before the experiment still asks for what it ad
   t.s.trust('stats', true, t.digest(), { everywhere: true });
   assert.equal(t.view().waiting, undefined);
   assert.equal(t.s.activeUi().length, 1);
+  // Nor is one that was Limited, trusted again with it off as something else.
+  const u = setup('ui-later-2', opts);
+  plugin(u.dir, { contributions: [panel()] });
+  u.s.add(u.dir);
+  u.s.trust('stats', true, u.digest(), { everywhere: true });
+  opts.on = false;
+  plugin(u.dir, { contributions: [panel(), { id: 'b', kind: 'button', title: 'B', prompt: 'x' }] });
+  write(path.join(u.dir, 'skills/s/SKILL.md'), '---\nname: s\ndescription: Notes.\n---\nx');
+  assert.throws(() => u.s.trust('stats', true), /which version/);
+  u.s.trust('stats', true, u.digest());
+  opts.on = true;
+  u.settle();
+  assert.deepEqual(u.s.activeUi(), []);
+  assert.deepEqual([u.view().waiting?.digest, u.view().more?.map((r) => r.kind)], [u.view().digest, ['prompt']]);
+  fs.rmSync(path.join(u.dir, 'skills'), { recursive: true });
+  plugin(u.dir, { contributions: [panel()] });
+  u.settle();
+  assert.deepEqual(u.s.activeUi(), [], 'no version goes in by itself from here');
 });
 
 test('with the experiment off none of it is there, and a plugin with only this still waits', () => {
@@ -445,17 +562,20 @@ test("a command that names the plugin's own files is found, however it's written
   assert.equal(own('node', '--import', 'file:///%zz'), true);
   if (fs.existsSync(path.join(project, 'TOOLS'))) assert.equal(own('node', 'Tools/Stats/X.js'), true);
   for (const w of [['node', 'tools/other.js'], ['npm', 'run', 'stats'], ['git', 'log', '--format=%h'], ['node', 'tools/stats2/x.js']]) assert.equal(own(...w), false, w.join(' '));
+  for (const w of [['make', '-Ctools/stats'], ['python3', '-m', 'tools.stats.x'], ['ruby', '-r./tools/stats/x', 'y']]) assert.equal(own(...w), true, w.join(' '));
   // Run in the plugin's own folder, every command goes by what's there.
-  for (const w of [['node', 'x'], ['npm', 'test'], ['make']]) assert.ok(namesOwnFile(w, dir, [dir]), w.join(' '));
+  for (const w of [['node', 'x'], ['npm', 'test'], ['make'], ['/usr/bin/make']]) assert.ok(namesOwnFile(w, dir, [dir]), w.join(' '));
   // Which isn't where a plugin that's a repo, or a plain folder, of its own runs.
   assert.equal(whereAdded(dir), project);
   const alone = repo(path.join(root, 'alone'));
-  assert.equal(whereAdded(alone), root);
-  assert.equal(namesOwnFile(['npm', 'run', 'x'], whereAdded(alone), [alone]), undefined);
+  for (const w of [['npm', 'run', 'alone'], ['npx', 'convex', 'run', 'alone:overview'], ['./check.sh']]) assert.equal(namesOwnFile(w, whereAdded(alone), [alone]), undefined, w.join(' '));
+  assert.ok(namesOwnFile(['node', path.join(alone, 'x.js')], whereAdded(alone), [alone]));
+  // A script of the project's called what the plugin's folder is.
+  assert.equal(namesOwnFile(['npx', 'convex', 'run', 'stats:overview'], project, [path.join(project, 'stats')]), undefined);
 });
 
 test("code in a command's own words isn't taken, however it's handed over", () => {
-  const bad = [['sh', '-c', 'node x.js'], ['/bin/bash', '-lc', 'x'], ['env', 'A=1', 'zsh', '-ec', 'x'], ['node', '-e', '1'], ['node', '--eval=1'], ['node', '-pe', '1'], ['python3.12', '-c', 'x'], ['perl', '-ne', 'x'], ['ruby', '-e', 'x'], ['php', '-r', 'x'], ['osascript', '-e', 'x'], ['cmd.exe', '/C', 'x'], ['pwsh', '-Command', 'x'], ['npx', 'tsx', '-e', '1']];
+  const bad = [['sh', '-c', 'node x.js'], ['/bin/bash', '-lc', 'x'], ['env', 'A=1', 'zsh', '-ec', 'x'], ['node', '-e', '1'], ['node', '--eval=1'], ['node', '-pe', '1'], ['python3.12', '-c', 'x'], ['perl', '-ne', 'x'], ['ruby', '-e', 'x'], ['php', '-r', 'x'], ['osascript', '-e', 'x'], ['cmd.exe', '/C', 'x'], ['pwsh', '-Command', 'x'], ['npx', 'tsx', '-e', '1'], ['/bin/SH', '-c', 'x'], ['NODE', '-e', 'x'], ['node', '--import', 'data:text/javascript,1', 'x.js']];
   const good = [['npx', 'convex', 'run', '--prod', 'stats:overview'], ['node', 'scripts/stats.mjs', '--json'], ['sh', 'scripts/stats.sh'], ['git', 'log', '-c'], ['python3', '-m', 'stats'], ['npm', 'run', 'seed'], ['grep', '-e', 'node', 'a.txt']];
   const t = setup('ui-inline');
   const problem = (run: string[]) => {
@@ -488,6 +608,21 @@ test('rows are held to text, allowed hosts and the project', async () => {
     const paths = ['out/gone.txt', 'out/out.txt', 'later', 'gone.txt', 'a\u202eb.txt'].map((p) => ({ title: p, path: path.join(project, p) }));
     assert.deepEqual((await readAnswer({ items: paths }, [], project)).items.map((i) => i.path), [undefined, undefined, undefined, undefined, undefined]);
   }
+  // One outside isn't so much as looked at: on Windows that alone can send a
+  // network path's computer your login.
+  const native = fs.realpathSync.native;
+  const looked: string[] = [];
+  fs.realpathSync.native = ((p: string) => (looked.push(p), native(p))) as typeof native;
+  try {
+    const far = path.join(root, 'far', 'x');
+    assert.equal((await readAnswer({ items: [{ title: 'a', path: far }] }, [], project)).items[0]!.path, undefined);
+    assert.ok(looked.length && !looked.includes(far));
+  } finally {
+    fs.realpathSync.native = native;
+  }
+  // However the thread's folder is written, where the disk doesn't mind.
+  const upper = path.join(path.dirname(project), path.basename(project).toUpperCase());
+  if (fs.existsSync(upper)) assert.equal((await readAnswer({ items: [{ title: 'a', path: path.join(upper, 'a.txt') }] }, [], upper)).items[0]!.path, path.join(project, 'a.txt'));
   for (const bad of [null, 'x', [], { items: 'x' }]) await assert.rejects(readAnswer(bad, [], project));
   assert.equal(allowedLink('https://github.com.evil.com', ['github.com']), undefined);
   assert.equal(allowedLink('https://github.com@evil.com', ['github.com']), undefined);
@@ -566,7 +701,7 @@ test('a thread gets its buttons and panels, and a script only what was allowed',
   const script = `export async function read({ run, git, thread, panel }) {
     const tried = [];
     for (const f of [() => run('nope'), () => run('constructor'), () => run('__proto__'), () => run('echo'), () => git('push'), () => run('hello; touch ${marker}')]) { try { await f(); tried.push('GOT'); } catch (e) { tried.push('no'); } }
-    return { badge: 2, summary: 'two', items: [{ title: tried.join(' ') }, { title: (await run('hello')).trim() }, { title: String(thread.title) + ' ' + Object.keys(thread) + ' ' + panel }] };
+    return { badge: 2, summary: 'two', items: [{ title: tried.join(' ') }, { title: (await run('hello')).trim() }, { title: String(thread.title) + ' ' + Object.keys(thread) + ' ' + panel }, { title: 'file', path: '${project}/sub/f.txt' }] };
   }`;
   plugin(t.dir, { reach: { run: { hello: ['echo', 'hello'] }, git: true }, contributions: [panel({ read: { script: `${PLUGIN_NAMESPACE}/read.js`, live: true } }), { id: 'seed', kind: 'button', title: 'Seed', run: ['echo', 'a b'] }, { id: 'web', kind: 'panel', title: 'Web', url: 'http://localhost:1/{threadId}' }, { id: 'none', kind: 'button', title: 'None', prompt: 'x', where: { files: ['*.tandem'] } }] }, { scripts: { 'read.js': script } });
   t.s.add(t.dir);
@@ -586,8 +721,18 @@ test('a thread gets its buttons and panels, and a script only what was allowed',
   const after_ = panels.forThread(thread).panels[0]!;
   assert.equal(after_.badge, 2);
   assert.equal(after_.summary, 'two');
-  assert.deepEqual((await panels.render(thread, 'plugin.stats.p'))!.items!.map((i) => i.title), ['no no no no no no', 'hello', 'undefined p']);
+  assert.deepEqual((await panels.render(thread, 'plugin.stats.p'))!.items!.map((i) => i.title), ['no no no no no no', 'hello', 'undefined p', 'file']);
   assert.equal(fs.existsSync(marker), false);
+  // A row kept from before doesn't follow its folder out of the project.
+  fs.mkdirSync(path.join(project, 'sub'));
+  write(path.join(project, 'sub', 'f.txt'), '');
+  write(path.join(other, 'f.txt'), '');
+  t.clock.now += 3_600_000;
+  const file = async () => (await panels.render(thread, 'plugin.stats.p'))!.items![3]!.path;
+  assert.equal(await file(), path.join(project, 'sub', 'f.txt'));
+  fs.rmSync(path.join(project, 'sub'), { recursive: true });
+  fs.symlinkSync(other, path.join(project, 'sub'));
+  assert.equal(await file(), undefined);
   // Turned off while it's read: its rows go nowhere.
   t.clock.now += 3_600_000;
   const late = panels.render(thread, 'plugin.stats.p');
@@ -611,7 +756,7 @@ test('a thread in the runner has them, and a press runs without its key', { skip
   const project = repo(path.join(t.root, 'project'));
   const out = path.join(t.root, 'env');
   write(path.join(project, 'say.sh'), `env > ${out}`);
-  plugin(t.dir, { contributions: [panel(), { id: 'go', kind: 'button', title: 'Go', run: ['sh', 'say.sh'] }] });
+  plugin(t.dir, { contributions: [panel(), { id: 'go', kind: 'button', title: 'Go', run: ['sh', 'say.sh'] }, { id: 'ev', kind: 'button', title: 'Ev', run: ['eval', 'touch', `${out}2`] }] });
   t.s.add(t.dir);
   const h = makeHarness();
   h.runner.pluginPanels = new PluginPanels({ plugins: t.s, engine, log: quiet(), changed: (cwd) => h.runner.rereadPluginPanels(cwd), now: () => t.clock.now });
@@ -627,10 +772,13 @@ test('a thread in the runner has them, and a press runs without its key', { skip
   assert.deepEqual(await mine(), []);
   await assert.rejects(h.runner.runAction(thread.id, 'plugin.stats.go'), /no action/);
   t.s.trust('stats', true, t.digest(), { folder: project });
-  assert.deepEqual(await mine(), ['plugin.stats.p', 'plugin.stats.go']);
+  assert.deepEqual(await mine(), ['plugin.stats.p', 'plugin.stats.go', 'plugin.stats.ev']);
   assert.deepEqual(((await h.runner.renderPanel(thread.id, 'plugin.stats.p')) as { items: { title: string }[] }).items.map((i) => i.title), ['row']);
   assert.equal((await h.runner.runAction(thread.id, 'plugin.stats.go')).ok, true);
   assert.doesNotMatch(fs.readFileSync(out, 'utf8'), /^THREADBEAR_(?:THREAD|TOKEN|KEY)/m);
+  // Its first word is a program: none of the shell's own commands.
+  assert.equal((await h.runner.runAction(thread.id, 'plugin.stats.ev')).ok, false);
+  assert.equal(fs.existsSync(`${out}2`), false);
   // Off since its list was read: the button's still on the screen, and does nothing.
   t.s.setEnabled('stats', false);
   fs.rmSync(out);

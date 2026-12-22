@@ -46,12 +46,8 @@ function suggestedBy(repo: string): Suggestion[] {
     for (const s of raw.suggests.slice(0, MAX_ENTRIES) as unknown[]) {
       const at = (s as { path?: unknown })?.path;
       if (typeof at !== 'string' || !at || path.isAbsolute(at)) continue;
-      let dir: string;
-      try {
-        dir = fs.realpathSync(path.join(repo, at));
-      } catch {
-        continue;
-      }
+      if (at.includes('\0') || !fs.existsSync(path.join(repo, at))) continue;
+      const dir = realpath(path.join(repo, at));
       const rel = path.relative(repo, dir);
       if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel) || !fs.statSync(dir).isDirectory()) continue;
       if (out.some((o) => o.dir === dir)) continue;

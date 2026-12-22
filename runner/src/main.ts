@@ -533,7 +533,13 @@ async function main(): Promise<void> {
   agentPlugins.syncSkills();
   // A plugin that only has buttons isn't otherwise looked at while its
   // threads are idle, so a newer version of it wouldn't go in.
-  setInterval(() => agentPlugins.activeUi(), 15_000).unref();
+  setInterval(() => {
+    try {
+      agentPlugins.activeUi();
+    } catch (e) {
+      log.warn('could not look at the plugins', { error: String(e) });
+    }
+  }, 15_000).unref();
   const shared = new SharedConnectors({
     home: cfg.home,
     canUse: (id) => {

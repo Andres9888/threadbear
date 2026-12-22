@@ -1044,7 +1044,9 @@ export const patchesPart = {
       // A plugin's isn't the thread's agent: no thread key, and nothing in the
       // project ahead of your own programs on PATH, as its panels' commands run.
       const env = plugin ? trustBoundEnv(() => ({}), { home: os.homedir(), top: repoTop(realpath(actionCwd)) }) : { ...process.env, ...threadEnv(threadId, this.cfg.home) };
-      const outcome = await runCommand(command, {
+      // `exec`: a plugin's first word is a program, never one of the shell's
+      // own commands (`eval`, `.`), which would read the others as more shell.
+      const outcome = await runCommand(plugin ? `exec ${command}` : command, {
         cwd: actionCwd,
         env,
         shell: plugin ? (this.actionShell ?? plainShell()) : this.actionShell,

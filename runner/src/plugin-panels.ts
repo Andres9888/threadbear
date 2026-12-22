@@ -135,7 +135,7 @@ export class PluginPanels {
     if (!found?.c.read) return undefined;
     const had = this.answers.get(this.key(found.plugin, found.c, t));
     const fresh = had && !had.error && this.now() - had.at < found.c.read.cacheMs;
-    const a = fresh ? had : await this.read(found.plugin, found.c, t);
+    const a = fresh ? { ...had, items: had.items.map(stillThere) } : await this.read(found.plugin, found.c, t);
     // Turned off, or changed, while it was being read.
     if (!this.deps.plugins.stillOn(found.plugin.id, found.plugin.digest, t.cwd)) return { note: 'This plugin was turned off or updated. Open the panel again.' };
     return a.error ? { note: `Couldn't fill this panel: ${a.error}` } : { items: a.items, ...(a.items.length ? {} : { note: 'Nothing to show just now.' }) };
@@ -177,7 +177,13 @@ export class PluginPanels {
         owner: `${p.id}@${p.digest}`,
         script,
         ctx: { panel: c.id, thread, features: PLUGIN_FEATURES },
-        host: (kind, arg, signal) => this.answer(p, t.cwd, kind, arg, signal),
+        still: () => this.deps.plugins.stillOn(p.id, p.digest, t.cwd),
+        host: async (kind, arg, signal) => {
+          const got = await this.answer(p, t.cwd, kind, arg, signal);
+          // Turned off while that ran: what it found isn't the script's to have.
+          if (!this.deps.plugins.stillOn(p.id, p.digest, t.cwd)) throw new Error('it was turned off');
+          return got;
+        },
       });
       return { at: this.now(), ...(await readAnswer(value, p.ui.links, t.cwd)) };
     } catch (e) {
@@ -212,12 +218,28 @@ export class PluginPanels {
   }
 }
 
+// As the disk spells it, links and capitals followed: nothing if it isn't there.
+function trueName(file: string): string | undefined {
+  try {
+    return fs.realpathSync.native(file);
+  } catch {
+    return undefined;
+  }
+}
+
+// A row kept from before: a folder on the way to its file could be a link out by now.
+function stillThere(item: PanelItem): PanelItem {
+  if (item.path === undefined || trueName(item.path) === item.path) return item;
+  const { path: _gone, ...rest } = item;
+  return rest;
+}
+
 /** A script's answer, held to what a panel can have: every part of it is a stranger's. */
 export async function readAnswer(value: unknown, links: string[], cwd: string): Promise<Omit<Answer, 'at'>> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new PluginReadError("its answer isn't an object with items");
   const v = value as Record<string, unknown>;
   if (v.items !== undefined && !Array.isArray(v.items)) throw new PluginReadError("its items aren't a list");
-  let folders: string[] | undefined;
+  let folders: { named: string[]; real: string[] } | undefined;
   const items: PanelItem[] = [];
   for (const raw of ((v.items as unknown[] | undefined) ?? []).slice(0, ITEMS_KEPT)) {
     const read = panelItem(raw);
@@ -234,16 +256,18 @@ export async function readAnswer(value: unknown, links: string[], cwd: string): 
     const page = url && allowedLink(url, links);
     if (page) item.url = page;
     if (file && path.isAbsolute(file)) {
-      folders ??= [realpath(repoTop(realpath(cwd))), ...repoCheckouts(cwd, (await untrustedGit(cwd, ['worktree', 'list', '--porcelain'], { timeoutMs: 10_000 })).stdout).map((c) => realpath(c.path))];
-      // One that's there: a link to nothing yet, or to what can't be read,
-      // can't be told to stay inside.
-      let real: string | undefined;
-      try {
-        real = fs.realpathSync.native(file);
-      } catch {
-        real = undefined;
+      if (!folders) {
+        const listed = await untrustedGit(cwd, ['worktree', 'list', '--porcelain'], { timeoutMs: 10_000 });
+        const named = [path.resolve(cwd), repoTop(path.resolve(cwd)), repoTop(realpath(cwd)), ...repoCheckouts(cwd, listed.stdout).map((c) => c.path)];
+        const real = named.flatMap((f) => trueName(f) ?? []);
+        folders = { named: [...named, ...real], real };
       }
-      if (real && shownLine(real, 4096) === real && folders.some((f) => isInside(real, f))) item.path = real;
+      // By its words first: on Windows, only looking at a network path sends
+      // that computer your login. Then one that's there, as a link to nothing
+      // yet, or to what can't be read, can't be told to stay inside.
+      const at = path.resolve(file);
+      const real = folders.named.some((f) => isInside(at, f)) ? trueName(at) : undefined;
+      if (real && shownLine(real, 4096) === real && folders.real.some((f) => isInside(real, f))) item.path = real;
     }
     items.push(item);
   }

@@ -14,7 +14,7 @@ import { atomicWriteFileSync, readJsonSync } from './fsutil.ts';
 import { startupEnv } from './startup-env.ts';
 import type { Logger } from './log.ts';
 import { ErrorCode, RpcError } from './protocol.ts';
-import { PLUGIN_NAMESPACE, commandsOf, namesOwnFile, needsProject, newReach, parsePluginUi, whereAdded, type PluginContribution, type PluginReach, type PluginUi } from './plugin-ui.ts';
+import { PLUGIN_NAMESPACE, SCRIPT_RE, commandsOf, namesOwnFile, needsProject, newReach, parsePluginUi, whereAdded, type PluginContribution, type PluginReach, type PluginUi } from './plugin-ui.ts';
 import { mainProject, projectHas } from './plugin-projects.ts';
 import { readSuggestions } from './plugin-suggestions.ts';
 
@@ -759,6 +759,10 @@ export function loadAgentPlugin(dir: string, pluginDataDir: string, opts: Plugin
     return fail(`Could not read the plugin folder: ${(e as Error).message}`);
   }
 
+  // One that's only suggested is never read past what its listing said,
+  // whatever a link leads to or a file turns into meanwhile.
+  const readText = (real: string) => (opts.small ? readBounded(real, PLUGIN_FILE_MAX).toString('utf8') : fs.readFileSync(real, 'utf8'));
+
   // 1. Root plugin.json (§5)
   const manifestPath = path.join(rootReal, 'plugin.json');
   if (!fs.existsSync(manifestPath)) return fail('Missing plugin.json at the plugin root.');
@@ -772,7 +776,7 @@ export function loadAgentPlugin(dir: string, pluginDataDir: string, opts: Plugin
 
   let manifest: unknown;
   try {
-    manifest = JSON.parse(readBounded(manifestReal).toString('utf8'));
+    manifest = JSON.parse(readBounded(manifestReal, opts.small ? PLUGIN_FILE_MAX : TREE_LIMIT.bytes).toString('utf8'));
   } catch (e) {
     return fail(`plugin.json is not valid JSON: ${(e as Error).message}`);
   }
@@ -853,7 +857,7 @@ export function loadAgentPlugin(dir: string, pluginDataDir: string, opts: Plugin
         }
         let fm: Record<string, string> | null;
         try {
-          fm = parseSkillFrontmatter(fs.readFileSync(skillMdReal, 'utf8'));
+          fm = parseSkillFrontmatter(readText(skillMdReal));
         } catch (e) {
           warnings.push(`skills/${child.name}/SKILL.md: could not read (${(e as Error).message}); skipped.`);
           continue;
@@ -888,7 +892,7 @@ export function loadAgentPlugin(dir: string, pluginDataDir: string, opts: Plugin
     } else {
       let mcpDoc: unknown;
       try {
-        mcpDoc = JSON.parse(fs.readFileSync(mcpReal, 'utf8'));
+        mcpDoc = JSON.parse(readText(mcpReal));
       } catch (e) {
         warnings.push(`mcp.json is not valid JSON (${(e as Error).message}); MCP servers were skipped.`);
         mcpDoc = null;
@@ -1089,7 +1093,10 @@ export function loadAgentPlugin(dir: string, pluginDataDir: string, opts: Plugin
     } else {
       const version = typeof manifest.version === 'string' ? manifest.version : undefined;
       const description = typeof manifest.description === 'string' ? manifest.description : undefined;
-      const shown = { name, version, description, skills: skills.map((sk) => [sk.name, sk.description]), servers: mcpSummaries, commands: mcpCommands, ...(ui ? { ui } : {}) };
+      // `limited` too: a skill put in while this was reading would be in the
+      // tree but not in what decided it was Limited, and then the copy, read
+      // again, doesn't match (Codex's review, 22 Dec 2026).
+      const shown = { name, version, description, skills: skills.map((sk) => [sk.name, sk.description]), servers: mcpSummaries, commands: mcpCommands, ...(ui ? { ui } : {}), ...(uiOnly ? { limited: true } : {}) };
       digest = computeTrustDigest(tree.digest, programs.sort(), shown);
     }
   }
@@ -1113,13 +1120,13 @@ export function loadAgentPlugin(dir: string, pluginDataDir: string, opts: Plugin
   };
 }
 
-// A file no bigger than PLUGIN_FILE_MAX, however it changes as it's read.
-function readBounded(real: string): Buffer {
+// A file no bigger than `max`, however it changes as it's read.
+function readBounded(real: string, max: number): Buffer {
   const fd = fs.openSync(real, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
   try {
     const st = fs.fstatSync(fd);
     if (!st.isFile()) throw new Error("isn't a file");
-    if (st.size > PLUGIN_FILE_MAX) throw new Error('is over 1 MB');
+    if (st.size > max) throw new Error(`is over ${max / 1024 / 1024} MB`);
     const bytes = Buffer.alloc(st.size);
     let got = 0;
     while (got < bytes.length) {
@@ -1134,15 +1141,18 @@ function readBounded(real: string): Buffer {
 }
 
 // One file of a plugin's by its path in the folder, as plugin-ui.ts reads
-// ui.json and scripts: a plain file, not through anything skipped by the
-// digest, nor out of the folder.
+// ui.json and scripts: a plain file under that very name (no link, no other
+// capitals), as which script runs is looked up by name among the files that
+// were hashed (uiRun).
 const PLUGIN_FILE_MAX = 1024 * 1024;
 export function readPluginFile(rootReal: string, rel: string): { bytes: Buffer } | { error: string } {
-  if (path.isAbsolute(rel) || rel.includes('\\') || rel.includes('\0') || rel.split('/').some((p) => !p || p === '..' || skipped(p))) return { error: "isn't a path in the plugin" };
+  if (path.isAbsolute(rel) || rel.includes('\\') || rel.includes('\0') || rel.split('/').some((p) => !p || p === '.' || p === '..' || skipped(p))) return { error: "isn't a path in the plugin" };
   const real = resolveContained(rootReal, rel, true);
-  if (!real || path.relative(rootReal, real).split(path.sep).some(skipped)) return { error: "isn't in the plugin" };
+  if (!real) return { error: "isn't in the plugin" };
   try {
-    return { bytes: readBounded(real) };
+    const named = path.relative(fs.realpathSync.native(rootReal), fs.realpathSync.native(real)).split(path.sep).join('/');
+    if (named !== rel) return { error: 'is a link, or is named with other capitals or a "./"' };
+    return { bytes: readBounded(real, PLUGIN_FILE_MAX) };
   } catch (e) {
     return { error: `can't be read (${(e as Error).message})` };
   }
@@ -1291,6 +1301,8 @@ export class AgentPluginsStore {
   private readonly brokenSnapshots = new Set<string>();
   private readonly deps: AgentPluginsDeps;
   private stored: StoredPlugin[];
+  // What the disk has of it, to go back to.
+  private saved: string;
   private cache = new Map<string, LoadedPlugin>();
   // Snapshots' loads for what they show, once checked to be the bytes trusted.
   private uiRuns = new Map<string, { run: LoadedPlugin; scripts: Map<string, string> }>();
@@ -1306,6 +1318,7 @@ export class AgentPluginsStore {
     this.dataRoot = path.join(deps.dataDir, 'agent-plugins-data');
     this.snapshotRoot = path.join(deps.dataDir, 'agent-plugins-snapshots');
     this.stored = this.readStore();
+    this.saved = JSON.stringify(this.stored);
     this.refreshCache();
     this.pruneSnapshots();
   }
@@ -1413,9 +1426,18 @@ export class AgentPluginsStore {
     ).map((p) => (p.ui === undefined ? p : { ...p, ui: readStoredUi(p.ui) }));
   }
 
+  // What the disk won't keep isn't so here either: else a click that said it
+  // failed would count until the next start.
   private writeStore(): void {
-    fs.mkdirSync(this.deps.dataDir, { recursive: true });
-    atomicWriteFileSync(this.storePath, `${JSON.stringify({ plugins: this.stored }, null, 2)}\n`);
+    const text = JSON.stringify(this.stored);
+    try {
+      fs.mkdirSync(this.deps.dataDir, { recursive: true });
+      atomicWriteFileSync(this.storePath, `${JSON.stringify({ plugins: this.stored }, null, 2)}\n`);
+    } catch (e) {
+      this.stored = JSON.parse(this.saved) as StoredPlugin[];
+      throw e;
+    }
+    this.saved = text;
   }
 
   private pluginDataDir(id: string): string {
@@ -1500,10 +1522,12 @@ export class AgentPluginsStore {
     // Trusted for its skills or servers with the experiment off: what it adds
     // to threads is still to be allowed.
     const unseen = !mine && ui !== undefined && entry.trustedDigest !== undefined;
-    const waits = unseen || (differs && mine && !held && (!loaded.uiOnly || mine.full || !this.fits(mine, loaded)));
     // On everywhere, and now wanting what's allowed a project at a time.
     const widened = mine?.everywhere && ui && needsProject(ui) ? ui.reach.filter((r) => r.kind === 'run' || r.kind === 'git' || r.kind === 'press') : [];
     const more = unseen ? ui.reach : mine && ui ? [...new Set([...newReach(ui, mine.allowed), ...widened])] : [];
+    // Trusted as it is, but with the experiment off, so what it adds wasn't seen.
+    const half = !differs && more.length > 0;
+    const waits = unseen || (mine && !held && (half || (differs && (!loaded.uiOnly || mine.full || !this.fits(mine, loaded)))));
     const readProblem = this.readProblems.get(entry.id);
     const version = loaded.version ? { version: loaded.version } : {};
     return {
@@ -1586,13 +1610,11 @@ export class AgentPluginsStore {
     const dir = this.snapshotDir(digest);
     const files = new Map<string, Buffer>();
     // As they're hashed; a plugin's scripts are never over PLUGIN_FILE_MAX.
-    const run = this.load(dir, entry.id, entry.dir, (rel, bytes) => bytes.length <= PLUGIN_FILE_MAX && rel.endsWith('js') && files.set(rel, bytes));
+    const run = this.load(dir, entry.id, entry.dir, (rel, bytes) => bytes.length <= PLUGIN_FILE_MAX && SCRIPT_RE.test(rel) && files.set(rel, bytes));
     const scripts = new Map<string, string>();
     for (const c of run.ui?.contributions ?? []) {
-      if (!c.read || c.off || !run.rootReal) continue;
-      const real = resolveContained(run.rootReal, c.read.script, true);
-      const bytes = real && files.get(path.relative(run.rootReal, real).split(path.sep).join('/'));
-      if (bytes) scripts.set(c.read.script, bytes.toString('utf8'));
+      const bytes = c.read && !c.off ? files.get(c.read.script) : undefined;
+      if (bytes) scripts.set(c.read!.script, bytes.toString('utf8'));
     }
     if (!run.valid || run.digest !== digest) {
       this.deps.log.warn('agent-plugins: a kept version no longer matches what was allowed, so nothing of it shows', { id: entry.id });
@@ -1640,7 +1662,14 @@ export class AgentPluginsStore {
       // when a session starts or you reload, as ever.
       if (!entry.ui || !entry.enabled || entry.ui.full) continue;
       const before = this.cache.get(entry.id)?.digest;
-      const loaded = this.load(entry.dir, entry.id);
+      let loaded: LoadedPlugin;
+      try {
+        loaded = this.load(entry.dir, entry.id);
+      } catch {
+        // Its folder changed under the read: the next look sees it whole.
+        this.still.delete(entry.id);
+        continue;
+      }
       this.cache.set(entry.id, loaded);
       if (loaded.digest !== before) changed = true;
       const seen = this.still.get(entry.id);
@@ -1660,8 +1689,14 @@ export class AgentPluginsStore {
         this.deps.log.warn("agent-plugins: a newer version didn't go in", { id: entry.id, error: (e as Error).message });
       }
     }
-    if (went) this.saveUi();
-    else if (changed) this.deps.publish?.(this.list());
+    if (went) {
+      try {
+        this.saveUi();
+      } catch (e) {
+        this.still.clear();
+        this.deps.log.warn("agent-plugins: couldn't save that a newer version went in, so it didn't", { error: (e as Error).message });
+      }
+    } else if (changed) this.deps.publish?.(this.list());
   }
 
   private goTo(entry: StoredPlugin, digest: string, version: string | undefined, how: StoredVersion['how']): void {
@@ -1692,6 +1727,9 @@ export class AgentPluginsStore {
   private allowUi(entry: StoredPlugin, copy: LoadedPlugin, where: { folder?: string; everywhere?: boolean }): void {
     if (!copy.ui) return;
     if (!this.uiOn()) {
+      // Nothing it adds was seen, only its skills and servers: from here on
+      // no version of it goes in by itself.
+      if (entry.ui && !copy.uiOnly) entry.ui.full = true;
       if (copy.uiOnly) throw new RpcError(ErrorCode.badParams, 'This plugin only adds buttons and panels, which need Settings > Advanced > Experiments > Plugins.');
       return;
     }
@@ -1867,7 +1905,7 @@ export class AgentPluginsStore {
     }
     if (loaded.trustError) throw new RpcError(ErrorCode.badParams, loaded.trustError);
     // What it reaches was on the screen the click came from, so which version that was isn't optional.
-    if (loaded.ui && shown === undefined) throw new RpcError(ErrorCode.badParams, 'Say which version was shown (digest).');
+    if (shown === undefined && (loaded.ui || entry.ui || this.uiOn())) throw new RpcError(ErrorCode.badParams, 'Say which version was shown (digest).');
     if (shown !== undefined && shown !== loaded.digest) {
       const list = this.list();
       this.deps.publish?.(list);

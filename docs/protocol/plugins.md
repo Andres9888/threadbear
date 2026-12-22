@@ -56,8 +56,9 @@ for clients. `ui` is a path inside the plugin folder:
   Threadbear doesn't know is off the same way; the rest works.
 - An `api` other than 1, or a `reach` key it doesn't know, turns off everything
   the plugin adds, with the reason in `uiProblem`.
-- `read.script` is one JavaScript file in the plugin (at most 512 KB, no
-  imports), exporting `read`.
+- `read.script` is one JavaScript file in the plugin (`.js` or `.mjs`, at most
+  512 KB, no imports), exporting `read`. It and `ui.json` are files under those
+  very names: a link, or other capitals, isn't taken.
 
 ### A read
 
@@ -83,8 +84,8 @@ files, other programs and the network. One process only ever serves one version
 of one plugin, so a script that took it over could ask for nothing another was
 allowed. There are four at most, each ended after a minute with nothing to read,
 or if it stops answering. Before Node 25 the permission model leaves the network
-open, so there no script runs and the panel says why. A read gets 25 seconds in
-all. The script has only what its context holds, and the runner, not that
+open, so there no script runs and the panel says why. A plugin gets four reads at
+once, and a read 25 seconds in all, waiting for its turn included. The script has only what its context holds, and the runner, not that
 process, checks each call against what you allowed:
 
 - `run(name)`: starts that command of `reach.run`, exactly those words, with no
@@ -92,7 +93,8 @@ process, checks each call against what you allowed:
   script can choose. Not on Windows yet.
 - `git(question)`: `branch`, `log`, `status` or `worktrees`, as data, through
   `safe-git.ts`, so nothing the repo's own config names is run. A worktree counts
-  only if it names the repo back.
+  only if it names the repo back. The repo is whichever one the project's folder is
+  when it's asked.
 - `thread`: only the fields in `reach.thread` (`title`, `projects`).
 - A row's `url` is dropped unless its host is in `reach.links` and it's https (or
   http to this computer), and its `path` unless it exists, links followed, inside
@@ -108,17 +110,20 @@ A Limited plugin is approved by what it can **reach**, not by its version. `reac
 is a list, each `{ key, kind, text, code? }`: the app shows `text`, then `code` (a
 command, a message, a page or a host, whole and as written), and `key`
 identifies it. Kinds: `run` (each command, by its words), `git`, `thread` (each
-field), `links` (each host), `prompt` (a prompt button's title and words), `open` (a
-button's page), `page` (a web panel's page), `press` (a run button's title and
+field), `links` (each host), `page` (a web panel's page), and for a button, each with
+its id and title, `prompt` (its message), `open` (its page) or `press` (its
 command). A version whose
 every key is allowed goes in by itself once its folder has been still for two
 seconds; anything else leaves the version you have running and waits, with the
 new ones in `more`. A command that names a file of the plugin's own, or would run
 in the plugin's folder, is refused: approving words wouldn't cover what's in the
 file. So is one with code in its words (`sh -c`, `node -e`, `python -c`), which
-nobody can judge from a list. A button's command gets no thread key, and finds programs as you do rather
-than in the project first. A Limited plugin is at most 1,000 files and 10 MB, and
-so is one that's only suggested.
+nobody can judge from a list. That catches the ways it's usually written, not every
+way there is: a command can start anything it can find, so allowing one means
+trusting what it runs, as with any script in the project. A button's command gets
+no thread key, starts a program and never one of the shell's own commands, and
+finds programs as you do rather than in the project first. A Limited plugin is at
+most 1,000 files and 10 MB, and so is one that's only suggested.
 
 It's on for the projects you turn it on for (`projects`: main checkouts, their
 worktrees counting as them), or `everywhere` if it neither runs commands nor
@@ -172,7 +177,9 @@ the repo. Entries of a kind it doesn't know (the directory's, later) are skipped
   version (one of `versions`) until the folder changes again. What was allowed
   stays allowed. It can't undo what a version already did.
 
-All of them are the user's own click, refused to threads at any access.
+All of them are the user's own click, refused to threads at any access. That's the
+requests: a Full access thread can change any file you can, the runner's own among
+them (docs/protocol/trust.md).
 
 `tb plugin new <folder>`, `tb plugin check <folder>` and `tb plugin preview <folder>
 [--panel ID] [--in FOLDER] [--out FILE]` work without the runner. `check` runs none of the

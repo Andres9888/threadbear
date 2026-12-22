@@ -32,11 +32,15 @@ const MAX_MESSAGES = 5000;
 const MAX_UNREAD = 32 * 1024 * 1024;
 const MAX_ASKS = 50;
 const MAX_RUNNING = 4;
+// Going at once in one process, each an engine of its own in it.
+const MAX_READS = 4;
+const MAX_QUEUED = 200;
 const MAX_GIVEN_CHARS = 2 * 1024 * 1024;
 
 export type EngineHost = (kind: 'run' | 'git', arg: string, signal: AbortSignal) => Promise<unknown>;
 /** `owner`: whose script it is, as what it was allowed goes by (plugin and version). */
-export type EngineRead = { owner: string; script: string; ctx: Record<string, unknown>; host: EngineHost };
+/** `still`: whether it may run yet, asked again when its turn comes. */
+export type EngineRead = { owner: string; script: string; ctx: Record<string, unknown>; host: EngineHost; still?: () => boolean };
 export type EngineAnswer = { value: unknown; logs: string[] };
 export class PluginReadError extends Error {
   logs: string[];
@@ -85,7 +89,7 @@ export function engineArgs(child = CHILD): string[] {
 export class PluginEngine {
   private readonly opts: PluginEngineOptions;
   private processes = new Map<string, EngineProcess>();
-  private queue: { r: EngineRead; resolve: (a: Promise<EngineAnswer>) => void; reject: (e: Error) => void }[] = [];
+  private queue: { r: EngineRead; by: number; timer: NodeJS.Timeout; resolve: (a: Promise<EngineAnswer>) => void; reject: (e: Error) => void }[] = [];
   private stopped = false;
 
   constructor(opts: PluginEngineOptions = {}) {
@@ -101,8 +105,15 @@ export class PluginEngine {
     if (this.stopped) return Promise.reject(new PluginReadError('Threadbear is stopping'));
     const problem = this.opts.child ? undefined : engineProblem();
     if (problem) return Promise.reject(new PluginReadError(problem));
+    if (this.queue.length >= MAX_QUEUED) return Promise.reject(new PluginReadError('too many panels are being read just now'));
+    const ms = this.opts.readMs ?? READ_MS;
     return new Promise((resolve, reject) => {
-      this.queue.push({ r, resolve, reject });
+      // Its time runs from here, waiting or not.
+      const timer = setTimeout(() => {
+        this.queue = this.queue.filter((q) => q.timer !== timer);
+        reject(new PluginReadError(`waited over ${Math.round(ms / 1000)} seconds for its turn`));
+      }, ms);
+      this.queue.push({ r, by: Date.now() + ms, timer, resolve, reject });
       this.place();
     });
   }
@@ -111,15 +122,29 @@ export class PluginEngine {
     this.stopped = true;
     for (const p of this.processes.values()) p.stop();
     this.processes.clear();
-    for (const q of this.queue.splice(0)) q.reject(new PluginReadError('Threadbear is stopping'));
+    for (const q of this.queue.splice(0)) {
+      clearTimeout(q.timer);
+      q.reject(new PluginReadError('Threadbear is stopping'));
+    }
   }
 
   // In turn, so a plugin that's read all the time can't keep the others out:
-  // each read ends within its time, and then a process is free.
+  // each read ends within its time, and then a process is free. One whose own
+  // process has enough to do holds up nobody else.
   private place(): void {
-    while (this.queue.length && !this.stopped) {
-      const { r, resolve } = this.queue[0]!;
+    for (let i = 0; i < this.queue.length && !this.stopped; ) {
+      const { r, by, timer, resolve, reject } = this.queue[i]!;
+      if (r.still && !r.still()) {
+        this.queue.splice(i, 1);
+        clearTimeout(timer);
+        reject(new PluginReadError('it was turned off'));
+        continue;
+      }
       let p = this.processes.get(r.owner);
+      if (p && p.reads >= MAX_READS) {
+        i++;
+        continue;
+      }
       if (!p) {
         if (this.processes.size >= MAX_PROCESSES) {
           const free = [...this.processes].find(([, x]) => !x.busy);
@@ -135,8 +160,11 @@ export class PluginEngine {
         p = made;
         this.processes.set(owner, p);
       }
-      this.queue.shift();
-      resolve(p.read(r));
+      this.queue.splice(i, 1);
+      clearTimeout(timer);
+      resolve(p.read(r, Math.max(1, by - Date.now())));
+      // That can have ended a process, and the queue moved on meanwhile.
+      i = 0;
     }
   }
 }
@@ -149,6 +177,7 @@ class EngineProcess {
   private buffer = '';
   private heardAt = 0;
   private heardChars = 0;
+  private idleChars = 0;
   private messages = 0;
   private on?: number;
   private watch?: NodeJS.Timeout;
@@ -156,7 +185,7 @@ class EngineProcess {
   private readonly opts: PluginEngineOptions;
   private freed: () => void;
 
-  /** `freed`: it has nothing to do, or has ended. */
+  /** `freed`: it has done a read, or has ended. */
   constructor(opts: PluginEngineOptions, freed: () => void) {
     this.opts = opts;
     this.freed = freed;
@@ -166,18 +195,22 @@ class EngineProcess {
     return this.child?.pid;
   }
 
+  get reads(): number {
+    return this.jobs.size;
+  }
+
   get busy(): boolean {
     return this.jobs.size > 0;
   }
 
-  read(r: EngineRead): Promise<EngineAnswer> {
+  read(r: EngineRead, ms: number): Promise<EngineAnswer> {
     const id = this.next++;
     return new Promise((resolve, reject) => {
-      const ms = this.opts.readMs ?? READ_MS;
       const timer = setTimeout(() => {
         this.send({ t: 'drop', id });
-        this.settle(id, new PluginReadError(`took over ${Math.round(ms / 1000)} seconds`));
+        this.settle(id, new PluginReadError(`took over ${Math.round((this.opts.readMs ?? READ_MS) / 1000)} seconds`));
       }, ms);
+      this.idleChars = 0;
       this.jobs.set(id, { host: r.host, resolve, reject, timer, stop: new AbortController(), asks: 0, running: 0, queue: [] });
       try {
         this.start();
@@ -256,12 +289,13 @@ class EngineProcess {
     job.stop.abort();
     if (out instanceof Error) job.reject(out);
     else job.resolve(out);
-    if (!this.jobs.size && this.child) {
+    if (!this.child) return;
+    if (!this.jobs.size) {
       clearTimeout(this.idle);
       this.idle = setTimeout(() => this.end(''), this.opts.idleMs ?? IDLE_MS);
       this.idle.unref();
-      this.freed();
     }
+    this.freed();
   }
 
   private send(m: Record<string, unknown>): void {
@@ -275,7 +309,9 @@ class EngineProcess {
     this.heardAt = Date.now();
     this.buffer += d;
     this.heardChars += d.length;
-    if (this.buffer.length > MAX_LINE || this.heardChars > MAX_HEARD) return this.end('it sent too much', this.on);
+    // With nothing to do it has nothing to say but the end of its last read.
+    if (!this.jobs.size) this.idleChars += d.length;
+    if (this.buffer.length > MAX_LINE || this.heardChars > MAX_HEARD || this.idleChars > MAX_LINE) return this.end('it sent too much', this.on);
     const lines = this.buffer.split('\n');
     this.buffer = lines.pop()!;
     for (const line of lines) {
