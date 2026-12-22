@@ -174,6 +174,13 @@ Feature: Pull requests open beside the thread
     And the composer's chips are "pr: #72 Fewer approvals when a fork brings in a release"
 
   @pane.prs @pane.prpills
+  Scenario: The # menu has the title a PR's pill shows
+    When a reply linking "#74" to "https://github.com/acme/app/pull/74" streams in
+    Then the thread has 1 PR pill named "Pull request #74 Faster search · Merged"
+    When I type "see #74" in the composer
+    Then the thread picker lists "#74  Faster search"
+
+  @pane.prs @pane.prpills
   Scenario: Drag a PR's link from a sentence into a draft
     When a reply linking "fixed in this one" to "https://github.com/acme/app/pull/72" streams in
     Then the PR "https://github.com/acme/app/pull/72" is being read

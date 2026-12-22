@@ -593,6 +593,8 @@ impl SidePane {
                     title: [
                         status.map(|s| &s.title),
                         read.map(|r| &r.title),
+                        // What its pill in a reply says (pr_pills.rs).
+                        self.prs.titles.get(&url),
                         row.map(|r| &r.title),
                     ]
                     .into_iter()
