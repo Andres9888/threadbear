@@ -2,11 +2,13 @@ import type { HighlightState } from './highlights.ts';
 import type { CiRunsState } from './ci-runs.ts';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { WaitingForRoom, Ask, AskAnswer, NeedsWho, DesignReview, ReplyButton, ReviewDraft, EffortLevel, MessageOrigin, PanelRequest, PermissionMode, ThreadShare, PersistedEvent, Provider, ArchivedBy, ArchiveVerdict, Subagent, ThreadProject, ThreadSchedule, ThreadStartedBy, ThreadStatus, OutsideMark, ImageRef, LooseEnd, ContextUsage, LabReviewLedger, ReviewFinding } from './protocol.ts';
+import type { WaitingForRoom, MailReply, Ask, AskAnswer, NeedsWho, DesignReview, ReplyButton, ReviewDraft, EffortLevel, MessageOrigin, PanelRequest, PermissionMode, ThreadShare, PersistedEvent, Provider, ArchivedBy, ArchiveVerdict, Subagent, ThreadProject, ThreadSchedule, ThreadStartedBy, ThreadStatus, OutsideMark, ImageRef, LooseEnd, ContextUsage, LabReviewLedger, ReviewFinding } from './protocol.ts';
+import { isPermissionMode } from './protocol.ts';
 import { atomicWriteFileSync, readJsonSync } from './fsutil.ts';
 import { paths } from './config.ts';
 import type { WorktreeRecord } from './worktrees.ts';
 import { personOf, type LateChecks, type WakeWhen } from './wake-when.ts';
+import { emailsOf, type Email } from './mail-watch.ts';
 import { askRuleOf, type RuleAsk } from './rule-cards.ts';
 import type { ThreadMoving } from './moves.ts';
 import type { SiblingNote } from './cross-thread.ts';
@@ -27,7 +29,7 @@ export type ReviewVerdict = { findings: Pick<LedgerFinding, 'severity' | 'claim'
 
 // `notOwner`: sent with a key or by an agent, not written by Mike
 // (runner/messages.ts fromMike), kept so it still isn't his once queued.
-export type QueuedSend = { persistentOnce?: true; fastOnce?: 'claude' | 'codex'; beforeMessage?: true; retryAfterInterrupt?: true; preserveSchedule?: boolean; scheduledSince?: number; waitForRoom?: 'reset' | 'message'; turnId: string; text: string; images: ImageRef[]; videos?: ImageRef[]; origin?: MessageOrigin; wakeReason?: string; scheduleId?: string; reviewId?: string; reviewResponse?: ReviewDraft; answers?: AskAnswer[]; editOf?: number; ceiling?: PermissionMode; seq?: number; outside?: string; byOwner?: true; notOwner?: true };
+export type QueuedSend = { persistentOnce?: true; fastOnce?: 'claude' | 'codex'; beforeMessage?: true; retryAfterInterrupt?: true; preserveSchedule?: boolean; scheduledSince?: number; waitForRoom?: 'reset' | 'message'; turnId: string; text: string; images: ImageRef[]; videos?: ImageRef[]; origin?: MessageOrigin; wakeReason?: string; reply?: MailReply; scheduleId?: string; reviewId?: string; reviewResponse?: ReviewDraft; answers?: AskAnswer[]; editOf?: number; ceiling?: PermissionMode; seq?: number; outside?: string; byOwner?: true; notOwner?: true };
 
 // What thread.json holds: the public summary fields plus a few internal ones.
 // A report held for a thread from one it started (runner/nested.ts).
@@ -36,7 +38,21 @@ export type QueuedSend = { persistentOnce?: true; fastOnce?: 'claude' | 'codex';
 // `outside`: written while its sender read an email (runner/outside.ts).
 type HeldReport = { from: string; text: string; at: string; ceiling?: PermissionMode; outside?: string };
 // An email kept for a thread's next turn (runner/mail.ts).
-export type HeldMail = { text: string; at: string };
+// `wake`: it woke a Codex thread (KeptWait.id).
+export type HeldMail = { text: string; at: string; wake?: string };
+// The wait in words an email or message ended, for "Not it, keep waiting"
+// to put back (runner/mail.ts, keepWaiting). `id`: the message to its agent
+// about it, or on a Codex thread the HeldMail kept for its next one.
+// `until` is absent for a wait with no latest time.
+// `begun`: that message's turn has started, so a limit or a lost network since
+// is about it. `read`: the agent had read it. `more`: others matched to the
+// same wait while this one had it awake, only here (ThreadRecord.mailAgain).
+export type KeptWait = { id: string; from: string; app?: string; begun?: true; read?: true; more?: Email[]; wait: { said: string; topic?: string; person?: string; by?: 'agent'; until?: string; ceiling?: PermissionMode } };
+// "Not it, keep waiting", until the turn it stops is over (runner/mail.ts,
+// endPutBack), so a runner that stops first leaves it to the next (recover).
+// `said`: the wait it was put back to; `note`: the line for the thread;
+// `id`, `from`, `app`, `read`: the message it was about (KeptWait).
+export type PutBack = { id: string; from: string; app?: string; said: string; note: string; read?: true };
 type PressNote = { id: string; line: string; told?: { seq: number; inFlight?: boolean } };
 
 // A thread's press notes as read from disk, where another runner may have
@@ -98,6 +114,39 @@ const NESTED: [string, string, 'object' | 'string' | 'number'][] = [
 // agent's words, 300 at most, a topic of 80 and a few sentences).
 const WAKE_NEWS_MAX = 2000;
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v : undefined);
+function putBackOf(raw: unknown): PutBack | undefined {
+  if (!isObject(raw)) return undefined;
+  const [id, from, said, note, app] = [text(raw.id), text(raw.from), text(raw.said), text(raw.note), text(raw.app)];
+  if (!id || !from || !said || !note) return undefined;
+  return { id, from, ...(app ? { app } : {}), said, note, ...(raw.read === true ? { read: true as const } : {}) };
+}
+// A kept wait as read from disk: only the shape the runner writes.
+function keptWaitOf(raw: unknown): KeptWait | undefined {
+  if (!isObject(raw) || !isObject(raw.wait)) return undefined;
+  const { id, from } = raw;
+  const { said, topic, by, until, ceiling } = raw.wait;
+  if (!text(id) || !text(from) || !text(said)) return undefined;
+  const person = personOf(raw.wait.person);
+  const more = emailsOf(Array.isArray(raw.more) ? raw.more : []);
+  return {
+    id: id as string,
+    from: from as string,
+    ...(text(raw.app) ? { app: raw.app as string } : {}),
+    ...(raw.begun === true ? { begun: true as const } : {}),
+    ...(raw.read === true ? { read: true as const } : {}),
+    ...(more.length ? { more } : {}),
+    wait: {
+      said: said as string,
+      ...(text(topic) ? { topic: topic as string } : {}),
+      ...(person ? { person } : {}),
+      ...(by === 'agent' ? { by } : {}),
+      ...(typeof until === 'string' && Number.isFinite(Date.parse(until)) ? { until } : {}),
+      ...(isPermissionMode(ceiling) ? { ceiling } : {}),
+    },
+  };
+}
 function listOf(v: unknown, kind: 'object' | 'string' | 'number'): unknown[] | undefined {
   if (!Array.isArray(v)) return undefined;
   return v.filter((x) => (kind === 'object' ? isObject(x) : typeof x === kind));
@@ -176,6 +225,21 @@ export function normaliseRecord(rec: Record<string, unknown>, trackChanged = tru
     const person = personOf(inWords.person);
     if (person) inWords.person = person;
     else delete inWords.person;
+  }
+  if (rec.keepWait !== undefined) {
+    const kept = keptWaitOf(rec.keepWait);
+    if (kept) rec.keepWait = kept;
+    else delete rec.keepWait;
+  }
+  if (rec.putBack !== undefined) {
+    const back = putBackOf(rec.putBack);
+    if (back) rec.putBack = back;
+    else delete rec.putBack;
+  }
+  if (rec.mailAgain !== undefined) {
+    const emails = emailsOf(Array.isArray(rec.mailAgain) ? rec.mailAgain : []);
+    if (emails.length) rec.mailAgain = emails;
+    else delete rec.mailAgain;
   }
   // A lab review's ledger is read as its rounds and findings.
   if (isObject(rec.labReview) && !(typeof rec.labReview.rounds === 'number' && Array.isArray(rec.labReview.findings))) delete rec.labReview;
@@ -467,6 +531,14 @@ export type ThreadRecord = {
   wakeCeiling?: { said: string; ceiling: PermissionMode };
   // Emails about its work, kept for its agent's next turn (runner/mail.ts).
   heldMail?: HeldMail[];
+  // Someone's message woke it from a wait in words, which can still be put
+  // back (runner/mail.ts, keepWaiting).
+  keepWait?: KeptWait;
+  putBack?: PutBack;
+  // Emails that were KeptWait.more, once the thread hibernates in words
+  // again: for the watcher to sort once more, here till then (runner/mail.ts,
+  // mailAgainMoved).
+  mailAgain?: Email[];
   // Outside content started its agent's work without Mike since he last
   // wrote, and when outside content last reached it so
   // (docs/protocol/outside.md, "Outside content"; runner/outside.ts).

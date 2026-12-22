@@ -29,6 +29,10 @@ export const shareField = v.object({
   people: v.optional(v.array(v.string())),
 });
 
+// Someone's email or direct message, for showing: a name, never an address,
+// `app` for a chat's, and the wake's own id (runner/src/protocol.ts MailReply).
+export const mailReply = v.object({ id: v.string(), from: v.string(), app: v.optional(v.string()), subject: v.optional(v.string()), text: v.optional(v.string()), at: v.optional(v.string()), url: v.optional(v.string()) });
+
 // The phone's view of a thread, named as in docs/protocol.md's
 // ThreadSummary. Written on change, coalesced, never per token.
 // A reply button as a message row carries it (API 59, docs/protocol/events.md
@@ -342,6 +346,13 @@ export const threadFields = {
       models: v.array(v.object({ name: v.string(), status: v.string(), active: v.optional(v.boolean()), out: v.optional(v.boolean()) })),
     }),
   ),
+  // Whose email or message woke it from a wait in words, while another Mac
+  // may still put it back ("Not it, keep waiting"; docs/protocol/hibernation.md),
+  // since API 173.
+  keepWaiting: v.optional(v.object({ id: v.string(), from: v.string(), app: v.optional(v.string()) })),
+  // Whom a hibernating thread waits for, for another Mac's waiting card,
+  // since API 173 too: only a wait on a person, and not in a private folder.
+  wakeWhen: v.optional(v.object({ said: v.string(), topic: v.optional(v.string()), person: v.string(), agent: v.optional(v.boolean()), watched: v.optional(v.boolean()) })),
   // What it's waiting on, worked out by its runner for every app to draw
   // (docs/protocol/needs-you.md, "Wait state"). Since API 99; a string, so a
   // state a newer runner adds doesn't turn the row down.
@@ -1350,6 +1361,10 @@ export const appSchema = defineSchema({
     // Why the runner sent its own message (origin "runner"), a few words
     // (since API 98): the header of its quiet note, as the Mac draws it.
     wakeReason: v.optional(v.string()),
+    // The email or direct message that woke a thread waiting for it (since
+    // API 173), on the runner's message about it or a Codex thread's note
+    // (sync.ts fitReply): another Mac draws it.
+    reply: v.optional(mailReply),
     // What a note's pill shows on the phones and the website (since API
     // 149), only on a note row (sync.ts fitNoteCard).
     noteCard: v.optional(noteCard),

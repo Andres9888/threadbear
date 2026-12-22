@@ -171,6 +171,7 @@ export const coldCompactPart = {
     if (!turn || !pre) return;
     turn.precompact = undefined;
     turn.noSteer = false;
+    turn.neverSent = true;
     // Going back to an earlier message: what came after it goes.
     if (rt.editing) return;
     const msg = pre.msg;

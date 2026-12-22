@@ -119,6 +119,7 @@ export const THREAD_METHODS = new Set([
   'threads.contextUsage',
   'threads.explain',
   'threads.hibernateWhen',
+  'threads.keepWaiting',
   'threads.removeHighlight',
   'threads.panelShown',
   'threads.showPanel',
@@ -1139,6 +1140,8 @@ export class RpcServer {
         });
       case 'threads.hibernateWhen':
         return r.hibernateWhen({ threadId: reqString(p, 'threadId'), said: reqString(p, 'said') });
+      case 'threads.keepWaiting':
+        return r.keepWaiting(reqString(p, 'threadId'), reqString(p, 'id'));
       case 'threads.removeHighlight':
         return r.removeHighlight(reqString(p, 'threadId'), reqString(p, 'highlightId'));
       case 'threads.panelShown':

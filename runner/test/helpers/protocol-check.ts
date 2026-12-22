@@ -211,8 +211,12 @@ export function checkSummary(t: Obj): string[] {
   if (t.wakeWhen !== undefined) {
     const w = t.wakeWhen;
     const ok = w && typeof w === 'object' && isStr(w.said) && isStr(t.snoozedUntil) && (w.topic === undefined || isStr(w.topic)) && (w.pending === undefined || w.pending === true) &&
-      (w.agent === undefined || w.agent === true) && (w.person === undefined || (isStr(w.person) && w.person.trim() !== '')) && Object.keys(w).every((k) => ['said', 'topic', 'person', 'pending', 'agent'].includes(k));
+      (w.agent === undefined || w.agent === true) && (w.watched === undefined || w.watched === true) && (w.person === undefined || (isStr(w.person) && w.person.trim() !== '')) && Object.keys(w).every((k) => ['said', 'topic', 'person', 'watched', 'pending', 'agent'].includes(k));
     if (!ok) problems.push('wakeWhen');
+  }
+  if (t.keepWaiting !== undefined) {
+    const k = t.keepWaiting;
+    if (!(k && isStr(k.id) && k.id !== '' && isStr(k.from) && k.from.trim() !== '' && (k.app === undefined || isStr(k.app)) && t.snoozedUntil === undefined && t.archivedAt === undefined && Object.keys(k).every((x) => ['id', 'from', 'app'].includes(x)))) problems.push('keepWaiting');
   }
   if (t.waitingOn !== undefined) {
     const w = t.waitingOn;
@@ -332,7 +336,7 @@ export function checkSummary(t: Obj): string[] {
   const allowed = new Set([
     'id', 'title', 'cwd', 'accountId', 'provider', 'model', 'permissionMode', 'status', 'live', 'needsYou', 'createdAt', 'updatedAt',
     'lastActivityAt', 'turnStartedAt', 'snoozedUntil', 'snoozedUntilRestart', 'snoozedUntilRelease', 'waitState', 'archivedAt', 'archivedBy', 'archiveVerdict', 'quietlyArchived', 'starredAt', 'preview', 'lastSeq', 'lastSeenSeq', 'nativeSessionId', 'contextTokens', 'costUsd',
-    'poolId', 'keptPoolId', 'waitingForRoom', 'carryOnAtReset', 'waitingForNetwork', 'council', 'wakeWhen', 'waitingOn', 'awaitingAppRestart', 'awaitingRuns', 'waitingForWork',
+    'poolId', 'keptPoolId', 'waitingForRoom', 'carryOnAtReset', 'waitingForNetwork', 'council', 'wakeWhen', 'keepWaiting', 'waitingOn', 'awaitingAppRestart', 'awaitingRuns', 'waitingForWork',
     'effort', 'modelInUse', 'effortInUse', 'contextWindow', 'panels', 'actions', 'hooks', 'patches', 'background', 'subagents', 'projects', 'worktree',
     'needs', 'asks', 'asksSeq', 'highlightsAt', 'panelRequest', 'share', 'startedBy', 'asked', 'keywords', 'looseEnds',
   ]);

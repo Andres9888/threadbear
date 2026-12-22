@@ -179,6 +179,9 @@ export class CallerGate {
     // startedBy, so it neither nests nor goes in the quiet inbox): a thread
     // asking would pass for him, Full access or not. Agents have create_thread.
     if (method === 'threads.carryOn') throw new RpcError(ErrorCode.notAllowed, "Starting a follow-up in a new thread is the user's to do, from the follow-up's menu on the Done card. To start one yourself, use the create_thread tool.");
+    // "Not it, keep waiting" says a stranger's message isn't what the user
+    // waits for: theirs to judge, Full access or not. An agent snoozes itself.
+    if (method === 'threads.keepWaiting') throw new RpcError(ErrorCode.notAllowed, "Putting a thread back to waiting is the user's to do, from the message that woke it. To go back to sleep yourself, end your turn with snooze.");
     // His pick in a design review is his writing in that thread: it lifts
     // outside content's hold there and reads as his latest word, on this
     // runner or another (runner/reviews.ts, byOwner). Never a thread's,

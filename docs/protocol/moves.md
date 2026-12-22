@@ -436,7 +436,7 @@ the mirror back as state. The Mac app doesn't use it.
 - **Messages.** Each persisted `user.message` and `assistant.text` goes
   up as a `messages` row (`threadId, seq, role, text, origin?, at`), text
   cut at 8,000 characters with a note; never a delta, with one row per tool
-  call (`role: "tool"`, one line), and one per `system.note` with `login`, `folder`, `savedMessage`, `boxLost`, `outside`, `elsewhere` or `startedThreadId`,
+  call (`role: "tool"`, one line), and one per `system.note` with `login`, `folder`, `savedMessage`, `boxLost`, `outside`, `elsewhere`, `startedThreadId` or `reply`,
   or that is a move to or from Hibernating or the archive (`isPlaceNote` in
   runner/src/place-notes.ts, the Mac's `is_place_note` list), or `woke`
   (`role: "note"`, since backend API 78: a thread on another runner changed
@@ -485,6 +485,15 @@ the mirror back as state. The Mac app doesn't use it.
   words. A follow-up's note ("Started a new thread from a follow-up") also
   carries `startedThreadId` (API 167, sent only to a backend of 167 or
   later), the thread its pill opens; without it the note is only words.
+  The runner's message or note about a reply that woke the thread carries
+  `reply` (API 173, hibernation.md, "The reply that woke it"), scrubbed as
+  its text is, cut to fit and with only an `https:` or `slack:` link. Only the
+  relay's pages return it. The thread's row carries `keepWaiting` from the
+  same version, and another Mac sends `threads.keepWaiting` as the command
+  `update { keepWaiting: <its id> }`. A thread asleep until a person does
+  something carries `wakeWhen` there too (`said`, `topic`, `person`, `agent`
+  and `watched`), for the other Mac's waiting card; one in a private folder
+  doesn't.
   `phone:thread`,
   the phone's search and the shared page leave them out: a note names logins or folders. A note a
   backend from before 78 couldn't take waits on the runner and goes up once

@@ -10,7 +10,7 @@ import { internalMutation, internalQuery, mutation, query, type MutationCtx, typ
 import type { Doc, Id } from './_generated/dataModel';
 import { cloudPlace, type CloudPlace } from './cloudControl';
 import { internal } from './_generated/api';
-import { messageButton, NOTE_CARD_KINDS, noteCardSent, type NoteCardKind, projectTask, taskActivityItem, taskActivityPage, resetHint, runnerDefaults, screenKept, taskBadgeValidator, taskBadgesValidator, TASK_BADGES_MAX, TASK_BADGE_VIEW_MAX, agentFinishedValidator, AGENT_FINISHED_MAX, threadFields, updateFailedValidator, usagePool, usageResets, userPrefsPatch, userPrefsSnapshot, views } from './schema';
+import { mailReply, messageButton, NOTE_CARD_KINDS, noteCardSent, type NoteCardKind, projectTask, taskActivityItem, taskActivityPage, resetHint, runnerDefaults, screenKept, taskBadgeValidator, taskBadgesValidator, TASK_BADGES_MAX, TASK_BADGE_VIEW_MAX, agentFinishedValidator, AGENT_FINISHED_MAX, threadFields, updateFailedValidator, usagePool, usageResets, userPrefsPatch, userPrefsSnapshot, views } from './schema';
 import { API_VERSION } from './version';
 import { badProjectTask, MAX_TASK_BYTES_PER_RUNNER, MAX_TASKS_PER_CALL, MAX_TASKS_PER_RUNNER, TASK_DOC_MAX, taskBytes } from '../runner/src/project-task-limits';
 import { endpointProblem } from './webPushEndpoint';
@@ -29,6 +29,7 @@ import { badMemoryFile, batchBytes, bumpOfferCount, clearMemoryAccess, findMemor
 import { pushFailing, pushOff } from './pushHealth';
 import { archiveSoon } from './boxHooks';
 import { UPLOAD_CLAIM_MS, newClaim } from './uploads';
+import { cleanReply, shownWords } from '../runner/src/mail-reply';
 import { clearArchiveAllowed, discardTextUpload, dropNum, dropTextFile, expireIndexParts, pruneTextUploads, PURGE_SEGMENTS, purgeRetiredSegments, purgeSegment, PUT_MAX_PARTS } from './archiveFiles';
 import { issueToken as makeToken, issuePairingCode as makePairingCode, listTokens as allTokens, revokeToken as revokeOne, tokenInfo, tokenKind, MAX_DAYS } from './tokens';
 import {
@@ -1102,12 +1103,54 @@ function fitStartedThread(out: Record<string, unknown>): void {
   if (out.role !== 'note' || !isThreadId(out.startedThreadId)) delete out.startedThreadId;
 }
 
+// The most a wake's id is (a UUID).
+const WAKE_ID_MAX = 64;
+const REPLY_BYTES = { from: 200, app: 60, subject: 1500, text: 8000 } as const;
+const cutReply = (text: string, part: keyof typeof REPLY_BYTES) => cutBytes(text, REPLY_BYTES[part]);
+
+// The reply that woke a thread (API 173) only on the runner's own message or
+// a note, cleaned as the runner cleans it (runner/src/mail-reply.ts): from
+// any key, as another Mac draws it and opens its link.
+function fitReply(out: Record<string, unknown>): void {
+  if (out.reply === undefined) return;
+  const raw = out.reply && typeof out.reply === 'object' ? (out.reply as Record<string, unknown>) : {};
+  const reply = cleanReply(raw, cutReply);
+  const id = isWakeId(raw.id) ? raw.id : undefined;
+  if (!((out.role === 'user' && out.origin === 'runner') || out.role === 'note') || !id || !reply.from) delete out.reply;
+  else out.reply = { id, ...reply };
+}
+
+function isWakeId(id: unknown): id is string {
+  return typeof id === 'string' && id.length <= WAKE_ID_MAX && /^[\w-]+$/.test(id);
+}
+
+// Whose reply woke a thread and whom one waits for (API 173), the same.
+function fitWaits<T extends { keepWaiting?: Doc<'threads'>['keepWaiting']; wakeWhen?: Doc<'threads'>['wakeWhen'] }>(t: T): T {
+  if (t.keepWaiting === undefined && t.wakeWhen === undefined) return t;
+  const out = { ...t };
+  const k = t.keepWaiting;
+  if (k) {
+    const { from, app } = cleanReply(k, cutReply);
+    if (isWakeId(k.id) && from) out.keepWaiting = { id: k.id, from, ...(app ? { app } : {}) };
+    else delete out.keepWaiting;
+  }
+  const w = t.wakeWhen;
+  if (w) {
+    const part = (x: string | undefined, n: number) => (x ? cutBytes(shownWords(x), n) : '');
+    const [said, topic, person] = [part(w.said, 1200), part(w.topic, 400), part(w.person, 500)];
+    if (said && person) out.wakeWhen = { said, ...(topic ? { topic } : {}), person, ...(w.agent ? { agent: true } : {}), ...(w.watched ? { watched: true } : {}) };
+    else delete out.wakeWhen;
+  }
+  return out;
+}
+
 function ownerMessage<T extends Record<string, unknown>>(m: T): T {
-  if (m.wakeReason === undefined && m.noteCard === undefined && m.startedThreadId === undefined) return m;
+  if (m.wakeReason === undefined && m.noteCard === undefined && m.startedThreadId === undefined && m.reply === undefined) return m;
   const out: Record<string, unknown> = { ...m };
   fitWakeReason(out);
   fitNoteCard(out);
   fitStartedThread(out);
+  fitReply(out);
   return out as T;
 }
 
@@ -1126,6 +1169,7 @@ function fitMessage<T extends Record<string, any>>(m: T): T | undefined {
   fitWakeReason(out);
   fitNoteCard(out);
   fitStartedThread(out);
+  fitReply(out);
   // Only a user's message answers asks; a card has at most a handful.
   const cap = plan ? CAP.planDoc : CAP.messageDoc;
   // They repeat the start of the text, so they're what goes when the row
@@ -1133,6 +1177,7 @@ function fitMessage<T extends Record<string, any>>(m: T): T | undefined {
   // does a note's card: its pill is then a plain one.
   if (out.answers && docBytes(out) > cap) delete out.answers;
   if (out.noteCard && docBytes(out) > cap) delete out.noteCard;
+  if (out.reply && docBytes(out) > cap) delete out.reply;
   return docBytes(out) <= cap ? (out as T) : undefined;
 }
 
@@ -1353,7 +1398,8 @@ export const upsertThreads = mutation({
     for (const given of threads) {
       checkRunnerId(given.runnerId);
       // Every runner's links are held to web pages, the main Mac's too (webLinksOnly).
-      let t = caller.owner ? webLinksOnly(given) : fitThread(webLinksOnly(given));
+      const sent = fitWaits(webLinksOnly(given));
+      let t = caller.owner ? sent : fitThread(sent);
       if (!t) {
         skipped.push(given.threadId);
         continue;
@@ -2444,6 +2490,7 @@ const messageDoc = v.object({
   wakeReason: v.optional(v.string()), // API 98: why the runner sent its own message
   noteCard: v.optional(noteCardSent), // API 149: what a note's pill shows (fitNoteCard)
   startedThreadId: v.optional(v.string()), // API 167: the thread a note's follow-up was started in
+  reply: v.optional(mailReply), // API 173: the email or message that woke the thread (fitReply)
   at: v.string(),
   pagedAt: v.optional(v.number()), // an old phone asked for it (loadEarlier): phone:thread shows it for a day
 });

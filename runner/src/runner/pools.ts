@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import type { Runner } from '../runner.ts';
 import type { RunnerPart } from './part.ts';
-import type { Account, ImageRef, Pool, Provider, UsageWindow } from '../protocol.ts';
+import type { Account, ImageRef, Pool, Provider, UsageWindow, PersistedEvent } from '../protocol.ts';
 import { ErrorCode, RpcError } from '../protocol.ts';
 import { outOfNote, poolLoginNote, shortWhen, stoppedOutOfNote } from '../place-notes.ts';
 import { cutOut } from '../store.ts';
@@ -18,7 +18,7 @@ import { combineHandoff, HANDOFF_BUDGET, HANDOFF_IMAGE_LIMIT, historyItems, sele
 import { MAX_IMAGES_PER_SEND } from '../media-quota.ts';
 import type { ThreadState } from '../runner.ts';
 import type { ThreadRecord } from '../store.ts';
-import { CARRY_ON_BACK, CARRY_ON_MOVED, CARRY_ON_SIGNED_OUT } from './carry-on.ts';
+import { CARRY_ON_BACK, CARRY_ON_MOVED, CARRY_ON_SIGNED_OUT, isCarryOn } from './carry-on.ts';
 import { antigravityBestGroupRoom, antigravityGroupWindows, antigravityModelGroup, antigravityRunsBothGroups, exhaustedModelWindow, explicitModelKind, isExhaustedModelWindow, modelAccounts, modelLoginOk, modelRow, modelTitle, ModelListsPending, nativeModelProvider, pickerModelRow, viewForModel, type AntigravityModelGroup } from './models.ts';
 import { providerName } from '../providers.ts';
 import { refusalHoldMs } from '../sign-in-state.ts';
@@ -1593,7 +1593,23 @@ export const poolsPart = {
     const tail = log.read(tailStart, log.lastSeq);
     const windowGapAfterSeq = tailStart > headEnd + 1 ? headEnd : undefined;
     const kept = [...head, ...tail].filter((e) => !cutOut(rec, e.seq));
-    const skipSeqs = rt.turn?.recoveredMessages?.length ? new Set(rt.turn.recoveredMessages) : undefined;
+    const skipSeqs = new Set(rt.turn?.recoveredMessages);
+    // Nor a message the user said wasn't what the thread waited for ("Not it,
+    // keep waiting"): this session never had it. That's said before the next
+    // message (the runner carrying a turn on isn't one, dropKeptWait), which
+    // for the last one in the start can be in what's left out.
+    const marks = [...head, ...tail];
+    const isNext = (e: PersistedEvent) => e.type === 'user.message' && !isCarryOn(e);
+    const last = head.findLast(isNext);
+    if (last?.type === 'user.message' && last.reply) {
+      for (let at = headEnd + 1; at < tailStart; at += 500) {
+        const part = log.read(at, Math.min(at + 499, tailStart - 1));
+        marks.push(...part);
+        if (part.some(isNext)) break;
+      }
+    }
+    const away = new Set(marks.map((e) => (e.type === 'turn.completed' || e.type === 'system.note' ? e.turnedAway : undefined)));
+    for (const e of kept) if (e.type === 'user.message' && e.turnId && away.has(e.turnId)) skipSeqs.add(e.seq);
     const maxImages = Math.min(HANDOFF_IMAGE_LIMIT, Math.max(0, MAX_IMAGES_PER_SEND - bodyImages.length));
     const { lines: history, images: handoffImages, omitted, lastUser, afterGap } = selectHistory(
       historyItems(kept, rec.turnId, skipSeqs),

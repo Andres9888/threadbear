@@ -1241,6 +1241,10 @@ export const hibernationPart = {
     // since, it would bring it back unread when its schedule went. Not on
     // a message, which may sit queued or fail to start (the reviews, 25 Nov 2026).
     if (PUT_AWAY_MOVES.has(e.kind)) delete st.rec.quietWake;
+    // Hibernated again or archived: no wait to go back to (mail.ts).
+    if (e.kind === 'snooze') this.sleepAgain(st);
+    else if (e.kind === 'archive') this.dropKeptWait(st);
+    this.mailAgainMoved(st);
     // Put away with the runner's nudge for an unread shell still queued: it
     // would run, stale, whenever the thread next came back (the reviews,
     // 28 Nov 2026).

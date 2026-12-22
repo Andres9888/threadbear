@@ -867,4 +867,15 @@
 //    CLOUD_RUNNER_FLY setting is gone (a trial machine it woke isn't woken
 //    any more: delete it on fly.io). A Mac's runner asks for one only of
 //    172 or later (CLOUD_HOST_API_VERSION).
-export const API_VERSION = 172;
+// 173: the reply that woke a thread, for another Mac (docs/protocol/
+//    hibernation.md, "The reply that woke it"). A message row from the runner
+//    itself, or a note row, can carry `reply` ({ id, from, app?, subject?,
+//    text?, at?, url? }), which the relay's pages return; the phones' and the
+//    shared page's don't. A thread row can carry `keepWaiting` ({ id, from,
+//    app? }) while its wait can still be put back, and relay:queueCommand's
+//    `update` takes `keepWaiting: <that id>` for that. One asleep until a
+//    person does something carries `wakeWhen` ({ said, topic?, person, agent?,
+//    watched? }), for the waiting card on another Mac. A runner sends the
+//    fields only to 173 or later, and only a row with `keepWaiting` is
+//    offered the command.
+export const API_VERSION = 173;

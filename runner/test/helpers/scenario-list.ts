@@ -380,6 +380,19 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    // The reply is a card of its own on another Mac too, with whose it was
+    // while the wait can be put back.
+    name: "a reply wakes a thread waiting for someone's message",
+    shows: ['Priya has sent the test files.'],
+    play: (p) => {
+      p.say('Asked Priya for the test files.');
+      p.endTurn({ needs: 'nothing' });
+      p.replyWoke('Priya to send the test files', { from: 'Priya', app: 'Slack', text: 'Here are the test files.', at: '2026-11-20T01:00:00.000Z', url: 'https://example.slack.com/archives/C1/p1' });
+      p.say('Priya has sent the test files.');
+      p.endTurn({ needs: 'nothing' });
+    },
+  },
+  {
     name: 'a reply with no card',
     shows: ['Just an answer.'],
     play: (p) => {

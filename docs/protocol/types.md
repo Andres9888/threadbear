@@ -226,7 +226,7 @@ type ThreadSummary = {
                         // if that comes first (hibernation.md, "Or if inbox empties")
   snoozedUntilRelease?: true // with snoozedUntilRestart: only a start on
                         // another release than the one it went to sleep on
-  wakeWhen?: { said: string, topic?: string, person?: string, pending?: true, agent?: true }
+  wakeWhen?: { said: string, topic?: string, person?: string, watched?: true, pending?: true, agent?: true }
                         // hibernated in Mike's words (Hibernate in words);
                         // only while snoozedUntil is set. `agent`: its own
                         // agent set it (end_turn's snooze); with an
@@ -234,7 +234,9 @@ type ThreadSummary = {
                         // the sidebar puts it under Running. `person`: who
                         // it waits for and to do what, when that's a person,
                         // worded to follow "Waiting for" ("Priya to send the
-                        // test files"); then never waiting to land
+                        // test files"); then never waiting to land.
+                        // `watched`: an email or direct message can wake it
+                        // (hibernation.md, "The reply that woke it")
   waitingOn?: { threadId, title, until?, done?: true }[] // hibernating until these
                         // threads finish (end_turn's waitFor); only
                         // while snoozedUntil is set
@@ -279,6 +281,11 @@ type ThreadSummary = {
                         // also adds a system.note ("Woke up after
                         // hibernating for a day.") Mirrored to the phone's
                         // row from backend API 13
+  keepWaiting?: { id: string, from: string, app?: string } // someone's
+                        // email or message woke it from a wait in words, and
+                        // threads.keepWaiting can still put it back: its id,
+                        // who sent it and the chat app, as on that message's
+                        // `reply` (hibernation.md, "Not it, keep waiting")
   archivedAt?: string
   archivedBy?: "mike" | "agent" | "threadbear" // who archived it; only
                         // while archivedAt is set (Who archived a thread)

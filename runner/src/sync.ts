@@ -46,7 +46,7 @@ import type { Live, PutAnswer, SegmentBackend } from './archive-put.ts';
 import type { ArchiveLimits } from './archive-limits.ts';
 import { agentsStillWorking, ARCHIVE_VERDICTS, ErrorCode, isEffortLevel, isPermissionMode, isProvider, remoteCreateModeOf, sentByAgent } from './protocol.ts';
 import { askRuleOf, literal, unliteral, type AskViews } from './rule-cards.ts';
-import type { Account, ArchiveVerdict, UnarchiveVerdict, ApprovalDecision, ApprovalOption, AskAnswer, CouncilProgress, DesignReview, EffortLevel, ReviewDraft, ImageRef, LabReviewLedger, OpenAsk, PermissionMode, PersistedEvent, Pool, Project, Provider, Question, ReplyButton, Schedule, ThreadStartedBy, ThreadSummary } from './protocol.ts';
+import type { Account, ArchiveVerdict, UnarchiveVerdict, ApprovalDecision, ApprovalOption, AskAnswer, CouncilProgress, DesignReview, EffortLevel, ReviewDraft, ImageRef, LabReviewLedger, MailReply, OpenAsk, PermissionMode, PersistedEvent, Pool, Project, Provider, Question, ReplyButton, Schedule, ThreadStartedBy, ThreadSummary } from './protocol.ts';
 import { REMOTE_ALLOW_REFUSED, remoteAllowRefused, remoteCardShowsAll, summaryField } from './tools.ts';
 import type { Notification } from './runner.ts';
 import type { ScheduleBackend, StoredSchedule } from './schedules.ts';
@@ -254,7 +254,9 @@ const SPEND_LIMIT_API_VERSION = 139;
 // turn under way started (TURN_START_API_VERSION).
 // API 171: a shared pool carries `keepThreads` (POOL_KEEPS_API_VERSION).
 // API 172: the owner's cloud runner (CLOUD_HOST_API_VERSION).
-export const BACKEND_API_VERSION = 172;
+// API 173: message and note rows carry `reply`, the email or message that woke
+// the thread, and thread rows `keepWaiting` (KEEP_WAITING_API_VERSION).
+export const BACKEND_API_VERSION = 173;
 // An index segment's part (up to 8 MiB) is given the time it takes at a
 // slow uplink (1 Mbit/s: a phone hotspot, hotel wifi), never less than any
 // other POST: at 15 s a part needs 4.5 Mbit/s, so a slower link could never
@@ -263,6 +265,10 @@ const INDEX_PART_BITS_A_SECOND = 1_000_000;
 export function indexPartTimeoutMs(bytes: number): number {
   return Math.max(POST_TIMEOUT_MS, Math.ceil((bytes * 8 * 1000) / INDEX_PART_BITS_A_SECOND));
 }
+// From this one a row can carry the reply that woke its thread, and the
+// thread's whose reply it was while its wait can be put back, for another
+// Mac (relay.ts). An older backend's validator would turn both down.
+export const KEEP_WAITING_API_VERSION = 173;
 // From this one the backend takes the archive's text files (archive:textUploadUrl,
 // the /archive/upload route, archive:addText; archive-upload.ts). Older, nothing uploads.
 const ARCHIVE_TEXT_API_VERSION = 151;
@@ -894,6 +900,9 @@ export type ThreadDoc = {
   waitingForRoom?: { until: string; accountId?: string };
   waitingForNetwork?: { since: string };
   council?: CouncilProgress;
+  keepWaiting?: { id: string; from: string; app?: string };
+  // Whom a hibernating thread waits for, for another Mac's waiting card (API 173).
+  wakeWhen?: PersonWait;
   waitState?: string;
   turnStartedAt?: string;
   links?: { title: string; url: string; icon?: string }[];
@@ -908,7 +917,7 @@ export type PhoneAsk = { action: string; why?: string; reply?: string; options?:
 // A text message, or one line for a tool call (role "tool", since backend
 // API 2): what the phone and the website show of a thread.
 type WokeByDoc = { kind: string; description: string };
-export type MessageDoc = { threadId: string; seq: number; role: 'user' | 'assistant' | 'tool' | 'note'; text: string; origin?: string; toolKind?: string; summary?: true; plan?: true; planDecision?: 'go' | 'revise'; turn?: string; wokeBy?: WokeByDoc[]; buttons?: MessageButton[]; pictures?: number; answers?: AskAnswer[]; wakeReason?: string; noteCard?: NoteCard; startedThreadId?: string; at: string; pagedAt?: number };
+export type MessageDoc = { threadId: string; seq: number; role: 'user' | 'assistant' | 'tool' | 'note'; text: string; origin?: string; toolKind?: string; summary?: true; plan?: true; planDecision?: 'go' | 'revise'; turn?: string; wokeBy?: WokeByDoc[]; buttons?: MessageButton[]; pictures?: number; answers?: AskAnswer[]; wakeReason?: string; noteCard?: NoteCard; startedThreadId?: string; reply?: MailReply; at: string; pagedAt?: number };
 // A reply button as a message row carries it (API 59): enough to draw it
 // and say where it goes, never its brief or message, which stay on the Mac.
 // target: the new thread's folder name, or the title of the thread it messages.
@@ -1024,6 +1033,8 @@ type Host = {
   // The thread's reply buttons (buttons.list); absent in small tests, and
   // then no row carries any.
   buttons?: (threadId: string) => ReplyButton[];
+  // Whether its folder is private: then its row doesn't say whom it waits for.
+  threadIsPrivate?: (threadId: string) => boolean;
 };
 
 // What the phone's commands are applied through: the runner's own
@@ -1058,6 +1069,8 @@ export type CommandHost = {
   }): unknown;
   // Hibernate in Mike's words (threads.hibernateWhen): a `snooze: { said }` update from the main Mac.
   hibernateWhen?(p: { threadId: string; said: string }): unknown;
+  // "Not it, keep waiting" (threads.keepWaiting): a `keepWaiting` update from another Mac (API 173).
+  keepWaiting?(threadId: string, id: string): unknown;
   // Seen up to the last event it has.
   markSeen(threadId: string): unknown;
   create(p: { text: string; images?: ImageRef[]; videos?: PhoneVideoInput[]; cwd?: string; accountId?: string; poolId?: string; provider?: Provider; model?: string; effort?: EffortLevel; permissionMode?: PermissionMode; origin?: 'phone'; fromThread?: true; startedBy?: ThreadStartedBy; detached?: boolean; outside?: string }): { thread: ThreadSummary } | Promise<{ thread: ThreadSummary }>;
@@ -1488,6 +1501,15 @@ function phoneNeedsYou(t: Pick<ThreadSummary, 'needsYou' | 'archivedAt' | 'snooz
   return t.needsYou && !t.archivedAt && !(t.snoozedUntil && Date.parse(t.snoozedUntil) > now);
 }
 
+// Whom a hibernating thread waits for, as its row says it: the words, not one
+// still being read, nor a wait on a topic or a time (`wakeNote` says those).
+type PersonWait = { said: string; topic?: string; person: string; agent?: true; watched?: true };
+function personWait(t: Pick<ThreadSummary, 'wakeWhen' | 'snoozedUntil' | 'archivedAt'>): PersonWait | undefined {
+  const w = t.wakeWhen;
+  if (!w?.person || w.pending || !t.snoozedUntil || t.archivedAt) return undefined;
+  return { said: w.said, ...(w.topic ? { topic: w.topic } : {}), person: w.person, ...(w.agent ? { agent: true as const } : {}), ...(w.watched ? { watched: true as const } : {}) };
+}
+
 export function toThreadDoc(t: ThreadSummary, runnerId: string, now: number, pending?: PendingApproval, earliestSeq?: number, next?: string[], scrub?: (text: string) => string, review?: LabReviewLedger, cardTurn?: string, nextPick?: 'one', nextSuggested?: number, doneTasks?: DoneTasks, nextNotes?: string[]): ThreadDoc {
   const doc: ThreadDoc = {
     threadId: t.id,
@@ -1601,6 +1623,9 @@ export function toThreadDoc(t: ThreadSummary, runnerId: string, now: number, pen
   if (t.waitingForRoom) doc.waitingForRoom = { until: t.waitingForRoom.until, ...(t.waitingForRoom.accountId ? { accountId: t.waitingForRoom.accountId } : {}) };
   if (t.waitingForNetwork) doc.waitingForNetwork = { since: t.waitingForNetwork.since };
   if (t.council && !t.archivedAt) doc.council = { ...t.council, models: t.council.models.map((m) => ({ ...m })) };
+  if (t.keepWaiting) doc.keepWaiting = { id: t.keepWaiting.id, from: t.keepWaiting.from, ...(t.keepWaiting.app ? { app: t.keepWaiting.app } : {}) };
+  const wait = personWait(t);
+  if (wait) doc.wakeWhen = wait;
   // Not for an archived one: archivedAt says it, and the den's hundreds of
   // rows needn't be written again for it.
   if (t.waitState && !t.archivedAt) doc.waitState = t.waitState;
@@ -1690,6 +1715,8 @@ export const THREAD_DOC_SHAPE = {
   waitingForRoom: { until: 1, accountId: 1 },
   waitingForNetwork: { since: 1 },
   council: { stage: 1, startedAt: 1, round: 1, finishing: 1, canFinish: 1, models: [{ name: 1, status: 1, active: 1, out: 1 }] },
+  keepWaiting: { id: 1, from: 1, app: 1 },
+  wakeWhen: { said: 1, topic: 1, person: 1, agent: 1, watched: 1 },
   waitState: 1,
   turnStartedAt: 1,
   links: [{ title: 1, url: 1, icon: 1 }],
@@ -1726,6 +1753,10 @@ function threadSchemaFor(v: number, archived: boolean): { sid: string; shape: Fi
   if (v < SHARE_API_VERSION) delete out.share;
   if (v < NETWORK_WAIT_API_VERSION) delete out.waitingForNetwork;
   if (v < COUNCIL_BAR_API_VERSION) delete out.council;
+  if (v < KEEP_WAITING_API_VERSION) {
+    delete out.keepWaiting;
+    delete out.wakeWhen;
+  }
   if (v < WOKE_API_VERSION) delete out.woke;
   if (v < STARTED_BY_API_VERSION) delete out.startedBy;
   if (v < LINKS_API_VERSION) delete out.links;
@@ -1856,7 +1887,7 @@ export function forBackend(d: ThreadDoc, v: number, now: number): ThreadDoc {
   const asks = d.asks !== undefined || d.asksSeq !== undefined || d.next !== undefined;
   const sections = d.needs !== undefined || d.pendingReviews !== undefined || d.waitingForRoom !== undefined;
   const mobilePicker = d.poolId !== undefined || d.modelInUse !== undefined || d.effort !== undefined || d.effortInUse !== undefined;
-  if ((v >= MOBILE_PICKER_API_VERSION || !mobilePicker) && (v >= NEXT_PICK_API_VERSION || (!d.nextPick && d.nextSuggested === undefined)) && (v >= NEXT_NOTES_API_VERSION || !d.nextNotes) && (v >= SHARE_API_VERSION || !d.share) && (v >= WOKE_API_VERSION || !d.woke) && (v >= ASKS_API_VERSION || !asks) && (v >= OPTION_NOTES_API_VERSION || !d.asks?.some((a) => a.optionNotes)) && (v >= ASK_RULE_API_VERSION || !d.asks?.some((a) => a.rule)) && (v >= LOOSE_ENDS_API_VERSION || !d.looseEnds) && (v >= DONE_TASKS_API_VERSION || !d.doneTasks) && (v >= RELAY_CARDS_API_VERSION || (!d.review && !d.cardTurn)) && (v >= SECTIONS_API_VERSION || !sections) && (v >= STARTED_BY_API_VERSION || !d.startedBy) && (v >= STARS_API_VERSION || !d.starredAt) && (v >= LINKS_API_VERSION || !d.links) && (v >= ASKED_API_VERSION || !d.asked) && (v >= KEYWORDS_API_VERSION || !d.keywords) && (v >= WAKE_NOTE_API_VERSION || !d.wakeNote) && (v >= NETWORK_WAIT_API_VERSION || !d.waitingForNetwork) && (v >= COUNCIL_BAR_API_VERSION || !d.council) && (v >= WAIT_STATE_API_VERSION || !d.waitState) && (v >= TURN_START_API_VERSION || !d.turnStartedAt) && (v >= SECRETS_API_VERSION || d.pendingApproval?.kind !== 'secret') && (v >= RELAY_API_VERSION || d.pendingApproval?.seq === undefined) && (v >= PLAN_API_VERSION || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.planSeq === undefined) && (v >= APPROVAL_REASON_API_VERSION || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.reason === undefined)) return d;
+  if ((v >= MOBILE_PICKER_API_VERSION || !mobilePicker) && (v >= NEXT_PICK_API_VERSION || (!d.nextPick && d.nextSuggested === undefined)) && (v >= NEXT_NOTES_API_VERSION || !d.nextNotes) && (v >= SHARE_API_VERSION || !d.share) && (v >= WOKE_API_VERSION || !d.woke) && (v >= ASKS_API_VERSION || !asks) && (v >= OPTION_NOTES_API_VERSION || !d.asks?.some((a) => a.optionNotes)) && (v >= ASK_RULE_API_VERSION || !d.asks?.some((a) => a.rule)) && (v >= LOOSE_ENDS_API_VERSION || !d.looseEnds) && (v >= DONE_TASKS_API_VERSION || !d.doneTasks) && (v >= RELAY_CARDS_API_VERSION || (!d.review && !d.cardTurn)) && (v >= SECTIONS_API_VERSION || !sections) && (v >= STARTED_BY_API_VERSION || !d.startedBy) && (v >= STARS_API_VERSION || !d.starredAt) && (v >= LINKS_API_VERSION || !d.links) && (v >= ASKED_API_VERSION || !d.asked) && (v >= KEYWORDS_API_VERSION || !d.keywords) && (v >= WAKE_NOTE_API_VERSION || !d.wakeNote) && (v >= NETWORK_WAIT_API_VERSION || !d.waitingForNetwork) && (v >= COUNCIL_BAR_API_VERSION || !d.council) && (v >= KEEP_WAITING_API_VERSION || (!d.keepWaiting && !d.wakeWhen)) && (v >= WAIT_STATE_API_VERSION || !d.waitState) && (v >= TURN_START_API_VERSION || !d.turnStartedAt) && (v >= SECRETS_API_VERSION || d.pendingApproval?.kind !== 'secret') && (v >= RELAY_API_VERSION || d.pendingApproval?.seq === undefined) && (v >= PLAN_API_VERSION || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.planSeq === undefined) && (v >= APPROVAL_REASON_API_VERSION || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.reason === undefined)) return d;
   const out = { ...d };
   if (v < MOBILE_PICKER_API_VERSION) {
     delete out.poolId;
@@ -1872,6 +1903,10 @@ export function forBackend(d: ThreadDoc, v: number, now: number): ThreadDoc {
   if (v < SHARE_API_VERSION) delete out.share;
   if (v < NETWORK_WAIT_API_VERSION) delete out.waitingForNetwork;
   if (v < COUNCIL_BAR_API_VERSION) delete out.council;
+  if (v < KEEP_WAITING_API_VERSION) {
+    delete out.keepWaiting;
+    delete out.wakeWhen;
+  }
   if (v < SECRETS_API_VERSION && out.pendingApproval?.kind === 'secret') delete out.pendingApproval;
   if (v < RELAY_API_VERSION && out.pendingApproval?.seq !== undefined) {
     const { seq: _seq, ...rest } = out.pendingApproval;
@@ -1934,6 +1969,11 @@ function rawChars(b: RawBody): number {
   return (b.text?.length ?? 0) + (b.reasoning?.length ?? 0) + (b.input ? JSON.stringify(b.input).length : 0) + (b.diffs ? JSON.stringify(b.diffs).length : 0);
 }
 
+// The reply that woke a thread, its words scrubbed as the message's are.
+function scrubbedReply(r: MailReply, scrub: (text: string) => string): MailReply {
+  return { ...r, from: scrub(r.from), ...(r.subject ? { subject: scrub(r.subject) } : {}), ...(r.text ? { text: scrub(r.text) } : {}), ...(r.url ? { url: scrub(r.url) } : {}) };
+}
+
 // Only events meant for the other apps become message rows.
 // Scrubbed before it's cut, the one place a value could be split in two and
 // each half missed; everything is scrubbed again on the way up (this.post).
@@ -1962,8 +2002,9 @@ export function toMessageDoc(threadId: string, e: PersistedEvent, scrub: (text: 
     // (elsewhere, cross-thread.ts): the card changes there too, so why does.
     // And that a follow-up was started in a new thread (threads.carryOn).
     // And that it woke with nothing after it to say so (woke, hibernation.ts).
-    const text = e.login || e.folder || e.savedMessage || e.boxLost || e.outside || e.elsewhere || e.startedThreadId || e.woke || isPlaceNote(e.text) ? scrub(e.text).trim().slice(0, NOTE_CHARS) : '';
-    return text ? { threadId, seq: e.seq, role: 'note', text, noteCard: noteCard(text), ...(e.startedThreadId ? { startedThreadId: e.startedThreadId } : {}), ...turn, at: e.ts } : undefined;
+    // And that a Codex thread's reply came in (reply, runner/mail.ts).
+    const text = e.login || e.folder || e.savedMessage || e.boxLost || e.outside || e.elsewhere || e.startedThreadId || e.woke || e.reply || isPlaceNote(e.text) ? scrub(e.text).trim().slice(0, NOTE_CHARS) : '';
+    return text ? { threadId, seq: e.seq, role: 'note', text, noteCard: noteCard(text), ...(e.startedThreadId ? { startedThreadId: e.startedThreadId } : {}), ...(e.reply ? { reply: scrubbedReply(e.reply, scrub) } : {}), ...turn, at: e.ts } : undefined;
   }
   if (e.type === 'plan.proposed') {
     // The plan in full (up to PLAN_CHARS), scrubbed as a reply is, so the
@@ -2008,6 +2049,7 @@ export function toMessageDoc(threadId: string, e: PersistedEvent, scrub: (text: 
     const why = (line.length < clean.length ? `${line}…` : line).slice(0, WAKE_REASON_CHARS);
     if (why) doc.wakeReason = why;
   }
+  if (e.type === 'user.message' && e.origin === 'runner' && e.reply) doc.reply = scrubbedReply(e.reply, scrub);
   if (e.type === 'assistant.text' && e.summary) doc.summary = true;
   return doc;
 }
@@ -2740,7 +2782,7 @@ export class ConvexSync {
       const card = (t: ThreadSummary) => Boolean(t.asks?.length) || (t.needs === 'nothing' && t.status === 'idle' && !t.archivedAt);
       // Likewise needs, reviews and waiting for room, for the phone's sections.
       const sections = (t: ThreadSummary) => Boolean(t.needs || t.pendingReviews || t.waitingForRoom);
-      for (const t of this.deps.runner.list(ALL)) if (t.share || (t.woke && v >= WOKE_API_VERSION) || (t.startedBy && v >= STARTED_BY_API_VERSION) || (t.starredAt && v >= STARS_API_VERSION) || (v >= LINKS_API_VERSION && !t.archivedAt && t.actions?.some((a) => a.kind === 'url')) || (v >= ASKS_API_VERSION && card(t)) || (v >= SECTIONS_API_VERSION && sections(t)) || (v >= ASKED_API_VERSION && t.asked && !t.archivedAt) || (v >= KEYWORDS_API_VERSION && t.keywords) || (v >= NETWORK_WAIT_API_VERSION && t.waitingForNetwork) || (v >= COUNCIL_BAR_API_VERSION && t.council && !t.archivedAt) || (v >= WAKE_NOTE_API_VERSION && wakeNote(t)) || (v >= WAIT_STATE_API_VERSION && t.waitState && !t.archivedAt) || (v >= TURN_START_API_VERSION && t.turnStartedAt && !t.archivedAt) || (v >= MOBILE_PICKER_API_VERSION && !t.archivedAt && (t.poolId || t.modelInUse || t.effort || t.effortInUse))) this.mark(t);
+      for (const t of this.deps.runner.list(ALL)) if (t.share || (t.woke && v >= WOKE_API_VERSION) || (t.startedBy && v >= STARTED_BY_API_VERSION) || (t.starredAt && v >= STARS_API_VERSION) || (v >= LINKS_API_VERSION && !t.archivedAt && t.actions?.some((a) => a.kind === 'url')) || (v >= ASKS_API_VERSION && card(t)) || (v >= SECTIONS_API_VERSION && sections(t)) || (v >= ASKED_API_VERSION && t.asked && !t.archivedAt) || (v >= KEYWORDS_API_VERSION && t.keywords) || (v >= NETWORK_WAIT_API_VERSION && t.waitingForNetwork) || (v >= COUNCIL_BAR_API_VERSION && t.council && !t.archivedAt) || (v >= KEEP_WAITING_API_VERSION && (t.keepWaiting || personWait(t))) || (v >= WAKE_NOTE_API_VERSION && wakeNote(t)) || (v >= WAIT_STATE_API_VERSION && t.waitState && !t.archivedAt) || (v >= TURN_START_API_VERSION && t.turnStartedAt && !t.archivedAt) || (v >= MOBILE_PICKER_API_VERSION && !t.archivedAt && (t.poolId || t.modelInUse || t.effort || t.effortInUse))) this.mark(t);
       this.scheduleFlush();
     }
     // The pictures wait for the first heartbeat to say the backend takes them.
@@ -4486,6 +4528,7 @@ export class ConvexSync {
         t.needs === 'nothing' ? end?.nextNotes : undefined,
       );
     let doc = build(archivedCached ? undefined : this.earliestSeq(t));
+    if (doc.wakeWhen && this.deps.runner.threadIsPrivate?.(t.id)) delete doc.wakeWhen;
     if (doc.doneTasks) this.withDoneTasks.add(t.id);
     else this.withDoneTasks.delete(t.id);
     // Against the row as this backend took it: `sent` holds that, without
@@ -5745,6 +5788,8 @@ export class ConvexSync {
     else if (v < NOTE_CARD_FULL_API_VERSION) messages = messages.map((m) => (m.noteCard ? { ...m, noteCard: beforeFull(m.noteCard) } : m));
     // Before API 167 the validator has no `startedThreadId`; the note doesn't link.
     if (v === undefined || v < STARTED_THREAD_API_VERSION) messages = messages.map((m) => (m.startedThreadId ? (({ startedThreadId, ...rest }) => rest)(m) : m));
+    // Before API 173 it has no `reply`; the message's words still say it.
+    if (v === undefined || v < KEEP_WAITING_API_VERSION) messages = messages.map((m) => (m.reply ? (({ reply, ...rest }) => rest)(m) : m));
     // The buttons' state as it is now, not when the row was made: a press
     // while the row waited would otherwise go up stale.
     if (v !== undefined && v >= BUTTONS_API_VERSION) messages = messages.map((m) => this.withButtons(m));
@@ -7030,6 +7075,9 @@ export class ConvexSync {
             if (!host.hibernateWhen) throw new Error("This runner can't hibernate a thread in words from another Mac.");
             await host.hibernateWhen({ threadId: id, said: s.said });
           } else await host.update({ threadId: id, snoozedUntil: s.untilRestart ? 'restart' : s.until ?? null, ...(a.by === 'agent' ? { byAgent: true } : {}) });
+        } else if (typeof a.keepWaiting === 'string') {
+          if (!host.keepWaiting) throw new Error("This runner can't put a thread back to waiting from another Mac.");
+          await host.keepWaiting(id, a.keepWaiting);
         } else if (a.wake) await host.update({ threadId: id, snoozedUntil: null, ...(a.by === 'agent' ? { byAgent: true } : {}) });
         else if (a.archive) {
           // A verdict still rides along if sent (backend API 42), though no app sends one now.

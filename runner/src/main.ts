@@ -1393,6 +1393,10 @@ async function main(): Promise<void> {
       peek: (id) => runner.peek(id),
       events: (id, o) => runner.events(id, o),
       cuts: (id) => runner.cuts(id),
+      threadIsPrivate: (id) => {
+        const st = runner.threads.get(id);
+        return Boolean(st && runner.isThreadPrivate(st.rec));
+      },
       ...(box
         ? {}
         : {
@@ -1765,14 +1769,12 @@ async function main(): Promise<void> {
     log,
     host: {
       mailThreads: () => runner.mailThreads(),
-      wakeForMail: (id, text, source) => runner.wakeForMail(id, text, source),
-      holdMail: (id, text, line) => runner.holdMail(id, text, line),
+      wakeForMail: (id, text, source, reply, only) => runner.wakeForMail(id, text, source, reply, only),
+      holdMail: (id, text, line, answered) => runner.holdMail(id, text, line, answered),
       passMail: (id, text, opts) => runner.passMail(id, text, opts),
-      send: (threadId, text, why, o) => {
-        if (!openThread(threadId)) return false;
-        runner.send(threadId, text, [], { origin: 'runner', queue: true, wakeReason: why, ...(o?.outside ? { outside: 'email' } : {}) });
-        return true;
-      },
+      mailToSortAgain: () => runner.mailToSortAgain(),
+      settleMailAgain: (id, emailId, waits) => runner.settleMailAgain(id, emailId, waits),
+      send: (threadId, text, why, o) => runner.actOnMail(threadId, text, why, o?.outside),
       // A thread acting on an email runs on Auto, so Claude Code checks what it
       // does, as the email's words came from outside; the list's is held back
       // too (runner/outside.ts).
@@ -1783,9 +1785,13 @@ async function main(): Promise<void> {
     settings: () => mailWatchSettings(cfg.home),
     generate: (p) => models.generate(p),
     canSort: () => models.unavailable() === undefined,
+    onWatching: (on) => runner.noteMailWatching(on),
     isPrivate: (cwd) => models.isPrivateFolder(cwd),
   });
   runner.mailWatching = () => mailWatch.watching();
+  runner.ringMail = () => {
+    if (mailWatch.watching()) mailWatch.ring();
+  };
   // Agent Archive through Threadbear (agent-archive.ts, docs/agent-archive-plan.md).
   const agentArchive = new AgentArchive({
     home: cfg.home,
@@ -1881,7 +1887,9 @@ async function main(): Promise<void> {
     setExperiment: (id, on) => settings.update({ experiments: { [id]: on } }),
     featureStatus: (id) => (id === 'mailWatch' ? mailWatchStatus(cfg.home) : { configured: false, on: false }),
     setFeature: (id, on, opts) => {
-      if (id === 'mailWatch') setMailWatchEnabled(cfg.home, on, opts);
+      if (id !== 'mailWatch') return;
+      setMailWatchEnabled(cfg.home, on, opts);
+      mailWatch.tellWatching();
     },
     schedules: { list: () => scheduler.list(), update: (p) => scheduler.update(p), delete: (id) => scheduler.delete(id) },
     threads: (since) => runner.recipeRunsSince(since),

@@ -1272,6 +1272,18 @@ the same way, and at the latest time it checks for itself. A thread in a
 private folder isn't listened out for at all, so it comes back at the limit,
 or in a week.
 
+A thread waiting on a person ends in a card that says so: "Waiting for Sam
+to say what the fence costs", with what wakes it and the latest it waits.
+Edit changes the words and Wake now brings it back. If nothing is watching
+for the reply (the email watcher is off, or the thread is in a private
+folder), the card says that too. In the list its row says the same, with
+"by Fri" where the time goes. When Sam writes, the card gives way to what
+they said, with the app it came from and a link to it, the thread moves to
+the Inbox saying "Sam replied", and its agent gets on with it. If it's the
+wrong message, press "Not it, keep waiting" under it: the agent stops and
+the thread goes back to waiting for the same thing. A Codex thread shows
+the message, but its agent doesn't start on it until you write.
+
 Whenever a thread is hibernated, woken, archived or brought back, a grey
 line in it says who did it (you, an agent or Threadbear), when, and why
 if there's more to say: "Hibernated by you on Tue 24 Nov, 3:32 pm, until
@@ -3705,7 +3717,7 @@ While the **Plugins** experiment is on (Settings > Advanced > Experiments), plug
 
 Threadbear can watch your inbox for emails your threads care about. Every few minutes (or within seconds, with a doorbell, below) the main Mac's runner runs a command of yours that prints your new emails, drops automated CI/build alerts (GitHub Actions and GitLab pipelines), and lets a small model sort the rest against your threads:
 
-- **Wake a hibernating thread:** an email a thread was waiting on (a reply, an approval, a delivery) wakes that thread with the email, and its agent checks it really is what it waited for.
+- **Wake a hibernating thread:** an email a thread was waiting on (a reply, an approval, a delivery) wakes that thread with the email, and its agent checks it really is what it waited for. If it isn't, **Not it, keep waiting** on the reply stops the agent and puts the thread back to the same wait; it's there until you write in the thread or its agent does something else.
 - **Straight to an open thread:** an email that answers an open thread's work (a reply from the person it wrote to, the result or approval it's waiting for) goes to its agent at once, in a turn of its own or straight after the one running, when a stronger model agrees. A thread waiting on your answer only gets one that answers what it asked you. At most three a day for each thread, and only Claude threads (a Codex thread keeps it for later, as below).
 - **Kept for an open thread:** an email about an open thread's work, less directly, or one that couldn't go straight to it, is kept for it without starting a turn. A note in the thread says so, and its agent reads the email with your next message, or on its next turn if something else starts one (that turn is then held back, below). A Codex thread's agent reads it only with your message.
 - **Act on standing decisions (optional):** when one of the standing decision files you list clearly says what to do with an email and a stronger model agrees, it is handled straight away in the thread it belongs to or a new one that archives itself when done (at most four a day; never sending, posting, paying or deleting unless the decision says exactly that).

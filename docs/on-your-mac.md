@@ -1117,7 +1117,8 @@ output cannot renew image work. Rejected oversized output imports no images.
   stronger model call agrees, at most three a day per thread), add an email
   to a thread's next turn, start a thread (to act on an email, or the
   twice-daily list unless `mailWatch.digestAt` is `[]`) and keeps `runner/mail-watch.json` in the data folder
-  (the ids it has seen, the list's emails and the day's counts). A thread an
+  (the ids it has seen, the list's emails, any whose thread had moved on and
+  which it's about to sort once more, and the day's counts). A thread an
   email woke or was passed to is held to Auto, with sending tools asking you,
   until you next write in it (guide, "What an agent may do after an email").
   Before running a command and as it reads the decisions, it fingerprints
@@ -1292,6 +1293,10 @@ output cannot renew image work. Rejected oversized output imports no images.
   threads that name that thread or read alike, their open questions and
   the start of their agent's last message, to tick off any you have
   already settled.
+  Emails and messages kept for a thread are in its `thread.json` until its
+  agent reads them (at most 10, the newest), as are the ones that came in
+  beside the one that woke it (at most 10 more), which the watcher may sort
+  once more if it goes back to waiting.
   Each thread's `thread.json` also keeps the GitHub PR and issue, Slack
   and Notion links in its messages (`links`, at most 40, travelling
   with the rest of the file), so a new thread opening with one can be told which thread

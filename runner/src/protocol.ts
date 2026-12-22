@@ -326,7 +326,8 @@ export type ThreadSummary = {
   wakeOnEmptyInbox?: true; // with snoozedUntil: or until the Inbox empties, if that comes first
   // Hibernated in Mike's words ("Hibernate in words"): what he said, the
   // topic it waits for, and pending while the time is worked out.
-  wakeWhen?: { said: string; topic?: string; person?: string; pending?: true; agent?: true };
+  // `watched`: an email or direct message can wake it.
+  wakeWhen?: { said: string; topic?: string; person?: string; watched?: true; pending?: true; agent?: true };
   waitingOn?: { threadId: string; title: string; until?: string; done?: true }[]; // hibernating until these finish (or do `until`)
   awaitingAppRestart?: true; // hibernating until the Mac app restarts onto what this thread landed
   // Its own work outside its CLI, that a schedule it booked watches
@@ -335,6 +336,7 @@ export type ThreadSummary = {
   awaitingRuns?: true; // hibernating until GitHub workflow runs finish (end_turn's waitForRuns)
   awaitingApp?: { commit?: string; short?: string }; // waiting to hear the app restarted onto this commit (wait_for_app_restart), for the Updates panel
   woke?: { at: string; since?: string }; // woke from hibernating by itself, not looked at yet
+  keepWaiting?: { id: string; from: string; app?: string }; // whose message (its MailReply.id) woke it from a wait in words that threads.keepWaiting can put back
   onOldRunner?: boolean; // finishing a turn on a runner that handed over (Handovers)
   // What it's waiting on, worked out by the runner for every app to draw
   // (docs/protocol/needs-you.md, "Wait state"; runner/src/wait-state.ts).
@@ -939,13 +941,19 @@ export type ReplyButton = {
   outside?: string;
 };
 
+// The email or direct message that woke a thread waiting for it, for the
+// apps to draw (docs/protocol/hibernation.md, "The reply that woke it"):
+// who sent it by name, never by address, and `app` for a chat's. `id` is the
+// wake's own (KeptWait.id), which ThreadSummary.keepWaiting names.
+export type MailReply = { id: string; from: string; app?: string; subject?: string; text?: string; at?: string; url?: string };
+
 // Persisted event bodies, without the envelope.
 export type EventBody =
   | { type: 'review.updated'; review: DesignReview }
   | { type: 'button.updated'; button: ReplyButton }
   // origin is set only on messages the runner sent by itself (the resume
   // after a restart).
-  | { type: 'user.message'; text: string; images: ImageRef[]; videos?: ImageRef[]; origin?: MessageOrigin; notOwner?: true; wakeReason?: string; scheduleId?: string; reviewId?: string; reviewResponse?: ReviewDraft; answers?: AskAnswer[]; editOf?: number; sentAs?: string }
+  | { type: 'user.message'; text: string; images: ImageRef[]; videos?: ImageRef[]; origin?: MessageOrigin; notOwner?: true; wakeReason?: string; reply?: MailReply; scheduleId?: string; reviewId?: string; reviewResponse?: ReviewDraft; answers?: AskAnswer[]; editOf?: number; sentAs?: string }
   // summary: the turn's summary, written by the runner from end_turn
   // givesWay: the turn's summary, with bullet replies off: any message of
   // the turn is the reply over it, however short
@@ -1010,6 +1018,9 @@ export type EventBody =
       usage?: ClaudeTurnUsage | CodexTurnUsage | Record<string, unknown>;
       error?: string;
       errorKind?: TurnErrorKind;
+      // "Not it, keep waiting" stopped it: the message (its turnId) the user
+      // turned away, which no later session is told of (runner/pools.ts, handoffNote).
+      turnedAway?: string;
       needs?: NeedsWho;
       asks?: OpenAsk[];
       // With needs "nothing": end_turn's suggested follow-ups.
@@ -1040,7 +1051,9 @@ export type EventBody =
   // recovery leaves for queued messages a restart stopped, true when any was
   // someone's own (restart.ts). startedThreadId: a follow-up on the done
   // card was started in this new thread (threads.carryOn), for the app to link.
-  | { type: 'system.note'; text: string; wake?: true; woke?: true; login?: true; folder?: true; savedMessage?: true; boxLost?: true; outside?: true; elsewhere?: true; supersededReminder?: string; queuedUserInput?: boolean; startedThreadId?: string }
+  // reply: on the note a Codex thread gets for the message that woke it.
+  // turnedAway: "Back to waiting", with the message as on turn.completed.
+  | { type: 'system.note'; text: string; wake?: true; woke?: true; login?: true; folder?: true; savedMessage?: true; boxLost?: true; outside?: true; elsewhere?: true; supersededReminder?: string; queuedUserInput?: boolean; startedThreadId?: string; reply?: MailReply; turnedAway?: string }
   | { type: 'error'; message: string; loginNotice?: string }
   // A command action that ran (patches.ts): its output, truncated like a
   // tool result. Outside any turn.

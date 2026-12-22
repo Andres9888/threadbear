@@ -482,9 +482,13 @@ test('a failed timer behind more scheduled jobs than one function may read is st
 // already started whose `allowed` was refused would leave its request
 // claimed. A new request waits for the machine.
 test('during the stepping stone, a request is answered and closed as before, keeping a backfilled one in step', async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-stepping-'));
+  const top = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-stepping-'));
   try {
     const convex = path.join(import.meta.dirname, '../../../convex');
+    // Beside runner/ as in the repo, as the backend shares some of its files.
+    const root = path.join(top, 'convex');
+    fs.mkdirSync(root);
+    fs.symlinkSync(path.join(convex, '../runner'), path.join(top, 'runner'));
     for (const f of fs.readdirSync(convex)) if (f.endsWith('.ts')) fs.copyFileSync(path.join(convex, f), path.join(root, f));
     const stepping = path.join(root, 'stepping.ts');
     fs.writeFileSync(stepping, fs.readFileSync(stepping, 'utf8').replace('export const STEPPING: readonly string[] = [];', "export const STEPPING: readonly string[] = ['requestState'];"));
@@ -511,7 +515,7 @@ test('during the stepping stone, a request is answered and closed as before, kee
     assert.equal(row('req-pend01').requestState.kind, 'closed');
     assert.equal(await outcome(decide('req-pend01', 'claimed', { claim: ATTEMPT })), 'badArgs');
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(top, { recursive: true, force: true });
   }
 });
 

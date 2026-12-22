@@ -36,6 +36,8 @@ import { runningSession } from '../cli-session.ts';
 import { writeSlot } from '../slot.ts';
 import { heldMode } from './outside.ts';
 import { keptRefusal } from './pools.ts';
+import { toHeldMail } from './mail.ts';
+import { emailsOf } from '../mail-watch.ts';
 
 // What T placed for a move, so adopting after a restart and throwing it
 // away after a failure both know (<home>/moves/<moveId>/placed.json).
@@ -474,6 +476,16 @@ export function capMovedCeilings(rec: Record<string, unknown>): boolean {
   } else if (wc !== undefined && !(ww && typeof ww === 'object')) {
     delete rec.wakeCeiling;
     changed = true;
+  }
+  // The message that woke it came to the runner it left, as did any kept
+  // beside it, which go with its next message.
+  const beside = emailsOf([(rec.keepWait as { more?: unknown } | null | undefined)?.more, rec.mailAgain].flatMap((l) => (Array.isArray(l) ? l : [])));
+  if (beside.length) rec.heldMail = [...(Array.isArray(rec.heldMail) ? rec.heldMail : []), ...toHeldMail(beside, new Date().toISOString())];
+  for (const key of ['keepWait', 'mailAgain', 'putBack']) {
+    if (rec[key] !== undefined) {
+      delete rec[key];
+      changed = true;
+    }
   }
   return changed;
 }

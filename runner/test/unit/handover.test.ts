@@ -10,6 +10,7 @@ import { handoverResumes, Restarter, restartPath, type RestartFile } from '../..
 import type { PersistedEvent } from '../../src/protocol.ts';
 import { FakeAccounts, FakeAdapter, makeHarness, testConfig, tick, type Harness } from '../helpers/fakes.ts';
 import { Runner, SAVE_RETRY_MS, type Notification, type ThreadActivity } from '../../src/runner.ts';
+import { MailWatch } from '../../src/mail-watch.ts';
 import { ThreadStore } from '../../src/store.ts';
 import { FakeClock } from '../../src/clock.ts';
 import { nullLogger } from '../../src/log.ts';
@@ -38,7 +39,7 @@ function primary(h: Harness, skip: string[], clock = new FakeClock()) {
   });
   runner.onNotification((n) => notes.push(n));
   runner.start({ skip: new Set(skip) });
-  return { runner, adapter, notes };
+  return { runner, adapter, notes, clock };
 }
 
 function threadFile(h: Harness, id: string): string {
@@ -101,6 +102,62 @@ test('a thread a draining runner has let go is "handing over", not "not found", 
   // Without a drain, a thread that isn't there is still not found.
   const fresh = makeHarness();
   assert.throws(() => fresh.runner.get(idle.id), (e: unknown) => e instanceof RpcError && e.code === ErrorCode.threadNotFound);
+});
+
+test('a thread put back to its wait as the old runner went: the new one, already watching, finishes that and wakes it with the kept email', async () => {
+  const said = 'until Priya sends the files';
+  const email = { id: 's:2', source: 'Slack', from: 'Priya', text: 'Here are the files.' };
+  for (const crashed of [false, true]) {
+    const h = makeHarness();
+    const { id } = create(h).thread;
+    h.adapter.last.init();
+    h.adapter.last.result('completed');
+    const b = primary(h, [id]);
+    // The new runner's own watcher, as main.ts has it.
+    const w = new MailWatch({
+      home: h.home,
+      userHome: h.home,
+      clock: b.clock,
+      log: nullLogger,
+      looks: () => true,
+      settings: () => ({ command: 'fetch' }),
+      run: async () => '[]',
+      generate: async () => ({ ok: true, model: 'x', value: JSON.stringify({ emails: [{ id: email.id, wake: [id.slice(0, 8)] }] }) }),
+      host: {
+        mailThreads: () => b.runner.mailThreads(),
+        wakeForMail: (...a) => b.runner.wakeForMail(...a),
+        holdMail: (...a) => b.runner.holdMail(...a),
+        passMail: (...a) => b.runner.passMail(...a),
+        mailToSortAgain: () => b.runner.mailToSortAgain(),
+        settleMailAgain: (...a) => b.runner.settleMailAgain(...a),
+        send: () => false,
+        start: () => 'x',
+        open: () => false,
+      },
+    });
+    w.start();
+    assert.equal((await w.look())?.woke, 0, 'nothing of the old one yet');
+    // As the old runner leaves it, saved.
+    h.runner.update({ threadId: id, snoozedUntil: new Date(h.clock.now() + 60 * MIN).toISOString() });
+    Object.assign(h.runner.threads.get(id)!.rec, {
+      wakeWhen: { said, person: 'Priya to send the files', by: 'agent' },
+      wakeCeiling: { said, ceiling: 'full' },
+      mailAgain: [email],
+      ...(crashed ? { putBack: { id: 'm1', from: 'Priya', app: 'Slack', said, note: 'Back to waiting for Priya to send the files.', read: true } } : {}),
+    });
+    h.runner.markDirty(h.runner.threads.get(id)!);
+    h.runner.flush();
+    assert.equal(b.runner.adopt(id, { crashed })?.wakeWhen?.said, said);
+    const { rec } = b.runner.threads.get(id)!;
+    assert.deepEqual([rec.putBack, rec.mailAgain, Boolean(rec.agentNotice)], [undefined, [email], crashed]);
+    const lines = b.notes.filter((n) => n.method === 'thread.event' && n.params.event.type === 'system.note' && n.params.event.text.startsWith('Back to'));
+    assert.equal(lines.length, crashed ? 1 : 0);
+    assert.equal((await w.look())?.woke, 1);
+    await tick();
+    assert.deepEqual([rec.mailAgain, rec.heldMail, rec.snoozedUntil], [undefined, undefined, undefined]);
+    assert.ok(b.adapter.last.sent.at(-1)!.text.includes(email.text));
+    w.stop();
+  }
 });
 
 test('a message queued during the turn moves across with the thread and starts on the new runner', async () => {

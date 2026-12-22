@@ -39,6 +39,7 @@ export const THREAD_REQUESTS: Record<string, Row> = {
   'threads.update': { what: 'Rename, archive, star, hibernate, and its pool, login, model or effort', relay: 'yes', phone: { via: 'update' } },
   'threads.markSeen': { what: 'Marking it read', relay: 'yes', phone: { via: 'update' } },
   'threads.hibernateWhen': { what: 'Hibernate until something happens', relay: 'yes', phone: { no: 'The phone hibernates until a time only.' } },
+  'threads.keepWaiting': { what: '"Not it, keep waiting" on the reply that woke it', relay: 'yes', phone: { no: 'The phone shows the message that woke it, not the way back to waiting.' } },
   'threads.share': { what: 'Sharing by link', relay: 'yes', phone: { via: 'share' } },
   'approvals.respond': { what: 'Answering an approval or a question', relay: 'yes', phone: { via: 'respond' } },
   'secrets.answer': { what: 'Answering a secret card', relay: 'yes', phone: { via: 'secret' } },

@@ -57,7 +57,7 @@ import { agentsStillWorking, ErrorCode, LIMITS, MISSING_LOGIN_PREFIX, PROTOCOL_V
 import { cliName, providerName, providersForHello } from './providers.ts';
 import { unsupportedResetMessage } from './reset-hint.ts';
 import { ceilingMode, leavesPlan, lowerMode, PLAN_EXIT_REFUSED, raises } from './access.ts';
-import type { ArchivedBy, ArchiveVerdict, UnarchiveVerdict, LibrarianStatus, LooseEnd, Project, Schedule } from './protocol.ts';
+import type { ArchivedBy, MailReply, ArchiveVerdict, UnarchiveVerdict, LibrarianStatus, LooseEnd, Project, Schedule } from './protocol.ts';
 import type { ProjectTask } from './project-tasks-store.ts';
 import { Projects } from './projects.ts';
 import type { Settings } from './settings.ts';
@@ -196,7 +196,7 @@ import { earlierAnswer, GUESS_CATCH_UP_MS, inboxGuessPart, turnVisualOrPinWhy, u
 import { nestedPart, senderPrefix, type NestedPart } from './runner/nested.ts';
 import { FAR_REPORT } from './far-reports.ts';
 import { ceilingPart, type CeilingPart } from './runner/ceiling.ts';
-import { HELD_MAIL_MAX, mailPart, type MailPart } from './runner/mail.ts';
+import { HELD_MAIL_MAX, mailPart, splitNotice, type MailPart } from './runner/mail.ts';
 import { heldMode, modeNewsLine, OUTSIDE_LIFTED_BY_MODE, outsidePart, type OutsidePart } from './runner/outside.ts';
 import { coldCompactPart, compactionResult, type ColdCompactPart, type Precompact } from './runner/cold-compact.ts';
 import { COPIED_REFUSAL, neutraliseCopied, realCopy } from './real-copy.ts';
@@ -428,6 +428,15 @@ export type Turn = {
   // (isCarryOn): new work, from Mike, a schedule, another thread or the
   // runner's own reports (settleInstructionsNews).
   newWork?: true;
+  // "Not it, keep waiting" is stopping it (runner/mail.ts, keepWaiting):
+  // however it ends, nothing it said counts (endPutBack).
+  putBack?: true;
+  // Its message was held for a compaction and never went to the CLI
+  // (runner/cold-compact.ts, keepHeldMessage).
+  neverSent?: true;
+  // It's about the email or message that woke the thread (KeptWait.id): the
+  // turn that opened with it, or the runner carrying that one on.
+  replyWake?: string;
   // A message in it was Mike's own: he's at the thread, so a check it does
   // or leaves owed needs no mark to tell him (completeTurn).
   byMike?: true;
@@ -1614,7 +1623,7 @@ export class Runner {
   // block lifts and any thread waiting for room on that login carries on by
   // itself (sendAccounts arms the room timer).
   private resetting = new Set<string>();
-  private limitRecheck?: LimitRecheck;
+  limitRecheck?: LimitRecheck;
 
   // A draining runner leaves the logins' limits to the primary (beginDrain).
   stopLimitRecheck(): void {
@@ -2014,10 +2023,23 @@ export class Runner {
     const onlyCards = rec.status === 'waiting' && !rec.turnId;
     if (onlyCards) rec.status = 'idle';
     const midTurn = rec.status === 'starting' || rec.status === 'running' || rec.status === 'waiting';
+    // The message that woke it, if the turn about it got as far as saying or
+    // doing something: its agent has read it (runner/mail.ts, noteWakeRead).
+    const wake = rec.putBack ?? rec.keepWait;
+    if (midTurn && rec.turnId && wake && !wake.read) {
+      const last = this.store.log(rec.id).read(Math.max(1, rec.lastSeq - 63), rec.lastSeq);
+      if (last.some((e) => e.turnId === rec.turnId && (e.type === 'assistant.text' || e.type === 'reasoning' || e.type === 'tool.call'))) wake.read = true;
+    }
+    // "Not it, keep waiting" was stopping that turn: ended here as it would
+    // have been (endPutBack). What its watcher is to sort again waits for it.
+    const back = this.takePutBack(st);
     // A turn the restart cut off may never have read what it was told of
     // presses (a crash, or Codex still holding the message). One that isn't
     // mid-turn settled already, unless the runner's stop ended it (stopTurn).
-    if (!midTurn) this.settlePresses(rec, false);
+    if (!midTurn) {
+      this.settlePresses(rec, false);
+      this.notePutBack(st, back);
+    }
     if (!midTurn && rec.pendingApprovals.length === 0 && rec.queue.length === 0) return false;
     // The turn may have ended on disk just before a crash stopped
     // thread.json being saved; then it only needs its status back.
@@ -2047,17 +2069,18 @@ export class Runner {
       if (rec.turnId) {
         const ev = this.emit(
           st,
-          { type: 'turn.completed', turnId: rec.turnId, outcome: 'interrupted', durationMs: 0, error: 'The runner stopped during this turn.' },
+          { type: 'turn.completed', turnId: rec.turnId, outcome: 'interrupted', durationMs: 0, ...(back ? { turnedAway: back.id } : { error: 'The runner stopped during this turn.' }) },
           rec.turnId,
         );
         rec.lastTurnCompletedSeq = ev.seq;
         // When it was last doing something: a crash or a power cut leaves
         // no time of its own.
-        rec.stoppedMidTurn = { turnId: rec.turnId, at: rec.lastActivityAt };
+        if (!back) rec.stoppedMidTurn = { turnId: rec.turnId, at: rec.lastActivityAt };
       }
       rec.turnId = undefined;
-      rec.status = 'stopped';
+      rec.status = back ? 'idle' : 'stopped';
     }
+    if (midTurn && back && !(ended && this.store.log(rec.id).read(ended.seq + 1, rec.lastSeq).some((e) => e.type === 'system.note' && e.text === back.note))) this.notePutBack(st, back);
     // A snoozed or archived thread holds its queue until it comes back, and
     // nothing sends it before then anyway, so a restart (planned or not)
     // leaves it for the wake-up to send. That includes a snooze that ended
@@ -2089,7 +2112,7 @@ export class Runner {
     }
     rec.queue.push(...keptQueue);
     this.markDirty(st);
-    return midTurn && !ended;
+    return midTurn && !ended && !back;
   }
 
   findTurnCompleted(threadId: string, turnId: string): PersistedEvent | undefined {
@@ -2262,6 +2285,8 @@ export class Runner {
   stopTurn(st: ThreadState): void {
     const { rec, rt } = st;
     const turn = rt.turn!;
+    if (turn.putBack) return this.endPutBack(st);
+    this.noteWakeRead(st);
     this.keepHeldMessage(st);
     this.persistInProgress(st, turn.turnId);
     this.expireApprovals(st, 'The runner stopped.');
@@ -3051,7 +3076,7 @@ export class Runner {
     // Written with less access than it has now: Mike's to read, not its
     // agent's (runner/ceiling.ts). Checked again as it leaves the queue.
     if (!this.underCeiling(st, opts.ceiling)) {
-      this.withholdMessage(st, { text, origin: opts.origin, scheduleId: opts.scheduleId });
+      this.withholdMessage(st, { text, origin: opts.origin, scheduleId: opts.scheduleId, ...(opts.origin === 'runner' ? { reply: opts.reply } : {}) });
       return opts.messageId ?? crypto.randomUUID();
     }
     if (opts.answers?.length && fromMike(text, opts)) {
@@ -3126,6 +3151,7 @@ export class Runner {
       }
     }
     const mikeWrote = fromMike(text, opts);
+    if (mikeWrote) this.dropKeptWait(st);
     const localSlash = mikeWrote && Boolean(this.commandPlan(st, text));
     if (mikeWrote && !localSlash) {
       delete rec.labReviews;
@@ -3171,6 +3197,7 @@ export class Runner {
     // Not a slash command, which says nothing to the agent.
     else if (mikeWrote && opts.ceiling === undefined && !opts.notOwner && !localSlash && !this.commandPlan(st, text)) msg.byOwner = true;
     if (opts.wakeReason && opts.origin === 'runner') msg.wakeReason = opts.wakeReason;
+    if (opts.reply && opts.origin === 'runner') msg.reply = opts.reply;
     if (opts.scheduleId) msg.scheduleId = opts.scheduleId;
     if (opts.preserveSchedule !== undefined) msg.preserveSchedule = opts.preserveSchedule;
     if (opts.scheduledSince !== undefined) msg.scheduledSince = opts.scheduledSince;
@@ -3400,6 +3427,7 @@ export class Runner {
     const turn = rt.turn!;
     const event = this.emit(st, { ...userMessage(msg), ...(queued ? { sentAs: msg.turnId } : {}) }, turn.turnId);
     this.markOlderInputs(st, msg, queued?.olderInputs);
+    this.dropKeptWait(st, msg);
     // A message into a running turn (one the CLI opened during a wait)
     // ends a wait for the network as one starting a turn does.
     this.netWait(st, { kind: 'turnStarted', turnId: msg.turnId });
@@ -3555,6 +3583,7 @@ export class Runner {
     }
     // Started: how this turn ends says whether it wants Mike now.
     delete rec.quietWake;
+    this.dropKeptWait(st, msg);
     rt.idleTimer?.cancel();
     rt.idleTimer = undefined;
     rt.queueRetry?.cancel();
@@ -3575,6 +3604,7 @@ export class Runner {
     rt.turn = { turnId: msg.turnId, startedAt, interruptRequested: false, messages: [msg.turnId], edited: new Set(), access: this.modeOf(rec) };
     // Set as the prompt goes (deliver), after any move or wait before it.
     rt.ranWith = undefined;
+    if (rec.keepWait) rt.turn.replyWake = rec.keepWait.id;
     if (msg.persistentOnce) rt.turn.persistentOnce = true;
     if (msg.byOwner) rt.turn.byOwner = true;
     if (msg.outside) rt.turn.outside = msg.outside;
@@ -3711,7 +3741,9 @@ export class Runner {
     const off = this.offKeptPool(rec);
     if (off) throw new Error(keptElsewhere(off));
     // Deleted (which leaves rt.turn as it was) or interrupted meanwhile.
-    const gone = () => rt.deleted || rt.turn?.turnId !== msg.turnId;
+    // Or its message turned away ("Not it, keep waiting"), which with a live
+    // CLI keeps the turn till that says it has ended.
+    const gone = () => rt.deleted || rt.turn?.turnId !== msg.turnId || rt.turn.putBack === true;
     // Looks at the folder's Claude Code settings on the trust worker, as a
     // folder outside git is walked, which held the main thread for seconds
     // at every message (19 Nov). After the look, the turn may have been
@@ -4545,6 +4577,11 @@ export class Runner {
           }
         }
         this.saveInterruptedMessages(st, r);
+        // Put back to its wait: over, whatever the CLI had left to answer.
+        if (turn.putBack) {
+          this.completeTurn(st, r);
+          break;
+        }
         if (!r.own && !turn.deliveryKnown && !r.unreceived?.includes(turn.recoveryInput ?? '') && ((!turn.interruptRequested && r.outcome === 'completed') || turn.modelOutput || (r.usage && Object.values(r.usage).some(n => typeof n === 'number' && n > 0)))) this.settleInterruptedMessages(st);
         // Which of this turn's messages the CLI's turn answered. The CLI
         // lists them in sending order, so everything up to the last one
@@ -4743,6 +4780,7 @@ export class Runner {
     // (Codex's and Gemini's review, 28 Nov 2026).
     if (this.withdrawNudge(st)) rt.turn.wokeFromJob = true;
     rt.finished = [];
+    this.dropKeptWait(st);
     // Working again, so not finished for threads waiting on it.
     delete rec.finished;
     // Nor stopped at a limit any more: a move later, or the wait's timer,
@@ -4762,10 +4800,25 @@ export class Runner {
     this.markDirty(st);
   }
 
+  // What a turn cost, added to the thread's total. total_cost_usd is a
+  // running total for the native session (resume carries it on); a drop
+  // means the CLI started counting again.
+  countCost(st: ThreadState, r: TurnResult): number | undefined {
+    const { rec } = st;
+    if (r.totalCostUsd === undefined) return undefined;
+    const prev = rec.sessionCostTotal ?? 0;
+    const cost = r.totalCostUsd >= prev ? r.totalCostUsd - prev : r.totalCostUsd;
+    rec.sessionCostTotal = r.totalCostUsd;
+    rec.costUsd = round6((rec.costUsd ?? 0) + cost);
+    return round6(cost);
+  }
+
   completeTurn(st: ThreadState, r: TurnResult): void {
     const { rec, rt } = st;
     const turn = rt.turn;
     if (!turn) return;
+    if (turn.putBack) return this.endPutBack(st, r);
+    this.noteWakeRead(st, r);
     this.settleInstructionsNews(st, r.outcome === 'completed' && !turn.interruptRequested);
     this.flushDeltas(st);
     rt.inProgress.clear();
@@ -4778,16 +4831,7 @@ export class Runner {
     // the one the turn ran on, which a move mid-turn has taken off rec. Not
     // after a command the runner answered itself (/status), which ran nothing.
     if (!turn.local) this.limitRecheck?.afterTurn(rt.sessionAccountId ?? rec.accountId);
-    let turnCost: number | undefined;
-    if (r.totalCostUsd !== undefined) {
-      // total_cost_usd is a running total for the native session (resume
-      // carries it on); a drop means the CLI started counting again.
-      const prev = rec.sessionCostTotal ?? 0;
-      turnCost = r.totalCostUsd >= prev ? r.totalCostUsd - prev : r.totalCostUsd;
-      rec.sessionCostTotal = r.totalCostUsd;
-      rec.costUsd = round6((rec.costUsd ?? 0) + turnCost);
-      turnCost = round6(turnCost);
-    }
+    const turnCost = this.countCost(st, r);
     const outcome = turn.interruptRequested && r.outcome !== 'completed' ? 'interrupted' : r.outcome;
     // A turn the CLI opened by itself during a wait (a background job
     // ended) that got through ends the wait: the agent has carried on. One
@@ -5376,6 +5420,8 @@ export class Runner {
     rt.activeAt = this.clock.now();
     rec.turnId = undefined;
     rec.lastTurnCompletedSeq = completedSeq;
+    // Nothing for Mike in a turn he stopped with "Not it, keep waiting".
+    if (finished?.putBack) rec.lastSeenSeq = Math.max(rec.lastSeenSeq, completedSeq);
     // A subagent's card outlives the turn (completeTurn), so the thread is
     // still waiting on Mike.
     rec.status = rt.approvals.size ? 'waiting' : status;
@@ -5398,6 +5444,8 @@ export class Runner {
     const { rec, rt } = st;
     const turn = rt.turn;
     if (!turn) return;
+    if (turn.putBack) return this.endPutBack(st);
+    this.noteWakeRead(st);
     // A failed turn is Mike's to see, whatever an earlier one waited on.
     delete rt.awaitedShells;
     // A message held for a compaction never reached the CLI (runner/cold-compact.ts).
@@ -5593,7 +5641,8 @@ export class Runner {
       // wrote the transcript but before its init reached the runner, so
       // sessionUsed never got set. Resume it instead, once (4 Nov 2026).
       const inUse = Boolean(err && !rt.resumed && /Session ID \S+ is already in use/i.test(err.message));
-      if (((notFound && rt.resumed) || inUse) && !rt.retriedFresh && !this.offKeptPool(rec)) {
+      // Not for a turn someone has stopped: its message mustn't go after all.
+      if (((notFound && rt.resumed) || inUse) && !rt.retriedFresh && !rt.turn.interruptRequested && !this.offKeptPool(rec)) {
         this.cli(st, { kind: 'retryFresh' });
         if (inUse) {
           rec.sessionUsed = true;
@@ -5984,8 +6033,11 @@ export class Runner {
       // worktree's) says where it was moved to, which is no longer where it
       // is: Mike's pick goes as any other move does (Codex's review, 1 Dec
       // 2026).
+      // One about a message it was told to forget holds anywhere.
       if (rec.agentNotice !== undefined) {
-        delete rec.agentNotice;
+        const { notIt } = splitNotice(rec.agentNotice);
+        if (notIt) rec.agentNotice = notIt;
+        else delete rec.agentNotice;
         this.markDirty(st);
       }
       // And the copy a running turn keeps to tell a fresh session again
@@ -7131,9 +7183,13 @@ export class Runner {
   // Whether this runner's own email watcher is looking for new emails and
   // messages (set by main.ts from it: MailWatch.watching).
   mailWatching?: () => boolean;
+  // Has it look soon, for the emails of mailToSortAgain.
+  ringMail?: () => void;
   // Whether a thread's folder is marked private, or was (set by main.ts from
   // FolderPrivacy, which knows worktrees, links and moves).
   threadPrivate?: (rec: ThreadRecord) => boolean;
+  // The same as last said on the summaries (runner/mail.ts, noteMailWatching).
+  mailWatched = false;
 
   // Follow-ups being started now, by thread, row and words: a second tap
   // while the first is still going gets the same thread.
@@ -7487,8 +7543,9 @@ export class Runner {
     if (rec.wakeWhen && rec.snoozedUntil) {
       // `agent`: the thread's own agent set it (WakeWhen.by), not Mike.
       const { by, ...wakeWhen } = rec.wakeWhen;
-      s.wakeWhen = { ...wakeWhen, ...(by === 'agent' ? { agent: true as const } : {}) };
+      s.wakeWhen = { ...wakeWhen, ...(this.mailWatched && !rec.archivedAt && this.mailShown(st) ? { watched: true as const } : {}), ...(by === 'agent' ? { agent: true as const } : {}) };
     }
+    if (rec.keepWait && !rec.snoozedUntil && !rec.archivedAt) s.keepWaiting = { id: rec.keepWait.id, from: rec.keepWait.from, ...(rec.keepWait.app ? { app: rec.keepWait.app } : {}) };
     if (rec.waitingOn && rec.snoozedUntil) s.waitingOn = rec.waitingOn.map((w) => ({ threadId: w.threadId, title: w.title, ...(w.until ? { until: w.until } : {}), ...(w.done ? { done: true as const } : {}) }));
     // Only while something still listens for the restart: one archived when
     // it came isn't told, and its watch is spent (Codex's review, 19 Nov).
@@ -8543,7 +8600,7 @@ for (const part of [looseEndsPart, quietInboxPart, inboxGuessPart, nestedPart, c
 // allowed at; lowered since, the send is refused here, where it's queued, so
 // no wait after the tool's own check (a handover's reconnect) lets it through
 // (finding 226, checkSender).
-export type SendOptions = { persistentOnce?: true; fastOnce?: 'claude' | 'codex'; outside?: string; notOwner?: true; mikesAct?: true; ceiling?: PermissionMode; sender?: { threadId: string; mode: PermissionMode }; origin?: MessageOrigin; wakeReason?: string; scheduleId?: string; preserveSchedule?: boolean; queue?: boolean; answers?: AskAnswer[]; askViews?: AskViews; editOf?: number; messageId?: string; scheduledSince?: number; videos?: PhoneVideoInput[] };
+export type SendOptions = { persistentOnce?: true; fastOnce?: 'claude' | 'codex'; outside?: string; notOwner?: true; mikesAct?: true; ceiling?: PermissionMode; sender?: { threadId: string; mode: PermissionMode }; origin?: MessageOrigin; wakeReason?: string; reply?: MailReply; scheduleId?: string; preserveSchedule?: boolean; queue?: boolean; answers?: AskAnswer[]; askViews?: AskViews; editOf?: number; messageId?: string; scheduledSince?: number; videos?: PhoneVideoInput[] };
 
 // What recheckWaitStates compares: a change to either is a new summary.
 function workKeyOf(work: { what: string; line: string } | undefined): string | undefined {
