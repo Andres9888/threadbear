@@ -1770,6 +1770,16 @@ across projects in one list, the task added last at the top. Under **All
 tasks** on the left are your views, then your projects; the numbers at the
 top count what the one you picked shows.
 
+Every task has a status, in one of three groups: **To do** (Up next, To do,
+Backlog), **In progress** (In progress, Waiting) and **Complete** (Done,
+Dropped). The small mark beside it says which: a blue ring that keeps turning
+while it's in progress (it holds still with Reduce Motion on), two bars
+while it's waiting, a dot in the ring for up next and a dotted ring for the
+backlog. **Needs you** is separate, an amber badge a task can have whatever
+its status: a thread on it is waiting on you, it has a question for you, or
+an agent left you a job that isn't started yet. A to-do you wrote for
+yourself doesn't get one.
+
 A view is a list you make by saying what it shows. Click **New view** and
 a box comes up: say or type, in your own words, something like "high
 priority with no due date" and press Return (or click one of the examples
@@ -1780,7 +1790,9 @@ view for you to name. At the top of an open view are its name, its counts
 and its conditions as chips, as in a Notion database: click the word after
 the field (**is ▾**) to pick **is**, **is not**, **is empty** or **is not
 empty** (tags and projects say **contains** and **does not contain**), click
-the values to pick others, and × to take one away. **＋** and a field adds a
+the values to pick others, and × to take one away. **Status** lists its three
+groups: tick a group to take everything in it, or the statuses under it one
+by one. **Needs you** is a condition of its own, **yes** or **no**. **＋** and a field adds a
 dashed chip with its values open: pick the word first if you like, then
 tick a value and it's kept (close the menu without one and it goes). For
 **Due date** you can also pick days of your own: **is on**, **is before**,
@@ -1833,8 +1845,8 @@ Android app the **Tasks** button is at the top of the Inbox.
 
 On desktop, **Sort**, **Group** and **Show** above the list
 change it, and the app remembers what you pick: sort by newest or
-oldest added, recently changed, priority or due date; group by status,
-project or priority; and choose what shows. Done and dropped tasks stay
+oldest added, recently changed, priority or due date; group by status (In
+progress, then To do), project or priority; and choose what shows. Done and dropped tasks stay
 out until you ask for them, there or with the count under the list.
 A subtask is counted on its parent's row (1 of 3 is one of three done) unless
 it needs you or you ask for subtasks as rows of their own, and tasks agents
@@ -1843,7 +1855,7 @@ it, and again on any of those to go a level deeper: open ones first, then
 finished ones. A subtask an agent added that nobody has touched for two
 weeks sinks into one dim line at the bottom of its parent, **N quiet for
 over two weeks**. Click it to see them. Nothing asks you about those. **List**, **Columns** and **Calendar** lay the tasks out as the list,
-a board of status columns, or a calendar (grouping is the list's own). The
+a board with a column for each status under its group, or a calendar (grouping is the list's own). The
 calendar shows a month, Monday first, each task on the day it's due, subtasks
 included: red once it's late, struck through once done. Use the arrows to
 change month and Today to come back. A day with more than four tasks shows
@@ -2023,8 +2035,9 @@ button looks through titles, details and tags. The bar
 at the bottom switches between three layouts, and the phone remembers the
 one you last used and the chip you picked:
 
-- **List**: every task full width, with its priority, projects, Needs you or
-  Waiting, its due date (red when late, blue today) and how many of its
+- **List**: every task full width, with its priority, projects, the amber
+  Needs you badge, a status its mark alone may not say (Waiting, Up next,
+  Backlog), its due date (red when late, blue today) and how many of its
   subtasks are done on one line. Tap the arrow on a task with subtasks to
   unfold them.
 - **Board**: one status column at a time, in the Mac's order. Swipe sideways
@@ -2106,7 +2119,7 @@ at the top (a live Board or List view across every project showing Running,
 Needs you and Waiting items, with a toggle back to the project Cards grid), and
 expanding any project reveals its **Threads**, **Pull Requests** (read from its
 GitHub repos via `gh`, clicking one opens the normal PR tab), its task **Lists**
-(such as Backlog, Milestone 1, Ideas). Clicking
+(such as Milestone 1 or Ideas). Clicking
 the project row itself opens its page. Every project keeps its own list of tasks and open
 questions. Its Tasks view shows a Linear-style **List** table and **Board**
 columns, list filter pills and search. Each row shows its status circle, kind,

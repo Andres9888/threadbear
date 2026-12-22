@@ -10,6 +10,40 @@ projectId except for unfiled. `tags?: string[]` are labels. Both allow up to
 12 entries, tags up to 40 characters. Backlog and Up next are todo tasks
 in lists named Backlog and Up next. Saving or commenting never starts work.
 
+## Status, and whether it needs you
+
+Every open task shows two separate things: a status (how far the work is)
+and a yes or no, Needs you (whether it's the user's turn). Neither hides the
+other, and neither is stored: both are worked out from the task and what its
+linked threads are doing, the same way everywhere
+(shared/cases/task-status.json).
+
+The statuses are a fixed set in three groups, in this order:
+
+| group | statuses |
+|---|---|
+| To do | `upNext` Up next, `todo` To do, `backlog` Backlog |
+| In progress | `doing` In progress, `waiting` Waiting |
+| Complete | `done` Done, `dropped` Dropped |
+
+- `done` and `dropped` are the stored `state`.
+- `doing`: the state is doing, or a linked thread is running.
+- `waiting`: the state is waiting.
+- A `todo` state is `backlog` or `upNext` when its `list` is named that
+  (case and spaces round it ignored), else `todo`.
+
+Needs you is on for an open task when a linked thread is waiting on the
+user. Otherwise it's off while a linked thread runs, and else on for a
+question, and for a task owned by the user that somebody else added (`by`
+isn't `you`) whose status is `upNext`, `todo` or `waiting`: a job an agent
+left them. A to-do the user wrote themselves only says who it's on, and one
+put in the Backlog doesn't ask.
+
+Picking a status writes `state` and, as Backlog and Up next are lists on the
+wire, `list` with it: Backlog and Up next set `todo` and that list; To do,
+In progress and Waiting set the state and clear the list when it's one of
+those two (any other list stays); Done and Dropped leave the list alone.
+
 - `tasks.list` also returns `workspace: true` when enabled. With no project
   filter it returns each row once. `tasks.updated` continues to replace one
   storage group, keyed by the original projectId.
@@ -305,8 +339,8 @@ moving its icon or label.
 The phones and the website don't read every task for this: from backend API
 164 the runner counts each badge for them (runner/src/task-badge.ts
 `taskBadges`) over its open tasks, from the synced `userPrefs.taskViews`,
-each task's status the list shows (worked out from its threads, as the
-Mac's), on this machine's local date, and sends
+each task's status and Needs you as the list shows them (worked out from
+its threads, as the Mac's), on this machine's local date, and sends
 `taskBadges: [{ color: "red" | "amber" | "blue", count, view }]` on its
 heartbeat, `view` the view's name (up to 40 characters), in red, amber, blue
 order, only the colours with a count above 0. It is sent as `[]` when the
@@ -472,7 +506,7 @@ the two empty ones.
 
 | field | values | matches |
 |---|---|---|
-| `status` | `todo`, `doing`, `needsYou`, `waiting`, `done`, `dropped` | the status the list shows, worked out from its threads |
+| `status` | `todo`, `plainTodo`, `backlog`, `upNext`, `doing`, `waiting`, `done`, `dropped`, `needsYou` | the status the list shows ("Status, and whether it needs you", above). `todo` is the whole To do group, as it was before Backlog and Up next were statuses; `plainTodo` is To do itself. `needsYou` isn't a status: it matches a task that needs the user, whatever its status |
 | `list` | a list's name (`Backlog`, `Up next`, `Ideas`, or the user's own), `none` | the task's list |
 | `priority` | `urgent`, `high`, `medium`, `low`, `none` | |
 | `due` | `overdue`, `today`, `tomorrow`, `thisWeek`, `next7Days`, `thisMonth`, `any`, `none` | the due day on this machine's clock: `overdue` is before today, `thisWeek` Monday to Sunday of this week, `next7Days` today and the six days after, `any` has a date, `none` has none |
@@ -484,6 +518,21 @@ the two empty ones.
 | `threads` | `any`, `none` | whether a thread is linked |
 | `title` | text | the title contains it |
 | `added`, `changed` | `today`, `last7Days`, `last30Days` | when it was added, or last changed |
+
+Needs you is written as a `status` value because that's how it was before it
+was split from the status: a field of its own would be ignored by an app
+from before, which would then show every task. The apps show a `status`
+clause of just `[needsYou]` as its own condition, Needs you, Yes (`is`) or
+No (`isNot`), and offer it beside Status, never in Status's menu. A clause
+mixing it with statuses matches either, as it always did, and its menu shows
+Needs you only so it can be unticked.
+
+Status's menu lists the statuses under their groups. A group's own line
+ticks or unticks all of it, and shows a dash when some are ticked. The whole
+To do group is written `todo` (some of it as `upNext`, `plainTodo` and
+`backlog`), and a chip names a whole group once: "To do (all)", "In progress
+(all)", "Complete". An app from before these values matches nothing by
+`plainTodo`, `backlog` and `upNext`.
 
 A clause whose field or op a reader doesn't know is kept as it is when the
 view is saved and ignored when matching; an unknown value matches nothing.
@@ -497,7 +546,10 @@ view never comes up empty by a switch: done and dropped tasks show in a view
 whose `status` clause with `is` names `done` or `dropped`, and tasks an agent
 or the librarian added show in one whose `addedBy` clause with `is` names
 them, a clause in a group as well. A view's `sort`, `group` and `layout` are used while it is open, and
-changing one from the page's top saves it on that view; All tasks and the
+changing one from the page's top saves it on that view; `group: 'status'` is
+a heading per group (In progress, To do, Complete), a row naming its status
+when it isn't the one its group is named after, and the columns are one per
+status under their group's heading (To do, In progress, Complete); All tasks and the
 project rows keep the app's own (`layout` unset is the app's too). A
 `layout` the Mac doesn't know is kept on save and read as unset; the phones
 and the website ignore the field.

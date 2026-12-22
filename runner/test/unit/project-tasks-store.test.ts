@@ -11,8 +11,8 @@ import { FakeClock } from '../../src/clock.ts';
 import { nullLogger } from '../../src/log.ts';
 import type { Notification } from '../../src/runner.ts';
 import { fillTask, tagExamples, weekendDue } from '../../src/task-autofill.ts';
-import { taskBadge, taskBadges, dueDay, statusOf, threadLive, type ThreadLive } from '../../src/task-badge.ts';
-import { matchesView, readMatchView, type ShownStatus, type ViewClock } from '../../src/task-view-match.ts';
+import { taskBadge, taskBadges, dueDay, needsYouOf, statusOf, threadLive, type ThreadLive } from '../../src/task-badge.ts';
+import { matchesView, readMatchView, type Shown, type ShownStatus, type ViewClock } from '../../src/task-view-match.ts';
 import { buildViewSystem, listViewLists, parseView, readCurrentView, readViewAnswer, viewContext, type ViewParseDeps } from '../../src/task-views.ts';
 
 // docs/protocol/projects.md, "Tasks".
@@ -1937,16 +1937,19 @@ test('the Tasks badges count the open tasks each badge view matches, a task in t
   assert.deepEqual(taskBadge(tasks, today), { count: 2, tone: 'red' }, 'the old badge goes on as it was');
 });
 
-test("a task's status is raised by its threads, as the Mac's list shows it", () => {
-  const t = (extra: Partial<ProjectTask>) => ({ id: 't1', type: 'task', state: 'todo', threadIds: ['th1'], ...extra }) as ProjectTask;
-  const with_ = (live: ThreadLive | undefined) => () => live;
-  assert.equal(statusOf(t({}), with_('needsYou')), 'needsYou');
-  assert.equal(statusOf(t({}), with_('running')), 'doing');
-  assert.equal(statusOf(t({ state: 'waiting' }), with_('idle')), 'waiting');
-  assert.equal(statusOf(t({}), with_(undefined)), 'todo');
-  assert.equal(statusOf(t({ owner: { kind: 'you' } }), with_('idle')), 'needsYou');
-  assert.equal(statusOf(t({ type: 'question' }), with_('running')), 'doing');
-  assert.equal(statusOf(t({ state: 'done' }), with_('needsYou')), 'done');
+// The Mac's, the website's and the iPhone's too (docs/protocol/task-workspace.md, "Status, and whether it needs you").
+test('the shared task status cases', () => {
+  type Case = { name: string; task: ProjectTask; threads: Record<string, ThreadLive>; expect: Shown };
+  const file = path.join(import.meta.dirname, '../../..', 'shared/cases/task-status.json');
+  const { cases } = JSON.parse(fs.readFileSync(file, 'utf8')) as { cases: Case[] };
+  for (const c of cases) {
+    const live = (id: string) => c.threads[id];
+    assert.deepEqual({ status: statusOf(c.task, live), needsYou: needsYouOf(c.task, live) }, c.expect, c.name);
+  }
+  assert.ok(cases.length >= 30);
+});
+
+test("a thread's wait state says whether it runs or needs the user", () => {
   assert.deepEqual(
     (['card', 'review', 'needsYou', 'working', 'job', 'landing', 'done', 'hibernating', 'archived', undefined] as const).map(threadLive),
     ['needsYou', 'needsYou', 'needsYou', 'running', 'running', 'running', 'idle', 'idle', 'idle', undefined],
@@ -1956,7 +1959,7 @@ test("a task's status is raised by its threads, as the Mac's list shows it", () 
 // The website's and the Mac's saved view cases, through the runner's copy of
 // the matcher (task-view-match.ts), which the badges count with.
 test('the shared saved view cases', () => {
-  type Case = { name: string; view: unknown; task?: ProjectTask; status?: ShownStatus; now?: string; expect: unknown };
+  type Case = { name: string; view: unknown; task?: ProjectTask; status?: ShownStatus; needsYou?: boolean; now?: string; expect: unknown };
   const file = path.join(import.meta.dirname, '../../..', 'shared/cases/task-views.json');
   const { cases } = JSON.parse(fs.readFileSync(file, 'utf8')) as { cases: Case[] };
   const clockAt = (now: string): ViewClock => {
@@ -1968,7 +1971,7 @@ test('the shared saved view cases', () => {
     if (!c.task) continue;
     const view = readMatchView(c.view);
     assert.ok(view, `${c.name}: the view reads`);
-    assert.equal(matchesView(view, c.task, c.status!, clockAt(c.now!)), c.expect, c.name);
+    assert.equal(matchesView(view, c.task, { status: c.status!, needsYou: c.needsYou === true }, clockAt(c.now!)), c.expect, c.name);
     ran++;
   }
   assert.ok(ran >= 200);
@@ -2115,11 +2118,11 @@ test('a mostly-"or" sentence reads as an any filter of and-groups; groups joinin
   const ctx = { projects: [{ id: 'p1', title: 'Threadbear' }], lists: listViewLists([]), tags: ['weekday', 'weekend'] };
   const weekday = { field: 'tag', op: 'is', values: ['weekday'] };
   const urgent = { field: 'priority', op: 'is', values: ['urgent'] };
-  const upNext = { field: 'list', op: 'is', values: ['Up next'] };
+  const upNext = { field: 'status', op: 'is', values: ['upNext'] };
   const bug = { field: 'kind', op: 'is', values: ['bug'] };
-  const said = 'tagged weekday, or urgent and on Up next';
+  const said = 'tagged weekday, or urgent and up next';
   const system = buildViewSystem(ctx, TUESDAY);
-  assert.ok(system.includes('"tagged weekday, or urgent and on Up next" is any: [tag is [weekday], {"all": [priority is [urgent], list is [Up next]]}]'), 'the prompt shows an or filter of and-groups');
+  assert.ok(system.includes('"tagged weekday, or urgent and up next" is any: [tag is [weekday], {"all": [priority is [urgent], status is [upNext]]}]'), 'the prompt shows an or filter of and-groups');
   assert.match(system, /"has a due date" is due is \[any\]/, 'and how to say "has one"');
   assert.match(system, /isNot \[none\]/);
   // An "or" filter with an and-group, written with no `all` key.

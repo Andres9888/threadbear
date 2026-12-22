@@ -95,7 +95,9 @@ Built 28 Oct 2026 (thread 66935d23).
   beside it as a group), × to take one away, ＋ for a field (a dashed chip
   saved once a value is ticked) or a Group, the first and ▾ / or ▾ between
   chips to switch the line, **Edit** to say what to change, and **Undo**
-  (one level) for the last change. Dashed chips and unfinished groups
+  (one level) for the last change. Status's menu has its three groups,
+  each ticked whole or in part, and Needs you is a chip of its own, Yes or
+  No. Dashed chips and unfinished groups
   live only on the page. Every change goes
   up at once as the whole list through `phone:setUserPrefs`, rolled back
   with a note if it's refused; a list from the Mac replaces what's shown
