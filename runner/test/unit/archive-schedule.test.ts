@@ -1357,6 +1357,34 @@ test('S9: joins failing while today is quiet, one each 15 minutes: new text goes
     assert.equal((await c.find('more')).length, 1);
   }));
 
+test('S9: Convex answering nothing for half an hour, first noticed by a join: nothing but it is noted, and what is new once it answers goes at once', () =>
+  using({}, async (c) => {
+    await inDays(c);
+    const { liveSegments } = c.cs.api;
+    let down = false;
+    c.cs.api.liveSegments = async () => {
+      if (down) throw new Error('fetch failed');
+      return liveSegments();
+    };
+    const at = joinsFail(c);
+    // Its second loss, a put since the first, is noted as its own by the put itself.
+    for (const more of ['once', 'twice']) {
+      // Asked what it holds while it still answers: it isn't again for an hour.
+      c.s.limitSet();
+      await c.pass();
+      c.advance(16 * MIN);
+      const n = at.length;
+      down = true;
+      assert.deepEqual(await c.pass(30 * MIN, MIN), []);
+      assert.ok(at.length > n, more);
+      assert.equal(tryOf(c, -1), undefined, more);
+      assert.equal(said(c).failing, undefined, more);
+      down = false;
+      await c.say(B, more);
+      assert.deepEqual(spanOf(await c.pass()), [TODAY], more);
+    }
+  }));
+
 test('S9: a join built, its files gone before its put: one failure, its own, and nothing else is said to fail', () =>
   using({}, async (c) => {
     await inDays(c);

@@ -92,7 +92,7 @@ type BuildTotal = { built: number; empty: number; retried: number; aborted: numb
 // BuildResult's.
 // `put`: built, but not put (its dirt kept): `room` none in Convex now,
 // `refused` how Convex refused it.
-export type GaveUp = { t0: number; t1: number | null; why: string; stale?: true; tooBig?: true; put?: true; room?: true; refused?: string };
+export type GaveUp = { t0: number; t1: number | null; why: string; stale?: true; tooBig?: true; put?: true; room?: true; lost?: true; refused?: string };
 // `builtRev`: of a period's build (the worker's; its segment's header).
 // `uploaded`: a build that put what it built (`tb archive build --upload`).
 export type BuildResult = { buildSeq: number; builtRev?: number; periods: PeriodBuilt[]; kept?: string; heapPeak?: number; gaveUp?: GaveUp[]; total?: BuildTotal; uploaded?: true } | { aborted: string } | { failed: string } | { tooBig: string };

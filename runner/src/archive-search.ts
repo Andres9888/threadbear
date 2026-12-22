@@ -728,7 +728,7 @@ export class ArchiveSearch implements ArchiveToolControl {
             // No answer (or no more uploads this hour), so the next may get none either: every one waits.
             if (free && (out.limited || (out.lost && !(await note(p, 'lost'))))) return { failed: out.why };
             if (!out.stopped) say(p, out.why);
-            gaveUp.push({ ...p, why: `built, not put: ${out.why}`, put: true, ...(out.room ? { room: true } : {}), ...(out.refused ? { refused: out.refused } : {}) });
+            gaveUp.push({ ...p, why: `built, not put: ${out.why}`, put: true, ...(out.room ? { room: true } : {}), ...(out.lost ? { lost: true } : {}), ...(out.refused ? { refused: out.refused } : {}) });
             // The handover guard: no other period would be put either, so none is built.
             if (out.stopped) break;
             continue;
@@ -881,6 +881,8 @@ export class ArchiveSearch implements ArchiveToolControl {
     const seg = this.segmentsNow();
     if (!seg) return false;
     let join: Period | undefined;
+    // What Convex held before a join that got no answer still goes: asked again, it might not answer that either, and everything would wait.
+    let before: (() => void) | undefined;
     try {
       if (this.look && (this.now() < this.look.at || this.now() - this.look.at >= LOOK_MS)) this.look = undefined;
       const ask = () => this.index.call<BuildDue>({ kind: 'buildDue', ...(this.look ? { look: this.look } : {}) }, 60_000);
@@ -897,15 +899,21 @@ export class ArchiveSearch implements ArchiveToolControl {
       }
       if (!due || !this.look) return false;
       const { live, free } = this.look;
-      if (due.join) join = due.period;
+      if (due.join) {
+        const { look: was, limits } = this;
+        join = due.period;
+        before = () => void (limits === this.limits && (this.look = was));
+      }
       const r = await this.run(seg, due.order, { put: { seg: seg.segments, live, layout: due.layout, guard: () => this.scheduleGuard() }, free, ...(due.early ? { early: due.early } : {}), ...(join ? { tries: 1 } : {}) });
       if ('failed' in r) throw new Error(r.failed);
       if (!('periods' in r)) return false;
+      if (r.gaveUp?.some((p) => p.lost)) before?.();
       const put = r.periods.filter((p) => p.put && !p.put.none);
       if (put.length) this.deps.log.info('thread index: put into Convex', { period: periodSpan(due.period), put: put.length, bytes: put.reduce((n, p) => n + p.bytes, 0), ms: r.total?.ms });
       return true;
     } catch (e) {
       this.look = undefined;
+      before?.();
       // Stopped on purpose (a handover, switched off, closing) is no failure.
       if (e instanceof IndexStopped || !this.index.ready || this.scheduleGuard()) return false;
       const why = e instanceof Error ? e.message : String(e);
