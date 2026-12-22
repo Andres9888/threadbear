@@ -23,7 +23,7 @@ import { noteCard } from '../../src/note-card.ts';
 import assert from 'node:assert/strict';
 import { playInto, threeWays, type View } from '../helpers/routes.ts';
 import { call as backendCall, load, memoryBackend } from '../helpers/convex-memory.ts';
-import { OPEN_PR, SCENARIOS } from '../helpers/scenario-list.ts';
+import { LONG_FOLLOW_UP, LONG_WHY, OPEN_PR, SCENARIOS } from '../helpers/scenario-list.ts';
 import { phoneReviewScenario } from '../helpers/phone-review-scenario.ts';
 import { tmpDir } from '../helpers/tmp.ts';
 import { makePng } from '../helpers/png.ts';
@@ -308,6 +308,16 @@ test("each follow-up's why reaches every route, empty for a row without one", as
   for (const view of Object.values(views)) {
     assert.deepEqual(view.next, ['Ship the iPhone build with the fix', 'Look at the website too']);
     assert.deepEqual(view.nextNotes, ["Fixed on the Mac; the phone still runs last week's build", '']);
+  }
+});
+
+test('a long follow-up reaches every route whole', async () => {
+  const scenario = SCENARIOS.find((s) => s.name === 'a done card with a long follow-up')!;
+  const { views, refused } = await threeWays(scenario.play);
+  assert.deepEqual(refused, []);
+  for (const view of Object.values(views)) {
+    assert.deepEqual(view.next, [LONG_FOLLOW_UP]);
+    assert.deepEqual(view.nextNotes, [LONG_WHY]);
   }
 });
 

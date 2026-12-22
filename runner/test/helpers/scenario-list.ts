@@ -23,6 +23,12 @@ export const OPEN_PR: LooseEnd = {
   after: "isn't merged",
 };
 
+// As long as the longest real ones, end and all.
+export const LONG_FOLLOW_UP =
+  'Change Threadbear so that when an email reply wakes a sleeping Codex thread, Claude takes the thread over, reads the email and starts work without waiting for me. It must still ask me before sending anything. Show me how it would look first, and have another lab try to break it.';
+export const LONG_WHY =
+  'Today those threads wake up and then sit there until you write. It loosens an email safety rule, so it needs that outside check, and nobody has yet tried it with an email that asks the agent to do something you never asked for.';
+
 export const SCENARIOS: Scenario[] = [
   {
     name: 'an event watch shows its sleep note even without the desktop controls',
@@ -234,6 +240,16 @@ export const SCENARIOS: Scenario[] = [
     play: (p) => {
       p.say('Fixed the jump.');
       p.endTurn({ needs: 'nothing', next: [{ text: 'Ship the iPhone build with the fix', why: 'Fixed on the Mac; the phone still runs last week\'s build' }, 'Look at the website too'] });
+    },
+  },
+  {
+    // 22 Dec 2026: rows were cut at 120 characters, on the card and in the
+    // message ticking one sends.
+    name: 'a done card with a long follow-up',
+    shows: ['Found why it never woke.', 'have another lab try to break it.'],
+    play: (p) => {
+      p.say('Found why it never woke.');
+      p.endTurn({ needs: 'nothing', next: [{ text: LONG_FOLLOW_UP, why: LONG_WHY }] });
     },
   },
   {

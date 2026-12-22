@@ -41,11 +41,16 @@ const MAX_OPTIONS = 6;
 // A button or two to go and do the thing; past three it's a reading list.
 const MAX_LINKS = 3;
 const MAX_URL = 2000;
-// Follow-ups on the done card: a few buttons, each a short message.
+// Follow-ups on the done card: a few rows, each the whole message ticking it
+// sends. So these only stop a runaway: at 120, half of them lost their end
+// (real ones ran to 310), and Mike's tick sent the agent the cut words, one
+// without its "It must still ask me before sending anything" (22 Dec 2026).
+// Three rows at the most still fit a runner key's thread row (convex
+// RUNNER_KEY_CAPS.threadDoc).
 const MAX_NEXT = 3;
-const MAX_NEXT_CHARS = 120;
+const MAX_NEXT_CHARS = 1000;
 // Its why, the muted line under the row: about 90 asked for, like an answer's does.
-const MAX_NEXT_WHY = MAX_SHORT;
+const MAX_NEXT_WHY = 500;
 // Web pages, paths on this Mac, and review:<id>, which opens one of the
 // thread's show_options reviews (Mike, 30 Oct: "Watch A" opened the video
 // but nothing opened the stills to compare). Anything else (javascript:,

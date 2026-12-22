@@ -43,7 +43,11 @@ test('end_turn input: next steps go with needs nothing only', () => {
   });
   assert.deepEqual(needsFromTool({ summary: ['Done.'], next: ['Do the next bit'] }), { needs: 'nothing', next: ['Do the next bit'] });
   assert.equal(needsFromTool({ needs: 'nothing', next: ['a', 'b', 'c', 'd'] })!.next!.length, 3);
-  assert.equal(needsFromTool({ needs: 'nothing', next: ['x'.repeat(500)] })!.next![0].length, 120);
+  // A row is the whole message ticking it sends, so real ones (up to 310 characters
+  // in Dec 2026) are never cut; only a runaway one is.
+  const whole = `Change Threadbear so that ${'an email wakes the thread and '.repeat(20)}ask another lab to check it.`;
+  assert.deepEqual(needsFromTool({ needs: 'nothing', next: [{ text: whole, why: whole.slice(0, 300) + 'x' }] }), { needs: 'nothing', next: [whole], nextNotes: [whole.slice(0, 300) + 'x'] });
+  assert.equal(needsFromTool({ needs: 'nothing', next: ['x'.repeat(3000)] })!.next![0].length, 1000);
   assert.deepEqual(needsFromTool({ needs: 'nothing', next: 'not a list' }), { needs: 'nothing' });
   // A card of asks has its own buttons.
   assert.deepEqual(needsFromTool({ needs: 'you', asks: [{ action: 'Pick one' }], next: ['Later'], nextPick: 'one', nextSuggested: 0 }), { needs: 'you', asks: [{ action: 'Pick one' }] });
@@ -58,7 +62,7 @@ test('end_turn input: next steps go with needs nothing only', () => {
   assert.deepEqual(needsFromTool({ needs: 'nothing', next: [{ why: 'no text' }, { text: '' , why: 'x' }] }), { needs: 'nothing' });
   // A duplicate row lends its why to the kept one if that had none; the why is clipped.
   assert.deepEqual(needsFromTool({ needs: 'nothing', next: ['A', { text: 'A', why: 'Late why' }] }), { needs: 'nothing', next: ['A'], nextNotes: ['Late why'] });
-  assert.ok(needsFromTool({ needs: 'nothing', next: [{ text: 'A', why: 'word '.repeat(80) }] })!.nextNotes![0].length <= 200);
+  assert.ok(needsFromTool({ needs: 'nothing', next: [{ text: 'A', why: 'word '.repeat(200) }] })!.nextNotes![0].length <= 500);
   // A card of asks drops them with next.
   assert.deepEqual(needsFromTool({ needs: 'you', asks: [{ action: 'Pick one' }], next: [{ text: 'Later', why: 'x' }] }), { needs: 'you', asks: [{ action: 'Pick one' }] });
   // Pick-one mode and recommendation: only with 2+ items, remapped through dedup.
@@ -249,7 +253,9 @@ test('the section: follow-ups listed after "nothing needed" are the done card\'s
   const many = ['Nothing needed from you right now.', '', 'Worth doing next:', '', '1. One', '2. Two', '3. Three', '4. Four'].join('\n');
   assert.deepEqual(needsFromText(many), { needs: 'nothing', next: ['One', 'Two', 'Three'] });
   const long = needsFromText(`Nothing needed from you right now.\n- ${'word '.repeat(40)}`)!;
-  assert.ok(long.next![0].length <= 120 && long.next![0].endsWith('word'));
+  assert.equal(long.next![0], 'word '.repeat(40).trim());
+  const runaway = needsFromText(`Nothing needed from you right now.\n- ${'word '.repeat(400)}`)!;
+  assert.ok(runaway.next![0].length <= 1000 && runaway.next![0].endsWith('word'));
   // Prose after it, or a list before it, is no follow-up.
   assert.deepEqual(needsFromText('Nothing needed from you right now. If you want, I can compare them.'), { needs: 'nothing' });
   assert.deepEqual(needsFromText('Done:\n- a\n- b\n\nNothing needed from you right now.'), { needs: 'nothing' });
@@ -543,7 +549,7 @@ test('one reply: a "Nothing needed from you" line comes off only as a closing se
   // An indented list reads as one item (as it always has), so its other items aren't rows.
   whole('Fixed.\n\nNothing needed from you right now.\n  - Check one.\n  - Check two.\n  - Check three.\n  - Check four.', { needs: 'nothing', next: ['Check one'] });
   // One the card cut for length.
-  const long = 'Before restarting the service, inspect the release notes and compare all environment settings against the current production deployment and never reset the production database';
+  const long = `Before restarting the service, ${'inspect the release notes and '.repeat(40)}never reset the production database`;
   const cut = splitReplySection(`Updated.\n\nNothing needed from you.\n- ${long}`);
   assert.ok(cut.reply.endsWith(long) && cut.needs?.next?.[0] && cut.needs.next[0].length < long.length);
   // A list after an opening line is the answer, not a closing section.
