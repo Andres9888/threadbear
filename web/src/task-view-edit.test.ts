@@ -7,6 +7,10 @@ import {
   addGroup,
   canSetJoin,
   describeClause,
+  describeValues,
+  getChipField,
+  listTicked,
+  PICKABLE,
   getJoin,
   explainRefusal,
   getOpLabel,
@@ -162,6 +166,39 @@ test('a new clause: its op, and its one value unless the op is empty', () => {
   assert.deepEqual(makeClause('project', 'empty'), { field: 'project', op: 'is', values: ['none'] });
   assert.equal(makeClause('status', 'is'), undefined, 'is needs a value');
   assert.equal(makeClause('status', 'empty'), undefined, 'status has no empty ops');
+});
+
+// docs/protocol/task-workspace.md, "Saved views (desktop)": Needs you isn't a status, though it's written as one.
+test('a status clause of just needsYou is a chip of its own, Yes or No', () => {
+  const c = (op: string, ...values: string[]) => ({ field: 'status', op, values }) as Parameters<typeof getChipField>[0];
+  assert.deepEqual(PICKABLE.slice(0, 2), ['status', 'needsYou']);
+  assert.equal(getChipField(c('is', 'needsYou')), 'needsYou');
+  assert.equal(getChipField(c('is', 'needsYou', 'done')), 'status', 'mixed with a status it stays a Status chip');
+  assert.deepEqual(listOps('needsYou').map((op) => getOpLabel('needsYou', op)), ['Yes', 'No']);
+  assert.deepEqual(makeClause('needsYou', 'is'), c('is', 'needsYou'));
+  assert.deepEqual(makeClause('needsYou', 'isNot'), c('isNot', 'needsYou'));
+  assert.equal(describeClause(c('isNot', 'needsYou')), 'Needs you: No');
+  const v = { id: 'v_n', name: 'N', filter: { all: [c('is', 'needsYou')] } };
+  assert.deepEqual(setOp(v, { entry: 0 }, 'isNot').filter, { all: [c('isNot', 'needsYou')] });
+  const mixed = { id: 'v_m', name: 'M', filter: { all: [c('is', 'needsYou', 'doing')] } };
+  assert.deepEqual(toggleValue(mixed, { entry: 0 }, 'needsYou').filter, { all: [c('is', 'doing')] });
+  assert.deepEqual(toggleValue(mixed, { entry: 0 }, 'doing').filter, { all: [c('is', 'needsYou')] });
+});
+
+test('a status group ticks and unticks as one, all of To do written todo, and a chip names it once', () => {
+  const v = (...values: string[]) => ({ id: 'v_s', name: 'S', filter: { all: [{ field: 'status', op: 'is', values }] } });
+  const values = (x: Record<string, unknown>) => (x.filter as { all: { values: string[] }[] }).all.map((c) => c.values)[0];
+  const todo = ['upNext', 'plainTodo', 'backlog'];
+  assert.deepEqual(listTicked('status', ['todo', 'done']), [...todo, 'done']);
+  assert.deepEqual(values(toggleValue(v('todo', 'done'), { entry: 0 }, 'backlog')), ['upNext', 'plainTodo', 'done']);
+  assert.deepEqual(values(toggleValue(v('upNext', 'doing', 'plainTodo'), { entry: 0 }, 'backlog')), ['todo', 'doing']);
+  assert.deepEqual(values(toggleValue(v('doing', 'backlog'), { entry: 0 }, ...todo)), ['doing', 'todo'], 'a part ticked group is ticked whole');
+  assert.deepEqual(values(toggleValue(v('todo', 'doing'), { entry: 0 }, ...todo)), ['doing']);
+  assert.deepEqual(toggleValue(v('todo'), { entry: 0 }, ...todo).filter, { all: [] });
+  assert.deepEqual(makeClause('status', 'is', todo), { field: 'status', op: 'is', values: ['todo'] });
+  assert.deepEqual(makeClause('status', 'isNot', ['plainTodo']), { field: 'status', op: 'isNot', values: ['plainTodo'] });
+  assert.equal(describeValues('status', ['todo', 'doing', 'waiting', 'done', 'dropped']), 'To do (all), In progress (all), Complete');
+  assert.equal(describeValues('status', ['plainTodo', 'upNext', 'doing', 'done', 'needsYou']), 'To do, Up next, In progress, Done, Needs you');
 });
 
 // docs/protocol/task-workspace.md, "Saved views (desktop)": what an op move does with a date op's days.
@@ -489,13 +526,14 @@ test('a list that came back is the one saved, whatever its key order', () => {
 
 test("a chip's menu offers the field's values, or those the tasks use, with no none where Is empty says it", () => {
   const t = (over: Partial<ProjectTask>) => ({ id: 't', number: 1, type: 'task', title: 'x', state: 'todo', projectId: 'unfiled', threadIds: [], order: 1, rev: 1, ...over }) as ProjectTask;
-  const tasks = [t({ tags: ['weekend', 'Garden'], list: 'Up next' }), t({ tags: ['garden'], list: 'Backlog', projectIds: ['p2'] }), t({ projectId: 'p1' })];
+  const tasks = [t({ tags: ['weekend', 'Garden'], list: 'Up next' }), t({ tags: ['garden'], list: 'Backlog', projectIds: ['p2'] }), t({ projectId: 'p1', list: 'Ideas' })];
   const projects = new Map([['p1', 'Uploader'], ['p2', 'Website'], ['p3', 'Unused']]);
   assert.deepEqual(listFieldValues('priority', tasks, projects), ['urgent', 'high', 'medium', 'low']);
   assert.deepEqual(listFieldValues('tag', tasks, projects), ['Garden', 'weekend']);
-  assert.deepEqual(listFieldValues('list', tasks, projects), ['Backlog', 'Up next']);
+  assert.deepEqual(listFieldValues('list', tasks, projects), ['Ideas'], 'Backlog and Up next are statuses');
   assert.deepEqual(listFieldValues('project', tasks, projects), ['p1', 'p2']);
   assert.deepEqual(listFieldValues('due', tasks, projects), ['overdue', 'today', 'tomorrow', 'thisWeek', 'next7Days', 'thisMonth'], 'Is empty and Is not empty cover none and any');
-  assert.deepEqual(listFieldValues('status', tasks, projects), ['needsYou', 'doing', 'waiting', 'todo', 'done', 'dropped']);
+  assert.deepEqual(listFieldValues('status', tasks, projects), ['upNext', 'plainTodo', 'backlog', 'doing', 'waiting', 'done', 'dropped']);
+  assert.deepEqual(listFieldValues('needsYou', tasks, projects), [], 'Needs you is a yes or no');
   assert.deepEqual(listFieldValues('threads', tasks, projects), [], 'threads has only empty ops');
 });

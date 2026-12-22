@@ -10,6 +10,7 @@ type Case = {
   view: unknown;
   task?: ProjectTask;
   status?: Status;
+  needsYou?: boolean;
   now?: string;
   expect: boolean | { showsClosed: boolean; showsAgentAdded: boolean };
 };
@@ -31,7 +32,7 @@ test('the shared saved view cases', () => {
     const [view] = readTaskViews([c.view]);
     assert.ok(view, `${c.name}: the view reads`);
     if (c.task) {
-      assert.equal(matchesView(view, c.task, c.status!, clockAt(c.now!)), c.expect, c.name);
+      assert.equal(matchesView(view, c.task, { status: c.status!, needsYou: c.needsYou === true }, clockAt(c.now!)), c.expect, c.name);
     } else {
       assert.deepEqual({ showsClosed: showsClosed(view), showsAgentAdded: showsAgentAdded(view) }, c.expect, c.name);
     }
@@ -122,7 +123,7 @@ test("the browser's clock matches by its local day", () => {
   const due = (d: string) => ({ id: 't', number: 1, type: 'task', title: 'x', state: 'todo', projectId: 'unfiled', threadIds: [], order: 1, rev: 1, due: d }) as ProjectTask;
   const today = readTaskViews([{ id: 'v_today', name: 'Today', filter: { all: [{ field: 'due', op: 'is', values: ['today'] }] } }])[0];
   const local = new Date(nowMs + clock.offsetMinutes * 60_000).toISOString().slice(0, 10);
-  assert.equal(matchesView(today, due(local), 'todo', clock), true);
+  assert.equal(matchesView(today, due(local), { status: 'todo', needsYou: false }, clock), true);
 });
 
 // docs/protocol/task-workspace.md, "The Tasks badge": the Tasks button's pills.

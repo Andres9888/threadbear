@@ -16,6 +16,7 @@ import { describeBadgePills, type BadgePill } from './task-views';
 import * as Icon from './icons';
 import { ActivityTimeline } from './task-activity-view';
 import type { ProjectTask } from './project-tasks';
+import type { ThreadRow } from './sections';
 import { explainRefusal, type ParseReply } from './task-view-edit';
 import type { Reading, ViewParser } from './view-parse';
 import type { SavedViews } from './view-top';
@@ -35,7 +36,7 @@ const task = (title: string, hoursAgo: number, over: Partial<ProjectTask> = {}):
 };
 
 const tasks: ProjectTask[] = [
-  task('Make uploads resume after a crash', 8, { owner: { kind: 'you' }, threadIds: ['th1'], details: 'Resume chunked uploads from the last good chunk.' }),
+  task('Make uploads resume after a crash', 8, { state: 'doing', owner: { kind: 'you' }, threadIds: ['th1'], details: 'Resume chunked uploads from the last good chunk.' }),
   task('Retry with backoff', 7, { parentId: 't1', state: 'done', by: 'agent' }),
   task('Keep the chunk map on disk', 6, { parentId: 't1', by: 'agent', details: 'Why: a crash loses the map today.' }),
   task('Log every retry', 600, { parentId: 't1', by: 'agent' }),
@@ -43,6 +44,7 @@ const tasks: ProjectTask[] = [
   task('Relay keys', 5, { state: 'waiting', due: '2026-12-22' }),
   task('Pick a sidebar layout for tasks', 9, { type: 'question', projectIds: ['p_app', 'p_site'] }),
   task('Write the release notes', 30, { state: 'done', projectId: 'p_site' }),
+  task('Fix the sync bug', 3, { state: 'doing', owner: { kind: 'agent' }, by: 'agent' }),
   task('Order more compost', 2, { projectId: 'unfiled', tags: ['garden'] }),
   task('Renew the domain for the blog', 1, { projectId: 'unfiled', priority: 'urgent', list: 'Up next' }),
   task('Book the car in for a service', 1, { projectId: 'unfiled', priority: 'medium', tags: ['weekday'], due: day(0) }),
@@ -53,6 +55,10 @@ const tasks: ProjectTask[] = [
   task('Post the presents', 1, { projectId: 'unfiled', due: day(3) }),
   task('Take the tree down', 1, { projectId: 'unfiled', due: day(12) }),
 ];
+
+// The first task's thread waits on you; the second's is at rest.
+const thread = (threadId: string, waitState: string): ThreadRow => ({ threadId, title: threadId, preview: '', cwd: '/', status: 'idle', needsYou: waitState === 'needsYou', unread: false, lastActivityMs: 0, waitState });
+const threads = [thread('th1', 'needsYou'), thread('th2', 'done')];
 
 const params = new URLSearchParams(location.search);
 
@@ -68,6 +74,8 @@ const viewList: unknown[] = [
   { id: 'v_garden', name: 'garden', filter: { all: [{ field: 'tag', op: 'is', values: ['garden'] }] } },
   { id: 'v_weekday', name: 'weekday', filter: { all: [{ field: 'status', op: 'isNot', values: ['done'] }, { any: [{ field: 'due', op: 'is', values: ['overdue', 'today'] }, { field: 'priority', op: 'is', values: ['urgent'] }] }, { field: 'tag', op: 'is', values: ['weekday'] }] } },
   { id: 'v_either', name: 'Weekday or urgent', filter: { any: [{ field: 'tag', op: 'is', values: ['weekday'] }, { all: [{ field: 'priority', op: 'is', values: ['high'] }, { field: 'due', op: 'is', values: ['any'] }] }] } },
+  { id: 'v_status', name: 'By status', group: 'status', filter: { all: [{ field: 'status', op: 'is', values: ['doing', 'waiting', 'upNext', 'plainTodo'] }, { field: 'status', op: 'isNot', values: ['needsYou'] }] } },
+  { id: 'v_mixed', name: 'Needs you or under way', filter: { all: [{ field: 'status', op: 'is', values: ['needsYou', 'doing'] }] } },
   { id: 'v_done', name: 'Done this week', sort: 'changed', filter: { all: [{ field: 'status', op: 'is', values: ['done'] }, { field: 'changed', op: 'is', values: ['last7Days'] }] } },
   { id: 'v_soon', name: 'Due before a day', filter: { all: [{ field: 'due', op: 'before', values: [day(3)] }, { field: 'due', op: 'on', values: ['someday'] }] } },
   { id: 'v_days', name: 'Between two days', filter: { all: [{ any: [{ field: 'due', op: 'between', values: [day(3), day(12)] }, { field: 'priority', op: 'is', values: ['urgent'] }] }] } },
@@ -75,7 +83,7 @@ const viewList: unknown[] = [
 ];
 
 const urgentClause = { field: 'priority', op: 'is', values: ['urgent'] };
-const notBacklog = { field: 'list', op: 'isNot', values: ['Backlog'] };
+const notBacklog = { field: 'status', op: 'isNot', values: ['backlog'] };
 const filterOf = (current?: Record<string, unknown>) => {
   const filter = current?.filter as { all?: unknown[]; any?: unknown[] } | undefined;
   return filter?.any?.length ? filter.any : (filter?.all ?? []);
@@ -172,7 +180,7 @@ createRoot(document.getElementById('root')!).render(
           <ActivityTimeline items={activity} />
         </aside>
       ) : <main className="workspace" style={{ height: '100%' }}>
-        <TasksPage token="fixture" runnerId="mac" live={tasks} names={new Map([['p_app', 'Uploader'], ['p_site', 'Website']])} threads={[]} saved={params.get('views') === '1' ? saved : undefined} finished={[{ taskId: 't5', threadId: 'th2' }]} />
+        <TasksPage token="fixture" runnerId="mac" live={tasks} names={new Map([['p_app', 'Uploader'], ['p_site', 'Website']])} threads={threads} saved={params.get('views') === '1' ? saved : undefined} finished={[{ taskId: 't5', threadId: 'th2' }]} />
       </main>}
     </ConvexProvider>
   </StrictMode>,

@@ -12,7 +12,7 @@
 // group. A value it doesn't know matches nothing. No React here, so the
 // tests run it bare.
 import { countFromMonday, DAY_MS, dayNumber, findPlainDay } from './days.ts';
-import type { ProjectTask, Status } from './project-tasks.ts';
+import { isToDo, type ProjectTask, type Shown } from './project-tasks.ts';
 import { GROUPS, SORTS, type TaskGroup, type TaskSort, type View } from './task-view.ts';
 
 const FIELDS = ['status', 'list', 'priority', 'due', 'project', 'tag', 'kind', 'owner', 'addedBy', 'threads', 'title', 'added', 'changed'] as const;
@@ -169,16 +169,20 @@ function memberships(t: ProjectTask): string[] {
   return t.projectIds ?? (t.projectId !== undefined && t.projectId !== 'unfiled' ? [t.projectId] : []);
 }
 
-// The status as the `status` field names it: the workspace's Up next and
-// Backlog headings are To do.
-const statusWord = (s: Status) => (s === 'upNext' || s === 'backlog' ? 'todo' : s);
+// One value of the `status` field. `todo` is the whole To do group, as it was
+// before Backlog and Up next were statuses, and `needsYou` no status at all.
+function matchesStatus(value: string, { status, needsYou }: Shown): boolean {
+  if (same(value, 'needsYou')) return needsYou;
+  if (same(value, 'todo')) return isToDo(status);
+  return same(value, 'plainTodo') ? status === 'todo' : same(value, status);
+}
 
 // Whether the task matches one value of a field.
-function matchesValue(field: ViewField, value: string, t: ProjectTask, status: Status, clock: ViewClock): boolean {
+function matchesValue(field: ViewField, value: string, t: ProjectTask, shown: Shown, clock: ViewClock): boolean {
   const today = dayOfMs(clock.nowMs, clock);
   switch (field) {
     case 'status':
-      return same(statusWord(status), value);
+      return matchesStatus(value, shown);
     case 'list': {
       const list = t.list?.trim();
       return list ? list.toLowerCase() === value.trim().toLowerCase() : same(value, 'none');
@@ -254,9 +258,9 @@ function matchesDays(op: DateOp, days: string[], t: ProjectTask, clock: ViewCloc
   }
 }
 
-function holds(c: ViewClause, t: ProjectTask, status: Status, clock: ViewClock): boolean {
+function holds(c: ViewClause, t: ProjectTask, shown: Shown, clock: ViewClock): boolean {
   if (isDateOp(c.op)) return matchesDays(c.op, c.values, t, clock);
-  const any = c.values.some((v) => matchesValue(c.field, v, t, status, clock));
+  const any = c.values.some((v) => matchesValue(c.field, v, t, shown, clock));
   return c.op === 'is' ? any : !any;
 }
 
@@ -281,9 +285,9 @@ function join(how: Join, results: (boolean | undefined)[]): boolean | undefined 
 // Whether a task shows in a view: the entries it can read joined the
 // filter's way, a group's clauses joined the group's. An entry it can't read
 // is ignored, and a filter with nothing it can read shows every task.
-export function matchesView(view: TaskView, task: ProjectTask, status: Status, now: ViewClock): boolean {
+export function matchesView(view: TaskView, task: ProjectTask, shown: Shown, now: ViewClock): boolean {
   if (view.builtin !== undefined) return view.builtin === PRESSING && isPressing(task, now);
-  const judge = (c: ViewClause | undefined) => (c ? holds(c, task, status, now) : undefined);
+  const judge = (c: ViewClause | undefined) => (c ? holds(c, task, shown, now) : undefined);
   const filter = readFilter(view.filter);
   const results = filter.entries.map((entry) => {
     const clause = readClause(entry);

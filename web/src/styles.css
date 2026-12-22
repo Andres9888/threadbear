@@ -129,6 +129,7 @@ code, pre { font-family: var(--mono); font-size: 13px; }
 .faint { color: var(--faint); }
 .small { font-size: 13px; }
 .pad { padding: 16px; }
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* Buttons: quiet grey by default, blue when it's the thing to press. */
 .btn { display: inline-flex; align-items: center; gap: 6px; background: var(--fill); border: 1px solid var(--line-strong); border-radius: 8px; padding: 5px 12px; font-size: 13.5px; line-height: 1.3; white-space: nowrap; }
@@ -645,20 +646,26 @@ button.note-pill:hover, a.note-pill:hover { background: var(--fill); }
 .task-row:hover { background: var(--hover); }
 .task-tick { display: grid; place-items: center; width: 18px; height: 18px; flex: none; padding: 0; border: 0; background: none; }
 .task-tick:disabled { opacity: 1; }
-.task-body { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 5px 0; color: var(--text); }
+.task-body { position: relative; flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 5px 0; color: var(--text); }
 a.task-body:hover { text-decoration: none; }
 .task-n { flex: none; width: 34px; font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; }
 .task-title { flex: 1; min-width: 0; font-size: 14px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .task-title.closed { color: var(--faint); text-decoration: line-through; }
 .task-thread { flex: none; max-width: 160px; font-size: 12px; color: var(--accent); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .task-owner { flex: none; max-width: 80px; font-size: 12px; color: var(--faint); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.task-mark { display: grid; place-items: center; width: 13px; height: 13px; flex: none; border-radius: 50%; border: 1.5px solid var(--muted); font-size: 9px; font-weight: 700; line-height: 1; color: var(--muted); }
-.task-mark.needsYou { border-color: var(--orange); background: var(--orange); color: var(--bg); }
-.task-mark.doing { border-color: var(--accent); background: linear-gradient(90deg, var(--accent) 50%, transparent 50%); color: var(--text); }
-.task-mark.waiting { border-color: var(--faint); color: var(--faint); opacity: 0.6; }
-.task-mark.done, .task-mark.dropped { border: 0; background: var(--accent); color: #fff; }
-.task-mark.dropped { background: var(--faint); }
-.task-mark svg { width: 9px; height: 9px; }
+/* A task's status as a small mark, whether it needs the user, and its status
+   in words (task-mark.tsx). In progress turns by transform alone, so it keeps
+   moving with the page busy. */
+.task-mark { display: block; width: 13px; height: 13px; flex: none; color: var(--muted); }
+.task-mark text { font: 700 8.5px var(--font); }
+.task-mark .cut { stroke: var(--bg); }
+.task-mark.doing, .task-mark.waiting { color: var(--accent); }
+.task-mark.doing { animation: spin 0.9s linear infinite; }
+.task-mark.done { color: var(--added-text); }
+@media (prefers-reduced-motion: reduce) { .task-mark.doing { animation: none; } }
+.task-needs { flex: none; display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px; border-radius: 5px; background: var(--orange); color: var(--bg); font-size: 11.5px; font-weight: 600; line-height: 15px; white-space: nowrap; }
+.task-needs svg { width: 12px; height: 12px; stroke-width: 1.9; }
+.task-status { flex: none; font-size: 12px; color: var(--muted); white-space: nowrap; }
 .prompt { background: var(--bubble); border-radius: 12px; padding: 10px 14px; font-size: 14px; }
 .meters { display: flex; flex-direction: column; gap: 14px; }
 .meter { display: flex; flex-direction: column; gap: 5px; }
@@ -1191,7 +1198,8 @@ a.lab-review-head:hover { color: var(--muted); }
 .activity-mark { flex: none; display: grid; place-items: center; width: 21px; height: 21px; box-sizing: border-box; border-radius: 50%; border: 1px solid var(--line); background: var(--fill); color: var(--muted); }
 .task-history .activity-mark svg { width: 11px; height: 11px; }
 .task-history .activity-turn.logo .activity-mark svg { width: 12px; height: 12px; color: var(--text); }
-.activity-mark .task-mark { width: 11px; height: 11px; box-sizing: border-box; }
+/* A move that's been made: nothing on the timeline is still turning. */
+.task-history .activity-mark .task-mark { width: 11px; height: 11px; animation: none; }
 .activity-body { flex: 1; min-width: 0; padding-top: 1px; }
 .activity-head { display: flex; align-items: flex-start; gap: 6px; }
 .task-history .activity-words { flex: 1; min-width: 0; margin: 0; color: var(--muted); line-height: 1.5; white-space: normal; }
@@ -1216,7 +1224,9 @@ a.lab-review-head:hover { color: var(--muted); }
   .task-history { width: 100%; border-left: none; }
   .workspace-list > header input { flex: 1; }
   .workspace .task-body { flex-wrap: wrap; gap: 3px 6px; }
-  .workspace .task-text { flex-basis: calc(100% - 70px); }
+  /* Room beside it for a status and the time; a row with more puts it all underneath. */
+  .workspace .task-text { flex-basis: calc(100% - 110px); }
+  .workspace .task-body:has(.task-needs, .task-chip, .task-agent-finished) .task-text { flex-basis: 100%; }
   .workspace .task-title { white-space: normal; }
   .workspace .task-owner { display: none; }
 }
@@ -1242,6 +1252,19 @@ a.lab-review-head:hover { color: var(--muted); }
 .view-tools .hung:last-child .hung-panel { left: auto; right: 0; }
 .menu .menu-choice > svg:last-child:not(:first-child) { width: 10px; height: 10px; }
 .menu .menu-back .menu-label { font-weight: 600; }
+/* Status's values under their groups (view-top.tsx StatusChoices): a group's
+   own line bold, its statuses set in, each with a box to tick. */
+.status-choice + .status-choice { padding-left: 28px; }
+.menu .status-choice .task-mark { width: 13px; height: 13px; }
+.menu .status-choice .task-mark.doing, .menu .status-choice .task-mark.waiting { color: var(--accent); }
+.menu .status-choice .task-mark.done { color: var(--added-text); }
+.menu .status-choice:hover .task-mark { color: inherit; }
+.menu .status-choice:hover .task-mark .cut { stroke: var(--accent); }
+.menu-box { flex: none; display: grid; place-items: center; width: 14px; height: 14px; border: 1px solid var(--faint); border-radius: 4px; }
+.menu-box.on, .menu-box.mixed { border-color: var(--accent); background: var(--accent); }
+.menu-box.on::after { content: ''; width: 4px; height: 7px; margin-top: -2px; border: solid #fff; border-width: 0 1.7px 1.7px 0; transform: rotate(45deg); }
+.menu-box.mixed::after { content: ''; width: 8px; height: 1.7px; background: #fff; }
+.status-choice:hover .menu-box { border-color: #fff; }
 /* A Tasks badge colour in a view's More menu (view-top.tsx ViewMore): the
    pill's colour, or a hollow ring for none. */
 .badge-dot { flex: none; width: 10px; height: 10px; margin: 0 3px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--faint); }
