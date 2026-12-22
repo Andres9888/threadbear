@@ -155,9 +155,9 @@ export function useOutside(ref: RefObject<HTMLElement | null>, open: boolean, cl
   useEffect(() => {
     if (!open) return;
     const shut = () => latest.current?.();
-    // A click comes straight after its release, so a timer runs after it.
     const letGo = () => {
       stop();
+      // eslint-disable-next-line mikecann-lint/no-render-wait-timer -- not waiting on a render: the click comes in the same task as its release, or never does (a drag), and no event says which
       setTimeout(shut);
     };
     // A link dragged gives no mouseup, only the end of its drag.
