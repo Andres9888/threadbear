@@ -44,6 +44,7 @@ what the iPhone has.
 | Backend.swift, ConvexTransport.swift (protocol) | `Backend.kt`, `Transport.kt` | 1 |
 | Inbox.swift, InboxUrgency.swift (sections, RowStatus, RelativeTime, PreviewText) | `Inbox.kt` | 1 |
 | Turns.swift, TurnGap.swift (folding, worked lines, dividers) | `Turns.kt` | 1 |
+| WokenBy.swift (the message that woke a thread; shared/cases/woken-by.json) | `WokenBy.kt`, drawn by the app's `WokenByRow.kt` | 1 |
 | Pairing.swift (link parsing) | `Pairing.kt` | 1 |
 | WaitingSends.swift | `WaitingSends.kt` | 1 |
 | MarkdownBlocks.swift | `Markdown.kt` | 1 (basic), 4 |

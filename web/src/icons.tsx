@@ -482,3 +482,13 @@ export const Trash = () => (
     <path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.6 6.5v4.5M9.4 6.5v4.5" />
   </svg>
 );
+
+// Slack's four pairs of strokes in its own colours, as the Mac draws them.
+export const Slack = () => (
+  <svg viewBox="0 0 20 20" aria-hidden="true" stroke="none">
+    <g fill="#36c5f0"><rect x="0.5" y="5.5" width="9" height="4" rx="2" /><rect x="5.5" y="0.5" width="4" height="4" rx="2" /></g>
+    <g fill="#2eb67d"><rect x="10.5" y="0.5" width="4" height="9" rx="2" /><rect x="15.5" y="5.5" width="4" height="4" rx="2" /></g>
+    <g fill="#ecb22e"><rect x="10.5" y="10.5" width="9" height="4" rx="2" /><rect x="10.5" y="15.5" width="4" height="4" rx="2" /></g>
+    <g fill="#e01e5a"><rect x="5.5" y="10.5" width="4" height="9" rx="2" /><rect x="0.5" y="10.5" width="4" height="4" rx="2" /></g>
+  </svg>
+);

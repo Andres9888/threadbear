@@ -721,9 +721,12 @@ public struct PhoneMessage: Codable, Sendable, Hashable, Identifiable {
     /// On a `note` row: the thread its follow-up was started in (backend
     /// API 167), which its pill opens.
     public var startedThreadId: String?
+    /// The email or message that woke the thread, on the runner's own message
+    /// or note about it (backend API 174): drawn as its sender's (WokenBy).
+    public var reply: MailReply?
     @FlexibleDate public var at: Date
 
-    public init(seq: Int, role: Role, text: String, origin: String? = nil, toolKind: String? = nil, summary: Bool = false, plan: Bool = false, planDecision: String? = nil, turn: String? = nil, wokeBy: [WokeTask]? = nil, buttons: [MessageButton]? = nil, answers: [AskAnswer]? = nil, wakeReason: String? = nil, noteCard: NoteCard? = nil, startedThreadId: String? = nil, at: Date) {
+    public init(seq: Int, role: Role, text: String, origin: String? = nil, toolKind: String? = nil, summary: Bool = false, plan: Bool = false, planDecision: String? = nil, turn: String? = nil, wokeBy: [WokeTask]? = nil, buttons: [MessageButton]? = nil, answers: [AskAnswer]? = nil, wakeReason: String? = nil, noteCard: NoteCard? = nil, startedThreadId: String? = nil, reply: MailReply? = nil, at: Date) {
         self.seq = seq
         self.role = role
         self.text = text
@@ -739,10 +742,11 @@ public struct PhoneMessage: Codable, Sendable, Hashable, Identifiable {
         self.wakeReason = wakeReason
         self.noteCard = noteCard
         self.startedThreadId = startedThreadId
+        self.reply = reply
         self._at = FlexibleDate(wrappedValue: at)
     }
 
-    private enum Keys: String, CodingKey { case seq, role, text, origin, toolKind, summary, plan, planDecision, turn, wokeBy, buttons, answers, wakeReason, noteCard, startedThreadId, at }
+    private enum Keys: String, CodingKey { case seq, role, text, origin, toolKind, summary, plan, planDecision, turn, wokeBy, buttons, answers, wakeReason, noteCard, startedThreadId, reply, at }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -765,6 +769,7 @@ public struct PhoneMessage: Codable, Sendable, Hashable, Identifiable {
         wakeReason = (try? c.decodeIfPresent(String.self, forKey: .wakeReason)).flatMap { $0 }
         noteCard = (try? c.decodeIfPresent(NoteCard.self, forKey: .noteCard)).flatMap { $0 }
         startedThreadId = (try? c.decodeIfPresent(String.self, forKey: .startedThreadId)).flatMap { $0 }
+        reply = (try? c.decodeIfPresent(MailReply.self, forKey: .reply)).flatMap { $0 }
         _at = try c.decode(FlexibleDate.self, forKey: .at)
     }
 
@@ -785,6 +790,7 @@ public struct PhoneMessage: Codable, Sendable, Hashable, Identifiable {
         try c.encodeIfPresent(wakeReason, forKey: .wakeReason)
         try c.encodeIfPresent(noteCard, forKey: .noteCard)
         try c.encodeIfPresent(startedThreadId, forKey: .startedThreadId)
+        try c.encodeIfPresent(reply, forKey: .reply)
         try c.encode(_at, forKey: .at)
     }
 }
@@ -969,11 +975,14 @@ public enum ThreadItem: Identifiable, Hashable, Sendable {
     /// "Moved to alex@example.org: mike@example.net hit its 5-hour limit":
     /// the runner's line when a thread's login ran out (Turns.fold).
     case note(PhoneMessage)
+    /// The email or message that woke the thread, in place of the runner's
+    /// message or note that brought it (Turns.fold).
+    case reply(PhoneMessage)
 
     public var id: Int {
         switch self {
         case let .message(m): m.seq
-        case let .note(m): m.seq
+        case let .note(m), let .reply(m): m.seq
         case let .tools(items): items.first?.seq ?? 0
         // Negative, so it never meets the seq of the message it folds.
         case let .worked(w): -(w.items.first?.id ?? 0) - 1
@@ -984,7 +993,8 @@ public enum ThreadItem: Identifiable, Hashable, Sendable {
 
     public static func group(_ messages: [PhoneMessage]) -> [ThreadItem] {
         var out: [ThreadItem] = []
-        for m in messages {
+        // One drawn as its sender's goes where it came in (Turns.fold).
+        for m in messages where !Turns.bringsReply(m) {
             if m.role == .note {
                 out.append(.note(m))
             } else if m.role == .tool {

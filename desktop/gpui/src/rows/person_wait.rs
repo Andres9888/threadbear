@@ -493,12 +493,6 @@ impl ThreadPane {
 
 /// Their initials, with the app's mark on the corner.
 fn face(by: &WokenBy, cx: &App) -> AnyElement {
-    // The same person keeps the same colour.
-    let hue = by
-        .from
-        .bytes()
-        .fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b.into()))
-        % 360;
     div()
         .relative()
         .flex_none()
@@ -508,7 +502,7 @@ fn face(by: &WokenBy, cx: &App) -> AnyElement {
                 .size(px(FACE))
                 .justify_center()
                 .rounded_full()
-                .bg(hsla(hue as f32 / 360., 0.48, 0.46, 1.))
+                .bg(hsla(by.hue() as f32 / 360., 0.48, 0.46, 1.))
                 .text_size(px(13.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(white())

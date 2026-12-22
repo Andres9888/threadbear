@@ -878,4 +878,7 @@
 //    watched? }), for the waiting card on another Mac. A runner sends the
 //    fields only to 173 or later, and only a row with `keepWaiting` is
 //    offered the command.
-export const API_VERSION = 173;
+// 174: phone:messages returns `reply` (173) too, so the phones and the
+//    website draw the message that woke a thread as its sender's, as the
+//    Mac does. The shared page still doesn't have it.
+export const API_VERSION = 174;

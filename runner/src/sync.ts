@@ -1555,7 +1555,9 @@ export function toThreadDoc(t: ThreadSummary, runnerId: string, now: number, pen
   if (t.projects?.length) doc.projects = t.projects.map((p) => ({ id: p.id, title: p.title }));
   // Or its own work outside the CLI: the phone and website draw these words
   // on its row, as they do a job's.
-  const working = t.background?.find((b) => !b.finished)?.description ?? (t.waitState === 'job' && t.waitingForWork ? `${WAITING_FOR}${t.waitingForWork.what}` : undefined);
+  const job = t.background?.find((b) => !b.finished)?.description;
+  const ownWork = !job && t.waitState === 'job' ? t.waitingForWork : undefined;
+  const working = job ?? (ownWork ? `${WAITING_FOR}${ownWork.what}` : undefined);
   if (working) doc.working = working;
   if (pending) doc.pendingApproval = pending;
   if (earliestSeq !== undefined) doc.earliestSeq = earliestSeq;
@@ -1584,7 +1586,9 @@ export function toThreadDoc(t: ThreadSummary, runnerId: string, now: number, pen
   // (runner/loose-ends.ts); the same test as lastEnd keeps an older
   // check off a thread that's moved on.
   if (t.looseEnds && t.status === 'idle' && t.needs === 'nothing' && !t.archivedAt) {
-    doc.looseEnds = t.looseEnds.ends.map((e) => ({ kind: e.kind, text: e.text, ...(e.threadId ? { threadId: e.threadId } : {}), ...(e.at ? { at: e.at } : {}) }));
+    // Not the check on the work it's waiting for, while `working` says that: its
+    // next run isn't when the thread is back (the Mac's card_ends leaves it out too).
+    doc.looseEnds = t.looseEnds.ends.filter((e) => !(ownWork && e.work)).map((e) => ({ kind: e.kind, text: e.text, ...(e.threadId ? { threadId: e.threadId } : {}), ...(e.at ? { at: e.at } : {}) }));
   }
   // The done card's Tasks strip, on the same card as the loose ends.
   if (doneTasks && t.status === 'idle' && t.needs === 'nothing' && !t.archivedAt) doc.doneTasks = { closes: doneTasks.closes.map((c) => ({ ...c })) };

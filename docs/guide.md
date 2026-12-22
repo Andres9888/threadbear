@@ -356,7 +356,7 @@ new thread hands that follow-up to a fresh thread of its own, in the same
 folder (a fresh worktree, if the repo uses them), login, model and
 projects, with a line pointing back at this thread so the agent can read
 it for context. You stay where you are, so you can start two or three,
-and this thread gets a note for each. Click or tap the note to open the new one, on any Mac, the phone or the website. Asking again for the same follow-up opens the thread it already started. Not sure what one means?
+and this thread gets a note for each. Click or tap the note to open the new one, on any Mac, the phone or the website. The follow-up itself says "Started in a new thread" from then on, and that opens it too. Asking again for the same follow-up opens the thread it already started. Not sure what one means?
 Ask what this means toggles the same way as ticking, so you can ask about
 several, tick others, and send them all together. A PR, thread or task a follow-up
 names is a chip in its words, as in your own messages: click the chip to
@@ -1282,7 +1282,9 @@ they said, with the app it came from and a link to it, the thread moves to
 the Inbox saying "Sam replied", and its agent gets on with it. If it's the
 wrong message, press "Not it, keep waiting" under it: the agent stops and
 the thread goes back to waiting for the same thing. A Codex thread shows
-the message, but its agent doesn't start on it until you write.
+the message, but its agent doesn't start on it until you write. The phone
+and the website show the message and its link the same way; "Not it, keep
+waiting" is only on the Mac.
 
 Whenever a thread is hibernated, woken, archived or brought back, a grey
 line in it says who did it (you, an agent or Threadbear), when, and why

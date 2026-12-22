@@ -76,7 +76,7 @@ export const DRAWN: Record<string, DrawRow> = {
   'message.origin': { what: "Who sent a message (see the origin rows)", ios: 'yes', android: 'yes', web: 'yes' },
   'message.wakeReason': { what: "Why the runner sent its message, on the divider before the turn it started", ios: 'yes', android: 'yes', web: 'yes' },
   'message.answers': { what: "The user's answers to a card, each under its question", ios: 'yes', android: NOT_YET, web: NOT_YET },
-  'message.reply': { what: 'The email or message that woke a thread, as whoever sent it wrote it', ios: NOT_YET, android: NOT_YET, web: NOT_YET },
+  'message.reply': { what: 'The email or message that woke a thread, as whoever sent it wrote it', ios: 'yes', android: 'yes', web: 'yes', sign: { ios: 'WokenByRow', android: 'WokenByRow', web: 'WokenByRow' } },
   'message.editOf': { what: 'An edited message', ios: NOT_YET, android: NOT_YET, web: NOT_YET },
   'message.reviewId': { what: "The user's answer to a design review", ios: 'yes', android: 'yes', web: NOT_YET, sign: { ios: 'ReviewAnswer', android: 'ReviewAnswer' } },
   'message.reviewResponse': { what: "A design review answer's picks and notes", ios: 'yes', android: 'yes', web: NOT_YET, sign: { ios: 'ReviewAnswer', android: 'ReviewLines' } },

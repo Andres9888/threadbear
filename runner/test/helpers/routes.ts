@@ -200,7 +200,7 @@ export async function threeWays(play: (p: Play) => void | Promise<void>) {
     const t = h.runner.get(id);
     const events = h.runner.events(id, {}).events as Record<string, any>[];
     const end = events.filter((e) => e.type === 'turn.completed').at(-1);
-    return { unread: t.lastSeq > t.lastSeenSeq, needs: t.needs, asks: (t.asks ?? []) as Ask[], next: lastNext(events), nextNotes: end?.nextNotes, nextPick: end?.nextPick, nextSuggested: end?.nextSuggested, looseEnds: (t.looseEnds?.ends ?? []).map((e) => e.text), review: end?.review, plans: plansOf(events), messages: messagesOf(events), notes: loginNotes(events), failed: lastFailed(events), waitState: t.waitState, council: councilOf(t.council), replies: repliesOf(events), keepWaiting: t.keepWaiting, person: t.wakeWhen?.person };
+    return { unread: t.lastSeq > t.lastSeenSeq, needs: t.needs, asks: (t.asks ?? []) as Ask[], next: lastNext(events), nextNotes: end?.nextNotes, nextPick: end?.nextPick, nextSuggested: end?.nextSuggested, looseEnds: (t.looseEnds?.ends ?? []).filter((e) => !(e.work && t.waitState === 'job' && t.waitingForWork)).map((e) => e.text), review: end?.review, plans: plansOf(events), messages: messagesOf(events), notes: loginNotes(events), failed: lastFailed(events), waitState: t.waitState, council: councilOf(t.council), replies: repliesOf(events), keepWaiting: t.keepWaiting, person: t.wakeWhen?.person };
   };
   let relayEvents: Record<string, any>[] = [];
   const viaRelay = async (): Promise<View> => {

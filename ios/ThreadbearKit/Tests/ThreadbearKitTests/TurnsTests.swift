@@ -254,6 +254,7 @@ import Testing
             switch item {
             case let .message(m): "\(m.role.rawValue):\(m.text)"
             case let .note(m): "note:\(m.text)"
+            case let .reply(m): "reply:\(m.text)"
             case .tools: "tools"
             case .worked: "worked"
             case .gap: "gap"
@@ -329,6 +330,7 @@ import Testing
             var turn: String?
             var wokeBy: [WokeTask]?
             var wakeReason: String?
+            var reply: MailReply?
         }
         struct Input: Decodable {
             var busy: Bool
@@ -347,6 +349,7 @@ import Testing
         switch item {
         case let .message(m): "m\(m.seq)"
         case let .note(m): "note \(m.seq)"
+        case let .reply(m): "reply \(m.seq)"
         case let .tools(items): "tools " + items.map { String($0.seq) }.joined(separator: " ")
         case let .gap(g): "gap " + g.label
         case let .worked(w): w.title + ": " + w.items.map(shown).joined(separator: ", ")
@@ -364,9 +367,45 @@ import Testing
         for c in cases where c.differs?["ios"] == nil {
             let rows = c.input.messages.map { r in
                 PhoneMessage(seq: r.seq, role: r.role, text: r.text, origin: r.origin, toolKind: r.role == .tool ? "command" : nil,
-                             summary: r.summary ?? false, plan: r.plan ?? false, turn: r.turn, wokeBy: r.wokeBy, wakeReason: r.wakeReason, at: t0.addingTimeInterval(r.at))
+                             summary: r.summary ?? false, plan: r.plan ?? false, turn: r.turn, wokeBy: r.wokeBy, wakeReason: r.wakeReason, reply: r.reply, at: t0.addingTimeInterval(r.at))
             }
             #expect(Turns.fold(rows, busy: c.input.busy).map(shown) == c.expect, "\(c.name)")
         }
+    }
+}
+
+/// Which done card rows were started in a new thread, as Android and the
+/// website read it too (shared/cases/started-rows.json).
+@Suite struct StartedRowsTests {
+    struct Cases: Decodable {
+        struct Note: Decodable {
+            var seq: Int
+            var text: String
+            var startedThreadId: String?
+        }
+        struct Input: Decodable {
+            var next: [String]
+            var notes: [Note]
+            var card: Int
+        }
+        struct Case: Decodable {
+            var name: String
+            var input: Input
+            var expect: [String: String]
+        }
+        var cases: [Case]
+    }
+
+    @Test func rowsFollowTheSharedCases() throws {
+        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let cases = try JSONDecoder().decode(Cases.self, from: Data(contentsOf: repo.appendingPathComponent("shared/cases/started-rows.json"))).cases
+        #expect(!cases.isEmpty)
+        for c in cases {
+            let notes = c.input.notes.map { PhoneMessage(seq: $0.seq, role: .note, text: $0.text, startedThreadId: $0.startedThreadId, at: .now) }
+            let rows = Turns.startedRows(c.input.next, messages: notes, card: c.input.card)
+            #expect(Dictionary(uniqueKeysWithValues: rows.map { (String($0), $1) }) == c.expect, "\(c.name)")
+        }
+        #expect(Turns.startedRows(["Ship it"], messages: [], card: nil).isEmpty)
     }
 }

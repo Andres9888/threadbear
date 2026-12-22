@@ -483,6 +483,11 @@ data class PhoneMessage(
     val noteCard: NoteCard? = null,
     /** On a note: the thread its follow-up was started in (backend API 167), which its pill opens. */
     val startedThreadId: String? = null,
+    /**
+     * The email or message that woke the thread, on the runner's own message
+     * or note about it (backend API 174): drawn as its sender's (WokenBy).
+     */
+    val reply: MailReply? = null,
 ) {
     companion object {
         fun read(o: JsonObject): PhoneMessage = PhoneMessage(
@@ -511,6 +516,7 @@ data class PhoneMessage(
             answers = o.arr("answers")?.lossy { val a = it as JsonObject; AskAnswer(a.needStr("action"), a.needStr("answer")) },
             noteCard = o.obj("noteCard")?.let { runCatching { NoteCard.read(it) }.getOrNull() },
             startedThreadId = o.str("startedThreadId")?.ifEmpty { null },
+            reply = o.obj("reply")?.let { runCatching { MailReply.read(it) }.getOrNull() },
         )
     }
 }

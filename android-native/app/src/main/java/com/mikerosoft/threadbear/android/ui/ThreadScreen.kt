@@ -582,6 +582,7 @@ private fun Transcript(
                         is Row_.Item -> ItemView(
                             row.item, pins.under,
                             review = thread.review.takeIf { (row.item as? ThreadItem.Message)?.message?.seq == reviewAt },
+                            unread = (row.item as? ThreadItem.Reply)?.let { Turns.replyUnread(it.message, messages) } == true,
                         )
                         Row_.Earlier -> {
                             EarlierButton(loadingMore, waitingForMac = !paged && macAsleep, load = loadMore)
@@ -619,14 +620,18 @@ private fun Transcript(
     }
 }
 
-/** Below the newest message: a running council's stage bar, then what the thread is doing, or the card waiting on Mike. */
+/**
+ * Below the newest message: what the thread is doing, or the card waiting on
+ * Mike, then a running council's stage bar, just above the message box as on
+ * the Mac and the iPhone.
+ */
 @Composable
 private fun StatusCard(vm: ThreadViewModel, thread: PhoneThread, messages: List<PhoneMessage>, nothingOnItsWay: Boolean, live: Boolean, leave: () -> Unit) {
     Column {
+        StatusCardBody(vm, thread, messages, nothingOnItsWay, live, leave)
         thread.council?.takeIf { thread.archivedAt == null }?.let { council ->
             CouncilBar(council) { press, failed -> vm.send(press.command, onFailed = { failed() }) }
         }
-        StatusCardBody(vm, thread, messages, nothingOnItsWay, live, leave)
     }
 }
 
@@ -671,6 +676,8 @@ private fun StatusCardBody(vm: ThreadViewModel, thread: PhoneThread, messages: L
     fun explained() = explainedFor.second.takeIf { explainedFor.first == doneCard } ?: emptySet()
     val carrying by vm.carryingOn.collectAsStateWithLifecycle()
     val carried by vm.carried.collectAsStateWithLifecycle()
+    // Rows started from any device, by the notes they left.
+    val started = remember(thread.next, messages, lastSeq) { Turns.startedRows(thread.next.orEmpty(), messages, lastSeq) }
     // Read by a start's late failure: it puts picks back only on the card it was started from.
     val currentCard by rememberUpdatedState(doneCard)
     LaunchedEffect(lastSeq) { vm.keepCarriedFor(lastSeq) }
@@ -754,7 +761,7 @@ private fun StatusCardBody(vm: ThreadViewModel, thread: PhoneThread, messages: L
                 }
             } else null,
             carryOnOffer = { i ->
-                thread.next?.getOrNull(i)?.let { CarryOnOffer.of(CarryOnRow(lastSeq, i, it), carrying, carried) } ?: CarryOnOffer.Start
+                thread.next?.getOrNull(i)?.let { CarryOnOffer.of(CarryOnRow(lastSeq, i, it), carrying, carried, started[i]) } ?: CarryOnOffer.Start
             },
             openCarried = { id -> if (model.knows(id)) push(id) else model.note("That thread isn't on this phone yet.") },
             send = {

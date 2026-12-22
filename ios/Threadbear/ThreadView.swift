@@ -360,6 +360,7 @@ struct ThreadView: View {
                         case let .tools(run): ToolRunView(items: run)
                         case let .worked(worked): WorkedView(worked: worked)
                         case let .gap(gap): NoteRow(gap: gap)
+                        case let .reply(message): WokenByRow(message: message, unread: Turns.replyUnread(message, in: messages))
                         case let .note(note):
                             let pill = NotePill(note: note)
                             NoteRow(note: note,
@@ -448,7 +449,12 @@ struct ThreadView: View {
                         } : nil, state: { index in
                             let next = thread.next ?? []
                             guard next.indices.contains(index) else { return .none }
-                            return model.carryOnState(CarryOnRow(threadId: thread.threadId, card: Turns.doneCardSeq(messages), index: index, text: next[index]))
+                            let card = Turns.doneCardSeq(messages)
+                            let state = model.carryOnState(CarryOnRow(threadId: thread.threadId, card: card, index: index, text: next[index]))
+                            // Started from another device, or before the app was
+                            // reopened: its note says which thread it's in.
+                            guard state == .none || state == .started(nil), let made = Turns.startedRows(next, messages: messages, card: card)[index] else { return state }
+                            return .started(made)
                         })
                         .onChange(of: Turns.doneCardSeq(messages), initial: true) {
                             // A new reply's card starts with nothing ticked.

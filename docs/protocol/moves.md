@@ -487,8 +487,8 @@ the mirror back as state. The Mac app doesn't use it.
   later), the thread its pill opens; without it the note is only words.
   The runner's message or note about a reply that woke the thread carries
   `reply` (API 173, hibernation.md, "The reply that woke it"), scrubbed as
-  its text is, cut to fit and with only an `https:` or `slack:` link. Only the
-  relay's pages return it. The thread's row carries `keepWaiting` from the
+  its text is, cut to fit and with only an `https:` or `slack:` link. The
+  relay's pages return it, and from API 174 `phone:messages`. The thread's row carries `keepWaiting` from the
   same version, and another Mac sends `threads.keepWaiting` as the command
   `update { keepWaiting: <its id> }`. A thread asleep until a person does
   something carries `wakeWhen` there too (`said`, `topic`, `person`, `agent`

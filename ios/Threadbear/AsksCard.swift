@@ -375,15 +375,20 @@ struct DoneCard: View {
             case let .started(threadId):
                 HStack(spacing: 10) {
                     tickMark(false).hidden()
-                    HStack(spacing: 4) {
-                        Text("Started a new thread").font(.caption).foregroundStyle(.secondary)
-                        if let threadId {
-                            Button("Open") { openThread(threadId) }
-                                .font(.caption.weight(.semibold))
-                                .buttonStyle(.plain)
-                                .foregroundStyle(Color.accentColor)
-                                .accessibilityHint("Opens the thread it started in")
+                    if let threadId {
+                        Button { openThread(threadId) } label: {
+                            HStack(spacing: 4) {
+                                Text("Started in a new thread")
+                                Image(systemName: "arrow.up.forward").font(.system(size: 9, weight: .semibold))
+                            }
+                            .contentShape(Rectangle())
                         }
+                        .font(.caption)
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Color.accentColor)
+                        .accessibilityHint("Opens the new thread")
+                    } else {
+                        Text("Started a new thread").font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -571,6 +576,7 @@ struct WorkedItems: View {
                 case let .worked(inner): WorkedView(worked: inner)
                 case let .gap(gap): NoteRow(gap: gap)
                 case let .note(note): NoteRow(note: note)
+                case let .reply(message): WokenByRow(message: message, unread: false)
                 }
             }
         }

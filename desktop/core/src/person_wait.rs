@@ -318,6 +318,14 @@ impl WokenBy {
         }
     }
 
+    /// The face's colour in degrees: the same person keeps the same one.
+    pub fn hue(&self) -> u32 {
+        self.from
+            .bytes()
+            .fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b.into()))
+            % 360
+    }
+
     pub fn is_slack(&self) -> bool {
         self.app
             .as_deref()

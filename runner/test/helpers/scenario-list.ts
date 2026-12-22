@@ -247,7 +247,7 @@ export const SCENARIOS: Scenario[] = [
     // The row's ⋯ menu's "Start it in a new thread" (21 Dec 2026): the card
     // stays as it was, and a note says a thread was started from it.
     name: 'a done card whose follow-up was started in a new thread',
-    shows: ['Fixed the jump.', 'Ship the iPhone build with the fix', 'Started a new thread from a follow-up'],
+    shows: ['Fixed the jump.', 'Ship the iPhone build with the fix', 'Started a new thread', 'Started in a new thread'],
     play: async (p) => {
       p.say('Fixed the jump.');
       p.endTurn({ needs: 'nothing', next: [{ text: 'Ship the iPhone build with the fix', why: "Fixed on the Mac; the phone still runs last week's build" }, 'Look at the website too'] });
@@ -383,7 +383,7 @@ export const SCENARIOS: Scenario[] = [
     // The reply is a card of its own on another Mac too, with whose it was
     // while the wait can be put back.
     name: "a reply wakes a thread waiting for someone's message",
-    shows: ['Priya has sent the test files.'],
+    shows: ['Here are the test files.', 'Open in Slack', 'Priya has sent the test files.'],
     play: (p) => {
       p.say('Asked Priya for the test files.');
       p.endTurn({ needs: 'nothing' });

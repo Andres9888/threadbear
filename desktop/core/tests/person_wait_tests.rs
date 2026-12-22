@@ -122,3 +122,32 @@ fn nobody_else_can_send_a_reply_card() {
         .iter()
         .all(|r| !matches!(&r.content, RowContent::User(m) if m.reply.is_some())));
 }
+
+/// The phones and the website draw the message from the same cases.
+#[test]
+fn a_reply_reads_as_the_shared_cases() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../shared/cases/woken-by.json"
+    );
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    for case in file["cases"].as_array().unwrap() {
+        let drawn = threadbear_core::person_wait::WokenBy::read(case["input"].clone()).map_or(
+            Value::Null,
+            |by| {
+                let mut words: Vec<_> = by.subject.iter().chain(&by.text).cloned().collect();
+                if words.is_empty() {
+                    words.push(by.words());
+                }
+                json!({
+                    "from": by.from,
+                    "initials": by.initials(),
+                    "hue": by.hue(),
+                    "words": words,
+                    "open": by.url.is_some().then(|| by.open_label()),
+                })
+            },
+        );
+        assert_eq!(drawn, case["expect"], "{}", case["name"]);
+    }
+}

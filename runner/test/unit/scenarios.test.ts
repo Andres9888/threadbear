@@ -40,7 +40,6 @@ type Field = 'needs' | 'asks' | 'next' | 'nextNotes' | 'nextPick' | 'nextSuggest
 // of these stops being a difference, so the list can't outlive its reason.
 const KNOWN: { route: Route; field: Field; why: string }[] = [
   { route: 'phone', field: 'pictures', why: "phone:thread carries words only; the phone gets a message's pictures from phone:images." },
-  { route: 'phone', field: 'replies', why: 'phone:messages leaves the reply out: the phones and the website show the message that woke the thread in words.' },
 ];
 
 
@@ -194,7 +193,7 @@ test("a running council's stage bar reaches another Mac, the phones and the webs
 
 // The reply that woke a thread, and "Not it, keep waiting" (API 173): there
 // on this Mac and on another, and gone from every route once it's pressed.
-test('the reply that woke a thread reaches another Mac, and putting it back to waiting takes the way back away', async () => {
+test('the reply that woke a thread reaches another Mac, the phones and the website, and putting it back to waiting takes the way back away', async () => {
   const reply = { from: 'Priya', app: 'Slack', text: 'Lunch on Thursday?', url: 'https://example.slack.com/archives/C1/p1' };
   const woken = (p: Play) => {
     p.say('Asked Priya for the test files.');
@@ -205,7 +204,7 @@ test('the reply that woke a thread reaches another Mac, and putting it back to w
   assert.deepEqual(refused, []);
   const { id } = views.here.keepWaiting!;
   for (const v of Object.values(views)) assert.deepEqual([v.keepWaiting, v.person], [{ id, from: 'Priya', app: 'Slack' }, undefined]);
-  assert.deepEqual([views.here.replies, views.relay.replies], [[{ id, ...reply }], [{ id, ...reply }]]);
+  assert.deepEqual([views.here.replies, views.relay.replies, views.phone.replies], [[{ id, ...reply }], [{ id, ...reply }], [{ id, ...reply }]]);
   const back = await threeWays((p) => {
     woken(p);
     p.keepWaiting();
