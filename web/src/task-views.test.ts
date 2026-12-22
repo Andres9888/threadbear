@@ -26,6 +26,7 @@ test('the shared saved view cases', () => {
   const file = new URL('../../shared/cases/task-views.json', import.meta.url);
   const { cases } = JSON.parse(readFileSync(file, 'utf8')) as { cases: Case[] };
   assert.ok(cases.length >= 200);
+  assert.equal(cases.filter((c) => c.name.startsWith('date: ')).length, 58);
   for (const c of cases) {
     const [view] = readTaskViews([c.view]);
     assert.ok(view, `${c.name}: the view reads`);

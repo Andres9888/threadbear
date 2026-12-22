@@ -16,6 +16,7 @@ import { useClock } from './clock';
 import { threadPath } from './route';
 import * as Icon from './icons';
 import { ActivityTimeline } from './task-activity-view';
+import { getToday } from './days';
 import { applySavedView, findSavedView, getViewChoice, getViewClock, isObject, matchesView, readTaskViews, resolveFilter } from './task-views';
 import { deleteView, describeView, duplicateView, findBadgeHolder, getBadge, getCurrent, makeEmptyView, makeViewFromDraft, makeViewId, renameView, setBadge, setOrder, takeChange, updateView, VIEWS_MAX, type ParsedDraft, type ViewsEdit } from './task-view-edit';
 import { findReading, makeConvexParser, type ReaderRunner } from './view-parse';
@@ -268,7 +269,7 @@ export function TasksPage({ token, runnerId, live, names, threads, saved: source
             {pressing ? (
               <p className="view-pressing">What the Tasks badge counts: overdue, due today or urgent.</p>
             ) : (
-              <ConditionLine key={`${saved.id}:${editing.resets}`} view={raw} tasks={live} projects={names} change={changeOpen} edit={() => { setRenaming(undefined); setDialog({ changing: saved.id }); }} undo={undoHere} />
+              <ConditionLine key={`${saved.id}:${editing.resets}`} view={raw} tasks={live} projects={names} today={getToday(now)} change={changeOpen} edit={() => { setRenaming(undefined); setDialog({ changing: saved.id }); }} undo={undoHere} />
             )}
             {note ? <p className="view-note">{note}</p> : null}
             {problem}

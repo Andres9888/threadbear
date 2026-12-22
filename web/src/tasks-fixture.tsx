@@ -3,7 +3,8 @@
 // nowhere. ?dark=1 for the dark look, ?activity=1 for a task's activity
 // timeline on its own, ?views=1 for the Mac's synced saved views, changed
 // here with a pretend save (?savefail=1 refuses it) and a pretend Mac that
-// reads a few sentences (?reading=offline or old for one that can't). What
+// reads a few sentences (?reading=offline or old for one that can't,
+// ?refuse=1 for one that can't take a view with a date op to change). What
 // it would have saved is in window.__viewsSaved. ?rail=1 for the left bar's
 // Tasks button with its badges and their right-click menu. Dev only.
 import { StrictMode } from 'react';
@@ -15,7 +16,7 @@ import { describeBadgePills, type BadgePill } from './task-views';
 import * as Icon from './icons';
 import { ActivityTimeline } from './task-activity-view';
 import type { ProjectTask } from './project-tasks';
-import type { ParseReply } from './task-view-edit';
+import { explainRefusal, type ParseReply } from './task-view-edit';
 import type { Reading, ViewParser } from './view-parse';
 import type { SavedViews } from './view-top';
 import './styles.css';
@@ -49,6 +50,8 @@ const tasks: ProjectTask[] = [
   task('Get the bike brakes fixed', 1, { projectId: 'unfiled', priority: 'high', tags: ['weekend'], due: day(0) }),
   task('Go into Jaycar for the gift', 1, { projectId: 'unfiled', priority: 'medium', tags: ['weekend'], due: day(-1) }),
   task('Plant lettuce seeds in the beds outside', 1, { projectId: 'unfiled', priority: 'high', tags: ['weekend'], due: day(-2), list: 'Backlog' }),
+  task('Post the presents', 1, { projectId: 'unfiled', due: day(3) }),
+  task('Take the tree down', 1, { projectId: 'unfiled', due: day(12) }),
 ];
 
 const params = new URLSearchParams(location.search);
@@ -66,6 +69,8 @@ const viewList: unknown[] = [
   { id: 'v_weekday', name: 'weekday', filter: { all: [{ field: 'status', op: 'isNot', values: ['done'] }, { any: [{ field: 'due', op: 'is', values: ['overdue', 'today'] }, { field: 'priority', op: 'is', values: ['urgent'] }] }, { field: 'tag', op: 'is', values: ['weekday'] }] } },
   { id: 'v_either', name: 'Weekday or urgent', filter: { any: [{ field: 'tag', op: 'is', values: ['weekday'] }, { all: [{ field: 'priority', op: 'is', values: ['high'] }, { field: 'due', op: 'is', values: ['any'] }] }] } },
   { id: 'v_done', name: 'Done this week', sort: 'changed', filter: { all: [{ field: 'status', op: 'is', values: ['done'] }, { field: 'changed', op: 'is', values: ['last7Days'] }] } },
+  { id: 'v_soon', name: 'Due before a day', filter: { all: [{ field: 'due', op: 'before', values: [day(3)] }, { field: 'due', op: 'on', values: ['someday'] }] } },
+  { id: 'v_days', name: 'Between two days', filter: { all: [{ any: [{ field: 'due', op: 'between', values: [day(3), day(12)] }, { field: 'priority', op: 'is', values: ['urgent'] }] }] } },
   { id: 'v_newer', name: 'From a newer app', kind: 'board', filter: 'not a filter yet' },
 ];
 
@@ -99,6 +104,7 @@ const parser: ViewParser = {
   reading,
   async parse(text, current) {
     await sleep(900);
+    if (current && params.get('refuse') === '1') throw new Error(explainRefusal('current.filter.all[0] is not a clause or group a view can hold.', current));
     return answer(text, current);
   },
 };
@@ -165,7 +171,7 @@ createRoot(document.getElementById('root')!).render(
         <aside className="task-history">
           <ActivityTimeline items={activity} />
         </aside>
-      ) : <main className="workspace">
+      ) : <main className="workspace" style={{ height: '100%' }}>
         <TasksPage token="fixture" runnerId="mac" live={tasks} names={new Map([['p_app', 'Uploader'], ['p_site', 'Website']])} threads={[]} saved={params.get('views') === '1' ? saved : undefined} finished={[{ taskId: 't5', threadId: 'th2' }]} />
       </main>}
     </ConvexProvider>

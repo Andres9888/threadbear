@@ -9,9 +9,10 @@
 // as it was, and only what changed is written (docs/protocol/task-workspace.md,
 // "Saved views (desktop)"). No React here, so the tests run it bare:
 // node --test web/src/task-view-edit.test.ts
+import { describeDays, getToday } from './days.ts';
 import type { ProjectTask } from './project-tasks.ts';
 import { GROUPS, SORTS } from './task-view.ts';
-import { BADGE_COLORS, isObject, otherJoin, readClause, readFilter, readGroupOf, type BadgeColor, type Join, type ViewClause, type ViewField } from './task-views.ts';
+import { BADGE_COLORS, DATE_OPS, isDateOp, isObject, otherJoin, readClause, readDays, readFilter, readGroupOf, type BadgeColor, type DateOp, type Join, type ViewClause, type ViewField } from './task-views.ts';
 
 export const VIEWS_MAX = 50;
 export const CLAUSES_MAX = 12;
@@ -105,23 +106,37 @@ export function describeValue(field: ViewField, value: string, projects?: Map<st
 const describeValues = (c: ViewClause, projects?: Map<string, string>) => c.values.map((v) => describeValue(c.field, v, projects)).join(', ');
 
 // The ops a chip's op menu offers (docs/protocol/task-workspace.md, "Saved
-// views (desktop)"). On the wire there are only `is` and `isNot`: the empty
-// ops are `is [none]` and `isNot [none]` (`due` and `threads` write Is not
-// empty as `is [any]`).
-export type MenuOp = 'is' | 'isNot' | 'empty' | 'notEmpty';
+// views (desktop)"). The empty ops aren't on the wire: they are `is [none]`
+// and `isNot [none]` (`due` and `threads` write Is not empty as `is [any]`).
+export type MenuOp = ViewClause['op'] | 'empty' | 'notEmpty';
 
 const EMPTY_OPS: MenuOp[] = ['empty', 'notEmpty'];
 const hasEmptyOps = (field: ViewField) => ['priority', 'kind', 'owner', 'list', 'due', 'tag', 'project', 'threads'].includes(field);
 export const isEmptyOp = (op: MenuOp) => op === 'empty' || op === 'notEmpty';
 
-export function listOps(field: ViewField): MenuOp[] {
-  if (field === 'threads') return EMPTY_OPS;
-  return hasEmptyOps(field) ? ['is', 'isNot', ...EMPTY_OPS] : ['is', 'isNot'];
+// The op menu's parts, a line between each: `due` has its date ops between
+// the two pairs, the rest have one part.
+export function listOpParts(field: ViewField): MenuOp[][] {
+  if (field === 'threads') return [EMPTY_OPS];
+  if (field === 'due') return [['is', 'isNot'], [...DATE_OPS], EMPTY_OPS];
+  return [hasEmptyOps(field) ? ['is', 'isNot', ...EMPTY_OPS] : ['is', 'isNot']];
 }
+
+export const listOps = (field: ViewField): MenuOp[] => listOpParts(field).flat();
+
+const DATE_OP_LABELS: Record<DateOp, string> = {
+  on: 'Is on',
+  before: 'Is before',
+  after: 'Is after',
+  onOrBefore: 'Is on or before',
+  onOrAfter: 'Is on or after',
+  between: 'Is between',
+};
 
 // An op as its menu names it; a chip shows it lower case. Tags and projects,
 // which a task can have several of, and title text say Contains.
 export function getOpLabel(field: ViewField, op: MenuOp): string {
+  if (isDateOp(op)) return DATE_OP_LABELS[op];
   const contains = field === 'tag' || field === 'project' || field === 'title';
   if (op === 'is') return contains ? 'Contains' : 'Is';
   if (op === 'isNot') return contains ? 'Does not contain' : 'Is not';
@@ -147,11 +162,12 @@ function writeEmptyOp(field: ViewField, op: 'empty' | 'notEmpty'): { op: 'is' | 
   return field === 'due' || field === 'threads' ? { op: 'is', values: ['any'] } : { op: 'isNot', values: ['none'] };
 }
 
-// A clause in words: "Tag contains weekend", "Priority is empty".
-export function describeClause(c: ViewClause, projects?: Map<string, string>): string {
+// A clause in words: "Tag contains weekend", "Priority is empty", "Due date
+// is before 25 Dec" (with the year when it isn't `today`'s).
+export function describeClause(c: ViewClause, projects?: Map<string, string>, today = getToday(Date.now())): string {
   const op = readOp(c);
   const said = `${getFieldLabel(c.field)} ${getOpLabel(c.field, op).toLowerCase()}`;
-  return isEmptyOp(op) ? said : `${said} ${describeValues(c, projects)}`;
+  return isEmptyOp(op) ? said : `${said} ${isDateOp(c.op) ? describeDays(c.values, today) : describeValues(c, projects)}`;
 }
 
 // The values a chip's menu offers: the field's own, or those the tasks use
@@ -303,31 +319,45 @@ function findClause(view: Raw, at: At): ViewClause | undefined {
   return readClause(at.choice === undefined ? entry : listMembers(entry)[at.choice]);
 }
 
-// Picking an op from a chip's op menu. Is and is not (contains and does not
-// contain) keep the values; Is empty and Is not empty set them. From an
-// empty op, is or is not needs the value ticked with it (`value`): without
-// one the clause stays as it was, as a clause needs a value.
-export function setOp(view: Raw, at: At, op: MenuOp, value?: string): Raw {
+// The values a clause of op `now` carries over to the one picked: is and is
+// not swap keeping theirs, and a date op hands a one-day op its (first) day.
+// Undefined when the new op needs values picked for it, as a clause can't be
+// without: the chip holds the op until they are.
+export function keepValues(now: MenuOp, values: string[], op: MenuOp): string[] | undefined {
+  if (now === op) return values;
+  if (isDateOp(now)) return isDateOp(op) && op !== 'between' ? values.slice(0, 1) : undefined;
+  return isEmptyOp(now) || isDateOp(op) ? undefined : values;
+}
+
+// An op with its values as they're written; undefined when it needs some and
+// has none, or a date op's aren't its days.
+function writeOp(field: ViewField, op: MenuOp, values: string[] | undefined): Pick<ViewClause, 'op' | 'values'> | undefined {
+  if (op === 'empty' || op === 'notEmpty') return writeEmptyOp(field, op);
+  if (!values) return undefined;
+  if (!isDateOp(op)) return { op, values };
+  const days = readDays(op, values);
+  return days && { op, values: days };
+}
+
+const clipValues = (values: string[] | undefined) => values?.map((v) => clip(v, VALUE_CHARS_MAX));
+
+// Picking an op from a chip's op menu, with the values picked for it when it
+// needs some (`picked`: keepValues has none for it) or a date op's days were
+// changed. Missing any it needs, the clause stays as it was.
+export function setOp(view: Raw, at: At, op: MenuOp, picked?: string[]): Raw {
   const clause = findClause(view, at);
-  if (!clause || !listOps(clause.field).includes(op)) return view;
-  const now = readOp(clause);
-  if (isEmptyOp(op)) {
-    if (now === op) return view;
-    const written = writeEmptyOp(clause.field, op as 'empty' | 'notEmpty');
-    return updateClause(view, at, (c) => ({ ...c, ...written }));
-  }
-  if (isEmptyOp(now)) {
-    if (value === undefined) return view;
-    return updateClause(view, at, (c) => ({ ...c, op, values: [clip(value, VALUE_CHARS_MAX)] }));
-  }
-  return now === op ? view : updateClause(view, at, (c) => ({ ...c, op }));
+  const now = clause && readOp(clause);
+  if (!clause || !now || !listOps(clause.field).includes(op) || (now === op && !picked)) return view;
+  const written = writeOp(clause.field, op, clipValues(picked) ?? keepValues(now, clause.values, op));
+  if (!written || (written.op === clause.op && written.values.join('\n') === clause.values.join('\n'))) return view;
+  return updateClause(view, at, (c) => ({ ...c, ...written }));
 }
 
 // Ticking a value in a chip's menu, or unticking it. Unticking the last one
 // takes the condition away.
 export function toggleValue(view: Raw, at: At, value: string): Raw {
   const clause = findClause(view, at);
-  if (!clause) return view;
+  if (!clause || isDateOp(clause.op)) return view;
   if (clause.values.includes(value)) {
     const values = clause.values.filter((v) => v !== value);
     return values.length ? updateClause(view, at, (c) => ({ ...c, values })) : removeCondition(view, at);
@@ -352,13 +382,12 @@ export function removeCondition(view: Raw, at: At): Raw {
   return withEntries(view, all);
 }
 
-// A finished condition from a chip: its op, and its one value unless the op
-// is an empty one. Undefined when the field doesn't offer the op or it
-// needs a value it hasn't got.
-export function makeClause(field: ViewField, op: MenuOp, value?: string): Raw | undefined {
-  if (!listOps(field).includes(op)) return undefined;
-  if (isEmptyOp(op)) return { field, ...writeEmptyOp(field, op as 'empty' | 'notEmpty') };
-  return value === undefined ? undefined : { field, op, values: [clip(value, VALUE_CHARS_MAX)] };
+// A finished condition from a chip: its op, and its values unless the op is
+// an empty one. Undefined when the field doesn't offer the op or the values
+// aren't what it needs.
+export function makeClause(field: ViewField, op: MenuOp, values?: string[]): Raw | undefined {
+  const written = listOps(field).includes(op) ? writeOp(field, op, clipValues(values)) : undefined;
+  return written && { field, ...written };
 }
 
 // Whether there's room for another entry on the line (＋), `waiting` of
@@ -449,11 +478,14 @@ const knownGroup = (v: unknown) => (GROUPS.some((g) => g.group === v) ? (v as st
 // its filter without what this version can't read (`{ any }` for an "or"
 // line), its sort and grouping.
 export function getCurrent(view: Raw): Raw {
+  // A between saved the other way round goes earliest first, as it's written.
+  const known = (raw: unknown): unknown[] => {
+    const clause = readClause(raw);
+    return clause ? [clause.op === 'between' ? { ...(raw as Raw), values: clause.values } : raw] : [];
+  };
   const entries = listEntries(view).flatMap((entry) => {
-    if (readClause(entry)) return [entry];
     const group = readGroupOf(entry);
-    if (!group) return [];
-    return tidyEntry({ [group.join]: group.members.filter((c) => readClause(c)) });
+    return group ? tidyEntry({ [group.join]: group.members.flatMap(known) }) : known(entry);
   });
   const sort = knownSort(view.sort);
   const group = knownGroup(view.group);
@@ -669,6 +701,15 @@ export type Judged = { kind: 'use'; draft: ParsedDraft; note?: string } | { kind
 
 export const NEEDS_UPDATE = 'Your Mac’s Threadbear needs updating to read that.';
 export const NEEDS_MAC = 'Your Mac’s Threadbear needs to be online to read sentences.';
+
+// Why the Mac refused a sentence, in words for the dialog. One from before
+// the date ops refuses the whole view it's given to change when a clause has
+// one ("current.filter.all[0] is not a clause..."): it needs updating.
+export function explainRefusal(note: string, current?: Raw): string {
+  const dated = current && listChipEntries(current).some((e) => e.chips.some(({ clause }) => isDateOp(clause.op)));
+  return dated && /\bcurrent\.filter\b/.test(note) ? NEEDS_UPDATE : note;
+}
+
 export const NO_ANSWER = 'Your Mac didn’t answer. It may be asleep, offline or need updating.';
 
 export function judgeReply(reply: ParseReply, changing: boolean): Judged {

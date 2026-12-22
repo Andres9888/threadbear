@@ -9,7 +9,7 @@ import type { ConvexReactClient } from 'convex/react';
 import { api } from '../../convex/_generated/api';
 import { followCommand } from './review-backend';
 import { isOnline } from './view-logic';
-import { NO_ANSWER, readParseReply, type ParseReply } from './task-view-edit';
+import { explainRefusal, NO_ANSWER, readParseReply, type ParseReply } from './task-view-edit';
 
 // phone:parseView({ token, runnerId, text, current? }), which queues the
 // command and returns its id, as phone:slashCommands does.
@@ -50,8 +50,8 @@ export function makeConvexParser(client: ConvexReactClient, token: string, runne
       const id = await client.mutation(parseViewMutation, { token, runnerId, text, ...(current ? { current } : {}) });
       const o = await followCommand(client, token, id, PARSE_WAIT_MS);
       if (o.kind === 'timedOut') throw new Error(NO_ANSWER);
-      // A plain sentence from the runner or the backend, shown as it is.
-      if (o.kind === 'failed') throw new Error(o.note);
+      // A plain sentence from the runner or the backend.
+      if (o.kind === 'failed') throw new Error(explainRefusal(o.note, current));
       return readParseReply(o.result);
     },
   };

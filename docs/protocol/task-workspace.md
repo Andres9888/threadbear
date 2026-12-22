@@ -532,8 +532,8 @@ A date op's value is a day picked from a month calendar, opened where the
 values menu would be: quick picks beside it (each with its date, as the day
 is kept, not the words) for one day, and for `between` two clicks, the first
 day then the last, in either order. The pick saves and closes it. The chip
-shows the days as "25 Dec", with the year when it isn't this one, and
-`between` as "25 Dec – 3 Jan" (one day when both are the same). Moving
+shows the days as "25 Dec", each with its year when that isn't this one, and
+`between` as "25 Dec – 3 Jan 2027" (one day when both are the same). Moving
 between two one-day ops keeps the day and saves at once, and so does
 `between` to a one-day op, which keeps the first day. Any other move to or
 from a date op (Is, Is not or an empty op to a date op, a date op to Is or
