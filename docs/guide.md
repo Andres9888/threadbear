@@ -477,8 +477,7 @@ picture, and how far into a clip: your next message tells the agent, so it knows
 which one you mean, and × leaves it out. A message sent with nothing ticked is
 an ordinary message, as before.
 
-With **Tabbed comparisons** on, an agent can ask several visual questions
-in one review. On desktop, a review with two questions or more has an answer
+An agent can also ask several visual questions in one review. On desktop, a review with two questions or more has an answer
 tray along the bottom of the pane (one with a single question shows as an
 ordinary review), with a row for each question: the question and its answer so far on the left, then a
 small picture of each of its options. Click a picture to look at that option

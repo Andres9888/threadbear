@@ -337,7 +337,6 @@ export function buildThreadbearTools(
     memory?: () => MemoryToolControl | undefined;
     // Project tasks (project-tasks-store.ts), offered while that experiment is on.
     tasks?: () => TaskControl | undefined;
-    multiReview?: boolean;
     // ask_council, while the council experiment is on and the thread isn't
     // one of a council's own or a reviewer (Runner.councilToolFor).
     council?: boolean;
@@ -1036,14 +1035,15 @@ export function buildThreadbearTools(
   const reviewTools = [
     tool(
       'show_options',
-      (opts.multiReview ? 'For related decisions use ONE review. Set question (tab name) on every option, ids unique across tabs, suggested:true for one per tab instead of recommended. One pick per tab, one reply. ' : 'Users can pick several or none. ') +
+      'For related decisions use ONE review. Set question (tab name) on every option, ids unique across tabs, suggested:true for one per tab instead of recommended. One pick per tab, one reply. ' +
       'Compare pictures, clips, sounds or offline HTML. Word choices go in your reply. Put other states of one option in shots. Users can mark pictures and reply. Returns a review ID. Finish your turn, the answer arrives later.',
       {
         title: z.string().min(1).max(200).describe('What the user is reviewing.'),
         note: z.string().max(4000).optional().describe('A short lead, markdown: **bold** what matters.'),
         recommended: z.string().max(200).optional().describe('Id of the option you would pick (why goes in its note).'),
         options: z.array(z.object({
-          ...(opts.multiReview ? { question: z.string().min(1).max(60).optional(), suggested: z.boolean().optional() } : {}),
+          question: z.string().min(1).max(60).optional(),
+          suggested: z.boolean().optional(),
           id: z.string().min(1).max(200).describe('Stable option ID, such as A or B.'),
           title: z.string().min(1).max(200),
           path: z.string().min(1).optional().describe('Image, video (MP4, MOV), sound (MP3, M4A, WAV) or HTML page path, absolute or relative to this thread\u2019s folder; videos and sounds play. HTML stays a snapshot until Interact on the canvas: use a single self-contained offline file with buttons, tabs, toggles or local state; no network, dialogs, navigation, popups or printing. Or give shots.'),
@@ -3427,13 +3427,13 @@ export function serverInstructions(selfId: string, o: { one: boolean; bulletRepl
   );
 }
 
-export function threadbearMcpServer(control: ThreadControl, selfId: string, schedules?: ScheduleControl, projects?: ProjectControl, appRestarts?: AppRestartControl, bulletReplies: () => boolean = () => true, oneReply: () => boolean = () => false, gateway?: () => string | undefined, gatewayHealth?: (shared?: boolean) => Promise<ConnectorService[] | undefined>, remote?: () => RemoteControl | undefined, memory?: () => MemoryToolControl | undefined, tasks?: () => TaskControl | undefined, multiReview = false, archive?: () => ArchiveToolControl | undefined, council = false): McpSdkServerConfigWithInstance {
+export function threadbearMcpServer(control: ThreadControl, selfId: string, schedules?: ScheduleControl, projects?: ProjectControl, appRestarts?: AppRestartControl, bulletReplies: () => boolean = () => true, oneReply: () => boolean = () => false, gateway?: () => string | undefined, gatewayHealth?: (shared?: boolean) => Promise<ConnectorService[] | undefined>, remote?: () => RemoteControl | undefined, memory?: () => MemoryToolControl | undefined, tasks?: () => TaskControl | undefined, archive?: () => ArchiveToolControl | undefined, council = false): McpSdkServerConfigWithInstance {
   const one = oneReply();
   const server = createSdkMcpServer({
     name: SERVER_NAME,
     version: RUNNER_VERSION,
     instructions: serverInstructions(selfId, { one, bulletReplies: bulletReplies(), projects: Boolean(projects), council }),
-    tools: buildThreadbearTools(control, selfId, Date.now, schedules, projects, appRestarts, { bulletReplies, oneReply: () => one, gateway, gatewayHealth, remote, memory, tasks, multiReview, archive, council }),
+    tools: buildThreadbearTools(control, selfId, Date.now, schedules, projects, appRestarts, { bulletReplies, oneReply: () => one, gateway, gatewayHealth, remote, memory, tasks, archive, council }),
   });
   server.tools = [...ALWAYS_ASK_TOOLS].map((name) => ({ name: name.split('__').at(-1)!, permission_policy: 'always_ask' as const }));
   return server;

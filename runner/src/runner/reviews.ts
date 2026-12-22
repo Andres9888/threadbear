@@ -12,7 +12,6 @@ import { movingPacked, PACKED_REFUSAL } from '../moves.ts';
 import type { QueuedSend } from '../store.ts';
 import { parkRecord } from '../place.ts';
 import { copyImageInto, extForMediaType, imageRefFor, readImageInfo } from '../media.ts';
-import { experimentOn } from '../experiments.ts';
 import { paths } from '../config.ts';
 import { copyReviewMedia } from '../review-media.ts';
 import fs from 'node:fs';
@@ -26,9 +25,6 @@ export const reviewsPart = {
     const st = this.mustGet(threadId);
     this.checkAccepting();
     const input = reviewInput(raw, st.rec.cwd);
-    if (input.options.some(o => o.question) && !experimentOn(this.cfg.home, 'multiReview')) {
-      throw new RpcError(ErrorCode.badParams, 'Tabbed comparisons need the multiReview experiment.');
-    }
     const id = crypto.randomUUID();
     const dir = path.join(this.store.mediaDir(threadId), 'reviews', id);
     const now = this.isoNow();

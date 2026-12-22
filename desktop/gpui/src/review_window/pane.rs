@@ -3,7 +3,7 @@
 // option at a time, its pictures, pages, clips and sounds one under the other
 // with the agent's notes under each; along the bottom, in line with the
 // message box, a small picture of every option to flick between and tick.
-// A review whose options have questions (the multiReview experiment) has the
+// A review whose options have two questions or more has the
 // answer tray there instead: a row for each question, a note and its own
 // Send, and its picks never go on the message box.
 //

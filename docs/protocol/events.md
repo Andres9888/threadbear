@@ -13,7 +13,7 @@ from an ask or a message (see Needs you); the agent may finish its turn
 while Mike reviews the options.
 The desktop opens the card in a pane beside the thread.
 
-With the multiReview experiment, give every option a short `question`
+Give every option a short `question`
 (the tab name, up to 60 characters) for several independent decisions.
 Use distinct option IDs across the review. Each question has a pickable
 option and at most one `suggested: true`. The original flat list and limits

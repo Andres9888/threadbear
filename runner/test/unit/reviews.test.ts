@@ -1072,8 +1072,6 @@ test('one review across tabs, with a durable outstanding question and one reply 
   const { h, thread, input } = fixture();
   const options = input.options.map((o, i) => ({ ...o, question: i === 1 ? 'Light' : 'Shot', suggested: i < 2 }));
   const create = () => h.runner.createReview(thread.id, { title: 'Intro', options }).review;
-  assert.throws(create, /experiment/i);
-  fs.writeFileSync(path.join(h.home, 'runner.json'), JSON.stringify({ experiments: { multiReview: true } }));
   const review = create();
   const save = (draft: Partial<ReviewDraft>) => h.runner.respondReview(thread.id, review.id, 0, { notes: {}, ...draft });
   assert.throws(() => save({ pickedId: 'A' }), /Light/);
@@ -1098,8 +1096,7 @@ test('one review across tabs, with a durable outstanding question and one reply 
 
 test('related choices come through the agent tool as one card and an ordinary message leaves it open', async () => {
   const { h, thread, input, source } = fixture();
-  fs.writeFileSync(path.join(h.home, 'runner.json'), JSON.stringify({ experiments: { multiReview: true } }));
-  const tool = buildThreadbearTools(h.runner, thread.id, Date.now, undefined, undefined, undefined, { multiReview: true }).find(
+  const tool = buildThreadbearTools(h.runner, thread.id, Date.now, undefined, undefined, undefined).find(
     (t) => t.name === 'show_options',
   )!;
   const options = [
@@ -1127,7 +1124,6 @@ test('related choices come through the agent tool as one card and an ordinary me
 test('deciding later keeps the offline page and its local files after a restart', (t) => {
   t.mock.method(stills, 'quickLook', () => undefined);
   const { h, thread, source } = fixture();
-  fs.writeFileSync(path.join(h.home, 'runner.json'), JSON.stringify({ experiments: { multiReview: true } }));
   const page = path.join(h.home, 'look.html');
   fs.writeFileSync(page, '<link rel="stylesheet" href="look.css"><button>Try it</button>');
   fs.writeFileSync(path.join(h.home, 'look.css'), 'button { color: blue }');
