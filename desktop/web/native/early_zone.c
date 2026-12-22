@@ -140,8 +140,18 @@ void tb_reserve_malloc_zone(void) {
   }
   for (unsigned i = 0; i < count; i++) {
     const char *name = all[i]->zone_name;
-    if (name != NULL &&
-        (strcmp(name, kName) == 0 || strcmp(name, "PartitionAlloc") == 0)) {
+    if (name == NULL) {
+      continue;
+    }
+    if (strcmp(name, kName) == 0 || strcmp(name, "PartitionAlloc") == 0) {
+      return;
+    }
+    // Malloc's nano zone is on (Intel, and perhaps older systems), and this
+    // is the zone behind it. After a fork, malloc takes the first zone for the
+    // nano one without looking, so with ours there every child crashed, the
+    // terminal's shells included. Chrome turns nano off in its Info.plist.
+    // Left alone here, as if this weren't called.
+    if (strcmp(name, "MallocHelperZone") == 0) {
       return;
     }
   }

@@ -51,6 +51,27 @@ fn main() {
     // Nothing more the second time.
     threadbear_web::reserve_malloc_zone();
 
+    // First as this Mac has malloc: a forked child has to live, as the
+    // terminal's shells are (with malloc's nano zone on, each one crashed).
+    // Then the swap in a process with nano off, where the zone is put in on
+    // every Mac.
+    if std::env::var_os("MallocNanoZone").is_none_or(|v| v != "0") {
+        use std::os::unix::process::CommandExt as _;
+        let mut child = std::process::Command::new("/usr/bin/true");
+        // SAFETY: the closure does nothing. It's there because Rust only
+        // forks, rather than calling posix_spawn, when there is one.
+        unsafe { child.pre_exec(|| Ok(())) };
+        let forked = child.status().expect("a forked child starts");
+        assert!(forked.success(), "a forked child: {forked}");
+        let own = std::env::current_exe().expect("this test's path");
+        let swap = std::process::Command::new(own)
+            .env("MallocNanoZone", "0")
+            .status()
+            .expect("this test starts again");
+        assert!(swap.success(), "with nano off: {swap}");
+        return;
+    }
+
     // Every size malloc treats differently, from before the load.
     let before: Vec<Vec<u8>> = [16, 700, 40_000, 9_000_000]
         .iter()
