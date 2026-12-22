@@ -42,6 +42,7 @@ Feature: Tasks across projects
 
   @projects.tasks @task-workspace
   Scenario: The calendar puts each task on the day it's due, subtasks too
+    Given the task "Retry with backoff" is due on another day in the current calendar grid
     # As short as CI's window, so what's below the fold is scrolled to everywhere.
     When the window is 1024 by 640 points
     And I click "Tasks" in the activity bar
@@ -678,9 +679,12 @@ Feature: Tasks across projects
     And I press the control "Show 1 quiet subtask of Make uploads resume after a crash"
     And I scroll down in Tasks to "Open task Retry with backoff"
     Then the thread has 1 task control named "Open task Retry with backoff"
-    When I press the control "Hide subtasks of Make uploads resume after a crash"
-    Then the thread has 0 task controls named "Open task Resume from the last good chunk"
-    And the thread has 0 task controls named "Open task Retry with backoff"
+    When I scroll back to the top of Tasks
+    And I press the control "Hide subtasks of Make uploads resume after a crash"
+    Then the thread has 1 task control named "Show subtasks of Make uploads resume after a crash"
+    And the thread has 0 task controls named "Open task Resume from the last good chunk"
+    When I scroll down in Tasks to "Open task Pick a sidebar layout for tasks"
+    Then the thread has 0 task controls named "Open task Retry with backoff"
 
   @projects.tasks @task-workspace
   Scenario: New task shows shortcuts even after Tab and keeps Save centred

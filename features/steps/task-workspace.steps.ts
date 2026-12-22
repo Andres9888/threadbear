@@ -7,15 +7,15 @@ type Label = { label: string; x: number; y: number };
 
 // Only visible rows have labels. Wheel over a row, since the filters and
 // the thread panels on either side scroll independently. A calendar can
-// have no task on screen yet (CI's window is short, and the toolbar wraps
-// to two lines), so its Next month arrow will do: the toolbar above the
-// list doesn't scroll with it.
+// have several empty weeks before the first task. Keep wheeling at the
+// same spot in the grid after the Next month arrow scrolls out of view.
 async function scrollTaskList(world: ThreadbearWorld, target?: string) {
+  let calendarPoint: Label | undefined;
   await world.until(target ?? 'the top of Tasks', async () => {
     const labels = JSON.parse(await world.app.do({ cmd: 'labels' })) as Label[];
     if (target && labels.some(item => item.label === target)) return true;
-    const row = labels.find(item => item.label.startsWith('Open task '))
-      ?? labels.find(item => item.label === 'Next month');
+    calendarPoint ??= labels.find(item => item.label === 'Next month');
+    const row = labels.find(item => item.label.startsWith('Open task ')) ?? calendarPoint;
     if (!row) return false;
     await world.app.do({ cmd: 'point', x: row.x, y: row.y, scrollY: target ? -4 : 100 });
     return !target;
@@ -123,6 +123,13 @@ function localDay(days: number): string {
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
+
+Given('the task {string} is due on another day in the current calendar grid', async function (this: ThreadbearWorld, title: string) {
+  // Yesterday can be outside the calendar grid when the first falls on Monday.
+  const today = new Date();
+  const due = localDay(today.getDate() === 1 && today.getDay() === 1 ? 1 : -1);
+  okValue(await this.app.do({ cmd: 'mock', method: 'taskAutoFilled', params: { title, fields: { due } } }));
+});
 
 Then('the task {string} was saved due tomorrow', async function (this: ThreadbearWorld, title: string) {
   const want = localDay(1);
