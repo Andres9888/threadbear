@@ -68,6 +68,7 @@ pub mod open_policy;
 pub mod outbox;
 pub mod panel_requests;
 pub mod pending_updates;
+pub mod person_wait;
 pub mod picture_zoom;
 pub mod pinned_panels;
 pub mod plugins_page;

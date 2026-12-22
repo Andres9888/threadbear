@@ -677,8 +677,7 @@ impl ThreadPane {
                         let live = this.subagent_live();
                         let _ = this.feed.set_live_turn(live.map(|_| ""), live);
                         this.move_load(LoadEvent::Landed, cx);
-                        this.scroller
-                            .update(cx, |s, cx| s.reset(this.feed.model().rows().len(), cx));
+                        this.reset_rows(cx);
                         this.scroller.update(cx, |s, cx| s.scroll_to_end(cx));
                         this.find_rows_changed(cx);
                     }
@@ -891,8 +890,7 @@ impl ThreadPane {
                 this.move_load(LoadEvent::Landed, cx);
                 // Paging starts over from the new newest page.
                 this.older.newest_read();
-                this.scroller
-                    .update(cx, |s, cx| s.reset(this.feed.model().rows().len(), cx));
+                this.reset_rows(cx);
                 this.restore_memory(memory, cx);
                 this.find_rows_changed(cx);
                 this.mark_seen();
@@ -985,10 +983,8 @@ impl ThreadPane {
             // up with the page on its way there.
             self.older.trimmed();
             self.rows.pending_restore = None;
-            self.scroller.update(cx, |s, cx| {
-                s.reset(self.feed.model().rows().len(), cx);
-                s.scroll_to_end(cx);
-            });
+            self.reset_rows(cx);
+            self.scroller.update(cx, |s, cx| s.scroll_to_end(cx));
         }
         trim
     }
@@ -1274,6 +1270,9 @@ impl ThreadPane {
                 || self.summary.waiting_on_work() != t.waiting_on_work()
                 || self.summary.waiting_on != t.waiting_on
                 || self.summary.hides_done_archive() != t.hides_done_archive();
+            // The card in place of the hibernating note comes or goes, and
+            // the last turn's card with it (rows/person_wait.rs).
+            let waited = self.person_wait().is_some();
             self.summary = t.clone();
             if self.load.is_shown() {
                 self.mark_seen();
@@ -1283,7 +1282,8 @@ impl ThreadPane {
                 // finishing) or none (a turn starting): AppModel+Connection.
                 let change = self.feed.set_loose_ends(self.summary.loose_ends_check());
                 self.apply(change, cx);
-                if card_summary_changed {
+                self.sync_wait_rows(cx);
+                if card_summary_changed || waited != self.person_wait().is_some() {
                     self.remeasure_open_asks_row(cx);
                     self.sync_asks_card_offscreen(cx);
                 }
@@ -1443,6 +1443,11 @@ impl ThreadPane {
                 s.remeasure_items(i..i + 1, cx);
             }
         });
+        // Only a row that came or went decides another's: words streaming
+        // into one don't.
+        if !change.inserted.is_empty() || !change.removed.is_empty() {
+            self.sync_wait_rows(cx);
+        }
         self.find_rows_changed(cx);
         self.sync_asks_card_offscreen(cx);
         cx.notify();
@@ -2251,7 +2256,6 @@ impl ThreadPane {
             model.known_start = true;
         }
         self.feed.replace_model(model);
-        let count = self.feed.model().rows().len();
         if result.keeps_order && result.added > 0 {
             let added = result.added;
             self.scroller.update(cx, |s, cx| {
@@ -2264,13 +2268,14 @@ impl ThreadPane {
                     });
                 }
             }
+            self.sync_wait_rows(cx);
         } else if !result.keeps_order {
             // A row moved across the old first row (a result whose call was
             // on the older page), or the first row was a group that grew back
             // over the page and took a new id: the list can't just gain rows
             // at the top. Reload it around the anchor, or if that row's gone,
             // the first row that's still there.
-            self.scroller.update(cx, |s, cx| s.reset(count, cx));
+            self.reset_rows(cx);
             let anchor = memory
                 .anchor_id
                 .as_deref()
@@ -2545,7 +2550,11 @@ impl ThreadPane {
                 }
                 // A system note's pill and, opened, its box (rows/note.rs).
                 if let RowContent::Note(note) = &row.content {
-                    if !row.in_group {
+                    // The card it's drawn as while it waits for a person
+                    // (rows/person_wait.rs).
+                    if let Some(wait) = self.person_wait().filter(|_| self.person_wait_note_at(index)) {
+                        out["waiting"] = json!({ "title": wait.title(), "wakes": wait.wakes(&threadbear_core::sidebar::local_now()) });
+                    } else if !row.in_group {
                         let view = threadbear_core::reducer::note_view(note);
                         out["note"] = json!({ "kind": format!("{:?}", view.kind), "warning": view.tone == threadbear_core::reducer::NoteTone::Warning, "pill": view.pill_text(), "facts": view.facts.iter().map(|f| json!([f.label, f.value])).collect::<Vec<_>>() });
                         if view.opens() {
@@ -2561,6 +2570,13 @@ impl ThreadPane {
                 }
                 // A schedule's or another thread's message folds to its gist
                 // (rows/folded_message.rs).
+                let woken_by = match &row.content {
+                    RowContent::User(message) => message.woken_by(),
+                    _ => None,
+                };
+                if let Some(by) = woken_by {
+                    out["reply"] = json!({ "from": by.from, "app": by.app, "text": by.text, "keepWaiting": self.reply_state(row, by).0, "open": by.url.as_ref().map(|_| by.open_label()) });
+                }
                 if let RowContent::User(message) = &row.content {
                     if message.folds() && self.feed.model().opening_message() != Some(row.id.as_str()) {
                         out["expanded"] = json!(self.row_open(row));
@@ -2793,8 +2809,7 @@ impl ThreadPane {
                     this.feed = ThreadFeed::new(model);
                     // A page on its way belongs to the rows that went.
                     this.older.newest_read();
-                    this.scroller
-                        .update(cx, |s, cx| s.reset(this.feed.model().rows().len(), cx));
+                    this.reset_rows(cx);
                     this.find_rows_changed(cx);
                     cx.notify();
                 }
@@ -3015,6 +3030,12 @@ impl Render for ThreadPane {
                 )),
             })
             .children(self.render_task_suggestion(cx))
+            .children(
+                self.load
+                    .is_shown()
+                    .then(|| self.person_wait_fallback(cx))
+                    .flatten(),
+            )
             // A sub-agent can't be written to: it takes its brief from the
             // agent that started it.
             // Dropping from the new-thread page, when it was started there.

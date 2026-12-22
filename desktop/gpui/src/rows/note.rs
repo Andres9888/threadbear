@@ -106,7 +106,7 @@ fn mix(from: Hsla, to: Hsla, t: f32) -> Hsla {
 
 /// The note's time on its pill: "9:02 am" today, "Thu 9:02 am" this week,
 /// "12 Dec" before that.
-fn note_time(at: Option<&str>) -> Option<String> {
+pub(super) fn note_time(at: Option<&str>) -> Option<String> {
     pill_time(threadbear_core::inbox::parse_ms(at?)?)
 }
 

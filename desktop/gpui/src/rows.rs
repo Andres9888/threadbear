@@ -13,6 +13,7 @@ pub(crate) mod list;
 pub(crate) mod markdown;
 mod note;
 mod parts;
+mod person_wait;
 mod review_note;
 pub(crate) use markdown::reading_style;
 pub(crate) mod metrics;
@@ -53,6 +54,9 @@ pub(crate) struct RowsState {
     /// Keyed by appearance and zoom: its sizes are zoomed when it's built.
     pub(crate) reading_style:
         Option<(crate::style::ReadingStyleKey, gpui_kit::base::TextViewStyle)>,
+    /// What decided the height of each row person_wait.rs draws, as last
+    /// measured (`sync_wait_rows`).
+    pub(crate) wait_rows: Vec<(String, person_wait::WaitRow)>,
     /// Question cards' "Something else" fields, and their typed text.
     pub(crate) others: HashMap<String, Entity<gpui_kit::component::input::InputState>>,
     /// Secret cards' masked fields. Never kept past the card's own answer.
@@ -234,7 +238,10 @@ impl ThreadPane {
             return div().into_any_element();
         };
         let body: AnyElement = match &row.content {
-            RowContent::User(message) => self.user_row(ix, &row, message, window, cx),
+            RowContent::User(message) => match message.woken_by() {
+                Some(by) => self.woken_by_row(&row, by, cx),
+                None => self.user_row(ix, &row, message, window, cx),
+            },
             RowContent::Assistant(item) => self.assistant_row(ix, &row, item, cx),
             RowContent::Reasoning(item) => self.thinking_row(ix, &row, item, cx),
             RowContent::Tool(tool) => self.tool_row(ix, &row, tool, cx),
@@ -275,6 +282,7 @@ impl ThreadPane {
                 }
             }
             RowContent::Asks(asks) => self.asks_row(ix, asks, cx),
+            RowContent::Note(_) if self.person_wait_note_at(ix) => self.person_wait_row(&row, cx),
             RowContent::Note(note) if row.in_group => self.grouped_note_row(ix, &row, note, cx),
             RowContent::Note(note) => self.note_row(ix, &row, note, cx),
             RowContent::Error { message, kind } => self.error_row(message, *kind, cx),
@@ -1170,6 +1178,15 @@ impl ThreadPane {
         let cwd = self.summary.cwd.clone();
         let hides_done_archive = self.summary.hides_done_archive();
         let is_archived = self.summary.is_archived();
+        let person_waiting = asks.is_done() && self.person_wait().is_some();
+        // Nothing left on it once it can't say Done.
+        if person_waiting
+            && !asks.still_running()
+            && asks.next.is_empty()
+            && asks.loose_ends.as_ref().is_none_or(|ends| ends.is_empty())
+        {
+            return div().into_any_element();
+        }
         let mut link_cards = HashMap::new();
         if !asks.is_done() {
             // Pre-build any hovered link peek card while we hold `&self`, so the
@@ -1206,6 +1223,7 @@ impl ThreadPane {
                 cwd,
                 hides_done_archive,
                 is_archived,
+                person_waiting,
                 link_cards,
                 tasks,
                 window,
@@ -1214,7 +1232,7 @@ impl ThreadPane {
         });
         let accent = if !asks.is_done() {
             Some(style::needs_you(cx))
-        } else if !asks.still_running() && !self.summary.waiting_on_work() {
+        } else if !asks.still_running() && !person_waiting && !self.summary.waiting_on_work() {
             Some(style::tick_green(cx))
         } else {
             None

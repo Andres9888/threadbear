@@ -10,6 +10,7 @@
 // helper below names the Swift expression it stands for.
 use super::format::{int_checked, whole_count};
 use super::text;
+use crate::person_wait::WokenBy;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
@@ -2291,6 +2292,8 @@ pub enum EventPayload {
         answers: Vec<AskAnswer>,
         edit_of: Option<i64>,
         review: Option<ReviewAnswer>,
+        /// The email or message that woke the thread (`reply`).
+        reply: Option<Box<WokenBy>>,
     },
     /// `summary`: the turn's summary, written by the runner from end_turn.
     /// `gives_way`: on a summary, with bullet replies off. `final_reply`:
@@ -2346,9 +2349,12 @@ pub enum EventPayload {
     /// `started_thread`: the thread a done card's follow-up was started in
     /// (`startedThreadId`, `threads.carryOn`). Another runner's note names it
     /// from backend API 167.
+    /// `reply`: the message it woke for, on a thread whose agent only
+    /// starts on it once Mike writes (Codex).
     SystemNote {
         text: String,
         started_thread: Option<String>,
+        reply: Option<Box<WokenBy>>,
     },
     Error(String),
     ActionRun(ActionRun),
@@ -2475,6 +2481,7 @@ struct TextFields {
     gives_way: bool,
     final_reply: bool,
     part: u32,
+    reply: Option<Box<WokenBy>>,
 }
 
 impl TextFields {
@@ -2497,6 +2504,10 @@ impl TextFields {
             part: lenient_int(c, "part")
                 .and_then(|n| u32::try_from(n).ok())
                 .unwrap_or(0),
+            reply: c
+                .get("reply")
+                .and_then(|reply| WokenBy::read(reply.clone()))
+                .map(Box::new),
         }
     }
 }
@@ -2517,6 +2528,7 @@ fn decode_payload(type_: &str, c: &Object) -> Result<EventPayload, ()> {
                 answers: f.answers,
                 edit_of: f.edit_of,
                 review,
+                reply: f.reply,
             }
         }
         "assistant.text" => {
@@ -2598,10 +2610,14 @@ fn decode_payload(type_: &str, c: &Object) -> Result<EventPayload, ()> {
             EventPayload::TurnStarted { woke_by }
         }
         "turn.completed" => EventPayload::TurnCompleted(TurnCompletion::decode(c)),
-        "system.note" => EventPayload::SystemNote {
-            text: TextFields::decode(c).text,
-            started_thread: string(c, "startedThreadId").filter(|id| !id.is_empty()),
-        },
+        "system.note" => {
+            let f = TextFields::decode(c);
+            EventPayload::SystemNote {
+                text: f.text,
+                started_thread: string(c, "startedThreadId").filter(|id| !id.is_empty()),
+                reply: f.reply,
+            }
+        }
         "error" => {
             let f = TextFields::decode(c);
             EventPayload::Error(

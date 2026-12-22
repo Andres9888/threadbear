@@ -151,6 +151,10 @@ pub struct ThreadSummary {
     pub snoozed_until_release: Option<bool>,
     #[serde(default, deserialize_with = "crate::wire::field")]
     pub wake_when: Option<Value>,
+    /// Who wrote what just woke it, while "Not it, keep waiting" can put it
+    /// back (`threads.keepWaiting`). Read with `woke_for`.
+    #[serde(default, deserialize_with = "crate::wire::field")]
+    pub keep_waiting: Option<Value>,
     #[serde(default, deserialize_with = "crate::wire::optional_list")]
     pub waiting_on: Option<Vec<Value>>,
     /// Hibernating until Mike's app restarts onto the build its turn landed
@@ -625,8 +629,10 @@ impl ThreadSummary {
             return None;
         }
         let wake = self.wake_when.as_ref()?;
-        // Watching for something to happen, not just a time in its words.
+        // Watching for something to happen, not just a time in its words,
+        // nor waiting for a person (person_wait.rs).
         if wake.get("agent").and_then(Value::as_bool) != Some(true)
+            || wake.get("person").is_some_and(Value::is_string)
             || wake.get("topic").and_then(Value::as_str).is_none()
         {
             return None;
@@ -644,6 +650,16 @@ impl ThreadSummary {
     }
     pub fn snoozed_until_ms(&self) -> Option<i64> {
         self.snoozed_until.as_deref().and_then(parse_ms)
+    }
+    /// The time a snoozed thread wakes by, if it has a real one: the runner's
+    /// 9999-12-31 for a topic or restart isn't one (`WakeWords.time`).
+    pub(crate) fn wake_time(&self) -> Option<i64> {
+        // 200 years from 1970: any real time is well before it.
+        const FAR_OFF: i64 = 200 * 365 * 86_400 * 1000;
+        if self.snoozed_until_restart == Some(true) {
+            return None;
+        }
+        self.snoozed_until_ms().filter(|&until| until < FAR_OFF)
     }
     /// How much an inbox thread wants Mike, lowest first: InboxUrgency, whose
     /// cases are shared with the phone and the website (and tested below).

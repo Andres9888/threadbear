@@ -2587,6 +2587,18 @@ async function dispatch(client, method, p) {
       broadcastSummary(s.id);
       return { thread: s };
     }
+    // "Not it, keep waiting": its turn on the message stops and the wait
+    // goes back as it was.
+    case 'threads.keepWaiting': {
+      const t = need(p.threadId);
+      if (!t.lastWait || t.summary.keepWaiting?.id !== p.id) throw rpcError(-32000, "That message isn't the one that woke this thread any more.");
+      if (t.interrupt) t.interrupt();
+      await new Promise((r) => setTimeout(r, 400));
+      waitForPerson(t.summary, t.lastWait.wakeWhen, t.lastWait.until);
+      persist(t.summary.id, { type: 'system.note', text: `Back to waiting for ${t.summary.wakeWhen.person}.` });
+      broadcastSummary(t.summary.id);
+      return { thread: t.summary };
+    }
     case 'threads.explain': {
       // A canned answer after a moment, like the small model's few seconds.
       need(p.threadId);
@@ -3311,6 +3323,38 @@ async function dispatch(client, method, p) {
       broadcastSummary(s.id);
       return { thread: s };
     }
+    // A thread hibernating until a person writes (docs/protocol/
+    // hibernation.md, "Waiting on a person"), as its agent's end_turn snooze
+    // leaves one. `unwatched`: with the email watcher off.
+    case 'mock.personWait': {
+      const entry = [...threads.values()].find((t) => t.summary.title === p.title);
+      if (!entry) throw rpcError(-32602, `No thread called "${p.title}"`);
+      waitForPerson(entry.summary, { said: p.said ?? 'until Priya sends the test files, or Friday', person: p.person ?? 'Priya to send the test files', topic: p.topic ?? 'Priya has sent the test files', ...(p.unwatched ? {} : { watched: true }), agent: true }, p.until);
+      persist(entry.summary.id, { type: 'system.note', text: `Hibernating until ${entry.summary.wakeWhen.topic}, or ${new Date(entry.summary.snoozedUntil).toDateString()} at the latest.` });
+      broadcastSummary(entry.summary.id);
+      return { thread: entry.summary };
+    }
+    // The message it waits for lands: its agent starts on it, or on a Codex
+    // thread it's kept for his next message.
+    case 'mock.personReplies': {
+      const entry = [...threads.values()].find((t) => t.summary.title === p.title);
+      const s = entry?.summary;
+      if (!s?.wakeWhen?.person) throw rpcError(-32602, `"${p.title}" isn't waiting for anyone`);
+      const reply = { id: 'mail_' + crypto.randomBytes(4).toString('hex'), from: p.from ?? 'Priya', ...(p.email ? {} : { app: p.app ?? 'Slack' }), ...(p.subject ? { subject: p.subject } : {}), text: p.text ?? 'Here are the test files, plus one more case I hit yesterday.', at: iso(), url: p.url ?? 'https://example.slack.com/archives/D0MOCK/p1' };
+      const noun = reply.app ? `a ${reply.app} message` : 'an email';
+      entry.lastWait = { wakeWhen: s.wakeWhen, until: s.snoozedUntil };
+      delete s.wakeWhen;
+      delete s.snoozedUntil;
+      s.keepWaiting = { id: reply.id, from: reply.from, ...(reply.app ? { app: reply.app } : {}) };
+      if (s.provider === 'codex') {
+        persist(s.id, { type: 'system.note', text: `${noun[0].toUpperCase()}${noun.slice(1)} came in that looks like what this thread was waiting for. Its agent reads it with your next message.`, reply });
+        broadcastSummary(s.id);
+        return { thread: s };
+      }
+      persist(s.id, { type: 'system.note', text: `Woke up: ${noun} came in that looks like what it was waiting for.` });
+      fakeTurn(s.id, `You hibernated this thread until: ${entry.lastWait.wakeWhen.said}\n\n${reply.text}`, [], undefined, 'runner', { wakeReason: `${noun[0].toUpperCase()}${noun.slice(1)} it was waiting for came in`, reply });
+      return { thread: s };
+    }
     // A sub-agent whose record the CLI has cleaned up: threads.subagent
     // answers -32006 for it, for the "no record" view.
     case 'mock.forgetSubagent': {
@@ -3881,6 +3925,8 @@ async function fakeTurn(threadId, text, images, turnId = 'turn_' + crypto.random
   let interrupted = false;
   t.interrupt = () => { interrupted = true; };
   const started = Date.now();
+  // Any other turn is him, or the thread, moving on from what woke it.
+  if (!extra.reply) delete t.summary.keepWaiting;
   persist(threadId, { type: 'user.message', text, images, ...(origin ? { origin } : {}), ...extra }, turnId);
   persist(threadId, { type: 'turn.started', turnId }, turnId);
   setStatus(threadId, 'running');
@@ -4235,6 +4281,18 @@ function labReviewStarts(threadId, turnId, started, review) {
     delete s.snoozedUntil;
     fakeTurn(threadId, text, [], undefined, 'runner', { wakeReason: `${lab} reviewed the change` });
   }, review.waitMs ?? 6000));
+}
+
+// Away until a person writes, or `until` (three days on, 9 am).
+function waitForPerson(s, wakeWhen, until) {
+  const day = new Date(Date.now() + 3 * 86_400_000);
+  day.setHours(9, 0, 0, 0);
+  s.wakeWhen = wakeWhen;
+  s.snoozedUntil = until ?? day.toISOString();
+  s.needs = 'nothing';
+  s.needsYou = false;
+  delete s.keepWaiting;
+  setStatus(s.id, 'idle', false);
 }
 
 function finishTurn(threadId, turnId, started, outcome, said) {

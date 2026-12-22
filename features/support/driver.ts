@@ -12,6 +12,12 @@ export type Row = {
   /** A system note on its own (rows/note.rs): its kind, whether it's a
    * warning, the words on its pill and the facts its box lists. */
   note?: { kind: string; warning: boolean; pill: string; facts: [string, string][] };
+  /** The card a hibernating note is drawn as while the thread waits for a
+   * person (rows/person_wait.rs): its title, and what wakes it. */
+  waiting?: { title: string; wakes: string };
+  /** The message that woke a thread waiting for a person, and whether Not
+   * it, keep waiting is offered. */
+  reply?: { from: string; app?: string | null; text?: string | null; keepWaiting: boolean; open?: string | null };
   seq?: number;
   turn?: string;
   inGroup?: boolean;

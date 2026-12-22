@@ -547,7 +547,7 @@ fn count(n: usize, kind: &str) -> String {
 /// How a thread hibernated in Mike's words says when it wakes (`WakeWords`).
 pub const WAKE_MENU_TITLE: &str = "Wake when…";
 pub const WAKE_PLACEHOLDER: &str =
-    "at the weekend, in a few weeks, next time I talk about woodworking";
+    "Friday, Sam replies about the fence, next time I talk about woodworking";
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
@@ -571,17 +571,6 @@ struct WaitingOn {
     until: Option<String>,
     #[serde(default, deserialize_with = "crate::wire::field")]
     done: bool,
-}
-
-/// The time a snoozed thread wakes by, if it has a real one: the runner's
-/// 9999-12-31 for a topic or restart isn't one (`WakeWords.time`).
-fn wake_time(t: &ThreadSummary) -> Option<i64> {
-    // 200 years from 1970: any real time is well before it.
-    const FAR_OFF: i64 = 200 * 365 * 86_400 * 1000;
-    if t.snoozed_until_restart == Some(true) {
-        return None;
-    }
-    t.snoozed_until_ms().filter(|&until| until < FAR_OFF)
 }
 
 /// The most of a waited-on thread's title "Waiting on" shows.
@@ -652,7 +641,7 @@ pub fn wake_row<Tz: TimeZone>(t: &ThreadSummary, now: &DateTime<Tz>) -> Option<(
                 .join("; ")
         };
         let mut tip = format!("Back when {what}");
-        if let Some(time) = wake_time(t) {
+        if let Some(time) = t.wake_time() {
             tip += &format!(", or {} at the latest", until_words(time, now));
         }
         return Some((format!("Waiting on {names}"), format!("{tip}.")));
@@ -671,7 +660,7 @@ pub fn wake_row<Tz: TimeZone>(t: &ThreadSummary, now: &DateTime<Tz>) -> Option<(
     } else {
         format!("Back when you next talk about {topic}")
     };
-    if let Some(time) = wake_time(t) {
+    if let Some(time) = t.wake_time() {
         tip += &format!(", or {} at the latest", until_words(time, now));
     }
     let who = if wake.agent { "The agent" } else { "You" };
@@ -702,7 +691,7 @@ pub fn work_wait_row<Tz: TimeZone>(
     }
     if t.awaiting_runs == Some(true) {
         let mut tip = "Back when the GitHub workflow runs it waits on finish".to_string();
-        if let Some(time) = wake_time(t) {
+        if let Some(time) = t.wake_time() {
             tip += &format!(", or {} at the latest", until_words(time, now));
         }
         return Some((RUNS_WAIT_ROW.to_string(), format!("{tip}.")));
@@ -713,7 +702,7 @@ pub fn work_wait_row<Tz: TimeZone>(
     let unlanded = t.waiting_to_land()?;
     let wake: WakeWhen = crate::wire::read(t.wake_when.clone()?)?;
     let mut tip = format!("{unlanded}. Back when {}", wake.topic?);
-    if let Some(time) = wake_time(t) {
+    if let Some(time) = t.wake_time() {
         tip += &format!(", or {} at the latest", until_words(time, now));
     }
     Some(("Waiting to land".to_string(), format!("{tip}.")))
@@ -862,6 +851,15 @@ pub fn trailing<Tz: TimeZone>(
                 }
             }
             if mode == RowMode::Hibernating {
+                // Whom it waits for is the row's second line (person_wait.rs):
+                // only the latest it waits goes here.
+                if let Some(wait) = t.person_wait(now.timestamp_millis()) {
+                    return Trailing {
+                        text: wait.by(now),
+                        kind: TrailingKind::Quiet,
+                        tip: Some(wait.tip(now)),
+                    };
+                }
                 if let Some((text, tip)) = wake_row(t, now) {
                     return Trailing {
                         text,

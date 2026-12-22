@@ -174,6 +174,8 @@ struct TranscriptCardRenderCtx {
     cwd: String,
     hides_done_archive: bool,
     is_archived: bool,
+    /// Waiting for a person: its card says so instead of Done.
+    person_waiting: bool,
     link_cards: std::cell::RefCell<HashMap<(String, String), AnyElement>>,
     /// The thread's tasks by number, for a `#N` in a done card's row.
     tasks: std::sync::Arc<HashMap<u64, crate::task_pills::Pill>>,
@@ -265,6 +267,17 @@ impl Composer {
         let thread = app.read(cx).threads.get(self.thread_id.as_ref()?)?;
         let line = &thread.own_work()?.line;
         (!line.is_empty()).then(|| line.clone())
+    }
+
+    /// Whether the thread's hibernating until a person writes.
+    fn person_waiting(&self, cx: &App) -> bool {
+        if let Some(ctx) = &self.card.render_ctx {
+            return ctx.person_waiting;
+        }
+        let Some(pane) = self.pane.upgrade() else {
+            return false;
+        };
+        pane.read(cx).person_wait().is_some()
     }
 
     /// The done card's title: Done, or what it's waiting on with a spinner.
@@ -1158,7 +1171,7 @@ impl Composer {
             return None;
         };
         self.sync_card(&card, cx);
-        if !self.card.offscreen {
+        if !self.card.offscreen || (card.is_done() && self.person_waiting(cx)) {
             return None;
         }
         // Keep arrival state aligned even when opening a thread scrolled up
@@ -1191,6 +1204,7 @@ impl Composer {
         cwd: String,
         hides_done_archive: bool,
         is_archived: bool,
+        person_waiting: bool,
         link_cards: HashMap<(String, String), AnyElement>,
         tasks: std::sync::Arc<HashMap<u64, crate::task_pills::Pill>>,
         window: &mut Window,
@@ -1207,6 +1221,7 @@ impl Composer {
             cwd,
             hides_done_archive,
             is_archived,
+            person_waiting,
             link_cards: std::cell::RefCell::new(link_cards),
             tasks,
         });
@@ -1605,7 +1620,9 @@ impl Composer {
         // from, or the app restarting onto what it landed): what for, with a
         // spinner, as it hasn't finished (19 Nov: one waiting to land read
         // Done and was archived with nothing landed).
-        if !card.still_running() {
+        // Waiting for a person, the card above says what for and it isn't
+        // done (rows/person_wait.rs): only its follow-ups are left here.
+        if !card.still_running() && !self.person_waiting(cx) {
             let heading = self.done_heading(tick, cx);
             column = column.child(
                 h_flex()

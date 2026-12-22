@@ -954,7 +954,7 @@ impl Threadbear {
         self.update_thread_with(id, change, params, busy, cx);
     }
 
-    fn finish_pending_update(
+    pub(crate) fn finish_pending_update(
         &mut self,
         id: &str,
         token: Option<u64>,
@@ -1451,8 +1451,13 @@ impl Threadbear {
         cx: &mut Context<Self>,
     ) {
         let next = self.neighbour_of(&id, cx, now_ms());
-        self.launch_flight(&id, crate::archive_flight::Destination::Hibernate, cx);
-        self.show_hibernated_note(&id, cx);
+        // Already away (Edit on the waiting card): only when changes, so it
+        // stays open where he's looking.
+        let already = self.threads.get(&id).is_some_and(|t| t.snoozed(now_ms()));
+        if !already {
+            self.launch_flight(&id, crate::archive_flight::Destination::Hibernate, cx);
+            self.show_hibernated_note(&id, cx);
+        }
         let before = self.threads.get(&id).cloned();
         if let Some(t) = self.threads.get_mut(&id).map(std::sync::Arc::make_mut) {
             t.snoozed_until = Some(threadbear_core::pending_updates::UNTIL_RESTART.into());
@@ -1474,7 +1479,9 @@ impl Threadbear {
             self.notify_panes_summary(&id, cx);
             self.refresh_dock_badge();
         }
-        self.leave_selection(&id, next, window, cx);
+        if !already {
+            self.leave_selection(&id, next, window, cx);
+        }
         let params = json!({ "threadId": id, "said": said });
         let going = crate::call_action(self.client.clone(), "threads.hibernateWhen", params);
         cx.spawn(async move |this, cx| {
@@ -2227,7 +2234,18 @@ impl Threadbear {
         cx: &mut Context<Self>,
     ) {
         let entity = cx.entity().downgrade();
-        let field = cx.new(|cx| InputState::new(window, cx).placeholder(rows::WAKE_PLACEHOLDER));
+        // Changing a wait starts from its own words.
+        let said = self
+            .threads
+            .get(&id)
+            .and_then(|t| t.person_wait(now_ms()))
+            .map(|wait| wait.words_to_edit())
+            .unwrap_or_default();
+        let field = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(rows::WAKE_PLACEHOLDER)
+                .default_value(said)
+        });
         let field_focus = field.clone();
         window.open_alert_dialog(cx, move |dialog, _, _| {
             let (entity, field_read, id) = (entity.clone(), field.clone(), id.clone());
@@ -3845,9 +3863,19 @@ impl Threadbear {
         } else {
             rows::byline(t)
         };
-        let place = t.place();
+        // Whom a hibernating thread waits for, or whose message just woke it,
+        // where its place would be (person_wait.rs).
+        let about = (child.is_none() && !t.is_archived())
+            .then(|| t.person_line(&rows::local_now()))
+            .flatten();
+        let byline = byline.filter(|_| about.is_none());
+        let place = about
+            .as_ref()
+            .map_or_else(|| t.place(), |(line, _)| line.clone());
         let runner_label = self.runner_label(t);
-        let place_tip_text = if let Some(byline) = &byline {
+        let place_tip_text = if let Some((_, tip)) = &about {
+            format!("{tip}\n{}", rows::place_tip(t))
+        } else if let Some(byline) = &byline {
             byline.tip.clone()
         } else {
             rows::place_tip(t)
@@ -4585,7 +4613,7 @@ impl Threadbear {
                 "waiting": t.waiting_for_room_until_ms().map(|u| rows::waiting_line(u, &clock)).or_else(|| t.waiting_for_network.as_ref().map(|_| "Waiting for connection".to_string())),
                 "subagents": subagents,
                 "origin": rows::byline(t).map(|b| b.symbol),
-                "place": t.place(),
+                "place": t.person_line(&rows::local_now()).map_or_else(|| t.place(), |(line, _)| line),
                 "bold": plain.emphasised,
                 "mark": mark,
                 "trailing": tail.text,

@@ -176,6 +176,9 @@ pub struct UserMessage {
     /// The runner's message saying another lab's review came back, read
     /// into its findings (review_note.rs): drawn as a checklist.
     pub review_note: Option<Box<super::review_note::ReviewNote>>,
+    /// The email or message that woke the thread, drawn as its sender's
+    /// (person_wait.rs), only on the runner's own message.
+    pub reply: Option<Box<crate::person_wait::WokenBy>>,
     /// What the agent did about those findings: the ledger of the turn that
     /// answered them, set by the reducer once it's done (build_rows).
     pub review_ledger: Option<Box<super::event::LabReview>>,
@@ -194,6 +197,12 @@ impl UserMessage {
     pub fn is_mike(&self) -> bool {
         (self.origin.is_none() || self.origin.as_deref() == Some("phone"))
             && self.agent_header().is_none()
+    }
+
+    /// The person's message this one brought, which is drawn in its place
+    /// (gpui's rows/person_wait.rs). Only the runner's own can.
+    pub fn woken_by(&self) -> Option<&crate::person_wait::WokenBy> {
+        self.reply.as_deref().filter(|_| self.is_from_runner())
     }
 
     /// Sent by the runner, not by Mike: a quiet centred line.
@@ -799,6 +808,8 @@ impl RowContent {
             "Not hibernated",
             "Woken ",
             "Moved to Hibernating",
+            "Back to waiting ",
+            "Back to hibernating ",
         ];
         matches!(self, RowContent::Note(text) if STARTS.iter().any(|s| text.starts_with(s)))
     }
