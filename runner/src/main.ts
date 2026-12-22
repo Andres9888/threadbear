@@ -100,6 +100,8 @@ import { TokenTally } from './token-tally.ts';
 import { usageStatsMethods } from './usage-stats.ts';
 import { Relay } from './relay.ts';
 import { applyShared, LoginSharer, mergedList, openShared, type SharedLogin } from './login-share.ts';
+import { CloudRunner, setSealKey } from './cloud-runner.ts';
+import { FlyConnect } from './fly-connect.ts';
 import { VirtualRunners } from './virtual-runners.ts';
 import { RpcServer } from './rpc.ts';
 import { AppSeen } from './app-seen.ts';
@@ -431,6 +433,8 @@ async function main(): Promise<void> {
   // the Restarter, made below; nothing calls them before start().
   const acpPaths: Record<AcpProvider, string | undefined> = { cursor: cfg.cursorPath, opencode: cfg.opencodePath, grok: cfg.grokPath, antigravity: cfg.antigravityPath };
   const acpBinary = (p: AcpProvider) => () => ACP_AGENTS[p].findBinary({ explicit: acpPaths[p], home: os.homedir(), pathEnv: process.env.PATH ?? '' });
+  // The Fly machine this is, for a personal cloud runner (docs/cloud-runner.md).
+  const cloudMachineId = !box && cfg.sync.runnerId !== undefined && process.env.RUNNER_ID === cfg.sync.runnerId ? process.env.FLY_MACHINE_ID : undefined;
   const updates = new CliUpdates({
     cfg,
     log,
@@ -455,7 +459,8 @@ async function main(): Promise<void> {
         }
       },
     },
-    codex: { resolve: (start) => resolveCodexBinary(start), checkSurface, testedVersion },
+    // `enrolled` is fly-runner.sh's: another runner someone keeps on Fly hasn't one.
+    codex: { resolve: (start) => resolveCodexBinary(start), checkSurface, testedVersion, rememberChecks: !!cloudMachineId && fs.existsSync(path.join(cfg.home, 'secrets', 'enrolled')) },
     notice: (level, message) => runner.notice(level, message),
     acp: { providers: ACP_PROVIDERS, binary: (p) => acpBinary(p as AcpProvider)(), updateArgs: (p) => ACP_AGENTS[p as AcpProvider].updateArgs },
   });
@@ -1350,7 +1355,6 @@ async function main(): Promise<void> {
   // Off with followMain, like the rest of following main.
   let reportedFailure: () => UpdateFailure | undefined = () => (cfg.followMain ? reportedOnDisk(cfg.home) : undefined);
   let remoteFixer: RemoteUpdateFixer | undefined;
-  const cloudMachineId = !box && process.env.RUNNER_ID === syncRunnerId ? process.env.FLY_MACHINE_ID : undefined;
   const sync = new ConvexSync({
     cloudMachineId,
     config: { ...cfg.sync, runnerId: syncRunnerId, icon: runnerIcon },
@@ -2529,6 +2533,21 @@ async function main(): Promise<void> {
   methods['cloudTokens.set'] = (p) => virtualRunners.set(String(p.login ?? ''), String(p.token ?? ''));
   methods['cloudTokens.useMac'] = (p) => virtualRunners.useMac(String(p.login ?? ''));
   methods['cloudTokens.list'] = () => virtualRunners.list();
+  // The owner's cloud runner on Fly (cloud-runner.ts, docs/cloud-runner.md).
+  const cloudRunner = new CloudRunner({
+    on: () => experimentOn(cfg.home, 'cloudRunner') && sync.cloudHostReady(),
+    call: (kind, fn, args) => sync.ownerCall(kind, fn, args),
+    fly: new FlyConnect(),
+    runnerId: syncRunnerId,
+    url: cfg.sync.url ?? '',
+    commit: () => readRelease()?.commit,
+    setSealKey: () => setSealKey(cfg.home, cfg.sync.url ?? ''),
+  });
+  methods['cloudRunner.state'] = () => cloudRunner.state();
+  methods['cloudRunner.connect'] = () => cloudRunner.connect();
+  methods['cloudRunner.cancel'] = () => cloudRunner.cancel();
+  methods['cloudRunner.create'] = (p) => cloudRunner.create(String(p.orgId ?? ''));
+  methods['cloudRunner.remove'] = (p) => cloudRunner.remove(String(p.runnerId ?? ''), p.gone === true);
   // Starting threads on other runners, and a runner key's requests for
   // that (docs/protocol/runners.md, "Asking another runner").
   // A request's mode as the card showed it: none is the default (full
@@ -3118,6 +3137,7 @@ async function main(): Promise<void> {
     clearInterval(movesTimer);
     moves.close();
     signIn.stop();
+    const flyEnded = cloudRunner.stop();
     tally.stop();
     webRuntimeUpdates.stop();
     updates.stop();
@@ -3127,6 +3147,7 @@ async function main(): Promise<void> {
     secretCheck.stop();
     // A superseded box's key is refused: there's no one to say bye to.
     await (stoppedSync ?? sync.stop({ bye: signal !== 'restart' && signal !== 'superseded' && !draining }));
+    await flyEnded;
     const stillSave = () => save && !runner.drainLost();
     try {
       await runner.shutdown({ save: stillSave() });

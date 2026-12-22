@@ -2466,12 +2466,13 @@ runner that's online in it. Adding or renaming a runner is done on its own machi
 so ask an agent to do it for you. Schedules need your
 Convex backend: with no internet, they wait.
 
-In the [personal cloud runner trial](https://github.com/mikecann/threadbear/blob/main/docs/cloud-runner.md), several threads share
-a private Fly machine. Once you've set up automatic wake, a message you
-send to that runner through Convex can start it even when your Mac is off.
+With the `cloudRunner` experiment on, several threads can share a private
+machine in your own Fly account, the
+[cloud runner](https://github.com/mikecann/threadbear/blob/main/docs/cloud-runner.md).
+A message you send to that runner starts it even when your Mac is off.
 It stops when the last thread finishes and the runner has been idle for
 five minutes. An active schedule can keep it running. Fly charges for
-storage while it's stopped.
+storage while it's stopped. The buttons to set one up aren't in the app yet.
 
 With the `virtualRunners` experiment on and a virtual runner set up in your
 backend (docs/virtual-runners.md), Runs on also lists it after the Macs,

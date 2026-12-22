@@ -12,9 +12,8 @@ other, and the app never connects to another Mac.
 
 ### Personal cloud runner
 
-The [Fly trial](../cloud-runner.md) uses one ordinary runner with a key of
-its own. The owner opts in for a specific deployment, runner key, machine
-and volume. The backend's other-runners lists can include `wakeUntil` (UTC
+The [cloud runner](../cloud-runner.md) is one ordinary runner with a key of
+its own, on a machine the backend made and can wake. The backend's other-runners lists can include `wakeUntil` (UTC
 milliseconds). Until then the Mac can send work even if the runner has
 stopped reporting a heartbeat. Keep `lastSeenAt` as reported. An older
 client ignores the deadline and an older server omits it.

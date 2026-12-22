@@ -368,6 +368,11 @@ export const ACCESS: Record<string, Access> = {
   // Deleting an archived thread on a virtual runner, from the Mac app.
   deleteThread: 'owner',
   boxSaved: 'own',
+  // cloudHost.ts (docs/cloud-runner.md): the owner's cloud runner is the
+  // main Mac's to make and delete. cloudHost:exchange takes a boot token.
+  setUpCloud: 'owner',
+  removeCloud: 'owner',
+  cloud: 'owner',
 };
 
 // A runner name as lists show it, for a runner key's heartbeat: folded to

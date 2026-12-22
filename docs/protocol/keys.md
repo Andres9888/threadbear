@@ -514,7 +514,7 @@ anyone's); "any runner" is any good key. Anything not sorted is owner only.
 | `revokeToken` | owner only | |
 | `addRunnerKey` | owner only | never for `"any"` or the asking Mac's own id (recorded, for the audit); over a live key only with `replace`; at most four live |
 | `listRunnerKeys` | owner only | |
-| `revokeRunnerKey` | owner only | |
+| `revokeRunnerKey` | owner only | not the cloud runner's, nor a replacement for it with `addRunnerKey`: it's deleted instead |
 | `audit` | owner only | what the old shared key could have left (`tb runner audit`) |
 | `scrubStoredBatch` | owner only | today's secret rules over stored rows, a page at a time (`runner/scripts/scrub-stored.mjs`) |
 | `auditRemove` | owner only | takes out the exact rows `tb runner audit --drop` picks, each only if it's still the version listed |
@@ -563,6 +563,9 @@ anyone's); "any runner" is any good key. Anything not sorted is owner only.
 | `archiveBox` | owner only | the thread's box goes to `destroying`, and its key stops working |
 | `deleteThread` | owner only | an archived thread on a virtual runner is deleted: its save, any kept box, its rows and its runner go at once (API 119) |
 | `boxSaved` | its own | a box's key only: its thread's save, a file its runner uploaded and nothing else uses; replaces the last save |
+| `setUpCloud` | owner only | asks for the owner's cloud runner on Fly: its app's Fly key, sealed under `BOX_SEAL_KEY`, who pays and where (`convex/cloudHost.ts`, API 172, [cloud runner](../cloud-runner.md)) |
+| `removeCloud` | owner only | deletes the cloud runner's machine, disk and app, and its key stops working at once (API 172) |
+| `cloud` | owner only | the cloud runner's state, who pays, and what went wrong if it never came up (API 172); never a key |
 
 `boxes:exchange` takes no key: a box's boot token, once (Box keys).
 `boxes:startThread`, `setRunnerService` and `runnerServices` are in

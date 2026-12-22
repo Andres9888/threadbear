@@ -862,4 +862,9 @@
 //    logins only (docs/protocol/settings.md, "Kept folders"). sync:savePools
 //    keeps it as it was when a runner from before leaves it out, and a runner
 //    sends it, true or false, only to 171 or later.
-export const API_VERSION = 171;
+// 172: the owner's cloud runner on Fly is made, woken and deleted from here
+//    (cloudHost.ts: setUpCloud, cloud, removeCloud, exchange), and the
+//    CLOUD_RUNNER_FLY setting is gone (a trial machine it woke isn't woken
+//    any more: delete it on fly.io). A Mac's runner asks for one only of
+//    172 or later (CLOUD_HOST_API_VERSION).
+export const API_VERSION = 172;

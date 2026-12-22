@@ -13,6 +13,7 @@ import { clearStateV } from './clearStates';
 import { boxStateV } from './boxStates';
 import { requiredUnlessStepping } from './stepping';
 import { tokenStateV } from './cloudTokenStates';
+import { hostStateV } from './cloudHostStates';
 import { installStateV } from './relayInstallStates';
 import { grantStateV } from './boxTokenGrantStates';
 import { accessRequestStateV } from './artifactAccessRequestStates';
@@ -504,6 +505,36 @@ export const appSchema = defineSchema({
     // in all live at once, dropped when it's revoked (Daybreak 247).
     .index('by_tokenId_expiresAt', ['tokenId', 'expiresAt']),
   // Private, completed intervals from Fly's event history. A gap is unknown.
+  // The owner's cloud runner (cloudHost.ts, docs/cloud-runner.md): one row
+  // at most, from the moment it's asked for until nothing of it is left on
+  // Fly, its lifecycle on a machine (cloudHostMachine.ts).
+  cloudHosts: defineTable({
+    runnerId: v.string(),
+    name: v.string(),
+    // The main Mac's own id, which a runner key can never be for.
+    ownerRunnerId: v.string(),
+    // The Fly app that's its alone, who pays for it as Fly names them, and where it is.
+    app: v.string(),
+    org: v.string(),
+    region: v.string(),
+    url: v.string(),
+    disk: v.string(),
+    // The release its first boot installs.
+    commit: v.string(),
+    // The app's Fly key and the machine's boot token, under BOX_SEAL_KEY
+    // (cloudHost.ts). Empty once there's nothing on Fly to reach.
+    sealed: v.string(),
+    keyExpiresAt: v.number(),
+    // What its machine trades for its runner key. Empty once the runner has checked in.
+    bootTokenHash: v.string(),
+    // Its runnerKeys row: a place kept for it, until its machine gives that a hash.
+    keyId: v.id('runnerKeys'),
+    // While an action is asking Fly for something (cloudHost.ts begin). 0 when none is.
+    busyUntil: v.number(),
+    createdAt: v.number(),
+    hostState: hostStateV,
+    hostStateTimers: machineTimers,
+  }).index('by_bootTokenHash', ['bootTokenHash']),
   cloudIntervals: defineTable({
     machineId: v.string(),
     from: v.number(),

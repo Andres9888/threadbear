@@ -7,6 +7,8 @@
 set -euo pipefail
 bin="$HOME/.local/bin"
 mkdir -p "$bin"
+# What a boot cut short left: only one of these runs at a time.
+rm -rf -- "$HOME"/.local/tools.*
 tmp=$(mktemp -d "$HOME/.local/tools.XXXXXX")
 trap 'rm -rf -- "$tmp"' EXIT
 case $(uname -m) in

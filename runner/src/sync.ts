@@ -253,7 +253,8 @@ const SPEND_LIMIT_API_VERSION = 139;
 // API 170: thread rows and threadIndex rows carry `turnStartedAt`, when the
 // turn under way started (TURN_START_API_VERSION).
 // API 171: a shared pool carries `keepThreads` (POOL_KEEPS_API_VERSION).
-export const BACKEND_API_VERSION = 171;
+// API 172: the owner's cloud runner (CLOUD_HOST_API_VERSION).
+export const BACKEND_API_VERSION = 172;
 // An index segment's part (up to 8 MiB) is given the time it takes at a
 // slow uplink (1 Mbit/s: a phone hotspot, hotel wifi), never less than any
 // other POST: at 15 s a part needs 4.5 Mbit/s, so a slower link could never
@@ -664,6 +665,7 @@ export function validStarredModelKey(key: unknown): key is string {
 }
 // Virtual runners from the Mac (docs/virtual-runners.md, slice 5): boxes:runnerServices to watch, startThread with cwd, cloud tokens' states.
 const VIRTUAL_RUNNERS_API_VERSION = 94;
+const CLOUD_HOST_API_VERSION = 172;
 // Moving a thread to another runner (convex/moves.ts).
 const MOVES_API_VERSION = 64;
 // sync:takeCommand takes `attempt`, and relay:decideRequest `claim`, so a take
@@ -3642,6 +3644,11 @@ export class ConvexSync {
   // main Mac's key, and a backend that has them.
   virtualRunnersReady(): boolean {
     return !this.off && this.ownerKey() && (this.deps.virtualRunners?.() ?? false) && (this.backendApiVersion ?? 0) >= VIRTUAL_RUNNERS_API_VERSION;
+  }
+
+  /** Setting up the owner's cloud runner (cloud-runner.ts): the main Mac's key, and a backend that can make one. */
+  cloudHostReady(): boolean {
+    return !this.off && this.ownerKey() && (this.backendApiVersion ?? 0) >= CLOUD_HOST_API_VERSION;
   }
 
   /** A call on this runner's own key, its args as given (boxes:startThread, setCloudToken: a token must reach it whole). */

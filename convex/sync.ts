@@ -8,13 +8,13 @@ import { boundedReviewResult } from './reviewResult';
 import { ConvexError, v, type GenericValidator, type Infer } from 'convex/values';
 import { internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from './_generated/server';
 import type { Doc, Id } from './_generated/dataModel';
-import { readGrant, type CloudGrant } from './cloudControl';
+import { cloudPlace, type CloudPlace } from './cloudControl';
 import { internal } from './_generated/api';
 import { messageButton, NOTE_CARD_KINDS, noteCardSent, type NoteCardKind, projectTask, taskActivityItem, taskActivityPage, resetHint, runnerDefaults, screenKept, taskBadgeValidator, taskBadgesValidator, TASK_BADGES_MAX, TASK_BADGE_VIEW_MAX, agentFinishedValidator, AGENT_FINISHED_MAX, threadFields, updateFailedValidator, usagePool, usageResets, userPrefsPatch, userPrefsSnapshot, views } from './schema';
 import { API_VERSION } from './version';
 import { badProjectTask, MAX_TASK_BYTES_PER_RUNNER, MAX_TASKS_PER_CALL, MAX_TASKS_PER_RUNNER, TASK_DOC_MAX, taskBytes } from '../runner/src/project-task-limits';
 import { endpointProblem } from './webPushEndpoint';
-import { artifactAccessRequest, clear, command, machines } from './machines';
+import { artifactAccessRequest, clear, cloudHost, command, machines } from './machines';
 import { senderGone } from './commandSender';
 import { CLEAR_RETRY_MS, clearStateFrom } from './clearStates';
 import { steppingFor } from './stepping';
@@ -2106,7 +2106,10 @@ export const heartbeat = mutation({
     }
     const box = boxRow ? { box: { serviceId: boxRow.serviceId } } : existing?.box ? { box: existing.box } : {};
     const row = { ...runner, name, lastSeenAt: Date.now(), ...(caller.owner ? { byOwner: true } : {}), ...box };
-    const grant = readGrant();
+    // A new cloud runner's first heartbeat: it's up (cloudHostMachine.ts).
+    const booting = !caller.owner && caller.keyId ? await ctx.db.query('cloudHosts').first() : null;
+    if (!caller.owner && booting?.hostState.kind === 'booting' && booting.keyId === caller.keyId) await cloudHost.send(ctx, booting._id, { type: 'READY' });
+    const grant = await cloudPlace(ctx);
     const seconds = Number(process.env.CLOUD_RUNNER_IDLE_SECONDS);
     // The authenticated runner can still idle when Fly access expires.
     const cloudIdle = !caller.owner && !caller.box && grant?.runnerId === runner.runnerId && caller.keyId === grant.keyId
@@ -2284,7 +2287,7 @@ export const bye = mutation({
       .query('runners')
       .withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId))
       .unique();
-    const grant = readGrant();
+    const grant = await cloudPlace(ctx);
     if (existing?.lastSeenAt && !caller.owner && grant?.runnerId === runnerId && grant.keyId === caller.keyId && await canWake(ctx, grant)) {
       // The runner still has to exit before Fly reports the stop.
       await ctx.scheduler.runAfter(20_000, internal.cloudRunner.sample, { machineId: grant.machineId, keyId: grant.keyId });
@@ -4124,7 +4127,7 @@ export async function cleanUntaken(ctx: MutationCtx, c: Doc<'commands'>, note: s
   for (const storageId of new Set(commandStorageIds(c.args))) await deleteIfUnused(ctx, storageId);
 }
 
-export async function canWake(ctx: QueryCtx, grant: CloudGrant): Promise<boolean> {
+export async function canWake(ctx: QueryCtx, grant: CloudPlace): Promise<boolean> {
   if (grant.expiresAt <= Date.now()) return false;
   const id = ctx.db.normalizeId('runnerKeys', grant.keyId);
   const key = id ? await ctx.db.get('runnerKeys', id) : null;
@@ -5186,7 +5189,7 @@ export const setThreadIndex = mutation({
 const remoteRunner = v.object({ runnerId: v.string(), wakeUntil: v.optional(v.number()), name: v.string(), icon: v.optional(v.string()), lastSeenAt: v.number(), rpcUrl: v.optional(v.string()), followProblem: v.optional(v.string()), updateFailed: v.optional(updateFailedValidator), box: v.optional(v.object({ state: v.string(), waiting: v.optional(v.boolean()), unreachable: v.optional(v.boolean()), unsure: v.optional(v.boolean()), service: v.optional(v.string()), token: v.optional(v.union(v.literal('none'), v.literal('dead'))), login: v.optional(v.string()) })) });
 
 async function otherRunners(ctx: QueryCtx, runnerId: string) {
-  const grant = readGrant();
+  const grant = await cloudPlace(ctx);
   const runners = [];
   for await (const r of ctx.db.query('runners')) {
     if (r.runnerId === runnerId) continue;
@@ -5367,6 +5370,22 @@ const runnerKeyInfo = v.object({ runnerId: v.string(), name: v.string(), created
 // it after showing which runner that is, so a Mac claiming another's id
 // can't quietly take its place.
 async function makeRunnerKey(ctx: MutationCtx, runnerId: string, name: string, ownerRunnerId: string, replace: boolean): Promise<{ runnerId: string; key: string }> {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  const key = 'tbr_' + Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  await putRunnerKey(ctx, runnerId, name, ownerRunnerId, replace, await sha256(key));
+  return { runnerId, key };
+}
+
+/** Every place for a runner key is taken. */
+export async function runnerKeysFull(ctx: QueryCtx): Promise<boolean> {
+  let live = 0;
+  for await (const k of ctx.db.query('runnerKeys')) if (!k.revokedAt) live++;
+  return live >= MAX_RUNNER_KEYS;
+}
+
+/** A runner's key, by its hash: a cloud runner makes its own and sends only that (cloudHost.ts exchange). */
+export async function putRunnerKey(ctx: MutationCtx, runnerId: string, name: string, ownerRunnerId: string, replace: boolean, keyHash: string): Promise<Id<'runnerKeys'>> {
   checkRunnerId(runnerId);
   if (runnerId === ownerRunnerId) throw new ConvexError({ kind: 'badArgs', message: "That's the main Mac's own runner id: a runner key is for another Mac." });
   if (!replace && (await hasLiveKey(ctx, runnerId))) throw new ConvexError({ kind: 'badArgs', message: `Runner ${runnerId} already has a live key. To replace it, ask again with replace.` });
@@ -5380,9 +5399,6 @@ async function makeRunnerKey(ctx: MutationCtx, runnerId: string, name: string, o
   if (live >= MAX_RUNNER_KEYS) throw new ConvexError({ kind: 'tooMany', message: `At most ${MAX_RUNNER_KEYS} runner keys: revoke one first.` });
   const label = name.trim().slice(0, 80);
   if (!label) throw new ConvexError({ kind: 'badArgs', message: 'name must not be blank' });
-  const bytes = new Uint8Array(32);
-  crypto.getRandomValues(bytes);
-  const key = 'tbr_' + Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
   const now = Date.now();
   // One live key per runner: a new one is how a key is rotated.
   for await (const row of ctx.db.query('runnerKeys').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId))) {
@@ -5394,12 +5410,12 @@ async function makeRunnerKey(ctx: MutationCtx, runnerId: string, name: string, o
   await clearMemoryAccess(ctx, runnerId);
   // Nor may it upload archive text until the owner allows it again.
   await clearArchiveAllowed(ctx, runnerId);
-  await ctx.db.insert('runnerKeys', { runnerId, keyHash: await sha256(key), name: label, createdAt: now });
+  const id = await ctx.db.insert('runnerKeys', { runnerId, keyHash, name: label, createdAt: now });
   // It's no longer the main key's runner: off the phone's default at once,
   // not when it next heartbeats (phone.ts mainRunner).
   const row = await ctx.db.query('runners').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();
   if (row?.byOwner) await ctx.db.patch(row._id, { byOwner: undefined });
-  return { runnerId, key };
+  return id;
 }
 
 export const addRunnerKey = mutation({
@@ -5407,6 +5423,7 @@ export const addRunnerKey = mutation({
   returns: v.object({ runnerId: v.string(), key: v.string() }),
   handler: async (ctx, { key, runnerId, name, ownerRunnerId, replace }) => {
     await runnerAuth(ctx, key, 'addRunnerKey');
+    await notTheCloudRunner(ctx, runnerId);
     // runner-keys.ts posts straight to the backend, not through ConvexSync's
     // scrubbing wrapper, so this pass is the only one its name gets.
     return makeRunnerKey(ctx, runnerId, clean(name), ownerRunnerId, Boolean(replace));
@@ -5433,19 +5450,34 @@ export const revokeRunnerKey = mutation({
   handler: async (ctx, { key, runnerId }) => {
     await runnerAuth(ctx, key, 'revokeRunnerKey');
     checkRunnerId(runnerId);
-    let n = 0;
-    for await (const row of ctx.db.query('runnerKeys').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId))) {
-      if (row.revokedAt) continue;
-      await ctx.db.patch(row._id, { revokedAt: Date.now() });
-      n++;
-    }
-    // What it shared goes with it (dropRunnerLogins), its memory switch and its archive upload switch.
-    await dropRunnerLogins(ctx, runnerId);
-    await clearMemoryAccess(ctx, runnerId);
-    await clearArchiveAllowed(ctx, runnerId);
-    return n;
+    await notTheCloudRunner(ctx, runnerId);
+    return endRunnerKey(ctx, runnerId);
   },
 });
+
+// Without its key the owner's cloud runner couldn't ask whether it may sleep,
+// so it would stay awake, and be paid for. Deleting it ends the key too.
+async function notTheCloudRunner(ctx: MutationCtx, runnerId: string): Promise<void> {
+  const row = await ctx.db.query('cloudHosts').first();
+  if (row?.runnerId === runnerId && row.url === process.env.CONVEX_CLOUD_URL && ['creating', 'booting', 'ready'].includes(row.hostState.kind)) {
+    throw new ConvexError({ kind: 'conflict', message: "That's your cloud runner. Delete it instead: its key stops working at once, and so does its machine." });
+  }
+}
+
+/** A runner's keys stop working, and what it was given goes. How many were live. */
+export async function endRunnerKey(ctx: MutationCtx, runnerId: string): Promise<number> {
+  let n = 0;
+  for await (const row of ctx.db.query('runnerKeys').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId))) {
+    if (row.revokedAt) continue;
+    await ctx.db.patch(row._id, { revokedAt: Date.now() });
+    n++;
+  }
+  // What it shared goes with it (dropRunnerLogins), its memory switch and its archive upload switch.
+  await dropRunnerLogins(ctx, runnerId);
+  await clearMemoryAccess(ctx, runnerId);
+  await clearArchiveAllowed(ctx, runnerId);
+  return n;
+}
 
 // ------------------------------------------------------------ shared logins (API 53)
 // Which logins a runner key's runner shares with the main Mac, as the owner
@@ -5617,6 +5649,7 @@ export const auditRemove = mutation({
         if (r.kind === 'token') {
           if (await revokeOne(ctx, r.id)) n++;
         } else if (r.kind === 'key') {
+          await notTheCloudRunner(ctx, row.runnerId);
           await ctx.db.patch(row._id, { revokedAt: Date.now() });
           await dropRunnerLogins(ctx, row.runnerId);
           // As revokeRunnerKey does: a key made for that id later starts from never chosen.
