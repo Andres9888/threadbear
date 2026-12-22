@@ -110,6 +110,20 @@ Then("the plugin's page warns of Full access", async function (this: ThreadbearW
   await this.until('the Full access warning', (d) => Array.isArray(detail(d)?.full));
 });
 
+// Down the plugin's page until the button's in view, as a person would: a
+// long page ends below the fold in the 1024 by 768 of GitHub's Mac and
+// Windows screens (22 Dec), and a click only finds what's showing.
+async function scrollTo(world: ThreadbearWorld, tip: string): Promise<void> {
+  const size = /^ok \S+ ([0-9.]+)x([0-9.]+)$/.exec(String(await world.app.do({ cmd: 'window' })));
+  assert.ok(size, 'the window has a size');
+  await world.until(`"${tip}" in view`, async () => {
+    const labels = JSON.parse(await world.app.do({ cmd: 'labels' })) as { label: string }[];
+    if (labels.some((l) => l.label === tip)) return true;
+    await world.app.do({ cmd: 'point', x: Number(size[1]) / 2, y: Number(size[2]) / 2, scrollY: -100 });
+    return false;
+  });
+}
+
 // The blue button by its tooltip, which says what it will do, the way a
 // person would point at it; the rest by their words. One that can't be
 // pressed yet has a tooltip that says why, and a click on it does nothing.
@@ -118,6 +132,7 @@ When("I press {string} on the plugin's page", async function (this: ThreadbearWo
   const tips: Record<string, string> = { Remove: 'Take it out of Threadbear', 'Add a project': 'Pick another project for it to be on in' };
   const tip = x.main?.label === label ? x.main.tip : x.stay === label ? 'Leave it as it is. It keeps waiting under Needs you' : tips[label];
   assert.ok(tip, `no "${label}" on ${JSON.stringify(x)}`);
+  await scrollTo(this, tip);
   await this.app.do({ cmd: 'click', title: tip });
 });
 
