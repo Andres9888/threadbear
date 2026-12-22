@@ -2439,7 +2439,8 @@ export class ArchiveIndex {
     // Being sent again: all of it, or from `redo`, which a build stops before.
     const again = ids(has('(t.again != 0 OR t.redo <= min(c.through, t.sent)) AND t.id NOT IN (SELECT id FROM refusals WHERE fordrop)'));
     // Refused, with text to send or take out: a new thread's first few minutes, before Convex knows it, aside.
-    const refused = ids('SELECT t.id FROM threads t JOIN refusals f ON f.id = t.id WHERE f.fordrop OR (t.settled > t.sent AND (f.tries > 1 OR t.sent >= 0)) ORDER BY t.last_ts DESC');
+    // By what Convex said it holds, not `sent`: that's raised before a send, and stays when Convex no longer has the text.
+    const refused = ids('SELECT t.id FROM threads t JOIN refusals f ON f.id = t.id LEFT JOIN confirmed c ON c.id = t.id WHERE f.fordrop OR (t.settled >= max(0, t.moved_in) AND t.settled > coalesce(c.through, -1) AND (f.tries > 1 OR t.sent >= 0)) ORDER BY t.last_ts DESC');
     const part = ids(why, LEFT_PART).filter((id) => !unread.includes(id));
     return { held: ids(why, LEFT_HELD), part: out(part), again: out(again), refused: out(refused), unread: out(unread), noNum: ids(has('m.num IS NULL')).length };
   }

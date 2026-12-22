@@ -2717,6 +2717,12 @@ test("S8: threads Convex won't take, being sent again, or whose file can't be re
     await ask(2);
     assert.deepEqual((await status(c)).leftOut.refused, { n: 1, names: ['Refused one'] });
     assert.match(formatArchiveSearch(c.s.status()!), /won't take their text yet, asked again later: 1 thread: "Refused one"/);
+    // Read to go up once (`sent` raised), though Convex took none of it: still said. One it holds all of isn't.
+    db.prepare('UPDATE threads SET sent = settled WHERE id = ?').run(B);
+    db.prepare('INSERT INTO refusals(id, seq, tries, at, until, fordrop) VALUES (?, 1, 2, 0, 0, 0)').run(A);
+    assert.deepEqual((await status(c)).leftOut.refused, { n: 1, names: ['Refused one'] });
+    db.prepare('UPDATE threads SET sent = -1 WHERE id = ?').run(B);
+    db.prepare('DELETE FROM refusals WHERE id = ?').run(A);
     // A drop of A's text to come, then refused: said once, under one or the other.
     db.prepare('UPDATE threads SET redo = 1 WHERE id = ?').run(A);
     const two = async () => ((x) => [x.again.n, x.refused.n])((await status(c)).leftOut);
