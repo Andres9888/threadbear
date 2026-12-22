@@ -59,7 +59,9 @@ const COLOURS = {
 const escaped = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 function size([file, name]) {
-  const found = source(file).match(new RegExp(`const ${escaped(name)}: (?:f32|Pixels) = (?:px\\()?(-?[\\d.]+)\\)?;`));
+  const all = [...source(file).matchAll(new RegExp(`^\\s*(?:pub(?:\\([^)]*\\))? )?const ${escaped(name)}: (?:f32|Pixels) = (?:px\\()?(-?[\\d.]+)\\)?;`, 'gm'))];
+  const found = all[0];
+  if (all.length > 1) throw new Error(`mock-kit: ${all.length} numbers called ${name} in desktop/${file}, so say which`);
   if (!found) throw new Error(`mock-kit: no plain number called ${name} in desktop/${file}`);
   return Number(found[1]);
 }
@@ -88,7 +90,10 @@ function readColour(rust, where) {
 function body(name) {
   const found = source(STYLE).match(new RegExp(`\\nfn ${escaped(name)}\\(|\\npub fn ${escaped(name)}\\(`));
   if (!found) throw new Error(`mock-kit: no function called ${name} in desktop/${STYLE}`);
-  return source(STYLE).slice(found.index, source(STYLE).indexOf('\n}', found.index));
+  const end = source(STYLE).indexOf('\n}', found.index);
+  const next = source(STYLE).indexOf('\nfn ', found.index + 1);
+  if (end < 0 || (next >= 0 && next < end)) throw new Error(`mock-kit: can't find the end of ${name} in desktop/${STYLE}`);
+  return source(STYLE).slice(found.index, end);
 }
 
 /** [dark, light] from `pick(cx, dark, light)`, or white and black at one opacity. */
@@ -99,7 +104,9 @@ function colour(name) {
   const at = rust.lastIndexOf('pick(');
   if (at < 0) throw new Error(`mock-kit: ${name} in desktop/${STYLE} no longer picks a dark and a light colour`);
   const [dark, rest] = readColour(rust.slice(at).replace(/^pick\(\s*cx,\s*/, ''), name);
-  const [light] = readColour(rest.replace(/^,\s*/, ''), name);
+  const [light, after] = readColour(rest.replace(/^,\s*/, ''), name);
+  // More than the two colours (an opacity put on one, say) isn't read here.
+  if (!/^,?\s*\)+\s*$/.test(after)) throw new Error(`mock-kit: ${name} in desktop/${STYLE} does more than pick two colours: ${after.trim()}`);
   return [dark, light];
 }
 
@@ -140,7 +147,7 @@ export function colours() {
     const total = alpha + baseAlpha * (1 - alpha);
     return `rgba(${accent.map((c) => Math.round((c * alpha + base * baseAlpha * (1 - alpha)) / total)).join(', ')}, ${Number(total.toFixed(3))})`;
   };
-  const [accentDark, accentLight] = colour('control_accent').map((c) => c.match(/\d+/g).slice(0, 3).map(Number));
+  const [accentDark, accentLight] = colour('control_accent').map((c) => (c.startsWith('#') ? c.match(/[\da-f]{2}/gi).map((n) => parseInt(n, 16)) : c.match(/\d+/g).slice(0, 3).map(Number)));
   return {
     window,
     title,

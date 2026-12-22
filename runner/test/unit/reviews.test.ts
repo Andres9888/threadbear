@@ -8,7 +8,7 @@ import { makeHarness, tick } from '../helpers/fakes.ts';
 import { makePng } from '../helpers/png.ts';
 import { buildThreadbearTools } from '../../src/threadbear-mcp.ts';
 import { pageSize, stills, withCharset } from '../../src/review-media.ts';
-import { PASSED_OVER_TAIL, fitReview, keepPictureMarkers, webLinksOnly } from '../../src/reviews.ts';
+import { PASSED_OVER_TAIL, fitReview, keepPictureMarkers, picturesOfPages, webLinksOnly } from '../../src/reviews.ts';
 import type { ImageRef, ReviewDraft } from '../../src/protocol.ts';
 
 function fixture() {
@@ -481,7 +481,7 @@ test('a page that says its size keeps it, with a still in its shape; one that do
   const sized=path.join(h.home,'sized.html'); fs.writeFileSync(sized,SIZED);
   const bare=path.join(h.home,'bare.html'); fs.writeFileSync(bare,'<p>A window');
   const tool=buildThreadbearTools(h.runner,thread.id).find(x=>x.name==='show_options')!;
-  const said=JSON.stringify(await tool.handler({title:'Pages',options:[{id:'A',title:'A',path:sized},{id:'B',title:'B',path:bare}]} as any,{} as any));
+  const said=JSON.stringify(await tool.handler({title:'Pages',options:[{id:'A',title:'A',path:sized},{id:'B',title:'B',path:bare}]} as never,{} as never));
   assert.match(said,/1024 x 1024 square[^:]*: B shot 1\./);
   const {reviews}=h.runner.listReviews(thread.id);
   const media=reviews[0]!.options.map(o=>o.shots![0]!.media!);
@@ -498,12 +498,16 @@ test('show_options asks once for the page when given a picture of it', async (t)
   const {h,thread,input}=fixture();
   fs.writeFileSync(path.join(h.home,'mockup.html'),SIZED);
   const tool=buildThreadbearTools(h.runner,thread.id).find(x=>x.name==='show_options')!;
-  const first=await tool.handler(input as any,{} as any);
+  const first=await tool.handler(input as never,{} as never);
   assert.equal(first.isError,true);
   assert.match(JSON.stringify(first),/mockup\.png has mockup\.html beside it/);
   assert.equal(h.runner.get(thread.id).pendingReviews??0,0);
-  const second=await tool.handler(input as any,{} as any);
+  const second=await tool.handler(input as never,{} as never);
   assert.equal(second.isError,undefined,'the picture is meant');
+  // The mock kit's own picture of a page.
+  const check=path.join(h.home,'mockup.check.png');
+  fs.copyFileSync(path.join(h.home,'mockup.png'),check);
+  assert.deepEqual(picturesOfPages({title:'T',options:[{id:'A',title:'A',path:check}]},h.home),[{picture:check,page:path.join(h.home,'mockup.html')}]);
 });
 
 test('a shot can be a video or an HTML page: copied with a still, and the page brings what it names', (t) => {
@@ -1204,4 +1208,32 @@ test('deciding later keeps the offline page and its local files after a restart'
   assert.ok(copy.includes(remaining.id));
   assert.match(fs.readFileSync(copy, 'utf8'), /Try it/);
   assert.match(fs.readFileSync(path.join(path.dirname(copy), 'look.css'), 'utf8'), /blue/);
+});
+
+test("a page's size is read as a browser reads its viewport tag", () => {
+  const good='<meta name="viewport" content="width=1280, height=800">';
+  const size={width:1280,height:800};
+  assert.deepEqual(pageSize(`<!-- <meta name="viewport" content="width=500, height=500"> -->${good}`),size,'not one in a comment');
+  assert.deepEqual(pageSize(`<meta name="viewport" content="width=device-width">${good}`),size,'a later tag wins');
+  assert.deepEqual(pageSize("<meta content='height=800;width=1280' name=viewport>"),size);
+  for(const bad of [
+    '<meta data-name="viewport" content="width=1280, height=800">',
+    '<meta name="viewport-fit" content="width=1280, height=800">',
+    '<meta name="viewport" content="min-width=1280, min-height=800">',
+    '<meta name="viewport" data-width="1280" data-height="800" content="width=device-width">',
+    '<meta name="viewport" content="width=1280.5, height=800">',
+    `<script>const a='${good}'</script>`,
+  ]) assert.equal(pageSize(bad),undefined,bad);
+});
+
+test('a picture of a page is only asked about when the page is missing and nothing is marked on it',()=>{
+  const {h,source}=fixture();
+  const picture=path.join(h.home,'one.png'), page=path.join(h.home,'one.htm');
+  fs.copyFileSync(source,picture);
+  fs.writeFileSync(page,'<p>One</p>');
+  const asked=(...shots:object[])=>picturesOfPages({title:'T',options:[{id:'A',title:'A',shots}]} as never,h.home);
+  assert.deepEqual(asked({path:picture}),[{picture,page}]);
+  assert.deepEqual(asked({path:picture},{path:page}),[],'the page is there too');
+  assert.deepEqual(asked({path:picture,marks:[{kind:'circle',box:[0,0,1,1]}]}),[]);
+  assert.deepEqual(asked({path:path.join(h.home,'gone.png')}),[]);
 });

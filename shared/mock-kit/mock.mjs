@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { lucide } from './icon-files.mjs';
 import { colours, leftBar, ROOT, sizes, symbols } from './tokens.mjs';
 
@@ -20,6 +21,7 @@ const html = (text) => String(text).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '
 
 /** An icon by the name the Rust code uses ("checklist") or Lucide's ("list-checks"). */
 export function icon(name, size = 16) {
+  if (!(size > 0)) throw new Error(`An icon's size is a number of points, such as size="16" (${name}).`);
   const plain = (symbols()[name] ?? name).toLowerCase().replaceAll('-', '');
   const drawing = ICONS[byName.get(plain)] ?? lucide(plain)?.[1];
   if (!drawing) throw new Error(`No icon called "${name}". Use a name from https://lucide.dev/icons or one in desktop/gpui/src/icons.rs.`);
@@ -60,7 +62,7 @@ function shot({ story }, theme) {
   return `<div class="tb-shot"><img class="tb-shot-picture" alt="" src="data:image/png;base64,${fs.readFileSync(file).toString('base64')}">`;
 }
 
-const attributes = (text) => Object.fromEntries([...text.matchAll(/([\w-]+)(?:="([^"]*)")?/g)].map(([, name, value]) => [name, value ?? '']));
+const attributes = (text) => Object.fromEntries([...text.matchAll(/([\w-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g)].map(([, name, a, b, c]) => [name, a ?? b ?? c ?? '']));
 
 function tokenCss(theme) {
   const at = theme === 'light' ? 1 : 0;
@@ -123,7 +125,7 @@ function picture(file) {
   if (!size) throw new Error(`${file} isn't a page this built.`);
   const out = `${file.replace(/\.html$/, '')}.check.png`;
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-mock-'));
-  const args = ['--headless=new', '--hide-scrollbars', '--no-first-run', '--force-device-scale-factor=2', `--user-data-dir=${profile}`, `--window-size=${size[1]},${size[2]}`, `--screenshot=${out}`, `file://${file}`];
+  const args = ['--headless=new', '--hide-scrollbars', '--no-first-run', '--force-device-scale-factor=2', `--user-data-dir=${profile}`, `--window-size=${size[1]},${size[2]}`, `--screenshot=${out}`, pathToFileURL(file).href];
   const [command, all] = process.platform === 'darwin' ? ['taskpolicy', ['-c', 'utility', chrome(), ...args]] : [chrome(), args];
   try {
     fs.rmSync(out, { force: true });

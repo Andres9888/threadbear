@@ -1354,9 +1354,11 @@ fn pane_payload(
                             pic_entry["height"] = json!(h);
                         }
                     }
-                    // The size a page says it is (review-media.ts, pageSize).
+                    // The size a page says it is (review-media.ts, pageSize),
+                    // held to its limits: another runner's word comes here too.
                     if let Some((w, h)) = shot.page().and(shot.media.as_ref()).and_then(|m| {
-                        Some((m.width.filter(|w| *w > 0)?, m.height.filter(|h| *h > 0)?))
+                        let ok = |n: &_| (160..=4096).contains(n);
+                        Some((m.width.filter(ok)?, m.height.filter(ok)?))
                     }) {
                         pic_entry["pageWidth"] = json!(w);
                         pic_entry["pageHeight"] = json!(h);

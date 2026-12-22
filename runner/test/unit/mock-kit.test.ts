@@ -60,6 +60,8 @@ test('a mistake in a mockup is said, not drawn', () => {
   assert.throws(mock('<tb-card></tb-card>'), /isn't a tag of the kit/);
   assert.throws(mock('<tb-icon name="no-such-icon">'), /No icon called "no-such-icon"/);
   assert.throws(mock('<tb-bar on="Inbox">'), /no Inbox\. It has Threads/);
+  assert.throws(mock('<tb-icon name="clock" size="big">'), /number of points/);
+  assert.match(build("<tb-mock theme='light' height=700></tb-mock>"), /height=700[\s\S]*color-scheme:light/, 'any quotes will do');
   assert.throws(() => build('<tb-mock width="90"></tb-mock>'), /whole number/);
   assert.match(mock('<tb-bar on="Plugins" add="Plugins:plug">')(), /tb-bar-button on" data-pick><span><svg[\s\S]*?<\/span>Plugins/);
 });

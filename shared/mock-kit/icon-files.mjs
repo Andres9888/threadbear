@@ -7,7 +7,8 @@ function kitFolder() {
   const registry = path.join(process.env.CARGO_HOME ?? path.join(os.homedir(), '.cargo'), 'registry/src');
   if (!fs.existsSync(registry)) return undefined;
   return fs
-    .readdirSync(registry)
+    .readdirSync(registry, { withFileTypes: true })
+    .flatMap((entry) => (entry.isDirectory() ? [entry.name] : []))
     .flatMap((index) => fs.readdirSync(path.join(registry, index)).map((crate) => path.join(registry, index, crate)))
     .filter((dir) => /[\\/]gpui-kit-assets-[\d.]+$/.test(dir))
     .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))

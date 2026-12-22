@@ -1074,12 +1074,11 @@ export function buildThreadbearTools(
       },
       handle(async (input) => {
         if (!control.createReview) throw new Error('This runner does not support image reviews yet.');
-        // Once for the same pictures: a second call means it.
-        const shots = picturesOfPages(input as ReviewInput, await folder('.'));
-        const asked = JSON.stringify(shots);
-        if (shots.length && !pagePicturesAsked.has(asked)) {
-          pagePicturesAsked.add(asked);
-          throw new Error(`Not shown yet: ${shots.map(({ picture, page }) => `${picture} has ${path.basename(page)} beside it`).join(', ')}. Give the .html instead, which the user can click and try, with its size in <meta name="viewport" content="width=1280, height=800">. If the picture isn't of that page, or it has marks to show, call show_options again as it was.`);
+        // Once for each picture: given again, it's meant.
+        const shots = picturesOfPages(input as ReviewInput, await folder('.')).filter(({ picture }) => !pagePicturesAsked.has(picture));
+        if (shots.length) {
+          for (const { picture } of shots) pagePicturesAsked.add(picture);
+          throw new Error(`Not shown yet: ${shots.map(({ picture, page }) => `${picture} has ${path.basename(page)} beside it`).join(', ')}. Give the .html instead, which the user can click and try, with its size in <meta name="viewport" content="width=1280, height=800">. If the picture isn't of that page, call show_options again as it was.`);
         }
         // Marks are checked by the runner (reviews.ts agentMarks).
         const { review } = await control.createReview(selfId, input as Parameters<Runner['createReview']>[1]);
