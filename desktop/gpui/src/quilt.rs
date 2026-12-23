@@ -495,9 +495,8 @@ fn keep_video(threads: u64, film: &[u8]) -> std::io::Result<PathBuf> {
     } else {
         ".cache/threadbear/quilt"
     });
-    std::fs::create_dir_all(&dir)?;
     let path = dir.join(format!("threadbear-{threads}-threads.mp4"));
-    std::fs::write(&path, film)?;
+    threadbear_core::private_file::write(&path, film)?;
     Ok(path)
 }
 
