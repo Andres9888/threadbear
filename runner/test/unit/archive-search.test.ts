@@ -125,6 +125,13 @@ test("a ranked search says which single letters it didn't look for, on every pag
   assert.equal(index.search({ query: 'plan b', mode: 'exact' }).letters, undefined);
   assert.deepEqual(threadsOf(index.search({ query: 'b' })), [A]);
   assert.deepEqual(threadsOf(index.search({ query: '猫 nowhere' })), [B]);
+  // An emoji's invisible mark is no word, beside a letter or in an exact search.
+  for (const q of ['b ⚠️', '⚠️ b ❤️']) {
+    const { threads, words: used, letters } = index.search({ query: q });
+    assert.deepEqual([threads.map((t) => t.threadId), used, letters], [[A], ['b'], undefined], q);
+  }
+  assert.deepEqual(threadsOf(index.search({ query: 'plan ⚠️ "b ❤️ is"', mode: 'exact' })), [A]);
+  assert.deepEqual(index.search({ query: '⚠️' }).threads, []);
 });
 
 test('a phrase with a repeated word finds the path that has it, not one without', () => {
@@ -587,7 +594,7 @@ test("search_threads' answer: thread, hits with seq and kind, a completeness lin
   assert.ok(!text.includes('as deep as paging goes'));
   assert.ok(!/Not searched for|Only the first words/.test(text));
   const dropped = formatSearch({ threads: [], words: ['plan'], letters: ['b', '2'], over: 3 }, { query: 'plan b 2', mode: 'ranked', pending: 0, thread: () => undefined, scrub: (s) => s });
-  assert.match(dropped, /Every thread here is indexed\. Not searched for, as single letters: "b", "2" \(exact mode finds them\)\. Only the first words were searched for, not the last 3\. Only this computer/);
+  assert.match(dropped, /Every thread here is indexed\. Not searched for, as single letters or digits: "b", "2" \(exact mode finds them\)\. Only the first 32 words were searched for, not the last 3\. Only this computer/);
   const none = formatSearch({ threads: [], words: [] }, { query: 'zzz', mode: 'exact', pending: 0, thread: () => undefined, scrub: (s) => s });
   assert.match(none, /^Nothing matches "zzz" with every word\./);
   assert.match(none, /Every thread here is indexed\./);

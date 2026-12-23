@@ -557,9 +557,9 @@ export class PostingsWalk {
   }
 }
 
-// A posting is 4 bytes or more: checked before anything is made for `df` of them.
+// At least one, and 4 bytes or more each: checked before anything is made for `df` of them.
 function shortOf(df: number, bytes: number): void {
-  if (df * 4 > bytes) throw new SegmentError('postings shorter than their count');
+  if (!(df >= 1) || df * 4 > bytes) throw new SegmentError('postings shorter than their count');
 }
 
 /** A term's postings, from their bytes (a skip table first when over SKIP_BYTES). */

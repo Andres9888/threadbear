@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { cutToken, ftsTokens, Tokens, MAX_ENTRY, MAX_REPACKS, MAX_TOKEN_BYTES, partsReader, readFront, segmentTokens, SegmentReader, SegmentError, SegmentTooBig, SLOT_BYTES, utf8, type ReadRange, PostingsWalk } from '../../src/archive-segment.ts';
+import { cutToken, ftsTokens, Tokens, MAX_ENTRY, MAX_REPACKS, MAX_TOKEN_BYTES, partsReader, readFront, segmentTokens, SegmentReader, SegmentError, SegmentTooBig, SKIP_BYTES, SLOT_BYTES, utf8, type ReadRange, PostingsWalk } from '../../src/archive-segment.ts';
 import { SegmentWriter } from '../../src/archive-segment-build.ts';
 import { FTS5_SQLITE } from '../../src/archive-tokens.ts';
 
@@ -441,6 +441,9 @@ test('postings a group at a time: the same as all at once, and any that are wron
   const good = [...group(3, [5, 1]), ...group(0, [9]), ...group(2, [4])];
   assert.deepEqual(list(good, 4), ['3:5', '3:6', '3:9', '5:4']);
   const wrong: [number[], number, RegExp][] = [
+    [[], 0, /shorter/],
+    [good, 0, /shorter/],
+    [[], -1, /shorter/],
     [[...group(3, [5, 0])], 2, /out of order/],
     [[...group(3, [5, 1]), ...group(0, [6])], 3, /out of order/],
     [good, 3, /out of bounds/],
@@ -456,4 +459,33 @@ test('postings a group at a time: the same as all at once, and any that are wron
     await assert.rejects(seg.postings(e), why);
   }
   assert.equal((await seg.walk({ df: 4, bytes: good.length, inline: Uint8Array.from(good) })).num, 3, 'on the first');
+});
+
+test('postings a group at a time, over the edges of a group and of the skip table', async () => {
+  for (const n of [1, 127, 128, 129, 255, 256, 257, 1300]) {
+    // Pieces of one event over the edge, and another thread after it.
+    const docs = [...Array.from({ length: n }, (_, i) => ({ num: 4, seq: 1 + Math.floor(i / 5), piece: i % 5, ts: (i + 1) * 60_000, text: 'word' })), { num: 9, seq: 0, piece: 0, ts: 60_000, text: 'word other' }];
+    const { bytes, header } = build(docs);
+    const seg = SegmentReader.fromHeader(header, reader(bytes, 1 << 20).read);
+    const w = await seg.walk((await seg.entry('word'))!);
+    const got: string[] = [];
+    do got.push(`${w.num}:${w.lo[w.i]!} ${w.ts[w.i]!}`);
+    while (w.step());
+    assert.deepEqual(got, docs.map((d) => `${d.num}:${d.seq * 256 + d.piece} ${d.ts / 60_000}`), String(n));
+  }
+  // Exactly as big as postings are with no skip table: read as having none.
+  const group = (num: number, count: number, minute: number[]) => [num, count, ...minute, ...Array.from({ length: count }, () => [2, 0, 1, 9]).flat()];
+  const bytes = [...Array.from({ length: 8 }, () => group(1, 127, [7])).flat(), ...group(1, 1, [0x80, 1])];
+  assert.equal(bytes.length, SKIP_BYTES);
+  const w = new PostingsWalk(Uint8Array.from(bytes), 8 * 127 + 1);
+  let count = 1;
+  while (w.step()) count++;
+  assert.deepEqual([count, w.num], [8 * 127 + 1, 9]);
+});
+
+test("an inline entry is a copy: it doesn't keep the window it was read in", async () => {
+  const { bytes, header } = build([{ num: 1, seq: 1, piece: 0, ts: 0, text: 'word' }]);
+  const seg = SegmentReader.fromHeader(header, reader(bytes, 1 << 20).read);
+  const { inline } = (await seg.entry('word'))!;
+  assert.equal(inline!.buffer.byteLength, inline!.length);
 });

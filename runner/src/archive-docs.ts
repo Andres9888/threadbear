@@ -217,15 +217,16 @@ export function inputText(v: unknown, key = '', out: string[] = [], depth = 0): 
 // private-use characters; everything else separates. Lowercased, as it is.
 const WORD = /[\p{L}\p{N}\p{M}\p{Co}]+/gu;
 // A query with more words than this is cut: past it nothing ranks better.
-const MAX_WORDS = 32;
+export const MAX_WORDS = 32;
 
 export function words(text: string): string[] {
   return [...new Set(tokens(text))];
 }
 
-// Every word in order, repeats kept: a phrase's.
+// Every word in order, repeats kept: a phrase's. Not a mark on its own (the
+// invisible one in ⚠️), which the index has no word for: asked for, it finds nothing.
 function tokens(text: string): string[] {
-  return [...text.toLowerCase().matchAll(WORD)].map((m) => m[0]);
+  return [...text.toLowerCase().matchAll(WORD)].map((m) => m[0]).filter(fold);
 }
 
 // As unicode61 compares them: without accents (café is cafe).

@@ -85,14 +85,16 @@ export type FindCost = {
   whole: number;
   entries: number;
   postings: number;
-  // Postings scored.
+  // Postings scored, and the most places kept at once.
   scored: number;
+  kept: number;
 };
 export type FindAnswer = {
   places: Place[];
   // For places whose text no longer holds the words (removed, or moved to
-  // another piece): the next best not answered yet, a thread with fewer left
-  // given more. None: that's all that was kept (`unkept`).
+  // another piece), copies of them too: the next best not answered yet, as
+  // many as make up what's left of them to `places` (and a thread's to
+  // `perThread`). None failed: none. Fewer: that's all that was kept (`unkept`).
   more: (failed: readonly Place[]) => Place[];
   // Matches past what's kept for `more`: with any, one of them could still have been good.
   unkept: number;
@@ -204,7 +206,7 @@ type Seg = {
 
 const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
 // Reads a stretch takes: one a part it touches.
-const readsOf = (at: number, bytes: number) => Math.floor((at + bytes - 1) / PART_BYTES) - Math.floor(at / PART_BYTES) + 1;
+export const readsOf = (at: number, bytes: number) => Math.floor((at + bytes - 1) / PART_BYTES) - Math.floor(at / PART_BYTES) + 1;
 
 /** Which of two copies of an event's text is newer: built from the later revision, then committed later, then built later. Below 0: `a`. */
 function newer(a: FindSegment, b: FindSegment): number {
@@ -228,7 +230,7 @@ export async function findInSegments(segments: readonly FindSegment[], o: FindOp
   const limits = { ...FIND_LIMITS, ...o.limits };
   const mode = o.mode ?? 'ranked';
   const { words, need, over } = parse(o.query, mode);
-  const cost: FindCost = { segments: 0, searched: 0, reads: 0, bytes: 0, whole: 0, entries: 0, postings: 0, scored: 0 };
+  const cost: FindCost = { segments: 0, searched: 0, reads: 0, bytes: 0, whole: 0, entries: 0, postings: 0, scored: 0, kept: 0 };
   const failed: FindAnswer['failed'] = [];
   const leftOut = new Set(over);
   const reads = new Gate(limits.atOnce);
@@ -349,14 +351,14 @@ export async function findInSegments(segments: readonly FindSegment[], o: FindOp
     const most = there.reduce((a, b) => (size.get(b)! > size.get(a)! ? b : a));
     use = use.filter((w) => w !== most);
   }
-  // Newest first till one doesn't fit; of those older, the ones with nothing more to read.
+  // Newest first; one that doesn't fit takes no room from those after it.
   let { bytes, reads: count } = cost;
   read = read.filter((g) => {
     const c = costOf(g);
-    if (!c.reads) return true;
+    if (c.reads && (bytes + c.bytes > limits.bytes || count + c.reads > limits.reads)) return false;
     bytes += c.bytes;
     count += c.reads;
-    return bytes <= limits.bytes && count <= limits.reads;
+    return true;
   });
   for (const w of words) if (!use.includes(w)) leftOut.add(w);
 
@@ -389,7 +391,7 @@ export async function findInSegments(segments: readonly FindSegment[], o: FindOp
         // Each one's newer ones of the same time, all of them searched: an
         // exact search needn't read one that hasn't every word to know so.
         const searched = group.filter((g) => !bad.has(g.s));
-        const after = new Map(searched.map((g) => [g, searched.filter((x) => x !== g && newer(x.s, g.s) < 0)]));
+        const after = new Map(searched.map((g) => [g, covers(searched.filter((x) => newer(x.s, g.s) < 0 && x.s.header.t0 < g.t1 && x.t1 > g.s.header.t0))]));
         merge(lists, (g, at, hits) => {
           const { p: on } = at;
           const minute = on.ts[on.i]!;
@@ -402,13 +404,15 @@ export async function findInSegments(segments: readonly FindSegment[], o: FindOp
           }
           score *= 1 + RECENCY_BOOST * 0.5 ** (Math.max(0, now - minute) / RECENCY_HALF_LIFE_MIN);
           const lo = on.lo[on.i]!;
-          const old = after.get(g)!.some((x) => x.s.header.t0 <= minute * MIN && (minute + 1) * MIN <= x.t1);
+          const old = after.get(g)!(minute * MIN, (minute + 1) * MIN);
           found.add({ runnerId: g.s.header.runnerId, segment: g.s.id, num: on.num, seq: Math.floor(lo / 256), piece: lo % 256, minute, score, ...(old ? { old } : {}) });
         });
       }),
     ),
   );
   cost.postings = cost.reads - cost.whole - cost.entries;
+
+  cost.kept = found.kept;
 
   const done = new Set(read.map((g) => g.s).filter((s) => !bad.has(s)));
   cost.segments = wanted.length;
@@ -444,7 +448,7 @@ async function readWhole(g: Seg, words: readonly string[]): Promise<Map<string, 
 
 /** Newest first, but each computer's newest `floor` before anyone's older ones, so a busy one doesn't take all the room. */
 function inOrder(segs: readonly Seg[], floor: number): Seg[] {
-  const sorted = [...segs].sort((a, b) => (a.t1 === b.t1 ? b.s.header.t0 - a.s.header.t0 : b.t1 - a.t1));
+  const sorted = [...segs].sort((a, b) => (a.t1 === b.t1 ? b.s.header.t0 - a.s.header.t0 || newer(a.s, b.s) : b.t1 - a.t1));
   const nth = new Map<string, number>();
   const rank = new Map<Seg, number>();
   for (const g of sorted) {
@@ -475,37 +479,77 @@ function together(segs: readonly Seg[]): Seg[][] {
   return groups.map((g) => g.of);
 }
 
+/** Whether a stretch of time is all inside the periods of these. */
+function covers(segs: readonly Seg[]): (from: number, to: number) => boolean {
+  const spans: [number, number][] = [];
+  for (const g of [...segs].sort((a, b) => a.s.header.t0 - b.s.header.t0)) {
+    const last = spans.at(-1);
+    if (last && g.s.header.t0 <= last[1]) last[1] = Math.max(last[1], g.t1);
+    else spans.push([g.s.header.t0, g.t1]);
+  }
+  return (from, to) => {
+    // The last that starts by `from`.
+    let lo = 0;
+    let hi = spans.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (spans[mid]![0] <= from) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo > 0 && to <= spans[lo - 1]![1];
+  };
+}
+
 type List = { g: Seg; p: PostingsWalk; idf: number };
 
+const isBefore = (a: PostingsWalk, b: PostingsWalk) => a.num < b.num || (a.num === b.num && a.lo[a.i]! < b.lo[b.i]!);
+
+// A heap of lists, the one whose next event comes first on top: put `l` at `at` or below it.
+function sink(heap: List[], at: number, l: List): void {
+  for (;;) {
+    let next = 2 * at + 1;
+    if (next >= heap.length) break;
+    if (next + 1 < heap.length && isBefore(heap[next + 1]!.p, heap[next]!.p)) next++;
+    if (!isBefore(heap[next]!.p, l.p)) break;
+    heap[at] = heap[next]!;
+    at = next;
+  }
+  heap[at] = l;
+}
+
 /** Each event's piece once, with the words its newest copy has (`hits`, all of segment `g`; `at` is one of them). */
-function merge(lists: List[], each: (g: Seg, at: List, hits: List[]) => void): void {
-  const live = [...lists];
+function merge(lists: readonly List[], each: (g: Seg, at: List, hits: List[]) => void): void {
+  const heap = [...lists];
+  for (let k = (heap.length >> 1) - 1; k >= 0; k--) sink(heap, k, heap[k]!);
+  // The lists on this event, off the heap; and those of its newest copy.
+  const on: List[] = [];
   const hits: List[] = [];
-  while (live.length) {
-    let hi = Infinity;
-    let lo = Infinity;
-    for (const l of live) {
-      const h = l.p.num;
-      const k = l.p.lo[l.p.i]!;
-      if (h < hi || (h === hi && k < lo)) {
-        hi = h;
-        lo = k;
-      }
-    }
+  while (heap.length) {
+    on.length = 0;
     hits.length = 0;
-    let g: Seg | undefined;
-    for (const l of live) {
-      if (l.p.num !== hi || l.p.lo[l.p.i] !== lo) continue;
-      if (g !== l.g && (!g || newer(l.g.s, g.s) < 0)) {
+    do {
+      on.push(heap[0]!);
+      const last = heap.pop()!;
+      if (heap.length) sink(heap, 0, last);
+    } while (heap.length && !isBefore(on[0]!.p, heap[0]!.p));
+    let { g } = on[0]!;
+    for (const l of on) {
+      if (l.g !== g && newer(l.g.s, g.s) < 0) {
         g = l.g;
         hits.length = 0;
       }
-      if (g === l.g) hits.push(l);
+      if (l.g === g) hits.push(l);
     }
-    each(g!, hits[0]!, hits);
-    for (let k = live.length - 1; k >= 0; k--) {
-      const l = live[k]!;
-      if (l.p.num === hi && l.p.lo[l.p.i] === lo && !l.p.step()) live.splice(k, 1);
+    each(g, hits[0]!, hits);
+    for (const l of on) {
+      if (!l.p.step()) continue;
+      // Up from the end to its place.
+      let at = heap.length;
+      while (at > 0 && isBefore(l.p, heap[(at - 1) >> 1]!.p)) {
+        heap[at] = heap[(at - 1) >> 1]!;
+        at = (at - 1) >> 1;
+      }
+      heap[at] = l;
     }
   }
 }
@@ -519,14 +563,18 @@ class Found {
   matched = 0;
   old = 0;
   unkept = 0;
+  kept = 0;
   private last?: Place;
   private mode: 'ranked' | 'exact';
   private most: number;
   private perThread: number;
   private threads = new Map<number, Place[]>();
+  private threaded = 0;
+  // An exact search's, and those of the event it's on.
   private list: Place[] = [];
-  private answered = new Set<Place>();
-  private failed = new Set<Place>();
+  private pieces: Place[] = [];
+  private answered = new Map<string, Place>();
+  private failed = new Set<string>();
 
   constructor(mode: 'ranked' | 'exact', most: number, perThread: number) {
     this.mode = mode;
@@ -544,14 +592,31 @@ class Found {
       this.matched++;
     }
     if (!same || !p.old) this.last = p;
-    if (this.mode === 'exact') {
-      this.list.push(p);
-      if (this.list.length >= 2 * RESERVE * this.most) this.trim();
-      return;
-    }
+    if (this.mode === 'exact') this.addExact(p, same);
+    else this.addRanked(p);
+    this.kept = Math.max(this.kept, this.list.length + this.pieces.length + this.threaded);
+  }
+
+  private addExact(p: Place, same: boolean): void {
+    if (!same) this.flush();
+    this.pieces.push(p);
+    if (this.pieces.length <= PIECES_KEPT) return;
+    this.pieces.sort(newest).pop();
+    this.unkept++;
+  }
+
+  // The event it was on, to the list with the others.
+  private flush(): void {
+    this.list.push(...this.pieces);
+    this.pieces = [];
+    if (this.list.length >= 2 * RESERVE * this.most) this.trim();
+  }
+
+  private addRanked(p: Place): void {
     const top = this.threads.get(p.num);
     if (!top) {
       this.threads.set(p.num, [p]);
+      this.threaded++;
       if (this.threads.size >= 2 * RESERVE * this.most) this.fewer();
       return;
     }
@@ -563,27 +628,29 @@ class Found {
     const its = top.filter((x) => x.seq === p.seq);
     if (its.length > PIECES_KEPT) top.splice(top.indexOf(its.at(-1)!), 1);
     else if (top.length > RESERVE * this.perThread) top.pop();
-    else return;
+    else return void this.threaded++;
     this.unkept++;
   }
 
   more(failed: readonly Place[]): Place[] {
-    for (const p of failed) this.failed.add(p);
-    this.trim();
-    const good = [...this.answered].filter((p) => !this.failed.has(p));
+    const key = (p: Place) => `${p.runnerId} ${p.num}:${p.seq}.${p.piece}`;
     const event = (p: Place) => `${p.num}:${p.seq}`;
+    for (const p of failed) this.failed.add(key(p));
+    this.flush();
+    this.trim();
+    const good = [...this.answered].flatMap(([k, p]) => (this.failed.has(k) ? [] : [p]));
     const shown = new Set(good.map(event));
     const count = new Map<number, number>();
     for (const p of good) count.set(p.num, (count.get(p.num) ?? 0) + 1);
     const out: Place[] = [];
     for (const p of this.mode === 'exact' ? this.list : [...this.threads.values()].flat().sort(best)) {
-      if (out.length >= this.most) break;
+      if (good.length + out.length >= this.most) break;
       const n = count.get(p.num) ?? 0;
-      if (this.answered.has(p) || shown.has(event(p)) || (this.mode === 'ranked' && n >= this.perThread)) continue;
+      if (this.failed.has(key(p)) || shown.has(event(p)) || (this.mode === 'ranked' && n >= this.perThread)) continue;
       out.push(p);
       shown.add(event(p));
       count.set(p.num, n + 1);
-      this.answered.add(p);
+      this.answered.set(key(p), p);
     }
     return out;
   }
@@ -593,6 +660,7 @@ class Found {
     const order = [...this.threads].sort((a, b) => best(a[1][0]!, b[1][0]!));
     for (const [num, list] of order.slice(RESERVE * this.most)) {
       this.threads.delete(num);
+      this.threaded -= list.length;
       this.unkept += list.length;
     }
   }

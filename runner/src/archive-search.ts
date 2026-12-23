@@ -39,6 +39,7 @@ import { keepFolder } from './archive-keep.ts';
 import { indexFree, INDEX_SHARE, OLDER_SHARE, type Free } from './archive-limits.ts';
 import { roomLeft } from './archive-schedule.ts';
 import { SEG_MAX_BYTES } from './archive-segment.ts';
+import { MAX_WORDS } from './archive-docs.ts';
 import { formatIndex, NAMES, type Behind, type IndexStatus, type LeftOut, type NoIndex } from './archive-progress.ts';
 
 export const ARCHIVE_SEARCH_EXPERIMENT = 'archiveSearch';
@@ -2128,8 +2129,8 @@ export function formatSearch(
     o.failed ? `${o.failed} thread${o.failed === 1 ? '' : 's'} couldn't be indexed and will be tried again.` : '',
     !o.down && !o.pending && !o.failed ? 'Every thread here is indexed.' : '',
     a.leftOut?.length ? `Left out as too common to rank by: ${a.leftOut.map((w) => `"${w}"`).join(', ')}.` : '',
-    a.letters?.length ? `Not searched for, as single letters: ${a.letters.map((w) => `"${w}"`).join(', ')} (exact mode finds them).` : '',
-    a.over ? `Only the first words were searched for, not the last ${a.over}.` : '',
+    a.letters?.length ? `Not searched for, as single letters or digits: ${a.letters.map((w) => `"${w}"`).join(', ')} (exact mode finds them).` : '',
+    a.over ? `Only the first ${MAX_WORDS} words were searched for, not the last ${a.over}.` : '',
     a.cut ? 'The search ran out of time, so this is what it found by then: narrow it (more words, folder, since) for the rest.' : '',
   ].filter(Boolean);
   const tail = [

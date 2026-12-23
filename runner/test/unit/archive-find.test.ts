@@ -4,7 +4,7 @@
 // leaves out to keep to its limits, and that it says so.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { findInSegments, FIND_LIMITS, textHolds, type FindLimits, type FindOptions, type FindSegment, type Place } from '../../src/archive-find.ts';
+import { findInSegments, FIND_LIMITS, readsOf, textHolds, type FindLimits, type FindOptions, type FindSegment, type Place } from '../../src/archive-find.ts';
 import { recencyFactor } from '../../src/archive-docs.ts';
 import { ftsTokens, minuteOf, PART_BYTES, SegmentReader } from '../../src/archive-segment.ts';
 import { SegmentWriter } from '../../src/archive-segment-build.ts';
@@ -476,6 +476,9 @@ test('more, for places whose text no longer holds the words: the next best, to t
   const got = await find(segs, 'apple', { limits: { places: 6, perThread: 2 } });
   assert.deepEqual([got.places.length, got.matched, got.unkept], [6, 36, 3 * 4]);
   assert.deepEqual(got.more([]), [], 'full already');
+  // Full by `places`, with a thread that has none in it.
+  const four = await find(segs, 'apple', { limits: { places: 4, perThread: 2 } });
+  assert.deepEqual([four.places.length, four.more([]), four.more(four.places.slice(0, 1)).length, four.more([])], [4, [], 1, []]);
   // Thread 1's two are gone: its next two take their place.
   const gone = got.places.filter((p) => p.num === 1);
   const next = got.more(gone);
@@ -498,7 +501,10 @@ test('more, for places whose text no longer holds the words: the next best, to t
   // Exact: the newest, then those before them.
   const exact = await find(segs, 'apple', { mode: 'exact', limits: { places: 5 } });
   assert.deepEqual([exact.places.map(id), exact.unkept], [['3:11', '3:10', '3:9', '3:8', '3:7'], 16]);
-  assert.deepEqual(exact.more(exact.places.slice(0, 2)).map(id).slice(0, 2), ['3:6', '3:5']);
+  assert.deepEqual(exact.more([]), []);
+  // As copies: it's the place that counts, not the object.
+  assert.deepEqual(exact.more(exact.places.slice(0, 2).map((p) => ({ ...p }))).map(id), ['3:6', '3:5']);
+  assert.deepEqual(exact.more(exact.places.slice(0, 2)), [], 'the same ones again');
 });
 
 test("more: when an event's best piece fails, its next piece or the other computer's copy may still do", async () => {
@@ -516,6 +522,11 @@ test("more: when an event's best piece fails, its next piece or the other comput
   // Of an event of many pieces a few are kept, so it doesn't push its thread's others out.
   const long = await find([segment([...Array.from({ length: 40 }, (_, i) => at(i, 'apple')), { num: 1, seq: 2, piece: 0, ts: T0, text: `apple ${'x '.repeat(50)}` }])], 'apple', { limits: { perThread: 2 } });
   assert.deepEqual([long.places.map((p) => p.seq), long.unkept], [[1, 2], 37]);
+  const newestLong = [...Array.from({ length: 45 }, (_, i): Doc => ({ num: 60, seq: 1, piece: i, ts: T0 + DAY, text: 'apple' })), ...Array.from({ length: 50 }, (_, i): Doc => ({ num: i + 1, seq: 1, piece: 0, ts: T0 + i * MIN, text: 'apple' }))];
+  const exact = await find([segment(newestLong)], 'apple', { mode: 'exact', limits: { places: 10 } });
+  assert.deepEqual([exact.places.length, exact.matched, exact.unkept], [10, 51, 42 + 53 - 40]);
+  assert.deepEqual(exact.places.slice(0, 2).map((p) => [p.num, p.piece]), [[60, 44], [50, 0]]);
+  assert.deepEqual(exact.more(exact.places.slice(0, 1)).map((p) => [p.num, p.piece]), [[60, 43]]);
 });
 
 test('how far back: never from later than what was asked for, and a computer with nothing in segments is said to have none searched', async () => {
@@ -655,4 +666,78 @@ test('a word in very many threads: no more of them kept than could be answered, 
   for (let list = got.more(next); list.length; list = got.more(list)) kept += list.length;
   assert.ok(kept >= 80 && kept <= 160, String(kept));
   assert.equal(kept + got.unkept, 3000);
+});
+
+test('an exact search with very many matches keeps no more than a few times what it answers', async () => {
+  const segs = [segment(events(T0, many('apple', 5000)))];
+  for (const mode of ['exact', 'ranked'] as const) {
+    const got = await find(segs, 'apple', { mode, limits: { places: 10 } });
+    assert.ok(got.cost.kept <= 90, `${mode}: ${got.cost.kept}`);
+    assert.equal(got.matched, 5000);
+  }
+  assert.equal((await find(segs, 'apple', { limits: FREE })).cost.kept, 5000);
+});
+
+test('a word common over all the segments, though not in the biggest, is left out as one common there is', async () => {
+  const big = segment(events(T0, [...many('often', 5), ...many('rare', 5), ...many('other', 900)]));
+  const others = [1, 2, 3].map((i) => segment(events(T0 + 30 * DAY * i, [...many('often', 400), 'rare'], i + 1), { t0: T0 + 30 * DAY * i, t1: T0 + 30 * DAY * (i + 1) }));
+  const got = await find([big, ...others], 'often rare');
+  assert.deepEqual([got.words, got.leftOut, got.matched], [['rare'], ['often'], 8]);
+});
+
+test('an event in the minute a newer segment ends in may be past its end: not `old`', async () => {
+  const at = (ts: number, text: string): Doc => ({ num: 1, seq: 1, piece: 0, ts, text });
+  const older = segment([at(T0 + 5 * MIN + 40_000, 'apple')], { builtRev: 1 });
+  const newer = (t1: number) => segment([at(T0, 'other')], { t1, builtRev: 2 });
+  const old = async (...segs: Made[]) => (await find([older, ...segs], 'apple')).places[0]!.old;
+  assert.equal(await old(newer(T0 + 5 * MIN + 30_000)), undefined);
+  assert.equal(await old(newer(T0 + 6 * MIN)), true);
+  // The second of two with a gap between them, and in the gap.
+  const early = segment([at(T0, 'other')], { t1: T0 + 2 * MIN, builtRev: 2 });
+  assert.equal(await old(early, segment([at(T0 + 6 * MIN, 'other')], { t0: T0 + 5 * MIN, builtRev: 2 })), true);
+  assert.equal(await old(early, segment([at(T0 + 7 * MIN, 'other')], { t0: T0 + 6 * MIN, builtRev: 2 })), undefined);
+  // A short one inside a long one.
+  assert.equal(await old(newer(T0 + 9 * MIN), segment([at(T0 + MIN, 'other')], { t0: T0 + MIN, t1: T0 + 2 * MIN, builtRev: 2 })), true);
+  // Two that meet in it have it all between them.
+  assert.equal(await old(newer(T0 + 5 * MIN + 30_000), segment([at(T0 + 6 * MIN, 'other')], { t0: T0 + 5 * MIN + 30_000, builtRev: 3 })), true);
+});
+
+test('a stretch of postings is a read for each part it touches', () => {
+  const at = (from: number, bytes: number) => readsOf(from, bytes);
+  assert.deepEqual([at(0, PART_BYTES), at(PART_BYTES - 1, 1), at(PART_BYTES - 1, 2), at(PART_BYTES, 5), at(5, 2 * PART_BYTES)], [1, 1, 2, 1, 3]);
+});
+
+test("a segment whose postings don't fit takes no room from those after it, and of two with the same span the newer comes first", async () => {
+  const huge = segment(events(T0 + 10 * DAY, many('foo', 9000)), { runnerId: 'a', t0: T0 + 10 * DAY, t1: null });
+  const others = months('b', 5, [...many('foo', 60), ...many('other', 800)]);
+  const got = await find([huge, ...others], 'foo', { limits: { ...RANGED, bytes: 50_000 } });
+  assert.deepEqual(got.reach, [{ runnerId: 'a', segments: 1, searched: 0, none: true }, { runnerId: 'b', segments: 5, searched: 5 }]);
+  assert.ok(got.cost.bytes <= 50_000);
+  const [old, now] = [1, 2].map((builtRev) => segment(events(T0, many('foo', 60)), { t1: null, builtRev }));
+  for (const list of [[old!, now!], [now!, old!]]) {
+    const one = await find(list, 'foo', { limits: { ...RANGED, reads: 2 } });
+    assert.deepEqual([one.cost.searched, one.places[0]!.segment], [1, now!.id]);
+  }
+});
+
+test('an old segment with no end over many others costs little more than they do', async () => {
+  // Steps counted, not time: how often a list is looked at for each posting.
+  const words = Array.from({ length: 8 }, (_, i) => `w${i}`);
+  const segs = Array.from({ length: 60 }, (_, d) => segment(Array.from({ length: 60 }, (_, i): Doc => ({ num: d * 10 + Math.floor(i / 10) + 1, seq: i % 10, piece: 0, ts: T0 + d * HOUR + i * MIN, text: words.join(' ') })), { t0: T0 + d * HOUR, t1: T0 + (d + 1) * HOUR, builtRev: 2 }));
+  const left = segment([{ num: 9999, seq: 1, piece: 0, ts: T0, text: 'w0' }], { t1: null });
+  const walk = SegmentReader.prototype.walk;
+  let looks = 0;
+  SegmentReader.prototype.walk = async function (e) {
+    const w = await walk.call(this, e);
+    let { num } = w;
+    return Object.defineProperty(w, 'num', { get: () => (looks++, num), set: (n: number) => (num = n) });
+  };
+  try {
+    const got = await find([...segs, left], words.join(' '), { limits: FREE });
+    assert.deepEqual([got.cost.searched, got.matched, got.old, got.cost.scored], [61, 3600, 1, 60 * 60 * 8 + 1]);
+    // 481 lists at once: looked at each time, it would be over 1,000.
+    assert.ok(looks / got.cost.scored < 80, `${looks / got.cost.scored} for each posting`);
+  } finally {
+    SegmentReader.prototype.walk = walk;
+  }
 });
