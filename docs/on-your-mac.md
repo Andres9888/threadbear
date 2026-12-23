@@ -1218,6 +1218,9 @@ output cannot renew image work. Rejected oversized output imports no images.
   a period at a time; it ends with a total line (periods built, empty,
   not built, built again, the time, and the worker's memory at most).
   Against an older backend `tb status` says there is none.
+  `tb archive search <words>` (the main Mac's, backend API 178) looks words
+  up in Convex and in this Mac's own index, and prints what either has that
+  the other hasn't, with why. It prints threads' names and snippets.
   `tb status` and `tb archive limits` say when that index last took today's
   text, which older parts wait and why (no room, a day too big, a failure),
   which threads are left out of it (by title, never a private one's), how

@@ -2914,6 +2914,14 @@ stops offering Agent Archive's thread search.
        up in 400, so it says how far back it got before that. An event's
        piece that no longer holds the words is looked for in the 4 nearest
        others in its file.
+     - `tb archive search` (`runner/src/archive-compare.ts`): Convex's answer
+       beside this computer's own. One of the local top ten that Convex
+       didn't give is asked for once more by its event's moment alone. That
+       tells "there, but lower down" from "not there", which the first answer
+       can't, and only then does the local proof say why it isn't. What
+       neither explains is printed as NOT EXPLAINED: a fault, a word Convex
+       weighs differently, or a thread that moved here with text its old
+       computer never sent. It costs up to 11 searches, one after another.
    - For piece C, from S8's reviews: what of a thread other computers can't
      find yet. A first go (`notFindable`) said "nothing missing" in the
      cases below, so it was taken out (C3, above, says them). Its tests, one each:

@@ -498,6 +498,8 @@ for (const mode of LIMITED) {
       ['accounts.findWork', { accountId: 'claude-3' }],
       ['usage.refresh', {}],
       ['memoryVault.dream', {}],
+      // Its answer has other computers' threads.
+      ['archive.compare', { query: 'x' }],
       ['something.addedLater', {}],
       ['', {}],
     ];

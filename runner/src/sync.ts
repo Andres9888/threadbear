@@ -44,6 +44,7 @@ import type { Logger } from './log.ts';
 import type { AddTextAnswer, DropAnswer, ArchiveTextBackend, TextThreadAnswer } from './archive-upload.ts';
 import type { Live, PutAnswer, SegmentBackend } from './archive-put.ts';
 import type { ArchiveLimits } from './archive-limits.ts';
+import type { CloudAnswer } from './archive-compare.ts';
 import { agentsStillWorking, ARCHIVE_VERDICTS, ErrorCode, isEffortLevel, isPermissionMode, isProvider, remoteCreateModeOf, sentByAgent } from './protocol.ts';
 import { askRuleOf, literal, unliteral, type AskViews } from './rule-cards.ts';
 import type { Account, ArchiveVerdict, UnarchiveVerdict, ApprovalDecision, ApprovalOption, AskAnswer, CouncilProgress, DesignReview, EffortLevel, ReviewDraft, ImageRef, LabReviewLedger, MailReply, OpenAsk, PermissionMode, PersistedEvent, Pool, Project, Provider, Question, ReplyButton, Schedule, ThreadStartedBy, ThreadSummary } from './protocol.ts';
@@ -162,6 +163,8 @@ const CACHE_SAVE_MS = 30_000;
 const BACKOFF_MIN_MS = 5000;
 const BACKOFF_MAX_MS = 5 * 60_000;
 const POST_TIMEOUT_MS = 15_000;
+// It reads for 20 s at most (convex/archiveSearch.ts SEARCH_MS), then ends what's on its way.
+const ARCHIVE_SEARCH_TIMEOUT_MS = 40_000;
 // How long pictures wait after a runner key's upload allowance said "later".
 const PICTURES_PAUSE_MS = 10 * 60_000;
 const ALL: ('inbox' | 'snoozed' | 'archived')[] = ['inbox', 'snoozed', 'archived'];
@@ -1317,7 +1320,7 @@ export function convexPoster(url: string, fetchFn: typeof fetch = fetch): Post {
       // the phone and the website read these back strictly too (well-formed-json.ts).
       body: wellFormedJson(JSON.stringify({ path: fn, args, format: 'json' })),
       redirect: 'error',
-      signal: AbortSignal.timeout(POST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(fn === 'archive:search' ? ARCHIVE_SEARCH_TIMEOUT_MS : POST_TIMEOUT_MS),
     }).catch((e: unknown) => { throw withNetworkCause(e); });
     // A gateway's 5xx, or a good answer cut short, may come after the write
     // was made. Not a 4xx, which turned it down, or Convex's own 560, which
@@ -3752,6 +3755,15 @@ export class ConvexSync {
     if (this.backendApiVersion < ARCHIVE_LIMITS_API_VERSION) throw new Error(`the Convex backend (API ${this.backendApiVersion}) has no archive limits yet; it gets them with the next backend deploy`);
     if (text === undefined) return (await this.post('query', 'archive:textLimits', { key })) as ArchiveLimits;
     return (await this.post('mutation', 'archive:setLimits', { key, text })) as ArchiveLimits;
+  }
+
+  /** The archive searched in Convex (API 178; `tb archive search`): the owner key's alone until stage 4. */
+  archiveFind(): { runnerId: string; search: (args: Record<string, unknown>) => Promise<CloudAnswer> } {
+    if (this.off || !this.deps.key || this.deps.box) throw new Error('sync is off here, so there is no archive in Convex to search');
+    if (!this.ownerKey()) throw new Error('only the main Mac (the owner key) can search the archive in Convex');
+    if (this.backendApiVersion === undefined) throw new Error('not connected to the Convex backend yet; try again in a moment');
+    if (this.backendApiVersion < ARCHIVE_FIND_API_VERSION) throw new Error(`the Convex backend (API ${this.backendApiVersion}) has no search of the archive yet; it gets it with the next backend deploy`);
+    return { runnerId: this.runnerId, search: async (args) => (await this.ownerCall('action', 'archive:search', { runnerId: this.runnerId, ...args })) as CloudAnswer };
   }
 
   // A runner key (tbr_) or a box key (tbb_) isn't the owner's: such a runner

@@ -37,6 +37,7 @@ import type { BuildResult, BuildStep, GaveUp, PeriodBuilt } from './archive-buil
 import { periodSpan, samePeriod, type Period } from './archive-periods.ts';
 import { errorKind, putOrder, putPeriod, PutForbidden, waitsOn, type Live, type LiveSegment, type PutOutcome, type SegmentBackend } from './archive-put.ts';
 import { keepFolder } from './archive-keep.ts';
+import { compare, type CloudAnswer } from './archive-compare.ts';
 import { indexFree, INDEX_SHARE, OLDER_SHARE, type Free } from './archive-limits.ts';
 import { roomLeft } from './archive-schedule.ts';
 import { SEG_MAX_BYTES } from './archive-segment.ts';
@@ -124,6 +125,20 @@ export type ArchiveToolControl = {
   starter?(threadId: string): { startedBy?: StartedByLink; outsideAt?: unknown } | undefined;
 };
 export type SearchArgs = { query: string; mode?: 'ranked' | 'exact'; folder?: string; project?: string; since?: string; until?: string; limit?: number; cursor?: string };
+
+type Ranges = { since?: number; until?: number };
+function ranges(args: Pick<SearchArgs, 'since' | 'until'>): Ranges {
+  const when = (s: string | undefined, what: string): number | undefined => {
+    if (!s) return undefined;
+    const t = Date.parse(s);
+    if (Number.isNaN(t)) throw new Error(`${what} should be a date like 2026-12-01 or a time like 2026-12-01T09:00Z.`);
+    return t;
+  };
+  const since = when(args.since, 'since');
+  const until = when(args.until, 'until');
+  // A date alone means the whole of that day.
+  return { ...(since !== undefined ? { since } : {}), ...(until !== undefined ? { until: /^\d{4}-\d{2}-\d{2}$/.test(args.until!) ? until + 86_400_000 : until } : {}) };
+}
 
 // How long live events wait to be indexed together.
 const FLUSH_MS = 2000;
@@ -2044,14 +2059,7 @@ export class ArchiveSearch implements ArchiveToolControl {
   async search(selfId: string, args: SearchArgs): Promise<string> {
     const query = args.query.trim();
     if (!query) throw new Error('query is required.');
-    const when = (s: string | undefined, what: string): number | undefined => {
-      if (!s) return undefined;
-      const t = Date.parse(s);
-      if (Number.isNaN(t)) throw new Error(`${what} should be a date like 2026-12-01 or a time like 2026-12-01T09:00Z.`);
-      return t;
-    };
-    const since = when(args.since, 'since');
-    const until = when(args.until, 'until');
+    const dates = ranges(args);
     const projects = args.project ? new Set((await this.deps.projectIds?.(args.project)) ?? [args.project]) : undefined;
     if (projects && !projects.size) throw new Error(`No one project is called ${args.project}. list_projects shows them, and an id always works.`);
     await this.ready();
@@ -2079,9 +2087,7 @@ export class ArchiveSearch implements ArchiveToolControl {
           mode,
           limit: Math.min(50, Math.max(1, args.limit ?? (mode === 'exact' ? 20 : 10))),
           ...(args.cursor ? { cursor: args.cursor } : {}),
-          ...(since !== undefined ? { since } : {}),
-          // A date alone means the whole of that day.
-          ...(until !== undefined ? { until: /^\d{4}-\d{2}-\d{2}$/.test(args.until!) ? until + 86_400_000 : until } : {}),
+          ...dates,
           ...(only ? { only } : {}),
           exclude: [selfId],
           all,
@@ -2112,6 +2118,38 @@ export class ArchiveSearch implements ArchiveToolControl {
         scrub: this.deps.scrub,
       },
     );
+  }
+
+  /**
+   * `tb archive search`: the words asked of Convex too, and the two answers
+   * compared (archive-compare.ts). Not an agent's tool: from a thread it's
+   * closed below Full access and to one held by outside content (rpc-gate.ts).
+   */
+  async compare(args: Pick<SearchArgs, 'query' | 'mode' | 'since' | 'until'>, cloud: { runnerId: string; search: (a: Ranges & { query: string; mode: 'ranked' | 'exact' }) => Promise<CloudAnswer> }): Promise<string> {
+    const query = args.query.trim();
+    if (!query) throw new Error('query is required.');
+    const dates = ranges(args);
+    const mode = args.mode ?? 'ranked';
+    await this.ready();
+    await this.freshRecords();
+    await this.readIn();
+    const all = this.known().filter((t) => t.cuts);
+    const local = (o: { limit: number; only?: string[] }) =>
+      this.query.call<SearchAnswer>({ kind: 'search', options: { query, mode, ...o, ...dates, all: o.only ? all.filter((t) => o.only!.includes(t.id)) : all, now: this.now(), deadline: Date.now() + this.searchMs } }, this.searchMs + this.stuckMs);
+    const [here, there] = await Promise.all([local({ limit: 50 }), cloud.search({ query, mode, ...dates })]);
+    const proof = this.indexState?.proof;
+    return compare({
+      query,
+      now: this.now(),
+      runnerId: cloud.runnerId,
+      local: here,
+      cloud: there,
+      ...(proof ? { proof: { ...proof, threads: proof.threads.map((t) => (this.held.has(t.id) && t.why !== 'tool' ? { ...t, why: 'held' } : t)) } } : {}),
+      moment: (at) => cloud.search({ query, mode, since: at, until: at + 1 }),
+      among: (only) => local({ limit: 50, only }),
+      thread: (id) => (this.hidden(id) ? 'private' : (this.meta(id) ?? (this.unreadable(id) ? 'unreadable' : undefined))),
+      brief: (text, n) => this.brief(text, n),
+    });
   }
 
   starter(threadId: string): { startedBy?: StartedByLink; outsideAt?: unknown } | undefined {

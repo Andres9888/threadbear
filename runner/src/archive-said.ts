@@ -60,7 +60,8 @@ export type Searched = {
 // One says what it has every 10 minutes at least (archive-report.ts), so past this it isn't there.
 const QUIET_MS = 15 * 60_000;
 const NAMES = 5;
-const WHY: Record<string, [one: string, many: string]> = {
+/** Why a thread's text may be missing, of one and of many. */
+export const WHY: Record<string, [one: string, many: string]> = {
   new: ['not read there yet', 'not read there yet'],
   unread: ['with newer text not read there yet', 'with newer text not read there yet'],
   tool: ['waiting for a tool to finish', 'waiting for tools to finish'],
@@ -69,8 +70,8 @@ const WHY: Record<string, [one: string, many: string]> = {
   left: ['not in the index yet', 'not in the index yet'],
   record: ["whose record can't be read there", "whose records can't be read there"],
   again: ['being sent again', 'being sent again'],
+  sending: ['still being sent', 'still being sent'],
 };
-const SENDING = 'still being sent';
 
 /** The lines a search ends with, the one saying all is well first. */
 export function saidLines(s: Searched, now: number): string[] {
@@ -94,7 +95,7 @@ export function saidLines(s: Searched, now: number): string[] {
   const missing = on.flatMap((c) => c.missing.map((m) => {
     const names = m.some.slice(0, NAMES).map((t) => t.title || t.id.slice(0, 8));
     if (m.n > names.length && names.length) names.push(`${m.n - names.length} more`);
-    return `${m.n} thread${m.n === 1 ? '' : 's'} on ${c.name} ${WHY[m.why]?.[m.n === 1 ? 0 : 1] ?? SENDING}${names.length ? ` (${names.join(', ')})` : ''}`;
+    return `${m.n} thread${m.n === 1 ? '' : 's'} on ${c.name} ${WHY[m.why]?.[m.n === 1 ? 0 : 1] ?? WHY.sending![0]}${names.length ? ` (${names.join(', ')})` : ''}`;
   }));
   if (missing.length) lines.push(`May be missing: ${missing.join('; ')}.`);
   const unknown = on.filter((c) => c.heard === undefined);

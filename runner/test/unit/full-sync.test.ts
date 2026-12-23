@@ -618,6 +618,25 @@ test("the archive's text (archive-upload.ts): a 151 backend is sent none of 152'
   }
 });
 
+test('tb archive search asks Convex only from API 178 and on the owner key, as this runner', async () => {
+  for (const [api, key] of [[178, undefined], [177, undefined], [178, `tbr_${'a'.repeat(64)}`]] as const) {
+    const { sync, calls } = setup({ apiVersion: api });
+    sync.start();
+    await sync.flushNow();
+    if (key) (sync as unknown as { deps: { key: string } }).deps.key = key;
+    if (key) assert.throws(() => sync.archiveFind(), /only the main Mac/);
+    else if (api < 178) assert.throws(() => sync.archiveFind(), /API 177\) has no search/);
+    else {
+      const find = sync.archiveFind();
+      await find.search({ query: 'words', mode: 'ranked' });
+      const [call] = calls.filter((c) => c.fn === 'archive:search');
+      assert.equal(call!.kind, 'action');
+      assert.deepEqual({ ...call!.args, key: undefined }, { key: undefined, runnerId: find.runnerId, query: 'words', mode: 'ranked' });
+    }
+    await sync.stop();
+  }
+});
+
 test("the archive's index segments (archive-put.ts) only from API 169 and the owner key: none of their calls before", async () => {
   for (const api of [168, 169]) {
     const { sync, calls } = setup({ apiVersion: api });

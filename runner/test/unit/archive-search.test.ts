@@ -1016,6 +1016,48 @@ test('a thread whose folder turns private leaves the index for good, and its too
   }
 });
 
+test("tb archive search asks Convex with the same words and dates, and compares: a private thread isn't named", async () => {
+  const home = tmpDir();
+  const threadsDir = path.join(home, 'threads');
+  const a = new Thread(threadsDir, A);
+  a.add(user('compare test with an axolotl'));
+  new Thread(threadsDir, B).add(user('a private axolotl'));
+  const recs = new Map([A, B].map((id) => [id, meta(id)]));
+  const hidden = new Set<string>();
+  const s = runnerSide(home, recs, undefined, { isPrivate: (id) => hidden.has(id) });
+  const asked: Record<string, unknown>[] = [];
+  const cloud = {
+    runnerId: 'laptop',
+    search: async (q: Record<string, unknown>) => {
+      asked.push(q);
+      const hit = { runnerId: 'laptop', threadId: B, title: 'A name', seq: 1, ts: 5, kind: 'user', snippet: 'its words' };
+      return { hits: asked.length === 1 ? [hit] : [], computers: [], unread: [], leftOut: [], more: false, unsure: 0, cost: { reads: 1, bytes: 1, ms: 1 } };
+    },
+  };
+  try {
+    s.start();
+    await until(async () => (await s.search(C, { query: 'axolotl' })).includes('Every thread here is indexed'), 'indexed');
+    hidden.add(B);
+    recs.delete(B);
+    const text = await s.compare({ query: ' axolotl ', since: '2020-01-01', until: '2030-01-02' }, cloud);
+    assert.match(text, /11111111 {2}Thread 1111/);
+    assert.match(text, /22222222: PRIVATE/);
+    assert.ok(!/A name|its words/.test(text));
+    assert.deepEqual(asked[0], { query: 'axolotl', mode: 'ranked', since: Date.UTC(2020, 0, 1), until: Date.UTC(2030, 0, 3) });
+    assert.equal(asked.length, 2, 'the one it lacks, by its moment');
+    assert.equal(asked[1]!.until, (asked[1]!.since as number) + 1);
+    // One held says so, not what it's short of.
+    const inside = s as unknown as { indexState?: unknown; held: Set<string> };
+    inside.indexState = { proof: { to: Infinity, gaps: [], threads: [{ id: A, why: 'unread', from: 0 }] } };
+    inside.held.add(A);
+    assert.match(await s.compare({ query: 'axolotl' }, cloud), /11111111 .*waiting for its folder's secret values/);
+    await assert.rejects(s.compare({ query: 'axolotl', since: 'soon' }, cloud), /since should be a date/);
+    await assert.rejects(s.compare({ query: ' ' }, cloud), /query is required/);
+  } finally {
+    await s.close();
+  }
+});
+
 test("read_thread doesn't index new text from a folder whose secrets haven't been read, and says it's still being indexed", async () => {
   const home = tmpDir();
   const threadsDir = path.join(home, 'threads');

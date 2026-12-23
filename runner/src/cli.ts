@@ -97,6 +97,9 @@ const OPTIONS = {
   // tb plugin preview
   panel: { type: 'string' },
   in: { type: 'string' },
+  // tb archive search (since: tb activity's)
+  exact: { type: 'boolean' },
+  until: { type: 'string' },
   // tb archive build
   period: { type: 'string' },
   keep: { type: 'string' },
@@ -153,6 +156,9 @@ const HELP = `tb: talk to the Threadbear runner
                                   the one holding the date): sizes and timings, never the text. Without
                                   --upload nothing is uploaded, and --keep keeps the files in that folder;
                                   with it each period built is put into Convex, newest first
+  tb archive search <words> [--exact] [--since <date>] [--until <date>]
+                                  the words looked up in Convex and in this Mac's own index, and what
+                                  either has that the other hasn't, with why (the main Mac's)
   tb move <threadId> <folder>
   tb move <threadId> --to <runner> [--cwd DIR] [--account ID] [--preview]
                                   moves the thread whole to another of your machines
@@ -262,7 +268,7 @@ const COMMAND_FLAGS: Record<string, Flag[]> = {
   approve: [],
   answer: [],
   snooze: [],
-  archive: ['period', 'keep'],
+  archive: ['exact', 'since', 'until', 'period', 'keep', 'upload'],
   unarchive: ['wrong-hide'],
   move: ['to', 'cwd', 'account', 'preview', 'json'],
   delete: [],
@@ -923,6 +929,14 @@ async function run(client: RunnerClient, cmd: string, args: string[], f: Flags):
         console.log(formatBuild(r.build));
         return buildExit(r.build);
       }
+      if (cmd === 'archive' && args[0] === 'search') {
+        const query = args.slice(1).join(' ');
+        if (!query.trim()) throw new Error('usage: tb archive search <words> [--exact] [--since <date>] [--until <date>]');
+        const r = await client.call<{ text: string }>('archive.compare', { query, ...(f.exact ? { mode: 'exact' } : {}), ...(typeof f.since === 'string' ? { since: f.since } : {}), ...(typeof f.until === 'string' ? { until: f.until } : {}) });
+        console.log(forTerminal(r.text));
+        return 0;
+      }
+      if (cmd === 'archive' && (f.exact || f.since !== undefined || f.until !== undefined)) throw new Error('--exact, --since and --until go with tb archive search');
       if ((f.period !== undefined || f.keep !== undefined || f.upload !== undefined) && cmd === 'archive') throw new Error('--period, --keep and --upload go with tb archive build');
       const id = await resolveId(client, args[0]);
       if (cmd === 'archive') notSelf(id, STOPS_SELF);

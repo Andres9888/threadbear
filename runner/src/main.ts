@@ -2472,6 +2472,20 @@ async function main(): Promise<void> {
       throw new RpcError(ErrorCode.badParams, e instanceof Error ? e.message : String(e));
     }
   };
+  // tb archive search (docs/protocol/connection.md, "archive.compare"): the
+  // search in Convex against this computer's own (API 178).
+  methods['archive.compare'] = async (p) => {
+    const { query, mode, since, until } = (p ?? {}) as Record<string, unknown>;
+    if (typeof query !== 'string' || !query.trim()) throw new RpcError(ErrorCode.badParams, 'query must be the words to look for');
+    if (mode !== undefined && mode !== 'ranked' && mode !== 'exact') throw new RpcError(ErrorCode.badParams, 'mode must be ranked or exact');
+    if ([since, until].some((t) => t !== undefined && typeof t !== 'string')) throw new RpcError(ErrorCode.badParams, 'since and until must be dates');
+    if (!archiveSearch) throw new RpcError(ErrorCode.badParams, 'thread search is off on this runner');
+    try {
+      return { text: await archiveSearch.compare({ query, ...(mode ? { mode } : {}), ...(since ? { since: since as string } : {}), ...(until ? { until: until as string } : {}) }, sync.archiveFind()) };
+    } catch (e) {
+      throw new RpcError(ErrorCode.badParams, e instanceof Error ? e.message : String(e));
+    }
+  };
   // Mike's runner order (docs/protocol/runners.md, "Other runners' threads"): every
   // runner's id, this one's too. The answer comes back as remoteThreads.updated.
   methods['runners.setOrder'] = async (p) => {

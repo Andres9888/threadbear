@@ -592,6 +592,16 @@ test('the poster speaks the deployment HTTP API and reports its errors', async (
   await assert.rejects(post('query', 'sync:threadsOf', {}), /HTTP 502/);
 });
 
+test("a search of the archive in Convex may take longer than any other call: it reads for 20 s", async (t) => {
+  const limits: number[] = [];
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => (limits.push(ms), timeout(ms)));
+  const post = convexPoster('https://x.convex.cloud', (async () => ({ ok: true, status: 200, json: async () => ({ status: 'success', value: 1 }) })) as unknown as typeof fetch) as (kind: string, fn: string, args: Record<string, unknown>) => Promise<unknown>;
+  await post('action', 'archive:search', {});
+  await post('action', 'archive:putSegment', {});
+  assert.deepEqual(limits, [40_000, 15_000]);
+});
+
 // Daybreak, 7 Nov: sync took any http:// URL, and every post carries the
 // runner key and thread text (src/secure-url.ts).
 test('sync.url has to be https, or plain http to this Mac; anything else leaves sync off and says why', () => {
