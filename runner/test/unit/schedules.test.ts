@@ -980,7 +980,7 @@ test("a schedule whose pool has none of this runner's logins runs on the default
   const sc = await sched.create({ text: 'Morning review', cron: '0 6 * * 1-5', poolId: 'claude', model: 'opus' });
   await h.runner.savePools([{ id: 'mine', title: 'Claude', accountIds: h.runner.hello().pools.find((p) => p.id === 'claude')!.accountIds }]);
   // The shared list still has claude, holding only a login this runner lacks.
-  h.runner.sharedPools = { pools: () => undefined, has: (id: string) => id === 'claude', attached: false } as unknown as SharedPools;
+  h.runner.sharedPools = { pools: () => undefined, has: (id: string) => id === 'claude', poolsWithLoginless: () => [...h.runner.hello().pools, { id: 'claude', title: 'Claude', accountIds: [] }], attached: false } as unknown as SharedPools;
   assert.ok(!h.runner.hello().pools.some((p) => p.id === 'claude'));
 
   const ran = await sched.runNow(sc.id);

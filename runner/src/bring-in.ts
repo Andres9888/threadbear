@@ -66,7 +66,7 @@ type OnRelease = { threadId: string; discuss?: true };
 
 // moving: a draining runner still has it, or died with it, so it's here in
 // a moment.
-export type ThreadPlace = 'open' | 'archived' | 'moving';
+type ThreadPlace = 'open' | 'archived' | 'moving';
 
 export type ReleaseAsk = { tag: string; discuss: boolean };
 
