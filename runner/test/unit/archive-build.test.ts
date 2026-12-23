@@ -557,6 +557,67 @@ test('S5 (guard 1): a thread only part read when the build starts is in no segme
   }
 });
 
+test('S9: a thread read to its end before, part read now: built as far as it was then, whatever is in the part not read, the index opened again too; what it has past that is noted, and touched as its read ends', async () => {
+  for (const what of ['more', 'moved in', 'rewound', 'withheld'] as const) {
+    let o = open();
+    const t = new Thread(o.threadsDir, A);
+    t.add(OCT, user('mine first'), ...(what === 'withheld' ? [call('p1', 'apply_patch', { patch: 'add mine' })] : [user('mine second')]));
+    o.catchUp(A);
+    held(o.index, [{ id: A, through: 2, rev: 1 }]);
+    const before = (await hits(await reader(build(o.index, o.dbFile).keep, OCT), 'mine')).join();
+    // Two lines of it read of the four new; Convex's mark past them (read back from Convex, say).
+    t.add(OCT, user('later one'), user('later two'));
+    if (what === 'more') t.add(OCT, user('later three'), user('later four'));
+    else if (what === 'moved in') t.add(OCT, { type: 'system.note', text: 'Moved from the laptop' }, user('later four'));
+    else if (what === 'rewound') t.add(OCT, { type: 'thread.rewound', fromSeq: 1, toSeq: 2 }, user('later four'));
+    else t.add(OCT, diff('p1', '/repo/.env', 'SECRET=mine'), result('p1', 'patched'));
+    partRead(o, A, 1);
+    held(o.index, [{ id: A, through: 4, rev: 2 }]);
+    partRead(o, A, 1);
+    for (const opened of [false, true]) {
+      if (opened) {
+        o.index.close();
+        o = open({ dbFile: o.dbFile, threadsDir: o.threadsDir });
+        assert.equal(o.index.readWhole(A), true);
+      }
+      clean(o.index);
+      const b = build(o.index, o.dbFile, { at: OCT });
+      const seg = await reader(b.keep, OCT);
+      assert.equal((await hits(seg, 'mine')).join(), before, `${what}: all it had`);
+      assert.deepEqual(await hits(seg, 'later'), [], `${what}: nothing of the rest`);
+      assert.deepEqual(dirty(o.index), []);
+    }
+    o.catchUp(A);
+    assert.deepEqual(dirty(o.index), ['2026-10-01'], `${what}: read to its end`);
+    if (what !== 'more') continue;
+    const seg = await reader(build(o.index, o.dbFile, { at: OCT }).keep, OCT);
+    assert.deepEqual([await hits(seg, 'mine'), await hits(seg, 'later')], [['1:1', '1:2'], ['1:3', '1:4']]);
+  }
+});
+
+test('S9: a thread part read, with nothing in Convex past where it was: nothing of it was left out, so its read ending builds nothing again', () => {
+  const o = busy();
+  o.t.add(OCT, user('later one'), user('later two'));
+  partRead(o, A, 1);
+  const b = build(o.index, o.dbFile, { at: OCT });
+  assert.equal(periodsOf(b.r)[0]!.threads, 1);
+  o.index.buildDone(b.periods, b.dseq);
+  const was = dirty(o.index);
+  o.catchUp(A);
+  assert.deepEqual(dirty(o.index), was);
+  assert.ok(!was.includes('2026-10-01'));
+});
+
+test('S9: a thread whose file was rewritten, part read again: never read to its end, so in no segment', async () => {
+  const o = busy();
+  assert.equal(o.index.readWhole(A), true);
+  fs.writeFileSync(o.t.file, '');
+  o.t.seq = 0;
+  o.t.add(OCT, user('theirs before'), user('theirs again'), { type: 'system.note', text: 'Moved from the laptop' });
+  partRead(o, A, 2);
+  assert.equal(o.index.readWhole(A), false);
+});
+
 test('a newer move-in note on a whole thread (moved away and back) between two slices stops the build', () => {
   const o = busy();
   const { r } = build(o.index, o.dbFile, {

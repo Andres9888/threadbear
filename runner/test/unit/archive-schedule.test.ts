@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { setEnvironmentData, Worker } from 'node:worker_threads';
 import { tmpDir } from '../helpers/tmp.ts';
@@ -2158,7 +2159,8 @@ test('S7b: idle, a kept thread is looked at each minute and nothing is built aga
       await flushed(c);
       await c.s.scheduleNow();
     }
-    // Its hour over, once, after the one begun, which has nothing.
+    // Its hour over, once, after the one begun, which has nothing (a tick's pass may still be at it).
+    await until(() => c.puts.length >= 2, 'its hour put');
     assert.equal(c.builds(), built + 2);
     assert.deepEqual(c.puts.length, 2);
     assert.deepEqual(await c.find('longrun'), [TODAY]);
@@ -2776,8 +2778,12 @@ test('S7: a period cut smaller does not bring back a newer one that was refused 
   }));
 
 // The index worker on its own.
-function worker() {
-  const w = new Worker(new URL('../../src/archive-worker.ts', import.meta.url), { workerData: { role: 'index' }, execArgv: [] });
+// `late`: one look at its clock in 25 comes 60 ms on, as on a busy Mac, so a read of a few lines often stops part way.
+function worker(late = false) {
+  const src = new URL('../../src/archive-worker.ts', import.meta.url);
+  const slow = path.join(tmpDir(), 'worker.mjs');
+  if (late) fs.writeFileSync(slow, `const real = Date.now;\nlet n = 0;\nlet on = 0;\nDate.now = () => real() + (++n % 25 ? on : (on += 60));\nawait import('${src.href}');\n`);
+  const w = new Worker(late ? pathToFileURL(slow) : src, { workerData: { role: 'index' }, execArgv: [] });
   const waits = new Map<number, (v: unknown) => void>();
   let id = 0;
   w.on('message', (m: { id?: number; value?: unknown }) => (m.id && waits.get(m.id)?.(m.value), waits.delete(m.id ?? 0)));
@@ -2797,13 +2803,13 @@ test('S7: a trial build with an older period too big for a segment builds that o
     assert.deepEqual(once(r.periods.map((p) => folded(p, c.now()))), [TODAY, BLOCK, '2026-12-10..2026-12-12', '2026-12-08..2026-12-10', NOV]);
   }));
 
-test('S7: 40 threads writing every 20 seconds for an hour, all listed again every ten minutes: the schedule is never held up by them, and a long thread new to the index is read beside them', async () => {
+const forty = async (late: boolean) => {
   const home = tmpDir();
   const dir = path.join(home, 'threads');
   const ids = Array.from({ length: 41 }, (_, i) => `${String(i).padStart(8, '0')}-aaaa-4000-8000-000000000001`);
   const threads = ids.map((id) => new Thread(dir, id));
   const list = (some: string[]) => some.map((id) => ({ id, cuts: [] }));
-  const w = worker();
+  const w = worker(late);
   try {
     await w.call({ kind: 'values', values: [] });
     let up = await w.call({ kind: 'init', dbFile: path.join(home, 'archive-search', 'index.db'), threadsDir: dir });
@@ -2821,18 +2827,99 @@ test('S7: 40 threads writing every 20 seconds for an hour, all listed again ever
       for (const t of threads.slice(0, 40)) t.add(NOW + s * 1000, user(`said ${s}`));
       void w.call({ kind: 'update', threads: list(busy) });
       // A thread it has never read, 20 minutes in.
-      if (s === 1200) threads[40]!.add(NOW, ...Array.from({ length: 5000 }, (_, i) => user(`${'long words here '.repeat(20)}n${i}`)));
+      if (s === 1200) threads[40]!.add(NOW, ...Array.from({ length: late ? 500 : 5000 }, (_, i) => user(`${'long words here '.repeat(20)}n${i}`)));
       if (s % 600 === 0) void w.call({ kind: 'threads', threads: list(s < 1200 ? busy : ids) });
       const ok = await due();
       if (s < 1200) assert.ok(ok, `held up at ${s} s`);
       else if (!ok) long = s;
       else read ||= s;
     }
-    assert.ok(long >= 1200 && read && long < read, `held up from 1200 s to ${long} s, read by ${read} s`);
+    // Read in its own time, which the seconds above aren't: not once held up again after.
+    await until(due, 'the long one read');
+    assert.ok(long >= 1200 && (!read || long < read), `held up from 1200 s to ${long} s, read by ${read} s`);
   } finally {
     await w.close();
   }
-});
+};
+test('S7: 40 threads writing every 20 seconds for an hour, all listed again every ten minutes: the schedule is never held up by them, and a long thread new to the index is read beside them', () => forty(false));
+test('S9: the same, their reads often stopped part way', () => forty(true));
+
+// A thread (A) read to its end and in Convex, now part way through a long stretch more, read slowly; `rest` ends it.
+async function partWay(c: Runner) {
+  c.threads[A]!.add(c.now(), user('longword'));
+  c.threads[B]!.add(c.now(), user('out'), user('stays'));
+  await c.uploaded(A);
+  await c.uploaded(B);
+  await c.pass();
+  assert.deepEqual([await c.find('longword'), await c.find('out')], [[TODAY], [TODAY]]);
+  c.slowly(true);
+  c.threads[A]!.add(c.now(), ...Array.from({ length: 6000 }, (_, i) => user(`${'long words here '.repeat(40)}n${i}`)));
+  await c.inner.index.call({ kind: 'update', threads: [{ id: A, cuts: [] }] }, 10_000);
+  const part = async () => !(await c.inner.index.call<{ threads: { id: string; whole: boolean }[] }>({ kind: 'uploadState' }, 60_000)).threads.find((t) => t.id === A)!.whole;
+  await until(part, 'part read');
+  // The schedule goes on, A part read all the while and found after each put.
+  const go = async (ms: number, step = 2 * MIN) => {
+    const from = c.puts.length;
+    for (let t = 0; t < ms; t += step) {
+      await c.pass(step, step);
+      assert.deepEqual(await c.find('longword'), [TODAY]);
+    }
+    assert.ok(await part(), 'read too soon to tell');
+    return c.puts.slice(from);
+  };
+  const rest = async () => {
+    c.slowly(false);
+    for (let i = 0; i < 4000 && (await part()); i++) await new Promise((r) => setTimeout(r, 25));
+    await c.uploaded(A);
+    await c.pass(40 * MIN);
+    assert.deepEqual([await c.find('longword'), await c.find('n5999')], [[TODAY], [TODAY]]);
+  };
+  // More of B, up in Convex, without waiting for A.
+  const say = async (words: string) => {
+    c.threads[B]!.add(c.now(), user(words), turnEnd);
+    await until(async () => {
+      await c.s.range(B, { fromSeq: c.threads[B]!.seq - 1 });
+      await c.s.uploadNow();
+      return (c.be.stored.get(B)?.throughSeq ?? -1) >= c.threads[B]!.seq;
+    }, 'uploaded');
+  };
+  return { go, rest, say, part };
+}
+
+test('S9: a thread part read as the threads are listed again, and as periods are built and put: the schedule goes on, and what Convex had of it is found after every put', () =>
+  using({}, async (c) => {
+    const { go, rest, say } = await partWay(c);
+    await c.inner.index.call({ kind: 'threads', threads: [A, B].map((id) => ({ id, cuts: [] })) }, 10_000);
+    await say('beside');
+    assert.ok((await go(12 * MIN)).length, 'put meanwhile');
+    assert.deepEqual(await c.find('beside'), [TODAY]);
+    await rest();
+  }));
+
+test('S9: something taken out of a period with a thread part read in it: gone as soon as ever, and that thread still found', () =>
+  using({}, async (c) => {
+    const { go, rest, part } = await partWay(c);
+    c.recs.set(B, { ...c.recs.get(B)!, rewinds: [{ from: 1, to: 1 }] });
+    await c.s.range(B, { fromSeq: 2 });
+    await until(async () => {
+      await c.s.uploadNow();
+      return c.be.calls.some((x) => x.startsWith('drop')) && (await part());
+    }, 'the drop');
+    await go(16 * MIN);
+    assert.deepEqual(await c.find('out'), []);
+    await rest();
+    assert.deepEqual(await c.find('stays'), [TODAY]);
+  }));
+
+test('S9: the runner started again with a thread part read: the schedule goes on, and what Convex had of it is found after every put', () =>
+  using({}, async (c) => {
+    const { go, rest, say } = await partWay(c);
+    await c.restart();
+    await say('beside');
+    assert.ok((await go(14 * MIN)).length, 'put meanwhile');
+    assert.deepEqual(await c.find('beside'), [TODAY]);
+    await rest();
+  }));
 
 test('S7: nothing is due before the threads are listed, however empty the queue; once they are, it is', () =>
   using({}, async (c) => {
@@ -2882,6 +2969,8 @@ test('S7: while the index still reads threads in (built again, say), no period i
     c.advance(HOUR);
     const pending = async () => (await c.inner.index.call<{ pending: number }>({ kind: 'status' }, 60_000)).pending;
     assert.deepEqual(await c.pass(), []);
+    // Nor when asked for.
+    assert.match(JSON.stringify(await c.s.build({ upload: true })), /still reads threads in/);
     const { wait } = await status(c);
     assert.ok((await pending()) > 0, 'read too soon to tell');
     assert.ok(typeof wait === 'object' && wait.reading > 0, 'and tb status says so (S8)');

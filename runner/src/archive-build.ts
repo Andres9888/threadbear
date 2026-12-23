@@ -13,7 +13,8 @@
 //       first own seq (firstOwnSeq: past a move-in note) up to Convex's
 //       mark and no further than this index sent, below a `redo` (rows
 //       there may have changed since they went up; those below haven't),
-//       in no hole. Left out whole: a thread not read whole (its move-in
+//       in no hole; one part read, no further than it was when last read
+//       to its end. Left out whole: a thread never read to its end (its move-in
 //       note may be further on), one with `again` (its file rewritten),
 //       one excluded (its rows are gone) and a held one (4). Each left out
 //       for a while has its days touched as that ends (`again` by

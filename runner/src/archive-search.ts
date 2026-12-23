@@ -575,6 +575,9 @@ export class ArchiveSearch implements ArchiveToolControl {
       // Step 1: the periods, laid out now. Step 3: what Convex holds live, and the order the puts go in.
       const plan = await this.index.call<Period[]>({ kind: 'buildPlan', ...(o.at !== undefined ? { at: o.at } : {}) }, 60_000);
       if (!seg) return await this.run(backend as NumberedBackend, plan.reverse(), { ...(o.keep ? { keep: o.keep } : {}) });
+      // One put now would lack a thread not read in yet, and take the place of one that has it (the schedule waits for any).
+      const { wait } = await this.index.call<IndexState>({ kind: 'indexState' }, 60_000);
+      if (typeof wait === 'object' && wait.short) return { failed: `nothing is put while the index still reads threads in (${wait.reading} to go)` };
       const layout = await this.index.call<Period[]>({ kind: 'buildLayout' }, 60_000);
       const live = await seg.liveSegments();
       if (live.more) return { failed: "Convex lists more live index segments of this runner than it gives at once (512), so nothing is built or put; the runner's own builds take the old ones out first" };

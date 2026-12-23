@@ -67,7 +67,7 @@ const looks = new Looks({
   },
   found: scanFor,
 });
-// Of the slices while live threads are being indexed, the look, or the backfill, gets at least one in this many.
+// Of the slices while live threads are being indexed, the look, a build, or the backfill, gets at least one in this many.
 const SCAN_SHARE = 4;
 let liveTurns = 0;
 // Each value known now and the epoch it was learned in (ArchiveIndex.noteValues).
@@ -515,7 +515,7 @@ function answer(req: ArchiveRequest): unknown {
       // For tb status (archive-progress.ts): nothing written. `wait`: as buildDue has it.
       const now = Date.now();
       const { periods, all } = index.periodStates(req.look?.live.segments ?? []);
-      const wait = !listed || backfill.length ? { reading: backfill.length } : !known || index.holdLeft() !== undefined ? 'start' : waits(all, now, -1, SHARED) ? 'failed' : undefined;
+      const wait = !listed || backfill.length ? { reading: backfill.length, ...(!listed || backfill.some((id) => index!.inConvex(id)) ? { short: true as const } : {}) } : !known || index.holdLeft() !== undefined ? 'start' : waits(all, now, -1, SHARED) ? 'failed' : undefined;
       return { ...(req.look ? { progress: progressOf(periods, req.look, now, index.openBuilt(), req.going) } : {}), ...(wait ? { wait } : {}), leftOut: index.leftOut([...failed.keys()]) } satisfies IndexState;
     }
     case 'buildNote': {
@@ -733,7 +733,8 @@ async function pump(): Promise<void> {
     const now = Date.now();
     for (const [id, f] of failed) if (f.due <= now) live.add(id);
     const scanning = ready && known ? looks.due() : false;
-    const busy = urgent.length || live.size || backfill.length || scanning || (building && !building.stopped && !building.ready);
+    const slices = building !== undefined && !building.stopped && !building.ready;
+    const busy = urgent.length || live.size || backfill.length || scanning || slices;
     // Where the pass could go (its next ask counts only there, or the wait
     // below would be for a time long gone, 10 ms at a time).
     const passable = ready && known && !excluding.length && !(building && !building.stopped);
@@ -777,8 +778,8 @@ async function pump(): Promise<void> {
       await yieldNow();
       continue;
     }
-    // Live threads first, but a look that's due gets a slice in SCAN_SHARE.
-    if (live.size && !((scanning || backfill.length) && ++liveTurns >= SCAN_SHARE)) {
+    // Live threads first, but a look that's due, a build or the backfill gets a slice in SCAN_SHARE.
+    if (live.size && !((scanning || slices || backfill.length) && ++liveTurns >= SCAN_SHARE)) {
       const id = live.values().next().value!;
       const cuts = cutsOf(id);
       live.delete(id);

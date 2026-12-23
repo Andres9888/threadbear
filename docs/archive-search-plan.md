@@ -2084,7 +2084,8 @@ stops offering Agent Archive's thread search.
        big or stale never reaches `finished`, so it has nothing to clear.
        From S6b the put sequence calls it, after Convex took a period.
      - A thread the snapshot leaves out whole that it would otherwise
-       have built (part read, or held) is noted in `left_out` by the
+       have built (never read to its end, or held; one part read again is
+       built as far as it was, S9 below) is noted in `left_out` by the
        period it built. As that reason ends (its read reaches the end,
        in `catchUp`'s transaction; its folder is read, as the worker gets
        it in an `update` or a `threads` list without it held), its days
@@ -2574,6 +2575,22 @@ stops offering Agent Archive's thread search.
        hours. The open hour's first put cleans those to come; a closed one
        with no text here or in Convex is built once, sends nothing, and
        isn't said to be waiting.
+     - A thread part read as a build starts (S9's last review). It was left
+       out whole, what Convex already had of it too, so the file that took
+       the old one's place lacked it until that period was built again:
+       some minutes on S7, up to an hour for a part of today. Now the index
+       keeps how far each thread was when last read to its end (`whole`),
+       through a restart too, and a build takes a part-read thread up to
+       there, as one just before the new events came would have. So nothing
+       a live file has goes missing, no build has to wait for a thread (one
+       that keeps growing would hold it, and what was taken out, up), and
+       what's read past there goes in once its read ends. One never read to
+       its end is still left out whole, and holds the schedule until it has
+       been; `tb archive build --upload` is refused meanwhile if Convex
+       holds text of it. Being listed again part read no longer counts as
+       never read, which held every period back until it was; and a build
+       under way gets one turn in 4 beside threads being read, where it had
+       none until they were done.
      - Near the limit an hour that has just closed may not fit beside the
        segment it's being split from. Then it waits, and with it anything
        taken out of that hour: `tb status` says there's no room. Search is to

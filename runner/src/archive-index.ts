@@ -436,6 +436,10 @@ export class ArchiveIndex {
     // `past`: the `sent` for which what Convex may hold past `settled` was
     // already set to be dropped (scanStep), so it's set once, not each look.
     if (!cols.includes('past')) this.db.exec('ALTER TABLE threads ADD COLUMN past INTEGER NOT NULL DEFAULT -1');
+    // `whole`: its `seq` when its file was last read to its end, kept while
+    // it's part read again (catchUp); NULL: never since its row was made, or
+    // none was needed yet (size says it's whole now).
+    if (!cols.includes('whole')) this.db.exec('ALTER TABLE threads ADD COLUMN whole INTEGER');
     this.keptTable();
     this.keptTextTable();
     this.carrying = this.anyKept();
@@ -1060,9 +1064,14 @@ export class ArchiveIndex {
     return r !== undefined && r.cuts !== JSON.stringify(cuts);
   }
 
-  /** Whether it has been read to its end since the index was made (one with more to read since has). */
+  /** Whether it has been read to its end since the index was made (one with more to read since has, part way through it too). */
   readWhole(id: string): boolean {
-    return (this.row(id)?.size ?? -1) >= 0;
+    return this.read('SELECT 1 AS x FROM threads WHERE id = ? AND (size >= 0 OR whole IS NOT NULL)').get(id) !== undefined;
+  }
+
+  /** Whether Convex holds any of its text, by what it last said. */
+  inConvex(id: string): boolean {
+    return this.read('SELECT 1 AS x FROM confirmed WHERE id = ? AND through >= 0').get(id) !== undefined;
   }
 
   /** Takes a thread out: deleted, moved away or no longer this runner's. */
@@ -1308,7 +1317,7 @@ export class ArchiveIndex {
           this.touchSeqs(r.n, firstOwnSeq(r.moved_in), Math.min(this.through, state.movedIn - 1), 'drop');
         }
         this.write(
-          'UPDATE threads SET cov = CASE WHEN ? > sent THEN 0 ELSE cov END, sent = max(sent, ?), settled = ?, moved_in = max(moved_in, ?), redo = CASE WHEN ? IS NULL THEN redo ELSE min(coalesce(redo, ?), ?) END, seq = ?, offset = ?, cuts = ?, first_ts = coalesce(first_ts, ?), last_ts = coalesce(?, last_ts), ino = ?, mark = ?, size = ?, mtime = ? WHERE n = ?',
+          'UPDATE threads SET cov = CASE WHEN ? > sent THEN 0 ELSE cov END, sent = max(sent, ?), settled = ?, moved_in = max(moved_in, ?), redo = CASE WHEN ? IS NULL THEN redo ELSE min(coalesce(redo, ?), ?) END, seq = ?, offset = ?, cuts = ?, first_ts = coalesce(first_ts, ?), last_ts = coalesce(?, last_ts), ino = ?, mark = ?, whole = CASE WHEN size >= 0 THEN threads.seq ELSE whole END, size = ?, mtime = ? WHERE n = ?',
           theirs,
           theirs,
           settled,
@@ -2169,7 +2178,7 @@ export class ArchiveIndex {
         const ns = (this.read('SELECT DISTINCT id >> 32 AS n FROM rows WHERE ts >= ? AND ts < ?').all(rowsFrom(p), rowsTo(p)) as { n: number }[]).map((r) => r.n);
         const threads: BuildThread[] = [];
         for (const n of ns) {
-          const t = this.read('SELECT t.id, t.sent, t.moved_in, t.size, t.redo, t.again, c.through, c.holes, m.num FROM threads t LEFT JOIN confirmed c ON c.id = t.id LEFT JOIN nums m ON m.id = t.id WHERE t.n = ?').get(n) as { id: string; sent: number; moved_in: number; size: number; redo: number | null; again: number; through: number | null; holes: string | null; num: number | null } | undefined;
+          const t = this.read('SELECT t.id, t.sent, t.moved_in, t.size, t.whole, t.redo, t.again, c.through, c.holes, m.num FROM threads t LEFT JOIN confirmed c ON c.id = t.id LEFT JOIN nums m ON m.id = t.id WHERE t.n = ?').get(n) as { id: string; sent: number; moved_in: number; size: number; whole: number | null; redo: number | null; again: number; through: number | null; holes: string | null; num: number | null } | undefined;
           if (!t) continue;
           // Guard 1: what Convex holds of it (its mark, and no more than
           // this index sent), below a `redo` (rows from there may have
@@ -2183,16 +2192,20 @@ export class ArchiveIndex {
           // index holds): left out whole, its days touched as that's dealt
           // with (clearRedo).
           if (t.again) continue;
-          // Not read whole yet (its move-in note may be further on, so its
-          // rows from `from` may be another runner's), or held (guard 4: its
-          // folder's values unread, so its rows may hold one unmasked): left
-          // out whole, and noted, so its days in this period are touched as
-          // that ends (left_out).
+          // Held (guard 4: its folder's values unread, so its rows may hold
+          // one unmasked): left out whole. Not read to its end (its move-in
+          // note may be further on, so its rows from `from` may be another
+          // runner's): only as far as it was when it last had been (`whole`),
+          // as a build just before more of it came would have it, so nothing
+          // a live segment has of it goes missing; never read to its end, left
+          // out whole. What's left out is noted, so its days in this period
+          // are touched as that ends (left_out).
+          const upTo = held.has(t.id) ? -1 : wholeFile(t.size) ? through : Math.min(through, t.whole ?? -1);
           const why = (wholeFile(t.size) ? 0 : LEFT_PART) | (held.has(t.id) ? LEFT_HELD : 0);
           // Noted only with a row this build would have taken (its own, up
           // to the bound, in the period): one with none there has nothing
           // to touch later. A look at its rows in that range, rarely made.
-          if (why && this.read('SELECT 1 AS x FROM rows WHERE id BETWEEN ? AND ? AND ts >= ? AND ts < ? LIMIT 1').get(n * THREAD + Math.max(0, from) * PIECES, n * THREAD + Math.min(MAX_SEQ, through) * PIECES + PIECES - 1, rowsFrom(p), rowsTo(p))) {
+          if (why && this.read('SELECT 1 AS x FROM rows WHERE id BETWEEN ? AND ? AND ts >= ? AND ts < ? LIMIT 1').get(n * THREAD + Math.max(0, from, upTo + 1) * PIECES, n * THREAD + Math.min(MAX_SEQ, through) * PIECES + PIECES - 1, rowsFrom(p), rowsTo(p))) {
             this.write(
               'INSERT INTO left_out(id, t0, t1, why) VALUES (?, ?, ?, ?) ON CONFLICT(id, t0) DO UPDATE SET why = why | excluded.why, t1 = CASE WHEN t1 IS NULL OR excluded.t1 IS NULL THEN NULL ELSE max(t1, excluded.t1) END',
               t.id,
@@ -2201,8 +2214,8 @@ export class ArchiveIndex {
               why,
             );
           }
-          if (why) continue;
-          threads.push({ n, id: t.id, from, through, holes: t.holes ? (JSON.parse(t.holes) as Hole[]) : [], ...(t.num !== null ? { num: t.num } : {}) });
+          if (upTo < from) continue;
+          threads.push({ n, id: t.id, from, through: upTo, holes: t.holes ? (JSON.parse(t.holes) as Hole[]) : [], ...(t.num !== null ? { num: t.num } : {}) });
         }
         snap.periods.push({ ...p, threads });
       }

@@ -31,8 +31,9 @@ export type IndexStatus = {
   // Not said until Convex has been asked what it holds.
   progress?: Progress;
   // Nothing is asked or built yet, and why: threads still to be read in, a
-  // start's wait for secret values, or one after a failure.
-  wait?: { reading: number } | 'start' | 'failed';
+  // start's wait for secret values, or one after a failure. `short`: Convex
+  // holds text of one still to be read, so a build now would lack it.
+  wait?: { reading: number; short?: true } | 'start' | 'failed';
   // The names of the first few of each, those that may be shown.
   // `refused`: Convex won't take its text yet. `unread`: its file couldn't be read.
   // `stuck`: couldn't be opened as the last runner handed over, so nothing new of them is read.
