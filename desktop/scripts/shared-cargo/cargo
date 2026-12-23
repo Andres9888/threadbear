@@ -271,4 +271,8 @@ while IFS= read -r line; do
     [ "$rc" != 0 ] || rc=1
   }
 done < <([ "$handback" = 0 ] || signatures)
+# What old builds left in the target, a couple of times a day, while this still
+# holds its lock. Not after a failed build, whose own error should be the last
+# thing it prints.
+[ "$handback" = 0 ] || [ "$rc" != 0 ] || perl "$self_dir/tidy-target.pl" "$target" || true
 exit "$rc"

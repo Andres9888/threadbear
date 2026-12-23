@@ -343,7 +343,15 @@ need="$REFUSE_GIB"
 # With more than one shared folder (a host that runs builds side by side,
 # shared-cargo/cargo), this build may get a cold one while another build is
 # in a warm one, so it counts as warm only when every one of them is.
-warm_kb() { [ -d "$1" ] && [ "$(du -sk "$1" 2>/dev/null | awk '{print $1}')" -ge 1048576 ] 2>/dev/null; }
+# Added up only until it's enough: du read all of it, 700,000 files in a shared
+# one on Tinker Desk (23 Dec 2026), before every run, with the host's lock held.
+WARM_KB="${THREADBEAR_WARM_KB:-1048576}"
+warm_kb() {
+  [ -d "$1" ] && perl -MFile::Find -e 'my ($dir, $want) = @ARGV; my ($kb, %seen) = 0;
+    find({ no_chdir => 1, wanted => sub { my @s = lstat $_ or return; -f _ or return;
+      return if $s[3] > 1 && $seen{$s[1]}++; $kb += $s[12] / 2; exit 0 if $kb >= $want } }, $dir);
+    exit 1' "$1" "$WARM_KB" 2>/dev/null # a build there may be removing files
+}
 # A checkout's own target only holds the programs builds hand back, which
 # cargo builds nothing from; perf-target is a whole build of its own.
 warm=0

@@ -431,6 +431,12 @@ rest, and `tb <command> --help` explains one.
   of its own before the copy only with `--try`, or when the host has under
   3 GiB free or this checkout hasn't run there for days (it says so, and
   then waits twice).
+- The shared build folders there clear out what old builds left behind twice
+  a day, after a build (`desktop/scripts/shared-cargo/tidy-target.pl`): object
+  files from all but the newest build of each crate, and incremental folders a
+  week old. By hand, only while holding that folder's `shared-<n>.lock`:
+  `tidy-target.pl <target> now`. Not under `taskpolicy -b`, which made it
+  about ten times slower.
 - Tinker Desk's GPUI build folder (`~/.cache/threadbear-check/gpui`) is a
   volume on its external SSD mounted there, not a link (remote.sh refuses
   links on that path). A `--desk` run that sits with no output may be waiting
