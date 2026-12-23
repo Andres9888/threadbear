@@ -26,7 +26,7 @@ Feature: Ask the librarian about a task
     # The cursor is still in the box after a press, for the next question.
     When I type "What now?" where the cursor is
     And I press Return
-    Then the librarian says "You asked: What now? (1 earlier)"
+    Then the librarian's box says "You asked: What now? (1 earlier)"
 
   @projects.tasks @task-workspace @task-librarian
   Scenario: A merge waits for its button, and Undo brings the other task back
@@ -74,7 +74,7 @@ Feature: Ask the librarian about a task
     Then the thread has 1 task control named "Close this (Esc)"
     When I type " full? No room" where the cursor is
     And I press Return
-    Then the librarian says "The librarian has no room right now. Try again in a while."
+    Then the librarian's box says "The librarian has no room right now. Try again in a while."
     When the librarian's box has been quiet for a minute
     Then the thread has 0 task controls named "Close this (Esc)"
     And the thread has 1 task control named "Close task details (Esc)"

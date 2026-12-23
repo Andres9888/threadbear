@@ -10,7 +10,7 @@ When("the librarian's box has been quiet for a minute", async function (this: Th
   await this.app.do({ cmd: 'project', passLibrarianQuietTime: true });
 });
 
-Then('the librarian says {string}', async function (this: ThreadbearWorld, words: string) {
+Then("the librarian's box says {string}", async function (this: ThreadbearWorld, words: string) {
   await this.until(`the librarian saying "${words}"`, async () => (JSON.parse(okValue(await this.app.do({ cmd: 'project', librarianSaid: true }))) as string | null) === words);
 });
 
