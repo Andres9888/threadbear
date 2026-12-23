@@ -206,7 +206,8 @@ pub(crate) fn simulate_press(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    // Not `*`: GPUI's own `test` would come with it.
+    use super::{cover, covered};
 
     #[test]
     fn only_what_covers_the_window_shows_its_tooltips() {
