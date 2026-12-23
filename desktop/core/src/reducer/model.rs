@@ -1844,7 +1844,6 @@ impl TranscriptModel {
                         card.next = completion.next.clone();
                         card.next_pick = completion.next_pick.clone();
                         card.next_suggested = completion.next_suggested;
-                        card.next_notes = completion.next_notes.clone();
                         card.picked_next = self.next_picks.get(&seq).cloned().unwrap_or_default();
                         card.explain_next =
                             self.next_explains.get(&seq).cloned().unwrap_or_default();

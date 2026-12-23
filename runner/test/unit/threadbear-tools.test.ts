@@ -2964,24 +2964,18 @@ test('end_turn requires descriptions on every option on every attempt, including
   }
 });
 
-// Each follow-up row's why is its line on the done card (21 Dec 2026): one
-// with no why is refused like an answer with no does, never dropped, and a
-// bare string, as a resumed session on the older schema sends, still goes.
-test('end_turn refuses a follow-up row with no why and takes a bare string row', async () => {
+// Each follow-up was { text, why } from 21 to 23 Dec 2026, when its why was a
+// grey line under it. A session from then goes on sending that, so it's taken,
+// but agents are only shown a list of strings.
+test('end_turn shows follow-ups as strings and still takes the rows with a why', async () => {
   const h = makeHarness();
   const { thread } = start(h);
   for (const oneReply of [true, false]) {
-    const mcp = mcpClient(h, thread.id, oneReply);
-    for (const row of [{ text: 'Ship it to the phone' }, { text: 'Ship it to the phone', why: '' }, { text: 'Ship it to the phone', why: ' \t' }]) {
-      const result = await mcp.endTurn({ needs: 'nothing', next: [{ text: 'Look at the website', why: 'Only the Mac was checked' }, row] });
-      assert.equal(result.error, true, result.text);
-      assert.match(result.text, /\{ text, why \}/);
-    }
+    const shown = await mcpClient(h, thread.id, oneReply).endTurnShown();
+    assert.deepEqual((shown.inputSchema.properties.next as { items: unknown }).items, { type: 'string' });
   }
-  const shown = await mcpClient(h, thread.id, true).endTurnShown();
-  const items = (shown.inputSchema.properties.next as { items: { anyOf: { type: string; required?: string[] }[] } }).items;
-  assert.deepEqual(items.anyOf.map((o) => o.type), ['object', 'string']);
-  assert.deepEqual(items.anyOf[0].required, ['text', 'why']);
+  const result = await mcpClient(h, thread.id, true).endTurn({ needs: 'nothing', next: [{ text: 'Look at the website', why: 'Only the Mac was checked' }, { text: 'Ship it' }, 'Tidy up'] });
+  assert.doesNotMatch(result.text, /don't fit end_turn/);
 });
 
 test("end_turn lists only today's form, whichever forms it takes", async () => {
@@ -3009,7 +3003,7 @@ test("An end_turn that fits neither form hears today's shape and order in words"
   const one = await mcpClient(h, thread.id, true).endTurn(garbled);
   assert.equal(one.error, true);
   assert.match(one.text, /asks\[0\]\.options\[0\]/);
-  assert.match(one.text, /\{ headline\?, needs\?, asks\?: \{ question, options\?: \{ label, does \}\[\], suggested\?, links\? \}\[\], next\?: \{ text, why \}\[\], nextPick\?, nextSuggested\?, archive\?, snooze\?, waitFor\?, waitForRuns\? \}/);
+  assert.match(one.text, /\{ headline\?, needs\?, asks\?: \{ question, options\?: \{ label, does \}\[\], suggested\?, links\? \}\[\], next\?: string\[\], nextPick\?, nextSuggested\?, archive\?, snooze\?, waitFor\?, waitForRuns\? \}/);
   assert.match(one.text, /then write your reply after it/);
   assert.doesNotMatch(one.text, /MCP error/);
   const old = await mcpClient(h, thread.id, false).endTurn({ needs: 'maybe' });

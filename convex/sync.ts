@@ -961,13 +961,8 @@ function fitThread<T extends Record<string, any>>(t: T): T | undefined {
   if (docBytes(out) > CAP.threadDoc && withRule.some((a) => a?.rule)) {
     out.asks = withRule.map(({ rule: _rule, ...a }) => a);
   }
-  // Why each follow-up is suggested goes before the whole card too: the rows
-  // still work without it. And it only stands beside rows it can sit under.
-  if (Array.isArray(out.next) && Array.isArray(out.nextNotes)) {
-    const notes: unknown[] = out.nextNotes;
-    out.nextNotes = out.next.map((_: unknown, i: number) => (typeof notes[i] === 'string' ? notes[i] : ''));
-  } else delete out.nextNotes;
-  if (!Array.isArray(out.nextNotes) || !out.nextNotes.some((n: string) => n) || docBytes(out) > CAP.threadDoc) delete out.nextNotes;
+  // An older runner's reasons for its follow-ups (retired 23 Dec 2026) are left off.
+  delete out.nextNotes;
   // Keep nextPick/nextSuggested coherent with next (runner-key hygiene).
   if (!Array.isArray(out.next) || out.next.length < 2 || out.nextPick !== 'one') {
     delete out.nextPick;
@@ -987,7 +982,6 @@ function fitThread<T extends Record<string, any>>(t: T): T | undefined {
     if (f === 'next') {
       delete out.nextPick;
       delete out.nextSuggested;
-      delete out.nextNotes;
       delete out.doneTasks;
     }
   }

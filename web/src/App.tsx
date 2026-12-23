@@ -20,7 +20,7 @@ import { CommandNote, useCommand } from './command-state';
 import { CouncilStageBar } from './council-bar-view';
 import { doneTaskRows, type TaskTick } from './done-tasks';
 import { DoneTasksStrip } from './done-tasks-view';
-import { canCarryOn, followUpMessage, followUpNotes, giveBackRow, mayCarryOnFrom, takeRow, type TakenRow } from './project-tasks';
+import { canCarryOn, followUpMessage, giveBackRow, mayCarryOnFrom, takeRow, type TakenRow } from './project-tasks';
 import { SaveTaskDialog, savedLine, useSaveFollowUp, type Saved } from './save-task-dialog';
 import { FollowUpRow } from './follow-up-row';
 import { STOP_HOLD_MS, unqueued } from './command';
@@ -650,8 +650,6 @@ function Dock({ token, thread: t, cardSeq, onArchive, archiving, linkTo, started
   // on the Mac and the phone: open ones first, then booked check-ins.
   const ends = finished ? [...(t.looseEnds ?? []).filter((e) => e.kind !== 'scheduled'), ...(t.looseEnds ?? []).filter((e) => e.kind === 'scheduled')] : [];
   const pickOne = t.nextPick === 'one' && next.length > 1;
-  // Why each row is suggested, the muted line under it (API 163).
-  const notes = followUpNotes(next.length, t.nextNotes);
   const tickOnItsWay = taskCmd.state.kind === 'idle' || taskCmd.state.kind === 'failed' ? undefined : taskCmd.state.payload;
   const closes = doneTaskRows(finished ? t.doneTasks : undefined, tickOnItsWay);
   const tick = (key: string, on: boolean, change: { taskClosing: { taskId: string; on: boolean } }) => void taskCmd.run(() => update({ token, threadId: t.threadId, change }), { key, on });
@@ -790,7 +788,6 @@ function Dock({ token, thread: t, cardSeq, onArchive, archiving, linkTo, started
               const on = ticked.seq === cardSeq && ticked.set.has(i);
               const row = {
                 words: linkWords(n),
-                note: notes[i] ? linkWords(notes[i]) : undefined,
                 startedIn: startedIn.has(i) ? { href: linkTo(startedIn.get(i)!), open: () => go(linkTo(startedIn.get(i)!)) } : undefined,
                 saved: saved.seq === cardSeq && saved.rows[i] ? savedLine(saved.rows[i]) : undefined,
                 suggested: pickOne && t.nextSuggested === i,
@@ -852,7 +849,6 @@ function Dock({ token, thread: t, cardSeq, onArchive, archiving, linkTo, started
     {saveFollowUp && saving && savingText !== undefined ? (
       <SaveTaskDialog
         text={savingText}
-        why={notes[saving.index]}
         projects={saveFollowUp.projects}
         project={t.projects?.[0]?.id}
         save={saveFollowUp.save}

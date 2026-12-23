@@ -20,11 +20,9 @@ export type CarryOn = {
   open: (threadId: string) => void;
 };
 
-export function FollowUpRow({ words, note, saved, suggested, pickOne, on, explained, disabled, onTick, onExplain, onSave, carryOn, startedIn }: {
+export function FollowUpRow({ words, saved, suggested, pickOne, on, explained, disabled, onTick, onExplain, onSave, carryOn, startedIn }: {
   // The row's words as shown (links as their titles).
   words: ReactNode;
-  // Why it's suggested, the muted line under it.
-  note?: ReactNode;
   // "Saved as #N", once saved as a task.
   saved?: string;
   suggested?: boolean;
@@ -58,7 +56,6 @@ export function FollowUpRow({ words, note, saved, suggested, pickOne, on, explai
         <span>
           {words}
           {suggested ? <span className="pick"><span className="star" aria-hidden>★</span> Recommended</span> : null}
-          {note ? <span className="desc">{note}</span> : null}
           {saved ? <span className="desc">{saved}</span> : null}
         </span>
       </button>

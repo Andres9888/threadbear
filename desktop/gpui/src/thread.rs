@@ -1666,17 +1666,11 @@ impl ThreadPane {
                 }
             }
             // A connection that closed with it on its way, or no answer in
-            // time: it may have arrived, which its echo says.
+            // time (from the runner, or from Convex for another's): it may
+            // have arrived, which its echo says.
             let answer = match &res {
                 Ok(_) => Answer::Took,
-                Err(e)
-                    if matches!(
-                        e.code,
-                        threadbear_client::runner::TIMED_OUT | threadbear_client::runner::CLOSED
-                    ) =>
-                {
-                    Answer::MayHaveArrived
-                }
+                Err(e) if e.may_have_arrived() => Answer::MayHaveArrived,
                 Err(_) => Answer::Refused,
             };
             let event = OutboxEvent::Answered {

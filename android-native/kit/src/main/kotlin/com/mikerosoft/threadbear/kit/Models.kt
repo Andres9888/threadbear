@@ -217,7 +217,6 @@ data class PhoneThread(
     val next: List<String>? = null,
     val nextPick: String? = null,
     val nextSuggested: Double? = null,
-    val nextNotes: List<String>? = null,
     val needs: String? = null,
     val pendingReviews: Double? = null,
     val waitingForRoom: PhoneWaitingForRoom? = null,
@@ -272,15 +271,6 @@ data class PhoneThread(
 
     /** Whether the Done card follow-ups are mutually exclusive choices. */
     val nextPickOne: Boolean get() = nextPick == "one" && (next?.size ?: 0) > 1
-
-    /**
-     * Why the agent suggests follow-up `i` (backend API 163), or null for none.
-     * `nextNotes` runs parallel to `next`; a missing, blank or extra entry is no reason.
-     */
-    fun nextNote(i: Int): String? {
-        if (i !in (next ?: return null).indices) return null
-        return nextNotes?.getOrNull(i)?.trim()?.ifEmpty { null }
-    }
 
     /** Validated 0-based index for `nextSuggested` when `nextPick == "one"`. */
     val nextSuggestedIndex: Int?
@@ -360,8 +350,6 @@ data class PhoneThread(
             next = o.strings("next"),
             nextPick = o.str("nextPick"),
             nextSuggested = o.num("nextSuggested"),
-            // Kept in step with `next`: an entry that isn't a string is no reason, not a dropped one.
-            nextNotes = o.arr("nextNotes")?.map { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content ?: "" },
             needs = o.str("needs"),
             pendingReviews = o.num("pendingReviews"),
             waitingForRoom = o.obj("waitingForRoom")?.let { w -> w.str("until")?.let { PhoneWaitingForRoom(it, w.str("accountId")) } },

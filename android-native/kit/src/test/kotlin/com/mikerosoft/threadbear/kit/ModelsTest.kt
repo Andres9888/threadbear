@@ -70,36 +70,6 @@ class ModelsTest {
         assertTrue(!singlePickOne.nextPickOne)
     }
 
-    @Test fun followUpReasonsLineUpWithTheirRows() {
-        fun read(fields: String) = PhoneThread.read(obj(row.replace(""""next":["Ship it"]""", fields)))
-
-        val both = read(""""next":["A","B","C"],"nextNotes":["Why A","","  "]""")
-        assertEquals("Why A", both.nextNote(0))
-        assertNull(both.nextNote(1))
-        assertNull(both.nextNote(2))
-
-        val absent = read(""""next":["A","B"]""")
-        assertNull(absent.nextNotes)
-        assertNull(absent.nextNote(0))
-
-        val short = read(""""next":["A","B"],"nextNotes":["Why A"]""")
-        assertEquals("Why A", short.nextNote(0))
-        assertNull(short.nextNote(1))
-
-        val long = read(""""next":["A"],"nextNotes":["Why A","Stray"]""")
-        assertEquals("Why A", long.nextNote(0))
-        assertNull(long.nextNote(1))
-
-        // A non-string entry is no reason but keeps the rest in their rows.
-        val mixed = read(""""next":["A","B"],"nextNotes":[3,"Why B"]""")
-        assertNull(mixed.nextNote(0))
-        assertEquals("Why B", mixed.nextNote(1))
-
-        assertNull(read(""""next":["A"],"nextNotes":"Why A"""").nextNote(0))
-        assertNull(read(""""nextNotes":["Orphan"]""").nextNote(0))
-        assertNull(both.nextNote(-1))
-    }
-
     @Test fun approvalsSecretsAndUnknownKinds() {
         val a = assertIs<PendingApproval.Approval>(PendingApproval.read(obj("""{"approvalId":"a","options":["allow","later","deny"]}""")))
         assertEquals(listOf(ApprovalOption.ALLOW, ApprovalOption.DENY), a.options)

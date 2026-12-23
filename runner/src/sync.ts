@@ -66,7 +66,7 @@ import type { ConvexUse, ConvexUseTally } from './convex-use.ts';
 import { cutSafely } from './safe-cut.ts';
 import { isPlaceNote } from './place-notes.ts';
 import { siteOf } from './convex-admin.ts';
-import { withNetworkCause } from './network-cause.ts';
+import { markReply, withNetworkCause } from './network-cause.ts';
 import { credentialUrlProblem } from './secure-url.ts';
 import type { FailedRunner, RemoteFailure, UpdateFailure } from './fix-update.ts';
 import { atomicWriteFileSync } from './fsutil.ts';
@@ -237,8 +237,8 @@ const SPEND_LIMIT_API_VERSION = 139;
 // API 160: sync:projectTasksSince, only the tasks that changed (TASK_SINCE_API_VERSION).
 // API 162: sync:appendBodies takes `unknownJob` on a withheld body (a read of a
 // job its runner lost track of, whose full body the backend then keeps).
-// API 163: thread rows carry `nextNotes`, why each follow-up is suggested
-// (NEXT_NOTES_API_VERSION).
+// API 163: thread rows carried `nextNotes`, why each follow-up is suggested,
+// until 23 Dec 2026. Not sent any more.
 // API 164: the heartbeat's `taskBadges`, a pill per saved view holding a
 // badge colour (task-badge.ts taskBadges, TASK_BADGES_API_VERSION).
 // API 165: a note card's `full` and the kind `model` (NOTE_CARD_FULL_API_VERSION).
@@ -555,9 +555,6 @@ export const PARSE_VIEW_API_VERSION = 159;
 export const PARSE_VIEW_STALE_MS = 2 * 60_000;
 // The queue parseView commands wait in, apart from the other threadless ones (no thread id looks like it).
 const PARSE_VIEW_LINE = ':parseView';
-// A thread row's nextNotes, the line under each done-card follow-up: an older
-// backend's validator refuses the row with it in.
-export const NEXT_NOTES_API_VERSION = 163;
 export const MAX_STARRED_MODELS = 100;
 const MAX_STARRED_MODEL_LEN = 200;
 
@@ -891,7 +888,6 @@ export type ThreadDoc = {
   asks?: PhoneAsk[];
   asksSeq?: number;
   next?: string[];
-  nextNotes?: string[];
   nextPick?: 'one';
   nextSuggested?: number;
   looseEnds?: { kind: string; text: string; threadId?: string; at?: string }[];
@@ -1277,10 +1273,14 @@ export function convexPoster(url: string, fetchFn: typeof fetch = fetch): Post {
       redirect: 'error',
       signal: AbortSignal.timeout(POST_TIMEOUT_MS),
     }).catch((e: unknown) => { throw withNetworkCause(e); });
+    // A gateway's 5xx, or a good answer cut short, may come after the write
+    // was made. Not a 4xx, which turned it down, or Convex's own 560, which
+    // rolled it back.
+    const mayBeMade = res.ok || (res.status >= 500 && res.status !== 560);
     const body = (await res.json().catch((e: unknown) => {
       // A write may already have committed. Keep the read failure useful
       // without copying JSON parser snippets from the private response.
-      throw withNetworkCause(new Error(`Couldn't read the Convex reply (HTTP ${res.status})`, { cause: e }));
+      throw withNetworkCause(markReply(new Error(`Couldn't read the Convex reply (HTTP ${res.status})`, { cause: e }), mayBeMade));
     })) as { status?: string; value?: unknown; errorMessage?: string; errorData?: unknown } | undefined;
     if (!res.ok || !body || body.status !== 'success') {
       // A ConvexError's data (`{ kind, message }`), as the Convex client
@@ -1291,7 +1291,9 @@ export function convexPoster(url: string, fetchFn: typeof fetch = fetch): Post {
       // read. Anything else keeps errorMessage, request id and all.
       const said = (body?.errorData as { message?: unknown } | null | undefined)?.message;
       const message = typeof said === 'string' && said.trim() ? said : (body?.errorMessage ?? `HTTP ${res.status}`);
-      throw Object.assign(new Error(message), body?.errorData !== undefined ? { data: body.errorData } : {});
+      const failed = Object.assign(new Error(message), body?.errorData !== undefined ? { data: body.errorData } : {});
+      // Convex's own "error" rolled the write back; a gateway's may say it too, on its 5xx.
+      throw markReply(failed, mayBeMade && !(res.ok && body?.status === 'error'));
     }
     return body.value;
   };
@@ -1516,7 +1518,7 @@ function personWait(t: Pick<ThreadSummary, 'wakeWhen' | 'snoozedUntil' | 'archiv
   return { said: w.said, ...(w.topic ? { topic: w.topic } : {}), person: w.person, ...(w.agent ? { agent: true as const } : {}), ...(w.watched ? { watched: true as const } : {}) };
 }
 
-export function toThreadDoc(t: ThreadSummary, runnerId: string, now: number, pending?: PendingApproval, earliestSeq?: number, next?: string[], scrub?: (text: string) => string, review?: LabReviewLedger, cardTurn?: string, nextPick?: 'one', nextSuggested?: number, doneTasks?: DoneTasks, nextNotes?: string[]): ThreadDoc {
+export function toThreadDoc(t: ThreadSummary, runnerId: string, now: number, pending?: PendingApproval, earliestSeq?: number, next?: string[], scrub?: (text: string) => string, review?: LabReviewLedger, cardTurn?: string, nextPick?: 'one', nextSuggested?: number, doneTasks?: DoneTasks): ThreadDoc {
   const doc: ThreadDoc = {
     threadId: t.id,
     runnerId,
@@ -1573,9 +1575,6 @@ export function toThreadDoc(t: ThreadSummary, runnerId: string, now: number, pen
   }
   if (next?.length) {
     doc.next = next;
-    // Why each is suggested, one per row ("" for none), only when one has a why.
-    const notes = next.map((_, i) => (typeof nextNotes?.[i] === 'string' ? nextNotes[i] : ''));
-    if (notes.some((n) => n)) doc.nextNotes = notes;
     if (nextPick === 'one' && next.length > 1) {
       doc.nextPick = 'one';
       if (typeof nextSuggested === 'number' && Number.isInteger(nextSuggested) && nextSuggested >= 0 && nextSuggested < next.length) {
@@ -1704,7 +1703,6 @@ export const THREAD_DOC_SHAPE = {
   asks: [{ action: 1, why: 1, reply: 1, options: 1, optionNotes: 1, rule: { title: 1, remove: 1, add: 1 }, suggested: 1, links: [{ title: 1, url: 1 }], ticked: 1 }],
   asksSeq: 1,
   next: 1,
-  nextNotes: 1,
   nextPick: 1,
   nextSuggested: 1,
   looseEnds: [{ kind: 1, text: 1, threadId: 1, at: 1 }],
@@ -1780,7 +1778,6 @@ function threadSchemaFor(v: number, archived: boolean): { sid: string; shape: Fi
     delete out.nextPick;
     delete out.nextSuggested;
   }
-  if (v < NEXT_NOTES_API_VERSION) delete out.nextNotes;
   if (v < STARS_API_VERSION) delete out.starredAt;
   if (v < LOOSE_ENDS_API_VERSION) delete out.looseEnds;
   if (v < RELAY_CARDS_API_VERSION) {
@@ -1791,7 +1788,6 @@ function threadSchemaFor(v: number, archived: boolean): { sid: string; shape: Fi
     delete out.asks;
     delete out.asksSeq;
     delete out.next;
-    delete out.nextNotes;
     delete out.nextPick;
     delete out.nextSuggested;
   } else if (v < OPTION_NOTES_API_VERSION) {
@@ -1898,7 +1894,7 @@ export function forBackend(d: ThreadDoc, v: number, now: number): ThreadDoc {
   const asks = d.asks !== undefined || d.asksSeq !== undefined || d.next !== undefined;
   const sections = d.needs !== undefined || d.pendingReviews !== undefined || d.waitingForRoom !== undefined;
   const mobilePicker = d.poolId !== undefined || d.modelInUse !== undefined || d.effort !== undefined || d.effortInUse !== undefined;
-  if ((v >= MOBILE_PICKER_API_VERSION || !mobilePicker) && (v >= NEXT_PICK_API_VERSION || (!d.nextPick && d.nextSuggested === undefined)) && (v >= NEXT_NOTES_API_VERSION || !d.nextNotes) && (v >= SHARE_API_VERSION || !d.share) && (v >= WOKE_API_VERSION || !d.woke) && (v >= ASKS_API_VERSION || !asks) && (v >= OPTION_NOTES_API_VERSION || !d.asks?.some((a) => a.optionNotes)) && (v >= ASK_RULE_API_VERSION || !d.asks?.some((a) => a.rule)) && (v >= LOOSE_ENDS_API_VERSION || !d.looseEnds) && (v >= DONE_TASKS_API_VERSION || !d.doneTasks) && (v >= RELAY_CARDS_API_VERSION || (!d.review && !d.cardTurn)) && (v >= SECTIONS_API_VERSION || !sections) && (v >= STARTED_BY_API_VERSION || !d.startedBy) && (v >= STARS_API_VERSION || !d.starredAt) && (v >= LINKS_API_VERSION || !d.links) && (v >= ASKED_API_VERSION || !d.asked) && (v >= KEYWORDS_API_VERSION || !d.keywords) && (v >= WAKE_NOTE_API_VERSION || !d.wakeNote) && (v >= NETWORK_WAIT_API_VERSION || !d.waitingForNetwork) && (v >= COUNCIL_BAR_API_VERSION || !d.council) && (v >= KEEP_WAITING_API_VERSION || (!d.keepWaiting && !d.wakeWhen)) && (v >= WAIT_STATE_API_VERSION || !d.waitState) && (v >= TURN_START_API_VERSION || !d.turnStartedAt) && (v >= SECRETS_API_VERSION || d.pendingApproval?.kind !== 'secret') && (v >= RELAY_API_VERSION || d.pendingApproval?.seq === undefined) && (v >= PLAN_API_VERSION || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.planSeq === undefined) && (v >= APPROVAL_REASON_API_VERSION || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.reason === undefined)) return d;
+  if ((v >= MOBILE_PICKER_API_VERSION || !mobilePicker) && (v >= NEXT_PICK_API_VERSION || (!d.nextPick && d.nextSuggested === undefined)) && (v >= SHARE_API_VERSION || !d.share) && (v >= WOKE_API_VERSION || !d.woke) && (v >= ASKS_API_VERSION || !asks) && (v >= OPTION_NOTES_API_VERSION || !d.asks?.some((a) => a.optionNotes)) && (v >= ASK_RULE_API_VERSION || !d.asks?.some((a) => a.rule)) && (v >= LOOSE_ENDS_API_VERSION || !d.looseEnds) && (v >= DONE_TASKS_API_VERSION || !d.doneTasks) && (v >= RELAY_CARDS_API_VERSION || (!d.review && !d.cardTurn)) && (v >= SECTIONS_API_VERSION || !sections) && (v >= STARTED_BY_API_VERSION || !d.startedBy) && (v >= STARS_API_VERSION || !d.starredAt) && (v >= LINKS_API_VERSION || !d.links) && (v >= ASKED_API_VERSION || !d.asked) && (v >= KEYWORDS_API_VERSION || !d.keywords) && (v >= WAKE_NOTE_API_VERSION || !d.wakeNote) && (v >= NETWORK_WAIT_API_VERSION || !d.waitingForNetwork) && (v >= COUNCIL_BAR_API_VERSION || !d.council) && (v >= KEEP_WAITING_API_VERSION || (!d.keepWaiting && !d.wakeWhen)) && (v >= WAIT_STATE_API_VERSION || !d.waitState) && (v >= TURN_START_API_VERSION || !d.turnStartedAt) && (v >= SECRETS_API_VERSION || d.pendingApproval?.kind !== 'secret') && (v >= RELAY_API_VERSION || d.pendingApproval?.seq === undefined) && (v >= PLAN_API_VERSION || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.planSeq === undefined) && (v >= APPROVAL_REASON_API_VERSION || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.reason === undefined)) return d;
   const out = { ...d };
   if (v < MOBILE_PICKER_API_VERSION) {
     delete out.poolId;
@@ -1946,7 +1942,6 @@ export function forBackend(d: ThreadDoc, v: number, now: number): ThreadDoc {
     delete out.nextPick;
     delete out.nextSuggested;
   }
-  if (v < NEXT_NOTES_API_VERSION) delete out.nextNotes;
   if (v < STARS_API_VERSION && out.starredAt) {
     // That backend's phones have no Starred section to show it in.
     delete out.starredAt;
@@ -1968,7 +1963,6 @@ export function forBackend(d: ThreadDoc, v: number, now: number): ThreadDoc {
     delete out.asks;
     delete out.asksSeq;
     delete out.next;
-    delete out.nextNotes;
     delete out.nextPick;
     delete out.nextSuggested;
   }
@@ -2361,7 +2355,7 @@ export class ConvexSync {
   // start({ hold }) till release(): see release.
   private holding = false;
   private earliest = new Map<string, number | null>(); // threadId -> seq of its first text message (null: none yet)
-  private nexts = new Map<string, { lastSeq: number; next?: string[]; nextNotes?: string[]; nextPick?: 'one'; nextSuggested?: number; review?: LabReviewLedger; turn?: string }>(); // threadId -> its last turn's next steps, review and turn, as of lastSeq
+  private nexts = new Map<string, { lastSeq: number; next?: string[]; nextPick?: 'one'; nextSuggested?: number; review?: LabReviewLedger; turn?: string }>(); // threadId -> its last turn's next steps, review and turn, as of lastSeq
   private lists: { projects?: Project[]; schedules?: Schedule[]; accounts?: Account[] } = {};
   private dirtyLists = new Set<ListName>();
   // Each project as the backend has it, id -> digest of its doc without
@@ -4539,7 +4533,6 @@ export class ConvexSync {
         t.needs === 'nothing' ? end?.nextPick : undefined,
         t.needs === 'nothing' ? end?.nextSuggested : undefined,
         t.needs === 'nothing' && !t.archivedAt ? this.deps.doneTasks?.shown(t.id) : undefined,
-        t.needs === 'nothing' ? end?.nextNotes : undefined,
       );
     let doc = build(archivedCached ? undefined : this.earliestSeq(t));
     if (doc.wakeWhen && this.deps.runner.threadIsPrivate?.(t.id)) delete doc.wakeWhen;
@@ -5057,12 +5050,11 @@ export class ConvexSync {
   // (end_turn's `next`, for the phone's done card, sent only on a turn that
   // needs nothing) and another lab's review ledger (for another Mac's relay).
   // Read from the end of its log once per lastSeq.
-  private lastEnd(t: ThreadSummary): { next?: string[]; nextNotes?: string[]; nextPick?: 'one'; nextSuggested?: number; review?: LabReviewLedger; turn?: string } | undefined {
+  private lastEnd(t: ThreadSummary): { next?: string[]; nextPick?: 'one'; nextSuggested?: number; review?: LabReviewLedger; turn?: string } | undefined {
     if (t.status !== 'idle' || t.archivedAt) return undefined;
     const known = this.nexts.get(t.id);
     if (known && known.lastSeq === t.lastSeq) return known;
     let next: string[] | undefined;
-    let nextNotes: string[] | undefined;
     let nextPick: 'one' | undefined;
     let nextSuggested: number | undefined;
     let review: LabReviewLedger | undefined;
@@ -5074,7 +5066,6 @@ export class ConvexSync {
         if (e.type === 'turn.completed') {
           if (e.next?.length) {
             next = e.next;
-            if (Array.isArray(e.nextNotes)) nextNotes = e.nextNotes;
             if (e.nextPick === 'one' && e.next.length > 1) {
               nextPick = 'one';
               if (typeof e.nextSuggested === 'number' && Number.isInteger(e.nextSuggested) && e.nextSuggested >= 0 && e.nextSuggested < e.next.length) {
@@ -5093,7 +5084,7 @@ export class ConvexSync {
     } catch {
       return undefined;
     }
-    const end = { lastSeq: t.lastSeq, next, nextNotes, nextPick, nextSuggested, review, turn };
+    const end = { lastSeq: t.lastSeq, next, nextPick, nextSuggested, review, turn };
     this.nexts.set(t.id, end);
     return end;
   }

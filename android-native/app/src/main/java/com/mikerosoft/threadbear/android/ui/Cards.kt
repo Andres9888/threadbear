@@ -363,15 +363,14 @@ fun AsksCard(
 
 /**
  * A finished turn that needs nothing: archive it, or tick follow-ups to
- * carry on, each with the agent's reason under it when it gave one. What
- * the runner found still open (loose ends) goes between, under "Still
- * open", or "Coming back" when it's only booked check-ins, as on the Mac
- * and the iPhone: plain lines, and a thread one opens that thread.
+ * carry on. What the runner found still open (loose ends) goes between,
+ * under "Still open", or "Coming back" when it's only booked check-ins, as
+ * on the Mac and the iPhone: plain lines, and a thread one opens that thread.
  */
 @Composable
 fun DoneCard(
     next: List<String>, ticked: Set<Int>, busy: Boolean, tick: (Int) -> Unit, send: () -> Unit, archive: () -> Unit,
-    nextPick: String? = null, nextSuggested: Int? = null, nextNote: (Int) -> String? = { null },
+    nextPick: String? = null, nextSuggested: Int? = null,
     looseEnds: List<PhoneLooseEnd> = emptyList(), openThread: (String) -> Unit = {},
     explained: Set<Int> = emptySet(), explain: (Int) -> Unit = {},
     carryOn: ((Int) -> Unit)? = null, carryOnOffer: (Int) -> CarryOnOffer = { CarryOnOffer.Start },
@@ -442,8 +441,6 @@ fun DoneCard(
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(AskAnswer.linkWords(step), style = MaterialTheme.typography.bodyLarge)
-                        // Why the agent suggests it (API 163), muted like an ask option's note.
-                        nextNote(i)?.let { Text(AskAnswer.linkWords(it), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant) }
                         if (suggested) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Line.StarFilled, null, Modifier.size(11.dp), tint = Color(0xFFDBB354))

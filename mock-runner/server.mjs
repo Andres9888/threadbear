@@ -1393,6 +1393,10 @@ let pendingRestart;
 // queued behind a running turn is. closingMs delays a tick so an archive
 // can finish before the tick arrives. All 0 by default.
 let slow = { ms: 0, queueMs: 0, closingMs: 0 };
+// A send to another runner whose confirmation Convex loses (mock.unconfirmed),
+// answered as relay.ts does: 'arrives' shows it in the thread first, 'lost' doesn't.
+let unconfirmed = '';
+let unconfirmedAnswers = 0;
 // The runner's own update (protocol "Runner updates"), set by mock.updates.
 let updates = { state: 'idle', oldRunners: [] };
 
@@ -1461,7 +1465,7 @@ function onConnection(ws, request) {
       return ws.close(4401, 'unauthorized');
     }
     handle(client, message).catch((error) => {
-      reply(client, message.id, null, { code: error.code ?? -32000, message: error.message });
+      reply(client, message.id, null, { code: error.code ?? -32000, message: error.message, ...(error.data ? { data: error.data } : {}) });
     });
   });
 }
@@ -1937,8 +1941,7 @@ async function dispatch(client, method, p) {
         throw rpcError(-32602, message);
       }
       const s = src.summary;
-      const why = done.nextNotes?.[p.index];
-      const text = `${p.text}\n\n(Carried on from "${s.title}", thread ${s.id.slice(0, 8)}.${why ? ` Why: ${why}` : ''} Use read_thread on it for the context.)`;
+      const text = `${p.text}\n\n(Carried on from "${s.title}", thread ${s.id.slice(0, 8)}. Use read_thread on it for the context.)`;
       const { thread } = await dispatch(client, 'threads.create', {
         text, title: safeSlice(p.text, 0, 60), cwd: s.cwd,
         ...(s.poolId ? { poolId: s.poolId, provider: s.provider } : { accountId: s.accountId }),
@@ -2032,6 +2035,12 @@ async function dispatch(client, method, p) {
     }
     case 'threads.send': {
       const t = need(p.threadId);
+      if (unconfirmed) {
+        if (unconfirmed === 'arrives') void fakeTurn(t.summary.id, p.text ?? '', p.images ?? []);
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        unconfirmedAnswers++;
+        throw Object.assign(rpcError(-32000, "Convex didn't confirm that, so mac-mini may still get it: look there before trying again."), { data: { mayHaveArrived: true } });
+      }
       lastSendSpeed = { text: p.text, speed: p.persistentOnce ? 'persistent' : p.fastOnce ?? 'ordinary' };
       // A message declines any secret card still open, first (docs/
       // protocol/threads.md, "Secrets"), as the real runner does.
@@ -3565,6 +3574,10 @@ async function dispatch(client, method, p) {
     case 'mock.slow': {
       slow = { ms: Math.max(0, Number(p.ms ?? 0)), queueMs: Math.max(0, Number(p.queueMs ?? 0)), closingMs: Math.max(0, Number(p.closingMs ?? 0)) };
       return slow;
+    }
+    case 'mock.unconfirmed': {
+      if (p.how !== undefined) unconfirmed = p.how === 'arrives' || p.how === 'lost' ? p.how : '';
+      return { how: unconfirmed, answers: unconfirmedAnswers };
     }
     case 'mock.restartPending': {
       // A restart waiting for threads, as `runner.restart` leaves one:

@@ -2604,9 +2604,11 @@ impl Threadbear {
             NOT_CONNECTED => "Couldn't reach the runner.".to_owned(),
             CLOSED => "Lost the connection to the runner.".to_owned(),
             TIMED_OUT => "The runner didn't answer in time.".to_owned(),
+            _ if error.is_unconfirmed_by_convex() => "Convex didn't answer in time.".to_owned(),
             _ => return self.show_error(error.message.clone(), cx),
         };
-        self.show_error(send_failed_text(&what, title, error.code == TIMED_OUT), cx);
+        let unanswered = error.code == TIMED_OUT || error.is_unconfirmed_by_convex();
+        self.show_error(send_failed_text(&what, title, unanswered), cx);
     }
 
     fn dismiss_error(&mut self, cx: &mut Context<Self>) {
@@ -3207,7 +3209,7 @@ fn write_script(path: &std::path::Path, text: &str) -> std::io::Result<()> {
 }
 
 /// The error bar's words for a send that didn't go (`show_send_failed`).
-/// `unanswered`: the runner never answered, and the message wasn't in the
+/// `unanswered`: the runner (or Convex, for another's) never answered, and the message wasn't in the
 /// thread when the app looked, but a stalled runner may still take it, so
 /// it doesn't say it wasn't sent.
 fn send_failed_text(what: &str, title: &str, unanswered: bool) -> String {

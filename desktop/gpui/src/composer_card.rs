@@ -1888,7 +1888,6 @@ impl Composer {
         &self,
         index: usize,
         text: &str,
-        why: Option<&str>,
         ticked: bool,
         explained: bool,
         started: Option<String>,
@@ -1939,7 +1938,7 @@ impl Composer {
             None if self.can_carry_on(cx) => self.card.source_seq.map(Ok),
             None => None,
         };
-        let (text, why) = (text.to_owned(), why.map(str::to_owned));
+        let text = text.to_owned();
         let this = this.clone();
         let build = std::rc::Rc::new(
             move |menu: gpui_kit::component::menu::PopupMenu,
@@ -1994,19 +1993,13 @@ impl Composer {
                     None => {}
                 }
                 if let Some((app, thread_id)) = save.clone() {
-                    let (text, why) = (text.clone(), why.clone());
+                    let text = text.clone();
                     menu = menu.item(
                         PopupMenuItem::new("Save as a task")
                             .icon(crate::icons::symbol("checklist"))
                             .on_click(run(std::rc::Rc::new(move |_, window, cx| {
                                 app.update(cx, |app, cx| {
-                                    app.capture_follow_up(
-                                        &thread_id,
-                                        &text,
-                                        why.as_deref(),
-                                        window,
-                                        cx,
-                                    )
+                                    app.capture_follow_up(&thread_id, &text, window, cx)
                                 })
                                 .ok();
                             }))),
@@ -2207,7 +2200,6 @@ impl Composer {
                 self.card.explain.contains(&(index as i64)),
             );
             let suggested = pick_one && card.next_suggested == Some(index);
-            let why = card.next_note(index);
             // Just ticked: its circle pops as the tick draws in.
             let popping = self
                 .card
@@ -2293,18 +2285,6 @@ impl Composer {
                                         ),
                                 )
                             })
-                            // Why the agent suggests it, muted under its
-                            // words as a question's option description is
-                            // (rows/cards.rs question_option: 13 on a 17 line).
-                            .when_some(why, |s, why| {
-                                s.child(
-                                    div()
-                                        .text_size(px(style::size::LABEL))
-                                        .line_height(px(17.))
-                                        .text_color(style::secondary_label(cx))
-                                        .child(threadbear_core::chips::link_words(why)),
-                                )
-                            })
                             // Started in a new thread from its ⋯: a link to
                             // that thread, and he stays on this one.
                             .when_some(started.clone(), |s, id| {
@@ -2312,7 +2292,7 @@ impl Composer {
                             }),
                     )
                     .child(self.follow_up_more_button(
-                        index, follow_up, why, ticked, explained, started, group, this, cx,
+                        index, follow_up, ticked, explained, started, group, this, cx,
                     )),
             );
         }
@@ -3658,13 +3638,6 @@ impl Composer {
                     },
                     Self::chips_said(next, &tasks, cx)
                 ));
-                // Its reason, the muted line under it.
-                if let Some(why) = card.next_note(i) {
-                    lines.push(format!(
-                        "    why: {}",
-                        threadbear_core::chips::link_words(why)
-                    ));
-                }
                 // Started in a new thread from its ⋯ menu, in the row's own
                 // words, which the parity run looks for.
                 if let Some(id) = self.follow_up_started(&card, i) {

@@ -263,8 +263,8 @@ export const threadFields = {
   nextPick: v.optional(v.literal('one')),
   // Index into `next` of the agent's recommendation when nextPick is "one" (API 103).
   nextSuggested: v.optional(v.number()),
-  // Why each of `next` is suggested, the muted line under its row (API 163):
-  // parallel to `next`, "" for a row without one.
+  // Retired 23 Dec 2026: why each of `next` was suggested (API 163). Nothing
+  // draws it; kept for an older runner's rows and ones already stored.
   nextNotes: v.optional(v.array(v.string())),
   // The done card's loose ends (docs/protocol/threads.md, "Loose ends"; experiment
   // looseEnds), since API 73: what the runner found still open on a thread

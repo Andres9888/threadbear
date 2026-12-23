@@ -812,6 +812,8 @@
 //    suggests each follow-up, drawn as a muted line under its row ("" for a
 //    row with none). A runner sends it only to a backend of 163 or later; an
 //    older app ignores it and ticking a row still sends only its text.
+//    Retired 23 Dec 2026: Mike had the line taken out, so no runner sends it
+//    now and no app draws it; an older runner's is still taken.
 // 164: the runner's heartbeat can carry `taskBadges` ([{ color: "red" |
 //    "amber" | "blue", count, view }]): a pill for each saved view holding a
 //    badge colour, the open tasks it matches, and the view's name

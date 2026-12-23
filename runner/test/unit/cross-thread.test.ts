@@ -14,7 +14,9 @@ import { latestMessages } from '../../src/runner/card-review.ts';
 import { threadsMikeLinked } from '../../src/needs.ts';
 import { FakeClock } from '../../src/clock.ts';
 import { nullLogger } from '../../src/log.ts';
+import { OPUS } from '../../src/models/index.ts';
 import type { GenerateParams, ModelResult } from '../../src/models/index.ts';
+import { PATIENCE_MS } from '../helpers/patience.ts';
 import {
   ASKS_GATE_SYSTEM,
   ASKS_SETTLE_MS,
@@ -327,11 +329,13 @@ function setupCrossThread(opts: {
   privateFolder?: (cwd: string) => boolean;
   asksShortlist?: (p: GenerateParams) => ModelResult<string>;
   asksGate?: (p: GenerateParams) => ModelResult<string>;
+  quietInbox?: boolean;
 }) {
   const root = tmpDir();
   const misc = path.join(root, 'dev/misc');
   fs.mkdirSync(misc, { recursive: true });
   const home = tmpDir();
+  if (opts.quietInbox) fs.writeFileSync(path.join(home, 'runner.json'), JSON.stringify({ quietInbox: true }));
   const projects = new Projects({ home, clock: new FakeClock(), log: nullLogger, userHome: root });
   const shortlistCalls: GenerateParams[] = [];
   const gateCalls: GenerateParams[] = [];
@@ -340,6 +344,7 @@ function setupCrossThread(opts: {
   const models = {
     generate: async (p: GenerateParams): Promise<ModelResult<string>> => {
       if (p.system === KEYWORDS_SYSTEM) return okJson({});
+      if (p.feature === 'inboxGuess') return okJson({ guess: 'skip', why: 'A routine receipt.' }, OPUS);
       // No model title: each thread keeps the one from its first message,
       // rather than all sharing this fake's answer and so reading alike.
       if (p.feature === 'titles' && (opts.asksShortlist || opts.asksGate)) return { ok: false, reason: 'provider', message: 'no titles here' };
@@ -832,6 +837,22 @@ test("the user's pick in one thread ticks the same question off another idle thr
   s.h.runner.send(spare.id, "Check Stash It against Lauren's list?\nStart it");
   await tick(2);
   assert.ok(s.sentTo(spare.id).at(-1)?.includes('already dealt with your question "Start the MessageBear speed fix?"'), 'its agent is told with his next message');
+  s.librarian.stop();
+});
+
+test('asks settled elsewhere: with its last question settled, Quiet inbox puts a routine thread away', async () => {
+  const s = setupCrossThread({ enabled: true, quietInbox: true });
+  const canary = s.h.runner.create({ text: 'Daily canary', cwd: s.misc, accountId: 'claude-3', permissionMode: 'full' }).thread;
+  await s.finish(canary.id, 'The cloud runner is stuck.');
+  const fix = s.h.runner.create({ text: 'Box image is red on main', cwd: s.misc, accountId: 'claude-3', permissionMode: 'full' }).thread;
+  await s.finishAsking(fix.id, 'The fix has landed.', [{ question: 'Stop the frozen test on the cloud runner?', options: [{ label: 'Stop it' }, { label: 'Leave it' }] }]);
+  assert.equal(s.h.runner.get(fix.id).archivedAt, undefined, 'it stays while the question is his');
+  const said = s.h.runner.threads.get(canary.id)!.rec.lastMikeSeq!;
+  const card = s.h.runner.threads.get(fix.id)!.rec.needs!.seq;
+  assert.equal(s.h.runner.settleAsksElsewhere({ senderId: canary.id, saidSeq: said, receiverId: fix.id, asksSeq: card, items: [{ index: 0, summary: 'Stopping it was approved.' }] }), 'settled');
+  const end = Date.now() + PATIENCE_MS;
+  while (!s.h.runner.get(fix.id).quietlyArchived && Date.now() < end) await new Promise((r) => setTimeout(r, 10));
+  assert.equal(s.h.runner.get(fix.id).quietlyArchived?.why, 'A routine receipt.');
   s.librarian.stop();
 });
 

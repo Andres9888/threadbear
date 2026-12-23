@@ -938,9 +938,6 @@ pub struct AsksCard {
     pub next_pick: Option<String>,
     /// Index into `next` of the agent's recommendation when `next_pick` is "one".
     pub next_suggested: Option<usize>,
-    /// Why the agent suggests each follow-up (end_turn's `nextNotes`), by
-    /// position in `next`; "" where it gave none.
-    pub next_notes: Vec<String>,
     pub picked_next: BTreeSet<i64>,
     /// The follow-ups whose "?" is on, by index.
     pub explain_next: BTreeSet<i64>,
@@ -1000,7 +997,6 @@ impl AsksCard {
             next: Vec::new(),
             next_pick: None,
             next_suggested: None,
-            next_notes: Vec::new(),
             picked_next: BTreeSet::new(),
             explain_next: BTreeSet::new(),
             started_next: BTreeMap::new(),
@@ -1018,14 +1014,6 @@ impl AsksCard {
 
     pub fn next_pick_one(&self) -> bool {
         self.next_pick.as_deref() == Some("one") && self.next.len() > 1
-    }
-
-    /// Why the agent suggests follow-up `index`, when it said.
-    pub fn next_note(&self, index: usize) -> Option<&str> {
-        self.next_notes
-            .get(index)
-            .map(String::as_str)
-            .filter(|n| !n.is_empty())
     }
 
     pub fn can_answer(&self, index: usize) -> bool {

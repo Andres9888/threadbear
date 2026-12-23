@@ -49,11 +49,9 @@ function startCeiling(params: { origin?: MessageOrigin; startedBy?: ThreadStarte
 
 // The new thread's first message: the row, then one plain line back to
 // where it came from, for an agent that wants the context.
-function carryOnText(row: string, source: { id: string; title: string }, why: string | undefined): string {
-  const said = why?.trim();
+function carryOnText(row: string, source: { id: string; title: string }): string {
   const title = source.title.trim() || 'a thread';
-  const because = said ? ` Why: ${said}${/[.!?]$/.test(said) ? '' : '.'}` : '';
-  return `${row}\n\n(Carried on from "${title}", thread ${source.id.slice(0, 8)}.${because} Use read_thread on it for the context.)`;
+  return `${row}\n\n(Carried on from "${title}", thread ${source.id.slice(0, 8)}. Use read_thread on it for the context.)`;
 }
 
 // Where a carried-on thread starts: the source's main checkout, at the same
@@ -91,14 +89,14 @@ async function startFollowUpOnce(r: Runner, params: { threadId: string; index: n
     if (r.threads.has(before.threadId)) return { thread: r.get(before.threadId) };
   }
   const build = (): Parameters<Runner['create']>[0] => {
-    const needs = card();
+    card();
     const { rec } = src;
     const projectIds = (rec.projects ?? []).map((m) => m.id).filter((id) => r.projects?.record(id));
     // A thread outside content holds back wrote this row: the new one
     // starts held back too, until Mike writes there (runner/outside.ts).
     const outside = rec.outside?.source;
     return {
-      text: carryOnText(text, { id: rec.id, title: rec.title }, needs.nextNotes?.[index]),
+      text: carryOnText(text, { id: rec.id, title: rec.title }),
       cwd: carryOnCwd(rec),
       ...(rec.poolId ? { poolId: rec.poolId, provider: rec.provider } : { accountId: rec.accountId }),
       ...(rec.model ? { model: rec.model } : {}),

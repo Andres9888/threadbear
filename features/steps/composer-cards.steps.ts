@@ -29,16 +29,6 @@ Then('the card offers the follow-up {string}', async function (this: ThreadbearW
   await this.until(`the card offering "${followUp}"`, (d) => cardLines(d).some((l) => l.includes(followUp)));
 });
 
-// The muted line under a follow-up: its reason (end_turn's nextNotes), as
-// the dump gives it on the line after the row's.
-Then('the follow-up {string} says why {string}', async function (this: ThreadbearWorld, followUp: string, why: string) {
-  await this.until(`"${followUp}" saying why`, (d) => {
-    const lines = cardLines(d);
-    const at = lines.findIndex((l) => /^\[[ x]\] /.test(l) && l.includes(followUp));
-    return at >= 0 && lines[at + 1] === `    why: ${why}`;
-  });
-});
-
 Then('the follow-up {string} is ticked', async function (this: ThreadbearWorld, followUp: string) {
   await this.until(`"${followUp}" ticked`, (d) => cardLines(d).some((l) => l.startsWith('[x] ') && l.includes(followUp)));
 });

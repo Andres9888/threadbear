@@ -340,9 +340,7 @@ job or sub-agent it started is still going in the background, the card
 says Still running instead, with no Archive, and turns into Done when the
 work is over. When something it talked about is
 still worth doing (a piece it didn't get to, a check that's due), the
-card lists them under "Or carry on", each with a short grey line under it
-saying why it's worth doing (what's still unchecked, what's broken, or
-what it found). Click any of them to tick them
+card lists them under "Or carry on". Click any of them to tick them
 (click again to untick), add anything you like in the message box, and
 send: the ticked ones go to the agent together, with your words. When
 the follow-ups are mutually exclusive directions rather than independent
@@ -521,7 +519,8 @@ into your Chrome window rather than opening a second one. When Chrome is
 your browser, you have BrowserBear, and Chrome has more than one window
 open, a web link's right-click menu has **Open in Chrome**. It lists every
 window by its profile's name, with the icons of the tabs open in it, so the
-page opens as a new tab in the one you pick. A link to a file
+page opens as a new tab in the one you pick. The windows stay in the same
+order whichever you used last. A link to a file
 without its whole path (`shorts-plan/candidates.md`) is looked for from the
 thread's folder, as a path in a reply's code is. On the phone and the web,
 links to files on the Mac only say so. A link that isn't a web page (one
@@ -1354,7 +1353,8 @@ stays in the inbox, with a note saying why.
 With Quiet inbox on, one of your own threads that finishes with nothing for
 you is archived too when a strong model (Opus, or Codex when your pool's
 Claude logins are out of room) judges you didn't need to read the reply, with
-a note in the thread giving its reason. Not one with anything left
+a note in the thread giving its reason. One that asked you something is judged
+the same way once you've settled everything it asked in another thread. Not one with anything left
 open, a design review waiting for you, a pinned preview or visuals made in the
 turn (diagrams, HTML previews, generated or embedded images), one you've starred, one you had open
 as it finished, one holding an earlier reply to your last message you haven't read yet
@@ -1989,8 +1989,8 @@ card, under **Or carry on**. Every follow-up has **Save as a task** in its ⋯ m
 on a local desktop thread: edit the title, priority, projects and tags,
 then save to Backlog without sending a reply. The iPhone app and the
 website have it too, in the same ⋯ menu, when that Mac has Tasks on: it opens a short form with the
-title (the follow-up's words, cut to fit), its why line as its details
-and the thread's project, which you can change or clear. Save adds
+title (the follow-up's words, cut to fit), the whole follow-up as its
+details and the thread's project, which you can change or clear. Save adds
 it to Backlog, its history links back to the thread, and the row then says
 **Saved as #N** while the card is open. It works while the Mac sleeps. Under a task you already have, agents add milestones and
 research as subtasks, each with a line on why. When an agent
