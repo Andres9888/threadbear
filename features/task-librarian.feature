@@ -14,7 +14,7 @@ Feature: Ask the librarian about a task
     And I press the control "Open task Relay keys"
     And I press the control "Ask the librarian about this task"
 
-  @projects.tasks @task-workspace @task-librarian
+  @projects.tasks @task-workspace @projects.tasklibrarian
   Scenario: Say what to change, and take it back
     When I type "Put this in Ideas" where the cursor is
     And I press Return
@@ -28,7 +28,7 @@ Feature: Ask the librarian about a task
     And I press Return
     Then the librarian's box says "You asked: What now? (1 earlier)"
 
-  @projects.tasks @task-workspace @task-librarian
+  @projects.tasks @task-workspace @projects.tasklibrarian
   Scenario: A merge waits for its button, and Undo brings the other task back
     When I press the control "Open task Compare SQLite and plain files"
     Then the thread has 0 task controls named "Close this (Esc)"
@@ -45,7 +45,7 @@ Feature: Ask the librarian about a task
     When I press the control "Put it back as it was"
     Then the task "Relay keys" is waiting with 0 linked threads
 
-  @projects.tasks @task-workspace @task-librarian
+  @projects.tasks @task-workspace @projects.tasklibrarian
   Scenario: Leave it takes the buttons away and changes nothing
     When I press the control "Open task Compare SQLite and plain files"
     And I press the control "Ask the librarian about this task"
@@ -55,7 +55,7 @@ Feature: Ask the librarian about a task
     Then the thread has 0 task controls named "Merge #5 into this"
     And the task "Relay keys" is waiting with 0 linked threads
 
-  @projects.tasks @task-workspace @task-librarian
+  @projects.tasks @task-workspace @projects.tasklibrarian
   Scenario: The box closes when I'm done with it, and the task stays open
     When I press Escape in the librarian's box
     Then the thread has 0 task controls named "Close this (Esc)"
@@ -67,7 +67,7 @@ Feature: Ask the librarian about a task
     And I press the control "Close the librarian's box"
     Then the thread has 0 task controls named "Close this (Esc)"
 
-  @projects.tasks @task-workspace @task-librarian
+  @projects.tasks @task-workspace @projects.tasklibrarian
   Scenario: The box closes by itself once it's quiet, but not over something half typed
     When I type "Is this" where the cursor is
     And the librarian's box has been quiet for a minute
