@@ -378,6 +378,9 @@ export type Postings = {
   norm: Uint8Array;
 };
 
+/** A term's dictionary entry (SegmentReader.entry): its postings' bytes, inline or at `at` from the segment's start. */
+export type TermEntry = { df: number; bytes: number } & ({ inline: Uint8Array; at?: undefined } | { inline?: undefined; at: number });
+
 export class SegmentReader {
   readonly header: SegmentHeader;
   private read: ReadRange;
@@ -395,8 +398,13 @@ export class SegmentReader {
     return new SegmentReader(checkHeader({ ...header }), read);
   }
 
-  /** The term's postings (cut as a query word is), or undefined when the segment hasn't it. */
-  async lookup(word: string): Promise<Postings | undefined> {
+  /**
+   * The term's dictionary entry (cut as a query word is), or undefined when
+   * the segment hasn't it: how many pieces it's in and how many bytes its
+   * postings are, one read, so a search knows what they cost before it
+   * reads them (postings()).
+   */
+  async entry(word: string): Promise<TermEntry | undefined> {
     const term = utf8(cutToken(word));
     if (!term.length) return undefined;
     const h = this.header;
@@ -414,19 +422,28 @@ export class SegmentReader {
         const df = c.num();
         const x = c.num();
         const n = Math.floor(x / 2);
-        const inline = x % 2 === 1;
-        let at = 0;
-        if (inline) at = c.at;
-        else at = c.num();
-        if (inline) c.take(n);
+        const inline = x % 2 === 1 ? c.take(n) : undefined;
+        const at = inline ? 0 : h.postingsStart + c.num();
         if (len !== term.length || !t.every((b, i) => b === term[i])) continue;
         if (df < 1 || df > h.docs) throw new SegmentError('a term in more documents than its segment has');
-        if (inline) return decodePostings(window.subarray(at, at + n), df);
-        if (h.postingsStart + at + n > h.bytes) throw new SegmentError('postings past the segment');
-        return decodePostings(await this.read(h.postingsStart + at, h.postingsStart + at + n), df);
+        // A copy, so an entry kept doesn't keep its whole window.
+        if (inline) return { df, bytes: n, inline: inline.slice() };
+        if (at + n > h.bytes) throw new SegmentError('postings past the segment');
+        return { df, bytes: n, at };
       }
     }
     return undefined;
+  }
+
+  /** An entry's postings: no read when they're inline. */
+  async postings(e: TermEntry): Promise<Postings> {
+    return decodePostings(e.inline ?? (await this.read(e.at, e.at + e.bytes)), e.df);
+  }
+
+  /** The term's postings, or undefined when the segment hasn't it. */
+  async lookup(word: string): Promise<Postings | undefined> {
+    const e = await this.entry(word);
+    return e && this.postings(e);
   }
 }
 
