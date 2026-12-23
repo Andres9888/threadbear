@@ -92,8 +92,10 @@ test('every function a box key has no business with is refused, owner-only ones 
     const mod = modules.find((m) => m[fn]);
     assert.ok(mod, `found ${fn}`);
     // Actions ask the gate through a query; the rest at their first line.
-    const ctx = ['setCloudToken', 'mintBootToken', 'startThread', 'putSegment', 'setUpCloud'].includes(fn) ? s.a : s.ctx;
-    const err = await mod[fn].handler(ctx, { key: s.boxKey }).then(
+    const ctx = ['setCloudToken', 'mintBootToken', 'startThread', 'putSegment', 'search', 'setUpCloud'].includes(fn) ? s.a : s.ctx;
+    // search's gate is in the mutation it starts with, whose arguments are checked before it runs.
+    const args = fn === 'search' ? { runnerId: BOX_RUNNER, query: 'x' } : {};
+    const err = await mod[fn].handler(ctx, { key: s.boxKey, ...args }).then(
       () => null,
       (e: { data?: { kind?: string; message?: string } }) => e,
     );
@@ -101,7 +103,7 @@ test('every function a box key has no business with is refused, owner-only ones 
     assert.match(err.data.message, /a box's key runs its one thread/, fn);
     refused.push(fn);
   }
-  for (const fn of ['issueToken', 'addRunnerKey', 'runnersList', 'queueCommand', 'startMove', 'saveSchedule', 'setProjects', 'setAccounts', 'sharedUsage', 'pools', 'memorySince', 'setPresence', 'prune', 'setCloudToken', 'mintBootToken', 'archiveBox', 'startThread', 'setRunnerService', 'runnerServices', 'textUploadUrl', 'addText', 'dropText', 'textMarks', 'allowTextUploads', 'liveSegments', 'putSegment']) assert.ok(refused.includes(fn), fn);
+  for (const fn of ['issueToken', 'addRunnerKey', 'runnersList', 'queueCommand', 'startMove', 'saveSchedule', 'setProjects', 'setAccounts', 'sharedUsage', 'pools', 'memorySince', 'setPresence', 'prune', 'setCloudToken', 'mintBootToken', 'archiveBox', 'startThread', 'setRunnerService', 'runnerServices', 'textUploadUrl', 'addText', 'dropText', 'textMarks', 'allowTextUploads', 'liveSegments', 'putSegment', 'search']) assert.ok(refused.includes(fn), fn);
 });
 
 // Which runners get the main Mac's memory (convex/sync.ts setRunnerMemoryAccess): never a box.

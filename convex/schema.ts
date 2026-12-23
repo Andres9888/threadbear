@@ -1151,6 +1151,11 @@ export const appSchema = defineSchema({
     rules: v.number(),
     format: v.number(),
     at: v.number(),
+    // The first and last seq this file has anything of (API 178), of the
+    // stretch's: which of its files has an event. None: from before that, or
+    // an older runner's, and a search finds it by their headers.
+    first: v.optional(v.number()),
+    last: v.optional(v.number()),
     // The runner whose addText stored it (stage 3): never changed, a move
     // included (runnerId says whose it is now). None: stage 2's, before this.
     uploadedBy: v.optional(v.string()),
@@ -1230,6 +1235,16 @@ export const appSchema = defineSchema({
     gaps: v.optional(v.array(v.object({ from: v.number(), to: v.number() }))),
     threads: v.optional(v.array(v.object({ why: v.string(), n: v.number(), from: v.number(), some: v.array(v.object({ id: v.string(), from: v.number() })) }))),
   }).index('by_runnerId', ['runnerId']),
+  // What searches of the archive have read this hour and this day (API 178,
+  // archiveSearch.ts), against what they may: one row for each key that
+  // searches (`owner`) and one for the whole deployment (`all`). A search
+  // counts the most it may read before it reads any, and what it did read
+  // once it's done. `from`: when the hour or day began.
+  archiveSearchUse: defineTable({
+    key: v.string(),
+    hour: v.object({ from: v.number(), reads: v.number(), bytes: v.number() }),
+    day: v.object({ from: v.number(), reads: v.number(), bytes: v.number() }),
+  }).index('by_key', ['key']),
   // The owner's limits for the archive (archive:setLimits, API 152): one row,
   // or none for the defaults (archiveFiles.ts DEFAULT_TEXT_LIMIT).
   archiveSettings: defineTable({

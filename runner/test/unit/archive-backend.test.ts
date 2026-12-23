@@ -64,7 +64,7 @@ async function upload(b: B, key: string, runnerId: string, id: string, bytes: nu
   return claimAndFinish(b.ctx, archive.claimTextUpload, archive.finishTextUpload, { ticket, storageId: b.file(id, bytes), bytes });
 }
 
-const add = (b: B, key: string, runnerId: string, threadId: string, fromSeq: number, toSeq: number, files: { storageId: string; sha256: string }[]) =>
+const add = (b: B, key: string, runnerId: string, threadId: string, fromSeq: number, toSeq: number, files: { storageId: string; sha256: string; first?: number; last?: number }[]) =>
   call(b.ctx, archive.addText, { key, runnerId, threadId, fromSeq, toSeq, rules: 1, format: ARCHIVE_FORMAT, events: toSeq - fromSeq + 1, files });
 
 const usage = (b: B, runnerId: string) => b.rows('archiveUsage').find((u) => u.runnerId === runnerId) ?? { bytes: 0, files: 0 };
@@ -268,6 +268,26 @@ async function drainClear(b: B): Promise<number> {
   }
   throw new Error('the clear never finished');
 }
+
+test("a file's own first and last seq are kept as the upload says them (178), and none from a runner that doesn't", async () => {
+  const b = await setup();
+  await upsert(b, OWNER, T, LAPTOP);
+  let n = 0;
+  const file = async (range: { first?: number; last?: number }) => {
+    const id = `r${n++}`;
+    await upload(b, OWNER, LAPTOP, id, 100);
+    return { storageId: id, sha256: SHA('a'), ...range };
+  };
+  assert.ok('ok' in (await add(b, OWNER, LAPTOP, T, 0, 9, [await file({ first: 0, last: 4 }), await file({ first: 4, last: 8 })])));
+  assert.ok('ok' in (await add(b, OWNER, LAPTOP, T, 10, 12, [await file({})])));
+  assert.deepEqual(b.rows('archiveText').map((r) => [r.first, r.last]), [[0, 4], [4, 8], [undefined, undefined]]);
+  // One without the other, the wrong way round, or not in the stretch.
+  for (const range of [{ first: 13 }, { last: 13 }, { first: 14, last: 13 }, { first: 12, last: 13 }, { first: 13, last: 15 }, { first: 13.5, last: 14 }]) {
+    const f = await file(range);
+    assert.deepEqual(await add(b, OWNER, LAPTOP, T, 13, 14, [f]), { refused: 'a stretch of archive text out of bounds' }, JSON.stringify(range));
+    assert.equal(b.hasFile(f.storageId), false);
+  }
+});
 
 test("S2: a thread removed in runs loses its archive text in the first, before its messages; its mark and number go last", async () => {
   const b = await setup();

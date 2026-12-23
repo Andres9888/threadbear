@@ -32,7 +32,7 @@ import type { SegmentBackend } from './archive-put.ts';
 import type { Report } from './archive-report.ts';
 import type { Logger } from './log.ts';
 import type { Confirm, Hole, Refusal, UploadState } from './archive-index.ts';
-import { ARCHIVE_FORMAT, firstOwnSeq } from './archive-format.ts';
+import { ARCHIVE_FORMAT, firstOwnSeq, seqsIn } from './archive-format.ts';
 import { SCRUB_RULES_VERSION } from './redaction.ts';
 import { BACKFILL_SHARE, MAX_BLOCK, MAX_EVENT } from './archive-limits.ts';
 
@@ -113,7 +113,8 @@ export type TextMark = { threadId: string; throughSeq: number; rules?: number } 
 // the deployment's against its limit (`cap`; 152 says `textTotal` and `limit`
 // too). `leaving`: index bytes in `total` that are about to go (S7).
 export type ArchiveUsage = { bytes: number; files: number; total?: number; textTotal?: number; limit?: number; leaving?: number; cap: number; allowance: number };
-type TextFile = { storageId: string; sha256: string };
+// `first` and `last`: the seqs of its first and last block (none in a file with none).
+type TextFile = { storageId: string; sha256: string; first?: number; last?: number };
 // `gap`: it starts past the mark on purpose (a thread moved here: the
 // other runner's stretch before it isn't this one's), recorded as a hole.
 export type AddText = { threadId: string; fromSeq: number; toSeq: number; rules: number; format: number; events: number; files: TextFile[]; gap?: boolean };
@@ -813,7 +814,7 @@ export class ArchiveUploader {
           if (isLater(e)) throw atLimit(e);
           throw e;
         }
-        files.push({ storageId, sha256: this.deps.sha256(f) });
+        files.push({ storageId, sha256: this.deps.sha256(f), ...seqsIn(f) });
         bytes += f.length;
       }
       try {

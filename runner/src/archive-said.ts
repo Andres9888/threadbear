@@ -1,0 +1,110 @@
+// What a search of the archive in Convex says of itself: which computers'
+// text it covered, to when, and what it may have missed
+// (docs/archive-search-plan.md, stage 3, piece C's rule 2). Only what the
+// search asked for counts: its dates and its computers. Pure and shared:
+// Convex's search works out `computers` (computerOf), the runner that asked
+// writes the lines.
+
+type Span = { from: number; to: number };
+type Named = { id: string; title?: string };
+/** A computer's own word (convex/schema.ts archiveReports; archive-report.ts makes it). */
+export type SaidRow = { at: number; off?: true; to?: number; gaps?: Span[]; threads?: { why: string; n: number; from: number; some: { id: string; from: number }[] }[] };
+/** How far back it was searched (archive-find.ts Reach). */
+type Reach = { segments: number; searched: number; from?: number; none?: true };
+/**
+ * A computer that was asked for. `heard`: when it last said what it has (none:
+ * never, so what may be missing isn't known); `to`, `gaps` and `missing`, what
+ * it said, as far as the dates asked for reach. `from`: only its text from then
+ * on was searched; `none`: none of it was.
+ */
+export type Computer = Reach & { runnerId: string; name: string; heard?: number; off?: true; to?: number; gaps: Span[]; missing: { why: string; n: number; some: Named[] }[] };
+
+/** `there`: the threads named that may still be, by id, with their titles. One that's gone since isn't counted. */
+export function computerOf(who: { runnerId: string; name: string }, row: SaidRow | null, reach: Reach, there: ReadonlyMap<string, string>, since = 0, until = Infinity): Computer {
+  const c: Computer = { runnerId: who.runnerId, name: who.name, segments: reach.segments, searched: reach.searched, ...(reach.from === undefined ? {} : { from: reach.from }), ...(reach.none ? { none: true } : {}), gaps: [], missing: [] };
+  if (!row) return c;
+  c.heard = row.at;
+  if (row.off) return { ...c, off: true };
+  if ((row.to ?? 0) < until) c.to = row.to ?? 0;
+  c.gaps = (row.gaps ?? []).filter((g) => g.from < until && g.to > since);
+  for (const t of row.threads ?? []) {
+    if (t.from >= until) continue;
+    const out = t.some.filter((x) => x.from >= until || !there.has(x.id));
+    const n = t.n - out.length;
+    if (n > 0) c.missing.push({ why: t.why, n, some: t.some.filter((x) => !out.includes(x)).map((x) => ({ id: x.id, title: there.get(x.id)! })) });
+  }
+  return c;
+}
+
+export type Searched = {
+  computers: Computer[];
+  // Computers some of whose index couldn't be read.
+  unread: string[];
+  leftOut: string[];
+  more: boolean;
+  unsure: number;
+  capped?: 'time' | 'text';
+};
+
+// One says what it has every 10 minutes at least (archive-report.ts), so past this it isn't there.
+const QUIET_MS = 15 * 60_000;
+const NAMES = 5;
+const WHY: Record<string, [one: string, many: string]> = {
+  new: ['not read there yet', 'not read there yet'],
+  unread: ['with newer text not read there yet', 'with newer text not read there yet'],
+  tool: ['waiting for a tool to finish', 'waiting for tools to finish'],
+  held: ['waiting for its folder\'s secret values', 'waiting for their folders\' secret values'],
+  refused: ["Convex won't take yet", "Convex won't take yet"],
+  left: ['not in the index yet', 'not in the index yet'],
+};
+const SENDING = 'still being sent';
+
+/** The lines a search ends with, the one saying all is well first. */
+export function saidLines(s: Searched, now: number): string[] {
+  const lines: string[] = [];
+  const all = (list: Computer[], f: (c: Computer) => string) => list.map(f).join(', ');
+  const quiet = (c: Computer) => c.heard !== undefined && !c.off && now - c.heard > QUIET_MS && c.to !== undefined;
+  const on = s.computers.filter((c) => !c.off);
+  const cut = on.filter((c) => c.from !== undefined && !c.none);
+  const none = on.filter((c) => c.none && c.segments);
+  const whole = on.filter((c) => c.heard !== undefined && !cut.includes(c) && !none.includes(c));
+  if (whole.length) lines.push(`Searched: ${all(whole, (c) => (c.to === undefined ? c.name : `${c.name} to ${clock(c.to, now)}`))}.`);
+  const read = (c: Computer) => !s.unread.includes(c.runnerId);
+  const why = s.capped === 'time' ? 'it ran out of time' : "that's as many reads as one search may make";
+  if (cut.some(read)) lines.push(`Searched back to ${all(cut.filter(read), (c) => `${day(c.from!, now)} on ${c.name}`)} (${why}). Ask with \`until\` for older.`);
+  if (none.some(read)) lines.push(`Not searched: ${all(none.filter(read), (c) => c.name)} (${why}). Ask with narrower dates.`);
+  for (const c of [...cut, ...none].filter((x) => !read(x))) lines.push(`Part of ${c.name}'s index couldn't be read: anything there${c.none ? '' : ` before ${day(c.from!, now)}`} may be missing.`);
+  for (const c of on.filter(quiet)) lines.push(`${c.name} was last heard from ${ago(now - c.heard!)} ago: anything there since ${clock(c.to!, now)} may be missing.`);
+  for (const c of on.filter((x) => x.gaps.length)) lines.push(`May be missing: anything on ${c.name} from ${c.gaps.slice(-NAMES).map((g) => `${clock(g.from, now)} to ${clock(g.to, now)}`).join(', ')}${c.gaps.length > NAMES ? `, and ${c.gaps.length - NAMES} earlier stretches` : ''}.`);
+  const missing = on.flatMap((c) => c.missing.map((m) => {
+    const names = m.some.slice(0, NAMES).map((t) => t.title || t.id.slice(0, 8));
+    if (m.n > names.length && names.length) names.push(`${m.n - names.length} more`);
+    return `${m.n} thread${m.n === 1 ? '' : 's'} on ${c.name} ${WHY[m.why]?.[m.n === 1 ? 0 : 1] ?? SENDING}${names.length ? ` (${names.join(', ')})` : ''}`;
+  }));
+  if (missing.length) lines.push(`May be missing: ${missing.join('; ')}.`);
+  const unknown = on.filter((c) => c.heard === undefined);
+  if (unknown.length) lines.push(`Not known what may be missing: ${all(unknown, (c) => c.name)}.`);
+  const off = s.computers.filter((c) => c.off);
+  if (off.length) lines.push(`Not searched, as thread search is off there: ${all(off, (c) => c.name)}.`);
+  if (s.unsure) lines.push(`${s.unsure} more that may match couldn't be checked${s.capped === 'time' ? ' in time' : ''}.`);
+  else if (s.more) lines.push('There may be more: use more words, or dates.');
+  if (s.leftOut.length) lines.push(`Not searched for, as too common, single letters or too many: ${s.leftOut.join(', ')}.`);
+  return lines;
+}
+
+const two = (n: number) => String(n).padStart(2, '0');
+// A day as people say it, by this computer's clock; its year when it isn't this one.
+function day(ts: number, now: number): string {
+  const d = new Date(ts);
+  return `${d.getDate()} ${['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'][d.getMonth()]}${d.getFullYear() === new Date(now).getFullYear() ? '' : ` ${d.getFullYear()}`}`;
+}
+function clock(ts: number, now: number): string {
+  const d = new Date(ts);
+  const time = `${two(d.getHours())}:${two(d.getMinutes())}`;
+  return d.toDateString() === new Date(now).toDateString() ? time : `${day(ts, now)}, ${time}`;
+}
+function ago(ms: number): string {
+  const [n, what] = ms < 3_600_000 ? [ms / 60_000, 'minute'] : ms < 2 * 86_400_000 ? [ms / 3_600_000, 'hour'] : [ms / 86_400_000, 'day'];
+  const k = Math.round(n);
+  return `${k} ${what}${k === 1 ? '' : 's'}`;
+}

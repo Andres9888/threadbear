@@ -95,6 +95,11 @@ export class FakeBackend {
     const overlaps = this.rows.some((r) => r.threadId === a.threadId && r.toSeq >= a.fromSeq);
     if ((m && a.fromSeq < expected) || (a.fromSeq > expected && !a.gap) || overlaps) return (discard(), { stale: true, throughSeq: m?.throughSeq ?? -1, ...(m ? { rev: m.rev ?? 0, holes: m.holes ?? [] } : {}) });
     if (this.full && a.files.length && !(this.v152 && isResend(m, a.toSeq))) return (discard(), { over: true });
+    // Each file's own seqs (178) are those of its first and last block.
+    for (const f of a.files) {
+      const seqs = blocksOf([this.files.get(f.storageId)!]).map((b) => b.seq);
+      assert.deepEqual([f.first, f.last], [seqs[0], seqs.at(-1)]);
+    }
     for (const [part, f] of a.files.entries()) this.rows.push({ threadId: a.threadId, fromSeq: a.fromSeq, toSeq: a.toSeq, part, storageId: f.storageId, sha256: f.sha256 });
     const holes = a.fromSeq > expected ? [...(m?.holes ?? []), { from: expected, to: a.fromSeq - 1 }] : m?.holes;
     if (this.grow) this.total += a.files.reduce((n, f) => n + (this.files.get(f.storageId)?.length ?? 0), 0);

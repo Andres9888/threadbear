@@ -206,6 +206,13 @@ export function readHeader(bytes: Uint8Array, fileSize?: number): { header: Arch
   return { header, blocks };
 }
 
+/** The seqs of a whole file's first and last block, or none when it has no block. */
+export function seqsIn(file: Uint8Array): { first?: number; last?: number } {
+  const h = readHeader(file, file.length);
+  if ('need' in h) throw new Error('not an archive text file: it ends early');
+  return h.blocks.length ? { first: h.blocks[0]!.seq, last: h.blocks.at(-1)!.seq } : {};
+}
+
 /**
  * A block's text from its bytes (`file.subarray(start, end)`, or a range
  * fetch of them). With `len` (its header row's), it inflates to no more

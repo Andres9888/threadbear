@@ -675,6 +675,20 @@ test('what a runner says of its index goes only to a backend of 178 or later, an
   }
 });
 
+test("a file's own seqs go only to a backend of 178 or later; an older one would refuse the stretch", async () => {
+  for (const api of [177, 178]) {
+    const { sync, calls } = setup({ apiVersion: api });
+    sync.start();
+    await sync.flushNow();
+    const t = sync.archiveText();
+    assert.ok(t && t !== 'tooOld');
+    await t.addText({ threadId: 'T', fromSeq: 0, toSeq: 3, rules: 1, format: 1, events: 2, files: [{ storageId: 'f', sha256: 'a', first: 1, last: 2 }] });
+    const sent = calls.find((c) => c.fn === 'archive:addText')!.args;
+    assert.deepEqual([sent.files, sent.toSeq], [[{ storageId: 'f', sha256: 'a', ...(api >= 178 ? { first: 1, last: 2 } : {}) }], 3]);
+    await sync.stop();
+  }
+});
+
 test('a claim says the thread comes into a private folder only to a backend of 178 or later; an older one would refuse it', async () => {
   for (const api of [177, 178]) {
     const { sync, calls } = setup({ apiVersion: api });

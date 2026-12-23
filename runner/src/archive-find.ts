@@ -166,7 +166,7 @@ export function textHolds(text: string, need: readonly string[][], any: boolean)
 }
 
 /** So much at once: each run waits until its weight fits (or nothing else is running), in the order asked. */
-class Gate {
+export class Gate {
   private used = 0;
   private waiting: { weight: number; go: () => void }[] = [];
   private most: number;

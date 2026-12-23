@@ -17,7 +17,7 @@ import { MAX_PARTS } from '../runner/src/archive-format';
 
 export type Place = { segment: Id<'archiveSegments'>; num: number; seq: number };
 // Whose text it is, and the stretch's files in order: the event is in one of them.
-export type Shown = { threadId: string; fromSeq: number; files: Doc<'archiveText'>[] };
+export type Shown = { threadId: string; title: string; fromSeq: number; files: Doc<'archiveText'>[] };
 
 /** For each place, what may be read and shown of it now, or null. */
 export async function placesShown(ctx: QueryCtx | MutationCtx, places: Place[], now: number): Promise<(Shown | null)[]> {
@@ -36,7 +36,7 @@ export async function placesShown(ctx: QueryCtx | MutationCtx, places: Place[], 
       continue;
     }
     const files = await stretchOf(ctx, t.threadId, p.seq);
-    out.push(files.length && sameText(files[0]!, seg) ? { threadId: t.threadId, fromSeq: files[0]!.fromSeq, files } : null);
+    out.push(files.length && sameText(files[0]!, seg) ? { threadId: t.threadId, title: t.title, fromSeq: files[0]!.fromSeq, files } : null);
   }
   return out;
 }
@@ -48,7 +48,7 @@ async function liveSegment(ctx: QueryCtx | MutationCtx, id: Id<'archiveSegments'
   return seg && (seg.retireAt === undefined || seg.retireAt > now) ? seg : null;
 }
 
-type OpenThread = { threadId: string; throughSeq: number; runnerId: string; sharing: Sharing };
+type OpenThread = { threadId: string; title: string; throughSeq: number; runnerId: string; sharing: Sharing };
 
 // The thread of a number, if any of it may be shown: there, not being
 // cleared, with a mark.
@@ -61,7 +61,7 @@ async function openThread(ctx: QueryCtx | MutationCtx, num: number, sharing: Map
   const t = await ctx.db.query('threads').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).unique();
   if (!mark || !t?.runnerId) return null;
   if (!sharing.has(t.runnerId)) sharing.set(t.runnerId, await sharingOf(ctx, t.runnerId));
-  return { threadId, throughSeq: mark.throughSeq, runnerId: t.runnerId, sharing: sharing.get(t.runnerId)! };
+  return { threadId, title: t.title, throughSeq: mark.throughSeq, runnerId: t.runnerId, sharing: sharing.get(t.runnerId)! };
 }
 
 // Whether a runner shares its archive: a word of its own, or of the

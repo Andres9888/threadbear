@@ -22,6 +22,7 @@ import type { Doc, Id } from './_generated/dataModel';
 import { actAs, actionAuth, checkRunnerId, forbidden, hasAllowance, isSeq, runnerAuth, sha256 } from './lib';
 import { closedId, MAX_RUNNER_UPLOAD_BYTES, ownThread } from './sync';
 import { isThreadId, type Caller } from './runnerAccess';
+import { runSearch, searchAnswer, searchArgs } from './archiveSearch';
 import { newClaim, UPLOAD_CLAIM_MS } from './uploads';
 import { archiveReport, archiveRoom, archiveTotal, archiveUsageRow, attachIndexParts, bindingStaging, PURGE_SEGMENTS, purgeRetiredSegments, countArchive, DEFAULT_TEXT_LIMIT, dropStaging, expireIndexPart, INDEX_PART_MS, indexRoom, leavingBytes, liveTickets, MAX_REPLACES, PUT_MAX_BYTES, PUT_MAX_PARTS, type Staging, stagingOf, writeStaging, nextCounter, numFor, numOf, discardTextUpload, dropPage, holesThrough, newestText, isResendOf, MAX_TEXT_LIMIT, MIN_TEXT_LIMIT, RUNNER_ARCHIVE_BYTES, TEXT_TICKET_MS, textCharge, textLimit, withHole } from './archiveFiles';
 import { ARCHIVE_FORMAT, MAX_PARTS } from '../runner/src/archive-format';
@@ -723,7 +724,24 @@ export const indexReport = mutation({
   },
 });
 
-const fileArg = v.object({ storageId: v.id('_storage'), sha256: v.string() });
+/**
+ * Searches the archive's text over the computers asked for: the likeliest
+ * events (30 at most), each as Convex holds it now, and what it may have
+ * missed (docs/protocol/keys.md, "Searching the archive"). Owner only until
+ * stage 4. Thrown: `rateLimited`, when searches have read all they may this
+ * hour or day (archiveSearch.ts SEARCH_BUDGET); `badArgs`.
+ */
+export const search = action({
+  args: searchArgs,
+  returns: searchAnswer,
+  handler: (ctx, a): Promise<Infer<typeof searchAnswer>> => runSearch(ctx, a),
+});
+
+// `first` and `last` (178): the first and last seq the file has anything of,
+// so a search reads the one of a stretch's files that has an event.
+const fileArg = v.object({ storageId: v.id('_storage'), sha256: v.string(), first: v.optional(v.number()), last: v.optional(v.number()) });
+// Both or neither, and in the stretch.
+const rangeFits = (f: Infer<typeof fileArg>, s: { fromSeq: number; toSeq: number }) => (f.first === undefined || f.last === undefined ? f.first === f.last : isSeq(f.first) && isSeq(f.last) && s.fromSeq <= f.first && f.first <= f.last && f.last <= s.toSeq);
 const addAnswer = v.union(
   v.object({ ok: v.literal(true), throughSeq: v.number(), ...markExtra, usage: usageOut }),
   v.object({ closed: v.literal(true) }),
@@ -764,7 +782,7 @@ export const addText = mutation({
     const discard = async () => {
       for (const u of uploads) await discardTextUpload(ctx, u);
     };
-    if (!isThreadId(a.threadId) || !isSeq(a.fromSeq) || !isSeq(a.toSeq) || a.fromSeq > a.toSeq || !isSeq(a.rules) || !isSeq(a.events) || a.events > MAX_EVENTS || a.files.length > MAX_PARTS || a.files.some((f) => !/^[0-9a-f]{64}$/.test(f.sha256))) {
+    if (!isThreadId(a.threadId) || !isSeq(a.fromSeq) || !isSeq(a.toSeq) || a.fromSeq > a.toSeq || !isSeq(a.rules) || !isSeq(a.events) || a.events > MAX_EVENTS || a.files.length > MAX_PARTS || a.files.some((f) => !/^[0-9a-f]{64}$/.test(f.sha256) || !rangeFits(f, a))) {
       await discard();
       return { refused: 'a stretch of archive text out of bounds' };
     }
@@ -845,7 +863,7 @@ export const addText = mutation({
     const rev = await nextCounter(ctx, 'rev');
     const num = await numFor(ctx, a.threadId);
     for (const [part, u] of uploads.entries()) {
-      await ctx.db.insert('archiveText', { threadId: a.threadId, runnerId: a.runnerId, uploadedBy: a.runnerId, rev, fromSeq: a.fromSeq, toSeq: a.toSeq, part, parts: uploads.length, storageId: u.storageId!, bytes: sizes[part]!, events: a.events, sha256: a.files[part]!.sha256, rules: a.rules, format: a.format, at: now });
+      await ctx.db.insert('archiveText', { threadId: a.threadId, runnerId: a.runnerId, uploadedBy: a.runnerId, rev, fromSeq: a.fromSeq, toSeq: a.toSeq, part, parts: uploads.length, storageId: u.storageId!, bytes: sizes[part]!, events: a.events, sha256: a.files[part]!.sha256, ...(a.files[part]!.first === undefined ? {} : { first: a.files[part]!.first, last: a.files[part]!.last }), rules: a.rules, format: a.format, at: now });
       await ctx.db.patch('archiveUploads', u._id, { attachedAt: now, bytes: sizes[part]! });
     }
     const holes = a.fromSeq > expected ? withHole(mark?.holes, expected, a.fromSeq - 1) : mark?.holes;

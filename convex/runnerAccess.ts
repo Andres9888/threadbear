@@ -216,6 +216,8 @@ export const ACCESS: Record<string, Access> = {
   liveSegments: 'owner',
   putSegment: 'owner',
   indexReport: 'owner',
+  // The archive's search (API 178): every runner's text, so the owner's alone until stage 4.
+  search: 'owner',
   // The archive's limits (API 152): the owner's alone to see and set.
   textLimits: 'owner',
   setLimits: 'owner',

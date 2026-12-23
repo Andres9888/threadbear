@@ -180,5 +180,12 @@ test('every runner module convex/ imports is in the deploy snapshot', async () =
     }
   };
   walk(convex);
+  // And what those import in turn (types too, as the deploy checks them).
+  for (const file of FUNCTION_PATHS.filter((p: string) => /^runner\/src\/.*\.ts$/.test(p))) {
+    for (const m of fs.readFileSync(path.resolve(convex, '..', file), 'utf8').matchAll(/from '(\.[^']+)'/g)) {
+      const its = path.posix.join(path.posix.dirname(file), m[1]!);
+      if (!FUNCTION_PATHS.includes(its)) missing.push(`${file} -> ${its}`);
+    }
+  }
   assert.deepEqual(missing, []);
 });

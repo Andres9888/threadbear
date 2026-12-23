@@ -1,0 +1,72 @@
+// What a search in Convex says it covered and may have missed
+// (archive-said.ts; piece C's rule 2): every way a computer's own word can be
+// missing, old or short of the dates asked for.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { computerOf, saidLines, type Computer, type SaidRow, type Searched } from '../../src/archive-said.ts';
+
+const at = (h: number, m = 0, d = 23) => new Date(2026, 11, d, h, m).getTime();
+const NOW = at(14, 10);
+const MAC = { runnerId: 'mac', name: "Mike's Mac" };
+const STUDIO = { runnerId: 'studio', name: 'Studio Mac' };
+const WHOLE = { segments: 3, searched: 3 };
+const fine = (to: number, more: Partial<SaidRow> = {}): SaidRow => ({ at: at(14, 5), to, gaps: [], threads: [], ...more });
+const none = new Map<string, string>();
+const say = (computers: Computer[], more: Partial<Searched> = {}, now = NOW) => saidLines({ computers, unread: [], leftOut: [], more: false, unsure: 0, ...more }, now);
+
+test('all well is one line', () => {
+  const both = [computerOf(MAC, fine(at(14, 5)), WHOLE, none), computerOf(STUDIO, fine(at(13, 50)), WHOLE, none)];
+  assert.deepEqual(say(both), ["Searched: Mike's Mac to 14:05, Studio Mac to 13:50."]);
+  // Dates all before what it says it has.
+  assert.deepEqual(say([computerOf(MAC, fine(at(14, 5)), WHOLE, none, 0, at(9))]), ["Searched: Mike's Mac."]);
+  // Nothing there of those dates, by its own word.
+  assert.deepEqual(say([computerOf(MAC, fine(at(14, 5)), { segments: 0, searched: 0 }, none)]), ["Searched: Mike's Mac to 14:05."]);
+});
+
+test("how far back it got, and what couldn't be read", () => {
+  const cut = [computerOf(MAC, fine(at(14, 5)), { segments: 9, searched: 4, from: new Date(2026, 7, 3).getTime() }, none), computerOf(STUDIO, fine(at(14)), { segments: 9, searched: 4, from: new Date(2025, 9, 9).getTime() }, none)];
+  assert.deepEqual(say(cut), ["Searched back to 3 August on Mike's Mac, 9 October 2025 on Studio Mac (that's as many reads as one search may make). Ask with `until` for older."]);
+  assert.match(say(cut, { capped: 'time' })[0]!, /\(it ran out of time\)/);
+  assert.deepEqual(say(cut, { unread: ['studio'] }), ["Searched back to 3 August on Mike's Mac (that's as many reads as one search may make). Ask with `until` for older.", "Part of Studio Mac's index couldn't be read: anything there before 9 October 2025 may be missing."]);
+  const nothing = computerOf(MAC, fine(at(14, 5)), { segments: 9, searched: 0, none: true }, none);
+  assert.match(say([nothing])[0]!, /^Not searched: Mike's Mac/);
+  assert.deepEqual(say([nothing], { unread: ['mac'] }), ["Part of Mike's Mac's index couldn't be read: anything there may be missing."]);
+});
+
+test("a computer not heard from, one that never said, and one whose search is off", () => {
+  const quiet = computerOf(STUDIO, fine(at(11, 2), { at: at(11, 10) }), WHOLE, none);
+  assert.deepEqual(say([quiet]), ['Searched: Studio Mac to 11:02.', 'Studio Mac was last heard from 3 hours ago: anything there since 11:02 may be missing.']);
+  assert.equal(say([computerOf(STUDIO, fine(at(13, 50), { at: NOW - 15 * 60_000 }), WHOLE, none)]).length, 1, 'a report every 10 minutes: not quiet yet');
+  // Asked only for what it had by then.
+  assert.deepEqual(say([computerOf(STUDIO, fine(at(11, 2), { at: at(11, 10) }), WHOLE, none, 0, at(10))]), ['Searched: Studio Mac.']);
+  assert.deepEqual(say([computerOf(STUDIO, null, WHOLE, none)]), ['Not known what may be missing: Studio Mac.']);
+  assert.deepEqual(say([computerOf(STUDIO, { at: 1, off: true }, { segments: 0, searched: 0 }, none)]), ['Not searched, as thread search is off there: Studio Mac.']);
+  // A day it isn't today is said.
+  assert.match(say([computerOf(STUDIO, fine(at(22, 0, 20), { at: at(22, 0, 20) }), WHOLE, none)])[1]!, /^Studio Mac was last heard from 3 days ago: anything there since 20 December, 22:00/);
+});
+
+test('threads and times that may be missing, only those the dates asked for reach', () => {
+  const row = fine(at(14, 5), {
+    gaps: [{ from: at(2), to: at(3) }, { from: at(8), to: at(9) }],
+    threads: [
+      { why: 'sending', n: 3, from: at(4), some: [{ id: 't1', from: at(4) }, { id: 't2', from: at(10) }, { id: 'gone', from: at(4) }] },
+      { why: 'tool', n: 1, from: at(12), some: [{ id: 't3', from: at(12) }] },
+    ],
+  });
+  const there = new Map([['t1', 'Fix the build'], ['t2', ''], ['t3', 'Deploy']]);
+  // One that's gone since is neither named nor counted.
+  assert.deepEqual(say([computerOf(MAC, row, WHOLE, there)]).slice(1), ["May be missing: anything on Mike's Mac from 02:00 to 03:00, 08:00 to 09:00.", "May be missing: 2 threads on Mike's Mac still being sent (Fix the build, t2); 1 thread on Mike's Mac waiting for a tool to finish (Deploy)."]);
+  assert.deepEqual(say([computerOf(MAC, row, WHOLE, there, at(9), at(11))]).slice(1), ["May be missing: 2 threads on Mike's Mac still being sent (Fix the build, t2)."]);
+  assert.deepEqual(say([computerOf(MAC, row, WHOLE, there, 0, at(9))]).slice(1), ["May be missing: anything on Mike's Mac from 02:00 to 03:00, 08:00 to 09:00.", "May be missing: 1 thread on Mike's Mac still being sent (Fix the build)."]);
+  assert.equal(say([computerOf(MAC, row, WHOLE, there, 0, at(2))]).length, 1);
+  // More than are named.
+  const many = fine(at(14, 5), { threads: [{ why: 'left', n: 9, from: 1, some: [{ id: 't1', from: 1 }] }] });
+  assert.match(say([computerOf(MAC, many, WHOLE, there)])[1]!, /9 threads on Mike's Mac not in the index yet \(Fix the build, 8 more\)/);
+});
+
+test('words not searched for, places not checked, and that there may be more', () => {
+  const c = [computerOf(MAC, fine(at(14, 5)), WHOLE, none)];
+  assert.deepEqual(say(c, { leftOut: ['the', 'file'] }).slice(1), ['Not searched for, as too common, single letters or too many: the, file.']);
+  assert.deepEqual(say(c, { more: true }).slice(1), ['There may be more: use more words, or dates.']);
+  assert.deepEqual(say(c, { more: true, unsure: 4, capped: 'time' }).slice(1), ["4 more that may match couldn't be checked in time."]);
+});

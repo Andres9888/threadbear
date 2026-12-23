@@ -3701,10 +3701,12 @@ export class ConvexSync {
     const runnerId = this.runnerId;
     const post = (kind: 'mutation' | 'query', fn: string, args: Record<string, unknown>) => this.post(kind, fn, { key, runnerId, ...args });
     const v152 = this.backendApiVersion >= ARCHIVE_LIMITS_API_VERSION;
+    // Before it, a file's own seqs aren't an argument it knows.
+    const v178 = this.backendApiVersion >= ARCHIVE_FIND_API_VERSION;
     return {
       uploadUrl: async (resend, bytes) => (await post('mutation', 'archive:textUploadUrl', v152 ? { ...(resend ? { resend } : {}), ...(bytes !== undefined ? { bytes } : {}) } : {})) as string,
       upload: (url, bytes) => this.upload(url, bytes, 'application/octet-stream'),
-      addText: async (a) => (await post('mutation', 'archive:addText', a)) as AddTextAnswer,
+      addText: async (a) => (await post('mutation', 'archive:addText', v178 ? a : { ...a, files: a.files.map(({ storageId, sha256 }) => ({ storageId, sha256 })) })) as AddTextAnswer,
       dropText: async (threadId, fromSeq, keep) => (await post('mutation', 'archive:dropText', { threadId, fromSeq, ...(keep && v152 ? { keep } : {}) })) as DropAnswer,
       marks: async (cursor) => (await post('query', 'archive:textMarks', cursor ? { cursor } : {})) as Awaited<ReturnType<ArchiveTextBackend['marks']>>,
       ...(v152 ? { usage: async () => (await post('query', 'archive:textUsage', {})) as Awaited<ReturnType<NonNullable<ArchiveTextBackend['usage']>>> } : {}),
@@ -3727,7 +3729,7 @@ export class ConvexSync {
             } satisfies SegmentBackend,
           }
         : {}),
-      ...(this.backendApiVersion >= ARCHIVE_FIND_API_VERSION && this.ownerKey()
+      ...(v178 && this.ownerKey()
         ? {
             report: async (report) => {
               await post('mutation', 'archive:indexReport', { report });

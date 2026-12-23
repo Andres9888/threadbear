@@ -2873,6 +2873,16 @@ stops offering Agent Archive's thread search.
        day that's every minute: 43,200 writes a month, about 40 MB of
        database reads and writes. This is 4,320 at the most, about 2 MB
        (nothing missing) to 4 (a couple of threads named), 21 at its fullest.
+     - The search (`archive:search`, `convex/archiveSearch.ts`; its core,
+       `runner/src/archive-texts.ts`, has no Convex in it). As planned, but
+       for: a runner's own reads past 20 s stop, since a segment that's
+       replaced is readable for 30 s only; and what a search may read is
+       counted at the most it could be before it starts, then put right, so
+       many at once can't pass the limit together. More than 512 live
+       segments needs no word of its own: a search has reads to look one word
+       up in 400, so it says how far back it got before that. An event's
+       piece that no longer holds the words is looked for in the 4 nearest
+       others in its file.
    - For piece C, from S8's reviews: what of a thread other computers can't
      find yet. A first go (`notFindable`) said "nothing missing" in the
      cases below, so it was taken out (C3, above, says them). Its tests, one each:

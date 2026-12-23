@@ -10,6 +10,7 @@
 // as that one joins a tool's call, result and diffs into one body.
 import type { PersistedEvent } from './protocol.ts';
 import { isLetter } from './archive-segment.ts';
+import { fold, WORD } from './archive-snippet.ts';
 import { wroteInstead } from './runner/carry-on.ts';
 import { EARLIER, outputOfJob, wasCut, withholdPath, withholdReason } from './withhold.ts';
 
@@ -260,9 +261,6 @@ const INPUT_MAX = 4 * 1024 * 1024;
 // goes in as a quoted string ("" for a quote), so paths, dotted names,
 // colons, dashes, stars, NEAR and AND are only ever words.
 
-// What unicode61 counts as part of a word: letters, numbers, marks and
-// private-use characters; everything else separates. Lowercased, as it is.
-const WORD = /[\p{L}\p{N}\p{M}\p{Co}]+/gu;
 // A query with more words than this is cut: past it nothing ranks better.
 export const MAX_WORDS = 32;
 
@@ -274,11 +272,6 @@ export function words(text: string): string[] {
 // invisible one in ⚠️), which the index has no word for: asked for, it finds nothing.
 function tokens(text: string): string[] {
   return [...text.toLowerCase().matchAll(WORD)].map((m) => m[0]).filter(fold);
-}
-
-// As unicode61 compares them: without accents (café is cafe).
-function fold(word: string): string {
-  return /^[\x00-\x7f]*$/.test(word) ? word.toLowerCase() : word.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 }
 
 function quoted(s: string): string {
@@ -326,56 +319,4 @@ export const RECENCY_BOOST = 0.3;
 const RECENCY_HALF_LIFE_MS = 14 * 24 * 3600_000;
 export function recencyFactor(ageMs: number): number {
   return 1 + RECENCY_BOOST * 0.5 ** (Math.max(0, ageMs) / RECENCY_HALF_LIFE_MS);
-}
-
-/** A short piece of `text` around the most of `want` in one place, on one line. */
-export function snippet(text: string, want: string[], width = 220): string {
-  const flat = text.replace(/\s+/g, ' ').trim();
-  if (flat.length <= width) return flat;
-  const hits: { at: number; w: number }[] = [];
-  const folded = want.map(fold);
-  // A common word's first few hundred only, so a rare one further on is still seen.
-  const per = new Array<number>(want.length).fill(0);
-  for (const m of flat.matchAll(WORD)) {
-    const w = folded.indexOf(fold(m[0]));
-    if (w >= 0 && per[w]++ < 300) hits.push({ at: m.index, w });
-  }
-  let start = 0;
-  if (hits.length) {
-    // The window holding the most different words, a rare one counting a
-    // little more than a common one; the first such.
-    const weight = per.map((n) => 1 + 1 / Math.max(1, n));
-    let best = -1;
-    let j = 0;
-    let score = 0;
-    const seen = new Map<number, number>();
-    for (let i = 0; i < hits.length; i++) {
-      const n = seen.get(hits[i].w) ?? 0;
-      if (!n) score += weight[hits[i].w];
-      seen.set(hits[i].w, n + 1);
-      while (hits[i].at - hits[j].at > width - 40) {
-        const left = seen.get(hits[j].w)! - 1;
-        if (left) seen.set(hits[j].w, left);
-        else {
-          seen.delete(hits[j].w);
-          score -= weight[hits[j].w];
-        }
-        j++;
-      }
-      if (score > best + 1e-9) {
-        best = score;
-        start = Math.max(0, hits[j].at - 40);
-      }
-    }
-  }
-  start = Math.min(start, flat.length - width);
-  // On a word's edge, and never inside a surrogate pair.
-  if (start > 0) {
-    const sp = flat.lastIndexOf(' ', start);
-    start = sp >= 0 && start - sp < 20 ? sp + 1 : start;
-    if (/[\uDC00-\uDFFF]/.test(flat[start] ?? '')) start++;
-  }
-  let end = Math.min(flat.length, start + width);
-  if (/[\uD800-\uDBFF]/.test(flat[end - 1] ?? '')) end--;
-  return `${start > 0 ? '…' : ''}${flat.slice(start, end)}${end < flat.length ? '…' : ''}`;
 }
