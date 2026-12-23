@@ -883,4 +883,10 @@
 // 174: phone:messages returns `reply` (173) too, so the phones and the
 //    website draw the message that woke a thread as its sender's, as the
 //    Mac does. The shared page still doesn't have it.
-export const API_VERSION = 174;
+// 175: phone:prStates({ token, threadId, urls }), the title and state of the
+//    pull requests a thread links to, for their pills on the phones and the
+//    website: a `prStates` command for no thread, answered with
+//    [{ url, state, title? }] as phone:command's `result`. It returns null,
+//    queueing nothing, unless the thread's runner is online and its heartbeat
+//    says `prStates: true`, which a runner sends only to 175 or later.
+export const API_VERSION = 175;

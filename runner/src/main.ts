@@ -66,6 +66,7 @@ import { Projects, drainProjectMethods, projectMethods } from './projects.ts';
 import { ProjectTaskStore, answerParseView, drainTaskMethods, taskMethods, type ReadView, type TasksSource } from './project-tasks-store.ts';
 import { fillTask, tagExamples } from './task-autofill.ts';
 import { parseView, viewContext } from './task-views.ts';
+import { prStates } from './github-pr.ts';
 import { Quilt, quiltMethods } from './quilt.ts';
 import { LivePagesStore, livePageMethods, wireLivePages, type HostedPage } from './live-pages-store.ts';
 import { Librarian, librarianMethods } from './librarian.ts';
@@ -1451,6 +1452,8 @@ async function main(): Promise<void> {
       useReset: (accountId: string) => runner.useReset(accountId),
       // The website's saved views read in words (API 159): tasks.parseView's own checks and model.
       ...(box ? {} : { parseView: (p: Record<string, unknown>) => answerParseView(taskStore, readView, p) }),
+      // PRs' titles and states for their pills on the phones and website (API 175), from this machine's gh.
+      ...(box ? {} : { prStates: (urls: string[]) => prStates(urls) }),
       // The main Mac's Use this Mac's Claude logins (login-share.ts): its
       // logins sealed to this runner's secrets key, set up in accounts/.
       // A box's login is its cloud token, so not there.

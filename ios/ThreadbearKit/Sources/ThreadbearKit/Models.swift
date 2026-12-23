@@ -1269,6 +1269,10 @@ public enum BackendCompatibility {
     /// commands, for the palette over the reply box. Older backends get no
     /// palette; what's typed still runs as a command.
     public static let slashCommandsAPIVersion = 62
+    /// From 175 phone:prStates asks a thread's runner for the title and state
+    /// of the PRs its replies link to. Older backends leave their pills with
+    /// what the link says.
+    public static let prStatesAPIVersion = 175
     /// From 69 phone:interrupt stops a thread's running turn, so Send turns
     /// into Stop while one runs with nothing typed. Older backends have no Stop.
     public static let stopAPIVersion = 69
@@ -1589,6 +1593,8 @@ public struct CommandStatus: Codable, Sendable, Hashable {
     /// Anything that isn't a list of commands reads as none.
     public var commands: [SlashCommand]?
     public var designReviews: DesignReviewResult?
+    /// A prStates command's answer (API 175).
+    public var prs: [PRFact]?
     public init(state: CommandState, note: String? = nil, threadId: String? = nil, commands: [SlashCommand]? = nil) {
         self.state = state
         self.note = note
@@ -1614,6 +1620,7 @@ public struct CommandStatus: Codable, Sendable, Hashable {
         note = try c.decodeIfPresent(String.self, forKey: .note)
         threadId = try c.decodeIfPresent(String.self, forKey: .threadId)
         commands = try? c.decodeIfPresent([SlashCommand].self, forKey: .commands)
+        prs = try? c.decodeIfPresent([PRFact].self, forKey: .commands)
         // A design review comes as JSON text (phone:command, API 86), as its
         // notes' keys are option ids Convex can't take as object keys.
         if let text = try? c.decodeIfPresent(String.self, forKey: .commands) {

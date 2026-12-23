@@ -1027,6 +1027,42 @@ mod tests {
         }
     }
 
+    /// The cases the iPhone and the website run too.
+    #[test]
+    fn pr_names_match_the_shared_cases() {
+        let file: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../shared/cases/pr-names.json"
+        )))
+        .unwrap();
+        let cases = file["cases"].as_array().unwrap();
+        assert!(cases.len() > 20);
+        for c in cases.iter().filter(|c| c["differs"]["desktop"].is_null()) {
+            let input = &c["input"];
+            let name = PrRef::parse(input["url"].as_str().unwrap())
+                .and_then(|pr| PrName::of(input["words"].as_str().unwrap(), &pr));
+            // As the app's pill puts them together (pr_pills.rs).
+            let got = name.map(|n| {
+                let words = n.words.or_else(|| {
+                    input["title"]
+                        .as_str()
+                        .map(crate::task_mentions::short_title)
+                });
+                let mut out = serde_json::json!({ "label": n.label });
+                if let Some(words) = words {
+                    out["words"] = words.into();
+                }
+                out
+            });
+            assert_eq!(
+                got.unwrap_or_default(),
+                c["expect"],
+                "{}",
+                c["name"].as_str().unwrap_or("?")
+            );
+        }
+    }
+
     #[test]
     fn a_dropped_pr_keeps_its_number_and_title_in_its_chip() {
         let url = "https://github.com/acme/app/pull/72";

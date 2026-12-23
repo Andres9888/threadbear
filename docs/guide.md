@@ -1702,6 +1702,9 @@ a draft, purple once merged and red if closed, and it's what tells a PR from a
 task with the same number. Click it to open the PR, or drag it into the message
 box to talk about it. A PR link that's part of a sentence ("fixed in this one")
 stays a link, with a small mark in the same colours before it, and drags too.
+The iPhone app and the website draw the same pills, and a tap opens the PR on
+GitHub. They ask the thread's Mac for its title and colour, so while that's
+offline, and on a page you've shared, a pill has only its number.
 
 The panel has the PR's title, who opened it and when, its branch with lines
 added and removed, its status (approved, changes asked for, conflicts,

@@ -173,6 +173,9 @@ public protocol Backend: Sendable {
     /// Asks the thread's runner for the slash commands it can run (backend
     /// API 62). The list comes back as the command's `commands`.
     func slashCommands(threadId: String) async throws -> String
+    /// Asks the thread's runner what these PRs are (backend API 175). They come
+    /// back as the command's `prs`. Nil when that runner can't say now.
+    func prStates(threadId: String, urls: [String]) async throws -> String?
     /// Stop (backend API 69): ends the thread's running turn, as Stop on
     /// the Mac does, through an `interrupt` command for its runner.
     func interrupt(threadId: String) async throws -> String
@@ -618,6 +621,11 @@ public final class ConvexBackend: Backend, @unchecked Sendable {
 
     public func slashCommands(threadId: String) async throws -> String {
         try await command("phone:slashCommands", ["threadId": .string(threadId)])
+    }
+
+    public func prStates(threadId: String, urls: [String]) async throws -> String? {
+        let data = try await transport.mutation("phone:prStates", args(["threadId": .string(threadId), "urls": .array(urls.map { .string($0) })]))
+        return try Self.decode(String?.self, data)
     }
 
     public func interrupt(threadId: String) async throws -> String {

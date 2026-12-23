@@ -635,6 +635,31 @@ public final class FakeBackend: Backend, @unchecked Sendable {
         mutate { s in s.threadsById = s.threadsById.filter { ids.contains($0.key) } }
     }
 
+    /// `-ThreadbearPRs`: a thread whose reply links pull requests, "prs", in
+    /// each state, in a sentence, in a table and one its runner can't place.
+    public func showPRs() {
+        let pull = Self.samplePull
+        let text = """
+        **It clashes with your open PR [#72](\(pull)/72)**, which starts retiring `ai-files`. Whichever lands second needs a rebase.
+
+        - [#74](\(pull)/74) covers #6, and [PR 73](\(pull)/73) is still a draft. The old one, [app#75](\(pull)/75), was closed.
+        - The timer half was [fixed in this one](\(pull)/74), and [Timer confirmation #74](\(pull)/74) has its own name.
+        - [#76](\(pull)/76) isn't one GitHub gave.
+
+        | PR | Where it is |
+        |---|---|
+        | [#72](\(pull)/72) | Open |
+        """
+        let thread = PhoneThread(threadId: "prs", title: "What's left before the release", cwd: "~/code/garden-planner", preview: "It clashes with your open PR.", lastActivityAt: .now)
+        mutate { s in
+            s.threadsById["prs"] = thread
+            s.messagesById["prs"] = [
+                PhoneMessage(seq: 1, role: .user, text: "What's left before this goes out? And can you rebase [#72 Fewer approvals when a fork brings in a release](\(pull)/72)", turn: "p1", at: .now.addingTimeInterval(-120)),
+                PhoneMessage(seq: 2, role: .assistant, text: text, turn: "p1", at: .now.addingTimeInterval(-60)),
+            ]
+        }
+    }
+
     /// Saved task views synced from the Mac, for the Tasks page's chips.
     public func showTaskViews() {
         let clause = { (field: String, values: [String]) -> JSONValue in
@@ -1155,6 +1180,22 @@ public final class FakeBackend: Backend, @unchecked Sendable {
         lock.withLock { commands[id] = CommandStatus(state: .done, commands: Self.sampleCommands) }
         return id
     }
+
+    public func prStates(threadId: String, urls: [String]) async throws -> String? {
+        let id = "cmd_" + UUID().uuidString.prefix(8)
+        var status = CommandStatus(state: .done)
+        status.prs = Self.samplePRs.filter { urls.contains($0.url) }
+        lock.withLock { commands[id] = status }
+        return id
+    }
+
+    private static let samplePull = "https://github.com/acme/app/pull"
+    static let samplePRs = [
+        PRFact(url: "\(samplePull)/72", state: .open, title: "Fewer approvals when a fork brings in a release"),
+        PRFact(url: "\(samplePull)/73", state: .draft, title: "Tidy the imports"),
+        PRFact(url: "\(samplePull)/74", state: .merged, title: "Faster search"),
+        PRFact(url: "\(samplePull)/75", state: .closed, title: "Bring back the old sidebar"),
+    ]
 
     public static let sampleCommands: [SlashCommand] = [
         SlashCommand(name: "model", description: "Switch this thread's model", argumentHint: "[model]", source: "threadbear"),

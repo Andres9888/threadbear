@@ -152,6 +152,13 @@ export const Photo = () => (
     <circle cx="5.5" cy="5.8" r=".8" />
   </svg>
 );
+export const PullRequest = () => (
+  <svg {...base}>
+    <circle cx="12" cy="12" r="2" />
+    <circle cx="4" cy="4" r="2" />
+    <path d="M8.7 4h2A1.3 1.3 0 0 1 12 5.3V10M4 6v8" />
+  </svg>
+);
 export const Card = () => (
   <svg {...base}>
     <path d="M2.5 3.5h11v9h-11zM4.5 6h7M4.5 8.5h4.5" />

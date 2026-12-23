@@ -529,6 +529,7 @@ struct ThreadView: View {
             .environment(\.picturesWaitUntilSeen, true)
             .environment(\.threadLink) { url, seq in follow(url, from: seq, in: items) }
             .environment(\.buttonThreadId, threadId)
+            .environment(\.prFacts, model.prFacts(threadId))
             .sheet(item: $workLink) { WorkingSheet(link: $0).environment(\.threadPictures, pictures) }
             .environment(\.openPlan) { planShown = $0 }
             .sheet(item: $planShown) { plan in
@@ -1128,6 +1129,7 @@ struct MessageView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.displayScale) private var displayScale
     @Environment(\.threadPictures) private var pictures
+    @Environment(\.prFacts) private var prFacts
 
     var body: some View {
         switch message.role {
@@ -1155,6 +1157,7 @@ struct MessageView: View {
                 if !shownText.isEmpty {
                     userText
                         .textSelection(.enabled)
+                        .onAppear { prFacts?.want(CardMentions.find(in: shownText).compactMap { $0.pr?.url }) }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
                         .background(BubbleBackground().clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous)))
@@ -1229,7 +1232,7 @@ struct MessageView: View {
         PhotoChip.text(text, font: .preferredFont(forTextStyle: .body), traits: UITraitCollection { traits in
             traits.userInterfaceStyle = colorScheme == .dark ? .dark : .light
             traits.displayScale = displayScale
-        })
+        }, prs: prFacts?.known ?? [:])
     }
 
     /// Without the "[2 pictures]" line once the photos are over it.
@@ -1526,10 +1529,10 @@ struct MarkdownText: View {
         let text = ReplyButtons.unlinking(written, except: Set((buttons ?? []).map(\.id)))
         let split = ReplyButtons.trailing(in: text)
         if split.links.isEmpty {
-            Text(Self.inline(text))
+            LinkedText(Self.inline(text))
         } else {
             VStack(alignment: .leading, spacing: 6) {
-                if !split.text.isEmpty { Text(Self.inline(split.text)) }
+                if !split.text.isEmpty { LinkedText(Self.inline(split.text)) }
                 FlowLayout(spacing: 6) {
                     ForEach(split.links, id: \.id) { link in
                         if let button = buttons?.first(where: { $0.id == link.id }) {
@@ -1555,7 +1558,7 @@ struct MarkdownText: View {
         case let .paragraph(text):
             line(text)
         case let .heading(level, text):
-            Text(Self.inline(text)).font(level <= 2 ? .headline : .subheadline.weight(.semibold))
+            LinkedText(Self.inline(text)).font(level <= 2 ? .headline : .subheadline.weight(.semibold))
         case let .listItem(text, marker, depth, task):
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 if let task {
@@ -1716,7 +1719,7 @@ private struct MarkdownTable: View {
 
     private func cells(_ texts: [String]) -> some View {
         ForEach(Array(texts.enumerated()), id: \.offset) { i, text in
-            Text(MarkdownText.inline(text))
+            LinkedText(MarkdownText.inline(text))
                 // Cells wrap rather than run off forever; past this the row scrolls.
                 .frame(maxWidth: 220, alignment: frameAlignment(i))
                 .gridColumnAlignment(columnAlignment(i))

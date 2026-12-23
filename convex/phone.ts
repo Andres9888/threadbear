@@ -200,9 +200,10 @@ export const runners = query({
   // 161): the open tasks an agent says it finished, only with taskWorkspace.
   // taskBadges (API 164): the saved views' badges, only with taskWorkspace;
   // [] says none counts anything, so an app shows no pill, not taskBadge.
+  // prStates (API 175): it says what a PR's title and state are (phone:prStates).
   // box (API 166): a virtual runner's box, which runs one thread and starts
   // none, so the apps leave "Start it in a new thread" out of its menus.
-  returns: v.array(v.object({ runnerId: v.string(), name: v.string(), box: v.optional(v.boolean()), taskWorkspace: v.optional(v.boolean()), parseView: v.optional(v.boolean()), taskBadge: v.optional(taskBadgeValidator), taskBadges: v.optional(taskBadgesValidator), agentFinished: v.optional(agentFinishedValidator), version: v.string(), lastSeenAt: v.string(), draining: v.boolean(), release: v.optional(v.string()), startedAt: v.optional(v.string()), threadCount: v.optional(v.number()), pressure: v.optional(v.string()), placed: v.optional(v.boolean()), main: v.optional(v.boolean()), usagePools: v.optional(v.array(usagePool)), defaults: v.optional(runnerDefaults) })),
+  returns: v.array(v.object({ runnerId: v.string(), name: v.string(), box: v.optional(v.boolean()), taskWorkspace: v.optional(v.boolean()), parseView: v.optional(v.boolean()), prStates: v.optional(v.boolean()), taskBadge: v.optional(taskBadgeValidator), taskBadges: v.optional(taskBadgesValidator), agentFinished: v.optional(agentFinishedValidator), version: v.string(), lastSeenAt: v.string(), draining: v.boolean(), release: v.optional(v.string()), startedAt: v.optional(v.string()), threadCount: v.optional(v.number()), pressure: v.optional(v.string()), placed: v.optional(v.boolean()), main: v.optional(v.boolean()), usagePools: v.optional(v.array(usagePool)), defaults: v.optional(runnerDefaults) })),
   handler: async (ctx, { token }) => {
     await checkPhoneToken(ctx, token);
     const saved = await readRunnerOrder(ctx);
@@ -211,7 +212,7 @@ export const runners = query({
     // placed ones is online, so the phone never falls back to just "the
     // first listed", which with no main Mac known is a runner key's.
     const main = await mainOwnerRunner(ctx, runners, false);
-    return runners.map((r) => ({ runnerId: r.runnerId, name: r.name, ...(r.box ? { box: true } : {}), ...(r.taskWorkspace ? { taskWorkspace: true } : {}), ...(r.taskWorkspace && r.parseView ? { parseView: true } : {}), ...(r.taskWorkspace && r.taskBadge ? { taskBadge: r.taskBadge } : {}), ...(r.taskWorkspace && r.taskBadges ? { taskBadges: r.taskBadges } : {}), ...(r.taskWorkspace && r.agentFinished?.length ? { agentFinished: r.agentFinished } : {}), version: r.version, lastSeenAt: new Date(r.lastSeenAt).toISOString(), draining: r.draining, ...(r.release ? { release: r.release } : {}), startedAt: r.startedAt, threadCount: r.threadCount, ...(r.pressure ? { pressure: r.pressure } : {}), ...(saved.includes(r.runnerId) ? { placed: true } : {}), ...(r.runnerId === main ? { main: true } : {}), ...(r.usagePools ? { usagePools: r.usagePools } : {}), ...(r.defaults ? { defaults: r.defaults } : {}) }));
+    return runners.map((r) => ({ runnerId: r.runnerId, name: r.name, ...(r.box ? { box: true } : {}), ...(r.taskWorkspace ? { taskWorkspace: true } : {}), ...(r.taskWorkspace && r.parseView ? { parseView: true } : {}), ...(r.prStates ? { prStates: true } : {}), ...(r.taskWorkspace && r.taskBadge ? { taskBadge: r.taskBadge } : {}), ...(r.taskWorkspace && r.taskBadges ? { taskBadges: r.taskBadges } : {}), ...(r.taskWorkspace && r.agentFinished?.length ? { agentFinished: r.agentFinished } : {}), version: r.version, lastSeenAt: new Date(r.lastSeenAt).toISOString(), draining: r.draining, ...(r.release ? { release: r.release } : {}), startedAt: r.startedAt, threadCount: r.threadCount, ...(r.pressure ? { pressure: r.pressure } : {}), ...(saved.includes(r.runnerId) ? { placed: true } : {}), ...(r.runnerId === main ? { main: true } : {}), ...(r.usagePools ? { usagePools: r.usagePools } : {}), ...(r.defaults ? { defaults: r.defaults } : {}) }));
   },
 });
 
@@ -599,7 +600,8 @@ export const command = query({
   args: { token: v.string(), commandId: v.id('commands') },
   // result (API 62): a slashCommands command's answer, the thread's list;
   // (API 86) a designReviews command's, as JSON text; (API 159) a parseView
-  // command's, tasks.parseView's reply { view?, unused, reason?, changed? }.
+  // command's, tasks.parseView's reply { view?, unused, reason?, changed? };
+  // (API 175) a prStates command's, [{ url, state, title? }].
   returns: v.object({ state: v.union(v.literal('pending'), v.literal('taken'), v.literal('done'), v.literal('failed')), note: v.optional(v.string()), threadId: v.optional(v.string()), result: v.optional(v.any()) }),
   handler: async (ctx, { token, commandId }) => {
     await checkPhoneToken(ctx, token);
@@ -610,7 +612,7 @@ export const command = query({
     // to parse: its notes are keyed by option id, which can be any text, and
     // Convex refuses an object key that isn't plain ASCII or starts with "$".
     if (c.kind === 'designReviews' && c.result) result = c.result;
-    else if ((c.kind === 'slashCommands' || c.kind === 'parseView') && c.result) {
+    else if ((c.kind === 'slashCommands' || c.kind === 'parseView' || c.kind === 'prStates') && c.result) {
       try {
         result = JSON.parse(c.result);
       } catch {
@@ -1511,6 +1513,31 @@ export const parseView = mutation({
   },
 });
 
+// The title and state of the pull requests a thread's replies link to, for
+// their pills on the phones and the website (API 175,
+// docs/convex-backend.md): a prStates command for no thread, so it holds up
+// nothing sent to one, which the thread's runner answers from its own gh.
+// phone:command returns that as `result`. Null, with nothing queued, when that
+// runner can't say now: it's offline, from before, or a box, which reading a
+// thread mustn't wake. The pill then shows only what its link says.
+export const prStates = mutation({
+  args: { token: v.string(), threadId: v.string(), urls: v.array(v.string()) },
+  returns: v.union(v.id('commands'), v.null()),
+  handler: async (ctx, { token, threadId, urls }) => {
+    const me = await checkPhoneToken(ctx, token);
+    if (!urls.length || urls.length > PR_STATES_MAX || !urls.every((u) => u.length <= 200 && PR_URL.test(u))) {
+      throw new ConvexError({ kind: 'badArgs', message: `urls is 1 to ${PR_STATES_MAX} links to GitHub pull requests` });
+    }
+    const t = await findThread(ctx, threadId);
+    const r = await ctx.db.query('runners').withIndex('by_runnerId', (q) => q.eq('runnerId', t.runnerId)).first();
+    if (!r || r.box || !r.prStates || r.draining || Date.now() - r.lastSeenAt > ONLINE_MS) return null;
+    return queue(ctx, me.id, t.runnerId, 'prStates', undefined, { urls: [...new Set(urls)] });
+  },
+});
+// The most PRs one ask takes, and their address as the apps tidy it.
+const PR_STATES_MAX = 40;
+const PR_URL = /^https:\/\/github\.com\/[A-Za-z0-9_-]+\/[A-Za-z0-9._-]+\/pull\/[1-9][0-9]{0,9}$/;
+
 // Design reviews (API 86; docs/protocol/events.md, "Reviews on the phone"). Each is
 // a command the thread's runner answers from its own reviews.list, get and
 // respond, so the Mac's revision checks and retry rules hold as they are.
@@ -2308,7 +2335,7 @@ async function knownRunner(ctx: QueryCtx, runnerId: string): Promise<string> {
 // issuerTokenId so only that token can take it back (cancel), and so its
 // runner runs it only while that token is still good (commandSender.ts senderGone).
 // Each counts against SEND_LIMITS, checked before anything else here.
-async function queue(ctx: MutationCtx, issuer: Id<'tokens'>, runnerId: string, kind: 'send' | 'respond' | 'update' | 'create' | 'page' | 'share' | 'schedule' | 'picture' | 'press' | 'slashCommands' | 'interrupt' | 'designReviews' | 'respondReview' | 'parseView', threadId: string | undefined, args: Record<string, unknown>, startKey?: string) {
+async function queue(ctx: MutationCtx, issuer: Id<'tokens'>, runnerId: string, kind: 'send' | 'respond' | 'update' | 'create' | 'page' | 'share' | 'schedule' | 'picture' | 'press' | 'slashCommands' | 'interrupt' | 'designReviews' | 'respondReview' | 'parseView' | 'prStates', threadId: string | undefined, args: Record<string, unknown>, startKey?: string) {
   const limits = limitKeys('send', issuer, SEND_LIMITS);
   await withinLimits(ctx, limits, 'Too many sent');
   let n = 0;
