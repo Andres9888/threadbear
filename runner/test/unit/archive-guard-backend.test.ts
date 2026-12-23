@@ -88,11 +88,18 @@ test('a place is shown only while the text it was built from is what Convex hold
   // Stage 2's rows say neither who uploaded them nor when: the runner's own.
   await b.ctx.db.patch(text(b, T)[1]!._id, { uploadedBy: undefined, rev: undefined });
   assert.deepEqual(await shown(b, await segment(b, LAPTOP, 0), 7, [1, 2]), [1]);
+  // Nothing stored where it says there was (a stretch of nothing kept).
+  await b.ctx.db.patch(mark(b, T)!._id, { throughSeq: 6 });
+  assert.deepEqual(await shown(b, seg, 7, [4, 5, 6]), [4]);
   // A stretch in parts: all of them, in order.
   for (const part of [0, 1, 2]) await b.ctx.db.insert('archiveText', { ...bare(text(b, T)[4]!), fromSeq: 5, toSeq: 9, part, parts: 3, storageId: b.file(`p${part}`, 100) });
   await b.ctx.db.patch(mark(b, T)!._id, { throughSeq: 9 });
   const [place] = await call(b.ctx, { handler: (ctx: unknown) => guard.placesShown(ctx, [{ segment: seg, num: 7, seq: 8 }], Date.now()) }, {});
   assert.deepEqual(place.files.map((f: { part: number }) => f.part), [0, 1, 2]);
+  // Being cleared for another to take over, its rows all still there.
+  const clearing = await b.ctx.db.insert('threadClears', { threadId: T, runnerId: LAPTOP, clearState: { kind: 'clearing', moving: true, retryAt: 1 }, clearStateTimers: [] });
+  assert.deepEqual(await shown(b, seg, 7, [0]), []);
+  await b.ctx.db.delete(clearing);
   // Replaced by a put: read for its 30 s, not after.
   const now = Date.now();
   const old = await segment(b, LAPTOP, 3, { retireAt: now + 30_000 });
@@ -104,6 +111,46 @@ test('a place is shown only while the text it was built from is what Convex hold
   await call(b.ctx, archive.allowTextUploads, { key: OWNER, runnerId: MINI, allowed: false });
   assert.deepEqual(await shown(b, its, 9, [0]), []);
 });
+
+test("a runner whose search is off shares nothing, and one that has said nothing only what its own segments hold", async () => {
+  const b = await setup();
+  await threadOf(b, T, LAPTOP, 7, 2);
+  await threadOf(b, U, STUDIO, 8, 2);
+  const [laptops, studios] = [await segment(b, LAPTOP), await segment(b, STUDIO)];
+  // T's text is the laptop's, its thread the studio's now; the studio has said nothing (a version from before this).
+  await b.ctx.db.patch(b.rows('threads').find((t) => t.threadId === T)!._id, { runnerId: STUDIO });
+  const both = async () => [await shown(b, laptops, 7, [0]), await shown(b, studios, 8, [0])];
+  assert.deepEqual(await both(), [[], [0]], 'a thread that came to it: not known to be shared there');
+  await report(b, STUDIO, FINE);
+  assert.deepEqual(await both(), [[0], [0]]);
+  await report(b, STUDIO, null);
+  assert.deepEqual(await both(), [[], []]);
+});
+
+const FINE = { to: 5, gaps: [], threads: [] };
+const report = (b: B, runnerId: string, r: unknown, key = OWNER) => call(b.ctx, archive.indexReport, { key, runnerId, report: r });
+const reports = (b: B) => b.rows('archiveReports').map(({ _id, _creationTime, at, ...r }) => r);
+
+test('a runner says what its index holds in one row of its own, bounded; off, only if it has anything here', async () => {
+  const b = await setup();
+  await report(b, LAPTOP, null);
+  assert.deepEqual(reports(b), [], 'its search never on: nothing to say');
+  await segment(b, LAPTOP);
+  await report(b, LAPTOP, null);
+  assert.deepEqual(reports(b), [{ runnerId: LAPTOP, off: true }]);
+  const some = [{ id: T, from: 3 }];
+  const full = { to: 9, gaps: [{ from: 1, to: 2 }], threads: [{ why: 'sending', n: 4, from: 3, some }] };
+  await report(b, LAPTOP, full);
+  await report(b, STUDIO, FINE);
+  assert.deepEqual(reports(b), [{ runnerId: LAPTOP, ...full }, { runnerId: STUDIO, ...FINE }], 'in place of what it said last');
+  const refused = async (r: unknown, key = OWNER) => report(b, LAPTOP, r, key).then(() => 'taken', (e: { data?: { kind?: string } }) => e.data?.kind);
+  const with_ = (o: object) => ({ ...full, ...o });
+  const many = (n: number) => Array.from({ length: n }, () => ({ id: T, from: 1 }));
+  for (const bad of [with_({ to: -1 }), with_({ to: Infinity }), with_({ gaps: Array.from({ length: 21 }, () => ({ from: 1, to: 2 })) }), with_({ threads: [{ why: 'sending', n: 21, from: 1, some: many(21) }] }), with_({ threads: [{ why: 'two words', n: 1, from: 1, some }] }), with_({ threads: [{ why: 'new', n: 1, from: 1, some: [{ id: '../x', from: 1 }] }] })]) assert.equal(await refused(bad), 'badArgs');
+  assert.equal(await refused(FINE, MINI_KEY), 'forbidden', "the owner's until stage 4");
+  assert.equal(b.rows('archiveReports').length, 2);
+});
+
 const bare = ({ _id, _creationTime, ...row }: Record<string, unknown>) => row;
 
 test('a drop of many files: nothing from its seq on is shown from its first call, whatever is still stored', async () => {
@@ -130,6 +177,7 @@ test('a runner that dies after the first call of a drop: Convex finishes it, and
   const seg = await segment(b, LAPTOP);
   assert.equal((await drop(b, T, 50, true)).more, true);
   assert.equal(text(b, T).length, 300);
+  b.scheduled.length = 0;
   // Back with its index lost, so it no longer knows of the drop: it goes on
   // from the mark, or past everything left, and is told to ask again.
   assert.deepEqual([(await add(b, LAPTOP, T, 50, 60)).stale, (await add(b, LAPTOP, T, 600, 610, { gap: true })).stale], [true, true]);
@@ -191,12 +239,13 @@ test("a runner purged: its segments end in the first call, before any of its row
   for (const threadId of [T, U]) for (let seq = 1; seq <= 250; seq++) await b.ctx.db.insert('messages', { threadId, seq, role: 'user', text: 'm', at: 'now', runnerId: MINI });
   const segs = [await segment(b, MINI), await segment(b, MINI, 3, { retireAt: Date.now() + 30_000 })];
   const other = await segment(b, LAPTOP);
+  await b.ctx.db.insert('archiveReports', { runnerId: MINI, at: 1, ...FINE });
   const all = async () => [...(await shown(b, segs[0]!, 7, [0, 299])), ...(await shown(b, segs[1]!, 7, [0])), ...(await shown(b, segs[0]!, 8, [0, 2]))];
   assert.deepEqual(await all(), [0, 299, 0, 0, 2]);
   await call(b.ctx, sync.revokeRunnerKey, { key: OWNER, runnerId: MINI });
   const purge = async () => (await call(b.ctx, sync.purgeRunner, { key: OWNER, runnerId: MINI })).done;
   assert.equal(await purge(), false);
-  assert.deepEqual([text(b, T).length, b.rows('messages').length], [300, 500], 'nothing else went yet');
+  assert.deepEqual([text(b, T).length, b.rows('messages').length, b.rows('archiveReports').length], [300, 500, 0], 'nothing else went yet but what it said of itself');
   assert.deepEqual(await all(), []);
   assert.equal((await call(b.ctx, archive.liveSegments, { key: OWNER, runnerId: MINI })).segments.length, 0);
   // Its caller gone: pruneFiles takes the segments.
@@ -230,6 +279,7 @@ test("a thread moved between the owner's Macs is found all the way over by the s
   const b = await setup();
   await threadOf(b, T, LAPTOP, 7, 300);
   const seg = await segment(b, LAPTOP);
+  await report(b, STUDIO, FINE);
   await claim(b, T, STUDIO);
   do assert.deepEqual(await shown(b, seg, 7, [0, 299]), [0, 299]);
   while (await step(b, { rehomeRows: moves }));
@@ -242,6 +292,7 @@ for (const order of ['finishDrop first', 'rehomeRows first'] as const) {
     await threadOf(b, T, LAPTOP, 7, 450);
     await b.ctx.db.patch(mark(b, T)!._id, { high: 449, holes: [{ from: 3, to: 4 }] });
     const seg = await segment(b, LAPTOP);
+    await report(b, STUDIO, FINE);
     await claim(b, T, STUDIO, { private: true });
     const turns: Record<string, { [fn: string]: unknown }>[] = order === 'finishDrop first' ? [{ finishDrop: archive }, { rehomeRows: moves }] : [{ rehomeRows: moves }, { finishDrop: archive }];
     for (let i = 0, idle = 0; idle < 2; i++) {

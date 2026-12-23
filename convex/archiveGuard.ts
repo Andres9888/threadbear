@@ -12,7 +12,7 @@
 import type { MutationCtx, QueryCtx } from './_generated/server';
 import type { Doc, Id } from './_generated/dataModel';
 import { hasAllowance } from './lib';
-import { archiveUsageRow } from './archiveFiles';
+import { archiveReport, archiveUsageRow } from './archiveFiles';
 import { MAX_PARTS } from '../runner/src/archive-format';
 
 export type Place = { segment: Id<'archiveSegments'>; num: number; seq: number };
@@ -23,15 +23,15 @@ export type Shown = { threadId: string; fromSeq: number; files: Doc<'archiveText
 export async function placesShown(ctx: QueryCtx | MutationCtx, places: Place[], now: number): Promise<(Shown | null)[]> {
   const segments = new Map<string, Doc<'archiveSegments'> | null>();
   const threads = new Map<number, OpenThread | null>();
-  const shares = new Map<string, boolean>();
+  const sharing = new Map<string, Sharing>();
   const out: (Shown | null)[] = [];
   for (const p of places) {
     if (!segments.has(p.segment)) segments.set(p.segment, await liveSegment(ctx, p.segment, now));
     const seg = segments.get(p.segment);
-    if (seg && !threads.has(p.num)) threads.set(p.num, await openThread(ctx, p.num, shares));
+    if (seg && !threads.has(p.num)) threads.set(p.num, await openThread(ctx, p.num, sharing));
     const t = seg ? threads.get(p.num) : null;
     // Past the mark: dropped, or being dropped (a drop lowers it first).
-    if (!seg || !t || p.seq > t.throughSeq) {
+    if (!seg || !t || p.seq > t.throughSeq || !shares(t, seg)) {
       out.push(null);
       continue;
     }
@@ -48,11 +48,11 @@ async function liveSegment(ctx: QueryCtx | MutationCtx, id: Id<'archiveSegments'
   return seg && (seg.retireAt === undefined || seg.retireAt > now) ? seg : null;
 }
 
-type OpenThread = { threadId: string; throughSeq: number };
+type OpenThread = { threadId: string; throughSeq: number; runnerId: string; sharing: Sharing };
 
 // The thread of a number, if any of it may be shown: there, not being
-// cleared, with a mark, and with a runner that shares its archive.
-async function openThread(ctx: QueryCtx | MutationCtx, num: number, shares: Map<string, boolean>): Promise<OpenThread | null> {
+// cleared, with a mark.
+async function openThread(ctx: QueryCtx | MutationCtx, num: number, sharing: Map<string, Sharing>): Promise<OpenThread | null> {
   const row = await ctx.db.query('archiveNums').withIndex('by_num', (q) => q.eq('num', num)).unique();
   if (!row) return null;
   const { threadId } = row;
@@ -60,13 +60,27 @@ async function openThread(ctx: QueryCtx | MutationCtx, num: number, shares: Map<
   const mark = await ctx.db.query('archiveMarks').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).first();
   const t = await ctx.db.query('threads').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).unique();
   if (!mark || !t?.runnerId) return null;
-  if (!shares.has(t.runnerId)) shares.set(t.runnerId, await sharesArchive(ctx, t.runnerId));
-  return shares.get(t.runnerId) ? { threadId, throughSeq: mark.throughSeq } : null;
+  if (!sharing.has(t.runnerId)) sharing.set(t.runnerId, await sharingOf(ctx, t.runnerId));
+  return { threadId, throughSeq: mark.throughSeq, runnerId: t.runnerId, sharing: sharing.get(t.runnerId)! };
 }
 
-// A runner on a key of its own shares only while the owner lets it; the owner's always do.
-async function sharesArchive(ctx: QueryCtx | MutationCtx, runnerId: string): Promise<boolean> {
-  return !(await hasAllowance(ctx, runnerId)) || (await archiveUsageRow(ctx, runnerId))?.allowed === true;
+// Whether a runner shares its archive: a word of its own, or of the
+// owner's for one on a key of its own; or nothing said.
+type Sharing = 'yes' | 'no' | 'unsaid';
+async function sharingOf(ctx: QueryCtx | MutationCtx, runnerId: string): Promise<Sharing> {
+  const report = await archiveReport(ctx, runnerId);
+  if (report?.off) return 'no';
+  if (await hasAllowance(ctx, runnerId)) return (await archiveUsageRow(ctx, runnerId))?.allowed === true ? 'yes' : 'no';
+  return report ? 'yes' : 'unsaid';
+}
+
+// By the runner the thread is with now. One that has said nothing (from
+// before API 178, or its search never on) shares what its own segments
+// hold, as it put them there; not a thread that came from another, as only
+// it knows whether the folder that went into is private, and one from before
+// 178 didn't say so as it took it.
+function shares(t: OpenThread, seg: Doc<'archiveSegments'>): boolean {
+  return t.sharing === 'yes' || (t.sharing === 'unsaid' && t.runnerId === seg.runnerId);
 }
 
 // The files of the stored stretch that holds a seq, in order; none if none does.

@@ -58,3 +58,6 @@ export function formatArchiveLimits(l: ArchiveLimits): string {
     `set it with tb archive limits <size> (from ${size(l.min)} to ${size(l.max)}, e.g. 10G), or tb archive limits default`,
   ].join('\n');
 }
+
+// The most gaps and thread ids a runner says of its index (archive-report.ts, convex/archive.ts indexReport).
+export const REPORT_MOST = 20;

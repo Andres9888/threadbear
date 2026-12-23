@@ -23,8 +23,9 @@ import { actAs, actionAuth, checkRunnerId, forbidden, hasAllowance, isSeq, runne
 import { closedId, MAX_RUNNER_UPLOAD_BYTES, ownThread } from './sync';
 import { isThreadId, type Caller } from './runnerAccess';
 import { newClaim, UPLOAD_CLAIM_MS } from './uploads';
-import { archiveRoom, archiveTotal, archiveUsageRow, attachIndexParts, bindingStaging, PURGE_SEGMENTS, purgeRetiredSegments, countArchive, DEFAULT_TEXT_LIMIT, dropStaging, expireIndexPart, INDEX_PART_MS, indexRoom, leavingBytes, liveTickets, MAX_REPLACES, PUT_MAX_BYTES, PUT_MAX_PARTS, type Staging, stagingOf, writeStaging, nextCounter, numFor, numOf, discardTextUpload, dropPage, holesThrough, newestText, isResendOf, MAX_TEXT_LIMIT, MIN_TEXT_LIMIT, RUNNER_ARCHIVE_BYTES, TEXT_TICKET_MS, textCharge, textLimit, withHole } from './archiveFiles';
+import { archiveReport, archiveRoom, archiveTotal, archiveUsageRow, attachIndexParts, bindingStaging, PURGE_SEGMENTS, purgeRetiredSegments, countArchive, DEFAULT_TEXT_LIMIT, dropStaging, expireIndexPart, INDEX_PART_MS, indexRoom, leavingBytes, liveTickets, MAX_REPLACES, PUT_MAX_BYTES, PUT_MAX_PARTS, type Staging, stagingOf, writeStaging, nextCounter, numFor, numOf, discardTextUpload, dropPage, holesThrough, newestText, isResendOf, MAX_TEXT_LIMIT, MIN_TEXT_LIMIT, RUNNER_ARCHIVE_BYTES, TEXT_TICKET_MS, textCharge, textLimit, withHole } from './archiveFiles';
 import { ARCHIVE_FORMAT, MAX_PARTS } from '../runner/src/archive-format';
+import { REPORT_MOST } from '../runner/src/archive-limits';
 import { PART_BYTES, readFront, SLOT_BYTES } from '../runner/src/archive-segment';
 
 // A runner's upload URLs an hour (a file is about a megabyte of text, so
@@ -690,6 +691,35 @@ export const putSegment = action({
       front = f.front;
     }
     return out(await ctx.runMutation(internal.archive.putCommit, { ...a, raw: c.raw, ...(front ? { front } : {}) }));
+  },
+});
+
+const reportArg = v.object({ to: v.number(), gaps: v.array(v.object({ from: v.number(), to: v.number() })), threads: v.array(v.object({ why: v.string(), n: v.number(), from: v.number(), some: v.array(v.object({ id: v.string(), from: v.number() })) })) });
+
+/**
+ * What a runner says of its part of the index (schema.ts archiveReports),
+ * in place of what it said last; null once its search is switched off.
+ */
+export const indexReport = mutation({
+  args: { key: v.string(), runnerId: v.string(), report: v.union(reportArg, v.null()) },
+  returns: v.null(),
+  handler: async (ctx, { key, runnerId, report }) => {
+    const caller = await runnerAuth(ctx, key, 'indexReport');
+    await actAs(ctx, caller, runnerId);
+    const row = await archiveReport(ctx, runnerId);
+    if (!report) {
+      // Nothing to say of a runner with nothing here.
+      const any = row ?? (await ctx.db.query('archiveSegments').withIndex('by_runner_retire_t0', (q) => q.eq('runnerId', runnerId)).first()) ?? (await ctx.db.query('archiveMarks').withIndex('by_runner_thread', (q) => q.eq('runnerId', runnerId)).first());
+      if (!any || row?.off) return null;
+    } else {
+      const some = report.threads.flatMap((t) => t.some);
+      const times = [report.to, ...report.gaps.flatMap((g) => [g.from, g.to]), ...report.threads.flatMap((t) => [t.from, t.n]), ...some.map((t) => t.from)];
+      if (report.gaps.length > REPORT_MOST || report.threads.length > REPORT_MOST || some.length > REPORT_MOST || !times.every((n) => Number.isFinite(n) && n >= 0) || !report.threads.every((t) => /^[a-zA-Z]{1,20}$/.test(t.why)) || !some.every((t) => isThreadId(t.id))) throw new ConvexError({ kind: 'badArgs', message: 'a report of the index out of bounds' });
+    }
+    const said = { runnerId, at: Date.now(), ...(report ?? { off: true as const }) };
+    if (row) await ctx.db.replace('archiveReports', row._id, said);
+    else await ctx.db.insert('archiveReports', said);
+    return null;
   },
 });
 

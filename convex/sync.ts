@@ -30,7 +30,7 @@ import { pushFailing, pushOff } from './pushHealth';
 import { archiveSoon } from './boxHooks';
 import { UPLOAD_CLAIM_MS, newClaim } from './uploads';
 import { cleanReply, shownWords } from '../runner/src/mail-reply';
-import { clearArchiveAllowed, discardTextUpload, dropNum, dropTextFile, expireIndexParts, pruneTextUploads, PURGE_SEGMENTS, purgeRetiredSegments, purgeSegment, PUT_MAX_PARTS } from './archiveFiles';
+import { archiveReport, clearArchiveAllowed, discardTextUpload, dropNum, dropTextFile, expireIndexParts, pruneTextUploads, PURGE_SEGMENTS, purgeRetiredSegments, purgeSegment, PUT_MAX_PARTS } from './archiveFiles';
 import { issueToken as makeToken, issuePairingCode as makePairingCode, listTokens as allTokens, revokeToken as revokeOne, tokenInfo, tokenKind, MAX_DAYS } from './tokens';
 import {
   ACCESS_REQUEST_LIMITS,
@@ -5775,6 +5775,8 @@ export async function purgeRunnerRows(ctx: MutationCtx, runnerId: string): Promi
   const live = (retired: boolean) => ctx.db.query('archiveSegments').withIndex('by_runner_retire_t0', (q) => (retired ? q.eq('runnerId', runnerId).gt('retireAt', now) : q.eq('runnerId', runnerId).eq('retireAt', undefined))).take(PURGE_BATCH);
   const ending = [...(await live(false)), ...(await live(true))];
   for (const seg of ending) await ctx.db.patch('archiveSegments', seg._id, { retireAt: now });
+  const report = await archiveReport(ctx, runnerId);
+  if (report) await ctx.db.delete('archiveReports', report._id);
   if (ending.length) return false;
   // What a call reads, counted as it goes (rows from before the caps can be
   // a MiB each), so none goes past Convex's limits: the rest in the next.

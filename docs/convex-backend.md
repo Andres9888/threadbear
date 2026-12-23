@@ -732,6 +732,9 @@ experiment. The runner uploads each thread's scrubbed text as files in
   `archive:purgeRetired`, `pruneFiles` behind it), and a runner's live ones are one
   range of `by_runner_retire_t0`. Every `by_retireAt` scan is bounded below
   (`.gt('retireAt', 0)`). `storageInUse` counts their files as in use.
+- `archiveReports` (API 178): what each runner says of its own part of the
+  index, a row a runner (`archive:indexReport`): from when its text may be
+  missing, and which threads. Read by a search alone.
 - `archiveSettings` (API 152, 19 Dec 2026): the owner's text limit `L`
   (`archive:setLimits`, `archive:textLimits`, `tb archive limits`), 450 MiB
   when there's no row: with the 64 MiB re-send margin, two runners'

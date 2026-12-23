@@ -908,6 +908,7 @@
 //    before it says `more` (it was lowered a page at a time), addText is
 //    `stale` until the rest is gone, and the backend finishes a drop its
 //    runner doesn't. moves:moveClaim takes `private: true`, a thread put in
-//    a folder that isn't shared: its archive text goes in the switch. A
-//    runner sends it only to 178 or later.
+//    a folder that isn't shared: its archive text goes in the switch.
+//    archive:indexReport, what a runner's part of the index may lack, in a
+//    small row of its own. A runner sends either only to 178 or later.
 export const API_VERSION = 178;

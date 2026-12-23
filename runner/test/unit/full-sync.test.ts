@@ -653,6 +653,28 @@ test("the archive's index segments (archive-put.ts) only from API 169 and the ow
   }
 });
 
+test('what a runner says of its index goes only to a backend of 178 or later, and only with the owner key', async () => {
+  for (const [api, key, says] of [
+    [177, 'k', false],
+    [178, 'tbr_mini', false],
+    [178, 'k', true],
+  ] as const) {
+    const { sync, calls } = setup({ apiVersion: api });
+    sync.start();
+    await sync.flushNow();
+    (sync as unknown as { deps: { key: string } }).deps.key = key;
+    const t = sync.archiveText();
+    assert.ok(t && t !== 'tooOld');
+    assert.equal(t.report !== undefined, says, `${api} ${key}`);
+    await t.report?.(null);
+    assert.deepEqual(
+      calls.filter((c) => c.fn === 'archive:indexReport').map((c) => c.args),
+      says ? [{ key: 'k', runnerId: 'r1', report: null }] : [],
+    );
+    await sync.stop();
+  }
+});
+
 test('a claim says the thread comes into a private folder only to a backend of 178 or later; an older one would refuse it', async () => {
   for (const api of [177, 178]) {
     const { sync, calls } = setup({ apiVersion: api });

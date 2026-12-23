@@ -25,6 +25,7 @@ import { nextDue, roomLeft, SHARED, waits, type Last, type PeriodState } from '.
 import type { Live, LiveSegment } from '../../src/archive-put.ts';
 import { BACKFILL_SHARE, indexFree as freeOf, OLDER_SHARE, type Free } from '../../src/archive-limits.ts';
 import { partsReader, SegmentReader } from '../../src/archive-segment.ts';
+import type { Report } from '../../src/archive-report.ts';
 import type { ArchiveTextBackend, UploadStatus } from '../../src/archive-upload.ts';
 import { KnownValues } from '../../src/secret-values.ts';
 import { nullLogger } from '../../src/log.ts';
@@ -1063,7 +1064,9 @@ async function runner(extra: Extra = {}) {
   const puts: Put[] = [];
   const said: string[] = [];
   const told: string[] = [];
-  const sw = { on: true, sync: true, segments: true, owner: true, tooOld: false, nums: true };
+  // `reports`: each thing it says of its index to the other computers, when, and whether Convex takes it.
+  const reports: { at: number; report: Report | null }[] = [];
+  const sw = { on: true, sync: true, segments: true, owner: true, tooOld: false, nums: true, reports: true };
   cs.hooks.put = (a) => (puts.push({ t0: a.span.t0, t1: a.span.t1, span: folded(a.span, now()), exact: span(a.span), at: now(), words: Boolean(a.segment), replaced: a.replaces.length }), undefined);
   const kinds: string[] = [];
   const known = { now: new KnownValues({ env: {}, folders: false, ...(extra.answers ? { answersDir: extra.answers } : {}) }) };
@@ -1098,14 +1101,14 @@ async function runner(extra: Extra = {}) {
       ...(extra.handingOver ? { handingOver: extra.handingOver } : {}),
       text: {
         backend: (): ArchiveTextBackend | 'tooOld' | undefined =>
-          !sw.sync ? undefined : sw.tooOld ? 'tooOld' : { ...be.api, runnerId: 'laptop000001', usage: cs.usage, nums: async (ids) => (sw.nums ? ids.map((threadId) => ({ threadId, num: threadId === A ? 1 : 2 })) : Promise.reject(new Error('no answer'))), ...(sw.segments && sw.owner ? { segments: cs.api } : {}), ...(sw.owner ? {} : { segmentsOwnerOnly: true as const }) },
+          !sw.sync ? undefined : sw.tooOld ? 'tooOld' : { ...be.api, runnerId: 'laptop000001', usage: cs.usage, nums: async (ids) => (sw.nums ? ids.map((threadId) => ({ threadId, num: threadId === A ? 1 : 2 })) : Promise.reject(new Error('no answer'))), ...(sw.segments && sw.owner ? { segments: cs.api, report: async (report) => (sw.reports ? void reports.push({ at: now(), report }) : Promise.reject(new Error('no answer'))) } : {}), ...(sw.owner ? {} : { segmentsOwnerOnly: true as const }) },
         sha256: (x) => crypto.createHash('sha256').update(x).digest('hex'),
       },
     });
     const inner = s as unknown as { index: { ready: boolean; call: <T>(ask: unknown, ms: number) => Promise<T> }; ensure: () => Promise<void> };
     return { s, inner };
   };
-  const c = { ...make(), secret, stuck, known, cs, be, recs, puts, said, told, sw, kinds, now };
+  const c = { ...make(), reports, secret, stuck, known, cs, be, recs, puts, said, told, sw, kinds, now };
   const up = async () => {
     c.s.start();
     await until(() => c.inner.index.ready, 'the worker up');
@@ -2535,6 +2538,10 @@ async function atRandom(seed: number, more = false): Promise<number[]> {
         if (rev !== undefined && segments.some((s) => has.get(s.id)?.get(w) && (s.builtRev ?? -1) >= rev)) continue;
         const covered: boolean = t.ts >= proof.to || proof.gaps.some((g) => t.ts >= g.from && t.ts < g.to) || proof.threads.some((x) => x.id === t.id && t.ts >= x.from);
         assert.ok(covered && !now, `seed ${seed}: ${say(t)} may be missing, and isn't said: ${JSON.stringify(proof)}\n${log.join('\n')}`);
+        // Nor of what the other computers were last told, but in the minute after (reportDue).
+        const last = c.reports.at(-1)!;
+        const { to, gaps, threads } = last.report!;
+        assert.ok(t.ts >= to || gaps.some((g) => t.ts >= g.from && t.ts < g.to) || threads.some((x) => x.some.some((y) => y.id === t.id && t.ts >= y.from)) || (last.at < c.now() && c.now() - last.at < 55_000), `seed ${seed}: ${say(t)} may be missing, and the others aren't told: ${JSON.stringify(last)}\n${log.join('\n')}`);
       }
       return proof;
     };
@@ -4190,6 +4197,94 @@ test("search_threads says a thread that isn't indexed as its folder can't be rea
     const now = c.s.status()!.index as IndexStatus;
     assert.deepEqual(now.proof!.threads, []);
   }));
+
+test('what the other computers are told: at the first look, every 10 minutes, and a minute on when it no longer holds; never of a private thread; that search is off, once', () =>
+  using({}, async (c) => {
+    const look = () => (c.s as unknown as { lookAtIndex: () => Promise<void> }).lookAtIndex();
+    await c.say(A, 'morning');
+    await c.pass(20 * MIN);
+    await look();
+    c.reports.splice(0, c.reports.length - 1);
+    assert.deepEqual(c.reports.map((r) => [r.at - r.report!.to < MIN, r.report!.gaps, r.report!.threads]), [[true, [], []]]);
+    for (let i = 0; i < 9; i++) {
+      c.advance(MIN);
+      await look();
+    }
+    assert.equal(c.reports.length, 1, 'nothing worse: not each minute');
+    c.advance(MIN);
+    await look();
+    assert.equal(c.reports.length, 2);
+    // A thread with text from hours ago that Convex hasn't got yet.
+    const C = '33333333-cccc-4000-8000-000000000003';
+    new Thread(path.join(c.home, 'threads'), C).add(c.now() - 5 * HOUR, user('evening'));
+    c.recs.set(C, meta(C));
+    c.advance(MIN);
+    c.sw.reports = false;
+    await look();
+    assert.equal(c.reports.length, 2);
+    c.sw.reports = true;
+    await look();
+    assert.deepEqual(c.reports[2]!.report!.threads.map((t) => [t.n, t.some.map((x) => x.id)]), [[1, [C]]], 'no answer: at the next look');
+    // Private a moment later: out of it at the next look, and not counted.
+    c.secret.add(C);
+    c.advance(MIN);
+    await look();
+    assert.deepEqual([c.reports.length, c.reports[3]!.report!.threads], [4, []]);
+  }));
+
+test('switched off: said once, again after a restart, and what it holds once it is on again', () =>
+  using({ tickMs: 20 }, async (c) => {
+    await c.say(A, 'morning');
+    await until(() => c.reports.some((r) => r.report), 'said');
+    c.sw.on = false;
+    await until(() => c.reports.at(-1)!.report === null, 'said to be off');
+    const n = c.reports.length;
+    await c.s.close();
+    c.sw.on = true;
+    await c.restart();
+    await until(() => c.reports.length > n, 'said again');
+    assert.ok(c.reports[n]!.report);
+    // Looked at a few times since: not said each time.
+    let looks = 0;
+    Object.defineProperty(c.sw, 'on', { get: () => (looks++, false) });
+    await until(() => c.reports.at(-1)!.report === null, 'off again');
+    const said = looks;
+    await until(() => looks > said + 10, 'looked at again');
+    assert.equal(c.reports.filter((r) => r.report === null).length, 2);
+  }));
+
+test("nothing is said to the others once Convex holds text of more threads than are read", () =>
+  using({}, async (c) => {
+    await c.say(A, 'morning');
+    await c.pass(20 * MIN);
+    const { api } = c.be;
+    let page = 0;
+    const marks = async () => ({ ...(await api.marks()), marks: [{ threadId: `t${page++}`, throughSeq: 1 }], next: 'more' });
+    Object.defineProperty(c.be, 'api', { value: { ...api, marks } });
+    c.advance(2 * HOUR);
+    await until(async () => (await c.s.uploadNow(), page >= 400), 'the marks asked for');
+    const n = c.reports.length;
+    const { indexState } = c.s as unknown as { indexState: IndexState };
+    await status(c);
+    assert.ok(indexState.proof && n > 0);
+    assert.equal(c.reports.length, n);
+  }));
+
+test("a runner handing over says nothing of its index: the next one does", () => {
+  let going = false;
+  return using({ handingOver: () => (going ? 'handing over' : undefined) }, async (c) => {
+    await c.say(A, 'morning');
+    await c.pass(20 * MIN);
+    const n = c.reports.length;
+    going = true;
+    c.advance(20 * MIN);
+    await status(c);
+    assert.equal(c.reports.length, n);
+    going = false;
+    await status(c);
+    assert.equal(c.reports.length, n + 1);
+  });
+});
 
 test("nothing is said of what a search in Convex has while it holds more segments than it lists, or hasn't said what text it holds", () =>
   using({}, async (c) => {

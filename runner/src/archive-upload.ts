@@ -29,6 +29,7 @@
 // runner's to upload, as only the other runner knew its secrets; a secret
 // this runner finds in it, a tool withheld or a rewind still takes it out.
 import type { SegmentBackend } from './archive-put.ts';
+import type { Report } from './archive-report.ts';
 import type { Logger } from './log.ts';
 import type { Confirm, Hole, Refusal, UploadState } from './archive-index.ts';
 import { ARCHIVE_FORMAT, firstOwnSeq } from './archive-format.ts';
@@ -150,6 +151,8 @@ export type ArchiveTextBackend = {
   // The index segments' put (169; archive-put.ts): undefined before, so
   // nothing is put and `tb archive build --upload` says why.
   segments?: SegmentBackend;
+  // What this computer says of its part of the index (178; archive-report.ts), null once its search is off.
+  report?(r: Report | null): Promise<void>;
   // At 169 on a runner key of its own: none, as Convex takes them only from the owner key yet.
   segmentsOwnerOnly?: true;
 };

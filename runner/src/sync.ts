@@ -300,7 +300,8 @@ const ARCHIVE_NUMS_API_VERSION = 154;
 const ARCHIVE_SEGMENTS_API_VERSION = 169;
 // API 178: the archive's search. From this one a move's claim may say the
 // thread comes into a private folder (moves:moveClaim `private`), so its
-// archive text goes in the switch.
+// archive text goes in the switch; and a runner says what of its text may be
+// missing from the index (archive:indexReport, archive-report.ts).
 const ARCHIVE_FIND_API_VERSION = 178;
 const TASK_BADGE_API_VERSION = 148;
 // The heartbeat's taskBadges (docs/protocol/task-workspace.md, "The Tasks badge").
@@ -3724,6 +3725,13 @@ export class ConvexSync {
               // An action: as a query goes, never scrubbed (it holds no text).
               putSegment: async (a) => (await (this.post as (k: string, f: string, x: Record<string, unknown>) => Promise<unknown>)('action', 'archive:putSegment', { key, runnerId, ...a })) as PutAnswer,
             } satisfies SegmentBackend,
+          }
+        : {}),
+      ...(this.backendApiVersion >= ARCHIVE_FIND_API_VERSION && this.ownerKey()
+        ? {
+            report: async (report) => {
+              await post('mutation', 'archive:indexReport', { report });
+            },
           }
         : {}),
     };

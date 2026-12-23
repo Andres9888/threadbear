@@ -2848,6 +2848,31 @@ stops offering Agent Archive's thread search.
        isn't in the line; text dated before what its file says next may be
        missed until it's read; and the index doesn't read again what a cut
        took out if the cut is taken back (nothing takes one back today).
+   - C2, the search in Convex (API 178), as built:
+     - What may be shown (`convex/archiveGuard.ts`; docs/protocol/keys.md,
+       "What may be shown"), and the ways of taking text out that said so
+       too late. The plan had a `droppingFrom` on the mark; the mark itself
+       does it: a drop lowers it to where it starts in its first call, so
+       files past a mark are always an unfinished drop's. That needs no
+       field, works for a drop an older runner starts, and tells Convex what
+       is left to finish (`archive:finishDrop`), whoever started it and
+       whatever was asked since. The plan had a purge mark its runner; it
+       ends the runner's segments, due at once, instead: a mark left by a
+       purge that stopped half way would hide a runner given a new key.
+
+       | Who dies half way | What finishes it | A search meanwhile |
+       |---|---|---|
+       | A runner, in a drop | `finishDrop`, a minute after its first call | shows nothing from the drop's start on; text before it as ever |
+       | `tb`, in a purge | the segments: `pruneFiles`; the rest: the purge run again | reads none of that runner's segments |
+       | The new Mac, after a move into a private folder | `finishDrop`, from the switch | shows nothing of the thread |
+       | The new Mac, before the switch | the move fails, the thread stays | shows it, where it still is |
+     - What each computer says may be missing of its own
+       (`archive:indexReport`, `runner/src/archive-report.ts`): one row a
+       runner, about every 10 minutes, and a minute on when what it said no
+       longer holds. The plan said each time it changes, but on a working
+       day that's every minute: 43,200 writes a month, about 40 MB of
+       database reads and writes. This is 4,320 at the most, about 2 MB
+       (nothing missing) to 4 (a couple of threads named), 21 at its fullest.
    - For piece C, from S8's reviews: what of a thread other computers can't
      find yet. A first go (`notFindable`) said "nothing missing" in the
      cases below, so it was taken out (C3, above, says them). Its tests, one each:

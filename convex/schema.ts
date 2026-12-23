@@ -1215,6 +1215,21 @@ export const appSchema = defineSchema({
   })
     .index('by_threadId', ['threadId'])
     .index('by_num', ['num']),
+  // What each runner says of its own part of the archive's index (API 178,
+  // archive:indexReport; runner/src/archive-report.ts), one small row each,
+  // for a search from another computer to say what it may have missed: all
+  // its text before `to` can be found, but in `gaps` and, of `threads`
+  // (counted by why, the newest 20 by id), from their `from` on. `at`: when
+  // it was last heard, by this clock. `off`: its search is switched off, so
+  // nothing of its is shown (archiveGuard.ts). No row: not known.
+  archiveReports: defineTable({
+    runnerId: v.string(),
+    at: v.number(),
+    off: v.optional(v.literal(true)),
+    to: v.optional(v.number()),
+    gaps: v.optional(v.array(v.object({ from: v.number(), to: v.number() }))),
+    threads: v.optional(v.array(v.object({ why: v.string(), n: v.number(), from: v.number(), some: v.array(v.object({ id: v.string(), from: v.number() })) }))),
+  }).index('by_runnerId', ['runnerId']),
   // The owner's limits for the archive (archive:setLimits, API 152): one row,
   // or none for the defaults (archiveFiles.ts DEFAULT_TEXT_LIMIT).
   archiveSettings: defineTable({

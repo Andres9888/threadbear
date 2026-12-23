@@ -42,6 +42,7 @@ import { roomLeft } from './archive-schedule.ts';
 import { SEG_MAX_BYTES } from './archive-segment.ts';
 import { MAX_WORDS } from './archive-docs.ts';
 import type { Proof, Why } from './archive-proof.ts';
+import { foundIn, reportDue, reportOf, type Reported } from './archive-report.ts';
 import { formatIndex, NAMES, type Behind, type IndexStatus, type LeftOut, type NoIndex } from './archive-progress.ts';
 
 export const ARCHIVE_SEARCH_EXPERIMENT = 'archiveSearch';
@@ -477,6 +478,9 @@ export class ArchiveSearch implements ArchiveToolControl {
   // what was sent since midnight UTC or the start.
   private lastLook?: Look;
   private indexState?: IndexState;
+  // What was last sent of it (report); null: that search is off here.
+  private reported?: Reported | null;
+  private reporting = false;
   private sent = { since: 0, puts: 0, bytes: 0 };
   // The period being built and put now, and why the last try at all of it failed, until a put goes or the wait after it is over.
   private going?: Period;
@@ -851,6 +855,28 @@ export class ArchiveSearch implements ArchiveToolControl {
     this.indexState = s;
     // The wait after a failure is over (not one since this was asked).
     if (!s.wait && this.failing === failing) this.failing = undefined;
+    // Not while threads are read in for the first time, or Convex holds text of more than are read: what's missing isn't all known.
+    if (s.proof && typeof s.wait !== 'object' && !this.uploader?.status().tooManyMarks) await this.report(s.proof);
+  }
+
+  // What it holds of this computer's threads, for the others (archive-report.ts): undefined, search is off here.
+  private async report(proof?: Proof): Promise<void> {
+    const b = this.deps.text?.backend();
+    if (!b || b === 'tooOld' || !b.report || this.reporting || this.deps.handingOver?.()) return;
+    const hidden = (id: string) => this.hidden(id);
+    const found = proof && foundIn(proof, hidden, (id) => this.held.has(id));
+    const now = this.now();
+    if (found ? !reportDue(this.reported || undefined, found, now, hidden) : this.reported === null) return;
+    this.reporting = true;
+    try {
+      await b.report(found ? reportOf(found) : null);
+      this.reported = found ? { ...found, at: now } : null;
+    } catch (e) {
+      // Tried again at the next look.
+      this.deps.log.info("thread index: couldn't say what it holds in Convex", { error: this.brief((e as Error).message, 200) });
+    } finally {
+      this.reporting = false;
+    }
   }
 
   // Every thread that's this runner's to index or search, whatever its
@@ -1322,7 +1348,10 @@ export class ArchiveSearch implements ArchiveToolControl {
           void this.lookAtIndex();
           void this.scheduleNow();
         }
-      } else void this.stopAll('switched off');
+      } else {
+        void this.stopAll('switched off');
+        void this.report();
+      }
       this.tickTimer = setTimeout(tick, this.deps.limits?.tickMs ?? TICK_MS);
       this.tickTimer.unref();
     };

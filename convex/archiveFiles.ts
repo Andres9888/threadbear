@@ -421,6 +421,11 @@ export async function dropTextFile(ctx: MutationCtx, row: Doc<'archiveText'>): P
   await countArchive(ctx, row.runnerId, 'text', -textCharge(row.bytes), -1);
 }
 
+/** What a runner last said of its part of the index (archive.ts indexReport). */
+export function archiveReport(ctx: QueryCtx | MutationCtx, runnerId: string): Promise<Doc<'archiveReports'> | null> {
+  return ctx.db.query('archiveReports').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();
+}
+
 // How many of a thread's files a drop takes out in one mutation.
 const DROP_ROWS = 200;
 
