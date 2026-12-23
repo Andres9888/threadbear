@@ -1,8 +1,22 @@
 Feature: Pressing the patch buttons from the keyboard
   On the Mac the buttons over the message box are Control-1 to Control-9
-  from the left, with those from ~/.threadbear/patches first. Holding
-  Command shows which is which. One whose patch says confirm waits for
+  from the left, with those from ~/.threadbear/patches first, and each
+  shows its number. One whose patch says confirm waits for
   Return, so a slip can't start it (Andres, 22 Dec 2026).
+
+  @composer.patchkeys @linux-pending @windows-pending
+  Scenario: Each button shows its number, my own buttons first
+    When I open the thread "Compare SQLite and plain files for the runner"
+    Then the buttons show their numbers: "1 Bro | 2 Clean up | 3 Explain the site"
+
+  @composer.patchkeys @linux-pending @windows-pending
+  Scenario: A button that waits for Return shows no number until it stops
+    When I open the thread "Compare SQLite and plain files for the runner"
+    And I press "2" with "control"
+    Then the button "Clean up" waits for Return
+    And the buttons show their numbers: "1 Bro | 3 Explain the site"
+    When I press "escape" with ""
+    Then the buttons show their numbers: "1 Bro | 2 Clean up | 3 Explain the site"
 
   @composer.patchkeys @linux-pending @windows-pending
   Scenario: Holding ⌘ shows each button's key, my own buttons first

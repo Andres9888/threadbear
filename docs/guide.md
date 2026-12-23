@@ -4026,7 +4026,8 @@ wear (below). Buttons that don't fit go under a "+2" (or however many)
 at the end, which lists them.
 
 On a Mac you can press them from the keyboard: ⌃1 is the first button,
-⌃2 the second, up to ⌃9. Hold ⌘ to see each one's key. Your own buttons
+⌃2 the second, up to ⌃9. Each button shows its number: after its name, or in
+place of its icon when the row is full. Your own buttons
 (those in `~/.threadbear/patches`) come first, so they have the same keys
 in every folder; if you change their order, the keys follow. What you've
 typed in the message box stays there. A button can ask first: after its

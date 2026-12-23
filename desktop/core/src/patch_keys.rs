@@ -51,8 +51,8 @@ pub fn index(press: &ShortcutKey, macos: bool) -> Option<usize> {
 }
 
 /// How many buttons fit in `room` (the rest go under "+N"), and whether
-/// there's room for the keys beside the titles too. Where there isn't they go
-/// over the buttons: holding ⌘ never hides one. The one waiting for Return
+/// there's room for their numbers beside the titles too. Where there isn't
+/// they go where the icons are: a number never hides a button. The one waiting for Return
 /// (`asking`) is always on show: it comes to the front if it wouldn't be.
 pub fn fit(
     actions: &mut [Action],
@@ -177,7 +177,7 @@ mod tests {
     }
 
     #[test]
-    fn the_keys_go_over_the_buttons_when_theres_no_room_beside_them() {
+    fn the_numbers_never_hide_a_button() {
         let mut actions = [action("a", "p"), action("b", "p"), action("c", "p")];
         let width = |_: &[Action], n: usize| n as f32 * 10.;
         let fits = |actions: &mut [Action], room| fit(actions, None, room, |_| 5., width);

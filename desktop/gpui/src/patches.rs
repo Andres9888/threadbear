@@ -56,6 +56,10 @@ pub(crate) struct PanelsState {
     pub running: HashSet<String>,
     /// A button pressed by its key that waits for Return (patch_keys.rs).
     pub(crate) asking: Option<crate::patch_keys::Asking>,
+    /// The number each button was last drawn with, by thread and button, for
+    /// the dump.
+    #[cfg(feature = "automation")]
+    pub(crate) numbers: HashMap<String, HashMap<String, String>>,
     /// List row switches pressed and not yet answered, by "<thread>/<panel>"
     /// and the switch's id, with the state they were pressed to. They take
     /// no more presses until then, and a refill that lands meanwhile still
@@ -1147,8 +1151,9 @@ impl SidePane {
     /// one shows a spinner and stops taking clicks. Inside a row of pills over
     /// the box they read as part of writing a message, which Mike didn't
     /// want (30 Oct), and the GPUI app had them that way until 11 Nov. Home's
-    /// come first, so ⌃1 to ⌃9 are the buttons from the left (patch_keys.rs);
-    /// while ⌘ is held each shows its key.
+    /// come first, so ⌃1 to ⌃9 are the buttons from the left (patch_keys.rs).
+    /// Each shows its number all the time (Andres, 22 Dec 2026), and its whole
+    /// key over it while ⌘ is held.
     pub(crate) fn render_action_chips(
         &mut self,
         thread: &ThreadSummary,
@@ -1157,6 +1162,8 @@ impl SidePane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        #[cfg(feature = "automation")]
+        self.panels.numbers.remove(&thread.id);
         let patches = thread.patches();
         let mut actions = threadbear_core::patch_keys::ordered(&thread.actions(), &patches);
         let keys = self
@@ -1235,8 +1242,11 @@ impl SidePane {
             .iter()
             .position(|a| self.is_asking(&thread.id, &a.id));
         let caps = |a: &Action| {
-            keys.get(&a.id)
-                .map_or(0., |key| z(5.) + measure(key, window) + z(8.))
+            if keys.contains_key(&a.id) && !self.is_asking(&thread.id, &a.id) {
+                z(5.) + z(crate::composer_keys::CAP_WIDTH)
+            } else {
+                0.
+            }
         };
         let (shown, beside) =
             threadbear_core::patch_keys::fit(&mut actions, asking, room, caps, |actions, n| {
@@ -1321,7 +1331,9 @@ impl SidePane {
     /// One chip on a shelf (`ActionChip`): the patch's own icon in colour, or
     /// its symbol, the title and its live count. The shelf is the chips'
     /// frame, so each is only a fill under the pointer. `key` is what presses
-    /// it, shown `beside` its title or over it while ⌘ is held.
+    /// it: its number is `beside` the title, or where the icon goes when the
+    /// row has no room for both. One waiting for Return shows no number, as
+    /// Return is its key now.
     fn action_chip(
         &mut self,
         action: &Action,
@@ -1339,10 +1351,27 @@ impl SidePane {
         let words = self.chip_words(action, &thread.id);
         let (action2, thread_id) = (action.clone(), thread.id.clone());
         let symbol = core::action_glyph(action).to_owned();
-        let hint = key.filter(|_| crate::key_hints::showing());
-        let over = hint.clone().filter(|_| !beside).and_then(|key| {
-            crate::key_hints::hint(Some(key.to_string()), crate::key_hints::Placement::Above)
-        });
+        let number = key
+            .as_ref()
+            .filter(|_| !asking)
+            .map(|key| crate::patch_keys::number(key));
+        #[cfg(feature = "automation")]
+        if let Some(number) = number.as_ref().filter(|_| beside || !running) {
+            self.panels
+                .numbers
+                .entry(thread.id.clone())
+                .or_default()
+                .insert(action.id.clone(), number.to_string());
+        }
+        let over = crate::key_hints::hint(
+            key.map(|key| key.to_string()),
+            crate::key_hints::Placement::Above,
+        );
+        let (after, instead) = if beside {
+            (number, None)
+        } else {
+            (None, number.filter(|_| !running))
+        };
         tipped(
             div()
                 .id(SharedString::from(format!("action-{}", action.id)))
@@ -1371,7 +1400,19 @@ impl SidePane {
         .when(running, |s| {
             s.child(Spinner::new().with_size(px(11.)).color(p.secondary))
         })
-        .when(!running, |s| {
+        .when_some(instead.clone(), |s, number| {
+            // The cap is 3 wider than an icon's place, which the space on
+            // each side gives back: the numbers never push a button under
+            // "+N".
+            s.child(
+                div()
+                    .flex_none()
+                    .ml(px(-2.))
+                    .mr(px(-1.))
+                    .child(crate::composer_keys::key_cap(number, false, cx)),
+            )
+        })
+        .when(!running && instead.is_none(), |s| {
             s.child(crate::patch_icons::patch_icon(
                 action.icon_file.as_deref(),
                 &symbol,
@@ -1387,8 +1428,8 @@ impl SidePane {
                 .whitespace_nowrap()
                 .child(words),
         )
-        .when_some(hint.filter(|_| beside), |s, key| {
-            s.child(crate::key_hints::badge(key.to_string()))
+        .when_some(after, |s, number| {
+            s.child(crate::composer_keys::key_cap(number, false, cx))
         })
         .children(over)
         .when_some(action.badge, |s, n| {
@@ -1685,7 +1726,7 @@ pub(crate) fn action_command(
 /// The `actions` part of the dump, the Swift app's shape.
 #[cfg(feature = "automation")]
 pub(crate) fn actions_dump(pane: &SidePane, thread: &ThreadSummary) -> Value {
-    Value::Array(thread.actions().iter().map(|a| json!({ "id": a.id, "title": a.title, "kind": a.kind, "running": pane.panels.running.contains(&panel_key(&thread.id, &a.id)), "asking": pane.is_asking(&thread.id, &a.id) })).collect())
+    Value::Array(thread.actions().iter().map(|a| json!({ "id": a.id, "title": a.title, "kind": a.kind, "running": pane.panels.running.contains(&panel_key(&thread.id, &a.id)), "asking": pane.is_asking(&thread.id, &a.id), "number": pane.panels.numbers.get(&thread.id).and_then(|n| n.get(&a.id)) })).collect())
 }
 
 /// A chip's live count as it reads: "99+" past 99.
