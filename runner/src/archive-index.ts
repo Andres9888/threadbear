@@ -95,9 +95,11 @@ const AROUND = 4096;
 // stretch or look, and back it's new: nothing waits on a value gone later
 // (a key rotated, a .env rewritten every minute).
 const HOLD_MS = 3 * 60_000;
-// Why a snapshot left a thread out (left_out's `why`): read only in part, held.
+// Why a snapshot left a thread out (left_out's `why`): read only in part, held,
+// or something cut from it couldn't be taken out of its rows.
 const LEFT_PART = 1;
 const LEFT_HELD = 2;
+const LEFT_CUT = 4;
 // The most threads a thread's number may reach: its rows' ids (n * THREAD
 // + ...) stay exact in a JavaScript number.
 const MAX_N = 2 ** 21 - 1;
@@ -126,8 +128,9 @@ export type Confirm = { id: string; through: number; high?: number; rev?: number
 // takes, below that of anything sent after (archive-build.ts, guard 6).
 // `dseq`: the last touch's as the snapshot was taken (guard 7: a build put
 // clears only its periods' days touched at or before it, buildDone).
+// `last`: with a period that has no end, the time of the last row there was, from its start on.
 type BuildThread = { n: number; id: string; from: number; through: number; holes: Hole[]; num?: number };
-export type BuildSnapshot = { buildGen: number; newestKnown: number; mark: string; buildSeq: number; builtRev: number; dseq: number; at: number; periods: (Period & { threads: BuildThread[] })[] };
+export type BuildSnapshot = { buildGen: number; newestKnown: number; mark: string; buildSeq: number; builtRev: number; dseq: number; at: number; last?: number; periods: (Period & { threads: BuildThread[] })[] };
 
 /** The UTC hour a row's time is dirt for (dirt_hour table): -1 for undated, before 2024. */
 function dirtHour(ts: number): number {
@@ -551,8 +554,8 @@ export class ArchiveIndex {
     this.db.exec("INSERT OR IGNORE INTO meta(key, value) VALUES('dseq', '0'); INSERT OR IGNORE INTO meta(key, value) VALUES('buildSeq', '0')");
     // Threads a snapshot left out whole that it would otherwise have built
     // (buildSnapshot), by the period it built (`t0`, `t1`) and why (`why`,
-    // LEFT_PART | LEFT_HELD): once that reason ends (its read reaches the end,
-    // catchUp; its folder is read, unheld), its days in that period are
+    // LEFT_PART | LEFT_HELD | LEFT_CUT): once that reason ends (its read reaches the
+    // end, catchUp; its folder is read or its cuts are applied, leftOutOver), its days in that period are
     // touched, as a build put may have cleared them without it. Kept until
     // then, so one that stays left out (a folder that never answers)
     // touches nothing, and no period is built again for it every time.
@@ -2183,9 +2186,10 @@ export class ArchiveIndex {
    * `rev` (builtRev) and, for each period, its threads with what Convex
    * holds of each and its num; then `buildSeq` goes up. `held`: the main
    * thread's held threads (their folder's secrets unread), left out.
+   * `uncut`: those with a cut that couldn't be applied, left out too.
    * `{ wait }`: held for that long yet.
    */
-  buildSnapshot(periods: Period[], held: ReadonlySet<string> = new Set()): BuildSnapshot | { wait: number } {
+  buildSnapshot(periods: Period[], held: ReadonlySet<string> = new Set(), uncut: ReadonlySet<string> = new Set()): BuildSnapshot | { wait: number } {
     const hold = this.holdLeft();
     if (hold !== undefined) return { wait: hold };
     this.forgetGone();
@@ -2199,6 +2203,9 @@ export class ArchiveIndex {
       // Guard 7: every touch so far is at or below it, every later one above.
       const dseq = meta('dseq');
       const snap: BuildSnapshot = { buildGen: this.gen, newestKnown: this.newestKnown, mark: this.buildMark(), buildSeq, builtRev, dseq, at, periods: [] };
+      const open = periods.find((p) => p.t1 === null);
+      const { last } = open ? (this.read('SELECT max(ts) AS last FROM rows WHERE ts >= ?').get(open.t0) as { last: number | null }) : { last: null };
+      if (last !== null) snap.last = last;
       for (const p of periods) {
         const ns = (this.read('SELECT DISTINCT id >> 32 AS n FROM rows WHERE ts >= ? AND ts < ?').all(rowsFrom(p), rowsTo(p)) as { n: number }[]).map((r) => r.n);
         const threads: BuildThread[] = [];
@@ -2225,8 +2232,8 @@ export class ArchiveIndex {
           // a live segment has of it goes missing; never read to its end, left
           // out whole. What's left out is noted, so its days in this period
           // are touched as that ends (left_out).
-          const upTo = held.has(t.id) ? -1 : wholeFile(t.size) ? through : Math.min(through, t.whole ?? -1);
-          const why = (wholeFile(t.size) ? 0 : LEFT_PART) | (held.has(t.id) ? LEFT_HELD : 0);
+          const upTo = held.has(t.id) || uncut.has(t.id) ? -1 : wholeFile(t.size) ? through : Math.min(through, t.whole ?? -1);
+          const why = (wholeFile(t.size) ? 0 : LEFT_PART) | (held.has(t.id) ? LEFT_HELD : 0) | (uncut.has(t.id) ? LEFT_CUT : 0);
           // Noted only with a row this build would have taken (its own, up
           // to the bound, in the period): one with none there has nothing
           // to touch later. A look at its rows in that range, rarely made.
@@ -2363,18 +2370,19 @@ export class ArchiveIndex {
   }
 
   /**
-   * Threads the main thread holds no longer (their folder's values read:
-   * it sends them to be caught up). Each a snapshot left out for being held
-   * has its days in that period touched (left_out). One transaction, none
-   * when none was.
+   * Threads the main thread holds no longer (`held`: their folder's values
+   * read, it sends them to be caught up), or whose cuts are applied (`cut`).
+   * Each a snapshot left out for that has its days in that period touched
+   * (left_out). One transaction, none when none was.
    */
-  unheld(ids: Iterable<string>): void {
-    const was = new Set((this.read('SELECT DISTINCT id FROM left_out WHERE why & ? != 0').all(LEFT_HELD) as { id: string }[]).map((r) => r.id));
+  leftOutOver(over: 'held' | 'cut', ids: Iterable<string>): void {
+    const why = over === 'held' ? LEFT_HELD : LEFT_CUT;
+    const was = new Set((this.read('SELECT DISTINCT id FROM left_out WHERE why & ? != 0').all(why) as { id: string }[]).map((r) => r.id));
     const now = [...ids].filter((id) => was.has(id));
     if (!now.length) return;
     this.db.exec('BEGIN');
     try {
-      for (const id of now) this.touchLeftOut(id, LEFT_HELD);
+      for (const id of now) this.touchLeftOut(id, why);
       this.flushTouch();
       this.db.exec('COMMIT');
     } catch (e) {
@@ -2458,13 +2466,13 @@ export class ArchiveIndex {
    * now. Only ever for a build put: one thrown away, failed, too big or
    * stale leaves its dirt. `by`: the build and its snapshot's
    * time, kept by its segment (builtAt) for as long as that's live. `live`: what
-   * Convex holds since that put (dropsReach). `none`: there was nothing to
+   * Convex holds since that put (dropsReach), `more` when that isn't all of it. `none`: there was nothing to
    * put or take out (an hour just begun), so Convex wasn't asked. `early`:
    * the period whose put went before its pace was up, for a drop: only one
    * that worked counts (Last), so one that failed is tried again as soon as
    * any failure is. Returns how many hours went clean.
    */
-  buildDone(periods: readonly (Period & { bytes?: number })[], dseq: number, by?: { buildSeq: number; at: number }, { live = [], none, early: ahead }: { live?: readonly (Period & { id: string; buildSeq?: number })[]; none?: true; early?: true } = {}): number {
+  buildDone(periods: readonly (Period & { bytes?: number })[], dseq: number, by?: { buildSeq: number; at: number; last?: number }, { live = [], more, none, early: ahead }: { live?: readonly (Period & { id: string; buildSeq?: number })[]; more?: true; none?: true; early?: true } = {}): number {
     this.db.exec('BEGIN');
     try {
       let n = 0;
@@ -2477,11 +2485,12 @@ export class ArchiveIndex {
         const ahead = { ...this.metaMap('heldTo') };
         for (const s of live) {
           if (s.t1 !== null || s.buildSeq !== by.buildSeq) continue;
-          const { ts } = this.read('SELECT max(ts) AS ts FROM rows WHERE ts >= ?').get(s.t0) as { ts: number | null };
-          if (ts !== null && ts > by.at) ahead[s.id] = ts;
+          // As its snapshot had it: a row taken out since is in it all the same.
+          if (by.last !== undefined && by.last > by.at) ahead[s.id] = by.last;
         }
-        this.write("INSERT OR REPLACE INTO meta(key, value) VALUES('heldTo', ?)", JSON.stringify(Object.fromEntries(Object.entries(ahead).filter(([id]) => live.some((s) => s.id === id)))));
-        this.write("INSERT OR REPLACE INTO meta(key, value) VALUES('builtAt', ?)", JSON.stringify(Object.fromEntries(live.flatMap((s) => ((t) => (t === undefined ? [] : [[s.id, t]]))(at(s))))));
+        // One not listed may still be live when there are more than are (`more`).
+        this.write("INSERT OR REPLACE INTO meta(key, value) VALUES('heldTo', ?)", JSON.stringify(Object.fromEntries(Object.entries(ahead).filter(([id]) => more || live.some((s) => s.id === id)))));
+        this.write("INSERT OR REPLACE INTO meta(key, value) VALUES('builtAt', ?)", JSON.stringify({ ...(more ? was : {}), ...Object.fromEntries(live.flatMap((s) => ((t) => (t === undefined ? [] : [[s.id, t]]))(at(s)))) }));
       }
       for (const p of periods) {
         const early = ahead ? now : this.lastOf(p)?.early;
@@ -2625,7 +2634,7 @@ export class ArchiveIndex {
     // By what Convex said it holds, not `sent`: that's raised before a send, and stays when Convex no longer has the text.
     const refused = ids('SELECT t.id FROM threads t JOIN refusals f ON f.id = t.id LEFT JOIN confirmed c ON c.id = t.id WHERE f.fordrop OR (t.settled >= max(0, t.moved_in) AND t.settled > coalesce(c.through, -1) AND (f.tries > 1 OR t.sent >= 0)) ORDER BY t.last_ts DESC');
     const part = ids(why, LEFT_PART).filter((id) => !unread.includes(id));
-    return { held: ids(why, LEFT_HELD), part: out(part), again: out(again), refused: out(refused), unread: out(unread), noNum: ids(has('m.num IS NULL')).length };
+    return { held: ids(why, LEFT_HELD), cut: out(ids(why, LEFT_CUT)), part: out(part), again: out(again), refused: out(refused), unread: out(unread), noNum: ids(has('m.num IS NULL')).length };
   }
 
   /** The last touch's number so far: every drop to come has a later one. */

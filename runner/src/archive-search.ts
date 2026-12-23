@@ -76,7 +76,8 @@ export type ArchiveRequest = { id: number } & (
   | { kind: 'buildEnd'; keep?: string }
   | { kind: 'buildCancel' }
   // Guard 7: Convex took the segments of build `buildSeq`; `live`: what it holds since; `none`: there was nothing to ask it.
-  | { kind: 'buildDone'; buildSeq: number; live?: LiveSegment[]; none?: true; early?: true }
+  // `more`: Convex holds more than are in `live`.
+  | { kind: 'buildDone'; buildSeq: number; live?: LiveSegment[]; more?: true; none?: true; early?: true }
   | { kind: 'putUnsure' }
   | { kind: 'chunk'; threadId: string; from: number; to: number; maxChars: number; maxBlock: number; maxFile: number; maxEvent: number }
 );
@@ -742,7 +743,7 @@ export class ArchiveSearch implements ArchiveToolControl {
           free = left;
           state.done.push(p);
           if (!out.none) this.noteSent(1, 0);
-          await this.buildDone(result.buildSeq, state.live.segments, { ...(out.none ? { none: out.none } : {}), ...(o.early && samePeriod(p, plan.at(-1)!) ? { early: o.early } : {}) });
+          await this.buildDone(result.buildSeq, state.live.segments, { ...(state.live.more ? { more: true as const } : {}), ...(out.none ? { none: out.none } : {}), ...(o.early && samePeriod(p, plan.at(-1)!) ? { early: o.early } : {}) });
           this.unputSaid.delete(periodSpan(p));
           if (!out.none) {
             this.failing = undefined;
@@ -827,7 +828,7 @@ export class ArchiveSearch implements ArchiveToolControl {
     if (!this.segmentsNow()) return { none: b.segmentsOwnerOnly ? 'notOwner' : 'tooOld' };
     const s = this.indexState;
     if (!s) return undefined;
-    const { part, again, refused, unread, noNum } = s.leftOut;
+    const { cut, part, again, refused, unread, noNum } = s.leftOut;
     // Those held now, and those a segment lacks for having been.
     const stuck = this.deps.stuck?.() ?? [];
     const held = new Set([...this.held, ...s.leftOut.held]);
@@ -836,7 +837,7 @@ export class ArchiveSearch implements ArchiveToolControl {
     return {
       ...(progress ? { progress } : {}),
       ...(s.wait ? { wait: s.wait } : {}),
-      leftOut: { held: this.names(held, held.size), part: this.names(part.ids, part.n), again: this.names(again.ids, again.n), refused: this.names(refused.ids, refused.n), unread: this.names(unread.ids, unread.n), stuck: this.names(stuck, stuck.length), noNum },
+      leftOut: { held: this.names(held, held.size), cut: this.names(cut.ids, cut.n), part: this.names(part.ids, part.n), again: this.names(again.ids, again.n), refused: this.names(refused.ids, refused.n), unread: this.names(unread.ids, unread.n), stuck: this.names(stuck, stuck.length), noNum },
       sent: this.sentNow(),
       ...(this.failing ? { failing: this.brief(this.failing.why, 200) } : {}),
       ...(this.uploader ? { text: this.uploader.status() } : {}),
@@ -981,7 +982,7 @@ export class ArchiveSearch implements ArchiveToolControl {
   // Guard 7: Convex took the build's segment. Refused (the index opened
   // again, the build cancelled), its dirt stays and the sequence goes on:
   // the next build puts the period again, replacing this one.
-  private async buildDone(buildSeq: number, live: LiveSegment[], how: { none?: true; early?: true }): Promise<void> {
+  private async buildDone(buildSeq: number, live: LiveSegment[], how: { more?: true; none?: true; early?: true }): Promise<void> {
     try {
       await this.index.call<{ clean: number }>({ kind: 'buildDone', buildSeq, live, ...how }, 30_000);
     } catch (e) {
@@ -1023,7 +1024,7 @@ export class ArchiveSearch implements ArchiveToolControl {
       shared = false;
       let started = false;
       try {
-        let held = await this.freshForBuild();
+        let { held, unsent } = await this.freshForBuild();
         type Start = { wait: number } | { stale: true } | { buildSeq: number; periods: number; needNums: string[] };
         let start: Start;
         for (;;) {
@@ -1036,7 +1037,7 @@ export class ArchiveSearch implements ArchiveToolControl {
           // read meanwhile is unheld only once its values are in the worker
           // (sendValuesNow) and what was heard is flushed, as before the
           // first start.
-          held = await this.freshForBuild();
+          ({ held, unsent } = await this.freshForBuild());
         }
         started = true;
         // Step 4: a number for every thread to build that has none (archive:nums answers only those with a mark of this runner's).
@@ -1056,6 +1057,14 @@ export class ArchiveSearch implements ArchiveToolControl {
           const left = new Set(held);
           if (this.cutsUnsent().some((id) => !left.has(id))) {
             last = { aborted: 'what was taken out of a thread is still to be sent to the index' };
+            continue;
+          }
+          // Left out whole only as its cut wasn't sent yet, and it is now:
+          // put like this, all its other text would be in no segment till the
+          // next build, and nothing else says so if the cut took out no row.
+          const still = new Set(this.cutsUnsent());
+          if (unsent.some((id) => !still.has(id))) {
+            last = { aborted: 'a thread was left out until what was taken out of it was sent to the index, and it has been since' };
             continue;
           }
         }
@@ -1087,9 +1096,9 @@ export class ArchiveSearch implements ArchiveToolControl {
   // messages in order, so buildStart sees all of it. Returned: the held
   // threads (their folder's secrets unread), which the snapshot leaves out
   // (guard 4, archive-build.ts), looked at afresh for every thread
-  // (heldNow). Nothing pending ever makes it throw; a flush that threw
+  // (heldNow), and with them those with a cut not sent yet (`unsent`). Nothing pending ever makes it throw; a flush that threw
   // fails the try (FlushFailed), which is run again.
-  private async freshForBuild(): Promise<string[]> {
+  private async freshForBuild(): Promise<{ held: string[]; unsent: string[] }> {
     // Every thread's folder noted first, so the look below reads any not
     // looked at yet (before the first reconcile, say).
     for (const t of this.all()) this.deps.known.noteFolder(t.cwd, true);
@@ -1098,7 +1107,8 @@ export class ArchiveSearch implements ArchiveToolControl {
     await this.flushForBuild();
     await this.sweepForBuild();
     this.sendValuesNow();
-    return [...new Set([...this.heldNow(), ...this.cutsUnsent()])];
+    const unsent = this.cutsUnsent();
+    return { held: [...new Set([...this.heldNow(), ...unsent])], unsent };
   }
 
   // Threads whose cuts the index hasn't been sent as they are now.

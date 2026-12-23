@@ -191,6 +191,8 @@ export type UploadStatus = {
   usage?: ArchiveUsage;
   error?: string;
   retryAt?: string;
+  // Convex has marks of more threads than are read at once (MARK_PAGES): how many were.
+  tooManyMarks?: number;
 };
 
 // `since`: when its first text not sent yet came; `turnEnded`: its turn is over.
@@ -852,6 +854,8 @@ export class ArchiveUploader {
       cursor = r.next;
     }
     this.marksComplete = complete;
+    if (!complete && !this.stat.tooManyMarks) this.deps.log.warn('archive upload: Convex holds text of more threads than are read at once, so the search index there may never start', { read: marks.size });
+    this.stat.tooManyMarks = complete ? undefined : marks.size;
     this.marksSoon = 0;
     this.usageAt = this.now();
     // The index looks for a value learned later in what Convex holds.

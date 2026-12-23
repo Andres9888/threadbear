@@ -95,8 +95,8 @@ let before: { p: Period; was: ReturnType<ArchiveIndex['tryAt']> } | undefined;
 // The last build that ended finished (buildEnd), until buildDone or another
 // build: the periods it built and its snapshot's `dseq`, so that only that
 // build, and only once Convex took its segments, clears its dirt (guard 7).
-let finished: { buildSeq: number; dseq: number; at: number; periods: (Period & { bytes: number })[] } | undefined;
-let building: { build: SegmentBuild; dseq: number; at: number; id?: number; since: number; answerMs: number; sliceMs: number; ready?: boolean; stopped?: BuildStep } | undefined;
+let finished: { buildSeq: number; dseq: number; at: number; last?: number; periods: (Period & { bytes: number })[] } | undefined;
+let building: { build: SegmentBuild; dseq: number; at: number; last?: number; id?: number; since: number; answerMs: number; sliceMs: number; ready?: boolean; stopped?: BuildStep } | undefined;
 const RUN_CALL_MS = 20_000;
 let heapPeak = 0;
 function noteHeap(): void {
@@ -288,22 +288,27 @@ function cutsOf(id: string): Cut[] {
 
 // Threads whose cuts are other than when they were last applied to the rows they have.
 const unapplied = new Set<string>();
-// Those the build under way leaves out whole (buildStart).
+// Those the build under way leaves out whole (buildStart); of them, those whose cuts couldn't be applied.
 let leftOut: ReadonlySet<string> = new Set();
+let uncut: readonly string[] = [];
 
 // Every cut sent here is out of the rows before a build takes any, and
 // again before it ends: whatever its thread waits for. Answers those it couldn't be done for.
 function applyWaiting(): string[] {
   const not: string[] = [];
+  const done: string[] = [];
   for (const id of unapplied) {
     try {
       index!.applyCuts(id, cutsOf(id));
       unapplied.delete(id);
+      done.push(id);
     } catch (e) {
       not.push(id);
       post({ log: `taking what was cut out of a thread failed (tried again at the next build): ${failWords(e, pathsOf(id))}`, threadId: id });
     }
   }
+  // One a build left out as they couldn't be is built again.
+  ended('cut', done);
   return not;
 }
 
@@ -313,7 +318,11 @@ function applyWaiting(): string[] {
 // read that's done and still needs more means the file changed since it
 // read it (catchUp throws for a file it can't open, unless it's gone).
 function readTo(id: string, cuts: Cut[]): void {
-  if (cutsOf(id) === cuts && !index!.needs(id, cuts)) return indexed(id);
+  if (cutsOf(id) === cuts && !index!.needs(id, cuts)) {
+    // Its cuts are in with it.
+    if (unapplied.delete(id)) ended('cut', [id]);
+    return indexed(id);
+  }
   if (!live.has(id) && !failed.has(id) && !backfill.includes(id)) live.add(id);
 }
 
@@ -455,7 +464,7 @@ function answer(req: ArchiveRequest): unknown {
       listed = true;
       statusDue = true;
       // Readable now: one a snapshot left out for being held is built again.
-      unheld(req.threads.filter((t) => !hold.has(t.id)).map((t) => t.id));
+      ended('held', req.threads.filter((t) => !hold.has(t.id)).map((t) => t.id));
       return undefined;
     }
     case 'update':
@@ -466,7 +475,7 @@ function answer(req: ArchiveRequest): unknown {
       }
       statusDue = true;
       // Only ever a thread whose folder's values are read (archive-search.ts flushIds).
-      unheld(req.threads.map((t) => t.id));
+      ended('held', req.threads.map((t) => t.id));
       return undefined;
     case 'drop':
     case 'exclude':
@@ -599,8 +608,9 @@ function answer(req: ArchiveRequest): unknown {
       // No row under a cut it was sent goes in: every one is applied first.
       // Guard 4: the main thread's held threads left out (archive-build.ts),
       // and so is one whose cut couldn't be.
-      leftOut = new Set([...req.held, ...applyWaiting()]);
-      const s = index.buildSnapshot([period], leftOut);
+      uncut = applyWaiting();
+      leftOut = new Set([...req.held, ...uncut]);
+      const s = index.buildSnapshot([period], new Set(req.held), new Set(uncut));
       if ('wait' in s) return s;
       snapshot = s;
       heapPeak = 0;
@@ -615,7 +625,7 @@ function answer(req: ArchiveRequest): unknown {
       // Numbered in its own build: its other periods touched, not this one's.
       // Still none: left out, and its period goes clean (noteNums).
       index.noteNums(req.nums, { building: { ids: new Set(snapshot.periods.flatMap((p) => p.threads.map((t) => t.id))), periods: snapshot.periods.map((p) => ({ t0: p.t0, t1: p.t1 })) } });
-      building = { build: new SegmentBuild(index, snapshot, { dir: buildDir(dbFile!), runnerId: req.runnerId, ...(req.maxSegment !== undefined ? { maxSegment: req.maxSegment } : {}) }), dseq: snapshot.dseq, at: snapshot.at, id: req.id, since: Date.now(), answerMs: req.answerMs ?? RUN_CALL_MS, sliceMs: req.sliceMs ?? SLICE_MS };
+      building = { build: new SegmentBuild(index, snapshot, { dir: buildDir(dbFile!), runnerId: req.runnerId, ...(req.maxSegment !== undefined ? { maxSegment: req.maxSegment } : {}) }), dseq: snapshot.dseq, at: snapshot.at, last: snapshot.last, id: req.id, since: Date.now(), answerMs: req.answerMs ?? RUN_CALL_MS, sliceMs: req.sliceMs ?? SLICE_MS };
       snapshot = undefined;
       return LATER;
     }
@@ -640,14 +650,20 @@ function answer(req: ArchiveRequest): unknown {
       const b = building;
       building = undefined;
       try {
-        if (applyWaiting().some((id) => !leftOut.has(id))) {
+        const not = applyWaiting();
+        if (not.some((id) => !leftOut.has(id))) {
           b.build.stop();
           return { aborted: "what was taken out of a thread couldn't be taken out of the index" };
+        }
+        // Applied after all, so nothing keeps it out any more: built again with it.
+        if (uncut.some((id) => !not.includes(id))) {
+          b.build.stop();
+          return { aborted: "a thread was left out until what was taken out of it was out of the index, and it is now" };
         }
         const r = b.build.finish(req.keep);
         noteHeap();
         if (!('periods' in r)) return r;
-        finished = { buildSeq: r.buildSeq, dseq: b.dseq, at: b.at, periods: r.periods.map((p) => ({ t0: p.t0, t1: p.t1, bytes: p.empty ? 0 : p.bytes })) };
+        finished = { buildSeq: r.buildSeq, dseq: b.dseq, at: b.at, ...(b.last !== undefined ? { last: b.last } : {}), periods: r.periods.map((p) => ({ t0: p.t0, t1: p.t1, bytes: p.empty ? 0 : p.bytes })) };
         return { ...r, heapPeak };
       } catch (e) {
         // The check or the last write threw: its temp files go all the same.
@@ -663,7 +679,7 @@ function answer(req: ArchiveRequest): unknown {
       // finished (S6's put): its periods' days touched at or before its
       // snapshot go clean. Any other build (thrown away, failed, too big,
       // stale, cancelled, or one since) has none to clear.
-      if (req.live) lastLive = req.live;
+      if (req.live) lastLive = req.more ? undefined : req.live;
       const f = finished;
       if (f?.buildSeq !== req.buildSeq) throw new Error('no finished build to record put');
       finished = undefined;
@@ -703,14 +719,15 @@ const LATER = Symbol('later');
 let dbFile: string | undefined;
 let threadsDir: string | undefined;
 
-// Threads readable now (ArchiveIndex.unheld), after the message's own work:
-// one that fails (a full disk) is said, its notes kept, so the next update
-// or reconcile listing it touches its days then.
-function unheld(ids: string[]): void {
+// What kept these threads out of a build is over (ArchiveIndex.leftOutOver):
+// they can be read (`held`), or their cuts are applied (`cut`). One that
+// fails (a full disk) is said, its notes kept, so the next time they're
+// sent (or, their cuts, changed) touches their days.
+function ended(why: 'held' | 'cut', ids: string[]): void {
   try {
-    index!.unheld(ids);
+    index!.leftOutOver(why, ids);
   } catch (e) {
-    post({ log: `noting threads readable again failed (tried again when they are next sent): ${e instanceof Error ? e.message : String(e)}` });
+    post({ log: `noting threads a build can take again failed (tried again when they are next sent): ${e instanceof Error ? e.message : String(e)}` });
   }
 }
 

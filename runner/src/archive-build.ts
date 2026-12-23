@@ -19,7 +19,7 @@
 //       one excluded (its rows are gone) and a held one (4). Each left out
 //       for a while has its days touched as that ends (`again` by
 //       clearRedo; part read or held by left_out, as its read ends or it's
-//       unheld), so a period cleared without it is built again with it.
+//       leftOutOver), so a period cleared without it is built again with it.
 //   (2) Rows are never less masked than Convex's copy (chunk writes its
 //       masking back, S1, and it survives a rebuild, S1b).
 //   (3) The build masks with the values known at the snapshot, and the

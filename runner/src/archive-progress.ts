@@ -25,7 +25,7 @@ export type Progress = { open: number; built?: number | true; next?: number; beh
 
 /** Threads not in the index, or not all of them: how many, and the first few. */
 type Out = { n: number; ids: string[] };
-export type LeftOut = { held: string[]; part: Out; again: Out; refused: Out; unread: Out; noNum: number };
+export type LeftOut = { held: string[]; cut: Out; part: Out; again: Out; refused: Out; unread: Out; noNum: number };
 type Named = { n: number; names: string[] };
 
 export type IndexStatus = {
@@ -38,8 +38,9 @@ export type IndexStatus = {
   wait?: { reading: number; short?: true } | 'marks' | 'start' | 'failed';
   // The names of the first few of each, those that may be shown.
   // `refused`: Convex won't take its text yet. `unread`: its file couldn't be read.
+  // `cut`: something removed from it couldn't be taken out of this computer's index (an older runner doesn't say).
   // `stuck`: couldn't be opened as the last runner handed over, so nothing new of them is read.
-  leftOut: { held: Named; part: Named; again: Named; refused: Named; unread: Named; stuck: Named; noNum: number };
+  leftOut: { held: Named; cut?: Named; part: Named; again: Named; refused: Named; unread: Named; stuck: Named; noNum: number };
   // What went up (tries that failed too) since then: midnight UTC, or the runner's start.
   sent: { since: number; puts: number; bytes: number };
   // Why the last try at all of it failed, until a put goes or the wait after it is over.
@@ -142,7 +143,7 @@ export function formatIndex(s: IndexStatus | NoIndex, now = Date.now()): string 
   if ('none' in s) return `${head} none from this computer: ${s.none === 'tooOld' ? 'the Convex backend is too old for it (it deploys with the next update)' : "only the main Mac's goes up yet"}`;
   const p = s.progress;
   const reading = typeof s.wait === 'object' ? `still reading your threads in${s.wait.reading ? ` (${s.wait.reading} to go)` : ''}, nothing goes into it until that's done` : undefined;
-  const marks = s.wait === 'marks' ? "starts once Convex has said what it holds of your threads' text" : undefined;
+  const marks = s.wait === 'marks' ? (s.text?.tooManyMarks ? `can't start: Convex holds text of more threads than are read here (${s.text.tooManyMarks.toLocaleString('en-US')})` : "starts once Convex has said what it holds of your threads' text") : undefined;
   // Its day is a UTC one: called today only where that's today here, too.
   const isToday = p?.open === startOfDay(now);
   // A part of a day by its hours here; today's or an older one's day by day.
@@ -189,6 +190,7 @@ export function formatIndex(s: IndexStatus | NoIndex, now = Date.now()): string 
     lines.push(`    ${what}: ${count(o.n, 'thread')}${names ? `: ${names}${o.n > o.names.length ? `, and ${o.n - o.names.length} more` : ''}` : ''}`);
   };
   out('left out until their folder can be read', s.leftOut.held);
+  if (s.leftOut.cut) out("left out until what was removed from them is out of this computer's index too (tried again at each build)", s.leftOut.cut);
   out('still being read', s.leftOut.part);
   out('left out until their text is uploaded again', s.leftOut.again);
   out("Convex won't take their text yet, asked again later", s.leftOut.refused);

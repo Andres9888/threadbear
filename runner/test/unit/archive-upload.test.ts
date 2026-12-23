@@ -23,7 +23,7 @@ import { partsReader, SegmentReader } from '../../src/archive-segment.ts';
 import { ArchiveUploader, IndexStopped, formatArchiveUpload, type ArchiveTextBackend, type BuiltChunk, type TextSource } from '../../src/archive-upload.ts';
 import { applySpans, clipSpans, KnownValues, unionSpans } from '../../src/secret-values.ts';
 import { redactSecrets, SCRUB_RULES_VERSION } from '../../src/redaction.ts';
-import { nullLogger } from '../../src/log.ts';
+import { nullLogger, type Logger } from '../../src/log.ts';
 import { failWords } from '../../src/archive-fail-words.ts';
 import type { PutAnswer, SegmentBackend } from '../../src/archive-put.ts';
 import { blocksOf, FakeBackend, textsOf } from '../helpers/archive-text-backend.ts';
@@ -259,14 +259,14 @@ function source(index: ArchiveIndex, excluded?: () => string[]): TextSource {
 }
 
 type Limits = { chunkChars?: number; maxFile?: number; maxEvent?: number };
-function uploader(o: { index: ArchiveIndex; backend: () => ArchiveTextBackend | 'tooOld' | undefined; on?: () => boolean; clock?: { t: number }; excluded?: () => string[]; limits?: Limits; isPrivate?: (id: string) => boolean; mine?: () => Set<string>; source?: TextSource }) {
+function uploader(o: { index: ArchiveIndex; backend: () => ArchiveTextBackend | 'tooOld' | undefined; on?: () => boolean; clock?: { t: number }; excluded?: () => string[]; limits?: Limits; isPrivate?: (id: string) => boolean; mine?: () => Set<string>; source?: TextSource; log?: Logger }) {
   const clock = o.clock ?? { t: T0 };
   return new ArchiveUploader({
     on: o.on ?? (() => true),
     backend: o.backend,
     source: o.source ?? source(o.index, o.excluded),
     sha256: (b) => crypto.createHash('sha256').update(b).digest('hex'),
-    log: nullLogger,
+    log: o.log ?? nullLogger,
     now: () => clock.t,
     ...(o.limits ? { limits: o.limits } : {}),
     ...(o.isPrivate ? { isPrivate: o.isPrivate } : {}),
@@ -2346,10 +2346,10 @@ test('S6b: noting threads readable again failing (a full disk) never stops what 
   const warns: string[] = [];
   const c = await twoUploaded(
     { log: { ...nullLogger, warn: (m: string) => void warns.push(m) } },
-    `const unheld0 = ArchiveIndex.prototype.unheld;
-ArchiveIndex.prototype.unheld = function (ids) {
+    `const over = ArchiveIndex.prototype.leftOutOver;
+ArchiveIndex.prototype.leftOutOver = function (why, ids) {
   if (fs.existsSync(M + '/unheld-throws')) throw new Error('disk full');
-  return unheld0.call(this, ids);
+  return over.call(this, why, ids);
 };`,
   );
   try {
@@ -2362,7 +2362,7 @@ ArchiveIndex.prototype.unheld = function (ids) {
     await until(async () => (await c.inner.index.call<{ threads: UploadState[] }>({ kind: 'uploadState' }, 10_000)).threads.find((t) => t.id === A)?.seq === seq, 'read by the worker');
     w.post({ kind: 'threads', threads: [A, B].map((id) => ({ id, cuts: [] })) });
     await w.status();
-    await until(async () => warns.filter((m) => /^noting threads readable again failed \(tried again when they are next sent\): disk full$/.test(m)).length >= 2, 'said for both');
+    await until(async () => warns.filter((m) => /^noting threads a build can take again failed \(tried again when they are next sent\): disk full$/.test(m)).length >= 2, 'said for both');
   } finally {
     await c.s.close();
   }
@@ -4624,6 +4624,28 @@ test('marks cut off at MARK_PAGES vouch for nothing: a redo of a thread never se
   // A runner with more marks than the runner reads.
   await uploader({ index, backend: () => ({ ...api, marks: async () => ({ ...(await api.marks()), next: 'more' }) }) }).run();
   assert.ok(be.calls.includes('dropText 1'), be.calls.join());
+});
+
+test("Convex holding marks of more threads than are read at once is said, once in the log and in the status, until they're all read", async () => {
+  const { index, threadsDir } = setup();
+  new Thread(threadsDir, A).add(user('one'));
+  index.catchUp(A);
+  const { api } = new FakeBackend();
+  const clock = { t: T0 };
+  let [full, page] = [false, 0];
+  const many = async () => ({ ...(await api.marks()), marks: [{ threadId: `t${page++}`, throughSeq: 1 }], ...(full ? {} : { next: 'more' }) });
+  const said: string[] = [];
+  const u = uploader({ index, backend: () => ({ ...api, marks: many }), clock, log: { ...nullLogger, warn: (m: string) => void said.push(m) } });
+  await u.run();
+  assert.deepEqual([page, u.status().tooManyMarks, index.marksRead()], [400, 400, false]);
+  clock.t += 2 * 3600_000;
+  await u.run();
+  assert.equal(page, 800);
+  assert.equal(said.filter((m) => m.includes('more threads than are read at once')).length, 1);
+  full = true;
+  clock.t += 2 * 3600_000;
+  await u.run();
+  assert.deepEqual([u.status().tooManyMarks, index.marksRead()], [undefined, true]);
 });
 
 test("a stretch whose uploads are gone before it's recorded is that thread's fault, not the look's", async () => {
