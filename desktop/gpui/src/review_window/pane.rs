@@ -1051,7 +1051,7 @@ impl ReviewPane {
         cx: &mut Context<Self>,
     ) -> Option<threadbear_core::decision_keys::ListEffect> {
         use threadbear_core::decision_keys::{loading_review_key, review_key, ListEffect};
-        if self.loading {
+        if self.is_loading() {
             return loading_review_key(key);
         }
         if !self.takes_keys() {
