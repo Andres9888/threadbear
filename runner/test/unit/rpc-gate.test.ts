@@ -212,6 +212,10 @@ const USERS_ALONE: [method: string, params: Params, says: RegExp][] = [
   ['threads.send', { threadId: THEM.ask, text: 'x', fastOnce: 'codex' }, /Only the user can choose Send fast once/],
   ['threads.create', { text: 'x', serviceId: 'virtual-1' }, /virtual runner is the user's/],
   ['threads.create', { text: 'x', serviceId: null }, /virtual runner is the user's/],
+  ['threads.create', { text: 'x', cloud: true }, /on Cloud is the user's/],
+  ['threads.create', { text: 'x', cloud: false }, /on Cloud is the user's/],
+  ['threads.cloudStart', { threadId: THEM.ask, action: 'here' }, /on Cloud is the user's/],
+  ['cloudRunner.create', { orgId: 'o', shareLogins: true }, /cloud runner is the user's/],
   ['threads.land', { threadId: THEM.ask }, /only ask to land its own worktree/],
   ['threads.land', {}, /only ask to land its own worktree/],
   // His pick is his writing in that thread (it lifts outside content's hold

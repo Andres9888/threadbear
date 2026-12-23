@@ -14,8 +14,8 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Runner, ThreadState, TurnHold } from '../runner.ts';
 import { CARRY_ON_TOKEN } from './carry-on.ts';
-import type { ImageRef } from '../protocol.ts';
-import { normaliseRecord, type ThreadRecord } from '../store.ts';
+import type { ImageRef, ThreadSummary } from '../protocol.ts';
+import { normaliseRecord, type CloudStart, type ThreadRecord } from '../store.ts';
 import type { RunnerPart } from './part.ts';
 import { providerName } from '../providers.ts';
 import { paths } from '../config.ts';
@@ -503,8 +503,9 @@ function sanitizeMoved(rec: Record<string, any>, from: string, notes: string[], 
   // Lists and objects the runner walks at every start in the shape it
   // expects, press notes well formed and bounded (store.ts normaliseRecord).
   let changed = normaliseRecord(rec);
-  if ('moving' in rec) {
-    delete rec.moving;
+  for (const k of ['moving', 'cloudStart']) {
+    if (!(k in rec)) continue;
+    delete rec[k];
     changed = true;
   }
   changed = dropMovedPowers(rec) || changed;
@@ -927,6 +928,8 @@ export const movesPart = {
   checkKeptHere(this: Runner, rec: ThreadRecord): void {
     const kept = this.keptPool(rec);
     if (kept) throw new Error(`${keptRefusal(kept)} So it can't move to another machine.`);
+    // Cloud may have been asked for it (cloud-starts.ts): its words would run in both places.
+    if (rec.cloudStart) throw new Error('This thread is waiting to start on Cloud. Run it here first.');
   },
 
   // Releases the CLI and gathers what goes: the thread's folder, its
@@ -1470,6 +1473,25 @@ export const movesPart = {
     (st.rt.holds ??= new Set()).add(reason);
     // A queued message no longer starts by itself (Runner.queueStarts).
     if (st.rec.queue.length) this.markDirty(st);
+  },
+
+  // Where a thread waiting to start on Cloud has got to (cloud-starts.ts):
+  // on disk before this returns, as what's sent there goes by it.
+  setCloudStart(this: Runner, threadId: string, start: CloudStart): void {
+    const st = this.threads.get(threadId);
+    if (!st?.rec.cloudStart) return;
+    st.rec.cloudStart = start;
+    this.store.save(st.rec);
+    this.markSummaryDirty(st);
+  },
+
+  // It runs here after all.
+  endCloudStart(this: Runner, threadId: string): ThreadSummary {
+    const st = this.mustGet(threadId);
+    delete st.rec.cloudStart;
+    this.markDirty(st);
+    this.releaseTurns(threadId, 'cloud');
+    return this.summary(st);
   },
 
   // The hold lifted; what waited in the queue goes on.

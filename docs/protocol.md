@@ -53,6 +53,7 @@ It was all this one file once. Work made on that comes across by itself in `tb l
 | [keys.md](protocol/keys.md) | Runner keys, Virtual runners, Archive text |
 | [boxes.md](protocol/boxes.md) | Box keys, Box mode, Sandboxed threads (taken out) |
 | [tools.md](protocol/tools.md) | Tools for agents, Agent plugins |
+| [cloud-start.md](protocol/cloud-start.md) | `threads.create` with `cloud: true`, `ThreadSummary.cloudStart`, What Cloud is asked, `cloudRunner.changed`, GitHub |
 | [outside.md](protocol/outside.md) | Outside content, Switching the hold off, A linked runner.json, and what the watcher runs, What the watcher runs, pinned, The hold's states |
 | [plugins.md](protocol/plugins.md) | Plugins that add things you see, The package, The page, A read, Limited and Full access, Requests |
 | [quilt.md](protocol/quilt.md) | `quilt.get`, A square's life, `quilt.updated`, The squares |

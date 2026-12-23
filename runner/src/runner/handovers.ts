@@ -382,6 +382,7 @@ export const handoversPart = {
     rec.lastSeq = this.store.log(rec.id).lastSeq;
     const st: ThreadState = { rec, rt: newRuntime(Date.parse(rec.lastActivityAt) || 0) };
     if (movingFreezes(rec.moving)) st.rt.moving = { ...rec.moving! };
+    if (rec.cloudStart) st.rt.holds = new Set(['cloud']);
     this.threads.set(rec.id, st);
     this.promoteLegacyReview(st);
     // Held on the old runner, with holds switched off here (runner/outside.ts).
@@ -417,6 +418,7 @@ export const handoversPart = {
     } catch (e) {
       this.recoveryFailed(st, e);
     }
+    if (rec.cloudStart) this.onCloudStart?.();
     this.tellOneStoppedWork(st);
     this.markDirty(st);
     this.armSnoozeTimer();

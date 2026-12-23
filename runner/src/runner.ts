@@ -211,7 +211,9 @@ import { unliteral, partialNote, pickButton, ruleAsks, ruleAskSettled, ruleBindi
 export type Notification =
   | { method: 'thread.updated'; params: { thread: ThreadSummary } }
   | { method: 'thread.event'; params: { threadId: string; event: AnyEvent } }
-  | { method: 'thread.deleted'; params: { threadId: string } }
+  // `movedTo`: it goes on as that one, on Cloud (cloud-starts.ts).
+  | { method: 'thread.deleted'; params: { threadId: string; movedTo?: string } }
+  | { method: 'cloudRunner.changed'; params: { state: import('./cloud-runner.ts').CloudRunnerState } }
   | { method: 'accounts.updated'; params: { accounts: Account[] } }
   | { method: 'pools.updated'; params: { pools: Pool[] } }
   | { method: 'runner.notice'; params: { level: 'info' | 'warning' | 'error'; message: string } }
@@ -600,7 +602,7 @@ export type Turn = {
   part?: number;
 };
 
-export type TurnHold = 'save' | 'setup' | 'broken' | 'token' | 'handover';
+export type TurnHold = 'save' | 'setup' | 'broken' | 'token' | 'handover' | 'cloud';
 
 export type Runtime = {
   // On its way to another runner (runner/moves.ts): no turn starts.
@@ -611,7 +613,9 @@ export type Runtime = {
   // box that can't use its folder (box-mode.ts, degraded);
   // the box is resumed or sent something; 'setup', a restored worktree's
   // setup still running; 'token', its cloud token refused, until a newer
-  // one comes (holdForToken). Messages wait in the queue meanwhile.
+  // one comes (holdForToken). Not box mode's: 'cloud', waiting to start on
+  // the owner's cloud runner (cloud-starts.ts). Messages wait in the queue
+  // meanwhile.
   holds?: Set<TurnHold>;
   // kickQueue couldn't start what's at the front of the queue (a receipt or
   // the turn's first event couldn't be written): only queueRetry tries it
@@ -1439,6 +1443,7 @@ export class Runner {
       if (this.boxHolds.length && rec.id === this.boxThread) st.rt.holds = new Set(this.boxHolds);
       // A box's thread still waiting for a cloud token when it stopped waits again.
       if (rec.waitingForToken && rec.id === this.boxThread) (st.rt.holds ??= new Set()).add('token');
+      if (rec.cloudStart) (st.rt.holds ??= new Set()).add('cloud');
       this.threads.set(rec.id, st);
       this.promoteLegacyReview(st);
       // One thread's record that trips something here (a field another
@@ -1855,6 +1860,8 @@ export class Runner {
   // Told after each change to the login list goes out (a token made or
   // renewed, a login added, hidden or noted): login-share.ts sends again.
   onAccountsChanged?: () => void;
+  // A new thread waits here to start on Cloud (cloud-starts.ts).
+  onCloudStart?: () => void;
   formatLoginNotice(accountId: string, provider: Provider, pooled = false): string {
     const where = this.ownName ?? this.cfg.sync.name ?? this.cfg.sync.runnerId ?? 'this runner';
     const lead = `${MISSING_LOGIN_PREFIX}${where}.`;
@@ -2110,9 +2117,9 @@ export class Runner {
     // nothing sends it before then anyway, so a restart (planned or not)
     // leaves it for the wake-up to send. That includes a snooze that ended
     // while the runner was down: start() wakes it straight after loading.
-    // A queue held for saved user input is durable too; other unsent inputs
-    // were cut off.
-    if (rec.queue.length && !midTurn && (rec.snoozedUntil !== undefined || rec.archivedAt !== undefined || this.queueHeld(st))) {
+    // A queue held for saved user input is durable too, and one waiting to
+    // start on Cloud (cloud-starts.ts); other unsent inputs were cut off.
+    if (rec.queue.length && !midTurn && (rec.snoozedUntil !== undefined || rec.archivedAt !== undefined || rec.cloudStart !== undefined || this.queueHeld(st))) {
       this.markDirty(st);
       return false;
     }
@@ -2486,6 +2493,8 @@ export class Runner {
   private queueStarts(st: ThreadState): boolean {
     const { rec, rt } = st;
     if (!rec.queue.some((q) => !isAutomaticInput(q) && !q.waitForRoom)) return false;
+    // Being started on Cloud (cloud-starts.ts).
+    if (rec.cloudStart?.step === 'starting') return true;
     if (rt.holds?.size || rt.queueFailed) return false;
     const head = rec.queue[0]!;
     // A deferred schedule at the front starts only when the room timer or
@@ -3322,6 +3331,8 @@ export class Runner {
       if (rec.queue[0]?.waitForRoom === 'message' && fromMike(text, opts)) rec.queue[0].waitForRoom = 'reset';
       rec.queue.push(msg);
       this.markDirty(st);
+      // This is all there is of it until Cloud has it (cloud-starts.ts): on disk before it's answered.
+      if (rec.cloudStart) this.store.save(rec);
       if (!this.kickQueue(st) && this.queueHeld(st)) this.scheduleIdle(st);
       return turnId;
     }
@@ -6413,7 +6424,7 @@ export class Runner {
 
   // Stops the thread's CLI, moves its folder to trash/ in the data dir (so
   // a mistake can be undone by hand) and forgets it.
-  delete(threadId: string): Record<string, never> {
+  delete(threadId: string, movedTo?: string): Record<string, never> {
     const st = this.mustGet(threadId);
     const parentAccess = this.accessOf(threadId);
     const { rec, rt } = st;
@@ -6468,7 +6479,7 @@ export class Runner {
     this.store.trash(threadId, this.clock.now());
     this.log.info('thread deleted', { threadId, title: rec.title });
     this.armSnoozeTimer();
-    this.notify({ method: 'thread.deleted', params: { threadId } });
+    this.notify({ method: 'thread.deleted', params: { threadId, ...(movedTo ? { movedTo } : {}) } });
     return {};
   }
 
@@ -7529,7 +7540,7 @@ export class Runner {
       // (docs/protocol/needs-you.md, "Needs you"). A pending design review only
       // counts once the turn ends: show_options doesn't block, and Mike
       // didn't want a "Needs you" (or a phone push) mid-turn.
-      needsYou: (!unfinished && Boolean(pendingReviews?.length)) || rec.status === 'waiting' || Boolean(rec.forceUnread) || this.quietWakeShows(rec) || (!unfinished && rec.lastTurnCompletedSeq > rec.lastSeenSeq && !cleared && !this.saidNothing(rec)),
+      needsYou: rec.cloudStart?.step === 'github' || rec.cloudStart?.step === 'failed' || (!unfinished && Boolean(pendingReviews?.length)) || rec.status === 'waiting' || Boolean(rec.forceUnread) || this.quietWakeShows(rec) || (!unfinished && rec.lastTurnCompletedSeq > rec.lastSeenSeq && !cleared && !this.saidNothing(rec)),
       createdAt: rec.createdAt,
       updatedAt: rec.updatedAt,
       lastActivityAt: rec.lastActivityAt,
@@ -7543,6 +7554,7 @@ export class Runner {
     if (rec.waitingForRoom) s.waitingForRoom = { ...rec.waitingForRoom };
     if (rec.carryOnAtReset === false) s.carryOnAtReset = false;
     if (rec.waitingForNetwork) s.waitingForNetwork = { since: rec.waitingForNetwork.since };
+    if (rec.cloudStart) s.cloudStart = { step: rec.cloudStart.step, ...(rec.cloudStart.message ? { message: rec.cloudStart.message } : {}), ...(rec.cloudStart.repo ? { repo: rec.cloudStart.repo } : {}) };
     const council = rec.archivedAt ? undefined : councilProgress(rec.council);
     if (council) s.council = council;
     if (card) {

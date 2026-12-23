@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { FakeAccounts, FakeAdapter, makeHarness, tick, tmpDir, withCodex } from '../helpers/fakes.ts';
 import { ConvexSync, forBackend, APPROVAL_REASON_API_VERSION, RELAY_CARDS_API_VERSION, ASKED_API_VERSION, LINKS_API_VERSION, PROJECTS_DIFF_API_VERSION, STARS_API_VERSION, NETWORK_WAIT_API_VERSION, OPTION_NOTES_API_VERSION, NEXT_PICK_API_VERSION, MOBILE_PICKER_API_VERSION, BACKEND_API_VERSION, MAC_RUNNER_STATS_API_VERSION, TURNS_API_VERSION, ICONS_API_VERSION, RUNNER_ICON_API_VERSION, SCHEDULES_API_VERSION, SHARE_API_VERSION, WOKE_API_VERSION, STARTED_BY_API_VERSION, SECTIONS_API_VERSION, MODELS_API_VERSION, REPLY_IMAGES_API_VERSION, REPLY_IMAGES_LOOKBACK_MS, REPLY_IMAGES_SCANS_PER_FLUSH, toAccountDoc, PRESENCE_MS, SYNC_COALESCE_MS, HEARTBEAT_MS, ARRIVING_RETRY_MS, SHARED_USAGE_POLL_MS, SYNC_BATCH, ensureRunnerId, toThreadDoc, ruleAskSent, ASK_RULE_API_VERSION, convexPoster, convexUploader, indexPartTimeoutMs, pictureName, type ThreadDoc } from '../../src/sync.ts';
+import { CloudArrivals } from '../../src/cloud-arrivals.ts';
 import type { ModelChoice, Project, ThreadSummary } from '../../src/protocol.ts';
 import { phoneCommands } from '../../src/handover.ts';
 import { Scheduler, type ScheduleBackend } from '../../src/schedules.ts';
@@ -881,6 +882,14 @@ function setupFull(opts: { cloudMachineId?: string; threadIsPrivate?: (threadId:
         applied.push(`useReset ${accountId}`);
         return { outcome: 'reset' };
       },
+      ...(opts.cloudMachineId ? {
+        cloud: {
+          prepare: async (p) => (applied.push(`prepare ${JSON.stringify(p)}`), { state: 'working' }),
+          gitHub: async (action) => (applied.push(`github ${action}`), { state: 'idle' }),
+          ...((a) => ({ take: a.take.bind(a), thread: a.thread.bind(a) }))(new CloudArrivals({ file: path.join(h.home, 'refused.json'), has: (id) => h.runner.has(id), had: (id, m) => h.runner.hadFromMac(id, m), now: () => 1 })),
+          send: (id, text, images, m) => h.runner.sendFromMac(id, text, images, m),
+        },
+      } : {}),
       loginsSealKey: () => {
         applied.push('sealKey');
         return 'AAAA';
@@ -1464,6 +1473,41 @@ test('commands: a create from the phone can name its model and effort; an effort
   ]);
   await tick(10);
   assert.deepEqual(applied, ['create one phone haiku high', 'create two phone']);
+});
+
+// A thread the main Mac starts on the cloud runner (docs/protocol/cloud-start.md).
+test('commands: a create under an id the main Mac chose makes one thread however often it is asked, and only on the cloud runner', async () => {
+  const id = '3b241101-e2bb-4255-8caf-4136c566a962';
+  const cloud = setupFull({ cloudMachineId: 'm1' });
+  cloud.sync.start();
+  await cloud.sync.flushNow();
+  const create = (commandId: string, over = {}, cloudOver = {}) => ({ commandId, kind: 'create', args: { text: 'one', cwd: cloud.h.cfg.defaults.cwd, accountId: 'claude-3', from: 'mac', ...over, cloud: { id, messageId: 'q1', note: 'Started on main.', ...cloudOver } }, createdAt: 1 });
+  cloud.push([create('a1'), create('a2')]);
+  await tick(10);
+  cloud.push([create('a3', { text: 'two', cwd: undefined, accountId: undefined }, { messageId: 'q2', notOwner: true }), create('a3b', { text: 'two' }, { messageId: 'q2', notOwner: true })]);
+  await tick(10);
+  assert.equal(cloud.h.runner.list().length, 1);
+  assert.ok(cloud.h.runner.has(id));
+  assert.ok(cloud.h.runner.events(id).events.some((e) => e.type === 'system.note' && e.text === 'Started on main.'));
+  const { rec } = cloud.h.runner.threads.get(id)!;
+  assert.deepEqual(rec.fromMac, ['q1', 'q2']);
+  assert.equal([...cloud.h.runner.events(id).events.filter((e) => e.type === 'user.message'), ...rec.queue].filter((m) => m.text === 'two').length, 1);
+  const ends = cloud.calls.filter((c) => c.fn === 'sync:finishCommand').map((c) => [c.args.ok, c.args.resultThreadId]);
+  assert.deepEqual(ends, [[true, id], [true, id], [true, id], [true, id]]);
+  cloud.push([create('a4', { from: undefined }, { id: '3b241101-e2bb-4255-8caf-4136c566a963' }), create('a5', {}, { id: '3b241101-e2bb-4255-8caf-4136c566a964', ceiling: 'new' }),
+    { commandId: 'c1', kind: 'call', args: { method: 'cloud.prepare', params: { logins: [] }, from: 'mac' }, createdAt: 2 },
+    { commandId: 'c2', kind: 'call', args: { method: 'github.signIn', params: { action: 'start' }, from: 'mac' }, createdAt: 3 },
+    { commandId: 'c3', kind: 'call', args: { method: 'github.signIn', params: { action: 'start' } }, createdAt: 4 }]);
+  await tick(10);
+  assert.equal(cloud.h.runner.list().length, 1, "a phone can't choose an id, and nothing it can't read is run");
+  assert.deepEqual(cloud.applied.filter((a) => /^(prepare|github)/.test(a)), ['prepare {"logins":[]}', 'github start']);
+
+  const plain = setupFull();
+  plain.sync.start();
+  await plain.sync.flushNow();
+  plain.push([create('b1')]);
+  await tick(10);
+  assert.equal(plain.h.runner.list().length, 0);
 });
 
 // The Done card's "Start it in a new thread" from the phone, the website or

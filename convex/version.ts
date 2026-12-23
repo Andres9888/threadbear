@@ -889,4 +889,9 @@
 //    [{ url, state, title? }] as phone:command's `result`. It returns null,
 //    queueing nothing, unless the thread's runner is online and its heartbeat
 //    says `prStates: true`, which a runner sends only to 175 or later.
-export const API_VERSION = 175;
+// 176: a thread started on the owner's cloud runner from the Mac's Runs on
+//    (docs/protocol/cloud-start.md): the `call`s cloud.prepare,
+//    cloud.thread and github.signIn, which wake it as logins.share now does
+//    too, and `cloud` on a relay:queueCommand `create`. A runner offers Cloud only to
+//    176 or later (CLOUD_HOST_API_VERSION).
+export const API_VERSION = 176;

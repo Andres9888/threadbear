@@ -101,6 +101,10 @@ import { TokenTally } from './token-tally.ts';
 import { usageStatsMethods } from './usage-stats.ts';
 import { Relay } from './relay.ts';
 import { applyShared, LoginSharer, mergedList, openShared, type SharedLogin } from './login-share.ts';
+import { CloudArrivals } from './cloud-arrivals.ts';
+import { CloudFolders, type Prepared } from './cloud-folders.ts';
+import { GitHubSignIn, type GitHubState } from './github-sign-in.ts';
+import { CloudStarts, newCloudStart, repoForCloud } from './cloud-starts.ts';
 import { CloudRunner, setSealKey } from './cloud-runner.ts';
 import { FlyConnect } from './fly-connect.ts';
 import { VirtualRunners } from './virtual-runners.ts';
@@ -1366,6 +1370,24 @@ async function main(): Promise<void> {
   // Off with followMain, like the rest of following main.
   let reportedFailure: () => UpdateFailure | undefined = () => (cfg.followMain ? reportedOnDisk(cfg.home) : undefined);
   let remoteFixer: RemoteUpdateFixer | undefined;
+  const gitHub = new GitHubSignIn(log);
+  const cloudFolders = cloudMachineId ? new CloudFolders({
+    // Where its start script leaves it (scripts/fly-runner.sh).
+    work: process.cwd(),
+    accounts: () => runner.safeAccounts(),
+    pick: (accounts) => runner.pickAccount(accounts, undefined),
+    // Where it clones to first: on the same disk, and nobody else's.
+    scratch: path.join(cfg.home, 'cloning'),
+    folders: () => runner.list(['inbox', 'snoozed']).map((t) => ({ cwd: t.cwd, busy: t.status === 'running' || t.status === 'starting' || t.status === 'waiting' })),
+    now: () => Date.now(),
+    gitHubLogin: () => gitHub.login(),
+  }) : undefined;
+  const cloudArrivals = cloudMachineId ? new CloudArrivals({
+    file: path.join(cfg.home, 'cloud-arrivals.json'),
+    has: (id) => runner.has(id),
+    had: (id, messageId) => runner.hadFromMac(id, messageId),
+    now: () => Date.now(),
+  }) : undefined;
   const sync = new ConvexSync({
     cloudMachineId,
     config: { ...cfg.sync, runnerId: syncRunnerId, icon: runnerIcon },
@@ -1445,6 +1467,16 @@ async function main(): Promise<void> {
       movePreview: async (p) => {
         return runner.previewMove({ ...p, self: syncRunnerId });
       },
+      // A thread the main Mac starts here (docs/protocol/cloud-start.md).
+      ...(cloudFolders && cloudArrivals ? {
+        cloud: {
+          prepare: (p) => cloudFolders.prepare(p),
+          gitHub: (action) => gitHub.signIn(action),
+          take: (id, messageId, make, add) => cloudArrivals.take(id, messageId, make, add),
+          thread: (id, refuse) => cloudArrivals.thread(id, refuse),
+          send: (id, text, images, m) => runner.sendFromMac(id, text, images, m),
+        },
+      } : {}),
       // The Mac's Settings > Runners' Year-long token… (year-token-maker.ts); a
       // box's login is its cloud token, so not there.
       ...(box ? {} : { yearToken: (accountId: string, p: { code?: string; check?: boolean; cancel?: boolean }) => runner.yearToken(accountId, p) }),
@@ -2465,8 +2497,9 @@ async function main(): Promise<void> {
     source: () => sync.relaySource(),
     remote: () => sync.remoteNow(),
     movingOf: remoteMovingOf,
-    // Pictures for another runner's thread: only what media.import put in the inbox.
-    readPicture: (file) => readShareImage(file, paths.inbox(cfg.home)),
+    // Pictures for another runner's thread: only what media.import put in the
+    // inbox, or a thread going to Cloud has in its own folder.
+    readPicture: (file, media) => readShareImage(file, media ?? paths.inbox(cfg.home)),
     reviewsCacheDir: path.join(cfg.home, 'cache', 'remote-reviews'),
     // Local threads are served directly; never keep a relay watch alive for them.
     subscribed: (threadId) => !runner.has(threadId) && (rpcServer?.isSubscribed(threadId) ?? false),
@@ -2580,16 +2613,64 @@ async function main(): Promise<void> {
   const cloudRunner = new CloudRunner({
     on: () => experimentOn(cfg.home, 'cloudRunner') && sync.cloudHostReady(),
     call: (kind, fn, args) => sync.ownerCall(kind, fn, args),
-    fly: new FlyConnect(),
+    fly: new FlyConnect({ changed: () => cloudRunner.look() }),
     runnerId: syncRunnerId,
     url: cfg.sync.url ?? '',
     commit: () => readRelease()?.commit,
     setSealKey: () => setSealKey(cfg.home, cfg.sync.url ?? ''),
+    logins: {
+      emails: () => loginSharer.emails(),
+      on: (id) => loginSharer.isOn(id),
+      want: (id) => loginSharer.want(id),
+      forget: (id) => loginSharer.forget(id),
+    },
+    changed: (state) => {
+      rpcServer?.notifyClients({ method: 'cloudRunner.changed', params: { state } });
+      cloudStarts.look();
+    },
+    code: () => cloudStarts.code(),
+    clock: realClock,
   });
+  // Threads waiting here to start on it (cloud-starts.ts).
+  const cloudStarts = new CloudStarts({
+    threads: () => (copyOfReal ? [] : [...runner.threads.values()].filter((st) => st.rec.cloudStart && !st.rec.archivedAt).map((st) => st.rec)),
+    get: (id) => runner.threads.get(id)?.rec,
+    save: (id, start) => runner.setCloudStart(id, start),
+    release: (id) => runner.endCloudStart(id),
+    remove: (id, movedTo) => void runner.delete(id, movedTo),
+    cloud: async () => {
+      // Just started, and the backend's version not heard yet.
+      if (!sync.cloudHostReady()) throw new Error("Cloud can't be used yet: this Mac couldn't reach your backend, or it isn't up to date.");
+      const at = (await cloudRunner.state()).runner;
+      return at && { runnerId: at.runnerId, ready: at.state === 'ready' };
+    },
+    codeChanged: () => cloudRunner.look(),
+    repo: repoForCloud,
+    logins: (rec) => {
+      const all = runner.safeAccounts();
+      const pool = rec.poolId ? runner.poolById(rec.poolId)?.accountIds : undefined;
+      const own = all.filter((a) => a.id === rec.accountId);
+      const rest = pool ? all.filter((a) => a.id !== rec.accountId && a.provider === rec.provider && pool.includes(a.id)) : [];
+      return [...own, ...rest].flatMap((a) => (a.email ? [{ provider: a.provider, email: a.email, title: a.title }] : []));
+    },
+    shareLogins: (id) => loginSharer.landed(id),
+    prepare: async (id, p) => (await relay.cloudCall(id, 'cloud.prepare', p)) as Prepared,
+    gitHub: async (id, action) => (await relay.cloudCall(id, 'github.signIn', { action })) as GitHubState,
+    give: async (id, { messageId, notOwner, outside, ceiling, origin, ...p }, { threadId, ...own }) =>
+      void (await relay.create(id, p, undefined, {
+        cloud: { messageId, ...(notOwner ? { notOwner } : {}), ...(outside ? { outside } : {}), ...(ceiling ? { ceiling } : {}), ...(origin ? { origin } : {}), ...own },
+        media: runner.store.mediaDir(threadId),
+      })),
+    has: async (id, threadId, refuse) => (await relay.cloudCall(id, 'cloud.thread', { id: threadId, ...(refuse ? { refuse } : {}) })) as { had: boolean; refused?: true },
+    clock: realClock,
+    log,
+  });
+  runner.onCloudStart = () => cloudStarts.look();
+  methods['threads.cloudStart'] = (p) => cloudStarts.act(String(p.threadId ?? ''), String(p.action ?? ''));
   methods['cloudRunner.state'] = () => cloudRunner.state();
   methods['cloudRunner.connect'] = () => cloudRunner.connect();
   methods['cloudRunner.cancel'] = () => cloudRunner.cancel();
-  methods['cloudRunner.create'] = (p) => cloudRunner.create(String(p.orgId ?? ''));
+  methods['cloudRunner.create'] = (p) => cloudRunner.create(String(p.orgId ?? ''), p.shareLogins === true);
   methods['cloudRunner.remove'] = (p) => cloudRunner.remove(String(p.runnerId ?? ''), p.gone === true);
   // Starting threads on other runners, and a runner key's requests for
   // that (docs/protocol/runners.md, "Asking another runner").
@@ -2940,6 +3021,10 @@ async function main(): Promise<void> {
     remote: peers,
     relay,
     virtualStart: (p) => virtualRunners.start(p),
+    cloudStart: () => {
+      if (!experimentOn(cfg.home, 'cloudRunner') || !sync.cloudHostReady()) throw new RpcError(ErrorCode.badParams, "Threads start on Cloud from the main Mac, once it's connected to your backend.");
+      return newCloudStart();
+    },
     gate: new CallerGate({ runner, remote: peers, schedules: scheduler, images: runner.importQuota }),
     callerOf: (sock) => threadOfSocket(sock, { registry, known: (id) => runner.has(id) || peers.owns(id), legacyDraining: (id) => !runner.has(id) && peers.legacyThread(id), log, own, keyOf: (id) => makeThreadKey(token, id), includeOwnerPids: true }),
     isDrainingPid: (pid) => peers.status().some((p) => p.pid === pid) || listDrainInfos(cfg.home).some((p) => p.pid === pid),
@@ -3039,6 +3124,7 @@ async function main(): Promise<void> {
     if (!box && !copyOfReal) recipes.start();
     vaultRules?.start();
     if (!copyOfReal) loginSharer.start();
+    cloudStarts.look();
     refreshNames();
     moves.start();
     void removeTempFilesAsync(paths.threads(cfg.home)).catch(() => {});
@@ -3138,6 +3224,7 @@ async function main(): Promise<void> {
     stopProving();
     clockJumps.stop();
     loginSharer.stop();
+    cloudStarts.stop();
     updater.stop();
     reinstaller.stop();
     upstream.stop();
@@ -3243,6 +3330,7 @@ async function main(): Promise<void> {
       clockJumps.stop();
       // The new runner sends shared logins from here on, from the same file.
       loginSharer.stop();
+      cloudStarts.stop();
       runner.onAccountsChanged = undefined;
       updater.stop();
       reinstaller.stop();
@@ -3397,7 +3485,7 @@ async function main(): Promise<void> {
     const idle = new CloudIdle({
       ready: () => {
         const quiet = sync.cloudQuiet();
-        if (!quiet || stopping || draining || scheduler.busyForSleep() || moves.busyForSleep() || restarter.busyThreads().length || runner.backgroundWork().length) return null;
+        if (!quiet || stopping || draining || scheduler.busyForSleep() || moves.busyForSleep() || restarter.busyThreads().length || runner.backgroundWork().length || gitHub.waiting() || cloudFolders?.busy()) return null;
         return quiet;
       },
       prepare: () => sync.prepareCloudSleep(),

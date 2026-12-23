@@ -7,6 +7,7 @@ import type { Duplex } from 'node:stream';
 import { awakeTimeout, type AwakeTimer } from './awake-timer.ts';
 import { WebSocketServer, WebSocket } from 'ws';
 import type { Runner, Notification, CliControl } from './runner.ts';
+import type { CloudStart } from './store.ts';
 import { paths } from './config.ts';
 import type { Logger } from './log.ts';
 import { AGENT_MESSAGE_PREFIX, ARCHIVE_VERDICTS, UNARCHIVE_VERDICTS, CARRY_ON_MOVING, CLI_POLICIES, EFFORT_LEVELS, ErrorCode, PROVIDERS, RpcError, isEffortLevel, isPermissionMode, isProvider } from './protocol.ts';
@@ -197,6 +198,8 @@ export type RpcServerOptions = {
   relay?: RelayHandler;
   // threads.create with a serviceId: a thread on a virtual runner (virtual-runners.ts).
   virtualStart?: (params: Record<string, unknown>) => Promise<unknown>;
+  // threads.create with `cloud`: the thread held here until it's on Cloud (cloud-starts.ts).
+  cloudStart?: () => CloudStart;
   // Whether this runner knows of a move under way for another runner's
   // thread (main.ts remoteMoving). A relayed send or edit that doesn't say
   // which runner it's shown on is refused meanwhile (mustReachShown).
@@ -587,10 +590,10 @@ export class RpcServer {
       // review of finding 175): it hasn't been placed yet.
       if (!c.authed || c.identifying || c.dropped || c.ws.readyState !== WebSocket.OPEN) continue;
       if (n.method === 'thread.event' && !c.subs.has(n.params.threadId)) continue;
-      // Which page's Data view is open, its rows, visitor access requests and
-      // the Live pages list (files from every thread): the app's and tb's
-      // business, not an agent's.
-      if ((n.method === 'artifacts.dataChanged' || n.method === 'artifacts.accessRequests' || n.method === 'artifacts.visibilityChanged' || n.method === 'artifacts.updated') && c.owner !== true) continue;
+      // Which page's Data view is open, its rows, visitor access requests, the
+      // Live pages list (files from every thread) and Cloud's setup (its Fly
+      // sign-in page): the app's and tb's business, not an agent's.
+      if ((n.method === 'cloudRunner.changed' || n.method === 'artifacts.dataChanged' || n.method === 'artifacts.accessRequests' || n.method === 'artifacts.visibilityChanged' || n.method === 'artifacts.updated') && c.owner !== true) continue;
       this.write(c, msg, transient);
     }
   }
@@ -911,11 +914,18 @@ export class RpcServer {
         return remote.search(query, limit ?? 50).then((more) => ({ threads: mergeSummaries(local, more).slice(0, limit ?? 50) }));
       }
       case 'threads.create': {
+        if (p.cloud !== undefined && (p.cloud !== true || p.runnerId !== undefined || p.serviceId !== undefined || p.startedBy !== undefined)) throw bad('cloud: true goes without runnerId, serviceId and startedBy');
         // On a virtual runner (docs/protocol/keys.md, Virtual runners, "Starting from the Mac").
         if (p.serviceId !== undefined) {
           if (typeof p.serviceId !== 'string' || !p.serviceId) throw bad('serviceId must be a virtual runner\'s id');
           if (!this.opts.virtualStart) throw bad("This runner can't start threads on a virtual runner.");
           return this.opts.virtualStart(p);
+        }
+        // On Cloud (docs/protocol/cloud-start.md): made here as any other, and held.
+        let cloudStart: CloudStart | undefined;
+        if (p.cloud !== undefined) {
+          if (!this.opts.cloudStart) throw bad("This runner can't start threads on Cloud.");
+          cloudStart = this.opts.cloudStart();
         }
         // On another runner (docs/protocol/runners.md, "Other runners' threads through the backend").
         if (typeof p.runnerId === 'string' && this.opts.relay) {
@@ -965,7 +975,8 @@ export class RpcServer {
           ...(p.fromThread === true ? { fromThread: true as const } : {}),
           ...optProjectIds(p),
           // A CLI this connection had started ahead of it (threads.warm).
-          ...(typeof p.warmId === 'string' ? { warmId: p.warmId } : {}),
+          ...(typeof p.warmId === 'string' && !cloudStart ? { warmId: p.warmId } : {}),
+          ...(cloudStart ? { cloudStart } : {}),
           // Started by a thread outside content holds back, on a draining
           // runner: it starts held back too (runner/outside.ts). Only ever lowers.
           ...(typeof p.outside === 'string' && p.outside ? { outside: p.outside.slice(0, 40) } : {}),
