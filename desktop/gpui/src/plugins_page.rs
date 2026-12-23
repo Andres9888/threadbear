@@ -1594,7 +1594,7 @@ fn blue_button(
     can: bool,
     spinning: bool,
     cx: &App,
-) -> Stateful<Div> {
+) -> gpui_kit::base::ObservedElement<Stateful<Div>> {
     let (fill, ink) = (style::control_accent(cx), style::on_accent_text(cx));
     tipped!(
         h_flex()
@@ -1621,7 +1621,12 @@ fn blue_button(
 }
 
 /// Underlined words at the foot, in the colour of what's round them.
-fn quiet_link(id: &'static str, tip: &'static str, spinning: bool, cx: &App) -> Stateful<Div> {
+fn quiet_link(
+    id: &'static str,
+    tip: &'static str,
+    spinning: bool,
+    cx: &App,
+) -> gpui_kit::base::ObservedElement<Stateful<Div>> {
     let (ink, fg) = (style::secondary_text(cx), style::label_text(cx));
     tipped!(
         h_flex()
