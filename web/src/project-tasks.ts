@@ -281,4 +281,8 @@ export function withAdding(tasks: ProjectTask[], adding: readonly Adding[]): Pro
   return [...tasks, ...waiting.map((a, i): ProjectTask => ({ id: `pending:${a.key}`, number: 0, type: 'task', title: a.title, state: 'todo', threadIds: [], order: last + 1 + i, rev: 0 }))];
 }
 
+// The projects a task is in, by name.
+export const memberships = (t: ProjectTask): string[] => t.projectIds ?? (t.projectId && t.projectId !== 'unfiled' ? [t.projectId] : []);
+export const projectLabel = (t: ProjectTask, projects: ReadonlyMap<string, string>): string => memberships(t).map((id) => projects.get(id) ?? 'Archived project').join(' · ') || 'No project';
+
 export const isPending = (t: ProjectTask) => t.id.startsWith('pending:');

@@ -81,6 +81,12 @@ Built 28 Oct 2026 (thread 66935d23).
   to Backlog with optional projects and tags, or select a row for its
   history and comments. These go directly to Convex even if the runner
   is asleep. Saving or commenting leaves threads alone.
+- The open tasks of the saved views ticked for the Inbox on the Mac show over
+  its threads (`web/src/inbox-tasks.ts` has the rules, `inbox-tasks-view.tsx`
+  the rows): a circle ticks one off, a click opens it at `/tasks/<id>`, and they
+  count in the Inbox's number and the rail's. None show while searching or
+  filtering. `npm run web:dev`, then `/inbox-fixture.html`, shows the site on
+  sample threads and tasks with no backend.
 - With the Mac's saved views synced (`userPrefs.taskViews`), the filter
   menu lists All tasks, the views, **＋ New view**, then the projects. A
   picked view gets the Mac's compact top (`web/src/view-top.tsx`): its

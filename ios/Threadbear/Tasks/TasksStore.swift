@@ -88,12 +88,20 @@ final class TasksStore {
     /// The open tasks an agent says it finished, by task, with the thread
     /// whose Done card it waits on (the runner's heartbeat, backend API 161).
     var agentFinished: [String: String] = [:] {
-        didSet { if agentFinished != oldValue { settling.formIntersection(agentFinished.keys) } }
+        didSet {
+            guard agentFinished != oldValue else { return }
+            settling.formIntersection(agentFinished.keys)
+            recomputeInbox()
+        }
     }
     /// From 161 the user can say one isn't finished; before, only a new status settles it.
     var canSettle = false
     /// Said isn't finished here, till the runner's list drops it.
     private(set) var settling: Set<String> = []
+
+    /// The threads in the Inbox, for the tasks it lists over them; nil on the
+    /// Tasks page, and with no view ticked for it.
+    var inboxThreads: Set<String>? { didSet { if inboxThreads != oldValue { recomputeInbox() } } }
 
     // Month
     /// The first of the month shown.
@@ -113,6 +121,8 @@ final class TasksStore {
     private(set) var hiddenClosedCount = 0
     private(set) var columns: [TaskBoardColumn] = []
     private(set) var monthLayout: TaskMonthLayout?
+    /// The Inbox's tasks, most pressing first (InboxTasks).
+    private(set) var inboxTasks: [TaskView.Pair] = []
 
     struct ProjectName: Equatable, Identifiable {
         var id: String
@@ -388,6 +398,16 @@ final class TasksStore {
         columns = TaskFilters.listBoardColumns(lines)
         recomputeRows()
         recomputeMonth()
+        recomputeInbox()
+    }
+
+    private func recomputeInbox() {
+        guard ready else { return }
+        guard let inboxThreads else {
+            if !inboxTasks.isEmpty { inboxTasks = [] }
+            return
+        }
+        inboxTasks = InboxTasks.list(views: savedViews ?? [], tasks: all, finished: agentFinished, inbox: inboxThreads, now: .now)
     }
 
     private func recomputeRows() {

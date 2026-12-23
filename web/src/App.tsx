@@ -6,6 +6,7 @@ import { Component, Fragment, lazy, Suspense, useContext, useEffect, useMemo, us
 import { useConvex, useMutation, useQuery } from 'convex/react';
 import { useLiveQuery } from './live';
 import { InboxProvider, useInbox } from './inbox';
+import { InboxTasksProvider } from './inbox-tasks-view';
 import { useTranscript } from './transcript';
 import { ConvexError } from 'convex/values';
 import { api } from '../../convex/_generated/api';
@@ -68,7 +69,9 @@ export function App() {
   return (
     <Catch key={token}>
       <InboxProvider token={token}>
-        <Shell token={token} route={route} />
+        <InboxTasksProvider token={token}>
+          <Shell token={token} route={route} />
+        </InboxTasksProvider>
       </InboxProvider>
     </Catch>
   );
@@ -152,7 +155,7 @@ function Shell({ token, route }: { token: string; route: ReturnType<typeof useRo
         <AccessRequestBanners token={token} />
         <div className="shell task-shell">
           <Rail token={token} route={route} />
-          <TaskWorkspace token={token} />
+          <TaskWorkspace token={token} open={route.id} />
         </div>
       </div>
     );

@@ -10,11 +10,11 @@ import type { ThreadRow } from './sections';
 import { errorText } from './command';
 import { useTicks } from './project-tasks-view';
 import { Mark, NeedsYou, StatusWord } from './task-mark';
-import { cleanTitle, isClosed, shownOf, STATUS_LABELS, threadLive, withTicks, TASK_TITLE_MAX, type ProjectTask, type Shown } from './project-tasks';
+import { cleanTitle, isClosed, memberships, projectLabel, shownOf, STATUS_LABELS, threadLive, withTicks, TASK_TITLE_MAX, type ProjectTask, type Shown } from './project-tasks';
 import { counts, GROUPS, lines, loadView, quietKey, rows, saveView, sections, SORTS, VIEW_DEFAULT, when, type Line, type Section, type Show, type View } from './task-view';
 import { MenuChoice, Pop } from './menu';
 import { useClock } from './clock';
-import { threadPath } from './route';
+import { go, threadPath, viewPath } from './route';
 import * as Icon from './icons';
 import { ActivityTimeline } from './task-activity-view';
 import { getToday } from './days';
@@ -24,6 +24,7 @@ import { findReading, makeConvexParser, type ReaderRunner } from './view-parse';
 import { ConditionLine, OrderTools, useOpen, useViewEditing, ViewMore, ViewTitle, type SavedViews, type ViewBadge } from './view-top';
 import { BADGE_COLORS, type BadgeColor } from './task-views';
 import { ViewDialog } from './view-dialog';
+import { findTasksRunner } from './inbox-tasks';
 
 type Runner = { token: string; runnerId: string };
 // The open tasks an agent says it finished (phone:runners agentFinished, API 161).
@@ -31,20 +32,14 @@ type Finished = { taskId: string; threadId: string }[];
 type Projects = Map<string, string>;
 type HistoryPage = FunctionReturnType<typeof api.phone.taskActivity>;
 
-function memberships(task: ProjectTask): string[] {
-  return task.projectIds ?? (task.projectId && task.projectId !== 'unfiled' ? [task.projectId] : []);
-}
+const labels = (task: ProjectTask, projects: Projects) => [projectLabel(task, projects), ...(task.tags ?? [])].join(' · ');
 
-function labels(task: ProjectTask, projects: Projects): string {
-  const names = memberships(task).map((id) => projects.get(id) ?? 'Archived project');
-  return [...(names.length ? names : ['No project']), ...(task.tags ?? [])].join(' · ');
-}
-
-export function TaskWorkspace({ token }: { token: string }) {
+// `open`: the task the address names (/tasks/<id>), as an Inbox task links to.
+export function TaskWorkspace({ token, open }: { token: string; open?: string }) {
   const enabled = useLiveQuery(api.phone.runners, { token })?.filter((r) => r.taskWorkspace);
   const [chosen, choose] = useState('');
   if (!enabled) return <div className="muted pad">Loading…</div>;
-  const runner = enabled.find((r) => r.runnerId === chosen) ?? enabled.find((r) => r.main) ?? enabled[0];
+  const runner = enabled.find((r) => r.runnerId === chosen) ?? findTasksRunner(enabled);
   if (!runner) return <div className="muted pad">Turn on the Tasks experiment on your Mac to use this page.</div>;
   return (
     <main className="workspace">
@@ -53,12 +48,12 @@ export function TaskWorkspace({ token }: { token: string }) {
           {enabled.map((r) => <option key={r.runnerId} value={r.runnerId}>{r.name}</option>)}
         </select>
       ) : null}
-      <RunnerTasks key={runner.runnerId} token={token} runner={runner} />
+      <RunnerTasks key={runner.runnerId} token={token} runner={runner} open={open} />
     </main>
   );
 }
 
-function RunnerTasks({ token, runner }: { token: string; runner: ReaderRunner & { agentFinished?: Finished } }) {
+function RunnerTasks({ token, runner, open }: { token: string; runner: ReaderRunner & { agentFinished?: Finished }; open?: string }) {
   const { runnerId } = runner;
   const live = useLiveQuery(api.phone.allTasks, { token, runnerId });
   const projects = useLiveQuery(api.phone.projects, { token });
@@ -82,7 +77,7 @@ function RunnerTasks({ token, runner }: { token: string; runner: ReaderRunner & 
   }, [prefs, setPrefs, convex, token, runnerId, reading]);
   if (!live || !projects || prefs === undefined) return <div className="muted pad">Loading…</div>;
   const names = new Map(projects.filter((p) => p.runnerId === runnerId).map((p) => [p.id, p.title]));
-  return <TasksPage token={token} runnerId={runnerId} live={live} names={names} threads={threads} saved={saved} finished={runner.agentFinished} />;
+  return <TasksPage token={token} runnerId={runnerId} live={live} names={names} threads={threads} saved={saved} finished={runner.agentFinished} open={open} />;
 }
 
 const NEW_VIEW = 'new-view';
@@ -93,8 +88,14 @@ const makeSeed = () => Date.now() * 31 + (seeds += 1);
 // on sample ones). With the synced saved views, the select offers them in
 // place of No project and the tags, and a picked one gets the Mac's compact
 // top (view-top.tsx) to change it from.
-export function TasksPage({ token, runnerId, live, names, threads, saved: source, finished }: Runner & { live: ProjectTask[]; names: Projects; threads: ThreadRow[]; saved?: SavedViews; finished?: Finished }) {
-  const [selected, select] = useState<string>();
+export function TasksPage({ token, runnerId, live, names, threads, saved: source, finished, open }: Runner & { live: ProjectTask[]; names: Projects; threads: ThreadRow[]; saved?: SavedViews; finished?: Finished; open?: string }) {
+  const [selected, select] = useState(open);
+  // Back and Forward change the address under an open page.
+  const [opened, setOpened] = useState(open);
+  if (opened !== open) {
+    setOpened(open);
+    select(open);
+  }
   const [filter, setFilter] = useState('');
   const [search, setSearch] = useState('');
   const [view, keepView] = useState(loadView);
@@ -306,7 +307,7 @@ export function TasksPage({ token, runnerId, live, names, threads, saved: source
           <WorkspaceList token={token} runnerId={runnerId} now={now} all={live} shown={shown} show={show} view={applied} showClosed={() => setView({ ...view, show: { ...view.show, closed: true } })} projects={names} selected={selected} select={select} finished={new Set(finished?.map((f) => f.taskId))} />
         ) : <p className="muted">{live.length ? 'No matching tasks.' : 'Add a task to come back to later.'}</p>}
       </section>
-      {task ? <TaskHistory key={task.id} token={token} runnerId={runnerId} task={task} projects={names} close={() => select(undefined)} /> : null}
+      {task ? <TaskHistory key={task.id} token={token} runnerId={runnerId} task={task} projects={names} close={() => { select(undefined); if (open) go(viewPath('tasks')); }} /> : null}
       {deleting ? (
         <DeleteBadgeView
           name={deleting.name}

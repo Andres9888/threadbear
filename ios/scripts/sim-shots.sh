@@ -42,6 +42,7 @@ shot() {
 }
 shot inbox
 shot inbox-tasks -ThreadbearTaskWorkspace
+shot tasks-in-inbox -ThreadbearTaskWorkspace -ThreadbearInboxTasks
 shot search -ThreadbearSearch settings
 shot approval -ThreadbearOpen a1
 shot question -ThreadbearOpen a2

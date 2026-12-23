@@ -1349,7 +1349,9 @@ final class AppModel {
             // -ThreadbearEmptyInbox: nothing in the inbox from the start, one running.
             if args.contains("-ThreadbearEmptyInbox") { fake.keepOnly(["a5", "a6", "a7"]) }
             // -ThreadbearTaskViews: the Mac's saved task views synced, as the Tasks page's chips.
-            if args.contains("-ThreadbearTaskViews") { fake.showTaskViews() }
+            // -ThreadbearInboxTasks: and two of them ticked for the Inbox.
+            let inInbox = args.contains("-ThreadbearInboxTasks")
+            if inInbox || args.contains("-ThreadbearTaskViews") { fake.showTaskViews(inInbox: inInbox) }
             // -ThreadbearPRs: and a thread whose reply links pull requests, "prs".
             if args.contains("-ThreadbearPRs") { fake.showPRs() }
             // -ThreadbearFinishSoon: the running thread's turn ends after a while, to see its row move.

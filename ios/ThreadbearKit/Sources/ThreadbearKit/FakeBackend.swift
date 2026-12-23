@@ -661,17 +661,18 @@ public final class FakeBackend: Backend, @unchecked Sendable {
     }
 
     /// Saved task views synced from the Mac, for the Tasks page's chips.
-    public func showTaskViews() {
+    public func showTaskViews(inInbox: Bool = false) {
         let clause = { (field: String, values: [String]) -> JSONValue in
             .object(["field": .string(field), "op": .string("is"), "values": .array(values.map { .string($0) })])
         }
         let view = { (id: String, name: String, all: [JSONValue], extra: [String: JSONValue]) -> JSONValue in
             .object(["id": .string(id), "name": .string(name), "filter": .object(["all": .array(all)])].merging(extra) { a, _ in a })
         }
+        let ticked: [String: JSONValue] = inInbox ? ["inbox": .bool(true)] : [:]
         let views = SavedTaskView.listViews(.array([
-            view("v_pressing", "Pressing", [], ["builtin": .string("pressing")]),
+            view("v_pressing", "Pressing", [], ["builtin": .string("pressing")].merging(ticked) { a, _ in a }),
             view("v_mine", "Mine", [clause("owner", ["you"])], [:]),
-            view("v_garden", "Garden", [clause("project", ["p_garden"]), clause("status", ["todo", "doing", "waiting"])], ["group": .string("status")]),
+            view("v_garden", "Garden", [clause("project", ["p_garden"]), clause("status", ["todo", "doing", "waiting"])], ["group": .string("status")].merging(ticked) { a, _ in a }),
             view("v_done", "Done lately", [clause("status", ["done"])], ["sort": .string("changed")]),
         ]))
         mutate { s in s.userPrefsSnapshot = UserPrefsSnapshot(taskViews: views, revs: ["taskViews": 1]) }

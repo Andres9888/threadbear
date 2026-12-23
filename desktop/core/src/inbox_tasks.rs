@@ -1,7 +1,9 @@
 //! Tasks in the Inbox (docs/guide.md, "The list"): the open tasks of every
 //! view with Show in Inbox on, over its threads. Each is listed once however
 //! many of those views show it, and not at all while the row of a thread
-//! that's in the Inbox already stands for it.
+//! that's in the Inbox already stands for it. The iPhone and the website have
+//! copies (InboxTasks.swift, web/src/inbox-tasks.ts), all held to
+//! shared/cases/inbox-tasks.json.
 use crate::inbox_priority::{due_day, rank, tier, ThreadTask};
 use crate::project_tasks::{ProjectTask, Standing};
 use crate::task_views::{Clock, TaskView};
@@ -69,89 +71,52 @@ mod tests {
     use crate::inbox_priority::thread_tasks;
     use serde_json::{json, Value};
 
-    fn task(id: &str, number: u32, extra: Value) -> ProjectTask {
-        let mut v =
-            json!({ "id": id, "number": number, "projectId": "p", "title": id, "state": "todo" });
-        v.as_object_mut()
-            .unwrap()
-            .extend(extra.as_object().unwrap().clone());
-        serde_json::from_value(v).unwrap()
-    }
-
-    fn view(id: &str, priority: &str, inbox: bool) -> TaskView {
-        let mut v: TaskView = serde_json::from_value(json!({
-            "id": id, "name": id,
-            "filter": { "all": [{ "field": "priority", "op": "is", "values": [priority] }] },
-        }))
-        .unwrap();
-        v.set_in_inbox(inbox);
-        v
-    }
-
-    fn listed(views: &[TaskView], tasks: &[ProjectTask], inbox: &[&'static str]) -> Vec<String> {
-        // Noon UTC on 23 Dec 2026.
+    /// The cases the iPhone and the website run too, so the three copies
+    /// can't drift.
+    #[test]
+    fn shared_cases_match() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../shared/cases/inbox-tasks.json"
+        );
+        let file: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let now: chrono::DateTime<chrono::Utc> = file["now"].as_str().unwrap().parse().unwrap();
         let clock = Clock {
-            now_ms: 1_798_027_200_000,
+            now_ms: now.timestamp_millis(),
             zone: chrono::FixedOffset::east_opt(0).unwrap(),
         };
-        let row_tasks = thread_tasks(tasks, clock.today());
-        inbox_tasks(
-            views,
-            tasks.iter().map(|t| (t, t.standing(|_| None))),
-            &row_tasks,
-            inbox.iter().copied(),
-            &clock,
-        )
-        .iter()
-        .map(|t| t.id.clone())
-        .collect()
-    }
-
-    #[test]
-    fn a_task_two_views_show_is_listed_once_and_only_from_views_turned_on() {
-        let tasks = [
-            task("low", 1, json!({ "priority": "low" })),
-            task("high", 2, json!({ "priority": "high" })),
-            task("done", 3, json!({ "priority": "high", "state": "done" })),
-        ];
-        let views = [
-            view("a", "high", true),
-            view("b", "high", true),
-            view("c", "low", false),
-        ];
-        assert_eq!(listed(&views, &tasks, &[]), ["high"]);
-        assert!(listed(&views[2..], &tasks, &[]).is_empty());
-    }
-
-    #[test]
-    fn a_task_a_thread_in_the_inbox_stands_for_is_left_out() {
-        let tasks = [
-            task("main", 1, json!({ "priority": "high", "threadIds": ["t"] })),
-            // The thread's row shows the one above, so this still needs a row.
-            task("also", 2, json!({ "priority": "high", "threadIds": ["t"] })),
-        ];
-        let views = [view("a", "high", true)];
-        assert_eq!(listed(&views, &tasks, &["t"]), ["also"]);
-        assert_eq!(listed(&views, &tasks, &["other"]), ["main", "also"]);
-    }
-
-    #[test]
-    fn the_most_overdue_come_first_and_undated_ones_last() {
-        let tasks = [
-            task("undated", 1, json!({ "priority": "high" })),
-            task(
-                "today",
-                2,
-                json!({ "priority": "high", "due": "2026-12-23" }),
-            ),
-            task(
-                "late",
-                3,
-                json!({ "priority": "high", "due": "2026-12-20" }),
-            ),
-        ];
-        let views = [view("a", "high", true)];
-        assert_eq!(listed(&views, &tasks, &[]), ["late", "today", "undated"]);
+        let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+        let cases = list(&file["cases"]);
+        assert!(cases.len() >= 18);
+        for case in &cases {
+            let views: Vec<TaskView> = list(&case["views"])
+                .into_iter()
+                .map(|v| serde_json::from_value(v).unwrap())
+                .collect();
+            let finished = list(&case["finished"]);
+            let tasks: Vec<ProjectTask> = list(&case["tasks"])
+                .into_iter()
+                .map(|mut task| {
+                    if let Some(f) = finished.iter().find(|f| f["taskId"] == task["id"]) {
+                        task["closing"] = json!({ "threadId": f["threadId"], "on": false });
+                    }
+                    serde_json::from_value(task).unwrap()
+                })
+                .collect();
+            let inbox = list(&case["inbox"]);
+            let row_tasks = thread_tasks(&tasks, clock.today());
+            let got: Vec<&str> = inbox_tasks(
+                &views,
+                tasks.iter().map(|t| (t, t.standing(|_| None))),
+                &row_tasks,
+                inbox.iter().map(|id| id.as_str().unwrap()),
+                &clock,
+            )
+            .iter()
+            .map(|t| t.id.as_str())
+            .collect();
+            assert_eq!(json!(got), case["expect"], "{}", case["name"]);
+        }
     }
 
     #[test]
