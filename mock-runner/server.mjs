@@ -1051,7 +1051,7 @@ function pluginsDemo() {
   const git = reach('git', "Read this project's git branches, history and worktrees");
   const title = reach('thread', "See the thread's title");
   const links = (host) => reach('links', 'Show links to', host);
-  const open = (name, url) => reach('open', `Open, when you press ${name},`, url);
+  const open = (name, url) => reach('open', `Open, when you press “${name}”,`, url);
   const day = 24 * 60 * 60_000;
   const at = (days) => Date.now() - days * day;
   const version = (name, v, days, how) => ({ digest: pluginDigest(name, v), version: v, at: at(days), how });
@@ -1067,11 +1067,27 @@ function pluginsDemo() {
         { id: 'map', kind: 'other', title: 'Walk map', detail: '', off: "Needs a newer Threadbear: this one doesn't know a map contribution" },
       ],
       reach: [run('npx convex run --prod stats:overview'), title, open('Website', 'https://walkies.example/')],
+      page: {
+        icon: 'gauge.with.dots.needle.33percent', color: 'teal',
+        about: 'See how Walkies is doing while you change it. The numbers come from production and refresh by themselves, so you notice a bad deploy before anyone writes in.',
+        use: [
+          { icon: 'sidebar.right', text: 'Open Walkies stats on the right of a Walkies thread' },
+          { icon: 'exclamationmark.circle', text: 'A marked number is worse than this time yesterday' },
+          { icon: 'globe', text: 'Press Website to see the live site' },
+        ],
+        sample: [{ panel: 'stats', title: 'Walkies stats', summary: '128 walks on now', items: [
+          { title: 'Walks started today', trailing: '1,204' },
+          { title: 'New walkers', trailing: '86', tone: 'done' },
+          { title: 'Failed payments', detail: '9 yesterday', trailing: '14', tone: 'attention' },
+          { title: 'Average walk', trailing: '34 min' },
+        ] }],
+      },
     },
     storybook: {
       name: 'storybook', title: 'Storybook', version: '1.8.0', description: 'Your Storybook beside the thread',
       adds: [{ id: 'book', kind: 'panel', title: 'Storybook', detail: 'shows localhost:6006' }],
       reach: [reach('page', 'Show the page', 'http://localhost:6006')],
+      page: { icon: 'book', color: 'pink', about: "Shows this project's Storybook next to the conversation, so you can watch a component change as the agent works on it.", use: [{ icon: 'sidebar.right', text: 'Open Storybook on the right of the thread' }, { icon: 'arrow.clockwise', text: 'It redraws as the agent saves' }] },
     },
     release: {
       name: 'release-tools', title: 'Release tools', version: '0.9.0', description: 'Cuts a release and writes its notes', access: 'full',
@@ -1090,10 +1106,20 @@ function pluginsDemo() {
       name: 'worktrees', title: 'Worktrees', version: '2.0.2', description: 'Which worktrees have work left',
       adds: [{ id: 'trees', kind: 'panel', title: 'Worktrees', detail: 'reads by itself, at most every minute' }],
       reach: [git, run('git log -1 --format=%cd'), title],
+      page: {
+        icon: 'arrow.triangle.branch', color: 'green', about: "When a few agents are working on the same repo, it's easy to lose track of what's finished. This lists every worktree beside your thread and marks the ones that still have work to land.",
+        use: [{ icon: 'sidebar.right', text: 'Open Worktrees on the right of any thread in this project' }, { icon: 'exclamationmark.circle', text: 'Marked ones have changes nobody has committed' }, { icon: 'checkmark', text: 'Ticked ones have nothing left to land' }],
+        sample: [{ panel: 'trees', title: 'Worktrees', summary: '2 with work not on main', items: [
+          { title: 'fix-login', detail: '3 ahead of main · 2 uncommitted', icon: 'folder', tone: 'attention' },
+          { title: 'dark-mode', detail: '1 ahead of main', icon: 'folder' },
+          { title: 'share-button', detail: 'nothing ahead of main', icon: 'folder', tone: 'done' },
+          { title: 'new-icons', detail: 'nothing ahead of main', icon: 'folder', tone: 'done' },
+        ] }],
+      },
     },
     tandem: {
       name: 'tandem', title: 'Tandem', version: '3.1.0', description: 'Your turn, for video folders', access: 'full',
-      adds: [{ id: 'turn', kind: 'button', title: 'Your turn', detail: 'sends a message' }], reach: [reach('prompt', 'Send this message when you press Your turn:', 'It is my turn in Tandem.')], fullWhy: ['It runs a program of its own as you, for your agents to use.'],
+      adds: [{ id: 'turn', kind: 'button', title: 'Your turn', detail: 'sends a message' }], reach: [reach('prompt', 'Send this message when you press “Your turn”:', 'It is my turn in Tandem.')], fullWhy: ['It runs a program of its own as you, for your agents to use.'],
       mcpCommands: ['tandem: node ./server.mjs --folder ~/Movies'], skills: [],
     },
     dev: {
@@ -1102,7 +1128,8 @@ function pluginsDemo() {
         { id: 'start', kind: 'button', title: 'Start', detail: 'runs a command' },
         { id: 'page', kind: 'panel', title: 'Page', detail: 'shows localhost:5173' },
       ],
-      reach: [reach('press', 'Run, when you press Start,', 'npm run dev'), reach('page', 'Show the page', 'http://localhost:5173')],
+      reach: [reach('press', 'Run, when you press “Start”,', 'npm run dev'), reach('page', 'Show the page', 'http://localhost:5173')],
+      page: { icon: 'play', color: 'blue', about: 'Starts this project and shows its page beside the thread, so you see each change as it lands.', use: [{ icon: 'play', text: 'Press Start over the message box' }, { icon: 'sidebar.right', text: 'Open Page on the right to see it' }] },
     },
   };
   for (const f of Object.values(files)) f.digest = pluginDigest(f.name, f.version);
@@ -1130,7 +1157,7 @@ function pluginsDemo() {
 const eachProject = (file) => file.reach.some((r) => r.kind === 'run' || r.kind === 'git' || r.kind === 'press');
 function pluginsNow() {
   const off = process.env.TB_MOCK_PLUGINS === 'off';
-  const plugins = mockPlugins.added.map(({ id, dir, enabled, file, mine, trusted }) => {
+  const plugins = mockPlugins.added.map(({ id, dir, enabled, file, mine, trusted, later }) => {
     // `trusted`: for its skills alone, with nothing it adds allowed.
     const full = file.access === 'full';
     const runs = trusted ?? mine?.runs;
@@ -1146,10 +1173,10 @@ function pluginsNow() {
     const more = mine || trusted ? file.reach.filter((r) => !mine?.allowed.includes(r.key)) : [];
     const held = mine?.held?.digest === file.digest ? mine.held : undefined;
     return {
-      ...base, access: full ? 'full' : 'limited', ...(full ? { fullWhy: file.fullWhy } : {}), adds: file.adds, reach: file.reach,
+      ...base, access: full ? 'full' : 'limited', ...(full ? { fullWhy: file.fullWhy } : {}), adds: file.adds, reach: file.reach, ...(file.page ? { page: file.page } : {}),
       ...(more.length ? { more } : {}), needsProject: eachProject(file), projects: mine?.projects ?? [], everywhere: mine?.everywhere ?? false,
       ...(running ? { running: { digest: running.digest, version: running.version, at: running.at } } : {}),
-      ...((trusted && !mine) || (mine && mine.runs !== file.digest && !held) ? { waiting: { digest: file.digest, version: file.version } } : {}),
+      ...((trusted && !mine) || (mine && mine.runs !== file.digest && !held) ? { waiting: { digest: file.digest, version: file.version, ...(later === file.digest ? { later: true } : {}) } } : {}),
       ...(held ? { held } : {}),
       versions: (mine?.versions ?? []).map((v) => ({ ...v, ...(v === running ? { running: true } : {}), ...(mine.full ? { gone: true } : {}) })),
     };
@@ -1158,7 +1185,7 @@ function pluginsNow() {
   const suggested = mockPlugins.suggested.filter((s) => !mockPlugins.added.some((a) => a.dir === path.posix.join(s.repo, s.path))).map(({ file, ...s }) => ({
     ...s, dir: path.posix.join(s.repo, s.path), name: file.name, ...(file.title ? { title: file.title } : {}), version: file.version, description: file.description,
     access: file.access ?? 'limited', ...(file.fullWhy ? { fullWhy: file.fullWhy, skills: file.skills ?? [], mcpCommands: file.mcpCommands ?? [] } : {}),
-    adds: file.adds, reach: file.reach, digest: file.digest,
+    adds: file.adds, reach: file.reach, ...(file.page ? { page: file.page } : {}), digest: file.digest,
   }));
   return { enabled: true, plugins, ui: true, suggested };
 }
@@ -1174,7 +1201,7 @@ async function pluginsRequest(method, p) {
   if (method !== 'plugins.list') await sleep(150);
   const bad = (message) => rpcError(-32602, message);
   const now = Date.now();
-  const allow = (entry, digest, folder, everywhere) => {
+  const allow = (entry, digest, folder, everywhere, seen) => {
     const { file } = entry;
     const full = file.access === 'full';
     if (file.adds.length && digest === undefined) throw bad('Say which version was shown (digest).');
@@ -1186,6 +1213,7 @@ async function pluginsRequest(method, p) {
       entry.trusted = file.digest;
       return;
     }
+    if (file.reach.some((r) => !entry.mine?.allowed.includes(r.key) && !seen?.includes(r.key))) throw bad('It wants to do things that were not on the screen. Look at it in Plugins, on the left bar.');
     delete entry.trusted;
     const had = entry.mine;
     const projects = [...new Set([...(had?.projects ?? []), ...(folder ? [folder] : [])])];
@@ -1226,7 +1254,7 @@ async function pluginsRequest(method, p) {
       const entry = { id: path.posix.basename(s.path), dir: p.dir, enabled: false, file: s.file };
       // Full access is only added: it's trusted on its own page.
       if (s.file.access !== 'full') {
-        allow(entry, p.digest, p.repo);
+        allow(entry, p.digest, p.repo, undefined, p.reach);
         entry.enabled = true;
       }
       mockPlugins.added.push(entry);
@@ -1234,7 +1262,7 @@ async function pluginsRequest(method, p) {
     }
     case 'plugins.trust': {
       const entry = mustGet();
-      allow(entry, p.digest, p.folder, p.everywhere);
+      allow(entry, p.digest, p.folder, p.everywhere, p.reach);
       if (p.enable !== false) entry.enabled = true;
       return pluginsChanged();
     }
@@ -1247,6 +1275,12 @@ async function pluginsRequest(method, p) {
       if (p.everywhere && eachProject(entry.file)) throw bad("It runs commands or reads git, so it can't be on everywhere.");
       entry.mine.projects = [...new Set(p.projects)];
       entry.mine.everywhere = p.everywhere === true;
+      return pluginsChanged();
+    }
+    case 'plugins.later': {
+      const entry = mustGet();
+      if (pluginsNow().plugins.find((x) => x.id === entry.id)?.waiting?.digest !== p.digest) throw bad('The plugin changed since it was shown. Look at it again.');
+      entry.later = p.digest;
       return pluginsChanged();
     }
     case 'plugins.goBack': {
@@ -1275,12 +1309,17 @@ async function pluginsRequest(method, p) {
       pluginsChanged();
       return {};
     }
-    // Specs only: the folder's files change, unannounced, as they can between
-    // your reading what a plugin reaches and turning it on.
+    // Specs only: the folder's files change, unannounced unless `tell`, as they
+    // can between your reading what a plugin reaches and turning it on.
     case 'mock.pluginFilesChanged': {
       const file = Object.values(mockPlugins.files).find((f) => f.title === p.title);
       if (!file) throw bad('No such demo plugin.');
       file.digest = pluginDigest(file.name, `${file.version}+${now}`);
+      if (p.long) {
+        const code = Array.from({ length: 60 }, (_, i) => `${i + 1}. Look at one more component.`).join('\n');
+        file.reach.push({ key: 'prompt:long', kind: 'prompt', text: 'Send this message when you press “Look”:', code });
+      }
+      if (p.tell) pluginsChanged();
       return {};
     }
   }
@@ -1634,6 +1673,7 @@ async function dispatch(client, method, p) {
     case 'plugins.setEnabled':
     case 'plugins.setProjects':
     case 'plugins.goBack':
+    case 'plugins.later':
     case 'plugins.remove':
     case 'mock.pluginFilesChanged':
     case 'mock.pluginUnseen':

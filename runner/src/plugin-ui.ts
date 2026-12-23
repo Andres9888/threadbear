@@ -51,6 +51,10 @@ const HOST_RE = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][
 // break are fine in a message, never in a command.
 const HIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0e\ufeff\uffa0\ufff0-\ufffb\u{e0000}-\u{e0fff}]/u;
 const HIDDEN_ALL = new RegExp(HIDDEN.source, 'gu');
+// A stretch of nothing, which would push what comes after it out of sight on
+// the sheet you approve. Fewer of the wide spaces make one (Japanese has a
+// single one between words, which is fine).
+const GAP = /[^\S\n]{20}|[^\S \t\r\n]{5}|(?:[^\S\n]*\n){5}/u;
 
 type ReachKind = 'run' | 'git' | 'thread' | 'links' | 'prompt' | 'open' | 'page' | 'press';
 export type PluginReach = { key: string; kind: ReachKind; text: string; code?: string };
@@ -140,6 +144,7 @@ function readWords(v: unknown, what: string): string[] {
     if (typeof w !== 'string') throw new BadPluginUi(`${what} has a word that isn't text`);
     if (w.length > MAX_WORD_CHARS) throw new BadPluginUi(`${what} has a word over ${MAX_WORD_CHARS} characters`);
     if (HIDDEN.test(w) || /[\t\r\n]/.test(w)) throw new BadPluginUi(`${what} has hidden characters or line breaks in it`);
+    if (GAP.test(w)) throw new BadPluginUi(`${what} has a long gap in it, which could hide the rest of it`);
     if (/\$\{PLUGIN_(?:ROOT|DATA)\}/.test(w)) throw new BadPluginUi(`${what} runs one of the plugin's own files, which isn't supported yet`);
     words.push(w);
   }
@@ -287,6 +292,7 @@ function readContribution(c: Record<string, unknown>, kind: PluginContribution['
       if (c.prompt.length > MAX_PROMPT_CHARS) throw new BadPluginUi(`${what}'s message is over ${MAX_PROMPT_CHARS} characters`);
       const prompt = c.prompt.replace(/\r\n/g, '\n').trim();
       if (HIDDEN.test(prompt)) throw new BadPluginUi(`${what}'s message has hidden characters in it`);
+      if (GAP.test(prompt)) throw new BadPluginUi(`${what}'s message has a long gap in it, which could hide the rest of it`);
       out.prompt = prompt;
     }
     return out;
@@ -319,12 +325,15 @@ function reachOf(ui: PluginUi): PluginReach[] {
   for (const h of ui.links) add('links', h, 'Show links to', h);
   for (const c of ui.contributions) {
     if (c.off) continue;
+    // Its own word goes between our quotes, so it can't close them and carry
+    // on as if the rest were ours.
+    const name = c.title.replace(/["\u201c-\u201f\u00ab\u00bb\u2039\u203a\u2033\u2036\u300c-\u300f\u301d-\u301f\uff02]/g, "'");
     // By which button it is and what it says too, or "Deploy" could become
     // "Refresh", or two of them swap under a press already on its way.
-    if (c.prompt !== undefined) add('prompt', [c.id, c.title, c.prompt], `Send this message when you press ${c.title}:`, c.prompt);
-    else if (c.run) add('press', [c.id, c.title, ...c.run], `Run, when you press ${c.title},`, commandLine(c.run));
-    else if (c.url !== undefined && c.kind === 'button') add('open', [c.id, c.title, c.url], `Open, when you press ${c.title},`, c.url);
-    else if (c.url !== undefined) add('page', c.url, 'Show the page', c.url);
+    if (c.prompt !== undefined) add('prompt', [c.id, c.title, c.prompt], `Send this message when you press “${name}”:`, c.prompt);
+    else if (c.run) add('press', [c.id, c.title, ...c.run], `Run, when you press “${name}”,`, commandLine(c.run));
+    else if (c.url !== undefined && c.kind === 'button') add('open', [c.id, c.title, c.url], `Open, when you press “${name}”,`, c.url);
+    else if (c.url !== undefined) add('page', c.url, c.url.includes('{threadId}') ? "Show this page, and tell it which of your threads you're in" : 'Show the page', c.url);
   }
   return [...out.values()];
 }

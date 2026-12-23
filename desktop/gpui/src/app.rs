@@ -1060,7 +1060,7 @@ impl Threadbear {
     /// Opens the panel at `place`, or brings it to the front where it is. A
     /// pane section becomes the thread's chosen one, as a click on its rail
     /// button makes it (`showRequested`).
-    fn show_requested(
+    pub(crate) fn show_requested(
         &mut self,
         panel: &threadbear_core::panel_requests::RequestedPanel,
         place: &threadbear_core::panel_requests::RequestedPlace,
