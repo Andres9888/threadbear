@@ -66,7 +66,7 @@ import type { ConvexUse, ConvexUseTally } from './convex-use.ts';
 import { cutSafely } from './safe-cut.ts';
 import { isPlaceNote } from './place-notes.ts';
 import { siteOf } from './convex-admin.ts';
-import { withNetworkCause } from './network-cause.ts';
+import { markReply, withNetworkCause } from './network-cause.ts';
 import { credentialUrlProblem } from './secure-url.ts';
 import type { FailedRunner, RemoteFailure, UpdateFailure } from './fix-update.ts';
 import { atomicWriteFileSync } from './fsutil.ts';
@@ -1273,10 +1273,14 @@ export function convexPoster(url: string, fetchFn: typeof fetch = fetch): Post {
       redirect: 'error',
       signal: AbortSignal.timeout(POST_TIMEOUT_MS),
     }).catch((e: unknown) => { throw withNetworkCause(e); });
+    // A gateway's 5xx, or a good answer cut short, may come after the write
+    // was made. Not a 4xx, which turned it down, or Convex's own 560, which
+    // rolled it back.
+    const mayBeMade = res.ok || (res.status >= 500 && res.status !== 560);
     const body = (await res.json().catch((e: unknown) => {
       // A write may already have committed. Keep the read failure useful
       // without copying JSON parser snippets from the private response.
-      throw withNetworkCause(new Error(`Couldn't read the Convex reply (HTTP ${res.status})`, { cause: e }));
+      throw withNetworkCause(markReply(new Error(`Couldn't read the Convex reply (HTTP ${res.status})`, { cause: e }), mayBeMade));
     })) as { status?: string; value?: unknown; errorMessage?: string; errorData?: unknown } | undefined;
     if (!res.ok || !body || body.status !== 'success') {
       // A ConvexError's data (`{ kind, message }`), as the Convex client
@@ -1287,7 +1291,9 @@ export function convexPoster(url: string, fetchFn: typeof fetch = fetch): Post {
       // read. Anything else keeps errorMessage, request id and all.
       const said = (body?.errorData as { message?: unknown } | null | undefined)?.message;
       const message = typeof said === 'string' && said.trim() ? said : (body?.errorMessage ?? `HTTP ${res.status}`);
-      throw Object.assign(new Error(message), body?.errorData !== undefined ? { data: body.errorData } : {});
+      const failed = Object.assign(new Error(message), body?.errorData !== undefined ? { data: body.errorData } : {});
+      // Convex's own "error" rolled the write back; a gateway's may say it too, on its 5xx.
+      throw markReply(failed, mayBeMade && !(res.ok && body?.status === 'error'));
     }
     return body.value;
   };

@@ -188,6 +188,19 @@ impl RpcError {
         matches!(self.code, NOT_CONNECTED | CLOSED | TIMED_OUT)
     }
 
+    /// This Mac's runner handed it to Convex for another runner and never
+    /// heard whether it was taken (`data.mayHaveArrived`, relay.ts).
+    pub fn is_unconfirmed_by_convex(&self) -> bool {
+        self.data
+            .as_ref()
+            .is_some_and(|d| d["mayHaveArrived"] == true)
+    }
+
+    /// It may have gone through all the same, so it isn't a no.
+    pub fn may_have_arrived(&self) -> bool {
+        matches!(self.code, CLOSED | TIMED_OUT) || self.is_unconfirmed_by_convex()
+    }
+
     /// A send (or `threads.update`) the restarting runner refused before
     /// taking it, so sending again can't make two: "Thread not found" from
     /// a runner that has let the idle thread go, or its handing-over
@@ -1238,5 +1251,28 @@ mod tests {
         assert!(e(NOT_CONNECTED, "Not connected to the runner").turned_away_by_restart());
         // It may have arrived: that's for `send_through_restart` to find out.
         assert!(!e(CLOSED, "The connection to the runner closed").turned_away_by_restart());
+    }
+
+    #[test]
+    fn a_send_nobody_confirmed_may_have_arrived() {
+        let e = |code, data: Option<Value>| RpcError {
+            code,
+            message: "x".into(),
+            data,
+        };
+        let unconfirmed = e(-32000, Some(serde_json::json!({ "mayHaveArrived": true })));
+        assert!(unconfirmed.is_unconfirmed_by_convex() && unconfirmed.may_have_arrived());
+        for code in [CLOSED, TIMED_OUT] {
+            assert!(e(code, None).may_have_arrived());
+            assert!(!e(code, None).is_unconfirmed_by_convex());
+        }
+        for no in [
+            e(NOT_CONNECTED, None),
+            e(-32000, None),
+            e(-32000, Some(serde_json::json!({ "mayHaveArrived": false }))),
+            e(-32000, Some(serde_json::json!("mayHaveArrived"))),
+        ] {
+            assert!(!no.may_have_arrived());
+        }
     }
 }
