@@ -285,10 +285,14 @@ impl Threadbear {
         let fields = Map::from_iter([("removeThread".into(), json!(unlink))]);
         self.patch_project_task(
             task,
-            |t| t.thread_ids.retain(|id| id != &unlink),
+            |t| {
+                t.thread_ids.retain(|id| id != &unlink);
+                t.unlinked_thread_ids.push(unlink.clone());
+            },
             fields,
             cx,
         );
+        self.notify_task_panes(cx);
     }
 
     pub(crate) fn pick_task_folder(

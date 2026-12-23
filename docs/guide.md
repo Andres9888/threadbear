@@ -1807,6 +1807,10 @@ its status: a thread on it is waiting on you, it has a question for you, or
 an agent left you a job that isn't started yet. A to-do you wrote for
 yourself doesn't get one.
 
+A thread counts as on a task when you start or pick it, or when its agent
+starts the work. One that only wrote the task down for you, or commented on
+it, is in the task's history and doesn't put its own questions there.
+
 A view is a list you make by saying what it shows. Click **New view** and
 a box comes up: say or type, in your own words, something like "high
 priority with no due date" and press Return (or click one of the examples

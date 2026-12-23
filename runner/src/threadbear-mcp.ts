@@ -288,6 +288,17 @@ function noteNumbersReadIn(threadId: string, scope: { id: string; title: string 
   if (numbersReadIn.size > NUMBERS_READ_MAX) numbersReadIn.delete(numbersReadIn.keys().next().value!);
 }
 
+// The tasks each thread's update_tasks added or edited, so it can edit one
+// again by id once the librarian has filed it in another project: a thread
+// that only wrote a task down isn't linked to it. Kept here as above.
+const wroteDown = new Map<string, Set<string>>();
+function noteWroteDown(threadId: string, taskId: string): void {
+  const ids = wroteDown.get(threadId) ?? new Set<string>();
+  wroteDown.delete(threadId);
+  wroteDown.set(threadId, ids.add(taskId));
+  if (wroteDown.size > NUMBERS_READ_MAX) wroteDown.delete(wroteDown.keys().next().value!);
+}
+
 // A promise that fails with `why` if it hasn't settled within `ms`. What it
 // waits on isn't stopped: a request to a runner stays pending until that
 // connection answers or closes (RunnerClient.call has no time limit).
@@ -2532,7 +2543,7 @@ export function buildThreadbearTools(
         tool(
           'update_tasks',
           workspace
-            ? `Update existing work first. ${TASK_GUIDANCE} Use parent for subtasks, unfiled for no project. Short titles (max ${TASK_TITLE_MAX}), rest in details. Edits link this thread. Keep status current, comment on decisions and outcomes. Close questions only with the user's answer. In a reply, name a task as #N where you talk about it.`
+            ? `Update existing work first. ${TASK_GUIDANCE} Use parent for subtasks, unfiled for no project. Short titles (max ${TASK_TITLE_MAX}), rest in details. Adding a subtask, or setting doing, waiting or done, links this thread as the one on it. Keep status current, comment on decisions and outcomes. Close questions only with the user's answer. In a reply, name a task as #N where you talk about it.`
             : `Adds and changes a project's tasks and open questions, shared with the user and every thread in it. Titles are short and plain, like a Linear issue's (at most ${TASK_TITLE_MAX} characters, no ids or full stop); the rest goes in details. A task is work; a question is something the user has to settle about where the project goes. Close a question only with the user's own answer. Set a task doing when you start it (that links this thread) and done when it's done. Tasks nest with parent.`,
           {
             project: whichProject,
@@ -2571,7 +2582,7 @@ export function buildThreadbearTools(
                 return t.id;
               }
               const t = await taskStore.find(r.trim(), p.id);
-              if (!t || (!belongs(t, p.id) && !(workspace && !q && t.threadIds.includes(selfId)))) throw new Error(`No task ${r} in ${p.title}.`);
+              if (!t || (!belongs(t, p.id) && !(workspace && !q && (t.threadIds.includes(selfId) || (wroteDown.get(selfId)?.has(t.id) && !t.unlinkedThreadIds?.includes(selfId)))))) throw new Error(`No task ${r} in ${p.title}.${t && !q ? ' It is elsewhere: say its project.' : ''}`);
               return t.id;
             };
             // These rules, and every task the call names, are checked before
@@ -2630,6 +2641,7 @@ export function buildThreadbearTools(
               const parent = parentId ? await taskStore.find(parentId) : undefined;
               const t = await taskStore.create({ projectId: parent?.projectId ?? p.id, projectIds: a.projectIds, tags: a.tags, title: a.title, type: a.type, state: a.state as ProjectTask['state'] | undefined, owner: ownerOf(a.owner), parentId, details: a.details, options: a.options, due: a.due, list: a.list, priority: a.priority, kind: a.kind, links: a.links, threadId: selfId, by: 'agent', agent });
               made.push(t);
+              noteWroteDown(selfId, t.id);
               lines.push(`Added #${t.number} ${t.title}`);
             }
             for (const e of edit ?? []) {
@@ -2639,6 +2651,7 @@ export function buildThreadbearTools(
                 details: e.details, answer: e.answer, options: e.options, due: e.due, list: e.list, priority: e.priority, kind: e.kind, links: e.links,
                 ...(workspace ? { by: 'agent' as const, agent, comment: e.comment, tags: e.tags, projectIds: e.projectIds, addThread: selfId, userAsked: (e.state === 'done' || e.state === 'dropped') && quotesUser(e.asked, said) } : e.state === 'doing' ? { addThread: selfId } : {}),
               });
+              noteWroteDown(selfId, t.id);
               // The user's own task is theirs to close or drop, unless they
               // asked for it (project-tasks-store.ts, update).
               const theirs = workspace && (e.state === 'done' || e.state === 'dropped') && t.state !== e.state;

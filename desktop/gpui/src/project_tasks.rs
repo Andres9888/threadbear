@@ -1201,6 +1201,9 @@ impl Threadbear {
                     Err(error) => {
                         if this.tasks.generation == expected_gen {
                             this.replace_task(before);
+                            // An open thread's receipts follow it back.
+                            this.tasks.generation += 1;
+                            this.notify_task_panes(cx);
                         } else {
                             this.load_project_tasks(cx);
                         }

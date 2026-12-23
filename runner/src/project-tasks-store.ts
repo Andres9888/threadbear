@@ -90,6 +90,15 @@ type TaskType = (typeof TASK_TYPES)[number];
 type TaskState = (typeof TASK_STATES)[number];
 type OpenTaskState = Exclude<TaskState, 'done' | 'dropped'>;
 const isOpenState = (s: unknown): s is OpenTaskState => s === 'todo' || s === 'doing' || s === 'waiting';
+// Whether a thread's write on a task links it, so its status, Needs you and
+// card follow that thread. An agent's does when it takes the work up, or adds
+// a subtask, a piece of what it's on (task-proof.ts closes those by their
+// threads). One that writes an errand down, or comments on a task, is doing
+// something else, and its own questions aren't the task's. The history names it either way
+// (docs/protocol/task-workspace.md, "Which threads are linked"). With the
+// workspace off there's no history, so the link is all that names it.
+const linksThread = (workspace: boolean, by: TaskBy | undefined, state: TaskState | undefined, addsSubtask = false): boolean =>
+  !workspace || by !== 'agent' || addsSubtask || state === 'doing' || state === 'waiting' || state === 'done';
 type TaskPriority = (typeof TASK_PRIORITIES)[number];
 type TaskKind = (typeof TASK_KINDS)[number];
 type TaskLink = { title?: string; url: string };
@@ -321,7 +330,23 @@ export class ProjectTaskStore {
 
   // Follows Convex once it can, and checks again every 30 seconds (sync can
   // come on, the backend can be updated, the experiment can be turned on).
+  // Until 23 Dec 2026 an agent's write always linked its thread. A top-level
+  // to do it added that nothing has changed since was only written down, so the link
+  // goes. None are made now, so this finds nothing the next time.
+  private unlinkNoters(): void {
+    if (!this.workspace() || this.frozen || (!this.adopted && this.deps.source())) return;
+    const noted = [...this.items.values()].filter((t) => t.by === 'agent' && !t.parentId && t.rev === 1 && t.state === 'todo' && t.threadIds.length && this.pending.get(t.id) === undefined && !this.closing.has(t.id));
+    if (!noted.length) return;
+    for (const t of noted) {
+      if (!this.pending.has(t.id)) this.pending.set(t.id, t.rev);
+      this.items.set(t.id, { ...t, threadIds: [], rev: t.rev + 1 });
+    }
+    this.deps.log.info('unlinked threads that only wrote a task down', { tasks: noted.length });
+    this.changed(noted.map((t) => t.projectId), false);
+  }
+
   start(): void {
+    this.unlinkNoters();
     const tick = () => {
       this.expireReady();
       this.connect();
@@ -630,18 +655,15 @@ export class ProjectTaskStore {
     if (!!query.taskId === !!query.threadId) throw bad('Give a taskId or a threadId.');
     const src = this.deps.source();
     let page: ActivityPage = { items: [] };
+    // Read before asking Convex: an entry that lands while it answers leaves
+    // the queue, and may be in neither.
+    const queued = query.before ? [] : [...this.activityQueue.values()].flat().filter((item) => (query.taskId ? query.taskId === item.taskId : query.threadId === item.threadId));
     const remote = src && (src.apiVersion ?? 0) >= TASK_WORKSPACE_API_VERSION;
     if (src && remote) {
       page = (await src.post('query', 'sync:taskActivity', { key: src.key, runnerId: src.runnerId, ...query })) as ActivityPage;
     }
     const items = new Map(page.items.map((item) => [item.id, item]));
-    if (!query.before) {
-      for (const group of this.activityQueue.values()) {
-        for (const item of group) {
-          if (query.taskId ? query.taskId === item.taskId : query.threadId === item.threadId) items.set(item.id, item);
-        }
-      }
-    }
+    for (const item of queued) items.set(item.id, item);
     return { ...page, items: [...items.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt)) };
   }
 
@@ -738,7 +760,7 @@ export class ProjectTaskStore {
       type: p.type ?? 'task',
       title: cleanTitle(p.title),
       state: p.state ?? 'todo',
-      threadIds: p.threadId ? [p.threadId] : [],
+      threadIds: p.threadId && linksThread(this.workspace(), p.by, p.state, Boolean(p.parentId)) ? [p.threadId] : [],
       order: Math.max(0, ...siblings.map((t) => t.order)) + 1,
       by: p.by,
       rev: 1,
@@ -780,6 +802,7 @@ export class ProjectTaskStore {
     const withThread = theirs && e.state === 'done' && e.addThread ? e.addThread : undefined;
     if (theirs) e = { ...e, state: undefined };
     if (e.rev !== undefined && e.rev !== old.rev) throw new RpcError(ErrorCode.other, `Task #${old.number} changed meanwhile. Load it again.`);
+    const link = e.addThread && linksThread(this.workspace(), e.by, withThread ? 'done' : e.state) ? e.addThread : undefined;
     const task: ProjectTask = structuredClone(old);
     if (e.title !== undefined) task.title = cleanTitle(e.title);
     if (e.type) task.type = e.type;
@@ -798,11 +821,11 @@ export class ProjectTaskStore {
         task.unlinkedThreadIds = [...(task.unlinkedThreadIds ?? []), e.removeThread].slice(-TASK_THREADS_MAX);
       }
     }
-    if (e.addThread && task.unlinkedThreadIds?.includes(e.addThread)) {
+    if (link && task.unlinkedThreadIds?.includes(link)) {
       if (e.by && e.by !== 'you') throw bad('The user unlinked this thread from that task.');
-      task.unlinkedThreadIds = task.unlinkedThreadIds.filter((id) => id !== e.addThread);
+      task.unlinkedThreadIds = task.unlinkedThreadIds.filter((id) => id !== link);
     }
-    if (e.addThread && !task.threadIds.includes(e.addThread)) task.threadIds = [...task.threadIds, e.addThread].slice(-TASK_THREADS_MAX);
+    if (link && !task.threadIds.includes(link)) task.threadIds = [...task.threadIds, link].slice(-TASK_THREADS_MAX);
     if (e.beforeId !== undefined) task.order = this.orderBefore(task, e.beforeId ?? undefined);
     const now = this.iso();
     const changes: ProjectTask[] = [task];
@@ -1189,6 +1212,7 @@ export class ProjectTaskStore {
       this.adopted = true;
       this.uploaded.clear();
       this.save();
+      this.unlinkNoters();
       if (this.pending.size) void this.flush();
     } catch (e) {
       this.deps.log.warn('project tasks: first upload failed, trying again later', { error: String(e) });
