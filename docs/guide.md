@@ -2026,8 +2026,8 @@ the message box to reference it where you drop it. A task the reply changed
 without naming has its pill on a line under the reply. The thread header
 shows outstanding work.
 
-For a question about a task that isn't worth a thread, open it on the Mac
-or the website and press **Ask librarian** at its top. Ask "isn't this a
+For a question about a task that isn't worth a thread, open it on the Mac,
+the iPhone or the website and press **Ask librarian** at its top. Ask "isn't this a
 duplicate?" or "have I done this already?", or say what to change: "move
 this back until the video is out", "put this in Ideas". What you tell it to
 do to that task it does straight away, with **Undo**. Merging tasks,

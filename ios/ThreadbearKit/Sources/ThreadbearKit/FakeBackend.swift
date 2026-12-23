@@ -17,6 +17,8 @@ public final class FakeBackend: Backend, @unchecked Sendable {
     private var taskList: [PhoneTask] = FakeBackend.sampleTasks
     private var activityByTask: [String: [PhoneTaskActivity]] = FakeBackend.sampleActivity
     private var commands: [String: CommandStatus] = [:]
+    /// The ones asking a task's librarian, which `cancel` can take back.
+    private var askCommands: Set<String> = []
     /// Messages sent while the runner's offline (`runnerOnline: false`),
     /// by thread, as phone:waiting lists them.
     private var waitingByThread: [String: [WaitingSend]] = [:]
@@ -114,6 +116,7 @@ public final class FakeBackend: Backend, @unchecked Sendable {
                                   placed: runners ? true : nil, main: true,
                                   usagePools: Self.samplePools, defaults: Self.sampleDefaults)]
         runnerList[0].taskWorkspace = tasks ? true : nil
+        runnerList[0].askTask = tasks ? true : nil
         if tasks {
             // The Tasks page's own samples, due around today, and the badge
             // counting them as the runner would.
@@ -849,6 +852,71 @@ public final class FakeBackend: Backend, @unchecked Sendable {
         return result
     }
 
+    /// A few answers, each as the Mac's would come: one with a button, one
+    /// that made a change, one it had no room for, and one with only words.
+    public func askTask(runnerId: String, taskId: String, question: LibrarianTalk.Question) async throws -> String {
+        let words = question.text.lowercased()
+        let task = lock.withLock { taskList.first { $0.id == taskId } }
+        func change(_ field: String, _ now: String?, was: String?) -> JSONValue {
+            func value(_ v: String?) -> JSONValue { v.map { .string($0) } ?? .null }
+            return ["taskId": .string(taskId), "set": [field: value(now)], "was": [field: value(was)]]
+        }
+        let reply: LibrarianReply
+        if words.contains("duplicate") {
+            let other: JSONValue = ["taskId": "t_work16", "set": ["parent": .string(taskId)], "was": ["parent": nil]]
+            reply = LibrarianReply(say: "Not quite. [#116 Search box for the docs](task:t_work16) is the closest: that’s the page people type in, and this is what’s behind it. I can put it under this one.",
+                                   offers: [LibrarianOffer(label: "Put #116 under this", done: "Done. #116 is a subtask of this now.", changes: [other])])
+        } else if words.contains("low") {
+            reply = LibrarianReply(say: "Done. This is now low priority.", undo: [change("priority", task?.priority, was: "low")])
+            apply([change("priority", "low", was: task?.priority)])
+        } else if words.contains("no room") {
+            reply = LibrarianReply(reason: "The librarian has no room to answer right now. Try again in a while.")
+        } else {
+            reply = LibrarianReply(say: "Nothing else on your list covers this.")
+        }
+        return fakeAnswer(reply)
+    }
+
+    public func applyTaskChanges(runnerId: String, changes: JSONValue, undo: Bool) async throws -> String {
+        guard case let .array(list) = changes else { throw TransportError.server("changes must be a list") }
+        let back = list.map { c -> JSONValue in ["taskId": c["taskId"] ?? .null, "set": c["was"] ?? .null, "was": c["set"] ?? .null] }
+        if !holdsCommands { apply(list) }
+        return fakeAnswer(LibrarianReply(undo: .array(back)))
+    }
+
+    private func apply(_ changes: [JSONValue]) {
+        mutate { s in
+            for c in changes {
+                guard case let .object(set) = c["set"], let i = s.taskList.firstIndex(where: { $0.id == c["taskId"]?.string }) else { continue }
+                if let priority = set["priority"] { s.taskList[i].priority = priority.string }
+                if let parent = set["parent"] { s.taskList[i].parentId = parent.string }
+                s.taskList[i].rev += 1
+            }
+        }
+    }
+
+    /// The "runner" has started it, so it can't be taken back (for tests).
+    func startAsk(_ id: String) {
+        mutate { s in if s.commands[id]?.state == .pending { s.commands[id] = CommandStatus(state: .taken) } }
+    }
+
+    /// Answered once the "runner" has had `changeDelay`, unless it never takes it.
+    private func fakeAnswer(_ reply: LibrarianReply) -> String {
+        let id = "cmd_" + UUID().uuidString.prefix(8)
+        lock.withLock { commands[id] = CommandStatus(state: .pending); askCommands.insert(id) }
+        guard !holdsCommands else { return id }
+        let delay = changeDelay
+        Task {
+            if delay > .zero { try? await Task.sleep(for: delay) }
+            mutate { s in
+                var status = CommandStatus(state: .done)
+                status.librarian = reply
+                s.commands[id] = status
+            }
+        }
+        return id
+    }
+
     public func taskActivity(runnerId: String, taskId: String) -> AsyncThrowingStream<PhoneActivityPage, Error> {
         watch { [unowned self] in PhoneActivityPage(items: lock.withLock { activityByTask[taskId] ?? [] }, before: nil) }
     }
@@ -984,6 +1052,10 @@ public final class FakeBackend: Backend, @unchecked Sendable {
     public func cancel(_ commandId: String) async throws -> Bool {
         var cancelled = false
         mutate { s in
+            if s.askCommands.contains(commandId), s.commands[commandId]?.state == .pending {
+                s.commands[commandId] = CommandStatus(state: .failed, note: "Cancelled")
+                cancelled = true
+            }
             for (threadId, list) in s.waitingByThread where list.contains(where: { $0.commandId == commandId && $0.canCancel }) {
                 s.waitingByThread[threadId] = list.filter { $0.commandId != commandId }
                 s.commands[commandId] = CommandStatus(state: .failed, note: "Cancelled")

@@ -1292,8 +1292,8 @@ output cannot renew image work. Rejected oversized output imports no images.
   look alike (up to 40), and your project names (`tasks.ask`,
   `runner/src/task-ask.ts`), on a stronger model as you're waiting. Private
   folders' projects and tasks are left out, and nothing is sent until you
-  ask. Asked from the website, the question and its answer go through Convex (an
-  `askTask` command); one over a minute old is never started.
+  ask. Asked from the iPhone or the website, the question and its answer go
+  through Convex (an `askTask` command); one over a minute old is never started.
   The memory vault's Dreamer and its daily merge pass go the same way, on
   the main Mac's runner only (the memory vault item below).
   It also asks for a few search words for each thread, and threads from
