@@ -63,7 +63,7 @@ import { ruleProposalHost } from './rule-cards.ts';
 import { Reinstaller } from './reinstall.ts';
 import { MacScreen } from './mac-screen.ts';
 import { Projects, drainProjectMethods, projectMethods } from './projects.ts';
-import { ProjectTaskStore, answerParseView, drainTaskMethods, taskMethods, type AskTask, type ReadView, type TasksSource } from './project-tasks-store.ts';
+import { ProjectTaskStore, answerParseView, answerTaskAsk, applyTaskChanges, drainTaskMethods, taskMethods, type AskTask, type ReadView, type TasksSource } from './project-tasks-store.ts';
 import { fillTask, tagExamples } from './task-autofill.ts';
 import { askAboutTask, TASK_ASK_SYSTEM } from './task-ask.ts';
 import { parseView, viewContext } from './task-views.ts';
@@ -1505,6 +1505,8 @@ async function main(): Promise<void> {
       useReset: (accountId: string) => runner.useReset(accountId),
       // The website's saved views read in words (API 159): tasks.parseView's own checks and model.
       ...(box ? {} : { parseView: (p: Record<string, unknown>) => answerParseView(taskStore, readView, p) }),
+      // A task's Ask librarian box on the phones and the website (API 177): tasks.ask's and tasks.apply's own checks and model.
+      ...(box ? {} : { askTask: (p: Record<string, unknown>) => answerTaskAsk(taskStore, askTask, p), applyTaskChanges: (p: Record<string, unknown>) => applyTaskChanges(taskStore, p) }),
       // PRs' titles and states for their pills on the phones and website (API 175), from this machine's gh.
       ...(box ? {} : { prStates: (urls: string[]) => prStates(urls) }),
       // The main Mac's Use this Mac's Claude logins (login-share.ts): its

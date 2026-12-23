@@ -264,7 +264,10 @@ const SPEND_LIMIT_API_VERSION = 139;
 // `prStates` saying this runner answers it (PR_STATES_API_VERSION).
 // API 176: a thread started on the cloud runner from Runs on
 // (CLOUD_HOST_API_VERSION, raised to it).
-export const BACKEND_API_VERSION = 176;
+// API 177: a task's Ask librarian box on the phones and the website: the
+// `askTask` command, and the heartbeat's `askTask` saying this runner answers
+// it (ASK_TASK_API_VERSION).
+export const BACKEND_API_VERSION = 177;
 // An index segment's part (up to 8 MiB) is given the time it takes at a
 // slow uplink (1 Mbit/s: a phone hotspot, hotel wifi), never less than any
 // other POST: at 15 s a part needs 4.5 Mbit/s, so a slower link could never
@@ -567,6 +570,13 @@ export const PR_STATES_API_VERSION = 175;
 export const PR_STATES_STALE_MS = 60_000;
 // gh can take seconds, so these wait in a line of their own too.
 const PR_STATES_LINE = ':prStates';
+// The heartbeat's `askTask`: this runner answers a task's Ask librarian box on
+// the phones and the website (an `askTask` command, task-ask.ts).
+export const ASK_TASK_API_VERSION = 177;
+// Not started past this: the box takes one back after 45 seconds unstarted,
+// and a change made after it said nothing was would be a surprise.
+export const ASK_TASK_STALE_MS = 60_000;
+const ASK_TASK_LINE = ':askTask';
 export const MAX_STARRED_MODELS = 100;
 const MAX_STARRED_MODEL_LEN = 200;
 
@@ -1099,6 +1109,11 @@ export type CommandHost = {
   // The website's saved view sentences (API 159): tasks.parseView's params
   // and answer (project-tasks-store.ts answerParseView). Never on a box.
   parseView?: (p: Record<string, unknown>) => Promise<unknown>;
+  // A task's Ask librarian box on the phones and the website (API 177):
+  // tasks.ask's params and answer, and tasks.apply's for its buttons and Undo
+  // (project-tasks-store.ts). Never on a box.
+  askTask?: (p: Record<string, unknown>) => Promise<unknown>;
+  applyTaskChanges?: (p: Record<string, unknown>) => { undo: unknown };
   // The title and state of PRs a thread links to, for the phones and website
   // (API 175): github.prStates' answer. Never on a box.
   prStates?: (urls: string[]) => Promise<{ states: Record<string, string>; titles: Record<string, string> }>;
@@ -6218,6 +6233,7 @@ export class ConvexSync {
       // The website offers saved views in words only to a runner that says so.
       ...((this.backendApiVersion ?? 0) >= PARSE_VIEW_API_VERSION && this.deps.taskWorkspace?.() && this.deps.commands?.parseView ? { parseView: true } : {}),
       ...((this.backendApiVersion ?? 0) >= PR_STATES_API_VERSION && this.deps.commands?.prStates ? { prStates: true } : {}),
+      ...((this.backendApiVersion ?? 0) >= ASK_TASK_API_VERSION && this.deps.taskWorkspace?.() && this.deps.commands?.askTask ? { askTask: true } : {}),
       ...(() => {
         const badge = this.badgeNow();
         const finished = this.agentFinishedNow();
@@ -6774,7 +6790,7 @@ export class ConvexSync {
       // A view's sentence waits on the model, so it has a line of its own
       // rather than holding up a new thread from the phone.
       runs.push(
-        this.inOrder(c.threadId ?? (c.kind === 'parseView' ? PARSE_VIEW_LINE : c.kind === 'prStates' ? PR_STATES_LINE : ''), () =>
+        this.inOrder(c.threadId ?? (c.kind === 'parseView' ? PARSE_VIEW_LINE : c.kind === 'prStates' ? PR_STATES_LINE : c.kind === 'askTask' ? ASK_TASK_LINE : ''), () =>
           this.takeAndRun(c).finally(() => this.intake.abandonInProgress(c.commandId)),
         ),
       );
@@ -7493,6 +7509,17 @@ export class ConvexSync {
         const urls = Array.isArray(a.urls) ? a.urls.filter((u): u is string => typeof u === 'string').slice(0, 40) : [];
         const { states, titles } = await host.prStates(urls);
         return { result: urls.flatMap((url) => (states[url] ? [{ url, state: states[url], ...(titles[url] ? { title: titles[url] } : {}) }] : [])) };
+      }
+      case 'askTask': {
+        // A task's Ask librarian box on a phone or the website (API 177;
+        // docs/protocol/task-workspace.md, "Asking from the phone and the
+        // website"): a question, or a button's or Undo's changes, for no thread.
+        if (!host.askTask || !host.applyTaskChanges) throw new Error("This runner can't ask the librarian for the phone.");
+        if (!this.deps.taskWorkspace?.()) throw new Error("Tasks isn't on for this runner, so it can't ask about one.");
+        if (this.deps.clock.now() - c.createdAt > ASK_TASK_STALE_MS) throw new Error('That was asked a while ago, so nothing was changed. Try again.');
+        // What it changed reaches the apps as the tasks do, so not here too.
+        if (a.changes !== undefined) return { result: { undo: host.applyTaskChanges({ changes: a.changes, undo: a.undo }).undo } };
+        return { result: await host.askTask({ taskId: a.taskId, text: a.text, turns: a.turns }) };
       }
       case 'save': {
         // A box's thread, saved out of the box before it sleeps or is

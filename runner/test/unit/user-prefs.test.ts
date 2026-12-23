@@ -11,7 +11,7 @@ import { call, load, memoryBackend, outcome, THREAD_BASICS } from '../helpers/co
 import { makeHarness, tick, tmpDir } from '../helpers/fakes.ts';
 import { nullLogger } from '../../src/log.ts';
 import type { TaskBadgeCount } from '../../src/task-badge.ts';
-import { BACKEND_API_VERSION, ConvexSync, PARSE_VIEW_API_VERSION, PARSE_VIEW_STALE_MS, PR_STATES_API_VERSION, PR_STATES_STALE_MS, POOL_FOLDER_KEPT_API_VERSION, TASK_BADGES_API_VERSION, TASK_VIEWS_API_VERSION, USER_PREFS_API_VERSION, validateUserPrefsPatch } from '../../src/sync.ts';
+import { BACKEND_API_VERSION, ConvexSync, PARSE_VIEW_API_VERSION, PARSE_VIEW_STALE_MS, PR_STATES_API_VERSION, PR_STATES_STALE_MS, ASK_TASK_API_VERSION, ASK_TASK_STALE_MS, POOL_FOLDER_KEPT_API_VERSION, TASK_BADGES_API_VERSION, TASK_VIEWS_API_VERSION, USER_PREFS_API_VERSION, validateUserPrefsPatch } from '../../src/sync.ts';
 import { RpcError, ErrorCode } from '../../src/protocol.ts';
 import type { Notification } from '../../src/runner.ts';
 
@@ -570,7 +570,7 @@ test('phone:parseView checks what it queues, only for a runner that reads views,
   assert.deepEqual(await call(s.ctx, phoneFn.command, { token: s.token, commandId: bad }), { state: 'failed', note: 'current.filter.all[0] is not a clause or group a view can hold.' });
 });
 
-function parseViewSync(apiVersion: number, opts: { workspace?: boolean; parseView?: (p: Record<string, unknown>) => Promise<unknown>; prStates?: (urls: string[]) => Promise<unknown> } = {}) {
+function parseViewSync(apiVersion: number, opts: { workspace?: boolean; parseView?: (p: Record<string, unknown>) => Promise<unknown>; prStates?: (urls: string[]) => Promise<unknown>; askTask?: (p: Record<string, unknown>) => Promise<unknown>; applyTaskChanges?: (p: Record<string, unknown>) => unknown } = {}) {
   const h = makeHarness();
   const posted: { fn: string; args: Record<string, unknown> }[] = [];
   let pushCommands: ((value: unknown) => void) | undefined;
@@ -586,7 +586,7 @@ function parseViewSync(apiVersion: number, opts: { workspace?: boolean; parseVie
       get: (id) => h.runner.get(id),
       events: (id, o) => h.runner.events(id, o),
     },
-    commands: { schedule: () => undefined, ...(opts.parseView ? { parseView: opts.parseView } : {}), ...(opts.prStates ? { prStates: opts.prStates } : {}) } as never,
+    commands: { schedule: () => undefined, ...(opts.parseView ? { parseView: opts.parseView } : {}), ...(opts.prStates ? { prStates: opts.prStates } : {}), ...(opts.askTask ? { askTask: opts.askTask, applyTaskChanges: opts.applyTaskChanges } : {}) } as never,
     taskWorkspace: () => opts.workspace !== false,
     clock: h.clock,
     log: nullLogger,
@@ -676,6 +676,107 @@ test("a parseView command is tasks.parseView's answer as it is; a bad one, a sta
   assert.equal(off.finished('pv4')?.ok, false);
   assert.match(String(off.finished('pv4')?.note), /Tasks isn't on/);
   await off.sync.stop();
+});
+
+// A task's Ask librarian box on the phones and the website (API 177;
+// docs/protocol/task-workspace.md, "Asking from the phone and the website").
+test('phone:askTask and applyTaskChanges check what they queue, only for a runner that answers them, and can be taken back', async () => {
+  const s = await backendSetup();
+  const runner = { runnerId: MINI, name: 'mac-mini', version: 'v', draining: false, threadCount: 1, startedAt: new Date().toISOString() };
+  const listed = async () => ((await call(s.ctx, phoneFn.runners, { token: s.token })) as { runnerId: string; askTask?: boolean }[]).find((r) => r.runnerId === MINI)?.askTask;
+  const taskId = 't_0f83a8ea8e';
+  const ask = (args: Record<string, unknown> = {}) => call(s.ctx, phoneFn.askTask, { token: s.token, runnerId: MINI, taskId, text: 'isn\'t this a duplicate?', ...args });
+  const change = { taskId, set: { priority: 'low' }, was: { priority: null } };
+  const apply = (args: Record<string, unknown> = {}) => call(s.ctx, phoneFn.applyTaskChanges, { token: s.token, runnerId: MINI, changes: [change], ...args });
+
+  // A runner from before, and one with Tasks off, is refused rather than left to never answer.
+  for (const says of [{ taskWorkspace: true }, { askTask: true }]) {
+    await call(s.ctx, syncFn.heartbeat, { key: MINI_KEY, runner: { ...runner, ...says } });
+    assert.equal(await listed(), undefined);
+    assert.equal(await outcome(ask()), 'badArgs');
+    assert.equal(await outcome(apply()), 'badArgs');
+  }
+  await call(s.ctx, syncFn.heartbeat, { key: MINI_KEY, runner: { ...runner, taskWorkspace: true, askTask: true } });
+  assert.equal(await listed(), true);
+
+  for (const [what, args] of [
+    ['blank text', { text: '  ' }],
+    ['text over 1,000 characters', { text: 'x'.repeat(1001) }],
+    ['a bad task id', { taskId: 'nope' }],
+    ['too many turns', { turns: Array.from({ length: 7 }, () => ({ asked: 'a', said: 'b' })) }],
+    ['a turn too long', { turns: [{ asked: 'a', said: 'x'.repeat(2001) }] }],
+  ] as const) assert.equal(await outcome(ask(args)), 'badArgs', what);
+  for (const [what, changes] of [
+    ['no changes', []],
+    ['too many', Array.from({ length: 61 }, () => change)],
+    ['too big', [{ ...change, set: { details: 'x'.repeat(128 * 1024) } }]],
+  ] as const) assert.equal(await outcome(apply({ changes })), 'badArgs', what);
+  assert.equal(await outcome(ask({ runnerId: 'nobody' })), 'notFound');
+  await assert.rejects(ask({ token: 'nope' }));
+  assert.equal(s.rows('commands').length, 0, 'nothing refused was queued');
+
+  // Asked for no thread, and answered with the reply as it is.
+  const turns = [{ asked: 'what is this?', said: 'A task.' }];
+  const commandId = await ask({ turns });
+  const applied = await apply({ undo: true });
+  const pending = (await call(s.ctx, syncFn.pendingCommands, { key: MINI_KEY, runnerId: MINI })) as { kind: string; threadId?: string; args: unknown }[];
+  assert.deepEqual(pending.map((c) => [c.kind, c.threadId, c.args]), [
+    ['askTask', undefined, { taskId, text: 'isn\'t this a duplicate?', turns }],
+    ['askTask', undefined, { changes: [change], undo: true }],
+  ]);
+  await call(s.ctx, syncFn.takeCommand, { key: MINI_KEY, commandId, attempt: 'attempt-0001' });
+  assert.equal(await call(s.ctx, phoneFn.cancel, { token: s.token, commandId }), false, 'its runner has started it');
+  const reply = { say: 'No.', offers: [{ label: 'Drop it', done: 'Dropped.', changes: [change] }] };
+  await call(s.ctx, syncFn.finishCommand, { key: MINI_KEY, commandId, ok: true, result: JSON.stringify(reply) });
+  assert.deepEqual(await call(s.ctx, phoneFn.command, { token: s.token, commandId }), { state: 'done', result: reply });
+  assert.deepEqual(s.rows('commands').find((c) => c._id === commandId)?.args, {}, 'the question goes once answered');
+  // One never started is taken back, so it can't change anything later.
+  assert.equal(await call(s.ctx, phoneFn.cancel, { token: s.token, commandId: applied }), true);
+  assert.equal(await call(s.ctx, syncFn.takeCommand, { key: MINI_KEY, commandId: applied, attempt: 'attempt-0002' }), false);
+});
+
+test('an askTask command asks or applies; one asked a while ago, or with Tasks off, changes nothing', async () => {
+  const seen: unknown[] = [];
+  const askTask = async (p: Record<string, unknown>) => (seen.push(['ask', p]), { say: 'No.' });
+  const applyTaskChanges = (p: Record<string, unknown>) => {
+    seen.push(['apply', p]);
+    if (p.undo) throw new RpcError(ErrorCode.other, 'Task #4 has changed since, so it was left alone.');
+    return { tasks: [{ id: 't_1' }], undo: ['back'] };
+  };
+  const beat = async (apiVersion: number, workspace = true) => {
+    const r = parseViewSync(apiVersion, { askTask, applyTaskChanges, workspace });
+    r.sync.start();
+    await tick();
+    await r.h.clock.advance(60_000);
+    await tick();
+    await r.sync.stop();
+    return (r.posted.filter((c) => c.fn === 'sync:heartbeat').at(-1)?.args.runner as { askTask?: boolean }).askTask;
+  };
+  assert.deepEqual([await beat(ASK_TASK_API_VERSION), await beat(ASK_TASK_API_VERSION - 1), await beat(ASK_TASK_API_VERSION, false)], [true, undefined, undefined]);
+
+  const run = async (workspace: boolean, commands: { commandId: string; args: unknown; age?: number }[]) => {
+    const r = parseViewSync(BACKEND_API_VERSION, { askTask, applyTaskChanges, workspace });
+    r.sync.start();
+    await tick();
+    r.push(commands.map((c) => ({ commandId: c.commandId, kind: 'askTask', args: c.args, createdAt: r.h.clock.now() - (c.age ?? 0) })));
+    await tick(20);
+    await r.sync.stop();
+    return commands.map((c) => r.finished(c.commandId));
+  };
+  const question = { taskId: 't_1', text: 'is it?', turns: undefined };
+  const [asked, pressed, refused, stale] = await run(true, [
+    { commandId: 'a1', args: question },
+    { commandId: 'a2', args: { changes: ['c'] } },
+    { commandId: 'a3', args: { changes: ['c'], undo: true } },
+    { commandId: 'a4', args: question, age: ASK_TASK_STALE_MS + 1 },
+  ]);
+  assert.deepEqual(JSON.parse(asked?.result as string), { say: 'No.' });
+  assert.deepEqual(JSON.parse(pressed?.result as string), { undo: ['back'] }, 'the tasks themselves come with the list');
+  assert.deepEqual([refused?.ok, refused?.note], [false, 'Task #4 has changed since, so it was left alone.']);
+  assert.match(String(stale?.note), /nothing was changed/);
+  assert.deepEqual(seen, [['ask', question], ['apply', { changes: ['c'], undo: undefined }], ['apply', { changes: ['c'], undo: true }]]);
+  const [off] = await run(false, [{ commandId: 'b1', args: question }]);
+  assert.match(String(off?.note), /Tasks isn't on/);
 });
 
 // PRs' titles and states for their pills on the phones and website (API 175).

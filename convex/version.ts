@@ -894,4 +894,12 @@
 //    cloud.thread and github.signIn, which wake it as logins.share now does
 //    too, and `cloud` on a relay:queueCommand `create`. A runner offers Cloud only to
 //    176 or later (CLOUD_HOST_API_VERSION).
-export const API_VERSION = 176;
+// 177: a task's Ask librarian box on the phones and the website
+//    (docs/protocol/task-workspace.md, "Asking from the phone and the
+//    website"): phone:askTask({ token, runnerId, taskId, text, turns? }) and
+//    phone:applyTaskChanges({ token, runnerId, changes, undo? }), both an
+//    `askTask` command for no thread, answered as phone:command's `result`
+//    with tasks.ask's reply, or { undo }. phone:cancel takes one back while
+//    its runner hasn't started it. Only for a runner whose heartbeat says
+//    `askTask: true`, which it sends only to 177 or later.
+export const API_VERSION = 177;

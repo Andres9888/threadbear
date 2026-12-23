@@ -2029,6 +2029,8 @@ export const heartbeat = mutation({
       parseView: v.optional(v.boolean()),
       // API 175: it answers the phones' and website's prStates commands.
       prStates: v.optional(v.boolean()),
+      // API 177: it answers the phones' and website's askTask commands.
+      askTask: v.optional(v.boolean()),
       // API 161: the tasks an agent says it finished (runner/src/project-tasks-store.ts agentFinished).
       agentFinished: v.optional(agentFinishedValidator),
     }),
@@ -2111,7 +2113,7 @@ export const heartbeat = mutation({
     const { machineId, ...sent } = runner;
     runner = sent;
     if (caller.box) {
-      const { rpcUrl: _rpcUrl, taskWorkspace: _workspace, taskBadge: _badge, taskBadges: _badges, parseView: _parse, agentFinished: _finished, ...rest } = runner;
+      const { rpcUrl: _rpcUrl, taskWorkspace: _workspace, taskBadge: _badge, taskBadges: _badges, parseView: _parse, askTask: _ask, agentFinished: _finished, ...rest } = runner;
       runner = rest;
     }
     // The Tasks badge (API 148) only with Tasks on and a sane count: one
@@ -2129,6 +2131,11 @@ export const heartbeat = mutation({
     // Reading views in words (API 159) is a Tasks page's: only with Tasks on.
     if (runner.parseView && !runner.taskWorkspace) {
       const { parseView: _dropped, ...rest } = runner;
+      runner = rest;
+    }
+    // And answering a task's Ask librarian box (API 177).
+    if (runner.askTask && !runner.taskWorkspace) {
+      const { askTask: _dropped, ...rest } = runner;
       runner = rest;
     }
     // The same for "Agent finished" (API 161): kept only with Tasks on, and
@@ -4399,11 +4406,12 @@ export const finishCommand = mutation({
     // it ended, and null is all a runner ever got back.
     if (c.commandState.kind !== 'taken' && c.commandState.kind !== 'lapsed') return null;
     // A call's answer, a slashCommands list (API 62), a design review (API 86)
-    // a saved view read in words (API 159) or PRs' states (API 175).
+    // a saved view read in words (API 159), PRs' states (API 175) or the
+    // librarian's answer about a task (API 177).
     // And (API 77; effort from API 112) a login, model or effort change's:
     // what that runner applied, which may not be what was asked for.
     const settings = c.kind === 'update' && (c.args?.accountId !== undefined || c.args?.model !== undefined || c.args?.effort !== undefined);
-    let kept = ok && (c.kind === 'call' || c.kind === 'slashCommands' || c.kind === 'designReviews' || c.kind === 'parseView' || c.kind === 'prStates' || settings) && result !== undefined && utf8Bytes(result) <= RESULT_MAX_BYTES ? cleanResult(result) : undefined;
+    let kept = ok && (c.kind === 'call' || c.kind === 'slashCommands' || c.kind === 'designReviews' || c.kind === 'parseView' || c.kind === 'prStates' || c.kind === 'askTask' || settings) && result !== undefined && utf8Bytes(result) <= RESULT_MAX_BYTES ? cleanResult(result) : undefined;
     if (kept !== undefined && c.kind === 'designReviews') {
       try { if (!boundedReviewResult(JSON.parse(kept))) kept = undefined; }
       catch { kept = undefined; }

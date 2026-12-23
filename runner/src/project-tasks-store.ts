@@ -19,7 +19,7 @@ import type { Notification } from './runner.ts';
 import type { Post, Subscribe } from './sync.ts';
 import { ErrorCode, RpcError } from './protocol.ts';
 import { atomicWriteFileSync, readJsonSync } from './fsutil.ts';
-import { badProjectTask, MAX_TASK_BYTES_PER_RUNNER, MAX_TASKS_PER_CALL, MAX_TASKS_PER_RUNNER, taskBytes, TASK_ASK_TEXT_MAX, TASK_ASK_TURNS_MAX, TASK_AUTO_FIELDS, TASK_KINDS, TASK_LINKS_MAX, TASK_LIST_MAX, TASK_NUMBER_MAX, TASK_OPTIONS_MAX, TASK_PRIORITIES, TASK_TEXT_MAX, TASK_THREADS_MAX, TASK_TITLE_MAX } from './project-task-limits.ts';
+import { badProjectTask, MAX_TASK_BYTES_PER_RUNNER, MAX_TASKS_PER_CALL, MAX_TASKS_PER_RUNNER, taskBytes, TASK_ASK_SAID_MAX, TASK_ASK_TEXT_MAX, TASK_ASK_TURNS_MAX, TASK_AUTO_FIELDS, TASK_CHANGES_MAX, TASK_KINDS, TASK_LINKS_MAX, TASK_LIST_MAX, TASK_NUMBER_MAX, TASK_OPTIONS_MAX, TASK_PRIORITIES, TASK_TEXT_MAX, TASK_THREADS_MAX, TASK_TITLE_MAX } from './project-task-limits.ts';
 import { PROJECT_TASK_METADATA_API_VERSION, TASK_DELETE_API_VERSION, TASK_SINCE_API_VERSION, TASK_WORKSPACE_API_VERSION } from './sync.ts';
 
 export { TASK_KINDS, TASK_PRIORITIES, TASK_TITLE_MAX };
@@ -202,7 +202,6 @@ export type TaskFields = Pick<TaskEdit, 'title' | 'state' | 'owner' | 'parentId'
 export type TaskChange = { taskId: string; set: TaskFields; was: TaskFields; comment?: string };
 const TASK_FIELDS = ['title', 'state', 'owner', 'parentId', 'details', 'due', 'list', 'priority', 'kind', 'links', 'projectIds', 'tags', 'threadIds'] as const satisfies readonly (keyof TaskFields)[];
 const isTaskField = (k: string): k is (typeof TASK_FIELDS)[number] => (TASK_FIELDS as readonly string[]).includes(k);
-const TASK_CHANGES_MAX = 60;
 
 /** Those fields as the task has them now, as a change writes them. */
 export function readTaskFields(t: ProjectTask, fields: readonly string[]): TaskFields {
@@ -1811,11 +1810,29 @@ function askTurns(v: unknown): AskTurn[] {
   if (!Array.isArray(v)) throw bad('turns must be a list.');
   return v.slice(-TASK_ASK_TURNS_MAX).flatMap((t: unknown) => {
     const o = t as { asked?: unknown; said?: unknown } | null;
-    return typeof o?.asked === 'string' && typeof o.said === 'string' ? [{ asked: o.asked.slice(0, TASK_ASK_TEXT_MAX), said: o.said.slice(0, 2000) }] : [];
+    return typeof o?.asked === 'string' && typeof o.said === 'string' ? [{ asked: o.asked.slice(0, TASK_ASK_TEXT_MAX), said: o.said.slice(0, TASK_ASK_SAID_MAX) }] : [];
   });
 }
 
 export type AskTask = { warm(): void; ask(taskId: string, text: string, turns: AskTurn[]): Promise<TaskAskResult> };
+
+// tasks.ask and tasks.apply (docs/protocol/task-workspace.md, "Asking the
+// librarian about a task"), for the Mac's box and the phones' and website's
+// askTask command (sync.ts) alike: the same checks, the same model.
+export async function answerTaskAsk(store: ProjectTaskStore, ask: AskTask | undefined, p: Record<string, unknown>): Promise<TaskAskResult> {
+  if (!store.workspace()) throw new RpcError(ErrorCode.methodNotFound, 'Unknown method tasks.ask');
+  const taskId = str(p.taskId, 'taskId');
+  if (!taskId) throw bad('taskId is needed.');
+  const text = str(p.text, 'text')?.trim();
+  if (!text || text.length > TASK_ASK_TEXT_MAX) throw bad(`text must be 1 to ${TASK_ASK_TEXT_MAX} characters.`);
+  const turns = askTurns(p.turns);
+  return ask ? ask.ask(taskId, text, turns) : { reason: 'No model is set up on this runner to answer that.' };
+}
+
+export function applyTaskChanges(store: ProjectTaskStore, p: Record<string, unknown>): { tasks: ProjectTask[]; undo: TaskChange[] } {
+  if (!store.workspace()) throw new RpcError(ErrorCode.methodNotFound, 'Unknown method tasks.apply');
+  return store.applyChanges(taskChanges(p.changes), p.undo === true ? 'you' : 'librarian');
+}
 
 export type ReadView = (text: string, current?: ParsedView) => Promise<ParseViewResult>;
 
@@ -1840,29 +1857,17 @@ export async function answerParseView(store: ProjectTaskStore, read: ReadView | 
 // model (task-views.ts), with the open view when it's being changed; without
 // one, tasks.parseView says there's no model.
 export function taskMethods(store: ProjectTaskStore, opts: { autoFill?: AutoFill; parseView?: ReadView; ask?: AskTask } = {}): Record<string, (p: Record<string, unknown>) => unknown> {
-  // Only with Tasks on: without it there's no box to ask from.
-  const workspace = (method: string) => {
-    if (!store.workspace()) throw new RpcError(ErrorCode.methodNotFound, `Unknown method ${method}`);
-  };
   return {
     // docs/protocol/task-workspace.md, "Asking the librarian about a task".
     'tasks.askWarm': () => {
-      workspace('tasks.askWarm');
+      // Only with Tasks on: without it there's no box to ask from.
+      if (!store.workspace()) throw new RpcError(ErrorCode.methodNotFound, 'Unknown method tasks.askWarm');
       opts.ask?.warm();
       return {};
     },
-    'tasks.ask': async (p) => {
-      workspace('tasks.ask');
-      const taskId = str(p.taskId, 'taskId');
-      if (!taskId) throw bad('taskId is needed.');
-      const text = str(p.text, 'text')?.trim();
-      if (!text || text.length > TASK_ASK_TEXT_MAX) throw bad(`text must be 1 to ${TASK_ASK_TEXT_MAX} characters.`);
-      const turns = askTurns(p.turns);
-      return opts.ask ? opts.ask.ask(taskId, text, turns) : { reason: 'No model is set up on this runner to answer that.' };
-    },
+    'tasks.ask': (p) => answerTaskAsk(store, opts.ask, p),
     'tasks.apply': (p) => {
-      workspace('tasks.apply');
-      const { tasks, undo } = store.applyChanges(taskChanges(p.changes), p.undo === true ? 'you' : 'librarian');
+      const { tasks, undo } = applyTaskChanges(store, p);
       return { tasks: tasks.map((t) => store.forDisplay(t)), undo };
     },
     'tasks.parseView': (p) => answerParseView(store, opts.parseView, p),

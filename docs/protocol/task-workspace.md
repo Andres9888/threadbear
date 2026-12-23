@@ -418,7 +418,7 @@ against that project's later history.
 
 ## Asking the librarian about a task
 
-**Ask librarian** in the Mac's task panel, beside Mark complete, opens a
+**Ask librarian** in a task's panel, beside Mark complete on the Mac, opens a
 small box under the bar. It answers questions about the open task ("isn't
 this a duplicate?") and changes it when told to ("move this back until the
 video is out"), without a thread. It can change tasks and nothing else.
@@ -460,6 +460,40 @@ minute with nothing happening in it. It stays while an answer is coming,
 words are half typed, a button waits to be pressed, the pointer is over it
 or the app isn't in front (`closes_itself` in
 desktop/core/src/task_librarian.rs).
+
+### Asking from the phone and the website
+
+The iPhone's open task and the website's task panel have the same button and
+box, with the same words, buttons and Undo. The runner still does it, so
+from backend API 177 they ask it through Convex:
+
+- `phone:askTask({ token, runnerId, taskId, text, turns? })` queues an
+  `askTask` command for that runner, for no thread, and returns its
+  `commandId`. The limits are `tasks.ask`'s, but `turns` over 6 is refused
+  rather than cut. `phone:command`'s `result` is the `tasks.ask` reply as it
+  is. A change it made reaches the apps as any task change does.
+- `phone:applyTaskChanges({ token, runnerId, changes, undo? })` queues the
+  same kind of command for a button's `changes` or an `undo`, as they came
+  (at most 60, and 128 KB as JSON). `result` is `{ undo }`. Refused by the
+  runner ("changed since"), it's `failed`, with `note` in plain words.
+- Anything malformed is refused with `badArgs`, an unknown runner (or a box)
+  with `notFound`, and a runner that hasn't said it answers these with
+  `badArgs`. A runner says so with `askTask: true` on its heartbeat (only
+  with `taskWorkspace`, never a box), which `phone:runners` returns.
+- The box asks only a runner with the flag that's online (as the website's
+  views in words, below); otherwise it says the Mac needs updating, or
+  needs to be online, and sends nothing. One the runner hasn't started after
+  45 seconds is taken back with `phone:cancel` and the box says the Mac
+  isn't answering and nothing was changed. If the cancel answers false the
+  runner has started it, so the box waits on: 2 and a half minutes in all.
+  The runner never starts one over 60 seconds old.
+- They run in a line of their own, so one waiting on the model holds up no
+  message or new thread from the phone.
+
+Until its answer has been read, the question sits in that command's row, and
+the answer in its `result` until old commands are cleared. The box itself
+keeps nothing: closed, what was said in it is gone. It closes by itself as the
+Mac's does (the pointer over it counts only on the website).
 
 ## Follow-up suggestions
 
