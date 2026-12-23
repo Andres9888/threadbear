@@ -473,18 +473,33 @@ export const moveChunks = query({
  * from now on, and S's writes under the id are refused.
  */
 export const moveClaim = mutation({
-  args: { key: v.string(), moveId: v.string() },
+  // `private` (API 178): where T puts the thread isn't shared, so its
+  // archive text goes in the switch itself, T's own search on or not.
+  args: { key: v.string(), moveId: v.string(), private: v.optional(v.boolean()) },
   returns: v.null(),
-  handler: async (ctx, { key, moveId }) => {
+  handler: async (ctx, { key, moveId, private: unshared }) => {
     const caller = await runnerAuth(ctx, key, 'moveClaim');
     const m = await moveRow(ctx, moveId);
     await mustBe(ctx, caller, m, 'to');
     if (m.state === 'claimed') return null;
     // The machine fails it instead if the thread isn't on S any more.
-    if ((await step(ctx, m, { type: 'CLAIM' }, 'be claimed')).to === 'claimed') await switchThread(ctx, m);
+    if ((await step(ctx, m, { type: 'CLAIM' }, 'be claimed')).to === 'claimed') {
+      await switchThread(ctx, m);
+      if (unshared) await dropAllText(ctx, m.threadId);
+    }
     return null;
   },
 });
+
+// Takes out all of a thread's archive text: its mark down first, so none of
+// it is shown from here on (archiveGuard.ts), then its files in runs of
+// their own (archive.ts finishDrop, which deletes the mark with the last).
+async function dropAllText(ctx: MutationCtx, threadId: string): Promise<void> {
+  const mark = await ctx.db.query('archiveMarks').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).first();
+  if (!mark) return;
+  await ctx.db.patch('archiveMarks', mark._id, { throughSeq: -1, high: undefined, holes: undefined, updatedAt: Date.now() });
+  await ctx.scheduler.runAfter(0, internal.archive.finishDrop, { threadId });
+}
 
 // The switch itself, in the claim's mutation: the thread and its share link to
 // T, S's sidebar row for it gone, and its mirrored rows to follow in runs of

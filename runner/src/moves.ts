@@ -384,6 +384,8 @@ export type MovesHost = {
   // Whether place() finished for this move here already (before a restart),
   // so only the claim is left. Optional: a host without it places again.
   placed?(row: MoveRow): boolean;
+  // Whether the thread as placed is in a folder that isn't shared here.
+  isPrivate?(row: MoveRow): boolean;
   // After the switch: makes it one of this runner's threads. Idempotent.
   adopt(row: MoveRow): Promise<void>;
   // The move failed or was cancelled: what place() made goes.
@@ -833,7 +835,7 @@ export class Moves {
         const resumed = !this.placed.has(row.moveId) && !!host.placed?.(row) && (!this.d.vouches || (!!row.expect && this.d.vouches(row.expect, row.moveId)));
         if (this.placed.has(row.moveId) || resumed) {
           this.placed.add(row.moveId);
-          await backend.call('moveClaim', { moveId: row.moveId });
+          await this.claim(backend, row);
           return;
         }
         // Again before anything comes: placing plans afresh from the same
@@ -869,7 +871,7 @@ export class Moves {
         if (this.ended.has(row.moveId)) throw new Error('The move ended while its thread was on its way.');
         if (!placed) await host.place(row, entries);
         this.placed.add(row.moveId);
-        await backend.call('moveClaim', { moveId: row.moveId });
+        await this.claim(backend, row);
         return;
       }
       case 'claimed':
@@ -883,6 +885,10 @@ export class Moves {
       default:
         return;
     }
+  }
+
+  private async claim(backend: MovesBackend, row: MoveRow): Promise<void> {
+    await backend.call('moveClaim', { moveId: row.moveId, ...(this.d.host.isPrivate?.(row) ? { private: true } : {}) });
   }
 
   // The move does what its preview showed or nothing (moveBinding): the

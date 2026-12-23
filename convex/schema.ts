@@ -1163,6 +1163,8 @@ export const appSchema = defineSchema({
     .index('by_runnerId', ['runnerId']),
   // How far each thread's text is uploaded: every seq up to throughSeq is in
   // a file or had nothing to keep, but for `holes`. Moves with the thread.
+  // Files past it are a drop's not finished (archive.ts finishDrop): never
+  // shown (archiveGuard.ts).
   archiveMarks: defineTable({
     threadId: v.string(),
     runnerId: v.string(),

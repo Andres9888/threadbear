@@ -1305,6 +1305,17 @@ export const movesPart = {
     }
   },
 
+  // Whether what placeMove placed is private here (its folder, or one it
+  // came from): said with the claim, so its archive text goes in the switch
+  // (convex/moves.ts). One that can't be read counts as private.
+  movePrivate(this: Runner, row: MoveRow): boolean {
+    try {
+      return this.threadPrivate?.(JSON.parse(fs.readFileSync(path.join(stageOf(this.cfg.home, row.moveId), 'thread', 'thread.json'), 'utf8')) as ThreadRecord) === true;
+    } catch {
+      return true;
+    }
+  },
+
   // T, after the switch: the staging folder joins the live threads. Safe to
   // call again (after a restart, say): once it's here there's nothing left.
   async adoptMoved(this: Runner, row: MoveRow): Promise<{ adopted: boolean; schedules?: MovedSchedule[] }> {

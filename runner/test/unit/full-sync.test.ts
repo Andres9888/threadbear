@@ -653,6 +653,27 @@ test("the archive's index segments (archive-put.ts) only from API 169 and the ow
   }
 });
 
+test('a claim says the thread comes into a private folder only to a backend of 178 or later; an older one would refuse it', async () => {
+  for (const api of [177, 178]) {
+    const { sync, calls } = setup({ apiVersion: api });
+    sync.start();
+    await sync.flushNow();
+    (sync as unknown as { subscriber: unknown }).subscriber ??= {};
+    const moves = sync.movesBackend()!;
+    await moves.call('moveClaim', { moveId: 'm1', private: true });
+    await moves.call('moveClaim', { moveId: 'm2' });
+    assert.deepEqual(
+      calls.filter((c) => c.fn === 'moves:moveClaim').map((c) => [c.args.moveId, c.args.private]),
+      [
+        ['m1', api >= 178 ? true : undefined],
+        ['m2', undefined],
+      ],
+      `api ${api}`,
+    );
+    await sync.stop();
+  }
+});
+
 // Review, 20 Dec 2026: only a read of a job whose start this runner never saw
 // (since its head, after a restart) is marked `unknownJob`; one whose start it
 // saw and withheld, or that the static rules withhold (a /tasks/<id>.output

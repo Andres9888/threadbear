@@ -2898,6 +2898,7 @@ async function main(): Promise<void> {
       plan: (row) => runner.planMove(row),
       place: (row, entries) => runner.placeMove(row, entries),
       placed: (row) => runner.movePlaced(row),
+      isPrivate: (row) => runner.movePrivate(row),
       async adopt(row) {
         // Stop any Convex relay watch before this runner adopts the thread, so
         // its own synced updates never echo back to local apps as remote events.

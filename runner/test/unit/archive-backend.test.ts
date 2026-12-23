@@ -407,7 +407,7 @@ test("dropText takes out a page a call, a stretch's parts never split, and says 
   await b.ctx.db.insert('archiveUsage', { runnerId: LAPTOP, bytes: rows.length * MIN, files: rows.length });
   await b.ctx.db.insert('archiveMarks', { threadId: T, runnerId: LAPTOP, throughSeq: 208, rules: 1, updatedAt: now });
   const first = await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 0 });
-  assert.deepEqual(first, { throughSeq: 8, more: true, high: 208, holes: [], rev: 0 }, 'the mark kept below what went');
+  assert.deepEqual(first, { throughSeq: -1, more: true, high: 208, holes: [], rev: 0 }, 'the mark down to where the drop starts, at once');
   // Never half a stretch: seq 9 went whole, past the page's 200.
   const left = b.rows('archiveText');
   assert.equal(left.length, 18);

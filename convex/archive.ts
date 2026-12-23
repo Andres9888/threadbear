@@ -23,7 +23,7 @@ import { actAs, actionAuth, checkRunnerId, forbidden, hasAllowance, isSeq, runne
 import { closedId, MAX_RUNNER_UPLOAD_BYTES, ownThread } from './sync';
 import { isThreadId, type Caller } from './runnerAccess';
 import { newClaim, UPLOAD_CLAIM_MS } from './uploads';
-import { archiveRoom, archiveTotal, archiveUsageRow, attachIndexParts, bindingStaging, PURGE_SEGMENTS, purgeRetiredSegments, countArchive, DEFAULT_TEXT_LIMIT, dropStaging, expireIndexPart, INDEX_PART_MS, indexRoom, leavingBytes, liveTickets, MAX_REPLACES, PUT_MAX_BYTES, PUT_MAX_PARTS, type Staging, stagingOf, writeStaging, nextCounter, numFor, numOf, discardTextUpload, dropTextFile, holesThrough, isResendOf, MAX_TEXT_LIMIT, MIN_TEXT_LIMIT, RUNNER_ARCHIVE_BYTES, TEXT_TICKET_MS, textCharge, textLimit, withHole } from './archiveFiles';
+import { archiveRoom, archiveTotal, archiveUsageRow, attachIndexParts, bindingStaging, PURGE_SEGMENTS, purgeRetiredSegments, countArchive, DEFAULT_TEXT_LIMIT, dropStaging, expireIndexPart, INDEX_PART_MS, indexRoom, leavingBytes, liveTickets, MAX_REPLACES, PUT_MAX_BYTES, PUT_MAX_PARTS, type Staging, stagingOf, writeStaging, nextCounter, numFor, numOf, discardTextUpload, dropPage, holesThrough, newestText, isResendOf, MAX_TEXT_LIMIT, MIN_TEXT_LIMIT, RUNNER_ARCHIVE_BYTES, TEXT_TICKET_MS, textCharge, textLimit, withHole } from './archiveFiles';
 import { ARCHIVE_FORMAT, MAX_PARTS } from '../runner/src/archive-format';
 import { PART_BYTES, readFront, SLOT_BYTES } from '../runner/src/archive-segment';
 
@@ -39,8 +39,8 @@ const textUploadLimits = (runnerId: string) => [{ key: `archiveText:${TEXT_TICKE
 // runner's packFiles makes at most MAX_PARTS, archive-format.ts), and events.
 const MAX_EVENTS = 100_000;
 const MARKS_PAGE = 500;
-// Files a dropText takes out a call (a stretch's parts all together, so a few more at most).
-const DROP_ROWS = 200;
+// How long the runner has to finish a drop itself, a call after another, before Convex does.
+const FINISH_DROP_MS = 60_000;
 
 // What an answer says of a mark beyond throughSeq and rules: its `high`
 // (152), and its `holes`, `rev` and the thread's `num` (stage 3), only
@@ -762,13 +762,21 @@ export const addText = mutation({
     }
     const mark = await ctx.db.query('archiveMarks').withIndex('by_threadId', (q) => q.eq('threadId', a.threadId)).first();
     const expected = (mark?.throughSeq ?? -1) + 1;
-    // The file that starts last at or before this stretch's end: one reaching into the stretch overlaps it.
-    const before = await ctx.db
-      .query('archiveText')
-      .withIndex('by_thread_seq', (q) => q.eq('threadId', a.threadId).lte('fromSeq', a.toSeq))
-      .order('desc')
-      .first();
+    // A drop not finished: nothing is recorded until the rest of it is gone,
+    // or the mark, raised past it, would have it shown again. The runner
+    // finishes it, or this does (one that lost its index no longer knows).
+    if (await textPastMark(ctx, a.threadId, mark)) {
+      await discard();
+      await ctx.scheduler.runAfter(0, internal.archive.finishDrop, { threadId: a.threadId });
+      return { stale: true as const, throughSeq: mark?.throughSeq ?? -1, ...(await markOut(ctx, mark, a.runnerId)) };
+    }
     if (mark && a.fromSeq < expected) {
+      // The file that starts last at or before this stretch's end: one reaching into the stretch overlaps it.
+      const before = await ctx.db
+        .query('archiveText')
+        .withIndex('by_thread_seq', (q) => q.eq('threadId', a.threadId).lte('fromSeq', a.toSeq))
+        .order('desc')
+        .first();
       // An answer lost: the same files at the same place, or nothing where nothing is.
       const had = a.files.length ? await ctx.db.query('archiveText').withIndex('by_thread_seq', (q) => q.eq('threadId', a.threadId).eq('fromSeq', a.fromSeq)).take(MAX_PARTS + 1) : [];
       const same = a.files.length
@@ -778,8 +786,8 @@ export const addText = mutation({
       if (same) return { ok: true as const, throughSeq: mark.throughSeq, ...(await markOut(ctx, mark, a.runnerId)), usage: await usageOf(ctx, a.runnerId, charged) };
       return { stale: true as const, throughSeq: mark.throughSeq, ...(await markOut(ctx, mark, a.runnerId)) };
     }
-    // Past the mark only by saying so; never over a file still there (a drop not finished).
-    if ((a.fromSeq > expected && !a.gap) || (before && before.toSeq >= a.fromSeq)) {
+    // Past the mark only by saying so.
+    if (a.fromSeq > expected && !a.gap) {
       await discard();
       return { stale: true as const, throughSeq: mark?.throughSeq ?? -1, ...(await markOut(ctx, mark, a.runnerId)) };
     }
@@ -828,7 +836,8 @@ export const addText = mutation({
  * again: a rewind, a tool withheld after it went up, older scrub rules, a
  * secret learned since, or (from 0) a thread made private. Answers the
  * mark after it, and `more` while there's more to take out, in another
- * call. `refused`: the thread isn't the caller's. Never checked against
+ * call; the mark is lowered in the first, so nothing past it is shown or
+ * recorded meanwhile, and finishDrop ends one whose runner doesn't. `refused`: the thread isn't the caller's. Never checked against
  * any limit. The mark's `high` takes in the caller's files dropped (the
  * text it held, so what goes up again is a re-send). With `keep` (152; a
  * runner that will upload it again) the mark stays when nothing's left,
@@ -846,37 +855,57 @@ export const dropText = mutation({
     // By who has the thread now, not whose the mark is: mid-move, the
     // files and mark are still the other runner's until rehomeRows moves them.
     if ((await ownThread(ctx, caller, threadId)) !== 'yes') return { refused: "not this runner's thread" };
-    let low = Infinity;
-    let n = 0;
-    let more = false;
-    let last: number | undefined;
-    let top = -1;
-    for await (const row of ctx.db.query('archiveText').withIndex('by_thread_seq', (q) => q.eq('threadId', threadId)).order('desc')) {
-      if (row.toSeq < fromSeq) break;
-      // Never half a stretch: its parts go together.
-      if (n >= DROP_ROWS && row.fromSeq !== last) {
-        more = true;
-        break;
-      }
-      if (row.runnerId === runnerId) top = Math.max(top, row.toSeq);
-      await dropTextFile(ctx, row);
-      low = Math.min(low, row.fromSeq);
-      last = row.fromSeq;
-      n++;
-    }
     const mark = await ctx.db.query('archiveMarks').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).first();
+    // Unfinished already: its finishDrop is on its way.
+    const going = mark !== null && (await textPastMark(ctx, threadId, mark));
+    // From where that one starts, if it's sooner: this finishes both.
+    const { low, top, more } = await dropPage(ctx, threadId, Math.min(fromSeq, mark ? mark.throughSeq + 1 : fromSeq), runnerId);
+    if (more && !going) await ctx.scheduler.runAfter(FINISH_DROP_MS, internal.archive.finishDrop, { threadId });
     if (!mark) return { throughSeq: -1, more };
-    // Rows past it went first: what's left before `low` stays uploaded,
-    // and once they've all gone, nothing from fromSeq on is.
-    const through = Math.max(-1, Math.min(mark.throughSeq, low - 1, more ? Infinity : fromSeq - 1));
+    // Down to where the drop starts at once, whatever is left of it: from
+    // here on nothing past it is shown (archiveGuard.ts), nor is anything
+    // recorded over it (addText).
+    const through = Math.max(-1, Math.min(mark.throughSeq, low - 1, fromSeq - 1));
     const high = mark.runnerId === runnerId ? Math.max(mark.high ?? -1, top) : (mark.high ?? -1);
-    if (through < 0 && (!keep || high < 0)) {
+    if (!more && through < 0 && (!keep || high < 0)) {
       await ctx.db.delete('archiveMarks', mark._id);
       return { throughSeq: -1, more };
     }
     // `rev` stays (inv 3: the drop is seen by what goes up again, which takes a new one).
     await ctx.db.patch('archiveMarks', mark._id, { throughSeq: through, holes: holesThrough(mark.holes, through), ...(high >= 0 ? { high } : {}), updatedAt: Date.now() });
     return { throughSeq: through, more, ...(await markOut(ctx, await ctx.db.get('archiveMarks', mark._id), runnerId)) };
+  },
+});
+
+// Whether files past the thread's mark are still stored (no mark: any): a
+// drop not finished, as nothing else leaves any there. So the mark is all a
+// drop half way needs to say, and one an older runner starts says it too.
+async function textPastMark(ctx: QueryCtx | MutationCtx, threadId: string, mark: Doc<'archiveMarks'> | null): Promise<boolean> {
+  const last = await newestText(ctx, threadId);
+  return last !== null && last.toSeq > (mark?.throughSeq ?? -1);
+}
+
+/**
+ * The rest of a drop, whoever started it: every file past the thread's
+ * mark, a page a run. A minute after a drop's first call if it left any (by
+ * then the runner has usually done it, and this finds nothing), at once from
+ * addText and from a move into a private folder (moves.ts). It goes by the
+ * mark alone, so text sent again since is never past it.
+ */
+export const finishDrop = internalMutation({
+  args: { threadId: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { threadId }) => {
+    const mark = await ctx.db.query('archiveMarks').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).first();
+    const { low, top, more } = await dropPage(ctx, threadId, (mark?.throughSeq ?? -1) + 1, mark?.runnerId);
+    if (more) await ctx.scheduler.runAfter(0, internal.archive.finishDrop, { threadId });
+    if (!mark) return null;
+    const through = Math.min(mark.throughSeq, low - 1);
+    // Only a mark a drop kept has a `high` to keep it for (dropText).
+    const high = mark.high !== undefined || through >= 0 ? Math.max(mark.high ?? -1, top) : -1;
+    if (!more && through < 0 && high < 0) await ctx.db.delete('archiveMarks', mark._id);
+    else if (low !== Infinity) await ctx.db.patch('archiveMarks', mark._id, { throughSeq: through, holes: holesThrough(mark.holes, through), ...(high >= 0 ? { high } : {}), updatedAt: Date.now() });
+    return null;
   },
 });
 

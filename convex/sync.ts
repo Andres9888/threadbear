@@ -5767,6 +5767,15 @@ export const purgeRunner = mutation({
 // they count may (a runner key made again for the id goes on from them). purgeRunner's, and an expired box's after its days
 // (boxService.ts purgeExpiredBoxes). Its threads go a thread at a time.
 export async function purgeRunnerRows(ctx: MutationCtx, runnerId: string): Promise<boolean> {
+  // Its index segments end first, all of them, before anything they find
+  // goes: from here on no search reads one, and one that was reading asks
+  // again (archiveGuard.ts). Due now, so pruneFiles takes them if this is
+  // never called again; the rest of this takes them otherwise.
+  const now = Date.now();
+  const live = (retired: boolean) => ctx.db.query('archiveSegments').withIndex('by_runner_retire_t0', (q) => (retired ? q.eq('runnerId', runnerId).gt('retireAt', now) : q.eq('runnerId', runnerId).eq('retireAt', undefined))).take(PURGE_BATCH);
+  const ending = [...(await live(false)), ...(await live(true))];
+  for (const seg of ending) await ctx.db.patch('archiveSegments', seg._id, { retireAt: now });
+  if (ending.length) return false;
   // What a call reads, counted as it goes (rows from before the caps can be
   // a MiB each), so none goes past Convex's limits: the rest in the next.
   let rows = 0;

@@ -421,6 +421,34 @@ export async function dropTextFile(ctx: MutationCtx, row: Doc<'archiveText'>): P
   await countArchive(ctx, row.runnerId, 'text', -textCharge(row.bytes), -1);
 }
 
+// How many of a thread's files a drop takes out in one mutation.
+const DROP_ROWS = 200;
+
+/** The thread's last stored file. */
+export function newestText(ctx: QueryCtx | MutationCtx, threadId: string): Promise<Doc<'archiveText'> | null> {
+  return ctx.db.query('archiveText').withIndex('by_thread_seq', (q) => q.eq('threadId', threadId)).order('desc').first();
+}
+
+/**
+ * Takes out the thread's files reaching `fromSeq`, from the end, DROP_ROWS
+ * a call and never half a stretch. `low`: where what went starts; `top`:
+ * how far it reached, of files that are `runnerId`'s; `more`: some are left.
+ */
+export async function dropPage(ctx: MutationCtx, threadId: string, fromSeq: number, runnerId: string | undefined): Promise<{ low: number; top: number; more: boolean }> {
+  let low = Infinity;
+  let top = -1;
+  let n = 0;
+  for await (const row of ctx.db.query('archiveText').withIndex('by_thread_seq', (q) => q.eq('threadId', threadId)).order('desc')) {
+    if (row.toSeq < fromSeq) break;
+    if (n >= DROP_ROWS && row.fromSeq !== low) return { low, top, more: true };
+    if (row.runnerId === runnerId) top = Math.max(top, row.toSeq);
+    await dropTextFile(ctx, row);
+    low = row.fromSeq;
+    n++;
+  }
+  return { low, top, more: false };
+}
+
 /**
  * Whether an upload's file may be deleted: the one place every path asks
  * (discardTextUpload, so a refusal, a drop, an expiry, discardText,

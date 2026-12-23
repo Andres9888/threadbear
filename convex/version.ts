@@ -902,4 +902,12 @@
 //    with tasks.ask's reply, or { undo }. phone:cancel takes one back while
 //    its runner hasn't started it. Only for a runner whose heartbeat says
 //    `askTask: true`, which it sends only to 177 or later.
-export const API_VERSION = 177;
+// 178: the archive searched in Convex (docs/protocol/keys.md, "Archive
+//    text"). Text being taken out is out of reach from the first call:
+//    archive:dropText lowers the thread's mark to where the drop starts
+//    before it says `more` (it was lowered a page at a time), addText is
+//    `stale` until the rest is gone, and the backend finishes a drop its
+//    runner doesn't. moves:moveClaim takes `private: true`, a thread put in
+//    a folder that isn't shared: its archive text goes in the switch. A
+//    runner sends it only to 178 or later.
+export const API_VERSION = 178;

@@ -267,7 +267,8 @@ const SPEND_LIMIT_API_VERSION = 139;
 // API 177: a task's Ask librarian box on the phones and the website: the
 // `askTask` command, and the heartbeat's `askTask` saying this runner answers
 // it (ASK_TASK_API_VERSION).
-export const BACKEND_API_VERSION = 177;
+// API 178: the archive searched in Convex (ARCHIVE_FIND_API_VERSION).
+export const BACKEND_API_VERSION = 178;
 // An index segment's part (up to 8 MiB) is given the time it takes at a
 // slow uplink (1 Mbit/s: a phone hotspot, hotel wifi), never less than any
 // other POST: at 15 s a part needs 4.5 Mbit/s, so a slower link could never
@@ -297,6 +298,10 @@ const ARCHIVE_NUMS_API_VERSION = 154;
 // backend none is called: `tb archive build --upload` says the backend is
 // too old, and nothing else changes.
 const ARCHIVE_SEGMENTS_API_VERSION = 169;
+// API 178: the archive's search. From this one a move's claim may say the
+// thread comes into a private folder (moves:moveClaim `private`), so its
+// archive text goes in the switch.
+const ARCHIVE_FIND_API_VERSION = 178;
 const TASK_BADGE_API_VERSION = 148;
 // The heartbeat's taskBadges (docs/protocol/task-workspace.md, "The Tasks badge").
 export const TASK_BADGES_API_VERSION = 164;
@@ -3774,7 +3779,7 @@ export class ConvexSync {
     const subscriber = this.subscriber;
     return {
       watch: (onMoves, onError) => subscriber.subscribe('moves:moves', { key, runnerId: this.runnerId }, (value) => onMoves(Array.isArray(value) ? (value as MoveRow[]) : []), onError),
-      call: (fn, args) => this.post(fn === 'moveChunks' ? 'query' : 'mutation', `moves:${fn}`, { key, ...args }),
+      call: (fn, { private: unshared, ...args }) => this.post(fn === 'moveChunks' ? 'query' : 'mutation', `moves:${fn}`, { key, ...args, ...(unshared && (this.backendApiVersion ?? 0) >= ARCHIVE_FIND_API_VERSION ? { private: true } : {}) }),
       move:
         (this.backendApiVersion ?? 0) >= MOVE_LOOKUP_API_VERSION
           ? (moveId, threadId) => this.post('query', 'moves:move', { key, moveId, threadId }) as Promise<{ move: MoveRow | null; owner?: string }>

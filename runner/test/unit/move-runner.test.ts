@@ -749,6 +749,12 @@ test('a move placed whole is known after a restart, and placing again after a pa
   assert.equal(t.runner.movePlaced(r), false, 'nothing placed yet');
   await t.runner.placeMove(r, entries);
   assert.equal(t.runner.movePlaced(r), true, 'placed whole: a restarted runner only asks for the claim');
+  // Private by where this runner puts it, asked of the thread as placed.
+  assert.equal(t.runner.movePrivate(r), false);
+  t.runner.threadPrivate = (rec) => rec.id === id && rec.cwd === r.plan!.cwd;
+  assert.equal(t.runner.movePrivate(r), true);
+  t.runner.threadPrivate = () => false;
+  assert.equal(t.runner.movePrivate({ ...r, moveId: 'gone' }), true, 'one that cannot be read counts as private');
   assert.equal(t.runner.movePlaced({ ...r, expect: 'binding-2' }), false, 'a row whose binding changed places afresh');
   assert.equal(t.runner.movePlaced({ ...r, threadId: 'f'.repeat(36) }), false, 'nor one naming another thread');
   // An earlier placing that stopped partway, and what it left, as its

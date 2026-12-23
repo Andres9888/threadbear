@@ -895,7 +895,14 @@ runner, the phone and the website never do, and see no change.
   tool withheld after it went up, older scrub rules, a secret value learned
   since, or from 0 a thread made private), 200 files a call, a stretch's
   parts together: `{ throughSeq, more }`, and the runner calls again while
-  `more`. By who has the thread now (`ownThread`), not whose the files
+  `more`. The first call lowers the mark to where the drop starts, so
+  nothing from there on can be found or recorded over while files of it
+  are left (178; before, the mark went down a page at a time). A minute
+  after a first call that left some, Convex goes on by itself
+  (`archive:finishDrop`, internal), so a runner that stopped half way
+  leaves nothing behind; a kept mark at -1 stays for its next drop. Files
+  past a mark are always an unfinished drop's: `addText` answers `stale`
+  while there are any, and starts `finishDrop`. By who has the thread now (`ownThread`), not whose the files
   are, so mid-move the new runner's drop takes out what the old one's
   upload left; `{ refused }` for a thread that isn't the caller's. Never
   checked against any limit. The mark's `high` takes in the caller's own
@@ -1007,9 +1014,21 @@ runner, the phone and the website never do, and see no change.
   index read before stage 2, where any `[REDACTED]` counts). It does nothing for
   a thread until its index has read the whole file, so where the note is
   is known. `storageInUse` counts an archive file as in use.
+  A move into a folder that isn't shared takes the text out in the switch
+  itself (`moves:moveClaim` with `private: true`, 178): the mark goes to -1
+  there and `finishDrop` takes the files, so it doesn't wait for the new
+  runner's own search to be on.
   `tb runner revoke --purge` takes a runner's archive rows, files, tickets
   and counts too, and leftover archive text keeps a thread id from being
-  another runner key's to claim.
+  another runner key's to claim. The purge's first calls end the runner's
+  index segments, before any row they find goes.
+- **What may be shown (178).** A segment is a copy made some time ago, so
+  no hit is shown on its word (convex/archiveGuard.ts), asked before the
+  text is read and again after: the segment is live, or was replaced under
+  30 s ago; its number is a thread's, not being cleared; the seq is at or
+  under the thread's mark; the runner the thread is with shares its
+  archive; and the stored stretch holding the seq was uploaded by the
+  segment's runner, its `rev` no higher than the segment's `builtRev`.
 - **Reading.** Nothing hands out a file's link. Stage 2 reads nothing back;
   stage 3's search reads byte ranges inside Convex.
 

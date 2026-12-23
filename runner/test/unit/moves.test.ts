@@ -370,6 +370,40 @@ test('a target that restarts after placing the thread only asks for the claim', 
   assert.equal(t.adopted, 1);
 });
 
+test("a thread placed in a private folder says so with its claim, asked again or not; any other says nothing", async () => {
+  for (const isPrivate of [true, false]) {
+    const w = await world();
+    const id = isPrivate ? 'T24' : 'T25';
+    await call(w.b.ctx, sync.upsertThreads, { key: MINI_KEY, threads: [{ threadId: id, runnerId: MINI, ...THREAD_BASICS, title: 'T', view: 'inbox', needsYou: false }] });
+    const s = source(id);
+    const t = target({ cwd: '/x', accountId: 'a', leftBehind: [] });
+    let places = 0;
+    const place = t.host.place!;
+    t.host.place = async (row, entries) => (places++, place(row, entries));
+    t.host.isPrivate = () => places > 0 && isPrivate;
+    const timers: { fn: () => void; ms: number }[] = [];
+    const setTimer = (fn: () => void, ms: number) => (timers.push({ fn, ms }), { cancel() {} });
+    const common = { runnerName: (n: string) => names[n] ?? n };
+    const claims: unknown[] = [];
+    const tb = w.backendFor(OWNER, LAPTOP);
+    const lossy: MovesBackend = {
+      ...tb,
+      async call(fn, args) {
+        if (fn === 'moveClaim' && claims.push(args.private) === 1) throw new Error('fetch failed');
+        return tb.call(fn, args);
+      },
+    };
+    new Moves({ self: () => MINI, backend: () => w.backendFor(MINI_KEY, MINI), host: { ...common, ...s.host } as MovesHost, log, setTimer }).start();
+    new Moves({ self: () => LAPTOP, backend: () => lossy, host: { ...common, ...t.host } as MovesHost, log, setTimer }).start();
+    await startBound(w, id, s, t);
+    await until(() => timers.some((x) => x.ms === 20_000), 'the claim waiting to be asked again');
+    timers.splice(timers.findIndex((x) => x.ms === 20_000), 1)[0]!.fn();
+    await w.refresh();
+    await until(() => moveRow(w).state === 'done', 'done');
+    assert.deepEqual(claims, isPrivate ? [true, true] : [undefined, undefined]);
+  }
+});
+
 test("a move the new runner can't take fails, and the thread stays where it was", async () => {
   const w = await world();
   await call(w.b.ctx, sync.upsertThreads, { key: MINI_KEY, threads: [{ threadId: 'T3', runnerId: MINI, ...THREAD_BASICS, title: 'T', view: 'inbox', needsYou: false }] });

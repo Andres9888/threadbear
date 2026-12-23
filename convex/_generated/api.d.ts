@@ -10,6 +10,7 @@
 
 import type * as archive from "../archive.js";
 import type * as archiveFiles from "../archiveFiles.js";
+import type * as archiveGuard from "../archiveGuard.js";
 import type * as artifactAccessRequestMachine from "../artifactAccessRequestMachine.js";
 import type * as artifactAccessRequestStates from "../artifactAccessRequestStates.js";
 import type * as artifactPage from "../artifactPage.js";
@@ -93,6 +94,7 @@ import type {
 declare const fullApi: ApiFromModules<{
   archive: typeof archive;
   archiveFiles: typeof archiveFiles;
+  archiveGuard: typeof archiveGuard;
   artifactAccessRequestMachine: typeof artifactAccessRequestMachine;
   artifactAccessRequestStates: typeof artifactAccessRequestStates;
   artifactPage: typeof artifactPage;
