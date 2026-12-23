@@ -1946,7 +1946,9 @@ follows the agent: what it's doing, with Stop and Open; its question, with a
 button for each answer that sends as you click it; and, when it says the task
 is finished, a button to close it. A question that needs more than one click
 says so, and Open takes you to the thread. The card's ⋯ lists every thread on
-the task, to open, unlink or start another. **Draft…** opens a message holding
+the task, to open, unlink or start another. A task still in To do or Backlog
+shows Start even when it has threads, because a thread that only added or
+edited the task is linked to it too. **Draft…** opens a message holding
 the task's chip instead, for you to add to; only sending it starts a thread,
 and it's linked to the task if the chip is still in it. Either way the agent
 reads the task itself. Start is in a task's right-click menu too, as Start
