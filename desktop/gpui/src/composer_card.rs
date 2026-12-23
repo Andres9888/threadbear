@@ -61,7 +61,8 @@ pub(crate) struct CardState {
     /// The done card's follow-up ↑ and ↓ have moved to.
     pub(crate) follow_highlight: Option<usize>,
     /// ⌘O opened the ask's review: digits, ← → and Space go to it, till Esc.
-    pub(crate) keys_on_review: bool,
+    /// Which one, as its link names it: another review in its place has none.
+    pub(crate) keys_on_review: Option<String>,
     /// The ask the keys act on, worked out as the card's drawn: its rows
     /// show their digits, its first link the key that opens it.
     pub(crate) keys_front: Option<usize>,
@@ -3100,7 +3101,7 @@ impl AskHost for Composer {
     }
 
     fn ask_row_highlighted(&self, ask: usize, row: usize) -> bool {
-        !self.card.keys_on_review
+        self.card.keys_on_review.is_none()
             && self.card.highlight == Some(threadbear_core::decision_keys::Highlight { ask, row })
     }
 

@@ -276,6 +276,12 @@ pub fn follow_up_key(count: usize, highlight: Option<usize>, key: CardKey) -> Op
     }
 }
 
+/// Whether the review on show is the one whose link gave it the keys. A link
+/// may name only the start of an id (`review::find_review`).
+pub fn is_review_asked(asked: &str, shown: &str) -> bool {
+    !asked.is_empty() && shown.to_lowercase().starts_with(&asked.to_lowercase())
+}
+
 /// A key for a review still loading: nothing to pick yet, so the keys it
 /// will take beep rather than answer the card under it, and the review keeps
 /// the keys. ↑ and ↓ stay the card's, as once it's loaded.
@@ -583,6 +589,14 @@ mod tests {
         // Moved on to the next ask while the page was still sliding there.
         let ahead = Some(Highlight { ask: 1, row: 0 });
         assert_eq!(Highlight::on_page(ahead, 1), ahead);
+    }
+
+    #[test]
+    fn only_the_review_its_link_opened_has_the_keys() {
+        assert!(is_review_asked("review_menu", "review_menu"));
+        assert!(is_review_asked("REVIEW_M", "review_menu"), "a link's start");
+        assert!(!is_review_asked("review_menu", "review_picker"));
+        assert!(!is_review_asked("", "review_picker"));
     }
 
     #[test]

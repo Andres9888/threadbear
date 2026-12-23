@@ -845,7 +845,7 @@ impl ReviewPane {
             let Some(app) = app.upgrade() else { return };
             let composer = app.read(cx).composers.get(&thread).cloned();
             if let Some(composer) = composer {
-                composer.update(cx, |_, cx| cx.notify());
+                composer.update(cx, |c, cx| c.review_pane_changed(cx));
             }
         });
     }
@@ -965,6 +965,13 @@ impl ReviewPane {
             && self.review().is_pending()
             && !self.session.submitting()
             && !self.review().options.is_empty()
+    }
+
+    /// The review on show, or the one being fetched in its place.
+    fn shown_id(&self) -> &str {
+        self.loading_review_id
+            .as_deref()
+            .unwrap_or(&self.review().id)
     }
 
     /// Still being fetched, or its answer is on its way: it keeps the keys,
@@ -2635,17 +2642,36 @@ impl Composer {
         open_for(self.thread_id.as_ref()?, cx)
     }
 
+    /// The review beside the thread changed. One that took the place of the
+    /// review with the keys doesn't get them: the card has them again.
+    fn review_pane_changed(&mut self, cx: &mut Context<Self>) {
+        let replaced = self.card.keys_on_review.as_ref().is_some_and(|asked| {
+            self.review_pane(cx).is_some_and(|pane| {
+                !threadbear_core::decision_keys::is_review_asked(asked, pane.read(cx).shown_id())
+            })
+        });
+        if replaced {
+            self.card.keys_on_review = None;
+            self.notify_transcript_card(cx);
+        }
+        cx.notify();
+    }
+
     /// A key for the review beside the thread (composer_keys.rs): None with
-    /// no review there taking picks (one still loading is), Some(None) when the key isn't one it
-    /// takes, else what it did.
+    /// no review there taking picks (one still loading is) or another than
+    /// `asked`, the one whose link gave it the keys, Some(None) when the key
+    /// isn't one it takes, else what it did.
     pub(crate) fn review_pane_key(
         &mut self,
+        asked: &str,
         key: threadbear_core::decision_keys::CardKey,
         cx: &mut Context<Self>,
     ) -> Option<Option<threadbear_core::decision_keys::ListEffect>> {
         let pane = self.review_pane(cx)?;
         let on = pane.read(cx);
-        if !on.takes_keys() && !on.is_loading() {
+        if !threadbear_core::decision_keys::is_review_asked(asked, on.shown_id())
+            || (!on.takes_keys() && !on.is_loading())
+        {
             return None;
         }
         Some(pane.update(cx, |p, cx| p.key(key, cx)))

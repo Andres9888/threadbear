@@ -87,7 +87,7 @@ impl Composer {
 
     /// The digit beside an answer row of the ask the keys are on.
     pub(crate) fn card_row_key(&self, ask: usize, row: usize, own: bool) -> Option<SharedString> {
-        if self.card.keys_on_review || self.card.keys_front != Some(ask) {
+        if self.card.keys_on_review.is_some() || self.card.keys_front != Some(ask) {
             return None;
         }
         if own {
@@ -108,8 +108,8 @@ impl Composer {
         if self.editing.is_some() || !self.input.read(cx).value().is_empty() {
             return false;
         }
-        if self.card.keys_on_review {
-            match self.review_pane_key(key, cx) {
+        if let Some(review) = self.card.keys_on_review.clone() {
+            match self.review_pane_key(&review, key, cx) {
                 Some(Some(effect)) => {
                     if effect == ListEffect::Beep {
                         crate::composer_answers::beep();
@@ -118,9 +118,9 @@ impl Composer {
                 }
                 // ↑ and ↓ aren't the review's: they move on the card.
                 Some(None) => {}
-                // The review's gone or answered: the keys are the card's again.
+                // The review's gone, answered or another's in its place: the keys are the card's again.
                 None => {
-                    self.card.keys_on_review = false;
+                    self.card.keys_on_review = None;
                     self.notify_transcript_card(cx);
                 }
             }
@@ -195,9 +195,8 @@ impl Composer {
     /// Esc: back from the review to the card, or the highlight off. True
     /// when it did either.
     pub(crate) fn card_escape(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.card.keys_on_review {
-            self.card.keys_on_review = false;
-        } else if self.card.highlight.take().is_none()
+        if self.card.keys_on_review.take().is_none()
+            && self.card.highlight.take().is_none()
             && self.card.follow_highlight.take().is_none()
         {
             return false;
@@ -230,7 +229,7 @@ impl Composer {
         else {
             return false;
         };
-        self.card.keys_on_review = target.starts_with("review:");
+        self.card.keys_on_review = target.strip_prefix("review:").map(str::to_owned);
         self.open_ask_link(&target, window, cx);
         let this = cx.entity().downgrade();
         window.defer(cx, move |window, cx| {
@@ -253,7 +252,7 @@ impl Composer {
             "highlight": self.card.highlight.map(|h| [h.ask + 1, h.row + 1]),
             "followUp": self.card.follow_highlight.map(|i| i + 1),
             "front": self.card.keys_front.map(|a| a + 1),
-            "onReview": self.card.keys_on_review,
+            "onReview": self.card.keys_on_review.is_some(),
         })
     }
 }
