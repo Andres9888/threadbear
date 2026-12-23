@@ -55,11 +55,10 @@ image = { version = "=0.25.10", default-features = false, features = ["png", "jp
 # build through GPUI, at this version, less the fonts of the system: the
 # picture has two of its own, so it's the same on every machine.
 resvg = { version = "=0.46.0", default-features = false, features = ["text"] }
-# The share animation as a GIF (quilt/gif_file.rs), only what changed in each
-# frame, which `image`'s writer can't leave out. Already in the build through
-# `image`, at these versions.
-gif = "=0.14.2"
-color_quant = "=1.1.0"
+# The share animation as a video (quilt/video_file.rs): Cisco's encoder, built
+# from its source, as it's software on every system, and an MP4 to put it in.
+openh264 = { version = "=0.9.10", default-features = false, features = ["source"] }
+mp4 = "=0.14.0"
 # Hearing a folder in the pane change (file_watch.rs): FSEvents on the Mac,
 # inotify on Linux, ReadDirectoryChangesW on Windows. Already in the build
 # through gpui-kit, at this version and with its default features.

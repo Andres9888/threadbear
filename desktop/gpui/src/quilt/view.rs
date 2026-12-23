@@ -35,19 +35,29 @@ pub(crate) enum Page {
     Share,
 }
 
+/// The share animation's video, made the first time it's asked for.
 #[derive(Default)]
-enum Saving {
+enum Video {
     #[default]
     No,
-    Yes,
-    Saved(PathBuf),
+    Making,
+    Made(PathBuf),
     Failed,
+}
+
+/// What the video's for, once it's made.
+#[derive(Clone, Copy, PartialEq)]
+enum For {
+    Copy,
+    Save,
+    Post,
 }
 
 /// Which share button says what it did, for a moment.
 #[derive(Clone, Copy, PartialEq)]
 enum Done {
-    Copied,
+    CopiedVideo,
+    CopiedPicture,
     Posted,
 }
 
@@ -63,7 +73,9 @@ struct Sharing {
     /// Where in the animation the newest frame is from, so a held one is drawn
     /// only once.
     drawn_at: Option<f32>,
-    saving: Saving,
+    video: Video,
+    wanted: Option<For>,
+    saved: Option<PathBuf>,
     done: Option<Done>,
 }
 
@@ -178,16 +190,17 @@ impl QuiltView {
             self.draw_share(cx);
         }
         if page == Page::Hanging {
-            self.tell_seen(cx);
+            self.tell_seen(false, cx);
         }
         cx.notify();
     }
 
-    /// Everything on it's been looked at.
-    fn tell_seen(&self, cx: &mut Context<Self>) {
+    /// Everything on it's been looked at, or what a celebration was for.
+    fn tell_seen(&self, celebrating: bool, cx: &mut Context<Self>) {
         let app = self.app.clone();
         cx.defer(move |cx| {
-            app.update(cx, |app, cx| app.mark_quilt_seen(cx)).ok();
+            app.update(cx, |app, cx| app.mark_quilt_seen(celebrating, cx))
+                .ok();
         });
     }
 
@@ -201,7 +214,8 @@ impl QuiltView {
             .unwrap_or(self.quilt.stats.threads);
         let share = Share::new(&Share::order(&self.quilt, self.celebrated), threads);
         self.sharing.share = Some(share.clone());
-        self.sharing.saving = Saving::No;
+        self.sharing.video = Video::No;
+        self.sharing.saved = None;
         self.sharing.drawn_at = None;
         // Twice the points of a 600 point preview, and the size it's copied at.
         let scale = 4. / 3.;
@@ -258,13 +272,8 @@ impl QuiltView {
 
     // The share buttons.
 
-    /// The still picture as a PNG, made off the main thread, then `then`.
-    fn with_picture(
-        &mut self,
-        done: Done,
-        then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
-        cx: &mut Context<Self>,
-    ) {
+    /// The still picture as a PNG, made off the main thread and copied.
+    fn copy_picture(&mut self, done: Done, cx: &mut Context<Self>) {
         let Some(artist) = self.sharing.artist.clone() else {
             return;
         };
@@ -276,11 +285,20 @@ impl QuiltView {
                     ImageFormat::Png,
                     png,
                 )));
-                then(this, cx);
-                this.sharing.done = Some(done);
-                cx.notify();
+                if done == Done::Posted {
+                    this.open_post(cx);
+                }
+                this.say_done(done, cx);
             })
             .ok();
+        })
+        .detach();
+    }
+
+    fn say_done(&mut self, done: Done, cx: &mut Context<Self>) {
+        self.sharing.done = Some(done);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(3)).await;
             this.update(cx, |this, cx| {
                 if this.sharing.done == Some(done) {
@@ -293,55 +311,104 @@ impl QuiltView {
         .detach();
     }
 
-    /// X can't be handed a picture, so it's copied and the post opened to
-    /// paste it into.
+    /// X can't be handed a video, so it's copied and the post opened to paste
+    /// it into.
+    fn open_post(&self, cx: &mut Context<Self>) {
+        let threads = self.sharing.share.as_ref().map_or(0, |s| s.threads);
+        let text = format!("{} threads in Threadbear", rules::with_commas(threads));
+        let text = text.replace(' ', "%20").replace(',', "%2C");
+        crate::open_gate::open_web(&format!("https://x.com/intent/post?text={text}"), cx);
+    }
+
     fn post(&mut self, cx: &mut Context<Self>) {
-        self.with_picture(
-            Done::Posted,
-            |this, cx| {
-                let threads = this.sharing.share.as_ref().map_or(0, |s| s.threads);
-                let text = format!("{} threads in Threadbear", rules::with_commas(threads));
-                let text = text.replace(' ', "%20").replace(',', "%2C");
-                crate::open_gate::open_web(&format!("https://x.com/intent/post?text={text}"), cx);
-            },
-            cx,
-        );
+        if super::COPIES_FILES {
+            self.with_video(For::Post, cx);
+        } else {
+            self.copy_picture(Done::Posted, cx);
+        }
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
-        if let Saving::Saved(path) = &self.sharing.saving {
+        if let Some(path) = &self.sharing.saved {
             let path = path.to_string_lossy().into_owned();
             crate::open_gate::reveal(&path, crate::open_gate::Origin::ThisMac, cx);
-            return;
+        } else {
+            self.with_video(For::Save, cx);
+        }
+    }
+
+    /// Makes the video if it isn't yet, off the main thread, then does what
+    /// it was last wanted for.
+    fn with_video(&mut self, wanted: For, cx: &mut Context<Self>) {
+        self.sharing.wanted = Some(wanted);
+        match &self.sharing.video {
+            Video::Made(path) => return self.use_video(&path.clone(), cx),
+            Video::Making => return cx.notify(),
+            Video::No | Video::Failed => {}
         }
         let (Some(sheet), Some(share)) = (self.sheet.clone(), self.sharing.share.clone()) else {
             return;
         };
-        if matches!(self.sharing.saving, Saving::Yes) {
-            return;
-        }
-        self.sharing.saving = Saving::Yes;
-        let saved = cx.background_executor().spawn(async move {
-            let gif = super::gif_file::encode(sheet, &share).map_err(|e| e.to_string())?;
-            super::save_to_downloads(&format!("threadbear-{}-threads", share.threads), &gif)
-                .map_err(|e| e.to_string())
+        self.sharing.video = Video::Making;
+        let made = cx.background_executor().spawn(async move {
+            let film = super::video_file::encode(sheet, &share).map_err(|e| e.to_string())?;
+            super::keep_video(share.threads, &film).map_err(|e| e.to_string())
         });
         cx.spawn(async move |this, cx| {
-            let saved = saved.await;
+            let made = made.await;
             this.update(cx, |this, cx| {
-                this.sharing.saving = match saved {
-                    Ok(path) => Saving::Saved(path),
-                    Err(e) => {
-                        super::log(&format!("can't save the animation: {e}"));
-                        Saving::Failed
+                match made {
+                    Ok(path) => {
+                        this.sharing.video = Video::Made(path.clone());
+                        this.use_video(&path, cx);
                     }
-                };
+                    Err(e) => {
+                        super::log(&format!("can't make the video: {e}"));
+                        this.sharing.video = Video::Failed;
+                    }
+                }
                 cx.notify();
             })
             .ok();
         })
         .detach();
         cx.notify();
+    }
+
+    fn use_video(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        match self.sharing.wanted.take() {
+            Some(For::Copy) => {
+                super::copy_file(path);
+                self.say_done(Done::CopiedVideo, cx);
+            }
+            Some(For::Post) => {
+                super::copy_file(path);
+                self.open_post(cx);
+                self.say_done(Done::Posted, cx);
+            }
+            Some(For::Save) => match super::save_to_downloads(path) {
+                Ok(saved) => self.sharing.saved = Some(saved),
+                Err(e) => {
+                    super::log(&format!("can't save the video: {e}"));
+                    self.sharing.video = Video::Failed;
+                    self.sharing.wanted = Some(For::Save);
+                }
+            },
+            None => {}
+        }
+        cx.notify();
+    }
+
+    /// A video button's words: what it does, or how that's going.
+    fn video_words(&self, wanted: For, words: &'static str) -> &'static str {
+        if self.sharing.wanted != Some(wanted) {
+            return words;
+        }
+        match self.sharing.video {
+            Video::Making => "Making the video…",
+            Video::Failed => "Didn't work, try again",
+            Video::No | Video::Made(_) => words,
+        }
     }
 
     // Drawing.
@@ -411,43 +478,60 @@ impl QuiltView {
                 .size_full()
             }));
         let done = self.sharing.done;
-        let saving = match &self.sharing.saving {
-            Saving::No => ("Save animation", "Save it as a GIF in Downloads"),
-            Saving::Yes => ("Saving…", "Drawing every frame of the GIF"),
-            Saving::Saved(_) => ("Show in Downloads", "Show the GIF in its folder"),
-            Saving::Failed => ("Couldn't save, try again", "Save it as a GIF in Downloads"),
+        let copy_video = match done {
+            Some(Done::CopiedVideo) => "Copied",
+            _ => self.video_words(For::Copy, "Copy video"),
         };
+        let save = match self.sharing.saved {
+            Some(_) => ("Show in Downloads", "Show the video in its folder"),
+            None => (
+                self.video_words(For::Save, "Save video"),
+                "Save the video in Downloads",
+            ),
+        };
+        let post = match done {
+            Some(Done::Posted) => "Copied, paste it in",
+            _ => self.video_words(For::Post, "Post on X"),
+        };
+        let copies = super::COPIES_FILES;
         let buttons = h_flex()
             .justify_center()
             .gap(px(10.))
+            .children(copies.then(|| {
+                button(
+                    "quilt-copy-video",
+                    copy_video,
+                    "Copy the video, to paste into a post or a message",
+                    true,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.with_video(For::Copy, cx)))
+            }))
             .child(
                 button(
                     "quilt-copy",
-                    if done == Some(Done::Copied) {
+                    if done == Some(Done::CopiedPicture) {
                         "Copied"
                     } else {
                         "Copy picture"
                     },
                     "Copy the finished picture",
-                    true,
+                    !copies,
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.with_picture(Done::Copied, |_, _| {}, cx);
-                })),
+                .on_click(cx.listener(|this, _, _, cx| this.copy_picture(Done::CopiedPicture, cx))),
             )
             .child(
-                button("quilt-save", saving.0, saving.1, false)
+                button("quilt-save", save.0, save.1, false)
                     .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
             )
             .child(
                 button(
                     "quilt-post",
-                    if done == Some(Done::Posted) {
-                        "Copied, paste it in"
+                    post,
+                    if copies {
+                        "Copy the video and open a post to paste it into"
                     } else {
-                        "Post on X"
+                        "Copy the picture and open a post to paste it into"
                     },
-                    "Copy the picture and open a post to paste it into",
                     false,
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.post(cx))),
@@ -629,7 +713,7 @@ impl QuiltView {
                 moving = !still && t < beat::TIGHT + 0.3 + rules::PAPER;
                 if t >= beat::TIGHT && !self.pulled && self.sprites.is_some() {
                     self.pulled = true;
-                    self.tell_seen(cx);
+                    self.tell_seen(true, cx);
                 }
                 let (col, row) = rules::place(new);
                 let at = (left + (col + 0.5) * square, top + (row + 0.5) * square);
@@ -781,10 +865,7 @@ impl QuiltView {
             "sewn": self.pulled,
             "pointedAt": self.hovered.map(|i| rules::DESIGNS[i].name),
             "shareFrame": self.sharing.front.is_some(),
-            "saved": match &self.sharing.saving {
-                Saving::Saved(path) => Some(path.to_string_lossy().into_owned()),
-                _ => None,
-            },
+            "saved": self.sharing.saved.as_ref().map(|p| p.to_string_lossy().into_owned()),
         })
     }
 }

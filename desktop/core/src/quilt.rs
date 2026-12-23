@@ -210,6 +210,14 @@ impl Quilt {
             .collect()
     }
 
+    /// What a finished celebration counts as looked at. A square earned since
+    /// that hasn't had its note yet still gets it, once the window's closed.
+    pub fn seen_celebrating(&self) -> Vec<usize> {
+        let mut seen = self.unseen();
+        seen.retain(|i| self.squares[*i].shown);
+        seen
+    }
+
     /// The next thing to show: a celebration before any note, else the oldest.
     pub fn next_moment(&self) -> Option<Moment> {
         let owed: Vec<usize> = self
@@ -1082,6 +1090,10 @@ mod tests {
         assert_eq!(quilt.next_moment(), Some(Moment::Note(0)));
         quilt.squares[2].shown = false;
         assert_eq!(quilt.next_moment(), Some(Moment::Celebration(2)));
+        // A celebration doesn't use up the note of one earned overnight.
+        quilt.squares[2].shown = true;
+        quilt.squares[8].seen = false;
+        assert_eq!(quilt.seen_celebrating(), vec![2]);
         assert!(has_square_for(5000) && !has_square_for(6000));
     }
 

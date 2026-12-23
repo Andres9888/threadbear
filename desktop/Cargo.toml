@@ -208,3 +208,6 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.tiny-skia-path]
 opt-level = 3
+# The video of it (gpui/src/quilt/video_file.rs).
+[profile.dev.package.openh264-sys2]
+opt-level = 3

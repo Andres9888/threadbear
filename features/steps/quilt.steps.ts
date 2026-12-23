@@ -3,10 +3,11 @@
 // open: its page, the square being celebrated and whether it's sewn on yet.
 import { Given, Then, When } from '@cucumber/cucumber';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { okValue } from '../support/driver.ts';
 import type { ThreadbearWorld } from '../support/world.ts';
 
-type Open = { page: 'celebration' | 'hanging' | 'share'; celebrating: string | null; drawn: boolean; sewn: boolean; pointedAt: string | null; shareFrame: boolean };
+type Open = { page: 'celebration' | 'hanging' | 'share'; celebrating: string | null; drawn: boolean; sewn: boolean; pointedAt: string | null; shareFrame: boolean; saved: string | null };
 type Quilt = { on: boolean; loaded: boolean; earned: number | null; new: number | null; note: string | null; open: Open | null };
 const quilt = (d: unknown): Quilt | undefined => (d as { quilt?: Quilt }).quilt;
 const hasButton = (d: { rails?: { activity: { title: string }[] } | null }): boolean => Boolean(d.rails?.activity.some((b) => b.title === 'Quilt'));
@@ -133,4 +134,19 @@ Then('a picture is on the clipboard', async function (this: ThreadbearWorld) {
     if (!bytes) await new Promise((resolve) => setTimeout(resolve, 200));
   }
   assert.ok(bytes > 50_000, `the clipboard's picture is ${bytes} bytes`);
+});
+
+When("I save the quilt's video", async function (this: ThreadbearWorld) {
+  await this.app.do({ cmd: 'click', title: 'Save the video in Downloads' });
+});
+
+// The app's Downloads is this computer's own, so the video goes once it's checked.
+Then('the saved video is an MP4', { timeout: 120_000 }, async function (this: ThreadbearWorld) {
+  await this.until('the video saved', (d) => Boolean(quilt(d)?.open?.saved), 90_000);
+  const file = quilt(await this.app.dump())?.open?.saved ?? '';
+  const video = fs.readFileSync(file);
+  fs.rmSync(file);
+  assert.match(file, /threadbear-5000-threads(-\d+)?\.mp4$/);
+  assert.equal(video.toString('latin1', 4, 8), 'ftyp');
+  assert.ok(video.length > 500_000, `the video is ${video.length} bytes`);
 });

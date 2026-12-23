@@ -1818,6 +1818,17 @@ fn step(
                 });
                 return Ok(json!(format!("ok {}", picture.unwrap_or(0))));
             }
+            // `"type": "file"`: the path of the file copied there, or "".
+            if cmd["type"] == "file" {
+                let file = cx.read_from_clipboard().and_then(|item| {
+                    item.entries().iter().find_map(|entry| match entry {
+                        ClipboardEntry::ExternalPaths(p) => p.paths().first().cloned(),
+                        _ => None,
+                    })
+                });
+                let file = file.unwrap_or_default();
+                return Ok(json!(format!("ok {}", file.to_string_lossy())));
+            }
             let words = if cmd["type"] == "html" {
                 crate::draft_boxes::clipboard_html().unwrap_or_default()
             } else {

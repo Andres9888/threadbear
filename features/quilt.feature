@@ -46,6 +46,15 @@ Feature: The quilt
     Then no quilt is open
     And the activity bar has no Quilt button
 
+  @quilt @quilt.note
+  Scenario: A small one earned before a big one's party still gets its note
+    Given I earn "threadbear.inbox"
+    When it's a good moment for the quilt
+    Then the quilt is celebrating "5,000 threads"
+    And the new square is sewn on
+    When I press Escape on the quilt
+    Then the quilt's note says "Swept the den"
+
   @quilt @quilt.page
   Scenario: Open Anything finds it the rest of the time
     Given I've seen all of my quilt
@@ -63,6 +72,15 @@ Feature: The quilt
     Then the share animation is playing
     When I copy the quilt's picture
     Then a picture is on the clipboard
+
+  @quilt @quilt.share
+  Scenario: Saving puts the animation in Downloads as a video
+    Given I've seen all of my quilt
+    When I open the quilt from Open Anything
+    And I share my quilt
+    Then the share animation is playing
+    When I save the quilt's video
+    Then the saved video is an MP4
 
   @quilt-off @quilt.page
   Scenario: With the experiment off there's no sign of it

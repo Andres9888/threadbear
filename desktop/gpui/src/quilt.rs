@@ -9,8 +9,8 @@
 // and up takes the window over; everything else is a note at the top. Neither
 // comes while Mike's away, typing, or anything else is up.
 mod art;
-mod gif_file;
 mod paint;
+mod video_file;
 mod view;
 
 use crate::a11y::A11yRole as _;
@@ -122,8 +122,13 @@ impl Threadbear {
         cx.notify();
     }
 
-    pub(crate) fn mark_quilt_seen(&mut self, cx: &mut Context<Self>) {
-        let unseen = self.quilt.quilt.as_ref().map(Quilt::unseen);
+    pub(crate) fn mark_quilt_seen(&mut self, celebrating: bool, cx: &mut Context<Self>) {
+        let seen = if celebrating {
+            Quilt::seen_celebrating
+        } else {
+            Quilt::unseen
+        };
+        let unseen = self.quilt.quilt.as_ref().map(seen);
         if let Some(unseen) = unseen.filter(|u| !u.is_empty()) {
             self.mark_quilt("quilt.seen", &unseen, cx);
         }
@@ -291,7 +296,7 @@ impl Threadbear {
         // Its progress may have moved on: that alone sends no update.
         self.load_quilt(cx);
         self.open_quilt(Page::Hanging, cx);
-        self.mark_quilt_seen(cx);
+        self.mark_quilt_seen(false, cx);
     }
 
     fn open_quilt(&mut self, page: Page, cx: &mut Context<Self>) {
@@ -460,26 +465,60 @@ fn log(message: &str) {
     threadbear_client::log::write("quilt", message);
 }
 
-/// Saves to Downloads as `<name>.gif`, not over one that's there.
-fn save_to_downloads(name: &str, gif: &[u8]) -> std::io::Result<PathBuf> {
-    save_beside(
-        &Path::new(&crate::files::home_dir()).join("Downloads"),
-        name,
-        gif,
-    )
+/// Whether a file can be copied, to paste into a post or a message. GPUI's
+/// clipboard only reads them, so Windows and Linux need code of their own;
+/// there, the video is saved and the picture is what's copied.
+pub(super) const COPIES_FILES: bool = cfg!(target_os = "macos");
+
+#[cfg(target_os = "macos")]
+fn copy_file(path: &Path) {
+    use objc2_app_kit::{NSPasteboard, NSPasteboardTypeFileURL};
+    use objc2_foundation::{NSString, NSURL};
+    let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+    let Some(address) = url.absoluteString() else {
+        return;
+    };
+    let board = NSPasteboard::generalPasteboard();
+    board.clearContents();
+    // SAFETY: AppKit's own constant, there for as long as the app runs.
+    let _ = board.setString_forType(&address, unsafe { NSPasteboardTypeFileURL });
 }
 
-fn save_beside(dir: &Path, name: &str, gif: &[u8]) -> std::io::Result<PathBuf> {
-    use std::io::Write as _;
+#[cfg(not(target_os = "macos"))]
+fn copy_file(_path: &Path) {}
+
+/// Writes the video to the app's own cache, where a copied one has to stay
+/// until it's pasted.
+fn keep_video(threads: u64, film: &[u8]) -> std::io::Result<PathBuf> {
+    let dir = Path::new(&crate::files::home_dir()).join(if cfg!(target_os = "macos") {
+        "Library/Caches/Threadbear/quilt"
+    } else {
+        ".cache/threadbear/quilt"
+    });
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("threadbear-{threads}-threads.mp4"));
+    std::fs::write(&path, film)?;
+    Ok(path)
+}
+
+/// Copies the video to Downloads, not over one that's there.
+fn save_to_downloads(film: &Path) -> std::io::Result<PathBuf> {
+    let downloads = Path::new(&crate::files::home_dir()).join("Downloads");
+    std::fs::create_dir_all(&downloads)?;
+    save_beside(&downloads, film)
+}
+
+fn save_beside(dir: &Path, film: &Path) -> std::io::Result<PathBuf> {
+    let name = film.file_stem().unwrap_or_default().to_string_lossy();
     for n in 1..1000 {
         let path = dir.join(if n == 1 {
-            format!("{name}.gif")
+            format!("{name}.mp4")
         } else {
-            format!("{name}-{n}.gif")
+            format!("{name}-{n}.mp4")
         });
         match std::fs::File::create_new(&path) {
             Ok(mut file) => {
-                file.write_all(gif)?;
+                std::io::copy(&mut std::fs::File::open(film)?, &mut file)?;
                 return Ok(path);
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -537,11 +576,14 @@ mod tests {
     #[test]
     fn saving_twice_keeps_both() {
         let dir = tempfile::tempdir().unwrap();
-        let save = |bytes: &[u8]| save_beside(dir.path(), "threadbear-5000-threads", bytes);
-        let first = save(b"one").unwrap();
-        let second = save(b"two").unwrap();
-        assert_eq!(first.file_name().unwrap(), "threadbear-5000-threads.gif");
-        assert_eq!(second.file_name().unwrap(), "threadbear-5000-threads-2.gif");
+        let film = dir.path().join("made").join("threadbear-5000-threads.mp4");
+        std::fs::create_dir(film.parent().unwrap()).unwrap();
+        std::fs::write(&film, b"one").unwrap();
+        let first = save_beside(dir.path(), &film).unwrap();
+        std::fs::write(&film, b"two").unwrap();
+        let second = save_beside(dir.path(), &film).unwrap();
+        assert_eq!(first.file_name().unwrap(), "threadbear-5000-threads.mp4");
+        assert_eq!(second.file_name().unwrap(), "threadbear-5000-threads-2.mp4");
         assert_eq!(std::fs::read(first).unwrap(), b"one");
     }
 }
