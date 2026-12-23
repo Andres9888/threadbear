@@ -34,7 +34,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use threadbear_client::runner::Client;
 use threadbear_core::composer::{
     self, BOX_IDLE_LINES, BOX_MAX_LINES, BOX_MIN_LINES, PICTURE_MARK, PICTURE_MARK_STR,
@@ -86,6 +86,8 @@ pub struct Composer {
     /// moves the buttons above, and the release misses them.
     pressed: Rc<Cell<bool>>,
     shrink_waiting: bool,
+    /// The last grow or shrink on focus: when, and by how many points.
+    resized: Option<(Instant, f32)>,
     /// What the last click on a picture opened in the viewer (its paths and
     /// the place of the one clicked), for `composer-peek` to say.
     #[cfg(feature = "automation")]
@@ -269,9 +271,40 @@ impl Composer {
     /// A thread's box back to one line, or as many as its words need.
     fn shrink(&mut self, cx: &mut Context<Self>) {
         self.shrink_waiting = false;
+        self.ease_resize(false, cx);
         self.input.update(cx, |input, cx| {
             input.set_auto_grow(BOX_IDLE_LINES, BOX_MAX_LINES, cx)
         });
+    }
+
+    /// Starts easing the box's height, if focus changes it: words that fill
+    /// both lines keep it as tall either way.
+    fn ease_resize(&mut self, grow: bool, cx: &mut Context<Self>) {
+        let rows = self.input.read(cx).wrap_rows().max(BOX_IDLE_LINES);
+        let points = BOX_MIN_LINES.saturating_sub(rows) as f32 * style::size::BODY_LINE;
+        if points > 0. {
+            let points = if grow { points } else { -points };
+            self.resized = Some((Instant::now(), points));
+            cx.notify();
+        }
+    }
+
+    /// An empty strip under the text, whose margin makes up the difference
+    /// while the box eases to its new height. A sibling of the field, so the
+    /// field keeps its element state.
+    fn easing(&self, cx: &App) -> Option<AnyElement> {
+        let (at, points) = self
+            .resized
+            .filter(|(at, _)| at.elapsed() < RESIZE && !cx.reduce_motion())?;
+        Some(
+            div()
+                .with_animation(
+                    SharedString::from(format!("box-resize-{at:?}")),
+                    Animation::new(RESIZE).with_easing(ease_out_quint()),
+                    move |el, t| el.mb(px(-points * (1. - t))),
+                )
+                .into_any_element(),
+        )
     }
 
     pub fn new(
@@ -337,7 +370,10 @@ impl Composer {
                     cx.notify();
                 }
                 InputEvent::Focus if this.thread_id.is_some() => {
-                    this.shrink_waiting = false;
+                    // Still tall if a held press kept it from shrinking.
+                    if !std::mem::take(&mut this.shrink_waiting) {
+                        this.ease_resize(true, cx);
+                    }
                     this.input.update(cx, |input, cx| {
                         input.set_auto_grow(BOX_MIN_LINES, BOX_MAX_LINES, cx)
                     });
@@ -390,6 +426,7 @@ impl Composer {
             card_arrival: Default::default(),
             pressed: Default::default(),
             shrink_waiting: false,
+            resized: None,
             strip_opening: None,
             pictures_dropped: 0,
             card_style: None,
@@ -2877,6 +2914,9 @@ impl Composer {
     }
 }
 
+/// How long the box takes to grow or shrink on focus.
+const RESIZE: Duration = Duration::from_millis(120);
+
 /// Keeps `pressed` true while the left button is down, and once it's up shrinks
 /// a box that was waiting for that (`Composer::shrink_waiting`).
 fn watch_press(pressed: Rc<Cell<bool>>, this: WeakEntity<Composer>, window: &mut Window) {
@@ -3043,7 +3083,10 @@ impl Render for Composer {
                 div()
                     .relative()
                     .w_full()
+                    .flex()
+                    .flex_col()
                     .child(self.render_text_field(locked, cx))
+                    .children(self.easing(cx))
                     .children(thread_picker),
             )
             .child(controls);

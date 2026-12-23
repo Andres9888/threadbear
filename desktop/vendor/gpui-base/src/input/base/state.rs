@@ -13010,6 +13010,11 @@ impl InputBaseState<crate::input::TextareaMode> {
         cx.notify();
     }
 
+    /// How many lines the text takes as wrapped, before any minimum.
+    pub fn wrap_rows(&self) -> usize {
+        self.display_map.wrap_row_count()
+    }
+
     /// Set the number of rows for the multi-line Textarea.
     ///
     /// This is only used when `multi_line` is set to true. The input is at least
