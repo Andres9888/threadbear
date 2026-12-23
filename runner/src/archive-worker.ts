@@ -529,7 +529,7 @@ function answer(req: ArchiveRequest): unknown {
       // its own (true) only if Convex has taken another since the last time.
       // `failed`: a failure that stands, whatever its try was noted as since:
       // a join's, or with no period, none's own.
-      const { period: p, how, needs } = req;
+      const { period: p, how, needs, early } = req;
       const l = index.lastOf(p);
       const now = Date.now();
       if (how === 'begun' || how === 'failed' || !l) {
@@ -537,7 +537,7 @@ function answer(req: ArchiveRequest): unknown {
         // A drop since the last try starts the count again, so it's never left for hours by what failed before it.
         const drop = p && index.periodStates([]).periods.find((q) => q.t0 === p.t0)?.dirt?.drop?.seq;
         if (how === 'begun' && p) before = { p, was: index.tryAt(p) };
-        index.setLast(p, { ...was, at: now, fails: (drop ?? -1) > was.dseq ? 1 : was.fails + 1, dseq: index.lastTouch(), needs: undefined, ...(how === 'begun' && p ? { was } : {}) });
+        index.setLast(p, { ...was, at: now, fails: (drop ?? -1) > was.dseq ? 1 : was.fails + 1, dseq: index.lastTouch(), needs: undefined, ...(early ? { early: now } : {}), ...(how === 'begun' && p ? { was } : {}) });
         return undefined;
       }
       const was: Last = l.was ?? l;

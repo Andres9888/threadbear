@@ -67,7 +67,7 @@ export type ArchiveRequest = { id: number } & (
   | { kind: 'buildDue'; look?: Look }
   // For tb status (S8).
   | { kind: 'indexState'; look?: Look; going?: Period }
-  | { kind: 'buildNote'; period?: Period; how: Noted; needs?: number }
+  | { kind: 'buildNote'; period?: Period; how: Noted; needs?: number; early?: true }
   | { kind: 'buildPieces'; t0: number; t1: number | null; live?: LiveSegment[] }
   | { kind: 'buildStart'; t0: number; t1: number | null; held: string[] }
   | { kind: 'buildRun'; nums: { threadId: string; num: number }[]; runnerId: string; answerMs?: number; sliceMs?: number; maxSegment?: number }
@@ -92,9 +92,9 @@ export type ArchiveReply =
 // What Convex said it holds live and has room for.
 export type Look = { live: Live; free: Free };
 // The schedule's next period: `order`, it and any newer one to put before
-// it, newest first, of the periods laid out (`layout`).
-// `look`: it needs a Look first. Neither: nothing's due.
-export type BuildDue = { due?: { period: Period; order: Period[]; layout: Period[]; join?: true }; look?: true };
+// it, newest first, of the periods laid out (`layout`); `early`: before its
+// pace is up. `look`: it needs a Look first. Neither: nothing's due.
+export type BuildDue = { due?: { period: Period; order: Period[]; layout: Period[]; early?: true; join?: true }; look?: true };
 // How far the index in Convex goes, as the worker sees it (archive-progress.ts).
 export type IndexState = Pick<IndexStatus, 'progress' | 'wait'> & { leftOut: LeftOut };
 // What the schedule notes of a try (archive-worker.ts buildNote).
@@ -603,13 +603,14 @@ export class ArchiveSearch implements ArchiveToolControl {
    * (buildDone). Never while this runner hands the index over (`guard`),
    * checked before each period and each step of a put. `free`: the schedule's, the room it has: each try is
    * noted (buildNote), and one that doesn't fit, once built, isn't sent.
+   * `early`: the last of the plan goes before its pace is up.
    * `tries`: of a put, fewer than
    * usual (one of what Convex has in parts: a bad link mustn't be busy with it).
    */
-  private async run(backend: NumberedBackend, plan: Period[], o: { keep?: string; put?: { seg: SegmentBackend; live: Live; layout: Period[]; guard: () => string | undefined }; free?: Free; tries?: number }): Promise<BuildResult> {
+  private async run(backend: NumberedBackend, plan: Period[], o: { keep?: string; put?: { seg: SegmentBackend; live: Live; layout: Period[]; guard: () => string | undefined }; free?: Free; early?: true; tries?: number }): Promise<BuildResult> {
     const { put: to } = o;
     let free = o.free;
-    const note = async (period: Period, how: Noted, more: { needs?: number } = {}) => {
+    const note = async (period: Period, how: Noted, more: { needs?: number; early?: true } = {}) => {
       return free && (await this.index.call<boolean | undefined>({ kind: 'buildNote', period, how, ...more }, 30_000));
     };
     const say = (p: Period, why: string, what?: string) => free && this.say(periodSpan(p), why, what);
@@ -644,7 +645,7 @@ export class ArchiveSearch implements ArchiveToolControl {
           continue;
         }
         if (to) this.going = p;
-        await note(p, 'begun');
+        await note(p, 'begun', o.early && samePeriod(p, plan.at(-1)!) ? { early: true } : {});
         let got: Awaited<ReturnType<typeof this.buildPeriod>>;
         try {
           got = await this.buildPeriod(backend, p, dir);
@@ -913,7 +914,7 @@ export class ArchiveSearch implements ArchiveToolControl {
         join = due.period;
         before = () => void (limits === this.limits && (this.look = was));
       }
-      const r = await this.run(seg, due.order, { put: { seg: seg.segments, live, layout: due.layout, guard: () => this.scheduleGuard() }, free, ...(join ? { tries: 1 } : {}) });
+      const r = await this.run(seg, due.order, { put: { seg: seg.segments, live, layout: due.layout, guard: () => this.scheduleGuard() }, free, ...(due.early ? { early: due.early } : {}), ...(join ? { tries: 1 } : {}) });
       if ('failed' in r) throw new Error(r.failed);
       if (!('periods' in r)) return false;
       if (r.gaveUp?.some((p) => p.lost)) before?.();

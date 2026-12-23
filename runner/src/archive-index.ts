@@ -2280,8 +2280,8 @@ export class ArchiveIndex {
 
   /** The last try at whatever began where `p` does (undefined: the last failure that was no period's own), and where that ended. */
   tryAt(p: Period | undefined): { t1: number | null; last: Last } | undefined {
-    const r = this.read('SELECT t1, at, fails, dseq, needs, put, lost, was FROM seg_tries WHERE t0 = ?').get(p?.t0 ?? EVERY) as { t1: number | null; at: number; fails: number; dseq: number; needs: number | null; put: number | null; lost: number | null; was: string | null } | undefined;
-    return r && { t1: r.t1, last: { at: r.at, fails: r.fails, dseq: r.dseq, ...(r.needs !== null ? { needs: r.needs } : {}), ...(r.put !== null ? { put: r.put } : {}), ...(r.lost !== null ? { lost: r.lost } : {}), ...(r.was !== null ? { was: JSON.parse(r.was) as Last } : {}) } };
+    const r = this.read('SELECT t1, at, fails, dseq, needs, put, early, lost, was FROM seg_tries WHERE t0 = ?').get(p?.t0 ?? EVERY) as { t1: number | null; at: number; fails: number; dseq: number; needs: number | null; put: number | null; early: number | null; lost: number | null; was: string | null } | undefined;
+    return r && { t1: r.t1, last: { at: r.at, fails: r.fails, dseq: r.dseq, ...(r.needs !== null ? { needs: r.needs } : {}), ...(r.put !== null ? { put: r.put } : {}), ...(r.early !== null ? { early: r.early } : {}), ...(r.lost !== null ? { lost: r.lost } : {}), ...(r.was !== null ? { was: JSON.parse(r.was) as Last } : {}) } };
   }
 
   /** The last try at a period, or at what it was before (holdsAll); undefined: the last failure that was no period's own. */
@@ -2308,7 +2308,7 @@ export class ArchiveIndex {
   }
 
   setLast(p: Period | undefined, l: Last): void {
-    this.write('INSERT OR REPLACE INTO seg_tries(t0, t1, at, fails, dseq, needs, put, lost, was) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', p?.t0 ?? EVERY, p?.t1 ?? null, l.at, l.fails, l.dseq, l.needs ?? null, l.put ?? null, l.lost ?? null, l.was ? JSON.stringify(l.was) : null);
+    this.write('INSERT OR REPLACE INTO seg_tries(t0, t1, at, fails, dseq, needs, put, early, lost, was) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', p?.t0 ?? EVERY, p?.t1 ?? null, l.at, l.fails, l.dseq, l.needs ?? null, l.put ?? null, l.early ?? null, l.lost ?? null, l.was ? JSON.stringify(l.was) : null);
   }
 
   private anyRow(from: number, to: number): boolean {
@@ -2399,10 +2399,11 @@ export class ArchiveIndex {
       let n = 0;
       const now = this.clock();
       for (const p of periods) {
+        const early = this.lastOf(p)?.early;
         // What it retired, or stood in the place of; and every period's wait, but
         // for one with nothing to put (an hour just begun), which asks nothing of Convex.
         this.write('DELETE FROM seg_tries WHERE (t0 >= ? AND t0 < ?) OR t0 = ?', p.t0, rowsTo(p), p.bytes ? EVERY : p.t0);
-        this.setLast(p, { at: now, fails: 0, dseq, needs: p.bytes ?? 0, put: now });
+        this.setLast(p, { at: now, fails: 0, dseq, needs: p.bytes ?? 0, put: now, ...(early !== undefined ? { early } : {}) });
         // Holding the newest text there is (the tail's hour just closed, say).
         if (p.bytes && by && (p.t1 === null || !this.anyRow(p.t1, Number.MAX_SAFE_INTEGER))) this.write("INSERT OR REPLACE INTO meta(key, value) VALUES('openBuilt', ?)", JSON.stringify({ buildSeq: by.buildSeq, at: by.at }));
         const [from, to] = dirtRange(p);

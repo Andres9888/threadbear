@@ -478,9 +478,9 @@ test('S9: a closed part of today: 15 minutes after the last of its new text, 30 
   assert.equal(first({ dirt, covered: false, last: undefined }), 0, 'not in Convex yet: at once');
   // As it was put with others, or while it was open.
   assert.equal(first({ dirt, covered: false, last: put(now, 60) }), 0);
-  // A drop: quiet for two minutes, no sooner than its time either.
+  // A drop: quiet for two minutes, and its time, or 15 minutes if that's less.
   assert.equal(first({ dirt: { ...dirt, drop: { since: now, seq: 5 } } }), 2);
-  assert.equal(first({ dirt: { ...dirt, drop: { since: now, seq: 5 } }, last: put(now, 8) }), 24);
+  assert.equal(first({ dirt: { ...dirt, drop: { since: now, seq: 5 } }, last: put(now, 8) }), 15);
   // One part's put holds no other up.
   const q = quiet(now);
   Object.assign(at(q, SIX), { last: put(now, 60) });
@@ -503,21 +503,52 @@ test('S9: no wait after a try that was put; one after a failure, one that never 
   assert.equal(waits(last({}), NOW), true);
 });
 
-test('S9: something taken out of a part, or an older period, each minute for hours: put again no sooner than its pace each time', () => {
+test("S9: a drop in a part of today goes ahead of its pace once an hour, the first 15 minutes after its last put; its own hours only", () => {
+  const q = quiet(AFTER);
+  const drop = (name: string, last: Last) => Object.assign(at(q, name), { dirt: { since: AFTER, at: AFTER, drop: { since: AFTER, seq: 9 } }, last });
+  // 28 MiB: an hour.
+  for (const name of [SIX, HOUR12, OPEN]) {
+    drop(name, put(AFTER, 28));
+    assert.equal(due(q, AFTER + 15 * MIN - 1), undefined, name);
+    assert.deepEqual(nextDue(q.periods, q, AFTER + 15 * MIN)!.early, true, name);
+    drop(name, { ...put(AFTER, 28), early: AFTER - 15 * MIN });
+    assert.equal(due(q, AFTER + 44 * MIN), undefined, name);
+    assert.equal(due(q, AFTER + 45 * MIN), name);
+    // In its own time, however lately one went before it.
+    drop(name, { ...put(AFTER, 28), early: AFTER + 40 * MIN });
+    assert.equal(due(q, AFTER + 59 * MIN), undefined, name);
+    const { early, period } = nextDue(q.periods, q, AFTER + 60 * MIN)!;
+    assert.deepEqual([early, span(period)], [undefined, name]);
+    // Nothing live reaches into it: only text, at its pace.
+    drop(name, put(AFTER, 28));
+    at(q, name).held = false;
+    assert.equal(due(q, AFTER + 45 * MIN), undefined, name);
+    Object.assign(at(q, name), { held: true, dirt: undefined });
+  }
+});
+
+test('S9: something taken out of a part, or an older period, each minute for hours: put again no sooner than its pace each time, but once an hour', () => {
   for (const [name, mib, pace] of [[HOUR12, 1, 15], [HOUR12, 12, 36], [SIX, 40, 60], [BLOCK, 60, 15], [NOV, 60, 15]] as const) {
     const q = quiet(AFTER);
     const p = at(q, name);
     const puts: number[] = [];
+    const ahead: number[] = [];
     for (let m = 0; m < 600; m++) {
       const now = AFTER + m * MIN;
       const since = p.dirt?.since ?? now;
       p.dirt = { since, at: now, drop: { since, seq: m } };
-      if (due(q, now) !== name) continue;
+      const d = nextDue(q.periods, q, now);
+      if (!d || span(d.period) !== name) continue;
       puts.push(m);
+      if (d.early) ahead.push(m);
+      const { early } = d.early ? { early: now } : (p.last ?? {});
       p.dirt = undefined;
-      p.last = { ...put(now, mib), dseq: m };
+      p.last = { ...put(now, mib), dseq: m, ...(early === undefined ? {} : { early }) };
     }
-    assert.ok(puts.length >= 9 && puts.slice(1).every((m, i) => m - puts[i]! === pace), `${name} of ${mib} MiB: ${puts.join()}`);
+    const what = `${name} of ${mib} MiB: ${puts.join()}, ahead ${ahead.join()}`;
+    assert.ok(puts.length >= 9 && puts.slice(1).every((m, i) => m - puts[i]! === pace || (ahead.includes(m) && m - puts[i]! >= 15)), what);
+    assert.ok(ahead.slice(1).every((m, i) => m - ahead[i]! >= 60), what);
+    assert.equal(ahead.length > 0, pace > 15, what);
   }
 });
 
@@ -937,10 +968,10 @@ test("S7: covered: a period's own segment and no other; one that stops short wit
   // Reached into (what's dropped may still be found) by one from before it too.
   const held = (live: Period[]) => o.state(BLOCK, live).held;
   assert.deepEqual([held([]), held([{ t0: d(1), t1: null }]), held([{ t0: d(1), t1: d(15) }]), held([{ t0: d(22), t1: null }]), held([{ t0: d(16), t1: d(17) }])], [false, true, false, false, true]);
-  o.index.setLast(o.state(BLOCK), { at: 1, fails: 2, dseq: 0 });
+  o.index.setLast(o.state(BLOCK), { at: 1, fails: 2, dseq: 0, early: 5 });
   o.index.buildDone([{ ...o.state(BLOCK), bytes: 0 }], o.index.lastTouch());
   assert.equal(covered([]), true, 'built, and it had no words');
-  assert.deepEqual(o.index.lastOf(o.state(BLOCK)), { at: NOW, fails: 0, dseq: o.index.lastTouch(), needs: 0, put: NOW });
+  assert.deepEqual(o.index.lastOf(o.state(BLOCK)), { at: NOW, fails: 0, dseq: o.index.lastTouch(), needs: 0, put: NOW, early: 5 });
 });
 
 test('S9: in parts: smaller segments within the period, with no text between them, before or after; never one that runs out of it, nor a period covered', () => {
@@ -2073,6 +2104,59 @@ test('S7: an hour too big for a segment, in a block that was put: each built onc
     assert.deepEqual(await c.find('xword0'), []);
   }));
 
+// ---- something taken out of today, held to the time a whole day in one segment took (S7's rules)
+
+// A word said in `id` at `ts` and uploaded; the event it's in.
+async function word(c: Runner, id: string, w: string, ts = c.now()): Promise<number> {
+  await c.say(id, w, ts);
+  return c.threads[id]!.seq - 1;
+}
+async function takeOut(c: Runner, id: string, seq: number): Promise<void> {
+  cutTo(c, id, seq, seq);
+  await c.s.range(id, { fromSeq: seq + 1 });
+  await c.uploaded(id);
+}
+// Minutes till no live segment has it.
+async function gone(c: Runner, w: string, most = 130): Promise<number> {
+  for (let m = 0; m <= most; m++) {
+    await c.pass(0);
+    if (!(await c.find(w)).length) return m;
+    c.advance(MIN);
+  }
+  return Infinity;
+}
+// What's kept of each part put since `from` made as big as `mib` says (their real words are a few).
+function sized(c: Runner, mib: (p: Period) => number): void {
+  const db = new DatabaseSync(path.join(c.home, 'archive-search', 'index.db'));
+  try {
+    for (const r of db.prepare('SELECT t0, t1 FROM seg_tries WHERE t0 >= ? AND needs > 0 AND needs < 1000000 AND fails = 0').all(dayStart(c.now())) as { t0: number; t1: number | null }[]) db.prepare('UPDATE seg_tries SET needs = ? WHERE t0 = ?').run(Math.round(mib(r) * MIB), r.t0);
+  } finally {
+    db.close();
+  }
+}
+const clockAt = (h: number, m = 0) => Date.UTC(2026, 11, 22, h, m);
+
+test('S9: something taken out of a part of 20 MiB a minute after it was put: gone 15 minutes after that put, as from a whole day; the next within the hour waits for its pace', () =>
+  using({ start: clockAt(12, 10) }, async (c) => {
+    const first = await word(c, A, 'secretone', clockAt(7));
+    const second = await word(c, A, 'secrettwo', clockAt(8));
+    await c.say(A, 'stays', clockAt(9));
+    c.advance(6 * MIN);
+    await c.pass();
+    assert.deepEqual(await c.exactly(), ['2026-12-22T06:00..2026-12-22T12:00']);
+    sized(c, () => 20);
+    c.advance(MIN);
+    await takeOut(c, A, first);
+    const took = await gone(c, 'secretone');
+    assert.ok(took >= 13 && took <= 15, `${took}`);
+    sized(c, () => 20);
+    c.advance(MIN);
+    await takeOut(c, A, second);
+    const next = await gone(c, 'secrettwo');
+    assert.ok(next >= 55 && next <= 60, `${next}`);
+    assert.equal((await c.find('stays')).length, 1);
+  }));
+
 for (const what of ['the experiment', 'sync', 'an older backend (the archive)', 'an older backend (its segments)', 'a runner key', 'a handover'] as const) {
   test(`S7: off by ${what}: no build and no call; on again, it goes on; switched off mid-put, it stops there`, async () => {
     let handing: string | undefined;
@@ -3153,17 +3237,17 @@ test("S7: a try's note: begun, a failure that stands; excused, all as it was bef
     await note({ how: 'begun' });
     await note({ how: 'excused' });
     assert.deepEqual(row(), { at: 0, fails: 0, dseq: -1, needs: null, put: null, early: null, lost: null });
-    // Four failures, a size and a put, all from before.
-    const before = { at: Date.now() - DAY, fails: 4, dseq: -1, needs: 9, put: 3, early: null, lost: 5 };
+    // Four failures, a size, a put and an early drop, all from before.
+    const before = { at: Date.now() - DAY, fails: 4, dseq: -1, needs: 9, put: 3, early: 2, lost: 5 };
     const set = () => {
       const db = new DatabaseSync(path.join(home, 'archive-search', 'index.db'));
       db.prepare('UPDATE seg_tries SET at = ?, fails = ?, dseq = ?, needs = ?, put = ?, early = ?, lost = ?, was = NULL WHERE t0 = ?').run(before.at, before.fails, before.dseq, before.needs, before.put, before.early, before.lost, period.t0);
       db.close();
     };
     set();
-    await note({ how: 'begun' });
+    await note({ how: 'begun', early: true });
     const begun = row();
-    assert.ok(begun.at > before.at && begun.dseq >= 0);
+    assert.ok(begun.at > before.at && begun.dseq >= 0 && begun.early! > 2);
     assert.deepEqual([begun.fails, begun.needs, begun.put, begun.lost], [5, null, 3, 5]);
     await note({ how: 'excused' });
     assert.deepEqual(row(), before);

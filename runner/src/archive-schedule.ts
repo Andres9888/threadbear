@@ -23,8 +23,9 @@
 //   is missing meanwhile, so one goes 15 minutes after any but today's was
 //   last tried, newest first, and today's text never waits for more than one.
 //   One that fails holds nothing else up, whatever it failed for.
-// One Convex has goes again no sooner than its pace after its last put, drop
-// or not (paceOf), so nothing that keeps touching a period builds it over and over.
+// One Convex has goes again no sooner than its pace after its last put (paceOf),
+// so nothing that keeps touching a period builds it over and over. A drop goes
+// 15 minutes after that put, ahead of a longer pace, but at most once an hour.
 // One whose put got no answer goes after the others (but joins) until one is put,
 // so a period Convex never answers for (a slow link) doesn't hold them up.
 // Left out are:
@@ -67,9 +68,10 @@ export const SHARED: [number, number] = [10 * MIN, HOUR];
 // none's own): when it began, how many failed in a row, the last touch then
 // (a drop with a later one came since), the size its build came to (0: no
 // words; none: it never ended), when it was last put (or there was nothing
-// to), and when a put of it last got no answer. `was`: all of it as it was before the try (none: there
+// to), when a drop last had it put ahead of its pace, and when a put of it
+// last got no answer. `was`: all of it as it was before the try (none: there
 // was none), to go back to if that ends through no fault of the period's.
-export type Last = { at: number; fails: number; dseq: number; needs?: number; put?: number; lost?: number; was?: Last };
+export type Last = { at: number; fails: number; dseq: number; needs?: number; put?: number; early?: number; lost?: number; was?: Last };
 // A period's dirt since its last put: its first touch and its last, and,
 // if anything was taken out, when that was first and its last touch's number.
 export type DirtOf = { since: number; at: number; drop?: { since: number; seq: number } };
@@ -116,13 +118,16 @@ function paceOf(s: PeriodState, today: boolean): number {
   return today ? Math.min(PACE_MOST_MS, Math.max(least, (s.last.needs / 2 ** 20) * PER_MIB_MS)) : least;
 }
 
-// How pressing it is now (0 first; undefined: not due), and its place among
-// those as pressing. `tried`: when one before today was last tried.
-function pressing(s: PeriodState, now: number, tried = 0): { at: [number, number] } | undefined {
+// How pressing it is now (0 first; undefined: not due), its place among
+// those as pressing, and whether it's a drop going before its pace is up.
+// `tried`: when one before today was last tried.
+function pressing(s: PeriodState, now: number, tried = 0): { at: [number, number]; early?: true } | undefined {
   const d = s.dirt;
   const today = s.t0 >= dayStart(now);
-  if (d && age(s.last?.put, now) < paceOf(s, today)) return undefined;
-  if (d?.drop && s.held) return age(d.at, now) >= DROP_QUIET_MS || age(d.drop.since, now) >= DROP_MOST_MS ? { at: [0, d.drop.since] } : undefined;
+  const put = age(s.last?.put, now);
+  const soon = d !== undefined && put < paceOf(s, today);
+  if (soon && !(d.drop && s.held && put >= AGAIN_MS && age(s.last?.early, now) >= HOUR)) return undefined;
+  if (d?.drop && s.held) return age(d.at, now) >= DROP_QUIET_MS || age(d.drop.since, now) >= DROP_MOST_MS ? { at: [0, d.drop.since], ...(soon ? { early: true as const } : {}) } : undefined;
   if (s.t1 === null && d) return { at: [1, 0] };
   const quiet = (ms: number, most: number) => !d || age(d.at, now) >= ms || age(d.since, now) >= most;
   if (s.inParts && !d) return age(tried, now) >= JOIN_MS ? { at: [JOIN, -s.t0] } : undefined;
@@ -170,7 +175,7 @@ export function blocker(order: readonly Period[], periods: readonly PeriodState[
  * left over, until the list is whole again. `tried`: when one before today
  * was last tried. `join`: Convex has all of it already.
  */
-export function nextDue(periods: readonly PeriodState[], look: Room, now: number, tried = 0): { period: Period; order: Period[]; join?: true } | undefined {
+export function nextDue(periods: readonly PeriodState[], look: Room, now: number, tried = 0): { period: Period; order: Period[]; early?: true; join?: true } | undefined {
   const answered = lastPut(periods);
   const due = periods
     .flatMap((s) => {
@@ -180,9 +185,9 @@ export function nextDue(periods: readonly PeriodState[], look: Room, now: number
     // Joins after all the others, those that got no answer too: a join that fails holds up nothing (archive-search.ts).
     .sort((a, b) => Number(joins(a)) - Number(joins(b)) || a.yields - b.yields || a.at[0] - b.at[0] || a.at[1] - b.at[1]);
   const bare = (p: Period): Period => ({ t0: p.t0, t1: p.t1 });
-  for (const { s, at } of due) {
+  for (const { s, at, early } of due) {
     const order = putOrder([s], look.live.segments, periods);
-    if (!blocker(order, periods, look, now, (at[0] === 0 && s.dirt?.drop?.seq) || -1)) return { period: bare(s), order: order.map(bare), ...(at[0] === JOIN ? { join: true as const } : {}) };
+    if (!blocker(order, periods, look, now, (at[0] === 0 && s.dirt?.drop?.seq) || -1)) return { period: bare(s), order: order.map(bare), ...(early ? { early } : {}), ...(at[0] === JOIN ? { join: true as const } : {}) };
   }
   return undefined;
 }

@@ -2223,7 +2223,7 @@ stops offering Agent Archive's thread search.
        put); and in `seg_tries` a row a period, only facts about its last
        try: `at` (when it began), `fails` (how many in a row), `dseq` (the
        last touch then), `needs` (the size its build came to), `put` (when
-       it was last put), `early` (nothing since S9), `lost` (when a put of it last got no answer) and
+       it was last put), `early` (when a drop last went ahead of its pace), `lost` (when a put of it last got no answer) and
        `was` (the row before the try, to go back to). One more row there is
        the last failure that was no period's own. A drop is never made
        `grew` by a later touch, only by a put whose build began after it.
@@ -2565,9 +2565,15 @@ stops offering Agent Archive's thread search.
        has its own time; none shares one.
      - After a put that went, only that pace says when the next may go. The
        waits of 15 minutes to 6 hours are for tries that weren't put: failed,
-       never ended, too big or no room. The pace holds for drops too, and is
-       never under 15 minutes for a period other than the open hour, so
-       nothing that keeps touching a period builds it over and over.
+       never ended, too big or no room. The pace is never under 15 minutes
+       for a period other than the open hour, so nothing that keeps touching
+       a period builds it over and over.
+     - A drop doesn't wait out a pace longer than 15 minutes (a part over 5
+       MiB): it goes 15 minutes after that part's last put, as S7 had it for
+       the whole day, but for each part at most once an hour. So something
+       that takes text out of a part all the time has it sent once more an
+       hour than its pace, no oftener. (Piece 2b first had drops keep to the
+       pace, up to an hour; its review found that was slower than S7.)
      - A put with nothing in it (an hour just begun, or a quiet one) asks
        nothing of Convex, so it doesn't end the wait every period is in
        while Convex doesn't answer.
