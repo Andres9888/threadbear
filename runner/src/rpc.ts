@@ -1108,6 +1108,7 @@ export class RpcServer {
         // whose patches were deferred on list() loads them now.
         const st = r.threads.get(threadId);
         r.recheckLooseEnds(st, true);
+        r.threadTouched(threadId);
         if (st) r.warmPatches(st);
         return backlog;
       }

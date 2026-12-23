@@ -1353,7 +1353,8 @@ stays in the inbox, with a note saying why.
 With Quiet inbox on, one of your own threads that finishes with nothing for
 you is archived too when a strong model (Opus, or Codex when your pool's
 Claude logins are out of room) judges you didn't need to read the reply, with
-a note in the thread giving its reason. Not one with anything left
+a note in the thread giving its reason. One that asked you something is judged
+the same way once you've settled everything it asked in another thread. Not one with anything left
 open, a design review waiting for you, a pinned preview or visuals made in the
 turn (diagrams, HTML previews, generated or embedded images), one you've starred, one you had open
 as it finished, one holding an earlier reply to your last message you haven't read yet

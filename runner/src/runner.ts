@@ -840,6 +840,10 @@ export type Runtime = {
   // itself but for threads it started still going: it looks again as each
   // of them finishes (runner/quiet-inbox.ts).
   quietOnceChildrenDone?: number;
+  // The card whose last ask was just settled in another thread, and the
+  // thread's last event then: Quiet inbox judges it while nothing more has
+  // happened there (runner/inbox-guess.ts, clearedCard, threadTouched).
+  settledCard?: { seq: number; lastSeq: number };
   // GitHub Actions runs (runner/ci-runs.ts): itemIds of push/workflow commands,
   // the next look timer, and whether a look is in flight.
   ciCalls?: Set<string>;
@@ -5899,6 +5903,7 @@ export class Runner {
     why?: string;
   }, internal?: { thenPark?: PlaceEvent[]; liftNote?: string }): { thread: ThreadSummary; parked?: boolean } {
     const st = this.mustGet(params.threadId);
+    this.threadTouched(params.threadId);
     this.checkControlCeiling(params.threadId, params.controlCeiling);
     const { rec, rt } = st;
     if (params.permissionMode !== undefined) this.checkRaiseOverCeiling(st, params.permissionMode);
@@ -6681,6 +6686,7 @@ export class Runner {
     const { rec } = st;
     const last = Math.max(rec.lastSeq, this.store.log(threadId).lastSeq);
     const nextSeen = Math.max(rec.lastSeenSeq, Math.min(Math.floor(seq), last));
+    this.threadTouched(threadId);
     const changed = nextSeen !== rec.lastSeenSeq || Boolean(rec.forceUnread) || Boolean(rec.quietWake) || Boolean(rec.woke);
     rec.lastSeenSeq = nextSeen;
     rec.forceUnread = false;
@@ -8041,7 +8047,7 @@ export class Runner {
     const st = this.threads.get(threadId);
     if (!st || st.rt.deleted || this.threadStatus(threadId) !== 'inbox') return undefined;
     const { rec } = st;
-    if (rec.queue.length || rec.interruptedMessages?.length || rec.waitingForRoom || st.rt.editing || st.rt.holds?.size || movingFreezes(st.rt.moving) || this.draining) return undefined;
+    if (this.messageOnItsWay(st)) return undefined;
     const card = rec.needs;
     if (!card?.asks?.length || card.needs !== 'you' || card.seq !== rec.lastTurnCompletedSeq) return undefined;
     const done = new Set([...(card.ticked ?? []), ...(card.resolved ?? [])]);
@@ -8063,6 +8069,13 @@ export class Runner {
           ],
     );
     return asks.length ? { seq: card.seq, asks } : undefined;
+  }
+
+  // A message waits to go to the thread, is being edited or was kept back by
+  // a Stop, or the thread is on its way to another runner.
+  messageOnItsWay(st: ThreadState): boolean {
+    const { rec, rt } = st;
+    return Boolean(rec.queue.length || rec.interruptedMessages?.length || rec.waitingForRoom || rt.editing || rt.holds?.size || movingFreezes(rt.moving) || this.draining);
   }
 
   // Whether what Mike said in a thread at `seq` still stands as his latest
@@ -8130,6 +8143,8 @@ export class Runner {
     // doesn't go unread again for losing a question.
     if (caughtUp) rec.lastSeenSeq = rec.lastSeq;
     this.markDirty(receiver);
+    // Its last question gone, Quiet inbox may put it away (clearedCard).
+    this.guessSettledCard(receiver);
     return 'settled';
   }
 
