@@ -3322,7 +3322,8 @@ function movedInNote(e: PersistedEvent): boolean {
 // Whether a thread's file, or its cuts, are other than when it was last read to its end.
 type ReadAs = { size: number; ino: string | null; mtime: number; cuts: string; offset: number; mark: string | null };
 function otherwise(st: fs.Stats, r: ReadAs | undefined, cuts: Cut[]): boolean {
-  if (!r) return st.size > 0;
+  // A folder where it should be has a size of 0 on Windows: to be tried, so that it fails and is said.
+  if (!r) return st.size > 0 || !st.isFile();
   return st.size !== r.size || String(st.ino) !== r.ino || st.mtimeMs !== r.mtime || r.cuts !== JSON.stringify(cuts);
 }
 
@@ -3339,6 +3340,7 @@ function unreadOf(file: string, r: ReadAs | undefined, cuts: Cut[] | undefined):
   let fd: number | undefined;
   try {
     const st = fs.statSync(file);
+    if (!st.isFile()) return 'any';
     // One it was read with that's been taken back. (One added takes text out, so nothing's missing for it.)
     if (r?.cuts && cuts && (JSON.parse(r.cuts) as Cut[]).some((w) => !cuts.some((c) => c.from <= w.from && c.to >= w.to))) return 'any';
     const at = r?.offset ?? 0;

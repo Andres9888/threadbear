@@ -100,7 +100,9 @@ type Found = { why: Why; from: number }[];
 // Not in the index at all: missing, unless there's nothing in its file.
 function newThread(file: string): Found {
   try {
-    if (!fs.statSync(file).size) return [];
+    const st = fs.statSync(file);
+    // A folder's size is 0 on Windows, but it isn't an empty file.
+    if (st.isFile() && !st.size) return [];
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return [];
   }

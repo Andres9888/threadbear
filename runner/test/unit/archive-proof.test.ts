@@ -1182,10 +1182,10 @@ ArchiveIndex.prototype.catchUp = function (...a) {
   return catchUp.apply(this, a);
 };
 const { setTimeout: wait } = globalThis;
-globalThis.setTimeout = (f, ms) => (fs.appendFileSync('${steps}', 'rest' + reads + ' '), wait(f, ms));
+globalThis.setTimeout = (f, ms) => (fs.appendFileSync(${JSON.stringify(steps)}, 'rest' + reads + ' '), wait(f, ms));
 const { step } = Looks.prototype;
 Looks.prototype.step = function (...a) {
-  fs.appendFileSync('${steps}', reads + ' ');
+  fs.appendFileSync(${JSON.stringify(steps)}, reads + ' ');
   for (const end = performance.now() + 5; performance.now() < end; );
   return step.apply(this, a);
 };

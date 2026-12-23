@@ -1949,8 +1949,10 @@ export class ArchiveSearch implements ArchiveToolControl {
     if (args.folder || args.project) {
       const folder = args.folder ? path.resolve(args.folder.replace(/^~(?=$|\/)/, os.homedir())) : undefined;
       const under = folder === undefined ? '' : folder.endsWith(path.sep) ? folder : folder + path.sep;
+      // Resolved as the one asked for is: on Windows that's what gives C:/x and C:\x the same spelling.
+      const within = (cwd: string) => cwd !== '' && ((dir) => dir === folder || dir.startsWith(under))(path.resolve(cwd));
       only = this.all()
-        .filter((t) => (!folder || t.cwd === folder || t.cwd.startsWith(under)) && (!projects || (t.projects ?? []).some((p) => projects.has(p))))
+        .filter((t) => (!folder || within(t.cwd)) && (!projects || (t.projects ?? []).some((p) => projects.has(p))))
         .map((t) => t.id);
     }
     const mode = args.mode ?? 'ranked';
