@@ -581,7 +581,7 @@ fn open_on<T: HostsViewer>(
     viewer.copy_note = None;
     viewer.places = places;
     viewer.laid_out = window.viewport_size();
-    crate::tips::cover(Some(&OWN_TIPS));
+    crate::tips::cover(Some(OWN_TIPS.map(SharedString::from).to_vec()));
     viewer.risen = None;
     viewer.phase = match viewer.place().filter(|_| !cx.reduce_motion()) {
         // What its tile draws, so there's something to grow straight away.

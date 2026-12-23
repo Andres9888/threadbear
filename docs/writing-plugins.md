@@ -82,6 +82,21 @@ for them. So:
 - Give things ids you'll never change. The plugin's `name` is one too; the `title` beside
   `api` in `plugin.json` is what people see, so make it a proper name ("Build times").
 
+## Give it a good page
+
+The user decides from its page, so write that too. `tb plugin new` makes one to fill in, the
+`page` file named beside `ui` in `plugin.json`, and `check` says what's missing.
+
+- `description` in `plugin.json` is the line under its name: what they get, not how it works
+  ("See which worktrees still have work that isn't on main").
+- `about` is a short paragraph on when it helps. `use` is up to three lines on using it,
+  starting with where to find it ("Open Worktrees on the right of any thread in this project").
+- `sample` is made-up rows for the picture of it in a thread. Make them look real, but never
+  copy real ones: names, numbers and paths there are public if the repo is.
+- `icon` and `color` are its tile. Pick a symbol for what it's about. One this app doesn't
+  have is drawn as a box.
+- Leave out what it's allowed to do and how it updates. Threadbear says that itself.
+
 ## Old and new Threadbears
 
 - `"api": 1` is the contract this is written to. New things are added to it, never changed.

@@ -2,7 +2,6 @@
 // all take. Encoded in software on every system, never by the Mac's own video
 // chip: that's crashed a Mac outright (17 Nov).
 use super::art::{ShareArtist, Sheet};
-use image::RgbaImage;
 use mp4::{AvcConfig, MediaConfig, Mp4Config, Mp4Sample, Mp4Writer, TrackConfig, TrackType};
 use openh264::encoder::{
     BitRate, Complexity, Encoder, EncoderConfig, FrameRate, IntraFramePeriod, Profile, QpRange,
@@ -10,6 +9,7 @@ use openh264::encoder::{
 };
 use openh264::formats::YUVSlices;
 use openh264::OpenH264API;
+use resvg::tiny_skia::Pixmap;
 use std::io::Cursor;
 use std::sync::Arc;
 use threadbear_core::quilt::{Share, SHARE_SIZE};
@@ -31,37 +31,52 @@ struct Yuv {
     v: Vec<u8>,
 }
 
-fn yuv(picture: &RgbaImage) -> Yuv {
+/// The page behind every frame is solid, so its pixels are read as drawn. Plain
+/// loops into vectors already the right size: with closures and pushes this took
+/// ten times as long unoptimized, and the specs gave up waiting on GitHub's
+/// Windows and Mac (23 Dec, run 51219728304).
+fn yuv(picture: &Pixmap) -> Yuv {
     let (w, h) = (picture.width() as usize, picture.height() as usize);
-    let raw = picture.as_raw();
-    let rgb = |x: usize, y: usize| {
-        let at = (y * w + x) * 4;
-        [raw[at], raw[at + 1], raw[at + 2]].map(f32::from)
-    };
-    let luma = |[r, g, b]: [f32; 3]| 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let raw = picture.data();
     let mut out = Yuv {
-        y: Vec::with_capacity(w * h),
-        u: Vec::with_capacity(w * h / 4),
-        v: Vec::with_capacity(w * h / 4),
+        y: vec![0; w * h],
+        u: vec![0; w * h / 4],
+        v: vec![0; w * h / 4],
     };
-    for y in 0..h {
-        for x in 0..w {
-            out.y.push((16.5 + luma(rgb(x, y)) * 219. / 255.) as u8);
-        }
+    let mut at = 0;
+    while at < w * h {
+        let p = at * 4;
+        let bright = luma(raw[p].into(), raw[p + 1].into(), raw[p + 2].into());
+        out.y[at] = (16.5 + bright * 219. / 255.) as u8;
+        at += 1;
     }
-    for y in (0..h - 1).step_by(2) {
-        for x in (0..w - 1).step_by(2) {
-            let four = [rgb(x, y), rgb(x + 1, y), rgb(x, y + 1), rgb(x + 1, y + 1)];
-            let mean = [0, 1, 2].map(|c| four.iter().map(|p| p[c]).sum::<f32>() / 4.);
-            let bright = luma(mean);
-            let part = |c: f32, range: f32| {
-                (128.5 + (c - bright) / range * 224. / 255.).clamp(16., 240.) as u8
-            };
-            out.u.push(part(mean[2], 1.8556));
-            out.v.push(part(mean[0], 1.5748));
+    let mut at = 0;
+    let mut row = 0;
+    while row + 1 < h {
+        let mut p = row * w * 4;
+        let end = p + w * 4;
+        while p + 4 < end {
+            let below = p + w * 4;
+            let red = mean(raw[p], raw[p + 4], raw[below], raw[below + 4]);
+            let green = mean(raw[p + 1], raw[p + 5], raw[below + 1], raw[below + 5]);
+            let blue = mean(raw[p + 2], raw[p + 6], raw[below + 2], raw[below + 6]);
+            let bright = luma(red, green, blue);
+            out.u[at] = (128.5 + (blue - bright) / 1.8556 * 224. / 255.) as u8;
+            out.v[at] = (128.5 + (red - bright) / 1.5748 * 224. / 255.) as u8;
+            at += 1;
+            p += 8;
         }
+        row += 2;
     }
     out
+}
+
+fn luma(red: f32, green: f32, blue: f32) -> f32 {
+    0.2126 * red + 0.7152 * green + 0.0722 * blue
+}
+
+fn mean(a: u8, b: u8, c: u8, d: u8) -> f32 {
+    (u32::from(a) + u32::from(b) + u32::from(c) + u32::from(d)) as f32 / 4.
 }
 
 /// The encoder's pieces of one frame, without the start codes before them.
@@ -190,7 +205,7 @@ fn start(
 
 pub(super) fn encode(sheet: Arc<Sheet>, share: &Share) -> Result<Vec<u8>, Error> {
     let artist = ShareArtist::new(sheet, share.clone(), SCALE);
-    let first = artist.picture(0.);
+    let first = artist.frame(0.);
     let mut film = Film::new((first.width() as usize, first.height() as usize))?;
     let count = (share.length * FPS as f32) as usize;
     // Half the cores: the app carries on meanwhile. A few frames each at a
@@ -201,7 +216,7 @@ pub(super) fn encode(sheet: Arc<Sheet>, share: &Share) -> Result<Vec<u8>, Error>
             let drawing: Vec<_> = (from..count.min(from + threads))
                 .map(|i| {
                     let artist = &artist;
-                    scope.spawn(move || yuv(&artist.picture(i as f32 / FPS as f32)))
+                    scope.spawn(move || yuv(&artist.frame(i as f32 / FPS as f32)))
                 })
                 .collect();
             drawing.into_iter().map(|d| d.join()).collect()
@@ -221,7 +236,9 @@ mod tests {
     fn colours_are_as_hd_video_has_them() {
         let of = |rgb: [u8; 3]| {
             let [r, g, b] = rgb;
-            let all = yuv(&RgbaImage::from_pixel(2, 2, image::Rgba([r, g, b, 255])));
+            let mut picture = Pixmap::new(2, 2).unwrap();
+            picture.fill(resvg::tiny_skia::Color::from_rgba8(r, g, b, 255));
+            let all = yuv(&picture);
             (all.y[0], all.u[0], all.v[0])
         };
         assert_eq!(of([0, 0, 0]), (16, 128, 128));

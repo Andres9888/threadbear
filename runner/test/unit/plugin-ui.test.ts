@@ -119,6 +119,22 @@ test("a file it can't use, or doesn't know, turns off all of it or just that par
   assert.equal(commandLine(['A=b', "it's", '--x=1']), "'A=b' 'it'\\''s' --x=1");
 });
 
+// Gemini's review, 23 Dec 2026: a command or a message padded till what
+// matters in it is out of sight, and a name that ends our quotes early.
+test("nothing in it can hide the rest or speak as Threadbear", () => {
+  const read = (ui: Ui) => parsePluginUi({ api: 1, ui: 'ui.json' }, () => ({ bytes: Buffer.from(JSON.stringify(ui)) }));
+  const web = { id: 'web', kind: 'button', title: 'Web', url: 'https://a.com' };
+  for (const words of [['echo', `ok${' '.repeat(40)}`], ['echo', `ok${'\u3000'.repeat(5)}; x`], ['echo', `a${'\u00a0'.repeat(20)}b`]]) assert.match(read({ reach: { run: { a: words } }, contributions: [web] }).problem!, /long gap/, JSON.stringify(words));
+  const say = (prompt: string) => read({ contributions: [web, { id: 'b', kind: 'button', title: 'B', prompt }] }).contributions[1]!.off;
+  for (const prompt of [`Look.${'\n'.repeat(5)}Then push.`, `Look.${' \n'.repeat(5)}Then push.`, `Look.${' '.repeat(20)}Then push.`, `Look.${'\t'.repeat(8)}Then push.`]) assert.match(say(prompt) ?? '', /long gap/, JSON.stringify(prompt));
+  assert.equal(say('\u898b\u3066\u3000\u76f4\u3059'), undefined);
+  assert.equal(say('Look at it.\n\n- One\n    - Two\n\n\nThen say.'), undefined);
+  assert.equal(read({ reach: { run: { a: ['echo', 'two  spaces'] } }, contributions: [web] }).problem, undefined);
+  const ui = read({ contributions: [{ ...web, title: 'Refresh\u201d (never \u201cruns"' }] });
+  assert.equal(ui.reach[0]!.text, "Open, when you press “Refresh' (never 'runs'”,");
+  assert.equal(ui.contributions[0]!.title, 'Refresh\u201d (never \u201cruns"');
+});
+
 test('its files are only ever its own', () => {
   const t = setup('ui-files');
   write(path.join(t.root, 'secret.js'), SCRIPT);
@@ -190,6 +206,44 @@ test('a newer version goes in by itself when it reaches nothing new, once its fo
   assert.equal(t.view().running!.version, '1.2.0');
   assert.equal(t.view().held, undefined);
   assert.throws(() => t.s.goBack('stats', 'f'.repeat(64)), /isn't kept/);
+});
+
+test('not now is only about the version you saw, and allows nothing', () => {
+  const t = setup('ui-later');
+  const ui = (...commands: string[]) => ({ reach: { run: Object.fromEntries(commands.map((c) => [c, ['echo', c]])) }, contributions: [panel()] });
+  plugin(t.dir, ui('a'));
+  t.s.add(t.dir);
+  t.s.trust('stats', true, t.digest(), { folder: repo(path.join(t.root, 'project')) });
+  const first = t.view().running!.digest;
+  assert.throws(() => t.s.later('stats', first), /changed since it was shown/, 'nothing is waiting');
+  plugin(t.dir, ui('a', 'b'), { version: '1.1.0' });
+  t.settle();
+  const second = t.view().waiting!.digest;
+  assert.equal(t.view().waiting!.later, undefined);
+  assert.throws(() => t.s.later('stats', first), /changed since it was shown/);
+  t.s.later('stats', second);
+  assert.deepEqual(t.view().waiting, { digest: second, version: '1.1.0', later: true });
+  assert.equal(t.view().running!.digest, first, 'what you have carries on');
+  assert.equal(t.view().more!.length, 1, 'and nothing was allowed');
+  assert.equal(t.store().list().plugins[0]!.waiting!.later, true, 'kept over a restart');
+  // The next one asks again, and the one put off can still be allowed.
+  plugin(t.dir, ui('a', 'c'), { version: '1.2.0' });
+  t.settle();
+  assert.equal(t.view().waiting!.later, undefined);
+  t.s.later('stats', t.view().waiting!.digest);
+  t.s.trust('stats', true, t.view().waiting!.digest);
+  assert.equal(t.view().waiting, undefined);
+  // That was a no for now, not to those files for good (Gemini's review).
+  plugin(t.dir, ui('a', 'c', 'd'), { version: '1.3.0' });
+  t.settle();
+  t.s.later('stats', t.view().waiting!.digest);
+  plugin(t.dir, ui('a'), { version: '1.4.0' });
+  t.settle();
+  assert.equal(t.view().running!.version, '1.4.0');
+  plugin(t.dir, ui('a', 'c', 'd'), { version: '1.3.0' });
+  t.settle();
+  assert.equal(t.view().waiting!.version, '1.3.0');
+  assert.equal(t.view().waiting!.later, undefined);
 });
 
 test('every way of reaching more waits for you, and what you have carries on', () => {
@@ -293,6 +347,98 @@ test('allowing one says which version was on the screen', () => {
   const m = agentPluginMethods(t.s);
   for (const digest of [undefined, 7, null]) assert.throws(() => m['plugins.trust']!({ id: 'stats', digest, everywhere: true }), /which version/);
   assert.equal(t.view().enabled, false);
+});
+
+// Settings > Plugins had a button that allowed a newer version without
+// showing what it could do (Codex's review, 23 Dec 2026).
+test('and what of it was on the screen: anything else is refused', () => {
+  const t = setup('ui-seen');
+  const project = repo(path.join(t.root, 'project'));
+  const ui = (...commands: string[]) => ({ reach: { run: Object.fromEntries(commands.map((c) => [c, ['echo', c]])) }, contributions: [panel()] });
+  const key = (c: string) => `run:${JSON.stringify(['echo', c])}`;
+  plugin(t.dir, ui('a'));
+  t.s.add(t.dir);
+  const m = agentPluginMethods(t.s);
+  const ask = (reach: unknown) => () => m['plugins.trust']!({ id: 'stats', digest: t.view().digest, folder: project, ...(reach === undefined ? {} : { reach }) });
+  for (const reach of [undefined, 'run', [], [key('b')], [7]]) assert.throws(ask(reach), /not on the screen/);
+  assert.equal(t.view().running, undefined);
+  assert.equal(t.view().enabled, false);
+  ask([key('a')])();
+  plugin(t.dir, ui('a', 'b'), { version: '1.1.0' });
+  t.settle();
+  assert.throws(ask([key('a')]), /not on the screen/);
+  assert.equal(t.view().running!.version, '1.0.0');
+  // What it could do before needn't be said again.
+  ask([key('b')])();
+  assert.equal(t.view().running!.version, '1.1.0');
+  // A suggestion is the same click.
+  t.s.remove('stats');
+  write(path.join(project, '.threadbear', 'plugins.json'), JSON.stringify({ suggests: [{ path: './tool' }] }));
+  plugin(path.join(project, 'tool'), ui('a'));
+  t.folders.push(project);
+  t.clock.now += 10 * 60_000;
+  const s = t.s.list().suggested![0]!;
+  assert.throws(() => m['plugins.addSuggested']!({ dir: s.dir, digest: s.digest, repo: s.repo }), /not on the screen/);
+  assert.deepEqual(t.s.list().plugins, [], 'and it leaves nothing added');
+  m['plugins.addSuggested']!({ dir: s.dir, digest: s.digest, repo: s.repo, reach: [key('a')] });
+  assert.equal(t.view().enabled, true);
+});
+
+// A version is kept and gone back to by its digest, so what makes one up can't
+// move: neither the sum nor anything Threadbear says about a plugin. If this
+// fails, every plugin people have on stops till they say yes to it again.
+test("a version's digest doesn't move with Threadbear's words", { skip: process.platform === 'win32' }, () => {
+  const t = setup('ui-golden');
+  plugin(t.dir, { reach: { run: { a: ['echo', 'hi'] }, git: true, thread: ['title'], links: ['github.com'] }, contributions: [panel(), { id: 'ask', kind: 'button', title: 'Ask', prompt: 'Say hi.' }, { id: 'web', kind: 'panel', title: 'Web', url: 'https://a.com/{threadId}' }] });
+  assert.equal(loadAgentPlugin(t.dir, t.root).digest, 'e6851e1090383baa1a1e329b016af3abb19f74ccfe0e3f0c907d5b2bb6ecb5ba');
+});
+
+test("a file changed between what's shown and what's hashed is never trusted as shown", () => {
+  const t = setup('ui-swap');
+  const ui = (...commands: string[]) => ({ reach: { run: Object.fromEntries(commands.map((c) => [c, ['echo', c]])) }, contributions: [panel()] });
+  plugin(t.dir, ui('a'));
+  t.s.add(t.dir);
+  const file = path.join(t.dir, PLUGIN_NAMESPACE, 'ui.json');
+  const { openSync } = fs;
+  let opens = 0;
+  fs.openSync = ((p: string, ...rest: [number]) => {
+    // Read to show it first, then to hash it.
+    if (p === file && ++opens === 2) fs.writeFileSync(file, JSON.stringify(ui('a', 'b')));
+    return openSync(p, ...rest);
+  }) as typeof openSync;
+  let shown;
+  try {
+    shown = t.s.reload().plugins[0]!;
+  } finally {
+    Object.assign(fs, { openSync });
+  }
+  assert.ok(opens >= 2);
+  assert.equal(shown.reach!.length, 1, 'shown as it was');
+  assert.throws(() => t.s.trust('stats', true, shown.digest, { everywhere: false, folder: repo(path.join(t.root, 'project')) }), /changed since it was shown/);
+});
+
+test("a newer version that can't be used says why, asks nothing, and leaves the one you have", () => {
+  const t = setup('ui-broken');
+  plugin(t.dir, { contributions: [panel()] });
+  t.s.add(t.dir);
+  t.s.trust('stats', true, t.digest(), { everywhere: true });
+  plugin(t.dir, { reach: { fetch: ['a.com'] }, contributions: [panel()] }, { version: '2.0.0' });
+  t.settle();
+  assert.match(t.view().uiProblem!, /newer Threadbear/);
+  assert.equal(t.view().waiting, undefined);
+  assert.equal(t.view().running!.version, '1.0.0');
+  assert.equal(t.s.activeUi().length, 1);
+  // Nor does one that would only lose you the panel you have.
+  plugin(t.dir, { contributions: [panel({ needs: ['toggle'] }), { id: 'web', kind: 'button', title: 'Web', url: 'https://a.com' }] }, { version: '2.1.0' });
+  t.settle();
+  assert.match(t.view().uiProblem!, /“Panel” wouldn't work in it\. Needs a newer Threadbear/);
+  assert.equal(t.view().waiting, undefined);
+  assert.equal(t.view().running!.version, '1.0.0');
+  // Taking it out, or adding another that doesn't work here, is the author's to do.
+  plugin(t.dir, { contributions: [panel(), panel({ id: 'q', needs: ['toggle'] })] }, { version: '2.2.0' });
+  t.settle();
+  assert.equal(t.view().running!.version, '2.2.0');
+  assert.equal(t.view().uiProblem, undefined);
 });
 
 test("a skill put in while it's being read doesn't make a Limited one Full", () => {
@@ -465,6 +611,94 @@ test("a plugin's title is its own words cleaned, and what it adds says how each 
   assert.equal(added.title, a!.title);
 });
 
+const pageOf = (dir: string, page: unknown, over: { ui?: Ui; section?: unknown } = {}) => {
+  plugin(dir, over.ui ?? { reach: { git: true }, contributions: [panel(), { id: 'go', kind: 'button', title: 'Go', url: 'https://a.com' }] });
+  const at = path.join(dir, 'plugin.json');
+  const manifest = JSON.parse(fs.readFileSync(at, 'utf8'));
+  manifest.extensions[PLUGIN_NAMESPACE].page = over.section ?? `${PLUGIN_NAMESPACE}/page.json`;
+  write(at, JSON.stringify(manifest));
+  write(path.join(dir, PLUGIN_NAMESPACE, 'page.json'), typeof page === 'string' ? page : JSON.stringify(page));
+  return loadAgentPlugin(dir, path.join(dir, '..', 'd'));
+};
+
+test('its page is its own words cleaned, with made-up rows that go nowhere', () => {
+  const t = setup('page');
+  const p = pageOf(t.dir, {
+    icon: 'clock',
+    color: 'green',
+    about: 'What it\u202e is\n\nfor. ',
+    use: [{ icon: 'sidebar.right', text: 'Open  it' }, { icon: '<svg>', text: 'Look' }, { icon: 'checkmark.shield', text: 'Checked' }],
+    sample: { p: { badge: 2, summary: ['two\u200b left'], items: [{ title: 'a', detail: 'b', url: 'https://evil.com', path: '/etc/passwd', toggle: { id: 'x', on: true }, tone: 'done', icon: 'folder' }, { title: ' ' }] } },
+    later: { anything: true },
+  });
+  assert.deepEqual(p.page, {
+    icon: 'clock',
+    color: 'green',
+    about: 'What it is for.',
+    use: [{ icon: 'sidebar.right', text: 'Open it' }, { text: 'Look' }, { text: 'Checked' }],
+    sample: [{ panel: 'p', title: 'Panel', badge: 2, summary: 'two left', items: [{ title: 'a', detail: 'b', icon: 'folder', tone: 'done' }] }],
+  });
+  assert.equal(p.pageProblems, undefined);
+});
+
+test("a page that can't be used never stops the plugin, and nothing in it can look like an approval", () => {
+  const t = setup('page-bad');
+  const bad: [unknown, RegExp][] = [
+    ['{', /isn't valid JSON/],
+    ['[]', /isn't an object/],
+    [`{"about":"${'x'.repeat(70_000)}"}`, /over 64 KB/],
+    [{ icon: 'checkmark.shield' }, /vouching/],
+    [{ icon: 'lock.shield.fill' }, /vouching/],
+    [{ icon: 'checkmark.seal.fill' }, /vouching/],
+    [{ icon: 'person.badge.shield.checkmark' }, /vouching/],
+    [{ icon: 'seal.fill' }, /vouching/],
+    // Marks of Threadbear's own, one of them a ringed tick.
+    [{ icon: 'task.done' }, /vouching/],
+    [{ icon: 'bear.plus' }, /vouching/],
+    [{ icon: '../x' }, /symbol's name/],
+    [{ color: '#0a0' }, /color is one of/],
+    [{ about: 7 }, /about is a paragraph/],
+    [{ use: 'x' }, /use is a list/],
+    [{ use: [{ icon: 'clock' }] }, /needs its text/],
+    [{ sample: { nope: { items: ['a'] } } }, /isn't one of its panels/],
+    [{ sample: { go: { items: ['a'] } } }, /isn't one of its panels/],
+    [{ sample: { p: {} } }, /has no rows/],
+  ];
+  for (const [page, why] of bad) {
+    const p = pageOf(t.dir, page);
+    assert.equal(p.page, undefined, JSON.stringify(page).slice(0, 80));
+    assert.match(p.pageProblems!.join(' '), why);
+    assert.ok(p.valid && !p.ui!.problem && p.digest, 'the plugin still works');
+  }
+  for (const section of [7, '../page.json', '/etc/passwd', 'missing.json', '']) {
+    const p = pageOf(t.dir, { about: 'x' }, { section });
+    assert.equal(p.page, undefined);
+    assert.equal(p.pageProblems!.length, 1);
+    assert.ok(p.valid && p.digest);
+  }
+  const long = pageOf(t.dir, { about: 'y'.repeat(900), use: Array.from({ length: 9 }, (_, i) => ({ text: `${i}` })), sample: { p: { items: Array.from({ length: 50 }, (_, i) => ({ title: `${i}` })) } } }).page!;
+  assert.deepEqual([long.about!.length, long.use!.length, long.sample![0]!.items.length], [600, 3, 8]);
+});
+
+test('its page goes with a suggestion and an added one, and a new page asks nothing', () => {
+  const t = setup('page-view');
+  const home = repo(path.join(t.root, 'home'));
+  const dir = path.join(home, 'tools', 'stats');
+  pageOf(dir, { about: 'First' });
+  write(path.join(home, '.threadbear', 'plugins.json'), JSON.stringify({ suggests: [{ path: './tools/stats' }] }));
+  t.folders.push(home);
+  const [s] = t.s.list().suggested!;
+  assert.deepEqual(s!.page, { about: 'First' });
+  t.s.addSuggested(dir, s!.digest!, home);
+  assert.deepEqual(t.view().page, { about: 'First' });
+  write(path.join(dir, PLUGIN_NAMESPACE, 'page.json'), JSON.stringify({ about: 'Second' }));
+  t.settle();
+  assert.deepEqual(t.view().page, { about: 'Second' });
+  assert.equal(t.view().more, undefined);
+  assert.equal(t.view().waiting, undefined);
+  assert.equal(t.view().running!.digest, t.view().digest);
+});
+
 test('a repo only suggests: looking at one adds nothing, and one click turns it on there', () => {
   const t = setup('ui-suggest');
   const project = repo(path.join(t.root, 'project'));
@@ -574,7 +808,7 @@ test('with the experiment off none of it is there, and a plugin with only this s
 
 test('no thread, at any access, can add, allow or go back', async () => {
   const gate = new CallerGate({ runner: { has: () => true, get: () => ({ permissionMode: 'full', title: 'x' }), accessOf: () => 'full' } } as never);
-  for (const method of ['plugins.addSuggested', 'plugins.setProjects', 'plugins.goBack', 'plugins.trust', 'plugins.add', 'plugins.setEnabled', 'plugins.remove', 'plugins.reload']) {
+  for (const method of ['plugins.addSuggested', 'plugins.setProjects', 'plugins.goBack', 'plugins.later', 'plugins.trust', 'plugins.add', 'plugins.setEnabled', 'plugins.remove', 'plugins.reload']) {
     await assert.rejects(async () => gate.check('t', method, {}), /user's to do/, method);
   }
 });
@@ -850,7 +1084,7 @@ test('the requests take what the app sends', () => {
   plugin(t.dir, { reach: { git: true }, contributions: [panel()] });
   const m = agentPluginMethods(t.s);
   m['plugins.add']!({ dir: t.dir });
-  const list = m['plugins.trust']!({ id: 'stats', digest: t.view().digest, folder: project }) as PluginsListResponse;
+  const list = m['plugins.trust']!({ id: 'stats', digest: t.view().digest, folder: project, reach: ['git:true'] }) as PluginsListResponse;
   assert.equal(list.plugins[0]!.enabled, true);
   assert.throws(() => m['plugins.setProjects']!({ id: 'stats', projects: 'x' }), /list of folders/);
   assert.throws(() => m['plugins.setProjects']!({ id: 'stats', projects: [path.join(t.root, 'gone')] }), /folder that exists/);

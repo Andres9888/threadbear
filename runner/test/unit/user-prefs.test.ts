@@ -7,11 +7,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { call, load, memoryBackend, outcome } from '../helpers/convex-memory.ts';
+import { call, load, memoryBackend, outcome, THREAD_BASICS } from '../helpers/convex-memory.ts';
 import { makeHarness, tick, tmpDir } from '../helpers/fakes.ts';
 import { nullLogger } from '../../src/log.ts';
 import type { TaskBadgeCount } from '../../src/task-badge.ts';
-import { BACKEND_API_VERSION, ConvexSync, PARSE_VIEW_API_VERSION, PARSE_VIEW_STALE_MS, POOL_FOLDER_KEPT_API_VERSION, TASK_BADGES_API_VERSION, TASK_VIEWS_API_VERSION, USER_PREFS_API_VERSION, validateUserPrefsPatch } from '../../src/sync.ts';
+import { BACKEND_API_VERSION, ConvexSync, PARSE_VIEW_API_VERSION, PARSE_VIEW_STALE_MS, PR_STATES_API_VERSION, PR_STATES_STALE_MS, POOL_FOLDER_KEPT_API_VERSION, TASK_BADGES_API_VERSION, TASK_VIEWS_API_VERSION, USER_PREFS_API_VERSION, validateUserPrefsPatch } from '../../src/sync.ts';
 import { RpcError, ErrorCode } from '../../src/protocol.ts';
 import type { Notification } from '../../src/runner.ts';
 
@@ -570,7 +570,7 @@ test('phone:parseView checks what it queues, only for a runner that reads views,
   assert.deepEqual(await call(s.ctx, phoneFn.command, { token: s.token, commandId: bad }), { state: 'failed', note: 'current.filter.all[0] is not a clause or group a view can hold.' });
 });
 
-function parseViewSync(apiVersion: number, opts: { workspace?: boolean; parseView?: (p: Record<string, unknown>) => Promise<unknown> } = {}) {
+function parseViewSync(apiVersion: number, opts: { workspace?: boolean; parseView?: (p: Record<string, unknown>) => Promise<unknown>; prStates?: (urls: string[]) => Promise<unknown> } = {}) {
   const h = makeHarness();
   const posted: { fn: string; args: Record<string, unknown> }[] = [];
   let pushCommands: ((value: unknown) => void) | undefined;
@@ -586,7 +586,7 @@ function parseViewSync(apiVersion: number, opts: { workspace?: boolean; parseVie
       get: (id) => h.runner.get(id),
       events: (id, o) => h.runner.events(id, o),
     },
-    commands: { schedule: () => undefined, ...(opts.parseView ? { parseView: opts.parseView } : {}) } as never,
+    commands: { schedule: () => undefined, ...(opts.parseView ? { parseView: opts.parseView } : {}), ...(opts.prStates ? { prStates: opts.prStates } : {}) } as never,
     taskWorkspace: () => opts.workspace !== false,
     clock: h.clock,
     log: nullLogger,
@@ -676,4 +676,70 @@ test("a parseView command is tasks.parseView's answer as it is; a bad one, a sta
   assert.equal(off.finished('pv4')?.ok, false);
   assert.match(String(off.finished('pv4')?.note), /Tasks isn't on/);
   await off.sync.stop();
+});
+
+// PRs' titles and states for their pills on the phones and website (API 175).
+test('phone:prStates asks only an online runner that says it answers, and the list comes back as result', async () => {
+  const s = await backendSetup();
+  const url = 'https://github.com/acme/app/pull/72';
+  const ask = (urls: string[], threadId = 'pr-thread') => call(s.ctx, phoneFn.prStates, { token: s.token, threadId, urls });
+  const runner = { runnerId: MINI, name: 'mac-mini', version: 'v', draining: false, threadCount: 1, startedAt: new Date().toISOString() };
+  await call(s.ctx, syncFn.heartbeat, { key: MINI_KEY, runner });
+  await call(s.ctx, syncFn.upsertThreads, { key: MINI_KEY, threads: [{ ...THREAD_BASICS, threadId: 'pr-thread', runnerId: MINI, title: 'T', view: 'inbox', needsYou: false }] });
+
+  // A runner from before is never asked, nor one that's shutting down.
+  assert.equal(await ask([url]), null);
+  await call(s.ctx, syncFn.heartbeat, { key: MINI_KEY, runner: { ...runner, prStates: true, draining: true } });
+  assert.equal(await ask([url]), null);
+  await call(s.ctx, syncFn.heartbeat, { key: MINI_KEY, runner: { ...runner, prStates: true } });
+  for (const [what, urls] of [
+    ['none', []],
+    ['another site', ['https://example.com/acme/app/pull/72']],
+    ['more than an address', [`${url}/files`]],
+    ['too many', Array.from({ length: 41 }, (_, i) => `https://github.com/acme/app/pull/${i + 1}`)],
+  ] as const) assert.equal(await outcome(ask([...urls])), 'badArgs', what);
+  assert.equal(await outcome(ask([url], 'nobody')), 'notFound');
+  assert.equal(s.rows('commands').length, 0, 'nothing refused was queued');
+
+  const commandId = await ask([url, url]);
+  const pending = (await call(s.ctx, syncFn.pendingCommands, { key: MINI_KEY, runnerId: MINI })) as { kind: string; threadId?: string; args: unknown }[];
+  assert.deepEqual(pending.map((c) => [c.kind, c.threadId, c.args]), [['prStates', undefined, { urls: [url] }]]);
+  await call(s.ctx, syncFn.takeCommand, { key: MINI_KEY, commandId, attempt: 'attempt-0001' });
+  const reply = [{ url, state: 'open', title: 'Fewer approvals' }];
+  await call(s.ctx, syncFn.finishCommand, { key: MINI_KEY, commandId, ok: true, result: JSON.stringify(reply) });
+  assert.deepEqual(await call(s.ctx, phoneFn.command, { token: s.token, commandId }), { state: 'done', result: reply });
+
+  // One gone quiet isn't asked, so nothing waits for it to wake.
+  const r = s.rows('runners').find((x) => x.runnerId === MINI)!;
+  await s.ctx.db.patch(r._id as never, { lastSeenAt: Date.now() - 10 * 60_000 });
+  assert.equal(await ask([url]), null);
+});
+
+test("a prStates command is the runner's list of what it could place, and a stale one is refused", async () => {
+  const seen: string[][] = [];
+  const prStates = async (urls: string[]) => (seen.push(urls), { states: { [urls[0]!]: 'merged', b: 'draft' }, titles: { [urls[0]!]: 'Faster search' } });
+  const beat = async (apiVersion: number, on: boolean) => {
+    const r = parseViewSync(apiVersion, on ? { prStates } : {});
+    r.sync.start();
+    await tick();
+    await r.h.clock.advance(60_000);
+    await tick();
+    await r.sync.stop();
+    return (r.posted.filter((c) => c.fn === 'sync:heartbeat').at(-1)?.args.runner as { prStates?: boolean }).prStates;
+  };
+  assert.deepEqual([await beat(PR_STATES_API_VERSION, true), await beat(PR_STATES_API_VERSION - 1, true), await beat(PR_STATES_API_VERSION, false)], [true, undefined, undefined]);
+
+  const r = parseViewSync(BACKEND_API_VERSION, { prStates });
+  r.sync.start();
+  await tick();
+  const now = r.h.clock.now();
+  r.push([
+    { commandId: 'ps1', kind: 'prStates', args: { urls: ['a', 'b', 'c'] }, createdAt: now },
+    { commandId: 'ps2', kind: 'prStates', args: { urls: ['a'] }, createdAt: now - PR_STATES_STALE_MS - 1 },
+  ]);
+  await tick(20);
+  assert.deepEqual(JSON.parse(r.finished('ps1')?.result as string), [{ url: 'a', state: 'merged', title: 'Faster search' }, { url: 'b', state: 'draft' }]);
+  assert.equal(r.finished('ps2')?.ok, false);
+  assert.deepEqual(seen, [['a', 'b', 'c']], 'gh was not asked for nobody');
+  await r.sync.stop();
 });

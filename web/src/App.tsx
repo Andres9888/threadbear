@@ -3,7 +3,7 @@
 // "Worked for 4m 12s" and its reply, and the agent's card of asks joined to
 // the composer. A shared thread (/s/<slug>) is share.tsx.
 import { Component, Fragment, lazy, Suspense, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { useMutation, useQuery } from 'convex/react';
+import { useConvex, useMutation, useQuery } from 'convex/react';
 import { useLiveQuery } from './live';
 import { InboxProvider, useInbox } from './inbox';
 import { useTranscript } from './transcript';
@@ -14,6 +14,8 @@ import { stillWorking } from './sections';
 import { useSignInNote, useSigningIn, useToken } from './token';
 import { MessageText, WorkingLine, type PageMessage } from './messages';
 import { TranscriptRows } from './transcript-rows';
+import { askThreadPrs } from './pr-ask';
+import { PrFactsContext } from './pr-pill';
 import { ReplyButton } from './reply-button';
 import { OutLink } from './link-confirm';
 import { CommandNote, useCommand } from './command-state';
@@ -337,6 +339,8 @@ function ThreadView({ token, threadId }: { token: string; threadId: string }) {
     };
   }, [t?.title]);
 
+  const convex = useConvex();
+  const prFacts = useMemo(() => askThreadPrs(convex, token, threadId), [convex, token, threadId]);
   const rows = (shown?.messages ?? []) as PageMessage[];
   const review = t?.review as LabReviewLedger | undefined;
   // Without the login notes, which only the fold places: everything else
@@ -398,6 +402,7 @@ function ThreadView({ token, threadId }: { token: string; threadId: string }) {
 
   return (
     <OpenReview.Provider value={setReviewShown}>
+    <PrFactsContext.Provider value={prFacts}>
     <article className="thread">
       <header className="thread-head tb-header">
         <button type="button" className="tb-icon-btn back" onClick={() => go('/')} aria-label="Back to the threads" title="Back to the threads">
@@ -477,6 +482,7 @@ function ThreadView({ token, threadId }: { token: string; threadId: string }) {
         </Suspense>
       ) : null}
     </article>
+    </PrFactsContext.Provider>
     </OpenReview.Provider>
   );
 }

@@ -114,12 +114,28 @@ hibernating ones too, in the order you starred them, so they don't jump around.
 Archiving one moves it to Archived; bring it back and it's starred again.
 You can drag any section heading up or down to rearrange the sidebar's
 sections; open sections fold while you drag and reopen in the new order when
-you drop, and Threadbear remembers your order. While scrolling through a long
+you drop, and Threadbear remembers your order. To leave a section out of the
+list altogether, right-click the list's background or any section heading and
+untick it; a heading's menu starts with **Hide** and its name. The number by
+each section is how much it holds, and **Show All Sections** brings
+them all back. Search still finds threads in a hidden section, the number on
+the Threads icon still counts a hidden Inbox, and Show Hibernating or Show
+Archived in the Go menu brings that one back until you fold it. While scrolling through a long
 section, its heading pins to the top of the list (click it to fold the section
 and snap back to the top, or press the up arrow on the right to scroll to the
 top without folding), alongside a fading overlay scrollbar; clicking the
 Threads icon in the left rail while already on Threads also jumps back to the
 top. Folding Archived resets its list back to the newest 20 rows.
+
+With Tasks on, the Inbox on desktop can list tasks too, above its threads.
+Right-click the list, open **Tasks in the Inbox** and tick the views whose
+open tasks you want there, or right-click a view in Tasks and choose **Show in
+Inbox**. None are ticked to begin with. A task in several of those views is
+listed once, and one that a thread in the Inbox is already working on isn't
+listed again when it's that thread's most pressing task. The most pressing
+come first, past the first few there's a line to show the rest, and they
+count in the Inbox's number. Click a task to open it beside the thread, click
+its circle to mark it done, or right-click it for its menu.
 
 The search box at the top, beside the New thread button, looks through
 every thread, the put-away ones too. Type part of a title, or of a thread's
@@ -1702,6 +1718,9 @@ a draft, purple once merged and red if closed, and it's what tells a PR from a
 task with the same number. Click it to open the PR, or drag it into the message
 box to talk about it. A PR link that's part of a sentence ("fixed in this one")
 stays a link, with a small mark in the same colours before it, and drags too.
+The iPhone app and the website draw the same pills, and a tap opens the PR on
+GitHub. They ask the thread's Mac for its title and colour, so while that's
+offline, and on a page you've shared, a pill has only its number.
 
 The panel has the PR's title, who opened it and when, its branch with lines
 added and removed, its status (approved, changes asked for, conflicts,
@@ -3720,7 +3739,7 @@ my-plugin/
 1. Open **Settings > Plugins** (⌘,) and click **Add folder…** to pick a local plugin directory.
 2. Expand the plugin's row to inspect its skills, MCP servers, ignored client extensions and any validation warnings.
 3. A plugin with skills or MCP servers starts off until you click **Trust & turn on**, which shows the skills and the exact commands or URLs you are approving. A skill is instructions your agents follow with the thread's access, so it's trusted like a server.
-4. Click **Reload** after editing `plugin.json`, `mcp.json` or a skill on disk. Trusting covers every file in the plugin folder, not just the ones `mcp.json` names, and the program each command finds on PATH (so after upgrading node or Python with Homebrew, trust the plugin again). If any of them changes after you trusted it, Threadbear unlinks its skills and stops injecting its MCP servers (checked again as each thread's session starts) until you review and click **Trust changes**.
+4. Click **Reload** after editing `plugin.json`, `mcp.json` or a skill on disk. Trusting covers every file in the plugin folder, not just the ones `mcp.json` names, and the program each command finds on PATH (so after upgrading node or Python with Homebrew, trust the plugin again). If any of them changes after you trusted it, Threadbear unlinks its skills and stops injecting its MCP servers (checked again as each thread's session starts) until you review and click **Trust changes** (**Review…** for one that also adds buttons or panels, which opens it on the Plugins page).
 
 Skills and MCP servers both come from a read-only copy of the folder Threadbear makes when you trust it, so a later edit to the folder (yours, a contributor's, or an agent's) reaches no thread until you trust it again, and put anything a server writes in `${PLUGIN_DATA}`. Outside Full access, an agent's edit of any file in an added plugin's folder always asks you first. A server started through a package runner that downloads code as it starts (`npx`, `pnpm dlx`, `bunx`, `uvx` and the like) is skipped, even with a pinned version: install the package into the plugin folder and run it from there (for example `./node_modules/.bin/<tool>`). A folder bigger than 10,000 files or 100 MB, or with a link pointing outside it (a Python venv made without `--copies`, say), can't be trusted to run servers, and a server whose arguments or environment name a file outside the folder (other than in `${PLUGIN_DATA}`) is skipped.
 
@@ -3728,10 +3747,11 @@ Skills and MCP servers both come from a read-only copy of the folder Threadbear 
 
 While the **Plugins** experiment is on (Settings > Advanced > Experiments), plugins can also add buttons and side panels to your threads, and **Plugins** in the left bar (⌘7) has a page for them:
 
-- **Suggested** lists the ones your repos suggest. Pick one to see what it adds, what it can reach and what it can't, then **Turn on**: it's on for that repo. Nothing runs before that. One with Full access (below) is only added, turned off, and you trust it on its own page.
-- **Installed** lists the ones you've added, and **Add a folder** adds another. One that runs commands or reads git has to be told which projects it's on for. Each has a switch, its projects, its versions with **Go back**, and **Remove**.
-- One that only adds buttons and panels updates itself. If a new version wants to reach more, it waits: the button gets a dot, and the page shows what's new beside what it had, with **Allow and update** or staying on the version you have.
-- A plugin with skills or MCP servers is **Full access**: it can do anything you can do on this computer, and it waits for you to trust it again whenever its files change.
+- The list has the ones you've added, then under **Suggested** the ones your repos suggest. Pick one to see what it's for, how you use it, and a picture of it in a thread with made-up rows.
+- **Turn on** asks once: it lists everything the plugin will be able to do, with each command in full, and what it can't. Nothing runs before you say yes, and a list too long to fit is read to its end first. A suggested one is then on for the repo that suggested it. **Open a thread with it** takes you to one that has it.
+- **Add a folder** adds one of your own. One that runs commands or reads git has to be told which projects it's on for. Each has a switch, its projects, its earlier versions with **Go back**, and **Remove** at the foot.
+- One that only adds buttons and panels updates itself, and only asks when a new version wants to do more. The left bar's button gets a dot, **Review** shows what's new, and until you say yes you keep the version you have. **Stay on** that version and it stops asking until there's another.
+- A plugin with skills or MCP servers is **Full access**: it can do anything you can do on this computer, and it waits for you to trust it again whenever its files change. A suggested one is only added, turned off, and turning it on warns you and lists what it starts.
 
 ### How plugins bridge across harnesses
 

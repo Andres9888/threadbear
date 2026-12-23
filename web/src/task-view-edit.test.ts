@@ -432,6 +432,9 @@ test('a Tasks badge colour moves onto one view, off the one that had it, and a c
   const copied = duplicateView(list, 'v_needs1', 'v_copy01');
   assert.equal(getBadge(copied[0]), 'blue');
   assert.deepEqual(copied[1], { id: 'v_copy01', name: 'Needs you copy', filter: { all: [] } });
+  // Nor is it in the desktop app's Inbox until it's asked to be.
+  const inInbox = [{ ...list[0] as object, inbox: true }];
+  assert.equal('inbox' in (duplicateView(inInbox, 'v_needs1', 'v_copy01')[1] as object), false);
 });
 
 test('names are unique for New view, and ids are fresh', () => {

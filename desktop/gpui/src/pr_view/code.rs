@@ -15,7 +15,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::json;
 use threadbear_core::pr_activity::activity_key;
-use threadbear_core::pr_code::{self as rules, ActivityFilter};
+use threadbear_core::pr_code as rules;
 use threadbear_core::pr_reply::ReplyTo;
 use threadbear_core::pull_requests::{PrActivity, PrCode};
 
@@ -285,14 +285,6 @@ impl SidePane {
         })
         .detach();
         cx.notify();
-    }
-
-    /// A comment that's just been pressed shows whatever the filter is.
-    pub(super) fn unfilter_for_comment(&mut self, url: &str) {
-        let ui = self.prs.ui.entry(url.to_owned()).or_default();
-        if ui.filter != ActivityFilter::People {
-            ui.filter = ActivityFilter::Everything;
-        }
     }
 }
 

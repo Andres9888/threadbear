@@ -111,6 +111,8 @@ Built 28 Oct 2026 (thread 66935d23).
   for at most a minute. Without it, chips, rename, delete, Undo and Pick
   filters by hand still work. Reordering views stays on the Mac, and the
   website writes no list while the Mac hasn't synced one.
+- `web/prs-fixture.html` shows pull request pills on sample PRs with no
+  backend: `?dark=1`, and `?shared=1` as a shared page draws them.
 - `web/tasks-fixture.html` shows the Tasks page on sample tasks with no
   backend (`npm run web:dev`, then `/tasks-fixture.html`): `?dark=1`,
   `?views=1` for saved views with a pretend save and a pretend Mac that

@@ -11,7 +11,8 @@
 //! as a cut command could hide its end. Paths, ids and digests are kept raw
 //! too, to send back as they came.
 use crate::agent_plugins::{PluginEntry, TrustState};
-use crate::inbox::folder_name;
+use crate::highlights::PanelItem;
+use crate::inbox::{folder_name, ThreadSummary};
 use crate::new_thread::abbreviate_home;
 use crate::open_policy::visible;
 use chrono::{DateTime, Datelike as _, TimeZone};
@@ -19,16 +20,15 @@ use serde_json::{json, Value};
 
 /// The page's name: the left bar's button and the list's title.
 pub const TITLE: &str = "Plugins";
-/// The Suggested tab with nothing on it.
-pub const NO_SUGGESTIONS: &str = "None of your repos suggest a plugin just now. A repo you have a thread in can suggest its own, and they show up here. Nothing runs until you turn it on.";
-/// The Installed tab with nothing on it.
-pub const NONE_INSTALLED: &str = "You haven't added any plugins yet. Turn on one a repo suggests, or add a folder with a plugin in it.";
+/// The list with nothing on it.
+pub const NONE_YET: &str = "No plugins yet. A repo you have a thread in can suggest its own, and they show up here. Or add a folder with a plugin in it. Nothing runs until you turn it on.";
 /// Under the page's name while nothing is picked.
-pub const ABOUT: &str = "Plugins add buttons and side panels to your threads. Pick one on the left to see what it adds and what it can reach before you turn it on.";
+pub const ABOUT: &str = "Plugins add buttons and side panels to your threads. Pick one on the left to see what it's for.";
 /// The warning over a Full access plugin.
 pub const FULL_ACCESS: &str = "Full access. It can do anything you can do on this computer.";
-pub const KEEPS_UP: &str =
-    "It keeps itself up to date. You'll only be asked if it wants to reach more than this.";
+/// A plugin that doesn't say what it looks like.
+const PLAIN_ICON: &str = "shippingbox";
+const TURN_ON_TIP: &str = "See what it can do, then turn it on";
 pub const PICK_A_PROJECT: &str = "Pick at least one project first";
 const UNREAD: &str = "Threadbear hasn't finished reading it. Try again in a moment";
 
@@ -177,13 +177,26 @@ impl Reach {
     }
 
     fn shown(&self, new: bool) -> Line {
+        // The code goes on a line of its own, so the comma before it goes.
+        let text = self.text.trim_end_matches([',', ':']).to_owned();
         Line {
             new,
-            text: self.text.clone(),
+            icon: Some(match self.kind {
+                ReachKind::Run | ReachKind::Press => "terminal",
+                ReachKind::Git => "arrow.triangle.branch",
+                ReachKind::Thread => "bubble.left",
+                ReachKind::Links => "link",
+                ReachKind::Prompt => "paperplane",
+                ReachKind::Open | ReachKind::Page => "globe",
+                ReachKind::Other => "exclamationmark.triangle",
+            }),
+            text: if text.is_empty() {
+                self.text.clone()
+            } else {
+                text
+            },
             code: self.code.clone(),
             block: self.kind == ReachKind::Prompt,
-            side: matches!(self.kind, ReachKind::Run | ReachKind::Git)
-                .then(|| "in projects it's on for".to_owned()),
             ..Line::default()
         }
     }
@@ -192,6 +205,7 @@ impl Reach {
 /// A button or panel it adds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Adds {
+    pub id: String,
     pub kind: AddsKind,
     pub title: String,
     pub detail: String,
@@ -214,6 +228,7 @@ impl Adds {
             _ => AddsKind::Other,
         };
         Some(Self {
+            id: string(v, "id").unwrap_or_default(),
             kind,
             title: words(v, "title").or_else(|| words(v, "id"))?,
             detail: string(v, "detail")
@@ -228,16 +243,20 @@ impl Adds {
     }
 
     fn shown(&self) -> Line {
+        let (text, icon) = match self.kind {
+            AddsKind::Button => ("A button,", "cursorarrow.click"),
+            AddsKind::Panel => ("A side panel,", "sidebar.right"),
+            AddsKind::Other => (
+                "Something this Threadbear doesn't know,",
+                "questionmark.circle",
+            ),
+        };
+        let off = self.off.as_ref().map(|why| format!("Off. {why}"));
         Line {
-            text: match self.kind {
-                AddsKind::Button => "A button,",
-                AddsKind::Panel => "A side panel,",
-                AddsKind::Other => "Something this Threadbear doesn't know,",
-            }
-            .to_owned(),
+            icon: Some(icon),
+            text: text.to_owned(),
             strong: Some(self.title.clone()),
-            side: (!self.detail.is_empty()).then(|| self.detail.clone()),
-            note: self.off.as_ref().map(|why| format!("Off. {why}")),
+            note: off.or_else(|| (!self.detail.is_empty()).then(|| self.detail.clone())),
             ..Line::default()
         }
     }
@@ -299,7 +318,7 @@ impl Version {
 }
 
 /// A plugin you've added.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Installed {
     pub id: String,
     /// Raw, to open.
@@ -322,6 +341,7 @@ pub struct Installed {
     pub adds: Vec<Adds>,
     pub ui_problem: Option<String>,
     pub reach: Vec<Reach>,
+    pub page: Page,
     pub more: Vec<Reach>,
     pub needs_project: bool,
     /// Raw main checkouts, to send back.
@@ -329,6 +349,8 @@ pub struct Installed {
     pub everywhere: bool,
     pub running: Option<VersionRef>,
     pub waiting: Option<VersionRef>,
+    /// You've said not now to the one waiting.
+    pub later: bool,
     pub held: Option<VersionRef>,
     pub versions: Vec<Version>,
     pub read_problem: Option<String>,
@@ -349,6 +371,16 @@ impl Installed {
         );
         let adds = Adds::decode_list(v);
         let reach = Reach::decode_list(v, "reach");
+        let (waiting, held) = (
+            VersionRef::decode(&v["waiting"]),
+            VersionRef::decode(&v["held"]),
+        );
+        // Going back while a version waited holds that one too. It still wants
+        // more than you've allowed, and what you went back to runs.
+        let back = waiting.is_none()
+            && held.is_some()
+            && access == Access::Limited
+            && base.trust_state == TrustState::Changed;
         let ui_problem = words(v, "uiProblem");
         let shown = |s: &Vec<String>| s.iter().map(|s| line(s)).collect();
         Some(Self {
@@ -375,13 +407,15 @@ impl Installed {
             adds,
             ui_problem,
             reach,
+            page: Page::decode(v),
             more: Reach::decode_list(v, "more"),
             needs_project: v["needsProject"] == true,
             projects: strings(v, "projects"),
             everywhere: v["everywhere"] == true,
             running: VersionRef::decode(&v["running"]),
-            waiting: VersionRef::decode(&v["waiting"]),
-            held: VersionRef::decode(&v["held"]),
+            waiting: waiting.or_else(|| held.clone().filter(|_| back)),
+            later: back || v["waiting"]["later"] == true,
+            held,
             versions: list(v, "versions").filter_map(Version::decode).collect(),
             read_problem: words(v, "readProblem"),
             id: base.id,
@@ -402,21 +436,46 @@ impl Installed {
                 || (self.trust == TrustState::NotNeeded && self.waiting.is_some()))
     }
 
-    /// It wants to reach more than you allowed: the only thing that lights
-    /// the left bar's dot.
-    pub fn needs_you(&self) -> bool {
+    /// It wants to reach more than you allowed, and waits for your OK.
+    pub fn wants_more(&self) -> bool {
         self.waiting.is_some() && !self.first_time()
+    }
+
+    /// The same, till you've said not now to that version or turned the plugin
+    /// off: the only thing that lights the left bar's dot.
+    pub fn needs_you(&self) -> bool {
+        self.wants_more() && !self.later && self.enabled
+    }
+
+    /// The version you allowed is still what's in your threads, whatever has
+    /// become of its folder since.
+    fn kept(&self) -> bool {
+        self.enabled && self.running.is_some()
+    }
+
+    /// `ui_problem` is only a newer version's: the one you allowed still works.
+    fn newer_broken(&self) -> bool {
+        let ran = self.running.as_ref().map(|r| r.digest.as_str());
+        self.ui_problem.is_some() && ran.is_some() && ran != self.digest.as_deref()
     }
 
     /// Something in it waits for your click before it runs.
     fn asks(&self) -> bool {
-        self.first_time() || self.needs_you() || self.trust.needs_trust()
+        self.first_time() || self.wants_more() || self.trust.needs_trust()
+    }
+
+    /// Nothing of it runs till you say so, or none of its skills and servers.
+    /// A Limited one, and one whose skills alone you've trusted, has what you
+    /// allowed before.
+    fn stopped(&self) -> bool {
+        let has = self.wants_more() || self.running.is_some();
+        self.first_time() || (self.trust.needs_trust() && (self.full() || !has))
     }
 
     pub fn group(&self) -> Group {
         if self.needs_you() {
             Group::NeedsYou
-        } else if self.enabled && self.valid && !self.asks() {
+        } else if self.kept() || (self.enabled && self.valid && !self.stopped()) {
             Group::On
         } else {
             Group::Off
@@ -435,7 +494,7 @@ impl Installed {
     /// It wants your OK, with nothing it adds on yet: trusted for its skills
     /// before Threadbear knew what else was in it.
     fn unseen(&self) -> bool {
-        self.needs_you() && self.running.is_none()
+        self.wants_more() && self.running.is_none()
     }
 
     /// Whether allowing it needs a word on where it's on.
@@ -459,65 +518,86 @@ impl Installed {
             .or(self.running.as_ref().map(|r| r.digest.as_str()))
     }
 
-    /// Beside its name on its row: "1.3.0 → 1.4.0 · Full access".
-    pub fn row_meta(&self) -> String {
-        let now = self.version_now();
-        let to = self.waiting.as_ref().filter(|_| self.needs_you());
-        let version = match (now, to.and_then(|w| w.version.as_deref())) {
-            (Some(a), Some(b)) if a != b => Some(format!("{a} \u{2192} {b}")),
-            (a, b) => a.or(b).map(str::to_owned),
-        };
-        row_meta(version, self.access)
+    /// What it can reach now: what you've allowed, without what's waiting.
+    fn has(&self) -> impl Iterator<Item = &Reach> {
+        self.reach
+            .iter()
+            .filter(|r| !self.more.iter().any(|m| m.key == r.key))
     }
 
-    /// The row's second line.
-    pub fn row_line<Tz: TimeZone>(&self, now: &DateTime<Tz>) -> String {
-        if self.needs_you() {
-            return if self.unseen() {
+    /// The panel of its own to show in a thread, by the id the thread has it as.
+    pub fn panel_id(&self) -> Option<String> {
+        self.adds
+            .iter()
+            .find(|a| a.kind == AddsKind::Panel && a.off.is_none())
+            .map(|a| format!("plugin.{}.{}", self.id, a.id))
+    }
+
+    /// Whether a thread has a panel or button of its own.
+    pub fn in_thread(&self, t: &ThreadSummary) -> bool {
+        let of = format!("plugin:{}", self.id);
+        [&t.panels, &t.actions]
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|x| x["patch"].as_str() == Some(of.as_str()))
+    }
+
+    /// The row's second line: what's worth knowing, else what it's for.
+    pub fn row_line(&self) -> String {
+        let said = if self.needs_you() {
+            Some(if self.unseen() {
                 "Wants to add to your threads"
             } else if self.full() {
                 "Changed, and waits for your OK"
             } else {
-                "Wants to reach something new"
-            }
-            .to_owned();
-        }
-        if !self.valid {
-            return "Threadbear can't read it".to_owned();
-        }
-        if self.first_time() || self.trust == TrustState::Untrusted {
-            return "Not turned on yet".to_owned();
-        }
-        if self.trust == TrustState::Changed {
-            return "Changed since you trusted it, so it's stopped".to_owned();
-        }
-        if !self.enabled {
-            return "Turned off".to_owned();
-        }
-        if self.ui_problem.is_some() {
-            return "What it adds isn't working".to_owned();
-        }
-        if self.has_ui && !self.everywhere && self.projects.is_empty() {
-            return "Not on for any project".to_owned();
-        }
-        if self.read_problem.is_some() {
-            return "Its last read didn't work".to_owned();
-        }
-        if self.held.is_some() {
-            return "You went back to this one".to_owned();
-        }
-        let latest = self.versions.first();
-        match latest
-            .filter(|v| v.how == How::Itself && now.timestamp_millis() - v.at < 7 * 86_400_000)
-        {
-            Some(v) => format!("Updated {}", on_day(v.at, now)),
-            None => "Up to date".to_owned(),
+                "Wants to do more"
+            })
+        } else if !self.valid {
+            Some(if self.kept() {
+                "Its folder can't be read"
+            } else {
+                "Threadbear can't read it"
+            })
+        } else if self.stopped() && self.trust == TrustState::Changed {
+            Some(if self.kept() {
+                "Its skills and servers are stopped"
+            } else {
+                "Changed since you trusted it, so it's stopped"
+            })
+        } else if self.stopped() || !self.enabled {
+            None
+        } else if self.wants_more() {
+            Some(if self.unseen() {
+                "What it adds isn't on"
+            } else {
+                "You put off an update"
+            })
+        } else if self.ui_problem.is_some() {
+            Some(if self.newer_broken() {
+                "Its newer version can't be used"
+            } else {
+                "What it adds isn't working"
+            })
+        } else if self.has_ui && !self.everywhere && self.projects.is_empty() {
+            Some("Not on for any project")
+        } else if self.read_problem.is_some() {
+            Some("Its last read didn't work")
+        } else {
+            None
+        };
+        match (said, &self.description) {
+            (Some(words), _) => words.to_owned(),
+            (None, Some(words)) => words.clone(),
+            (None, None) if self.first_time() => "Not turned on yet".to_owned(),
+            (None, None) if !self.enabled => "Turned off".to_owned(),
+            (None, None) => "On".to_owned(),
         }
     }
 }
 
 /// A plugin one of your repos suggests.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Suggested {
     /// Raw, to send back.
     pub repo: String,
@@ -536,6 +616,7 @@ pub struct Suggested {
     pub skills: Vec<(String, String)>,
     pub adds: Vec<Adds>,
     pub reach: Vec<Reach>,
+    pub page: Page,
     pub digest: Option<String>,
     pub problem: Option<String>,
 }
@@ -566,6 +647,7 @@ impl Suggested {
                 .collect(),
             adds: Adds::decode_list(v),
             reach: Reach::decode_list(v, "reach"),
+            page: Page::decode(v),
             digest: string(v, "digest"),
             problem: words(v, "problem"),
             repo,
@@ -573,27 +655,17 @@ impl Suggested {
         })
     }
 
-    pub fn row_meta(&self) -> String {
-        row_meta(self.version.clone(), self.access)
-    }
-
     pub fn row_line(&self) -> String {
-        match (&self.problem, &self.why, &self.description) {
+        match (&self.problem, &self.description, &self.why) {
             (Some(_), ..) => "It can't be added".to_owned(),
             (None, Some(words), _) | (None, None, Some(words)) => words.clone(),
-            (None, None, None) => self.path.clone(),
+            (None, None, None) => format!("From the {} repo", self.repo_name),
         }
     }
 }
 
-fn row_meta(version: Option<String>, access: Access) -> String {
-    let full = (access == Access::Full).then(|| "Full access".to_owned());
-    let parts: Vec<String> = version.into_iter().chain(full).collect();
-    parts.join(" \u{00B7} ")
-}
-
 /// `plugins.list`, whole.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
     /// The experiment is on, and the page exists. False from an older runner.
     pub ui: bool,
@@ -623,7 +695,7 @@ impl Snapshot {
         self.suggested.iter().find(|s| s.dir == dir)
     }
 
-    /// The Installed tab's groups that have something in them, in order.
+    /// The ones you've added, in the groups that have any.
     pub fn groups(&self) -> Vec<(Group, Vec<&Installed>)> {
         [Group::NeedsYou, Group::On, Group::Off]
             .into_iter()
@@ -633,18 +705,6 @@ impl Snapshot {
             })
             .filter(|(_, of): &(_, Vec<_>)| !of.is_empty())
             .collect()
-    }
-
-    /// The Suggested tab's: each repo with what it suggests, as they came.
-    pub fn by_repo(&self) -> Vec<(&str, Vec<&Suggested>)> {
-        let mut out: Vec<(&str, &str, Vec<&Suggested>)> = Vec::new();
-        for s in &self.suggested {
-            match out.iter_mut().find(|(repo, ..)| *repo == s.repo) {
-                Some((.., of)) => of.push(s),
-                None => out.push((&s.repo, &s.repo_name, vec![s])),
-            }
-        }
-        out.into_iter().map(|(_, name, of)| (name, of)).collect()
     }
 }
 
@@ -732,7 +792,8 @@ pub fn trust_request(p: &Installed, place: &Place) -> Result<Value, &'static str
     let mut params = json!({
         "id": p.id,
         "digest": digest,
-        "enable": p.enabled || !p.needs_you(),
+        "enable": p.enabled || !p.wants_more(),
+        "reach": reach_keys(&p.reach),
     });
     if p.asks_where() {
         if place.everywhere && !p.needs_project {
@@ -743,6 +804,11 @@ pub fn trust_request(p: &Installed, place: &Place) -> Result<Value, &'static str
         }
     }
     Ok(params)
+}
+
+/// What was on the screen for it to do, for the runner to hold a yes to.
+pub fn reach_keys(reach: &[Reach]) -> Vec<&str> {
+    reach.iter().map(|r| r.key.as_str()).collect()
 }
 
 /// The projects to offer: `folders` in order, once each, without the home
@@ -772,27 +838,194 @@ pub fn offered_projects(
     out
 }
 
+// ---------------------------------------------------- what its author says
+
+/// The colours a plugin's tile can be.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tint {
+    Blue,
+    Green,
+    Orange,
+    Pink,
+    Purple,
+    Red,
+    Teal,
+    #[default]
+    Grey,
+}
+
+impl Tint {
+    fn decode(v: &Value) -> Self {
+        match v.as_str().unwrap_or_default() {
+            "blue" => Self::Blue,
+            "green" => Self::Green,
+            "orange" => Self::Orange,
+            "pink" => Self::Pink,
+            "purple" => Self::Purple,
+            "red" => Self::Red,
+            "teal" => Self::Teal,
+            _ => Self::Grey,
+        }
+    }
+}
+
+/// A plugin's icon on its colour.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tile {
+    pub icon: String,
+    pub tint: Tint,
+}
+
+/// A symbol's name, which the views draw or fall back from.
+fn symbol_name(v: &Value, key: &str) -> Option<String> {
+    string(v, key).filter(|s| {
+        s.len() <= 80
+            && s.chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.')
+    })
+}
+
+/// One line of How you use it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Use {
+    pub icon: Option<String>,
+    pub text: String,
+}
+
+/// Made-up rows for one of its panels.
+#[derive(Clone, Debug, PartialEq)]
+struct Sample {
+    panel: String,
+    summary: Option<String>,
+    items: Vec<PanelItem>,
+}
+
+/// The page file, as the runner cleaned it (docs/protocol/plugins.md, "The
+/// page"). None of it is Threadbear's word, and none of it is on the sheet
+/// you approve but the tile.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Page {
+    icon: Option<String>,
+    tint: Tint,
+    about: Option<String>,
+    uses: Vec<Use>,
+    samples: Vec<Sample>,
+}
+
+impl Page {
+    fn decode(v: &Value) -> Self {
+        let v = &v["page"];
+        Self {
+            icon: symbol_name(v, "icon"),
+            tint: Tint::decode(&v["color"]),
+            about: words(v, "about"),
+            uses: list(v, "use")
+                .filter_map(|u| {
+                    Some(Use {
+                        icon: symbol_name(u, "icon"),
+                        text: words(u, "text")?,
+                    })
+                })
+                .take(3)
+                .collect(),
+            samples: list(v, "sample")
+                .filter_map(|s| {
+                    Some(Sample {
+                        panel: string(s, "panel")?,
+                        summary: string(s, "summary").map(|t| message(&t)),
+                        items: list(s, "items").filter_map(sample_row).take(8).collect(),
+                    })
+                })
+                .collect(),
+        }
+    }
+
+    pub fn tile(&self) -> Tile {
+        Tile {
+            icon: self.icon.clone().unwrap_or_else(|| PLAIN_ICON.to_owned()),
+            tint: self.tint,
+        }
+    }
+}
+
+/// A made-up row has no link, file or switch, whatever the runner says.
+fn sample_row(v: &Value) -> Option<PanelItem> {
+    Some(PanelItem {
+        title: words(v, "title")?,
+        detail: words(v, "detail"),
+        icon: symbol_name(v, "icon"),
+        tone: string(v, "tone"),
+        trailing: words(v, "trailing"),
+        section: words(v, "section"),
+        ..PanelItem::default()
+    })
+}
+
+/// The picture of it in a thread: its buttons over the message box, and its
+/// first panel with something to show.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sketch {
+    pub buttons: Vec<String>,
+    pub panel: Option<SketchPanel>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SketchPanel {
+    pub title: String,
+    pub summary: Option<String>,
+    pub items: Vec<PanelItem>,
+    /// What it shows, for one with no made-up rows: "shows localhost:6006".
+    pub shows: Option<String>,
+}
+
+fn sketch(adds: &[Adds], page: &Page) -> Option<Sketch> {
+    let there = || adds.iter().filter(|a| a.off.is_none());
+    let buttons: Vec<String> = there()
+        .filter(|a| a.kind == AddsKind::Button)
+        .map(|a| a.title.clone())
+        .take(3)
+        .collect();
+    let panels = || there().filter(|a| a.kind == AddsKind::Panel);
+    let sampled = panels().find_map(|a| {
+        let s = page.samples.iter().find(|s| s.panel == a.id)?;
+        Some(SketchPanel {
+            title: a.title.clone(),
+            summary: s.summary.clone(),
+            items: s.items.clone(),
+            shows: None,
+        })
+    });
+    let panel = sampled.or_else(|| {
+        panels().next().map(|a| SketchPanel {
+            title: a.title.clone(),
+            summary: None,
+            items: Vec::new(),
+            shows: (!a.detail.is_empty()).then(|| a.detail.clone()),
+        })
+    });
+    (panel.is_some() || !buttons.is_empty()).then_some(Sketch { buttons, panel })
+}
+
 // ------------------------------------------------------------- the detail
 
-/// One line of a section, drawn in this order: its words, a title in bold,
-/// then code in the mono font, with a quiet note on the right and another
-/// under it. Everything wraps.
+/// One line of a section: an icon, its words and a title in bold, code under
+/// them in the mono font, and a quiet note under that. Everything wraps.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Line {
     /// Green with a plus: it's what's new.
     pub new: bool,
+    pub icon: Option<&'static str>,
     pub text: String,
     pub strong: Option<String>,
     pub code: Option<String>,
     /// The code gets a box of its own (a message, which can have lines).
     pub block: bool,
-    pub side: Option<String>,
     pub note: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Section {
-    pub title: &'static str,
+    pub title: String,
     pub lines: Vec<Line>,
     /// Quiet sentences under it.
     pub notes: Vec<&'static str>,
@@ -806,7 +1039,7 @@ pub enum Act {
     Trust,
 }
 
-/// The page's blue button.
+/// The page's blue button. It opens `sheet`, or acts at once without one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MainButton {
     pub act: Act,
@@ -814,6 +1047,26 @@ pub struct MainButton {
     pub tip: String,
     /// Why it can't be pressed yet.
     pub blocked: Option<&'static str>,
+}
+
+/// What you're agreeing to, asked once: everything it can reach, in
+/// Threadbear's words. `digest` is the version these words are of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sheet {
+    pub digest: String,
+    /// Raw folders it's on in or will be, or "everywhere": never drawn, and
+    /// part of what you're agreeing to all the same.
+    pub places: Vec<String>,
+    pub title: String,
+    /// Where it came from: its name is its author's, and could say anything.
+    pub from: String,
+    /// The Full access warning, with what makes it so.
+    pub full: Option<Vec<String>>,
+    pub sections: Vec<Section>,
+    pub cannot: Option<&'static str>,
+    pub notes: Vec<&'static str>,
+    pub confirm: &'static str,
+    pub confirm_tip: String,
 }
 
 /// One line of Versions.
@@ -839,69 +1092,80 @@ pub struct Projects {
 }
 
 /// The main panel for a row picked, as it's drawn.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Detail {
     pub title: String,
-    pub subtitle: String,
-    /// Why the repo suggests it, or its own description: quoted, as neither
-    /// is Threadbear's word.
-    pub says: Option<String>,
+    pub tile: Tile,
+    /// One line on what it's for: its author's, or the repo's.
+    pub line: Option<String>,
+    /// Beside the name.
+    pub full: bool,
+    /// It wants something of you: what, and how things stand till then.
+    pub waits: Option<String>,
     /// What's wrong, in orange.
     pub problems: Vec<String>,
     pub notes: Vec<String>,
-    /// The Full access warning, with what makes it so.
-    pub full: Option<Vec<String>>,
+    pub about: Option<String>,
+    pub uses: Vec<Use>,
+    pub sketch: Option<Sketch>,
     pub sections: Vec<Section>,
-    pub keeps_up: bool,
-    /// The choice of projects, over the buttons while you're turning it on.
+    /// The choice of projects, while you're turning it on.
     pub choose: Option<Projects>,
     pub main: Option<MainButton>,
-    /// "Stay on 1.3.0", beside Allow and update.
+    pub sheet: Option<Sheet>,
+    /// "Stay on 1.3.0", beside Review, till you've said so.
     pub stay: Option<String>,
     /// The switch at the top, for one that's been allowed.
     pub on: Option<bool>,
     pub projects: Option<Projects>,
     pub versions: Vec<VersionLine>,
+    /// "From the Walkies repo", then its version: the quiet line at the foot.
+    pub from: String,
+    pub version: Option<String>,
     pub removable: bool,
 }
 
-fn quoted(who: &str, words: &str) -> String {
-    format!("{who}: \u{201C}{words}\u{201D}")
+/// Riskiest first, so a long list can't push a command out of sight under
+/// things that don't matter.
+fn by_risk<'a>(reach: impl IntoIterator<Item = &'a Reach>, new: bool) -> Vec<Line> {
+    let mut of: Vec<&Reach> = reach.into_iter().collect();
+    of.sort_by_key(|r| match r.kind {
+        ReachKind::Other => 0,
+        ReachKind::Run => 1,
+        ReachKind::Press => 2,
+        ReachKind::Prompt => 3,
+        ReachKind::Page => 4,
+        ReachKind::Open => 5,
+        ReachKind::Links => 6,
+        ReachKind::Git => 7,
+        ReachKind::Thread => 8,
+    });
+    of.into_iter().map(|r| r.shown(new)).collect()
 }
 
-fn version_words(version: Option<&str>) -> String {
-    version.map_or_else(
-        || "No version number".to_owned(),
-        |v| format!("Version {v}"),
-    )
-}
-
-/// "It can" and "It can't" for a Limited plugin.
-fn reach_sections(reach: &[Reach]) -> Vec<Section> {
-    let mut lines: Vec<Line> = reach.iter().map(|r| r.shown(false)).collect();
-    if lines.is_empty() {
-        lines.push(Line {
-            text: "Only show what it adds".to_owned(),
-            ..Line::default()
-        });
+fn nothing() -> Line {
+    Line {
+        text: "Only show what it adds".to_owned(),
+        icon: Some("eye"),
+        ..Line::default()
     }
-    let (cannot, notes) = cannot(reach);
-    vec![
-        Section {
-            title: "It can",
-            lines,
-            notes: Vec::new(),
+}
+
+/// "It will be able to", with how many when there are more than fit at once.
+fn able_to(lines: Vec<Line>) -> Section {
+    let title = match lines.len() {
+        n if n > 5 => format!("It will be able to do these {n} things"),
+        _ => "It will be able to".to_owned(),
+    };
+    Section {
+        title,
+        lines: if lines.is_empty() {
+            vec![nothing()]
+        } else {
+            lines
         },
-        Section {
-            title: "It can't",
-            lines: vec![Line {
-                text: cannot.to_owned(),
-                side: Some("Threadbear stops it".to_owned()),
-                ..Line::default()
-            }],
-            notes,
-        },
-    ]
+        notes: Vec::new(),
+    }
 }
 
 /// What a Limited plugin can't do, given what it can, and what's worth
@@ -911,141 +1175,298 @@ pub fn cannot(reach: &[Reach]) -> (&'static str, Vec<&'static str>) {
     let has = |kinds: &[ReachKind]| reach.iter().any(|r| kinds.contains(&r.kind));
     let mut notes = Vec::new();
     if has(&[ReachKind::Run, ReachKind::Press]) {
-        notes.push("A command above does whatever it does when you run it yourself, which can include reading files and going online.");
+        notes.push("A command does whatever it does when you run it yourself, which can include reading files and going online.");
     }
     if has(&[ReachKind::Prompt]) {
-        notes.push("A message above goes to the thread's agent, which can do whatever you let it.");
+        notes.push("A message goes to the thread's agent, which can do whatever you let it.");
     }
     if has(&[ReachKind::Page]) {
-        notes.push("A page above is a website, and works like one.");
+        notes.push("A page is a website, and works like one.");
     }
+    // Its git questions name files, though never what's in them.
     let words = if has(&[ReachKind::Other]) {
-        "Reach anything that isn't listed above"
+        "It can't do anything that isn't listed here."
     } else if has(&[ReachKind::Run, ReachKind::Press]) {
-        "Run anything else, or read your files or talk to anywhere by itself"
+        "It can't run anything else, or read your files or go online by itself."
     } else if has(&[ReachKind::Page, ReachKind::Open, ReachKind::Links]) {
-        "Read your files, run anything, or talk to anywhere else"
+        "It can't read what's in your files, run commands or go anywhere else online."
     } else {
-        "Read your files, run anything, or talk to anywhere"
+        "It can't read what's in your files, run commands or go online."
     };
-    let words =
-        if has(&[ReachKind::Git]) && !has(&[ReachKind::Other, ReachKind::Run, ReachKind::Press]) {
-            // Its git questions name files, though never what's in them.
-            "Read what's in your files, run anything, or talk to anywhere else"
-        } else {
-            words
-        };
     (words, notes)
 }
 
-fn adds_section(adds: &[Adds]) -> Option<Section> {
-    (!adds.is_empty()).then(|| Section {
-        title: "It adds",
-        lines: adds.iter().map(Adds::shown).collect(),
+/// What it adds, on the page of one that doesn't say how it's used, and
+/// always for a part of it that does nothing here.
+fn adds_section(adds: &[Adds], page: &Page) -> Option<Section> {
+    let said = !page.uses.is_empty();
+    let lines: Vec<Line> = adds
+        .iter()
+        .filter(|a| !said || a.off.is_some())
+        .map(Adds::shown)
+        .collect();
+    (!lines.is_empty()).then(|| Section {
+        title: "It adds".to_owned(),
+        lines,
         notes: Vec::new(),
     })
 }
 
-/// All a Full access plugin starts and tells agents, whole: its servers, and
-/// the commands its own buttons and panels run.
+/// All a Full access plugin starts, does in your threads and tells agents,
+/// whole: a yes allows every bit of it.
 fn full_sections(
     commands: &[String],
     skills: &[(String, String)],
     reach: &[Reach],
-) -> impl Iterator<Item = Section> {
+) -> Vec<Section> {
     let servers = commands.iter().map(|c| Line {
+        icon: Some("terminal"),
+        text: "A program for your agents".to_owned(),
         code: Some(c.clone()),
         ..Line::default()
     });
-    let own = reach
-        .iter()
-        .filter(|r| matches!(r.kind, ReachKind::Run | ReachKind::Press))
-        .map(|r| r.shown(false));
+    let (own, other): (Vec<&Reach>, Vec<&Reach>) =
+        (reach.iter()).partition(|r| matches!(r.kind, ReachKind::Run | ReachKind::Press));
+    let own = by_risk(own, false);
     let skills = skills.iter().map(|(name, about)| Line {
+        icon: Some("text.alignleft"),
         strong: Some(name.clone()),
         note: (!about.is_empty()).then(|| about.clone()),
         ..Line::default()
     });
     [
         ("It runs", servers.chain(own).collect::<Vec<_>>()),
+        ("In your threads, it can", by_risk(other, false)),
         ("Skills it gives your agents", skills.collect()),
     ]
     .into_iter()
     .filter(|(_, lines)| !lines.is_empty())
     .map(|(title, lines)| Section {
-        title,
+        title: title.to_owned(),
         lines,
         notes: Vec::new(),
     })
+    .collect()
 }
 
 pub fn suggested_detail(s: &Suggested) -> Detail {
-    let place = if s.path.is_empty() {
-        format!("in the {} repo", s.repo_name)
-    } else {
-        format!("in the {} repo at {}", s.repo_name, s.path)
-    };
     let full = s.access == Access::Full;
-    let mut sections: Vec<Section> = adds_section(&s.adds).into_iter().collect();
-    if !full && s.problem.is_none() {
-        sections.extend(reach_sections(&s.reach));
-    }
-    if full {
-        sections.extend(full_sections(&s.commands, &s.skills, &s.reach));
-    }
+    let sheet = (!full && s.problem.is_none())
+        .then(|| s.digest.clone())
+        .flatten()
+        .map(|digest| {
+            let (cannot, notes) = cannot(&s.reach);
+            Sheet {
+                digest,
+                places: vec![s.repo.clone()],
+                title: format!("Turn on {} in {}?", s.name, s.repo_name),
+                from: format!("From the {} repo", s.repo_name),
+                full: None,
+                sections: vec![able_to(by_risk(&s.reach, false))],
+                cannot: Some(cannot),
+                notes,
+                confirm: "Turn on",
+                confirm_tip: format!("Turn on {} for {}", s.name, s.repo_name),
+            }
+        });
     Detail {
-        title: if full {
-            format!("Add {}?", s.name)
-        } else {
-            format!("Turn on {}?", s.name)
-        },
-        subtitle: format!(
-            "{}, {place}. Nobody has checked it.",
-            version_words(s.version.as_deref())
-        ),
-        says: s
-            .why
-            .as_deref()
-            .map(|w| quoted(&format!("Why {} suggests it", s.repo_name), w))
-            .or_else(|| {
-                s.description
-                    .as_deref()
-                    .map(|d| quoted("In its own words", d))
-            }),
+        title: s.name.clone(),
+        tile: s.page.tile(),
+        line: s.description.clone().or_else(|| s.why.clone()),
+        full,
+        waits: None,
         problems: s
             .problem
             .iter()
             .map(|p| format!("It can't be added: {p}"))
             .collect(),
-        notes: if full || s.problem.is_some() {
-            Vec::new()
-        } else {
-            vec![format!(
-                "It'll be on for {} only. You can add other projects after.",
-                s.repo_name
-            )]
-        },
-        full: full.then(|| s.full_why.clone()),
-        sections,
-        keeps_up: !full && s.problem.is_none(),
+        notes: Vec::new(),
+        about: s.page.about.clone(),
+        uses: s.page.uses.clone(),
+        sketch: sketch(&s.adds, &s.page),
+        sections: adds_section(&s.adds, &s.page).into_iter().collect(),
         choose: None,
         main: s.problem.is_none().then(|| MainButton {
             act: Act::AddSuggested,
             // Full access is only ever trusted on its own page.
             label: if full { "Add" } else { "Turn on" },
-            tip: if full {
-                format!("Add {}, turned off. You trust it on the next page", s.name)
-            } else {
-                format!("Turn on {} for {}", s.name, s.repo_name)
+            tip: match (s.digest.is_none(), full) {
+                (true, _) => UNREAD.to_owned(),
+                (_, true) => format!("Add {}, turned off. You turn it on next", s.name),
+                _ => TURN_ON_TIP.to_owned(),
             },
             blocked: s.digest.is_none().then_some(UNREAD),
         }),
+        sheet,
         stay: None,
         on: None,
         projects: None,
         versions: Vec::new(),
+        from: format!("From the {} repo", s.repo_name),
+        version: s.version.clone(),
         removable: false,
     }
+}
+
+/// Where it'll be on, for the sheet's title: " in walkies", " everywhere".
+fn placed(p: &Installed, place: &Place) -> String {
+    if !p.has_ui {
+        return String::new();
+    }
+    if place.everywhere && !p.needs_project {
+        return " everywhere".to_owned();
+    }
+    // Two folders of one name are told apart by the folder they're in.
+    let name = |f: &String| {
+        let own = folder_name(f);
+        let twice = (place.projects.iter()).any(|o| o != f && folder_name(o) == own);
+        let above = trimmed(f).strip_suffix(own.as_str()).map(folder_name);
+        match above.filter(|a| twice && !a.is_empty()) {
+            Some(above) => exact(&format!("{above}/{own}")),
+            None => exact(&own),
+        }
+    };
+    match place.projects.as_slice() {
+        [] => String::new(),
+        [one] => format!(" in {}", name(one)),
+        [one, two] => format!(" in {} and {}", name(one), name(two)),
+        more => format!(" in {} projects", more.len()),
+    }
+}
+
+/// What its blue button asks: the first time, what it can do; after that,
+/// what's new since you last said yes.
+fn installed_sheet(p: &Installed, place: &Place, home: &str) -> Option<Sheet> {
+    let digest = p.offered()?.to_owned();
+    let (first, update, full) = (p.first_time(), p.wants_more(), p.full());
+    let to = p.waiting.as_ref().and_then(|w| w.version.as_deref());
+    let mut sections = Vec::new();
+    if full {
+        sections.extend(full_sections(&p.commands, &p.skills, &p.reach));
+    } else if first || p.more.is_empty() || p.unseen() {
+        sections.push(able_to(by_risk(&p.reach, false)));
+    } else {
+        sections.push(Section {
+            title: to.map_or_else(
+                || "It would also be able to".to_owned(),
+                |v| format!("With {v} it would also be able to"),
+            ),
+            lines: by_risk(&p.more, true),
+            notes: Vec::new(),
+        });
+        let before = by_risk(p.has(), false);
+        if !before.is_empty() {
+            sections.push(Section {
+                title: "As it can now".to_owned(),
+                lines: before,
+                notes: Vec::new(),
+            });
+        }
+    }
+    let (limits, notes) = cannot(&p.reach);
+    // Somewhere new is part of the question. Where it was before isn't.
+    let place_asked = if p.asks_where() {
+        placed(p, place)
+    } else {
+        String::new()
+    };
+    let (title, confirm, confirm_tip) = match (full, first, update) {
+        (_, true, _) => (
+            format!("Turn on {}{place_asked}?", p.name),
+            "Turn on",
+            format!("Turn on {}", p.name),
+        ),
+        (_, _, true) if p.unseen() => (
+            format!("Let {} add to your threads{}?", p.name, placed(p, place)),
+            "Allow",
+            format!("Let {} add this to your threads", p.name),
+        ),
+        (false, _, true) if p.more.is_empty() => (
+            format!("Update {}{place_asked}?", p.name),
+            "Allow and update",
+            format!("Update {}", p.name),
+        ),
+        (false, _, true) => (
+            format!("Let {} do more{place_asked}?", p.name),
+            "Allow and update",
+            format!("Let {} do what's new, and update it", p.name),
+        ),
+        _ => (
+            format!("Trust {} as it is now{place_asked}?", p.name),
+            "Trust",
+            format!("Trust {} as it is now", p.name),
+        ),
+    };
+    let (everywhere, folders) = if p.asks_where() {
+        (place.everywhere, &place.projects)
+    } else {
+        (p.everywhere, &p.projects)
+    };
+    Some(Sheet {
+        digest,
+        places: if everywhere && !p.needs_project {
+            vec!["everywhere".to_owned()]
+        } else {
+            folders.clone()
+        },
+        title,
+        from: format!("From {}", shown_path(&p.dir, home)),
+        full: full.then(|| p.full_why.clone()),
+        sections,
+        cannot: (!full).then_some(limits),
+        notes: if full { Vec::new() } else { notes },
+        confirm,
+        confirm_tip,
+    })
+}
+
+/// What leaving an update alone is called.
+fn stays(p: &Installed) -> Option<String> {
+    p.wants_more().then(|| {
+        let to = p.waiting.as_ref().and_then(|w| w.version.as_deref());
+        match p.version_now() {
+            _ if p.full() || p.unseen() => "Not now".to_owned(),
+            Some(v) if Some(v) != to => format!("Stay on {v}"),
+            _ => "Keep the one I have".to_owned(),
+        }
+    })
+}
+
+/// What it wants of you, and how things are until you say.
+fn waits_for(p: &Installed) -> Option<String> {
+    let full = p.full();
+    if !p.wants_more() {
+        return (!p.first_time() && p.trust.needs_trust()).then(|| {
+            "Its files changed since you trusted it, so it's stopped until you trust it again."
+                .to_owned()
+        });
+    }
+    let to = p.waiting.as_ref().and_then(|w| w.version.as_deref());
+    let what = to.map_or_else(|| "A new version".to_owned(), |v| format!("Version {v}"));
+    let wants = if p.unseen() {
+        "It wants to add buttons and panels to your threads.".to_owned()
+    } else if full {
+        "It has changed.".to_owned()
+    } else if p.more.is_empty() {
+        format!("{what} is ready.")
+    } else {
+        format!("{what} wants to do more than you allowed.")
+    };
+    let still = match p.version_now() {
+        // Its skills and servers are trusted already, and in use.
+        _ if p.unseen() && full && p.enabled && !p.trust.needs_trust() => {
+            "Everything else in it works as before.".to_owned()
+        }
+        _ if p.unseen() => "None of them are on yet.".to_owned(),
+        // Those stop as soon as its files change. What it adds to threads
+        // stays at the version allowed.
+        _ if full => "Its skills and servers are stopped until you trust it again. Its buttons and panels are still the ones you had.".to_owned(),
+        Some(v) if Some(v) != to && p.enabled => format!("You still have {v}, and it works."),
+        Some(v) if Some(v) != to => format!("You still have {v}, and it's off."),
+        _ if p.enabled => "You still have the one you allowed, and it works.".to_owned(),
+        _ => "You still have the one you allowed, and it's off.".to_owned(),
+    };
+    Some(format!("{wants} {still}"))
 }
 
 /// `place` is what you've picked so far, for one you're turning on.
@@ -1058,67 +1479,27 @@ pub fn installed_detail<Tz: TimeZone>(
     home: &str,
     now: &DateTime<Tz>,
 ) -> Detail {
-    let (first, update, full) = (p.first_time(), p.needs_you(), p.full());
-    let from = shown_path(&p.dir, home);
-    let changed = !first && !update && p.trust.needs_trust();
-    let (title, subtitle) = if update {
-        let to = p.waiting.as_ref().and_then(|w| w.version.as_deref());
-        let have = p.version_now();
-        let still = match have {
-            // Its skills and servers are trusted already, and in use.
-            _ if p.unseen() && full && p.enabled && !p.trust.needs_trust() => {
-                "Its buttons and panels aren't on yet. Everything else in it works as before."
-                    .to_owned()
-            }
-            _ if p.unseen() => "Its buttons and panels aren't on yet.".to_owned(),
-            // Those stop as soon as its files change. What it adds to threads
-            // stays at the version allowed.
-            _ if full => "Its skills and servers are stopped until you trust it again. Its buttons and panels are still the ones you had.".to_owned(),
-            Some(v) if Some(v) != to => format!("You still have {v}, and it works."),
-            _ => "You still have the one you allowed, and it works.".to_owned(),
-        };
-        (
-            if p.unseen() {
-                format!("{} wants to add to your threads", p.name)
-            } else if full {
-                format!("{} has changed", p.name)
-            } else if p.more.is_empty() {
-                format!("{} has a new version", p.name)
-            } else {
-                format!("{} wants to reach more", p.name)
-            },
-            format!("{}. {still}", version_words(to)),
-        )
-    } else {
-        let subtitle = format!("{}, from {from}", version_words(p.version_now()));
-        if first && p.valid {
-            (
-                format!("Turn on {}?", p.name),
-                format!("{subtitle}. Nobody has checked it."),
-            )
-        } else if changed {
-            (format!("{} has changed", p.name), subtitle)
-        } else {
-            (p.name.clone(), subtitle)
-        }
-    };
-
+    let (first, update, full) = (p.first_time(), p.wants_more(), p.full());
+    let changed = !first && !update && p.stopped();
     let mut problems: Vec<String> = Vec::new();
+    let had = p.version_now().unwrap_or("the version you allowed");
     if !p.valid {
-        problems.push("Threadbear can't read this plugin.".to_owned());
+        problems.push(if p.kept() {
+            format!("Threadbear can't read its folder now, so you still have {had}.")
+        } else {
+            "Threadbear can't read this plugin.".to_owned()
+        });
     }
     problems.extend(p.errors.iter().cloned());
     if let Some(why) = &p.ui_problem {
-        problems.push(format!("None of what it adds works: {why}"));
+        problems.push(if p.newer_broken() {
+            format!("Its newer version can't be used, so you still have {had}: {why}")
+        } else {
+            format!("None of what it adds works: {why}")
+        });
     }
     if let Some(why) = p.read_problem.as_ref().filter(|_| p.enabled && !first) {
         problems.push(format!("Its last read didn't work: {why}"));
-    }
-    if changed {
-        problems.push(
-            "Its files changed since you trusted it, so it's stopped until you trust it again."
-                .to_owned(),
-        );
     }
     let notes = p
         .held
@@ -1131,42 +1512,25 @@ pub fn installed_detail<Tz: TimeZone>(
         })
         .collect();
 
-    let mut sections = Vec::new();
-    if update && !full {
-        if !p.more.is_empty() {
-            sections.push(Section {
-                title: "New",
-                lines: p.more.iter().map(|r| r.shown(true)).collect(),
-                notes: Vec::new(),
-            });
-        }
-        let before: Vec<Line> = p
-            .reach
-            .iter()
-            .filter(|r| !p.more.iter().any(|m| m.key == r.key))
-            .map(|r| r.shown(false))
-            .collect();
-        if !before.is_empty() {
-            sections.push(Section {
-                title: "Same as before",
-                lines: before,
-                notes: Vec::new(),
-            });
-        }
-    } else if p.valid {
-        sections.extend(adds_section(&p.adds));
-        if !full && p.ui_problem.is_none() {
-            let mut can = reach_sections(&p.reach);
-            if !first {
-                can.truncate(1);
-                can[0].title = "What it can reach";
+    let mut sections: Vec<Section> = Vec::new();
+    if p.valid {
+        sections.extend(adds_section(&p.adds, &p.page));
+        // Before it's on, this is the sheet's to ask.
+        if !first {
+            if full {
+                sections.extend(full_sections(&p.commands, &p.skills, &p.reach));
+            } else if p.ui_problem.is_none() && !p.unseen() {
+                let mut lines = by_risk(p.has(), false);
+                if lines.is_empty() {
+                    lines.push(nothing());
+                }
+                sections.push(Section {
+                    title: "What it can do".to_owned(),
+                    lines,
+                    notes: Vec::new(),
+                });
             }
-            sections.extend(can);
         }
-    }
-
-    if full {
-        sections.extend(full_sections(&p.commands, &p.skills, &p.reach));
     }
 
     let asks = p.valid && p.asks() && (full || p.ui_problem.is_none());
@@ -1174,61 +1538,47 @@ pub fn installed_detail<Tz: TimeZone>(
     let blocked = trust_request(p, place).err();
     let main = asks.then(|| MainButton {
         act: Act::Trust,
-        label: match (full, update) {
-            (true, _) => "Trust",
-            (false, true) if !p.unseen() => "Allow and update",
-            (false, _) => "Turn on",
+        label: if first { "Turn on" } else { "Review" },
+        tip: match blocked {
+            Some(why) => why.to_owned(),
+            None if first => TURN_ON_TIP.to_owned(),
+            None => "See what's new before you say yes".to_owned(),
         },
-        tip: blocked
-            .map(str::to_owned)
-            .unwrap_or_else(|| match (full, update) {
-                _ if p.unseen() => format!("Let {} add this to your threads", p.name),
-                (true, false) => format!("Trust {} and turn it on", p.name),
-                (true, true) => format!("Trust {} as it is now", p.name),
-                (false, true) => format!("Let {} reach what's new, and update it", p.name),
-                (false, false) => format!("Turn on {}", p.name),
-            }),
         blocked,
     });
     let allowed = p.valid && !first && !changed;
-    // One stopped because its files changed can't be switched on: it's
-    // trusted again, or removed.
-    let switches = allowed
-        && if full {
-            !p.trust.needs_trust()
-        } else {
-            !p.unseen()
-        };
+    // One stopped because its files changed can't be switched on (it's trusted
+    // again, or removed), but what's still in your threads can be turned off.
+    let switches = p.kept()
+        || (allowed
+            && if full {
+                !p.trust.needs_trust()
+            } else {
+                !p.unseen()
+            });
     Detail {
-        title,
-        subtitle,
-        says: p
-            .description
-            .as_deref()
-            .filter(|_| !update)
-            .map(|d| quoted("In its own words", d)),
+        title: p.name.clone(),
+        tile: p.page.tile(),
+        line: p.description.clone(),
+        full,
+        waits: asks.then(|| waits_for(p)).flatten(),
         problems,
         notes,
-        full: full.then(|| p.full_why.clone()),
+        about: p.page.about.clone(),
+        uses: p.page.uses.clone(),
+        sketch: sketch(&p.adds, &p.page),
         sections,
-        keeps_up: first && !full && asks,
         choose: choosing.then(|| Projects {
-            title: "Turn it on for",
+            title: "Where should it be on?",
             everywhere: (!p.needs_project).then_some(place.everywhere),
             folders: place.projects.clone(),
             note: (p.needs_project && place.projects.is_empty()).then_some(
                 "It works in a project's folder, so pick at least one. It does nothing in the others.",
             ),
         }),
+        sheet: asks.then(|| installed_sheet(p, place, home)).flatten(),
         main,
-        stay: update.then(|| {
-            let to = p.waiting.as_ref().and_then(|w| w.version.as_deref());
-            match p.version_now() {
-                _ if full || p.unseen() => "Not now".to_owned(),
-                Some(v) if Some(v) != to => format!("Stay on {v}"),
-                _ => "Keep the one I have".to_owned(),
-            }
-        }),
+        stay: stays(p).filter(|_| asks && !p.later),
         on: switches.then_some(p.enabled),
         projects: (allowed && p.has_ui && !choosing && !p.unseen()).then(|| Projects {
             title: "On for",
@@ -1237,7 +1587,14 @@ pub fn installed_detail<Tz: TimeZone>(
             note: (!p.everywhere && p.projects.is_empty())
                 .then_some("No project yet, so you won't see it anywhere."),
         }),
-        versions: version_lines(p, now),
+        // One alone is only the version it's on, which the foot has.
+        versions: if p.versions.len() > 1 {
+            version_lines(p, now)
+        } else {
+            Vec::new()
+        },
+        from: format!("From {}", shown_path(&p.dir, home)),
+        version: p.version_now().map(str::to_owned),
         removable: true,
     }
 }
@@ -1340,13 +1697,6 @@ pub fn day<Tz: TimeZone>(at_ms: i64, now: &DateTime<Tz>) -> String {
                 format!("{} {month} {}", at.day(), at.year())
             }
         }
-    }
-}
-
-fn on_day<Tz: TimeZone>(at_ms: i64, now: &DateTime<Tz>) -> String {
-    match day(at_ms, now) {
-        d if d == "Today" || d == "Yesterday" => d.to_lowercase(),
-        d => format!("on {d}"),
     }
 }
 
@@ -1483,45 +1833,217 @@ mod tests {
         );
     }
 
+    // Codex's review, 23 Dec 2026: one of these read as off while its panel
+    // still ran, and the other lit the dot with no way to put it out.
     #[test]
-    fn suggestions_are_grouped_by_the_repo_that_makes_them() {
-        let s = |repo: &str, dir: &str| json!({ "repo": repo, "dir": dir, "name": dir });
-        let snap = Snapshot::decode(
-            &json!({ "ui": true, "suggested": [s("/w/a", "1"), s("/w/b", "2"), s("/w/a", "3")] }),
+    fn what_you_allowed_is_on_whatever_its_folder_has_become() {
+        // A newer version this Threadbear can't use: nothing to say yes to.
+        let broken = plugin(with(
+            weather(),
+            json!({ "version": "3.0.0", "digest": "d3", "trustState": "changed", "reach": [], "adds": [], "uiProblem": "It needs a newer Threadbear." }),
+        ));
+        assert_eq!((broken.group(), broken.needs_you()), (Group::On, false));
+        assert_eq!(broken.row_line(), "Its newer version can't be used");
+        let d = detail(&broken);
+        assert_eq!(
+            d.problems,
+            ["Its newer version can't be used, so you still have 2.0.2: It needs a newer Threadbear."]
         );
-        let groups: Vec<(&str, usize)> = snap
-            .by_repo()
-            .iter()
-            .map(|(name, of)| (*name, of.len()))
+        assert_eq!((d.on, d.main, d.sheet), (Some(true), None, None));
+        assert!(d.projects.is_some());
+
+        let gone = plugin(with(
+            weather(),
+            json!({ "valid": false, "trustState": "not-needed", "digest": null, "errors": ["No plugin.json."] }),
+        ));
+        assert_eq!(gone.group(), Group::On);
+        assert_eq!(gone.row_line(), "Its folder can't be read");
+        let d = detail(&gone);
+        assert_eq!(d.on, Some(true));
+        assert_eq!(
+            d.problems[0],
+            "Threadbear can't read its folder now, so you still have 2.0.2."
+        );
+
+        // A Full access one's skills stop as soon as its files change. Its
+        // panel doesn't, so it's on and can be turned off.
+        let full = |over: Value| {
+            plugin(with(
+                wants_more(),
+                with(
+                    json!({ "access": "full", "trustState": "changed", "waiting": { "digest": "n4", "later": true } }),
+                    over,
+                ),
+            ))
+        };
+        let put_off = full(json!({}));
+        assert_eq!(put_off.group(), Group::On);
+        assert_eq!(put_off.row_line(), "Its skills and servers are stopped");
+        assert_eq!(detail(&put_off).on, Some(true));
+        let off = full(json!({ "enabled": false, "waiting": { "digest": "n4" } }));
+        assert_eq!((off.group(), off.needs_you()), (Group::Off, false));
+        let d = detail(&off);
+        assert_eq!(d.on, None, "it's trusted again before it can be on");
+        assert!(d.main.is_some());
+    }
+
+    #[test]
+    fn a_yes_covers_all_it_does_and_where() {
+        // Its panel and buttons are allowed with its skills, so they're said.
+        let full = plugin(with(
+            fresh(false),
+            json!({
+                "access": "full", "fullWhy": ["It has skills."], "skills": [{ "name": "walk", "description": "" }],
+                "reach": [
+                    reach("prompt", "Send this message when you press “Go”:", Some("Delete it all.")),
+                    reach("page", "Show the page", Some("https://a.com/")),
+                    reach("press", "Run, when you press “Start”,", Some("npm start")),
+                    reach("git", "Read this project's git branches", None),
+                    reach("thread", "See the thread's title", None)
+                ]
+            }),
+        ));
+        let sheet = detail(&full).sheet.unwrap();
+        let said: Vec<(&str, usize)> = (sheet.sections.iter())
+            .map(|s| (s.title.as_str(), s.lines.len()))
             .collect();
-        assert_eq!(groups, [("a", 2), ("b", 1)]);
+        assert_eq!(
+            said,
+            [
+                ("It runs", 1),
+                ("In your threads, it can", 4),
+                ("Skills it gives your agents", 1)
+            ]
+        );
+        let place = |of: &[&str]| Place {
+            everywhere: false,
+            projects: of.iter().map(|&f| f.to_owned()).collect(),
+        };
+        let asks = trust_request(&full, &place(&["/w/a"])).unwrap();
+        assert_eq!(asks["reach"].as_array().unwrap().len(), 5);
+
+        // An update that has to be somewhere now says where.
+        let nowhere = plugin(with(
+            wants_more(),
+            json!({ "projects": [], "everywhere": true, "needsProject": true }),
+        ));
+        let d = installed_detail(&nowhere, &place(&["/w/a"]), false, "/Users/alex", &now());
+        let sheet = d.sheet.unwrap();
+        assert_eq!(sheet.title, "Let rust-checks do more in a?");
+        assert_eq!(sheet.from, "From ~/dev/weather");
+        assert_eq!(sheet.places, ["/w/a"]);
+
+        // The same words about somewhere else aren't the same yes.
+        let one = plugin(wants_more());
+        let other = plugin(with(wants_more(), json!({ "projects": ["/w/walkies"] })));
+        let (a, b) = (detail(&one).sheet.unwrap(), detail(&other).sheet.unwrap());
+        assert_eq!(a.title, b.title);
+        assert_ne!(a, b);
+        assert_eq!(
+            placed(&plugin(fresh(true)), &place(&["/w/a/app", "/w/b/app/"])),
+            " in a/app and b/app"
+        );
+        assert_eq!(
+            placed(&plugin(fresh(true)), &place(&["/w/a/app", "/w/b/web"])),
+            " in app and web"
+        );
     }
 
     #[test]
     fn a_rows_line_says_how_it_is() {
-        let says = |over: Value| plugin(with(weather(), over)).row_line(&now());
-        assert_eq!(says(json!({})), "Updated on Sunday");
-        assert_eq!(says(json!({ "versions": [] })), "Up to date");
+        let says = |over: Value| plugin(with(weather(), over)).row_line();
+        // All's well, so it's what it's for: never that it's up to date.
+        assert_eq!(says(json!({ "description": "Rain" })), "Rain");
+        assert_eq!(says(json!({})), "On");
         assert_eq!(says(json!({ "enabled": false })), "Turned off");
-        assert_eq!(says(json!({ "projects": [] })), "Not on for any project");
+        assert_eq!(
+            says(json!({ "enabled": false, "description": "Rain" })),
+            "Rain"
+        );
+        assert_eq!(
+            says(json!({ "projects": [], "description": "Rain" })),
+            "Not on for any project"
+        );
         assert_eq!(
             says(json!({ "readProblem": "x" })),
             "Its last read didn't work"
         );
-        assert_eq!(says(json!({ "valid": false })), "Threadbear can't read it");
         assert_eq!(
-            plugin(wants_more()).row_line(&now()),
-            "Wants to reach something new"
+            says(json!({ "valid": false, "running": null })),
+            "Threadbear can't read it"
         );
-        assert_eq!(plugin(fresh(true)).row_line(&now()), "Not turned on yet");
+        assert_eq!(plugin(wants_more()).row_line(), "Wants to do more");
+        assert_eq!(plugin(fresh(true)).row_line(), "Not turned on yet");
     }
 
     #[test]
-    fn a_rows_version_says_what_it_would_become() {
-        assert_eq!(plugin(weather()).row_meta(), "2.0.2");
-        assert_eq!(plugin(wants_more()).row_meta(), "1.3.0 \u{2192} 1.4.0");
-        let full = plugin(with(weather(), json!({ "access": "full" })));
-        assert_eq!(full.row_meta(), "2.0.2 \u{00B7} Full access");
+    fn a_thread_has_it_by_what_the_runner_put_in_it() {
+        let p = plugin(weather());
+        assert_eq!(p.panel_id().as_deref(), Some("plugin.weather.rain"));
+        let thread = |v: Value| -> ThreadSummary {
+            serde_json::from_value(with(
+                json!({ "id": "t", "title": "T", "status": "idle" }),
+                v,
+            ))
+            .unwrap()
+        };
+        let of = |patch: &str| json!([{ "id": "x", "title": "X", "patch": patch }]);
+        assert!(p.in_thread(&thread(json!({ "panels": of("plugin:weather") }))));
+        assert!(p.in_thread(&thread(json!({ "actions": of("plugin:weather") }))));
+        assert!(!p.in_thread(&thread(json!({ "panels": of("plugin:weather-2") }))));
+        assert!(!p.in_thread(&thread(json!({}))));
+    }
+
+    #[test]
+    fn a_suggestions_line_says_what_its_for() {
+        let of = |over: Value| {
+            let base =
+                json!({ "repo": "/w/walkies", "repoName": "Walkies", "dir": "/w/walkies/p" });
+            Suggested::decode(&with(base, over)).unwrap().row_line()
+        };
+        assert_eq!(
+            of(json!({ "description": "Live numbers", "why": "Ours" })),
+            "Live numbers"
+        );
+        assert_eq!(of(json!({ "why": "Ours" })), "Ours");
+        assert_eq!(of(json!({})), "From the Walkies repo");
+        assert_eq!(
+            of(json!({ "description": "x", "problem": "y" })),
+            "It can't be added"
+        );
+    }
+
+    #[test]
+    fn put_off_it_stops_asking_and_can_still_be_allowed() {
+        let later = |v: Value| {
+            let waiting = json!({ "digest": "n4", "version": "1.4.0", "later": true });
+            plugin(with(v, json!({ "waiting": waiting })))
+        };
+        let p = later(wants_more());
+        assert!(!p.needs_you() && p.wants_more());
+        // The runner calls a Limited one with a version waiting changed: what
+        // you allowed runs on all the same.
+        let p = Installed {
+            trust: TrustState::Changed,
+            ..p
+        };
+        assert_eq!(p.group(), Group::On);
+        assert_eq!(p.row_line(), "You put off an update");
+        let d = detail(&p);
+        assert_eq!(d.main.as_ref().unwrap().label, "Review");
+        assert!(d.stay.is_none() && d.waits.is_some() && d.sheet.is_some());
+        assert_eq!(d.on, Some(true));
+        // A Full access one's skills are stopped till it's trusted again. What
+        // it adds to threads isn't.
+        let full = json!({ "access": "full", "trustState": "changed" });
+        let p = later(with(wants_more(), full));
+        assert_eq!(p.group(), Group::On);
+        assert_eq!(p.row_line(), "Its skills and servers are stopped");
+        // One with only its skills trusted has those.
+        let unseen = json!({ "access": "full", "running": null, "versions": [] });
+        let p = later(with(wants_more(), unseen));
+        assert_eq!(p.group(), Group::On);
+        assert_eq!(p.row_line(), "What it adds isn't on");
     }
 
     #[test]
@@ -1574,87 +2096,173 @@ mod tests {
             let (words, notes) = cannot(&reach);
             (words, notes.len())
         };
-        assert_eq!(
-            of(&["thread"]).0,
-            "Read your files, run anything, or talk to anywhere"
-        );
+        let plain = "It can't read what's in your files, run commands or go online.";
+        assert_eq!(of(&["thread"]).0, plain);
+        assert_eq!(of(&["git"]).0, plain);
         assert_eq!(
             of(&["links"]).0,
-            "Read your files, run anything, or talk to anywhere else"
+            "It can't read what's in your files, run commands or go anywhere else online."
         );
-        assert!(of(&["git"]).0.starts_with("Read what's in your files"));
         // A command reads files and goes online as it likes.
         for kind in ["run", "press"] {
             let (words, notes) = of(&[kind, "git"]);
             assert_eq!(
                 words,
-                "Run anything else, or read your files or talk to anywhere by itself"
+                "It can't run anything else, or read your files or go online by itself."
             );
             assert_eq!(notes, 1);
         }
         assert_eq!(of(&["prompt", "page"]).1, 2);
         assert_eq!(
             of(&["run", "camera"]).0,
-            "Reach anything that isn't listed above"
+            "It can't do anything that isn't listed here."
         );
     }
 
-    #[test]
-    fn a_suggestion_says_where_its_from_and_what_it_reaches() {
-        let snap = Snapshot::decode(&json!({ "ui": true, "suggested": [{
+    /// A suggestion with a page of its own.
+    fn stats() -> Value {
+        json!({
             "repo": "/w/walkies", "repoName": "Walkies", "path": "./tools/stats", "dir": "/w/walkies/tools/stats",
-            "why": "Live numbers", "name": "walkies-stats", "version": "1.2.0", "access": "limited", "digest": "s1",
+            "why": "Ours", "description": "Live numbers", "name": "walkies-stats", "version": "1.2.0", "access": "limited", "digest": "s1",
             "adds": [{ "id": "a", "kind": "button", "title": "Website", "detail": "opens walkies.example" },
+                     { "id": "p", "kind": "panel", "title": "Stats", "detail": "reads while it's open" },
                      { "id": "b", "kind": "other", "title": "Clock", "detail": "", "off": "Needs a newer Threadbear." }],
-            "reach": [reach("open", "Open, when you press Website,", Some("https://walkies.example"))]
-        }] }));
-        let d = suggested_detail(&snap.suggested[0]);
-        assert_eq!(d.title, "Turn on walkies-stats?");
+            "reach": [reach("thread", "See the thread's title", None),
+                      reach("open", "Open, when you press \u{201C}Website\u{201D},", Some("https://walkies.example")),
+                      reach("run", "Run, by itself,", Some("npx convex run stats"))],
+            "page": {
+                "icon": "chart.bar", "color": "teal", "about": "How many walks\nare on.",
+                "use": [{ "icon": "sidebar.right", "text": "Open Stats" }, { "text": "" }, { "text": "Press Website" }],
+                "sample": [{ "panel": "p", "title": "Stats", "summary": "12 on now",
+                    "items": [{ "title": "Bondi", "detail": "4 dogs", "tone": "done", "url": "https://x.example", "path": "/etc", "toggle": { "id": "t", "on": true } }] }]
+            }
+        })
+    }
+
+    #[test]
+    fn a_suggestions_page_says_what_its_for_and_the_sheet_what_it_can_do() {
+        let d = suggested_detail(&Suggested::decode(&stats()).unwrap());
+        assert_eq!(d.title, "walkies-stats");
+        assert_eq!(d.line.as_deref(), Some("Live numbers"));
         assert_eq!(
-            d.subtitle,
-            "Version 1.2.0, in the Walkies repo at tools/stats. Nobody has checked it."
+            d.tile,
+            Tile {
+                icon: "chart.bar".into(),
+                tint: Tint::Teal
+            }
         );
+        assert_eq!(d.about.as_deref(), Some("How many walks are on."));
+        let uses: Vec<&str> = d.uses.iter().map(|u| u.text.as_str()).collect();
+        assert_eq!(uses, ["Open Stats", "Press Website"]);
         assert_eq!(
-            d.says.as_deref(),
-            Some("Why Walkies suggests it: \u{201C}Live numbers\u{201D}")
+            (d.from.as_str(), d.version.as_deref()),
+            ("From the Walkies repo", Some("1.2.0"))
         );
-        let titles: Vec<&str> = d.sections.iter().map(|s| s.title).collect();
-        assert_eq!(titles, ["It adds", "It can", "It can't"]);
+        assert!(!d.full && d.waits.is_none() && d.on.is_none());
+        // It says how it's used, so only the part that's off is listed.
+        assert_eq!(d.sections.len(), 1);
         assert_eq!(
-            d.sections[0].lines[1].note.as_deref(),
+            d.sections[0].lines[0].note.as_deref(),
             Some("Off. Needs a newer Threadbear.")
         );
-        assert!(d.keeps_up && d.full.is_none());
         let main = d.main.unwrap();
         assert_eq!((main.label, main.blocked), ("Turn on", None));
+
+        let sheet = d.sheet.unwrap();
+        assert_eq!(sheet.digest, "s1");
+        assert_eq!(sheet.title, "Turn on walkies-stats in Walkies?");
+        assert_eq!(sheet.confirm, "Turn on");
+        assert!(sheet.full.is_none() && sheet.cannot.is_some());
+        assert_eq!(sheet.sections[0].title, "It will be able to");
+        // The command first, and each one's words before its code.
+        let lines: Vec<(&str, Option<&str>)> = (sheet.sections[0].lines.iter())
+            .map(|l| (l.text.as_str(), l.code.as_deref()))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                ("Run, by itself", Some("npx convex run stats")),
+                (
+                    "Open, when you press \u{201C}Website\u{201D}",
+                    Some("https://walkies.example")
+                ),
+                ("See the thread's title", None)
+            ]
+        );
     }
 
     #[test]
-    fn a_suggestion_with_full_access_shows_no_list_to_rely_on() {
+    fn the_picture_has_its_buttons_and_made_up_rows_that_go_nowhere() {
+        let sketch = |v: Value| suggested_detail(&Suggested::decode(&v).unwrap()).sketch;
+        let s = sketch(stats()).unwrap();
+        assert_eq!(s.buttons, ["Website"]);
+        let panel = s.panel.unwrap();
+        assert_eq!(panel.title, "Stats");
+        assert_eq!(panel.summary.as_deref(), Some("12 on now"));
+        let row = &panel.items[0];
+        assert_eq!(
+            (row.title.as_str(), row.tone.as_deref()),
+            ("Bondi", Some("done"))
+        );
+        assert!(row.url.is_none() && row.path.is_none() && row.toggle.is_none());
+        // With no made-up rows it says what the panel does.
+        let panel = sketch(with(stats(), json!({ "page": null })))
+            .unwrap()
+            .panel;
+        assert_eq!(
+            panel.unwrap().shows.as_deref(),
+            Some("reads while it's open")
+        );
+        assert!(sketch(with(stats(), json!({ "adds": [] }))).is_none());
+    }
+
+    #[test]
+    fn an_odd_page_is_a_plain_one() {
+        for page in [
+            Value::Null,
+            json!(7),
+            json!({ "icon": "../x", "color": "#0a0", "use": 3, "sample": { "p": {} } }),
+        ] {
+            let d = suggested_detail(
+                &Suggested::decode(&with(stats(), json!({ "page": page }))).unwrap(),
+            );
+            assert_eq!(d.tile, Page::default().tile());
+            assert!(d.uses.is_empty() && d.about.is_none());
+            // Nothing says how it's used, so what it adds is listed.
+            assert_eq!(d.sections[0].title, "It adds");
+            assert_eq!(d.sections[0].lines.len(), 3);
+        }
+    }
+
+    #[test]
+    fn a_long_list_says_how_many() {
+        let many: Vec<Value> = (0..7)
+            .map(|n| reach("links", "Show links to", Some(&format!("{n}.example"))))
+            .collect();
+        let s = Suggested::decode(&with(stats(), json!({ "reach": many }))).unwrap();
+        let sheet = suggested_detail(&s).sheet.unwrap();
+        assert_eq!(
+            sheet.sections[0].title,
+            "It will be able to do these 7 things"
+        );
+        let s = Suggested::decode(&with(stats(), json!({ "reach": [] }))).unwrap();
+        let sheet = suggested_detail(&s).sheet.unwrap();
+        assert_eq!(sheet.sections[0].lines[0].text, "Only show what it adds");
+    }
+
+    #[test]
+    fn a_suggestion_with_full_access_is_only_added() {
         let s = Suggested::decode(&json!({ "repo": "/w/a", "dir": "/w/a/p", "access": "full", "fullWhy": ["It has a skill"], "digest": "s", "reach": [reach("git", "x", None)] })).unwrap();
         let d = suggested_detail(&s);
-        assert!(d.sections.is_empty() && !d.keeps_up && d.notes.is_empty());
-        assert_eq!(d.full.unwrap(), ["It has a skill"]);
-        // It's only added: trusting it is on its own page.
-        assert_eq!(d.title, "Add p?");
+        assert!(d.full && d.sheet.is_none());
+        // Trusting it is on its own page, where the sheet warns.
         assert_eq!(d.main.unwrap().label, "Add");
-        let whole = Suggested::decode(&json!({ "repo": "/w/a", "dir": "/w/a/p", "access": "full",
-            "mcpCommands": ["tools: node ./server.mjs"], "skills": [{ "name": "Ship", "description": "How we ship" }, {}],
-            "reach": [reach("press", "Run, when you press Go,", Some("npm run go"))] })).unwrap();
-        let d = suggested_detail(&whole);
-        assert_eq!(d.sections.len(), 2);
-        let code: Vec<&str> = (d.sections[0].lines.iter())
-            .filter_map(|l| l.code.as_deref())
-            .collect();
-        assert_eq!(code, ["tools: node ./server.mjs", "npm run go"]);
-        assert_eq!(d.sections[1].lines.len(), 1);
-        assert_eq!(d.sections[1].lines[0].strong.as_deref(), Some("Ship"));
         let broken = Suggested {
             problem: Some("no plugin.json".into()),
             ..s
         };
         let d = suggested_detail(&broken);
-        assert!(d.main.is_none());
+        assert!(d.main.is_none() && d.sheet.is_none());
         assert_eq!(d.problems, ["It can't be added: no plugin.json"]);
     }
 
@@ -1666,6 +2274,10 @@ mod tests {
         assert_eq!(trust_request(&p, &place), Err(PICK_A_PROJECT));
         let d = detail(&p);
         assert_eq!(d.main.unwrap().blocked, Some(PICK_A_PROJECT));
+        assert!(
+            d.sections.is_empty(),
+            "what it can do is the sheet's to say"
+        );
         let choose = d.choose.unwrap();
         assert!(choose.everywhere.is_none() && choose.note.is_some());
         assert!(d.on.is_none() && d.projects.is_none());
@@ -1675,9 +2287,21 @@ mod tests {
         place.add("/w/walkies/");
         place.add("/w/walkies");
         assert_eq!(place.projects, ["/w/walkies"]);
+        let titled = |place: &Place| {
+            installed_detail(&p, place, false, "", &now())
+                .sheet
+                .unwrap()
+                .title
+        };
+        assert_eq!(titled(&place), "Turn on new in walkies?");
+        let mut more = place.clone();
+        more.add("/w/a");
+        assert_eq!(titled(&more), "Turn on new in walkies and a?");
+        more.add("/w/b");
+        assert_eq!(titled(&more), "Turn on new in 3 projects?");
         assert_eq!(
             trust_request(&p, &place).unwrap(),
-            json!({ "id": "new", "digest": "f1", "enable": true, "folder": "/w/walkies" })
+            json!({ "id": "new", "digest": "f1", "enable": true, "folder": "/w/walkies", "reach": reach_keys(&p.reach) })
         );
     }
 
@@ -1687,6 +2311,7 @@ mod tests {
         let mut place = Place::of(&p);
         assert_eq!(trust_request(&p, &place).unwrap()["everywhere"], true);
         assert_eq!(detail(&p).choose.unwrap().everywhere, Some(true));
+        assert_eq!(detail(&p).sheet.unwrap().title, "Turn on new everywhere?");
         place.everywhere = false;
         assert_eq!(trust_request(&p, &place), Err(PICK_A_PROJECT));
         assert_eq!(
@@ -1696,32 +2321,44 @@ mod tests {
         // Its files not read yet: nothing is allowed unseen.
         let unread = Installed { digest: None, ..p };
         assert!(trust_request(&unread, &Place::of(&unread)).is_err());
+        assert!(detail(&unread).sheet.is_none());
     }
 
     #[test]
     fn wanting_more_shows_whats_new_and_keeps_what_you_have() {
         let p = plugin(wants_more());
         let d = detail(&p);
-        assert_eq!(d.title, "rust-checks wants to reach more");
+        assert_eq!(d.title, "rust-checks");
         assert_eq!(
-            d.subtitle,
-            "Version 1.4.0. You still have 1.3.0, and it works."
+            d.waits.as_deref(),
+            Some("Version 1.4.0 wants to do more than you allowed. You still have 1.3.0, and it works.")
         );
-        assert_eq!(d.sections[0].title, "New");
-        assert!(d.sections[0].lines[0].new);
+        // The page has what it can do now; what's new is on the sheet.
+        assert_eq!(d.sections.last().unwrap().title, "What it can do");
+        assert_eq!(d.sections.last().unwrap().lines.len(), 1);
+        assert_eq!(d.main.as_ref().unwrap().label, "Review");
+        let sheet = d.sheet.as_ref().unwrap();
+        assert_eq!(sheet.digest, "n4");
+        assert_eq!(sheet.title, "Let rust-checks do more?");
         assert_eq!(
-            d.sections[0].lines[0].code.as_deref(),
+            sheet.sections[0].title,
+            "With 1.4.0 it would also be able to"
+        );
+        assert_eq!(sheet.sections[0].lines.len(), 1);
+        assert!(sheet.sections[0].lines[0].new);
+        assert_eq!(
+            sheet.sections[0].lines[0].code.as_deref(),
             Some("api.example.com")
         );
-        assert_eq!(d.sections[1].title, "Same as before");
-        assert_eq!(d.sections[1].lines.len(), 1);
-        assert_eq!(d.main.as_ref().unwrap().label, "Allow and update");
+        assert_eq!(sheet.sections[1].title, "As it can now");
+        assert_eq!(sheet.sections[1].lines.len(), 1);
+        assert_eq!(sheet.confirm, "Allow and update");
         assert_eq!(d.stay.as_deref(), Some("Stay on 1.3.0"));
         assert_eq!(d.on, Some(true));
         // The one on screen, not the one it has; where it's on stays as it is.
         assert_eq!(
             trust_request(&p, &Place::of(&p)).unwrap(),
-            json!({ "id": "checks", "digest": "n4", "enable": true })
+            json!({ "id": "checks", "digest": "n4", "enable": true, "reach": reach_keys(&p.reach) })
         );
         // Turned off, it's updated and stays off.
         let off = Installed {
@@ -1759,15 +2396,17 @@ mod tests {
         ));
         assert!(p.needs_you() && !p.first_time());
         assert_eq!(p.group(), Group::NeedsYou);
-        assert_eq!(p.row_line(&now()), "Wants to add to your threads");
-        assert_eq!(p.row_meta(), "1.4.0 \u{00B7} Full access");
+        assert_eq!(p.row_line(), "Wants to add to your threads");
         let d = detail(&p);
-        assert_eq!(d.title, "rust-checks wants to add to your threads");
         assert_eq!(
-            d.subtitle,
-            "Version 1.4.0. Its buttons and panels aren't on yet. Everything else in it works as before."
+            d.waits.as_deref(),
+            Some("It wants to add buttons and panels to your threads. Everything else in it works as before.")
         );
-        assert_eq!(d.main.as_ref().unwrap().label, "Trust");
+        let sheet = d.sheet.as_ref().unwrap();
+        assert_eq!(sheet.title, "Let rust-checks add to your threads?");
+        assert_eq!(sheet.confirm, "Allow");
+        // It's Full access, so the warning is there and no promise is.
+        assert!(sheet.full.is_some() && sheet.cannot.is_none());
         assert_eq!(d.stay.as_deref(), Some("Not now"));
         // Its skills are in use, so it can still be switched off; where what
         // it adds goes is asked for first.
@@ -1778,7 +2417,7 @@ mod tests {
         place.add("/w/walkies");
         assert_eq!(
             trust_request(&p, &place).unwrap(),
-            json!({ "id": "checks", "digest": "n4", "enable": true, "folder": "/w/walkies" })
+            json!({ "id": "checks", "digest": "n4", "enable": true, "folder": "/w/walkies", "reach": reach_keys(&p.reach) })
         );
     }
 
@@ -1788,13 +2427,17 @@ mod tests {
             wants_more(),
             json!({ "access": "full", "trustState": "changed" }),
         ));
-        assert_eq!(p.row_line(&now()), "Changed, and waits for your OK");
+        assert_eq!(p.row_line(), "Changed, and waits for your OK");
         let d = detail(&p);
         assert_eq!(
-            d.subtitle,
-            "Version 1.4.0. Its skills and servers are stopped until you trust it again. Its buttons and panels are still the ones you had."
+            d.waits.as_deref(),
+            Some("It has changed. Its skills and servers are stopped until you trust it again. Its buttons and panels are still the ones you had.")
         );
-        assert!(d.on.is_none() && d.projects.is_some());
+        assert_eq!(
+            d.sheet.as_ref().unwrap().title,
+            "Trust rust-checks as it is now?"
+        );
+        assert!(d.on == Some(true) && d.projects.is_some());
         assert_eq!(d.stay.as_deref(), Some("Not now"));
     }
 
@@ -1830,7 +2473,11 @@ mod tests {
         };
         let s = suggested(json!({ "name": "walkies-stats", "title": "Walkies stats" }));
         assert_eq!(s.name, "Walkies stats");
-        assert_eq!(suggested_detail(&s).title, "Turn on Walkies stats?");
+        assert_eq!(suggested_detail(&s).title, "Walkies stats");
+        assert_eq!(
+            suggested_detail(&s).sheet.unwrap().title,
+            "Turn on Walkies stats in a?"
+        );
         assert_eq!(
             suggested(json!({ "name": "walkies-stats" })).name,
             "walkies-stats"
@@ -1868,9 +2515,12 @@ mod tests {
             }),
         ));
         assert_eq!(p.group(), Group::On);
-        assert_eq!(p.row_line(&now()), "You went back to this one");
+        assert_eq!(p.row_line(), "On");
         let d = detail(&p);
-        assert_eq!(d.subtitle, "Version 2.0.1, from ~/dev/weather");
+        assert_eq!(
+            (d.from.as_str(), d.version.as_deref()),
+            ("From ~/dev/weather", Some("2.0.1"))
+        );
         assert_eq!(
             d.notes,
             ["You went back from 2.0.2. It stays on this one until its folder changes again."]
@@ -1884,6 +2534,26 @@ mod tests {
     }
 
     #[test]
+    fn gone_back_while_one_waited_what_you_have_still_runs() {
+        let p = plugin(with(
+            wants_more(),
+            json!({ "waiting": null, "held": { "digest": "n4", "version": "1.4.0" }, "trustState": "changed" }),
+        ));
+        assert_eq!(p.group(), Group::On);
+        assert!(!p.needs_you());
+        assert_eq!(p.row_line(), "You put off an update");
+        let d = detail(&p);
+        assert!(d
+            .waits
+            .unwrap()
+            .ends_with("You still have 1.3.0, and it works."));
+        let sheet = d.sheet.unwrap();
+        assert_eq!(sheet.title, "Let rust-checks do more?");
+        assert_eq!(sheet.digest, "n4");
+        assert!(d.stay.is_none());
+    }
+
+    #[test]
     fn full_access_shows_its_commands_and_no_list() {
         let p = plugin(json!({
             "id": "convex", "dir": "/w/convex", "name": "convex", "valid": true, "trustState": "untrusted", "digest": "c",
@@ -1892,19 +2562,22 @@ mod tests {
         }));
         assert!(p.full() && p.first_time() && !p.has_ui);
         let d = detail(&p);
-        assert_eq!(d.main.as_ref().unwrap().label, "Trust");
-        assert_eq!(d.full.as_deref().unwrap(), ["It runs a program"]);
-        let titles: Vec<&str> = d.sections.iter().map(|s| s.title).collect();
+        assert_eq!(d.main.as_ref().unwrap().label, "Turn on");
+        assert!(d.full && d.choose.is_none());
+        let sheet = d.sheet.unwrap();
+        assert_eq!(sheet.title, "Turn on convex?");
+        assert_eq!(sheet.full.as_deref().unwrap(), ["It runs a program"]);
+        assert!(sheet.cannot.is_none());
+        let titles: Vec<&str> = sheet.sections.iter().map(|s| s.title.as_str()).collect();
         assert_eq!(titles, ["It runs", "Skills it gives your agents"]);
         assert_eq!(
-            d.sections[0].lines[0].code.as_deref(),
+            sheet.sections[0].lines[0].code.as_deref(),
             Some("convex: ./bin mcp start")
         );
-        assert!(d.choose.is_none() && !d.keeps_up);
         // Nothing it adds is in a project, so none is sent.
         assert_eq!(
             trust_request(&p, &Place::of(&p)).unwrap(),
-            json!({ "id": "convex", "digest": "c", "enable": true })
+            json!({ "id": "convex", "digest": "c", "enable": true, "reach": reach_keys(&p.reach) })
         );
         let changed = Installed {
             trust: TrustState::Changed,
@@ -1913,8 +2586,8 @@ mod tests {
         assert_eq!(changed.group(), Group::Off);
         assert!(!changed.needs_you() && !changed.first_time());
         let d = detail(&changed);
-        assert_eq!(d.title, "convex has changed");
-        assert!(d.main.is_some() && d.on.is_none() && d.problems[0].contains("stopped"));
+        assert_eq!(d.sheet.unwrap().title, "Trust convex as it is now?");
+        assert!(d.main.is_some() && d.on.is_none() && d.waits.unwrap().contains("stopped"));
     }
 
     #[test]
@@ -1943,7 +2616,8 @@ mod tests {
         ));
         let d = detail(&p);
         assert_eq!(d.problems.len(), 2);
-        assert!(d.main.is_none() && d.on.is_none() && d.sections.is_empty() && d.removable);
+        assert!(d.main.is_none() && d.sections.is_empty() && d.removable);
+        assert_eq!(d.on, Some(true), "the one you allowed runs, so it can stop");
     }
 
     #[test]
@@ -1962,6 +2636,5 @@ mod tests {
         assert_eq!(day(days_ago(6), &now()), "Wednesday");
         assert_eq!(day(days_ago(7), &now()), "15 December");
         assert_eq!(day(0, &now()), "");
-        assert_eq!(on_day(days_ago(1), &now()), "yesterday");
     }
 }

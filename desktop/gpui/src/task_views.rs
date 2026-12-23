@@ -148,6 +148,8 @@ pub(crate) enum ViewAction {
     /// A view given a Tasks badge's colour (taken off the view that had
     /// it), or (None) its colour taken away.
     Badge(String, Option<BadgeColor>),
+    /// Its open tasks put in the Inbox, or taken out (inbox_tasks.rs).
+    Inbox(String, bool),
     /// The Tasks button's None: that colour's badge goes.
     TakeBadge(BadgeColor),
     /// An op picked from a chip's op menu, and where that menu was.
@@ -886,8 +888,10 @@ impl Threadbear {
         let seed = self.new_view_seed();
         copy.id = views::new_view_id(seed, self.list_task_views());
         copy.name = views::tidy_name(&format!("{} copy", copy.name)).unwrap_or(copy.name);
-        // One view holds each badge: the copy has none.
+        // One view holds each badge: the copy has none, and shows nothing
+        // in the Inbox until it's asked to.
         copy.set_badge(None);
+        copy.set_in_inbox(false);
         let new_id = copy.id.clone();
         self.write_task_views(
             |list| {
@@ -1404,6 +1408,14 @@ impl Threadbear {
             ViewAction::Badge(id, color) => {
                 self.write_task_views(|list| views::give_badge(list, &id, color), cx);
             }
+            ViewAction::Inbox(id, on) => self.write_task_views(
+                |list| {
+                    if let Some(v) = list.iter_mut().find(|v| v.id == id) {
+                        v.set_in_inbox(on);
+                    }
+                },
+                cx,
+            ),
             ViewAction::TakeBadge(color) => {
                 self.write_task_views(|list| views::take_badge(list, color), cx);
             }
@@ -1738,6 +1750,40 @@ impl Threadbear {
         rows
     }
 
+    /// The Threads list's menu's Tasks in the Inbox: every view, ticked if
+    /// its tasks show there, with how many it has. None with no views, or
+    /// the Tasks page off.
+    pub(crate) fn inbox_views_menu(&self) -> Option<MenuRow> {
+        let views = self.list_task_views();
+        if !self.task_workspace_on() || views.is_empty() {
+            return None;
+        }
+        let rows = views
+            .iter()
+            .map(|v| {
+                MenuRow::item(
+                    v.name.clone(),
+                    v.symbol(),
+                    act(ViewAction::Inbox(v.id.clone(), !v.in_inbox())),
+                )
+                .checked(v.in_inbox())
+                .with_detail(self.count_open_in_view(v).to_string())
+            })
+            .collect();
+        Some(MenuRow::submenu("Tasks in the Inbox", "checklist", rows))
+    }
+
+    /// How many open tasks a view shows.
+    fn count_open_in_view(&self, view: &TaskView) -> usize {
+        let clock = views::Clock::local(crate::now_ms());
+        self.tasks
+            .by_project
+            .values()
+            .flatten()
+            .filter(|t| !t.state.closed() && view.matches(t, self.task_standing(t), &clock))
+            .count()
+    }
+
     /// A view's right-click menu's Tasks badge: the three colours, its own
     /// ticked, one another view holds with that view's name dimmed beside
     /// it, then None.
@@ -1785,6 +1831,12 @@ impl Threadbear {
                 act(ViewAction::Duplicate(id.clone())),
             ),
             self.view_badge_menu(view, cx),
+            MenuRow::item(
+                "Show in Inbox",
+                "tray",
+                act(ViewAction::Inbox(id.clone(), !view.in_inbox())),
+            )
+            .checked(view.in_inbox()),
             MenuRow::separator(),
             MenuRow::item("Delete", "trash", act(ViewAction::Delete(id))),
         ]

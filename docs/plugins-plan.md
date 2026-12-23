@@ -280,6 +280,12 @@ In every case:
 
 ## A good plugin page
 
+Built on 23 Dec 2026, the layout Mike picked (permissions asked when you turn it on, over
+a page with everything on it and a box at the side): `page.json` has the icon, colour,
+paragraph, three lines on using it and made-up rows, which the app draws as a picture of
+the plugin in a thread (docs/protocol/plugins.md, "The page"). The rest of this is for the
+directory's pages, and `sample` there takes the place of `preview.json`.
+
 The page is the author's files, laid out by us. Beside `ui.json`:
 
 ```text
@@ -383,6 +389,13 @@ about four months, some by outside authors, so a directory grows slowly.
 Later, with no change to the design: row toggles, app-wide pages (a
 contribution with no thread), background checks (a `read` on a timer), and
 panels on the phone and website.
+
+Mike also wants a plugin to add a section of its own to the thread list, beside
+Inbox and Running (23 Dec 2026). That's a new kind of contribution with no
+thread: read like a panel, listed in the menu that ticks sections on and off. An
+older Threadbear leaves out a kind it doesn't know, so it needs no new API
+number. To settle first: a plugin that runs commands or reads git is on per
+project, in that project's folder, and a section has none.
 
 ## What Mike's patches showed
 

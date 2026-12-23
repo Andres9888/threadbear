@@ -707,7 +707,7 @@ impl ShareArtist {
         }
     }
 
-    fn frame(&self, t: f32) -> Pixmap {
+    pub(super) fn frame(&self, t: f32) -> Pixmap {
         let mut canvas = self.ground.clone();
         let quilt = quilt_at(self.scale);
         for patch in self.share.patches(t) {
@@ -794,7 +794,7 @@ impl ShareArtist {
     }
 
     /// Opaque, red first.
-    pub(super) fn picture(&self, t: f32) -> RgbaImage {
+    fn picture(&self, t: f32) -> RgbaImage {
         straight(&self.frame(t), false)
     }
 

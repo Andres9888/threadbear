@@ -18,7 +18,7 @@ for clients. `ui` is a path inside the plugin folder:
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "worktrees", "version": "1.0.0",
-  "extensions": { "app.mikecann.threadbear": { "api": 1, "title": "Worktrees", "ui": "app.mikecann.threadbear/ui.json" } }
+  "extensions": { "app.mikecann.threadbear": { "api": 1, "title": "Worktrees", "ui": "app.mikecann.threadbear/ui.json", "page": "app.mikecann.threadbear/page.json" } }
 }
 ```
 
@@ -40,7 +40,7 @@ for clients. `ui` is a path inside the plugin folder:
     { "id": "explain", "kind": "button", "title": "Explain", "prompt": "Explain this repo." },
     { "id": "seed", "kind": "button", "title": "Seed", "run": ["npm", "run", "seed"] },
     { "id": "book", "kind": "panel", "title": "Storybook", "url": "http://localhost:6006" },
-    { "id": "stats", "kind": "panel", "title": "Stats", "icon": "chart.bar",
+    { "id": "stats", "kind": "panel", "title": "Stats", "icon": "gauge.with.dots.needle.33percent",
       "read": { "script": "app.mikecann.threadbear/stats.js", "cacheMs": 60000, "live": true } }
   ]
 }
@@ -62,6 +62,36 @@ for clients. `ui` is a path inside the plugin folder:
 - `read.script` is one JavaScript file in the plugin (`.js` or `.mjs`, at most
   512 KB, no imports), exporting `read`. It and `ui.json` are files under those
   very names: a link, or other capitals, isn't taken.
+
+### The page
+
+`page`, a JSON file in the plugin, is what its page says it's for. All of it is optional:
+
+```json
+{
+  "icon": "arrow.triangle.branch", "color": "green",
+  "about": "Lists every worktree beside your thread and marks the ones with work to land.",
+  "use": [{ "icon": "sidebar.right", "text": "Open Worktrees on the right of any thread in this project" }],
+  "sample": { "worktrees": { "summary": "2 with work not on main", "items": [{ "title": "fix-login", "detail": "3 ahead of main", "tone": "attention" }] } }
+}
+```
+
+- `icon` is an SF Symbol name and `color` one of `blue`, `green`, `orange`, `pink`,
+  `purple`, `red`, `teal` and `grey`: the tile beside its name. The icon can't be a
+  tick, a shield, a padlock or the like, or one of Threadbear's own (`task.`, `bear.`),
+  which would look like Threadbear vouching for it.
+- `about` is a paragraph, at most 600 characters. `use` is how it's used, at most three
+  lines of 140 characters.
+- `sample` gives a panel, by its id, made-up rows for the picture of it in a thread: at
+  most eight, with `title`, `detail`, `trailing`, `section`, `icon` and `tone`, and a
+  `summary` and `badge`. A link, a file or a switch in one is dropped.
+
+It's read as data, at most 64 KB, as plain text. A part that can't be used is left out,
+and a page that can't be read is a plain page: neither turns the plugin off, and `tb
+plugin check` says why. It's no part of what a Limited plugin is
+allowed, so a changed page asks nothing (a Full access one is trusted whole, so any
+change does).
+None of it but the tile is on the sheet you approve, which is Threadbear's own words.
 
 ### A read
 
@@ -117,13 +147,14 @@ field), `links` (each host), `page` (a web panel's page), and for a button, each
 its id and title, `prompt` (its message), `open` (its page) or `press` (its
 command). A version whose
 every key is allowed goes in by itself once its folder has been still for two
-seconds; anything else leaves the version you have running and waits, with the
+seconds, unless a button or panel you have wouldn't work in it; anything else leaves the version you have running and waits, with the
 new ones in `more`. A command that names a file of the plugin's own, or would run
 in the plugin's folder, is refused: approving words wouldn't cover what's in the
 file. So is one with code in its words (`sh -c`, `node -e`, `python -c`), which
 nobody can judge from a list. That catches the ways it's usually written, not every
 way there is: a command can start anything it can find, so allowing one means
-trusting what it runs, as with any script in the project. A button's command gets
+trusting what it runs, as with any script in the project. A long stretch of blank in a
+command or a message is refused too, as it could push the rest off the screen. A button's command gets
 no thread key, starts a program and never one of the shell's own commands, and
 finds programs as you do rather than in the project first. A Limited plugin is at
 most 1,000 files and 10 MB, and so is one that's only suggested. A press within
@@ -136,6 +167,9 @@ reads git.
 
 ### Requests
 
+The digest is of the files themselves, never of Threadbear's words for what they do,
+so those can change without a version you allowed no longer being it.
+
 `PluginsListResponse` gains `ui: true` while the experiment is on, and
 `suggested`. A plugin with only skills or MCP servers gains just `fullWhy`.
 `PluginView` gains, for a plugin with our section:
@@ -145,17 +179,18 @@ access?: 'limited' | 'full';
 fullWhy?: string[];
 adds?: { id: string; kind: 'button' | 'panel' | 'other'; title: string; detail: string; off?: string }[];
 title?: string;               // what to call it: its own word, so untrusted; without one, `name`
-uiProblem?: string;           // why none of what it adds works
+uiProblem?: string;           // why the folder's version isn't used: it can't be, or something you have wouldn't work in it. With `running`, that one still does, and nothing is `waiting`
 reach?: PluginReach[];        // what the folder's version can reach
 more?: PluginReach[];         // of those, what you haven't allowed (after the first time)
 needsProject?: boolean;       // it can't be on everywhere
 projects?: string[];
 everywhere?: boolean;
 running?: { digest: string; version?: string; at: number };
-waiting?: { digest: string; version?: string };   // a version that wants your OK; with no `running`, nothing it adds is on yet
+waiting?: { digest: string; version?: string; later?: true };   // a version that wants your OK; with no `running`, nothing it adds is on yet. later: you've said not now to it (plugins.later), so it doesn't ask
 held?: { digest: string; version?: string };      // one you went back from
 versions?: { digest: string; version?: string; at: number; how: 'you' | 'itself' | 'back'; running?: boolean; gone?: boolean }[]; // newest first, 10 at most; gone: can't go back to it
 readProblem?: string;         // its last read failed: why
+page?: PluginPage;            // "The page", cleaned: { icon?, color?, about?, use?: { icon?, text }[], sample?: { panel, title, icon?, badge?, summary?, items }[] }
 ```
 
 `detail` says in a few words how it comes to do anything (`reads while it's open`,
@@ -163,7 +198,7 @@ readProblem?: string;         // its last read failed: why
 doesn't know.
 
 `suggested`: `{ repo, repoName, path, dir, why?, name, title?, version?, description?,
-access, fullWhy?, skills?, mcpCommands?, adds, reach, digest?, problem? }[]`, from
+access, fullWhy?, skills?, mcpCommands?, adds, reach, page?, digest?, problem? }[]`, from
 `.threadbear/plugins.json` at the top of the main checkout of repos your threads
 are in, without the ones already added:
 
@@ -177,13 +212,17 @@ the repo. Entries of a kind it doesn't know (the directory's, later) are skipped
 - **`plugins.trust`** also takes `folder` (a folder in the project to turn it on
   for) or `everywhere: true`. For a Limited plugin it allows what `digest`'s
   version can reach. `digest`, the version on the screen, is required for one with
-  our section.
-- **`plugins.addSuggested`** `{ dir, digest, repo }` -> `PluginsListResponse`. Adds
+  our section, and so is `reach: string[]`, the `key`s of what was on the screen for
+  it to do. Anything new that isn't among them is refused.
+- **`plugins.addSuggested`** `{ dir, digest, repo, reach }` -> `PluginsListResponse`. Adds
   a suggested plugin, allows it and turns it on for that repo, in one press. A Full
   access one (its `skills` and `mcpCommands` say why) is only added, off: it's
   trusted on its own page, like any other.
 - **`plugins.setProjects`** `{ id, projects: string[], everywhere?: boolean }` ->
   `PluginsListResponse`.
+- **`plugins.later`** `{ id, digest }` -> `PluginsListResponse`. Not now, to the version
+  that's `waiting` (refused for any other). It stays there to be allowed and stops
+  asking; the next one asks again.
 - **`plugins.goBack`** `{ id, digest }` -> `PluginsListResponse`. Runs an earlier
   version (one of `versions`) until the folder changes again. What was allowed
   stays allowed. It can't undo what a version already did.

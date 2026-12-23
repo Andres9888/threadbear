@@ -318,7 +318,8 @@ Queries:
 - `phone:command({ token, commandId })` → `{ state: "pending" | "taken" |
   "done" | "failed", note?, threadId?, result? }`. `result` (API 62) is a
   `slashCommands` command's answer, the thread's list; (API 159) a
-  `parseView` command's, the runner's `tasks.parseView` reply.
+  `parseView` command's, the runner's `tasks.parseView` reply; (API 175) a
+  `prStates` command's, `[{ url, state, title? }]`.
 - `phone:waiting({ token, threadId })` (API 57) → the thread's `send`
   commands not yet finished, oldest first: `{ commandId, state: "pending" |
   "taken", text, photos, videos?, createdAt }` (`videos`, API 114, only when
@@ -386,6 +387,14 @@ phone names must be one that has heartbeated (or `"any"`), else
   (docs/protocol/task-workspace.md, "Saved views on the website"). Only for a
   runner `phone:runners` marks `parseView: true`; another is refused with
   `badArgs`.
+- `phone:prStates({ token, threadId, urls })` (API 175) → commandId or
+  null: asks the thread's runner for the title and state (`open`, `draft`,
+  `merged`, `closed`) of up to 40 pull requests its replies link to, for
+  their pills. A `prStates` command for no thread, so it holds up nothing
+  sent to one; the runner answers from its own `gh`, leaving out a PR it
+  can't place. `urls` are tidy (`https://github.com/o/r/pull/1`). Null, with
+  nothing queued, unless that runner is online and `phone:runners` marks it
+  `prStates: true`; never a box, so reading a thread wakes nothing.
 - `phone:designReviews({ token, threadId, reviewId? })`,
   `phone:respondReview({ token, threadId, reviewId, revision, draft })` →
   commandId, and `phone:reviewImages({ token, threadId, sources })` (API

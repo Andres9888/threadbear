@@ -79,7 +79,7 @@ export type Dump = {
   selection?: Thread | null;
   sidebar: {
     mode: string;
-    sections: { name: string; collapsed?: boolean; count?: number | null; shown?: number | null; threads: Thread[] }[];
+    sections: { name: string; collapsed?: boolean; count?: number | null; shown?: number | null; threads: Thread[]; tasks?: { id: string; number: number; title: string }[] }[];
     snoozed: number;
     archived: number;
     /** The Inbox's sort: "needsYou", "newest" or "oldest". */

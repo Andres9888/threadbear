@@ -137,7 +137,8 @@ impl Threadbear {
         let searching = !self.search.read(cx).value().trim().is_empty();
         let mut out = Vec::new();
         for section in self.shown_sections(cx, now).iter() {
-            if !searching && self.folded.contains(section.key) {
+            if !searching && (self.folded.contains(section.key) || !self.section_shows(section.key))
+            {
                 continue;
             }
             let total = section.rows.len();
@@ -310,7 +311,7 @@ pub(crate) struct MenuRow {
     /// Shortcut display string ("⌘E", "⇧⌘C") shown right-aligned on the line.
     shortcut: Option<String>,
     /// Status text read with the title and kept visible on the right.
-    detail: Option<&'static str>,
+    detail: Option<SharedString>,
     /// Its icon's own colour (a Tasks badge's dot).
     tint: Option<Hsla>,
     /// A line that ticks all of the ones under it: whether only some are.
@@ -394,8 +395,8 @@ impl MenuRow {
         self.shortcut = shortcut;
         self
     }
-    pub(crate) fn with_detail(mut self, detail: &'static str) -> Self {
-        self.detail = Some(detail);
+    pub(crate) fn with_detail(mut self, detail: impl Into<SharedString>) -> Self {
+        self.detail = Some(detail.into());
         self
     }
     pub(crate) fn with_trailing(
@@ -573,6 +574,8 @@ pub(crate) enum MenuAction {
         threadbear_core::left_bar::Show,
     ),
     EditLeftBar,
+    /// The Threads list's sections, hidden and shown (section_menu.rs).
+    Section(crate::section_menu::SectionAction),
 }
 
 /// The sidebar's own state; the app holds one of these (`Threadbear::sidebar`).
@@ -585,12 +588,18 @@ pub(crate) struct SidebarState {
     pub(crate) open_groups: HashSet<String>,
     /// Section headings' order in the Threads sidebar, persisted in settings.
     pub(crate) section_order: Vec<&'static str>,
+    /// Which sections are in the list, persisted in settings, and hidden
+    /// ones brought back until they're folded (section_menu.rs).
+    pub(crate) choices: threadbear_core::section_choices::SectionChoices,
+    pub(crate) peeked: HashSet<&'static str>,
     /// The row under the pointer.
     pub(crate) hovered: Option<String>,
     /// As `hover` in the Swift app's automation: a row shown as if the
     /// pointer were over it, so scripts don't move a real pointer.
     pub(crate) hover_override: Option<String>,
     pub(crate) archive_limit: usize,
+    /// Every task in the Inbox, past the first few (inbox_tasks.rs).
+    pub(crate) all_inbox_tasks: bool,
     pub(crate) menu: Option<OpenMenu>,
     /// Groups of nested threads Mike opened or folded himself, by starter,
     /// kept while the app runs (nested.rs `group_open`).
@@ -738,9 +747,12 @@ impl SidebarState {
             group: InboxGroup::default(),
             open_groups: HashSet::new(),
             section_order: threadbear_core::section_drag::DEFAULT_SECTION_ORDER.to_vec(),
+            choices: Default::default(),
+            peeked: HashSet::new(),
             hovered: None,
             hover_override: None,
             archive_limit: rows::ARCHIVE_FIRST,
+            all_inbox_tasks: false,
             menu: None,
             nest_choices: HashMap::new(),
             busy: HashSet::new(),
@@ -1083,8 +1095,9 @@ impl Threadbear {
     }
 
     /// The Starred, Inbox and Running rows in order (`sections.all`), for
-    /// picking what to open when the open thread goes away.
-    fn live_row_ids(&self, cx: &App, now: i64) -> Vec<String> {
+    /// picking what to open when the thread `leaving` goes away: not one in
+    /// a hidden section, unless that's where it was.
+    fn live_row_ids(&self, leaving: &str, cx: &App, now: i64) -> Vec<String> {
         let nesting = self.shown_nesting(cx, now);
         let mut out = Vec::new();
         for section in self
@@ -1092,8 +1105,12 @@ impl Threadbear {
             .iter()
             .filter(|s| matches!(s.key, "starred" | "inbox" | "running"))
         {
+            let mut ids = Vec::new();
             for t in &section.rows {
-                self.with_group(&t.id, nesting.as_deref(), &mut out);
+                self.with_group(&t.id, nesting.as_deref(), &mut ids);
+            }
+            if self.section_shows(section.key) || ids.iter().any(|id| id == leaving) {
+                out.append(&mut ids);
             }
         }
         out
@@ -1102,7 +1119,7 @@ impl Threadbear {
     /// The row after this one, or before it when it's the last
     /// (`AppModel.neighbour`).
     fn neighbour_of(&self, id: &str, cx: &App, now: i64) -> Option<String> {
-        let ordered = self.live_row_ids(cx, now);
+        let ordered = self.live_row_ids(id, cx, now);
         let index = ordered.iter().position(|x| x == id)?;
         ordered
             .get(index + 1)
@@ -1659,6 +1676,7 @@ impl Threadbear {
             MenuAction::LeftBar(..) | MenuAction::EditLeftBar => {
                 return self.run_left_bar_menu(action, window, cx)
             }
+            MenuAction::Section(action) => return self.run_section_action(action, cx),
             MenuAction::Project(action) => return self.run_project_action(action, window, cx),
             MenuAction::ProjectTask(action) => {
                 return self.run_project_task_menu(action, window, cx)
@@ -1761,6 +1779,7 @@ impl Threadbear {
             | MenuAction::Plugin(_)
             | MenuAction::LeftBar(..)
             | MenuAction::EditLeftBar
+            | MenuAction::Section(_)
             | MenuAction::Project(_)
             | MenuAction::ProjectTask(_) => {}
         }
@@ -2431,6 +2450,7 @@ impl Threadbear {
             *Rc::make_mut(&mut sections) = ordered;
         }
         let nesting = self.shown_nesting(cx, now);
+        let tasks: Vec<_> = self.inbox_tasks(cx).into_iter().cloned().collect();
         // A thread whose page is on its way to Archived or Hibernating isn't
         // listed or counted there until it lands (archive_flight.rs). Only
         // then a copy, as most frames have nothing in flight.
@@ -2484,6 +2504,7 @@ impl Threadbear {
             let visible_count = sections
                 .iter()
                 .filter(|s| !(s.rows.is_empty() && (s.key != "inbox" || searching)))
+                .filter(|s| searching || self.section_shows(s.key))
                 .count();
             let draggable = !searching && visible_count > 1;
             for section in sections.iter() {
@@ -2492,9 +2513,17 @@ impl Threadbear {
                 if section.rows.is_empty() && (section.key != "inbox" || searching) {
                     continue;
                 }
+                if !searching && !self.section_shows(section.key) {
+                    continue;
+                }
                 let folded = !searching && (self.folded.contains(section.key) || drag_active);
                 heading_order.push((section.key, section.title, folded));
                 let total = section.rows.len();
+                let tasks = if section.key == "inbox" {
+                    tasks.as_slice()
+                } else {
+                    &[]
+                };
                 // The Archived section shows the most recent few (`ArchiveRows`).
                 let shown = if section.key == "archived" {
                     rows::archive_rows(total, self.sidebar.archive_limit, searching)
@@ -2508,7 +2537,7 @@ impl Threadbear {
                     self.render_heading(
                         section.key,
                         section.title,
-                        total,
+                        total + tasks.len(),
                         folded,
                         searching,
                         draggable,
@@ -2538,6 +2567,9 @@ impl Threadbear {
                     drawn.push(key);
                     body.child(glided)
                 };
+                for (key, row) in self.render_inbox_tasks(tasks, &p, cx) {
+                    body = place(key, row, body);
+                }
                 let groups = (section.key == "inbox").then(|| self.shown_inbox_groups(cx, now));
                 for (i, t) in section.rows.iter().take(shown.0).enumerate() {
                     if let Some(span) = groups
@@ -2628,7 +2660,11 @@ impl Threadbear {
                     body = place("more:archived".into(), more, body);
                 }
                 // Under the empty Inbox heading.
-                if section.key == "inbox" && section.rows.is_empty() && !searching {
+                if section.key == "inbox"
+                    && section.rows.is_empty()
+                    && tasks.is_empty()
+                    && !searching
+                {
                     // Confetti pops from here when the last thread leaves (confetti.rs).
                     let note = div()
                         .relative()
@@ -2673,6 +2709,9 @@ impl Threadbear {
                         .into_any_element(),
                 });
             }
+        }
+        if loaded && !searching && heading_order.is_empty() {
+            list = list.child(self.render_no_sections_note(p.secondary));
         }
         // Agent Archive's sessions with the words, after the app's own
         // (archive_search.rs).
@@ -2806,6 +2845,13 @@ impl Threadbear {
                             .size_full()
                             .overflow_y_scroll()
                             .track_scroll(&self.sidebar.scroll)
+                            // A row and a heading take their own.
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                                    this.open_section_menu(None, ev.position, window, cx);
+                                }),
+                            )
                             .child(list),
                     )
                     .child(
@@ -2994,6 +3040,14 @@ impl Threadbear {
         animate: bool,
         cx: &mut Context<Self>,
     ) {
+        // One that's hidden and only back for now goes again.
+        if folded && self.sidebar.peeked.remove(key) {
+            self.folded.insert(key);
+            self.sidebar.archive_limit = rows::ARCHIVE_FIRST;
+            self.sidebar_settings_changed(cx);
+            cx.notify();
+            return;
+        }
         let ease = animate && !cx.reduce_motion();
         if folded {
             self.folded.insert(key);
@@ -3133,7 +3187,12 @@ impl Threadbear {
             .border_b_1()
             .border_color(p.hairline)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    this.open_section_menu(Some(key), ev.position, window, cx);
+                }),
+            )
             .on_scroll(cx.listener(|this, ev: &ScrollEvent, window, cx| {
                 // Keep vertical wheel/trackpad scrolling working over the bar
                 // while occluding clicks, hovers and horizontal row swipes.
@@ -3192,7 +3251,7 @@ impl Threadbear {
             symbol,
             count,
         });
-        self.section_heading_inner(
+        let heading = self.section_heading_inner(
             key,
             title,
             symbol,
@@ -3207,7 +3266,16 @@ impl Threadbear {
                 this.set_section_folded(key, will_fold, true, cx);
             },
             cx,
-        )
+        );
+        div()
+            .w_full()
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    this.open_section_menu(Some(key), ev.position, window, cx);
+                }),
+            )
+            .child(heading)
     }
 
     /// Starts a heading's fold, and ends it once it's run, so a closed
@@ -4544,6 +4612,7 @@ impl Threadbear {
         let mut heading_order: Vec<(&'static str, &'static str, bool)> = shown
             .iter()
             .filter(|s| !(s.rows.is_empty() && (s.key != "inbox" || searching)))
+            .filter(|s| searching || self.section_shows(s.key))
             .map(|s| {
                 let rendered_folded = !searching && (self.folded.contains(s.key) || drag_active);
                 (s.key, s.title, rendered_folded)
@@ -4658,11 +4727,18 @@ impl Threadbear {
                 "dot": !open && g.needs_you > 0,
             })
         };
+        let tasks: Vec<Value> = self
+            .inbox_tasks(cx)
+            .iter()
+            .map(|t| json!({ "id": t.id, "number": t.number, "title": t.title }))
+            .collect();
         let sections: Vec<Value> = shown
             .iter()
+            .filter(|s| searching || self.section_shows(s.key))
             .map(|s| {
+                let tasks: &[Value] = if s.key == "inbox" { &tasks } else { &[] };
                 let folded = self.folded.contains(s.key) || (!searching && drag_active);
-                let count = (s.key == "inbox" || (!searching && folded && !s.rows.is_empty())).then_some(s.rows.len());
+                let count = (s.key == "inbox" || (!searching && folded && !s.rows.is_empty())).then_some(s.rows.len() + tasks.len());
                 let drawn = (s.key == "archived")
                     .then(|| rows::archive_rows(s.rows.len(), self.sidebar.archive_limit, searching).0);
                 let threads: Vec<Value> = s
@@ -4680,7 +4756,7 @@ impl Threadbear {
                         v
                     })
                     .collect();
-                json!({ "name": s.title, "collapsed": folded, "count": count, "shown": drawn, "threads": threads })
+                json!({ "name": s.title, "collapsed": folded, "count": count, "shown": drawn, "threads": threads, "tasks": tasks })
             })
             .collect();
         let sticky_section = sticky.map(|s| s.title);
@@ -5427,7 +5503,7 @@ pub(crate) fn fill_menu(
         if let Some(tint) = row.tint {
             item = item.icon_color(tint);
         }
-        if let Some(detail) = row.detail {
+        if let Some(detail) = row.detail.clone() {
             item = item.detail(detail);
         }
         if let Some(partly) = row.heads {
@@ -5467,7 +5543,7 @@ fn render_inbox_count(count: usize, p: &Palette, reduce_motion: bool) -> impl In
         ))
 }
 
-fn section_symbol(key: &str) -> &'static str {
+pub(crate) fn section_symbol(key: &str) -> &'static str {
     match key {
         "starred" => "star",
         "inbox" => "tray",
@@ -5649,6 +5725,16 @@ pub(crate) fn automation(
                 cx.notify();
             });
             Ok(json!("ok"))
+        }
+        // Where the list has nothing in it, over the foot's fade, for a
+        // right-click on the background once it's short enough to have some.
+        "sidebar-background-point" => {
+            let b = app.read(cx).sidebar.scroll.bounds();
+            Ok(json!(format!(
+                "ok {} {}",
+                f32::from(b.center().x),
+                f32::from(b.bottom()) - 45.
+            )))
         }
         "expand" | "collapse" => {
             // An inbox heading, as clicking it does. The Rust app's section keys

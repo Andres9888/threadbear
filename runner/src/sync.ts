@@ -259,7 +259,9 @@ const SPEND_LIMIT_API_VERSION = 139;
 // API 173: message and note rows carry `reply`, the email or message that woke
 // the thread, and thread rows `keepWaiting` (KEEP_WAITING_API_VERSION).
 // API 174: phone:messages returns a row's `reply` too.
-export const BACKEND_API_VERSION = 174;
+// API 175: the phones' and website's `prStates` command, and the heartbeat's
+// `prStates` saying this runner answers it (PR_STATES_API_VERSION).
+export const BACKEND_API_VERSION = 175;
 // An index segment's part (up to 8 MiB) is given the time it takes at a
 // slow uplink (1 Mbit/s: a phone hotspot, hotel wifi), never less than any
 // other POST: at 15 s a part needs 4.5 Mbit/s, so a slower link could never
@@ -555,6 +557,13 @@ export const PARSE_VIEW_API_VERSION = 159;
 export const PARSE_VIEW_STALE_MS = 2 * 60_000;
 // The queue parseView commands wait in, apart from the other threadless ones (no thread id looks like it).
 const PARSE_VIEW_LINE = ':parseView';
+// The heartbeat's `prStates`: this runner says what a PR's title and state are
+// for its pill on a phone or the website (a `prStates` command).
+export const PR_STATES_API_VERSION = 175;
+// Those apps wait 20 seconds; past this gh would be asked for nobody.
+export const PR_STATES_STALE_MS = 60_000;
+// gh can take seconds, so these wait in a line of their own too.
+const PR_STATES_LINE = ':prStates';
 export const MAX_STARRED_MODELS = 100;
 const MAX_STARRED_MODEL_LEN = 200;
 
@@ -1087,6 +1096,9 @@ export type CommandHost = {
   // The website's saved view sentences (API 159): tasks.parseView's params
   // and answer (project-tasks-store.ts answerParseView). Never on a box.
   parseView?: (p: Record<string, unknown>) => Promise<unknown>;
+  // The title and state of PRs a thread links to, for the phones and website
+  // (API 175): github.prStates' answer. Never on a box.
+  prStates?: (urls: string[]) => Promise<{ states: Record<string, string>; titles: Record<string, string> }>;
   // The Mac's Move sheet (`moves.describe` and `moves.preview` calls).
   moveDescribe?: (threadId: string) => Promise<MoveInfo>;
   movePreview?: (p: { info: MoveInfo; cwd?: string; accountId?: string }) => Promise<MovePreview>;
@@ -6173,6 +6185,7 @@ export class ConvexSync {
       ...((this.backendApiVersion ?? 0) >= TASK_WORKSPACE_API_VERSION && this.deps.taskWorkspace?.() ? {taskWorkspace:true} : {}),
       // The website offers saved views in words only to a runner that says so.
       ...((this.backendApiVersion ?? 0) >= PARSE_VIEW_API_VERSION && this.deps.taskWorkspace?.() && this.deps.commands?.parseView ? { parseView: true } : {}),
+      ...((this.backendApiVersion ?? 0) >= PR_STATES_API_VERSION && this.deps.commands?.prStates ? { prStates: true } : {}),
       ...(() => {
         const badge = this.badgeNow();
         const finished = this.agentFinishedNow();
@@ -6729,7 +6742,7 @@ export class ConvexSync {
       // A view's sentence waits on the model, so it has a line of its own
       // rather than holding up a new thread from the phone.
       runs.push(
-        this.inOrder(c.threadId ?? (c.kind === 'parseView' ? PARSE_VIEW_LINE : ''), () =>
+        this.inOrder(c.threadId ?? (c.kind === 'parseView' ? PARSE_VIEW_LINE : c.kind === 'prStates' ? PR_STATES_LINE : ''), () =>
           this.takeAndRun(c).finally(() => this.intake.abandonInProgress(c.commandId)),
         ),
       );
@@ -7419,6 +7432,15 @@ export class ConvexSync {
         if (this.deps.clock.now() - c.createdAt > PARSE_VIEW_STALE_MS) throw new Error('That was asked a while ago, so it was not read. Try again.');
         // A bad sentence or view fails it with tasks.parseView's own words.
         return { result: await host.parseView({ text: a.text, current: a.current }) };
+      }
+      case 'prStates': {
+        // What a PR's pill on a phone or the website says of it (API 175): a
+        // list, as an address can't be an object key everywhere it goes.
+        if (!host.prStates) throw new Error("This runner can't look up pull requests for the phone.");
+        if (this.deps.clock.now() - c.createdAt > PR_STATES_STALE_MS) throw new Error('That was asked a while ago, so it was not looked up.');
+        const urls = Array.isArray(a.urls) ? a.urls.filter((u): u is string => typeof u === 'string').slice(0, 40) : [];
+        const { states, titles } = await host.prStates(urls);
+        return { result: urls.flatMap((url) => (states[url] ? [{ url, state: states[url], ...(titles[url] ? { title: titles[url] } : {}) }] : [])) };
       }
       case 'save': {
         // A box's thread, saved out of the box before it sleeps or is
