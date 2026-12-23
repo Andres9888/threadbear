@@ -181,7 +181,7 @@ pub(super) fn held_pictures(images: &[String], p: Palette) -> Option<AnyElement>
 
 /// A 24-point icon button.
 pub(super) fn small_button(
-    id: &'static str,
+    id: impl Into<ElementId>,
     symbol: &'static str,
     tip: impl Into<SharedString>,
     p: Palette,
@@ -203,9 +203,36 @@ pub(super) fn small_button(
     )
 }
 
+/// An icon that opens a menu, coloured while what it chose is on.
+pub(super) fn icon_toggle(
+    id: &'static str,
+    symbol: &'static str,
+    tip: impl Into<SharedString>,
+    on: bool,
+    p: Palette,
+    cx: &App,
+) -> gpui_kit::base::ObservedElement<Stateful<Div>> {
+    let (hover, accent) = (p.hover, style::link_text(cx));
+    tipped(
+        div()
+            .id(id)
+            .size(px(22.))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .rounded(px(5.))
+            .cursor_pointer()
+            .when(on, |s| s.bg(accent.opacity(0.14)))
+            .hover(move |s| s.bg(hover))
+            .child(icon(symbol, 13., if on { accent } else { p.secondary })),
+        tip,
+    )
+}
+
 /// A button that's only its words.
 pub(super) fn words_button(
-    id: &'static str,
+    id: impl Into<ElementId>,
     words: &'static str,
     tip: &'static str,
     p: Palette,

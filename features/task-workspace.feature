@@ -183,7 +183,9 @@ Feature: Tasks across projects
     When I click "Tasks" in the activity bar
     And I press the control "Show Backlog in Tasks"
     And I press the control "Open task Compare SQLite and plain files"
-    And I press the control "This task’s threads"
+    # Nobody has started it: a thread that only filed it isn't on its card.
+    Then the thread has 1 task control named "Start work on #6 and stay here"
+    When I press the control "This task’s threads"
     And I choose "Compare SQLite and plain files for the runner > Unlink from this task" in the menu
     Then the thread has 0 task controls named "This task’s threads"
     And the task "Compare SQLite and plain files" is todo with 0 linked threads

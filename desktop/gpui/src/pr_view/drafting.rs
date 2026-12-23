@@ -29,6 +29,7 @@ impl SidePane {
         let id = ui.next_id();
         ui.drafting = Some(Drafting {
             id,
+            to: ui.to.clone(),
             was: ui.text.clone(),
             before: asked.clone(),
         });
@@ -128,21 +129,14 @@ impl SidePane {
         self.keep_replies_soon(cx);
         cx.notify();
     }
-
-    pub(super) fn switch_sort(&mut self, cx: &mut Context<Self>) {
-        if let Some(kept) = self.prs.kept() {
-            kept.sort = kept.sort.other();
-        }
-        self.keep_replies_soon(cx);
-        cx.notify();
-    }
 }
 
 impl ReplyUi {
     /// A draft that's come: into the box, or to one side if he's typed since
-    /// it was asked for.
+    /// it was asked for, or it's now answering someone else.
     fn land(&mut self, asked: &Drafting, words: &str) {
         match rules::land_draft(&asked.before, &asked.was, &self.text, words) {
+            DraftLanding::Box(text) if asked.to != self.to => self.spare_draft = Some(text),
             DraftLanding::Box(text) => {
                 self.before_draft = Some(asked.before.clone());
                 self.drafted = Some(text.clone());

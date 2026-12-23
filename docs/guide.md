@@ -1711,8 +1711,7 @@ down a line in time order, each entry with its author's GitHub picture. A
 person's comment or review shows in full. A bot's is one line saying what
 it's about: click it for the rest. A bot's run of the same kind (four
 reviews in a row, say) is one row with how many, which opens to a line for
-each. Show bots in full, at the right of the heading, opens them all, and
-Fold bots shuts them again. As on GitHub, a `<details>` block shows only
+each. As on GitHub, a `<details>` block shows only
 its summary until clicked, small print is small and an alert (`> [!NOTE]`)
 has a coloured bar. Diff
 shows every changed file, each folding open or shut, with the code coloured
@@ -1721,19 +1720,33 @@ approval cards); Checks lists each
 check with its time, and clicking one opens its log. Refresh and Open on
 GitHub sit at the right end of the panel's bar.
 
-The Activity heading also has the order, oldest or newest first, kept for
-every PR. A line marks what's new since you last had the PR open. Rest the
-pointer on a comment for Quote, a reaction, and a menu with Copy link, Copy
-as Markdown, Start a thread about this, Open on GitHub and, on your own,
-Edit. Select some of a comment's words to quote or copy only those.
+A comment someone left on a line of code sits among the rest in time order,
+with the file, the lines it's about, the replies under it, and Reply and
+Resolve. Resolving it marks it resolved on GitHub and folds it to a line, which
+you can open again (Unresolve is in there too). A bot's comment on code is a
+line from the start, saying where it is and whether it's unresolved.
 
-The comment box stays at the bottom of the panel, one line until you use
-it. It takes GitHub's Markdown, with buttons and shortcuts for the common
-marks (⌘B, ⌘I, ⌘E for code, ⌘K for a link), and Preview shows it as it will
-read. Drop, paste or pick pictures and they're uploaded when you comment,
-which needs `gh` 2.99.0 or newer (`brew upgrade gh`). They go with a comment,
-not with a review. ⌘↩ posts. A comment waits five seconds before it goes,
-with Undo, and one you haven't posted is still there after a restart.
+At the right of the Activity heading are Filter and Sort. Filter shows only
+what people said, only what's new since you last looked, or only the comments
+on code still unresolved, with how many there are of each. It goes when you
+leave the PR, or press Show all. Sort is oldest or newest first, kept for every
+PR. A line marks what's new since you last had the PR open, and a new reply on
+an older line of code says New. Rest the pointer on a comment for Quote, a
+reaction, and a menu with Copy link, Copy as Markdown, Start a thread about
+this, Open on GitHub and, on your own, Edit. Select some of a comment's words
+to quote or copy only those.
+
+The comment box stays at the bottom of the panel, one line until you use it.
+Reply on a line of code uses it too: it says which line you're replying on, and
+the × there sends it as an ordinary comment instead. It takes GitHub's
+Markdown, with buttons and shortcuts for the common marks (⌘B, ⌘I, ⌘E for code,
+⌘K for a link), and Preview shows it as it will read. Drop, paste or pick
+pictures and they're uploaded when you comment, which needs `gh` 2.99.0 or
+newer (`brew upgrade gh`). They go with a comment, not with a review or a reply
+on a line of code. ⌘↩ posts. A comment waits five seconds before it goes, with
+Undo, and one you haven't posted is still there after a restart. If one comes
+back while you're typing another for somewhere else (you pressed Undo, or
+GitHub refused it), they're kept apart, and Put it in the box swaps them.
 
 Draft reply writes a comment for you to edit. It never posts one. It answers
 the comment you quoted, or the last one by someone else, and if you've typed
@@ -1937,7 +1950,9 @@ follows the agent: what it's doing, with Stop and Open; its question, with a
 button for each answer that sends as you click it; and, when it says the task
 is finished, a button to close it. A question that needs more than one click
 says so, and Open takes you to the thread. The card's ⋯ lists every thread on
-the task, to open, unlink or start another. **Draft…** opens a message holding
+the task, to open, unlink or start another. A task still in To do or Backlog
+shows Start even when it has threads, because a thread that only added or
+edited the task is linked to it too. **Draft…** opens a message holding
 the task's chip instead, for you to add to; only sending it starts a thread,
 and it's linked to the task if the chip is still in it. Either way the agent
 reads the task itself. Start is in a task's right-click menu too, as Start

@@ -358,10 +358,10 @@ impl SidePane {
     /// "Replying to X" or "Editing your comment", with an × to stop.
     fn reply_whom(&mut self, url: &str, p: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let ui = self.reply(url);
-        let editing = ui.editing.is_some();
-        let who = match (&ui.editing, &ui.to) {
-            (Some(_), _) => None,
-            (None, Some(to)) => Some(to.author.clone()),
+        let (editing, on_line) = (ui.editing.is_some(), ui.is_on_line());
+        let (who, on) = match (&ui.editing, &ui.to) {
+            (Some(_), _) => (None, None),
+            (None, Some(to)) => (Some(to.author.clone()), to.place.clone()),
             (None, None) => return None,
         };
         let url = url.to_owned();
@@ -383,12 +383,21 @@ impl SidePane {
                         .text_color(p.fg)
                         .child(who)
                 }))
+                .children(on.map(|on| {
+                    h_flex()
+                        .min_w_0()
+                        .gap(px(5.))
+                        .child("on")
+                        .child(div().min_w_0().truncate().text_color(p.fg).child(on))
+                }))
                 .child(
                     small_button(
                         "pr-reply-whom",
                         "xmark",
                         if editing {
                             "Stop editing and leave the comment as it was"
+                        } else if on_line {
+                            "Post it on the PR instead of on this line. The words stay"
                         } else {
                             "Don't reply to them in particular. The words stay"
                         },
@@ -417,7 +426,7 @@ impl SidePane {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let ui = self.reply(url);
-        let (preview, editing) = (ui.preview, ui.editing.is_some());
+        let (preview, editing, on_line) = (ui.preview, ui.editing.is_some(), ui.is_on_line());
         let mut views = h_flex()
             .flex_none()
             .p(px(2.))
@@ -505,7 +514,7 @@ impl SidePane {
             }
             // A runner that can't say whether gh takes pictures can't send
             // them either.
-            if pr.attach.is_some() && !editing {
+            if pr.attach.is_some() && !editing && !on_line {
                 let url = url.to_owned();
                 row = row.child(
                     small_button(
@@ -702,6 +711,11 @@ impl SidePane {
                 "Post with the gap?",
                 "There's a [gap] you haven't filled in. Press again to post it as it is",
             )
+        } else if ui.is_on_line() {
+            (
+                "Reply",
+                "Posts it under this line on GitHub, as your gh account. You get five seconds to undo it",
+            )
         } else {
             (
                 "Comment",
@@ -780,6 +794,12 @@ impl SidePane {
         let pr_ui = self.prs.ui.entry(url.to_owned()).or_default();
         let error = pr_ui.error.clone().filter(|_| pr_ui.error_at_box);
         let (note, spare) = (pr_ui.reply.note.clone(), pr_ui.reply.spare_draft.is_some());
+        let aside: Vec<String> = pr_ui
+            .reply
+            .aside
+            .iter()
+            .map(|a| a.describe_aside())
+            .collect();
         if let Some(error) = error {
             let url = url.to_owned();
             out.push(
@@ -837,6 +857,45 @@ impl SidePane {
                                 cx.notify();
                             }),
                         ),
+                    )
+                    .into_any_element(),
+            );
+        }
+        for (at, words) in aside.into_iter().enumerate() {
+            let (use_url, drop_url) = (url.to_owned(), url.to_owned());
+            out.push(
+                h_flex()
+                    .px(px(10.))
+                    .py(px(5.))
+                    .gap(px(8.))
+                    .items_center()
+                    .rounded(px(7.))
+                    .bg(style::chip_fill(cx))
+                    .text_size(px(style::size::DETAIL))
+                    .text_color(p.fg)
+                    .child(div().flex_1().min_w_0().child(words))
+                    .child(
+                        words_button(
+                            ("pr-reply-use-aside", at),
+                            "Put it in the box",
+                            "Swap it with what's in the box, which is kept here",
+                            p,
+                        )
+                        .text_color(style::link_text(cx))
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| this.use_aside(&use_url, at, cx),
+                        )),
+                    )
+                    .child(
+                        small_button(
+                            ("pr-reply-drop-aside", at),
+                            "xmark",
+                            "Throw this comment away",
+                            p,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| this.drop_aside(&drop_url, at, cx),
+                        )),
                     )
                     .into_any_element(),
             );

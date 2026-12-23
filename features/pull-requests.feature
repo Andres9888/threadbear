@@ -115,8 +115,84 @@ Feature: Pull requests open beside the thread
   Scenario: Activity can go newest first
     When I follow the PR link "https://github.com/acme/app/pull/72" in the thread
     Then the PR's activity starts with "deploy-bot"
-    When I sort the PR's activity the other way
+    When I press the PR's button "Sort: Oldest first"
+    And I choose "Newest first" from the PR's open menu
     Then the PR's activity starts with "mikecann"
+
+  # Comments left on lines of code (GitHub's review threads), in time order
+  # among the rest (Mike, 23 Dec 2026): desktop/core/src/pr_code.rs. A bot's,
+  # and any that's resolved, is one line until it's clicked.
+  @pane.prs
+  Scenario: A comment on a line of code shows with its code and replies
+    When I follow the PR link "https://github.com/acme/app/pull/72" in the thread
+    Then the PR's activity has "priya" on "swift-changes.ts:43" with 4 lines of code and 1 reply
+    And the PR's activity folds 2 entries by "review-bot" into one row
+    And the PR's activity has "review-bot" folded to "swift-changes.ts:43 · A fork's own desktop/ files count too. Check the folder is the repo's before you call it ported."
+
+  @pane.prs
+  Scenario: A reply on a line of code goes under it
+    When I follow the PR link "https://github.com/acme/app/pull/72" in the thread
+    And I press the PR's button "Reply to priya on swift-changes.ts:43, in the box below"
+    Then the PR's reply box is open, replying to "ianmacartney"
+    And the PR's reply box is going on "swift-changes.ts:43"
+    When I type "Yes please." in the PR's reply box
+    And I comment on the PR
+    Then the PR's comment waits with Undo
+    And the PR's activity includes "Yes please."
+    And the PR's activity has "priya" on "swift-changes.ts:43" with 4 lines of code and 2 replies
+
+  @pane.prs
+  Scenario: Quoting someone else doesn't move a reply off its line
+    When I follow the PR link "https://github.com/acme/app/pull/72" in the thread
+    And I press the PR's button "Reply to priya on swift-changes.ts:43, in the box below"
+    And I type "As said:" in the PR's reply box
+    And I quote the PR comment by "mikecann"
+    Then the PR's reply box has "> Thanks, looking now."
+    And the PR's reply box is going on "swift-changes.ts:43"
+
+  @pane.prs
+  Scenario: A picture can't go with a reply on a line of code
+    When I follow the PR link "https://github.com/acme/app/pull/72" in the thread
+    And I press the PR's button "Reply to priya on swift-changes.ts:43, in the box below"
+    And I add a picture to the PR's reply box
+    Then the PR's reply box says "not on a line of code"
+    And the PR's reply box has 0 pictures
+
+  @pane.prs
+  Scenario: Resolving a comment on code folds it to a line
+    When I follow the PR link "https://github.com/acme/app/pull/72" in the thread
+    And I press the PR's button "Mark this resolved on GitHub (swift-changes.ts:43)"
+    Then the PR comment on code by "priya" is resolved
+    When I open the PR's folded comment on code by "priya"
+    And I press the PR's button "Open this again on GitHub (swift-changes.ts:43)"
+    Then the PR comment on code by "priya" is unresolved
+
+  # Two comments for two places are never made into one.
+  @pane.prs
+  Scenario: Undo on a comment keeps a reply typed for a line of code apart
+    When I follow the PR link "https://github.com/acme/app/pull/72" in the thread
+    And I type "For everyone." in the PR's reply box
+    And I comment on the PR
+    Then the PR's comment waits with Undo
+    When I press the PR's button "Reply to priya on swift-changes.ts:43, in the box below"
+    And I type "For this line." in the PR's reply box
+    And I undo the PR comment
+    Then the PR's reply box has "For everyone."
+    And the PR's reply box is going on the PR
+    And the PR's reply box keeps "For this line." to one side
+    When I press the PR's button "Swap it with what's in the box, which is kept here"
+    Then the PR's reply box has "For this line."
+    And the PR's reply box is going on "swift-changes.ts:43"
+    And the PR's reply box keeps "For everyone." to one side
+
+  @pane.prs
+  Scenario: Activity can be filtered, and Show all brings the rest back
+    When I follow the PR link "https://github.com/acme/app/pull/72" in the thread
+    And I press the PR's button "Filter"
+    And I choose "Unresolved on code (2)" from the PR's open menu
+    Then the PR's activity shows 2 rows
+    When I press the PR's button "Show every comment and review again"
+    Then the PR's activity has "deploy-bot" folded to "Preview is ready"
 
   @pane.prs
   Scenario: Reacting to a comment, and editing my own

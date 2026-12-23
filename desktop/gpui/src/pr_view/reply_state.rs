@@ -49,6 +49,8 @@ pub(super) struct Held {
 
 pub(super) struct Drafting {
     pub id: u64,
+    /// Who it answers: it's not for the box once that's changed.
+    pub to: Option<ReplyTo>,
     /// The box as it was, and what Undo draft puts back.
     pub was: String,
     pub before: String,
@@ -103,6 +105,8 @@ pub(super) struct ReplyUi {
     /// (`settle_going`), and Comment says so once first.
     pub going: Option<Going>,
     pub warned: bool,
+    /// Comments for somewhere else than what's in the box, the newest last.
+    pub aside: Vec<KeptReply>,
     pub editing: Option<Editing>,
     pub reacting: PendingReactions,
     /// The PR is showing, and how far he'd read before he opened it.
@@ -129,6 +133,16 @@ impl ReplyUi {
 
     pub(super) fn gaps(&self) -> usize {
         rules::find_gaps(&self.text).len()
+    }
+
+    /// Says something over the box.
+    pub(super) fn say(&mut self, words: &str) {
+        self.note = Some(Note::Words(words.to_owned()));
+    }
+
+    /// It goes under a line of code, not on the PR.
+    pub(super) fn is_on_line(&self) -> bool {
+        self.editing.is_none() && self.to.as_ref().is_some_and(|to| to.thread.is_some())
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -182,26 +196,30 @@ impl ReplyUi {
                 }),
                 ..e.before.clone()
             },
-            None => KeptReply {
-                text: self.text.clone(),
-                images: self.images(),
-                to: self.to.clone(),
-                edit: None,
-                before_draft: self.before_draft.clone(),
-                drafted: self.drafted.clone(),
-                spare_draft: self.spare_draft.clone(),
-                going: self.going.clone(),
-            },
+            None => self.in_box(),
         };
+        kept.aside.clone_from(&self.aside);
         if let Some(held) = &self.held {
-            if held.sending {
-                kept.going = Some(held.going());
-            }
-            kept.text = rules::put_back(&held.text, &kept.text);
-            kept.images = held.images.iter().cloned().chain(kept.images).collect();
-            kept.to = held.to.clone().or(kept.to);
+            let going = held.sending.then(|| held.going());
+            let apart = kept.join(held.clone().unsent(going));
+            kept.aside.extend(apart);
         }
         kept
+    }
+
+    /// The comment in the box, without what's to one side.
+    pub(super) fn in_box(&self) -> KeptReply {
+        KeptReply {
+            text: self.text.clone(),
+            images: self.images(),
+            to: self.to.clone(),
+            edit: None,
+            before_draft: self.before_draft.clone(),
+            drafted: self.drafted.clone(),
+            spare_draft: self.spare_draft.clone(),
+            going: self.going.clone(),
+            aside: Vec::new(),
+        }
     }
 
     pub(super) fn take_back(&mut self, kept: &KeptReply) {
@@ -224,46 +242,79 @@ impl ReplyUi {
     }
 
     /// A comment back in the box, from Undo or a no from GitHub, before
-    /// anything typed since. Only Undo takes the keyboard (`focus`): he may
+    /// anything typed since. Only Undo takes the keyboard (`undone`): he may
     /// be typing to his agent by the time GitHub answers, and those words
-    /// aren't for a public comment.
-    pub(super) fn put_held_back(&mut self, held: Held, focus: bool) {
-        let now = match &mut self.editing {
+    /// aren't for a public comment. When what's in the box is for somewhere
+    /// else, one of them waits to one side: what's there for Undo, which
+    /// asks for this one, else this. Whether it's in the box.
+    pub(super) fn put_held_back(&mut self, held: Held, going: Option<Going>, undone: bool) -> bool {
+        let back = held.unsent(going);
+        if let Some(e) = &mut self.editing {
             // It was the edit he'd gone on to: the comment waits under it.
-            Some(e) => {
-                e.before.text = rules::put_back(&held.text, &e.before.text);
-                e.before.images = held
-                    .images
-                    .into_iter()
-                    .chain(e.before.images.clone())
-                    .collect();
-                e.before.to = held.to.or(e.before.to.take());
-                return;
-            }
-            None => self.text.clone(),
-        };
-        let images: Vec<String> = held.images.into_iter().chain(self.images()).collect();
+            let apart = e.before.join(back);
+            self.aside.extend(apart);
+            return false;
+        }
         // One still coming in stays.
         let coming: Vec<Picture> = self
             .pictures
-            .drain(..)
+            .iter()
             .filter(|p| p.path.is_none())
+            .cloned()
             .collect();
-        self.set_images(&images);
-        self.pictures.extend(coming);
-        self.to = held.to.or(self.to.take());
-        self.put(rules::put_back(&held.text, &now), focus);
+        let mut now = self.in_box();
+        if let Some(apart) = now.join(back) {
+            if !undone || !coming.is_empty() {
+                self.aside.push(apart);
+                return false;
+            }
+            self.swap_in(&apart);
+        } else {
+            self.take_back(&now);
+            self.pictures.extend(coming);
+        }
+        if let Some(put) = &mut self.put {
+            put.focus = undone;
+        }
         self.open = true;
         self.preview = false;
+        true
+    }
+
+    /// `kept` in the box, and what was there to one side.
+    pub(super) fn swap_in(&mut self, kept: &KeptReply) {
+        let now = self.in_box();
+        self.take_back(kept);
+        self.warned = false;
+        if now.is_worth_keeping() {
+            self.aside.push(now);
+        }
     }
 }
 
 impl Held {
+    /// The thread on a line of code it goes under.
+    pub(super) fn thread(&self) -> Option<&str> {
+        self.to.as_ref().and_then(|to| to.thread.as_deref())
+    }
+
+    /// As a comment not sent yet, with `going` when it may have gone.
+    pub(super) fn unsent(self, going: Option<Going>) -> KeptReply {
+        KeptReply {
+            text: self.text,
+            images: self.images,
+            to: self.to,
+            going,
+            ..Default::default()
+        }
+    }
+
     pub(super) fn going(&self) -> Going {
         Going {
             text: self.text.clone(),
             images: self.images.clone(),
             at: self.sent_at,
+            thread: self.thread().map(str::to_owned),
         }
     }
 }

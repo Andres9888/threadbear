@@ -16,6 +16,7 @@ import { extForMediaType, readImageInfo } from './media.ts';
 import { untrustedGitRunSync } from './safe-git.ts';
 import { parseHunks } from './adapters/codex/normalize.ts';
 import type { Hunk } from './protocol.ts';
+import { fetchLineComments, reactionsOf, REACTIONS, type GhReactions, type PrCode } from './pr-line-comments.ts';
 
 export type PrRef = { owner: string; repo: string; number: number };
 export type PrState = 'open' | 'draft' | 'merged' | 'closed';
@@ -23,9 +24,10 @@ type CheckState = 'passed' | 'failed' | 'running' | 'pending' | 'skipped';
 type MergeMethod = 'rebase' | 'squash' | 'merge';
 export type PrFile = { path: string; from?: string; additions: number; deletions: number; hunks: Hunk[]; binary?: boolean };
 type PrCheck = { name: string; state: CheckState; url?: string; seconds?: number };
-type PrReaction = { content: string; count: number; /** The signed-in account is one of them. */ mine: boolean };
+export type PrReaction = { content: string; count: number; /** The signed-in account is one of them. */ mine: boolean };
 export type PrActivity = {
-  kind: 'comment' | 'review';
+  /** `line` is a comment on a line of code (pr-line-comments.ts). */
+  kind: 'comment' | 'review' | 'line';
   author: string;
   body: string;
   at: string;
@@ -41,6 +43,10 @@ export type PrActivity = {
   /** Written by the signed-in gh account. */
   mine?: boolean;
   reactions?: PrReaction[];
+  /** Where on the code it is, on a `line` entry that isn't a reply. */
+  code?: PrCode;
+  /** What's been said under a `line` entry, the oldest first. */
+  replies?: PrActivity[];
 };
 export type PrView = {
   url: string;
@@ -79,6 +85,10 @@ export type PrView = {
   filesLater?: boolean;
   /** Whether this gh can put pictures in a comment (2.99.0 or later). */
   attach?: boolean;
+  /** Why no comment on a line of code is in activity when some may be. */
+  linesError?: string;
+  /** Threads on lines of code left out, past the newest 100. */
+  linesCut?: number;
 };
 
 export type PrFiles = Pick<PrView, 'files' | 'filesError' | 'filesCut'>;
@@ -194,6 +204,13 @@ function activity(comments: any[], reviews: any[]): PrActivity[] {
   return out.sort((a, b) => a.at.localeCompare(b.at));
 }
 
+/** Oldest first. A review and the lines sent with it are the same time: the
+ *  review goes first, then the resolved ones, so the app folds those as one. */
+function inOrder(list: PrActivity[]): PrActivity[] {
+  const rank = (a: PrActivity) => (a.kind !== 'line' ? 0 : a.code?.resolved ? 1 : 2);
+  return list.sort((a, b) => a.at.localeCompare(b.at) || rank(a) - rank(b));
+}
+
 function prState(v: any): PrState {
   const s = String(v.state ?? '').toUpperCase();
   if (s === 'MERGED') return 'merged';
@@ -213,7 +230,7 @@ type GhAuthorNode = {
   url?: string;
   viewerDidAuthor?: boolean;
   author?: { login?: string; avatarUrl?: string; __typename?: string } | null;
-  reactionGroups?: { content?: string; viewerHasReacted?: boolean; reactors?: { totalCount?: number } }[] | null;
+  reactionGroups?: GhReactions;
 } | null;
 type GhAuthors = { nodes?: GhAuthorNode[] } | null;
 type GhRepo = {
@@ -261,9 +278,7 @@ function entriesOf(repo: GhRepo | undefined): Map<string, Entry> {
   const out = new Map<string, Entry>();
   for (const n of nodesOf(repo)) {
     if (!n || typeof n.id !== 'string' || !n.id) continue;
-    const reactions = (Array.isArray(n.reactionGroups) ? n.reactionGroups : [])
-      .map((g) => ({ content: String(g?.content ?? ''), count: Number(g?.reactors?.totalCount) || 0, mine: g?.viewerHasReacted === true }))
-      .filter((g) => g.count > 0 && REACTIONS.has(g.content));
+    const reactions = reactionsOf(n.reactionGroups);
     out.set(n.id, {
       ...(typeof n.url === 'string' && n.url.startsWith('https://github.com/') ? { url: n.url } : {}),
       ...(n.viewerDidAuthor === true ? { mine: true } : {}),
@@ -272,9 +287,6 @@ function entriesOf(repo: GhRepo | undefined): Map<string, Entry> {
   }
   return out;
 }
-
-/** GitHub's eight, by GraphQL's names for them. */
-const REACTIONS = new Set(['THUMBS_UP', 'THUMBS_DOWN', 'LAUGH', 'HOORAY', 'CONFUSED', 'HEART', 'ROCKET', 'EYES']);
 
 /** The entries with their author's picture and bot mark, by login: the two
  *  reads can differ by a comment made between them, so never by position. */
@@ -326,11 +338,12 @@ export async function fetchPr(ref: PrRef, gh: Gh = realGh, opts: { files?: boole
   const R = repoArg(ref);
   const n = String(ref.number);
   const withFiles = opts.files !== false;
-  const [viewOut, repoOut, files, attach] = await Promise.all([
+  const [viewOut, repoOut, lines, files, attach] = await Promise.all([
     run(gh, ['pr', 'view', n, '-R', R, '--json', VIEW_FIELDS]),
     // Variables rather than names in the query's text: parsePrUrl allows
     // only GitHub's name characters anyway.
     run(gh, ['api', 'graphql', '-f', `query=${REPO_QUERY}`, '-f', `owner=${ref.owner}`, '-f', `name=${ref.repo}`, '-F', `number=${n}`]),
+    fetchLineComments(ref, (args) => run(gh, args)),
     withFiles ? fetchPrFiles(ref, gh) : undefined,
     readAttach(gh),
   ]);
@@ -363,12 +376,14 @@ export async function fetchPr(ref: PrRef, gh: Gh = realGh, opts: { files?: boole
     canMerge: ['ADMIN', 'MAINTAIN', 'WRITE'].includes(String(repo?.viewerPermission ?? '')) && (state === 'open' || state === 'draft'),
     mergeMethods: methods,
     checks: checks(Array.isArray(v.statusCheckRollup) ? v.statusCheckRollup : []),
-    activity: withAuthors(activity(v.comments, v.reviews), repo),
+    activity: inOrder([...withAuthors(activity(v.comments, v.reviews), repo), ...lines.entries]),
     ...(files ?? { files: [], filesLater: true }),
   };
   if (v.mergedAt) pr.mergedAt = String(v.mergedAt);
   if (v.closedAt) pr.closedAt = String(v.closedAt);
   if (attach !== undefined) pr.attach = attach;
+  if (lines.error) pr.linesError = lines.error;
+  if (lines.cut) pr.linesCut = lines.cut;
   if (v.mergedBy?.login) pr.mergedBy = String(v.mergedBy.login);
   return pr;
 }
@@ -381,20 +396,25 @@ export type PrAction =
   | { action: 'comment'; body?: string; images?: string[] }
   | { action: 'edit'; id: string; body: string }
   | { action: 'react'; id: string; content: string; on: boolean }
+  // thread: a `line` entry's code.thread.
+  | { action: 'reply'; thread: string; body: string }
+  | { action: 'resolve'; thread: string; on: boolean }
   | { action: 'approve'; body?: string }
   | { action: 'requestChanges'; body?: string }
   | { action: 'ready' };
 
-// A comment's or a review's node id, as GitHub writes them.
-const NODE_ID = /^(IC|PRR)_[A-Za-z0-9_-]{4,200}$/;
+// A comment's, a review's or a line comment's node id, as GitHub writes them,
+// and a thread's on a line of code.
+const NODE_ID = /^(IC|PRR|PRRC)_[A-Za-z0-9_-]{4,200}$/;
+const THREAD_ID = /^PRRT_[A-Za-z0-9_-]{4,200}$/;
 const MAX_PICTURES = 20;
 // Uploading can take far longer than any other call, and one stopped half
 // way may have posted already.
 const UPLOAD_TIMEOUT_MS = 180_000;
 
-function mutation(input: string, name: string, vars: Record<string, string>): string[] {
+function mutation(input: string, name: string, vars: Record<string, string>, answer = 'clientMutationId'): string[] {
   const fields = Object.keys(vars);
-  const query = `mutation(${fields.map((f) => `$${f}:${f === 'content' ? 'ReactionContent' : f === 'body' ? 'String' : 'ID'}!`).join(',')}){${name}(input:{${input}}){clientMutationId}}`;
+  const query = `mutation(${fields.map((f) => `$${f}:${f === 'content' ? 'ReactionContent' : f === 'body' ? 'String' : 'ID'}!`).join(',')}){${name}(input:{${input}}){${answer}}}`;
   return ['api', 'graphql', '-f', `query=${query}`, ...fields.flatMap((f) => ['-f', `${f}=${vars[f]}`])];
 }
 
@@ -424,7 +444,7 @@ function stagePictures(images: string[], inbox: string | undefined): { dir: stri
 }
 
 /** Does what was clicked, and throws gh's own words when GitHub says no. */
-export async function prAct(ref: PrRef, a: PrAction, gh: Gh = realGh, inbox?: string): Promise<void> {
+export async function prAct(ref: PrRef, a: PrAction, gh: Gh = realGh, inbox?: string): Promise<{ pending?: boolean }> {
   const base = [String(ref.number), '-R', repoArg(ref)];
   const body = 'body' in a && typeof a.body === 'string' ? a.body.trim() : '';
   let args: string[];
@@ -458,16 +478,31 @@ export async function prAct(ref: PrRef, a: PrAction, gh: Gh = realGh, inbox?: st
       } finally {
         fs.rmSync(staged.dir, { recursive: true, force: true });
       }
-      return;
+      return {};
     }
     case 'edit':
       if (!NODE_ID.test(String(a.id))) throw new Error("that comment can't be edited here");
       if (!body) throw new Error('the comment is empty');
-      args = a.id.startsWith('PRR_') ? mutation('pullRequestReviewId:$id,body:$body', 'updatePullRequestReview', { id: a.id, body }) : mutation('id:$id,body:$body', 'updateIssueComment', { id: a.id, body });
+      if (a.id.startsWith('PRRC_')) args = mutation('pullRequestReviewCommentId:$id,body:$body', 'updatePullRequestReviewComment', { id: a.id, body });
+      else if (a.id.startsWith('PRR_')) args = mutation('pullRequestReviewId:$id,body:$body', 'updatePullRequestReview', { id: a.id, body });
+      else args = mutation('id:$id,body:$body', 'updateIssueComment', { id: a.id, body });
       break;
     case 'react':
       if (!NODE_ID.test(String(a.id)) || !REACTIONS.has(String(a.content))) throw new Error("that can't be reacted to here");
       args = mutation('subjectId:$id,content:$content', a.on === false ? 'removeReaction' : 'addReaction', { id: a.id, content: a.content });
+      break;
+    case 'reply': {
+      if (!THREAD_ID.test(String(a.thread))) throw new Error("that can't be replied to here");
+      if (!body) throw new Error('the reply is empty');
+      const said = await run(gh, mutation('pullRequestReviewThreadId:$id,body:$body', 'addPullRequestReviewThreadReply', { id: a.thread, body }, 'comment{state}'));
+      if (!said.ok) throw new Error(failed(said.stderr));
+      // With a review of theirs begun on GitHub and not submitted, GitHub
+      // puts the reply in that, where nobody else sees it yet.
+      return /"state"\s*:\s*"PENDING"/.test(said.stdout) ? { pending: true } : {};
+    }
+    case 'resolve':
+      if (!THREAD_ID.test(String(a.thread))) throw new Error("that can't be resolved here");
+      args = mutation('threadId:$id', a.on === false ? 'unresolveReviewThread' : 'resolveReviewThread', { id: a.thread });
       break;
     case 'approve':
       args = ['pr', 'review', ...base, '--approve', ...(body ? [`--body=${body}`] : [])];
@@ -481,6 +516,7 @@ export async function prAct(ref: PrRef, a: PrAction, gh: Gh = realGh, inbox?: st
   }
   const out = await run(gh, args);
   if (!out.ok) throw new Error(failed(out.stderr));
+  return {};
 }
 
 // Each repo's PR states and titles, for the PR pills and marks in replies. One

@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { canAttach } from '../../src/github-pr.ts';
+import { fetchLineComments, trimHunk } from '../../src/pr-line-comments.ts';
 import type { Gh } from '../../src/land-gate.ts';
 
 const view = {
@@ -427,4 +428,122 @@ test('prAct attaches only pictures from the inbox, under plain names, and clears
   const old: Gh = async () => ({ ok: true, stdout: 'gh version 2.96.0', stderr: '' });
   await assert.rejects(prAct(ref, { action: 'comment', body: 'x', images: [inside] }, old, inbox), /2\.99\.0/);
   fs.rmSync(home, { recursive: true });
+});
+
+// ---- Comments on lines of code (pr-line-comments.ts)
+
+const lineComment = (id: string, over: object = {}) => ({ id, url: `https://github.com/acme/app/pull/72#discussion_${id}`, body: 'Why?', state: 'SUBMITTED', createdAt: '2026-11-17T07:00:00Z', publishedAt: '2026-11-17T08:30:00Z', viewerDidAuthor: false, author: { login: 'sam', __typename: 'User' }, reactionGroups: [], ...over });
+const lineThread = (id: string, comments: object[], over: object = {}) => ({
+  id, path: 'src/a.ts', isResolved: false, isOutdated: false, line: 4, originalLine: 4, startLine: null, originalStartLine: null, diffSide: 'RIGHT', viewerCanReply: true, viewerCanResolve: true, viewerCanUnresolve: false,
+  root: { nodes: [{ diffHunk: '@@ -1,3 +1,4 @@ fn\n one\n-two\n+2\n three\n+four' }] }, comments: { totalCount: comments.length, nodes: comments }, ...over,
+});
+// Both GraphQL reads start the same way, so each answer is picked by its query.
+const ghWithLines = (lines: { ok: boolean; stdout: string; stderr?: string }): Gh => async (args) => {
+  const query = args.find((a) => a.startsWith('query=')) ?? '';
+  if (query.includes('reviewThreads')) return { stderr: '', ...lines };
+  if (query) return { ok: true, stdout: graph(), stderr: '' };
+  return { ok: true, stdout: args[1] === 'view' ? JSON.stringify(view) : '', stderr: '' };
+};
+const readLines = async (nodes: object[], totalCount = nodes.length) =>
+  fetchPr({ owner: 'acme', repo: 'app', number: 72 }, ghWithLines({ ok: true, stdout: JSON.stringify({ data: { repository: { pullRequest: { reviewThreads: { totalCount, nodes } } } } }) }), { files: false });
+
+test('a comment on a line of code sits in time order, with its lines, its replies and when it was published', async () => {
+  const pr = await readLines([lineThread('PRRT_aaaa', [lineComment('PRRC_1'), lineComment('PRRC_2', { author: { login: 'mike', __typename: 'User' }, viewerDidAuthor: true, body: 'Because.' })])]);
+  assert.deepEqual(pr.activity.map((a) => [a.kind, a.author]), [['review', 'bot'], ['line', 'sam'], ['comment', 'mike']]);
+  const [, on] = pr.activity;
+  assert.equal(on.at, '2026-11-17T08:30:00Z', 'when it was submitted, not when it was begun');
+  assert.deepEqual(on.code, { thread: 'PRRT_aaaa', path: 'src/a.ts', line: 4, canReply: true, canResolve: true, hunk: { oldStart: 2, oldLines: 2, newStart: 2, newLines: 3, lines: ['-two', '+2', ' three', '+four'] } });
+  assert.deepEqual(on.replies?.map((r) => [r.author, r.body, r.mine]), [['mike', 'Because.', true]]);
+  assert.equal(pr.linesError, undefined);
+});
+
+test("an unsubmitted comment is left out, and a thread with nothing else in it", async () => {
+  const pending = (id: string) => lineComment(id, { state: 'PENDING', publishedAt: null });
+  const pr = await readLines([lineThread('PRRT_aaaa', [pending('PRRC_1')]), lineThread('PRRT_bbbb', [lineComment('PRRC_2'), pending('PRRC_3')])]);
+  const lines = pr.activity.filter((a) => a.kind === 'line');
+  assert.deepEqual(lines.map((a) => [a.id, a.replies]), [['PRRC_2', undefined]]);
+});
+
+test('an outdated thread keeps the line it was on, a file one has none, and resolved ones go first of a review', async () => {
+  const pr = await readLines(
+    [
+      lineThread('PRRT_open', [lineComment('PRRC_1')], { isOutdated: true, line: null, originalLine: 9, originalStartLine: 7 }),
+      lineThread('PRRT_file', [lineComment('PRRC_2')], { line: null, originalLine: null, isResolved: true, viewerCanResolve: false, viewerCanUnresolve: true }),
+    ],
+    104,
+  );
+  const [file, open] = pr.activity.filter((a) => a.kind === 'line').map((a) => a.code!);
+  assert.deepEqual([file.thread, file.line, file.hunk, file.resolved, file.canResolve], ['PRRT_file', undefined, undefined, true, true]);
+  assert.deepEqual([open.line, open.startLine, open.outdated], [9, 7, true]);
+  assert.equal(pr.linesCut, 102);
+});
+
+test("when the comments on code can't be read, the rest of the PR still shows and says so", async () => {
+  const pr = await fetchPr({ owner: 'acme', repo: 'app', number: 72 }, ghWithLines({ ok: false, stdout: '', stderr: 'gh: HTTP 502' }), { files: false });
+  assert.equal(pr.activity.length, 2);
+  assert.equal(pr.linesError, 'gh: HTTP 502');
+});
+
+test('a busy PR is read a page at a time, asking again when GitHub gives up', async () => {
+  const asked: string[] = [];
+  const gh: Gh = async (args, dir) => {
+    const query = args.find((a) => a.startsWith('query=')) ?? '';
+    if (!query.includes('reviewThreads')) return ghWithLines({ ok: true, stdout: '' })(args, dir);
+    const before = args.find((a) => a.startsWith('before=')) ?? 'newest';
+    asked.push(before);
+    if (asked.length === 1) return { ok: false, stdout: '', stderr: 'gh: HTTP 502' };
+    const [id, pageInfo] = before === 'newest' ? ['PRRC_2', { hasPreviousPage: true, startCursor: 'abc' }] : ['PRRC_1', { hasPreviousPage: true, startCursor: 'def' }];
+    return { ok: true, stderr: '', stdout: JSON.stringify({ data: { repository: { pullRequest: { reviewThreads: { totalCount: 5, pageInfo, nodes: [lineThread(`T_${id}`, [lineComment(id)])] } } } } }) };
+  };
+  const pr = await fetchPr({ owner: 'acme', repo: 'app', number: 72 }, gh, { files: false });
+  assert.deepEqual(asked, ['newest', 'newest', 'before=abc']);
+  assert.deepEqual(pr.activity.filter((a) => a.kind === 'line').map((a) => a.id), ['PRRC_1', 'PRRC_2']);
+  assert.deepEqual([pr.linesError, pr.linesCut], [undefined, 3]);
+});
+
+test('comments on code that come late, or only some of them, never hold up or empty the rest', async () => {
+  const page = { totalCount: 80, pageInfo: { hasPreviousPage: true, startCursor: 'abc' }, nodes: [lineThread('T_new', [lineComment('PRRC_2')])] };
+  const ok = { ok: true, stderr: '', stdout: JSON.stringify({ data: { repository: { pullRequest: { reviewThreads: page } } } }) };
+  const ref = { owner: 'acme', repo: 'app', number: 72 };
+  const failed = await fetchLineComments(ref, async (args) => (args.some((a) => a.startsWith('before=')) ? { ok: false, stdout: '', stderr: 'gh: HTTP 502' } : ok));
+  assert.deepEqual([failed.entries.map((e) => e.id), failed.error, failed.cut], [['PRRC_2'], 'gh: HTTP 502', undefined]);
+  const late = await fetchLineComments(ref, (args) => (args.some((a) => a.startsWith('before=')) ? new Promise(() => {}) : Promise.resolve(ok)), 20);
+  assert.deepEqual([late.entries.map((e) => e.id), late.error], [['PRRC_2'], 'GitHub is taking too long']);
+});
+
+test("a line that has moved since is numbered where it is now, as the heading has it", async () => {
+  const pr = await readLines([lineThread('PRRT_aaaa', [lineComment('PRRC_1')], { line: 14, originalLine: 4 })]);
+  const code = pr.activity.find((a) => a.kind === 'line')?.code;
+  assert.equal(code?.line, 14);
+  assert.equal(code.hunk!.newStart + code.hunk!.newLines - 1, 14);
+});
+
+test('trimHunk keeps the lines a comment is about, on its side of the diff', () => {
+  const long = `@@ -10,30 +10,40 @@\n${Array.from({ length: 30 }, (_, i) => ` line ${i}`).join('\n')}`;
+  assert.deepEqual(trimHunk(long)?.lines, [' line 26', ' line 27', ' line 28', ' line 29']);
+  assert.equal(trimHunk(long)?.newStart, 36);
+  assert.equal(trimHunk(long, 6)?.lines.length, 6);
+  assert.equal(trimHunk(long, 25)?.lines.length, 14, 'never a screenful');
+  const mixed = '@@ -1,5 +1,3 @@\n+a\n-1\n-2\n-3\n-4\n+b\n+c';
+  assert.equal(trimHunk(mixed, 3)?.lines[0], '+a', 'three new lines, over the four that went');
+  assert.equal(trimHunk(''), undefined);
+});
+
+test('prAct replies on a line, resolves it and edits it, and says when the reply waits in a review', async () => {
+  const calls: string[][] = [];
+  const ref = { owner: 'acme', repo: 'app', number: 72 };
+  const answer = (state: string) => fakeGh(calls, { 'api graphql': { ok: true, stdout: JSON.stringify({ data: { addPullRequestReviewThreadReply: { comment: { state } } } }) } });
+  assert.deepEqual(await prAct(ref, { action: 'reply', thread: 'PRRT_abcd1', body: ' "}) hi ' }, answer('SUBMITTED')), {});
+  assert.match(calls[0][3], /addPullRequestReviewThreadReply\(input:\{pullRequestReviewThreadId:\$id,body:\$body\}\)\{comment\{state\}\}/);
+  assert.ok(calls[0].includes('id=PRRT_abcd1') && calls[0].includes('body="}) hi'));
+  assert.deepEqual(await prAct(ref, { action: 'reply', thread: 'PRRT_abcd1', body: 'x' }, answer('PENDING')), { pending: true });
+  await prAct(ref, { action: 'resolve', thread: 'PRRT_abcd1', on: true }, answer(''));
+  await prAct(ref, { action: 'resolve', thread: 'PRRT_abcd1', on: false }, answer(''));
+  await prAct(ref, { action: 'edit', id: 'PRRC_abcd1', body: 'Better' }, answer(''));
+  assert.match(calls[2][3], /\{resolveReviewThread\(input:\{threadId:\$id\}/);
+  assert.match(calls[3][3], /\{unresolveReviewThread\(/);
+  assert.match(calls[4][3], /updatePullRequestReviewComment\(input:\{pullRequestReviewCommentId:\$id/);
+  await assert.rejects(prAct(ref, { action: 'reply', thread: 'PRR_abcd1', body: 'x' }, answer('')), /can't be replied/);
+  await assert.rejects(prAct(ref, { action: 'reply', thread: 'PRRT_abcd1', body: ' ' }, answer('')), /empty/);
+  await assert.rejects(prAct(ref, { action: 'resolve', thread: 'nope', on: true }, answer('')), /can't be resolved/);
 });
