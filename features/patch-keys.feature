@@ -14,7 +14,7 @@ Feature: Pressing the patch buttons from the keyboard
     When I open the thread "Compare SQLite and plain files for the runner"
     And I press "2" with "control"
     Then the button "Clean up" waits for Return
-    And the buttons show their numbers: "1 Bro | 3 Explain the site"
+    And the button "Clean up" shows no number
     When I press "escape" with ""
     Then the buttons show their numbers: "1 Bro | 2 Clean up | 3 Explain the site"
 

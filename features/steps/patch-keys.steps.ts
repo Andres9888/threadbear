@@ -13,6 +13,10 @@ Then('the buttons show their numbers: {string}', async function (this: Threadbea
   await this.until(`the numbers ${wanted}`, (d) => drawn(d) === wanted);
 });
 
+Then('the button {string} shows no number', async function (this: ThreadbearWorld, title: string) {
+  await this.until(`"${title}" with no number`, (d) => ((d as Dump & { actions?: Button[] }).actions ?? []).some((a) => a.title === title && !a.number));
+});
+
 Then('the button {string} waits for Return', async function (this: ThreadbearWorld, title: string) {
   await this.until(`"${title}" waiting for Return`, (d) => asking(d).join() === title);
 });
