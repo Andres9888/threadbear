@@ -6,6 +6,9 @@ check the code against it before running anything. If the code does
 something that isn't on this list, treat that as a problem and say so.
 File references are where to look.
 
+[Stop the background runner and uninstall Threadbear](uninstall-mac.md),
+even if you've already removed the app or the checkout.
+
 Project coordinators were removed on 16 Dec 2026. A runner that had them may
 still have `coordinators.json`, `coordinator-history.jsonl`,
 `coordinator-tasks-moved.json`, a `coordinators/` folder and their hidden

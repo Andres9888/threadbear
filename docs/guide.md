@@ -4530,6 +4530,11 @@ a newer release goes into the same thread. A release Mike marks important
 (a security or data fix) starts one straight away. Change how often, or
 turn it off, in Settings (⌘,) > General > Updates from Mike.
 
+On a Mac, the runner starts at login and can open an update thread even
+after you quit the app. To stop the runner altogether, follow the
+[Mac uninstall guide](https://github.com/mikecann/threadbear/blob/main/docs/uninstall-mac.md).
+You can keep your threads and working folders.
+
 ### Moving off the old Mac app
 
 `./threadbear setup` installs the desktop app (`~/Applications/Threadbear.app`).
