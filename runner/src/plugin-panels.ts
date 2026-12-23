@@ -13,7 +13,7 @@ import { isLocalPath } from './platform.ts';
 import { engineProblem, PluginReadError, type PluginEngine } from './plugin-engine.ts';
 import { gitAnswer, runWords } from './plugin-host.ts';
 import { mainProject, projectHas, repoCheckouts } from './plugin-projects.ts';
-import { commandLine, LIVE_MIN_MS, namesOwnFile, needsProject, PLUGIN_FEATURES, shownLine, type PluginContribution } from './plugin-ui.ts';
+import { commandLine, LIVE_MIN_MS, namesOwnFile, needsProject, PLUGIN_FEATURES, portIsRead, shownLine, type PluginContribution } from './plugin-ui.ts';
 import type { Action, Hook, Panel, PanelItem } from './protocol.ts';
 import { untrustedGit } from './safe-git.ts';
 import { globMatch, pathMatch } from './plugin-words.ts';
@@ -62,7 +62,7 @@ type Running = { output: Promise<Output>; stop: AbortController; waiting: number
 
 // `at` for what was read before a press that may have changed it: old whatever the time.
 const OVERTAKEN = -Infinity;
-type Answer = { at: number; items: PanelItem[]; badge?: number; summary?: string; show: boolean; error?: string };
+type Answer = { at: number; items: PanelItem[]; badge?: number; summary?: string; port?: number; show: boolean; error?: string };
 
 export type PluginPanelsDeps = {
   plugins: { activeUi(): ActivePluginUi[]; stillOn(id: string, digest: string, cwd: string, picked?: boolean): boolean; noteRead(id: string, problem: string | undefined): void };
@@ -167,7 +167,7 @@ export class PluginPanels {
     let live = false;
     for (const { plugin, c, cwd } of this.here(t)) {
       const at = { ...t, cwd };
-      const base = { id: itemId(plugin, c), title: c.title, patch: patchOf(plugin), ...(c.icon ? { icon: c.icon } : {}), ...(c.note ? { note: c.note } : {}) };
+      const base = { id: itemId(plugin, c), title: c.title, patch: patchOf(plugin), ...(c.icon ? { icon: c.icon } : {}), ...(c.picture ? { iconFile: path.join(plugin.root, c.picture) } : {}), ...(c.note ? { note: c.note } : {}) };
       const place = cwd === t.cwd ? {} : { folder: cwd };
       let had: Answer | undefined;
       if (c.read) {
@@ -198,7 +198,9 @@ export class PluginPanels {
         this.noteButton(plugin, c, at);
         fixed.push({ ...base, note: c.note ?? "Checks the agent's last changes. It's waiting for you to press it.", kind: 'command', command: commandLine(c.run!) });
       } else if (c.url !== undefined) {
-        panels.push({ ...base, kind: 'url', url: c.url.replaceAll('{threadId}', encodeURIComponent(t.id)), ...says });
+        const url = c.url.replaceAll('{threadId}', encodeURIComponent(t.id));
+        if (!portIsRead(url)) panels.push({ ...base, kind: 'url', url, ...says });
+        else if (had?.port) panels.push({ ...base, kind: 'url', url: url.replace('{port}', String(had.port)), ...says });
       } else if (c.read) {
         panels.push({ ...base, kind: 'list', ...says });
       }
@@ -225,7 +227,7 @@ export class PluginPanels {
     if (this.liveNow >= LIVE_AT_ONCE) return void this.held.add(t.cwd);
     this.liveNow++;
     this.read(plugin, c, t, itself).finally(() => this.liveNow--).then((a) => {
-      const shows = (x?: Answer) => JSON.stringify([x?.badge, x?.summary, c.kind === 'button' ? this.shown(x) : (x?.show ?? true)]);
+      const shows = (x?: Answer) => JSON.stringify([x?.badge, x?.summary, x?.port, c.kind === 'button' ? this.shown(x) : (x?.show ?? true)]);
       // One that had to wait starts now, not when its thread is next looked at.
       const next = this.held.values().next().value;
       if (next !== undefined) this.held.delete(next);
@@ -273,6 +275,7 @@ export class PluginPanels {
     const cwd = repoTop(realpath(t.cwd));
     // Out of time, the rest count as changed: a check runs that needn't have,
     // rather than a plugin's patterns or a huge turn holding the runner up.
+    // Not with none found here, as a check is on in projects no agent's been in.
     const until = performance.now() + MATCH_MS;
     const late = () => performance.now() > until;
     const files: string[] = [];
@@ -281,7 +284,7 @@ export class PluginPanels {
       const rel = path.relative(cwd, realpath(path.resolve(t.cwd, e)));
       if (rel && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)) files.push(rel.split(path.sep).join('/'));
     }
-    const changed = (globs: string[]) => late() || files.some((f) => globs.some((g) => late() || pathMatch(g, f)));
+    const changed = (globs: string[]) => (late() && files.length > 0) || files.some((f) => globs.some((g) => late() || pathMatch(g, f)));
     return here.filter(({ plugin, c }) => !this.ownFile(plugin, c.run!, cwd) && (!c.edited || changed(c.edited))).map(({ plugin, c }) => checkOf(plugin, c, cwd));
   }
 
@@ -576,8 +579,11 @@ export async function readAnswer(value: unknown, links: string[], cwd: string): 
   }
   const badge = badgeCount(v.badge);
   const summary = summaryText(v.summary)?.split('\n').map((l) => shownLine(l, 120)).filter(Boolean).join('\n');
-  return { items, ...(badge ? { badge } : {}), ...(summary ? { summary } : {}), show: v.show !== false };
+  return { items, ...(badge ? { badge } : {}), ...(summary ? { summary } : {}), ...(isPort(v.port) ? { port: v.port } : {}), show: v.show !== false };
 }
+
+// None of the ones a computer keeps for itself.
+const isPort = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 1024 && v <= 65535;
 
 /** The link as it may be opened, or nothing: https to an allowed host, http to one allowed as "http://…", or either to this computer if "localhost" is. */
 export function allowedLink(url: string, links: string[]): string | undefined {

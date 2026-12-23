@@ -102,7 +102,7 @@ function pageAdvice(p: LoadedPlugin): string[] {
   const out: string[] = [];
   if (!p.page?.about) out.push('Say what it is for: "about" in its page file.');
   if (!p.page?.use) out.push('Say how it is used: "use" in its page file.');
-  if (p.ui.contributions.some((c) => c.kind === 'panel' && c.read && !c.off) && !p.page?.sample) out.push('Give its panel made-up rows to be drawn with: "sample" in its page file.');
+  if (p.ui.contributions.some((c) => c.kind === 'panel' && c.read && c.url === undefined && !c.off) && !p.page?.sample) out.push('Give its panel made-up rows to be drawn with: "sample" in its page file.');
   return out;
 }
 
@@ -117,7 +117,7 @@ function checkPlugin(dir: string, json: boolean): number {
     if (p.ui && !p.ui.problem) {
       console.log(`\nAdds:\n${p.ui.contributions.filter((c) => !c.off).map((c) => `  ${c.kind} "${c.title}" (${c.id})`).join('\n') || '  nothing'}`);
       console.log(`\nCan reach:\n${p.ui.reach.map((r) => `  ${r.text}${r.code === undefined ? '' : ` ${r.code}`}`).join('\n') || '  nothing'}`);
-      if (needsProject(p.ui)) console.log("\nIt runs a project's commands by itself, so it has to be turned on for each one.");
+      if (needsProject(p.ui)) console.log("\nIt runs commands by itself, so it's turned on for the projects picked, not every one.");
       if (!p.uiOnly) console.log('\nIt has skills or MCP servers too, so it needs Full access: every change to it waits for a click.');
     }
     console.log(problems.length ? `\nTo fix:\n${problems.map((x) => `  ${x}`).join('\n')}` : '\nNothing to fix.');

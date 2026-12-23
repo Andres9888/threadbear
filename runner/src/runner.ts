@@ -4333,10 +4333,13 @@ export class Runner {
           // For hooks and the librarian only, never trust: these include
           // previews (an edit.diff before approval) and edits that were
           // then denied or failed. Trust comes from 'wrote' alone.
-          if (ev.type === 'edit.diff') rt.turn.edited.add(ev.path);
+          // Whole paths, from where the CLI is: a thread moved to another
+          // folder mid-turn hasn't changed the file of that name there.
+          const edited = (file: string) => rt.turn!.edited.add(path.resolve(rec.moved?.fromCwd ?? rec.handoff?.fromCwd ?? rec.cwd, file));
+          if (ev.type === 'edit.diff') edited(ev.path);
           else if (ev.type === 'tool.call' && (ev.kind === 'edit' || ev.kind === 'write')) {
             const file = ev.input.file_path ?? ev.input.path ?? ev.input.notebook_path;
-            if (typeof file === 'string') rt.turn.edited.add(file);
+            if (typeof file === 'string') edited(file);
           } else if (ev.type === 'tool.call' && own && ev.kind === 'command') {
             const cmd = Array.isArray(ev.input.command) ? ev.input.command.join(' ') : ev.input.command;
             if (typeof cmd === 'string') {

@@ -203,7 +203,9 @@ impl PluginsState {
         let list = self.shown();
         let pick = self.picked.clone()?;
         let detail = match &pick {
-            Pick::Suggested(dir) => rules::suggested_detail(list.suggestion(dir)?),
+            Pick::Suggested(dir) => {
+                rules::suggested_detail(list.suggestion(dir)?, &crate::files::home_dir())
+            }
             Pick::Installed(id) => {
                 let p = list.plugin(id)?;
                 rules::installed_detail(
@@ -402,18 +404,20 @@ impl Threadbear {
                 let Some(s) = self.plugins_page.list.suggestion(&dir).cloned() else {
                     return;
                 };
-                let Some(digest) = s.digest else { return };
+                if s.digest.is_none() {
+                    return;
+                }
                 let had: Vec<String> = (self.plugins_page.list.installed.iter())
                     .map(|p| p.id.clone())
                     .collect();
                 self.plugin_request(
                     pick,
                     "plugins.addSuggested",
-                    json!({ "dir": s.dir, "digest": digest, "repo": s.repo, "reach": rules::reach_keys(&s.reach) }),
+                    s.yes(),
                     Pending::of("main"),
                     move |this, on_show, cx| {
                         if on_show {
-                            this.show_added_plugin(&dir, s.repo, &had, cx);
+                            this.show_added_plugin(&dir, s.folders(), &had, cx);
                         }
                     },
                     cx,
@@ -480,11 +484,8 @@ impl Threadbear {
         if state.turning_all {
             return;
         }
-        let asks: Vec<(String, String, String, Value)> = state.candidates().into_iter()
-            .map(|s| {
-                let params = json!({ "dir": s.dir, "digest": s.digest, "repo": s.repo, "reach": rules::reach_keys(&s.reach) });
-                (s.dir.clone(), s.repo.clone(), s.name.clone(), params)
-            })
+        let asks: Vec<(String, Vec<String>, String, Value)> = (state.candidates().into_iter())
+            .map(|s| (s.dir.clone(), s.folders(), s.name.clone(), s.yes()))
             .collect();
         for (dir, ..) in &asks {
             let pick = Pick::Suggested(dir.clone());
@@ -498,7 +499,7 @@ impl Threadbear {
         cx.notify();
         let client = self.client.clone();
         cx.spawn(async move |this, cx| {
-            for (dir, repo, name, params) in asks {
+            for (dir, folders, name, params) in asks {
                 let answer = call_action(client.clone(), "plugins.addSuggested", params).await;
                 let there = this.update(cx, |this, cx| {
                     let pick = Pick::Suggested(dir.clone());
@@ -512,7 +513,7 @@ impl Threadbear {
                             state.asked += 1;
                             this.set_plugins(Snapshot::decode(&v), cx);
                             if on_show {
-                                this.show_added_plugin(&dir, repo, &had, cx);
+                                this.show_added_plugin(&dir, folders, &had, cx);
                             }
                         }
                         Err(e) => {
@@ -544,7 +545,7 @@ impl Threadbear {
     fn show_added_plugin(
         &mut self,
         dir: &str,
-        repo: String,
+        folders: Vec<String>,
         had: &[String],
         cx: &mut Context<Self>,
     ) {
@@ -554,8 +555,8 @@ impl Threadbear {
             .or_else(|| list.iter().find(|p| !had.contains(&p.id)));
         if let Some(p) = added.filter(|p| p.first_time()) {
             let place = Place {
-                everywhere: false,
-                projects: vec![repo],
+                everywhere: folders.is_empty(),
+                projects: folders,
             };
             state.places.insert(p.id.clone(), place);
         }

@@ -17,9 +17,14 @@ const MAX_BYTES = 64 * 1024;
 const MAX_ENTRIES = 20;
 const MAX_REPOS = 500;
 const MAX_IN_ALL = 40;
+const MAX_PROJECTS = 50;
 
-/** `repo` is where it's offered: the repo that suggests it, or for your `own` the project it's for. */
-export type Suggestion = { repo: string; repoName: string; path: string; dir: string; why?: string; own?: true };
+/**
+ * `repo` is where it's offered: the repo that suggests it, or for your `own`
+ * the project it's for. Your own can be for several (`projects`, `repo` the
+ * first of them) or for every one (`everywhere`, `repo` your home folder).
+ */
+export type Suggestion = { repo: string; repoName: string; path: string; dir: string; why?: string; own?: true; projects?: string[]; everywhere?: true };
 
 /** Your own, then each one once for the repos the folders are in. A file that can't be used suggests nothing. */
 export function readSuggestions(folders: string[], home: string = os.homedir()): Suggestion[] {
@@ -43,10 +48,20 @@ export function readSuggestions(folders: string[], home: string = os.homedir()):
 function ownIn(home: string): Suggestion[] {
   const out: Suggestion[] = [];
   for (const { for: at, ...e } of entriesIn(home)) {
-    const repo = typeof at === 'string' ? projectAt(expandHome(at.trim(), home)) : undefined;
-    // A folder your home folder is in has every project of yours in it, so it isn't one. Nor is a whole drive.
-    if (!repo || isInside(home, repo) || path.dirname(repo) === repo || out.some((o) => o.dir === e.dir)) continue;
-    out.push({ repo, repoName: path.basename(repo), ...e, own: true });
+    if (out.some((o) => o.dir === e.dir)) continue;
+    if (at === '*') {
+      out.push({ repo: home, repoName: 'every project', ...e, own: true, everywhere: true });
+      continue;
+    }
+    const named = (Array.isArray(at) ? (at as unknown[]).slice(0, MAX_PROJECTS) : [at]).flatMap((x) => {
+      const repo = typeof x === 'string' ? projectAt(expandHome(x.trim(), home)) : undefined;
+      // A folder your home folder is in has every project of yours in it, so it isn't one. Nor is a whole drive.
+      return !repo || isInside(home, repo) || path.dirname(repo) === repo ? [] : [repo];
+    });
+    const projects = [...new Set(named)];
+    const repo = projects[0];
+    if (repo === undefined) continue;
+    out.push({ repo, repoName: path.basename(repo), ...e, own: true, ...(projects.length > 1 ? { projects } : {}) });
   }
   return out;
 }
@@ -104,7 +119,7 @@ function entriesIn(top: string): Entry[] {
       const rel = path.relative(top, dir);
       if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel) || !isFolder(dir)) continue;
       const project = (s as { for?: unknown }).for;
-      if (out.some((o) => o.dir === dir && o.for === project)) continue;
+      if (out.some((o) => o.dir === dir && JSON.stringify(o.for) === JSON.stringify(project))) continue;
       const why = shownLine((s as { why?: unknown }).why, 200);
       out.push({ path: rel, dir, ...(why ? { why } : {}), ...(project === undefined ? {} : { for: project }) });
     }

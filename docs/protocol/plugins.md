@@ -52,13 +52,14 @@ for clients. `ui` is a path inside the plugin folder:
 
 - `id`: 1 to 40 of `a-z0-9-`, once each. It never changes: the panel or action
   a thread gets is `plugin.<plugin id>.<id>`, with `patch` `plugin:<plugin id>`.
-- `title` at most 60 characters. Optional `icon` (an SF Symbol name), `note`,
-  and `where`: `files` (name globs, one of which must match at the top of the
+- `title` at most 60 characters. Optional `icon` (an SF Symbol name), `picture` (a PNG in
+  the plugin, at most 256 KB and 1024 pixels a side, drawn on its button or panel in place
+  of the icon by an app that can: never on the Plugins page), `note`, and `where`: `files` (name globs, one of which must match at the top of the
   project) and `platform` (`darwin`, `win32`, `linux`).
 - `needs` lists features the contribution can't do without: without one it's
   off and `off` says why. `uses` lists ones it can. The features here:
   `button`, `button.prompt`, `button.url`, `button.run`, `button.read`, `panel.url`,
-  `panel.read`, `panel.url.read`, `badge`, `summary`, `show`, `sections`, `afterTurn`,
+  `panel.read`, `panel.url.read`, `panel.url.port`, `picture`, `badge`, `summary`, `show`, `sections`, `afterTurn`,
   `replaces`, `reach.run`, `reach.git`, `reach.thread`, `reach.links`. A contribution of a
   kind this Threadbear doesn't know is off the same way; the rest works.
 - An `api` other than 1, or a `reach` key it doesn't know, turns off everything
@@ -70,6 +71,10 @@ for clients. `ui` is a path inside the plugin folder:
   ("A read"). So can a panel beside its `url`, for its badge, summary and whether it's
   there. A Threadbear from before `button.read` would show such a button all the time, so
   it lists that in `needs`.
+- A web page panel for this computer can leave its port to its `read`:
+  `"url": "http://localhost:{port}"`, and the answer's `port` (1024 to 65535) goes there.
+  Without one the panel isn't there. Only the port, of `localhost` or `127.0.0.1`: the rest
+  is as written, and is what's allowed.
 - `replaces` is what it takes over from a patch, by the patch's own ids: the file's name,
   then the title in small letters with hyphens (`checks.runner-typecheck`). While the
   plugin gives a thread the one, the patch doesn't give it the other, whether or not the
@@ -146,7 +151,7 @@ export async function read({ panel, thread, features, run, git }) {
 ```
 
 One answer for everything: `items` (`PanelItem`s without `toggle`, at most 200),
-`badge`, `summary` (at most four lines) and `show` (`false` hides the panel).
+`badge`, `summary` (at most four lines), `show` (`false` hides the panel) and `port`.
 `panel` is the id of what's being read for, so one script can serve several.
 The answer is kept for `cacheMs` (5 seconds to an hour, 60 seconds unless said)
 for each project folder, and callers meanwhile share a read already going. What a
@@ -224,10 +229,11 @@ button and may have meant what it was.
 It's on for the projects you turn it on for (`projects`: main checkouts, their
 worktrees counting as them), and in a thread working elsewhere that's in a Threadbear
 project with such a folder: there it runs in that folder, and an `Action` says so in
-`folder`, but an `afterTurn` is only for the thread's own. Or it's on `everywhere`, unless it runs commands with no press of
-yours (`reach.run`, `afterTurn`): a command runs whatever the project's files say, and a
+`folder`, but an `afterTurn` is only for the thread's own. Or it's on `everywhere`, unless it runs commands with no
+press of yours (`reach.run`, or an `afterTurn` without `edited`): a command runs whatever the project's files say, and a
 project you've only just opened mustn't have its code run by that. Reading git runs
-nothing of the project's, and a button is yours to press. Going from some projects to
+nothing of the project's, a button is yours to press, and an `afterTurn` with `edited` runs
+by itself only once an agent with Full access has changed a file there. Going from some projects to
 everywhere is one switch and asks nothing again. A version that starts to run commands by
 itself waits, and its page says which projects it's down to. On Windows a `live` panel
 that reads git does so by itself only in a project you picked: git reads a folder where it
@@ -265,7 +271,7 @@ page?: PluginPage;            // "The page", cleaned: { icon?, color?, about?, u
 `shows localhost:6006`, `runs a command`), and is empty for a kind this Threadbear
 doesn't know.
 
-`suggested`: `{ repo, repoName, own?, path, dir, why?, name, title?, version?, description?,
+`suggested`: `{ repo, repoName, own?, projects?, everywhere?, path, dir, why?, name, title?, version?, description?,
 access, fullWhy?, skills?, mcpCommands?, adds, reach, page?, digest?, problem? }[]`, from
 `.threadbear/plugins.json` at the top of the main checkout of the repos your threads
 are in (not archived ones) and your projects have, without the ones already added:
@@ -276,15 +282,17 @@ are in (not archived ones) and your projects have, without the ones already adde
 
 The user's own come first, from the same file in their home folder
 (`~/.threadbear/plugins.json`), whether or not a thread is in the project. There each
-says which one project it's `for`, and a `path` is from the home folder:
+says which project it's `for`, or a list of up to 50, or `"*"` for every project (refused
+for one that can't be on `everywhere`, as above), and a `path` is from the home folder:
 
 ```json
 { "suggests": [{ "path": "./.threadbear/plugins/app-store", "for": "~/dev/app", "why": "Where it stands with Apple" }] }
 ```
 
 Its `repo` is then that project, and `own` is true, so an app doesn't say the repo
-suggests it. One for a folder that isn't on this computer, or that holds the home folder,
-is left out, so several computers can share the file. In a repo's file `for` means
+suggests it. For more than one, `projects` has them all and `repo` is the first; for every
+project, `everywhere` is true and `repo` is the home folder. A folder that isn't on this
+computer, or that holds the home folder, is left out, so several computers can share the file. In a repo's file `for` means
 nothing, and a plugin that's in both is listed once, as the user's own.
 
 It's only read as data, at most 64 KB and 20 entries, and a `path` must stay inside
@@ -298,8 +306,10 @@ the repo (or the home folder). Entries of a kind it doesn't know (the directory'
   version can reach. `digest`, the version on the screen, is required for one with
   our section, and so is `reach: string[]`, the `key`s of what was on the screen for
   it to do. Anything new that isn't among them is refused.
-- **`plugins.addSuggested`** `{ dir, digest, repo, reach }` -> `PluginsListResponse`. Adds
-  a suggested plugin, allows it and turns it on for that repo, in one press. A Full
+- **`plugins.addSuggested`** `{ dir, digest, repo, reach, projects?, everywhere? }` ->
+  `PluginsListResponse`. Adds a suggested plugin, allows it and turns it on for that repo,
+  in one press, or for `projects` (all of them ones it's suggested for) or `everywhere`,
+  as they were on the screen. A Full
   access one (its `skills` and `mcpCommands` say why) is only added, off: it's
   trusted on its own page, like any other.
 - **`plugins.setProjects`** `{ id, projects: string[], everywhere?: boolean }` ->

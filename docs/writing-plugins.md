@@ -36,9 +36,12 @@ Look at the page before you call it done.
   ```
 - **For everywhere:** any folder of its own, added with **Add a folder**.
 
+  `for` can also be a list of folders, or `"*"` for every project.
+
 One yes can cover every project, unless it runs commands by itself (`reach.run`, or an
-`afterTurn`): then it's turned on a project at a time. So read git with `git` rather than a
-command, and give it `where` if it only makes sense in some projects (`{ "files": [".git"] }`).
+`afterTurn` without `edited`): then it's turned on for the projects picked. So read git with
+`git` rather than a command, say which files a check is about, and give it `where` if it only
+makes sense in some projects (`{ "files": [".git"] }`).
 
 Nothing runs until the user turns it on, on the **Plugins** page. You can't do that for them:
 tell them it's there, what it adds and what it can reach.
@@ -141,8 +144,7 @@ copy of Threadbear without plugins, it is. The plugin has to be in the same repo
 - A cache of the patch's own goes: `cacheMs` does that.
 - Shell in a command (`&&`, a pipe, `~`, `$HOME`) goes in a script in the repo that the
   plugin runs by name. Have it print JSON.
-- `where.files` is the nearest to `appliesTo`. A page whose address is worked out as it's
-  shown, and a panel of rows with switches, can't move yet.
+- `where.files` is the nearest to `appliesTo`. A panel of rows with switches can't move yet.
 - Try it with `tb plugin preview`, and compare the rows with the patch's.
 
 ## Ask for as little as you can

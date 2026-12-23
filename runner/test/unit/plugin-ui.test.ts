@@ -617,9 +617,13 @@ test('one yes covers every project, unless it runs commands with no press of you
     return needsProject(loadAgentPlugin(t.dir, path.join(t.root, 'd')).ui!);
   };
   // A command runs whatever the project's files say, so one you've only just
-  // opened mustn't have it run for you. Pressing a button is asking for it.
+  // opened mustn't have it run for you. Pressing a button is asking for it, and
+  // a check waits for an agent with Full access to change a file it's about.
+  // One that isn't about any would run once the agent had only looked.
   assert.equal(each({ reach: { run: { a: ['npm', 'test'] } }, contributions: [panel()] }), true);
   assert.equal(each({ contributions: [check] }), true);
+  assert.equal(each({ contributions: [{ ...check, edited: '**/*.ts' }] }), false);
+  assert.equal(each({ reach: { run: { a: ['npm', 'test'] } }, contributions: [check] }), true);
   assert.equal(each({ contributions: [button] }), false);
   assert.equal(each({ reach: { git: true }, contributions: [panel(), button] }), false);
   // Allowed for one project first, as a repo's suggestion is, then for all.
@@ -874,13 +878,43 @@ test('your own suggestions are in your home folder, each for the project it name
   suggests(home, { for: '~/dev/app', why: 'Mine alone' });
   assert.deepEqual(list(), [[mine, true]], 'with no thread in it');
   // One project, that's here: not all of yours, nor one it doesn't name.
-  for (const no of [undefined, '~', '~/dev/gone', '~/dev/app/a.txt', 'dev/app', t.root, '/', '//host/share', 'a\0b', ['~/dev/app'], 7]) {
+  for (const no of [undefined, '~', '~/dev/gone', '~/dev/app/a.txt', 'dev/app', t.root, '/', '//host/share', 'a\0b', [], ['~/dev/gone', '~'], 7]) {
     suggests(home, { for: no });
     assert.deepEqual(list(), [], String(no));
   }
   // The same file on several computers: the first that's here, whatever's before it.
   suggests(home, { for: '~/dev/gone' }, { for: '~/dev/app' }, { for: cloned });
   assert.deepEqual(list(), [[mine, true]]);
+  // Several, or every one: said as such, and a yes to one screen is no yes to another.
+  const other = repo(path.join(home, 'dev', 'other'));
+  const m = agentPluginMethods(t.s);
+  const yes = (more: object) => {
+    const s = t.s.list().suggested![0]!;
+    return m['plugins.addSuggested']!({ dir: s.dir, digest: s.digest, repo: s.repo, reach: s.reach.map((r) => r.key), ...more });
+  };
+  suggests(home, { for: ['~/dev/app', '~/dev/gone', '~/dev/app', '~/dev/other'] });
+  assert.deepEqual(list(), [[mine, true]]);
+  assert.deepEqual(t.s.list().suggested![0]!.projects, [mine, other]);
+  for (const no of [{ projects: [mine, cloned] }, { projects: [] }, { everywhere: true }]) assert.throws(() => yes(no), /changed since it was shown/, JSON.stringify(no));
+  yes({ projects: [mine, other] });
+  assert.deepEqual([t.view().projects, t.view().everywhere], [[mine, other], false]);
+  t.s.remove(t.view().id);
+  // An app from before this shows only the first, so that's all it says yes to.
+  yes({});
+  assert.deepEqual(t.view().projects, [mine]);
+  t.s.remove(t.view().id);
+  suggests(home, { for: '*' });
+  assert.deepEqual(list(), [[home, true]]);
+  assert.throws(() => yes({}), /for every project/);
+  yes({ everywhere: true });
+  assert.deepEqual([t.view().projects, t.view().everywhere], [[], true]);
+  t.s.remove(t.view().id);
+  plugin(path.join(home, at), { reach: { run: { a: ['npm', 'test'] } }, contributions: [panel()] });
+  list();
+  assert.match(t.s.list().suggested![0]!.problem!, /can't be on everywhere/);
+  assert.throws(() => yes({ everywhere: true }), /can't be on everywhere/);
+  assert.deepEqual(t.s.list().plugins, []);
+  plugin(path.join(home, at), { reach: { git: true }, contributions: [panel()] });
   // A folder in a worktree is the main checkout's: only one that's there, and not a way out of it.
   const git = (...a: string[]) => execFileSync('git', ['-C', mine, ...a], { stdio: 'pipe' });
   const side = path.join(home, 'dev', 'side');
@@ -1681,6 +1715,66 @@ test('file patterns match paths in the project, and a nasty one ends', () => {
   assert.ok(Date.now() - started < 2_000);
 });
 
+test("a page on this computer can leave its port to its read, and only that", { skip: process.platform === 'win32' || engineProblem() }, async () => {
+  const t = setup('ui-port');
+  const project = repo(path.join(t.root, 'project'));
+  const read = { script: `${PLUGIN_NAMESPACE}/read.js`, cacheMs: 5000 };
+  const page = (url: string, more: object = { read }) => {
+    plugin(t.dir, { contributions: [{ id: 'book', kind: 'panel', title: 'Book', url, needs: ['panel.url.port'], ...more }] }, { scripts: { 'read.js': 'export async function read({ thread }) { return { port: JSON.parse(thread.title) } }' } });
+    return loadAgentPlugin(t.dir, t.root).ui!;
+  };
+  for (const url of ['http://a.com:{port}/', 'http://{port}/', 'http://localhost:1/{port}', 'http://localhost:{port}{port}/', 'http://localhost:{port}1/', 'http://localhost:{port}@a.com/', 'http://localhost:{port}/{port}', 'http://localhost.a.com:{port}/']) assert.ok(page(url).contributions[0]!.off, url);
+  assert.match(page('http://localhost:{port}/', {}).contributions[0]!.off!, /needs a read/);
+  plugin(t.dir, { reach: { thread: ['title'] }, contributions: [{ id: 'book', kind: 'panel', title: 'Book', url: 'http://localhost:{port}/x?t={threadId}', read }] }, { scripts: { 'read.js': 'export async function read({ thread }) { return { port: JSON.parse(thread.title) } }' } });
+  t.s.add(t.dir);
+  t.s.trust('stats', true, t.digest(), { folder: project });
+  assert.deepEqual(t.view().reach!.map((r) => [r.kind, r.text, r.code]).at(-1), ['page', "Show this page from this computer, at whatever port it picks, and tell it which of your threads you're in", 'http://localhost:{port}/x?t={threadId}']);
+  let changes = 0;
+  let reading: Promise<unknown> = Promise.resolve();
+  const watched = { read: ((ask) => (reading = engine.read(ask))) as PluginEngine['read'], stop: () => {} };
+  const panels = new PluginPanels({ plugins: t.s, engine: watched, log: quiet(), changed: () => changes++, now: () => t.clock.now });
+  const shown = async (says: string) => {
+    const thread = { id: `t${says}`, cwd: project, title: says, projects: [], live: true, full: () => true };
+    t.clock.now += 3_600_000;
+    panels.forThread(thread);
+    await reading;
+    await tick();
+    return panels.forThread(thread).panels.map((p) => p.url);
+  };
+  assert.deepEqual(await shown('6107'), ['http://localhost:6107/x?t=t6107']);
+  assert.equal(changes, 1, 'the thread is told');
+  for (const no of ['80', '65536', '6006.5', '"6006"', '"1@a.com/"', 'null']) assert.deepEqual(await shown(no), [], no);
+});
+
+test("a button's or panel's own picture is a small PNG in the plugin, drawn from the copy you allowed", () => {
+  const t = setup('ui-picture');
+  const png = (w: number, h: number, pad = 0) => {
+    const b = Buffer.alloc(33 + pad);
+    Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex').copy(b);
+    b.writeUInt32BE(w, 16);
+    b.writeUInt32BE(h, 20);
+    return b;
+  };
+  const made = (bytes: Buffer | string, picture: unknown = `${PLUGIN_NAMESPACE}/a.png`) => {
+    plugin(t.dir, { contributions: [{ id: 'go', kind: 'button', title: 'Go', url: 'https://a.com', icon: 'film', picture, needs: ['picture'] }] });
+    write(path.join(t.dir, PLUGIN_NAMESPACE, 'a.png'), '');
+    fs.writeFileSync(path.join(t.dir, PLUGIN_NAMESPACE, 'a.png'), bytes);
+    return loadAgentPlugin(t.dir, t.root).ui!.contributions[0]!;
+  };
+  assert.equal(made(png(64, 64)).off, undefined);
+  for (const [bytes, picture] of [['<svg/>'], [png(0, 9)], [png(4000, 9)], [png(9, 9, 300_000)], [png(9, 9), '../a.png'], [png(9, 9), '/etc/a.png'], [png(9, 9), 'gone.png'], [png(9, 9), `${PLUGIN_NAMESPACE}/ui.json`], [png(9, 9), 7]] as [Buffer | string, unknown?][]) assert.match(made(bytes, picture).off ?? '', /picture/);
+  made(png(64, 64));
+  t.s.add(t.dir);
+  t.s.trust('stats', true, t.digest(), { everywhere: true });
+  assert.ok(!JSON.stringify(t.view().reach).includes('png'));
+  const panels = new PluginPanels({ plugins: t.s, engine, log: quiet(), changed: () => {} });
+  const [button] = panels.forThread({ id: 't', cwd: t.root, title: 'x', projects: [], live: true, full: () => true }).actions;
+  assert.equal(button!.icon, 'film');
+  const drawn = button!.iconFile ?? '';
+  assert.ok(drawn.startsWith(path.join(t.root, 'data')), drawn);
+  assert.ok(fs.existsSync(drawn));
+});
+
 test('below Full access no command of a plugin runs by itself: opening the panel runs it', { skip: process.platform === 'win32' || engineProblem() }, async () => {
   const t = setup('ui-live-access');
   const project = repo(path.join(t.root, 'project'));
@@ -1774,6 +1868,18 @@ test('a check runs after a Full access turn that changed its files, at the top o
   assert.deepEqual(both.map((r) => r.status), ['fulfilled', 'rejected']);
   assert.equal(ask.runs().length, 2);
 
+  // Moved while its turn ran: that file changed in the folder it came from.
+  const elsewhere = repo(path.join(t.root, 'elsewhere'));
+  write(path.join(elsewhere, 'check.sh'), 'exit 0');
+  t.s.setProjects('stats', [], true);
+  const moved = await start('full');
+  h.adapter.last.out({ kind: 'event', event: { type: 'edit.diff', itemId: 'm', path: '../src/a.ts', hunks: [] } });
+  fs.mkdirSync(path.join(elsewhere, 'sub'));
+  h.runner.update({ threadId: moved.id, cwd: path.join(elsewhere, 'sub') });
+  await moved.turn('other.ts');
+  assert.equal(moved.runs().length, 0);
+  t.s.setProjects('stats', [project]);
+
   // Off Full access while an earlier check ran: the next one waits for you.
   const down = await start('full');
   const real = h.runner.pluginPanels.stands.bind(h.runner.pluginPanels);
@@ -1792,6 +1898,24 @@ test('a check runs after a Full access turn that changed its files, at the top o
   t.s.setEnabled('stats', false);
   await full.turn('src/a.ts');
   assert.equal(full.runs().length, 2);
+});
+
+test('a check that runs out of time looking counts as set off, but not where no file changed', (test) => {
+  const t = setup('ui-check-late');
+  const project = repo(path.join(t.root, 'project'));
+  plugin(t.dir, { contributions: [CHECK] });
+  t.s.add(t.dir);
+  t.s.trust('stats', true, t.digest(), { everywhere: true });
+  const panels = new PluginPanels({ plugins: t.s, engine, log: quiet(), changed: () => {} });
+  const after = (...files: string[]) => {
+    let at = 0;
+    const slow = test.mock.method(performance, 'now', () => (at += 150));
+    const set = panels.checksAfter({ id: 't', cwd: project, title: '', projects: [] }, files).length;
+    slow.mock.restore();
+    return set;
+  };
+  assert.equal(after(path.join(project, 'readme.md'), path.join(project, 'b.md')), 1);
+  assert.equal(after(path.join(t.root, 'other', 'runner/src/a.ts'), path.join(t.root, 'b.md')), 0);
 });
 
 test("a plugin that's a whole repo has its own files in that repo's worktrees too", { skip: process.platform === 'win32' }, () => {

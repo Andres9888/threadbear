@@ -611,6 +611,10 @@ pub struct Suggested {
     pub repo: String,
     /// From your home folder's list, for `repo`, which knows nothing of it.
     pub own: bool,
+    /// Yours, for more than one: all of them. Raw, to send back.
+    pub projects: Vec<String>,
+    /// Yours, for every project.
+    pub everywhere: bool,
     pub repo_name: String,
     pub path: String,
     /// Raw, to send back.
@@ -661,6 +665,8 @@ impl Suggested {
             digest: string(v, "digest"),
             problem: words(v, "problem"),
             own: v["own"] == true,
+            projects: strings(v, "projects"),
+            everywhere: v["everywhere"] == true,
             repo,
             dir,
         })
@@ -668,10 +674,39 @@ impl Suggested {
 
     fn from(&self) -> String {
         if self.own {
-            format!("Your own, for {}", self.repo_name)
+            format!("Your own, for {}", self.place())
         } else {
             format!("From the {} repo", self.repo_name)
         }
+    }
+
+    /// Where a yes puts it, in few enough words for a title.
+    fn place(&self) -> String {
+        match self.projects.len() {
+            _ if self.everywhere => "every project".to_owned(),
+            0 | 1 => self.repo_name.clone(),
+            n => format!("{n} projects"),
+        }
+    }
+
+    /// The folders it goes on for: none is every project.
+    pub fn folders(&self) -> Vec<String> {
+        match (self.everywhere, self.projects.is_empty()) {
+            (true, _) => Vec::new(),
+            (_, true) => vec![self.repo.clone()],
+            _ => self.projects.clone(),
+        }
+    }
+
+    /// `plugins.addSuggested`, for what was on the screen.
+    pub fn yes(&self) -> Value {
+        let mut ask = json!({ "dir": self.dir, "digest": self.digest, "repo": self.repo, "reach": reach_keys(&self.reach) });
+        if self.everywhere {
+            ask["everywhere"] = true.into();
+        } else if !self.projects.is_empty() {
+            ask["projects"] = json!(self.projects);
+        }
+        ask
     }
 
     pub fn row_line(&self) -> String {
@@ -1314,18 +1349,25 @@ pub fn suggested_together(list: &Snapshot) -> Vec<&Suggested> {
         .collect()
 }
 
+fn place_line(text: &str, place: String) -> Line {
+    Line {
+        icon: Some("folder"),
+        text: text.to_owned(),
+        strong: Some(place),
+        ..Line::default()
+    }
+}
+
 /// Where one of several goes on. Its name is its author's and two repos'
 /// folders can share one, so it's the whole path; with two of one name in a
 /// repo, which of them it is too.
 fn whose(s: &Suggested, of: &[&Suggested], home: &str) -> Vec<Line> {
-    let line = |text: &str, path: &str| Line {
-        icon: Some("folder"),
-        text: text.to_owned(),
-        strong: Some(shown_path(path, home)),
-        ..Line::default()
-    };
+    let line = |text: &str, path: &str| place_line(text, shown_path(path, home));
     let twice = (of.iter()).any(|o| o.dir != s.dir && o.repo == s.repo && o.name == s.name);
-    let mut lines = vec![line("On in", &s.repo)];
+    let mut lines: Vec<Line> = (s.folders().iter()).map(|at| line("On in", at)).collect();
+    if s.everywhere {
+        lines.push(place_line("On in", s.place()));
+    }
     lines.extend(twice.then(|| line("From", &s.dir)));
     lines
 }
@@ -1346,10 +1388,10 @@ pub fn together_sheet(of: &[&Suggested], home: &str) -> Option<Sheet> {
         // Which is which too: two could swap repos and read the same.
         places: of
             .iter()
-            .flat_map(|s| [s.dir.clone(), s.repo.clone()])
+            .flat_map(|s| [vec![s.dir.clone(), s.repo.clone()], s.folders()].concat())
             .collect(),
         title: format!("Turn on {n} plugins?"),
-        from: "Each one for its own repo".to_owned(),
+        from: "Each one only where it says".to_owned(),
         full: None,
         sections: of
             .iter()
@@ -1364,11 +1406,11 @@ pub fn together_sheet(of: &[&Suggested], home: &str) -> Option<Sheet> {
         cannot: Some(none_can),
         notes,
         confirm: "Turn them on",
-        confirm_tip: format!("Turn on all {n}, each for its own repo"),
+        confirm_tip: format!("Turn on all {n}, each where it says"),
     })
 }
 
-pub fn suggested_detail(s: &Suggested) -> Detail {
+pub fn suggested_detail(s: &Suggested, home: &str) -> Detail {
     let full = s.access == Access::Full;
     let sheet = (!full && s.problem.is_none())
         .then(|| s.digest.clone())
@@ -1377,15 +1419,25 @@ pub fn suggested_detail(s: &Suggested) -> Detail {
             let (cannot, notes) = cannot(&s.reach);
             Sheet {
                 digest,
-                places: vec![s.repo.clone()],
-                title: format!("Turn on {} in {}?", s.name, s.repo_name),
+                places: [vec![s.repo.clone()], s.folders()].concat(),
+                title: format!("Turn on {} in {}?", s.name, s.place()),
                 from: s.from(),
                 full: None,
-                sections: vec![able_to(by_risk(&s.reach, false))],
+                sections: (!s.projects.is_empty())
+                    .then(|| Section {
+                        title: "Where it goes on".to_owned(),
+                        lines: (s.projects.iter())
+                            .map(|at| place_line("On in", shown_path(at, home)))
+                            .collect(),
+                        notes: Vec::new(),
+                    })
+                    .into_iter()
+                    .chain([able_to(by_risk(&s.reach, false))])
+                    .collect(),
                 cannot: Some(cannot),
                 notes,
                 confirm: "Turn on",
-                confirm_tip: format!("Turn on {} for {}", s.name, s.repo_name),
+                confirm_tip: format!("Turn on {} for {}", s.name, s.place()),
             }
         });
     Detail {
@@ -1921,7 +1973,7 @@ mod tests {
         for p in &snap.installed {
             detail(p);
         }
-        suggested_detail(s);
+        suggested_detail(s, "/w");
     }
 
     #[test]
@@ -2129,13 +2181,50 @@ mod tests {
         // Never said to come from a repo that knows nothing of it.
         assert_eq!(of(json!({ "own": true })), "Your own, for Walkies");
         let own = Suggested::decode(&with(stats(), json!({ "own": true }))).unwrap();
-        let d = suggested_detail(&own);
+        let d = suggested_detail(&own, "/w");
         assert_eq!(d.from, "Your own, for Walkies");
         assert_eq!(d.sheet.unwrap().from, d.from);
         assert_eq!(
             of(json!({ "description": "x", "problem": "y" })),
             "It can't be added"
         );
+    }
+
+    #[test]
+    fn your_own_can_be_for_several_projects_or_every_one() {
+        let of = |over: Value| {
+            let base = json!({ "own": true, "repo": "/w/a", "repoName": "A", "digest": "d" });
+            Suggested::decode(&with(with(stats(), base), over)).unwrap()
+        };
+        let one = of(json!({}));
+        assert_eq!(one.folders(), ["/w/a"]);
+        // As it always was, for a runner from before there could be more.
+        assert!(one.yes().get("projects").is_none() && one.yes().get("everywhere").is_none());
+
+        // Each folder is there to read, and those are what the yes is to.
+        let several = of(json!({ "projects": ["/w/a", "/w/b"] }));
+        let sheet = suggested_detail(&several, "/w").sheet.unwrap();
+        assert_eq!(sheet.title, "Turn on walkies-stats in 2 projects?");
+        assert_eq!(sheet.from, "Your own, for 2 projects");
+        let places: Vec<_> = (sheet.sections[0].lines.iter())
+            .map(|l| l.strong.as_deref().unwrap())
+            .collect();
+        assert_eq!(places, ["~/a", "~/b"]);
+        assert_eq!(several.yes()["projects"], json!(["/w/a", "/w/b"]));
+        let fewer = of(json!({ "projects": ["/w/a", "/w/c"] }));
+        assert_ne!(suggested_detail(&fewer, "/w").sheet.unwrap(), sheet);
+
+        let every = of(json!({ "everywhere": true, "repo": "/w", "repoName": "every project" }));
+        let sheet = suggested_detail(&every, "/w").sheet.unwrap();
+        assert_eq!(sheet.title, "Turn on walkies-stats in every project?");
+        assert!(every.folders().is_empty() && every.yes()["everywhere"] == true);
+
+        let sheet = together_sheet(&[&several, &every], "/w").unwrap();
+        let places: Vec<Vec<_>> = (sheet.sections.iter())
+            .map(|s| s.lines.iter().filter_map(|l| l.strong.as_deref()).collect())
+            .collect();
+        assert_eq!(places[0][..2], ["~/a", "~/b"]);
+        assert_eq!(places[1][0], "every project");
     }
 
     #[test]
@@ -2266,7 +2355,7 @@ mod tests {
 
     #[test]
     fn a_suggestions_page_says_what_its_for_and_the_sheet_what_it_can_do() {
-        let d = suggested_detail(&Suggested::decode(&stats()).unwrap());
+        let d = suggested_detail(&Suggested::decode(&stats()).unwrap(), "/w");
         assert_eq!(d.title, "walkies-stats");
         assert_eq!(d.line.as_deref(), Some("Live numbers"));
         assert_eq!(
@@ -2318,7 +2407,7 @@ mod tests {
 
     #[test]
     fn the_picture_has_its_buttons_and_made_up_rows_that_go_nowhere() {
-        let sketch = |v: Value| suggested_detail(&Suggested::decode(&v).unwrap()).sketch;
+        let sketch = |v: Value| suggested_detail(&Suggested::decode(&v).unwrap(), "/w").sketch;
         let s = sketch(stats()).unwrap();
         assert_eq!(s.buttons, ["Website"]);
         let panel = s.panel.unwrap();
@@ -2354,6 +2443,7 @@ mod tests {
         ] {
             let d = suggested_detail(
                 &Suggested::decode(&with(stats(), json!({ "page": page }))).unwrap(),
+                "/w",
             );
             assert_eq!(d.tile, Page::default().tile());
             assert!(d.uses.is_empty() && d.about.is_none());
@@ -2369,20 +2459,20 @@ mod tests {
             .map(|n| reach("links", "Show links to", Some(&format!("{n}.example"))))
             .collect();
         let s = Suggested::decode(&with(stats(), json!({ "reach": many }))).unwrap();
-        let sheet = suggested_detail(&s).sheet.unwrap();
+        let sheet = suggested_detail(&s, "/w").sheet.unwrap();
         assert_eq!(
             sheet.sections[0].title,
             "It will be able to do these 7 things"
         );
         let s = Suggested::decode(&with(stats(), json!({ "reach": [] }))).unwrap();
-        let sheet = suggested_detail(&s).sheet.unwrap();
+        let sheet = suggested_detail(&s, "/w").sheet.unwrap();
         assert_eq!(sheet.sections[0].lines[0].text, "Only show what it adds");
     }
 
     #[test]
     fn a_suggestion_with_full_access_is_only_added() {
         let s = Suggested::decode(&json!({ "repo": "/w/a", "dir": "/w/a/p", "access": "full", "fullWhy": ["It has a skill"], "digest": "s", "reach": [reach("git", "x", None)] })).unwrap();
-        let d = suggested_detail(&s);
+        let d = suggested_detail(&s, "/w");
         assert!(d.full && d.sheet.is_none());
         // Trusting it is on its own page, where the sheet warns.
         assert_eq!(d.main.unwrap().label, "Add");
@@ -2390,7 +2480,7 @@ mod tests {
             problem: Some("no plugin.json".into()),
             ..s
         };
-        let d = suggested_detail(&broken);
+        let d = suggested_detail(&broken, "/w");
         assert!(d.main.is_none() && d.sheet.is_none());
         assert_eq!(d.problems, ["It can't be added: no plugin.json"]);
     }
@@ -2613,9 +2703,9 @@ mod tests {
         };
         let s = suggested(json!({ "name": "walkies-stats", "title": "Walkies stats" }));
         assert_eq!(s.name, "Walkies stats");
-        assert_eq!(suggested_detail(&s).title, "Walkies stats");
+        assert_eq!(suggested_detail(&s, "/w").title, "Walkies stats");
         assert_eq!(
-            suggested_detail(&s).sheet.unwrap().title,
+            suggested_detail(&s, "/w").sheet.unwrap().title,
             "Turn on Walkies stats in a?"
         );
         assert_eq!(

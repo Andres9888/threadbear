@@ -27,13 +27,15 @@ const MAX_PROMPT_CHARS = 8000;
 const MIN_CACHE_MS = 5_000;
 const MAX_CACHE_MS = 60 * 60_000;
 const DEFAULT_CACHE_MS = 60_000;
+const MAX_PICTURE_BYTES = 256 * 1024;
+const MAX_PICTURE_SIDE = 1024;
 /** A live panel is read by itself no more often than this. */
 export const LIVE_MIN_MS = 20_000;
 
 /** What a contribution's `needs` and `uses` can name, and a script's `features`. */
 export const PLUGIN_FEATURES: readonly string[] = [
   'button', 'button.prompt', 'button.url', 'button.run', 'button.read',
-  'panel.url', 'panel.read', 'panel.url.read', 'badge', 'summary', 'show', 'sections',
+  'panel.url', 'panel.read', 'panel.url.read', 'panel.url.port', 'picture', 'badge', 'summary', 'show', 'sections',
   'afterTurn', 'replaces',
   'reach.run', 'reach.git', 'reach.thread', 'reach.links',
 ];
@@ -73,6 +75,8 @@ export type PluginContribution = {
   kind: 'button' | 'panel' | 'afterTurn' | 'other';
   title: string;
   icon?: string;
+  /** A PNG in the plugin, drawn in place of the icon. */
+  picture?: string;
   note?: string;
   prompt?: string;
   url?: string;
@@ -169,11 +173,15 @@ function readWords(v: unknown, what: string): string[] {
   return words;
 }
 
+/** Whether its port is for its read to say. Only ever this computer's: any other host is written out. */
+const PORT_RE = /^https?:\/\/(?:localhost|127\.0\.0\.1):\{port\}(?=[/?#]|$)/i;
+
 /** The page a button or panel opens: http or https, shown whole. */
 function readPage(v: unknown, what: string, plain: boolean): string {
   if (typeof v !== 'string' || v.length > 2000 || HIDDEN.test(v) || /\s/.test(v)) throw new BadPluginUi(`${what} needs a page's address`);
   // `{threadId}` is filled in with the thread's id, and stays as written here.
-  const probe = plain ? v : v.replaceAll('{threadId}', 'x');
+  const probe = plain ? v : v.replace(PORT_RE, (m) => m.replace('{port}', '1')).replaceAll('{threadId}', 'x');
+  if (!plain && probe.includes('{port}')) throw new BadPluginUi(`${what} can have {port} only as the port of localhost`);
   let u: URL;
   try {
     u = new URL(probe);
@@ -184,6 +192,23 @@ function readPage(v: unknown, what: string, plain: boolean): string {
   // then where the host ends is where it looks to end.
   if (!/^https?:\/\/[^/?#]/i.test(v) || v.includes('\\') || !u.hostname || u.username || u.password) throw new BadPluginUi(`${what} needs an http or https page`);
   if (!plain && v.split('/')[2]!.split(/[?#]/)[0]!.includes('{threadId}')) throw new BadPluginUi(`${what} can't have {threadId} in its host`);
+  return v;
+}
+
+/** Whether a panel's page has a port its read is to say. */
+export const portIsRead = (url: string) => PORT_RE.test(url);
+
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+// Its size is in the first chunk, which every PNG starts with.
+function readPicture(v: unknown, what: string, readFile: (rel: string) => { bytes: Buffer } | { error: string }): string {
+  if (typeof v !== 'string' || !/\.png$/i.test(v)) throw new BadPluginUi(`${what}'s picture is a .png in the plugin`);
+  const file = readFile(v);
+  if ('error' in file) throw new BadPluginUi(`${what}'s picture ${file.error}`);
+  const { bytes } = file;
+  if (bytes.length > MAX_PICTURE_BYTES) throw new BadPluginUi(`${what}'s picture is over ${MAX_PICTURE_BYTES / 1024} KB`);
+  if (bytes.length < 24 || !bytes.subarray(0, 8).equals(PNG) || bytes.toString('latin1', 12, 16) !== 'IHDR') throw new BadPluginUi(`${what}'s picture isn't a PNG`);
+  const [w, h] = [bytes.readUInt32BE(16), bytes.readUInt32BE(20)];
+  if (!w || !h || w > MAX_PICTURE_SIDE || h > MAX_PICTURE_SIDE) throw new BadPluginUi(`${what}'s picture is over ${MAX_PICTURE_SIDE} pixels a side`);
   return v;
 }
 
@@ -301,6 +326,7 @@ function readContribution(c: Record<string, unknown>, kind: PluginContribution['
   const replaces = readStrings(typeof c.replaces === 'string' ? [c.replaces] : c.replaces, `${what}'s replaces`, 20);
   if (replaces.some((r) => !PATCH_ITEM_RE.test(r))) throw new BadPluginUi(`${what}'s replaces is what it takes over from a patch, like "checks.worktrees": the patch file's name, then the title in small letters with hyphens`);
   if (replaces.length) out.replaces = replaces;
+  if (c.picture !== undefined) out.picture = readPicture(c.picture, what, readFile);
   if (kind === 'button') {
     const ways = (['prompt', 'url', 'run'] as const).filter((k) => c[k] !== undefined);
     if (ways.length !== 1) throw new BadPluginUi(`${what} needs one of prompt, url or run`);
@@ -336,6 +362,7 @@ function readContribution(c: Record<string, unknown>, kind: PluginContribution['
   if (c.url !== undefined) out.url = readPage(c.url, what, false);
   // A page isn't read by being opened, so its badge and the rest are by itself.
   if (c.read !== undefined) out.read = { ...readRead(c.read, what, readFile), ...(out.url === undefined ? {} : { live: true }) };
+  else if (portIsRead(out.url!)) throw new BadPluginUi(`${what} needs a read to say its {port}`);
   return out;
 }
 
@@ -386,7 +413,10 @@ function reachOf(ui: PluginUi): PluginReach[] {
     } else if (c.prompt !== undefined) add('prompt', [c.id, c.title, c.prompt], `Send this message when you press “${name}”:`, c.prompt);
     else if (c.run) add('press', [c.id, c.title, ...c.run], `Run, when you press “${name}”,`, commandLine(c.run));
     else if (c.url !== undefined && c.kind === 'button') add('open', [c.id, c.title, c.url], `Open, when you press “${name}”,`, c.url);
-    else if (c.url !== undefined) add('page', c.url, c.url.includes('{threadId}') ? "Show this page, and tell it which of your threads you're in" : 'Show the page', c.url);
+    else if (c.url !== undefined) {
+      const which = portIsRead(c.url) ? 'Show this page from this computer, at whatever port it picks' : c.url.includes('{threadId}') ? 'Show this page' : 'Show the page';
+      add('page', c.url, `${which}${c.url.includes('{threadId}') ? ", and tell it which of your threads you're in" : ''}`, c.url);
+    }
   }
   return [...out.values()];
 }
@@ -398,14 +428,15 @@ export function newReach(ui: PluginUi, allowed: Iterable<string>): PluginReach[]
 }
 
 /**
- * Whether it runs commands you didn't press for, so has to be turned on for
+ * Whether it runs commands with no press of yours, so has to be turned on for
  * each project: a command runs whatever that project's files say, even a plain
  * `npm run storybook`, and one you've only just opened mustn't have its code
  * run by that. Reading git runs nothing of the project's (safe-git.ts), and a
- * button is yours to press, so neither needs asking again.
+ * button is yours to press. A check with `edited` waits for an agent with Full
+ * access to change a file there; one without would run after it only looked.
  */
 export function needsProject(ui: PluginUi): boolean {
-  return Object.keys(ui.run).length > 0 || ui.contributions.some((c) => !c.off && c.kind === 'afterTurn');
+  return Object.keys(ui.run).length > 0 || ui.contributions.some((c) => !c.off && c.kind === 'afterTurn' && !c.edited);
 }
 
 /** Every command it holds, for checkOwnFiles. */

@@ -1174,7 +1174,7 @@ function pluginsDemo() {
     ],
   };
 }
-const eachProject = (file) => file.reach.some((r) => r.kind === 'run' || r.kind === 'turn');
+const eachProject = (file) => file.reach.some((r) => r.kind === 'run');
 function pluginsNow() {
   const off = process.env.TB_MOCK_PLUGINS === 'off';
   const plugins = mockPlugins.added.map(({ id, dir, enabled, file, mine, trusted, later }) => {
@@ -1276,7 +1276,7 @@ async function pluginsRequest(method, p) {
       const entry = { id: path.posix.basename(s.path), dir: p.dir, enabled: false, file: s.file };
       // Full access is only added: it's trusted on its own page.
       if (s.file.access !== 'full') {
-        allow(entry, p.digest, p.repo, undefined, p.reach);
+        allow(entry, p.digest, p.repo, p.everywhere, p.reach, p.projects);
         entry.enabled = true;
       }
       mockPlugins.added.push(entry);
