@@ -161,7 +161,7 @@ export const ERROR_CLASSES: ReadonlySet<string> = new Set([
   'Error', 'TypeError', 'RangeError', 'SyntaxError', 'ReferenceError', 'EvalError', 'URIError', 'AggregateError',
   'AbortError', 'TimeoutError', 'SystemError', 'DOMException',
   'AcpExitedError', 'AcpRpcError', 'AmbiguousPeer', 'AtLimit', 'BadPluginUi', 'BoxBootRefused', 'BoxFolderBroken', 'Cancelled', 'CheckRefused', 'CodexExitedError', 'CodexRpcError',
-  'ConvexAdminError', 'CronError', 'FlushFailed', 'ForeignPeer', 'GaveUp', 'HeldLocal', 'IndexStopped', 'KeysBusy', 'MissingLoginError', 'ModelListsPending', 'NoSwitches', 'PluginReadError', 'PutForbidden', 'PutStopped', 'Refused', 'RewindRefusedError',
+  'ConvexAdminError', 'CronError', 'FlushFailed', 'ForeignPeer', 'GaveUp', 'HeldLocal', 'IndexStopped', 'KeysBusy', 'MissingLoginError', 'ModelListsPending', 'NoSwitches', 'OutOfTime', 'PluginReadError', 'PutForbidden', 'PutStopped', 'Refused', 'RewindRefusedError',
   'RpcClientError', 'RpcError', 'RunnerJsonError', 'RunnerNotProvedError', 'SessionNetworkError', 'SessionNotFoundError', 'SessionUsageLimitError',
   'SetupError', 'SpawnRefused', 'SpecialFile', 'StaleProcess', 'ThreadFault', 'TooBig', 'Unknown', 'UnresolvedPeer', 'Waiting',
   'ApprovalTooLargeError', 'ArgError', 'BlockedRequestError', 'GoogleApiError', 'GoogleTokenError', 'NeedsSetupError', 'NeedsSignInError', 'NotAllowed', 'SecretCheckError', 'SegmentError', 'SegmentTooBig', 'SharedFailure', 'TooSlow', 'UploadError',
