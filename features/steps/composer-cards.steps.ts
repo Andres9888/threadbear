@@ -191,6 +191,15 @@ Then('the open decision card is on screen with no sticky bar', async function (t
   );
 });
 
+// In a narrow pane the follow-ups can push the card's heading above the viewport.
+When('I scroll to the top of the Done card', async function (this: ThreadbearWorld) {
+  const card = await this.until('the selected thread’s Done card', (d) =>
+    d.transcript.threadId === d.selection?.id && d.transcript.state === 'loaded' &&
+    d.transcript.rows.findLast((row) => row.kind === 'asks' && row.text.includes('nothing needed')),
+  );
+  await this.app.do({ cmd: 'scroll', row: card.id, offset: 0 });
+});
+
 When('I scroll to the top of the transcript', async function (this: ThreadbearWorld) {
   const d = await this.app.dump();
   const first = d.transcript.rows[0]?.id;
