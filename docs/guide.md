@@ -521,7 +521,8 @@ into your Chrome window rather than opening a second one. When Chrome is
 your browser, you have BrowserBear, and Chrome has more than one window
 open, a web link's right-click menu has **Open in Chrome**. It lists every
 window by its profile's name, with the icons of the tabs open in it, so the
-page opens as a new tab in the one you pick. A link to a file
+page opens as a new tab in the one you pick. The windows stay in the same
+order whichever you used last. A link to a file
 without its whole path (`shorts-plan/candidates.md`) is looked for from the
 thread's folder, as a path in a reply's code is. On the phone and the web,
 links to files on the Mac only say so. A link that isn't a web page (one
