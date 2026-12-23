@@ -51,7 +51,7 @@ Feature: The quilt
     Given I earn "threadbear.inbox"
     When it's a good moment for the quilt
     Then the quilt is celebrating "5,000 threads"
-    And the new square is sewn on
+    And the new square is sewn on, with 1 still to be shown
     When I press Escape on the quilt
     Then the quilt's note says "Swept the den"
 

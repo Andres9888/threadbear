@@ -50,6 +50,10 @@ Then('the new square is sewn on', async function (this: ThreadbearWorld) {
   await this.until('the square sewn on', (d) => quilt(d)?.open?.sewn === true && quilt(d)?.new === 0);
 });
 
+Then('the new square is sewn on, with {int} still to be shown', async function (this: ThreadbearWorld, left: number) {
+  await this.until('the square sewn on', (d) => quilt(d)?.open?.sewn === true && quilt(d)?.new === left);
+});
+
 Then('the new square is sewn on within a second', async function (this: ThreadbearWorld) {
   await this.until('the square sewn on', (d) => quilt(d)?.open?.sewn === true, 1_000);
 });
