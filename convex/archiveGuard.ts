@@ -7,7 +7,7 @@
 // - a drop lowers the thread's mark first (archive.ts dropText, whichever
 //   version its runner is);
 // - a clear writes the thread's `threadClears` row first (sync.ts clearThread);
-// - a purge of a runner ends its segments first (sync.ts purgeRunnerRows);
+// - a purge of a runner says it shares nothing first, then ends its segments (sync.ts purgeRunnerRows);
 // - a move to a folder that isn't shared drops in the switch (moves.ts moveClaim).
 import type { MutationCtx, QueryCtx } from './_generated/server';
 import type { Doc, Id } from './_generated/dataModel';
@@ -64,14 +64,22 @@ async function openThread(ctx: QueryCtx | MutationCtx, num: number, sharing: Map
   return { threadId, title: t.title, throughSeq: mark.throughSeq, runnerId: t.runnerId, sharing: sharing.get(t.runnerId)! };
 }
 
-// Whether a runner shares its archive: a word of its own, or of the
-// owner's for one on a key of its own; or nothing said.
-type Sharing = 'yes' | 'no' | 'unsaid';
-async function sharingOf(ctx: QueryCtx | MutationCtx, runnerId: string): Promise<Sharing> {
+// Whether a runner shares its archive: by its own word, and the owner's too
+// for one on a key of its own; or it has said nothing yet.
+export type Sharing = 'yes' | 'no' | 'unsaid';
+export async function sharingOf(ctx: QueryCtx | MutationCtx, runnerId: string): Promise<Sharing> {
   const report = await archiveReport(ctx, runnerId);
   if (report?.off) return 'no';
-  if (await hasAllowance(ctx, runnerId)) return (await archiveUsageRow(ctx, runnerId))?.allowed === true ? 'yes' : 'no';
+  if ((await ownKeyed(ctx, runnerId)) && (await archiveUsageRow(ctx, runnerId))?.allowed !== true) return 'no';
   return report ? 'yes' : 'unsaid';
+}
+
+// Whether the runner has a key of its own or ever had (a box's is its boxes
+// row): revoking one takes the owner's leave with it, so it shares no more
+// than before.
+async function ownKeyed(ctx: QueryCtx | MutationCtx, runnerId: string): Promise<boolean> {
+  if (await ctx.db.query('runnerKeys').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).first()) return true;
+  return hasAllowance(ctx, runnerId);
 }
 
 // By the runner the thread is with now. One that has said nothing (from

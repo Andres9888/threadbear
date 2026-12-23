@@ -24,7 +24,7 @@ import { closedId, MAX_RUNNER_UPLOAD_BYTES, ownThread } from './sync';
 import { isThreadId, type Caller } from './runnerAccess';
 import { runSearch, searchAnswer, searchArgs } from './archiveSearch';
 import { newClaim, UPLOAD_CLAIM_MS } from './uploads';
-import { archiveReport, archiveRoom, archiveTotal, archiveUsageRow, attachIndexParts, bindingStaging, PURGE_SEGMENTS, purgeRetiredSegments, countArchive, DEFAULT_TEXT_LIMIT, dropStaging, expireIndexPart, INDEX_PART_MS, indexRoom, leavingBytes, liveTickets, MAX_REPLACES, PUT_MAX_BYTES, PUT_MAX_PARTS, type Staging, stagingOf, writeStaging, nextCounter, numFor, numOf, discardTextUpload, dropPage, holesThrough, newestText, isResendOf, MAX_TEXT_LIMIT, MIN_TEXT_LIMIT, RUNNER_ARCHIVE_BYTES, TEXT_TICKET_MS, textCharge, textLimit, withHole } from './archiveFiles';
+import { archiveReport, noteTaken, takenSince, unsay, archiveRoom, archiveTotal, archiveUsageRow, attachIndexParts, bindingStaging, PURGE_SEGMENTS, purgeRetiredSegments, countArchive, DEFAULT_TEXT_LIMIT, dropStaging, expireIndexPart, INDEX_PART_MS, indexRoom, leavingBytes, liveTickets, MAX_REPLACES, PUT_MAX_BYTES, PUT_MAX_PARTS, type Staging, stagingOf, writeStaging, nextCounter, numFor, numOf, discardTextUpload, dropPage, holesThrough, newestText, isResendOf, MAX_TEXT_LIMIT, MIN_TEXT_LIMIT, RUNNER_ARCHIVE_BYTES, TEXT_TICKET_MS, textCharge, textLimit, withHole } from './archiveFiles';
 import { ARCHIVE_FORMAT, MAX_PARTS } from '../runner/src/archive-format';
 import { REPORT_MOST } from '../runner/src/archive-limits';
 import { PART_BYTES, readFront, SLOT_BYTES } from '../runner/src/archive-segment';
@@ -421,9 +421,9 @@ export const liveSegments = query({
 
 const spanArg = v.object({ t0: v.number(), t1: v.union(v.number(), v.null()) });
 const segmentArg = v.object({ builtRev: v.number(), buildSeq: v.number(), parts: v.array(v.id('_storage')) });
-const putArgs = { key: v.string(), runnerId: v.string(), put: v.string(), span: spanArg, replaces: v.array(v.id('archiveSegments')), segment: v.optional(segmentArg) };
+const putArgs = { key: v.string(), runnerId: v.string(), put: v.string(), span: spanArg, replaces: v.array(v.id('archiveSegments')), segment: v.optional(segmentArg), lacks: v.optional(v.boolean()) };
 const frontArg = v.object({ format: v.number(), tokenizer: v.string(), rules: v.number(), seed: v.number(), docs: v.number(), tokens: v.number(), slots: v.number(), postingsStart: v.number(), bytes: v.number() });
-type PutArgs = { key: string; runnerId: string; put: string; span: { t0: number; t1: number | null }; replaces: Id<'archiveSegments'>[]; segment?: { builtRev: number; buildSeq: number; parts: Id<'_storage'>[] } };
+type PutArgs = { key: string; runnerId: string; put: string; span: { t0: number; t1: number | null }; replaces: Id<'archiveSegments'>[]; segment?: { builtRev: number; buildSeq: number; parts: Id<'_storage'>[] }; lacks?: boolean };
 type PutRefusal = 'stale' | 'gone' | 'front' | 'tooMany' | 'badArgs' | 'forbidden';
 const refusedOut = v.object({ refused: v.union(v.literal('stale'), v.literal('gone'), v.literal('front'), v.literal('tooMany'), v.literal('badArgs'), v.literal('forbidden')), message: v.string() });
 const checkedOut = v.union(
@@ -532,7 +532,9 @@ export const putDiscard = internalMutation({
   },
 });
 
-const putOut = v.union(v.object({ ok: v.literal(true), id: v.optional(v.id('archiveSegments')) }), refusedOut);
+const putDone = { ok: v.literal(true), id: v.optional(v.id('archiveSegments')), taken: v.optional(v.number()) };
+const putOut = v.union(v.object(putDone), refusedOut);
+type PutDone = { ok: true; id?: Id<'archiveSegments'>; taken?: number };
 
 /**
  * The put's commit: every check again (the action is no transaction), then
@@ -565,7 +567,9 @@ export const putCommit = internalMutation({
     // A retire-only put's tickets (none should be): gone with it.
     const left = await stagingOf(ctx, a.runnerId);
     if (left?.put === a.put) await ctx.db.delete('archiveStaging', left._id);
-    return { ok: true as const, ...(id ? { id } : {}) };
+    // Some of what those had may be in none now: the runner's word for the span goes in the same moment.
+    const taken = a.lacks && ok.replaces.length ? await noteTaken(ctx, a.runnerId, { from: a.span.t0, to: a.span.t1 ?? now }) : undefined;
+    return { ok: true as const, ...(id ? { id } : {}), ...(taken === undefined ? {} : { taken }) };
   },
 });
 
@@ -643,7 +647,9 @@ async function firstBytes(res: Response, max: number): Promise<Uint8Array> {
  * `segment`'s parts (all of put `put`'s stored parts, in order) covering
  * `span`, replacing `replaces`, which must be exactly the runner's live
  * segments whose t0 lies in the span (a compare-and-swap: otherwise
- * `stale`). With no `segment` it only retires. Checked (putCheck), part 0's
+ * `stale`). With no `segment` it only retires. `lacks` (178): it was built
+ * without some text those may have, which its report then says of the span
+ * (archiveFiles.ts noteTaken; the answer's `taken`). Checked (putCheck), part 0's
  * front read and held to the call, then committed (putCommit), which
  * checks everything again. `{ ok, id }`, the same again for a put already
  * in; or refused, the put's parts discarded: `stale`, `gone` (a part no
@@ -656,13 +662,13 @@ async function firstBytes(res: Response, max: number): Promise<Uint8Array> {
  */
 export const putSegment = action({
   args: putArgs,
-  returns: v.union(v.object({ ok: v.literal(true), id: v.optional(v.id('archiveSegments')) }), v.object({ refused: v.union(v.literal('stale'), v.literal('gone'), v.literal('front'), v.literal('tooMany'), v.literal('badArgs')), message: v.string() })),
-  handler: async (ctx, a): Promise<{ ok: true; id?: Id<'archiveSegments'> } | { refused: Exclude<PutRefusal, 'forbidden'>; message: string }> => {
+  returns: v.union(v.object(putDone), v.object({ refused: v.union(v.literal('stale'), v.literal('gone'), v.literal('front'), v.literal('tooMany'), v.literal('badArgs')), message: v.string() })),
+  handler: async (ctx, a): Promise<PutDone | { refused: Exclude<PutRefusal, 'forbidden'>; message: string }> => {
     const { key } = a;
     await actionAuth(ctx, key, 'putSegment');
-    const out = async (r: { refused: PutRefusal; message: string } | { ok: true; id?: Id<'archiveSegments'> }) => {
+    const out = async (r: { refused: PutRefusal; message: string } | PutDone) => {
       if ('refused' in r && r.refused === 'forbidden') throw forbidden(r.message);
-      return r as { ok: true; id?: Id<'archiveSegments'> } | { refused: Exclude<PutRefusal, 'forbidden'>; message: string };
+      return r as PutDone | { refused: Exclude<PutRefusal, 'forbidden'>; message: string };
     };
     const c: Checked = await ctx.runQuery(internal.archive.putCheck, a);
     if ('again' in c) return { ok: true as const, id: c.again };
@@ -695,29 +701,34 @@ export const putSegment = action({
   },
 });
 
-const reportArg = v.object({ to: v.number(), gaps: v.array(v.object({ from: v.number(), to: v.number() })), threads: v.array(v.object({ why: v.string(), n: v.number(), from: v.number(), some: v.array(v.object({ id: v.string(), from: v.number() })) })) });
+const reportArg = v.object({ to: v.number(), gaps: v.array(v.object({ from: v.number(), to: v.number() })), threads: v.array(v.object({ why: v.string(), n: v.number(), from: v.number(), some: v.array(v.object({ id: v.string(), from: v.number() })) })), lost: v.optional(v.number()) });
+const cantArg = v.object({ cant: v.union(v.literal('reading'), v.literal('unsure')) });
 
 /**
  * What a runner says of its part of the index (schema.ts archiveReports),
- * in place of what it said last; null once its search is switched off.
+ * in place of what it said last: a report, `cant` while it can't make one,
+ * or null once its search is switched off. `taken`: the last taking out
+ * (archiveFiles.ts noteTaken) it knew of as it made the report; those since
+ * still stand. A runner key says its own runner's alone.
  */
 export const indexReport = mutation({
-  args: { key: v.string(), runnerId: v.string(), report: v.union(reportArg, v.null()) },
+  args: { key: v.string(), runnerId: v.string(), report: v.union(reportArg, cantArg, v.null()), taken: v.optional(v.number()) },
   returns: v.null(),
-  handler: async (ctx, { key, runnerId, report }) => {
+  handler: async (ctx, { key, runnerId, report, taken }) => {
     const caller = await runnerAuth(ctx, key, 'indexReport');
     await actAs(ctx, caller, runnerId);
     const row = await archiveReport(ctx, runnerId);
-    if (!report) {
+    if (!report || 'cant' in report) {
       // Nothing to say of a runner with nothing here.
       const any = row ?? (await ctx.db.query('archiveSegments').withIndex('by_runner_retire_t0', (q) => q.eq('runnerId', runnerId)).first()) ?? (await ctx.db.query('archiveMarks').withIndex('by_runner_thread', (q) => q.eq('runnerId', runnerId)).first());
-      if (!any || row?.off) return null;
+      if (!any || (!report && row?.off)) return null;
     } else {
       const some = report.threads.flatMap((t) => t.some);
-      const times = [report.to, ...report.gaps.flatMap((g) => [g.from, g.to]), ...report.threads.flatMap((t) => [t.from, t.n]), ...some.map((t) => t.from)];
+      const times = [report.to, report.lost ?? 0, taken ?? 0, ...report.gaps.flatMap((g) => [g.from, g.to]), ...report.threads.flatMap((t) => [t.from, t.n]), ...some.map((t) => t.from)];
       if (report.gaps.length > REPORT_MOST || report.threads.length > REPORT_MOST || some.length > REPORT_MOST || !times.every((n) => Number.isFinite(n) && n >= 0) || !report.threads.every((t) => /^[a-zA-Z]{1,20}$/.test(t.why)) || !some.every((t) => isThreadId(t.id))) throw new ConvexError({ kind: 'badArgs', message: 'a report of the index out of bounds' });
     }
-    const said = { runnerId, at: Date.now(), ...(report ?? { off: true as const }) };
+    const again = report && 'to' in report ? await takenSince(ctx, runnerId, taken ?? 0) : undefined;
+    const said = { runnerId, at: Date.now(), ...(report ?? { off: true as const }), ...(again ? { again } : {}) };
     if (row) await ctx.db.replace('archiveReports', row._id, said);
     else await ctx.db.insert('archiveReports', said);
     return null;
@@ -745,7 +756,7 @@ const rangeFits = (f: Infer<typeof fileArg>, s: { fromSeq: number; toSeq: number
 const addAnswer = v.union(
   v.object({ ok: v.literal(true), throughSeq: v.number(), ...markExtra, usage: usageOut }),
   v.object({ closed: v.literal(true) }),
-  v.object({ stale: v.literal(true), throughSeq: v.number(), ...markExtra }),
+  v.object({ stale: v.literal(true), throughSeq: v.number(), going: v.optional(v.literal(true)), ...markExtra }),
   v.object({ refused: v.string() }),
   v.object({ notAllowed: v.literal(true) }),
   v.object({ over: v.literal(true) }),
@@ -813,10 +824,11 @@ export const addText = mutation({
     // A drop not finished: nothing is recorded until the rest of it is gone,
     // or the mark, raised past it, would have it shown again. The runner
     // finishes it, or this does (one that lost its index no longer knows).
+    // `going` (178): it may take a while, so the same again at once is no use.
     if (await textPastMark(ctx, a.threadId, mark)) {
       await discard();
-      await ctx.scheduler.runAfter(0, internal.archive.finishDrop, { threadId: a.threadId });
-      return { stale: true as const, throughSeq: mark?.throughSeq ?? -1, ...(await markOut(ctx, mark, a.runnerId)) };
+      await finishFrom(ctx, a.threadId, mark, Date.now());
+      return { stale: true as const, going: true as const, throughSeq: mark?.throughSeq ?? -1, ...(await markOut(ctx, mark, a.runnerId)) };
     }
     if (mark && a.fromSeq < expected) {
       // The file that starts last at or before this stretch's end: one reaching into the stretch overlaps it.
@@ -895,7 +907,7 @@ export const addText = mutation({
  */
 export const dropText = mutation({
   args: { key: v.string(), runnerId: v.string(), threadId: v.string(), fromSeq: v.number(), keep: v.optional(v.boolean()) },
-  returns: v.union(v.object({ throughSeq: v.number(), more: v.boolean(), ...markExtra }), v.object({ refused: v.string() })),
+  returns: v.union(v.object({ throughSeq: v.number(), more: v.boolean(), taken: v.optional(v.number()), ...markExtra }), v.object({ refused: v.string() })),
   handler: async (ctx, { key, runnerId, threadId, fromSeq, keep }) => {
     const caller = await runnerAuth(ctx, key, 'dropText');
     await actAs(ctx, caller, runnerId);
@@ -904,24 +916,25 @@ export const dropText = mutation({
     // files and mark are still the other runner's until rehomeRows moves them.
     if ((await ownThread(ctx, caller, threadId)) !== 'yes') return { refused: "not this runner's thread" };
     const mark = await ctx.db.query('archiveMarks').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).first();
-    // Unfinished already: its finishDrop is on its way.
-    const going = mark !== null && (await textPastMark(ctx, threadId, mark));
     // From where that one starts, if it's sooner: this finishes both.
     const { low, top, more } = await dropPage(ctx, threadId, Math.min(fromSeq, mark ? mark.throughSeq + 1 : fromSeq), runnerId);
-    if (more && !going) await ctx.scheduler.runAfter(FINISH_DROP_MS, internal.archive.finishDrop, { threadId });
+    if (more) await finishFrom(ctx, threadId, mark, Date.now() + FINISH_DROP_MS);
+    if (!keep) await unsay(ctx, runnerId, threadId);
     if (!mark) return { throughSeq: -1, more };
     // Down to where the drop starts at once, whatever is left of it: from
     // here on nothing past it is shown (archiveGuard.ts), nor is anything
     // recorded over it (addText).
     const through = Math.max(-1, Math.min(mark.throughSeq, low - 1, fromSeq - 1));
     const high = mark.runnerId === runnerId ? Math.max(mark.high ?? -1, top) : (mark.high ?? -1);
+    // The runner's word that this could be found goes in the same moment (one for a private thread is never named).
+    const taken = keep && through < mark.throughSeq ? await noteTaken(ctx, runnerId, { id: threadId }) : undefined;
     if (!more && through < 0 && (!keep || high < 0)) {
       await ctx.db.delete('archiveMarks', mark._id);
       return { throughSeq: -1, more };
     }
     // `rev` stays (inv 3: the drop is seen by what goes up again, which takes a new one).
     await ctx.db.patch('archiveMarks', mark._id, { throughSeq: through, holes: holesThrough(mark.holes, through), ...(high >= 0 ? { high } : {}), updatedAt: Date.now() });
-    return { throughSeq: through, more, ...(await markOut(ctx, await ctx.db.get('archiveMarks', mark._id), runnerId)) };
+    return { throughSeq: through, more, ...(taken === undefined ? {} : { taken }), ...(await markOut(ctx, await ctx.db.get('archiveMarks', mark._id), runnerId)) };
   },
 });
 
@@ -934,25 +947,44 @@ async function textPastMark(ctx: QueryCtx | MutationCtx, threadId: string, mark:
 }
 
 /**
+ * Has the rest of a drop go on by `due` at the latest, one run at a time:
+ * none is added when one is due as soon. One long past due (its run
+ * failed) is taken as never to come.
+ */
+export async function finishFrom(ctx: MutationCtx, threadId: string, mark: Pick<Doc<'archiveMarks'>, '_id' | 'finishAt'> | null, due: number): Promise<void> {
+  const now = Date.now();
+  if (mark?.finishAt !== undefined && mark.finishAt <= due && mark.finishAt > now - FINISH_DROP_MS) return;
+  if (mark) await ctx.db.patch('archiveMarks', mark._id, { finishAt: due });
+  await ctx.scheduler.runAfter(due - now, internal.archive.finishDrop, { threadId, ...(mark ? { due } : {}) });
+}
+
+/**
  * The rest of a drop, whoever started it: every file past the thread's
  * mark, a page a run. A minute after a drop's first call if it left any (by
  * then the runner has usually done it, and this finds nothing), at once from
  * addText and from a move into a private folder (moves.ts). It goes by the
- * mark alone, so text sent again since is never past it.
+ * mark alone, so text sent again since is never past it. `due`: the time it
+ * was asked for (finishFrom); not the mark's now, another run has the rest.
  */
 export const finishDrop = internalMutation({
-  args: { threadId: v.string() },
+  args: { threadId: v.string(), due: v.optional(v.number()) },
   returns: v.null(),
-  handler: async (ctx, { threadId }) => {
+  handler: async (ctx, { threadId, due }) => {
     const mark = await ctx.db.query('archiveMarks').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).first();
+    if (mark && due !== undefined && mark.finishAt !== due) return null;
     const { low, top, more } = await dropPage(ctx, threadId, (mark?.throughSeq ?? -1) + 1, mark?.runnerId);
-    if (more) await ctx.scheduler.runAfter(0, internal.archive.finishDrop, { threadId });
+    const next = more ? Date.now() : undefined;
+    if (more) await ctx.scheduler.runAfter(0, internal.archive.finishDrop, { threadId, ...(mark ? { due: next } : {}) });
     if (!mark) return null;
     const through = Math.min(mark.throughSeq, low - 1);
-    // Only a mark a drop kept has a `high` to keep it for (dropText).
+    // One with a `high` is kept for it, as a drop that sends its text again
+    // needs it. A drop without `keep` writes one too with its first page, so
+    // a private thread's drop finished here leaves its mark at -1, showing
+    // nothing, until the runner's next drop of it deletes that.
     const high = mark.high !== undefined || through >= 0 ? Math.max(mark.high ?? -1, top) : -1;
     if (!more && through < 0 && high < 0) await ctx.db.delete('archiveMarks', mark._id);
-    else if (low !== Infinity) await ctx.db.patch('archiveMarks', mark._id, { throughSeq: through, holes: holesThrough(mark.holes, through), ...(high >= 0 ? { high } : {}), updatedAt: Date.now() });
+    else if (low !== Infinity) await ctx.db.patch('archiveMarks', mark._id, { throughSeq: through, holes: holesThrough(mark.holes, through), ...(high >= 0 ? { high } : {}), finishAt: next, updatedAt: Date.now() });
+    else if (mark.finishAt !== undefined) await ctx.db.patch('archiveMarks', mark._id, { finishAt: undefined });
     return null;
   },
 });
@@ -999,10 +1031,13 @@ export const discardText = mutation({
   },
 });
 
-/** This runner's marks, a page at a time, and its archive usage. */
+/**
+ * This runner's marks, a page at a time, and its archive usage. `taken`
+ * (178): its last taking out (archiveFiles.ts noteTaken) as this page has it.
+ */
 export const textMarks = query({
   args: { key: v.string(), runnerId: v.string(), cursor: v.optional(v.string()) },
-  returns: v.object({ marks: v.array(v.object({ threadId: v.string(), throughSeq: v.number(), rules: v.optional(v.number()), ...markExtra })), next: v.optional(v.string()), usage: usageOut }),
+  returns: v.object({ marks: v.array(v.object({ threadId: v.string(), throughSeq: v.number(), rules: v.optional(v.number()), ...markExtra })), next: v.optional(v.string()), usage: usageOut, taken: v.number() }),
   handler: async (ctx, { key, runnerId, cursor }) => {
     const caller = await runnerAuth(ctx, key, 'textMarks');
     await actAs(ctx, caller, runnerId);
@@ -1013,6 +1048,7 @@ export const textMarks = query({
     return {
       marks: await Promise.all(page.page.map(async (m) => ({ threadId: m.threadId, throughSeq: m.throughSeq, ...(m.rules !== undefined ? { rules: m.rules } : {}), ...(await markOut(ctx, m, runnerId)) }))),
       ...(page.isDone ? {} : { next: page.continueCursor }),
+      taken: (await archiveUsageRow(ctx, runnerId))?.taken ?? 0,
       usage: await usageOf(ctx, runnerId, await chargedFor(ctx, caller, runnerId)),
     };
   },

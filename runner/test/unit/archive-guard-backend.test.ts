@@ -22,6 +22,7 @@ const { sha256 } = load('lib') as { sha256: (s: string) => Promise<string> };
 const sync = load('sync');
 const moves = load('moves');
 const archive = load('archive');
+const { noteTaken } = load('archiveFiles') as unknown as { noteTaken: (ctx: unknown, runnerId: string, what: { from: number; to: number }) => Promise<number> };
 const guard = load('archiveGuard') as { placesShown: (ctx: unknown, places: unknown[], now: number) => Promise<({ threadId: string; files: { part: number }[] } | null)[]> };
 
 async function setup() {
@@ -138,6 +139,9 @@ test('a runner says what its index holds in one row of its own, bounded; off, on
   await segment(b, LAPTOP);
   await report(b, LAPTOP, null);
   assert.deepEqual(reports(b), [{ runnerId: LAPTOP, off: true }]);
+  await b.ctx.db.patch(b.rows('archiveReports')[0]!._id, { at: 5 });
+  await report(b, LAPTOP, null);
+  assert.equal(b.rows('archiveReports')[0]!.at, 5, 'off already: not written again');
   const some = [{ id: T, from: 3 }];
   const full = { to: 9, gaps: [{ from: 1, to: 2 }], threads: [{ why: 'sending', n: 4, from: 3, some }] };
   await report(b, LAPTOP, full);
@@ -147,7 +151,8 @@ test('a runner says what its index holds in one row of its own, bounded; off, on
   const with_ = (o: object) => ({ ...full, ...o });
   const many = (n: number) => Array.from({ length: n }, () => ({ id: T, from: 1 }));
   for (const bad of [with_({ to: -1 }), with_({ to: Infinity }), with_({ gaps: Array.from({ length: 21 }, () => ({ from: 1, to: 2 })) }), with_({ threads: [{ why: 'sending', n: 21, from: 1, some: many(21) }] }), with_({ threads: [{ why: 'two words', n: 1, from: 1, some }] }), with_({ threads: [{ why: 'new', n: 1, from: 1, some: [{ id: '../x', from: 1 }] }] })]) assert.equal(await refused(bad), 'badArgs');
-  assert.equal(await refused(FINE, MINI_KEY), 'forbidden', "the owner's until stage 4");
+  assert.equal(await refused(FINE, MINI_KEY), 'forbidden', "another runner's");
+  for (const bad of [with_({ lost: -1 })]) assert.equal(await refused(bad), 'badArgs');
   assert.equal(b.rows('archiveReports').length, 2);
 });
 
@@ -245,7 +250,7 @@ test("a runner purged: its segments end in the first call, before any of its row
   await call(b.ctx, sync.revokeRunnerKey, { key: OWNER, runnerId: MINI });
   const purge = async () => (await call(b.ctx, sync.purgeRunner, { key: OWNER, runnerId: MINI })).done;
   assert.equal(await purge(), false);
-  assert.deepEqual([text(b, T).length, b.rows('messages').length, b.rows('archiveReports').length], [300, 500, 0], 'nothing else went yet but what it said of itself');
+  assert.deepEqual([text(b, T).length, b.rows('messages').length, reports(b)], [300, 500, [{ runnerId: MINI, off: true }]], 'nothing else went yet, and it shares nothing');
   assert.deepEqual(await all(), []);
   assert.equal((await call(b.ctx, archive.liveSegments, { key: OWNER, runnerId: MINI })).segments.length, 0);
   // Its caller gone: pruneFiles takes the segments.
@@ -255,7 +260,68 @@ test("a runner purged: its segments end in the first call, before any of its row
   let calls = 0;
   for (; !(await purge()); calls++) assert.deepEqual(await all(), []);
   assert.ok(calls >= 4);
-  assert.deepEqual([b.rows('archiveText').length, b.rows('archiveMarks').length, b.rows('archiveSegments').map((s) => s._id)], [0, 0, [other]]);
+  assert.deepEqual([b.rows('archiveText').length, b.rows('archiveMarks').length, b.rows('archiveSegments').map((s) => s._id), reports(b)], [0, 0, [other], []]);
+});
+
+test('a runner purged with more segments than a call ends: none is shown between two of them, whatever it had said', async () => {
+  for (const said of [undefined, null, FINE]) {
+    const b = await setup();
+    await threadOf(b, T, MINI, 7, 3, MINI_KEY);
+    const segs: string[] = [];
+    for (let i = 0; i < 60; i++) segs.push(await segment(b, MINI));
+    if (said !== undefined) await report(b, MINI, said, MINI_KEY);
+    await call(b.ctx, sync.revokeRunnerKey, { key: OWNER, runnerId: MINI });
+    const purge = async () => (await call(b.ctx, sync.purgeRunner, { key: OWNER, runnerId: MINI })).done;
+    // Its leave given again by hand: what the purge says of it is enough.
+    await call(b.ctx, archive.allowTextUploads, { key: OWNER, runnerId: MINI, allowed: true });
+    assert.equal(await purge(), false);
+    assert.ok(b.rows('archiveSegments').some((s) => s.retireAt === undefined), 'some not ended yet');
+    do for (const seg of segs) assert.deepEqual(await shown(b, seg, 7, [0]), []);
+    while (!(await purge()));
+    assert.deepEqual(reports(b), []);
+  }
+});
+
+test("a cloud box, whose key is no runner key, shares only with the owner's leave", async () => {
+  const b = await setup();
+  await threadOf(b, T, STUDIO, 7, 1);
+  const seg = await segment(b, STUDIO);
+  await report(b, STUDIO, FINE);
+  await b.ctx.db.patch(b.rows('archiveUsage').find((u) => u.runnerId === STUDIO)!._id, { allowed: undefined });
+  assert.deepEqual(await shown(b, seg, 7, [0]), [0]);
+  await b.ctx.db.insert('boxes', { serviceId: 's', threadId: T, runnerId: STUDIO, provider: 'fly', boxState: 'running', boxStateTimers: [], sealedThreadKey: 's', repo: { origin: 'o', subfolder: '', baseBranch: 'main' }, login: 'claude-main', createdAt: 1 });
+  assert.deepEqual(await shown(b, seg, 7, [0]), []);
+});
+
+test("a runner whose key is revoked shares no more than before, its thread or another's segment", async () => {
+  const b = await setup();
+  await threadOf(b, T, LAPTOP, 7, 1);
+  await threadOf(b, U, MINI, 8, 1, MINI_KEY);
+  const [laptops, minis] = [await segment(b, LAPTOP), await segment(b, MINI)];
+  await b.ctx.db.patch(b.rows('threads').find((t) => t.threadId === T)!._id, { runnerId: MINI });
+  const both = async () => [await shown(b, laptops, 7, [0]), await shown(b, minis, 8, [0])];
+  await report(b, MINI, { cant: 'unsure' }, MINI_KEY);
+  assert.deepEqual(await both(), [[0], [0]]);
+  await call(b.ctx, archive.allowTextUploads, { key: OWNER, runnerId: MINI, allowed: false });
+  assert.deepEqual(await both(), [[], []]);
+  await call(b.ctx, sync.revokeRunnerKey, { key: OWNER, runnerId: MINI });
+  assert.deepEqual(await both(), [[], []]);
+});
+
+test('a thread moved to a runner on its own key that has not said it shares: hidden till it does, which it says for itself alone', async () => {
+  const b = await setup();
+  await threadOf(b, T, LAPTOP, 7, 3);
+  await b.ctx.db.insert('archiveUsage', { runnerId: MINI, bytes: 0, files: 0, allowed: true });
+  const seg = await segment(b, LAPTOP);
+  // By a version that doesn't say the folder is private.
+  await claim(b, T, MINI, { toKey: MINI_KEY });
+  do assert.deepEqual(await shown(b, seg, 7, [0]), []);
+  while (await step(b, { rehomeRows: moves }));
+  assert.equal(text(b, T).length, 3);
+  await report(b, MINI, { cant: 'unsure' }, MINI_KEY);
+  assert.deepEqual(await shown(b, seg, 7, [0]), [0]);
+  await report(b, MINI, null, MINI_KEY);
+  assert.deepEqual(await shown(b, seg, 7, [0]), []);
 });
 
 // A move up to its claim, by the owner's runners or the mini.
@@ -284,6 +350,148 @@ test("a thread moved between the owner's Macs is found all the way over by the s
   do assert.deepEqual(await shown(b, seg, 7, [0, 299]), [0, 299]);
   while (await step(b, { rehomeRows: moves }));
   assert.equal(text(b, T)[0]!.runnerId, STUDIO);
+});
+
+test("rows from before they said who uploaded them are found by its segment after a move, as before it", async () => {
+  const b = await setup();
+  await threadOf(b, T, LAPTOP, 7, 3);
+  for (const r of text(b, T)) await b.ctx.db.patch(r._id, { uploadedBy: undefined, rev: undefined });
+  const seg = await segment(b, LAPTOP);
+  await report(b, STUDIO, FINE);
+  await claim(b, T, STUDIO);
+  do assert.deepEqual(await shown(b, seg, 7, [0, 1, 2]), [0, 1, 2]);
+  while (await step(b, { rehomeRows: moves }));
+  assert.deepEqual(text(b, T).map((r) => [r.runnerId, r.uploadedBy]), Array.from({ length: 3 }, () => [STUDIO, LAPTOP]));
+  // And back again: still whose it was.
+  for (const m of b.rows('threadMoves')) await b.ctx.db.delete(m._id);
+  await claim(b, T, LAPTOP);
+  while (await step(b, { rehomeRows: moves }));
+  assert.deepEqual(text(b, T).map((r) => [r.runnerId, r.uploadedBy]), Array.from({ length: 3 }, () => [LAPTOP, LAPTOP]));
+});
+
+test("a drop not finished has one run of the rest of it at a time, however often it's asked for; and the runner is told to leave it", async () => {
+  const b = await setup();
+  await threadOf(b, T, LAPTOP, 7, 900);
+  assert.equal((await drop(b, T, 50, true)).more, true);
+  const jobs = () => (b.scheduled as Job[]).filter((j) => j.fn.endsWith('finishDrop'));
+  // Sooner than the one a minute on, which then finds it isn't its turn.
+  for (let i = 0; i < 3; i++) assert.deepEqual([(await add(b, LAPTOP, T, 50, 60)).going, jobs().length], [true, 2]);
+  await call(b.ctx, archive.finishDrop, jobs()[0]!.args);
+  assert.deepEqual([text(b, T).length, jobs().length], [700, 2], "the minute's: another has it");
+  b.scheduled.splice(0, 1);
+  for (let n = 700; n > 50; n = text(b, T).length) {
+    assert.equal(await step(b, { finishDrop: archive }), true);
+    assert.ok(text(b, T).length < n && jobs().length <= 1);
+  }
+  while (await step(b, { finishDrop: archive }));
+  assert.deepEqual([mark(b, T)!.finishAt, (await add(b, LAPTOP, T, 50, 60)).ok, (await add(b, LAPTOP, T, 70, 80)).going], [undefined, true, undefined], 'any other stale: asked again as ever');
+  // A run that never came: another is made in its place, once it's long past due.
+  await threadOf(b, U, LAPTOP, 8, 900);
+  await drop(b, U, 50, true);
+  b.scheduled.length = 0;
+  await add(b, LAPTOP, U, 50, 60);
+  assert.equal(jobs().length, 1);
+  b.scheduled.length = 0;
+  await add(b, LAPTOP, U, 50, 60);
+  assert.equal(jobs().length, 0);
+  await b.ctx.db.patch(mark(b, U)!._id, { finishAt: Date.now() - 61_000 });
+  await add(b, LAPTOP, U, 50, 60);
+  assert.equal(jobs().length, 1);
+});
+
+test("a drop the runner finished itself: the run a minute on finds nothing, and the next drop has one of its own", async () => {
+  const b = await setup();
+  await threadOf(b, T, LAPTOP, 7, 900);
+  await drop(b, T, 500, true);
+  while ((await drop(b, T, 500, true)).more);
+  assert.equal(text(b, T).length, 500);
+  assert.equal(await step(b, { finishDrop: archive }), true);
+  assert.deepEqual([mark(b, T)!.finishAt, b.scheduled.length], [undefined, 0]);
+  await drop(b, T, 50, true);
+  while (await step(b, { finishDrop: archive }));
+  assert.equal(text(b, T).length, 50);
+});
+
+const taken = async (b: B) => (await call(b.ctx, archive.textMarks, { key: OWNER, runnerId: LAPTOP })).taken;
+const again = (b: B) => b.rows('archiveReports').find((r) => r.runnerId === LAPTOP)?.again;
+
+test("what a runner said can be found, taken out to be sent again: its row says so in the same mutation, till a report made after it", async () => {
+  const b = await setup();
+  await threadOf(b, T, LAPTOP, 7, 300);
+  await threadOf(b, U, LAPTOP, 8, 3);
+  const tell = (r: unknown, known: number) => call(b.ctx, archive.indexReport, { key: OWNER, runnerId: LAPTOP, report: r, taken: known });
+  await tell(FINE, await taken(b));
+  assert.deepEqual([await taken(b), again(b)], [0, undefined]);
+  // Its first page counts, not the rest.
+  const first = await drop(b, T, 50, true);
+  assert.deepEqual([first.more, first.taken, again(b)], [true, 1, { threads: [{ id: T, n: 1 }], spans: [] }]);
+  assert.deepEqual([(await drop(b, T, 50, true)).taken, await taken(b)], [undefined, 1]);
+  // Nothing past there: nothing more taken.
+  assert.equal((await drop(b, T, 50, true)).taken, undefined);
+  // A report made before the second: only that one still stands.
+  await drop(b, U, 1, true);
+  await tell(FINE, 1);
+  assert.deepEqual(again(b), { threads: [{ id: U, n: 2 }], spans: [] });
+  await tell(FINE, 2);
+  assert.equal(again(b), undefined);
+  // It said it can't: a report made before what went meanwhile, of which the row has no list.
+  await tell({ cant: 'reading' }, 2);
+  assert.deepEqual(reports(b), [{ runnerId: LAPTOP, cant: 'reading' }]);
+  await drop(b, U, 0, true);
+  await tell(FINE, 2);
+  assert.deepEqual(again(b), { threads: [], spans: [], many: 3 });
+  await tell(FINE, 3);
+  assert.equal(again(b), undefined);
+});
+
+test('more taken out than a row lists: anything may be missing, till a report made after the last of them', async () => {
+  const b = await setup();
+  await b.ctx.db.insert('archiveUsage', { runnerId: LAPTOP, bytes: 0, files: 0 });
+  await report(b, LAPTOP, FINE);
+  for (let i = 0; i < 23; i++) {
+    const id = `33333333-cccc-4000-8000-0000000000${String(i).padStart(2, '0')}`;
+    await threadOf(b, id, LAPTOP, 100 + i, 2);
+    await drop(b, id, 0, true);
+  }
+  assert.deepEqual([again(b).threads.length, again(b).many], [20, 23]);
+  await call(b.ctx, archive.indexReport, { key: OWNER, runnerId: LAPTOP, report: FINE, taken: 22 });
+  assert.deepEqual(again(b), { threads: [], spans: [], many: 23 });
+  await threadOf(b, T, LAPTOP, 7, 2);
+  await drop(b, T, 0, true);
+  assert.deepEqual(again(b), { threads: [{ id: T, n: 24 }], spans: [], many: 23 }, 'one listed since says nothing of the rest');
+  await call(b.ctx, archive.indexReport, { key: OWNER, runnerId: LAPTOP, report: FINE, taken: 24 });
+  assert.equal(again(b), undefined);
+});
+
+test('a report leaves standing the spans built again since the last it knows of, and no older ones', async () => {
+  const b = await setup();
+  await b.ctx.db.insert('archiveUsage', { runnerId: LAPTOP, bytes: 0, files: 0 });
+  await report(b, LAPTOP, FINE);
+  for (const from of [100, 200, 300]) await noteTaken(b.ctx, LAPTOP, { from, to: from + 50 });
+  await call(b.ctx, archive.indexReport, { key: OWNER, runnerId: LAPTOP, report: FINE, taken: 2 });
+  assert.deepEqual(again(b), { threads: [], spans: [{ from: 300, to: 350, n: 3 }] });
+});
+
+test('a put that lacks something says so of its span, but only when it replaces something', async () => {
+  const b = await setup();
+  await report(b, LAPTOP, FINE);
+  const put = (name: string, replaces: string[], more = {}) => call(b.ctx, archive.putCommit, { key: OWNER, runnerId: LAPTOP, put: name, span: { t0: 0, t1: null }, replaces, raw: 0, ...more }) as Promise<{ ok: boolean; taken?: number }>;
+  assert.deepEqual([await put('p1', [], { lacks: true }), again(b)], [{ ok: true }, undefined]);
+  assert.deepEqual([await put('p2', [await segment(b, LAPTOP)]), again(b)], [{ ok: true }, undefined], 'it lacks nothing');
+  assert.deepEqual(await put('p3', [await segment(b, LAPTOP)], { lacks: true }), { ok: true, taken: 1 });
+  assert.deepEqual([again(b).spans.length, again(b).spans[0].from, again(b).spans[0].n], [1, 0, 1]);
+});
+
+test("a thread made private goes from what its runner said, and is never said to be taken out", async () => {
+  const b = await setup();
+  await threadOf(b, T, LAPTOP, 7, 3);
+  await threadOf(b, U, LAPTOP, 8, 3);
+  const some = (id: string) => ({ id, from: 3 });
+  await report(b, LAPTOP, { ...FINE, threads: [{ why: 'sending', n: 4, from: 3, some: [some(T), some(U)] }, { why: 'tool', n: 1, from: 3, some: [some(T)] }] });
+  await drop(b, T, 2, true);
+  await drop(b, U, 2, true);
+  await drop(b, T, 0);
+  assert.deepEqual(reports(b), [{ runnerId: LAPTOP, ...FINE, threads: [{ why: 'sending', n: 3, from: 3, some: [some(U)] }], again: { threads: [{ id: U, n: 2 }], spans: [] } }]);
 });
 
 for (const order of ['finishDrop first', 'rehomeRows first'] as const) {

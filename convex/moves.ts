@@ -28,6 +28,7 @@ import { dropChunks } from './moveMachine';
 import { moveStateFrom } from './moveStates';
 import { steppingFor } from './stepping';
 import { wakeIfAsleep } from './boxHooks';
+import { finishFrom } from './archive';
 import { addHole, archiveUsageRow, countArchive, dropTextFile, RUNNER_ARCHIVE_BYTES, RUNNER_ARCHIVE_FILES, textCharge, usageBytes, usageFiles } from './archiveFiles';
 
 // A runner heard from this recently is online (as phone.ts has it).
@@ -498,7 +499,7 @@ async function dropAllText(ctx: MutationCtx, threadId: string): Promise<void> {
   const mark = await ctx.db.query('archiveMarks').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).first();
   if (!mark) return;
   await ctx.db.patch('archiveMarks', mark._id, { throughSeq: -1, high: undefined, holes: undefined, updatedAt: Date.now() });
-  await ctx.scheduler.runAfter(0, internal.archive.finishDrop, { threadId });
+  await finishFrom(ctx, threadId, mark, Date.now());
 }
 
 // The switch itself, in the claim's mutation: the thread and its share link to
@@ -607,7 +608,9 @@ async function rehomeText(ctx: MutationCtx, row: Doc<'archiveText'>, from: strin
       return;
     }
   }
-  await ctx.db.patch('archiveText', row._id, { runnerId: to });
+  // Whose text it is stays said: a segment is only held to have its own
+  // runner's (archiveGuard.ts), and rows from before API 154 don't say.
+  await ctx.db.patch('archiveText', row._id, { runnerId: to, uploadedBy: row.uploadedBy ?? row.runnerId });
   await countArchive(ctx, from, 'text', -charge, -1);
   await countArchive(ctx, to, 'text', charge, 1);
 }

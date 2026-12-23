@@ -2856,9 +2856,10 @@ stops offering Agent Archive's thread search.
        files past a mark are always an unfinished drop's. That needs no
        field, works for a drop an older runner starts, and tells Convex what
        is left to finish (`archive:finishDrop`), whoever started it and
-       whatever was asked since. The plan had a purge mark its runner; it
-       ends the runner's segments, due at once, instead: a mark left by a
-       purge that stopped half way would hide a runner given a new key.
+       whatever was asked since. The plan had a purge mark its runner: that
+       mark is the runner's own row saying `off`, written by the first call
+       and the last to go, as a call ends only 50 segments. A runner given a
+       new key writes its own word over it.
 
        | Who dies half way | What finishes it | A search meanwhile |
        |---|---|---|
@@ -2873,6 +2874,36 @@ stops offering Agent Archive's thread search.
        day that's every minute: 43,200 writes a month, about 40 MB of
        database reads and writes. This is 4,320 at the most, about 2 MB
        (nothing missing) to 4 (a couple of threads named), 21 at its fullest.
+     - The rule for that row: it's true at every moment, for every other
+       computer goes by it. What it says is that all text of this
+       computer's own threads (from a thread's move here on) that Convex had
+       been sent and is dated before `to` can be found, but for what it
+       lists. So whatever takes such text out of reach writes that into the
+       row in the same mutation, and the runner needn't be quick, or alive.
+       Each taking out has a number (`archiveUsage.taken`), and a report
+       says up to which one it knows of, so one made just before a drop and
+       sent just after doesn't wipe it out.
+
+       | What makes the row untrue | What takes its word back | Until |
+       |---|---|---|
+       | Text dropped to go up again: a rewind, a tool withheld, a secret learned, new masking rules, a file written anew | `dropText` with `keep`, in its first call: the thread, in `again` | a report made after it |
+       | A segment put without some text those it replaces have: a thread held or not read to its end, or changed since and its drop still to come | `putCommit`, by `lacks`: the segment's span, in `again` | a report made after it |
+       | More than 20 of those since the last report | the same: `many`, anything may be missing | a report made after the last |
+       | A thread made private | `dropText` without `keep`: its name and count go; the rest is still true | |
+       | A move into a private folder | nothing: a thread is named only while it's with the runner that says so (`searchStart`) | |
+       | A thread moved away, deleted or being cleared | the same, as it's read | |
+       | Search switched off | `indexReport(null)`: `off`, nothing of its is searched or shown | any later word; the first waits for a full look at private threads |
+       | A purge | `purgeRunnerRows`, first call: `off` | the row goes last |
+       | A key revoked, or the owner's leave taken back | nothing: worked out from both as it's read (`sharingOf`), said as `off` | the owner allows it again |
+       | The index made again, a restart, too many marks to read, a proof not done in time | nothing: Convex holds what it held, so the row is still true. The runner says it can't say (`cant`), within 10 minutes, or at once over `off` or nothing | a report |
+       | New text, or text with an old time in it | nothing: it was never sent when the row was written. `at` and `to` say so; the runner sends a new row a minute after it sees it | the next report |
+
+       Said by nobody, as no row covers it: of a thread that moved, text
+       from before the move that the old computer had not sent, or that is
+       taken out after it (the new one's proof starts at the move), and a
+       purged runner's part of a thread that is elsewhere by now. A runner
+       whose key was revoked and that is back on the owner's key stays
+       hidden until it's allowed (`archive:allowTextUploads`).
      - The search (`archive:search`, `convex/archiveSearch.ts`; its core,
        `runner/src/archive-texts.ts`, has no Convex in it). As planned, but
        for: a runner's own reads past 20 s stop, since a segment that's

@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import zlib from 'node:zlib';
 import { MAX_BLOCK_TEXT, packFiles, seqsIn, type ArchiveBlock } from '../../src/archive-format.ts';
-import type { FindSegment, Place } from '../../src/archive-find.ts';
+import type { FindLimits, FindSegment, Place } from '../../src/archive-find.ts';
 import { PART_BYTES } from '../../src/archive-segment.ts';
 import { SegmentWriter } from '../../src/archive-segment-build.ts';
 import { searchText, type Stretch, type TextFile, type TextLimits } from '../../src/archive-texts.ts';
@@ -39,7 +39,7 @@ const file = (id: string, docs: Doc[], known = true): File => {
 };
 
 type Stored = (p: Place) => Stretch<File> | null;
-async function run(docs: Doc[], stored: Stored, o: { query?: string; mode?: 'exact'; since?: number; until?: number; text?: Partial<TextLimits>; late?: () => boolean; read?: (f: File) => void | Promise<void>; checked?: (places: Place[]) => void } = {}) {
+async function run(docs: Doc[], stored: Stored, o: { query?: string; mode?: 'exact'; since?: number; until?: number; text?: Partial<TextLimits>; limits?: Partial<FindLimits>; late?: () => boolean; read?: (f: File) => void | Promise<void>; checked?: (places: Place[]) => void } = {}) {
   const read: string[] = [];
   const { query = 'apple', late = () => false, read: onRead, checked, ...more } = o;
   const got = await searchText(
@@ -93,6 +93,31 @@ test("text that no longer holds the words, or may not be shown, before its read 
   assert.ok(asked < 30);
   // Every one shown was asked about after its text was read.
   for (const n of [32, 33, 34, 35, 36]) assert.equal(seen.get(n), 2);
+});
+
+test('the only one taken out while it was read makes room for the next best too, and any left after are said', async () => {
+  const docs = Array.from({ length: 8 }, (_, i) => ({ num: i + 1, seq: 1, ts: T0 + i * MIN, text: 'apple' }));
+  let of8 = 0;
+  const stored = (p: Place) => (p.num === 8 && ++of8 > 1 ? null : { threadId: `t${p.num}`, files: [file(`f${p.num}`, [{ num: p.num, seq: 1, text: 'apple' }])] });
+  const five = { mode: 'exact' as const, limits: { places: 6 }, text: { shown: 5 } };
+  const { text } = await run(docs, stored, five);
+  assert.deepEqual([text.hits.map((h) => h.threadId), text.more], [['t7', 't6', 't5', 't4', 't3'], true]);
+  of8 = 0;
+  assert.equal((await run(docs.slice(2), stored, five)).text.more, false, 'nothing left');
+});
+
+test('no more reads of text at once than it may', async () => {
+  const docs = Array.from({ length: 9 }, (_, i) => ({ num: i + 1, seq: 1, text: 'apple' }));
+  let [now, top] = [0, 0];
+  const got = await run(docs, (p) => ({ threadId: `t${p.num}`, files: [file(`f${p.num}`, [{ num: p.num, seq: 1, text: 'apple' }])] }), {
+    text: { atOnce: 4 },
+    read: async () => {
+      top = Math.max(top, ++now);
+      await new Promise((r) => setImmediate(r));
+      now--;
+    },
+  });
+  assert.deepEqual([got.text.hits.length, top], [9, 4]);
 });
 
 test('all of the places kept are tried when the best are gone, and it ends', async () => {
@@ -207,6 +232,13 @@ test('the biggest texts are read one at a time, and small ones together', async 
   };
   assert.equal(await most('apple'), 3);
   assert.equal(await most(`${'x'.repeat(MAX_BLOCK_TEXT - 6)} apple`), 1);
+});
+
+test("a file's header is read once for all its places", async () => {
+  const docs = [1, 2, 3].map((seq) => ({ num: 1, seq, text: 'apple' }));
+  const f = file('f', docs);
+  const { seqs, read } = await run(docs, () => ({ threadId: 'T', files: [f] }), { mode: 'exact' });
+  assert.deepEqual([seqs, read.length], [[3, 2, 1], 4]);
 });
 
 test('a long header is read to its end', async () => {

@@ -247,7 +247,7 @@ test('dropText takes out every file reaching a seq, gives their bytes back and l
   assert.equal(usage(b, LAPTOP).bytes, MIN);
   assert.equal(mark(b, T)!.throughSeq, 4);
   // A rewind to the start (`keep`): everything, the mark kept at -1 with how far it had been (API 152).
-  assert.deepEqual(await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 0, keep: true }), { throughSeq: -1, more: false, high: 14, holes: [], rev: 3, num: 1 });
+  assert.deepEqual(await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 0, keep: true }), { throughSeq: -1, more: false, taken: 1, high: 14, holes: [], rev: 3, num: 1 });
   assert.deepEqual([mark(b, T)!.throughSeq, mark(b, T)!.high, mark(b, T)!.holes], [-1, 14, undefined]);
   // Private now (no `keep`, as an older runner's drop too): the mark goes.
   assert.deepEqual(await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 0 }), { throughSeq: -1, more: false });
@@ -464,7 +464,7 @@ test('a stretch never goes over a file still there: no second row at the same pl
   // A mark gone with its file still there (a drop part done).
   await b.ctx.db.delete(mark(b, T)!._id);
   await upload(b, OWNER, LAPTOP, 'k2', 100);
-  assert.deepEqual(await add(b, OWNER, LAPTOP, T, 0, 4, [{ storageId: 'k2', sha256: SHA('2') }]), { stale: true, throughSeq: -1 });
+  assert.deepEqual(await add(b, OWNER, LAPTOP, T, 0, 4, [{ storageId: 'k2', sha256: SHA('2') }]), { stale: true, going: true, throughSeq: -1 });
   assert.equal(b.rows('archiveText').length, 1);
   assert.equal(b.hasFile('k2'), false);
 });
@@ -798,7 +798,7 @@ test("mid-move, textThread and dropText tell the caller nothing of the other run
   await upsert(b, OWNER, T, LAPTOP);
   await b.ctx.db.insert('archiveMarks', { threadId: T, runnerId: MINI, throughSeq: 5, rules: 1, high: 50, rev: 7, updatedAt: 1 });
   assert.deepEqual(await call(b.ctx, archive.textThread, { key: OWNER, runnerId: LAPTOP, threadId: T }), { throughSeq: 5, rules: 1 });
-  assert.deepEqual(await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 3, keep: true }), { throughSeq: 2, more: false });
+  assert.deepEqual(await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 3, keep: true }), { throughSeq: 2, more: false, taken: 1 });
 });
 
 test('rev rises with every stretch recorded, across threads and runners; on its rows and mark; kept through a drop to -1', async () => {

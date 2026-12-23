@@ -660,7 +660,7 @@ function answer(req: ArchiveRequest): unknown {
       snapshot = s;
       heapPeak = 0;
       noteHeap();
-      return { buildSeq: s.buildSeq, periods: s.periods.length, left: s.left, needNums: [...new Set(s.periods.flatMap((p) => p.threads.filter((t) => t.num === undefined).map((t) => t.id)))] };
+      return { buildSeq: s.buildSeq, periods: s.periods.length, left: s.left, lacks: s.lacks, needNums: [...new Set(s.periods.flatMap((p) => p.threads.filter((t) => t.num === undefined).map((t) => t.id)))] };
     }
     case 'buildRun': {
       // Step 4's nums in, then step 5, a slice at a time (pump), answered as it ends.

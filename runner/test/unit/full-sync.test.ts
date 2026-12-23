@@ -653,10 +653,10 @@ test("the archive's index segments (archive-put.ts) only from API 169 and the ow
   }
 });
 
-test('what a runner says of its index goes only to a backend of 178 or later, and only with the owner key', async () => {
+test('what a runner says of its index goes only to a backend of 178 or later, whichever key it has; and that a segment lacks something', async () => {
   for (const [api, key, says] of [
     [177, 'k', false],
-    [178, 'tbr_mini', false],
+    [178, 'tbr_mini', true],
     [178, 'k', true],
   ] as const) {
     const { sync, calls } = setup({ apiVersion: api });
@@ -667,10 +667,13 @@ test('what a runner says of its index goes only to a backend of 178 or later, an
     assert.ok(t && t !== 'tooOld');
     assert.equal(t.report !== undefined, says, `${api} ${key}`);
     await t.report?.(null);
+    await t.report?.({ cant: 'unsure' }, 4);
     assert.deepEqual(
       calls.filter((c) => c.fn === 'archive:indexReport').map((c) => c.args),
-      says ? [{ key: 'k', runnerId: 'r1', report: null }] : [],
+      says ? [{ key, runnerId: 'r1', report: null }, { key, runnerId: 'r1', report: { cant: 'unsure' }, taken: 4 }] : [],
     );
+    await t.segments?.putSegment({ put: 'p', span: { t0: 0, t1: null }, replaces: [], lacks: true });
+    assert.deepEqual(calls.filter((c) => c.fn === 'archive:putSegment').map((c) => c.args.lacks), key === 'k' ? [says ? true : undefined] : []);
     await sync.stop();
   }
 });

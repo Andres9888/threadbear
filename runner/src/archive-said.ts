@@ -8,16 +8,18 @@
 type Span = { from: number; to: number };
 type Named = { id: string; title?: string };
 /** A computer's own word (convex/schema.ts archiveReports; archive-report.ts makes it). */
-export type SaidRow = { at: number; off?: true; to?: number; gaps?: Span[]; threads?: { why: string; n: number; from: number; some: { id: string; from: number }[] }[] };
+export type SaidRow = { at: number; off?: true; cant?: 'reading' | 'unsure'; lost?: number; again?: { threads: { id: string; n: number }[]; spans: (Span & { n: number })[]; many?: number }; to?: number; gaps?: Span[]; threads?: { why: string; n: number; from: number; some: { id: string; from: number }[] }[] };
 /** How far back it was searched (archive-find.ts Reach). */
 type Reach = { segments: number; searched: number; from?: number; none?: true };
 /**
  * A computer that was asked for. `heard`: when it last said what it has (none:
  * never, so what may be missing isn't known); `to`, `gaps` and `missing`, what
  * it said, as far as the dates asked for reach. `from`: only its text from then
- * on was searched; `none`: none of it was.
+ * on was searched; `none`: none of it was. `off`: it shares none. `cant`: it
+ * can't say what's missing now. `again`: more of its threads are being sent
+ * again than it has a list of. `lost`: events it has only in part itself.
  */
-export type Computer = Reach & { runnerId: string; name: string; heard?: number; off?: true; to?: number; gaps: Span[]; missing: { why: string; n: number; some: Named[] }[] };
+export type Computer = Reach & { runnerId: string; name: string; heard?: number; off?: true; cant?: 'reading' | 'unsure'; again?: true; lost?: number; to?: number; gaps: Span[]; missing: { why: string; n: number; some: Named[] }[] };
 
 /** `there`: the threads named that may still be, by id, with their titles. One that's gone since isn't counted. */
 export function computerOf(who: { runnerId: string; name: string }, row: SaidRow | null, reach: Reach, there: ReadonlyMap<string, string>, since = 0, until = Infinity): Computer {
@@ -25,18 +27,27 @@ export function computerOf(who: { runnerId: string; name: string }, row: SaidRow
   if (!row) return c;
   c.heard = row.at;
   if (row.off) return { ...c, off: true };
+  if (row.cant) return { ...c, cant: row.cant };
+  if (row.lost) c.lost = row.lost;
+  if (row.again?.many !== undefined) c.again = true;
   if ((row.to ?? 0) < until) c.to = row.to ?? 0;
-  c.gaps = (row.gaps ?? []).filter((g) => g.from < until && g.to > since);
+  c.gaps = [...(row.gaps ?? []), ...(row.again?.spans ?? [])].map(({ from, to }) => ({ from, to })).sort((a, b) => a.from - b.from).filter((g) => g.from < until && g.to > since);
   for (const t of row.threads ?? []) {
     if (t.from >= until) continue;
     const out = t.some.filter((x) => x.from >= until || !there.has(x.id));
     const n = t.n - out.length;
     if (n > 0) c.missing.push({ why: t.why, n, some: t.some.filter((x) => !out.includes(x)).map((x) => ({ id: x.id, title: there.get(x.id)! })) });
   }
+  // Taken out since it said so: missing from the first, unless it's listed for that already.
+  const listed = new Set(c.missing.flatMap((m) => m.some.map((t) => t.id)));
+  const again = [...new Set(row.again?.threads.map((t) => t.id))].filter((id) => there.has(id) && !listed.has(id));
+  if (again.length) c.missing.push({ why: 'again', n: again.length, some: again.map((id) => ({ id, title: there.get(id)! })) });
   return c;
 }
 
 export type Searched = {
+  // The events it found.
+  hits: readonly unknown[];
   computers: Computer[];
   // Computers some of whose index couldn't be read.
   unread: string[];
@@ -56,6 +67,8 @@ const WHY: Record<string, [one: string, many: string]> = {
   held: ['waiting for its folder\'s secret values', 'waiting for their folders\' secret values'],
   refused: ["Convex won't take yet", "Convex won't take yet"],
   left: ['not in the index yet', 'not in the index yet'],
+  record: ["whose record can't be read there", "whose records can't be read there"],
+  again: ['being sent again', 'being sent again'],
 };
 const SENDING = 'still being sent';
 
@@ -63,11 +76,11 @@ const SENDING = 'still being sent';
 export function saidLines(s: Searched, now: number): string[] {
   const lines: string[] = [];
   const all = (list: Computer[], f: (c: Computer) => string) => list.map(f).join(', ');
-  const quiet = (c: Computer) => c.heard !== undefined && !c.off && now - c.heard > QUIET_MS && c.to !== undefined;
+  const quiet = (c: Computer) => c.heard !== undefined && now - c.heard > QUIET_MS && c.to !== undefined;
   const on = s.computers.filter((c) => !c.off);
   const cut = on.filter((c) => c.from !== undefined && !c.none);
   const none = on.filter((c) => c.none && c.segments);
-  const whole = on.filter((c) => c.heard !== undefined && !cut.includes(c) && !none.includes(c));
+  const whole = on.filter((c) => c.heard !== undefined && !c.cant && !cut.includes(c) && !none.includes(c));
   if (whole.length) lines.push(`Searched: ${all(whole, (c) => (c.to === undefined ? c.name : `${c.name} to ${clock(c.to, now)}`))}.`);
   const read = (c: Computer) => !s.unread.includes(c.runnerId);
   const why = s.capped === 'time' ? 'it ran out of time' : "that's as many reads as one search may make";
@@ -75,7 +88,9 @@ export function saidLines(s: Searched, now: number): string[] {
   if (none.some(read)) lines.push(`Not searched: ${all(none.filter(read), (c) => c.name)} (${why}). Ask with narrower dates.`);
   for (const c of [...cut, ...none].filter((x) => !read(x))) lines.push(`Part of ${c.name}'s index couldn't be read: anything there${c.none ? '' : ` before ${day(c.from!, now)}`} may be missing.`);
   for (const c of on.filter(quiet)) lines.push(`${c.name} was last heard from ${ago(now - c.heard!)} ago: anything there since ${clock(c.to!, now)} may be missing.`);
-  for (const c of on.filter((x) => x.gaps.length)) lines.push(`May be missing: anything on ${c.name} from ${c.gaps.slice(-NAMES).map((g) => `${clock(g.from, now)} to ${clock(g.to, now)}`).join(', ')}${c.gaps.length > NAMES ? `, and ${c.gaps.length - NAMES} earlier stretches` : ''}.`);
+  for (const c of on.filter((x) => x.cant)) lines.push(`${c.name} ${c.cant === 'reading' ? 'is reading its threads in again' : "can't say now what of its is here"}${now - c.heard! > QUIET_MS ? ` (last heard from ${ago(now - c.heard!)} ago)` : ''}: anything there may be missing.`);
+  for (const c of on.filter((x) => x.again)) lines.push(`${c.name} is sending much of its text again: anything there may be missing.`);
+  for (const c of on.filter((x) => x.gaps.length)) lines.push(`May be missing: anything on ${c.name} ${c.gaps.slice(-NAMES).map((g, i, all) => (g.from > 0 ? `${all[i - 1]?.from ? '' : 'from '}${clock(g.from, now)} to ${clock(g.to, now)}` : `before ${clock(g.to, now)}`)).join(', ')}${c.gaps.length > NAMES ? `, and ${c.gaps.length - NAMES} earlier stretches` : ''}.`);
   const missing = on.flatMap((c) => c.missing.map((m) => {
     const names = m.some.slice(0, NAMES).map((t) => t.title || t.id.slice(0, 8));
     if (m.n > names.length && names.length) names.push(`${m.n - names.length} more`);
@@ -84,8 +99,9 @@ export function saidLines(s: Searched, now: number): string[] {
   if (missing.length) lines.push(`May be missing: ${missing.join('; ')}.`);
   const unknown = on.filter((c) => c.heard === undefined);
   if (unknown.length) lines.push(`Not known what may be missing: ${all(unknown, (c) => c.name)}.`);
+  if (!s.hits.length) for (const c of on.filter((x) => x.lost)) lines.push(`${c.lost} event${c.lost === 1 ? ' is' : 's are'} only in part in ${c.name}'s index.`);
   const off = s.computers.filter((c) => c.off);
-  if (off.length) lines.push(`Not searched, as thread search is off there: ${all(off, (c) => c.name)}.`);
+  if (off.length) lines.push(`Not searched, as thread search is off or not allowed there: ${all(off, (c) => c.name)}.`);
   if (s.unsure) lines.push(`${s.unsure} more that may match couldn't be checked${s.capped === 'time' ? ' in time' : ''}.`);
   else if (s.more) lines.push('There may be more: use more words, or dates.');
   if (s.leftOut.length) lines.push(`Not searched for, as too common, single letters or too many: ${s.leftOut.join(', ')}.`);

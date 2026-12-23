@@ -909,8 +909,12 @@
 //    `stale` until the rest is gone, and the backend finishes a drop its
 //    runner doesn't. moves:moveClaim takes `private: true`, a thread put in
 //    a folder that isn't shared: its archive text goes in the switch.
-//    archive:indexReport, what a runner's part of the index may lack, in a
-//    small row of its own. A runner sends either only to 178 or later.
+//    archive:indexReport, what a runner's part of the index may lack (or
+//    that it can't say), in a small row of its own, by any runner for
+//    itself. dropText and putSegment (`lacks`) amend that row as they take
+//    text out of reach, and answer `taken`, as textMarks does. addText's
+//    `stale` says `going` while a drop isn't done. A runner sends any of
+//    these only to 178 or later.
 //    archive:search, an action, the owner's alone: the events that match, as
 //    their text is now, and what it may have missed. archive:addText's files
 //    take `first` and `last`, their own seqs, sent only to 178 or later.

@@ -209,13 +209,14 @@ export const ACCESS: Record<string, Access> = {
   textThread: 'own',
   discardText: 'own',
   allowTextUploads: 'owner',
-  // An index segment's part, the runner's live segments, its put and what it says of them (stage
+  // An index segment's part, the runner's live segments and its put (stage
   // 3, piece B): the owner's until stage 4 lets a runner key put its own
   // runner's segments.
   indexUploadUrl: 'owner',
   liveSegments: 'owner',
   putSegment: 'owner',
-  indexReport: 'owner',
+  // Whether a runner shares is its own to say: nothing of a thread moved to one that hasn't is shown (archiveGuard.ts).
+  indexReport: 'own',
   // The archive's search (API 178): every runner's text, so the owner's alone until stage 4.
   search: 'owner',
   // The archive's limits (API 152): the owner's alone to see and set.

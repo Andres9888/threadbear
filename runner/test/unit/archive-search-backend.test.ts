@@ -137,6 +137,7 @@ test('it finds the text of every computer that has any, says which, and never th
   assert.match(saidLines(a, Date.now()).join('\n'), /^Searched: Laptop to .*\nNot known what may be missing: Studio\.$/);
   assert.deepEqual(where(await s.search('apple', { exclude: [T] })), ['20', '21']);
   assert.deepEqual(where(await s.search('apple', { runners: [LAPTOP] })), ['10', '11', '12']);
+  assert.deepEqual((await s.search('apple', { runners: [LAPTOP, LAPTOP] })).computers.map((c) => c.segments), [1], 'asked for twice, said once');
   assert.deepEqual(where(await s.search('e1x', { mode: 'exact' })), ['11', '21']);
   assert.deepEqual(where(await s.search('apple', { since: T0 + 60_000, until: T0 + 120_000 })), ['11', '21']);
   // One nobody has heard of: said, not passed over.
@@ -149,6 +150,7 @@ test("it's the owner's alone, with its bounds", async (t) => {
   const s = await setup(t);
   const kind = (p: Promise<unknown>) => p.then(() => 'ok', (e: { data?: { kind?: string } }) => e.data?.kind);
   assert.equal(await kind(s.search('apple', { key: MINI_KEY, runnerId: MINI })), 'forbidden');
+  assert.equal(await kind(s.search('apple', { runnerId: MINI })), 'forbidden', 'one with a key of its own never asks on the main one');
   assert.equal(await kind(s.search('apple', { key: 'wrong' })), 'auth');
   for (const more of [{ since: Infinity }, { runners: ['no such id!'] }, { exclude: ['x y'] }, { runners: Array.from({ length: 51 }, (_, i) => `r${i}`) }, { exclude: Array.from({ length: 101 }, () => T) }]) assert.equal(await kind(s.search('apple', more)), 'badArgs', JSON.stringify(more).slice(0, 40));
   assert.equal(await kind(s.search('x'.repeat(4001))), 'badArgs');
@@ -250,6 +252,42 @@ test('a segment replaced as it was being read still answers; one whose files hav
   assert.match(saidLines(a, Date.now()).join(), /Part of Laptop's index couldn't be read/);
 });
 
+test("a computer that isn't allowed to share is said to be off, and none of its files are read", async (t) => {
+  const s = await setup(t);
+  await simple(s);
+  const laptops = new Set(s.blobs.keys());
+  const docs = events(8, 2);
+  await thread(s, U, MINI, 8, docs.map((d) => [[d]]), { key: MINI_KEY });
+  await segment(s, MINI, docs);
+  const off = async () => {
+    s.fetched.length = 0;
+    const a = await s.search('apple');
+    return [where(a), a.computers.filter((c) => c.off).map((c) => c.name), s.fetched.some((f) => !laptops.has(f))];
+  };
+  assert.deepEqual(await off(), [['10', '11', '12', '20', '21'], [], true]);
+  await s.b.ctx.db.patch(s.b.rows('archiveUsage').find((u) => u.runnerId === MINI)!._id, { allowed: undefined });
+  assert.deepEqual(await off(), [['10', '11', '12'], ['Mini'], false]);
+});
+
+test('text being sent again is named in the answer, by its thread', async (t) => {
+  const s = await setup(t);
+  await simple(s);
+  await report(s, LAPTOP, fine());
+  await call(s.b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 1, keep: true });
+  assert.deepEqual((await s.search('apple')).computers[0]!.missing, [{ why: 'again', n: 1, some: [{ id: T, title: 'Thread 7' }] }]);
+});
+
+test("a thread its computer names as missing isn't named once it's another's, or being cleared", async (t) => {
+  const s = await setup(t);
+  await simple(s);
+  await simple(s, U, STUDIO, 8, 2);
+  const missing = async () => (await s.search('apple')).computers.find((c) => c.name === 'Laptop')!.missing.map((m) => [m.n, m.some.map((x) => x.id)]);
+  await report(s, LAPTOP, { ...fine(), threads: [{ why: 'sending', n: 2, from: 0, some: [{ id: T, from: 0 }, { id: U, from: 0 }] }] });
+  assert.deepEqual(await missing(), [[1, [T]]], "one is the Studio's now");
+  await s.b.ctx.db.insert('threadClears', { threadId: T, at: 1 });
+  assert.deepEqual(await missing(), []);
+});
+
 test("a read that fails is tried once more, but not one that's gone", async (t) => {
   const s = await setup(t);
   await simple(s);
@@ -257,6 +295,10 @@ test("a read that fails is tried once more, but not one that's gone", async (t) 
   let answer: (n: number) => Response | void = (n) => (n === 1 ? new Response(null, { status: 503 }) : undefined);
   s.on.read = (id) => (seen.set(id, (seen.get(id) ?? 0) + 1), id.startsWith('text') ? answer(seen.get(id)!) : undefined);
   assert.deepEqual([where(await s.search('apple')), (await s.search('nothing')).unsure], [['10', '11', '12'], 0]);
+  // Cut short is no answer either.
+  seen.clear();
+  answer = (n) => (n === 1 ? new Response(new Uint8Array(3), { status: 206 }) : undefined);
+  assert.deepEqual(where(await s.search('apple')), ['10', '11', '12']);
   // Never: said, one count for each place.
   answer = () => new Response(null, { status: 503 });
   assert.deepEqual([(await s.search('apple')).hits, (await s.search('apple')).unsure], [[], 3]);

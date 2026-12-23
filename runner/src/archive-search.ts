@@ -35,14 +35,14 @@ import { ArchiveUploader, IndexStopped, formatArchiveUpload, type ArchiveTextBac
 import type { Confirm, Refusal, UploadState } from './archive-index.ts';
 import type { BuildResult, BuildStep, GaveUp, PeriodBuilt } from './archive-build.ts';
 import { periodSpan, samePeriod, type Period } from './archive-periods.ts';
-import { putOrder, putPeriod, PutForbidden, waitsOn, type Live, type LiveSegment, type PutOutcome, type SegmentBackend } from './archive-put.ts';
+import { errorKind, putOrder, putPeriod, PutForbidden, waitsOn, type Live, type LiveSegment, type PutOutcome, type SegmentBackend } from './archive-put.ts';
 import { keepFolder } from './archive-keep.ts';
 import { indexFree, INDEX_SHARE, OLDER_SHARE, type Free } from './archive-limits.ts';
 import { roomLeft } from './archive-schedule.ts';
 import { SEG_MAX_BYTES } from './archive-segment.ts';
 import { MAX_WORDS } from './archive-docs.ts';
 import type { Proof, Why } from './archive-proof.ts';
-import { foundIn, reportDue, reportOf, type Reported } from './archive-report.ts';
+import { cantDue, foundIn, reportDue, reportOf, type Cant, type Reported } from './archive-report.ts';
 import { formatIndex, NAMES, type Behind, type IndexStatus, type LeftOut, type NoIndex } from './archive-progress.ts';
 
 export const ARCHIVE_SEARCH_EXPERIMENT = 'archiveSearch';
@@ -480,6 +480,8 @@ export class ArchiveSearch implements ArchiveToolControl {
   private indexState?: IndexState;
   // What was last sent of it (report); null: that search is off here.
   private reported?: Reported | null;
+  // The last report Convex wouldn't take (without its `to`): not sent again as it is.
+  private reportRefused?: string;
   private reporting = false;
   private sent = { since: 0, puts: 0, bytes: 0 };
   // The period being built and put now, and why the last try at all of it failed, until a put goes or the wait after it is over.
@@ -765,8 +767,17 @@ export class ArchiveSearch implements ArchiveToolControl {
           }
           let out: PutOutcome;
           try {
-            const seg: SegmentBackend = { ...to.seg, upload: (url, bytes) => (this.noteSent(0, bytes.length), to.seg.upload(url, bytes)) };
-            out = await putPeriod(seg, p, { builtRev: result.builtRev ?? 0, buildSeq: result.buildSeq, parts: this.partsOf(dir!, built) }, state, {
+            const seg: SegmentBackend = {
+              ...to.seg,
+              upload: (url, bytes) => (this.noteSent(0, bytes.length), to.seg.upload(url, bytes)),
+              putSegment: async (a) => {
+                const r = await to.seg.putSegment(a);
+                // The index knew what it lacks before it was put (left_out).
+                if (a.lacks && a.replaces.length && 'ok' in r) this.uploader?.tookOut(r.taken);
+                return r;
+              },
+            };
+            out = await putPeriod(seg, p, { builtRev: result.builtRev ?? 0, buildSeq: result.buildSeq, parts: this.partsOf(dir!, built), ...(got.lacks ? { lacks: true } : {}) }, state, {
               mayPut: to.guard,
               layout: to.layout,
               ...(o.tries ? { tries: o.tries } : {}),
@@ -848,31 +859,54 @@ export class ArchiveSearch implements ArchiveToolControl {
 
   // What tb status says of the index in Convex, asked each minute and after each put, so it never waits for the worker.
   private async lookAtIndex(): Promise<void> {
-    if (!this.segmentsNow()) return;
+    // On a key of its own: no segments yet, but whether it shares its threads is its to say.
+    if (!this.segmentsNow()) return this.report({ cant: 'unsure' });
     const { failing } = this;
+    // Before the proof is asked for: what's taken out while it's made may not be in it.
+    const taken = this.uploader?.taken();
     const s = await this.index.call<IndexState>({ kind: 'indexState', ...(this.lastLook ? { look: this.lastLook } : {}), ...(this.going ? { going: this.going } : {}), mine: this.known().filter((t) => this.deps.isPrivate?.(t.id) !== true) }, 60_000).catch(() => undefined);
     if (!s) return;
     this.indexState = s;
     // The wait after a failure is over (not one since this was asked).
     if (!s.wait && this.failing === failing) this.failing = undefined;
     // Not while threads are read in for the first time, or Convex holds text of more than are read: what's missing isn't all known.
-    if (s.proof && typeof s.wait !== 'object' && !this.uploader?.status().tooManyMarks) await this.report(s.proof);
+    const whole = s.proof && typeof s.wait !== 'object' && !this.uploader?.status().tooManyMarks && taken !== undefined;
+    await this.report(whole ? { proof: s.proof!, taken } : { cant: typeof s.wait === 'object' ? 'reading' : 'unsure' });
   }
 
-  // What it holds of this computer's threads, for the others (archive-report.ts): undefined, search is off here.
-  private async report(proof?: Proof): Promise<void> {
+  // What it holds of this computer's threads, for the others
+  // (archive-report.ts), or that it can't say; undefined, search is off here.
+  private async report(say?: { proof: Proof; taken: number } | { cant: Cant }): Promise<void> {
     const b = this.deps.text?.backend();
     if (!b || b === 'tooOld' || !b.report || this.reporting || this.deps.handingOver?.()) return;
-    const hidden = (id: string) => this.hidden(id);
-    const found = proof && foundIn(proof, hidden, (id) => this.held.has(id));
+    // Any word but off says it shares its threads: not before those made private meanwhile are out of Convex.
+    if (say && !this.uploader?.privateGone()) return;
+    // A thread whose record can't be read may be private.
+    const hidden = (id: string) => this.excluded.has(id) || (this.deps.isPrivate ? this.deps.isPrivate(id) : false);
     const now = this.now();
-    if (found ? !reportDue(this.reported || undefined, found, now, hidden) : this.reported === null) return;
+    const last = this.reported;
+    let send: { said: Parameters<NonNullable<typeof b.report>>[0]; taken?: number; as: Reported | null };
+    if (!say) {
+      if (last === null) return;
+      send = { said: null, as: null };
+    } else if ('cant' in say) {
+      if (!cantDue(last, now)) return;
+      send = { said: { cant: say.cant }, as: { cant: say.cant, at: now } };
+    } else {
+      const found = foundIn(say.proof, hidden, (id) => this.held.has(id));
+      if (!reportDue(last || undefined, found, now, hidden)) return;
+      send = { said: reportOf(found), taken: say.taken, as: { ...found, at: now } };
+    }
+    const shape = JSON.stringify({ ...send.said, to: undefined });
+    if (shape === this.reportRefused) return;
     this.reporting = true;
     try {
-      await b.report(found ? reportOf(found) : null);
-      this.reported = found ? { ...found, at: now } : null;
+      await b.report(send.said, send.taken);
+      this.reported = send.as;
+      this.reportRefused = undefined;
     } catch (e) {
-      // Tried again at the next look.
+      // Tried again at the next look; one it won't take, once it's another.
+      if (errorKind(e) === 'badArgs') this.reportRefused = shape;
       this.deps.log.info("thread index: couldn't say what it holds in Convex", { error: this.brief((e as Error).message, 200) });
     } finally {
       this.reporting = false;
@@ -1121,7 +1155,7 @@ export class ArchiveSearch implements ArchiveToolControl {
    * each answer within RUN_CALL_MS or say it's going on (archive-worker.ts),
    * so a call's time limit ends only a stuck worker.
    */
-  private async buildPeriod(backend: NumberedBackend, period: { t0: number; t1: number | null }, keep: string | undefined): Promise<{ result: BuildResult | { stale: true }; tries: number; shared?: boolean }> {
+  private async buildPeriod(backend: NumberedBackend, period: { t0: number; t1: number | null }, keep: string | undefined): Promise<{ result: BuildResult | { stale: true }; tries: number; shared?: boolean; lacks?: boolean }> {
     let last: BuildResult = { aborted: 'not started' };
     // It was given up for what holds every period's build up.
     let shared = false;
@@ -1132,7 +1166,7 @@ export class ArchiveSearch implements ArchiveToolControl {
       let started = false;
       try {
         let { held, unsent } = await this.freshForBuild();
-        type Start = { wait: number } | { stale: true } | { buildSeq: number; periods: number; left: string[]; needNums: string[] };
+        type Start = { wait: number } | { stale: true } | { buildSeq: number; periods: number; left: string[]; lacks: boolean; needNums: string[] };
         let start: Start;
         for (;;) {
           start = await this.index.call<Start>({ kind: 'buildStart', ...period, held }, 60_000);
@@ -1180,7 +1214,7 @@ export class ArchiveSearch implements ArchiveToolControl {
         }
         last = ran && 'ready' in ran ? await this.index.call<BuildResult>({ kind: 'buildEnd', ...(keep ? { keep } : {}) }, callMs) : (ran ?? { failed: 'no answer' });
         started = false;
-        if (!('aborted' in last)) return { result: last, tries };
+        if (!('aborted' in last)) return { result: last, tries, lacks: start.lacks };
       } catch (e) {
         // What the runner had heard couldn't all be sent (a flush that
         // threw): this try is given up and the period tried again, never
@@ -1480,7 +1514,8 @@ export class ArchiveSearch implements ArchiveToolControl {
   // if they're never private again. A few hundred at a time, letting the
   // runner's other work in between; ones out already aren't looked at.
   private async sweepPrivate(): Promise<void> {
-    if (!this.writing || !this.index.ready || this.sweeping || !this.deps.isPrivate) return;
+    if (!this.writing || !this.index.ready || this.sweeping) return;
+    if (!this.deps.isPrivate) return this.uploader?.swept();
     this.sweeping = true;
     try {
       const ids = (this.deps.ids?.() ?? this.deps.threads().map((t) => t.id)).filter((id) => !this.excluded.has(id));
@@ -1489,6 +1524,7 @@ export class ArchiveSearch implements ArchiveToolControl {
         if (!this.writing || !this.index.ready) return;
         for (const id of ids.slice(i, i + SWEEP_CHUNK)) if (this.deps.isPrivate(id) === true) this.exclude(id);
       }
+      this.uploader?.swept();
     } finally {
       this.sweeping = false;
     }

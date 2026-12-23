@@ -5775,8 +5775,14 @@ export async function purgeRunnerRows(ctx: MutationCtx, runnerId: string): Promi
   const live = (retired: boolean) => ctx.db.query('archiveSegments').withIndex('by_runner_retire_t0', (q) => (retired ? q.eq('runnerId', runnerId).gt('retireAt', now) : q.eq('runnerId', runnerId).eq('retireAt', undefined))).take(PURGE_BATCH);
   const ending = [...(await live(false)), ...(await live(true))];
   for (const seg of ending) await ctx.db.patch('archiveSegments', seg._id, { retireAt: now });
+  // It shares nothing from the first call, however many the segments take:
+  // said in its report, the last of its archive rows to go. A runner given a
+  // key again says its own over it.
   const report = await archiveReport(ctx, runnerId);
-  if (report) await ctx.db.delete('archiveReports', report._id);
+  if (!report?.off) {
+    if (report) await ctx.db.replace('archiveReports', report._id, { runnerId, at: now, off: true });
+    else if (ending.length) await ctx.db.insert('archiveReports', { runnerId, at: now, off: true });
+  }
   if (ending.length) return false;
   // What a call reads, counted as it goes (rows from before the caps can be
   // a MiB each), so none goes past Convex's limits: the rest in the next.
@@ -5897,7 +5903,7 @@ export async function purgeRunnerRows(ctx: MutationCtx, runnerId: string): Promi
   const storage = await ctx.db.query('runnerStorage').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();
   if (storage && (storage.taskRows !== undefined || storage.taskBytes !== undefined || storage.taskCountFull !== undefined || storage.taskActivityBytes !== undefined)) await ctx.db.patch('runnerStorage', storage._id, { taskRows: undefined, taskBytes: undefined, taskCountFull: undefined, taskActivityBytes: undefined });
   // One row each. Its figures too: runnerStats is read whole (lib.ts).
-  for (const table of ['runnerStats', 'viewCounts', 'runners'] as const) {
+  for (const table of ['archiveReports', 'runnerStats', 'viewCounts', 'runners'] as const) {
     const row = await ctx.db.query(table).withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).first();
     if (row) await ctx.db.delete(table, row._id);
   }

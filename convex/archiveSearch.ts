@@ -15,7 +15,7 @@ import type { Doc, Id } from './_generated/dataModel';
 import { actAs, runnerAuth } from './lib';
 import { isThreadId, validRunnerId } from './runnerAccess';
 import { archiveReport } from './archiveFiles';
-import { placesShown } from './archiveGuard';
+import { placesShown, sharingOf } from './archiveGuard';
 import { FIND_LIMITS, type FindSegment } from '../runner/src/archive-find';
 import { computerOf, type Computer } from '../runner/src/archive-said';
 import { SEG_MAX_PARTS, SLOT_BYTES } from '../runner/src/archive-segment';
@@ -80,6 +80,9 @@ const computerOut = v.object({
   name: v.string(),
   heard: v.optional(v.number()),
   off: v.optional(v.literal(true)),
+  cant: v.optional(v.union(v.literal('reading'), v.literal('unsure'))),
+  again: v.optional(v.literal(true)),
+  lost: v.optional(v.number()),
   to: v.optional(v.number()),
   gaps: v.array(spanOut),
   missing: v.array(v.object({ why: v.string(), n: v.number(), some: v.array(v.object({ id: v.string(), title: v.optional(v.string()) })) })),
@@ -176,9 +179,8 @@ type Start = {
   at: number;
   exclude: number[];
   segments: { id: Id<'archiveSegments'>; at: number; header: FindSegment['header'] }[];
-  computers: { runnerId: string; name: string; report: Pick<Doc<'archiveReports'>, 'at' | 'off' | 'to' | 'gaps' | 'threads'> | null }[];
-  // The threads those reports name that are still there, with their titles.
-  named: { id: string; title: string }[];
+  // `off`: it shares nothing. `named`: the threads its report names that are still there and its, with their titles.
+  computers: { runnerId: string; name: string; off: boolean; report: Omit<Doc<'archiveReports'>, '_id' | '_creationTime' | 'runnerId'> | null; named: { id: string; title: string }[] }[];
 };
 
 /** The key's gate and count, then everything there is to search and what each computer says of it, as one moment has it. */
@@ -196,16 +198,16 @@ export const searchStart = internalMutation({
     const now = Date.now();
     const who = caller.owner ? 'owner' : `key:${caller.keyId ?? caller.runnerId}`;
     await count(ctx, who, now);
-    const out: Start = { who, at: now, exclude: [], segments: [], computers: [], named: [] };
+    const out: Start = { who, at: now, exclude: [], segments: [], computers: [] };
     for (const id of a.exclude ?? []) {
       const row = await ctx.db.query('archiveNums').withIndex('by_threadId', (q) => q.eq('threadId', id)).unique();
       if (row) out.exclude.push(row.num);
     }
-    const ids = new Set<string>();
     for (const runnerId of a.runners ? [...new Set(a.runners)] : await runnersHere(ctx)) {
       const row = await ctx.db.query('runners').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).first();
       const report = await archiveReport(ctx, runnerId);
-      const live = report?.off
+      const off = (await sharingOf(ctx, runnerId)) === 'no';
+      const live = off
         ? []
         : await ctx.db
             .query('archiveSegments')
@@ -213,12 +215,13 @@ export const searchStart = internalMutation({
             .order('desc')
             .take(MOST_LIVE);
       for (const s of live) if (s.t1 === null || s.t1 > (a.since ?? 0)) out.segments.push({ id: s._id, at: s.at, header: headerOf(s) });
-      for (const t of report?.threads ?? []) for (const x of t.some) ids.add(x.id);
-      out.computers.push({ runnerId, name: row?.name ?? runnerId, report: report && { at: report.at, off: report.off, to: report.to, gaps: report.gaps, threads: report.threads } });
-    }
-    for (const id of ids) {
-      const t = await ctx.db.query('threads').withIndex('by_threadId', (q) => q.eq('threadId', id)).unique();
-      if (t && !(await ctx.db.query('threadClears').withIndex('by_threadId', (q) => q.eq('threadId', id)).first())) out.named.push({ id, title: t.title });
+      const named = [];
+      for (const id of off ? [] : new Set([...(report?.threads ?? []).flatMap((t) => t.some.map((x) => x.id)), ...(report?.again?.threads ?? []).map((t) => t.id)])) {
+        const t = await ctx.db.query('threads').withIndex('by_threadId', (q) => q.eq('threadId', id)).unique();
+        if (t?.runnerId === runnerId && !(await ctx.db.query('threadClears').withIndex('by_threadId', (q) => q.eq('threadId', id)).first())) named.push({ id, title: t.title });
+      }
+      const { _id, _creationTime, runnerId: _r, ...said } = report ?? {};
+      out.computers.push({ runnerId, name: row?.name ?? runnerId, off, report: report && (said as Start['computers'][number]['report']), named });
     }
     return out;
   },
@@ -318,11 +321,10 @@ export async function runSearch(ctx: ActionCtx, a: Args): Promise<Answer> {
         late,
       },
     );
-    const named = new Map(start.named.map((t) => [t.id, t.title]));
     const reach = new Map(found.reach.map((r) => [r.runnerId, r]));
     const computers = start.computers.map((c): Computer => {
       const r = reach.get(c.runnerId)!;
-      return computerOf(c, c.report, r, named, a.since, a.until);
+      return computerOf(c, c.off ? { at: start.at, ...c.report, off: true } : c.report, r, new Map(c.named.map((t) => [t.id, t.title])), a.since, a.until);
     });
     answer = {
       hits: text.hits.map((h) => ({ ...h, title: titles.get(h.threadId) ?? '' })),

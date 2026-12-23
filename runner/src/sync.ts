@@ -3725,14 +3725,14 @@ export class ConvexSync {
               indexUploadUrl: async (a) => (await post('mutation', 'archive:indexUploadUrl', a)) as string,
               upload: (url, bytes) => this.upload(url, bytes, 'application/octet-stream', indexPartTimeoutMs(bytes.length)),
               // An action: as a query goes, never scrubbed (it holds no text).
-              putSegment: async (a) => (await (this.post as (k: string, f: string, x: Record<string, unknown>) => Promise<unknown>)('action', 'archive:putSegment', { key, runnerId, ...a })) as PutAnswer,
+              putSegment: async ({ lacks, ...a }) => (await (this.post as (k: string, f: string, x: Record<string, unknown>) => Promise<unknown>)('action', 'archive:putSegment', { key, runnerId, ...a, ...(lacks && v178 ? { lacks } : {}) })) as PutAnswer,
             } satisfies SegmentBackend,
           }
         : {}),
-      ...(v178 && this.ownerKey()
+      ...(v178
         ? {
-            report: async (report) => {
-              await post('mutation', 'archive:indexReport', { report });
+            report: async (report, taken) => {
+              await post('mutation', 'archive:indexReport', { report, ...(taken !== undefined ? { taken } : {}) });
             },
           }
         : {}),

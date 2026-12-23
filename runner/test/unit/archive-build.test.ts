@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import zlib from 'node:zlib';
 import path from 'node:path';
 import { tmpDir } from '../helpers/tmp.ts';
-import { ArchiveIndex, isLeftOutNote, leftOutNote, type Confirm } from '../../src/archive-index.ts';
+import { ArchiveIndex, isLeftOutNote, leftOutNote, type BuildSnapshot, type Confirm } from '../../src/archive-index.ts';
 import { MAX_BLOCK, MAX_EVENT } from '../../src/archive-limits.ts';
 import { buildDir, buildExit, formatBuild, SegmentBuild, type BuildResult, type PeriodBuilt } from '../../src/archive-build.ts';
 import { partsReader, SegmentReader, segmentTokens, SEG_MAX_BYTES } from '../../src/archive-segment.ts';
@@ -721,6 +721,9 @@ test('S5: a thread owing Convex a redo (a rewind not dropped yet) has its rows b
     new Thread(o.threadsDir, B).add(OCT, user('other words'));
     o.catchUp(B);
     held(o.index, [{ id: B, through: 1, rev: 1 }]);
+    // What the others are told as its segments replace those before (putCommit).
+    const lacks = () => (o.index.buildSnapshot(o.index.dirtyPeriods(NOW)) as BuildSnapshot).lacks;
+    assert.equal(lacks(), false, 'nothing owed');
     if (what === 'redo') {
       o.t.add(OCT, { type: 'thread.rewound', fromSeq: 39, toSeq: 40 });
       o.catchUp(A);
@@ -732,6 +735,7 @@ test('S5: a thread owing Convex a redo (a rewind not dropped yet) has its rows b
     }
     const st = o.index.uploadState().find((x) => x.id === A)!;
     assert.ok(what === 'redo' ? st.redo !== undefined : st.again, what);
+    assert.equal(lacks(), true, what);
     const { r, keep } = build(o.index, o.dbFile);
     const seg = await reader(keep, OCT);
     const plain = await hits(seg, 'plain');

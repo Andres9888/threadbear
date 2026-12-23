@@ -1194,6 +1194,9 @@ export const appSchema = defineSchema({
     // nothing's left, so this stays; a thread cleared, a runner purged, a
     // thread made private or an older runner's drop deletes it.
     high: v.optional(v.number()),
+    // When the rest of a drop not finished is due to go on (archive.ts
+    // finishDrop): a run for any other time stops, so there's one at a time.
+    finishAt: v.optional(v.number()),
     // The `rev` of the thread's newest stored stretch (stage 3; none: 0).
     // Kept through a drop to -1, as `high` is, and through a move (its
     // rows keep their stamps).
@@ -1224,9 +1227,17 @@ export const appSchema = defineSchema({
   // archive:indexReport; runner/src/archive-report.ts), one small row each,
   // for a search from another computer to say what it may have missed: all
   // its text before `to` can be found, but in `gaps` and, of `threads`
-  // (counted by why, the newest 20 by id), from their `from` on. `at`: when
-  // it was last heard, by this clock. `off`: its search is switched off, so
-  // nothing of its is shown (archiveGuard.ts). No row: not known.
+  // (counted by why, the newest 20 by id), from their `from` on. `lost`:
+  // events it holds only in part itself. `at`: when it was last heard, by
+  // this clock. `off`: its search is switched off, so nothing of its is
+  // shown (archiveGuard.ts). `cant`, in place of all that: it's up, but
+  // can't say now, as it's reading its threads in again or for a reason of
+  // its own. No row: not known.
+  // What it says is true until something here is taken out of reach, and
+  // whatever does that says so in `again` in the same mutation (noteTaken):
+  // threads whose text went and comes back, and spans a put left some out
+  // of. `n`: which taking out it was (archiveUsage `taken`), so a report made
+  // before it doesn't wipe it; `many`: up to that one, more than are listed.
   archiveReports: defineTable({
     runnerId: v.string(),
     at: v.number(),
@@ -1234,6 +1245,9 @@ export const appSchema = defineSchema({
     to: v.optional(v.number()),
     gaps: v.optional(v.array(v.object({ from: v.number(), to: v.number() }))),
     threads: v.optional(v.array(v.object({ why: v.string(), n: v.number(), from: v.number(), some: v.array(v.object({ id: v.string(), from: v.number() })) }))),
+    lost: v.optional(v.number()),
+    cant: v.optional(v.union(v.literal('reading'), v.literal('unsure'))),
+    again: v.optional(v.object({ threads: v.array(v.object({ id: v.string(), n: v.number() })), spans: v.array(v.object({ from: v.number(), to: v.number(), n: v.number() })), many: v.optional(v.number()) })),
   }).index('by_runnerId', ['runnerId']),
   // What searches of the archive have read this hour and this day (API 178,
   // archiveSearch.ts), against what they may: one row for each key that
@@ -1263,6 +1277,9 @@ export const appSchema = defineSchema({
     indexBytes: v.optional(v.number()),
     indexFiles: v.optional(v.number()),
     allowed: v.optional(v.boolean()),
+    // How many times text of its that could be found was taken out of reach
+    // (API 178, archiveFiles.ts noteTaken): what its report is told apart by.
+    taken: v.optional(v.number()),
   }).index('by_runnerId', ['runnerId']),
 
   // A phone's photo uploads (phone:imageUploadUrl, convex/http.ts

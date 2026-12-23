@@ -12,7 +12,7 @@ const STUDIO = { runnerId: 'studio', name: 'Studio Mac' };
 const WHOLE = { segments: 3, searched: 3 };
 const fine = (to: number, more: Partial<SaidRow> = {}): SaidRow => ({ at: at(14, 5), to, gaps: [], threads: [], ...more });
 const none = new Map<string, string>();
-const say = (computers: Computer[], more: Partial<Searched> = {}, now = NOW) => saidLines({ computers, unread: [], leftOut: [], more: false, unsure: 0, ...more }, now);
+const say = (computers: Computer[], more: Partial<Searched> = {}, now = NOW) => saidLines({ hits: [{}], computers, unread: [], leftOut: [], more: false, unsure: 0, ...more }, now);
 
 test('all well is one line', () => {
   const both = [computerOf(MAC, fine(at(14, 5)), WHOLE, none), computerOf(STUDIO, fine(at(13, 50)), WHOLE, none)];
@@ -40,9 +40,28 @@ test("a computer not heard from, one that never said, and one whose search is of
   // Asked only for what it had by then.
   assert.deepEqual(say([computerOf(STUDIO, fine(at(11, 2), { at: at(11, 10) }), WHOLE, none, 0, at(10))]), ['Searched: Studio Mac.']);
   assert.deepEqual(say([computerOf(STUDIO, null, WHOLE, none)]), ['Not known what may be missing: Studio Mac.']);
-  assert.deepEqual(say([computerOf(STUDIO, { at: 1, off: true }, { segments: 0, searched: 0 }, none)]), ['Not searched, as thread search is off there: Studio Mac.']);
+  assert.deepEqual(say([computerOf(STUDIO, { at: 1, off: true }, { segments: 0, searched: 0 }, none)]), ["Not searched, as thread search is off or not allowed there: Studio Mac."]);
   // A day it isn't today is said.
   assert.match(say([computerOf(STUDIO, fine(at(22, 0, 20), { at: at(22, 0, 20) }), WHOLE, none)])[1]!, /^Studio Mac was last heard from 3 days ago: anything there since 20 December, 22:00/);
+});
+
+test("one that can't say now, one that's sending its text again, and what it has only in part itself", () => {
+  const cant = (why: 'reading' | 'unsure', heard = at(14, 5)) => computerOf(STUDIO, { at: heard, cant: why }, WHOLE, none);
+  assert.deepEqual(say([cant('reading')]), ['Studio Mac is reading its threads in again: anything there may be missing.']);
+  assert.deepEqual(say([cant('unsure', at(11, 10))]), ["Studio Mac can't say now what of its is here (last heard from 3 hours ago): anything there may be missing."]);
+  const there = new Map([['t1', 'Fix the build'], ['t2', 'Deploy']]);
+  const row = (again: SaidRow['again'], more: Partial<SaidRow> = {}) => computerOf(MAC, fine(at(14, 5), { again, ...more }), WHOLE, there, 0, at(13));
+  assert.deepEqual(say([row({ threads: [{ id: 't1', n: 1 }, { id: 't2', n: 2 }, { id: 't1', n: 3 }, { id: 'gone', n: 4 }], spans: [{ from: at(2), to: at(3), n: 5 }, { from: 0, to: at(1), n: 6 }] })]).slice(1), [
+    "May be missing: anything on Mike's Mac before 01:00, from 02:00 to 03:00.",
+    "May be missing: 2 threads on Mike's Mac being sent again (Fix the build, Deploy).",
+  ]);
+  // Listed for something else already; but one listed from after the dates asked for has all of it to miss now.
+  const threads = [{ why: 'tool', n: 1, from: at(9), some: [{ id: 't1', from: at(9) }] }, { why: 'sending', n: 1, from: at(13, 30), some: [{ id: 't2', from: at(13, 30) }] }];
+  assert.deepEqual(say([row({ threads: [{ id: 't1', n: 1 }, { id: 't2', n: 2 }], spans: [] }, { threads })]).slice(1), ["May be missing: 1 thread on Mike's Mac waiting for a tool to finish (Fix the build); 1 thread on Mike's Mac being sent again (Deploy)."]);
+  assert.deepEqual(say([row({ threads: [], spans: [], many: 30 })]).slice(1), ["Mike's Mac is sending much of its text again: anything there may be missing."]);
+  assert.equal(say([row(undefined, { lost: 2 })]).length, 1);
+  assert.deepEqual(say([row(undefined, { lost: 2 })], { hits: [] }).slice(1), ["2 events are only in part in Mike's Mac's index."]);
+  assert.deepEqual(say([row(undefined, { threads: [{ why: 'record', n: 2, from: 0, some: [] }] })]).slice(1), ["May be missing: 2 threads on Mike's Mac whose records can't be read there."]);
 });
 
 test('threads and times that may be missing, only those the dates asked for reach', () => {

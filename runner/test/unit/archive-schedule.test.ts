@@ -25,7 +25,8 @@ import { nextDue, roomLeft, SHARED, waits, type Last, type PeriodState } from '.
 import type { Live, LiveSegment } from '../../src/archive-put.ts';
 import { BACKFILL_SHARE, indexFree as freeOf, OLDER_SHARE, type Free } from '../../src/archive-limits.ts';
 import { partsReader, SegmentReader } from '../../src/archive-segment.ts';
-import type { Report } from '../../src/archive-report.ts';
+import type { Cant, Report } from '../../src/archive-report.ts';
+import type { SaidRow } from '../../src/archive-said.ts';
 import type { ArchiveTextBackend, UploadStatus } from '../../src/archive-upload.ts';
 import { KnownValues } from '../../src/secret-values.ts';
 import { nullLogger } from '../../src/log.ts';
@@ -1066,6 +1067,11 @@ async function runner(extra: Extra = {}) {
   const told: string[] = [];
   // `reports`: each thing it says of its index to the other computers, when, and whether Convex takes it.
   const reports: { at: number; report: Report | null }[] = [];
+  // Each time it said it can't.
+  const cants: { at: number; cant: Cant }[] = [];
+  // Convex's own row of it, amended as text goes (a put's taking out is counted there too).
+  be.noted = cs.took;
+  Object.defineProperty(be, 'taken', { get: cs.taken, set: () => undefined });
   const sw = { on: true, sync: true, segments: true, owner: true, tooOld: false, nums: true, reports: true };
   cs.hooks.put = (a) => (puts.push({ t0: a.span.t0, t1: a.span.t1, span: folded(a.span, now()), exact: span(a.span), at: now(), words: Boolean(a.segment), replaced: a.replaces.length }), undefined);
   const kinds: string[] = [];
@@ -1101,14 +1107,19 @@ async function runner(extra: Extra = {}) {
       ...(extra.handingOver ? { handingOver: extra.handingOver } : {}),
       text: {
         backend: (): ArchiveTextBackend | 'tooOld' | undefined =>
-          !sw.sync ? undefined : sw.tooOld ? 'tooOld' : { ...be.api, runnerId: 'laptop000001', usage: cs.usage, nums: async (ids) => (sw.nums ? ids.map((threadId) => ({ threadId, num: threadId === A ? 1 : 2 })) : Promise.reject(new Error('no answer'))), ...(sw.segments && sw.owner ? { segments: cs.api, report: async (report) => (sw.reports ? void reports.push({ at: now(), report }) : Promise.reject(new Error('no answer'))) } : {}), ...(sw.owner ? {} : { segmentsOwnerOnly: true as const }) },
+          !sw.sync ? undefined : sw.tooOld ? 'tooOld' : { ...be.api, runnerId: 'laptop000001', usage: cs.usage, nums: async (ids) => (sw.nums ? ids.map((threadId) => ({ threadId, num: threadId === A ? 1 : 2 })) : Promise.reject(new Error('no answer'))), ...(sw.segments && sw.owner ? { segments: cs.api } : {}), ...(sw.segments ? { report: async (report, taken) => {
+            if (!sw.reports) throw new Error('no answer');
+            await cs.report(report, taken);
+            if (report && 'cant' in report) cants.push({ at: now(), cant: report.cant });
+            else reports.push({ at: now(), report });
+          } } : {}), ...(sw.owner ? {} : { segmentsOwnerOnly: true as const }) },
         sha256: (x) => crypto.createHash('sha256').update(x).digest('hex'),
       },
     });
     const inner = s as unknown as { index: { ready: boolean; call: <T>(ask: unknown, ms: number) => Promise<T> }; ensure: () => Promise<void> };
     return { s, inner };
   };
-  const c = { ...make(), reports, secret, stuck, known, cs, be, recs, puts, said, told, sw, kinds, now };
+  const c = { ...make(), reports, cants, secret, stuck, known, cs, be, recs, puts, said, told, sw, kinds, now };
   const up = async () => {
     c.s.start();
     await until(() => c.inner.index.ready, 'the worker up');
@@ -2525,6 +2536,25 @@ async function atRandom(seed: number, more = false): Promise<number[]> {
       if ('rev' in r && 'ok' in r) revs.set(`${a.threadId} ${a.fromSeq}`, r.rev!);
       return r;
     };
+    const findable = (segments: LiveSegment[], w: string, t: Word): boolean => {
+      const row = c.be.rows.find((r) => r.threadId === t.id && r.fromSeq <= t.seq && t.seq <= r.toSeq);
+      const rev = row && revs.get(`${t.id} ${row.fromSeq}`);
+      return rev !== undefined && segments.some((s) => has.get(s.id)?.get(w) && (s.builtRev ?? -1) >= rev);
+    };
+    // What Convex's row says may be missing.
+    const says = (row: SaidRow | undefined, t: Word): boolean =>
+      !row || Boolean(row.cant) || t.ts >= row.to! || row.gaps!.some((g) => t.ts >= g.from && t.ts < g.to) || row.threads!.some((x) => x.some.some((y) => y.id === t.id && t.ts >= y.from)) || row.again?.many !== undefined || Boolean(row.again?.threads.some((x) => x.id === t.id)) || Boolean(row.again?.spans.some((g) => t.ts >= g.from && t.ts < g.to));
+    // Whatever the row said could be found still can, or the row says otherwise by now, the runner having said nothing since.
+    const claimed = new Set<string>();
+    const stands = async () => {
+      const { segments } = await c.cs.live();
+      const row = c.cs.row();
+      for (const w of claimed) {
+        const t = words.get(w);
+        if (!t || findable(segments, w, t)) continue;
+        assert.ok(says(row, t), `seed ${seed}: ${say(t)} was to be found by the row, and isn't: ${JSON.stringify(row)}\n${log.join('\n')}`);
+      }
+    };
     // Every word said is found by the rules a search in Convex goes by, or covered by what the proof says may be missing.
     const proven = async (now = false) => {
       const s = c.s as unknown as { lookAtIndex: () => Promise<void>; indexState?: IndexState };
@@ -2533,16 +2563,15 @@ async function atRandom(seed: number, more = false): Promise<number[]> {
       if (!proof) return;
       const { segments } = await c.cs.live();
       for (const [w, t] of words) {
-        const row = c.be.rows.find((r) => r.threadId === t.id && r.fromSeq <= t.seq && t.seq <= r.toSeq);
-        const rev = row && revs.get(`${t.id} ${row.fromSeq}`);
-        if (rev !== undefined && segments.some((s) => has.get(s.id)?.get(w) && (s.builtRev ?? -1) >= rev)) continue;
+        if (findable(segments, w, t)) continue;
         const covered: boolean = t.ts >= proof.to || proof.gaps.some((g) => t.ts >= g.from && t.ts < g.to) || proof.threads.some((x) => x.id === t.id && t.ts >= x.from);
         assert.ok(covered && !now, `seed ${seed}: ${say(t)} may be missing, and isn't said: ${JSON.stringify(proof)}\n${log.join('\n')}`);
         // Nor of what the other computers were last told, but in the minute after (reportDue).
         const last = c.reports.at(-1)!;
-        const { to, gaps, threads } = last.report!;
-        assert.ok(t.ts >= to || gaps.some((g) => t.ts >= g.from && t.ts < g.to) || threads.some((x) => x.some.some((y) => y.id === t.id && t.ts >= y.from)) || (last.at < c.now() && c.now() - last.at < 55_000), `seed ${seed}: ${say(t)} may be missing, and the others aren't told: ${JSON.stringify(last)}\n${log.join('\n')}`);
+        assert.ok(says(c.cs.row(), t) || (last.at < c.now() && c.now() - last.at < 55_000), `seed ${seed}: ${say(t)} may be missing, and the others aren't told: ${JSON.stringify(last)}\n${log.join('\n')}`);
       }
+      claimed.clear();
+      for (const [w, t] of words) if (findable(segments, w, t) && !says(c.cs.row(), t)) claimed.add(w);
       return proof;
     };
     // Until when A's or B's folder can't be read.
@@ -2754,6 +2783,7 @@ async function atRandom(seed: number, more = false): Promise<number[]> {
         if (mayLack(w) && (!live.has(w) || putSince(n, w))) there.delete(w);
         else if (!live.has(w)) assert.fail(`seed ${seed}: ${say(words.get(w)!)} not to be found\n${log.join('\n')}`);
       }
+      await stands();
       await proven();
       // Said where it can't be read yet: this computer's search tells of that thread, and so does the proof.
       if (shut && i % 3 === 0) {
@@ -4253,7 +4283,7 @@ test('switched off: said once, again after a restart, and what it holds once it 
     assert.equal(c.reports.filter((r) => r.report === null).length, 2);
   }));
 
-test("nothing is said to the others once Convex holds text of more threads than are read", () =>
+test("the others are told it can't say once Convex holds text of more threads than are read", () =>
   using({}, async (c) => {
     await c.say(A, 'morning');
     await c.pass(20 * MIN);
@@ -4267,7 +4297,202 @@ test("nothing is said to the others once Convex holds text of more threads than 
     const { indexState } = c.s as unknown as { indexState: IndexState };
     await status(c);
     assert.ok(indexState.proof && n > 0);
-    assert.equal(c.reports.length, n);
+    assert.deepEqual([c.reports.length, c.cants.map((x) => x.cant), c.cs.row()!.cant], [n, ['unsure'], 'unsure']);
+  }));
+
+const lookOf = (c: { s: unknown }) => (c.s as { lookAtIndex: () => Promise<void> }).lookAtIndex();
+
+test("text taken out to be sent again: what the others were told says so from that moment, before any look, till it's said anew", () =>
+  using({}, async (c) => {
+    await c.say(A, 'morning');
+    await c.say(B, 'evening');
+    const said = c.now();
+    await c.pass(20 * MIN);
+    await lookOf(c);
+    assert.deepEqual([c.cs.row()!.again, c.cs.row()!.threads], [undefined, []]);
+    assert.ok(c.cs.row()!.to! > said);
+    // As after an update to what's masked: every thread's text goes, and up again.
+    for (const m of c.be.stored.values()) m.rules = 1;
+    c.advance(2 * HOUR);
+    const from = c.be.calls.length;
+    await c.s.uploadNow();
+    assert.deepEqual(c.be.calls.slice(from).filter((x) => /^(drop|add)Text/.test(x)).sort(), ['addText 0', 'addText 0', 'dropText 0', 'dropText 0']);
+    assert.deepEqual(c.cs.row()!.again!.threads.map((t) => t.id).sort(), [A, B]);
+    // The report after it knows of them.
+    await lookOf(c);
+    assert.equal(c.cs.row()!.again, undefined);
+    assert.ok(c.cs.row()!.to! <= said, 'in no segment yet');
+    await c.pass(20 * MIN);
+    await lookOf(c);
+    assert.deepEqual([c.cs.row()!.threads, c.cs.row()!.gaps], [[], []]);
+  }));
+
+test("text taken out while a report is made: still said once that's sent, as it may not know of it", () =>
+  using({}, async (c) => {
+    await c.say(A, 'morning');
+    await c.pass(20 * MIN);
+    await lookOf(c);
+    const { index } = c.inner;
+    const call = index.call;
+    index.call = async (ask, ms) => {
+      const r = await call<never>(ask, ms);
+      if ((ask as { kind: string }).kind !== 'indexState' || !c.be.stored.size) return r;
+      index.call = call;
+      for (const m of c.be.stored.values()) m.rules = 1;
+      c.advance(2 * HOUR);
+      await c.s.uploadNow();
+      return r;
+    };
+    c.advance(10 * MIN);
+    await lookOf(c);
+    assert.deepEqual(c.cs.row()!.again!.threads.map((t) => t.id), [A]);
+    // An answer of a drop's lost: known again once the marks are read.
+    c.advance(10 * MIN);
+    await lookOf(c);
+    assert.equal(c.cs.row()!.again, undefined);
+    await c.cs.took(A);
+    await c.cs.took(B);
+    c.advance(10 * MIN);
+    await lookOf(c);
+    assert.equal(c.cs.row()!.again!.threads.length, 2);
+    c.advance(2 * HOUR);
+    await c.s.uploadNow();
+    c.advance(10 * MIN);
+    await lookOf(c);
+    assert.equal(c.cs.row()!.again, undefined);
+  }));
+
+test('a period put without a thread that is held: the others are told of its hours in the same moment', () =>
+  using({}, async (c) => {
+    await c.say(A, 'morning');
+    const said = c.now();
+    await c.say(B, 'evening');
+    await c.pass(20 * MIN);
+    await lookOf(c);
+    const real = c.known.now.folderRead.bind(c.known.now);
+    c.recs.set(A, { ...c.recs.get(A)!, cwd: '/tmp/away' });
+    c.known.now.folderRead = (cwd) => cwd !== '/tmp/away' && real(cwd);
+    const puts: unknown[] = [];
+    const put = c.cs.hooks.put!;
+    c.cs.hooks.put = (a, n) => (puts.push(a.lacks), put(a, n));
+    // Each look after a put would say it all anew.
+    c.sw.reports = false;
+    await c.say(B, 'later');
+    await c.pass(20 * MIN);
+    assert.ok(puts.length && puts.every(Boolean));
+    assert.deepEqual(await c.find('morning'), []);
+    const row = c.cs.row()!;
+    assert.ok(row.again!.spans.some((s) => s.from <= c.now() - 20 * MIN && s.to > c.now() - HOUR), JSON.stringify(row));
+    c.sw.reports = true;
+    c.advance(10 * MIN);
+    await lookOf(c);
+    assert.deepEqual([c.cs.row()!.again, c.cs.row()!.to! <= said], [undefined, true]);
+  }));
+
+test('while threads are read in again the others are told so, about every 10 minutes: not that search is off, nor nothing at all', () =>
+  using({}, async (c) => {
+    await c.say(A, 'morning');
+    await c.pass(20 * MIN);
+    await lookOf(c);
+    const n = c.reports.length;
+    const { index } = c.inner;
+    const call = index.call;
+    let as: Partial<IndexState> = { wait: { reading: 2 } };
+    index.call = async (ask, ms) => ({ ...(await call<object>(ask, ms)), ...((ask as { kind: string }).kind === 'indexState' ? as : {}) }) as never;
+    c.advance(MIN);
+    await lookOf(c);
+    assert.deepEqual([c.cants, c.cs.row()!.cant], [[], undefined], 'what it said is still true');
+    for (let i = 0; i < 20; i++) {
+      c.advance(MIN);
+      await lookOf(c);
+    }
+    assert.deepEqual([c.reports.length, c.cants.map((x) => x.cant)], [n, ['reading', 'reading']]);
+    // Off, then on with nothing proven yet: off no longer.
+    c.sw.on = false;
+    await (c.s as unknown as { report: () => Promise<void> }).report();
+    assert.equal(c.cs.row()!.off, true);
+    c.sw.on = true;
+    as = { proof: undefined };
+    c.advance(MIN);
+    await lookOf(c);
+    assert.deepEqual([c.cs.row()!.off, c.cs.row()!.cant], [undefined, 'unsure']);
+    // Able to again: at once.
+    as = {};
+    c.advance(MIN);
+    await lookOf(c);
+    assert.ok(c.cs.row()!.to);
+    // Not while it doesn't know what's been taken out of Convex.
+    (c.s as unknown as { uploader: { taken: () => undefined } }).uploader.taken = () => undefined;
+    c.advance(10 * MIN);
+    await lookOf(c);
+    assert.equal(c.cs.row()!.cant, 'unsure');
+  }));
+
+test('switched on again after a folder was made private: nothing is said till every such thread is out of Convex', () =>
+  using({ tickMs: 20 }, async (c) => {
+    await c.say(A, 'morning');
+    await until(() => c.cs.row()?.to !== undefined, 'said');
+    c.sw.on = false;
+    await until(() => c.cs.row()!.off === true, 'said to be off');
+    c.secret.add(A);
+    let drops = 0;
+    const drop = c.be.dropText.bind(c.be);
+    const held = Promise.withResolvers<void>();
+    c.be.dropText = async (...a) => (drops++, await held.promise, drop(...a));
+    c.sw.on = true;
+    const looks = setInterval(() => void c.s.uploadNow(), 20);
+    try {
+      await until(() => drops > 0, 'its drop asked for');
+      await until(() => c.kinds.filter((k) => k === 'indexState').length > 5, 'looked at a few times');
+      assert.ok(c.cs.row()!.off && c.be.stored.has(A));
+      held.resolve();
+      await until(() => !c.cs.row()!.off, 'said again');
+      assert.equal(c.be.stored.has(A), false);
+    } finally {
+      clearInterval(looks);
+    }
+  }));
+
+test("on a key of its own a computer has no index in Convex to tell of, only that it shares its threads, or that search is off", () =>
+  using({}, async (c) => {
+    c.sw.owner = false;
+    await c.restart();
+    await c.cs.b.ctx.db.insert('archiveMarks', { threadId: A, runnerId: 'laptop000001', throughSeq: 1, updatedAt: 1 });
+    await c.say(A, 'morning');
+    await lookOf(c);
+    c.advance(MIN);
+    await lookOf(c);
+    assert.deepEqual([c.cants.map((x) => x.cant), c.reports], [['unsure'], []]);
+    c.advance(10 * MIN);
+    await lookOf(c);
+    assert.equal(c.cants.length, 2);
+    c.sw.on = false;
+    await (c.s as unknown as { report: () => Promise<void> }).report();
+    assert.deepEqual([c.reports.map((r) => r.report), c.cs.row()!.off], [[null], true]);
+  }));
+
+test("a report Convex won't take isn't sent again till it says something else", () =>
+  using({}, async (c) => {
+    await c.say(A, 'morning');
+    await c.pass(20 * MIN);
+    await lookOf(c);
+    let tries = 0;
+    let kind = 'badArgs';
+    const { deps } = c.s as unknown as { deps: { text: { backend: () => ArchiveTextBackend } } };
+    const { backend } = deps.text;
+    deps.text.backend = () => ({ ...backend(), report: async () => (tries++, Promise.reject(Object.assign(new Error('no'), { data: { kind } }))) });
+    for (let i = 0; i < 3; i++) {
+      c.advance(10 * MIN);
+      await lookOf(c);
+    }
+    assert.equal(tries, 1);
+    kind = 'other';
+    await c.say(B, 'hours ago', c.now() - 5 * HOUR);
+    for (let i = 0; i < 3; i++) {
+      c.advance(10 * MIN);
+      await lookOf(c);
+    }
+    assert.equal(tries, 4, 'another, and any other failure is tried again');
   }));
 
 test("a runner handing over says nothing of its index: the next one does", () => {

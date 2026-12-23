@@ -3447,6 +3447,96 @@ test("stage 1 pieces redacted by a pattern: a thread with no move-in note isn't 
   assert.equal(stateOf(up, B)!.redo, 1, "the other runner's: can't tell a pattern from a value, so dropped");
 });
 
+test('a thread a drop of which is still going on in Convex is left till the next look, not sent over and over', async () => {
+  const { index, threadsDir } = setup();
+  const t = new Thread(threadsDir, A);
+  t.add(user('one'), user('two'));
+  index.catchUp(A);
+  const be = new FakeBackend();
+  let going = true;
+  const add = be.addText.bind(be);
+  be.addText = async (a) => (going ? (be.calls.push('addText'), { stale: true, throughSeq: -1, going }) : add(a));
+  const u = uploader({ index, backend: () => be.api });
+  for (let n = 1; n <= 2; n++) {
+    await u.run();
+    assert.equal(be.calls.filter((c) => c.startsWith('addText')).length, n);
+  }
+  going = false;
+  await u.run();
+  assert.equal(be.stored.get(A)!.throughSeq, 2);
+});
+
+test('a drop in several calls is known by the number its first was given', async () => {
+  const { index, threadsDir } = setup();
+  const t = new Thread(threadsDir, A);
+  t.add(user('one'), user('two'), user('three'));
+  index.catchUp(A);
+  const be = new FakeBackend();
+  const calls: unknown[] = [];
+  const dropText: ArchiveTextBackend['dropText'] = async (...a) => {
+    const r = await be.api.dropText(...a);
+    calls.push('refused' in r ? r : r.taken);
+    return 'refused' in r || calls.length > 1 ? r : { ...r, more: true };
+  };
+  const u = uploader({ index, backend: () => ({ ...be.api, dropText }) });
+  await u.run();
+  t.add({ type: 'thread.rewound', fromSeq: 2, toSeq: 3 });
+  index.catchUp(A);
+  await u.run();
+  assert.deepEqual([calls, u.taken()], [[1, undefined], 1]);
+});
+
+test("after a switch-on, private threads are said to be gone only by the look that took the last of them out", async () => {
+  const { index } = setup();
+  const be = new FakeBackend();
+  // More than one look drops (50).
+  const ids = Array.from({ length: 60 }, (_, i) => `44444444-dddd-4000-8000-0000000000${String(i).padStart(2, '0')}`);
+  for (const id of ids) be.stored.set(id, { threadId: id, throughSeq: 1, rules: SCRUB_RULES_VERSION });
+  const u = uploader({ index, backend: () => be.api, excluded: () => ids.filter((id) => be.stored.has(id)) });
+  await u.run();
+  assert.deepEqual([be.stored.size, u.privateGone()], [10, false], 'the list of them not given yet either');
+  for (const id of ids) be.stored.set(id, { threadId: id, throughSeq: 1, rules: SCRUB_RULES_VERSION });
+  const again = uploader({ index, backend: () => be.api, excluded: () => ids.filter((id) => be.stored.has(id)) });
+  again.swept();
+  await again.run();
+  assert.deepEqual([be.stored.size, again.privateGone()], [10, false]);
+  await again.run();
+  assert.deepEqual([be.stored.size, again.privateGone()], [0, true]);
+});
+
+test('what was taken out of Convex is known of up to the first the index has not heard of; the marks say the rest', async () => {
+  const clock = { t: T0 };
+  const { index, threadsDir } = setup();
+  new Thread(threadsDir, A).add(user('one'));
+  index.catchUp(A);
+  const be = new FakeBackend();
+  be.taken = 4;
+  const u = uploader({ index, clock, backend: () => be.api });
+  u.tookOut(9);
+  assert.equal(u.taken(), undefined, 'nothing read yet');
+  await u.run();
+  assert.deepEqual([u.taken(), be.marksCalls], [4, 1]);
+  u.tookOut(5);
+  u.tookOut(7);
+  assert.equal(u.taken(), 5);
+  be.taken = 7;
+  u.tookOut(6);
+  assert.equal(u.taken(), 7);
+  // One never heard of: asked a minute on, not an hour.
+  u.tookOut(9);
+  be.taken = 8;
+  await u.run();
+  assert.deepEqual([u.taken(), be.marksCalls], [7, 1]);
+  clock.t += 60_000;
+  await u.run();
+  assert.deepEqual([u.taken(), be.marksCalls], [9, 2], 'what it had heard past that counts too');
+  u.tookOut(undefined);
+  clock.t += 60_000;
+  await u.run();
+  // As Convex has it, if that's less: its count was begun again.
+  assert.deepEqual([u.taken(), be.marksCalls], [8, 3]);
+});
+
 test("a stale answer: what Convex holds is vouched for by none of it, even below what the index had recorded sending", async () => {
   const { index, threadsDir } = setup([SECRET]);
   const t = new Thread(threadsDir, A);
@@ -4633,20 +4723,21 @@ test("Convex holding marks of more threads than are read at once is said, once i
   index.catchUp(A);
   const { api } = new FakeBackend();
   const clock = { t: T0 };
-  let [full, page] = [false, 0];
-  const many = async () => ({ ...(await api.marks()), marks: [{ threadId: `t${page++}`, throughSeq: 1 }], ...(full ? {} : { next: 'more' }) });
+  let [last, page] = [Infinity, 0];
+  const many = async () => ({ ...(await api.marks()), taken: page, marks: [{ threadId: `t${page++}`, throughSeq: 1 }], ...(page >= last ? {} : { next: 'more' }) });
   const said: string[] = [];
   const u = uploader({ index, backend: () => ({ ...api, marks: many }), clock, log: { ...nullLogger, warn: (m: string) => void said.push(m) } });
   await u.run();
-  assert.deepEqual([page, u.status().tooManyMarks, index.marksRead()], [400, 400, false]);
+  assert.deepEqual([page, u.status().tooManyMarks, index.marksRead(), u.taken()], [400, 400, false, undefined]);
   clock.t += 2 * 3600_000;
   await u.run();
   assert.equal(page, 800);
   assert.equal(said.filter((m) => m.includes('more threads than are read at once')).length, 1);
-  full = true;
+  last = 802;
   clock.t += 2 * 3600_000;
   await u.run();
-  assert.deepEqual([u.status().tooManyMarks, index.marksRead()], [undefined, true]);
+  // What had been taken out as the first page was read, not the last.
+  assert.deepEqual([page, u.status().tooManyMarks, index.marksRead(), u.taken()], [802, undefined, true, 800]);
 });
 
 test("a stretch whose uploads are gone before it's recorded is that thread's fault, not the look's", async () => {

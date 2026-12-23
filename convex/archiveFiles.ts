@@ -10,7 +10,7 @@
 // without bytes counted); never in runnerStorage, the pictures' allowance.
 import type { Doc, Id } from './_generated/dataModel';
 import type { MutationCtx, QueryCtx } from './_generated/server';
-import { INDEX_SHARE } from '../runner/src/archive-limits';
+import { INDEX_SHARE, REPORT_MOST } from '../runner/src/archive-limits';
 import { SEG_MAX_BYTES, SEG_MAX_PARTS } from '../runner/src/archive-segment';
 
 const MIB = 1024 * 1024;
@@ -424,6 +424,54 @@ export async function dropTextFile(ctx: MutationCtx, row: Doc<'archiveText'>): P
 /** What a runner last said of its part of the index (archive.ts indexReport). */
 export function archiveReport(ctx: QueryCtx | MutationCtx, runnerId: string): Promise<Doc<'archiveReports'> | null> {
   return ctx.db.query('archiveReports').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();
+}
+
+type Again = NonNullable<Doc<'archiveReports'>['again']>;
+
+/**
+ * Text of the runner's that could be found goes out of reach in this
+ * mutation, and it means to put it back: a thread's (a drop), or a period's
+ * (a segment put without some of what those it replaces had). What it last
+ * said of its index would be untrue from here on, so the row says so too.
+ * Which taking out it was: the runner sends it back with a report made after it.
+ */
+export async function noteTaken(ctx: MutationCtx, runnerId: string, what: { id: string } | { from: number; to: number }): Promise<number> {
+  const usage = await archiveUsageRow(ctx, runnerId);
+  const n = (usage?.taken ?? 0) + 1;
+  if (usage) await ctx.db.patch('archiveUsage', usage._id, { taken: n });
+  else await ctx.db.insert('archiveUsage', { runnerId, bytes: 0, files: 0, taken: n });
+  const row = await archiveReport(ctx, runnerId);
+  if (row?.to === undefined) return n;
+  const { threads, spans, many }: Again = row.again ?? { threads: [], spans: [] };
+  const again = threads.length + spans.length >= REPORT_MOST ? { threads, spans, many: n } : { threads: 'id' in what ? [...threads, { ...what, n }] : threads, spans: 'id' in what ? spans : [...spans, { ...what, n }], ...(many === undefined ? {} : { many }) };
+  await ctx.db.patch('archiveReports', row._id, { again });
+  return n;
+}
+
+/**
+ * What a report made when the runner knew of the takings out up to `taken`
+ * leaves standing: those since. One of them not listed (the row said nothing
+ * then): `many`.
+ */
+export async function takenSince(ctx: MutationCtx, runnerId: string, taken: number): Promise<Again | undefined> {
+  const last = (await archiveUsageRow(ctx, runnerId))?.taken ?? 0;
+  if (last <= taken) return undefined;
+  const was = (await archiveReport(ctx, runnerId))?.again;
+  const threads = was?.threads.filter((t) => t.n > taken) ?? [];
+  const spans = was?.spans.filter((s) => s.n > taken) ?? [];
+  return { threads, spans, ...(threads.length + spans.length < last - taken ? { many: last } : {}) };
+}
+
+/** A thread made private: what the runner last said no longer names or counts it. One it only counted goes with its next word. */
+export async function unsay(ctx: MutationCtx, runnerId: string, threadId: string): Promise<void> {
+  const row = await archiveReport(ctx, runnerId);
+  if (!row?.threads) return;
+  const without = row.threads.flatMap((t) => {
+    const some = t.some.filter((x) => x.id !== threadId);
+    const n = t.n - (t.some.length - some.length);
+    return n ? [{ ...t, n, some }] : [];
+  });
+  await ctx.db.patch('archiveReports', row._id, { threads: without, ...(row.again ? { again: { ...row.again, threads: row.again.threads.filter((t) => t.id !== threadId) } } : {}) });
 }
 
 // How many of a thread's files a drop takes out in one mutation.

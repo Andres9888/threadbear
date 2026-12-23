@@ -138,10 +138,11 @@ export type Confirm = { id: string; through: number; high?: number; rev?: number
 // takes, below that of anything sent after (archive-build.ts, guard 6).
 // `dseq`: the last touch's as the snapshot was taken (guard 7: a build put
 // clears only its periods' days touched at or before it, buildDone).
-// `left`: the threads it left out, or some of, and noted.
+// `left`: the threads it left out, or some of, and noted. `lacks`: those or others
+// changed since they went up, so what it's put in place of may have text it hasn't.
 // `last`: with a period that has no end, the time of the last row there was, from its start on.
 type BuildThread = { n: number; id: string; from: number; through: number; holes: Hole[]; num?: number };
-export type BuildSnapshot = { left: string[]; buildGen: number; newestKnown: number; mark: string; buildSeq: number; builtRev: number; dseq: number; at: number; last?: number; periods: (Period & { threads: BuildThread[] })[] };
+export type BuildSnapshot = { left: string[]; lacks: boolean; buildGen: number; newestKnown: number; mark: string; buildSeq: number; builtRev: number; dseq: number; at: number; last?: number; periods: (Period & { threads: BuildThread[] })[] };
 
 /** The UTC hour a row's time is dirt for (dirt_hour table): -1 for undated, before 2024. */
 function dirtHour(ts: number): number {
@@ -2492,7 +2493,7 @@ export class ArchiveIndex {
       const builtRev = (this.read('SELECT coalesce(max(rev), 0) AS r FROM confirmed').get() as { r: number }).r;
       // Guard 7: every touch so far is at or below it, every later one above.
       const dseq = meta('dseq');
-      const snap: BuildSnapshot = { buildGen: this.gen, newestKnown: this.newestKnown, mark: this.buildMark(), buildSeq, builtRev, dseq, at, left: [], periods: [] };
+      const snap: BuildSnapshot = { buildGen: this.gen, newestKnown: this.newestKnown, mark: this.buildMark(), buildSeq, builtRev, dseq, at, left: [], lacks: this.read('SELECT 1 AS x FROM threads t WHERE t.sent >= 0 AND (t.redo IS NOT NULL OR t.again != 0) AND NOT EXISTS (SELECT 1 FROM refusals f WHERE f.id = t.id) LIMIT 1').get() !== undefined, periods: [] };
       const open = periods.find((p) => p.t1 === null);
       const { last } = open ? (this.read('SELECT max(ts) AS last FROM rows WHERE ts >= ?').get(open.t0) as { last: number | null }) : { last: null };
       if (last !== null) snap.last = last;
@@ -2536,6 +2537,7 @@ export class ArchiveIndex {
               why,
             );
             snap.left.push(t.id);
+            snap.lacks = true;
           }
           if (upTo < from) continue;
           threads.push({ n, id: t.id, from, through: upTo, holes: t.holes ? (JSON.parse(t.holes) as Hole[]) : [], ...(t.num !== null ? { num: t.num } : {}) });

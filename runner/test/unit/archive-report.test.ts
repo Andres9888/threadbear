@@ -2,7 +2,7 @@
 // what goes in it, and when it's sent.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { foundIn, reportDue, reportOf, type Reported } from '../../src/archive-report.ts';
+import { cantDue, foundIn, reportDue, reportOf, type Reported } from '../../src/archive-report.ts';
 import { REPORT_MOST as MOST } from '../../src/archive-limits.ts';
 import type { Proof } from '../../src/archive-proof.ts';
 
@@ -29,6 +29,25 @@ test('a private thread is neither named nor counted; a held one says so, unless 
       { why: 'tool', n: 1, from: 8, some: [{ id: 'ht', from: 8 }] },
     ],
   });
+});
+
+test("one whose record can't be read is counted, never named: it may be private", () => {
+  const threads = [{ id: 'a', why: 'unread' as const, from: 5 }, { id: 'odd', why: 'sending' as const, from: 6 }, { id: 'odd2', why: 'tool' as const, from: 4 }];
+  assert.deepEqual(reportOf(foundIn(proof({ threads }), (id) => (id.startsWith('odd') ? undefined : false), () => true)).threads, [
+    { why: 'held', n: 1, from: 5, some: [{ id: 'a', from: 5 }] },
+    { why: 'record', n: 2, from: 4, some: [] },
+  ]);
+});
+
+test('times from before 1970 and ids Convex would refuse are never sent; events held only in part are', () => {
+  const r = reportOf(found({ to: -5, gaps: [{ from: -10, to: 7 }], threads: [{ id: 'a', why: 'sending', from: -1000 }, { id: 'no/id', why: 'sending', from: 3 }], lost: 4 }));
+  assert.deepEqual(r, { to: 0, gaps: [{ from: 0, to: 7 }], lost: 4, threads: [{ why: 'sending', n: 2, from: 0, some: [{ id: 'a', from: 0 }] }] });
+});
+
+test("that it can't say: at once when nothing it said stands, else as often as a report; and a report at once after it", () => {
+  const cant: Reported = { cant: 'reading', at: 0 };
+  assert.deepEqual([cantDue(undefined, 0), cantDue(null, 0), cantDue(last(), MIN), cantDue(last(), 10 * MIN), cantDue(cant, MIN), cantDue(cant, 10 * MIN), cantDue(cant, -1)], [true, true, false, true, false, true, true]);
+  assert.equal(reportDue(cant, found(), 1, NO), true);
 });
 
 test('the newest 20 threads by id, all of them counted from their first; past 20 gaps the oldest are one', () => {
