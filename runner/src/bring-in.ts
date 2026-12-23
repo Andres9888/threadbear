@@ -117,7 +117,7 @@ export type BringInDeps = {
 
 export class BringIn {
   private readonly deps: BringInDeps;
-  // Presses whose thread is still being made, by release: a second one waits for it.
+  // The last press still being answered, by release: the next one waits for it.
   private readonly starting = new Map<string, Promise<{ thread: ThreadSummary }>>();
 
   constructor(deps: BringInDeps) {
@@ -144,9 +144,13 @@ export class BringIn {
   // Bring Them In or Let's Discuss was pressed: the thread already on that
   // release, or else the one `make` starts.
   pressed(ask: ReleaseAsk, text: string, make: () => Promise<{ thread: ThreadSummary }>): Promise<{ thread: ThreadSummary }> {
-    const going = this.starting.get(ask.tag);
-    if (going) return going;
-    const made = this.openOrMake(ask, text, make).finally(() => this.starting.delete(ask.tag));
+    // In turn, not sharing the first one's answer: a Bring Them In behind a
+    // Let's Discuss still has its go-ahead to give, and one behind a press
+    // that failed makes the thread itself.
+    const before = this.starting.get(ask.tag)?.catch(() => undefined);
+    const made = (before ? before.then(() => this.openOrMake(ask, text, make)) : this.openOrMake(ask, text, make)).finally(() => {
+      if (this.starting.get(ask.tag) === made) this.starting.delete(ask.tag);
+    });
     this.starting.set(ask.tag, made);
     return made;
   }
@@ -211,7 +215,7 @@ export class BringIn {
     if (place !== 'open') {
       const byHand = this.deps.openByHand?.();
       if (byHand) {
-        s = { ...s, threadId: byHand, tag: undefined };
+        s = { ...s, threadId: byHand, tag: undefined, discuss: undefined };
         place = this.deps.place(byHand);
       }
     }
@@ -219,7 +223,8 @@ export class BringIn {
       // Already asked about this release: nothing new to say.
       if (s.tag === r.tag && !fresh.length) return 'waiting';
       this.deps.send(s.threadId, followUp(r, fresh));
-      this.write({ since: new Date(now).toISOString(), threadId: s.threadId, tag: r.tag, important });
+      // Still only discussing it: this message is no go-ahead.
+      this.write({ ...s, since: new Date(now).toISOString(), tag: r.tag, important });
       this.deps.log.info('told the bring-in thread about a newer release', { threadId: s.threadId, tag: r.tag });
       return 'sent';
     }

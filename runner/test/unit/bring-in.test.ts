@@ -257,6 +257,47 @@ test("Bring Them In after Let's Discuss asks the thread that discussed it, once"
   } finally { await close(); }
 });
 
+test("Bring Them In while Let's Discuss is still starting its thread gets its go-ahead there", async () => {
+  const { h, press, all, close } = await app();
+  try {
+    const [x, y] = await Promise.all([press(discussText(TAG)), press(bringText(TAG))]);
+    assert.equal(x, y);
+    assert.equal(all().length, 1);
+    h.adapter.last.init();
+    h.adapter.last.result('completed');
+    await tick();
+    assert.deepEqual(h.events(x).filter((e) => e.type === 'user.message').map((e) => e.text), [discussText(TAG), bringText(TAG)]);
+  } finally { await close(); }
+});
+
+test("a press after one that couldn't start its thread starts it", async () => {
+  const { b, h, all, close } = await app();
+  try {
+    const failed = b.pressed({ tag: TAG, discuss: false }, bringText(TAG), () => Promise.reject(new Error('disk full')));
+    const second = b.pressed({ tag: TAG, discuss: false }, bringText(TAG), async () => h.runner.create({ text: bringText(TAG) }));
+    await assert.rejects(failed, /disk full/);
+    assert.equal((await second).thread.id, all()[0].id);
+  } finally { await close(); }
+});
+
+test("the timer's message to a discussing thread leaves Bring Them In its go-ahead to give", async () => {
+  const { h, b, press, close } = await app();
+  try {
+    const id = await press(discussText(TAG));
+    h.adapter.last.init();
+    h.adapter.last.result('completed');
+    await tick();
+    const up = { state: 'available', release: { tag: TAG, commit: COMMIT, changes: 137, subjects: [], important: [{ commit: 'x', why: 'a fix' }] } } as UpstreamStatus;
+    assert.equal(b.consider(up), 'sent');
+    h.adapter.last.result('completed');
+    await tick();
+    assert.equal(await press(bringText(TAG)), id);
+    const said = h.events(id).filter((e) => e.type === 'user.message').map((e) => e.text);
+    assert.equal(said.length, 3);
+    assert.equal(said[2], bringText(TAG));
+  } finally { await close(); }
+});
+
 test('only the app\'s own words name a release, and they match what the app sends', () => {
   assert.deepEqual(releaseAsked(bringText(TAG)), { tag: TAG, discuss: false });
   assert.deepEqual(releaseAsked(discussText(TAG)), { tag: TAG, discuss: true });
