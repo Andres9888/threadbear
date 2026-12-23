@@ -11,7 +11,7 @@ When("the librarian's box has been quiet for a minute", async function (this: Th
 });
 
 Then("the librarian's box says {string}", async function (this: ThreadbearWorld, words: string) {
-  await this.until(`the librarian saying "${words}"`, async () => (JSON.parse(okValue(await this.app.do({ cmd: 'project', librarianSaid: true }))) as string | null) === words);
+  await this.until(`the librarian saying "${words}"`, async () => okValue(await this.app.do({ cmd: 'project', librarianSaid: true })) === words);
 });
 
 Then('the task {string} is in the list {string}', async function (this: ThreadbearWorld, title: string, list: string) {
