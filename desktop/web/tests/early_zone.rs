@@ -17,7 +17,8 @@ pub extern "C" fn main() -> std::ffi::c_int {
     match check() {
         Ok(()) => 0,
         Err(error) => {
-            eprintln!("early_zone: {error}");
+            use std::io::Write as _;
+            let _ = writeln!(std::io::stderr(), "early_zone: {error}");
             1
         }
     }
