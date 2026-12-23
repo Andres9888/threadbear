@@ -9,11 +9,12 @@ use crate::app::Threadbear;
 use crate::now_ms;
 use crate::sidebar::{Palette, CORNER};
 use crate::style::{self, px};
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::json;
 use threadbear_core::inbox::{iso_time, parse_ms};
+use threadbear_core::sidebar::RowLook;
 use threadbear_core::star_order;
 
 /// Past the last starred row, and still over the section.
@@ -177,11 +178,13 @@ impl Threadbear {
             .into_any_element()
     }
 
-    /// The lifted row under the pointer while it's over Starred.
+    /// The lifted row under the pointer while it's over Starred, its words as
+    /// the row in the list has them (sidebar.rs).
     pub(crate) fn render_star_card(&self, cx: &App) -> Option<AnyElement> {
         let drag = self.sidebar.star_drag.as_ref()?;
         let t = self.threads.get(&drag.id)?;
         let p = crate::sidebar::palette(cx);
+        let emphasised = RowLook::of(t, None).emphasised;
         let title = if t.title.is_empty() {
             "Untitled".to_owned()
         } else {
@@ -205,18 +208,21 @@ impl Threadbear {
                     v_flex()
                         .flex_1()
                         .min_w_0()
-                        .gap(px(3.))
+                        .gap(px(if style::compact() { 1. } else { 3. }))
                         .child(
                             div()
                                 .truncate()
                                 .text_size(px(style::size::SIDEBAR_TITLE))
+                                .line_height(px(17.))
+                                .when(emphasised, |s| s.font_semibold())
                                 .text_color(p.fg)
                                 .child(title),
                         )
                         .child(
                             div()
                                 .truncate()
-                                .text_size(px(style::size::SIDEBAR_META))
+                                .text_size(px(style::size::SIDEBAR_META + 1.))
+                                .line_height(px(15.))
                                 .text_color(p.secondary)
                                 .child(t.place()),
                         ),

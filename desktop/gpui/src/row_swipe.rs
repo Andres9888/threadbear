@@ -20,7 +20,7 @@ use crate::app::Threadbear;
 use crate::composer_inline::DraggedThread;
 use crate::sidebar::{icon, CORNER};
 use crate::style::{self, px};
-use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use std::cell::{Cell, RefCell};
@@ -979,12 +979,19 @@ impl Render for RowDragChip {
             .app
             .upgrade()
             .and_then(|app| app.read(cx).render_star_card(cx));
+        // A drag is drawn outside the window's root, which sets the font chosen
+        // in Settings: without it here the words turn into the system's.
+        let font = cx.theme().font_family.clone();
         if let Some(card) = card {
-            return div().child(card);
+            return div().font_family(font).child(card);
         }
         let left = (self.grabbed.x - px(14.)).max(gpui_kit::px(0.));
         let top = (self.grabbed.y - px(style::size::CHIP_HEIGHT / 2.)).max(gpui_kit::px(0.));
-        div().pl(left).pt(top).child(self.chip.clone())
+        div()
+            .font_family(font)
+            .pl(left)
+            .pt(top)
+            .child(self.chip.clone())
     }
 }
 
