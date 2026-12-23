@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { realpath, repoTop } from './module-scan.ts';
+import { isLocalPath } from './platform.ts';
 import type { Hook } from './protocol.ts';
 import { eitherOf, shellWord } from './plugin-words.ts';
 
@@ -433,9 +434,11 @@ export function whereAdded(dir: string): string {
  *
  * This catches the ways it's written, not every way there is: a command can
  * run anything it can find, its words are what the user agreed to, and a
- * project script that runs one of these files can't be seen from here.
+ * project script that runs one of these files can't be seen from here. Nor can
+ * a file on another computer: on Windows only looking at one sends that
+ * computer your login, and this is asked before anything's been agreed to.
  */
-export function namesOwnFile(words: string[], cwd: string, dirs: string[]): string | undefined {
+export function namesOwnFile(words: string[], cwd: string, dirs: string[], isLocal: (p: string) => boolean = isLocalPath): string | undefined {
   // By file number, not name: the disk may not mind the case of a letter.
   const idOf = (p: string) => {
     try {
@@ -460,7 +463,7 @@ export function namesOwnFile(words: string[], cwd: string, dirs: string[]): stri
   };
   // Both as the system opens it, where `link/..` is the folder above where the
   // link goes, and as a program that tidies the path first (node) would.
-  const inside = (p: string) => within(opened(path.isAbsolute(p) ? p : `${cwd}/${p}`)) || within(opened(path.resolve(cwd, p)));
+  const inside = (p: string) => isLocal(p) && (within(opened(path.isAbsolute(p) ? p : `${cwd}/${p}`)) || within(opened(path.resolve(cwd, p))));
   const within = (start: string) => {
     const had = seen.get(start);
     if (had !== undefined) return had;

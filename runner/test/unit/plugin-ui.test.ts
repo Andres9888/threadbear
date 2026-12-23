@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { AgentPluginsStore, agentPluginMethods, loadAgentPlugin, PLUGIN_SCHEMA_V1, type PluginsListResponse } from '../../src/agent-plugins.ts';
 import { createLogger } from '../../src/log.ts';
+import { isLocalPath } from '../../src/platform.ts';
 import { engineProblem, PluginEngine } from '../../src/plugin-engine.ts';
 import { gitAnswer, runWords } from '../../src/plugin-host.ts';
 import { allowedLink, PluginPanels, readAnswer, withoutReplaced } from '../../src/plugin-panels.ts';
@@ -826,6 +827,18 @@ test('a repo only suggests: looking at one adds nothing, and one click turns it 
   assert.deepEqual(t.s.list().suggested, []);
 });
 
+test('looking at a command never looks at a path on another computer', (t) => {
+  const root = fs.realpathSync(tmpDir('ui-network'));
+  const looked = [fs, fs.realpathSync].flatMap((on) => ['statSync', 'native'].filter((m) => m in on).map((m) => t.mock.method(on as typeof fs, m as 'statSync')));
+  const windows = (p: string) => isLocalPath(p, true);
+  for (const word of ['\\\\host\\share\\report.txt', '//host/share/x', '--file=\\\\host\\share', '-f//host/share', 'NUL.txt']) {
+    assert.equal(namesOwnFile(['type', word], root, [path.join(root, 'plugin')], windows), undefined, word);
+  }
+  const at = looked.flatMap((m) => m.mock.calls.map((c) => String(c.arguments[0])));
+  assert.ok(at.length > 0);
+  assert.deepEqual(at.filter((p) => /^([\\/]{2}|NUL)/.test(p.startsWith(root) ? p.slice(root.length + 1) : p)), []);
+});
+
 test('your own suggestions are in your home folder, each for the project it names', () => {
   const t = setup('ui-own');
   const home = path.join(t.root, 'home');
@@ -844,6 +857,23 @@ test('your own suggestions are in your home folder, each for the project it name
   for (const no of [undefined, '~', '~/dev/gone', '~/dev/app/a.txt', 'dev/app', t.root, '/', '//host/share', 'a\0b', ['~/dev/app'], 7]) {
     suggests(home, { for: no });
     assert.deepEqual(list(), [], String(no));
+  }
+  // The same file on several computers: the first that's here, whatever's before it.
+  suggests(home, { for: '~/dev/gone' }, { for: '~/dev/app' }, { for: cloned });
+  assert.deepEqual(list(), [[mine, true]]);
+  // A folder in a worktree is the main checkout's: only one that's there, and not a way out of it.
+  const git = (...a: string[]) => execFileSync('git', ['-C', mine, ...a], { stdio: 'pipe' });
+  const side = path.join(home, 'dev', 'side');
+  git('worktree', 'add', '-q', side);
+  suggests(home, { for: side });
+  assert.deepEqual(list(), [[mine, true]]);
+  suggests(home, { for: '~/dev/side/sub' });
+  fs.mkdirSync(path.join(side, 'sub'));
+  assert.deepEqual(list(), []);
+  if (process.platform !== 'win32') {
+    fs.symlinkSync(cloned, path.join(mine, 'sub'));
+    assert.deepEqual(list(), [], 'a link out, in its place');
+    fs.rmSync(path.join(mine, 'sub'));
   }
   // A repo can't say it's for another, or that it's yours.
   suggests(cloned, { for: mine, own: true });
