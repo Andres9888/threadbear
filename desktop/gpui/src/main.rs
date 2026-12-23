@@ -88,6 +88,7 @@ mod highlights_store;
 mod home_page;
 mod icons;
 mod inbox_priority;
+mod inbox_tasks;
 mod input_probe;
 mod installed;
 mod key_hints;

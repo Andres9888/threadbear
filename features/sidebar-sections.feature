@@ -60,6 +60,39 @@ Feature: Section headings in the sidebar
     When I click the "Archived" heading
     Then the sidebar has no "Archived" section
 
+  # Mike picked tasks inside the Inbox (C of three), from the views he
+  # chooses, each task once (23 Dec 2026). Pressing shows #4 and #6, and the
+  # row of the thread working on #6 already stands for that one.
+  @projects.tasks @task-workspace @sidebar.sections
+  Scenario: The Inbox lists the tasks of the views I tick, but not one a thread's row stands for
+    Then the Inbox lists no tasks
+    When I right-click the "Inbox" heading
+    And I choose "Tasks in the Inbox > Pressing" in the menu
+    Then the Inbox lists the tasks "Retry with backoff"
+    And the "Inbox" section lists "Compare SQLite and plain files for the runner"
+    And the Inbox heading and the Threads badge count its threads and tasks
+    When I search the threads for "Retry"
+    Then the thread has 0 task controls named "Open task #4 Retry with backoff"
+
+  @projects.tasks @task-workspace @sidebar.sections
+  Scenario: A task in the Inbox opens beside the thread, and its circle marks it done
+    When I right-click the "Inbox" heading
+    And I choose "Tasks in the Inbox > Pressing" in the menu
+    And I press the control "Open task #4 Retry with backoff"
+    Then the thread has 1 task control named "Close task details (Esc)"
+    When I press the control "Mark #4 done"
+    Then the Inbox lists no tasks
+
+  @projects.tasks @task-workspace @sidebar.sections
+  Scenario: A view's own menu in Tasks takes its tasks out of the Inbox
+    When I right-click the "Inbox" heading
+    And I choose "Tasks in the Inbox > Pressing" in the menu
+    Then the Inbox lists the tasks "Retry with backoff"
+    When I click "Tasks" in the activity bar
+    And I right-click the view "Pressing" in Tasks and choose "Show in Inbox"
+    And I click "Threads" in the activity bar
+    Then the Inbox lists no tasks
+
   @sidebar.archived.paging
   Scenario: The Archived section draws the most recent few, and more on asking
     Given there are 30 more archived threads

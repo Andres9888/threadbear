@@ -98,8 +98,8 @@ pub struct TaskView {
         deserialize_with = "lenient"
     )]
     pub group: Option<TaskGroup>,
-    /// Fields a newer version wrote, kept as they are. `layout` and `badge`
-    /// live here too, so a value this version doesn't know survives a save.
+    /// Fields a newer version wrote, kept as they are. `layout`, `badge`
+    /// and `inbox` live here too, so a value this version doesn't know survives a save.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -1618,6 +1618,19 @@ impl TaskView {
             None => {
                 self.extra.remove("badge");
             }
+        }
+    }
+
+    /// Whether its open tasks show in the Inbox (inbox_tasks.rs).
+    pub fn in_inbox(&self) -> bool {
+        self.extra.get("inbox") == Some(&Value::Bool(true))
+    }
+
+    pub fn set_in_inbox(&mut self, on: bool) {
+        if on {
+            self.extra.insert("inbox".to_owned(), Value::Bool(true));
+        } else {
+            self.extra.remove("inbox");
         }
     }
 

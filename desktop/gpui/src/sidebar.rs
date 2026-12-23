@@ -598,6 +598,8 @@ pub(crate) struct SidebarState {
     /// pointer were over it, so scripts don't move a real pointer.
     pub(crate) hover_override: Option<String>,
     pub(crate) archive_limit: usize,
+    /// Every task in the Inbox, past the first few (inbox_tasks.rs).
+    pub(crate) all_inbox_tasks: bool,
     pub(crate) menu: Option<OpenMenu>,
     /// Groups of nested threads Mike opened or folded himself, by starter,
     /// kept while the app runs (nested.rs `group_open`).
@@ -750,6 +752,7 @@ impl SidebarState {
             hovered: None,
             hover_override: None,
             archive_limit: rows::ARCHIVE_FIRST,
+            all_inbox_tasks: false,
             menu: None,
             nest_choices: HashMap::new(),
             busy: HashSet::new(),
@@ -2447,6 +2450,7 @@ impl Threadbear {
             *Rc::make_mut(&mut sections) = ordered;
         }
         let nesting = self.shown_nesting(cx, now);
+        let tasks: Vec<_> = self.inbox_tasks(cx).into_iter().cloned().collect();
         // A thread whose page is on its way to Archived or Hibernating isn't
         // listed or counted there until it lands (archive_flight.rs). Only
         // then a copy, as most frames have nothing in flight.
@@ -2515,6 +2519,11 @@ impl Threadbear {
                 let folded = !searching && (self.folded.contains(section.key) || drag_active);
                 heading_order.push((section.key, section.title, folded));
                 let total = section.rows.len();
+                let tasks = if section.key == "inbox" {
+                    tasks.as_slice()
+                } else {
+                    &[]
+                };
                 // The Archived section shows the most recent few (`ArchiveRows`).
                 let shown = if section.key == "archived" {
                     rows::archive_rows(total, self.sidebar.archive_limit, searching)
@@ -2528,7 +2537,7 @@ impl Threadbear {
                     self.render_heading(
                         section.key,
                         section.title,
-                        total,
+                        total + tasks.len(),
                         folded,
                         searching,
                         draggable,
@@ -2558,6 +2567,9 @@ impl Threadbear {
                     drawn.push(key);
                     body.child(glided)
                 };
+                for (key, row) in self.render_inbox_tasks(tasks, &p, cx) {
+                    body = place(key, row, body);
+                }
                 let groups = (section.key == "inbox").then(|| self.shown_inbox_groups(cx, now));
                 for (i, t) in section.rows.iter().take(shown.0).enumerate() {
                     if let Some(span) = groups
@@ -2648,7 +2660,11 @@ impl Threadbear {
                     body = place("more:archived".into(), more, body);
                 }
                 // Under the empty Inbox heading.
-                if section.key == "inbox" && section.rows.is_empty() && !searching {
+                if section.key == "inbox"
+                    && section.rows.is_empty()
+                    && tasks.is_empty()
+                    && !searching
+                {
                     // Confetti pops from here when the last thread leaves (confetti.rs).
                     let note = div()
                         .relative()
@@ -4711,12 +4727,18 @@ impl Threadbear {
                 "dot": !open && g.needs_you > 0,
             })
         };
+        let tasks: Vec<Value> = self
+            .inbox_tasks(cx)
+            .iter()
+            .map(|t| json!({ "id": t.id, "number": t.number, "title": t.title }))
+            .collect();
         let sections: Vec<Value> = shown
             .iter()
             .filter(|s| searching || self.section_shows(s.key))
             .map(|s| {
+                let tasks: &[Value] = if s.key == "inbox" { &tasks } else { &[] };
                 let folded = self.folded.contains(s.key) || (!searching && drag_active);
-                let count = (s.key == "inbox" || (!searching && folded && !s.rows.is_empty())).then_some(s.rows.len());
+                let count = (s.key == "inbox" || (!searching && folded && !s.rows.is_empty())).then_some(s.rows.len() + tasks.len());
                 let drawn = (s.key == "archived")
                     .then(|| rows::archive_rows(s.rows.len(), self.sidebar.archive_limit, searching).0);
                 let threads: Vec<Value> = s
@@ -4734,7 +4756,7 @@ impl Threadbear {
                         v
                     })
                     .collect();
-                json!({ "name": s.title, "collapsed": folded, "count": count, "shown": drawn, "threads": threads })
+                json!({ "name": s.title, "collapsed": folded, "count": count, "shown": drawn, "threads": threads, "tasks": tasks })
             })
             .collect();
         let sticky_section = sticky.map(|s| s.title);

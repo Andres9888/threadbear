@@ -117,7 +117,7 @@ sections; open sections fold while you drag and reopen in the new order when
 you drop, and Threadbear remembers your order. To leave a section out of the
 list altogether, right-click the list's background or any section heading and
 untick it; a heading's menu starts with **Hide** and its name. The number by
-each section is how many threads it holds, and **Show All Sections** brings
+each section is how much it holds, and **Show All Sections** brings
 them all back. Search still finds threads in a hidden section, the number on
 the Threads icon still counts a hidden Inbox, and Show Hibernating or Show
 Archived in the Go menu brings that one back until you fold it. While scrolling through a long
@@ -126,6 +126,16 @@ and snap back to the top, or press the up arrow on the right to scroll to the
 top without folding), alongside a fading overlay scrollbar; clicking the
 Threads icon in the left rail while already on Threads also jumps back to the
 top. Folding Archived resets its list back to the newest 20 rows.
+
+With Tasks on, the Inbox on desktop can list tasks too, above its threads.
+Right-click the list, open **Tasks in the Inbox** and tick the views whose
+open tasks you want there, or right-click a view in Tasks and choose **Show in
+Inbox**. None are ticked to begin with. A task in several of those views is
+listed once, and one that a thread in the Inbox is already working on isn't
+listed again when it's that thread's most pressing task. The most pressing
+come first, past the first few there's a line to show the rest, and they
+count in the Inbox's number. Click a task to open it beside the thread, click
+its circle to mark it done, or right-click it for its menu.
 
 The search box at the top, beside the New thread button, looks through
 every thread, the put-away ones too. Type part of a title, or of a thread's

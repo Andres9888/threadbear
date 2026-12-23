@@ -53,6 +53,24 @@ Then('the Threads badge still counts the Inbox', async function (this: Threadbea
   await this.until('a count on Threads', (d) => Number(d.rails?.activity.find((b) => b.title === 'Threads')?.badge) > 0);
 });
 
+// The rows over the Inbox's threads, top to bottom: "One | Two".
+Then('the Inbox lists the tasks {string}', async function (this: ThreadbearWorld, titles: string) {
+  await this.until(`the Inbox's tasks ${titles}`, (d) => section(d, 'Inbox')?.tasks?.map((t) => t.title).join(' | ') === titles);
+});
+
+Then('the Inbox lists no tasks', async function (this: ThreadbearWorld) {
+  await this.until('no tasks in the Inbox', (d) => section(d, 'Inbox')?.tasks?.length === 0);
+});
+
+Then('the Inbox heading and the Threads badge count its threads and tasks', async function (this: ThreadbearWorld) {
+  await this.until('threads and tasks counted together', (d) => {
+    const inbox = section(d, 'Inbox');
+    const badge = d.rails?.activity.find((button) => button.title === 'Threads')?.badge;
+    const total = (inbox?.threads.length ?? 0) + (inbox?.tasks?.length ?? 0);
+    return !!inbox?.tasks?.length && inbox.count === total && badge === total;
+  });
+});
+
 When('I show Archived from the Go menu', async function (this: ThreadbearWorld) {
   await this.app.do({ cmd: 'mode', mode: 'archive' });
 });

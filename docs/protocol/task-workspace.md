@@ -457,6 +457,7 @@ type TaskView = {
   group?: 'none' | 'status' | 'project' | 'priority';
   layout?: 'list' | 'columns' | 'calendar';  // the Mac's; unset is the app's own
   badge?: 'red' | 'amber' | 'blue';  // the Tasks badge this view counts for
+  inbox?: true;           // its open tasks show in the desktop app's Inbox
 };
 type Filter =
   | { all: (Clause | AnyGroup)[] }     // "and": every entry holds; up to 12
@@ -639,6 +640,13 @@ other views' counts stay grey numbers. Deleting a view that holds a badge
 asks first: `Delete "<name>"?`, "The <colour> Tasks badge counts this view.
 Delete it and that badge goes until you give another view its colour.",
 Cancel or Delete.
+
+A view with `inbox: true` puts its open tasks in the desktop app's Inbox, over
+the threads. Any number of views can have it, and it's left out rather than
+`false`. A task that several of them show is listed once, and one that's the
+most pressing open task of a thread in the Inbox isn't listed, as that
+thread's row stands for it. A copy of a view has none. The website and the
+phone keep the field and don't show tasks in their Inboxes yet.
 
 Until the user changes them the views are the starters, made once the first
 task list has arrived: Needs you (`status is needsYou`, `badge: 'blue'`),

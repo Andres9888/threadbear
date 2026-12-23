@@ -1,7 +1,8 @@
 //! Hiding and showing the Threads list's sections
 //! (`threadbear_core::section_choices`): the menu from a right-click on the
-//! list's background or a heading, with a tick per section, how many threads
-//! it holds and Show All Sections. A heading's starts with Hide and its name,
+//! list's background or a heading, with a tick per section, how much it
+//! holds, the views whose tasks show in the Inbox (inbox_tasks.rs) and Show
+//! All Sections. A heading's starts with Hide and its name,
 //! as a full list has hardly any background to click. Show Hibernating and
 //! Show Archived bring a hidden one back until it's folded.
 
@@ -54,10 +55,15 @@ impl Threadbear {
             )
             // One only back for now has no tick: ticking it keeps it.
             .checked(self.sidebar.choices.is_shown(key));
-            let count = sections
+            let threads = sections
                 .iter()
                 .find(|s| s.key == key)
                 .map_or(0, |s| s.rows.len());
+            let count = if key == "inbox" {
+                threads + self.inbox_tasks(cx).len()
+            } else {
+                threads
+            };
             rows.push(if searching {
                 row
             } else {
@@ -65,6 +71,7 @@ impl Threadbear {
             });
         }
         rows.push(MenuRow::separator());
+        rows.extend(self.inbox_views_menu());
         let all = MenuRow::item(
             "Show All Sections",
             "eye",
