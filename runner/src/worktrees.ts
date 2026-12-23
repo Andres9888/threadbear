@@ -561,7 +561,8 @@ async function makeWorktreeNow(opts: MakeWorktreeOptions): Promise<MadeWorktree>
   }
   const base = await gitOut(mainCheckout, ['rev-parse', '--verify', `refs/heads/${MAIN}`]);
   if (!base) return { ok: false, reason: `couldn't read ${MAIN} in ${mainCheckout}` };
-  const patchFile = path.relative(top, realpath(opts.patch.file));
+  // With `/` on Windows too: the record is one that can move to another machine.
+  const patchFile = path.relative(top, realpath(opts.patch.file)).split(path.sep).join('/');
   const done = (where: string): MadeWorktree => ({
     ok: true,
     worktree: { repo, mainCheckout, path: where, branch, base, ...(keep ? { keep } : {}), patchFile },

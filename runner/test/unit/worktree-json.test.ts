@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { makeHarness, tmpDir } from '../helpers/fakes.ts';
+import { SHELL } from '../helpers/platform.ts';
 import { checkSummary } from '../helpers/protocol-check.ts';
 import { findWorktreePatch, loadPatchSet, projectPatchFiles, readWorktreePatch } from '../../src/patches.ts';
 import { folderKey, PatchTrust, patchHash } from '../../src/patch-trust.ts';
@@ -23,7 +24,8 @@ function repoWith(worktree: object, scripts: Record<string, string> = { 'setup.s
   const root = fs.realpathSync(tmpDir('tb-wtj-'));
   const main = path.join(root, 'proj');
   fs.mkdirSync(main);
-  sh(main, 'git init -q -b main && git config user.email t@t && git config user.name t');
+  // No CRLF on Windows: a script checked out with it isn't the one approved.
+  sh(main, 'git init -q -b main && git config user.email t@t && git config user.name t && git config core.autocrlf false');
   write(main, { [JSON_AT]: JSON.stringify(worktree), ...scripts });
   for (const name of Object.keys(scripts)) fs.chmodSync(path.join(main, name), 0o755);
   sh(main, 'git add -A && git commit -qm first');
@@ -205,7 +207,7 @@ test("a Full access agent writing it and its script is never the yes; its patch 
 
 test('runner: nothing until you trust it, then each new thread gets a worktree, set up and torn down from it', async () => {
   const { root, main } = repoWith({ setup: './setup.sh', teardown: './down.sh' }, { 'setup.sh': '#!/bin/sh\ntouch .setup-ran\n', 'down.sh': '#!/bin/sh\necho down\n' });
-  const h = makeHarness(undefined, {}, { actionShell: ['/bin/sh', '-c'], actionTimeoutMs: 10_000, panelsRoot: root, patchTrust: new PatchTrust() });
+  const h = makeHarness(undefined, {}, { actionShell: SHELL, actionTimeoutMs: 10_000, panelsRoot: root, patchTrust: new PatchTrust() });
   const first = h.runner.create({ text: 'Go', accountId: 'claude-3', cwd: main }).thread;
   await until(() => h.adapter.sessions.length === 1, 'the CLI to start');
   await h.runner.patchesIdle();
@@ -219,7 +221,7 @@ test('runner: nothing until you trust it, then each new thread gets a worktree, 
   await until(() => h.adapter.sessions.length === 2, 'the CLI to start');
   const w = h.store.load(id)!.worktree!;
   assert.equal(w.patchFile, JSON_AT);
-  assert.ok(fs.existsSync(path.join(w.path, '.setup-ran')));
+  assert.ok(fs.existsSync(path.join(w.path, '.setup-ran')), notes(h, id).join('\n'));
   assert.equal(h.events(id).find((e) => e.type === 'action.run')?.command, './setup.sh');
   fs.rmSync(path.join(w.path, '.setup-ran'));
   h.adapter.last.init();
