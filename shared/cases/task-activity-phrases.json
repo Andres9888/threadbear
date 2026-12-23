@@ -28,6 +28,7 @@
     {"name":"given to an agent","input":"Owner you → agent","expect":[{"verb":"gave this to","value":"an agent","tone":"plain","rest":"from you"}]},
     {"name":"unassigned","input":"Owner Pat → unassigned","expect":[{"verb":"unassigned this"}]},
     {"name":"an owner named like a state is not a status move","input":"Owner Done → Waiting","expect":[{"verb":"gave this to","value":"Waiting","tone":"plain","rest":"from Done"}]},
+    {"name":"the librarian told to in its box","input":"list Up next → Backlog · Asked by you","expect":[{"verb":"moved this to","value":"Backlog","tone":"plain","rest":"from Up next"},{"verb":"as you asked"}]},
     {"name":"anything else keeps the runner's words","input":"Something new","expect":[{"verb":"something new"}]}
   ]
 }

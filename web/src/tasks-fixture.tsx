@@ -6,7 +6,9 @@
 // reads a few sentences (?reading=offline or old for one that can't,
 // ?refuse=1 for one that can't take a view with a date op to change). What
 // it would have saved is in window.__viewsSaved. ?rail=1 for the left bar's
-// Tasks button with its badges and their right-click menu. Dev only.
+// Tasks button with its badges and their right-click menu. A task's Ask
+// librarian answers a few things: "is this a duplicate?", "put this in
+// ideas", "no room" (?asking=offline or old for a Mac that can't). Dev only.
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ConvexProvider, ConvexReactClient } from 'convex/react';
@@ -20,6 +22,7 @@ import type { ThreadRow } from './sections';
 import { explainRefusal, type ParseReply } from './task-view-edit';
 import type { Reading, ViewParser } from './view-parse';
 import type { SavedViews } from './view-top';
+import type { LibrarianAsker } from './task-librarian-ask';
 import './styles.css';
 
 const HOUR = 3_600_000;
@@ -116,6 +119,22 @@ const parser: ViewParser = {
     return answer(text, current);
   },
 };
+// What the pretend librarian says. Presses and Undo work but change nothing here.
+const librarian: LibrarianAsker = {
+  reading: (params.get('asking') ?? 'yes') as Reading,
+  async ask(_taskId, text, turns) {
+    await sleep(900);
+    const said = text.toLowerCase();
+    if (said.includes('duplicate')) return { say: 'It looks like the same thing as [#6 Relay keys](task:t6), which has been waiting longer.', offers: [{ label: 'Merge #6 into this', done: 'Merged. [#6 Relay keys](task:t6) is closed, and what was on it is on this one.', changes: [1] }] };
+    if (said.includes('ideas')) return { say: 'Done. This is in Ideas now.', undo: [1], offers: [] };
+    if (said.includes('no room')) return { reason: 'The librarian has no room right now. Try again in a while.', offers: [] };
+    return { say: `You asked: ${text} (${turns.length} earlier)`, offers: [] };
+  },
+  async apply() {
+    await sleep(500);
+    return { undo: [1] };
+  },
+};
 let rev = 1;
 const saved: SavedViews = {
   list: viewList,
@@ -180,7 +199,7 @@ createRoot(document.getElementById('root')!).render(
           <ActivityTimeline items={activity} />
         </aside>
       ) : <main className="workspace" style={{ height: '100%' }}>
-        <TasksPage token="fixture" runnerId="mac" live={tasks} names={new Map([['p_app', 'Uploader'], ['p_site', 'Website']])} threads={threads} saved={params.get('views') === '1' ? saved : undefined} finished={[{ taskId: 't5', threadId: 'th2' }]} />
+        <TasksPage token="fixture" runnerId="mac" live={tasks} names={new Map([['p_app', 'Uploader'], ['p_site', 'Website']])} threads={threads} saved={params.get('views') === '1' ? saved : undefined} finished={[{ taskId: 't5', threadId: 'th2' }]} librarian={librarian} />
       </main>}
     </ConvexProvider>
   </StrictMode>,

@@ -1188,7 +1188,7 @@ a.lab-review-head:hover { color: var(--muted); }
 .workspace header, .capture-task > div { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .workspace-list > header .muted, .task-history header .muted { margin-right: auto; }
 .workspace-list > header input { width: clamp(110px, 15vw, 230px); }
-.workspace input, .workspace select, .workspace textarea, .workspace button:not(.task-tick, .task-body, .task-group-head, .clear, .menu-choice, .day-cal-day, .day-cal-turn, .task-fold button, .task-quiet, .task-more, .btn, .view-chip-part, .view-joiner, .view-add, .view-edit, .view-undo, .view-title, .view-icon, .view-tool, .view-link, .view-example) { border: 1px solid var(--line); background: var(--raised); color: var(--text); font: inherit; padding: 6px 9px; border-radius: 7px; }
+.workspace input, .workspace select, .workspace textarea, .workspace button:not(.task-tick, .task-body, .task-group-head, .clear, .menu-choice, .day-cal-day, .day-cal-turn, .task-fold button, .task-quiet, .task-more, .btn, .view-chip-part, .view-joiner, .view-add, .view-edit, .view-undo, .view-title, .view-icon, .view-tool, .view-link, .view-example, .librarian-task, .librarian-send) { border: 1px solid var(--line); background: var(--raised); color: var(--text); font: inherit; padding: 6px 9px; border-radius: 7px; }
 .workspace select { max-width: 45%; }
 .workspace button:not(:disabled, .btn.primary, .menu-choice, .day-cal-day):hover { color: var(--link); }
 .workspace button.save-task:not(:disabled), .workspace button[aria-pressed=true] { color: var(--link); background: var(--accent-soft); border-color: transparent; }
@@ -1229,6 +1229,32 @@ a.lab-review-head:hover { color: var(--muted); }
 .task-history h2 { margin: 10px 0; }
 .task-history .history-filter { border-top: 1px solid var(--line); margin: 20px 0 6px; padding: 14px 0; }
 .task-history p { margin: 5px 0 8px; white-space: pre-wrap; }
+/* The librarian's box under the open task's bar (task-librarian-view.tsx), as the Mac's. */
+.task-history .ask-librarian { font-size: 13px; padding: 4px 9px; font-weight: 500; }
+.task-history .ask-librarian.on { border-color: var(--accent); }
+.librarian-box { margin: 10px calc(-1 * clamp(14px, 2vw, 32px)) 0; padding: 10px clamp(14px, 2vw, 32px); border-block: 1px solid var(--line); background: var(--fill); font-size: 13.5px; line-height: 1.5; }
+.librarian-turns { display: grid; gap: 12px; max-height: 260px; margin-bottom: 8px; overflow-y: auto; }
+.task-history .librarian-box p { margin: 0; }
+.task-history .librarian-turn p + p { margin-top: 4px; }
+.librarian-task { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 0 6px; border: 0; border-radius: 5px; background: var(--hover); color: var(--text); font: inherit; line-height: 1.5; text-align: left; vertical-align: bottom; }
+.librarian-task span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.librarian-task .task-mark { width: 12px; height: 12px; animation: none; }
+.librarian-problem, .librarian-working { display: flex; align-items: flex-start; gap: 6px; }
+.librarian-working { align-items: center; color: var(--muted); }
+.task-history .librarian-problem svg { flex: none; width: 13px; height: 13px; margin-top: 4px; color: var(--orange); }
+.librarian-presses { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.librarian-presses .btn { max-width: 100%; font-size: 13px; white-space: normal; text-align: left; }
+.librarian-presses .btn.quiet { background: none; border-color: transparent; color: var(--muted); }
+.task-history .librarian-line { display: flex; align-items: center; gap: 6px; margin: 0; }
+.librarian-problem + .librarian-line { margin-top: 8px; }
+.librarian-line .clear { display: grid; place-items: center; flex: none; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px; background: none; }
+.librarian-line .clear:hover { background: var(--hover); }
+.librarian-field { display: flex; flex: 1; align-items: flex-end; gap: 6px; min-width: 0; padding: 4px 5px 4px 10px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--bg); }
+.librarian-field:focus-within { border-color: var(--accent); }
+.workspace .librarian-field textarea { field-sizing: content; min-width: 0; max-height: 120px; margin: 0; padding: 2px 0; flex: 1; border: 0; background: none; outline: none; resize: none; line-height: 20px; }
+.librarian-send { display: grid; place-items: center; flex: none; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 50%; background: var(--accent); }
+.librarian-send:disabled { opacity: 0.4; }
+.task-history .librarian-send svg { width: 13px; height: 13px; color: #fff; }
 /* The activity timeline, as the Mac's drawer: a mark on a rail, a sentence, the comment under it. */
 .activity-rail { list-style: none; margin: 6px 0 0; padding: 0; }
 .activity-turn { display: flex; gap: 9px; position: relative; padding-bottom: 14px; }

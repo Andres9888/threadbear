@@ -21,6 +21,8 @@ import { getToday } from './days';
 import { applySavedView, findSavedView, getViewChoice, getViewClock, isObject, matchesView, readTaskViews, resolveFilter } from './task-views';
 import { deleteView, describeView, duplicateView, findBadgeHolder, getBadge, getCurrent, makeEmptyView, makeViewFromDraft, makeViewId, renameView, setBadge, setOrder, takeChange, updateView, VIEWS_MAX, type ParsedDraft, type ViewsEdit } from './task-view-edit';
 import { findReading, makeConvexParser, type ReaderRunner } from './view-parse';
+import { makeConvexAsker, type LibrarianAsker } from './task-librarian-ask';
+import { LibrarianBox, LibrarianButton, type AnswerTasks } from './task-librarian-view';
 import { ConditionLine, OrderTools, useOpen, useViewEditing, ViewMore, ViewTitle, type SavedViews, type ViewBadge } from './view-top';
 import { BADGE_COLORS, type BadgeColor } from './task-views';
 import { ViewDialog } from './view-dialog';
@@ -66,6 +68,8 @@ function RunnerTasks({ token, runner, open }: { token: string; runner: ReaderRun
   // that reads a sentence into one.
   const now = useClock();
   const reading = findReading(runner, now);
+  const asking = findReading(runner, now, 'askTask');
+  const librarian = useMemo(() => makeConvexAsker(convex, token, runnerId, asking), [convex, token, runnerId, asking]);
   const saved = useMemo((): SavedViews | undefined => {
     if (prefs?.taskViews === undefined) return undefined;
     return {
@@ -77,7 +81,7 @@ function RunnerTasks({ token, runner, open }: { token: string; runner: ReaderRun
   }, [prefs, setPrefs, convex, token, runnerId, reading]);
   if (!live || !projects || prefs === undefined) return <div className="muted pad">Loading…</div>;
   const names = new Map(projects.filter((p) => p.runnerId === runnerId).map((p) => [p.id, p.title]));
-  return <TasksPage token={token} runnerId={runnerId} live={live} names={names} threads={threads} saved={saved} finished={runner.agentFinished} open={open} />;
+  return <TasksPage token={token} runnerId={runnerId} live={live} names={names} threads={threads} saved={saved} finished={runner.agentFinished} open={open} librarian={librarian} />;
 }
 
 const NEW_VIEW = 'new-view';
@@ -88,7 +92,7 @@ const makeSeed = () => Date.now() * 31 + (seeds += 1);
 // on sample ones). With the synced saved views, the select offers them in
 // place of No project and the tags, and a picked one gets the Mac's compact
 // top (view-top.tsx) to change it from.
-export function TasksPage({ token, runnerId, live, names, threads, saved: source, finished, open }: Runner & { live: ProjectTask[]; names: Projects; threads: ThreadRow[]; saved?: SavedViews; finished?: Finished; open?: string }) {
+export function TasksPage({ token, runnerId, live, names, threads, saved: source, finished, open, librarian }: Runner & { live: ProjectTask[]; names: Projects; threads: ThreadRow[]; saved?: SavedViews; finished?: Finished; open?: string; librarian?: LibrarianAsker }) {
   const [selected, select] = useState(open);
   // Back and Forward change the address under an open page.
   const [opened, setOpened] = useState(open);
@@ -307,7 +311,7 @@ export function TasksPage({ token, runnerId, live, names, threads, saved: source
           <WorkspaceList token={token} runnerId={runnerId} now={now} all={live} shown={shown} show={show} view={applied} showClosed={() => setView({ ...view, show: { ...view.show, closed: true } })} projects={names} selected={selected} select={select} finished={new Set(finished?.map((f) => f.taskId))} />
         ) : <p className="muted">{live.length ? 'No matching tasks.' : 'Add a task to come back to later.'}</p>}
       </section>
-      {task ? <TaskHistory key={task.id} token={token} runnerId={runnerId} task={task} projects={names} close={() => { select(undefined); if (open) go(viewPath('tasks')); }} /> : null}
+      {task ? <TaskHistory key={task.id} token={token} runnerId={runnerId} task={task} projects={names} librarian={librarian} tasks={{ list: live, show, open: select }} close={() => { select(undefined); if (open) go(viewPath('tasks')); }} /> : null}
       {deleting ? (
         <DeleteBadgeView
           name={deleting.name}
@@ -587,7 +591,7 @@ function Capture({ token, runnerId, projects, saved }: Runner & { projects: Proj
   );
 }
 
-function TaskHistory({ token, runnerId, task, projects, close }: Runner & { task: ProjectTask; projects: Projects; close: () => void }) {
+function TaskHistory({ token, runnerId, task, projects, librarian, tasks, close }: Runner & { task: ProjectTask; projects: Projects; librarian?: LibrarianAsker; tasks: AnswerTasks; close: () => void }) {
   const args = { token, runnerId, taskId: task.id };
   const latest = useLiveQuery(api.phone.taskActivity, args);
   const convex = useConvex();
@@ -597,6 +601,8 @@ function TaskHistory({ token, runnerId, task, projects, close }: Runner & { task
   const [problem, setProblem] = useState('');
   const [body, setBody] = useState('');
   const [comments, showComments] = useState(false);
+  const [asking, setAsking] = useState(false);
+  const closeLibrarian = useCallback(() => setAsking(false), []);
   const before = (earlier[0] ?? latest)?.before;
   // Once the user pages back, keep the first live page too. New changes
   // push rows off the head page while older pages keep their original cursor.
@@ -632,8 +638,10 @@ function TaskHistory({ token, runnerId, task, projects, close }: Runner & { task
     <aside className="task-history">
       <header>
         <span className="muted">#{task.number} · {labels(task, projects)}</span>
+        {librarian ? <LibrarianButton open={asking} toggle={() => setAsking(!asking)} /> : null}
         <button title="Close task" aria-label="Close task" onClick={close}><Icon.Close /></button>
       </header>
+      {librarian && asking ? <LibrarianBox taskId={task.id} asker={librarian} tasks={tasks} close={closeLibrarian} /> : null}
       <h2>{task.title}</h2>
       {task.details ? <p>{task.details}</p> : null}
       {task.answer ? <p>{task.answer}</p> : null}

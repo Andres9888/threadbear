@@ -25,14 +25,16 @@ export type Reading = 'yes' | 'offline' | 'old';
 // The runner the website asks: the one Tasks shows (task-workspace.tsx: the
 // one picked, else the main Mac's, else the first with Tasks on), which is
 // the runner that writes taskViews. `parseView` is set on a runner that
-// reads sentences for the website; it's read as an optional field.
-export type ReaderRunner = { runnerId: string; lastSeenAt: string; draining: boolean; parseView?: boolean };
+// reads sentences for the website, `askTask` on one that answers a task's
+// Ask librarian box; each is read as an optional field.
+export type ReaderRunner = { runnerId: string; lastSeenAt: string; draining: boolean; parseView?: boolean; askTask?: boolean };
 
-// Whether that runner can read a sentence now: one without the flag never
+// Whether that runner can read a sentence (or `can` do what else its flag
+// says) now: one without the flag never
 // answers (too old), and one that's offline or shutting down won't in time.
-export function findReading(runner: ReaderRunner | undefined, nowMs: number): Reading {
+export function findReading(runner: ReaderRunner | undefined, nowMs: number, can: 'parseView' | 'askTask' = 'parseView'): Reading {
   if (!runner) return 'offline';
-  if (runner.parseView !== true) return 'old';
+  if (runner[can] !== true) return 'old';
   return isOnline(runner, nowMs) && !runner.draining ? 'yes' : 'offline';
 }
 
