@@ -78,7 +78,7 @@ impl Threadbear {
         let hover = p.hover;
         tipped!(
             h_flex()
-                .gap(px(10.))
+                .gap(px(TEXT_GAP))
                 .pl(px(LEADING))
                 .pr(px(TRAILING))
                 .py(px(5.))
@@ -170,7 +170,7 @@ impl Threadbear {
             .aria_label(label)
             .tip(task.title.clone())
             .items_center()
-            .gap(px(10.))
+            .gap(px(TEXT_GAP))
             .py(px(row_pad()))
             .pl(px(LEADING))
             .pr(px(TRAILING))
@@ -214,6 +214,10 @@ impl Threadbear {
             .into_any_element()
     }
 }
+
+/// From the circle to the words, so they line up with the threads': a
+/// thread's tile keeps 4 beside it for a second project's edge.
+const TEXT_GAP: f32 = 14.;
 
 /// A row's key for the row motion, apart from the threads' ids.
 fn row_key(task_id: &str) -> String {
