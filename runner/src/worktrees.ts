@@ -19,6 +19,7 @@ import { plainShell } from './system-tools.ts';
 import type { WorktreePatch } from './patches.ts';
 import { inBackground } from './background.ts';
 import { mainCheckoutOf as linkedMainCheckout } from './patch-trust.ts';
+import { dotDirOf } from './worktree-json.ts';
 import { untrustedGit, verifyGitObjects } from './safe-git.ts';
 import { isHeldUnvouched, recordLandedMain } from './main-vouch.ts';
 import { carryAcross, formatChanges, crossings, mergeAcross, remakeOwn, touchesFormatted, TreeFormatter, type FormatCommit } from './format-replay.ts';
@@ -257,7 +258,7 @@ export function makeWorktree(opts: MakeWorktreeOptions): Promise<MadeWorktree> {
   const made = making.then(async (): Promise<MadeWorktree> => {
     const m = await makeWorktreeNow(opts);
     if (!m.ok) return m;
-    const primary = path.dirname(path.dirname(m.patchFile));
+    const primary = dotDirOf(m.patchFile);
     const dirs = await worktreePatchDirs(m.worktree.path, m.cwd, primary, m.worktree.base);
     const asGitDirs: { dir: string; asGit?: AsGit }[] = [];
     let primaryAsGit: AsGit | undefined;

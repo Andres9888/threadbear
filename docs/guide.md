@@ -4256,6 +4256,10 @@ A patch may import only files inside its own `.threadbear` folder and
 Node's built-ins (`node:fs`), as anything else is a file any agent may
 edit: one that imports a package or a file elsewhere in the repo never
 runs, and Patches says why. Put shared helpers in `.threadbear/patches/`.
+A repo can also have a script that sets up each new thread's own copy of its
+code, named in `.threadbear/worktree.json`. It's asked about the same way, as
+"Setup script to trust" above the message box.
+
 A command a patch runs by itself, a worktree's setup or teardown, or a
 hook, has to be one script in the repo with plain words after it, like
 `./scripts/setup.sh --fast`. One like `cd scripts && ./setup.sh` or `npm

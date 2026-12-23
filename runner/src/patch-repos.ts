@@ -29,7 +29,9 @@ import { atomicWriteFileSync } from './fsutil.ts';
 import { digestOf } from './trusted-fs.ts';
 
 export type DirRecord = { at: number; fp?: string; seen?: number; held?: string; heldAt?: number; heldFp?: string; pinned?: string };
-export type RepoRecord = { at: number; scripts: Record<string, string[]>; dirs: Record<string, DirRecord>; patchHashes?: Record<string, string>; vouchedFps?: string[]; migrated?: true };
+// `worktreeJson`: its worktree.json has had a yes too, which the repo's patches
+// don't give it.
+export type RepoRecord = { at: number; scripts: Record<string, string[]>; dirs: Record<string, DirRecord>; patchHashes?: Record<string, string>; vouchedFps?: string[]; migrated?: true; worktreeJson?: true };
 
 const VERSION = 1;
 // Versions kept per script: enough for a few branches.
@@ -199,6 +201,7 @@ function readRecord(v: unknown): RepoRecord | undefined {
     ...(Object.keys(patchHashes).length ? { patchHashes } : {}),
     ...(vouchedFps?.length ? { vouchedFps } : {}),
     ...(o.migrated === true ? { migrated: true as const } : {}),
+    ...(o.worktreeJson === true ? { worktreeJson: true as const } : {}),
   };
 }
 

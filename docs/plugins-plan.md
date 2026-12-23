@@ -221,10 +221,13 @@ agent would run it too.
 
 **Worktree setup isn't a plugin.** One of Mike's 20 or so patches has it, it means nothing
 outside its own repo, a repo can have only one, and `tb land` reads it with no runner
-running. So it becomes a setting of the repo's own (`.threadbear/worktree.json`: `setup`,
-`check`, `teardown`, `keep`), approved once for the repo and again only when its words
-change. Still to design: where that's asked, and what runs when a thread's branch has
-changed the script (a worktree moved from another runner, and teardown).
+running. So it's a setting of the repo's own (`.threadbear/worktree.json`: `setup`,
+`check`, `teardown`, `keep`). Mike passed over a card on the new thread page for it (23 Dec
+2026): almost nobody would see it, and he'd said yes to his already. It's held by the
+trust patches have (`patch-trust.ts`), with one yes of its own per repo, given on the
+button above the message box that patches had. Threadbear's own checkout is trusted
+already, so he's asked nothing. When patches go, that
+trust stays for this file, Claude settings and schedule checks.
 
 ### Working on your own plugin
 
@@ -393,8 +396,8 @@ about four months, some by outside authors, so a directory grows slowly.
    `fetch` and `files`, a command that runs the plugin's own files, commands on
    Windows, and other computers' threads.
 2. **After-turn checks** (built 23 Dec 2026), then **worktree setup** as a repo's own
-   setting, not a plugin (above). With both, this repo's
-   `checks.ts` goes.
+   setting, not a plugin (above, built 23 Dec 2026). With both, this repo's
+   `checks.ts` goes, once every runner of Mike's reads the setting.
 3. **Mike's other patches move**, 18 in 15 projects and his two personal ones.
    An agent can do each. Built-in panels (Convex, Simulator) become ordinary
    built-in features and stop being "patches" underneath.

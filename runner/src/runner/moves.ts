@@ -601,7 +601,7 @@ export async function trustTouchedByMove(w: WorktreeRecord, home: string, tips?:
   };
   // What the patches already there reach (a patch file itself changing
   // was caught above).
-  const patches = await untrustedGit(w.path, ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ':(glob)**/.threadbear/patches/*']);
+  const patches = await untrustedGit(w.path, ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ':(glob)**/.threadbear/patches/*', ':(glob)**/.threadbear/worktree.json']);
   if (!patches.ok) return true;
   for (const rel of patches.stdout.split('\0').filter(Boolean)) {
     const file = path.join(root, ...rel.split('/'));

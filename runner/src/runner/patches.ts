@@ -19,11 +19,12 @@ import { CLAUDE_PATCH_ID, claudeCommands, claudeOptions, settingsCommands, setti
 import { canonicalPath, inPatchFolder, runsAsCodeByName, type CodeWrite } from '../code-writes.ts';
 import type { PatchInfo } from '../protocol.ts';
 import { plainLine, waitingWhy } from '../patch-changes.ts';
-import { automaticTrust, isInside, EMPTY_PATCH_SET, PATCH_EXTENSIONS, patchDirs, projectRoots, hookApplies, loadPatchSet, applyLive, hasLive, projectPanels, renderListPanel, renderPanel, toggleListPanel, NoSwitches, runCommand, PATCH_SH_MAX_BYTES, type CommandOutcome, type LiveRunOptions, type PanelRender, type PatchSet, type PatchThread, type ProjectFolder, projectPatchFiles } from '../patches.ts';
+import { automaticTrust, isInside, EMPTY_PATCH_SET, PATCH_EXTENSIONS, patchDirs, projectRoots, hookApplies, loadPatchSet, applyLive, hasLive, projectPanels, renderListPanel, renderPanel, toggleListPanel, NoSwitches, runCommand, PATCH_SH_MAX_BYTES, type CommandOutcome, type LiveRunOptions, type PanelRender, type PatchSet, type PatchThread, type ProjectFolder, projectPatchFiles, worktreePatchFiles } from '../patches.ts';
 import { realpath, repoTop } from '../module-scan.ts';
 import { trustBoundEnv } from '../script-trust.ts';
 import { plainShell } from '../system-tools.ts';
 import { clicksOnly } from '../platform.ts';
+import { folderHolding, isWorktreeJson, parseWorktreeJson, readWorktreeJsonBytes } from '../worktree-json.ts';
 import type { PluginCheck, PluginThread } from '../plugin-panels.ts';
 import { liveCommandEnv } from '../shell-allowlist.ts';
 import { SCAN_SHOWN_MS, codeOfUnhashedPatch, commandShown, type CodeScan, type UnsureWhy } from '../unhashed-scan.ts';
@@ -641,6 +642,18 @@ export const patchesPart = {
           if (scan.all) unsure ??= { patch: p, ...(scan.why ? { why: scan.why } : {}) };
         }
       }
+      // A worktree.json's teardown, the same way: it runs in the worktree as
+      // the agent left it. Its setup and check don't, as a patch's don't.
+      for (const file of worktreePatchFiles(cwd, home)) {
+        if (!isWorktreeJson(file) || !this.patchTrust.loadsUnhashed(file)) continue;
+        const parsed = parseWorktreeJson(readWorktreeJsonBytes(file));
+        const command = 'value' in parsed && Object.hasOwn(parsed.value, 'teardown') ? parsed.value.teardown : undefined;
+        if (typeof command !== 'string') continue;
+        // From the worktree's root, where one loaded without a hash runs.
+        const reach = commandFiles(command, repoTop(folderHolding(file)));
+        if (reach.files.some(same)) return true;
+        if (reach.problem) unsure ??= { patch: file, why: { file, command, problem: reach.problem } };
+      }
       if (!unsure) return checkUnsure ? 'unsure' : false;
       this.noteEditsAsk(rec.id, unsure.patch, unsure.why);
       return 'unsure';
@@ -670,7 +683,7 @@ export const patchesPart = {
     let changed = false;
     const patches = await Promise.all(
       set.patches.map(async (info) => {
-        if (!info.file || info.error || info.untrusted) return info;
+        if (!info.file || info.error || info.untrusted || isWorktreeJson(info.file)) return info;
         const unhashed = info.source === 'home' || (info.source === 'project' && this.patchTrust.loadsUnhashed(path.dirname(info.file)));
         if (!unhashed) return info;
         let scan: EditsAsk;
@@ -989,7 +1002,7 @@ export const patchesPart = {
       problem: () => {
         if (!hook.exec) return undefined;
         const by = automaticTrust(hook.exec);
-        if (by && this.patchTrust.verify(by.file, by.hash) && !this.patchTrust.outsideProblem?.(hook.exec, path.dirname(path.dirname(path.dirname(by.file))))) return undefined;
+        if (by && this.patchTrust.verify(by.file, by.hash) && !this.patchTrust.outsideProblem?.(hook.exec, folderHolding(by.file))) return undefined;
         this.rereadAllPatches();
         return `Didn't run the hook "${hook.title}": its patch or a script it runs changed since it was trusted.`;
       },
