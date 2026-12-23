@@ -38,7 +38,7 @@ Feature: Pull requests open beside the thread
   @pane.prs
   Scenario: A person's comment shows in full among the bots
     When I follow the PR link "https://github.com/acme/app/pull/72" in the thread
-    Then the PR's activity has "ianmacartney" in full
+    Then the PR's activity has "sam-acme" in full
     And the PR's activity includes "Thanks, looking now."
 
   @pane.prs
@@ -72,8 +72,8 @@ Feature: Pull requests open beside the thread
   Scenario: Quoting a comment opens the reply box, and the reply goes on the PR
     When I follow the PR link "https://github.com/acme/app/pull/72" in the thread
     Then the PR's reply box is folded
-    When I quote the PR comment by "ianmacartney"
-    Then the PR's reply box is open, replying to "ianmacartney"
+    When I quote the PR comment by "sam-acme"
+    Then the PR's reply box is open, replying to "sam-acme"
     And the PR's reply box has "> Good catch from the bot:"
     When I type "Works for me." in the PR's reply box
     And I comment on the PR
@@ -133,7 +133,7 @@ Feature: Pull requests open beside the thread
   Scenario: A reply on a line of code goes under it
     When I follow the PR link "https://github.com/acme/app/pull/72" in the thread
     And I press the PR's button "Reply to priya on swift-changes.ts:43, in the box below"
-    Then the PR's reply box is open, replying to "ianmacartney"
+    Then the PR's reply box is open, replying to "sam-acme"
     And the PR's reply box is going on "swift-changes.ts:43"
     When I type "Yes please." in the PR's reply box
     And I comment on the PR
@@ -197,8 +197,8 @@ Feature: Pull requests open beside the thread
   @pane.prs
   Scenario: Reacting to a comment, and editing my own
     When I follow the PR link "https://github.com/acme/app/pull/72" in the thread
-    And I react to the PR comment by "ianmacartney" with "THUMBS_UP"
-    Then the PR comment by "ianmacartney" has my "THUMBS_UP"
+    And I react to the PR comment by "sam-acme" with "THUMBS_UP"
+    Then the PR comment by "sam-acme" has my "THUMBS_UP"
     When I edit the PR comment by "mikecann" to "Thanks, looked."
     Then the PR's activity includes "Thanks, looked."
 
@@ -252,7 +252,7 @@ Feature: Pull requests open beside the thread
   Scenario: What came since I last looked is under a line
     Given I last looked at the PR "https://github.com/acme/app/pull/72" 90 minutes ago
     When I follow the PR link "https://github.com/acme/app/pull/72" in the thread
-    Then the PR's new line is above "ianmacartney"
+    Then the PR's new line is above "sam-acme"
 
   @pane.prs
   Scenario: The diff tab lists the changed files with syntax and word-diff highlights

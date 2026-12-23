@@ -1388,10 +1388,10 @@ function mockPrActivity() {
     review(220, 2),
     { kind: 'comment', ...bot('ci-bot', 'in/15368'), at: at(200), body: '> [!IMPORTANT]\n> This PR changes a file other teams use, so one of them should look at it too.[^1]\n\n[^1]: The shared files are listed in `CODEOWNERS`.' },
     { kind: 'review', review: 'commented', ...bot('review-bot', 'in/15368'), at: at(150), body: '**1 issue found** in `runner/src/swift-changes.ts`: a commit touching only `desktop/` now returns `ported` before it checks for Swift files. A very long line so the row has to cut it short with an ellipsis at its end.' },
-    { kind: 'comment', author: 'ianmacartney', bot: false, ...(process.env.TB_MOCK_PR_AVATARS ? { avatar: 'https://avatars.githubusercontent.com/u/583231?s=64&v=4' } : {}), at: at(60), body: 'Good catch from the bot:\n\n> a commit touching only `desktop/` now returns `ported`\n\nFixed in the last push.' },
+    { kind: 'comment', author: 'sam-acme', bot: false, ...(process.env.TB_MOCK_PR_AVATARS ? { avatar: 'https://avatars.githubusercontent.com/u/583231?s=64&v=4' } : {}), at: at(60), body: 'Good catch from the bot:\n\n> a commit touching only `desktop/` now returns `ported`\n\nFixed in the last push.' },
     { kind: 'comment', author: 'mikecann', at: at(30), body: 'Thanks, looking now.', mine: true },
     ...mockLineComments(at, bot),
-  ].map((a, i) => (a.code ? a : { ...a, id: `${a.kind === 'review' ? 'PRR' : 'IC'}_mock${i}`, url: `${MOCK_PR_URL}#issuecomment-${i + 1}`, ...(a.author === 'ianmacartney' ? { reactions: [{ content: 'HEART', count: 2, mine: false }] } : {}) })).sort((a, b) => a.at.localeCompare(b.at));
+  ].map((a, i) => (a.code ? a : { ...a, id: `${a.kind === 'review' ? 'PRR' : 'IC'}_mock${i}`, url: `${MOCK_PR_URL}#issuecomment-${i + 1}`, ...(a.author === 'sam-acme' ? { reactions: [{ content: 'HEART', count: 2, mine: false }] } : {}) })).sort((a, b) => a.at.localeCompare(b.at));
 }
 // Comments on lines of code: two of the reviewer bot's resolved, one it
 // left open, and a person's with a reply.
@@ -1407,7 +1407,7 @@ function mockLineComments(at, bot) {
     line(2, reviewer, 149, 'The type here is wider than it needs to be.', { line: 45, resolved: true, outdated: true }),
     line(3, reviewer, 149, "**A fork's own `desktop/` files count too.** Check the folder is the repo's before you call it ported.\n\n<details>\n<summary>Prompt for agents</summary>\n\nCheck the finding is real first.\n\n</details>", { line: 43, hunk: { ...hunk, lines: hunk.lines.slice(0, 4) } }),
     line(4, { author: 'priya', bot: false }, 50, 'Could this miss a file in a folder that only starts with `desktop`?', { startLine: 42, line: 43, hunk: { ...hunk, lines: hunk.lines.slice(0, 4) } }, [
-      { kind: 'line', author: 'ianmacartney', bot: false, at: at(40), body: 'The slash rules those out, but I can add a test for it.', id: 'PRRC_mock41', url: `${MOCK_PR_URL}#discussion_r41` },
+      { kind: 'line', author: 'sam-acme', bot: false, at: at(40), body: 'The slash rules those out, but I can add a test for it.', id: 'PRRC_mock41', url: `${MOCK_PR_URL}#discussion_r41` },
     ]),
   ];
 }
@@ -1419,7 +1419,7 @@ let mockPrReadied = false;
 // The PRs whose auto-fix wand is on (`prWatch.set`).
 const mockPrWatched = new Set();
 const mockPr = {
-  url: MOCK_PR_URL, owner: 'acme', repo: 'app', number: 72, title: 'Fewer approvals when a fork brings in a release', author: 'ianmacartney',
+  url: MOCK_PR_URL, owner: 'acme', repo: 'app', number: 72, title: 'Fewer approvals when a fork brings in a release', author: 'sam-acme',
   state: 'open', head: 'approvals-fixes', base: 'main', additions: 33, deletions: 11, changedFiles: 2,
   body: 'Changes from a fork bringing in a release while switching to the new app.\n\n- A Swift commit that also changed `desktop/` now counts as ported.\n\n<details>\n<summary>How I tested it</summary>\n\nBrought a release into a fork with two Swift commits waiting, and checked each was marked ported.\n\n</details>',
   createdAt: new Date(Date.now() - 3600_000).toISOString(), review: '', mergeable: 'yes', canMerge: true, mergeMethods: ['rebase', 'squash'],
