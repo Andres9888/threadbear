@@ -23,6 +23,10 @@ Feature: Ask the librarian about a task
     When I press the control "Put it back as it was"
     Then the task "Relay keys" is in the list "Backlog"
     And the thread has 0 task controls named "Put it back as it was"
+    # The cursor is still in the box after a press, for the next question.
+    When I type "What now?" where the cursor is
+    And I press Return
+    Then the librarian says "You asked: What now? (1 earlier)"
 
   @projects.tasks @task-workspace @task-librarian
   Scenario: A merge waits for its button, and Undo brings the other task back

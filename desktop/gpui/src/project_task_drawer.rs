@@ -432,15 +432,14 @@ impl Threadbear {
         let close_pid = project_id.to_owned();
 
         let fg = cx.theme().foreground;
-        let top_bar = h_flex()
-            .flex_none()
-            .w_full()
-            .h(px(42.))
-            .px(px(14.))
+        // In a narrow panel these go on two lines, so the menu and the
+        // close beside them stay in view.
+        let actions = h_flex()
+            .flex_1()
+            .min_w_0()
+            .flex_wrap()
             .gap(px(6.))
             .items_center()
-            .border_b_1()
-            .border_color(style::hairline(cx))
             .when(!finished, |bar| {
                 bar.child(
                     crate::highlights::tipped(
@@ -484,13 +483,24 @@ impl Threadbear {
                     )),
                 )
             })
-            .children(self.render_librarian_button(&task, cx))
-            .child(div().flex_1())
+            .children(self.render_librarian_button(&task, cx));
+        let top_bar = h_flex()
+            .flex_none()
+            .w_full()
+            .min_h(px(42.))
+            .px(px(14.))
+            .py(px(6.))
+            .gap(px(6.))
+            .items_center()
+            .border_b_1()
+            .border_color(style::hairline(cx))
+            .child(actions)
             .child(
                 crate::highlights::tipped(
                     div()
                         .id("task-drawer-more")
                         .role(Role::Button)
+                        .flex_none()
                         .size(px(26.))
                         .flex()
                         .items_center()
@@ -517,6 +527,7 @@ impl Threadbear {
                     div()
                         .id("task-drawer-close")
                         .role(Role::Button)
+                        .flex_none()
                         .size(px(26.))
                         .flex()
                         .items_center()

@@ -5527,7 +5527,7 @@ function askLibrarian(p) {
       offers: [{ label: `Merge #${other.number} into this`, done: `Merged. ${chip(other)} is closed, and what was on it is on this one.`, changes: [change(other, { state: 'dropped' })] }],
     };
   }
-  return { say: `You asked "${p.text.trim()}", after ${(p.turns ?? []).length} earlier.` };
+  return { say: `You asked: ${p.text.trim()} (${(p.turns ?? []).length} earlier)` };
 }
 // tasks.apply: all or none, each field only if it's still what it was.
 function applyTaskChanges(changes) {

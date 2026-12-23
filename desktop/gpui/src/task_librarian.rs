@@ -14,7 +14,7 @@ use crate::style::{self, px};
 use crate::task_pills::Pill;
 use crate::task_work_card::{progress, text_button};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
-use gpui_kit::component::{h_flex, v_flex, Sizable as _, StyledExt as _};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::{json, Value};
@@ -78,7 +78,7 @@ impl Threadbear {
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 5)
-                .placeholder("Ask about this task, or say what to change")
+                .placeholder("Ask, or say what to change")
                 .submit_on_enter(true)
         });
         let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
@@ -122,6 +122,15 @@ impl Threadbear {
         })
         .detach();
         cx.notify();
+    }
+
+    /// The cursor back in the box once a button there has been pressed, so
+    /// the next thing typed is the next question.
+    fn focus_librarian_box(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(open) = &self.tasks.librarian.open {
+            open.input.update(cx, |s, cx| s.focus(window, cx));
+            crate::web_panels::keyboard_to_app(window);
+        }
     }
 
     fn close_librarian_box(&mut self, cx: &mut Context<Self>) {
@@ -533,7 +542,8 @@ impl Threadbear {
                     text_button("librarian-undo", "Undo", cx),
                     "Put it back as it was",
                 )
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.focus_librarian_box(window, cx);
                     let changes = this
                         .tasks
                         .librarian
@@ -558,7 +568,8 @@ impl Threadbear {
                 button = button.opacity(0.6).cursor_default();
             }
             tipped(button, offer.label.clone()).on_click(cx.listener(
-                move |this, _: &ClickEvent, _, cx| {
+                move |this, _: &ClickEvent, window, cx| {
+                    this.focus_librarian_box(window, cx);
                     let changes = this
                         .tasks
                         .librarian
@@ -580,7 +591,8 @@ impl Threadbear {
                     .text_color(style::secondary_text(cx)),
                 "Leave everything as it is",
             )
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.focus_librarian_box(window, cx);
                 if let Some(open) = this.tasks.librarian.open.as_mut() {
                     open.talk.leave();
                     open.touched = Instant::now();
