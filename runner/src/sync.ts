@@ -49,6 +49,7 @@ import { askRuleOf, literal, unliteral, type AskViews } from './rule-cards.ts';
 import type { Account, ArchiveVerdict, UnarchiveVerdict, ApprovalDecision, ApprovalOption, AskAnswer, CouncilProgress, DesignReview, EffortLevel, ReviewDraft, ImageRef, LabReviewLedger, MailReply, OpenAsk, PermissionMode, PersistedEvent, Pool, Project, Provider, Question, ReplyButton, Schedule, ThreadStartedBy, ThreadSummary } from './protocol.ts';
 import { REMOTE_ALLOW_REFUSED, remoteAllowRefused, remoteCardShowsAll, summaryField } from './tools.ts';
 import type { Notification } from './runner.ts';
+import type { FromMac } from './runner/new-threads.ts';
 import type { ScheduleBackend, StoredSchedule } from './schedules.ts';
 import { followSchedules } from './schedule-follow.ts';
 import { ThreadIndex, type RemoteThreads } from './thread-index.ts';
@@ -261,7 +262,9 @@ const SPEND_LIMIT_API_VERSION = 139;
 // API 174: phone:messages returns a row's `reply` too.
 // API 175: the phones' and website's `prStates` command, and the heartbeat's
 // `prStates` saying this runner answers it (PR_STATES_API_VERSION).
-export const BACKEND_API_VERSION = 175;
+// API 176: a thread started on the cloud runner from Runs on
+// (CLOUD_HOST_API_VERSION, raised to it).
+export const BACKEND_API_VERSION = 176;
 // An index segment's part (up to 8 MiB) is given the time it takes at a
 // slow uplink (1 Mbit/s: a phone hotspot, hotel wifi), never less than any
 // other POST: at 15 s a part needs 4.5 Mbit/s, so a slower link could never
@@ -680,7 +683,7 @@ export function validStarredModelKey(key: unknown): key is string {
 }
 // Virtual runners from the Mac (docs/virtual-runners.md, slice 5): boxes:runnerServices to watch, startThread with cwd, cloud tokens' states.
 const VIRTUAL_RUNNERS_API_VERSION = 94;
-const CLOUD_HOST_API_VERSION = 172;
+const CLOUD_HOST_API_VERSION = 176;
 // Moving a thread to another runner (convex/moves.ts).
 const MOVES_API_VERSION = 64;
 // sync:takeCommand takes `attempt`, and relay:decideRequest `claim`, so a take
@@ -1081,7 +1084,7 @@ export type CommandHost = {
   keepWaiting?(threadId: string, id: string): unknown;
   // Seen up to the last event it has.
   markSeen(threadId: string): unknown;
-  create(p: { text: string; images?: ImageRef[]; videos?: PhoneVideoInput[]; cwd?: string; accountId?: string; poolId?: string; provider?: Provider; model?: string; effort?: EffortLevel; permissionMode?: PermissionMode; origin?: 'phone'; fromThread?: true; startedBy?: ThreadStartedBy; detached?: boolean; outside?: string }): { thread: ThreadSummary } | Promise<{ thread: ThreadSummary }>;
+  create(p: { text: string; images?: ImageRef[]; videos?: PhoneVideoInput[]; cwd?: string; accountId?: string; poolId?: string; provider?: Provider; model?: string; effort?: EffortLevel; permissionMode?: PermissionMode; origin?: 'phone'; fromThread?: true; startedBy?: ThreadStartedBy; detached?: boolean; outside?: string; id?: string; fromMac?: FromMac }): { thread: ThreadSummary } | Promise<{ thread: ThreadSummary }>;
   // The Done card's "Start it in a new thread" (threads.carryOn): a `create` with `carryOn` (API 166).
   startFollowUp?(p: { threadId: string; index: number; text: string; origin?: 'phone' }): Promise<{ thread: ThreadSummary }>;
   // Stops the thread's turn (a command from the main Mac, API 44).
@@ -1113,6 +1116,16 @@ export type CommandHost = {
   // is refused). Never on a box.
   loginsSealKey?: () => string;
   loginsShare?: (logins: { email: unknown; box: unknown }[], sentAt: number) => Promise<unknown>;
+  // On the owner's cloud runner only (docs/protocol/cloud-start.md): a repo
+  // and login ready for a thread the main Mac starts there, GitHub's sign-in
+  // for a repo that needs one, and each of its messages taken once.
+  cloud?: {
+    prepare(p: { repo?: { origin: string; subfolder: string; baseBranch: string }; logins: { provider: string; email: string }[] }): Promise<unknown>;
+    gitHub(action: 'start' | 'check' | 'cancel'): Promise<unknown>;
+    take(id: string, messageId: string, make: () => Promise<unknown> | unknown, add: () => Promise<unknown> | unknown): Promise<void>;
+    thread(id: string, refuse: boolean): Promise<{ had: boolean; refused?: true }>;
+    send(threadId: string, text: string, images: ImageRef[], m: FromMac): void;
+  };
   // The phone's Reviews sheet (API 86).
   listReviews?: (threadId: string) => unknown;
   getReview?: (threadId: string, reviewId: string) => unknown;
@@ -1886,6 +1899,25 @@ function throughEscapes(text: string, scrub: (text: string) => string): string {
 }
 
 // A phone send's `answers`, kept only when well formed.
+// A create's `cloud`, as convex/relay.ts keeps it, checked again here. One it
+// can't read is refused rather than run with less said about it.
+const isUuid = (x: unknown): x is string => typeof x === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(x);
+function cloudMessage(a: Record<string, unknown>): { id: string; message: FromMac } | undefined {
+  const c = (a.cloud && typeof a.cloud === 'object' ? a.cloud : {}) as Record<string, unknown>;
+  if (a.from !== 'mac' || !isUuid(c.id) || typeof c.messageId !== 'string' || !c.messageId || (c.ceiling !== undefined && !isPermissionMode(c.ceiling))) return undefined;
+  return {
+    id: c.id,
+    message: {
+      messageId: c.messageId,
+      ...(c.notOwner === true ? { notOwner: true } : {}),
+      ...(typeof c.outside === 'string' && c.outside ? { outside: c.outside.slice(0, 40) } : {}),
+      ...(c.ceiling !== undefined ? { ceiling: c.ceiling } : {}),
+      ...(c.origin === 'runner' || c.origin === 'schedule' ? { origin: c.origin } : {}),
+      ...(typeof c.note === 'string' && c.note ? { note: c.note } : {}),
+    },
+  };
+}
+
 // A send or create's words, which can be empty when it carries photos or videos.
 function commandText(a: Record<string, unknown>): string {
   const text = typeof a.text === 'string' ? a.text : '';
@@ -7203,10 +7235,15 @@ export class ConvexSync {
         // The main Mac's thread that asked for it (API 135; only its runner
         // can say so: the phone's create has no `by`).
         const starter = a.by === 'agent' && typeof a.starter === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(a.starter) ? a.starter : undefined;
+        // From the main Mac's queue, for the thread it chose that id for: made
+        // with its first message, and given each one after (cloud-starts.ts).
+        const mac = a.cloud === undefined ? undefined : cloudMessage(a);
+        if (a.cloud !== undefined && (!mac || !host.cloud)) throw new Error("This runner can't take a thread from another Mac's queue, so it wasn't started.");
         // An agent's with nobody named would start as the user's own.
         if (a.by === 'agent' && !starter) throw new Error("This new thread is an agent's, but doesn't say which thread asked for it, so it wasn't started.");
-        const { thread } = await this.withPhoneMedia(a.images, a.videos, (images, videos) => host.create({
+        const { thread } = await this.withPhoneMedia(a.images, a.videos, async (images, videos) => { const make = () => host.create({
           text,
+          ...(mac ? { id: mac.id, fromMac: mac.message } : {}),
           ...(images.length ? { images } : {}),
           ...(videos.length ? { videos } : {}),
           ...(typeof a.cwd === 'string' ? { cwd: a.cwd } : {}),
@@ -7238,7 +7275,11 @@ export class ConvexSync {
           // runner would (runner/outside.ts). Only ever holding back.
           ...(typeof a.outside === 'string' && a.outside ? { outside: a.outside.slice(0, 40) } : {}),
           ...origin,
-        }));
+        });
+          if (!mac) return make();
+          await host.cloud!.take(mac.id, mac.message.messageId, make, () => host.cloud!.send(mac.id, text, images, mac.message));
+          return { thread: { id: mac.id } };
+        });
         return { threadId: thread.id };
       }
       case 'interrupt': {
@@ -7293,6 +7334,17 @@ export class ConvexSync {
           if (!host.loginsShare) throw new Error("This runner can't take another Mac's logins.");
           if (!Array.isArray(params.logins)) throw new Error('Which logins?');
           return { result: await host.loginsShare(params.logins as { email: unknown; box: unknown }[], c.createdAt) };
+        }
+        // A thread the main Mac starts on this cloud runner. Never a phone's.
+        if (a.method === 'cloud.prepare' || a.method === 'cloud.thread' || a.method === 'github.signIn') {
+          if (a.from !== 'mac' || !host.cloud) throw new Error("This runner can't get ready for a thread from another Mac.");
+          if (a.method === 'cloud.prepare') return { result: await host.cloud.prepare(params as Parameters<typeof host.cloud.prepare>[0]) };
+          if (a.method === 'cloud.thread') {
+            if (!isUuid(params.id)) throw new Error('Which thread?');
+            return { result: await host.cloud.thread(params.id, params.refuse === true) };
+          }
+          if (params.action !== 'start' && params.action !== 'check' && params.action !== 'cancel') throw new Error('Start, check or cancel?');
+          return { result: await host.cloud.gitHub(params.action) };
         }
         if (a.method === 'accounts.yearToken') {
           if (!host.yearToken) throw new Error("This runner can't make tokens from another Mac.");

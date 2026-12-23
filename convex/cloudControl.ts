@@ -19,8 +19,13 @@ export async function cloudPlace(ctx: QueryCtx): Promise<CloudPlace | null> {
   };
 }
 
+// The calls that set a thread up there (docs/protocol/cloud-start.md). A
+// check of the GitHub sign-in isn't one: it keeps the runner up while it waits.
+const WAKING_CALLS = new Set(['cloud.prepare', 'cloud.thread', 'logins.sealKey', 'logins.share']);
+
 export function requestsCompute(kind: string, args: unknown): boolean {
-  const by = (args as { by?: unknown } | null)?.by;
+  const { by, method, params } = (args ?? {}) as { by?: unknown; method?: unknown; params?: { action?: unknown } };
+  if (kind === 'call') return WAKING_CALLS.has(String(method)) || (method === 'github.signIn' && params?.action === 'start');
   return ['create', 'send', 'respond', 'press', 'respondReview'].includes(kind) && by !== 'runner' && by !== 'agent';
 }
 

@@ -2,7 +2,7 @@ import type { HighlightState } from './highlights.ts';
 import type { CiRunsState } from './ci-runs.ts';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { WaitingForRoom, MailReply, Ask, AskAnswer, NeedsWho, DesignReview, ReplyButton, ReviewDraft, EffortLevel, MessageOrigin, PanelRequest, PermissionMode, ThreadShare, PersistedEvent, Provider, ArchivedBy, ArchiveVerdict, Subagent, ThreadProject, ThreadSchedule, ThreadStartedBy, ThreadStatus, OutsideMark, ImageRef, LooseEnd, ContextUsage, LabReviewLedger, ReviewFinding } from './protocol.ts';
+import type { CloudStartStep, WaitingForRoom, MailReply, Ask, AskAnswer, NeedsWho, DesignReview, ReplyButton, ReviewDraft, EffortLevel, MessageOrigin, PanelRequest, PermissionMode, ThreadShare, PersistedEvent, Provider, ArchivedBy, ArchiveVerdict, Subagent, ThreadProject, ThreadSchedule, ThreadStartedBy, ThreadStatus, OutsideMark, ImageRef, LooseEnd, ContextUsage, LabReviewLedger, ReviewFinding } from './protocol.ts';
 import { isPermissionMode } from './protocol.ts';
 import { atomicWriteFileSync, sleepSync } from './fsutil.ts';
 import { paths } from './config.ts';
@@ -29,6 +29,7 @@ export type ReviewVerdict = { findings: Pick<LedgerFinding, 'severity' | 'claim'
 
 // `notOwner`: sent with a key or by an agent, not written by Mike
 // (runner/messages.ts fromMike), kept so it still isn't his once queued.
+export type CloudStart = { newId: string; step: CloudStartStep; message?: string; repo?: string; at?: string };
 export type QueuedSend = { persistentOnce?: true; fastOnce?: 'claude' | 'codex'; beforeMessage?: true; retryAfterInterrupt?: true; preserveSchedule?: boolean; scheduledSince?: number; waitForRoom?: 'reset' | 'message'; turnId: string; text: string; images: ImageRef[]; videos?: ImageRef[]; origin?: MessageOrigin; wakeReason?: string; reply?: MailReply; scheduleId?: string; reviewId?: string; reviewResponse?: ReviewDraft; answers?: AskAnswer[]; editOf?: number; ceiling?: PermissionMode; seq?: number; outside?: string; byOwner?: true; notOwner?: true };
 
 // What thread.json holds: the public summary fields plus a few internal ones.
@@ -89,9 +90,9 @@ function cleanPresses(raw: unknown): PressNote[] | undefined {
 // then `queue: {}`, stopped the runner at every start (security review and
 // Muse's review of the fix, 11 Nov 2026, finding 96). True if it changed.
 const OBJECT_LISTS = ['heldReports', 'heldMail', 'waitingOn', 'pendingReview', 'reviews', 'buttons', 'subagents', 'projects', 'rewinds', 'queue', 'messageRecoveries'];
-const STRING_LISTS = ['reviewDeliveries', 'allowRules', 'pendingApprovals', 'projectsLeft', 'projectsTold', 'vaultTold', 'vaultViews', 'ruleNews'];
+const STRING_LISTS = ['fromMac', 'reviewDeliveries', 'allowRules', 'pendingApprovals', 'projectsLeft', 'projectsTold', 'vaultTold', 'vaultViews', 'ruleNews'];
 const NUMBER_LISTS = ['interruptedMessages', 'withheldSeqs'];
-const OBJECTS = ['wakeCeiling', 'interruptedCeilings', 'needs', 'looseEnds', 'stoppedWork', 'stoppedMidTurn', 'highlights', 'worktree', 'handoff', 'moved', 'startedBy', 'labReview', 'labReviewOwed', 'labReviewSource', 'reviewVerdict', 'finished', 'lateChecks', 'wakeNews', 'ruleAsks'];
+const OBJECTS = ['cloudStart', 'wakeCeiling', 'interruptedCeilings', 'needs', 'looseEnds', 'stoppedWork', 'stoppedMidTurn', 'highlights', 'worktree', 'handoff', 'moved', 'startedBy', 'labReview', 'labReviewOwed', 'labReviewSource', 'reviewVerdict', 'finished', 'lateChecks', 'wakeNews', 'ruleAsks'];
 const NESTED: [string, string, 'object' | 'string' | 'number'][] = [
   ['needs', 'asks', 'object'],
   ['needs', 'ticked', 'number'],
@@ -336,6 +337,13 @@ export type ThreadRecord = {
   // `reported`: the backend has heard (boxes:tokenRefused), so a restart
   // before it did says it again, with that version, never a newer one's.
   waitingForToken?: { since: string; turnId: string; refusedSetAt?: number; reported?: boolean };
+  // It's to start on the owner's cloud runner, and waits here until it has
+  // (cloud-starts.ts): `newId` is the thread there, so asked again it's the
+  // same one, and `at` the cloud runner that has been asked for it.
+  cloudStart?: CloudStart;
+  // On the cloud runner, the messages the main Mac started this thread with,
+  // by the ids they had there: each is taken once (cloud-arrivals.ts).
+  fromMac?: string[];
   // The runner's own carry-on after that, so if it can't get through
   // either the thread waits again, counting on from the same outage.
   netCarryOn?: { turnId: string; since: string; tries: number };

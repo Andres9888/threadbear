@@ -1249,6 +1249,8 @@ export const hibernationPart = {
     // would run, stale, whenever the thread next came back (the reviews,
     // 28 Nov 2026).
     if (this.bucket(st.rec) !== 'inbox') this.withdrawNudge(st);
+    // Archived, it waited: Cloud is looked for again (cloud-starts.ts).
+    if (st.rec.cloudStart && !st.rec.archivedAt) queueMicrotask(() => this.onCloudStart?.());
     return true;
   },
 };

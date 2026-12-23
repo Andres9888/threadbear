@@ -36,6 +36,21 @@ Setup gives your deployment `BOX_SEAL_KEY` if it has none. It must be able
 to reach the release your Mac runs on `mikecann/threadbear`, as the machine
 installs that.
 
+### The first thread
+
+Cloud is in Runs on before it exists. A thread sent to it waits on the Mac while
+it's set up, then starts there ([cloud-start.md](protocol/cloud-start.md)).
+Later threads go the same way, in seconds when it's awake.
+
+- **Logins.** With "Use this Mac's Claude logins", each login with a year-long
+  token goes to the machine sealed to its own key, as in
+  [settings.md](protocol/settings.md). Codex isn't covered: sign in there.
+- **Repos.** Each gets one copy in `~/work`, shared by its threads, on the
+  branch the Mac was on as origin has it.
+- **GitHub.** A repo it can't fetch asks for GitHub's own sign-in, with a code
+  you enter on github.com. The Mac's GitHub token is never read. The one GitHub
+  gives stays on the machine's disk, where every agent there can use it.
+
 ### Who holds what
 
 | Secret | Where | Reaches |
@@ -43,6 +58,7 @@ installs that.
 | Your Fly sign-in | the Mac runner's memory, until the app's key is made | your whole Fly account |
 | The app's Fly key | your Convex deployment, sealed | makes, wakes and deletes machines in that one app |
 | The boot token | the machine's settings | says which key is the runner's, once, before it first checks in |
+| Claude logins you share, and GitHub's | the machine's disk | those accounts, for every agent on the machine |
 | The runner key | the machine's disk, where it's made | that runner's own threads and commands |
 
 Convex can wake the machine for a year without your Mac. The price is that

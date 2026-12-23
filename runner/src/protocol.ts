@@ -282,6 +282,7 @@ export type CouncilProgress = {
   models: { name: string; status: string; active?: true; out?: true }[];
 };
 
+export type CloudStartStep = 'setup' | 'starting' | 'github' | 'failed';
 export type ThreadSummary = {
   id: string;
   title: string;
@@ -296,6 +297,8 @@ export type ThreadSummary = {
   // Its last turn couldn't reach the API; it carries on by itself once
   // the runner reaches it again (Runner.onNetworkLost).
   waitingForNetwork?: { since: string };
+  // Waiting here to start on Cloud (docs/protocol/cloud-start.md).
+  cloudStart?: { step: CloudStartStep; message?: string; repo?: string };
   provider: Provider;
   model?: string;
   effort?: EffortLevel;

@@ -202,6 +202,10 @@ export function checkSummary(t: Obj): string[] {
       && Object.keys(c).every((k) => ['stage', 'startedAt', 'round', 'finishing', 'canFinish', 'models'].includes(k));
     if (!ok) problems.push('council');
   }
+  if (t.cloudStart !== undefined) {
+    const c = t.cloudStart;
+    if (!(c && ['setup', 'starting', 'github', 'failed'].includes(c.step) && Object.keys(c).every((k) => ['step', 'message', 'repo'].includes(k)))) problems.push('cloudStart');
+  }
   if (t.waitingForNetwork !== undefined) {
     const w = t.waitingForNetwork;
     if (!(w && typeof w === 'object' && isIso(w.since) && Object.keys(w).every((k) => k === 'since'))) problems.push('waitingForNetwork');
@@ -336,7 +340,7 @@ export function checkSummary(t: Obj): string[] {
   const allowed = new Set([
     'id', 'title', 'cwd', 'accountId', 'provider', 'model', 'permissionMode', 'status', 'live', 'needsYou', 'createdAt', 'updatedAt',
     'lastActivityAt', 'turnStartedAt', 'snoozedUntil', 'snoozedUntilRestart', 'snoozedUntilRelease', 'waitState', 'archivedAt', 'archivedBy', 'archiveVerdict', 'quietlyArchived', 'starredAt', 'preview', 'lastSeq', 'lastSeenSeq', 'nativeSessionId', 'contextTokens', 'costUsd',
-    'poolId', 'keptPoolId', 'waitingForRoom', 'carryOnAtReset', 'waitingForNetwork', 'council', 'wakeWhen', 'keepWaiting', 'waitingOn', 'awaitingAppRestart', 'awaitingRuns', 'waitingForWork',
+    'poolId', 'keptPoolId', 'waitingForRoom', 'carryOnAtReset', 'waitingForNetwork', 'cloudStart', 'council', 'wakeWhen', 'keepWaiting', 'waitingOn', 'awaitingAppRestart', 'awaitingRuns', 'waitingForWork',
     'effort', 'modelInUse', 'effortInUse', 'contextWindow', 'panels', 'actions', 'hooks', 'patches', 'background', 'subagents', 'projects', 'worktree',
     'needs', 'asks', 'asksSeq', 'highlightsAt', 'panelRequest', 'share', 'startedBy', 'asked', 'keywords', 'looseEnds',
   ]);

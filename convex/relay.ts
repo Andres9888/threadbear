@@ -291,12 +291,52 @@ type Kind = (typeof KINDS)[number];
 // this Mac's Claude logins (docs/protocol/settings.md, "This Mac's logins
 // on another runner"): that runner's public sealing key, then each login
 // sealed to it. Only ciphertext is held, and only until it's finished.
-export const CALLS = new Set(['files.list', 'moves.describe', 'moves.preview', 'requests.confirmStart', 'accounts.yearToken', 'accounts.useReset', 'logins.sealKey', 'logins.share']);
+// cloud.prepare, cloud.thread and github.signIn (API 176) are for starting a
+// thread on the owner's cloud runner (docs/protocol/cloud-start.md): its repo
+// and login found there, whether it has started one, or its word that it won't, and GitHub's own sign-in run there. The code GitHub gives is for the
+// person; the token it makes never leaves that machine.
+export const CALLS = new Set(['files.list', 'moves.describe', 'moves.preview', 'requests.confirmStart', 'accounts.yearToken', 'accounts.useReset', 'logins.sealKey', 'logins.share', 'cloud.prepare', 'cloud.thread', 'github.signIn']);
 // A logins.share's shape: an email and a sealed box (base64) each.
 const SHARED_LOGINS_MAX = 20;
 const SHARED_BOX_MAX = 2800;
 const SHARED_EMAIL = /^[^\s@]{1,100}@[^\s@]{1,100}$/;
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+// A `create` for the cloud runner from the main Mac's queue (API 176): the id
+// chosen for the thread and the message's own, so asked again nothing happens
+// twice, with whatever held that message back there.
+function cloudArg(raw: unknown): Record<string, unknown> {
+  const bad = (why: string) => new ConvexError({ kind: 'badArgs', message: why });
+  const c = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  if (typeof c.id !== 'string' || !UUID.test(c.id)) throw bad("a new thread's id is a UUID");
+  if (typeof c.messageId !== 'string' || !/^[\w:.-]{1,100}$/.test(c.messageId)) throw bad('its message needs an id');
+  if (c.ceiling !== undefined && !PERMISSION_MODES.includes(c.ceiling as never)) throw bad(`ceiling must be one of ${PERMISSION_MODES.join(', ')}`);
+  return {
+    id: c.id, messageId: c.messageId,
+    ...(c.notOwner === true ? { notOwner: true } : {}),
+    ...(typeof c.outside === 'string' && c.outside ? { outside: c.outside.slice(0, 40) } : {}),
+    ...(c.ceiling !== undefined ? { ceiling: c.ceiling } : {}),
+    ...(c.origin === 'runner' || c.origin === 'schedule' ? { origin: c.origin } : {}),
+    ...(typeof c.note === 'string' && c.note ? { note: c.note.slice(0, 500) } : {}),
+  };
+}
+// A cloud.prepare's repo and logins: each field a short string, the address
+// without credentials.
+function prepareArg(raw: unknown): Record<string, unknown> {
+  const bad = (why: string) => new ConvexError({ kind: 'badArgs', message: why });
+  const p = (raw && typeof raw === 'object' ? raw : {}) as { repo?: unknown; logins?: unknown };
+  if (!Array.isArray(p.logins) || p.logins.length > SHARED_LOGINS_MAX) throw bad(`cloud.prepare takes a list of at most ${SHARED_LOGINS_MAX} logins`);
+  const logins = p.logins.map((l: unknown) => {
+    const o = (l && typeof l === 'object' ? l : {}) as Record<string, unknown>;
+    if (typeof o.provider !== 'string' || !/^[a-z-]{1,40}$/.test(o.provider) || typeof o.email !== 'string' || !SHARED_EMAIL.test(o.email)) throw bad('each login needs its provider and email');
+    return { provider: o.provider, email: o.email };
+  });
+  if (p.repo === undefined) return { logins };
+  const o = (p.repo && typeof p.repo === 'object' ? p.repo : {}) as Record<string, unknown>;
+  const line = (x: unknown, max: number): x is string => typeof x === 'string' && x.length <= max;
+  if (!line(o.origin, 2000) || !line(o.subfolder, 1000) || !line(o.baseBranch, 300) || !/^https:\/\//.test(o.origin) || withoutCredentials(o.origin) !== o.origin) throw bad('cloud.prepare needs an https repo with no credentials');
+  return { repo: { origin: o.origin, subfolder: o.subfolder, baseBranch: o.baseBranch }, logins };
+}
 // A moves.preview's thread description: only these fields, each a short
 // string (or worktree and schedules), so nothing else sits in the row.
 const MOVE_INFO_STRINGS = ['title', 'cwd', 'home', 'provider', 'accountId', 'email', 'model', 'effort', 'permissionMode', 'origin', 'repoTop', 'subdir', 'sessionId'];
@@ -466,6 +506,7 @@ export function commandArgs(kind: Kind, raw: unknown): Record<string, unknown> {
       // The thread on the main Mac that asked for it is held back by outside
       // content (API 135): that runner starts this one held back too.
       if (typeof a.outside === 'string' && a.outside) out.outside = a.outside.slice(0, 40);
+      if (a.cloud !== undefined) out.cloud = cloudArg(a.cloud);
       break;
     case 'interrupt':
       out = a.by === 'agent' ? { by: 'agent' } : {};
@@ -489,6 +530,16 @@ export function commandArgs(kind: Kind, raw: unknown): Record<string, unknown> {
         const p = (a.params && typeof a.params === 'object' ? a.params : {}) as Record<string, unknown>;
         if (typeof p.accountId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(p.accountId)) throw bad('accounts.useReset needs a login');
         out = { method: a.method, params: { accountId: p.accountId } };
+      } else if (a.method === 'cloud.prepare') {
+        out = { method: a.method, params: prepareArg(a.params) };
+      } else if (a.method === 'cloud.thread') {
+        const { id, refuse } = (a.params ?? {}) as { id?: unknown; refuse?: unknown };
+        if (typeof id !== 'string' || !UUID.test(id)) throw bad('cloud.thread needs an id');
+        out = { method: a.method, params: { id, ...(refuse === true ? { refuse: true } : {}) } };
+      } else if (a.method === 'github.signIn') {
+        const action = (a.params as { action?: unknown } | null | undefined)?.action;
+        if (action !== 'start' && action !== 'check' && action !== 'cancel') throw bad('github.signIn is start, check or cancel');
+        out = { method: a.method, params: { action } };
       } else if (a.method === 'logins.sealKey') {
         out = { method: a.method, params: {} };
       } else if (a.method === 'logins.share') {
