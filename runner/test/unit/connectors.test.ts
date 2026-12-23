@@ -962,6 +962,70 @@ test('shared runner grants are scoped to the approved machine, service and threa
   assert.throws(() => remoteConnection(home));
 });
 
+test('Gmail resolves attachments for the uploading agent on each call to the shared helper', async (t) => {
+  const { createServer } = await import('node:http');
+  const { SharedConnectors } = await import('../../src/shared-connectors.ts');
+  const { saveUpload, readUpload } = await import('../../src/connector-engine/src/uploads.ts');
+  const writes: string[] = [];
+  const api = createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    if (req.method !== 'GET') {
+      const json = JSON.parse(body);
+      writes.push(Buffer.from(json.message?.raw ?? json.raw, 'base64url').toString());
+    }
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ id: 'test', message: { id: 'test' } }));
+  });
+  await new Promise<void>((resolve) => api.listen(0, '127.0.0.1', resolve));
+  t.after(() => { api.close(); });
+  const address = api.address();
+  assert.ok(address && typeof address !== 'string');
+  const hub = new SharedConnectors({ home: tmpDir(), port: 0 });
+  t.after(() => hub.stop());
+  await hub.configure({ action: 'enable', id: 'gmail' });
+  const host = hub['host'];
+  if (host.state !== 'running') throw Error('Missing host');
+  const { gateway, manager } = host.server;
+  const gmail = manager.get('gmail')!;
+  await gmail.connect();
+  const deps = gmail['deps'];
+  deps.googleApiBase = 'http://127.0.0.1:' + address.port;
+  const account = gmail.account!;
+  t.mock.method(account, 'checkClient', () => {});
+  t.mock.method(account, 'isSignedIn', () => true);
+  t.mock.method(account, 'missingScopes', () => []);
+  t.mock.method(account, 'accessToken', async () => 'fixture');
+  await gmail.connect();
+  assert.equal(gmail.state, 'ready', gmail.lastError ?? 'Gmail helper did not start');
+  const now = Date.now();
+  const dir = deps.layout.uploadsDir;
+  const bytes = Buffer.from('fixture');
+  const { id } = saveUpload(dir, bytes, { agent: 'alice', filename: 'note.txt' }, now);
+  assert.equal(readUpload(dir, id, now, 'bob'), undefined);
+  assert.equal(readUpload(dir, id, now, undefined), undefined);
+  assert.deepEqual(readUpload(dir, id, now, 'alice')?.bytes, bytes);
+  const compose = (agentId: string, tool: string, attachment: object) => gateway.callTool(
+    { agent: { id: agentId, title: agentId, upstreams: ['gmail'], toolSeparator: '__' }, tailscaleLogin: null },
+    'gmail__' + tool,
+    { to: 'test@example.org', body: 'Test', subject: 'Test', ...(tool === 'update_draft' ? { draftId: 'test' } : {}), attachments: [attachment] },
+  );
+  // Exercise send only against the loopback Gmail stand-in.
+  gateway['deps'].config.policy = { default: 'allow', rules: [] };
+  for (const tool of ['create_draft', 'update_draft', 'send_message']) {
+    const own = await compose('alice', tool, { uploadId: id });
+    assert.ok(!own.isError, JSON.stringify(own.content));
+    const other = await compose('bob', tool, { uploadId: id });
+    assert.equal(other.isError, true);
+    assert.match(JSON.stringify(other.content), /isn't an upload/);
+  }
+  assert.equal(writes.length, 3);
+  assert.ok(writes.every((raw) => raw.includes(bytes.toString('base64'))));
+  const inline = await compose('bob', 'create_draft', { filename: 'small.txt', data: bytes.toString('base64') });
+  assert.ok(!inline.isError, JSON.stringify(inline.content));
+  assert.equal(writes.length, 4);
+});
+
 test('shared Gmail only offers the same account, Apply affects the matching login and Undo restores it', async (t) => {
   const { SharedConnectors } = await import('../../src/shared-connectors.ts');
   const hub = new SharedConnectors({ home: tmpDir(), port: 0 });

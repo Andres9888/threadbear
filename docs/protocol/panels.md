@@ -586,6 +586,11 @@ Only a catalog entry for the service's own server (Slack's
 service's `id`, `state` and `message?`, for any thread. A client that doesn't
 know `setup` shows the row with Add, which then says to set it up first. Local held calls use thread approval cards.
 
+Only the connector agent that uploaded a file through `POST /uploads` can
+attach it in Gmail. The host passes the authenticated agent ID to the built-in
+Google helper on each call. A missing or different owner gives the same
+response as an expired upload. A thread can reuse its own file until expiry.
+
 On a Tailscale host the gateway checks that the client end of the loopback
 connection belongs to Tailscale Serve before accepting its login on
 `/admin`, `/admin/*` and `/oauth/*`. An unknown peer gets a 403.
