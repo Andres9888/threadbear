@@ -8,6 +8,7 @@
 import { dayStart, periodSpan, samePeriod, type Period } from './archive-periods.ts';
 import { inPeriod, putOrder, type Live } from './archive-put.ts';
 import { blocker, nextAt, type Blocked, type PeriodState } from './archive-schedule.ts';
+import type { BuiltAt } from './archive-index.ts';
 import type { Free } from './archive-limits.ts';
 import type { UploadStatus } from './archive-upload.ts';
 
@@ -48,11 +49,12 @@ export type IndexStatus = {
 // This runner puts none: another key than the main Mac's, or a backend that can't take it.
 export type NoIndex = { none: 'notOwner' | 'tooOld' };
 
-/** Which periods are behind, and why, given what Convex holds and has room for; `builtAt`: when that build of its newest text was; `going`: which is being built and put now. */
-export function progressOf(states: readonly PeriodState[], look: { live: Live; free: Free }, now: number, builtAt?: { buildSeq: number; at: number }, going?: Period): Progress {
+/** Which periods are behind, and why, given what Convex holds and has room for; `builtAt`: when each segment was built; `going`: which is being built and put now. */
+export function progressOf(states: readonly PeriodState[], look: { live: Live; free: Free }, now: number, builtAt: BuiltAt = {}, going?: Period): Progress {
   // A try counts as failed from its start (buildNote): one still going is as it was before.
   const periods = states.map((p) => (going && samePeriod(p, going) && p.last?.was ? { ...p, last: p.last.was } : p));
-  const there = (p: Period) => look.live.segments.some((s) => inPeriod(s.t0, p));
+  // One with no end has what there was when it was built (or put, if that wasn't kept).
+  const there = (p: Period) => look.live.segments.some((s) => inPeriod(s.t0, p) || (s.t0 < p.t0 && (s.t1 ?? builtAt[s.id] ?? s.at ?? Infinity) > p.t0));
   const behind: Behind[] = [];
   const joins: Behind[] = [];
   let next: number | undefined;
@@ -85,7 +87,7 @@ export function progressOf(states: readonly PeriodState[], look: { live: Live; f
   }
   const open = dayStart(now);
   const has = look.live.segments.filter((s) => s.t0 >= open);
-  return { open, ...(has.length ? { built: builtAt && has.at(-1)!.buildSeq === builtAt.buildSeq ? builtAt.at : true } : {}), ...(next !== undefined ? { next } : {}), behind, ...(joins.length ? { joins } : {}) };
+  return { open, ...(has.length ? { built: builtAt[has.at(-1)!.id] ?? true } : {}), ...(next !== undefined ? { next } : {}), behind, ...(joins.length ? { joins } : {}) };
 }
 
 // Periods listed of each kind, and names of threads.

@@ -147,6 +147,8 @@ type Touch = (typeof TOUCHES)[number];
 // A period's rows, [from, to) by `ts` (a time before 1970 counts as undated).
 const rowsFrom = (p: Period) => (p.t0 === 0 ? -Number.MAX_SAFE_INTEGER : p.t0);
 const rowsTo = (p: Period) => p.t1 ?? Number.MAX_SAFE_INTEGER;
+// When live segments were built, by their ids (ArchiveIndex.builtAt).
+export type BuiltAt = Readonly<Record<string, number>>;
 export type Hit = { seq: number; ts: number; kind: string; tool?: string; snippet: string; cursor?: string };
 type ThreadHits = { threadId: string; hits: Hit[]; cursor?: string };
 export type SearchOptions = {
@@ -2427,23 +2429,26 @@ export class ArchiveIndex {
    * the next; one kept whose last drop the build had seen is only grown
    * now. Only ever for a build put: one thrown away, failed, too big or
    * stale leaves its dirt. `by`: the build and its snapshot's
-   * time, kept for today's (openBuilt), unless it was empty. `live`: what
+   * time, kept by its segment (builtAt) for as long as that's live. `live`: what
    * Convex holds since that put (dropsReach). `none`: there was nothing to
    * put or take out (an hour just begun), so Convex wasn't asked. Returns how many hours went clean.
    */
-  buildDone(periods: readonly (Period & { bytes?: number })[], dseq: number, by?: { buildSeq: number; at: number }, { live = [], none }: { live?: readonly Period[]; none?: true } = {}): number {
+  buildDone(periods: readonly (Period & { bytes?: number })[], dseq: number, by?: { buildSeq: number; at: number }, { live = [], none }: { live?: readonly (Period & { id: string; buildSeq?: number })[]; none?: true } = {}): number {
     this.db.exec('BEGIN');
     try {
       let n = 0;
       const now = this.clock();
       this.reachBack(live);
+      if (by && live.length) {
+        const was = this.builtAt();
+        const at = (s: (typeof live)[number]) => (s.buildSeq === by.buildSeq && periods.some((p) => p.t0 === s.t0) ? by.at : was[s.id]);
+        this.write("INSERT OR REPLACE INTO meta(key, value) VALUES('builtAt', ?)", JSON.stringify(Object.fromEntries(live.flatMap((s) => ((t) => (t === undefined ? [] : [[s.id, t]]))(at(s))))));
+      }
       for (const p of periods) {
         const early = this.lastOf(p)?.early;
         // What it retired, or stood in the place of; and every period's wait, as Convex answered.
         this.write('DELETE FROM seg_tries WHERE (t0 >= ? AND t0 < ?) OR t0 = ?', p.t0, rowsTo(p), none ? p.t0 : EVERY);
         this.setLast(p, { at: now, fails: 0, dseq, needs: p.bytes ?? 0, put: now, ...(early !== undefined ? { early } : {}) });
-        // Holding the newest text there is (the tail's hour just closed, say).
-        if (p.bytes && by && (p.t1 === null || !this.anyRow(p.t1, Number.MAX_SAFE_INTEGER))) this.write("INSERT OR REPLACE INTO meta(key, value) VALUES('openBuilt', ?)", JSON.stringify({ buildSeq: by.buildSeq, at: by.at }));
         const [from, to] = dirtRange(p);
         const hours = this.read('SELECT hour FROM dirt_hour WHERE hour >= ? AND hour < ?').all(from, to) as { hour: number }[];
         n += Number(this.write('DELETE FROM dirt_hour WHERE hour >= ? AND hour < ? AND dseq <= ?', from, to, dseq).changes);
@@ -2557,10 +2562,10 @@ export class ArchiveIndex {
     return { periods, all: this.lastOf(undefined) };
   }
 
-  /** The build of the segment Convex took last with the newest text in it, and its snapshot's time. */
-  openBuilt(): { buildSeq: number; at: number } | undefined {
-    const r = this.read("SELECT value FROM meta WHERE key = 'openBuilt'").get() as { value: string } | undefined;
-    return r && (JSON.parse(r.value) as { buildSeq: number; at: number });
+  /** When each segment put from here was built, by its snapshot, of those live since the last put. */
+  builtAt(): BuiltAt {
+    const r = this.read("SELECT value FROM meta WHERE key = 'builtAt'").get() as { value: string } | undefined;
+    return r ? (JSON.parse(r.value) as BuiltAt) : {};
   }
 
   /** Threads Convex holds text of that a segment built now lacks, by why, or that one before did and nothing has built since; `unread`: those the worker couldn't read. */

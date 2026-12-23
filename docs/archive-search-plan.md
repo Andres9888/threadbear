@@ -2435,8 +2435,8 @@ stops offering Agent Archive's thread search.
      - It states facts and claims no more: never "up to date", as text can
        be waiting anywhere before the index (the two reviews of 23 Dec found
        three ways that was untrue). When what Convex holds of today was
-       built, by its snapshot's time (`openBuilt`, a row of `meta`), not
-       the put's, and only of the very build that's live (`buildSeq`);
+       built, by its snapshot's time (`builtAt`, a row of `meta`, one for
+       each live segment since S9), not the put's;
        nothing uploaded when Convex holds none of it, an empty build
        included. With newer text, when it goes next, as the schedule has it
        (`nextAt`). Beside it, in both commands, a text upload that's
@@ -2617,6 +2617,17 @@ stops offering Agent Archive's thread search.
        room. That has to be there before this goes to other users.
      - For piece C: after a split two segments may have the same text at the
        same `builtRev`. The one with the higher `buildSeq` wins.
+     - Left: a put may take the place of 64 live segments at most
+       (`MAX_REPLACES`). A period with more under it is refused as `badArgs`
+       every time, and tried again up to every 6 hours for good: nothing goes
+       missing, but that month stays in pieces and what's new in it isn't put.
+       Two ways in, neither seen in ordinary use (a month is at most 31 days
+       and today's 9 parts while the joins work): the joins fail for 8 days
+       or more while each day's parts still go up; or `index.db` is made
+       again, so what was too big is forgotten, while Convex holds 68 or more
+       pieces of a month (17 days in four) whose text now fits in one. A way
+       out: lay such a period out smaller, as one too big is, or take the
+       pieces out over several puts.
    - Open for piece B (from A5): ~~each thread left out costs a full
      rebuild of its period, to settle before builds are scheduled (A6
      moves the file check to the snapshot; a thread written during the

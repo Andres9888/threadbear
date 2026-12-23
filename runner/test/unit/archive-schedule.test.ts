@@ -2063,6 +2063,57 @@ test('S9: today, when it was last uploaded: by whichever part has the newest of 
     assert.equal((await status(c)).progress!.built, newest);
   }));
 
+test("S9: today, when it was last uploaded: known when the open hour's only text is taken out, or its hour ends with newer text not yet in Convex; kept for no more than what's live", () =>
+  using({ start: clockAt(9, 20) }, async (c) => {
+    await c.say(A, 'first', clockAt(8, 30));
+    const seq = await word(c, B, 'now');
+    await c.pass();
+    const built = async () => {
+      const { built } = (await status(c)).progress!;
+      assert.ok(typeof built === 'number', String(built));
+      return built;
+    };
+    const before = await built();
+    c.advance(12 * MIN);
+    await takeOut(c, B, seq);
+    await gone(c, 'now');
+    assert.deepEqual(await c.exactly(), ['2026-12-22T08:00..2026-12-22T09:00']);
+    assert.ok((await built()) - before < MIN, 'when that hour was built');
+    // Said at 10:12, still on this Mac only at 10:15.
+    await c.say(A, 'last');
+    await c.pass();
+    c.advance(clockAt(10, 12) - c.now());
+    c.threads[A]!.add(c.now(), user('later'));
+    await c.s.range(A, { fromSeq: c.threads[A]!.seq });
+    c.advance(4 * MIN);
+    const from = c.now();
+    await c.pass();
+    assert.deepEqual((await c.exactly()).slice(1), ['2026-12-22T09:00..2026-12-22T10:00']);
+    assert.ok((await built()) >= from);
+    const db = new DatabaseSync(path.join(c.home, 'archive-search', 'index.db'), { readOnly: true });
+    const kept = JSON.parse((db.prepare("SELECT value FROM meta WHERE key = 'builtAt'").get() as { value: string }).value) as object;
+    db.close();
+    assert.deepEqual(Object.keys(kept).sort(), (await c.cs.live()).segments.map((x) => x.id).sort());
+  }));
+
+test("S9: a part refused as the day moves over from one segment: said to be uploaded before if that one was built after it began, by when it was put if that isn't known", () => {
+  const q = quiet(AFTER);
+  const [six, open] = [at(q, SIX), at(q, OPEN)];
+  const old: LiveSegment = { id: 'old', t0: dayStart(AFTER), t1: null, bytes: MIB };
+  q.live.segments = [...q.live.segments.filter((x) => x.t0 < old.t0), old, { id: 'open', t0: open.t0, t1: null }];
+  Object.assign(six, { covered: false, last: { at: AFTER, fails: 1, dseq: 0 } });
+  const got = (built: Record<string, number>) => progressOf(q.periods, q, AFTER, built).behind.find((b) => b.t0 === six.t0)!.put;
+  assert.equal(got({ old: six.t0 + MIN }), true);
+  assert.equal(got({ old: six.t0 }), undefined);
+  assert.equal(got({}), true);
+  old.at = six.t0;
+  assert.equal(got({}), undefined);
+  assert.equal(got({ old: six.t0 + MIN }), true);
+  // An end is where it ends, whenever it was built.
+  Object.assign(old, { t1: six.t0 });
+  assert.equal(got({ old: AFTER }), undefined);
+});
+
 test('S9: a build asked for, of a block too big with an hour too big in it: the hour before, which that one holds back, is said to wait on it by its name', () =>
   using({ start: Date.UTC(2026, 11, 22, 11), maxSegment: SMALL }, async (c) => {
     c.threads[A]!.add(Date.UTC(2026, 11, 22, 0, 10), user('first'));
@@ -3661,13 +3712,13 @@ const past = (p: Period, x: object = {}) => ({ t0: p.t0, t1: p.t1, ...x });
 
 test('S8: which periods are behind, and why: no room and a day too big before a wait or a failure, a newer one first, or only its turn; and when what Convex has of today was built', () => {
   const q = quiet();
-  const got = () => progressOf(q.periods, q, NOW, { buildSeq: 7, at: NOW - 9 * MIN });
+  const got = () => progressOf(q.periods, q, NOW, { now: NOW - 9 * MIN });
   const behind = () => got().behind;
-  q.live.segments.at(-1)!.buildSeq = 7;
+  q.live.segments.at(-1)!.id = 'now';
   const [today, nov, oct, block] = [TODAY, NOV, OCT, BLOCK].map((x) => at(q, x)) as [PeriodState, PeriodState, PeriodState, PeriodState];
   assert.deepEqual(got(), { open: today.t0, built: NOW - 9 * MIN, behind: [] });
   assert.equal(progressOf(q.periods, q, NOW).built, true, 'put before its time was kept');
-  assert.equal(progressOf(q.periods, q, NOW, { buildSeq: 6, at: NOW }).built, true, "another build's time isn't its");
+  assert.equal(progressOf(q.periods, q, NOW, { then: NOW }).built, true, "another segment's time isn't its");
   Object.assign(today, { dirt: { since: NOW - 5 * MIN, at: NOW }, last: put(NOW - 6 * MIN) });
   assert.deepEqual(behind(), [], 'not for its usual wait');
   // Newer text: due 10 minutes after its last put, by its size when bigger.
@@ -3896,7 +3947,7 @@ test('S8: a day whose build had no text to put is said as nothing uploaded', () 
     const p = (await status(c)).progress!;
     assert.deepEqual([p.built, p.behind], [undefined, []]);
     const db = new DatabaseSync(path.join(c.home, 'archive-search', 'index.db'));
-    assert.equal(db.prepare("SELECT value FROM meta WHERE key = 'openBuilt'").get(), undefined, 'no time kept for a put that may come after');
+    assert.equal(db.prepare("SELECT value FROM meta WHERE key = 'builtAt'").get(), undefined, 'no time kept for a put that may come after');
     db.close();
   }));
 

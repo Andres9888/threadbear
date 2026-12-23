@@ -519,7 +519,7 @@ function answer(req: ArchiveRequest): unknown {
       const now = Date.now();
       const { periods, all } = index.periodStates(req.look?.live.segments ?? []);
       const wait = !listed || backfill.length ? { reading: backfill.length, ...(!listed || backfill.some((id) => index!.inConvex(id)) ? { short: true as const } : {}) } : !known || index.holdLeft() !== undefined ? 'start' : waits(all, now, -1, SHARED) ? 'failed' : undefined;
-      return { ...(req.look ? { progress: progressOf(periods, req.look, now, index.openBuilt(), req.going) } : {}), ...(wait ? { wait } : {}), leftOut: index.leftOut([...failed.keys()]) } satisfies IndexState;
+      return { ...(req.look ? { progress: progressOf(periods, req.look, now, index.builtAt(), req.going) } : {}), ...(wait ? { wait } : {}), leftOut: index.leftOut([...failed.keys()]) } satisfies IndexState;
     }
     case 'buildNote': {
       // The schedule's tries. `begun`, before a build: a failure unless it's
