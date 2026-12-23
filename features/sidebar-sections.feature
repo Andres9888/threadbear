@@ -78,7 +78,8 @@ Feature: Section headings in the sidebar
   Scenario: A task in the Inbox opens beside the thread, and its circle marks it done
     When I right-click the "Inbox" heading
     And I choose "Tasks in the Inbox > Pressing" in the menu
-    And I press the control "Open task #4 Retry with backoff"
+    # The row is still fading in as it's pressed, and done before it's let go.
+    And I press the control "Open task #4 Retry with backoff" and let go 400 ms later
     Then the thread has 1 task control named "Close task details (Esc)"
     When I press the control "Mark #4 done"
     Then the Inbox lists no tasks

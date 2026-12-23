@@ -155,6 +155,13 @@ When('I pick {string} in the calendar', async function (this: ThreadbearWorld, w
   await this.app.do({ cmd: 'click', tip: day });
 });
 
+When('I press the control {string} and let go {int} ms later', async function (this: ThreadbearWorld, name: string, holdMs: number) {
+  const labels = JSON.parse(await this.app.do({ cmd: 'labels' })) as Label[];
+  const at = labels.find((item) => item.label === name);
+  assert.ok(at, `no "${name}" on screen`);
+  await this.app.do({ cmd: 'point', x: at.x, y: at.y, holdMs });
+});
+
 When('I press the control {string} and let go above it', async function (this: ThreadbearWorld, name: string) {
   const labels = JSON.parse(await this.app.do({ cmd: 'labels' })) as Label[];
   const at = labels.find((item) => item.label === name);
