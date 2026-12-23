@@ -89,6 +89,9 @@ highlights explicitly marked public in the changelog. Pictures and optional
 clips are absolute URLs on the changelog site. A fork gets an invitation
 only for cards its bring-in thread recorded as new to this copy, once its
 runner and desktop both include the landed update or run the same code.
+If the release landed before its cards were published, the runner starts
+one thread, when they appear, to record which ones this copy kept; until it
+has there is no tour.
 The publisher gets replay only. Missing evidence, an older runner or an
 empty selection leaves the field out. The tour never uses commit messages,
 release notes or the reader’s enabled features as a source of cards.

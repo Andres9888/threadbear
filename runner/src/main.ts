@@ -42,7 +42,7 @@ import { SpareWeek, looksByItself, spareWeekBinding } from './spare-week.ts';
 import { MailWatch, mailWatchSettings, mailWatchStatus, migrateMailWatchSetting, setMailWatchEnabled } from './mail-watch.ts';
 import { handoverResumes, Restarter, restartMethods } from './restart.ts';
 import { AppRestarts, type AppBuild } from './app-restarts.ts';
-import { findTour, type ReleaseTour } from './whats-new-tour.ts';
+import { askAboutLateCards, findTour, type LateCards, type ReleaseTour } from './whats-new-tour.ts';
 import { Scheduler, scheduleMethods } from './schedules.ts';
 import { StuckJobs } from './stuck-jobs.ts';
 import { FrozenClis } from './frozen-cli.ts';
@@ -2016,6 +2016,18 @@ async function main(): Promise<void> {
   let tourBuild: AppBuild | undefined;
   let tour: ReleaseTour | undefined;
   let tourRevision = 0;
+  let lateThread: string | undefined;
+  const lateCards = (cards: LateCards): void => {
+    try {
+      if (draining || stopping || !experimentOn(cfg.home, 'whatsNewTour')) return;
+      const threadId = askAboutLateCards(cards, cfg.home, (r) => startOwnThread(runner, r, thisRelease?.checkout));
+      if (!threadId) return;
+      lateThread = threadId;
+      log.info('started a thread to check late highlights', { threadId, date: cards.date });
+    } catch (e) {
+      log.warn('could not start a thread to check late highlights', { error: String((e as Error)?.message ?? e) });
+    }
+  };
   function refreshTour(build?: AppBuild): void {
     if (draining) return;
     const revision = ++tourRevision;
@@ -2035,7 +2047,7 @@ async function main(): Promise<void> {
       }
       return;
     }
-    void findTour({ runner: thisRelease, desktop: tourBuild, upstream, publisher: Boolean(cfg.releases?.publish) })
+    void findTour({ runner: thisRelease, desktop: tourBuild, upstream, publisher: Boolean(cfg.releases?.publish), late: (cards) => revision === tourRevision && lateCards(cards) })
       .then((result) => {
         if (revision !== tourRevision) return;
         tour = result;
@@ -2049,6 +2061,8 @@ async function main(): Promise<void> {
   }
   runner.onNotification((n) => {
     if (n.method === 'settings.updated') refreshTour();
+    // Its answer is in. It can't ask for this itself on Ask or Auto.
+    else if (n.method === 'thread.event' && n.params.threadId === lateThread && n.params.event.type === 'turn.completed') refreshTour();
   });
   // A fork's own changes to the old Swift app, for rebuilding in the GPUI
   // one (swift-changes.ts): a thread the first time the GPUI app connects,

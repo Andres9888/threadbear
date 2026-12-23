@@ -1026,7 +1026,10 @@ output cannot renew image work. Rejected oversized output imports no images.
   every 2 minutes and lets go on battery below 15%.
 - **What’s new tour** (optional). The bring-in thread records the date, landed
   commit, thread ID and selected picture names in `threadbear-tour.json` in
-  the checkout’s shared Git directory. With the tour on, the runner reads
+  the checkout’s shared Git directory, or that the pictures weren’t out yet.
+  In that case the runner starts one short thread when they are, which uses
+  your default model, and notes it in `tour-asked.json` in the data folder.
+  With the tour on, the runner reads
   `https://threadbear.mikecann.app/changelog.json` to check the public cards
   after a desktop connects or a release check finishes. A publisher reads
   the copy on main. The desktop loads pictures and clips from the same
