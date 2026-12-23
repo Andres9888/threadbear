@@ -5,8 +5,26 @@
 // The steps are Chromium 158's InitializeDefaultMallocZoneWithPartitionAlloc
 // (allocator_shim_override_apple_default_zone.h), with an empty zone standing
 // in for its own.
+//
+// It has its own `main`: the zone has to be kept before the process has a
+// second thread, and the test harness starts one per test.
+#![cfg_attr(target_os = "macos", no_main)]
+
+/// 0 when every check passed. A failed one stops the process.
 #[cfg(target_os = "macos")]
-fn main() -> Result<(), std::io::Error> {
+#[no_mangle]
+pub extern "C" fn main() -> std::ffi::c_int {
+    match check() {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("early_zone: {error}");
+            1
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn check() -> Result<(), std::io::Error> {
     use std::ffi::{c_char, c_uint, c_void, CStr};
 
     extern "C" {
@@ -120,6 +138,3 @@ fn main() -> Result<(), std::io::Error> {
     drop(grown);
     Ok(())
 }
-
-#[cfg(not(target_os = "macos"))]
-fn main() {}
