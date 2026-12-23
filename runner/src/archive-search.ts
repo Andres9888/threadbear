@@ -2261,17 +2261,22 @@ function siftLost(lost: LostIn[], shown: ReadonlySet<string>, may: (id: string) 
 }
 
 // A few of them, as the tools take them, after a word.
-function named(ids: string[], thread: (id: string) => unknown, word = '', more = false): string {
+function named(ids: string[], thread: (id: string) => unknown, word = '', more = false, most = 3): string {
   const some: string[] = [];
-  for (const id of ids) if (some.length < 3 && thread(id)) some.push(id.slice(0, 8));
+  for (const id of ids) if (some.length < most && thread(id)) some.push(id.slice(0, 8));
   return some.length ? ` (${word}${some.join(', ')}${ids.length > some.length ? `, and ${more ? 'at least ' : ''}${ids.length - some.length} more` : ''})` : '';
 }
 
-// Events not indexed whole, and where the first few are.
+// Events not indexed whole, and where the first few are: one thread at least for each kind, then more.
 function lostNote(lost: LostIn[], least: ReadonlySet<LostIn['why']>, thread: (id: string) => unknown): string {
   if (!lost.length) return '';
   const what = (Object.keys(LOST) as LostIn['why'][]).flatMap((why) => ((n) => (n ? [LOST[why](n, least.has(why) ? 'at least ' : '')] : []))(lost.reduce((n, x) => n + (x.why === why ? x.n : 0), 0)));
-  return `A match may be missing from ${what.join(', ')}${named([...new Set(lost.map((x) => x.threadId))], thread, 'in ', lost.some((x) => least.has(x.why)))}.`;
+  const firsts = new Set<string>();
+  for (const why of Object.keys(LOST)) {
+    const of = lost.filter((x) => x.why === why);
+    if (of.length && !of.some((x) => firsts.has(x.threadId))) firsts.add(of[0]!.threadId);
+  }
+  return `A match may be missing from ${what.join(', ')}${named([...new Set([...firsts, ...lost.map((x) => x.threadId)])], thread, 'in ', lost.some((x) => least.has(x.why)), Math.max(3, firsts.size))}.`;
 }
 
 /** search_threads' answer: each thread with its best events, then how complete it is. */
@@ -2376,7 +2381,8 @@ export function formatSearch(
     unread.size ? `${unread.size} thread${unread.size === 1 ? "'s record" : "s' records"} can't be read now, so nothing in ${unread.size === 1 ? 'it' : 'them'} is shown.` : '',
     unlooked ? "There wasn't time to check that every thread is indexed, so a match may be missing." : '',
     complete ? `Every thread here is indexed${but ? `, but some have ${but}` : ''}.` : '',
-    lostNote(lost, least, o.thread),
+    // Those shown were all counted.
+    lostNote(lost, any || none.length ? least : new Set(), o.thread),
     unsure ? "There wasn't time to check every thread for text that isn't in the index, so a match may be missing." : '',
     !complete && but ? `Some threads have ${but}.` : '',
     a.leftOut?.length ? `Left out as too common to rank by: ${a.leftOut.map((w) => `"${w}"`).join(', ')}.` : '',

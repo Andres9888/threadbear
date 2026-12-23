@@ -2825,13 +2825,13 @@ stops offering Agent Archive's thread search.
        | `freshRecords`, `known` | a record that's there and can't be read | "record can't be read" |
        | `recordsSince` | a thread's folder with no record, after a handover | nothing till there is one; found by the index, "record can't be read" |
        | `behindOf` | no time to look at every file | "There wasn't time to check" |
-       | `lostIn` | an index only an older runner has opened | nothing: it has no notes (minutes, in a handover) |
+       | `lostIn` | an index with no list of what's withheld yet (a runner handing over, while the next makes it) | "There wasn't time to check" |
        | `search` | the index is down | said, and why |
        | `search`, `exact` | the time ran out | "ran out of time" |
        | `ranked` | common words, single letters, words past 32, threads past 500 | each said |
        | `exact` | over 32 words | the search fails, and says so |
        | `exact` | words either side of a cut in an output over about 1 MB, which is indexed in parts | the tool's description |
-       | `ranked`, `inNone` | a word that's in no event searched, beside one that's found | "No event searched has" it |
+       | `ranked`, `inNone` | a word that's in no event searched, beside one that's found | "No event searched has" it; one there was no time to look for isn't named |
        | `search` | a project no one project is called | the search fails, and says so |
        | `rankedMatch`, `exactMatch` | a query with no word in it | "no word or number in that" |
        | `formatSearch` | a thread found that may not be shown | its record can't be read: said; gone or private: nothing |

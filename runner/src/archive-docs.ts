@@ -10,7 +10,7 @@
 // as that one joins a tool's call, result and diffs into one body.
 import type { PersistedEvent } from './protocol.ts';
 import { isLetter } from './archive-segment.ts';
-import { WROTE_INSTEAD } from './runner/carry-on.ts';
+import { WROTE_INSTEAD, WROTE_INSTEAD_BEFORE } from './runner/carry-on.ts';
 import { EARLIER, outputOfJob, wasCut, withholdPath, withholdReason } from './withhold.ts';
 
 type DocKind = 'user' | 'agent' | 'reasoning' | 'call' | 'result' | 'diff' | 'action' | 'plan' | 'note' | 'error' | 'withheld';
@@ -84,7 +84,7 @@ export class DocBuilder {
         return text(e.seq, ts, 'error', e.message);
       case 'approval.resolved':
         // What the user wrote as they refused, not what the runner says for them.
-        return text(e.seq, ts, 'user', e.decision === 'deny' && e.message !== WROTE_INSTEAD ? e.message : undefined);
+        return text(e.seq, ts, 'user', e.decision === 'deny' && e.message !== WROTE_INSTEAD && e.message !== WROTE_INSTEAD_BEFORE ? e.message : undefined);
       case 'action.run': {
         const why = withholdReason({ input: { command: e.command } });
         if (why) return [{ seq: e.seq, ts, kind: 'withheld', tool: 'action', text: '', reason: why }];
@@ -277,7 +277,7 @@ function tokens(text: string): string[] {
 }
 
 // As unicode61 compares them: without accents (café is cafe).
-export function fold(word: string): string {
+function fold(word: string): string {
   return /^[\x00-\x7f]*$/.test(word) ? word.toLowerCase() : word.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 }
 

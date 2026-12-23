@@ -71,6 +71,8 @@ export function isCarryOn(msg: { text: string; origin?: MessageOrigin }): boolea
 // What the agent is told when Mike writes a message while its question or
 // approval card is still open (sendTo).
 export const WROTE_INSTEAD = "The user didn't answer this; they wrote you a message instead, which comes next. Read it before asking again.";
+// As it was at first (30 Oct 2026), and still is in threads from then.
+export const WROTE_INSTEAD_BEFORE = "Mike didn't answer this; he wrote you a message instead, which comes next. Read it before asking again.";
 
 // What a pool thread is told when it carries on by itself after its login
 // ran dry (docs/protocol/settings.md, "Pools").

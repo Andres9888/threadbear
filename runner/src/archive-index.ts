@@ -26,7 +26,8 @@ import zlib from 'node:zlib';
 import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import { openSqlite } from './sqlite.ts';
 import type { PersistedEvent } from './protocol.ts';
-import { DocBuilder, exactMatch, fold, inputText, rankedMatch, RECENCY_BOOST, recencyFactor, snippet, type RawDoc } from './archive-docs.ts';
+import { DocBuilder, exactMatch, inputText, rankedMatch, RECENCY_BOOST, recencyFactor, snippet, type RawDoc } from './archive-docs.ts';
+import { ftsTokens } from './archive-segment.ts';
 import { SCRUB_RULES_VERSION, scrubEveryString } from './redaction.ts';
 import { firstOwnSeq, MAX_BLOCK_TEXT, type ArchiveBlock } from './archive-format.ts';
 import { dayStart, layout, periodOf, UNDATED_END, type Period } from './archive-periods.ts';
@@ -1841,8 +1842,11 @@ export class ArchiveIndex {
     }
   }
 
+  // How many events have a word, by the index's list of words, which has it
+  // as FTS5 folds it (one it splits, as Hindi's: at most this many).
   private docsWith(word: string): number {
-    return (this.read('SELECT doc FROM docs_v WHERE term = ?').get(fold(word)) as { doc?: number } | undefined)?.doc ?? 0;
+    const counts = ftsTokens(word).map((w) => (this.read('SELECT doc FROM docs_v WHERE term = ?').get(w) as { doc?: number } | undefined)?.doc ?? 0);
+    return counts.length ? Math.min(...counts) : 0;
   }
 
   search(o: SearchOptions): SearchAnswer {
@@ -1853,7 +1857,7 @@ export class ArchiveIndex {
       const { value, late } = this.timed(o.deadline, () => (o.mode === 'exact' ? this.exact(o) : this.ranked(o)));
       const lost = this.lostIn(o, look.behind);
       const none = o.mode === 'exact' || o.cursor || !value.threads.length ? [] : this.inNone(value.words, o);
-      return { ...value, ...(none.length ? { none } : {}), ...(late ? { cut: true } : {}), ...(lost.length ? { lost } : {}), ...look };
+      return { ...value, ...(none.length ? { none } : {}), ...(late ? { cut: true } : {}), ...(lost.length ? { lost } : {}), ...look, ...(this.has('withheld') ? {} : { unlooked: true }) };
     } finally {
       if (this.db.isTransaction) this.db.exec('ROLLBACK');
     }
@@ -1865,16 +1869,24 @@ export class ArchiveIndex {
     const where = this.filters({ ...o, ...(o.all ? { only: o.all.map((t) => t.id) } : {}) }, params, this.threadNumbers().n);
     const any = this.db.prepare(`SELECT 1 AS x FROM docs WHERE docs MATCH ?${where} AND tb_live() LIMIT 1`);
     return words.filter((w) => {
-      if (!this.docsWith(w)) return true;
+      if (/^[\x00-\x7f]*$/.test(w) && !this.docsWith(w)) return true;
+      // Nor one FTS5 has no letter of. Out of time between words too, as a date filter leaves tb_live() no rows to stop at.
+      if (!ftsTokens(w).length || Date.now() > (o.deadline ?? Infinity)) return false;
       const { value, late } = this.timed(o.deadline, () => any.get(rankedMatch(w)!.match, ...params));
       return !value && !late;
     });
   }
 
+  // Whether what isn't whole is noted (`lost`), or listed as left out
+  // (`withheld`): not in an index no runner that does has opened, as while
+  // the next is making them and this one hands over.
+  private has(name: 'lost' | 'withheld'): boolean {
+    return this.read('SELECT 1 AS x FROM sqlite_master WHERE name = ?').get(name) !== undefined;
+  }
+
   // Events not indexed whole in the threads and dates a search asks for: which of them to say is up to what's shown (formatSearch).
   private lostIn(o: SearchOptions, behind: string[] = []): LostIn[] {
-    // An older runner's index (one being handed over) has none noted.
-    if (!this.read("SELECT 1 AS x FROM sqlite_master WHERE type = 'index' AND name = 'withheld'").get()) return [];
+    if (!this.has('lost')) return [];
     const only = o.only && new Set(o.only);
     const names = this.threadNumbers().id;
     const asked = (threadId: string | undefined): threadId is string => threadId !== undefined && (!only || only.has(threadId)) && !o.exclude?.includes(threadId);
@@ -1882,7 +1894,7 @@ export class ArchiveIndex {
     // One with no time (0) may be of any.
     const counts = (kind: string, from: string) =>
       this.read(`SELECT id / ${THREAD} AS t, ${kind} AS kind, count(*) AS n FROM ${from} (ts = 0 OR (ts >= ? AND ts < ?)) GROUP BY 1, 2`).all(o.since ?? -Number.MAX_SAFE_INTEGER, o.until ?? Number.MAX_SAFE_INTEGER) as { t: number; kind: number | string; n: number }[];
-    for (const { t, kind, n } of [...counts(`id % ${PIECES}`, 'lost WHERE'), ...counts('kind', `rows WHERE ${IS_WITHHELD} AND`)]) {
+    for (const { t, kind, n } of [...counts(`id % ${PIECES}`, 'lost WHERE'), ...(this.has('withheld') ? counts('kind', `rows WHERE ${IS_WITHHELD} AND`) : [])]) {
       const threadId = names.get(t);
       if (!asked(threadId)) continue;
       const why = typeof kind === 'number' ? LOST[kind]! : (WITHHELD[kind.slice('withheld:'.length)] ?? 'secret');

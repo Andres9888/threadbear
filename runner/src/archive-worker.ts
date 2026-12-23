@@ -821,6 +821,13 @@ async function pump(): Promise<void> {
     }
     const now = Date.now();
     for (const [id, f] of failed) if (f.due <= now) live.add(id);
+    // A search's whose time is over is answered now, whatever is before it
+    // (read_thread's go first), or its call's limit could end this worker.
+    for (const u of urgent.filter((x) => x.brief && now >= x.until)) {
+      urgent.splice(urgent.indexOf(u), 1);
+      if (cutsById.has(u.threadId)) live.add(u.threadId);
+      post({ id: u.id, ok: true, value: { done: false } });
+    }
     const scanning = ready && known ? looks.due() : false;
     const slices = building !== undefined && !building.stopped && !building.ready;
     const busy = urgent.length || live.size || backfill.length || scanning || slices;
@@ -851,9 +858,8 @@ async function pump(): Promise<void> {
       // Dropped or excluded since it was asked for: not read back in.
       const gone = !cutsById.has(u.threadId);
       try {
-        const ms = u.brief ? Math.min(SLICE_MS * 2, u.until - Date.now()) : SLICE_MS * 2;
-        if (!gone && ms > 0) {
-          done = index!.catchUp(u.threadId, cuts, ms).done;
+        if (!gone) {
+          done = index!.catchUp(u.threadId, cuts, u.brief ? Math.min(SLICE_MS * 2, u.until - now) : SLICE_MS * 2).done;
           if (done) readTo(u.threadId, cuts);
         }
       } catch (e) {
@@ -893,8 +899,8 @@ async function pump(): Promise<void> {
         post({ log: `looking for newly learned values failed: ${maskFailWords(e)}` });
         await sleep(RETRY_MS);
       }
-      // With nothing live, low priority: as long asleep as it worked.
-      if (live.size) await yieldNow();
+      // With nothing live or asked for, low priority: as long asleep as it worked.
+      if (live.size || urgent.length) await yieldNow();
       else await rest(started);
       continue;
     }
@@ -913,7 +919,7 @@ async function pump(): Promise<void> {
         b.id = undefined;
         if (r && !('ready' in r)) building = undefined;
       }
-      if (live.size) await yieldNow();
+      if (live.size || urgent.length) await yieldNow();
       else await rest(started);
       continue;
     }
@@ -926,8 +932,8 @@ async function pump(): Promise<void> {
         fail(next, e);
       }
     } else if (passing) spansSlice();
-    // With nothing live, low priority: as long asleep as it worked.
-    if (live.size) await yieldNow();
+    // With nothing live or asked for, low priority: as long asleep as it worked.
+    if (live.size || urgent.length) await yieldNow();
     else await rest(started);
   }
 }
