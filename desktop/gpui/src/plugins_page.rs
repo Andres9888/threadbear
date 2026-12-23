@@ -1713,18 +1713,25 @@ fn group_heading(
         .pt(px(18.))
         .pb(px(6.))
         .gap(px(10.))
+        // On a narrow list the button goes under the title, not off the edge.
+        .flex_wrap()
         .items_center()
         .text_size(px(style::size::SIDEBAR_HEADING))
         .line_height(px(16.))
         .text_color(p.secondary)
         .child(div().flex_none().font_medium().child(title))
         .child(div().flex_1().h(px(1.)).bg(p.hairline))
-        .children(button)
         .child(
-            div()
+            h_flex()
                 .flex_none()
-                .text_size(px(style::size::SIDEBAR_META))
-                .child(count.to_string()),
+                .gap(px(10.))
+                .items_center()
+                .children(button)
+                .child(
+                    div()
+                        .text_size(px(style::size::SIDEBAR_META))
+                        .child(count.to_string()),
+                ),
         )
 }
 
@@ -1849,4 +1856,70 @@ pub(crate) fn automation(
         });
     }
     Ok(json!("ok"))
+}
+
+/// Turn on all ran off the edge of a list as narrow as Mike keeps his
+/// (24 Dec).
+#[cfg(all(test, feature = "automation"))]
+mod heading_tests {
+    use super::group_heading;
+    use crate::sidebar::palette;
+    use gpui_kit::prelude::*;
+    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+    use gpui_kit::{
+        div, px, size, Bounds, Context, Pixels, Point, TestAppContext, TestSupportExt as _, Window,
+        WindowBounds, WindowOptions,
+    };
+
+    struct List;
+
+    impl Render for List {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let button = div()
+                .id("all")
+                .test_support()
+                .aria_label("Turn on all")
+                .flex_none()
+                .w(px(76.))
+                .h(px(20.));
+            let button = Some(button.into_any_element());
+            div()
+                .size_full()
+                .child(group_heading("Suggested", 18, button, &palette(cx)))
+        }
+    }
+
+    fn button_in_a_list(width: f32, cx: &mut TestAppContext) -> Bounds<Pixels> {
+        let window = cx.update(|cx| {
+            let bounds = Bounds {
+                origin: Point::default(),
+                size: size(px(width), px(120.)),
+            };
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| List))
+                .expect("a test window")
+                .0
+        });
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let drawn = window.find_all_by_label("Turn on all").into_iter().next();
+            drawn.expect("the button").bounds()
+        })
+        .expect("the test window")
+    }
+
+    #[gpui_kit::test]
+    fn the_button_goes_under_the_title_before_it_goes_off_the_edge(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let wide = button_in_a_list(400., cx);
+        let narrow = button_in_a_list(174., cx);
+        assert!(narrow.right() <= px(174.), "{narrow:?} is off the edge");
+        assert!(
+            narrow.top() > wide.top(),
+            "{narrow:?} isn't under the title, as {wide:?} is beside it"
+        );
+    }
 }
