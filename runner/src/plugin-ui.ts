@@ -350,7 +350,7 @@ function reachOf(ui: PluginUi): PluginReach[] {
     if (!out.has(key)) out.set(key, { key, kind, text, ...(code === undefined ? {} : { code }) });
   };
   for (const words of Object.values(ui.run)) add('run', words, 'Run, by itself,', commandLine(words));
-  if (ui.git) add('git', true, "Read this project's git branches, history and worktrees");
+  if (ui.git) add('git', true, 'Read git branches, history and worktrees, and which files have changed');
   for (const f of ui.thread) add('thread', f, THREAD_FIELDS[f]!);
   for (const h of ui.links) add('links', h, 'Show links to', h);
   for (const c of ui.contributions) {
@@ -378,12 +378,14 @@ export function newReach(ui: PluginUi, allowed: Iterable<string>): PluginReach[]
 }
 
 /**
- * Whether it does something in a project's folder, so has to be turned on for
- * each: a command runs whatever that project's files say, even a plain
- * `npm run storybook`.
+ * Whether it runs commands you didn't press for, so has to be turned on for
+ * each project: a command runs whatever that project's files say, even a plain
+ * `npm run storybook`, and one you've only just opened mustn't have its code
+ * run by that. Reading git runs nothing of the project's (safe-git.ts), and a
+ * button is yours to press, so neither needs asking again.
  */
 export function needsProject(ui: PluginUi): boolean {
-  return ui.git || Object.keys(ui.run).length > 0 || ui.contributions.some((c) => !c.off && c.run !== undefined);
+  return Object.keys(ui.run).length > 0 || ui.contributions.some((c) => !c.off && c.kind === 'afterTurn');
 }
 
 /** Every command it holds, for checkOwnFiles. */

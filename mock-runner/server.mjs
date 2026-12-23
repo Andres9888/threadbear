@@ -1062,7 +1062,7 @@ const mockPlugins = process.env.TB_MOCK_PLUGINS ? pluginsDemo() : null;
 function pluginsDemo() {
   const reach = (kind, text, code) => ({ key: `${kind}:${code ?? text}`, kind, text, ...(code ? { code } : {}) });
   const run = (command) => reach('run', 'Run, by itself,', command);
-  const git = reach('git', "Read this project's git branches, history and worktrees");
+  const git = reach('git', 'Read git branches, history and worktrees, and which files have changed');
   const title = reach('thread', "See the thread's title");
   const links = (host) => reach('links', 'Show links to', host);
   const open = (name, url) => reach('open', `Open, when you press “${name}”,`, url);
@@ -1086,7 +1086,7 @@ function pluginsDemo() {
         about: 'See how Walkies is doing while you change it. The numbers come from production and refresh by themselves, so you notice a bad deploy before anyone writes in.',
         use: [
           { icon: 'sidebar.right', text: 'Open Walkies stats on the right of a Walkies thread' },
-          { icon: 'exclamationmark.circle', text: 'A marked number is worse than this time yesterday' },
+          { icon: 'bell', text: 'A marked number is worse than this time yesterday' },
           { icon: 'globe', text: 'Press Website to see the live site' },
         ],
         sample: [{ panel: 'stats', title: 'Walkies stats', summary: '128 walks on now', items: [
@@ -1104,7 +1104,7 @@ function pluginsDemo() {
         { id: 'stories', kind: 'afterTurn', title: 'Story tests', detail: 'runs after a turn that changes “src/**/*.stories.tsx”' },
       ],
       reach: [reach('page', 'Show the page', 'http://localhost:6006'), reach('turn', 'Run “Story tests” after a turn that changes “src/**/*.stories.tsx”, and tell the agent if it fails:', 'npx test-storybook')],
-      page: { icon: 'book', color: 'pink', about: "Shows this project's Storybook next to the conversation, so you can watch a component change as the agent works on it.", use: [{ icon: 'sidebar.right', text: 'Open Storybook on the right of the thread' }, { icon: 'arrow.clockwise', text: 'It redraws as the agent saves' }, { icon: 'checkmark', text: 'A story test that fails after a turn goes back to the agent' }] },
+      page: { icon: 'book', color: 'pink', about: "Shows this project's Storybook next to the conversation, so you can watch a component change as the agent works on it.", use: [{ icon: 'sidebar.right', text: 'Open Storybook on the right of the thread' }, { icon: 'arrow.clockwise', text: 'It redraws as the agent saves' }, { icon: 'arrow.uturn.backward', text: 'A story test that fails after a turn goes back to the agent' }] },
     },
     release: {
       name: 'release-tools', title: 'Release tools', version: '0.9.0', description: 'Cuts a release and writes its notes', access: 'full',
@@ -1122,10 +1122,10 @@ function pluginsDemo() {
     worktrees: {
       name: 'worktrees', title: 'Worktrees', version: '2.0.2', description: 'Which worktrees have work left',
       adds: [{ id: 'trees', kind: 'panel', title: 'Worktrees', detail: 'reads by itself, at most every minute' }],
-      reach: [git, run('git log -1 --format=%cd'), title],
+      reach: [git, title],
       page: {
         icon: 'arrow.triangle.branch', color: 'green', about: "When a few agents are working on the same repo, it's easy to lose track of what's finished. This lists every worktree beside your thread and marks the ones that still have work to land.",
-        use: [{ icon: 'sidebar.right', text: 'Open Worktrees on the right of any thread in this project' }, { icon: 'exclamationmark.circle', text: 'Marked ones have changes nobody has committed' }, { icon: 'checkmark', text: 'Ticked ones have nothing left to land' }],
+        use: [{ icon: 'sidebar.right', text: 'Open Worktrees on the right of a thread' }, { icon: 'pencil', text: 'Marked ones have changes nobody has committed' }, { icon: 'arrow.triangle.merge', text: 'Ticked ones have nothing left to land' }],
         sample: [{ panel: 'trees', title: 'Worktrees', summary: '2 with work not on main', items: [
           { title: 'fix-login', detail: '3 ahead of main · 2 uncommitted', icon: 'folder', tone: 'attention' },
           { title: 'dark-mode', detail: '1 ahead of main', icon: 'folder' },
@@ -1144,8 +1144,11 @@ function pluginsDemo() {
       adds: [
         { id: 'start', kind: 'button', title: 'Start', detail: 'runs a command' },
         { id: 'page', kind: 'panel', title: 'Page', detail: 'shows localhost:5173' },
+        { id: 'log', kind: 'panel', title: 'Server log', detail: "reads while it's open" },
       ],
-      reach: [reach('press', 'Run, when you press “Start”,', 'npm run dev'), reach('page', 'Show the page', 'http://localhost:5173')],
+      // Its log runs one of the project's own commands by itself, so it's
+      // turned on a project at a time.
+      reach: [run('npm run --silent log'), reach('press', 'Run, when you press “Start”,', 'npm run dev'), reach('page', 'Show the page', 'http://localhost:5173')],
       page: { icon: 'play', color: 'blue', about: 'Starts this project and shows its page beside the thread, so you see each change as it lands.', use: [{ icon: 'play', text: 'Press Start over the message box' }, { icon: 'sidebar.right', text: 'Open Page on the right to see it' }] },
     },
   };
@@ -1171,7 +1174,7 @@ function pluginsDemo() {
     ],
   };
 }
-const eachProject = (file) => file.reach.some((r) => r.kind === 'run' || r.kind === 'git' || r.kind === 'press' || r.kind === 'turn');
+const eachProject = (file) => file.reach.some((r) => r.kind === 'run' || r.kind === 'turn');
 function pluginsNow() {
   const off = process.env.TB_MOCK_PLUGINS === 'off';
   const plugins = mockPlugins.added.map(({ id, dir, enabled, file, mine, trusted, later }) => {
@@ -1218,7 +1221,7 @@ async function pluginsRequest(method, p) {
   if (method !== 'plugins.list') await sleep(150);
   const bad = (message) => rpcError(-32602, message);
   const now = Date.now();
-  const allow = (entry, digest, folder, everywhere, seen) => {
+  const allow = (entry, digest, folder, everywhere, seen, picked) => {
     const { file } = entry;
     const full = file.access === 'full';
     if (file.adds.length && digest === undefined) throw bad('Say which version was shown (digest).');
@@ -1233,9 +1236,9 @@ async function pluginsRequest(method, p) {
     if (file.reach.some((r) => !entry.mine?.allowed.includes(r.key) && !seen?.includes(r.key))) throw bad('It wants to do things that were not on the screen. Look at it in Plugins, on the left bar.');
     delete entry.trusted;
     const had = entry.mine;
-    const projects = [...new Set([...(had?.projects ?? []), ...(folder ? [folder] : [])])];
-    const all = everywhere ?? (folder ? false : had?.everywhere ?? false);
-    if (all && eachProject(file)) throw bad("It runs commands or reads git, so it can't be on everywhere. Pick the projects to turn it on for.");
+    const projects = [...new Set(picked ?? [...(had?.projects ?? []), ...(folder ? [folder] : [])])];
+    const all = everywhere ?? (folder || picked ? false : had?.everywhere ?? false);
+    if (all && eachProject(file)) throw bad("It runs a project's commands by itself, so it can't be on everywhere. Pick the projects to turn it on for.");
     if (!full && !all && !projects.length) throw bad('Pick a project to turn it on for.');
     entry.mine = {
       allowed: [...new Set([...(had?.allowed ?? []), ...file.reach.map((r) => r.key)])], projects, everywhere: all, runs: digest, ...(full ? { full } : {}),
@@ -1279,7 +1282,7 @@ async function pluginsRequest(method, p) {
     }
     case 'plugins.trust': {
       const entry = mustGet();
-      allow(entry, p.digest, p.folder, p.everywhere, p.reach);
+      allow(entry, p.digest, p.folder, p.everywhere, p.reach, p.projects);
       if (p.enable !== false) entry.enabled = true;
       return pluginsChanged();
     }
@@ -1289,7 +1292,7 @@ async function pluginsRequest(method, p) {
     case 'plugins.setProjects': {
       const entry = mustGet();
       if (!entry.mine) throw bad('Turn this plugin on first.');
-      if (p.everywhere && eachProject(entry.file)) throw bad("It runs commands or reads git, so it can't be on everywhere.");
+      if (p.everywhere && eachProject(entry.file)) throw bad("It runs a project's commands by itself, so it can't be on everywhere.");
       entry.mine.projects = [...new Set(p.projects)];
       entry.mine.everywhere = p.everywhere === true;
       return pluginsChanged();

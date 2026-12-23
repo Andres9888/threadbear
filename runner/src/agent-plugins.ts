@@ -117,7 +117,7 @@ export type StoredPlugin = {
  * that were on the screen the click came from. Anything new that isn't among
  * them is refused, so no screen that doesn't show it can allow it.
  */
-type TrustWhere = { folder?: string; everywhere?: boolean; seen?: string[] };
+type TrustWhere = { folder?: string; projects?: string[]; everywhere?: boolean; seen?: string[] };
 
 type PluginAdds = { id: string; kind: PluginContribution['kind']; title: string; detail: string; off?: string };
 
@@ -145,6 +145,8 @@ export type SuggestedPlugin = {
 };
 
 /** A plugin's version that may show things now, and where (activeUi). */
+const EACH_PROJECT = "It runs a project's commands by itself, so it can't be on everywhere.";
+
 export type ActivePluginUi = { id: string; name: string; dir: string; digest: string; root: string; ui: PluginUi; scripts: Map<string, string>; projects: string[]; everywhere: boolean };
 
 export type PluginView = {
@@ -1582,7 +1584,7 @@ export class AgentPluginsStore {
     // to threads is still to be allowed.
     const unseen = !mine && ui !== undefined && entry.trustedDigest !== undefined;
     // On everywhere, and now wanting what's allowed a project at a time.
-    const widened = mine?.everywhere && ui && needsProject(ui) ? ui.reach.filter((r) => r.kind === 'run' || r.kind === 'git' || r.kind === 'press' || r.kind === 'turn') : [];
+    const widened = mine?.everywhere && ui && needsProject(ui) ? ui.reach.filter((r) => r.kind === 'run' || r.kind === 'turn') : [];
     const more = unseen ? ui.reach : mine && ui ? [...new Set([...newReach(ui, mine.allowed), ...widened])] : [];
     // Trusted as it is, but with the experiment off, so what it adds wasn't seen.
     const half = !differs && more.length > 0;
@@ -1604,7 +1606,8 @@ export class AgentPluginsStore {
       ...(uiProblem ? { uiProblem } : {}),
       reach: ui?.reach ?? [],
       ...(more.length ? { more } : {}),
-      needsProject: ui ? needsProject(ui) : false,
+      // The version you have too, as that's the one the switch turns on.
+      needsProject: [ui, mine && this.uiRun(entry)?.run.ui].some((x) => x && needsProject(x)),
       projects: mine?.projects ?? [],
       everywhere: mine?.everywhere ?? false,
       ...(running ? { running: { digest: running.digest, ...(running.version ? { version: running.version } : {}), at: running.at } } : {}),
@@ -1718,10 +1721,10 @@ export class AgentPluginsStore {
     return out;
   }
 
-  /** Whether `id` is still on at `digest`, for the moment before something of it runs. */
-  stillOn(id: string, digest: string, cwd: string): boolean {
+  /** Whether `id` is still on at `digest`, for the moment before something of it runs. `picked`: in a project you picked, not only by being on everywhere. */
+  stillOn(id: string, digest: string, cwd: string, picked = false): boolean {
     const entry = this.stored.find((p) => p.id === id);
-    return Boolean(this.uiOn() && entry?.enabled && entry.ui && entry.trustedDigest === digest && (entry.ui.everywhere || projectHas(entry.ui.projects, cwd)));
+    return Boolean(this.uiOn() && entry?.enabled && entry.ui && entry.trustedDigest === digest && ((entry.ui.everywhere && !picked) || projectHas(entry.ui.projects, cwd)));
   }
 
   // Lets a Limited plugin's newer version in by itself, when it reaches
@@ -1817,11 +1820,14 @@ export class AgentPluginsStore {
     if (seen && newReach(copy.ui, had?.allowed ?? []).some((r) => !seen.includes(r.key))) {
       throw new RpcError(ErrorCode.badParams, 'It wants to do things that were not on the screen. Look at it in Plugins, on the left bar.');
     }
-    const projects = new Set(had?.projects ?? []);
-    if (where.folder) projects.add(existingProject(where.folder));
+    // `projects` is the whole list as picked, so one taken off is off before
+    // anything new in this version can run there. `folder`, one of them, is
+    // for a runner from before it.
+    const projects = new Set(where.projects ? keptProjects(where.projects, had?.projects) : (had?.projects ?? []));
+    if (where.folder && !where.projects) projects.add(existingProject(where.folder));
     const each = needsProject(copy.ui);
-    const everywhere = where.everywhere ?? (where.folder ? false : (had?.everywhere ?? false));
-    if (everywhere && each && where.everywhere) throw new RpcError(ErrorCode.badParams, "It runs commands or reads git, so it can't be on everywhere. Pick the projects to turn it on for.");
+    const everywhere = where.everywhere ?? (where.folder || where.projects ? false : (had?.everywhere ?? false));
+    if (everywhere && each && where.everywhere) throw new RpcError(ErrorCode.badParams, `${EACH_PROJECT} Pick the projects to turn it on for.`);
     const on = everywhere && !each;
     if (copy.uiOnly && !on && !projects.size) throw new RpcError(ErrorCode.badParams, 'Pick a project to turn it on for.');
     entry.ui = {
@@ -1836,8 +1842,8 @@ export class AgentPluginsStore {
   setProjects(id: string, folders: string[], everywhere = false): PluginsListResponse {
     const entry = this.mustGetUi(id);
     const run = this.uiRun(entry)?.run;
-    const projects = [...new Set(folders.slice(0, 200).map((f) => (entry.ui.projects.includes(f) ? f : existingProject(f))))];
-    if (everywhere && (!run?.ui || needsProject(run.ui))) throw new RpcError(ErrorCode.badParams, "It runs commands or reads git, so it can't be on everywhere.");
+    const projects = [...new Set(keptProjects(folders, entry.ui.projects))];
+    if (everywhere && (!run?.ui || needsProject(run.ui))) throw new RpcError(ErrorCode.badParams, EACH_PROJECT);
     entry.ui.projects = projects;
     if (everywhere) entry.ui.everywhere = true;
     else delete entry.ui.everywhere;
@@ -2281,6 +2287,11 @@ function fullWhy(loaded: LoadedPlugin): string[] {
   return why;
 }
 
+// Projects as picked: one it has stays, even if its folder has gone.
+function keptProjects(folders: string[], had: string[] = []): string[] {
+  return folders.slice(0, 200).map((f) => (had.includes(f) ? f : existingProject(f)));
+}
+
 function existingProject(folder: string): string {
   const at = path.resolve(expandHome(folder.trim()));
   if (!path.isAbsolute(at) || !fs.existsSync(at) || !fs.statSync(at).isDirectory()) throw new RpcError(ErrorCode.badParams, 'Pick a folder that exists.');
@@ -2317,6 +2328,7 @@ export function agentPluginMethods(store: AgentPluginsStore): Record<string, (p:
       const enable = typeof p.enable === 'boolean' ? p.enable : true;
       return store.trust(id, enable, typeof p.digest === 'string' ? p.digest : undefined, {
         ...(typeof p.folder === 'string' && p.folder ? { folder: p.folder } : {}),
+        ...(Array.isArray(p.projects) && p.projects.every((x) => typeof x === 'string') ? { projects: p.projects as string[] } : {}),
         ...(typeof p.everywhere === 'boolean' ? { everywhere: p.everywhere } : {}),
         seen: seenIn(p),
       });

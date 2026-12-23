@@ -3,7 +3,7 @@
   "color": "blue",
   "about": "An agent can finish a turn with a type error it never saw. This checks the runner's TypeScript whenever a turn changes it, and hands any error straight back to the agent to fix.",
   "use": [
-    { "icon": "checkmark", "text": "Nothing to press: it runs when a turn changes the runner's code" },
+    { "icon": "bolt", "text": "Nothing to press: it runs when a turn changes the runner's code" },
     { "icon": "arrow.uturn.backward", "text": "An error goes back to the agent, which carries on and fixes it" }
   ]
 }

@@ -499,7 +499,7 @@ pub(super) fn uses(of: &[rules::Use], cx: &App) -> AnyElement {
                 .min_w(px(150.))
                 .gap(px(7.))
                 .child(
-                    named(u.icon.as_deref().unwrap_or("circle"), "circle")
+                    named(u.icon.as_deref().unwrap_or("circle.fill"), "circle.fill")
                         .with_size(px(18.))
                         .text_color(accent),
                 )

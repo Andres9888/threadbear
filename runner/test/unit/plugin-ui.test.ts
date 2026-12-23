@@ -6,6 +6,7 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { AgentPluginsStore, agentPluginMethods, loadAgentPlugin, PLUGIN_SCHEMA_V1, type PluginsListResponse } from '../../src/agent-plugins.ts';
 import { createLogger } from '../../src/log.ts';
@@ -13,7 +14,7 @@ import { engineProblem, PluginEngine } from '../../src/plugin-engine.ts';
 import { gitAnswer, runWords } from '../../src/plugin-host.ts';
 import { allowedLink, PluginPanels, readAnswer } from '../../src/plugin-panels.ts';
 import { projectHas, repoCheckouts } from '../../src/plugin-projects.ts';
-import { commandLine, namesOwnFile, parsePluginUi, PLUGIN_NAMESPACE, shownLine, whereAdded } from '../../src/plugin-ui.ts';
+import { commandLine, namesOwnFile, needsProject, parsePluginUi, PLUGIN_NAMESPACE, shownLine, whereAdded } from '../../src/plugin-ui.ts';
 import { globMatch, pathMatch } from '../../src/plugin-words.ts';
 import { CallerGate } from '../../src/rpc-gate.ts';
 import { makeHarness, tick } from '../helpers/fakes.ts';
@@ -168,7 +169,7 @@ test('nothing shows until you allow it, for the project you picked', () => {
   assert.deepEqual(t.s.activeUi(), []);
   assert.throws(() => t.s.setEnabled('stats', true), /Trust this plugin/);
   assert.throws(() => t.s.trust('stats', true, added.digest), /Pick a project/);
-  assert.throws(() => t.s.trust('stats', true, added.digest, { everywhere: true }), /can't be on everywhere/);
+  assert.throws(() => t.s.trust('stats', true, added.digest, { everywhere: true }), /runs a project's commands by itself, so it can't be on everywhere/);
   assert.deepEqual(t.s.activeUi(), [], 'a refusal leaves nothing on');
   assert.throws(() => t.s.trust('stats', true, 'another digest', { folder: project }), /changed since it was shown/);
   t.s.trust('stats', true, added.digest, { folder: project });
@@ -549,24 +550,109 @@ test('one too big to look at quickly is only named', () => {
   assert.deepEqual(t.s.list().suggested, []);
 });
 
-test('on everywhere, a version that would do things in each project waits, even if allowed before', () => {
+test("on everywhere, a version that runs a project's commands by itself waits, even if allowed before", () => {
   const t = setup('ui-everywhere');
   const project = repo(path.join(t.root, 'project'));
-  plugin(t.dir, { reach: { git: true }, contributions: [panel()] });
+  const runs = { reach: { run: { a: ['npm', 'test'] } }, contributions: [panel()] };
+  plugin(t.dir, runs);
   t.s.add(t.dir);
   t.s.trust('stats', true, t.digest(), { folder: project });
   plugin(t.dir, { contributions: [panel()] }, { version: '2.0.0' });
   t.settle();
   t.s.setProjects('stats', [], true);
   assert.equal(t.s.activeUi()[0]!.everywhere, true);
-  plugin(t.dir, { reach: { git: true }, contributions: [panel()] }, { version: '3.0.0' });
+  plugin(t.dir, runs, { version: '3.0.0' });
   t.settle();
   assert.equal(t.view().running!.version, '2.0.0');
   assert.equal(t.view().waiting?.version, '3.0.0');
-  assert.deepEqual(t.view().more?.map((r) => r.kind), ['git']);
+  assert.deepEqual(t.view().more?.map((r) => r.kind), ['run']);
   t.s.trust('stats', true, t.digest(), { folder: project });
   assert.equal(t.view().everywhere, false);
   assert.equal(t.view().running!.version, '3.0.0');
+});
+
+test('where a version is on is saved with the yes to it, one taken off included', () => {
+  const t = setup('ui-narrow');
+  const [a, b] = ['a', 'b'].map((n) => repo(path.join(t.root, n))) as [string, string];
+  const m = agentPluginMethods(t.s);
+  const allow = (more: object) => m['plugins.trust']!({ id: 'stats', digest: t.digest(), reach: t.view().reach!.map((r) => r.key), ...more });
+  plugin(t.dir, { contributions: [panel()] });
+  t.s.add(t.dir);
+  allow({ projects: [a, b] });
+  assert.deepEqual(t.view().projects, [a, b]);
+  t.s.setProjects('stats', [a, b], true);
+  plugin(t.dir, { reach: { run: { go: ['npm', 'test'] } }, contributions: [panel()] }, { version: '2.0.0' });
+  t.settle();
+  assert.equal(t.view().needsProject, true);
+  assert.throws(() => allow({ projects: [path.join(t.root, 'gone')] }), /folder that exists/);
+  assert.equal(t.view().everywhere, true, 'a refusal leaves it as it was');
+  assert.throws(() => allow({ projects: [] }), /Pick a project/);
+  // The first is sent as `folder` too, even one whose folder has gone.
+  fs.rmSync(b, { recursive: true });
+  allow({ projects: [b], folder: b });
+  assert.deepEqual([t.view().projects, t.view().everywhere, t.view().running!.version], [[b], false, '2.0.0']);
+  assert.equal(t.s.stillOn('stats', t.view().running!.digest, a), false);
+  // A newer one that could go everywhere doesn't offer it for the one you have.
+  plugin(t.dir, { contributions: [{ id: 'go', kind: 'button', title: 'Go', run: ['npm', 'start'] }] }, { version: '3.0.0' });
+  t.settle();
+  assert.deepEqual([t.view().waiting?.version, t.view().needsProject], ['3.0.0', true]);
+  allow({ projects: [b] });
+  assert.equal(t.view().needsProject, false);
+});
+
+test('one yes covers every project, unless it runs commands with no press of yours', () => {
+  const t = setup('ui-one-yes');
+  const project = repo(path.join(t.root, 'project'));
+  const button = { id: 'go', kind: 'button', title: 'Go', run: ['npm', 'start'] };
+  const check = { id: 'types', kind: 'afterTurn', title: 'Types', run: ['npm', 'test'] };
+  const each = (ui: Ui) => {
+    plugin(t.dir, ui);
+    return needsProject(loadAgentPlugin(t.dir, path.join(t.root, 'd')).ui!);
+  };
+  // A command runs whatever the project's files say, so one you've only just
+  // opened mustn't have it run for you. Pressing a button is asking for it.
+  assert.equal(each({ reach: { run: { a: ['npm', 'test'] } }, contributions: [panel()] }), true);
+  assert.equal(each({ contributions: [check] }), true);
+  assert.equal(each({ contributions: [button] }), false);
+  assert.equal(each({ reach: { git: true }, contributions: [panel(), button] }), false);
+  // Allowed for one project first, as a repo's suggestion is, then for all.
+  t.s.add(t.dir);
+  t.s.trust('stats', true, t.digest(), { folder: project });
+  assert.equal(t.view().needsProject, false);
+  t.s.setProjects('stats', t.view().projects!, true);
+  assert.equal(t.view().everywhere, true);
+  assert.equal(t.view().waiting, undefined, 'and nothing is asked again');
+  assert.equal(t.s.activeUi().length, 1);
+  const never = repo(path.join(t.root, 'never picked'));
+  assert.equal(t.s.stillOn('stats', t.view().running!.digest, never), true);
+  const panels = new PluginPanels({ plugins: t.s, engine: { read: () => assert.fail('nobody opened it'), stop: () => {} }, log: quiet(), changed: () => {} });
+  const got = panels.forThread({ id: 't1', cwd: never, title: 'x', projects: [], live: true, full: () => false });
+  assert.deepEqual([got.panels.map((p) => p.title), got.actions.map((a) => a.title)], [['Panel'], ['Go']]);
+});
+
+test('on Windows one on everywhere reads git by itself only in a project you picked', () => {
+  const t = setup('ui-git-windows');
+  const project = repo(path.join(t.root, 'project'));
+  const never = repo(path.join(t.root, 'never picked'));
+  plugin(t.dir, { reach: { git: true }, contributions: [panel({ read: { script: `${PLUGIN_NAMESPACE}/read.js`, live: true } })] });
+  t.s.add(t.dir);
+  t.s.trust('stats', true, t.digest(), { folder: project });
+  t.s.setProjects('stats', t.view().projects!, true);
+  const readIn = (cwd: string, platform: NodeJS.Platform) => {
+    let reads = 0;
+    const engine = { read: (async () => (reads++, { value: { items: [] } })) as unknown as PluginEngine['read'], stop: () => {} };
+    const panels = new PluginPanels({ plugins: t.s, engine, log: quiet(), changed: () => {}, platform });
+    assert.equal(panels.forThread({ id: 't1', cwd, title: 'x', projects: [], live: true, full: () => true }).panels.length, 1);
+    return reads;
+  };
+  assert.deepEqual([readIn(never, 'win32'), readIn(project, 'win32'), readIn(never, 'darwin')], [0, 1, 1]);
+  // Taken off while the read waits its turn: it's on only by being everywhere.
+  let still: () => boolean = () => assert.fail('never read');
+  const engine = { read: ((ask) => ((still = ask.still!), new Promise(() => {}))) as PluginEngine['read'], stop: () => {} };
+  new PluginPanels({ plugins: t.s, engine, log: quiet(), changed: () => {}, platform: 'win32' }).forThread({ id: 't1', cwd: project, title: 'x', projects: [], live: true, full: () => true });
+  assert.equal(still(), true);
+  t.s.setProjects('stats', [], true);
+  assert.equal(still(), false);
 });
 
 test("a kept version that isn't what you allowed shows nothing", () => {
@@ -638,7 +724,20 @@ test('its page is its own words cleaned, with made-up rows that go nowhere', () 
     use: [{ icon: 'sidebar.right', text: 'Open it' }, { text: 'Look' }, { text: 'Checked' }],
     sample: [{ panel: 'p', title: 'Panel', badge: 2, summary: 'two left', items: [{ title: 'a', detail: 'b', icon: 'folder', tone: 'done' }] }],
   });
-  assert.equal(p.pageProblems, undefined);
+  // An icon left out is said, or its line looks unfinished and nobody knows why.
+  assert.equal(p.pageProblems!.length, 2);
+  assert.match(p.pageProblems![0]!, /“Look” has no icon: an icon is a symbol's name/);
+  assert.match(p.pageProblems![1]!, /“Checked” has no icon: an icon can't be a tick/);
+});
+
+test("this repo's own plugins have nothing to fix, their pages included", () => {
+  const all = path.resolve(import.meta.dirname, '../../../.threadbear/plugins');
+  const names = fs.readdirSync(all);
+  assert.ok(names.length >= 2);
+  for (const name of names) {
+    const p = loadAgentPlugin(path.join(all, name), path.join(os.tmpdir(), 'plugin-data'));
+    assert.deepEqual([...p.errors, ...p.warnings, ...(p.pageProblems ?? []), ...p.ui!.contributions.flatMap((c) => c.off ?? [])], [], name);
+  }
 });
 
 test("a page that can't be used never stops the plugin, and nothing in it can look like an approval", () => {

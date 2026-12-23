@@ -105,7 +105,16 @@ Feature: Plugins
     And the plugin's page doesn't say "You went back from"
 
   @plugins.detail @plugins
-  Scenario: A plugin that works in a project's folder can't be turned on without a project
+  Scenario: One that only reads git goes on for every project without asking again
+    When I open the Plugins page
+    And I pick the plugin "Worktrees"
+    Then the plugin is on for "/Users/alex/dev/walkies, /Users/alex/code/threadbear"
+    When I turn the plugin on for every project
+    Then the plugin is on for every project
+    And no plugin's sheet is up
+
+  @plugins.detail @plugins
+  Scenario: A plugin that runs a project's commands by itself can't be turned on without a project
     When I open the Plugins page
     And I pick the plugin "Dev server"
     Then "Turn on" on the plugin's page is held back by "Pick at least one project first"

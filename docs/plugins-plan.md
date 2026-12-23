@@ -147,7 +147,11 @@ Rules that make Limited mean something:
 
 - **Commands run by themselves only in projects you've turned the plugin on for.**
   Even `npm run storybook` runs whatever that project's files say, so a plugin on
-  everywhere must not do it in a repo you've just opened.
+  everywhere must not do it in a repo you've just opened. Anything else is one yes for
+  every project (Mike, 23 Dec 2026: "Do I have to approve it for every single
+  project?"): reading git runs nothing of the repo's, and a button is pressed. Some of
+  Mike's own patches run commands everywhere, so when those move, such a plugin could be
+  on everywhere too, with its commands waiting for one press in a project that's new to it.
 - **What it reads and where it talks are shown together:** "Can send what it reads
   to api.example.com".
 - **A prompt button's words are part of the list**, as they tell an agent with your
@@ -408,8 +412,8 @@ Mike also wants a plugin to add a section of its own to the thread list, beside
 Inbox and Running (23 Dec 2026). That's a new kind of contribution with no
 thread: read like a panel, listed in the menu that ticks sections on and off. An
 older Threadbear leaves out a kind it doesn't know, so it needs no new API
-number. To settle first: a plugin that runs commands or reads git is on per
-project, in that project's folder, and a section has none.
+number. To settle first: a plugin that runs commands by itself is on per project,
+in that project's folder, and a section has none.
 
 ## What Mike's patches showed
 

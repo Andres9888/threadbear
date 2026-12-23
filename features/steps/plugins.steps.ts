@@ -197,6 +197,16 @@ Then('the plugin is on for {string}', async function (this: ThreadbearWorld, fol
   await this.until(`on for ${folders}`, (d) => detail(d)?.projects?.folders.join(', ') === folders && plugins(d)?.busy.length === 0);
 });
 
+When('I turn the plugin on for every project', async function (this: ThreadbearWorld) {
+  const tip = 'On in the projects below. Turn it on for every thread';
+  await scrollTo(this, tip);
+  await this.app.do({ cmd: 'click', title: tip });
+});
+
+Then('the plugin is on for every project', async function (this: ThreadbearWorld) {
+  await this.until('on for every project', (d) => detail(d)?.projects?.everywhere === true && plugins(d)?.busy.length === 0);
+});
+
 // What the folder picker would have answered.
 When('I give the plugin the project {string}', async function (this: ThreadbearWorld, folder: string) {
   okValue(await this.app.do({ cmd: 'plugins', project: folder }));

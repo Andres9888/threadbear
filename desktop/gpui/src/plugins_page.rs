@@ -395,6 +395,7 @@ impl Threadbear {
                     rules::trust_request(&p, &place).map(|mut params| {
                         if let Some(first) = place.projects.first() {
                             params["folder"] = json!(first);
+                            params["projects"] = json!(place.projects);
                         }
                         params
                     })
@@ -402,8 +403,8 @@ impl Threadbear {
                     rules::trust_request(&p, &place)
                 };
                 let Ok(params) = params else { return };
-                // Trusting it names one project; the rest go after.
-                let more = !params["folder"].is_null() && place.projects.len() > 1;
+                let picked = !params["folder"].is_null();
+                let before = p.projects.clone();
                 self.plugin_request(
                     pick,
                     "plugins.trust",
@@ -411,7 +412,16 @@ impl Threadbear {
                     Pending::of("main"),
                     move |this, _, cx| {
                         this.plugins_page.places.remove(&id);
-                        if more {
+                        // A runner from before `projects` took only the first,
+                        // beside the ones it had.
+                        let kept = this.plugins_page.list.plugin(&id);
+                        let short = kept.is_some_and(|p| {
+                            p.projects.len() < place.projects.len()
+                                || before
+                                    .iter()
+                                    .any(|f| p.projects.contains(f) && !place.projects.contains(f))
+                        });
+                        if picked && short {
                             place.everywhere = false;
                             this.set_plugin_place(&id, place, cx);
                         }

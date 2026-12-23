@@ -94,15 +94,16 @@ a patch's hook does.
 {
   "icon": "arrow.triangle.branch", "color": "green",
   "about": "Lists every worktree beside your thread and marks the ones with work to land.",
-  "use": [{ "icon": "sidebar.right", "text": "Open Worktrees on the right of any thread in this project" }],
+  "use": [{ "icon": "sidebar.right", "text": "Open Worktrees on the right of a thread" }],
   "sample": { "worktrees": { "summary": "2 with work not on main", "items": [{ "title": "fix-login", "detail": "3 ahead of main", "tone": "attention" }] } }
 }
 ```
 
 - `icon` is an SF Symbol name and `color` one of `blue`, `green`, `orange`, `pink`,
-  `purple`, `red`, `teal` and `grey`: the tile beside its name. The icon can't be a
-  tick, a shield, a padlock or the like, or one of Threadbear's own (`task.`, `bear.`),
-  which would look like Threadbear vouching for it.
+  `purple`, `red`, `teal` and `grey`: the tile beside its name. No icon on the page can be
+  a tick, a cross, a warning, a shield, a padlock or the like, or one of Threadbear's own
+  (`task.`, `bear.`), which would look like Threadbear vouching for it: it's left out, and
+  `tb plugin check` says so.
 - `about` is a paragraph, at most 600 characters. `use` is how it's used, at most three
   lines of 140 characters.
 - `sample` gives a panel, by its id, made-up rows for the picture of it in a thread: at
@@ -189,8 +190,14 @@ five seconds of a button becoming something else is refused, as it names only th
 button and may have meant what it was.
 
 It's on for the projects you turn it on for (`projects`: main checkouts, their
-worktrees counting as them), or `everywhere` if it neither runs commands nor
-reads git.
+worktrees counting as them), or `everywhere`, unless it runs commands with no press of
+yours (`reach.run`, `afterTurn`): a command runs whatever the project's files say, and a
+project you've only just opened mustn't have its code run by that. Reading git runs
+nothing of the project's, and a button is yours to press. Going from some projects to
+everywhere is one switch and asks nothing again. A version that starts to run commands by
+itself waits, and its page says which projects it's down to. On Windows a `live` panel
+that reads git does so by itself only in a project you picked: git reads a folder where it
+is there, not through a copy of its settings, and in any other it waits to be opened.
 
 ### Requests
 
@@ -209,7 +216,7 @@ title?: string;               // what to call it: its own word, so untrusted; wi
 uiProblem?: string;           // why the folder's version isn't used: it can't be, or something you have wouldn't work in it. With `running`, that one still does, and nothing is `waiting`
 reach?: PluginReach[];        // what the folder's version can reach
 more?: PluginReach[];         // of those, what you haven't allowed (after the first time)
-needsProject?: boolean;       // it can't be on everywhere
+needsProject?: boolean;       // it can't be on everywhere: it runs a project's commands by itself
 projects?: string[];
 everywhere?: boolean;
 running?: { digest: string; version?: string; at: number };
@@ -236,8 +243,11 @@ are in, without the ones already added:
 It's only read as data, at most 64 KB and 20 entries, and a `path` must stay inside
 the repo. Entries of a kind it doesn't know (the directory's, later) are skipped.
 
-- **`plugins.trust`** also takes `folder` (a folder in the project to turn it on
-  for) or `everywhere: true`. For a Limited plugin it allows what `digest`'s
+- **`plugins.trust`** also takes `projects` (every project it's to be on for, in place of
+  the ones it had) or `everywhere: true`. Where it's on is saved with the yes, so nothing
+  new in it runs in a project taken off at the same time. An older app sends `folder`,
+  one more project; the app sends it beside `projects` too, for an older runner, and this
+  one reads only `projects` then. For a Limited plugin it allows what `digest`'s
   version can reach. `digest`, the version on the screen, is required for one with
   our section, and so is `reach: string[]`, the `key`s of what was on the screen for
   it to do. Anything new that isn't among them is refused.

@@ -52,7 +52,7 @@ type Reading = { answer: Promise<Answer>; opened: boolean };
 type Answer = { at: number; items: PanelItem[]; badge?: number; summary?: string; show: boolean; error?: string };
 
 export type PluginPanelsDeps = {
-  plugins: { activeUi(): ActivePluginUi[]; stillOn(id: string, digest: string, cwd: string): boolean; noteRead(id: string, problem: string | undefined): void };
+  plugins: { activeUi(): ActivePluginUi[]; stillOn(id: string, digest: string, cwd: string, picked?: boolean): boolean; noteRead(id: string, problem: string | undefined): void };
   engine: Pick<PluginEngine, 'read' | 'stop'>;
   log: Logger;
   /** What a live read changed shows in this folder's threads. */
@@ -137,7 +137,11 @@ export class PluginPanels {
             // What a command runs is whatever the project's files say, and an
             // agent that asks first may have written those: there, only
             // opening the panel runs one.
-            const itself = () => t.full() || !Object.keys(plugin.ui.run).length;
+            // On Windows git is read where it is, not from a copy of the
+            // repo's settings (safe-git.ts), so one on everywhere waits for
+            // you to open it in a project you haven't picked.
+            const onWindows = (this.deps.platform ?? process.platform) === 'win32';
+            const itself = () => (t.full() || !Object.keys(plugin.ui.run).length) && !(onWindows && plugin.ui.git && !this.deps.plugins.stillOn(plugin.id, plugin.digest, t.cwd, true));
             if (t.live && itself() && this.liveNow < LIVE_AT_ONCE && (!had || this.now() - had.at >= every) && !this.reading.has(key)) {
               this.liveNow++;
               // readNow answers with its error, so this never fails.

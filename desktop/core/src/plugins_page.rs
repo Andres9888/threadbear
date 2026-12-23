@@ -503,10 +503,12 @@ impl Installed {
         self.wants_more() && self.running.is_none()
     }
 
-    /// Whether allowing it needs a word on where it's on.
+    /// Whether allowing it needs a word on where it's on. One that was on
+    /// everywhere and can't be any more says which projects it's down to.
     fn asks_where(&self) -> bool {
-        let nowhere = self.projects.is_empty() && (self.needs_project || !self.everywhere);
-        self.has_ui && (self.first_time() || nowhere)
+        let nowhere = self.projects.is_empty() && !self.everywhere;
+        let narrowed = self.everywhere && self.needs_project;
+        self.has_ui && (self.first_time() || nowhere || narrowed)
     }
 
     /// The version it's on, as the row and the page say it.
@@ -806,7 +808,9 @@ pub fn trust_request(p: &Installed, place: &Place) -> Result<Value, &'static str
             params["everywhere"] = json!(true);
         } else {
             let first = place.projects.first().ok_or(PICK_A_PROJECT)?;
+            // A runner from before `projects` takes the one.
             params["folder"] = json!(first);
+            params["projects"] = json!(place.projects);
         }
     }
     Ok(params)
@@ -1778,7 +1782,7 @@ mod tests {
         json!({
             "id": "new", "dir": "/w/new", "name": "new", "version": "0.1.0", "enabled": false, "valid": true,
             "trustState": "untrusted", "digest": "f1", "access": "limited", "needsProject": needs_project,
-            "adds": [], "reach": [reach("git", "Read this project's git branches", None)], "projects": []
+            "adds": [], "reach": [reach("git", "Read git branches", None)], "projects": []
         })
     }
     fn detail(p: &Installed) -> Detail {
@@ -1919,7 +1923,7 @@ mod tests {
                     reach("prompt", "Send this message when you press “Go”:", Some("Delete it all.")),
                     reach("page", "Show the page", Some("https://a.com/")),
                     reach("press", "Run, when you press “Start”,", Some("npm start")),
-                    reach("git", "Read this project's git branches", None),
+                    reach("git", "Read git branches", None),
                     reach("thread", "See the thread's title", None)
                 ]
             }),
@@ -2326,7 +2330,7 @@ mod tests {
         assert_eq!(titled(&more), "Turn on new in 3 projects?");
         assert_eq!(
             trust_request(&p, &place).unwrap(),
-            json!({ "id": "new", "digest": "f1", "enable": true, "folder": "/w/walkies", "reach": reach_keys(&p.reach) })
+            json!({ "id": "new", "digest": "f1", "enable": true, "folder": "/w/walkies", "projects": ["/w/walkies"], "reach": reach_keys(&p.reach) })
         );
     }
 
@@ -2405,6 +2409,17 @@ mod tests {
         let d = detail(&p);
         assert!(d.choose.is_some() && d.projects.is_none());
         assert_eq!(d.main.unwrap().blocked, Some(PICK_A_PROJECT));
+        // One that kept a project from before it was on everywhere says so.
+        let p = plugin(with(
+            wants_more(),
+            json!({ "projects": ["/w/walkies"], "everywhere": true }),
+        ));
+        let d = detail(&p);
+        assert_eq!(d.choose.unwrap().folders, ["/w/walkies"]);
+        assert_eq!(
+            d.sheet.unwrap().title,
+            "Let rust-checks do more in walkies?"
+        );
         // And one the runner refuses for want of a project shows the choice.
         let p = plugin(with(wants_more(), json!({ "needsProject": null })));
         assert!(detail(&p).choose.is_none());
@@ -2442,7 +2457,7 @@ mod tests {
         place.add("/w/walkies");
         assert_eq!(
             trust_request(&p, &place).unwrap(),
-            json!({ "id": "checks", "digest": "n4", "enable": true, "folder": "/w/walkies", "reach": reach_keys(&p.reach) })
+            json!({ "id": "checks", "digest": "n4", "enable": true, "folder": "/w/walkies", "projects": ["/w/walkies"], "reach": reach_keys(&p.reach) })
         );
     }
 

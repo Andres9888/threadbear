@@ -112,7 +112,7 @@ function checkPlugin(dir: string, json: boolean): number {
     if (p.ui && !p.ui.problem) {
       console.log(`\nAdds:\n${p.ui.contributions.filter((c) => !c.off).map((c) => `  ${c.kind} "${c.title}" (${c.id})`).join('\n') || '  nothing'}`);
       console.log(`\nCan reach:\n${p.ui.reach.map((r) => `  ${r.text}${r.code === undefined ? '' : ` ${r.code}`}`).join('\n') || '  nothing'}`);
-      if (needsProject(p.ui)) console.log('\nIt runs commands or reads git, so it has to be turned on for each project.');
+      if (needsProject(p.ui)) console.log("\nIt runs a project's commands by itself, so it has to be turned on for each one.");
       if (!p.uiOnly) console.log('\nIt has skills or MCP servers too, so it needs Full access: every change to it waits for a click.');
     }
     console.log(problems.length ? `\nTo fix:\n${problems.map((x) => `  ${x}`).join('\n')}` : '\nNothing to fix.');

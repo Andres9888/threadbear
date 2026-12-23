@@ -40,6 +40,12 @@ function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
+// Why an icon can't be used, if it can't.
+function iconProblem(icon: unknown): string | undefined {
+  if (typeof icon !== 'string' || !ICON_RE.test(icon)) return 'icon is a symbol\'s name, like "clock"';
+  return VOUCHES.test(icon) ? "icon can't be a tick, a cross, a warning, a shield, a padlock or one of Threadbear's own marks, which would look like Threadbear vouching for it" : undefined;
+}
+
 /** The page file `section` names, held to what a page can have, and what's wrong with it. */
 export function readPluginPage(section: unknown, ui: PluginUi | undefined, readFile: ReadFile): { page?: PluginPage; problems: string[] } {
   if (!isObject(section) || section.page === undefined) return { problems: [] };
@@ -60,9 +66,9 @@ export function readPluginPage(section: unknown, ui: PluginUi | undefined, readF
   const left = (what: string) => void problems.push(`On its page, ${what}.`);
   const page: PluginPage = {};
   if (raw.icon !== undefined) {
-    if (typeof raw.icon !== 'string' || !ICON_RE.test(raw.icon)) left('icon is a symbol\'s name, like "clock"');
-    else if (VOUCHES.test(raw.icon)) left("icon can't be a tick, a shield, a padlock or one of Threadbear's own marks, which would look like Threadbear vouching for it");
-    else page.icon = raw.icon;
+    const bad = iconProblem(raw.icon);
+    if (bad) left(bad);
+    else page.icon = raw.icon as string;
   }
   if (raw.color !== undefined) {
     const color = PAGE_COLORS.find((c) => c === raw.color);
@@ -82,7 +88,9 @@ export function readPluginPage(section: unknown, ui: PluginUi | undefined, readF
         const text = isObject(u) ? shownLine(u.text, USE_TEXT_MAX) : undefined;
         if (!text) return left('each line of use needs its text'), [];
         const icon = (u as { icon?: unknown }).icon;
-        return [{ ...(typeof icon === 'string' && ICON_RE.test(icon) && !VOUCHES.test(icon) ? { icon } : {}), text }];
+        const bad = icon === undefined ? undefined : iconProblem(icon);
+        if (bad) left(`“${text}” has no icon: an ${bad}`);
+        return [{ ...(typeof icon === 'string' && !bad ? { icon } : {}), text }];
       });
       if (use.length) page.use = use;
     }

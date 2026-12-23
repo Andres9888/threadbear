@@ -29,6 +29,10 @@ Look at the page before you call it done.
   on main, so use `preview` until then.
 - **For everywhere, or just you:** any folder of its own, added with **Add a folder**.
 
+One yes can cover every project, unless it runs commands by itself (`reach.run`, or an
+`afterTurn`): then it's turned on a project at a time. So read git with `git` rather than a
+command, and give it `where` if it only makes sense in some projects (`{ "files": [".git"] }`).
+
 Nothing runs until the user turns it on, on the **Plugins** page. You can't do that for them:
 tell them it's there, what it adds and what it can reach.
 
@@ -104,7 +108,8 @@ The user decides from its page, so write that too. `tb plugin new` makes one to 
 - `description` in `plugin.json` is the line under its name: what they get, not how it works
   ("See which worktrees still have work that isn't on main").
 - `about` is a short paragraph on when it helps. `use` is up to three lines on using it,
-  starting with where to find it ("Open Worktrees on the right of any thread in this project").
+  starting with where to find it ("Open Worktrees on the right of a thread"), each with an
+  `icon`. Not a tick, a cross or a warning: those are Threadbear's to give.
 - `sample` is made-up rows for the picture of it in a thread. Make them look real, but never
   copy real ones: names, numbers and paths there are public if the repo is.
 - `icon` and `color` are its tile. Pick a symbol for what it's about. One this app doesn't
