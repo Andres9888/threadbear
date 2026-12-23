@@ -14,10 +14,12 @@ import { isLocalPath } from '../../src/platform.ts';
 import { engineProblem, PluginEngine } from '../../src/plugin-engine.ts';
 import { gitAnswer, runWords } from '../../src/plugin-host.ts';
 import { allowedLink, PluginPanels, readAnswer, withoutReplaced } from '../../src/plugin-panels.ts';
+import { Projects } from '../../src/projects.ts';
 import { projectHas, repoCheckouts } from '../../src/plugin-projects.ts';
 import { commandLine, namesOwnFile, needsProject, parsePluginUi, PLUGIN_NAMESPACE, shownLine, whereAdded } from '../../src/plugin-ui.ts';
 import { globMatch, pathMatch } from '../../src/plugin-words.ts';
 import { CallerGate } from '../../src/rpc-gate.ts';
+import { FakeClock } from '../../src/clock.ts';
 import { makeHarness, tick } from '../helpers/fakes.ts';
 import { tmpDir } from '../helpers/tmp.ts';
 
@@ -58,7 +60,7 @@ function setup(name: string, opts: { on?: boolean } = {}) {
   const events: PluginsListResponse[] = [];
   let changes = 0;
   const store = () =>
-    new AgentPluginsStore({ dataDir: path.join(root, 'data'), homeDir: path.join(root, 'home'), log: quiet(), publish: (p) => events.push(p), skillRoots: () => [], uiOn: () => opts.on ?? true, threadFolders: () => folders, uiChanged: () => changes++, now: () => clock.now });
+    new AgentPluginsStore({ dataDir: path.join(root, 'data'), homeDir: path.join(root, 'home'), log: quiet(), publish: (p) => events.push(p), skillRoots: () => [], uiOn: () => opts.on ?? true, suggestingFolders: () => folders, uiChanged: () => changes++, now: () => clock.now });
   const s = store();
   // Long enough for a folder that's been still, looked at twice.
   const settle = () => {
@@ -837,6 +839,24 @@ test('looking at a command never looks at a path on another computer', (t) => {
   const at = looked.flatMap((m) => m.mock.calls.map((c) => String(c.arguments[0])));
   assert.ok(at.length > 0);
   assert.deepEqual(at.filter((p) => /^([\\/]{2}|NUL)/.test(p.startsWith(root) ? p.slice(root.length + 1) : p)), []);
+});
+
+test("suggestions come from your projects' repos and those with a thread that isn't archived", () => {
+  const root = fs.realpathSync(tmpDir('ui-folders'));
+  const at = (name: string) => {
+    fs.mkdirSync(path.join(root, name), { recursive: true });
+    return path.join(root, name);
+  };
+  const projects = new Projects({ home: at('data'), clock: new FakeClock(), log: quiet(), userHome: root });
+  const h = makeHarness(at('data'), {}, { projects });
+  projects.start(h.runner);
+  const thread = (cwd: string) => h.runner.create({ text: 'hi', accountId: 'claude-3', cwd }).thread.id;
+  thread(at('open'));
+  h.runner.update({ threadId: thread(at('done')), archived: true });
+  projects.create({ title: 'App', folders: [at('app')], by: 'mike' });
+  const old = projects.create({ title: 'Old', folders: [at('old')], by: 'mike' });
+  projects.update(old.id, { archived: true });
+  assert.deepEqual(h.runner.suggestingFolders(), [at('open'), at('app')]);
 });
 
 test('your own suggestions are in your home folder, each for the project it names', () => {

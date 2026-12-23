@@ -19,7 +19,7 @@ Look at the page before you call it done.
 ## Where to put it
 
 - **For one repo:** in the repo, at `.threadbear/plugins/<name>/`, with a line in
-  `.threadbear/plugins.json` so it's suggested to anyone who opens the repo:
+  `.threadbear/plugins.json` so it's suggested to anyone with a thread in the repo, or a project that has it:
 
   ```json
   { "suggests": [{ "path": "./.threadbear/plugins/build-times", "why": "How long each build took" }] }

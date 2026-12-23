@@ -1901,8 +1901,8 @@ With the **Plugins** experiment on, a plugin can add buttons and panels too
 (docs/protocol/plugins.md). `agent-plugins.json` then also holds what you allowed
 each to reach, the projects it's on for and its last ten versions, with a
 read-only copy of each version in `agent-plugins-snapshots/`. The runner reads
-`.threadbear/plugins.json` at the top of the repos your threads are in and in
-your home folder, and the folders of the plugins it suggests, to list them. It
+`.threadbear/plugins.json` at the top of the repos your threads are in and your
+projects have, and in your home folder, and the folders of the plugins it suggests, to list them. It
 runs none of them.
 
 For a new stable Codex release, Threadbear checks the launcher and platform

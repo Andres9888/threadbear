@@ -266,6 +266,13 @@ export const patchesPart = {
     }
   },
 
+  // Whose repos may suggest plugins. A project's too: a repo you're between
+  // threads in is still one of yours.
+  suggestingFolders(this: Runner): string[] {
+    const open = [...this.threads.values()].filter((st) => !st.rt.deleted && !st.rec.archivedAt);
+    return [...open.map((st) => st.rec.cwd), ...(this.projects?.allFolders() ?? [])];
+  },
+
   // The thread as a plugin may be told of it.
   pluginThreadNow(this: Runner, st: ThreadState): PluginThread {
     return { ...this.pluginThread(st), live: this.bucket(st.rec) === 'inbox', full: () => this.modeOf(st.rec) === 'full' };

@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 /// The page's name: the left bar's button and the list's title.
 pub const TITLE: &str = "Plugins";
 /// The list with nothing on it.
-pub const NONE_YET: &str = "No plugins yet. A repo you have a thread in can suggest its own, and they show up here. Or add a folder with a plugin in it. Nothing runs until you turn it on.";
+pub const NONE_YET: &str = "No plugins yet. A repo in one of your projects, or that you have a thread in, can suggest its own, and they show up here. Or add a folder with a plugin in it. Nothing runs until you turn it on.";
 /// Under the page's name while nothing is picked.
 pub const ABOUT: &str = "Plugins add buttons and side panels to your threads. Pick one on the left to see what it's for.";
 /// The warning over a Full access plugin.

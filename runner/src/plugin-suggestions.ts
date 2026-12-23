@@ -15,7 +15,7 @@ import { shownLine } from './plugin-ui.ts';
 
 const MAX_BYTES = 64 * 1024;
 const MAX_ENTRIES = 20;
-const MAX_REPOS = 200;
+const MAX_REPOS = 500;
 const MAX_IN_ALL = 40;
 
 /** `repo` is where it's offered: the repo that suggests it, or for your `own` the project it's for. */

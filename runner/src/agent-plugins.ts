@@ -1237,8 +1237,8 @@ export type AgentPluginsDeps = {
   pathEnv?: () => string | undefined;
   /** Whether plugins may add things you see here (the `plugins` experiment). */
   uiOn?: () => boolean;
-  /** The folders your threads are in, whose repos may suggest plugins. */
-  threadFolders?: () => string[];
+  /** The folders whose repos may suggest plugins: your threads' and your projects'. */
+  suggestingFolders?: () => string[];
   /** What may show, or where, changed: threads read theirs again. */
   uiChanged?: () => void;
   now?: () => number;
@@ -1632,12 +1632,12 @@ export class AgentPluginsStore {
     this.deps.publish?.(this.list());
   }
 
-  /** The plugins repos you have threads in suggest, and your own, without the ones added. Reads only. */
+  /** The plugins the repos of your threads and projects suggest, and your own, without the ones added. Reads only. */
   private suggested(): SuggestedPlugin[] {
     const now = this.now();
     if (!this.suggestedCache || now - this.suggestedCache.at >= SUGGESTED_KEPT_MS) {
       const list: SuggestedPlugin[] = [];
-      for (const s of readSuggestions(this.deps.threadFolders?.() ?? [], this.deps.homeDir)) {
+      for (const s of readSuggestions(this.deps.suggestingFolders?.() ?? [], this.deps.homeDir)) {
         let loaded: LoadedPlugin;
         try {
           loaded = loadAgentPlugin(s.dir, path.join(this.dataRoot, '_probe'), { ...this.loadOpts(), small: true });

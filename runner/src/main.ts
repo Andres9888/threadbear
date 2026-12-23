@@ -543,7 +543,7 @@ async function main(): Promise<void> {
     codexMainDir: cfg.codexMainDir,
     publish: (payload) => runner.publish({ method: 'plugins.updated', params: payload }),
     uiOn: () => !box && experimentOn(cfg.home, 'plugins'),
-    threadFolders: () => [...(runner?.threads.values() ?? [])].filter((st) => !st.rt.deleted && !st.rec.archivedAt).map((st) => st.rec.cwd),
+    suggestingFolders: () => runner?.suggestingFolders() ?? [],
     uiChanged: () => runner?.rereadAllPatches(),
   });
   agentPlugins.syncSkills();

@@ -267,8 +267,8 @@ doesn't know.
 
 `suggested`: `{ repo, repoName, own?, path, dir, why?, name, title?, version?, description?,
 access, fullWhy?, skills?, mcpCommands?, adds, reach, page?, digest?, problem? }[]`, from
-`.threadbear/plugins.json` at the top of the main checkout of repos your threads
-are in, without the ones already added:
+`.threadbear/plugins.json` at the top of the main checkout of the repos your threads
+are in (not archived ones) and your projects have, without the ones already added:
 
 ```json
 { "suggests": [{ "path": "./tools/worktrees-plugin", "why": "Which worktrees have work left" }] }
