@@ -2516,8 +2516,9 @@ stops offering Agent Archive's thread search.
        room, or past the 512 segments Convex lists at once, which only
        joins bring down.) One
        found too big counts for the 15 minutes too. A drop cuts the wait
-       shared by every period short if Convex was given any segment starting
-       in its period, not only the period's own.
+       shared by every period short if anything Convex was last known to
+       hold reaches into its period, whichever period that was put as (or
+       if that isn't known, since a restart).
      - Left as they are: near the limit, text added to one day of a half
        week can leave no room for the half, and so for something taken out
        of another of its days, as in any whole week or month (taking the
@@ -2574,6 +2575,15 @@ stops offering Agent Archive's thread search.
        that takes text out of a part all the time has it sent once more an
        hour than its pace, no oftener. (Piece 2b first had drops keep to the
        pace, up to an hour; its review found that was slower than S7.)
+     - A drop counts for every live segment whose time it's in, not only for
+       the period now laid out there. When an hour closes, the segment it
+       had while open stays live until the closed hour is put in its place,
+       and has the next hour's first minutes too; the same goes for a whole
+       day from the version before, until its first part is put. So the drop
+       is noted in the hour that old segment starts in as well
+       (`dropsReach`, at every look and every put), where it cuts short that
+       period's waits and stands until its put has taken the old segment
+       out, though the newer hour's own put went first.
      - A put with nothing in it (an hour just begun, or a quiet one) asks
        nothing of Convex, so it doesn't end the wait every period is in
        while Convex doesn't answer.

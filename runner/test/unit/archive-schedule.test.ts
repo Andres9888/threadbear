@@ -18,7 +18,7 @@ import { convexSegments } from '../helpers/segment-backend.ts';
 import { ArchiveIndex } from '../../src/archive-index.ts';
 import { Peers, writeDrainInfo, type PeerClient } from '../../src/handover.ts';
 import { ArchiveSearch, formatArchiveSearch, keptThreadIds, type IndexedThread, type IndexState } from '../../src/archive-search.ts';
-import { dayStart, layout, periodSpan, plan, UNDATED_END, type Period } from '../../src/archive-periods.ts';
+import { dayStart, layout, periodOf, periodSpan, plan, UNDATED_END, type Period } from '../../src/archive-periods.ts';
 import { formatIndex, formatRecheck, progressOf, type Behind, type IndexStatus } from '../../src/archive-progress.ts';
 import { nextDue, roomLeft, SHARED, waits, type Last, type PeriodState } from '../../src/archive-schedule.ts';
 import type { Live, LiveSegment } from '../../src/archive-put.ts';
@@ -391,7 +391,7 @@ test('S9: a put that got no answer, of today or a drop: no join goes before it; 
   assert.equal(due(q), OCT);
 });
 
-test('S9: when one before today was last tried: any of them, one no longer laid out too; not today, nor a time ahead of the clock; and whether Convex was given any of a period', () => {
+test('S9: when one before today was last tried: any of them, one no longer laid out too; not today, nor a time ahead of the clock', () => {
   const o = openIndex();
   const d = (n: number) => Date.UTC(2026, 11, n);
   assert.equal(o.index.lastTried(), 0);
@@ -402,12 +402,6 @@ test('S9: when one before today was last tried: any of them, one no longer laid 
   o.index.setLast({ t0: d(2), t1: d(3) }, put(NOW - 9 * MIN));
   o.index.setLast({ t0: d(4), t1: d(5) }, put(NOW + HOUR));
   assert.equal(o.index.lastTried(), NOW - 5 * MIN);
-  o.index.setLast({ t0: d(16), t1: d(17) }, put(NOW, 0));
-  const given = (from: number, to: number) => o.index.everPut({ t0: d(from), t1: d(to) });
-  assert.deepEqual([given(1, 8), given(2, 3), given(1, 2), given(3, 4), given(8, 15), given(15, 22)], [true, true, false, false, false, false], 'one put; not one too big, nor one with no words');
-  // An hour of a day that went up as one, or as one still open.
-  const hour = (n: number, h: number) => o.index.everPut({ t0: d(n) + h * HOUR, t1: d(n) + (h + 1) * HOUR });
-  assert.deepEqual([hour(2, 9), hour(9, 9), hour(16, 9), hour(22, 9)], [true, false, false, true]);
 });
 
 // ---- today in parts (S9)
@@ -2156,6 +2150,238 @@ test('S9: something taken out of a part of 20 MiB a minute after it was put: gon
     assert.ok(next >= 55 && next <= 60, `${next}`);
     assert.equal((await c.find('stays')).length, 1);
   }));
+
+const noAnswer = () => ({ throw: new Error('fetch failed') });
+for (const how of ['no answer', 'no more uploads this hour', 'no answer, asleep over the end of six hours', 'no answer, the runner started again in it', 'no answer to anything, just after its first put'] as const)
+  test(`S9: an outage begun as an hour ends (${how}), its text still in Convex as the open hour's: something taken out of it as Convex answers again is gone in 10 minutes`, () => {
+    const asleep = how.endsWith('six hours');
+    return using({ start: asleep ? clockAt(12, 25) : clockAt(4, 25) }, async (c) => {
+      const seq = await word(c, A, 'secretone');
+      await c.say(A, 'stays');
+      if (how.includes('anything')) c.cs.hooks.upload = () => ((c.cs.hooks.live = noAnswer), undefined);
+      await c.pass();
+      assert.equal((await c.find('secretone')).length, 1);
+      c.cs.hooks.ticket = how.startsWith('no more') ? () => refusal('rateLimited') : noAnswer;
+      const wait = () => tryOf(c, -1)?.fails ?? 0;
+      c.advance((asleep ? clockAt(19, 20) : clockAt(5, 15)) - c.now());
+      for (let i = 0; i < 260 && wait() < 5; i++) await c.pass(MIN, MIN);
+      assert.equal(wait(), 5);
+      if (how.includes('started again')) await c.restart();
+      c.cs.hooks.ticket = c.cs.hooks.live = undefined;
+      await takeOut(c, A, seq);
+      const took = await gone(c, 'secretone');
+      assert.ok(took <= 11, `${took}`);
+      assert.equal((await c.find('stays')).length, 1);
+    });
+  });
+
+test('S9: something taken out in an outage of what no live segment ever had: the wait goes on as long as it would', () =>
+  using({ start: clockAt(4, 25) }, async (c) => {
+    const seq = await word(c, A, 'secretone');
+    await c.say(A, 'stays');
+    c.cs.hooks.ticket = noAnswer;
+    const wait = () => tryOf(c, -1)?.fails ?? 0;
+    for (let i = 0; i < 260 && wait() < 5; i++) await c.pass(MIN, MIN);
+    c.cs.hooks.ticket = undefined;
+    await takeOut(c, A, seq);
+    assert.deepEqual(await c.pass(55 * MIN, 5 * MIN), []);
+    await c.pass(10 * MIN, 5 * MIN);
+    assert.equal((await c.find('stays')).length, 1);
+  }));
+
+test("S9: a drop in the newer hour, noted after the last look: the closed hour's too once the newer one is put, by when it was and which, never over a later one of its own; gone with the old segment", () => {
+  const o = openIndex();
+  const [H, next] = [
+    { t0: clockAt(0), t1: clockAt(1) },
+    { t0: clockAt(1), t1: null },
+  ];
+  o.clock.now = clockAt(1, 30);
+  new Thread(o.threadsDir, A).add(clockAt(0, 30), user('one'));
+  o.catchUp(A);
+  const db = o.index.db;
+  const hour = (h: number) => clockAt(h) / HOUR;
+  const drop = (h: number, dseq: number, at: number) => db.prepare("INSERT OR REPLACE INTO dirt_hour(hour, dseq, kind, dropped, since, at, drop_at) VALUES (?, ?, 'drop', ?, ?, ?, ?)").run(hour(h), dseq, dseq, at, at, at);
+  const day = () => (db.prepare('SELECT max(dropped) AS n FROM dirt WHERE day = ?').get(clockAt(0) / DAY) as { n: number | null }).n;
+  const old = { id: 'old', ...next, t0: H.t0 };
+  const live = [old, { id: 'new', ...next, buildSeq: 1 }];
+  db.exec('DELETE FROM dirt_hour');
+  drop(1, 7, clockAt(1, 20));
+  o.index.buildDone([{ ...next, bytes: 1 }], 7, { buildSeq: 1, at: clockAt(1, 29) }, { live });
+  assert.equal(o.state(span(next), live).dirt, undefined);
+  assert.deepEqual(o.state(span(H), live).dirt, { since: clockAt(1, 20), at: clockAt(1, 20), drop: { since: clockAt(1, 20), seq: 7 } });
+  // One of its own since, and an earlier one again.
+  drop(0, 9, clockAt(1, 25));
+  drop(1, 8, clockAt(1, 24));
+  o.index.dropsReach(live);
+  assert.deepEqual(o.state(span(H), live).dirt!.drop, { since: clockAt(1, 25), seq: 9 });
+  // Only what the old one reaches into, and nothing once it's gone.
+  o.index.buildDone([{ ...H, bytes: 1 }], 9, { buildSeq: 2, at: o.clock.now }, { live: [{ id: 'closed', ...H, buildSeq: 2 }, live[1]!] });
+  o.index.dropsReach([{ ...H }, next]);
+  assert.equal(o.state(span(H), live).dirt, undefined);
+  assert.equal(o.state(span(next), live).dirt!.drop!.seq, 8);
+  drop(1, 10, clockAt(1, 26));
+  o.index.dropsReach(live);
+  assert.equal(day(), 10, "an older runner's days have it too");
+  o.index.close();
+});
+
+for (const first of ['an hour', 'the whole day, from the version before', 'an hour, and once more after it,'] as const)
+  test(`S9: ${first} refused time after time as its newer text goes up, the old open segment still live with some of that: what is taken out of it is gone in 15 minutes`, () =>
+    using({ start: first.startsWith('an hour') ? clockAt(1, 2) : clockAt(0, 20) }, async (c) => {
+      if (first.startsWith('an hour')) await c.say(A, 'stays', clockAt(0, 30));
+      let seq = await word(c, A, 'secretone');
+      let old = '';
+      // The first part of the day, as it's closed, is refused.
+      c.cs.hooks.ticket = (a) => (a.replaces.includes(old) ? refusal('tooMany') : undefined);
+      if (first.startsWith('an hour')) {
+        assert.deepEqual((await c.pass()).map((p) => p.exact), ['2026-12-22..now']);
+      } else {
+        // As that version leaves it: all to now in one, from midnight.
+        await c.pass();
+        c.advance(clockAt(1, 10) - c.now());
+        await c.say(A, 'stays');
+        seq = await word(c, A, 'secrettwo');
+        c.cs.hooks.ticket = undefined;
+        await c.pass();
+        c.cs.hooks.ticket = (a) => (a.replaces.includes(old) ? refusal('tooMany') : undefined);
+      }
+      const w = first.startsWith('an hour') ? 'secretone' : 'secrettwo';
+      assert.deepEqual(await c.exactly(), ['2026-12-22..now']);
+      old = (await c.cs.live()).segments[0]!.id;
+      const after = first.includes('once more');
+      for (let i = 0; i < 40 && (tryOf(c, clockAt(0))?.fails ?? 0) < (after ? 3 : 4); i++) {
+        if (i % 3 === 0) await c.say(B, `more${i}`);
+        await c.pass(5 * MIN);
+      }
+      assert.equal(tryOf(c, clockAt(0))!.fails, after ? 3 : 4);
+      assert.equal((await c.find(w)).length, 2, 'in the old one and its own');
+      if (after) {
+        // Its try comes before the newer hour's put, so what's taken out has to be known as its own by then.
+        c.advance(tryOf(c, clockAt(0))!.at + 59 * MIN - c.now());
+        await takeOut(c, A, seq);
+        await c.pass(3 * MIN, MIN);
+        assert.equal(tryOf(c, clockAt(0))!.fails, 1, 'counted from there');
+      }
+      c.cs.hooks.ticket = undefined;
+      if (!after) await takeOut(c, A, seq);
+      const took = await gone(c, w);
+      assert.ok(took <= 16, `${took}`);
+      assert.equal((await c.find('stays')).length, 1);
+    }));
+
+// A day at random, over ends of hours and of six, asleep, started again, with
+// Convex not answering, taking no more uploads, or refusing all but the open
+// hour, in parts up to 28 MiB: each word taken out is gone about as
+// soon as S7's rules, with all of the day in one segment, would have had it out after the same failures.
+async function atRandom(seed: number): Promise<number[]> {
+  let x = seed * 2654435761;
+  const rnd = () => ((x = (Math.imul(x ^ (x >>> 15), 2246822519) + 0x9e3779b9) | 0), ((x ^ (x >>> 13)) >>> 0) / 2 ** 32);
+  const pick = <T>(xs: readonly T[]) => xs[Math.floor(rnd() * xs.length)]!;
+  const perHour = pick([1, 4.6]);
+  const out: number[] = [];
+  const log: string[] = [];
+  await using({ start: clockAt(0, 20) + Math.floor(rnd() * 13) * HOUR }, async (c) => {
+    const said: { id: string; w: string; seq: number; ts: number }[] = [];
+    const taken: { w: string; ts: number; at: number; by7?: number }[] = [];
+    let down: { how: string; from: number; until: number } | undefined;
+    // When Convex last wouldn't, or this Mac was asleep.
+    let since = 0;
+    let talk = 0.3;
+    // S7's day: when it was put last, and when a drop last had it put ahead of its time; text it lacks.
+    const day = { put: 0, early: 0, dirty: false };
+    c.cs.hooks.ticket = () => (down?.how === 'no answer' ? noAnswer() : down?.how === 'no more' ? refusal('rateLimited') : down?.how === 'refused' && (c.s as unknown as { going: Period }).going.t1 !== null ? refusal('tooMany') : undefined);
+    const mark = (what: string) => log.push(`${new Date(c.now()).toISOString().slice(11, 16)} ${what}`);
+    const s7 = () => {
+      const now = c.now();
+      const db = new DatabaseSync(path.join(c.home, 'archive-search', 'index.db'), { readOnly: true });
+      const failed = (where: string) => db.prepare(`SELECT max(at) AS at, max(fails) AS fails FROM seg_tries WHERE fails > 0 AND ${where}`).get() as { at: number | null; fails: number };
+      const [all, own] = [failed('t0 = -1'), failed(`t0 >= ${dayStart(now)}`)];
+      db.close();
+      const waiting = taken.filter((t) => t.by7 === undefined);
+      const newest = Math.max(0, ...waiting.map((t) => t.at));
+      const held = (l: typeof all, least: number, most: number) => l.at !== null && now - l.at < (newest > l.at ? least : Math.min(most, least * 2 ** (l.fails - 1)));
+      if (down || held(all, 10 * MIN, HOUR) || held(own, 15 * MIN, 6 * HOUR) || now - day.put < 15 * MIN) return;
+      const soon = now - day.put < Math.min(120, 3 * perHour * ((now - dayStart(now)) / HOUR)) * MIN;
+      if (waiting.length) {
+        if (soon && now - day.early < HOUR) return;
+        if (now - newest < 2 * MIN && now - Math.min(...waiting.map((t) => t.at)) < 10 * MIN) return;
+        if (soon) day.early = now;
+        for (const t of waiting) t.by7 = now;
+      } else if (soon || !day.dirty) return;
+      Object.assign(day, { put: now, dirty: false });
+    };
+    for (let i = 0, end = c.now() + 6 * HOUR; c.now() < end || taken.length; i++) {
+      // More likely when it's hardest: just after a put, or as Convex answers again.
+      let likely = 0.03;
+      let refused = Infinity;
+      if (down && c.now() >= down.until) {
+        mark('up');
+        likely = 0.7;
+        if (down.how === 'refused') refused = down.from;
+        down = undefined;
+      }
+      if (c.puts.at(-1) && c.now() - c.puts.at(-1)!.at < 4 * MIN) likely = 0.15;
+      if (rnd() < 0.03) talk = pick([0, 0, 0.3]);
+      if (c.now() < end) {
+        if (rnd() < talk) {
+          const id = pick([A, B]);
+          const w = `w${i}x`;
+          const ts = rnd() < 0.2 ? Math.max(dayStart(c.now()), c.now() - Math.floor(rnd() * 5 * HOUR)) : c.now();
+          said.push({ id, w, seq: await word(c, id, w, ts), ts });
+          day.dirty = true;
+        }
+        if (said.length && rnd() < likely) {
+          // After refusals, the first from just after an hour began: the segment of the hour before, still open, has it too.
+          const t = said.find((x) => x.ts > refused && x.ts % HOUR < 15 * MIN) ?? pick(said);
+          said.splice(said.indexOf(t), 1);
+          if ((await c.find(t.w)).length) {
+            await takeOut(c, t.id, t.seq);
+            taken.push({ w: t.w, ts: t.ts, at: c.now() });
+            mark(`out ${t.w}`);
+          }
+        }
+        if (!down && rnd() < 0.03) {
+          const how = pick(['no answer', 'no more', 'refused']);
+          down = { how, from: c.now(), until: c.now() + (how === 'refused' ? 80 + rnd() * 100 : 10 + rnd() * 140) * MIN };
+          if (how === 'refused') talk = 0.3;
+          mark(how);
+        }
+        if (rnd() < 0.01) await c.restart();
+      }
+      s7();
+      const n = c.puts.length;
+      await c.pass();
+      for (const p of c.puts.slice(n)) mark(`put ${p.exact.replaceAll('2026-12-22', '')}`);
+      if (down) {
+        since = c.now();
+        // S7's may have got it out just before; as well not.
+        for (const t of taken) t.by7 = undefined;
+      }
+      sized(c, (p) => Math.min(28, perHour * Math.max(0.1, ((p.t1 ?? c.now()) - p.t0) / HOUR)));
+      for (const t of [...taken]) {
+        // Never held to less than its longest ordinary wait: 15 minutes after a put, and 10 to be quiet.
+        // The second of a part within the hour waits for the hour, as S7's did for the whole day (there the first may not have counted).
+        const early = tryOf(c, periodOf(plan(c.now()), t.ts).t0)?.early ?? 0;
+        const by = Math.max(t.by7 ?? Infinity, Math.max(t.at, since) + 27 * MIN, early + HOUR) + 4 * MIN;
+        if ((await c.find(t.w)).length) {
+          assert.ok(c.now() <= by, `seed ${seed}, ${perHour} MiB an hour: ${t.w} still there\n${log.join('\n')}`);
+          continue;
+        }
+        mark(`gone ${t.w}`);
+        out.push((c.now() - t.at) / MIN);
+        taken.splice(taken.indexOf(t), 1);
+      }
+      const asleep = rnd() < 0.01;
+      c.advance((asleep ? 10 + Math.floor(rnd() * 90) : 2) * MIN);
+      if (asleep) (mark('awake'), (since = c.now()));
+    }
+  });
+  return out;
+}
+
+// Those that found each of what the review did, before it was fixed; `SEEDS=1,2,3` for others.
+for (const seed of process.env.SEEDS?.split(',').map(Number) ?? [8, 32, 34, 36])
+  test(`S9: what is taken out of today, at random (${seed}), beside S7's rules`, async () => void (await atRandom(seed)));
 
 for (const what of ['the experiment', 'sync', 'an older backend (the archive)', 'an older backend (its segments)', 'a runner key', 'a handover'] as const) {
   test(`S7: off by ${what}: no build and no call; on again, it goes on; switched off mid-put, it stops there`, async () => {

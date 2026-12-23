@@ -26,7 +26,7 @@ import { packFiles } from './archive-format.ts';
 import { buildDir, SegmentBuild, type BuildResult, type BuildStep } from './archive-build.ts';
 import { periodOf, samePeriod, stillPlanned, type Period } from './archive-periods.ts';
 import { lastPut, nextDue, SHARED, waits, type Last } from './archive-schedule.ts';
-import { inPeriod } from './archive-put.ts';
+import { inPeriod, type LiveSegment } from './archive-put.ts';
 import { progressOf } from './archive-progress.ts';
 import type { ArchiveReply, ArchiveRequest, BuildDue, IndexState, Pieces } from './archive-search.ts';
 import { failWords, maskFailWords } from './archive-fail-words.ts';
@@ -85,6 +85,8 @@ let maskedSince = 0;
 // for the next. `heapPeak`: the most this worker's heap and buffers held
 // over its slices.
 let snapshot: BuildSnapshot | undefined;
+// What Convex was last known to hold live (none: not heard since this worker began).
+let lastLive: readonly LiveSegment[] | undefined;
 // The period last begun (buildNote), and what was kept of one starting with it, to put back if it's cut smaller (buildPieces).
 let before: { p: Period; was: ReturnType<ArchiveIndex['tryAt']> } | undefined;
 // The last build that ended finished (buildEnd), until buildDone or another
@@ -503,9 +505,10 @@ function answer(req: ArchiveRequest): unknown {
       // thread that can't be read leaves the backfill (`failed`).
       if (!known || building || snapshot || index.holdLeft() !== undefined || !listed || backfill.length) return {} satisfies BuildDue;
       const now = Date.now();
-      const { periods, all } = index.periodStates(req.look?.live.segments ?? []);
-      // Only a drop of something Convex has hurries that (asked of what's kept here: this is before the look).
-      const drops = periods.map((p) => (p.dirt?.drop && index!.everPut(p) ? p.dirt.drop.seq : -1));
+      if (req.look) index.dropsReach((lastLive = req.look.live.segments));
+      const { periods, all } = index.periodStates(lastLive ?? []);
+      // Only a drop of something Convex may have hurries that: by what it last held, as this is before the look.
+      const drops = periods.map((p) => (p.dirt?.drop && (p.held || !lastLive) ? p.dirt.drop.seq : -1));
       if (waits(all, now, Math.max(-1, ...drops), SHARED)) return {} satisfies BuildDue;
       if (!req.look) return { look: true } satisfies BuildDue;
       const due = nextDue(periods, req.look, now, index.lastTried(now));
@@ -637,7 +640,8 @@ function answer(req: ArchiveRequest): unknown {
       const f = finished;
       if (f?.buildSeq !== req.buildSeq) throw new Error('no finished build to record put');
       finished = undefined;
-      return { clean: index.buildDone(f.periods, f.dseq, f) };
+      if (req.live) lastLive = req.live;
+      return { clean: index.buildDone(f.periods, f.dseq, f, req) };
     }
     case 'confirm':
       index.confirm(req.marks, { ...(req.stretch ? { stretch: req.stretch } : {}), ...(req.complete ? { complete: true } : {}) });

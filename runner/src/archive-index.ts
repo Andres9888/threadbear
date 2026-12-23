@@ -29,7 +29,7 @@ import type { PersistedEvent } from './protocol.ts';
 import { DocBuilder, exactMatch, fold, inputText, rankedMatch, RECENCY_BOOST, recencyFactor, snippet, type RawDoc } from './archive-docs.ts';
 import { SCRUB_RULES_VERSION, scrubEveryString } from './redaction.ts';
 import { firstOwnSeq, MAX_BLOCK_TEXT, type ArchiveBlock } from './archive-format.ts';
-import { dayStart, layout, UNDATED_END, type Period } from './archive-periods.ts';
+import { dayStart, layout, periodOf, UNDATED_END, type Period } from './archive-periods.ts';
 import { NAMES, type LeftOut } from './archive-progress.ts';
 import type { DirtOf, PeriodState, Last } from './archive-schedule.ts';
 import { applySpans, clipSpans, mergeSpans, sameSpans, unionSpans, type Span } from './secret-values.ts';
@@ -2302,11 +2302,6 @@ export class ArchiveIndex {
     return (this.read('SELECT max(at) AS at FROM (SELECT at FROM seg_tries WHERE t0 != ? AND t0 < ? AND t1 IS NOT NULL AND at <= ? UNION ALL SELECT at FROM seg_big WHERE t0 < ? AND at <= ?)').get(EVERY, today, now, today, now) as { at: number | null }).at ?? 0;
   }
 
-  /** Whether Convex was ever given a segment reaching into it, as far as the tries kept say: its own, a smaller one, or one from before it (a day not cut up yet). */
-  everPut(p: Period): boolean {
-    return this.read('SELECT 1 AS x FROM seg_tries WHERE t0 >= 0 AND t0 < ? AND (t0 >= ? OR t1 IS NULL OR t1 > ?) AND put IS NOT NULL AND needs IS NOT 0 LIMIT 1').get(rowsTo(p), p.t0, p.t0) !== undefined;
-  }
-
   setLast(p: Period | undefined, l: Last): void {
     this.write('INSERT OR REPLACE INTO seg_tries(t0, t1, at, fails, dseq, needs, put, early, lost, was) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', p?.t0 ?? EVERY, p?.t1 ?? null, l.at, l.fails, l.dseq, l.needs ?? null, l.put ?? null, l.early ?? null, l.lost ?? null, l.was ? JSON.stringify(l.was) : null);
   }
@@ -2384,6 +2379,47 @@ export class ArchiveIndex {
   }
 
   /**
+   * What's taken out counts for every live segment whose time it's in: one
+   * reaching past the end of the period it starts in (an hour since closed,
+   * a day since cut into parts) has the drops past there noted in the hour
+   * it starts in, too, as only a put of that period retires it. So a drop
+   * hurries that put as its own period's, and stands till it's done,
+   * though its own went clean before.
+   */
+  dropsReach(live: readonly Period[]): void {
+    this.db.exec('BEGIN');
+    try {
+      this.reachBack(live);
+      this.db.exec('COMMIT');
+    } catch (e) {
+      this.db.exec('ROLLBACK');
+      throw e;
+    }
+  }
+
+  // Inside the caller's transaction. Nothing's written that is noted already.
+  private reachBack(live: readonly Period[]): void {
+    const periods = this.periods();
+    for (const s of live) {
+      const { t1 } = periodOf(periods, s.t0);
+      if (t1 === null || (s.t1 !== null && s.t1 <= t1)) continue;
+      const hour = dirtHour(s.t0);
+      const wrote = this.write(
+        `INSERT INTO dirt_hour(hour, dseq, kind, dropped, since, at, drop_at)
+          SELECT ?, max(coalesce(dropped, dseq)), 'drop', max(coalesce(dropped, dseq)), min(coalesce(drop_at, 0)), max(coalesce(at, 0)), min(coalesce(drop_at, 0)) FROM dirt_hour WHERE kind IS NOT 'grew' AND hour >= ? AND hour < ? HAVING count(*) > 0
+          ON CONFLICT(hour) DO UPDATE SET
+          drop_at = CASE WHEN kind = 'grew' THEN excluded.drop_at ELSE min(coalesce(drop_at, 0), excluded.drop_at) END,
+          dropped = excluded.dropped, kind = 'drop', dseq = max(dseq, excluded.dseq), at = max(coalesce(at, 0), excluded.at)
+          WHERE kind = 'grew' OR coalesce(dropped, dseq) < excluded.dropped`,
+        hour,
+        dirtRange({ t0: t1, t1: null })[0],
+        dirtRange(s)[1],
+      ).changes;
+      if (wrote) this.dayDirt([dayOf(hour)]);
+    }
+  }
+
+  /**
    * Guard 7: a build whose segments Convex took (S6's put), or that had
    * nothing to put: its periods' hours clean, only those touched at or
    * before its snapshot (`dseq`), so a touch since (text added under it, a
@@ -2391,13 +2427,15 @@ export class ArchiveIndex {
    * the next; one kept whose last drop the build had seen is only grown
    * now. Only ever for a build put: one thrown away, failed, too big or
    * stale leaves its dirt. `by`: the build and its snapshot's
-   * time, kept for today's (openBuilt), unless it was empty. Returns how many hours went clean.
+   * time, kept for today's (openBuilt), unless it was empty. `live`: what
+   * Convex holds since that put (dropsReach). Returns how many hours went clean.
    */
-  buildDone(periods: readonly (Period & { bytes?: number })[], dseq: number, by?: { buildSeq: number; at: number }): number {
+  buildDone(periods: readonly (Period & { bytes?: number })[], dseq: number, by?: { buildSeq: number; at: number }, { live = [] }: { live?: readonly Period[] } = {}): number {
     this.db.exec('BEGIN');
     try {
       let n = 0;
       const now = this.clock();
+      this.reachBack(live);
       for (const p of periods) {
         const early = this.lastOf(p)?.early;
         // What it retired, or stood in the place of; and every period's wait, but
