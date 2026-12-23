@@ -111,7 +111,10 @@ static boolean_t zone_check(malloc_zone_t *z) { return 1; }
 static void zone_print(malloc_zone_t *z, boolean_t verbose) {}
 static void zone_log(malloc_zone_t *z, void *p) {}
 static void zone_lock(malloc_zone_t *z) {}
-static void zone_statistics(malloc_zone_t *z, malloc_statistics_t *stats) {}
+// Malloc adds up every zone's answer from a struct it hasn't cleared.
+static void zone_statistics(malloc_zone_t *z, malloc_statistics_t *stats) {
+  memset(stats, 0, sizeof(*stats));
+}
 static boolean_t zone_no(malloc_zone_t *z) { return 0; }
 static void zone_discharge(malloc_zone_t *z, void *p) {}
 

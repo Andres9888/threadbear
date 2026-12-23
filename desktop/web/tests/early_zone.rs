@@ -39,6 +39,16 @@ fn check() -> Result<(), std::io::Error> {
             zones: *mut *mut *mut c_void,
             count: *mut c_uint,
         ) -> i32;
+        fn malloc_zone_statistics(zone: *mut c_void, stats: *mut Stats);
+    }
+    /// malloc_statistics_t.
+    #[repr(C)]
+    #[derive(Debug, PartialEq)]
+    struct Stats {
+        blocks: c_uint,
+        in_use: usize,
+        most_in_use: usize,
+        allocated: usize,
     }
     fn default_zone() -> *mut c_void {
         let (mut zones, mut count) = (std::ptr::null_mut(), 0);
@@ -65,9 +75,12 @@ fn check() -> Result<(), std::io::Error> {
         }
     }
 
-    threadbear_web::reserve_malloc_zone();
-    // Nothing more the second time.
-    threadbear_web::reserve_malloc_zone();
+    // SAFETY: the process has only this thread.
+    unsafe {
+        threadbear_web::reserve_malloc_zone();
+        // Nothing more the second time.
+        threadbear_web::reserve_malloc_zone();
+    }
 
     // First as this Mac has malloc: a forked child has to live, as the
     // terminal's shells are (with malloc's nano zone on, each one crashed).
@@ -127,6 +140,23 @@ fn check() -> Result<(), std::io::Error> {
         kept,
         "Chromium didn't find the zone it looks for, so it takes the system's out for a moment"
     );
+    // It has to say it holds nothing: malloc adds up every zone's answer from
+    // a struct it hasn't cleared.
+    let mut stats = Stats {
+        blocks: 7,
+        in_use: 7,
+        most_in_use: 7,
+        allocated: 7,
+    };
+    // SAFETY: `first` is the kept zone, which is never freed.
+    unsafe { malloc_zone_statistics(first, &mut stats) };
+    let nothing = Stats {
+        blocks: 0,
+        in_use: 0,
+        most_in_use: 0,
+        allocated: 0,
+    };
+    assert_eq!(stats, nothing, "the kept zone's statistics");
     assert_eq!(default_zone(), chromium, "Chromium's zone is the default");
 
     // Freed, grown and made by the zones it leaves.
