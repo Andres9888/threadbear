@@ -2234,7 +2234,11 @@ export const heartbeat = mutation({
 async function uniqueName(ctx: MutationCtx, runnerId: string, raw: string): Promise<string> {
   const name = normalName(raw) || runnerId;
   const taken = new Set<string>();
-  for await (const r of ctx.db.query('runners')) if (r.runnerId !== runnerId) taken.add(nameSkeleton(r.name));
+  // A cloud runner that's been deleted keeps its row, for its threads, but not
+  // its name: the next one is Cloud again. There's one at a time (cloudHost.ts).
+  const cloud = (await ctx.db.query('cloudHosts').first())?.runnerId;
+  const deleted = (id: string) => id !== cloud && /^cloud-[0-9a-f]{8}$/.test(id);
+  for await (const r of ctx.db.query('runners')) if (r.runnerId !== runnerId && !deleted(r.runnerId)) taken.add(nameSkeleton(r.name));
   // The base is cut so the suffix always fits; a few tries, then the id alone
   // (unique among runners by itself), so this always ends.
   const base = (suffix: string) => `${name.slice(0, Math.max(1, NAME_CHARS - suffix.length)).trim()}${suffix}`;

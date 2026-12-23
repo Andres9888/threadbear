@@ -96,7 +96,7 @@ async function setup(t: TestContext) {
   const bootToken = (): string => fly.machines[0]!.config.env.RUNNER_BOOT_TOKEN;
   // As fly-runner.sh does it: the key is the machine's own.
   const exchange = async (key = KEY, token = bootToken()): Promise<string> => (await call(b.ctx, cloudHost.exchange, { bootToken: token, keyHash: crypto.createHash('sha256').update(key).digest('hex') }), key);
-  const beat = (key: string) => call(b.ctx, sync.heartbeat, { key, runner: { runnerId: RUNNER, name: 'Cloud', version: 'v', draining: false, threadCount: 0, startedAt: new Date().toISOString() } });
+  const beat = (key: string, runnerId = RUNNER) => call(b.ctx, sync.heartbeat, { key, runner: { runnerId, name: 'Cloud', version: 'v', draining: false, threadCount: 0, startedAt: new Date().toISOString() } });
   const seen = async () => (await call(b.ctx, cloudHost.cloud, { key: OWNER })).runner;
   return { ...b, a, fly, ask, jobs, run, pass, row, state, bootToken, exchange, beat, seen };
 }
@@ -128,6 +128,25 @@ test('set up, checked in, then deleted: one machine and disk, and nothing left',
   await s.pass(2 * 60_000);
   assert.deepEqual([s.row(), s.fly.machines, s.fly.volumes, s.fly.app], [undefined, [], [], false]);
   await s.ask({ runnerId: 'cloud-2' });
+});
+
+test('a second Cloud is Cloud too, not one with its id after it, while the first still has its name', async (t) => {
+  const s = await setup(t);
+  const second = 'cloud-5e6f7a8b';
+  const names = () => Object.fromEntries(s.rows('runners').map((r: Thing) => [r.runnerId, r.name]));
+  await s.ask();
+  await s.run();
+  await s.beat(await s.exchange());
+  await call(s.ctx, cloudHost.removeCloud, { key: OWNER, runnerId: RUNNER });
+  await s.run();
+  await s.pass(2 * 60_000);
+  assert.equal(names()[RUNNER], 'Cloud', 'its threads still say where they ran');
+  s.fly.app = true;
+  await s.ask({ runnerId: second });
+  await s.run();
+  const key = await s.exchange('tbr_' + 'c'.repeat(64));
+  await s.beat(key, second);
+  assert.equal(names()[second], 'Cloud');
 });
 
 test('neither key can be read from the row, the jobs, an answer or an error', async (t) => {
