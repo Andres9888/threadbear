@@ -412,9 +412,45 @@ pub fn try_symbol(name: &str) -> Option<Icon> {
         "macwindow" => IconName::AppWindow,
         "line.3.horizontal.decrease" => IconName::ListFilter,
         "scope" => IconName::Target,
-        _ => return None,
+        _ => return plugin_symbol(name).map(Icon::new),
     };
     Some(Icon::new(lucide))
+}
+
+/// What only plugins and patches name, for their tiles, panels and rows.
+fn plugin_symbol(name: &str) -> Option<IconName> {
+    Some(match name {
+        "app.badge" => IconName::SquareDot,
+        "banknote" => IconName::Banknote,
+        "chart.bar" => IconName::ChartColumn,
+        "chart.line.uptrend.xyaxis" => IconName::TrendingUp,
+        "chart.xyaxis.line" => IconName::ChartLine,
+        "chart.pie" => IconName::ChartPie,
+        "checkmark.circle" => IconName::CircleCheck,
+        "checkmark.seal" => IconName::BadgeCheck,
+        "cube" => IconName::Box,
+        "dog" => IconName::Dog,
+        "figure.walk" => IconName::Footprints,
+        "headphones" => IconName::Headphones,
+        "house.lodge" => IconName::Warehouse,
+        "internaldrive" => IconName::HardDrive,
+        "iphone.gen3" => IconName::Smartphone,
+        "list.number" => IconName::ListOrdered,
+        "map" => IconName::Map,
+        "memorychip" => IconName::MemoryStick,
+        "person.3" => IconName::UsersRound,
+        "person.badge.key" => IconName::UserKey,
+        "play.rectangle" => IconName::SquarePlay,
+        "plus.circle" => IconName::CirclePlus,
+        "puzzlepiece.extension" => IconName::Puzzle,
+        "rectangle.on.rectangle" => IconName::Copy,
+        "sofa" => IconName::Sofa,
+        "text.book.closed" => IconName::BookText,
+        "tray.and.arrow.down" => IconName::Import,
+        "video" => IconName::Video,
+        "water.waves" => IconName::WavesHorizontal,
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
