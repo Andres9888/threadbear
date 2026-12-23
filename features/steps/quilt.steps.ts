@@ -127,7 +127,10 @@ Then('the share animation is playing', async function (this: ThreadbearWorld) {
   await this.until('a frame of the share animation', (d) => quilt(d)?.open?.page === 'share' && Boolean(quilt(d)?.open?.shareFrame));
 });
 
+// Words go on the clipboard first: Windows has one for every scenario, and an
+// earlier one's picture was taken for this one's (23 Dec, run 51238004117).
 When("I copy the quilt's picture", async function (this: ThreadbearWorld) {
+  await this.app.do({ cmd: 'clipboard', set: 'no picture yet' });
   await this.app.do({ cmd: 'click', title: 'Copy the finished picture' });
 });
 
