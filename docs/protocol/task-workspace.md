@@ -103,6 +103,21 @@ condition holds. Plans and work already completed do not qualify. A chat
 suggestion and its Tasks entry refer to one match. Opening an existing
 thread or preparing a new draft does not send a message.
 
+## Which threads are linked
+
+`threadIds` are the threads working on a task: its status, Needs you and the
+panel's card all follow them. An agent's update_tasks links its thread only
+when it sets the task `doing`, `waiting` or `done`, or adds a subtask (a piece
+of what it's on, which "Closing an agent's subtask" judges by its threads).
+Adding a top-level to do, commenting, editing a field or dropping it leaves the thread unlinked; the
+history entry's `threadId` still says where it came from, and the thread's
+reply still shows what it changed. A thread the user picks or starts, and one
+the librarian matches, is linked whatever the state. Until 23 Dec 2026 every
+edit linked, so a thread that noted an errand for the user put its own
+unrelated question on that errand; the runner's start unlinks the top-level to
+dos that nothing has changed since an agent added them. With the workspace off
+there is no history, so adding still links.
+
 ## Who adds what
 
 The top level of the list is the user's. Agents work underneath it. With
@@ -383,7 +398,8 @@ from 164.
 
 With the experiment enabled, agents can pass a task id to list_tasks for
 recent activity, choose project "unfiled", and use projectIds and tags on
-add or edit and comment on edit in update_tasks. Edits link the current thread.
+add or edit and comment on edit in update_tasks. An edit links the current
+thread only when it takes the work up or adds a subtask (Which threads are linked).
 update_tasks' `due` asks agents to set it when the user gives a deadline
 ("by Friday"), so the desktop Tasks badge counts it once it's due.
 
@@ -415,7 +431,8 @@ fit), the whole row as `details`, the thread's project or none as
 projectIds, and `threadId`, which only marks the created activity, so the
 thread stays unassigned there too. The row then says "Saved as #N" while
 the card is open.
-For an existing task agents link to it and record outcomes in its history.
+For an existing task agents record outcomes in its history, and link to it by
+taking it up.
 New subtasks are for milestones and research under a task the user has.
 Keep routine steps and current Needs you requests in the thread.
 

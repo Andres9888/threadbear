@@ -1572,15 +1572,73 @@ test('task references use current project membership and refuse ambiguous number
 
 test('unlinking a mistaken task match sticks across restarts and automatic edits', async () => {
   const { store, home } = make({ workspace: true });
-  const task = store.create({ projectId: 'p1', title: 'Offline capture', by: 'agent', threadId: 'wrong' });
+  const task = store.create({ projectId: 'p1', title: 'Offline capture', by: 'agent', state: 'doing', threadId: 'wrong' });
   taskMethods(store)['tasks.update']({ taskId: task.id, removeThread: 'wrong' });
   const copy = make({ workspace: true, home }).store;
   assert.deepEqual(copy.get(task.id)?.threadIds, []);
   assert.match((await copy.activity({ taskId: task.id })).items.at(-1)!.body, /Unlinked/);
   assert.throws(() => copy.update(task.id, { by: 'librarian', addThread: 'wrong' }), /unlinked/);
   assert.throws(() => copy.update(task.id, { by: 'agent', addThread: 'wrong', state: 'done' }), /unlinked/);
-  assert.equal(copy.get(task.id)?.state, 'todo');
+  assert.equal(copy.get(task.id)?.state, 'doing');
+  // It can still say something on it, without linking.
+  assert.deepEqual(copy.update(task.id, { by: 'agent', addThread: 'wrong', comment: 'Seen' }).threadIds, []);
   assert.deepEqual(copy.update(task.id, { addThread: 'wrong' }).threadIds, ['wrong']);
+});
+
+// 23 Dec 2026: a thread about Earshot noted "Give Josh his pocket money" for
+// Mike, was linked for it, and its own question about a phone buzz showed on
+// that task as if it were about the pocket money.
+test('a thread that only writes a task down or comments is in its history, not linked; one that takes it up is', async () => {
+  const { store } = make({ workspace: true });
+  const errand = store.create({ projectId: 'p1', title: 'Pocket money', by: 'agent', threadId: 'noter', owner: { kind: 'you' } });
+  assert.deepEqual(errand.threadIds, []);
+  for (const edit of [{ comment: 'For Sunday' }, { due: '2026-12-27' }, { state: 'todo' as const }]) store.update(errand.id, { ...edit, by: 'agent', addThread: 'noter' });
+  assert.deepEqual(store.get(errand.id)!.threadIds, []);
+  const log = await store.activity({ threadId: 'noter' });
+  assert.deepEqual(log.items.map((i) => i.kind), ['created', 'comment', 'updated']);
+  assert.ok(!log.items.some((i) => /[Ll]inked/.test(i.body)));
+
+  for (const state of ['doing', 'waiting', 'done'] as const) {
+    const t = store.create({ projectId: 'p1', title: `Work ${state}`, by: 'agent', threadId: 'noter' });
+    assert.deepEqual(store.update(t.id, { state, by: 'agent', addThread: 'worker' }).threadIds, ['worker'], state);
+  }
+  assert.deepEqual(store.create({ projectId: 'p1', title: 'Started now', state: 'doing', by: 'agent', threadId: 'worker' }).threadIds, ['worker']);
+  // A subtask is a piece of what the thread is on.
+  assert.deepEqual(store.create({ projectId: 'p1', title: 'Step', parentId: errand.id, by: 'agent', threadId: 'worker' }).threadIds, ['worker']);
+  // Dropping isn't work on it.
+  assert.deepEqual(store.update(store.create({ projectId: 'p1', title: 'Drop me', by: 'agent' }).id, { state: 'dropped', by: 'agent', addThread: 'noter' }).threadIds, []);
+  // The user's and the librarian's links are links whatever the state.
+  assert.deepEqual(store.update(errand.id, { addThread: 'picked' }).threadIds, ['picked']);
+  assert.deepEqual(store.update(errand.id, { by: 'librarian', addThread: 'matched' }).threadIds, ['picked', 'matched']);
+  // One already linked stays linked through a later comment.
+  assert.deepEqual(store.update(errand.id, { by: 'agent', addThread: 'picked', comment: 'Paid' }).threadIds, ['picked', 'matched']);
+});
+
+test('a start unlinks the threads that only wrote a task down before 23 Dec 2026, once, and leaves the rest', () => {
+  const { store, home } = make({ workspace: true });
+  const noted = store.create({ projectId: 'p1', title: 'Pocket money', by: 'agent' });
+  const errand = store.create({ projectId: 'p1', title: 'Offline errand', by: 'agent' });
+  const mine = store.create({ projectId: 'p1', title: 'Mine', by: 'you', threadId: 'th1' });
+  const started = store.create({ projectId: 'p1', title: 'Started', by: 'agent', state: 'doing', threadId: 'th1' });
+  const edited = store.create({ projectId: 'p1', title: 'Edited', by: 'agent' });
+  store.update(edited.id, { addThread: 'th1' });
+  const step = store.create({ projectId: 'p1', title: 'Step', parentId: mine.id, by: 'agent', threadId: 'th1' });
+  const file = path.join(home, 'tasks.json');
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8')) as { tasks: ProjectTask[]; pending: unknown[] };
+  saved.tasks.find((t) => t.id === noted.id)!.threadIds = ['th1'];
+  // One not up yet (made offline, or with no sync) counts too.
+  const offline = saved.tasks.find((t) => t.title === 'Offline errand')!;
+  offline.threadIds = ['th1'];
+  saved.pending = [[offline.id, null]];
+  fs.writeFileSync(file, JSON.stringify(saved));
+  const links = (s: ProjectTaskStore) => [noted, errand, mine, started, edited, step].map((t) => s.get(t.id)!.threadIds);
+  for (let n = 0; n < 2; n++) {
+    const again = make({ workspace: true, home }).store;
+    again.start();
+    again.stop();
+    assert.deepEqual(links(again), [[], [], ['th1'], ['th1'], ['th1'], ['th1']]);
+    assert.equal(again.get(noted.id)!.rev, 2);
+  }
 });
 
 // docs/protocol/task-workspace.md, "Closing on the done card".
