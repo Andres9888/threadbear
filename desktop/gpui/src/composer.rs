@@ -2883,6 +2883,31 @@ impl Composer {
     }
 }
 
+/// Keeps `pressed` true while the left button is down, and once it's up shrinks
+/// a box that was waiting for that (`Composer::shrink_waiting`).
+fn watch_press(pressed: Rc<Cell<bool>>, this: WeakEntity<Composer>, window: &mut Window) {
+    let down = pressed.clone();
+    window.on_mouse_event(move |ev: &MouseDownEvent, phase, _, _| {
+        if phase == DispatchPhase::Capture && ev.button == MouseButton::Left {
+            down.set(true);
+        }
+    });
+    window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
+        if phase == DispatchPhase::Capture && ev.button == MouseButton::Left {
+            pressed.set(false);
+            // Deferred: the button under the pointer takes its click first.
+            let this = this.clone();
+            cx.defer(move |cx| {
+                _ = this.update(cx, |this, cx| {
+                    if this.shrink_waiting {
+                        this.shrink(cx);
+                    }
+                });
+            });
+        }
+    });
+}
+
 impl Render for Composer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The box as it was before an edit that's just gone, first: it
@@ -3127,38 +3152,7 @@ impl Render for Composer {
                                             window.request_animation_frame();
                                         }
                                     },
-                                    move |_, _, window, _| {
-                                        let down = pressed.clone();
-                                        window.on_mouse_event(
-                                            move |ev: &MouseDownEvent, phase, _, _| {
-                                                if phase == DispatchPhase::Capture
-                                                    && ev.button == MouseButton::Left
-                                                {
-                                                    down.set(true);
-                                                }
-                                            },
-                                        );
-                                        window.on_mouse_event(
-                                            move |ev: &MouseUpEvent, phase, _, cx| {
-                                                if phase == DispatchPhase::Capture
-                                                    && ev.button == MouseButton::Left
-                                                {
-                                                    pressed.set(false);
-                                                    // Deferred: the button under
-                                                    // the pointer takes its click
-                                                    // first.
-                                                    let this = this.clone();
-                                                    cx.defer(move |cx| {
-                                                        _ = this.update(cx, |this, cx| {
-                                                            if this.shrink_waiting {
-                                                                this.shrink(cx);
-                                                            }
-                                                        });
-                                                    });
-                                                }
-                                            },
-                                        );
-                                    },
+                                    move |_, _, window, _| watch_press(pressed, this, window),
                                 )
                                 // Pinned to the box's corner. Absolute with no inset, it
                                 // sits where it would in the flow, after the words, so it
