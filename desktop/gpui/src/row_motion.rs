@@ -68,6 +68,11 @@ impl RowMotion {
             .rows_drawn(rows, quiet, reduce, Instant::now());
     }
 
+    /// The list's top in the window, which `placed` measures from.
+    pub(crate) fn list_top(&self) -> f32 {
+        self.list_top.get()
+    }
+
     /// Where a keyed row or heading was laid out last frame, from the list's top.
     pub(crate) fn placed(&self, key: &str) -> Option<(f32, f32)> {
         self.placed.borrow().get(key).copied()

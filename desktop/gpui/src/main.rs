@@ -164,6 +164,7 @@ mod sign_in_modal;
 mod slash_palette;
 mod slash_resize;
 mod spinner;
+mod star_drag;
 mod story_chip;
 mod style;
 mod svg_worker;

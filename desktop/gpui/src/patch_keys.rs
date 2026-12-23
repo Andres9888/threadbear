@@ -1,5 +1,5 @@
-// ⌃1 to ⌃9 press the patch buttons over the message box, and holding ⌘ shows
-// which is which (patches.rs draws both). One whose patch says `confirm`
+// ⌃1 to ⌃9 press the patch buttons over the message box. Each shows its
+// number, and its whole key while ⌘ is held (patches.rs draws both). One whose patch says `confirm`
 // waits for Return first, whatever has the focus. threadbear_core::patch_keys
 // decides what each key does; this does it.
 use crate::app::Threadbear;
@@ -226,6 +226,11 @@ impl SidePane {
             .as_ref()
             .is_some_and(|a| a.thread_id == thread_id && a.action.id == action_id)
     }
+}
+
+/// The number on a button, from its key: the 1 of ⌃1.
+pub(crate) fn number(key: &str) -> SharedString {
+    key.trim_start_matches('⌃').to_owned().into()
 }
 
 /// Each button's key as it's shown, by the button's id.

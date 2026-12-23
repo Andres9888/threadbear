@@ -5,7 +5,7 @@
 // (or flicked) it archives, and a row in Archived goes back to the Inbox
 // instead. Dragged any other way with the mouse, it's the thread itself going
 // out, to drop into a thread's message as its chip (`drag.threadout`;
-// composer_inline.rs takes the drop).
+// composer_inline.rs takes the drop) or at a place in Starred (star_drag.rs).
 //
 // The decisions are core's RowSwipe, so they're tested without a trackpad.
 // The trackpad's movements come as scroll events over the row. A mouse press
@@ -201,6 +201,16 @@ impl RowGestures {
             self.swipe.offset().round() as i64,
             self.swipe.armed()
         )
+    }
+
+    /// A row's width as last drawn.
+    pub(crate) fn row_width(&self) -> f32 {
+        self.width.get()
+    }
+
+    /// Stops watching the press on a row: its drag was called off.
+    pub(crate) fn forget_press(&mut self) {
+        self.press = None;
     }
 
     fn fresh_swipe(&mut self, id: &str, action: SwipeAction, right_taken: bool) {
@@ -817,7 +827,11 @@ impl Threadbear {
         );
         press.last = at;
         match press.decided {
-            Some(Decided::DragOut) => false,
+            Some(Decided::DragOut) => {
+                let row = press.row.clone();
+                self.star_drag_moved(&row, at, cx);
+                false
+            }
             Some(Decided::Swipe) => {
                 let row = press.row.clone();
                 let gestures = &mut self.sidebar.gestures;
@@ -868,6 +882,7 @@ impl Threadbear {
             return;
         };
         if press.decided == Some(Decided::DragOut) {
+            self.star_drag_dropped(cx);
             return;
         }
         if self.sidebar.gestures.swipe.is_swiping() {
@@ -938,20 +953,35 @@ impl Threadbear {
 /// it'll be in the message (composer_inline.rs draws it), held by its left
 /// end a little way in, as ThreadDrag holds it. GPUI draws a drag where the
 /// row was grabbed, so the chip's moved back under the pointer.
+///
+/// Over Starred it's the row itself, lifted, held where it was grabbed.
 pub(crate) struct RowDragChip {
+    app: WeakEntity<Threadbear>,
     chip: Entity<DraggedThread>,
     grabbed: Point<Pixels>,
 }
 
 impl RowDragChip {
-    pub(crate) fn new(drag: &DraggedThread, grabbed: Point<Pixels>, cx: &mut App) -> Entity<Self> {
+    pub(crate) fn new(
+        app: WeakEntity<Threadbear>,
+        drag: &DraggedThread,
+        grabbed: Point<Pixels>,
+        cx: &mut App,
+    ) -> Entity<Self> {
         let chip = cx.new(|_| drag.clone());
-        cx.new(|_| RowDragChip { chip, grabbed })
+        cx.new(|_| RowDragChip { app, chip, grabbed })
     }
 }
 
 impl Render for RowDragChip {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let card = self
+            .app
+            .upgrade()
+            .and_then(|app| app.read(cx).render_star_card(cx));
+        if let Some(card) = card {
+            return div().child(card);
+        }
         let left = (self.grabbed.x - px(14.)).max(gpui_kit::px(0.));
         let top = (self.grabbed.y - px(style::size::CHIP_HEIGHT / 2.)).max(gpui_kit::px(0.));
         div().pl(left).pt(top).child(self.chip.clone())
@@ -1111,7 +1141,11 @@ pub(crate) async fn swipe_command(
 
 /// `row-drag`: the mouse pressed on a row and dragged, by `dx` and `dy` or
 /// to the window's point `x`, `y`, then let go, through the window's own
-/// dispatch: left is the swipe, any other way the thread dragged out. Says
+/// dispatch: left is the swipe, any other way the thread dragged out.
+/// `"above"`/`"below"` another thread's row is a drop at its place in
+/// Starred; `"key": "escape"` presses Escape first, and `"drop": false`
+/// leaves it held there, for a picture (`"release": true` lets go).
+/// `"hold"` rests that many milliseconds between the press and the drag. Says
 /// how far the row got, then whether letting go archived it.
 #[cfg(feature = "automation")]
 pub(crate) async fn row_drag_command(
@@ -1120,11 +1154,32 @@ pub(crate) async fn row_drag_command(
     cmd: &serde_json::Value,
     cx: &mut AsyncApp,
 ) -> Result<serde_json::Value, String> {
-    use gpui_kit::test::TestEventExt as _;
+    use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
     let app = app.upgrade().ok_or("the app has gone")?;
+    if cmd["release"].as_bool() == Some(true) {
+        cx.update_window(window, |_, window, cx| {
+            let at = window.mouse_position();
+            crate::thread::scripted_input(|| window.pointer_up(at, MouseButton::Left, cx));
+        })
+        .map_err(|e| e.to_string())?;
+        return Ok(serde_json::json!("ok"));
+    }
     let id = app.read_with(cx, |t, _| {
         t.thread_id_from(cmd["id"].as_str().unwrap_or(""))
     })?;
+    let beside = match (cmd["above"].as_str(), cmd["below"].as_str()) {
+        (Some(other), _) => Some((other, -14.)),
+        (None, Some(other)) => Some((other, 14.)),
+        (None, None) => None,
+    };
+    let beside = match beside {
+        Some((other, dy)) => {
+            let other = app.read_with(cx, |t, _| t.thread_id_from(other))?;
+            let at = row_on_screen(&app, &other, window, cx).await?;
+            Some(point(at.x, at.y + gpui_kit::px(dy)))
+        }
+        None => None,
+    };
     let from = row_on_screen(&app, &id, window, cx).await?;
     cx.update_window(window, |_, window, cx| {
         crate::thread::scripted_input(|| {
@@ -1133,7 +1188,13 @@ pub(crate) async fn row_drag_command(
         })
     })
     .map_err(|e| e.to_string())?;
+    if let Some(hold) = cmd["hold"].as_u64() {
+        cx.background_executor()
+            .timer(Duration::from_millis(hold))
+            .await;
+    }
     let to = match (cmd["x"].as_f64(), cmd["y"].as_f64()) {
+        _ if beside.is_some() => beside.unwrap_or(from),
         (Some(x), Some(y)) => point(gpui_kit::px(x as f32), gpui_kit::px(y as f32)),
         _ => point(
             from.x + gpui_kit::px(cmd["dx"].as_f64().unwrap_or(0.) as f32),
@@ -1146,7 +1207,11 @@ pub(crate) async fn row_drag_command(
         let t = step as f32 / steps as f32;
         let at = point(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t);
         cx.update_window(window, |_, window, cx| {
-            crate::thread::scripted_input(|| window.pointer_move(at, Some(MouseButton::Left), cx))
+            crate::thread::scripted_input(|| {
+                window.pointer_move(at, Some(MouseButton::Left), cx);
+                // A slot opening moves the rows the next step is measured by.
+                window.render_frame(cx);
+            })
         })
         .map_err(|e| e.to_string())?;
         cx.background_executor()
@@ -1155,6 +1220,20 @@ pub(crate) async fn row_drag_command(
         if step == steps {
             along = app.read_with(cx, |t, _| t.sidebar.gestures.along());
         }
+    }
+    if let Some(key) = cmd["key"].as_str() {
+        // Not Keystroke::parse, which only takes words known when it's built.
+        let key = Keystroke {
+            key: key.to_owned(),
+            ..Default::default()
+        };
+        cx.update_window(window, |_, window, cx| {
+            crate::thread::scripted_input(|| window.dispatch_keystroke(key, cx))
+        })
+        .map_err(|e| e.to_string())?;
+    }
+    if cmd["drop"].as_bool() == Some(false) {
+        return Ok(serde_json::json!(format!("ok {along}")));
     }
     cx.update_window(window, |_, window, cx| {
         crate::thread::scripted_input(|| window.pointer_up(to, MouseButton::Left, cx))

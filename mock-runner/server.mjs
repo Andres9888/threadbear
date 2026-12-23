@@ -2172,7 +2172,7 @@ async function dispatch(client, method, p) {
           if (!p.byAgent && (p.archivedBy ?? 'mike') === 'mike') forgetTaskRowsWith(s.id);
         }
       }
-      if (p.starred === true) s.starredAt ??= iso();
+      if (p.starred === true) s.starredAt = p.starredAt ?? s.starredAt ?? iso();
       else if (p.starred === false) delete s.starredAt;
       s.updatedAt = iso();
       broadcastSummary(s.id);

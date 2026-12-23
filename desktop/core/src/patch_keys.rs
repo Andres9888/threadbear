@@ -51,9 +51,11 @@ pub fn index(press: &ShortcutKey, macos: bool) -> Option<usize> {
 }
 
 /// How many buttons fit in `room` (the rest go under "+N"), and whether
-/// there's room for the keys beside the titles too. Where there isn't they go
-/// over the buttons: holding ⌘ never hides one. The one waiting for Return
-/// (`asking`) is always on show: it comes to the front if it wouldn't be.
+/// there's room for their numbers beside the titles too. Where there isn't,
+/// or some are under "+N", they go where the icons are: a number never hides
+/// a button, and stays put when a waiting one's longer words push another
+/// under. The one waiting for Return (`asking`) is always on show: it comes
+/// to the front if it wouldn't be.
 pub fn fit(
     actions: &mut [Action],
     asking: Option<usize>,
@@ -75,7 +77,8 @@ pub fn fit(
         shown = most(actions).max(1);
     }
     let caps: f32 = actions[..shown].iter().map(cap).sum();
-    (shown, width(actions, shown) + caps <= room)
+    let beside = shown == actions.len() && width(actions, shown) + caps <= room;
+    (shown, beside)
 }
 
 /// What a key does while a button waits for Return.
@@ -177,7 +180,7 @@ mod tests {
     }
 
     #[test]
-    fn the_keys_go_over_the_buttons_when_theres_no_room_beside_them() {
+    fn the_numbers_never_hide_a_button() {
         let mut actions = [action("a", "p"), action("b", "p"), action("c", "p")];
         let width = |_: &[Action], n: usize| n as f32 * 10.;
         let fits = |actions: &mut [Action], room| fit(actions, None, room, |_| 5., width);
@@ -185,6 +188,8 @@ mod tests {
         // Room for the buttons alone: all three still show.
         assert_eq!(fits(&mut actions, 30.), (3, false));
         assert_eq!(fits(&mut actions, 25.), (2, false));
+        // Two and their numbers would fit, but one is under "+1".
+        assert_eq!(fit(&mut actions, None, 29., |_| 4., width), (2, false));
     }
 
     #[test]

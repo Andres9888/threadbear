@@ -118,7 +118,7 @@ It comes from reading code, not from running anything, so "(unverified)" means n
 | `sidebar.swipe` | Swipe row to archive | Two fingers, blue backing, threshold, flick | Risk: needs scroll phases from the trackpad, GPUI's gesture hook is unverified and the data differs per OS, and these gestures passed tests but failed on a real trackpad on the Mac. | hard | M | `RowSwipe` |
 | `sidebar.mousedrag` | Mouse drag to archive | Drag left past the line | GPUI mouse drag on the row, sharing the swipe's end state. | build | S | `RowSwipe` |
 | `sidebar.rowmotion` | Row slide and count roll | Section changes animate | `Animation` by hand, as GPUI has no matched geometry we know of. The selection's highlight slides between rows (160 ms, `row_motion.rs` `selection_marker`), and a row archived from its button or menu slides off (`row_swipe.rs` `archive_row_sliding`). | build | M | `Juice` |
-| `sidebar.starredorder` | Reorder within Starred | Not present: starred keeps star order | Not ported: the app doesn't have it. | drop | none | none |
+| `sidebar.starredorder` | Reorder within Starred | Drag a starred thread up or down to set its place, or drag one up from another section to star it there; Esc cancels. New since the Swift app, which kept star order | The row's drag out to a message, with a slot drawn in the section (`star_drag.rs`). The place is a star time between its neighbours' (`star_order.rs`), sent with `threads.update`. | build | M | none |
 | `sidebar.keys` | Sidebar keys | Up and down move through the threads once the list is clicked, Esc goes back to the Inbox from the Scheduled, Projects and Librarian views, and the arrows, Next Inbox Thread and a thread chip scroll the row into view | A key context on the Threads panel, which takes the keyboard when clicked, and a scroll to the row once it's laid out (`row_motion.rs`). | build | S | `SidebarView` (`ThreadList`), `ScheduledList`, `LibrarianView` |
 | `sidebar.move` | Move to another runner | Sheet with login choice, Cancel Move | gpui-kit sheet. | kit | S | `MoveSheet`, `AppModel+Moves` |
 
@@ -265,7 +265,7 @@ It comes from reading code, not from running anything, so "(unverified)" means n
 | `composer.slash.keys` | Palette keys | Up, Down, Return, Tab, Esc, double-click runs | Key handling in the palette. | build | S | `ComposerView` (`paletteKey`) |
 | `composer.slash.resize` | Palette resize | Edge and column drag, remembered, right-click default | Drawn drag handles, saved in the config file. | build | M | `SlashPalettePanel`, `SlashPaletteView` (`ResizeHandle`) |
 | `composer.actionchips` | Action chips | Patch shelves on the top edge, badge, "+2" overflow | Drawn. | build | M | `ActionChips` |
-| `composer.patchkeys` | Patch button keys | ⌃1 to ⌃9 press the chips, holding ⌘ shows which, `confirm` waits for Return | GPUI only. | build | S | none (`patch_keys.rs`) |
+| `composer.patchkeys` | Patch button keys | ⌃1 to ⌃9 press the chips, each shows its number, `confirm` waits for Return | GPUI only. | build | S | none (`patch_keys.rs`) |
 | `composer.patchtrust` | Patch to trust chip | Chip above the composer | Drawn. | build | S | `ActionChips` (`WaitingPatchesChip`) |
 | `composer.askformore` | Ask-for-more guard | `threadbear` no-pictures rules for other Macs | Port the rule. | build | S | `AppModel+ThreadActions` |
 

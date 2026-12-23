@@ -110,7 +110,11 @@ it to another login; it carries on by itself when the limit resets.
 To keep a thread at the very top, star it: hover its row and press the star,
 or use its right-click or ... menu. Starred threads sit in a Starred section
 at the top by default (above Inbox), whatever they're doing,
-hibernating ones too, in the order you starred them, so they don't jump around.
+hibernating ones too, in the order you starred them, so they don't jump around. To put them in your
+own order, drag a row up or down to where you want it; drag one up from another
+section to star it there. Press Esc before you let go to leave it where it was.
+Your phone and the website show the same order. A thread on another machine
+stays where its star put it.
 Archiving one moves it to Archived; bring it back and it's starred again.
 You can drag any section heading up or down to rearrange the sidebar's
 sections; open sections fold while you drag and reopen in the new order when
@@ -4179,7 +4183,8 @@ wear (below). Buttons that don't fit go under a "+2" (or however many)
 at the end, which lists them.
 
 On a Mac you can press them from the keyboard: ⌃1 is the first button,
-⌃2 the second, up to ⌃9. Hold ⌘ to see each one's key. Your own buttons
+⌃2 the second, up to ⌃9. Each button shows its number: after its name, or in
+place of its icon when the row is full. Your own buttons
 (those in `~/.threadbear/patches`) come first, so they have the same keys
 in every folder; if you change their order, the keys follow. What you've
 typed in the message box stays there. A button can ask first: after its
@@ -4496,7 +4501,8 @@ changes merge with your own, without checking anything out, tells you what
 they bring and how it would settle any clashes, and asks. Nothing from the
 release runs until you say go: then it merges, runs the checks and lands. Let's Discuss starts one that
 talks the release through first, what's in it and what it means for your
-own changes, and changes nothing until you say. From a thread, `tb updates`
+own changes, and changes nothing until you say. Each release has one thread: press either again and that
+thread opens, even if it was archived. From a thread, `tb updates`
 says the same, and `tb updates check` looks again now.
 If you’ve turned on the [What’s new tour](#experiments),
 a small invitation appears once your app and runner are running the update.

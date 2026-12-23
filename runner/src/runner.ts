@@ -5875,6 +5875,8 @@ export class Runner {
     // shown me"): he brings it back and says it was wrongly hidden.
     verdict?: ArchiveVerdict | UnarchiveVerdict;
     starred?: boolean;
+    // With starred: true, its place in Starred (star time order).
+    starredAt?: string;
     // Out from under the thread that started it in the sidebar, or back
     // (docs/protocol/threads.md, "Nested threads").
     detached?: boolean;
@@ -6334,7 +6336,7 @@ export class Runner {
       this.recheckStarter(st);
       this.settleHeldSoon(rec.startedBy?.threadId);
     }
-    if (params.starred === true) rec.starredAt ??= this.isoNow();
+    if (params.starred === true) rec.starredAt = params.starredAt ?? rec.starredAt ?? this.isoNow();
     else if (params.starred === false) delete rec.starredAt;
     if (params.detached !== undefined && rec.startedBy?.kind === 'thread' && rec.startedBy.threadId) {
       if (params.detached) rec.detached = true;

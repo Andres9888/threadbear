@@ -281,7 +281,21 @@ since it first looked), straight away for a release with an important commit
 it hasn't acted on, and never with `"off"`. While the last thread it
 started is still there and not archived, it sends that thread a message
 about the newer release instead, on the same timer, so there's never more
-than one. What it last did is in `<home>/runner/bring-in.json`.
+than one. Once that thread is archived with the same release still not in,
+the timer's next turn reminds that thread, which brings it back. What it
+last did is in `<home>/runner/bring-in.json`.
+
+One release has one thread, whoever starts it. A `threads.create` from the
+owner (not a thread's key, no `startedBy`) whose `text` is what the app's
+Bring Them In or Let's Discuss sends is checked against that file first: with
+a thread already on that release, wherever it is in the lists, it makes
+nothing and answers `{ thread }` with that one, out of the archive. Nothing
+is said to it, so a yes to landing given there still stands, except that Bring
+Them In on a thread only asked to discuss the release sends it that message,
+once. A press for another release makes that one's own thread, and the first
+release keeps its. A deleted thread starts a new one. The runner knows the words
+(`releaseAsked` in `bring-in.ts`), so apps from before this get it too;
+reword them in `desktop/core/src/updates.rs` and there together.
 
 Mike's runner makes the tags when runner.json has `"releases": { "publish":
 true, "signingKey": "~/.ssh/<key>" }`: once an hour it looks, and tags

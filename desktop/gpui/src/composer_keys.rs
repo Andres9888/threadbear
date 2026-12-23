@@ -17,6 +17,9 @@ use threadbear_core::decision_keys::{
 use threadbear_core::reducer::AsksCard;
 use threadbear_core::shortcuts::ShortcutCommand;
 
+/// How wide a cap with one digit in it is.
+pub(crate) const CAP_WIDTH: f32 = 16.;
+
 /// A key drawn beside what it does: a small outlined cap, quiet, so a card
 /// full of them still reads as answers. `on_accent` is for one on a filled
 /// button.
@@ -28,7 +31,7 @@ pub(crate) fn key_cap(key: SharedString, on_accent: bool, cx: &App) -> impl Into
     };
     div()
         .flex_none()
-        .min_w(px(16.))
+        .min_w(px(CAP_WIDTH))
         .px(px(4.))
         .rounded(px(4.))
         .border_1()

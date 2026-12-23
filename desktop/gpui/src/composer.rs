@@ -37,7 +37,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use threadbear_client::runner::Client;
 use threadbear_core::composer::{
-    self, BOX_MAX_LINES, BOX_MIN_LINES, PICTURE_MARK, PICTURE_MARK_STR,
+    self, BOX_IDLE_LINES, BOX_MAX_LINES, BOX_MIN_LINES, PICTURE_MARK, PICTURE_MARK_STR,
 };
 use threadbear_core::decision_keys::CardKey;
 use threadbear_core::reducer::ImageRef;
@@ -81,6 +81,11 @@ pub struct Composer {
     hovered_chip: Option<(SharedString, Bounds<Pixels>)>,
     peek_shown: Option<(SharedString, Bounds<Pixels>)>,
     hover_serial: u64,
+    /// Whether the left button is down, and whether a thread's box is waiting
+    /// for it to come up to go back to one line. Shrinking during the press
+    /// moves the buttons above, and the release misses them.
+    pressed: Rc<Cell<bool>>,
+    shrink_waiting: bool,
     /// What the last click on a picture opened in the viewer (its paths and
     /// the place of the one clicked), for `composer-peek` to say.
     #[cfg(feature = "automation")]
@@ -261,6 +266,14 @@ pub struct SavedPicks {
 }
 
 impl Composer {
+    /// A thread's box back to one line, or as many as its words need.
+    fn shrink(&mut self, cx: &mut Context<Self>) {
+        self.shrink_waiting = false;
+        self.input.update(cx, |input, cx| {
+            input.set_auto_grow(BOX_IDLE_LINES, BOX_MAX_LINES, cx)
+        });
+    }
+
     pub fn new(
         thread_id: Option<String>,
         client: Arc<Client>,
@@ -269,10 +282,16 @@ impl Composer {
         cx: &mut Context<Self>,
     ) -> Self {
         // Two lines at least, ten at most, then it scrolls (ComposerChips.boxHeight).
+        // A thread's box starts, and stays while unfocused, at one.
+        let min_lines = if thread_id.is_some() {
+            BOX_IDLE_LINES
+        } else {
+            BOX_MIN_LINES
+        };
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .placeholder("Message")
-                .auto_grow(BOX_MIN_LINES, BOX_MAX_LINES)
+                .auto_grow(min_lines, BOX_MAX_LINES)
                 .submit_on_enter(true)
         });
         let sub = cx.subscribe_in(
@@ -317,7 +336,13 @@ impl Composer {
                     }
                     cx.notify();
                 }
-                InputEvent::Focus if this.thread_id.is_none() => {
+                InputEvent::Focus if this.thread_id.is_some() => {
+                    this.shrink_waiting = false;
+                    this.input.update(cx, |input, cx| {
+                        input.set_auto_grow(BOX_MIN_LINES, BOX_MAX_LINES, cx)
+                    });
+                }
+                InputEvent::Focus => {
                     if let Some(app) = this.app.upgrade() {
                         app.update(cx, |app, cx| {
                             app.new_thread.reveal_caret = true;
@@ -326,7 +351,16 @@ impl Composer {
                     }
                 }
                 // Leaving the box marks the word it was in, as NSTextView does.
-                InputEvent::Blur => this.refresh_spelling_marks(false, false, cx),
+                InputEvent::Blur => {
+                    if this.thread_id.is_some() {
+                        if this.pressed.get() {
+                            this.shrink_waiting = true;
+                        } else {
+                            this.shrink(cx);
+                        }
+                    }
+                    this.refresh_spelling_marks(false, false, cx)
+                }
                 _ => {}
             },
         );
@@ -354,6 +388,8 @@ impl Composer {
             carry_on_pick: false,
             card: CardState::default(),
             card_arrival: Default::default(),
+            pressed: Default::default(),
+            shrink_waiting: false,
             strip_opening: None,
             pictures_dropped: 0,
             card_style: None,
@@ -2946,6 +2982,8 @@ impl Render for Composer {
         };
         let width = self.card_width.clone();
         let top = self.box_top.clone();
+        let pressed = self.pressed.clone();
+        let this = cx.entity().downgrade();
         // The folder's actions, on shelves on the box's top edge, in from its
         // rounded corner (ActionChips), as wide as the box leaves them.
         let shelves = self.pane().and_then(|pane| {
@@ -3089,7 +3127,38 @@ impl Render for Composer {
                                             window.request_animation_frame();
                                         }
                                     },
-                                    |_, _, _, _| {},
+                                    move |_, _, window, _| {
+                                        let down = pressed.clone();
+                                        window.on_mouse_event(
+                                            move |ev: &MouseDownEvent, phase, _, _| {
+                                                if phase == DispatchPhase::Capture
+                                                    && ev.button == MouseButton::Left
+                                                {
+                                                    down.set(true);
+                                                }
+                                            },
+                                        );
+                                        window.on_mouse_event(
+                                            move |ev: &MouseUpEvent, phase, _, cx| {
+                                                if phase == DispatchPhase::Capture
+                                                    && ev.button == MouseButton::Left
+                                                {
+                                                    pressed.set(false);
+                                                    // Deferred: the button under
+                                                    // the pointer takes its click
+                                                    // first.
+                                                    let this = this.clone();
+                                                    cx.defer(move |cx| {
+                                                        _ = this.update(cx, |this, cx| {
+                                                            if this.shrink_waiting {
+                                                                this.shrink(cx);
+                                                            }
+                                                        });
+                                                    });
+                                                }
+                                            },
+                                        );
+                                    },
                                 )
                                 // Pinned to the box's corner. Absolute with no inset, it
                                 // sits where it would in the flow, after the words, so it

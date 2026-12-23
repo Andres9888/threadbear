@@ -813,9 +813,10 @@ async function run(client: RunnerClient, cmd: string, args: string[], f: Flags):
       else if (f.full) params.permissionMode = 'full';
       const startedBy = startedByFlags(f, process.env.THREADBEAR_THREAD_ID);
       if (startedBy) params.startedBy = startedBy;
-      const r = await client.call<{ thread: ThreadSummary; turnId: string }>('threads.create', params);
+      const r = await client.call<{ thread: ThreadSummary; turnId?: string }>('threads.create', params);
       console.log(r.thread.id);
-      if (f.wait) return tail(client, r.thread.id, { from: 0, json: Boolean(f.json), untilTurn: r.turnId });
+      // No turn of its own when it's the thread already on a release (bring-in.ts).
+      if (f.wait) return tail(client, r.thread.id, { from: 0, json: Boolean(f.json), untilTurn: r.turnId, untilDone: !r.turnId });
       return 0;
     }
     case 'send': {
