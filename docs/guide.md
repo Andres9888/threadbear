@@ -114,7 +114,13 @@ hibernating ones too, in the order you starred them, so they don't jump around.
 Archiving one moves it to Archived; bring it back and it's starred again.
 You can drag any section heading up or down to rearrange the sidebar's
 sections; open sections fold while you drag and reopen in the new order when
-you drop, and Threadbear remembers your order. While scrolling through a long
+you drop, and Threadbear remembers your order. To leave a section out of the
+list altogether, right-click the list's background or any section heading and
+untick it; a heading's menu starts with **Hide** and its name. The number by
+each section is how many threads it holds, and **Show All Sections** brings
+them all back. Search still finds threads in a hidden section, the number on
+the Threads icon still counts a hidden Inbox, and Show Hibernating or Show
+Archived in the Go menu brings that one back until you fold it. While scrolling through a long
 section, its heading pins to the top of the list (click it to fold the section
 and snap back to the top, or press the up arrow on the right to scroll to the
 top without folding), alongside a fading overlay scrollbar; clicking the

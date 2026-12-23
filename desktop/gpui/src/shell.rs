@@ -1167,6 +1167,8 @@ impl Threadbear {
         self.settings.saved.collapsed_sections =
             Some(self.folded.iter().map(|k| k.to_string()).collect());
         self.settings.set_section_order(&self.sidebar.section_order);
+        self.settings.saved.sections_shown =
+            (!self.sidebar.choices.is_default()).then(|| self.sidebar.choices.clone());
         self.settings.set_inbox_order(self.sidebar.order);
         self.settings.set_inbox_group(self.sidebar.group);
         let mut open: Vec<String> = self.sidebar.open_groups.iter().cloned().collect();
@@ -1318,8 +1320,14 @@ impl Threadbear {
                     }
                     Command::ShowLivePages => self.show_live_pages(None, cx),
                     Command::ShowPlugins => self.show_plugins_page(cx),
-                    Command::ShowHibernating => self.show_folded_section("hibernating", cx),
-                    Command::ShowArchived => self.show_folded_section("archived", cx),
+                    Command::ShowHibernating => {
+                        self.peek_section("hibernating");
+                        self.show_folded_section("hibernating", cx);
+                    }
+                    Command::ShowArchived => {
+                        self.peek_section("archived");
+                        self.show_folded_section("archived", cx);
+                    }
                     _ => self.set_mode(SidebarMode::Inbox, cx),
                 }
             }

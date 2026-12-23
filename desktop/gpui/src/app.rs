@@ -629,6 +629,7 @@ impl Threadbear {
             .cloned()
             .collect();
         sidebar.section_order = settings.section_order();
+        sidebar.choices = settings.saved.sections_shown.clone().unwrap_or_default();
         let scheduled = crate::scheduled::ScheduledState::new(
             settings.saved.collapsed_schedule_sections.as_deref(),
         );

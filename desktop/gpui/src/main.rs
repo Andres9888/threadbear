@@ -150,6 +150,7 @@ mod schedule_editor;
 mod scheduled;
 mod scripted;
 mod section_drag;
+mod section_menu;
 mod selection_bar;
 mod settings;
 mod settings_window;

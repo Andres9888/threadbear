@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { Given, Then, When } from '@cucumber/cucumber';
+import { okValue } from '../support/driver.ts';
 import type { Dump } from '../support/driver.ts';
 import type { ThreadbearWorld } from '../support/world.ts';
 
@@ -29,6 +30,31 @@ Then('the Inbox heading matches the Threads badge', async function (this: Thread
 When('I click the {string} heading', async function (this: ThreadbearWorld, name: string) {
   const d = await this.app.dump();
   await this.app.do({ cmd: 'click', tip: `${section(d, name)?.collapsed ? 'Show' : 'Hide'} ${name}` });
+});
+
+// A real right-click on the heading, found by its tooltip.
+When('I right-click the {string} heading', async function (this: ThreadbearWorld, name: string) {
+  const d = await this.app.dump();
+  const label = `${section(d, name)?.collapsed ? 'Show' : 'Hide'} ${name}`;
+  const [x, y] = okValue(await this.app.do({ cmd: 'label-point', label, prefix: true })).split(/\s+/).map(Number);
+  await this.app.do({ cmd: 'click-at', x, y, right: true });
+});
+
+When('I right-click the sidebar\'s background', async function (this: ThreadbearWorld) {
+  const [x, y] = okValue(await this.app.do({ cmd: 'sidebar-background-point' })).split(/\s+/).map(Number);
+  await this.app.do({ cmd: 'click-at', x, y, right: true });
+});
+
+Then(/^the sidebar has (no|an?) "([^"]+)" section$/, async function (this: ThreadbearWorld, has: string, name: string) {
+  await this.until(`${has} ${name} section`, (d) => !section(d, name) === (has === 'no'));
+});
+
+Then('the Threads badge still counts the Inbox', async function (this: ThreadbearWorld) {
+  await this.until('a count on Threads', (d) => Number(d.rails?.activity.find((b) => b.title === 'Threads')?.badge) > 0);
+});
+
+When('I show Archived from the Go menu', async function (this: ThreadbearWorld) {
+  await this.app.do({ cmd: 'mode', mode: 'archive' });
 });
 
 Given('there are {int} more archived threads', async function (this: ThreadbearWorld, count: number) {

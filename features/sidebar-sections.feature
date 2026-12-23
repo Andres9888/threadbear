@@ -31,6 +31,35 @@ Feature: Section headings in the sidebar
     When I click the "Inbox" heading
     Then the "Inbox" section isn't folded
 
+  # Mike picked a menu with ticks (A of three), 23 Dec 2026. The heading's
+  # menu has it too, as a full list has hardly any background to click.
+  @sidebar.sections
+  Scenario: Hiding a section from its heading, and bringing it back from the background
+    When I right-click the "Inbox" heading
+    And I choose "Hide Inbox" in the menu
+    Then the sidebar has no "Inbox" section
+    And the Threads badge still counts the Inbox
+    When I right-click the sidebar's background
+    And I choose "Inbox" in the menu
+    Then the sidebar has an "Inbox" section
+
+  @sidebar.sections
+  Scenario: Search finds a thread in a hidden section
+    When I right-click the "Inbox" heading
+    And I choose "Hide Inbox" in the menu
+    And I search the threads for "Morning brief"
+    Then the "Inbox" section lists "Morning brief"
+
+  @sidebar.sections
+  Scenario: Show Archived brings a hidden Archived back until it's folded
+    When I right-click the "Inbox" heading
+    And I choose "Archived" in the menu
+    Then the sidebar has no "Archived" section
+    When I show Archived from the Go menu
+    Then the "Archived" section lists "Write the Quick Ask README"
+    When I click the "Archived" heading
+    Then the sidebar has no "Archived" section
+
   @sidebar.archived.paging
   Scenario: The Archived section draws the most recent few, and more on asking
     Given there are 30 more archived threads
