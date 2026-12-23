@@ -163,8 +163,12 @@ impl Threadbear {
         let (menu_pid, menu_id) = (task.project_id.clone(), task.id.clone());
         let hover = p.hover;
         let label = format!("Open task #{} {}", task.number, task.title);
-        let row = h_flex()
+        h_flex()
             .id(SharedString::from(format!("inbox-task-{}", task.id)))
+            .test_support()
+            .role(Role::Button)
+            .aria_label(label)
+            .tip(task.title.clone())
             .items_center()
             .gap(px(10.))
             .py(px(row_pad()))
@@ -206,10 +210,7 @@ impl Threadbear {
                             .child(div().flex_1().min_w_0().truncate().child(place))
                             .children(due),
                     ),
-            );
-        crate::a11y::A11yRole::a11y_role(row.test_support(), Role::Button)
-            .aria_label(label)
-            .tip(task.title.clone())
+            )
             .into_any_element()
     }
 }
