@@ -141,7 +141,23 @@ impl AsksView<'_> {
         }
     }
 
+    /// ← and → on a paged card. The page showing needn't have an answer to
+    /// give: a handled ask has a page too, and its keys must lead off it.
+    fn turn(&self, forward: bool) -> Option<CardEffect> {
+        let last = self.choices.len().checked_sub(1)?;
+        let page = self.page.min(last);
+        let to = if forward {
+            (page < last).then_some(page + 1)
+        } else {
+            page.checked_sub(1)
+        };
+        Some(to.map_or(CardEffect::Beep, CardEffect::Page))
+    }
+
     pub fn key(&self, highlight: Option<Highlight>, key: CardKey) -> Option<CardEffect> {
+        if self.paged && matches!(key, CardKey::Left | CardKey::Right) {
+            return self.turn(key == CardKey::Right);
+        }
         let ask = self.in_front(highlight)?;
         let highlight = highlight.filter(|h| h.ask == ask && h.row < self.rows(ask));
         let choices = self.choices[ask];
@@ -208,16 +224,6 @@ impl AsksView<'_> {
             }
             CardKey::Left | CardKey::Right => {
                 let forward = key == CardKey::Right;
-                if self.paged {
-                    let count = self.choices.len();
-                    let page = self.page.min(count - 1);
-                    let to = if forward {
-                        (page + 1 < count).then_some(page + 1)
-                    } else {
-                        page.checked_sub(1)
-                    };
-                    return Some(to.map_or(CardEffect::Beep, CardEffect::Page));
-                }
                 // One ask: ← and → have nowhere to go, and the box keeps them.
                 if self.choices.len() < 2 {
                     return None;
@@ -388,6 +394,16 @@ mod tests {
         let first = picks(&[(0, 0)]);
         let v = view(&[2, 2, 2], &[true; 3], &first, true, 0);
         assert_eq!(v.key(None, CardKey::Digit(2)), pick(1, 1));
+    }
+
+    #[test]
+    fn a_handled_page_still_turns() {
+        let none = picks(&[]);
+        let v = view(&[2, 2], &[true, false], &none, true, 1);
+        assert_eq!(v.key(None, CardKey::Left), Some(CardEffect::Page(0)));
+        assert_eq!(v.key(None, CardKey::Right), Some(CardEffect::Beep));
+        // Nothing to answer on it, so a digit is the box's.
+        assert_eq!(v.key(None, CardKey::Digit(1)), None);
     }
 
     #[test]

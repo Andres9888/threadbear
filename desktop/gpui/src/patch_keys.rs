@@ -160,7 +160,14 @@ impl Threadbear {
         }
         let asked = self.side.update(cx, |side, cx| side.stop_asking(cx));
         if let Some(asked) = asked.filter(|_| answer == Answer::Run) {
-            self.run_patch_button(asked.action, asked.thread_id, cx);
+            let same = self.patch_button_pane(window, cx).is_some_and(|pane| {
+                rules::still_asked(&asked.action, &pane.read(cx).summary.actions())
+            });
+            if same {
+                self.run_patch_button(asked.action, asked.thread_id, cx);
+            } else {
+                crate::composer_answers::beep();
+            }
         }
         answer != Answer::CancelAndPass
     }

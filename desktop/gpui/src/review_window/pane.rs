@@ -967,10 +967,10 @@ impl ReviewPane {
             && !self.review().options.is_empty()
     }
 
-    /// Still being fetched: it keeps the keys, though there's nothing to
-    /// pick yet (`loading_review_key`).
+    /// Still being fetched, or its answer is on its way: it keeps the keys,
+    /// though there's nothing to pick (`loading_review_key`).
     pub(crate) fn is_loading(&self) -> bool {
-        self.loading
+        self.loading || self.session.submitting()
     }
 
     /// The ticks waiting to go with the next message.

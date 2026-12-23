@@ -1359,10 +1359,11 @@ impl Threadbear {
                 }
             }
             Command::OpenDecisionLink => {
+                // Not a card Home or a project's page is over.
                 let composer = self
                     .focused_panel_pane(window, cx)
                     .map(|pane| pane.read(cx).composer.clone())
-                    .or_else(|| self.composer(cx));
+                    .or_else(|| self.composer(cx).filter(|_| !self.thread_covered()));
                 if let Some(composer) = composer {
                     // The composer reads the pane, which reads this app.
                     window.defer(cx, move |window, cx| {

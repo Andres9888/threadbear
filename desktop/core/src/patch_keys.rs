@@ -81,6 +81,20 @@ pub fn fit(
     (shown, beside)
 }
 
+/// Whether Return still runs what its key asked about: the button's there
+/// and does the same. A patch can change while it waits, and a yes to the old
+/// one is none to the new. Its badge and icon can change freely.
+pub fn still_asked(asked: &Action, now: &[Action]) -> bool {
+    now.iter().find(|a| a.id == asked.id).is_some_and(|a| {
+        a.title == asked.title
+            && a.kind == asked.kind
+            && a.command == asked.command
+            && a.prompt == asked.prompt
+            && a.url == asked.url
+            && a.folder == asked.folder
+    })
+}
+
 /// What a key does while a button waits for Return.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answer {
@@ -128,6 +142,25 @@ mod tests {
 
     fn press(text: &str) -> ShortcutKey {
         ShortcutKey::parse(text).expect("a key")
+    }
+
+    #[test]
+    fn return_runs_only_the_button_its_key_asked_about() {
+        let asked = Action {
+            command: Some("make clean".into()),
+            ..action("clean", "p")
+        };
+        let badged = Action {
+            badge: Some(3),
+            ..asked.clone()
+        };
+        assert!(still_asked(&asked, &[action("bro", "p"), badged]));
+        let changed = Action {
+            command: Some("rm -r build".into()),
+            ..asked.clone()
+        };
+        assert!(!still_asked(&asked, &[changed]));
+        assert!(!still_asked(&asked, &[action("bro", "p")]));
     }
 
     fn ids(actions: &[Action]) -> Vec<&str> {

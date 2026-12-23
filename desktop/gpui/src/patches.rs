@@ -60,6 +60,10 @@ pub(crate) struct PanelsState {
     /// the dump.
     #[cfg(feature = "automation")]
     pub(crate) numbers: HashMap<String, HashMap<String, String>>,
+    /// The buttons drawn over each thread's box, not those under "+N", for
+    /// the dump's keys (key_hints.rs).
+    #[cfg(feature = "automation")]
+    pub(crate) chips_shown: HashMap<String, HashSet<String>>,
     /// List row switches pressed and not yet answered, by "<thread>/<panel>"
     /// and the switch's id, with the state they were pressed to. They take
     /// no more presses until then, and a refill that lands meanwhile still
@@ -1259,6 +1263,11 @@ impl SidePane {
             threadbear_core::patch_keys::fit(&mut actions, asking, room, caps, |actions, n| {
                 row_width(actions, n, window)
             });
+        #[cfg(feature = "automation")]
+        self.panels.chips_shown.insert(
+            thread.id.clone(),
+            actions[..shown].iter().map(|a| a.id.clone()).collect(),
+        );
         let (fill, edge) = (
             style::primary_opacity(cx, if cx.theme().is_dark() { 0.05 } else { 0.035 }),
             style::hairline(cx),

@@ -213,11 +213,16 @@ impl Threadbear {
             add(&mut out, "Stop", C::Stop);
         }
         // The patch buttons over the box (patches.rs), while it's on show.
+        // Not the ones under "+N": its menu isn't in the dump, open or not.
         if let Some(thread) = self.open_thread().filter(|_| !self.thread_covered()) {
             let ordered =
                 threadbear_core::patch_keys::ordered(&thread.actions(), &thread.patches());
             let keys = crate::patch_keys::labels(&ordered, &self.shortcuts);
-            for action in &ordered {
+            let shown = self.side.read(cx).panels.chips_shown.get(&thread.id);
+            for action in ordered
+                .iter()
+                .filter(|a| shown.is_some_and(|s| s.contains(&a.id)))
+            {
                 if let Some(key) = keys.get(&action.id) {
                     out.push(format!("{} {key}", action.title));
                 }
