@@ -3954,13 +3954,11 @@ async function dispatch(client, method, p) {
       return startStream(need(p.threadId).summary.id, p);
     // A thread's state changed by itself, for the live marks before links to
     // it (thread_link_marks.rs): `status`, and `needsYou` and `needs` when given,
-    // `reviewed` for a waiting design review that's been answered, and
-    // `waitState`, which outlasts the thread being read, as a real runner's does.
+    // and `reviewed` for a waiting design review that's been answered.
     case 'mock.status': {
       const t = need(p.threadId);
       if (p.needs !== undefined) t.summary.needs = p.needs;
       if (p.reviewed) delete t.summary.pendingReviews;
-      if (p.waitState !== undefined) t.summary.waitState = p.waitState;
       setStatus(t.summary.id, p.status ?? t.summary.status, p.needsYou);
       return { thread: t.summary };
     }
