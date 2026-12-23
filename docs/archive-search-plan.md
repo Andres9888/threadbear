@@ -2619,6 +2619,14 @@ stops offering Agent Archive's thread search.
          meanwhile, and a build that has a thread whose cut can't be sent
          isn't put. Left: a cut heard of between that and the put's last
          step goes up, and comes out as anything taken out does.
+       - While a cut can't be applied (the index can't be written, say), or
+         a thread is noted as left out for one, it's tried again each time
+         the threads are listed (every ten minutes), as no build may be
+         due. Its hours are marked as having something to take out in a
+         write of its own, once for each set of cuts, so a build goes
+         without the thread and what was cut is out of Convex meanwhile.
+         `tb status` lists it. An older runner takes its note for a held
+         thread's (`OLD_HELD`), and ends it as one.
        - `whole` counts only while the file offset stored with it is still
          the row's own. An older runner doesn't know the column but moves
          the offset, so what it read, cut or found rewritten can leave
@@ -2648,6 +2656,20 @@ stops offering Agent Archive's thread search.
        room. That has to be there before this goes to other users.
      - For piece C: after a split two segments may have the same text at the
        same `builtRev`. The one with the higher `buildSeq` wins.
+     - Left, all small (from the review of 23 Dec):
+       - `buildDone` keeps what it knows of segments that are gone
+         (`builtAt`, `heldTo`) while Convex lists more than fit in one
+         answer, or when the last one live went: it only grows, slowly.
+       - After an index made again, `buildSeq` starts over, so `heldTo` can
+         be given to an older open segment with the same number. `builtAt`
+         has a check for that (`periods`), `heldTo` doesn't.
+       - `reachBack` runs before that put's `builtAt` and `heldTo` are
+         saved, so something taken out of a later hour may have the hour
+         just closed built once for nothing.
+       - A second cut of a thread as a build ends, the first sent while it
+         was built, lets the period be put without the thread and with no
+         note of it. It's in again at that period's next put, as its days
+         were touched.
      - Left: a put may take the place of 64 live segments at most
        (`MAX_REPLACES`). A period with more under it is refused as `badArgs`
        every time, and tried again up to every 6 hours for good: nothing goes

@@ -288,27 +288,41 @@ function cutsOf(id: string): Cut[] {
 
 // Threads whose cuts are other than when they were last applied to the rows they have.
 const unapplied = new Set<string>();
+// Those of them whose last try failed, by the cuts whose hours are marked as
+// dropped (cutsWait): once for each, or what's built without them is built again and again.
+const cutFailed = new Map<string, string>();
 // Those the build under way leaves out whole (buildStart); of them, those whose cuts couldn't be applied.
 let leftOut: ReadonlySet<string> = new Set();
 let uncut: readonly string[] = [];
 
 // Every cut sent here is out of the rows before a build takes any, and
-// again before it ends: whatever its thread waits for. Answers those it couldn't be done for.
+// again before it ends, and at each listing, as no build may be due:
+// whatever its thread waits for. Answers those it couldn't be done for. One
+// is let go of only once a build may take it again, noted as such.
 function applyWaiting(): string[] {
   const not: string[] = [];
   const done: string[] = [];
   for (const id of unapplied) {
     try {
       index!.applyCuts(id, cutsOf(id));
-      unapplied.delete(id);
       done.push(id);
+      cutFailed.delete(id);
     } catch (e) {
       not.push(id);
-      post({ log: `taking what was cut out of a thread failed (tried again at the next build): ${failWords(e, pathsOf(id))}`, threadId: id });
+      const cuts = JSON.stringify(cutsOf(id));
+      const marked = cutFailed.get(id);
+      cutFailed.set(id, marked ?? '');
+      try {
+        if (marked !== cuts) index!.cutsWait(id, cutsOf(id));
+        cutFailed.set(id, cuts);
+      } catch {
+        // As the cut itself: marked at the next try.
+      }
+      post({ log: `taking what was cut out of a thread failed (tried again within 10 minutes): ${failWords(e, pathsOf(id))}`, threadId: id });
     }
   }
   // One a build left out as they couldn't be is built again.
-  ended('cut', done);
+  if (ended('cut', done)) for (const id of done) unapplied.delete(id);
   return not;
 }
 
@@ -320,7 +334,8 @@ function applyWaiting(): string[] {
 function readTo(id: string, cuts: Cut[]): void {
   if (cutsOf(id) === cuts && !index!.needs(id, cuts)) {
     // Its cuts are in with it.
-    if (unapplied.delete(id)) ended('cut', [id]);
+    cutFailed.delete(id);
+    if (unapplied.has(id) && ended('cut', [id])) unapplied.delete(id);
     return indexed(id);
   }
   if (!live.has(id) && !failed.has(id) && !backfill.includes(id)) live.add(id);
@@ -341,6 +356,7 @@ function indexed(id: string): void {
 function forget(id: string): void {
   cutsById.delete(id);
   unapplied.delete(id);
+  cutFailed.delete(id);
   heldCuts.delete(id);
   live.delete(id);
   failed.delete(id);
@@ -465,6 +481,9 @@ function answer(req: ArchiveRequest): unknown {
       statusDue = true;
       // Readable now: one a snapshot left out for being held is built again.
       ended('held', req.threads.filter((t) => !hold.has(t.id)).map((t) => t.id));
+      // Nothing else may ever try a cut again, or a note of one that's applied.
+      applyWaiting();
+      ended('cut', index.ids().filter((id) => !unapplied.has(id)));
       return undefined;
     }
     case 'update':
@@ -553,7 +572,7 @@ function answer(req: ArchiveRequest): unknown {
       const now = Date.now();
       const { periods, all } = index.periodStates(req.look?.live.segments ?? []);
       const wait = !listed || backfill.length ? { reading: backfill.length, ...(!listed || !index.marksRead() || backfill.some((id) => index!.inConvex(id)) ? { short: true as const } : {}) } : !index.marksRead() ? 'marks' : !known || index.holdLeft() !== undefined ? 'start' : waits(all, now, -1, SHARED) ? 'failed' : undefined;
-      return { ...(req.look ? { progress: progressOf(periods, req.look, now, index.builtAt(), req.going) } : {}), ...(wait ? { wait } : {}), leftOut: index.leftOut([...failed.keys()]) } satisfies IndexState;
+      return { ...(req.look ? { progress: progressOf(periods, req.look, now, index.builtAt(), req.going) } : {}), ...(wait ? { wait } : {}), leftOut: index.leftOut([...failed.keys()].filter((id) => !cutFailed.has(id)), [...cutFailed.keys()]) } satisfies IndexState;
     }
     case 'buildNote': {
       // The schedule's tries. `begun`, before a build: a failure unless it's
@@ -608,14 +627,15 @@ function answer(req: ArchiveRequest): unknown {
       // No row under a cut it was sent goes in: every one is applied first.
       // Guard 4: the main thread's held threads left out (archive-build.ts),
       // and so is one whose cut couldn't be.
-      uncut = applyWaiting();
-      leftOut = new Set([...req.held, ...uncut]);
-      const s = index.buildSnapshot([period], new Set(req.held), new Set(uncut));
+      const not = applyWaiting();
+      leftOut = new Set([...req.held, ...not]);
+      const s = index.buildSnapshot([period], new Set(req.held), new Set(not));
       if ('wait' in s) return s;
+      uncut = not.filter((id) => s.left.includes(id));
       snapshot = s;
       heapPeak = 0;
       noteHeap();
-      return { buildSeq: s.buildSeq, periods: s.periods.length, needNums: [...new Set(s.periods.flatMap((p) => p.threads.filter((t) => t.num === undefined).map((t) => t.id)))] };
+      return { buildSeq: s.buildSeq, periods: s.periods.length, left: s.left, needNums: [...new Set(s.periods.flatMap((p) => p.threads.filter((t) => t.num === undefined).map((t) => t.id)))] };
     }
     case 'buildRun': {
       // Step 4's nums in, then step 5, a slice at a time (pump), answered as it ends.
@@ -721,13 +741,14 @@ let threadsDir: string | undefined;
 
 // What kept these threads out of a build is over (ArchiveIndex.leftOutOver):
 // they can be read (`held`), or their cuts are applied (`cut`). One that
-// fails (a full disk) is said, its notes kept, so the next time they're
-// sent (or, their cuts, changed) touches their days.
-function ended(why: 'held' | 'cut', ids: string[]): void {
+// fails (a full disk) is said, its notes kept, so the next listing touches their days.
+function ended(why: 'held' | 'cut', ids: string[]): boolean {
   try {
     index!.leftOutOver(why, ids);
+    return true;
   } catch (e) {
-    post({ log: `noting threads a build can take again failed (tried again when they are next sent): ${e instanceof Error ? e.message : String(e)}` });
+    post({ log: `noting threads a build can take again failed (tried again when they are next listed): ${e instanceof Error ? e.message : String(e)}` });
+    return false;
   }
 }
 

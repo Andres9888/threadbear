@@ -143,7 +143,8 @@ export function formatIndex(s: IndexStatus | NoIndex, now = Date.now()): string 
   if ('none' in s) return `${head} none from this computer: ${s.none === 'tooOld' ? 'the Convex backend is too old for it (it deploys with the next update)' : "only the main Mac's goes up yet"}`;
   const p = s.progress;
   const reading = typeof s.wait === 'object' ? `still reading your threads in${s.wait.reading ? ` (${s.wait.reading} to go)` : ''}, nothing goes into it until that's done` : undefined;
-  const marks = s.wait === 'marks' ? (s.text?.tooManyMarks ? `can't start: Convex holds text of more threads than are read here (${s.text.tooManyMarks.toLocaleString('en-US')})` : "starts once Convex has said what it holds of your threads' text") : undefined;
+  const many = s.text?.tooManyMarks && `Convex holds text of more threads than are read here (${s.text.tooManyMarks.toLocaleString('en-US')})`;
+  const marks = s.wait === 'marks' ? (many ? `can't start: ${many}` : "starts once Convex has said what it holds of your threads' text") : undefined;
   // Its day is a UTC one: called today only where that's today here, too.
   const isToday = p?.open === startOfDay(now);
   // A part of a day by its hours here; today's or an older one's day by day.
@@ -158,7 +159,8 @@ export function formatIndex(s: IndexStatus | NoIndex, now = Date.now()): string 
   // Not while something holds it all up, said below, or it's going now.
   const next = p?.next === undefined || s.wait || s.failing || p.behind.some((b) => b.t1 === null) ? '' : `, ${p.built === undefined ? '' : 'newer text '}goes up next at about ${clock(Math.max(p.next, now), now)}`;
   const lines = [`${head} ${state}${next}; ${mib(s.sent.bytes)} sent since ${clock(s.sent.since, now)}, ${count(s.sent.puts, 'upload')} done`];
-  if (p && (reading ?? marks)) lines.push(`    ${reading ?? `nothing goes up: it ${marks}`}`);
+  if (p && (reading ?? marks)) lines.push(`    ${reading ?? `nothing goes up: ${many || `it ${marks}`}`}`);
+  else if (many && !marks) lines.push(`    ${many}, so it may miss some`);
   if (p && s.wait === 'start') lines.push('    nothing goes up in the first few minutes after the runner starts');
   if (s.failing || (p && s.wait === 'failed')) lines.push(`    the last try failed, will try again${s.failing ? `: ${s.failing}` : ''}`);
   const text = s.text && textLine(s.text, now);
@@ -190,7 +192,7 @@ export function formatIndex(s: IndexStatus | NoIndex, now = Date.now()): string 
     lines.push(`    ${what}: ${count(o.n, 'thread')}${names ? `: ${names}${o.n > o.names.length ? `, and ${o.n - o.names.length} more` : ''}` : ''}`);
   };
   out('left out until their folder can be read', s.leftOut.held);
-  if (s.leftOut.cut) out("left out until what was removed from them is out of this computer's index too (tried again at each build)", s.leftOut.cut);
+  if (s.leftOut.cut) out("left out until what was removed from them is out of this computer's index too (tried again every 10 minutes)", s.leftOut.cut);
   out('still being read', s.leftOut.part);
   out('left out until their text is uploaded again', s.leftOut.again);
   out("Convex won't take their text yet, asked again later", s.leftOut.refused);

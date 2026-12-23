@@ -2362,7 +2362,7 @@ ArchiveIndex.prototype.leftOutOver = function (why, ids) {
     await until(async () => (await c.inner.index.call<{ threads: UploadState[] }>({ kind: 'uploadState' }, 10_000)).threads.find((t) => t.id === A)?.seq === seq, 'read by the worker');
     w.post({ kind: 'threads', threads: [A, B].map((id) => ({ id, cuts: [] })) });
     await w.status();
-    await until(async () => warns.filter((m) => /^noting threads a build can take again failed \(tried again when they are next sent\): disk full$/.test(m)).length >= 2, 'said for both');
+    await until(async () => warns.filter((m) => /^noting threads a build can take again failed \(tried again when they are next listed\): disk full$/.test(m)).length >= 2, 'said for both');
   } finally {
     await c.s.close();
   }

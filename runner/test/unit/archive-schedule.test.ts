@@ -2186,6 +2186,14 @@ async function word(c: Runner, id: string, w: string, ts = c.now()): Promise<num
   await c.say(id, w, ts);
   return c.threads[id]!.seq - 1;
 }
+// The index has its thread's cuts as they are, whether or not its file can be read.
+function tookOut(c: Runner, id: string): boolean {
+  const d = new DatabaseSync(path.join(c.home, 'archive-search', 'index.db'), { timeout: 10_000 });
+  const { cuts } = d.prepare('SELECT cuts FROM threads WHERE id = ?').get(id) as { cuts: string | null };
+  d.close();
+  const sorted = (x: { from: number }[]) => JSON.stringify(x.sort((a, b) => a.from - b.from));
+  return sorted(JSON.parse(cuts || '[]')) === sorted(cutsNow(c, id));
+}
 async function takeOut(c: Runner, id: string, seq: number): Promise<void> {
   cutTo(c, id, seq, seq);
   await c.s.range(id, { fromSeq: seq + 1 });
@@ -2453,6 +2461,8 @@ async function atRandom(seed: number, more = false): Promise<number[]> {
     // All said and not taken out, those live at the last look, and what each segment has.
     const words = new Map<string, Word>();
     const there = new Set<string>();
+    // How many messages were held back: never in any segment.
+    let backs = 0;
     const has = new Map<string, Map<string, boolean>>();
     const lookFor = async () => {
       const { segments } = await c.cs.live();
@@ -2461,31 +2471,41 @@ async function atRandom(seed: number, more = false): Promise<number[]> {
       for (const s of segments) {
         const known = has.get(s.id) ?? new Map<string, boolean>();
         has.set(s.id, known);
-        const lacks = [...words.keys()].filter((w) => !known.has(w));
+        const lacks = [...words.keys(), ...Array.from({ length: backs }, (_, k) => `held${k}back`)].filter((w) => !known.has(w));
         if (lacks.length) {
           const reader = await c.reader(s.id);
           for (const w of lacks) known.set(w, Boolean(await reader.lookup(w)));
         }
         for (const [w, yes] of known) if (yes) found.add(w);
       }
+      assert.deepEqual([...found].filter((w) => w.startsWith('held')), [], `seed ${seed}: held back, and put\n${log.join('\n')}`);
       return found;
     };
-    // A cut: the stretch it's in and all after it in its thread are taken from Convex too, and sent again: till then a put may lack them.
-    // Once it's sent it counts from the next segment of its own part to have it: one put before says nothing of the next.
-    const again = new Set<string>();
-    const old = new Map<string, Set<string>>();
-    const lost = (w: string) => (there.delete(w), again.add(w), old.set(w, new Set(has.keys())));
+    // Said, or gone from Convex with a cut (the stretch it's in, and all after
+    // it in its thread): not to be found till it's sent (again), then from the
+    // first put of its part after that, which must have it. So for each: what
+    // Convex had of it when it went, then how many puts there were as it was sent.
+    const again = new Map<string, object | undefined>();
+    const due = new Map<string, number>();
+    const checked = new Set<string>();
+    const rowOf = (t: Word) => c.be.rows.find((r) => r.threadId === t.id && r.fromSeq <= t.seq && t.seq <= r.toSeq);
+    const lost = (w: string) => (there.delete(w), due.delete(w), again.set(w, again.has(w) ? again.get(w) : rowOf(words.get(w)!)));
     const cutAt = (id: string, seq: number) => {
       // From the start of the stretch it's in.
       const from = Math.min(seq, ...c.be.rows.filter((r) => r.threadId === id && r.fromSeq <= seq && seq <= r.toSeq).map((r) => r.fromSeq));
       for (const [w, t] of words) if (t.id === id && t.seq >= from) lost(w);
     };
+    const gone = (w: string) => (words.delete(w), there.delete(w), again.delete(w), due.delete(w));
     // One held, as the runner's tick tries it again.
     const tried = (id: string) => ((c.s as unknown as { mark: (id: string) => void }).mark(id), flushed(c));
     const sent = async (id: string) => {
       // Nothing said yet: nothing to upload.
-      if (c.threads[id]!.seq) await c.uploaded(id);
-      for (const w of again) if (words.get(w)?.id === id) again.delete(w);
+      if (!c.threads[id]!.seq) return;
+      await c.uploaded(id);
+      const mine = [...again].filter(([w]) => words.get(w)?.id === id);
+      const has = ([w, was]: (typeof mine)[number]) => ((row) => row && row !== was)(rowOf(words.get(w)!));
+      await until(async () => mine.every(has) || (await c.s.uploadNow(), false), 'sent again');
+      for (const [w] of mine) (again.delete(w), due.set(w, c.puts.length));
     };
     // Until when A's or B's folder can't be read.
     let shut: { id: string; until: number } | undefined;
@@ -2512,6 +2532,8 @@ async function atRandom(seed: number, more = false): Promise<number[]> {
     };
     // One taken out as a build has begun, or is about to end.
     let during: { t: Word; when: string; had: Set<string> } | undefined;
+    // How many tries in a row something was cut at.
+    let inRow = 0;
     const hook = () => {
       const { index } = c.inner;
       const call = index.call;
@@ -2523,10 +2545,10 @@ async function atRandom(seed: number, more = false): Promise<number[]> {
           during.had = new Set((await c.cs.live()).segments.map((s) => s.id));
           cutTo(c, t.id, t.seq, t.seq);
           heard(c, t.id);
-          words.delete(t.w);
-          there.delete(t.w);
+          gone(t.w);
           cutAt(t.id, t.seq);
           taken.push({ w: t.w, ts: t.ts, at: c.now() });
+          inRow++;
           mark(`out ${say(t)}, at ${during.when}`);
         }
         return answer ?? call(ask, ms);
@@ -2535,7 +2557,6 @@ async function atRandom(seed: number, more = false): Promise<number[]> {
       // One held back just before a snapshot, its thread not yet read that far.
       const s = c.s as unknown as { sweepForBuild: () => Promise<void> };
       const sweep = s.sweepForBuild.bind(c.s);
-      let inRow = 0;
       s.sweepForBuild = async () => {
         await sweep();
         // A build is tried three times over: one at each would put it off as a failure does, a quarter of an hour.
@@ -2545,7 +2566,6 @@ async function atRandom(seed: number, more = false): Promise<number[]> {
       const real = c.known.now.folderRead.bind(c.known.now);
       c.known.now.folderRead = (cwd) => !(shut && cwd === `/tmp/${shut.id}`) && real(cwd);
     };
-    let backs = 0;
     const heldBack = () => {
       const id = away || shut?.id === A ? B : pick([A, B]);
       if (shut?.id === id) return;
@@ -2566,6 +2586,7 @@ async function atRandom(seed: number, more = false): Promise<number[]> {
       };
     }
     hook();
+    let count = 0;
     for (let i = 0, end = c.now() + 6 * HOUR; c.now() < end || taken.length; i++) {
       // More likely when it's hardest: just after a put, or as Convex answers again.
       let likely = 0.03;
@@ -2583,6 +2604,8 @@ async function atRandom(seed: number, more = false): Promise<number[]> {
         mark(`${id === A ? 'A' : 'B'} can be read`);
         await tried(id);
         await sent(id);
+        // What was put without it meanwhile is put with it.
+        for (const [w, t] of words) if (t.id === id && !there.has(w)) due.set(w, c.puts.length);
       }
       if (away && c.now() >= Math.min(away, end)) {
         mend();
@@ -2591,26 +2614,27 @@ async function atRandom(seed: number, more = false): Promise<number[]> {
       if (c.puts.at(-1) && c.now() - c.puts.at(-1)!.at < 4 * MIN) likely = 0.15;
       if (rnd() < 0.03) talk = pick([0, 0, 0.3]);
       if (c.now() < end) {
-        if (rnd() < talk) {
+        if (rnd() < talk || i < 3) {
           const id = away || shut?.id === A ? B : shut ? A : pick([A, B]);
           const w = `w${i}x`;
           const ts = more && rnd() < 0.1 ? c.now() + Math.floor(rnd() * 3 * HOUR) : rnd() < 0.2 ? Math.max(dayStart(c.now()), c.now() - Math.floor(rnd() * 5 * HOUR)) : c.now();
           const t = { id, w, seq: await word(c, id, w, ts), ts };
           said.push(t);
+          count++;
           words.set(w, t);
+          due.set(w, c.puts.length);
         }
         if (said.length && rnd() < likely) {
           // After refusals, the first from just after an hour began: the segment of the hour before, still open, has it too.
           const t = said.find((x) => x.ts > refused && x.ts % HOUR < 15 * MIN) ?? pick(said);
           said.splice(said.indexOf(t), 1);
           if (t.id !== shut?.id && (await c.find(t.w)).length) {
-            words.delete(t.w);
-            there.delete(t.w);
+            gone(t.w);
             cutAt(t.id, t.seq);
             if (away && t.id === A) {
               cutTo(c, A, t.seq, t.seq);
-              heard(c, A);
-              await flushed(c);
+              // The worker may be at rest, or its folder's secrets read again first: seconds of real time, hours by this clock.
+              await until(async () => (heard(c, A), await flushed(c), tookOut(c, A)), 'the cut in the index');
             } else {
               await takeOut(c, t.id, t.seq);
               await sent(t.id);
@@ -2663,7 +2687,7 @@ async function atRandom(seed: number, more = false): Promise<number[]> {
       for (const [k, p] of c.puts.entries()) {
         if (k < n) continue;
         mark(`put ${p.exact.replaceAll('2026-12-22', '')}`);
-        const was = c.puts.slice(0, k).findLast((q) => q.exact === p.exact);
+        const was = c.puts.slice(0, k).findLast((q) => q.exact === p.exact && q.at < p.at);
         if (was && p.at - was.at < Math.min(HOUR, 3 * MIN * mib(p, was.at) + 2 * MIN)) ahead.push({ t0: p.t0, at: p.at });
       }
       if (during) {
@@ -2671,19 +2695,24 @@ async function atRandom(seed: number, more = false): Promise<number[]> {
         if (taken.some((x) => x.w === t.w)) {
           assert.deepEqual((await c.holders(t.w)).filter((s) => !had.has(s.id)).map(span), [], `seed ${seed}: ${t.w} put after it was taken out\n${log.join('\n')}`);
           said.splice(said.indexOf(t), 1);
-          if (!(away && t.id === A)) await sent(t.id);
+          if (!(away && t.id === A) && t.id !== shut?.id) await sent(t.id);
         }
         during = undefined;
       }
       const live = await lookFor();
-      // A stretch of a thread's text goes from Convex whole when something in it is cut, what's before the cut with it.
-      for (const [w, t] of words) if (t.seq > (c.be.stored.get(t.id)?.throughSeq ?? -1)) lost(w);
-      for (const w of there) if (!live.has(w) && words.get(w)!.id !== shut?.id) assert.fail(`seed ${seed}: ${say(words.get(w)!)} no longer to be found\n${log.join('\n')}`);
-      const { segments } = await c.cs.live();
-      const parts = plan(c.now());
-      for (const [w, had] of old) if (segments.some((s) => !had.has(s.id) && has.get(s.id)?.get(w) && ((p) => words.get(w) && words.get(w)!.ts >= p.t0 && words.get(w)!.ts < (p.t1 ?? Infinity))(periodOf(parts, s.t0)))) old.delete(w);
-      for (const w of live) if (words.has(w) && !again.has(w) && !old.has(w)) there.add(w);
-      if (shut) for (const w of there) if (words.get(w)!.id === shut.id && !live.has(w)) there.delete(w);
+      const mayLack = (w: string) => words.get(w)!.id === shut?.id;
+      const putSince = (from: number, w: string) => c.puts.some((p, k) => k >= from && words.get(w)!.ts >= p.t0 && words.get(w)!.ts < (p.t1 ?? Infinity));
+      for (const [w, from] of due) {
+        if (mayLack(w) || !putSince(from, w)) continue;
+        due.delete(w);
+        there.add(w);
+        checked.add(w);
+      }
+      for (const w of there) {
+        // Put without its thread: one an older segment of another part still has is there only till that goes.
+        if (mayLack(w) && (!live.has(w) || putSince(n, w))) there.delete(w);
+        else if (!live.has(w)) assert.fail(`seed ${seed}: ${say(words.get(w)!)} not to be found\n${log.join('\n')}`);
+      }
       sized(c, (p) => mib(p, c.now()));
       const layout = plan(c.now());
       for (const t of [...taken]) {
@@ -2726,7 +2755,8 @@ async function atRandom(seed: number, more = false): Promise<number[]> {
     await c.pass(8 * HOUR, 10 * MIN);
     const live = await lookFor();
     assert.deepEqual([...words.values()].filter((t) => !live.has(t.w)).map(say), [], `seed ${seed}: not to be found in the end\n${log.join('\n')}`);
-    for (let k = 0; k < backs; k++) assert.deepEqual(await c.find(`held${k}back`), []);
+    // Said, and had to be there from a put on: not passed for want of words.
+    assert.ok(checked.size >= 3, `seed ${seed}: ${checked.size} of ${count} words looked for`);
   });
   return out;
 }
@@ -3817,19 +3847,78 @@ test("S9: that Convex lists only some of what's live is told to the index with a
     assert.equal(asks.findLast((a) => a.kind === 'buildDone')?.more, true);
   }));
 
-for (const how of ['applied, as a build starts', 'taken back'])
+// What the runner sends every ten minutes: all its threads, with their cuts.
+const listing = (c: Runner) => c.inner.index.call({ kind: 'threads', threads: [A, B].map((id) => ({ id, cuts: cutsNow(c, id) })) }, 10_000);
+const sql = (c: Runner, run: string) => {
+  const d = new DatabaseSync(path.join(c.home, 'archive-search', 'index.db'), { timeout: 10_000 });
+  d.exec(run);
+  d.close();
+};
+const notes = (c: Runner) => {
+  const d = new DatabaseSync(path.join(c.home, 'archive-search', 'index.db'), { timeout: 10_000 });
+  const all = d.prepare('SELECT why FROM left_out').all().map((r) => (r as { why: number }).why);
+  d.close();
+  return all;
+};
+const ENDS: [string, (c: Runner) => Promise<void>][] = [
+  ['applied as a build starts', async (c) => {
+    await c.say(B, 'today');
+    const call = c.inner.index.call;
+    let on = true;
+    c.inner.index.call = (async (ask: { kind: string }, ms: number) => {
+      if (ask.kind === 'buildStart' && on) (sql(c, 'DROP TRIGGER no'), (on = false));
+      return call(ask, ms);
+    }) as typeof call;
+  }],
+  ['taken back', async (c) => {
+    // Its rows are as they should be, so nothing of it is sent again.
+    c.recs.set(A, { ...c.recs.get(A)!, rewinds: [] });
+    heard(c, A);
+    await flushed(c);
+    sql(c, 'DROP TRIGGER no');
+    await c.uploaded(A);
+  }],
+  // None of these has another build due, so only the listing tries.
+  ['applied as the threads are listed', async (c) => {
+    sql(c, 'DROP TRIGGER no');
+    await listing(c);
+  }],
+  ['applied, and clearing its note fails the first time', async (c) => {
+    sql(c, "CREATE TRIGGER stay BEFORE DELETE ON left_out BEGIN SELECT RAISE(ABORT, 'no'); END; DROP TRIGGER no");
+    await listing(c);
+    assert.equal(notes(c).length, 1);
+    sql(c, 'DROP TRIGGER stay');
+    await listing(c);
+  }],
+  ['applied by a read, and clearing its note fails the first time', async (c) => {
+    sql(c, "CREATE TRIGGER stay BEFORE DELETE ON left_out BEGIN SELECT RAISE(ABORT, 'no'); END; DROP TRIGGER no");
+    await c.uploaded(A);
+    assert.equal(notes(c).length, 1);
+    sql(c, 'DROP TRIGGER stay');
+    await listing(c);
+  }],
+  ["applied by a read that then can't open the file", async (c) => {
+    fs.renameSync(c.threads[A]!.file, `${c.threads[A]!.file}.was`);
+    fs.mkdirSync(c.threads[A]!.file);
+    sql(c, 'DROP TRIGGER no');
+    heard(c, A);
+    await flushed(c);
+    await listing(c);
+  }],
+  ['applied before a restart, its note left', async (c) => {
+    sql(c, `DROP TRIGGER no; UPDATE threads SET cuts = '[{"from":2,"to":2}]' WHERE id = '${A}'`);
+    await c.restart();
+    await listing(c);
+  }],
+];
+for (const [how, end] of ENDS)
   test(`S9: left out of a period its cut isn't in, a thread is built into it again once the cut is ${how}`, () =>
     using({}, async (c) => {
       c.threads[A]!.add(Date.UTC(2026, 10, 5), user('stays'));
       await c.uploaded(A);
       await c.pass(20 * MIN);
       assert.deepEqual(await c.find('stays'), [NOV]);
-      const run = (sql: string) => {
-        const d = new DatabaseSync(path.join(c.home, 'archive-search', 'index.db'), { timeout: 10_000 });
-        d.exec(sql);
-        d.close();
-      };
-      run(`CREATE TRIGGER no BEFORE UPDATE OF cuts ON threads WHEN NEW.id = '${A}' BEGIN SELECT RAISE(ABORT, 'no'); END`);
+      sql(c, `CREATE TRIGGER no BEFORE UPDATE OF cuts ON threads WHEN NEW.id = '${A}' BEGIN SELECT RAISE(ABORT, 'no'); END`);
       c.threads[A]!.add(c.now(), user('secretword'));
       cutTo(c, A, 2, 2);
       heard(c, A);
@@ -3841,26 +3930,170 @@ for (const how of ['applied, as a build starts', 'taken back'])
         return (c.be.stored.get(B)?.throughSeq ?? -1) >= c.threads[B]!.seq;
       }, 'uploaded');
       await c.pass(HOUR, 10 * MIN);
-      assert.deepEqual([await c.find('more'), await c.find('stays')], [[NOV], []]);
-      if (how === 'taken back') {
-        // Its rows are as they should be, so nothing of it is sent again.
-        c.recs.set(A, { ...c.recs.get(A)!, rewinds: [] });
-        heard(c, A);
-        await flushed(c);
-        run('DROP TRIGGER no');
-        await c.uploaded(A);
-      } else {
-        await c.say(B, 'today');
-        const call = c.inner.index.call;
-        let on = true;
-        c.inner.index.call = (async (ask: { kind: string }, ms: number) => {
-          if (ask.kind === 'buildStart' && on) (run('DROP TRIGGER no'), (on = false));
-          return call(ask, ms);
-        }) as typeof call;
-      }
+      assert.deepEqual([await c.find('more'), await c.find('stays'), notes(c).length], [[NOV], [], 1]);
+      await end(c);
       await c.pass(3 * HOUR, 10 * MIN);
-      assert.deepEqual([await c.find('more'), await c.find('stays'), await c.find('secretword')], [[NOV], [NOV], how === 'taken back' ? [TODAY] : []]);
+      assert.deepEqual([await c.find('more'), await c.find('stays'), notes(c)], [[NOV], [NOV], []]);
+      assert.deepEqual(await c.find('secretword'), how === 'taken back' ? [TODAY] : []);
     }));
+
+for (const how of ['', ', nor its hours marked the first time'])
+  test(`S9: a word whose cut the index can't take out${how} is out of Convex all the same, with nothing else said; said in tb status, and built for only once`, () =>
+    using({}, async (c) => {
+      const seq = await word(c, A, 'secretword');
+      await c.pass();
+      assert.deepEqual(await c.find('secretword'), [TODAY]);
+      sql(c, "CREATE TRIGGER no BEFORE DELETE ON rows BEGIN SELECT RAISE(ABORT, 'no'); END");
+      if (how) sql(c, "CREATE TRIGGER nor BEFORE INSERT ON dirt_hour BEGIN SELECT RAISE(ABORT, 'no'); END");
+      cutTo(c, A, seq, seq);
+      heard(c, A);
+      await flushed(c);
+      await listing(c);
+      if (how) {
+        sql(c, 'DROP TRIGGER nor');
+        await listing(c);
+      }
+      // Before any build has gone without it, as well.
+      const now = async () => ((x) => [x.cut?.n, x.unread.n])((await status(c)).leftOut);
+      assert.deepEqual([notes(c), await now()], [[], [1, 0]]);
+      const d = new DatabaseSync(path.join(c.home, 'archive-search', 'index.db'), { timeout: 10_000 });
+      assert.deepEqual(d.prepare('SELECT DISTINCT kind FROM dirt_hour').all().map((r) => (r as { kind: string }).kind), ['drop']);
+      d.close();
+      await c.pass(20 * MIN, MIN);
+      assert.deepEqual(await c.find('secretword'), []);
+      assert.deepEqual([notes(c).length, await now()], [1, [1, 0]]);
+      const built = c.builds();
+      for (let i = 0; i < 36; i++) {
+        await listing(c);
+        await c.pass(10 * MIN, 10 * MIN);
+      }
+      assert.ok(c.builds() - built <= 3, `${c.builds() - built} builds`);
+      sql(c, 'DROP TRIGGER no');
+      // Said no more once it's in, by the listing or by a read before that.
+      if (how) await c.uploaded(A);
+      else await listing(c);
+      assert.deepEqual([notes(c), (await status(c)).leftOut.cut?.n], [[], 0]);
+    }));
+
+test('S9: a note of a thread left out for a cut is one an older runner ends too, and this one never ends as a held one', () => {
+  const o = openIndex();
+  const t = new Thread(o.threadsDir, A);
+  t.add(Date.UTC(2026, 10, 5), user('x'));
+  o.catchUp(A);
+  o.index.noteSent(A, 1);
+  o.index.confirm([{ id: A, through: 1, rev: 1, holes: [] }]);
+  const nov = o.index.periods().find((p) => span(p) === NOV)!;
+  const why = () => o.index.db.prepare('SELECT why FROM left_out').all().map((r) => (r as { why: number }).why);
+  const only = new Set([A]);
+  const none = new Set<string>();
+  const OLDER = 2;
+  o.index.buildSnapshot([nov], none, only);
+  assert.ok(why()[0]! & OLDER);
+  o.index.leftOutOver('held', [A]);
+  assert.equal(why().length, 1);
+  assert.deepEqual([o.index.leftOut().held, o.index.leftOut().cut.ids], [[], [A]]);
+  // Both: each ends on its own.
+  o.index.buildSnapshot([nov], only, none);
+  assert.deepEqual([o.index.leftOut().held, o.index.leftOut().cut.ids], [[A], [A]]);
+  o.index.leftOutOver('cut', [A]);
+  assert.deepEqual([o.index.leftOut().held, o.index.leftOut().cut.ids], [[A], []]);
+  assert.ok(why()[0]! & OLDER);
+  o.index.leftOutOver('held', [A]);
+  assert.deepEqual(why(), []);
+  // One an older runner wrote is a held one's; what it leaves of this one's is ended as what it was.
+  for (const [was, over] of [[2, 'held'], [4, 'cut'], [8, 'held']] as const) {
+    o.index.db.prepare('INSERT INTO left_out VALUES (?, ?, ?, ?)').run(A, nov.t0, nov.t1, was);
+    o.index.leftOutOver(over === 'held' ? 'cut' : 'held', [A]);
+    assert.equal(why().length, 1);
+    o.index.leftOutOver(over, [A]);
+    assert.deepEqual(why(), []);
+  }
+  o.index.close();
+});
+
+// A cut the index hasn't been sent, there as each build's snapshot is taken
+// (of a message held back and not in the file yet, so it takes out no row).
+function cutAtEach(c: Runner, on: () => boolean = () => true) {
+  const s = c.s as unknown as { sweepForBuild: () => Promise<void> };
+  const sweep = s.sweepForBuild.bind(c.s);
+  let seq = 1000;
+  s.sweepForBuild = async () => {
+    await sweep();
+    if (on()) cutTo(c, A, ++seq, seq);
+  };
+}
+
+test("S9: a cut the index can take out only by a build's end, of a thread with nothing in its period, doesn't make it go again", () =>
+  using({}, async (c) => {
+    await c.say(A, 'morning');
+    await c.pass(20 * MIN);
+    c.threads[B]!.add(Date.UTC(2026, 10, 6), user('more'), turnEnd);
+    await c.uploaded(B);
+    sql(c, "CREATE TRIGGER no BEFORE UPDATE OF cuts ON threads BEGIN SELECT RAISE(ABORT, 'no'); END");
+    // Past its end: a row taken out ends a build under way, whoever's it was.
+    cutTo(c, A, 1000, 1000);
+    heard(c, A);
+    await flushed(c);
+    const call = c.inner.index.call;
+    const november: string[] = [];
+    let on = false;
+    c.inner.index.call = (async (ask: { kind: string; t0?: number }, ms: number) => {
+      if (ask.kind === 'buildStart') on = ask.t0 === Date.UTC(2026, 10, 1);
+      if (on && /^build(Start|End|Cancel)$/.test(ask.kind)) november.push(ask.kind);
+      if (on && ask.kind === 'buildEnd') sql(c, 'DROP TRIGGER IF EXISTS no');
+      return call(ask, ms);
+    }) as typeof call;
+    await c.pass(2 * HOUR);
+    assert.deepEqual([await c.find('more'), november], [[NOV], ['buildStart', 'buildEnd']]);
+  }));
+
+test("S9: a cut not sent as a build starts, of a thread with nothing in its period, doesn't make it go again", () =>
+  using({}, async (c) => {
+    await c.say(A, 'morning');
+    await c.pass(20 * MIN);
+    c.threads[B]!.add(Date.UTC(2026, 10, 6), user('more'), turnEnd);
+    await c.uploaded(B);
+    cutAtEach(c);
+    const call = c.inner.index.call;
+    let starts = 0;
+    c.inner.index.call = (async (ask: { kind: string; t0?: number }, ms: number) => {
+      if (ask.kind === 'buildStart' && ask.t0 === Date.UTC(2026, 10, 1)) starts++;
+      return call(ask, ms);
+    }) as typeof call;
+    await c.pass(2 * HOUR);
+    assert.deepEqual([await c.find('more'), starts], [[NOV], 1]);
+  }));
+
+test("S9: with marks of more threads in Convex than are read, a build to put says so, not that it's a minute's wait", () =>
+  using({}, async (c) => {
+    await c.say(A, 'morning');
+    const { api } = c.be;
+    let page = 0;
+    const marks = async () => ({ ...(await api.marks()), marks: [{ threadId: `t${page++}`, throughSeq: 1 }], next: 'more' });
+    Object.defineProperty(c.be, 'api', { value: { ...api, marks } });
+    await c.s.close();
+    sql(c, "DELETE FROM meta WHERE key = 'marks'");
+    await c.restart();
+    await until(async () => (await c.s.uploadNow(), page >= 400), 'the marks asked for');
+    assert.deepEqual(await c.s.build({ upload: true }), { failed: 'nothing can be put: Convex holds text of more threads than are read here (400)' });
+  }));
+
+test('S9: cuts not sent at any try of any build keep no new text out: the last try goes without their thread, which is built in again', () =>
+  using({}, async (c) => {
+    await c.say(A, 'morning');
+    await c.pass(20 * MIN);
+    let on = true;
+    cutAtEach(c, () => on);
+    for (let i = 0; i < 4; i++) {
+      await c.say(B, `new${i}x`);
+      await c.pass(12 * MIN, 2 * MIN);
+      assert.equal((await c.find(`new${i}x`)).length, 1, `new${i}x`);
+    }
+    assert.deepEqual(await c.find('morning'), []);
+    on = false;
+    await c.pass(30 * MIN);
+    assert.equal((await c.find('morning')).length, 1);
+  }));
 
 test('S9: a removal whose early put fails is tried again as any failure is, 15 minutes on, then 30 and 60; the one that works counts for the hour', () =>
   using({ start: clockAt(12, 10) }, async (c) => {
@@ -4472,10 +4705,16 @@ test('S8: the lines of tb status: short, in local time, the first few of each ki
   is(head("starts once Convex has said what it holds of your threads' text"));
   s.text = { state: 'up', sent: 0, bytes: 0, behind: 0, tooManyMarks: 200_000 };
   is(head("can't start: Convex holds text of more threads than are read here (200,000)"));
+  // With something in it from before the index here was made again.
+  s.progress = { open, built: NOW - HOUR, behind: [] };
+  inZone('UTC', () => assert.match(formatIndex(s, NOW), /\n    nothing goes up: Convex holds text of more threads than are read here \(200,000\)$/m));
+  s.wait = undefined;
+  inZone('UTC', () => assert.match(formatIndex(s, NOW), /\n    Convex holds text of more threads than are read here \(200,000\), so it may miss some$/m));
+  s.progress = undefined;
   s.text = undefined;
   s.leftOut.cut = { n: 2, names: ['One'] };
   s.wait = undefined;
-  is([head("Convex hasn't been asked what it holds yet"), "    left out until what was removed from them is out of this computer's index too (tried again at each build): 2 threads: \"One\", and 1 more"]);
+  is([head("Convex hasn't been asked what it holds yet"), "    left out until what was removed from them is out of this computer's index too (tried again every 10 minutes): 2 threads: \"One\", and 1 more"]);
   s.leftOut.cut = undefined;
   s.wait = { reading: 12 };
   is(head("still reading your threads in (12 to go), nothing goes into it until that's done"));

@@ -854,7 +854,7 @@ export class ArchiveUploader {
       cursor = r.next;
     }
     this.marksComplete = complete;
-    if (!complete && !this.stat.tooManyMarks) this.deps.log.warn('archive upload: Convex holds text of more threads than are read at once, so the search index there may never start', { read: marks.size });
+    if (!complete && !this.stat.tooManyMarks) this.deps.log.warn('archive upload: Convex holds text of more threads than are read at once, so the search index there may miss some, or not start', { read: marks.size });
     this.stat.tooManyMarks = complete ? undefined : marks.size;
     this.marksSoon = 0;
     this.usageAt = this.now();

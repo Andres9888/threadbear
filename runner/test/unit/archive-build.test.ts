@@ -1544,9 +1544,9 @@ test('S6b: a held thread with nothing a build would take in the period (all of i
   for (const id of [A, B]) o.catchUp(id);
   held(o.index, [{ id: A, through: 1, rev: 1 }, { id: B, through: 1, rev: 1 }]);
   build(o.index, o.dbFile, { at: OCT, held: [A, B] });
-  assert.deepEqual(leftOut(o.index), [`1@2026-10-01:2`], 'A noted, B not');
+  assert.deepEqual(leftOut(o.index), [`1@2026-10-01:10`], 'A noted, B not');
   build(o.index, o.dbFile, { at: Date.UTC(2026, 10, 14), held: [B] });
-  assert.deepEqual(leftOut(o.index), [`1@2026-10-01:2`, `2@2026-11-01:2`], 'B, held in November where Convex holds it');
+  assert.deepEqual(leftOut(o.index), [`1@2026-10-01:10`, `2@2026-11-01:10`], 'B, held in November where Convex holds it');
 });
 
 test('S6b: left-out notes go with their thread however it goes: a rebuild (openMore), and drop or exclude of one the index has no row of', () => {
@@ -1632,7 +1632,7 @@ test('S6b: a thread read again (`again`) and held: left out of each build, and b
   assert.deepEqual(oct(), ['2026-10-01']);
   assert.equal(put([A]), 1, 'held: left out');
   assert.deepEqual(oct(), []);
-  assert.deepEqual(leftOut(o.index), [`1@2026-10-01:2`]);
+  assert.deepEqual(leftOut(o.index), [`1@2026-10-01:10`]);
   o.index.leftOutOver('held', [A]);
   assert.deepEqual(oct(), ['2026-10-01'], 'recovered');
   assert.equal(put([]), 2);

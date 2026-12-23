@@ -575,6 +575,8 @@ export class ArchiveSearch implements ArchiveToolControl {
       // One put now would lack a thread not read in yet, and take the place of one that has it (the schedule waits for any).
       const { wait } = await this.index.call<IndexState>({ kind: 'indexState' }, 60_000);
       if (typeof wait === 'object' && wait.short) return { failed: `nothing is put while the index still reads threads in (${wait.reading} to go)` };
+      const many = this.uploader?.status().tooManyMarks;
+      if (wait === 'marks' && many) return { failed: `nothing can be put: Convex holds text of more threads than are read here (${many.toLocaleString('en-US')})` };
       if (wait === 'marks') return { failed: "nothing is put until what Convex holds of the threads' text has been read (within a minute of the runner's start, once it's connected)" };
       const layout = await this.index.call<Period[]>({ kind: 'buildLayout' }, 60_000);
       const live = await seg.liveSegments();
@@ -1025,7 +1027,7 @@ export class ArchiveSearch implements ArchiveToolControl {
       let started = false;
       try {
         let { held, unsent } = await this.freshForBuild();
-        type Start = { wait: number } | { stale: true } | { buildSeq: number; periods: number; needNums: string[] };
+        type Start = { wait: number } | { stale: true } | { buildSeq: number; periods: number; left: string[]; needNums: string[] };
         let start: Start;
         for (;;) {
           start = await this.index.call<Start>({ kind: 'buildStart', ...period, held }, 60_000);
@@ -1062,8 +1064,11 @@ export class ArchiveSearch implements ArchiveToolControl {
           // Left out whole only as its cut wasn't sent yet, and it is now:
           // put like this, all its other text would be in no segment till the
           // next build, and nothing else says so if the cut took out no row.
+          // On the last try it's put all the same, or cuts without end would
+          // keep all new text out: it's marked to be built again.
+          const { left: without } = start;
           const still = new Set(this.cutsUnsent());
-          if (unsent.some((id) => !still.has(id))) {
+          if (tries < BUILD_TRIES && unsent.some((id) => without.includes(id) && !still.has(id))) {
             last = { aborted: 'a thread was left out until what was taken out of it was sent to the index, and it has been since' };
             continue;
           }
