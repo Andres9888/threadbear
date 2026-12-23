@@ -209,6 +209,17 @@ impl Threadbear {
         if stop {
             add(&mut out, "Stop", C::Stop);
         }
+        // The patch buttons over the box (patches.rs), while it's on show.
+        if let Some(thread) = self.open_thread().filter(|_| !self.thread_covered()) {
+            let ordered =
+                threadbear_core::patch_keys::ordered(&thread.actions(), &thread.patches());
+            let keys = crate::patch_keys::labels(&ordered, &self.shortcuts);
+            for action in &ordered {
+                if let Some(key) = keys.get(&action.id) {
+                    out.push(format!("{} {key}", action.title));
+                }
+            }
+        }
         // Floating HUD items for buttonless shortcuts.
         for (label, key) in self.hud_shortcuts() {
             out.push(format!("{label} {key}"));
@@ -419,7 +430,7 @@ pub(crate) fn hint(key: Option<String>, placement: Placement) -> Option<AnyEleme
 /// A key as the hints draw it: dark text on amber, Tandem's colours, so it
 /// reads as a passing label over the window rather than part of it
 /// (`ShortcutKeyBadge`).
-fn badge(key: String) -> impl IntoElement {
+pub(crate) fn badge(key: String) -> impl IntoElement {
     let key = SharedString::from(key);
     div()
         .flex_none()

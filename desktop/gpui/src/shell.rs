@@ -2748,9 +2748,13 @@ impl Threadbear {
                     this.looking_changed(crate::thread::window_key(window), true, cx);
                 }
             }))
-            .capture_key_down(cx.listener(|this, _: &KeyDownEvent, window, cx| {
+            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if !crate::thread::is_looking() && !crate::thread::input_is_scripted() {
                     this.looking_changed(crate::thread::window_key(window), true, cx);
+                }
+                // ⌃1 to ⌃9, the patch buttons over the box (patch_keys.rs).
+                if this.press_patch_button(ev, window, cx) {
+                    cx.stop_propagation();
                 }
             }))
             // The mouse's side buttons (`MouseNavigation`). In the bubble
@@ -2771,9 +2775,10 @@ impl Threadbear {
             .on_modifiers_changed(cx.listener(|this, ev: &ModifiersChangedEvent, window, cx| {
                 this.hints_modifiers_changed(&ev.modifiers, window, cx)
             }))
-            .capture_any_mouse_down(
-                cx.listener(|this, ev: &MouseDownEvent, _, cx| this.hints_used(&ev.modifiers, cx)),
-            )
+            .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                this.hints_used(&ev.modifiers, cx);
+                this.forget_patch_button(cx);
+            }))
             .on_scroll(
                 cx.listener(|this, ev: &ScrollEvent, _, cx| this.hints_used(&ev.modifiers, cx)),
             )

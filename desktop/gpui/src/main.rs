@@ -113,6 +113,7 @@ mod pane_cache;
 mod pane_store;
 mod panel_pins;
 mod patch_icons;
+mod patch_keys;
 mod patches;
 mod pinned_panels;
 mod popup_host;

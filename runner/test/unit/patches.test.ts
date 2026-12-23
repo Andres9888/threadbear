@@ -669,6 +669,13 @@ test('live state and list panels see the thread: its title and projects, so a pa
   assert.deepEqual(rows.items?.map((r) => r.title), ['Login flow', 'p_at Acceptance testing']);
 });
 
+test('an action can ask for Return when its key is pressed, and a confirm that means nothing is refused', () => {
+  const read = (confirm: unknown) => readPatchModule('s', 'home', '/h/s.ts', { actions: [{ title: 'Catch up', prompt: '/catch-up', confirm }] });
+  assert.equal(read(true).actions[0].confirm, true);
+  assert.equal('confirm' in read(false).actions[0], false);
+  assert.match(read('yes').info.error ?? '', /confirm that isn't true or false/);
+});
+
 test('icons on chips: the patch file\'s, unless an action has its own', () => {
   const read = (v: unknown) => readPatchModule('x', 'project', '/p/x.ts', v);
   const ok = read({ icon: ' pawprint ', actions: [{ title: 'Check', run: 'a' }, { title: 'Ship', run: 'b', icon: 'paperplane' }] });

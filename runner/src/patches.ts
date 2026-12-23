@@ -742,7 +742,7 @@ export function readPatchModule(id: string, source: 'home' | 'project', file: st
   if (v.actions !== undefined) {
     if (!Array.isArray(v.actions)) return problem('actions should be an array.');
     for (const [i, raw] of v.actions.entries()) {
-      const a = raw as { title?: unknown; run?: unknown; prompt?: unknown; url?: unknown; note?: unknown; icon?: unknown; when?: unknown; badge?: unknown; label?: unknown };
+      const a = raw as { title?: unknown; run?: unknown; prompt?: unknown; url?: unknown; note?: unknown; icon?: unknown; when?: unknown; badge?: unknown; label?: unknown; confirm?: unknown };
       if (!a || typeof a !== 'object') return problem(`actions[${i}] needs a title.`);
       if (hasAccessor(a, 'run') || hasAccessor(a, 'title')) return problem(`actions[${i}] cannot use a getter.`);
       // Read `run` before other fields so no side-effecting property can alter it.
@@ -760,6 +760,9 @@ export function readPatchModule(id: string, source: 'home' | 'project', file: st
       if (prompt) setOwnData(action, 'prompt', prompt);
       if (url) setOwnData(action, 'url', url);
       if (typeof a.note === 'string' && a.note.trim()) action.note = a.note.trim();
+      // Refused rather than ignored: the author believes it's guarded.
+      if (a.confirm !== undefined && typeof a.confirm !== 'boolean') return problem(`actions[${i}] ("${a.title}") has a confirm that isn't true or false.`);
+      if (a.confirm) action.confirm = true;
       const own = readIcon(a.icon, file);
       if (typeof own === 'string') return problem(`actions[${i}] ("${a.title}"): icon ${own}`);
       Object.assign(action, own ?? patchIcon);

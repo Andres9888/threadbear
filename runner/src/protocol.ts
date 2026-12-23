@@ -616,6 +616,7 @@ export type Action = {
   icon?: string; // an SF Symbol for the chip: the action's own, else its patch's
   iconFile?: string; // or a picture for it instead (absolute path: an image or a .app)
   badge?: number; // a count on the chip, from the patch's badge function
+  confirm?: true; // pressed by its key (⌃1 to ⌃9 on the Mac), it waits for Return
 };
 
 // A hook a patch gives a thread: a command the runner runs by itself when

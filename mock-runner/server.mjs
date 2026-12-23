@@ -5588,6 +5588,22 @@ ${process.env.MOCK_SCRIPTED_TURNS ? '' : "<p>The mock runner's stand-in for the 
       { id: 'tools', source: 'project', file: '/Users/alex/code/misc/.threadbear/patches/tools.ts' },
     ];
   }
+  const skills = threads.get('demo_sqlite_vs_files');
+  if (skills) {
+    // A project's button and the user's own from ~/.threadbear/patches, which
+    // the app draws first and gives ⌃1 on. Clean up asks for Return.
+    skills.summary.actions = [
+      ...(skills.summary.actions ?? []),
+      { id: 'site.open-docs', title: 'Explain the site', kind: 'prompt', prompt: 'Explain how the site is put together.', patch: 'site' },
+      { id: 'skills.bro', title: 'Bro', kind: 'prompt', prompt: 'Say that again in plain words.', patch: 'skills' },
+      { id: 'skills.clean-up', title: 'Clean up', kind: 'prompt', prompt: 'Close what this thread no longer needs.', patch: 'skills', confirm: true },
+    ];
+    skills.summary.patches = [
+      ...(skills.summary.patches ?? []),
+      { id: 'site', source: 'project', file: '/Users/alex/code/misc/.threadbear/patches/site.ts' },
+      { id: 'skills', source: 'home', file: '/Users/alex/.threadbear/patches/skills.ts' },
+    ];
+  }
   const hooked = threads.get('demo_build_scripts');
   if (hooked) {
     // A repo whose own Claude Code settings run a hook, not trusted yet:

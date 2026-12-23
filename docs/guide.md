@@ -4021,6 +4021,16 @@ for each place they came from, starting with the same badge the panels
 wear (below). Buttons that don't fit go under a "+2" (or however many)
 at the end, which lists them.
 
+On a Mac you can press them from the keyboard: ⌃1 is the first button,
+⌃2 the second, up to ⌃9. Hold ⌘ to see each one's key. Your own buttons
+(those in `~/.threadbear/patches`) come first, so they have the same keys
+in every folder; if you change their order, the keys follow. What you've
+typed in the message box stays there. A button can ask first: after its
+key it says "Press Return", and Return runs it. Any other key, a click or
+eight seconds is a never mind. Ask an agent to add `confirm: true` to the
+button's patch for that. If you give a command one of these keys in
+Settings > Keyboard, the command has it, and the button there has none.
+
 Each panel has a button on the right-hand rail, with a small badge in its
 bottom corner (and on the panel's tab) saying where it came from: the project's own icon when it came
 from one of the thread's projects' folders, a folder for the thread's own

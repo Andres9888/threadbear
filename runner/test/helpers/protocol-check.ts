@@ -441,7 +441,8 @@ export function checkAction(a: Obj): string[] {
   if (a.kind === 'url' && !(isStr(a.url) && /^https?:\/\//.test(a.url as string))) problems.push('url (an http or https page, required for kind url)');
   for (const k of ['command', 'prompt', 'url', 'note', 'folder', 'projectId', 'icon', 'iconFile']) if (a[k] !== undefined && !isStr(a[k])) problems.push(k);
   if (a.badge !== undefined && !(Number.isInteger(a.badge) && a.badge > 0)) problems.push('badge');
-  const allowed = new Set(['id', 'title', 'kind', 'command', 'prompt', 'url', 'patch', 'folder', 'projectId', 'note', 'badge', 'icon', 'iconFile']);
+  if (a.confirm !== undefined && a.confirm !== true) problems.push('confirm');
+  const allowed = new Set(['id', 'title', 'kind', 'command', 'prompt', 'url', 'patch', 'folder', 'projectId', 'note', 'badge', 'icon', 'iconFile', 'confirm']);
   for (const k of Object.keys(a)) if (!allowed.has(k)) problems.push(`unexpected field ${k}`);
   return problems;
 }

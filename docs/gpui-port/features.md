@@ -262,6 +262,7 @@ It comes from reading code, not from running anything, so "(unverified)" means n
 | `composer.slash.keys` | Palette keys | Up, Down, Return, Tab, Esc, double-click runs | Key handling in the palette. | build | S | `ComposerView` (`paletteKey`) |
 | `composer.slash.resize` | Palette resize | Edge and column drag, remembered, right-click default | Drawn drag handles, saved in the config file. | build | M | `SlashPalettePanel`, `SlashPaletteView` (`ResizeHandle`) |
 | `composer.actionchips` | Action chips | Patch shelves on the top edge, badge, "+2" overflow | Drawn. | build | M | `ActionChips` |
+| `composer.patchkeys` | Patch button keys | ⌃1 to ⌃9 press the chips, holding ⌘ shows which, `confirm` waits for Return | GPUI only. | build | S | none (`patch_keys.rs`) |
 | `composer.patchtrust` | Patch to trust chip | Chip above the composer | Drawn. | build | S | `ActionChips` (`WaitingPatchesChip`) |
 | `composer.askformore` | Ask-for-more guard | `threadbear` no-pictures rules for other Macs | Port the rule. | build | S | `AppModel+ThreadActions` |
 

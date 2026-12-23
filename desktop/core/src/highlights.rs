@@ -1535,6 +1535,9 @@ pub struct Action {
     pub icon: Option<String>,
     #[serde(default, deserialize_with = "crate::wire::field")]
     pub icon_file: Option<String>,
+    /// Pressed by its key, it waits for Return (patch_keys.rs).
+    #[serde(default, deserialize_with = "crate::wire::field")]
+    pub confirm: bool,
 }
 
 /// A patch that applies to a thread (`PatchInfo`).

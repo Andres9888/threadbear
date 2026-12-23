@@ -106,6 +106,18 @@ project's patch it's one script in the repo and plain words (see
   ],
 ```
 
+**Keys.** On the Mac the first nine chips have a key, ⌃1 to ⌃9 from the
+left: those from `~/.threadbear/patches` first, then the rest in the
+order they came. A key does what a click does. An action with
+`confirm: true` (sent as `confirm` on the action) waits for Return when
+its key is pressed, for one that could do harm on a slip of the finger; a
+click runs it at once, as before. Anything but true or false there is an
+error for the file, so a chip its author thinks is guarded always is.
+
+```ts
+  actions: [{ title: "Catch up", prompt: "/catch-up", confirm: true }],
+```
+
 **Row toggles.** A list panel can also have `toggle`, a function that
 gets the same context as `items` plus `id` and `on`. A row that `items`
 gives a `toggle` (`{ id, on, icon?, title? }`) gets a switch at the end

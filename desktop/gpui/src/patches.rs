@@ -54,6 +54,8 @@ pub(crate) struct PanelsState {
     pub trusting: HashSet<String>,
     /// Actions running now, by "<thread>/<action>" (`runningActions`).
     pub running: HashSet<String>,
+    /// A button pressed by its key that waits for Return (patch_keys.rs).
+    pub(crate) asking: Option<crate::patch_keys::Asking>,
     /// List row switches pressed and not yet answered, by "<thread>/<panel>"
     /// and the switch's id, with the state they were pressed to. They take
     /// no more presses until then, and a refill that lands meanwhile still
@@ -1144,7 +1146,9 @@ impl SidePane {
     /// fit `room` and the rest under "+N". A press runs the action; a running
     /// one shows a spinner and stops taking clicks. Inside a row of pills over
     /// the box they read as part of writing a message, which Mike didn't
-    /// want (30 Oct), and the GPUI app had them that way until 11 Nov.
+    /// want (30 Oct), and the GPUI app had them that way until 11 Nov. Home's
+    /// come first, so ⌃1 to ⌃9 are the buttons from the left (patch_keys.rs);
+    /// while ⌘ is held each shows its key.
     pub(crate) fn render_action_chips(
         &mut self,
         thread: &ThreadSummary,
@@ -1153,8 +1157,13 @@ impl SidePane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let actions = thread.actions();
         let patches = thread.patches();
+        let mut actions = threadbear_core::patch_keys::ordered(&thread.actions(), &patches);
+        let keys = self
+            .app
+            .upgrade()
+            .map(|app| crate::patch_keys::labels(&actions, &app.read(cx).shortcuts))
+            .unwrap_or_default();
         let waiting: Vec<PatchInfo> = patches.iter().filter(|p| p.can_trust()).cloned().collect();
         if actions.is_empty() && waiting.is_empty() {
             return None;
@@ -1184,7 +1193,7 @@ impl SidePane {
             z(8.)
                 + z(13.)
                 + z(5.)
-                + measure(&a.title, window)
+                + measure(&self.chip_words(a, &thread.id), window)
                 + a.badge
                     .map_or(0., |n| z(5.) + measure(&badge_text(n), window) + z(10.))
                 + z(8.)
@@ -1199,7 +1208,7 @@ impl SidePane {
             .iter()
             .map(|a| (a.id.clone(), chip_width(a, window)))
             .collect();
-        let row_width = |shown: usize, window: &Window| -> f32 {
+        let row_width = |actions: &[Action], shown: usize, window: &Window| -> f32 {
             let mut parts: Vec<f32> = waiting_width.into_iter().collect();
             for shelf in core::ActionShelf::shelves(&actions[..shown], &patches) {
                 let mut items = vec![z(18.) + z(2.) * 2., 1. + z(2.) * 2.];
@@ -1222,11 +1231,17 @@ impl SidePane {
             }
             parts.iter().sum::<f32>() + z(6.) * (parts.len().max(1) as f32 - 1.)
         };
-        // Half a point for rounding, as Swift's `shown` allows.
-        let shown = (0..=actions.len())
-            .rev()
-            .find(|n| row_width(*n, window) <= room + 0.5)
-            .unwrap_or(0);
+        let asking = actions
+            .iter()
+            .position(|a| self.is_asking(&thread.id, &a.id));
+        let caps = |a: &Action| {
+            keys.get(&a.id)
+                .map_or(0., |key| z(5.) + measure(key, window) + z(8.))
+        };
+        let (shown, beside) =
+            threadbear_core::patch_keys::fit(&mut actions, asking, room, caps, |actions, n| {
+                row_width(actions, n, window)
+            });
         let (fill, edge) = (
             style::primary_opacity(cx, if cx.theme().is_dark() { 0.05 } else { 0.035 }),
             style::hairline(cx),
@@ -1282,70 +1297,37 @@ impl SidePane {
             .into_iter()
             .enumerate()
         {
-            let project_title = match &shelf.origin {
-                core::PanelOrigin::Project(id) => thread
-                    .projects
-                    .iter()
-                    .flatten()
-                    .find(|p| &p.id == id)
-                    .map(|p| p.title.clone()),
-                _ => None,
-            };
-            let badge_tip = shelf.origin.tip("These buttons", project_title.as_deref());
-            let badge_face: AnyElement = match &shelf.origin {
-                core::PanelOrigin::Project(_) => {
-                    match crate::patch_icons::project_mark(&shelf.origin, thread, project_icons) {
-                        Some(mark) => project_badge_face(mark, p),
-                        None => div().into_any_element(),
-                    }
-                }
-                other => crate::patch_icons::glyph(
-                    other.symbol().unwrap_or("folder.fill"),
-                    10.,
-                    Some(p.secondary),
-                ),
-            };
             let mut tab_el = shelf_tab()
-                .child(
-                    tipped_as(
-                        div()
-                            .id(("action-shelf-badge", index))
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_center()
-                            .size(px(18.))
-                            .mx(px(2.)),
-                        badge_tip,
-                        gpui_kit::Role::Image,
-                    )
-                    .child(badge_face),
-                )
+                .child(shelf_badge(&shelf.origin, index, thread, project_icons, p))
                 .child(hairline());
             for (group_index, group) in shelf.patches.iter().enumerate() {
                 if group_index > 0 {
                     tab_el = tab_el.child(hairline());
                 }
                 for action in group {
-                    tab_el = tab_el.child(self.action_chip(action, thread, cx));
+                    let key = keys.get(&action.id).cloned();
+                    tab_el = tab_el.child(self.action_chip(action, thread, key, beside, cx));
                 }
             }
             row = row.child(tab_el);
         }
         if shown < actions.len() {
             let more: Vec<Action> = actions[shown..].to_vec();
-            row = row.child(shelf_tab().child(self.more_chip(more, thread, cx)));
+            row = row.child(shelf_tab().child(self.more_chip(more, thread, keys, cx)));
         }
         Some(row.into_any_element())
     }
 
     /// One chip on a shelf (`ActionChip`): the patch's own icon in colour, or
     /// its symbol, the title and its live count. The shelf is the chips'
-    /// frame, so each is only a fill under the pointer.
+    /// frame, so each is only a fill under the pointer. `key` is what presses
+    /// it, shown `beside` its title or over it while ⌘ is held.
     fn action_chip(
         &mut self,
         action: &Action,
         thread: &ThreadSummary,
+        key: Option<SharedString>,
+        beside: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = palette(cx);
@@ -1353,11 +1335,18 @@ impl SidePane {
             .panels
             .running
             .contains(&panel_key(&thread.id, &action.id));
+        let asking = self.is_asking(&thread.id, &action.id);
+        let words = self.chip_words(action, &thread.id);
         let (action2, thread_id) = (action.clone(), thread.id.clone());
         let symbol = core::action_glyph(action).to_owned();
+        let hint = key.filter(|_| crate::key_hints::showing());
+        let over = hint.clone().filter(|_| !beside).and_then(|key| {
+            crate::key_hints::hint(Some(key.to_string()), crate::key_hints::Placement::Above)
+        });
         tipped(
             div()
                 .id(SharedString::from(format!("action-{}", action.id)))
+                .relative()
                 .flex()
                 .flex_none()
                 .items_center()
@@ -1365,7 +1354,16 @@ impl SidePane {
                 .px(px(8.))
                 .py(px(4.))
                 .rounded(px(6.))
-                .when(!running, |s| {
+                .when(asking, |s| {
+                    let orange = style::needs_you(cx);
+                    s.bg(orange.opacity(0.18)).shadow(vec![BoxShadow::new(
+                        gpui_kit::px(0.),
+                        gpui_kit::px(0.),
+                        orange.opacity(0.6),
+                    )
+                    .spread_radius(gpui_kit::px(1.))])
+                })
+                .when(!running && !asking, |s| {
                     s.cursor_pointer().hover(move |s| s.bg(p.hover))
                 }),
             chip_tip(action),
@@ -1387,8 +1385,12 @@ impl SidePane {
                 .text_size(px(style::size::CHIP))
                 .text_color(p.fg)
                 .whitespace_nowrap()
-                .child(action.title.clone()),
+                .child(words),
         )
+        .when_some(hint.filter(|_| beside), |s, key| {
+            s.child(crate::key_hints::badge(key.to_string()))
+        })
+        .children(over)
         .when_some(action.badge, |s, n| {
             s.child(
                 div()
@@ -1409,6 +1411,15 @@ impl SidePane {
         .into_any_element()
     }
 
+    /// What a chip says: its title, or what it's waiting for.
+    fn chip_words(&self, action: &Action, thread_id: &str) -> SharedString {
+        if self.is_asking(thread_id, &action.id) {
+            format!("{}? Press Return", action.title).into()
+        } else {
+            action.title.clone().into()
+        }
+    }
+
     /// The trust chip's press: Patches, where each can be read and trusted.
     fn show_patches(&mut self, cx: &mut Context<Self>) {
         let Some(app) = self.app.upgrade() else {
@@ -1424,6 +1435,7 @@ impl SidePane {
         &mut self,
         more: Vec<Action>,
         thread: &ThreadSummary,
+        keys: HashMap<String, SharedString>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         use gpui_kit::component::popover::Popover;
@@ -1455,6 +1467,15 @@ impl SidePane {
                             cx,
                         )
                         .child(action.title.clone())
+                        .when_some(keys.get(&action.id).cloned(), |s, key| {
+                            s.child(
+                                div()
+                                    .ml_auto()
+                                    .pl(px(14.))
+                                    .text_color(style::secondary_label(cx))
+                                    .child(key),
+                            )
+                        })
                         .on_click(move |_, window, cx| {
                             popover.update(cx, |s, cx| s.dismiss(window, cx));
                             pane.update(cx, |pane, cx| {
@@ -1664,7 +1685,7 @@ pub(crate) fn action_command(
 /// The `actions` part of the dump, the Swift app's shape.
 #[cfg(feature = "automation")]
 pub(crate) fn actions_dump(pane: &SidePane, thread: &ThreadSummary) -> Value {
-    Value::Array(thread.actions().iter().map(|a| json!({ "id": a.id, "title": a.title, "kind": a.kind, "running": pane.panels.running.contains(&panel_key(&thread.id, &a.id)) })).collect())
+    Value::Array(thread.actions().iter().map(|a| json!({ "id": a.id, "title": a.title, "kind": a.kind, "running": pane.panels.running.contains(&panel_key(&thread.id, &a.id)), "asking": pane.is_asking(&thread.id, &a.id) })).collect())
 }
 
 /// A chip's live count as it reads: "99+" past 99.
@@ -1764,6 +1785,53 @@ fn trust_tip(waiting: &[PatchInfo]) -> String {
     } else {
         "This repo has patch files that haven't run, because you haven't trusted its patches yet. A patch is code that runs on your Mac. Open Patches to read them and trust the repo".to_owned()
     }
+}
+
+/// Where a shelf's chips come from, at its left end: the project's icon, or a
+/// house for Home's.
+fn shelf_badge(
+    origin: &core::PanelOrigin,
+    index: usize,
+    thread: &ThreadSummary,
+    project_icons: &HashMap<String, crate::sidebar::ProjectIcon>,
+    p: Palette,
+) -> AnyElement {
+    let project_title = match origin {
+        core::PanelOrigin::Project(id) => thread
+            .projects
+            .iter()
+            .flatten()
+            .find(|p| &p.id == id)
+            .map(|p| p.title.clone()),
+        _ => None,
+    };
+    let face: AnyElement = match origin {
+        core::PanelOrigin::Project(_) => {
+            match crate::patch_icons::project_mark(origin, thread, project_icons) {
+                Some(mark) => project_badge_face(mark, p),
+                None => div().into_any_element(),
+            }
+        }
+        other => crate::patch_icons::glyph(
+            other.symbol().unwrap_or("folder.fill"),
+            10.,
+            Some(p.secondary),
+        ),
+    };
+    tipped_as(
+        div()
+            .id(("action-shelf-badge", index))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(18.))
+            .mx(px(2.)),
+        origin.tip("These buttons", project_title.as_deref()),
+        gpui_kit::Role::Image,
+    )
+    .child(face)
+    .into_any_element()
 }
 
 /// A shelf's project badge: the project's picture, its symbol, or its letter.
