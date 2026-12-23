@@ -2617,6 +2617,18 @@ const cutTo = (c: Runner, id: string, from: number, to: number) => c.recs.set(id
 const heard = (c: Runner, id: string) => c.s.notify({ method: 'thread.updated', params: { thread: { id } } });
 // What the index was told of (every posted change is in before a call's answer).
 const flushed = (c: Runner) => (c.s as unknown as { flush: () => Promise<void> }).flush();
+// With ticks of its own: whatever pass one began is over and nothing more is
+// due. scheduleNow alone returns at once while a tick's pass is on, and the
+// clock moved during that one (a slow computer's) makes more hours due.
+const rested = async (c: Runner) => {
+  const s = c.s as unknown as { scheduled?: Promise<unknown> };
+  for (;;) {
+    while (s.scheduled) await s.scheduled;
+    const built = c.builds();
+    await c.s.scheduleNow();
+    if (!s.scheduled && c.builds() === built) return;
+  }
+};
 
 test('S7b: a thread an older runner keeps for hours holds nothing up: the others go up, and its own text as it is sent; the drain ending mid-put changes nothing', async () => {
   let kept = [B];
@@ -2653,16 +2665,16 @@ test('S7b: idle, a kept thread is looked at each minute and nothing is built aga
   await using({ kept: () => (looks++, [B]), tickMs: 20 }, async (c) => {
     await c.say(B, 'longrun');
     await until(() => c.puts.length === 1, 'put');
+    await rested(c);
     const built = c.builds();
     for (let i = 0; i < 6; i++) {
       c.advance(HOUR / 2);
       const from = looks;
       await until(() => looks >= from + 5, 'five ticks');
       await flushed(c);
-      await c.s.scheduleNow();
+      await rested(c);
     }
-    // Its hour over, once, after the one begun, which has nothing (a tick's pass may still be at it).
-    await until(() => c.puts.length >= 2, 'its hour put');
+    // Its hour over, once, after the one begun, which has nothing.
     assert.equal(c.builds(), built + 2);
     assert.deepEqual(c.puts.length, 2);
     assert.deepEqual(await c.find('longrun'), [TODAY]);
@@ -3061,7 +3073,7 @@ test("S7b: a cut in a kept thread nobody told of is found by the minute's look, 
     await c.say(B, 'stays');
     // The clock moves between passes only: run on during a slow put, its
     // ticket would be out of date, or the next build due already.
-    const step = async () => (c.advance(MIN), await c.s.scheduleNow());
+    const step = async () => (await rested(c), c.advance(MIN), await rested(c));
     await until(async () => (await step(), (await c.find('stays')).length === 1), 'put');
     assert.deepEqual(await c.find('goneone'), [TODAY]);
     cutTo(c, B, 1, one);
