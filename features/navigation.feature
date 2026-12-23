@@ -57,6 +57,20 @@ Feature: Getting around the app
     When I press "down" with "cmd,opt,shift"
     Then the open thread is "Ship the beta to TestFlight"
 
+  # Filming it found this: opening a thread marks it read, and a read one
+  # with no wait state dropped out, so the key never came back to it.
+  @nav.nextneedingyou
+  Scenario: Next Thread That Needs You comes back to a question I've read but not answered
+    Given the window is in front
+    And only "Ship the beta to TestFlight" and "Draft the release notes for 0.4" need me
+    And I star the thread "Draft the release notes for 0.4"
+    When I open the thread "Ship the beta to TestFlight"
+    Then "Ship the beta to TestFlight" is no longer unread
+    When I press "down" with "cmd,opt,shift"
+    Then the open thread is "Draft the release notes for 0.4"
+    When I press "down" with "cmd,opt,shift"
+    Then the open thread is "Ship the beta to TestFlight"
+
   @nav.nextneedingyou
   Scenario: Next Thread That Needs You opens the folded heading its thread is under
     Given only "Ship the beta to TestFlight" and "Draft the release notes for 0.4" need me

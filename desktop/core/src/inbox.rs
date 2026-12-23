@@ -698,12 +698,14 @@ impl ThreadSummary {
         self.urgency() <= 2
     }
     /// Waits on an answer now: `wants_you`, less one at its login's usage limit
-    /// (it carries on by itself) and one that's put away.
+    /// (it carries on by itself) and one that's put away. With no wait state,
+    /// one read but not answered still counts, as the runner has it.
     pub fn awaits_answer(&self, now_ms: i64) -> bool {
-        self.wants_you()
-            && self.wait_state() != Some("limit")
-            && !self.is_archived()
-            && !self.snoozed(now_ms)
+        let wants = match self.wait_state() {
+            Some(state) => state != "limit" && self.wants_you(),
+            None => self.wants_you() || self.waiting_on_mike(),
+        };
+        wants && !self.is_archived() && !self.snoozed(now_ms)
     }
     /// The line under a row's title: its projects, or its folder (`ProjectMark.place`).
     pub fn place(&self) -> String {
@@ -1720,6 +1722,20 @@ mod tests {
             Some(old_runner.id.as_str())
         );
         assert_eq!(next_needing_you(&rows, Some(&old_runner.id), 0), None);
+    }
+
+    #[test]
+    fn next_needing_you_comes_back_to_a_question_read_but_not_answered() {
+        // Reading it took its `needsYou` off, and there's no wait state: an
+        // older runner's, or a row the app has just changed itself.
+        let asked = |ticked: bool| json!({ "needs": "you", "needsYou": false, "asks": [{ "action": "Which one?", "ticked": ticked }] });
+        let read = thread(1, asked(false));
+        let answered = thread(2, asked(true));
+        assert_eq!(
+            next_needing_you(&[&answered, &read], None, 0),
+            Some(read.id.as_str())
+        );
+        assert_eq!(next_needing_you(&[&answered], None, 0), None);
     }
 
     #[test]
