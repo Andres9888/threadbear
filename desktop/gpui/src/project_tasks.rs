@@ -167,6 +167,8 @@ pub(crate) struct TasksState {
     pub(crate) closing_going: HashSet<String>,
     /// The task panel's work card: presses on their way (task_work_card.rs).
     pub(crate) work: crate::task_work_card::TaskWorkState,
+    /// Ask librarian's box in the task panel (task_librarian.rs).
+    pub(crate) librarian: crate::task_librarian::LibrarianState,
     /// Each project's new-task field, made the first time its page draws.
     pub(crate) adding: HashMap<String, (Entity<InputState>, Subscription)>,
     /// Projects whose Done group is open on the page.

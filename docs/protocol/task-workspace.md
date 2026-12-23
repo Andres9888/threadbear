@@ -416,6 +416,51 @@ Its automatic closures have the librarian as author and include the reason
 as a comment. A task removed from its original project is never judged
 against that project's later history.
 
+## Asking the librarian about a task
+
+**Ask librarian** in the Mac's task panel, beside Mark complete, opens a
+small box under the bar. It answers questions about the open task ("isn't
+this a duplicate?") and changes it when told to ("move this back until the
+video is out"), without a thread. It can change tasks and nothing else.
+
+- `tasks.askWarm {}` answers `{}`: the box has opened, so the model's
+  process can start while the question is typed.
+- `tasks.ask { taskId, text, turns? }`: `text` is 1 to 1,000 characters;
+  `turns` is the conversation so far, `{ asked, said }[]`, of which the last 6
+  are read. Answers `{ say?, undo?, offers?, reason? }`.
+  - `say`: the answer, plain text, other tasks in it as
+    `[#31 Title](task:t_…)` with the title's brackets escaped.
+  - `undo`: a clear change to this task has been made; these changes put it
+    back.
+  - `offers`: up to 3 buttons, `{ label, done, changes }`, for anything to
+    decide first: merging, dropping, or changing another task. `done` is what
+    to say once `changes` has been applied.
+  - `reason`: there's no answer, and why, in words to show.
+- `tasks.apply { changes, undo?: true }` makes a button's changes, or an
+  Undo's, and answers `{ tasks, undo }`. All are made or none.
+
+A change is `{ taskId, set, was, comment? }`. `was` is what each field in
+`set` held when it was offered, and a change is refused with "changed
+meanwhile" when one of them no longer does. Other edits to the task in
+between don't matter. Nothing is kept between calls, so buttons still work
+after a runner handover. The three answer -32601 while the Tasks experiment
+is off.
+
+Merging gives the kept task the other's details, tags, projects, links,
+threads and open subtasks, and its due date, priority and kind where it has
+none. The other is dropped with a comment saying where it went.
+
+Changes made this way are the librarian's in Activity, ending "Asked by
+you"; an Undo is yours. Questions and answers aren't kept in Activity or
+anywhere else. A task in a project with a private folder isn't asked about,
+and other private tasks aren't shown to the model or named.
+
+The box closes with its ✕, Esc or its button again, and by itself after a
+minute with nothing happening in it. It stays while an answer is coming,
+words are half typed, a button waits to be pressed, the pointer is over it
+or the app isn't in front (`closes_itself` in
+desktop/core/src/task_librarian.rs).
+
 ## Follow-up suggestions
 
 An optional idea goes in the Done card's existing `next` list. It has no

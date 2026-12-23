@@ -484,6 +484,7 @@ impl Threadbear {
                     )),
                 )
             })
+            .children(self.render_librarian_button(&task, cx))
             .child(div().flex_1())
             .child(
                 crate::highlights::tipped(
@@ -571,12 +572,14 @@ impl Threadbear {
                     .children(self.render_task_activity(&task, window, cx)),
             );
 
+        let librarian = self.render_librarian_box(&task, window, cx);
         Some(
             v_flex()
                 .id("project-task-drawer")
                 .size_full()
                 .bg(cx.theme().background)
                 .child(top_bar)
+                .children(librarian)
                 .child(body)
                 .into_any_element(),
         )

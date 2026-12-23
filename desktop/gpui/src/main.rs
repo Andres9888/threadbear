@@ -173,6 +173,7 @@ mod swipe_nav;
 mod task_activity;
 mod task_badge;
 mod task_capture;
+mod task_librarian;
 mod task_pills;
 mod task_ready;
 mod task_receipts;

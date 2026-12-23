@@ -7,9 +7,11 @@
 // wait on the network.
 import { createActivity, listMemberships, type ActivityPage, type ActivityQuery, type TaskActivity } from './task-activity.ts';
 import { readCurrentView, VIEW_TEXT_MAX, type ParsedView, type ParseViewResult } from './task-views.ts';
+import type { AskTurn, TaskAskResult } from './task-ask.ts';
 import { createReadyEntry, hasExpired, getTaskSnapshot, isConditionalTask, type ReadyEntry, type ReadyHint, type TaskMatch } from './task-ready.ts';
 import crypto from 'node:crypto';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import type { Clock } from './clock.ts';
 import { settleSince } from './since-settle.ts';
 import type { Logger } from './log.ts';
@@ -17,7 +19,7 @@ import type { Notification } from './runner.ts';
 import type { Post, Subscribe } from './sync.ts';
 import { ErrorCode, RpcError } from './protocol.ts';
 import { atomicWriteFileSync, readJsonSync } from './fsutil.ts';
-import { badProjectTask, MAX_TASK_BYTES_PER_RUNNER, MAX_TASKS_PER_CALL, MAX_TASKS_PER_RUNNER, taskBytes, TASK_AUTO_FIELDS, TASK_KINDS, TASK_LINKS_MAX, TASK_LIST_MAX, TASK_NUMBER_MAX, TASK_OPTIONS_MAX, TASK_PRIORITIES, TASK_TEXT_MAX, TASK_THREADS_MAX, TASK_TITLE_MAX } from './project-task-limits.ts';
+import { badProjectTask, MAX_TASK_BYTES_PER_RUNNER, MAX_TASKS_PER_CALL, MAX_TASKS_PER_RUNNER, taskBytes, TASK_ASK_TEXT_MAX, TASK_ASK_TURNS_MAX, TASK_AUTO_FIELDS, TASK_KINDS, TASK_LINKS_MAX, TASK_LIST_MAX, TASK_NUMBER_MAX, TASK_OPTIONS_MAX, TASK_PRIORITIES, TASK_TEXT_MAX, TASK_THREADS_MAX, TASK_TITLE_MAX } from './project-task-limits.ts';
 import { PROJECT_TASK_METADATA_API_VERSION, TASK_DELETE_API_VERSION, TASK_SINCE_API_VERSION, TASK_WORKSPACE_API_VERSION } from './sync.ts';
 
 export { TASK_KINDS, TASK_PRIORITIES, TASK_TITLE_MAX };
@@ -185,9 +187,31 @@ export type TaskEdit = WorkspaceFields & {
   removeThread?: string;
   beforeId?: string | null;
   // The user asked this turn for the agent to close or drop it
-  // (update_tasks' asked, found in their words): it happens at once.
+  // (update_tasks' asked, found in their words): it happens at once. On the
+  // librarian's edit, they told it to (task-ask.ts): the history says so.
   userAsked?: boolean;
+  // The whole list, for merging two tasks and undoing it (applyChanges).
+  threadIds?: string[];
 };
+
+// The fields a change can set (tasks.apply), null for unset; a list is always
+// whole. `was` is what they were: it's made only while they still are, so
+// other fields can have changed since, and undoing it is the same the other
+// way round.
+export type TaskFields = Pick<TaskEdit, 'title' | 'state' | 'owner' | 'parentId' | 'details' | 'due' | 'list' | 'priority' | 'kind' | 'links' | 'projectIds' | 'tags' | 'threadIds'>;
+export type TaskChange = { taskId: string; set: TaskFields; was: TaskFields; comment?: string };
+const TASK_FIELDS = ['title', 'state', 'owner', 'parentId', 'details', 'due', 'list', 'priority', 'kind', 'links', 'projectIds', 'tags', 'threadIds'] as const satisfies readonly (keyof TaskFields)[];
+const isTaskField = (k: string): k is (typeof TASK_FIELDS)[number] => (TASK_FIELDS as readonly string[]).includes(k);
+export const TASK_CHANGES_MAX = 60;
+
+/** Those fields as the task has them now, as a change writes them. */
+export function readTaskFields(t: ProjectTask, fields: readonly string[]): TaskFields {
+  const now: Required<TaskFields> = {
+    title: t.title, state: t.state, owner: t.owner ?? null, parentId: t.parentId ?? null, details: t.details ?? null, due: t.due ?? null, list: t.list ?? null,
+    priority: t.priority ?? null, kind: t.kind ?? null, links: t.links ?? null, projectIds: listMemberships(t), tags: t.tags ?? [], threadIds: t.threadIds,
+  };
+  return Object.fromEntries(TASK_FIELDS.filter((f) => fields.includes(f)).map((f) => [f, now[f]]));
+}
 
 // Longer than a model call can take (models/index.ts waits 60 s for one).
 const AUTO_FILL_GIVE_UP_MS = 90_000;
@@ -825,6 +849,10 @@ export class ProjectTaskStore {
       if (e.by && e.by !== 'you') throw bad('The user unlinked this thread from that task.');
       task.unlinkedThreadIds = task.unlinkedThreadIds.filter((id) => id !== link);
     }
+    if (e.threadIds) {
+      task.threadIds = [...new Set(e.threadIds)].slice(-TASK_THREADS_MAX);
+      if (task.unlinkedThreadIds) task.unlinkedThreadIds = task.unlinkedThreadIds.filter((id) => !task.threadIds.includes(id));
+    }
     if (link && !task.threadIds.includes(link)) task.threadIds = [...task.threadIds, link].slice(-TASK_THREADS_MAX);
     if (e.beforeId !== undefined) task.order = this.orderBefore(task, e.beforeId ?? undefined);
     const now = this.iso();
@@ -844,7 +872,7 @@ export class ProjectTaskStore {
     this.check(task);
     // Any other state anyone sets settles it: closed, or back to work.
     let noted = false;
-    if (e.by !== 'librarian') noted = this.forgetAutoFields(id, editedFields(e)) || noted;
+    if (e.by !== 'librarian' || e.userAsked) noted = this.forgetAutoFields(id, editedFields(e)) || noted;
     // The notes this edit leaves, written only once it holds up (the checks
     // below can refuse it). A ticked row stays while its task is still done.
     const setNotes = (): boolean => {
@@ -891,6 +919,39 @@ export class ProjectTaskStore {
     }
     this.changed([task.projectId, old.projectId]);
     return task;
+  }
+
+  // Several changes together, all or none (tasks.apply, task-ask.ts): checked
+  // first, and one refused part way puts back those before it. Answers what
+  // undoes it, a dropped task's subtasks included.
+  applyChanges(changes: readonly TaskChange[], by: 'you' | 'librarian'): { tasks: ProjectTask[]; undo: TaskChange[] } {
+    this.writable();
+    for (const c of changes) {
+      const t = this.items.get(c.taskId);
+      if (!t) throw bad("One of those tasks isn't here any more.");
+      // Not by its JSON: an app may hand an object's keys back in another order.
+      if (!isDeepStrictEqual(readTaskFields(t, Object.keys(c.set)), { ...c.was })) throw new RpcError(ErrorCode.other, `Task #${t.number} has changed since, so it was left alone.`);
+    }
+    const before = new Map(this.items);
+    const undoing = (): TaskChange[] => {
+      const out: TaskChange[] = [];
+      for (const [id, now] of this.items) {
+        const old = before.get(id);
+        if (!old || old === now) continue;
+        const [is, was] = [readTaskFields(now, TASK_FIELDS), readTaskFields(old, TASK_FIELDS)];
+        const fields = TASK_FIELDS.filter((f) => !isDeepStrictEqual(is[f], was[f]));
+        if (fields.length) out.push({ taskId: id, set: readTaskFields(old, fields), was: readTaskFields(now, fields) });
+      }
+      return out;
+    };
+    const write = (c: TaskChange) => this.update(c.taskId, { ...c.set, by, ...(c.comment ? { comment: c.comment } : {}), ...(by === 'librarian' ? { userAsked: true } : {}) });
+    try {
+      for (const c of changes) write(c);
+    } catch (e) {
+      for (const c of undoing()) write(c);
+      throw e;
+    }
+    return { tasks: changes.map((c) => this.items.get(c.taskId)!), undo: undoing() };
   }
 
   // Gone for good, with everything under it and their history: only the
@@ -1720,6 +1781,42 @@ function taskEdit(p: Record<string, unknown>): TaskEdit {
   };
 }
 
+// tasks.apply's changes: a button of the librarian's, or its Undo.
+function taskChanges(v: unknown): TaskChange[] {
+  if (!Array.isArray(v) || !v.length || v.length > TASK_CHANGES_MAX) throw bad(`changes must be 1 to ${TASK_CHANGES_MAX} changes.`);
+  const fields = (f: unknown, name: string): TaskFields => {
+    if (typeof f !== 'object' || f === null || Array.isArray(f) || !Object.keys(f).length) throw bad(`${name} must be an object of fields.`);
+    const unknown = Object.keys(f).find((k) => !isTaskField(k));
+    if (unknown) throw bad(`A change can't set ${unknown}.`);
+    const p = f as Record<string, unknown>;
+    const e = taskEdit(p);
+    const threadIds = stringList(p.threadIds, 'threadIds');
+    return Object.fromEntries(TASK_FIELDS.filter((k) => p[k] !== undefined).map((k) => [k, k === 'threadIds' ? threadIds : e[k]]));
+  };
+  return v.map((c: unknown) => {
+    if (typeof c !== 'object' || c === null) throw bad('Each change is an object.');
+    const o = c as Record<string, unknown>;
+    const taskId = str(o.taskId, 'taskId');
+    if (!taskId) throw bad('taskId is needed.');
+    const [set, was] = [fields(o.set, 'set'), fields(o.was, 'was')];
+    if (Object.keys(set).sort().join() !== Object.keys(was).sort().join()) throw bad('set and was must have the same fields.');
+    const comment = str(o.comment, 'comment');
+    return { taskId, set, was, ...(comment ? { comment } : {}) };
+  });
+}
+
+// What was said before in the box, for a follow-up (tasks.ask).
+function askTurns(v: unknown): AskTurn[] {
+  if (v === undefined || v === null) return [];
+  if (!Array.isArray(v)) throw bad('turns must be a list.');
+  return v.slice(-TASK_ASK_TURNS_MAX).flatMap((t: unknown) => {
+    const o = t as { asked?: unknown; said?: unknown } | null;
+    return typeof o?.asked === 'string' && typeof o.said === 'string' ? [{ asked: o.asked.slice(0, TASK_ASK_TEXT_MAX), said: o.said.slice(0, 2000) }] : [];
+  });
+}
+
+export type AskTask = { warm(): void; ask(taskId: string, text: string, turns: AskTurn[]): Promise<TaskAskResult> };
+
 export type ReadView = (text: string, current?: ParsedView) => Promise<ParseViewResult>;
 
 // tasks.parseView (docs/protocol/task-workspace.md, "Saved views (desktop)"),
@@ -1742,8 +1839,32 @@ export async function answerParseView(store: ProjectTaskStore, read: ReadView | 
 // store's (setAutoFill). parseView: reads a saved view's sentence with the
 // model (task-views.ts), with the open view when it's being changed; without
 // one, tasks.parseView says there's no model.
-export function taskMethods(store: ProjectTaskStore, opts: { autoFill?: AutoFill; parseView?: ReadView } = {}): Record<string, (p: Record<string, unknown>) => unknown> {
+export function taskMethods(store: ProjectTaskStore, opts: { autoFill?: AutoFill; parseView?: ReadView; ask?: AskTask } = {}): Record<string, (p: Record<string, unknown>) => unknown> {
+  // Only with Tasks on: without it there's no box to ask from.
+  const workspace = (method: string) => {
+    if (!store.workspace()) throw new RpcError(ErrorCode.methodNotFound, `Unknown method ${method}`);
+  };
   return {
+    // docs/protocol/task-workspace.md, "Asking the librarian about a task".
+    'tasks.askWarm': () => {
+      workspace('tasks.askWarm');
+      opts.ask?.warm();
+      return {};
+    },
+    'tasks.ask': async (p) => {
+      workspace('tasks.ask');
+      const taskId = str(p.taskId, 'taskId');
+      if (!taskId) throw bad('taskId is needed.');
+      const text = str(p.text, 'text')?.trim();
+      if (!text || text.length > TASK_ASK_TEXT_MAX) throw bad(`text must be 1 to ${TASK_ASK_TEXT_MAX} characters.`);
+      const turns = askTurns(p.turns);
+      return opts.ask ? opts.ask.ask(taskId, text, turns) : { reason: 'No model is set up on this runner to answer that.' };
+    },
+    'tasks.apply': (p) => {
+      workspace('tasks.apply');
+      const { tasks, undo } = store.applyChanges(taskChanges(p.changes), p.undo === true ? 'you' : 'librarian');
+      return { tasks: tasks.map((t) => store.forDisplay(t)), undo };
+    },
     'tasks.parseView': (p) => answerParseView(store, opts.parseView, p),
     'tasks.list': (p) => {
       const projectId = str(p.projectId, 'projectId');

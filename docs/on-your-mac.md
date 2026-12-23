@@ -1287,6 +1287,12 @@ output cannot renew image work. Rejected oversized output imports no images.
   Tasks page comes to the runner through Convex (a `parseView` command)
   and is read the same way, private folders' projects and titles left out;
   the answer goes back through Convex. One over 2 minutes old isn't read.
+  Ask librarian in a task's panel sends what you typed with that task and
+  its latest comments, your other open tasks (up to 200), closed ones that
+  look alike (up to 40), and your project names (`tasks.ask`,
+  `runner/src/task-ask.ts`), on a stronger model as you're waiting. Private
+  folders' projects and tasks are left out, and nothing is sent until you
+  ask.
   The memory vault's Dreamer and its daily merge pass go the same way, on
   the main Mac's runner only (the memory vault item below).
   It also asks for a few search words for each thread, and threads from

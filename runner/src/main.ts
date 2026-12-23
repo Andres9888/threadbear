@@ -63,8 +63,9 @@ import { ruleProposalHost } from './rule-cards.ts';
 import { Reinstaller } from './reinstall.ts';
 import { MacScreen } from './mac-screen.ts';
 import { Projects, drainProjectMethods, projectMethods } from './projects.ts';
-import { ProjectTaskStore, answerParseView, drainTaskMethods, taskMethods, type ReadView, type TasksSource } from './project-tasks-store.ts';
+import { ProjectTaskStore, answerParseView, drainTaskMethods, taskMethods, type AskTask, type ReadView, type TasksSource } from './project-tasks-store.ts';
 import { fillTask, tagExamples } from './task-autofill.ts';
+import { askAboutTask, TASK_ASK_SYSTEM } from './task-ask.ts';
 import { parseView, viewContext } from './task-views.ts';
 import { prStates } from './github-pr.ts';
 import { Quilt, quiltMethods } from './quilt.ts';
@@ -690,14 +691,34 @@ async function main(): Promise<void> {
   // A saved view's sentence, read by the model (task-views.ts): for the
   // Mac's tasks.parseView and the website's parseView command alike. A
   // project in a private folder, and its tasks' titles, stay out of it.
+  const isPrivateProject = (projectId: string) => projects.find(projectId)?.folders.some((f) => models.isPrivateFolder(f)) === true;
   const readView: ReadView = (text, current) => {
-    const isPrivate = (projectId: string) => projects.find(projectId)?.folders.some((f) => models.isPrivateFolder(f)) === true;
     return parseView({
       generate: (p) => models.generate(p),
       log,
       now: () => realClock.now(),
-      context: () => viewContext(projects.list(), taskStore.list({ all: true }), isPrivate),
+      context: () => viewContext(projects.list(), taskStore.list({ all: true }), isPrivateProject),
     }, text, current);
+  };
+  // A task's Ask librarian box (task-ask.ts). Its comments may be in Convex
+  // only, so a slow answer goes without them.
+  const askTask: AskTask = {
+    warm: () => void models.warm({ system: TASK_ASK_SYSTEM, strong: true }),
+    ask: (taskId, text, turns) => askAboutTask({
+      generate: (p) => models.generate(p),
+      log,
+      now: () => realClock.now(),
+      tasks: () => taskStore.list({ all: true }),
+      projects: () => projects.list().map((p) => ({ id: p.id, title: p.title })),
+      isPrivate: isPrivateProject,
+      comments: (id) => Promise.race([
+        taskStore.activity({ taskId: id }).then((page) => page.items.filter((i) => i.kind === 'comment' && i.taskId === id).slice(-10).map((i) => i.body)),
+        new Promise<string[]>((done) => realClock.setTimeout(() => done([]), 1_500)),
+      ]),
+      apply: (changes) => taskStore.applyChanges(changes, 'librarian'),
+      ready: () => experimentOn(cfg.home, 'taskReady'),
+      alwaysDue: () => peekRunnerJson(cfg.home).tasks?.alwaysDue === true,
+    }, taskId, text, turns),
   };
   // The Live pages list (live-pages-store.ts): this Mac's record of the HTML
   // pages it has shown or opened, with their web copies once sync is made.
@@ -2158,7 +2179,7 @@ async function main(): Promise<void> {
     ...restartMethods(restarter),
     ...scheduleMethods(scheduler),
     ...projectMethods(projects),
-    ...taskMethods(taskStore, { parseView: readView }),
+    ...taskMethods(taskStore, { parseView: readView, ask: askTask }),
     ...livePageMethods(livePages, livePagesOn),
     ...quiltMethods(quilt),
     ...drainProjectMethods(projects),

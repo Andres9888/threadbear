@@ -808,7 +808,7 @@ fn dot(color: Hsla) -> Div {
     div().flex_none().size(px(7.)).rounded_full().bg(color)
 }
 
-fn progress(cx: &App) -> Spinner {
+pub(crate) fn progress(cx: &App) -> Spinner {
     Spinner::new()
         .color(style::status_progress(cx))
         .with_size(px(12.))
@@ -840,7 +840,7 @@ fn words(said: &str, cx: &App) -> Option<Div> {
     })
 }
 
-fn text_button(
+pub(crate) fn text_button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     cx: &App,

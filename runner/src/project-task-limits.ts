@@ -21,6 +21,10 @@ export const TASK_KINDS = ['feature', 'bug', 'chore'] as const;
 // The fields the New task box can leave for the runner's model to fill in
 // (tasks.create's and phone:createTask's autoFields, task-autofill.ts).
 export const TASK_AUTO_FIELDS = ['title', 'list', 'priority', 'projects', 'tags', 'due', 'kind'] as const;
+// What's asked in a task's Ask librarian box (tasks.ask, task-ask.ts), and
+// how many earlier questions and answers in the box go with it.
+export const TASK_ASK_TEXT_MAX = 1000;
+export const TASK_ASK_TURNS_MAX = 6;
 // A project's or a thread's id, or a person owner's name.
 export const TASK_REF_MAX = 200;
 // createdAt, updatedAt, closedAt and due: ISO times.

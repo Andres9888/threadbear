@@ -159,6 +159,8 @@ fn phrase(part: &str) -> Phrase {
         "Changed description" => return Phrase::said("edited the description"),
         "Changed order" => return Phrase::said("reordered this"),
         "Changed parent" => return Phrase::said("moved this under another task"),
+        // The librarian's, when told to in its box on the task.
+        "Asked by you" => return Phrase::said("as you asked"),
         _ => {}
     }
     if let Some(what) = part.strip_prefix("Changed ") {
@@ -326,6 +328,25 @@ mod tests {
 
     fn texts(body: &str) -> Vec<String> {
         phrases(body).iter().map(Phrase::text).collect()
+    }
+
+    #[test]
+    fn a_change_the_librarian_was_told_to_make_says_so() {
+        let said: Vec<String> = said_by(
+            "librarian",
+            "due none → 2027-01-09 · list Up next → Backlog · Asked by you",
+        )
+        .iter()
+        .map(Phrase::text)
+        .collect();
+        assert_eq!(
+            said,
+            [
+                "set the due date to 9 Jan",
+                "moved this to Backlog from Up next",
+                "as you asked"
+            ]
+        );
     }
 
     #[test]

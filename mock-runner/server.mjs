@@ -3149,6 +3149,9 @@ async function dispatch(client, method, p) {
     case 'tasks.create':
     case 'tasks.update':
     case 'tasks.delete':
+    case 'tasks.askWarm':
+    case 'tasks.ask':
+    case 'tasks.apply':
     case 'tasks.parseView':
       if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
       return taskRequest(method, p);
@@ -5500,6 +5503,56 @@ function parseView(text, current) {
   return known ? structuredClone(known) : { unused: [], reason: 'Nothing in that could be read as a filter.' };
 }
 
+// tasks.ask (docs/protocol/task-workspace.md, "Asking the librarian about a
+// task"): a few fixed sentences in place of the runner's model. "put this in
+// ideas" is done at once, "is this a duplicate" answers with a button, and
+// anything else is only answered. one ending "no room" is refused as a runner with no
+// allowance left refuses.
+function askLibrarian(p) {
+  const task = tasksOf().find((t) => t.id === p.taskId);
+  if (!task) return { reason: "That task isn't here any more." };
+  const said = String(p.text ?? '').trim().toLowerCase().replace(/[.!?]+$/, '');
+  const chip = (t) => `[#${t.number} ${t.title}](task:${t.id})`;
+  const change = (t, set) => ({ taskId: t.id, set, was: Object.fromEntries(Object.keys(set).map((k) => [k, t[k] ?? null])) });
+  if (said.endsWith('no room')) return { reason: 'The librarian has no room right now. Try again in a while.' };
+  if (said === 'put this in ideas') {
+    const { undo } = applyTaskChanges([change(task, { list: 'Ideas' })]);
+    return { say: 'Done. This is in Ideas now.', undo };
+  }
+  if (said === 'is this a duplicate') {
+    const other = tasksOf(task.projectId).find((t) => t.id !== task.id && t.state === 'waiting');
+    if (!other) return { say: 'No, nothing else open is the same.' };
+    return {
+      say: `It looks like the same thing as ${chip(other)}, which has been waiting longer.`,
+      offers: [{ label: `Merge #${other.number} into this`, done: `Merged. ${chip(other)} is closed, and what was on it is on this one.`, changes: [change(other, { state: 'dropped' })] }],
+    };
+  }
+  return { say: `You asked "${p.text.trim()}", after ${(p.turns ?? []).length} earlier.` };
+}
+// tasks.apply: all or none, each field only if it's still what it was.
+function applyTaskChanges(changes) {
+  const undo = [];
+  const pairs = changes.map((c) => [c, tasksOf().find((t) => t.id === c.taskId)]);
+  for (const [c, t] of pairs) {
+    if (!t) throw rpcError(-32602, `No task ${c.taskId}.`);
+    for (const [k, was] of Object.entries(c.was)) {
+      if (JSON.stringify(t[k] ?? null) !== JSON.stringify(was)) throw rpcError(-32000, `Task #${t.number} changed meanwhile.`);
+    }
+  }
+  for (const [c, t] of pairs) {
+    undo.unshift({ taskId: t.id, set: c.was, was: c.set });
+    for (const [k, v] of Object.entries(c.set)) {
+      if (v === null) delete t[k];
+      else t[k] = v;
+    }
+    t.rev += 1;
+    t.updatedAt = iso();
+    if (c.set.state) t.closedAt = c.set.state === 'done' || c.set.state === 'dropped' ? iso() : undefined;
+  }
+  for (const projectId of new Set(pairs.map(([, t]) => t.projectId))) broadcast('tasks.updated', { projectId, tasks: tasksOf(projectId) });
+  return { tasks: pairs.map(([, t]) => t), undo };
+}
+
 let projectTasks;
 function demoTasks() {
   const t = (n, title, state, extra = {}) => ({
@@ -5561,6 +5614,12 @@ function taskRequest(method, p) {
   if (method === 'tasks.parseView') {
     if (!workspace) throw rpcError(-32601, 'Unknown method tasks.parseView');
     return parseView(p.text, p.current);
+  }
+  if (['tasks.askWarm', 'tasks.ask', 'tasks.apply'].includes(method)) {
+    if (!workspace) throw rpcError(-32601, `Unknown method ${method}`);
+    if (method === 'tasks.askWarm') return {};
+    if (method === 'tasks.ask') return askLibrarian(p);
+    return applyTaskChanges(p.changes);
   }
   // Gone for good, with everything under it (project-tasks-store.ts remove).
   if (method === 'tasks.delete') {
