@@ -34,7 +34,7 @@ const RETRY_TIMEOUT_MS = 40_000;
 
 export type AskTurn = { asked: string; said: string };
 // done: what the box says once the button has been pressed.
-export type TaskOffer = { label: string; done: string; changes: TaskChange[] };
+type TaskOffer = { label: string; done: string; changes: TaskChange[] };
 // say has other tasks as chips: [#31 Title](task:t_…). undo: what puts back a
 // change that was made. reason, alone: why there's no answer, in plain words.
 export type TaskAskResult = { say?: string; undo?: TaskChange[]; offers?: TaskOffer[]; reason?: string };

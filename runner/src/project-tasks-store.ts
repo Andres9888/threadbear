@@ -202,7 +202,7 @@ export type TaskFields = Pick<TaskEdit, 'title' | 'state' | 'owner' | 'parentId'
 export type TaskChange = { taskId: string; set: TaskFields; was: TaskFields; comment?: string };
 const TASK_FIELDS = ['title', 'state', 'owner', 'parentId', 'details', 'due', 'list', 'priority', 'kind', 'links', 'projectIds', 'tags', 'threadIds'] as const satisfies readonly (keyof TaskFields)[];
 const isTaskField = (k: string): k is (typeof TASK_FIELDS)[number] => (TASK_FIELDS as readonly string[]).includes(k);
-export const TASK_CHANGES_MAX = 60;
+const TASK_CHANGES_MAX = 60;
 
 /** Those fields as the task has them now, as a change writes them. */
 export function readTaskFields(t: ProjectTask, fields: readonly string[]): TaskFields {
