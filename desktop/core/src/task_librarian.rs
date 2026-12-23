@@ -1,7 +1,8 @@
-//! The librarian's box on a task (docs/protocol/task-workspace.md, "Asking
-//! the librarian about a task"): what was asked and answered, the buttons an
-//! answer came with, and when the box closes by itself. The app draws it and
-//! sends what the moves here say to send (desktop/gpui/src/task_librarian.rs).
+//! The librarian's box on a task: what was asked and answered, the buttons
+//! an answer came with, and when the box closes by itself. The app draws it
+//! and sends what the moves here say to send
+//! (desktop/gpui/src/task_librarian.rs).
+//! docs/protocol/task-workspace.md, "Asking the librarian about a task".
 use crate::inline_chips::{draft_pieces, DraftPiece};
 use serde::Deserialize;
 use serde_json::Value;
