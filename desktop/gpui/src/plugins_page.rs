@@ -152,6 +152,16 @@ impl PluginsState {
         self.sheet.take()
     }
 
+    /// Whether what's on the sheet is still what the page would ask. Here, not
+    /// on `Up`, so the sheet needn't know the state that holds it.
+    fn still_asks(&self, up: &sheet::Up) -> bool {
+        let now = match &up.pick {
+            Some(pick) => (self.detail().filter(|(of, _)| of == pick)).and_then(|(_, d)| d.sheet),
+            None => self.together(),
+        };
+        now.as_ref() == Some(&up.sheet)
+    }
+
     /// Where a plugin being turned on would be.
     fn place(&self, p: &Installed) -> Place {
         self.places
@@ -1529,7 +1539,7 @@ impl Threadbear {
             .collect();
         let detail = state.detail();
         // `current`: still what the page would ask.
-        let sheet = (state.sheet.as_ref()).map(|up| sheet_dump(&up.sheet, up.current(state)));
+        let sheet = (state.sheet.as_ref()).map(|up| sheet_dump(&up.sheet, state.still_asks(up)));
         let thread = (detail.as_ref()).and_then(|(pick, d)| self.plugin_thread(pick, d));
         json!({
             "on": state.on,

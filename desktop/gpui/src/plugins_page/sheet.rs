@@ -10,7 +10,7 @@
 //
 // A list too long for the sheet is read to its end first: till then the button
 // that says yes says "See the rest" and moves it down.
-use super::{blue_button, look, PluginsState};
+use super::{blue_button, look};
 use crate::app::Threadbear;
 use crate::push_button::PushButton;
 use crate::style::{self, px};
@@ -29,17 +29,6 @@ const CHANGED: &str = "It changed while you were reading, so nothing was done. L
 pub(super) struct Up {
     pub(super) pick: Option<Pick>,
     pub(super) sheet: Sheet,
-}
-
-impl Up {
-    /// Whether it's still what the page would ask.
-    pub(super) fn current(&self, state: &PluginsState) -> bool {
-        let now = match &self.pick {
-            Some(pick) => (state.detail().filter(|(of, _)| of == pick)).and_then(|(_, d)| d.sheet),
-            None => state.together(),
-        };
-        now.as_ref() == Some(&self.sheet)
-    }
 }
 
 struct PluginSheet {
@@ -176,7 +165,7 @@ impl Threadbear {
         if !yes {
             return;
         }
-        if up.current(&self.plugins_page) {
+        if self.plugins_page.still_asks(&up) {
             match up.pick {
                 Some(pick) => self.press_plugin_main(pick, cx),
                 None => self.turn_on_all(cx),
