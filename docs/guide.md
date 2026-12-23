@@ -4339,7 +4339,8 @@ changes merge with your own, without checking anything out, tells you what
 they bring and how it would settle any clashes, and asks. Nothing from the
 release runs until you say go: then it merges, runs the checks and lands. Let's Discuss starts one that
 talks the release through first, what's in it and what it means for your
-own changes, and changes nothing until you say. From a thread, `tb updates`
+own changes, and changes nothing until you say. Each release has one thread: press either again and that
+thread opens, even if it was archived. From a thread, `tb updates`
 says the same, and `tb updates check` looks again now.
 If you’ve turned on the [What’s new tour](#experiments),
 a small invitation appears once your app and runner are running the update.

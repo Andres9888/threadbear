@@ -16,6 +16,12 @@
 // - a release with a commit Mike marked `Important:` doesn't wait for the
 //   timer (unless it's off).
 //
+// One thread per release (22 Dec 2026: a fork had nine for one release, one
+// from the timer and one for each press of Bring Them In while it waited
+// for its checks). Whoever starts it, the timer or a press, it's kept in
+// bring-in.json, and the next press for that release opens it, archived or
+// not: what the owner already said there, a yes to landing too, still stands.
+//
 // The timer starts the first time this runs, so turning it on (or bringing
 // in the release that has it) doesn't start a thread straight away.
 import fs from 'node:fs';
@@ -23,6 +29,9 @@ import path from 'node:path';
 import type { Clock } from './clock.ts';
 import type { Logger } from './log.ts';
 import type { UpstreamRelease, UpstreamStatus } from './upstream.ts';
+import type { Runner } from './runner.ts';
+import type { ThreadSummary } from './protocol.ts';
+import { ErrorCode, RpcError } from './protocol.ts';
 import { atomicWriteFileSync } from './fsutil.ts';
 
 export const DEFAULT_BRING_IN_DAYS = 5;
@@ -45,9 +54,48 @@ type State = {
   threadId?: string;
   // The release that thread was last asked to bring in.
   tag?: string;
+  // It was only asked to talk that release through (Let's Discuss).
+  discuss?: true;
   // Important commits already acted on, so each starts at most one thread.
   important?: string[];
 };
+
+// moving: a draining runner still has it, so it's here in a moment.
+export type ThreadPlace = 'open' | 'archived' | 'moving';
+
+export type ReleaseAsk = { tag: string; discuss: boolean };
+
+// The release a new thread's first message asks for, when it's the words
+// Bring Them In or Let's Discuss sends (desktop/core/src/updates.rs,
+// bring_in_prompt and discuss_prompt). Read from the words, not a field, so
+// it holds for an app from before this too.
+export function releaseAsked(text: string): ReleaseAsk | undefined {
+  const bring = /^Bring in Mike's release (release\/\d{4}-\d{2}-\d{2}) \(\d+ new changes?\) to this copy of Threadbear\./.exec(text);
+  if (bring) return { tag: bring[1], discuss: false };
+  const discuss = /^Mike's release (release\/\d{4}-\d{2}-\d{2}) has \d+ new changes? for this copy of Threadbear\. Before bringing any of it in/.exec(text);
+  return discuss ? { tag: discuss[1], discuss: true } : undefined;
+}
+
+// BringIn's reach into the runner's threads, and a draining runner's.
+export function releaseThreads(
+  runner: Pick<Runner, 'has' | 'get' | 'update' | 'send'>,
+  peers?: { owns(threadId: string): boolean; summaries(include: ('inbox' | 'snoozed' | 'archived')[]): ThreadSummary[] },
+): Pick<BringInDeps, 'place' | 'show' | 'send'> {
+  return {
+    place: (id) => {
+      if (runner.has(id)) return runner.get(id).archivedAt ? 'archived' : 'open';
+      return peers?.owns(id) ? 'moving' : undefined;
+    },
+    show: (id) => {
+      if (!runner.has(id)) return peers?.summaries(['inbox', 'snoozed', 'archived']).find((t) => t.id === id);
+      if (runner.get(id).archivedAt) runner.update({ threadId: id, archived: false });
+      return runner.get(id);
+    },
+    // The runner's, though shown as typed: it doesn't lift outside content's
+    // hold (runner/outside.ts). The owner's own press is his.
+    send: (id, text, asOwner) => void runner.send(id, text, [], asOwner ? { queue: true } : { queue: true, notOwner: true, mikesAct: true }),
+  };
+}
 
 export type BringInDeps = {
   home: string;
@@ -56,10 +104,12 @@ export type BringInDeps = {
   setting: () => BringInSetting;
   // Starts the thread; returns its id.
   start: (r: { text: string; title: string; why: string }) => string;
-  // Whether a thread is still there and not archived.
-  open: (threadId: string) => boolean;
-  // Queues a message to it.
-  send: (threadId: string, text: string) => void;
+  // Where a thread is now; undefined once it's deleted.
+  place: (threadId: string) => ThreadPlace | undefined;
+  // Its summary for the app to open, taken out of the archive first.
+  show: (threadId: string) => ThreadSummary | undefined;
+  // Queues a message to it: the runner's own, or the owner's with `asOwner`.
+  send: (threadId: string, text: string, asOwner?: boolean) => void;
   // A Bring Them In or Let's Discuss thread someone started themselves
   // that's still open, so the timer doesn't start a second one beside it.
   openByHand?: () => string | undefined;
@@ -67,6 +117,8 @@ export type BringInDeps = {
 
 export class BringIn {
   private readonly deps: BringInDeps;
+  // Presses whose thread is still being made, by release: a second one waits for it.
+  private readonly starting = new Map<string, Promise<{ thread: ThreadSummary }>>();
 
   constructor(deps: BringInDeps) {
     this.deps = deps;
@@ -89,6 +141,40 @@ export class BringIn {
     atomicWriteFileSync(this.file(), JSON.stringify(s, null, 2) + '\n');
   }
 
+  // Bring Them In or Let's Discuss was pressed: the thread already on that
+  // release, or else the one `make` starts.
+  pressed(ask: ReleaseAsk, text: string, make: () => Promise<{ thread: ThreadSummary }>): Promise<{ thread: ThreadSummary }> {
+    const going = this.starting.get(ask.tag);
+    if (going) return going;
+    const made = this.openOrMake(ask, text, make).finally(() => this.starting.delete(ask.tag));
+    this.starting.set(ask.tag, made);
+    return made;
+  }
+
+  private async openOrMake(ask: ReleaseAsk, text: string, make: () => Promise<{ thread: ThreadSummary }>): Promise<{ thread: ThreadSummary }> {
+    const s = this.read();
+    const place = s?.threadId && s.tag === ask.tag ? this.deps.place(s.threadId) : undefined;
+    if (s?.threadId && place) {
+      const goAhead = s.discuss === true && !ask.discuss;
+      // One that's moving can't be told anything yet.
+      if (goAhead && place === 'moving') throw new RpcError(ErrorCode.busy, 'The thread on this release is moving to the updated runner. Try again in a moment.');
+      if (goAhead) {
+        // It only talked the release through: this press is the go-ahead to work on it.
+        this.deps.send(s.threadId, text, true);
+        const { discuss: _d, ...rest } = s;
+        this.write(rest);
+      }
+      const thread = this.deps.show(s.threadId);
+      if (!thread) throw new RpcError(ErrorCode.busy, 'The thread on this release is moving to the updated runner. Try again in a moment.');
+      this.deps.log.info('opened the thread already on a release', { threadId: s.threadId, tag: ask.tag });
+      return { thread };
+    }
+    const made = await make();
+    const { discuss: _d, ...rest } = this.read() ?? { since: '' };
+    this.write({ ...rest, since: new Date(this.deps.clock.now()).toISOString(), threadId: made.thread.id, tag: ask.tag, ...(ask.discuss ? { discuss: true as const } : {}) });
+    return made;
+  }
+
   // After each release check (upstream.ts onChecked). Returns what it did,
   // for the tests and the log.
   consider(up: UpstreamStatus): 'off' | 'nothing' | 'waiting' | 'started' | 'sent' {
@@ -104,17 +190,32 @@ export class BringIn {
     }
     const r = up.state === 'available' ? up.release : undefined;
     if (!r || r.changes <= 0) return 'nothing';
+    // A press is starting one now.
+    if (this.starting.size) return 'waiting';
     const seen = new Set(s.important ?? []);
     const fresh = (r.important ?? []).filter((i) => !seen.has(i.commit));
     const due = fresh.length > 0 || (typeof setting === 'number' && now - Date.parse(s.since) >= setting * DAY_MS);
     if (!due) return 'waiting';
 
     const important = [...seen, ...fresh.map((i) => i.commit)];
-    if (!(s.threadId && this.deps.open(s.threadId))) {
-      const byHand = this.deps.openByHand?.();
-      if (byHand) s = { ...s, threadId: byHand, tag: undefined };
+    let place = s.threadId ? this.deps.place(s.threadId) : undefined;
+    if (place === 'moving') return 'waiting';
+    if (s.threadId && place === 'archived' && s.tag === r.tag) {
+      // Put away with the release still not in: a reminder there, which
+      // brings it back, not another thread.
+      this.deps.send(s.threadId, reminder(r, fresh));
+      this.write({ ...s, since: new Date(now).toISOString(), important });
+      this.deps.log.info('reminded the thread on a release', { threadId: s.threadId, tag: r.tag });
+      return 'sent';
     }
-    if (s.threadId && this.deps.open(s.threadId)) {
+    if (place !== 'open') {
+      const byHand = this.deps.openByHand?.();
+      if (byHand) {
+        s = { ...s, threadId: byHand, tag: undefined };
+        place = this.deps.place(byHand);
+      }
+    }
+    if (s.threadId && place === 'open') {
       // Already asked about this release: nothing new to say.
       if (s.tag === r.tag && !fresh.length) return 'waiting';
       this.deps.send(s.threadId, followUp(r, fresh));
@@ -171,4 +272,9 @@ ${how} (runner.json \`releases.bringIn\`, or Settings › General › Updates fr
 function followUp(r: UpstreamRelease, fresh: { why: string }[]): string {
   const why = fresh.length ? ` Mike marked part of it important:\n${importantLines(fresh)}\n` : '';
   return `Mike has a newer release, ${r.tag} (${changes(r)} this copy doesn't have).${why} It includes everything in the one this thread started with. Bring in this one instead, the same way (docs/bringing-in-updates.md): work out the merge of its commit ${r.commit} without checking anything out, tell me what it brings, and run nothing from it until I say go.`;
+}
+
+function reminder(r: UpstreamRelease, fresh: { why: string }[]): string {
+  const why = fresh.length ? ` Mike marked part of it important:\n${importantLines(fresh)}\n` : '';
+  return `Mike's release ${r.tag} (${changes(r)}) still isn't in this copy, and this is the thread for it.${why} Carry on from where this thread got to (docs/bringing-in-updates.md, commit ${r.commit}). If I already said go for this release here, that still stands, so don't ask me again. If I haven't, run nothing from it until I do. If I said I don't want it, leave it and archive this thread.`;
 }
