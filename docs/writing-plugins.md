@@ -27,7 +27,14 @@ Look at the page before you call it done.
 
   Threadbear reads the main checkout's copy. Written in a worktree, it shows up once it lands
   on main, so use `preview` until then.
-- **For everywhere, or just you:** any folder of its own, added with **Add a folder**.
+- **For one project, but only you:** in your home folder, at `~/.threadbear/plugins/<name>/`,
+  with a line in `~/.threadbear/plugins.json` that says which project. It's suggested to you
+  and nobody else with a copy of the repo:
+
+  ```json
+  { "suggests": [{ "path": "./.threadbear/plugins/app-store", "for": "~/dev/app", "why": "Where it stands with Apple" }] }
+  ```
+- **For everywhere:** any folder of its own, added with **Add a folder**.
 
 One yes can cover every project, unless it runs commands by itself (`reach.run`, or an
 `afterTurn`): then it's turned on a project at a time. So read git with `git` rather than a

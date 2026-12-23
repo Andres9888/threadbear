@@ -265,7 +265,7 @@ page?: PluginPage;            // "The page", cleaned: { icon?, color?, about?, u
 `shows localhost:6006`, `runs a command`), and is empty for a kind this Threadbear
 doesn't know.
 
-`suggested`: `{ repo, repoName, path, dir, why?, name, title?, version?, description?,
+`suggested`: `{ repo, repoName, own?, path, dir, why?, name, title?, version?, description?,
 access, fullWhy?, skills?, mcpCommands?, adds, reach, page?, digest?, problem? }[]`, from
 `.threadbear/plugins.json` at the top of the main checkout of repos your threads
 are in, without the ones already added:
@@ -274,8 +274,20 @@ are in, without the ones already added:
 { "suggests": [{ "path": "./tools/worktrees-plugin", "why": "Which worktrees have work left" }] }
 ```
 
+The user's own come first, from the same file in their home folder
+(`~/.threadbear/plugins.json`), whether or not a thread is in the project. There each
+says which one project it's `for`, and a `path` is from the home folder:
+
+```json
+{ "suggests": [{ "path": "./.threadbear/plugins/app-store", "for": "~/dev/app", "why": "Where it stands with Apple" }] }
+```
+
+Its `repo` is then that project, and `own` is true, so an app doesn't say the repo
+suggests it. One for a folder that isn't on this computer, or that holds the home folder,
+is left out. In a repo's file `for` means nothing.
+
 It's only read as data, at most 64 KB and 20 entries, and a `path` must stay inside
-the repo. Entries of a kind it doesn't know (the directory's, later) are skipped.
+the repo (or the home folder). Entries of a kind it doesn't know (the directory's, later) are skipped.
 
 - **`plugins.trust`** also takes `projects` (every project it's to be on for, in place of
   the ones it had) or `everywhere: true`. Where it's on is saved with the yes, so nothing

@@ -415,8 +415,10 @@ about four months, some by outside authors, so a directory grows slowly.
      approved that way, only its name, which is why a plugin that runs one is on
      per project.
    - This repo's App Store panel is Mike's alone, so a plugin suggested here would
-     be offered to everyone with a copy. It wants somewhere personal to live, as
-     do the two in his home folder: `~/.threadbear/plugins.json`, say.
+     be offered to everyone with a copy. His own are suggested from
+     `~/.threadbear/plugins.json` instead, each for the project it names (built 23
+     Dec 2026). It can't take over a repo's patch, which isn't beside it, so
+     `app-store.ts` goes once he has the plugin on.
    - Still need something new: a page whose address is worked out as it's shown
      (`storybook`), an icon that's a picture (`tandem`), and a check on every
      project (`lint`). Not repos, so they'd be added as folders: `channel`,

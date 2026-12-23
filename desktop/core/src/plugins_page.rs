@@ -604,11 +604,13 @@ impl Installed {
     }
 }
 
-/// A plugin one of your repos suggests.
+/// A plugin one of your repos suggests, or one of your own.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Suggested {
     /// Raw, to send back.
     pub repo: String,
+    /// From your home folder's list, for `repo`, which knows nothing of it.
+    pub own: bool,
     pub repo_name: String,
     pub path: String,
     /// Raw, to send back.
@@ -658,16 +660,25 @@ impl Suggested {
             page: Page::decode(v),
             digest: string(v, "digest"),
             problem: words(v, "problem"),
+            own: v["own"] == true,
             repo,
             dir,
         })
+    }
+
+    fn from(&self) -> String {
+        if self.own {
+            format!("Your own, for {}", self.repo_name)
+        } else {
+            format!("From the {} repo", self.repo_name)
+        }
     }
 
     pub fn row_line(&self) -> String {
         match (&self.problem, &self.description, &self.why) {
             (Some(_), ..) => "It can't be added".to_owned(),
             (None, Some(words), _) | (None, None, Some(words)) => words.clone(),
-            (None, None, None) => format!("From the {} repo", self.repo_name),
+            (None, None, None) => self.from(),
         }
     }
 }
@@ -1292,8 +1303,8 @@ fn full_sections(
     .collect()
 }
 
-/// The suggested ones that one yes can turn on together, each for the repo
-/// that suggests it. One with Full access is trusted on its own page, and one
+/// The suggested ones that one yes can turn on together, each for its own
+/// repo. One with Full access is trusted on its own page, and one
 /// folder two repos suggest is a choice between them.
 pub fn suggested_together(list: &Snapshot) -> Vec<&Suggested> {
     let all = &list.suggested;
@@ -1338,7 +1349,7 @@ pub fn together_sheet(of: &[&Suggested], home: &str) -> Option<Sheet> {
             .flat_map(|s| [s.dir.clone(), s.repo.clone()])
             .collect(),
         title: format!("Turn on {n} plugins?"),
-        from: "Each one for the repo that suggests it".to_owned(),
+        from: "Each one for its own repo".to_owned(),
         full: None,
         sections: of
             .iter()
@@ -1368,7 +1379,7 @@ pub fn suggested_detail(s: &Suggested) -> Detail {
                 digest,
                 places: vec![s.repo.clone()],
                 title: format!("Turn on {} in {}?", s.name, s.repo_name),
-                from: format!("From the {} repo", s.repo_name),
+                from: s.from(),
                 full: None,
                 sections: vec![able_to(by_risk(&s.reach, false))],
                 cannot: Some(cannot),
@@ -1410,7 +1421,7 @@ pub fn suggested_detail(s: &Suggested) -> Detail {
         on: None,
         projects: None,
         versions: Vec::new(),
-        from: format!("From the {} repo", s.repo_name),
+        from: s.from(),
         version: s.version.clone(),
         removable: false,
     }
@@ -2115,6 +2126,12 @@ mod tests {
         );
         assert_eq!(of(json!({ "why": "Ours" })), "Ours");
         assert_eq!(of(json!({})), "From the Walkies repo");
+        // Never said to come from a repo that knows nothing of it.
+        assert_eq!(of(json!({ "own": true })), "Your own, for Walkies");
+        let own = Suggested::decode(&with(stats(), json!({ "own": true }))).unwrap();
+        let d = suggested_detail(&own);
+        assert_eq!(d.from, "Your own, for Walkies");
+        assert_eq!(d.sheet.unwrap().from, d.from);
         assert_eq!(
             of(json!({ "description": "x", "problem": "y" })),
             "It can't be added"

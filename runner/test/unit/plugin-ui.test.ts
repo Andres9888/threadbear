@@ -57,7 +57,7 @@ function setup(name: string, opts: { on?: boolean } = {}) {
   const events: PluginsListResponse[] = [];
   let changes = 0;
   const store = () =>
-    new AgentPluginsStore({ dataDir: path.join(root, 'data'), log: quiet(), publish: (p) => events.push(p), skillRoots: () => [], uiOn: () => opts.on ?? true, threadFolders: () => folders, uiChanged: () => changes++, now: () => clock.now });
+    new AgentPluginsStore({ dataDir: path.join(root, 'data'), homeDir: path.join(root, 'home'), log: quiet(), publish: (p) => events.push(p), skillRoots: () => [], uiOn: () => opts.on ?? true, threadFolders: () => folders, uiChanged: () => changes++, now: () => clock.now });
   const s = store();
   // Long enough for a folder that's been still, looked at twice.
   const settle = () => {
@@ -824,6 +824,39 @@ test('a repo only suggests: looking at one adds nothing, and one click turns it 
   t.s.addSuggested(dir, digest!, project);
   assert.deepEqual(t.view().projects, [project]);
   assert.deepEqual(t.s.list().suggested, []);
+});
+
+test('your own suggestions are in your home folder, each for the project it names', () => {
+  const t = setup('ui-own');
+  const home = path.join(t.root, 'home');
+  const mine = repo(path.join(home, 'dev', 'app'));
+  const cloned = repo(path.join(t.root, 'cloned'));
+  const at = '.threadbear/plugins/store';
+  for (const top of [home, cloned]) plugin(path.join(top, at), { reach: { git: true }, contributions: [panel()] });
+  const suggests = (top: string, ...of: unknown[]) => write(path.join(top, '.threadbear', 'plugins.json'), JSON.stringify({ suggests: of.map((o) => ({ path: at, ...(o as object) })) }));
+  const list = () => {
+    t.clock.now += 60_000;
+    return t.s.list().suggested!.map((s) => [s.repo, s.own ?? false]);
+  };
+  suggests(home, { for: '~/dev/app', why: 'Mine alone' });
+  assert.deepEqual(list(), [[mine, true]], 'with no thread in it');
+  // One project, that's here: not all of yours, nor one it doesn't name.
+  for (const no of [undefined, '~', '~/dev/gone', '~/dev/app/a.txt', 'dev/app', t.root, '/', '//host/share', 'a\0b', ['~/dev/app'], 7]) {
+    suggests(home, { for: no });
+    assert.deepEqual(list(), [], String(no));
+  }
+  // A repo can't say it's for another, or that it's yours.
+  suggests(cloned, { for: mine, own: true });
+  t.folders.push(cloned);
+  assert.deepEqual(list(), [[cloned, false]]);
+  // The same with your home folder in git.
+  execFileSync('git', ['init', '-q', home]);
+  t.folders.push(home);
+  suggests(home, { for: '~/dev/app' });
+  assert.deepEqual(list(), [[mine, true], [cloned, false]]);
+  const { dir, digest, repo: where } = t.s.list().suggested![0]!;
+  t.s.addSuggested(dir, digest!, where);
+  assert.deepEqual(t.view().projects, [mine]);
 });
 
 test("a suggested one with tools is only added: what it starts is trusted on its own page", { skip: process.platform === 'win32' }, () => {

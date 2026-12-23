@@ -123,8 +123,10 @@ type PluginAdds = { id: string; kind: PluginContribution['kind']; title: string;
 
 /** A plugin a repo suggests, as looked at: nothing of it has run. */
 export type SuggestedPlugin = {
+  /** The repo that suggests it, or with `own` the project your own is for. */
   repo: string;
   repoName: string;
+  own?: true;
   path: string;
   dir: string;
   why?: string;
@@ -1630,12 +1632,12 @@ export class AgentPluginsStore {
     this.deps.publish?.(this.list());
   }
 
-  /** The plugins repos you have threads in suggest, without the ones added. Reads only. */
+  /** The plugins repos you have threads in suggest, and your own, without the ones added. Reads only. */
   private suggested(): SuggestedPlugin[] {
     const now = this.now();
     if (!this.suggestedCache || now - this.suggestedCache.at >= SUGGESTED_KEPT_MS) {
       const list: SuggestedPlugin[] = [];
-      for (const s of readSuggestions(this.deps.threadFolders?.() ?? [])) {
+      for (const s of readSuggestions(this.deps.threadFolders?.() ?? [], this.deps.homeDir)) {
         let loaded: LoadedPlugin;
         try {
           loaded = loadAgentPlugin(s.dir, path.join(this.dataRoot, '_probe'), { ...this.loadOpts(), small: true });
