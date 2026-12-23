@@ -55,11 +55,18 @@ Then('the new square is sewn on, with {int} still to be shown', async function (
 });
 
 Then('the new square is sewn on within a second', async function (this: ThreadbearWorld) {
-  await this.until('the square sewn on', (d) => quilt(d)?.open?.sewn === true, 1_000);
+  await this.until('the square sewn on', (d) => {
+    const state = quilt(d);
+    return d.reduceMotion ? state?.open === null && state.new === 0 : state?.open?.sewn === true;
+  }, 1_000);
 });
 
 // The page's own corner, away from the quilt and its words.
 When('I click beside the quilt', async function (this: ThreadbearWorld) {
+  // With Reduce Motion the first frame is the finished quilt. Its click closes it.
+  const d = await this.app.dump();
+  if (d.reduceMotion) await this.until('the finished quilt', (now) => quilt(now)?.open?.sewn === true);
+  else assert.equal(quilt(d)?.open?.sewn, false, 'the sewing is still under way at the click');
   await this.app.do({ cmd: 'click-at', x: 12, y: 300 });
 });
 

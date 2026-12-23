@@ -115,6 +115,9 @@ pub(crate) struct PluginsState {
     /// Counts `plugins.list` asks, so an older answer never replaces a newer
     /// one.
     asked: u64,
+    // Let the specs tell a refreshed list from the old one with identical labels.
+    #[cfg(feature = "automation")]
+    applied: u64,
     list_scroll: ScrollHandle,
     home_scroll: ScrollHandle,
 }
@@ -262,6 +265,10 @@ impl Threadbear {
         let state = &mut self.plugins_page;
         state.on = list.ui;
         state.loaded = true;
+        #[cfg(feature = "automation")]
+        {
+            state.applied = state.asked;
+        }
         state.list = if list.ui { list } else { Snapshot::default() };
         // Gone since (removed elsewhere, or a suggestion that's been added).
         // One with an answer still to come is that answer's to move on from.
@@ -1545,6 +1552,7 @@ impl Threadbear {
         json!({
             "on": state.on,
             "loaded": state.loaded,
+            "listRevision": (state.applied == state.asked).then_some(state.applied),
             "groups": groups,
             "note": self.plugins_note(&list),
             "detail": detail.map(|(_, d)| detail_dump(&d)),

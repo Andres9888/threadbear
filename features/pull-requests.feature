@@ -372,6 +372,8 @@ Feature: Pull requests open beside the thread
   Scenario: Drag a PR's link from a sentence into a draft
     When a reply linking "fixed in this one" to "https://github.com/acme/app/pull/72" streams in
     Then the PR "https://github.com/acme/app/pull/72" is being read
+    # Dropping it copies the title known at that instant. The read above only started it.
+    And the mark before the PR "https://github.com/acme/app/pull/72" says "Open"
     When I drag the link "fixed in this one" onto the message box
     Then the composer's chips are "pr: #72 Fewer approvals when a fork brings in a release"
 

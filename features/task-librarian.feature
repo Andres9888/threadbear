@@ -51,8 +51,12 @@ Feature: Ask the librarian about a task
     And I press the control "Ask the librarian about this task"
     And I type "Is this a duplicate?" where the cursor is
     And I press Return
-    And I press the control "Leave everything as it is"
-    Then the thread has 0 task controls named "Merge #5 into this"
+    Then the whole list has 1 task control named "Merge #5 into this"
+    And the thread has 1 task control named "Leave everything as it is"
+    When I press the control "Leave everything as it is"
+    Then the whole list has 0 task controls named "Merge #5 into this"
+    And the whole list has 0 task controls named "Leave everything as it is"
+    And the thread has 1 task control named "Close this (Esc)"
     And the task "Relay keys" is waiting with 0 linked threads
 
   @projects.tasks @task-workspace @projects.tasklibrarian

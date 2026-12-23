@@ -17,7 +17,7 @@ type Detail = {
 };
 type Sheet = { title: string; full: string[] | null; sections: Section[]; cannot: string | null; notes: string[]; confirm: string; tip: string; current: boolean };
 type Plugins = {
-  on: boolean; loaded: boolean; groups: { name: string; rows: Row[] }[]; note: string | null; detail: Detail | null; thread: string | null; sheet: Sheet | null;
+  on: boolean; loaded: boolean; listRevision: number | null; groups: { name: string; rows: Row[] }[]; note: string | null; detail: Detail | null; thread: string | null; sheet: Sheet | null;
   refusal: { message: string; byProjects: boolean } | null; busy: string[]; adding: boolean;
 };
 const plugins = (d: unknown): Plugins | undefined => (d as { sidebar?: { plugins?: Plugins } }).sidebar?.plugins;
@@ -254,7 +254,18 @@ When('I press {string} beside version {string}', async function (this: Threadbea
   await this.app.do({ cmd: 'click', title: line.tip });
 });
 
+// Opening the page and a refusal both start a refresh. If either is still
+// in flight, even a silent change can reach the app through that request.
+async function getListRevision(world: ThreadbearWorld): Promise<number> {
+  const page = await world.until('the latest plugin list', (d) => {
+    const page = plugins(d);
+    return page?.loaded && page.listRevision != null && page.busy.length === 0 ? page : undefined;
+  });
+  return page.listRevision!;
+}
+
 When("the plugin {string}'s files change", async function (this: ThreadbearWorld, title: string) {
+  await getListRevision(this);
   await this.app.do({ cmd: 'mock', method: 'pluginFilesChanged', params: { title } });
 });
 
@@ -264,8 +275,13 @@ When("the plugin {string}'s files change and the app is told", async function (t
 });
 
 When('the plugin {string} asks for more than the sheet can show', async function (this: ThreadbearWorld, title: string) {
+  const before = await getListRevision(this);
   await this.app.do({ cmd: 'mock', method: 'pluginFilesChanged', params: { title, long: true, tell: true } });
-  await this.until('the app to have heard', (d) => detail(d)?.main?.label === 'Turn on' && plugins(d)?.busy.length === 0);
+  await this.until('the longer plugin list', (d) => {
+    const page = plugins(d);
+    return page?.listRevision != null && page.listRevision > before && page.busy.length === 0
+      && page.detail?.title === title && page.detail.main?.label === 'Turn on';
+  });
 });
 
 Then("the sheet can't be said yes to before its end", async function (this: ThreadbearWorld) {
@@ -279,6 +295,7 @@ Then("the sheet can't be said yes to before its end", async function (this: Thre
 
 Then('the Plugins page says no with {string}', async function (this: ThreadbearWorld, message: string) {
   await this.until(`"${message}"`, (d) => plugins(d)?.refusal?.message === message && plugins(d)?.busy.length === 0);
+  await getListRevision(this);
 });
 
 When('the plugin {string} was trusted before its buttons were seen', async function (this: ThreadbearWorld, id: string) {
