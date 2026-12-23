@@ -639,6 +639,14 @@ impl SidePane {
         });
     }
 
+    /// A comment that's just been pressed shows whatever the filter is.
+    fn unfilter_for_comment(&mut self, url: &str) {
+        let ui = self.prs.ui.entry(url.to_owned()).or_default();
+        if ui.filter != ActivityFilter::People {
+            ui.filter = ActivityFilter::Everything;
+        }
+    }
+
     /// To where the new comment shows: the end with the oldest first, or
     /// Activity's top with the newest.
     fn scroll_to_comment(&mut self, url: &str) {
