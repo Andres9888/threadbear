@@ -17,6 +17,7 @@ import { AUTH_VERSION, authProof, isNonce, isThreadId, newNonce, proofMatches, t
 import type { CallerGate } from './rpc-gate.ts';
 import { ForeignPeer, type PeerCaller, type PeerSocket } from './peer.ts';
 import { cutSafely } from './safe-cut.ts';
+import { releaseAsked, type BringIn } from './bring-in.ts';
 import { wellFormedJson } from './well-formed-json.ts';
 import { unsupportedResetMessage } from './reset-hint.ts';
 import { fetchPr, fetchPrFiles, forgetStates, listRepoPrs, parsePrUrl, prAct, prStates, prStatus, type PrAction, type PrRef } from './github-pr.ts';
@@ -194,6 +195,8 @@ export type RpcServerOptions = {
   relay?: RelayHandler;
   // threads.create with a serviceId: a thread on a virtual runner (virtual-runners.ts).
   virtualStart?: (params: Record<string, unknown>) => Promise<unknown>;
+  // The app's Bring Them In and Let's Discuss: one thread per release (bring-in.ts).
+  bringIn?: Pick<BringIn, 'pressed'>;
   // Whether this runner knows of a move under way for another runner's
   // thread (main.ts remoteMoving). A relayed send or edit that doesn't say
   // which runner it's shown on is refused meanwhile (mustReachShown).
@@ -937,7 +940,7 @@ export class RpcServer {
         // create_thread this way: there's no sandbox to start it in now
         // (taken out 16 Nov 2026), and it mustn't start outside one.
         if (p.confined === true) throw bad("This asks for a thread shut in a sandbox, which Threadbear no longer has, so it wasn't started.");
-        return r.createAfterModelProbe({
+        const make = () => r.createAfterModelProbe({
           ...oneTurnOptions(p),
           text: optString(p, 'text') ?? '',
           images: optImages(p),
@@ -965,6 +968,11 @@ export class RpcServer {
           // runner: it starts held back too (runner/outside.ts). Only ever lowers.
           ...(typeof p.outside === 'string' && p.outside ? { outside: p.outside.slice(0, 40) } : {}),
         });
+        // Only the owner's own press: a thread's create, or a tool's, is its own.
+        const { bringIn } = this.opts;
+        const text = typeof p.text === 'string' ? p.text : '';
+        const release = bringIn && conn.caller === undefined && !p.startedBy && !p.fromThread ? releaseAsked(text) : undefined;
+        return bringIn && release ? bringIn.pressed(release, text, make) : make();
       }
       // A CLI started ahead of the new thread the app is writing
       // (docs/protocol/connection.md, "Warm start"; runner/warm-start.ts).
