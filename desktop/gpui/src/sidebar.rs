@@ -4171,6 +4171,7 @@ impl Threadbear {
                     // dock's `background_moves`). Stopped, it doesn't reach
                     // the panel's focus either, so that's given here.
                     window.focus(&this.sidebar.focus, cx);
+                    crate::web_panels::keyboard_to_app(window);
                     cx.stop_propagation();
                 }),
             )
