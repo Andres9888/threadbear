@@ -2538,8 +2538,32 @@ machine in your own Fly account, the
 [cloud runner](https://github.com/mikecann/threadbear/blob/main/docs/cloud-runner.md).
 A message you send to that runner starts it even when your Mac is off.
 It stops when the last thread finishes and the runner has been idle for
-five minutes. An active schedule can keep it running. Fly charges for
-storage while it's stopped. The buttons to set one up aren't in the app yet.
+five minutes. An active schedule can keep it running. Fly charges about
+2 cents an hour while it works and about US$1.50 a month for its disk.
+
+To set it up, start a new thread, pick Cloud under Runs on (it says "Set
+up…" until it's ready) and send. The thread waits, with a card on its
+message box that takes you through it:
+
+1. Connect Fly opens fly.io in your browser, to sign in or make an account.
+2. Pick which of your Fly organizations pays. One with no card on file
+   can't be picked.
+3. Say whether Cloud may use this Mac's Claude logins. Without them, add a
+   login for it in Settings > Runners.
+
+Making the machine takes a few minutes. You can leave the thread, and your
+message goes by itself when Cloud's ready. After that a thread for Cloud
+says "Starting on Cloud" for a moment, then opens there. Cloud works on its
+own copy of the folder's repo, so work you haven't pushed stays on your Mac.
+The first time it needs a private repo, the card shows a code: Copy code and
+open GitHub takes you to the page to type it on. Run on this Mac, on the
+first card and wherever something needs you or went wrong, starts the thread
+here instead: Back and Cancel take you to it.
+
+Settings > Runners says how Cloud is, who pays for it and where it is.
+Delete Cloud… there deletes the machine and everything on its disk, so push
+work you want to keep first. If Fly stops taking Threadbear's key, it names
+the app to delete on fly.io yourself.
 
 With the `virtualRunners` experiment on and a virtual runner set up in your
 backend (docs/virtual-runners.md), Runs on also lists it after the Macs,

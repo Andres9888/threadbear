@@ -545,6 +545,21 @@ const cloudTokens = new Map([
   ['alex+4@example.com', { state: 'valid', madeAt: Date.now() - 20 * 86_400_000, setAt: Date.now() - 20 * 86_400_000 }],
 ]);
 if (VIRTUAL) addVirtualDemo();
+// The owner's cloud runner (docs/protocol/cloud-start.md), with MOCK_CLOUD:
+// not set up at first. Nothing moves on by itself, so each step can be looked
+// at: mock.cloud says how it is now, mock.cloudStart where the waiting threads
+// are, mock.cloudArrive puts them there, and mock.holdCloud holds answers.
+const CLOUD_ORGS = [
+  { id: 'org_personal', name: 'Personal', slug: 'sam-lee', personal: true, canPay: true },
+  { id: 'org_acme', name: 'Acme', slug: 'acme', personal: false, canPay: false },
+  { id: 'org_old', name: 'Personal', slug: 'sam-old', personal: true, canPay: true },
+];
+const cloud = {
+  on: Boolean(process.env.MOCK_CLOUD),
+  state: { fly: { step: 'idle' }, logins: ['sam@example.com', 'sam@work.example'], sharing: false },
+  calls: [],
+  hold: undefined,
+};
 /** The schedules (docs/protocol/projects.md, "Schedules"), soonest first. */
 let schedules = [];
 addDemoSchedules();
@@ -1543,7 +1558,8 @@ async function handle(client, { id, method, params = {} }) {
     // backend"), the app's default way in: here, that's mac-mini's own code
     // answering, on the same connection and with the same shapes. Events
     // come to whoever subscribed, whichever runner's connection they used.
-    if (client.as !== null || !(runners.some((r) => !r.self && r.id === ownerOf(params.threadId)) || boxes.has(ownerOf(params.threadId)))) {
+    const owner = ownerOf(params.threadId);
+    if (client.as !== null || !(runners.some((r) => !r.self && r.id === owner) || boxes.has(owner) || (owner && owner === cloud.state.runner?.runnerId))) {
       return reply(client, id, null, { code: -32004, message: 'Thread not found' });
     }
     caller = { ...client, as: ownerOf(params.threadId) };
@@ -1955,6 +1971,27 @@ async function dispatch(client, method, p) {
         if (token?.state === 'valid') bootBox(runnerId);
         broadcastRemote();
         return { thread: { ...summary, runnerId } };
+      }
+      // For Cloud: held here, its message in its queue and no turn, until
+      // Cloud has it (cloud-start.md).
+      if (p.cloud === true) {
+        if (!cloud.on) throw rpcError(-32060, 'Cloud is an experiment that is off here.');
+        if (p.runnerId || p.serviceId) throw rpcError(-32602, "cloud doesn't go with another runner.");
+        const threadId = 'th_' + crypto.randomBytes(6).toString('hex');
+        const accountId = p.accountId ?? defaults.accountId;
+        const provider = providerOf(accountId);
+        const now = iso();
+        const summary = {
+          ...(p.poolId ? { poolId: p.poolId } : {}),
+          id: threadId, title: safeSlice(p.text.split('\n')[0], 0, 60), cwd: p.cwd ?? defaults.cwd, accountId, provider,
+          model: p.model ?? defaults.models[provider], effort: p.effort ?? defaults.efforts[provider], permissionMode: p.permissionMode ?? 'full',
+          status: 'idle', live: false, needsYou: false, createdAt: now, updatedAt: now, lastActivityAt: now, preview: safeSlice(p.text, 0, 140),
+          lastSeq: 0, lastSeenSeq: 0,
+          cloudStart: { step: cloud.state.runner?.state === 'ready' ? 'starting' : 'setup', repo: 'acme/website' },
+        };
+        threads.set(threadId, { summary, events: [], inProgress: new Map(), timers: [], held: { text: p.text, images: p.images ?? [] } });
+        broadcastSummary(threadId);
+        return { thread: summary };
       }
       // New Thread on a project's page: every project checked first, as the runner does.
       const startIn = (p.projectIds ?? []).map((id) => needProject(id));
@@ -3614,6 +3651,95 @@ async function dispatch(client, method, p) {
     case 'mock.revokeMemoryRunner':
       memoryRevoked = true;
       return { ok: true };
+    // The owner's cloud runner (docs/protocol/connection.md, cloudRunner.*).
+    case 'cloudRunner.state':
+      if (!cloud.on) throw rpcError(-32060, 'A cloud runner is set up from the main Mac, with its experiment on.');
+      return cloud.state;
+    case 'cloudRunner.connect':
+      await cloudAsk(method, p);
+      setCloud({ fly: { step: 'signIn', url: 'https://fly.io/app/auth/cli/mock' } });
+      return { url: 'https://fly.io/app/auth/cli/mock' };
+    case 'cloudRunner.cancel':
+      await cloudAsk(method, p);
+      setCloud({ fly: { step: 'idle' } });
+      return { flySignedOut: true };
+    case 'cloudRunner.create': {
+      await cloudAsk(method, p);
+      const org = CLOUD_ORGS.find((o) => o.id === p.orgId);
+      if (cloud.state.fly.step !== 'choose' || !org?.canPay) throw rpcError(-32602, 'Choose who pays first.');
+      setCloud({ fly: { step: 'idle' }, runner: cloudRunner({ org: org.name }), sharing: p.shareLogins === true });
+      return { flySignedOut: true };
+    }
+    case 'cloudRunner.remove': {
+      await cloudAsk(method, p);
+      const { runner } = cloud.state;
+      if (runner?.runnerId !== p.runnerId) throw rpcError(-32602, 'That cloud runner has gone already.');
+      setCloud({ runner: p.gone || runner.state === 'failed' ? undefined : { ...runner, state: 'removing' } });
+      return {};
+    }
+    case 'threads.cloudStart': {
+      await cloudAsk(method, p);
+      const t = need(p.threadId);
+      if (!t.held) throw rpcError(-32602, "That thread isn't waiting for Cloud.");
+      if (p.action === 'here') {
+        delete t.summary.cloudStart;
+        const { text, images } = t.held;
+        delete t.held;
+        setTimeout(() => fakeTurn(p.threadId, text, images), 10);
+      } else if (p.action === 'retry') t.summary.cloudStart = { step: 'starting', repo: 'acme/website' };
+      // One code for every waiting thread, in Cloud's state only.
+      else setCloud({ github: { code: 'WDJB-MJHT', url: 'https://github.com/login/device' } });
+      broadcastSummary(p.threadId);
+      return { thread: t.summary };
+    }
+    // `state` over how Cloud is now; `runner: { state }` makes one or moves it
+    // on, null takes it away; `orgs: true` for the signed-in account's.
+    case 'mock.cloud': {
+      if (p.on !== undefined) cloud.on = p.on;
+      if (p.refuse !== undefined) cloud.refuse = p.refuse;
+      const next = {};
+      if (p.fly) next.fly = p.fly.step === 'choose' ? { email: 'sam@example.com', orgs: CLOUD_ORGS, ...p.fly } : p.fly;
+      if (p.logins) next.logins = p.logins;
+      if (p.runner === null) next.runner = undefined;
+      else if (p.runner) next.runner = { ...(cloud.state.runner ?? cloudRunner({})), ...p.runner };
+      setCloud(next);
+      return cloud.state;
+    }
+    case 'mock.cloudStart':
+      for (const [id, t] of threads) {
+        if (!t.held) continue;
+        t.summary.cloudStart = { repo: 'acme/website', ...p };
+        broadcastSummary(id);
+      }
+      return {};
+    // The waiting threads have started on Cloud.
+    case 'mock.cloudArrive': {
+      const moved = {};
+      for (const [id, t] of [...threads]) {
+        if (!t.held) continue;
+        const to = crypto.randomUUID();
+        const { cloudStart: _, ...summary } = t.summary;
+        threads.set(to, { summary: { ...summary, id: to, cwd: '/data/work/website' }, events: [], inProgress: new Map(), timers: [], runnerId: cloud.state.runner.runnerId });
+        fakeTurn(to, t.held.text, t.held.images);
+        broadcastRemote();
+        threads.delete(id);
+        broadcast('thread.deleted', { threadId: id, movedTo: to });
+        moved[id] = to;
+      }
+      return moved;
+    }
+    case 'mock.cloudCalls':
+      return { calls: cloud.calls };
+    case 'mock.holdCloud': {
+      let release;
+      const promise = new Promise((r) => { release = r; });
+      cloud.hold = { promise, release };
+      return {};
+    }
+    case 'mock.releaseCloud':
+      cloud.hold?.release();
+      cloud.hold = undefined;
+      return {};
     case 'mock.holdTokens': {
       let release;
       const promise = new Promise((r) => { release = r; });
@@ -4772,6 +4898,8 @@ function remoteThreads(client) {
     runners: [{
       id: BRUCE, name: mini.name, icon: mini.icon, online: true, lastSeenAt: iso(),
     }, ...MORE_RUNNERS, ...runners.filter((r) => !r.self && r.id !== BRUCE && !MORE_RUNNERS.some((m) => m.id === r.id)).map((r) => ({ ...r, online: true, lastSeenAt: iso() })),
+    // The cloud runner, a machine like any other here.
+    ...(cloud.state.runner && cloud.state.runner.state !== 'failed' ? [{ id: cloud.state.runner.runnerId, name: 'Cloud', icon: 'cloud', online: true, lastSeenAt: iso() }] : []),
     // A box's runner: named for its virtual runner, never heartbeating, and
     // online in every state a message reaches it in.
     ...[...boxes].map(([id, b]) => ({ id, name: SERVICES.find((s) => s.id === b.service)?.name ?? 'Cloud', online: true, lastSeenAt: new Date(0).toISOString(), box: boxView(b) }))],
@@ -4792,6 +4920,31 @@ function boxView(b) {
 
 function broadcastRemote() {
   for (const c of clients) if (c.authed && c.as === null) send(c, 'remoteThreads.updated', remoteThreads(c));
+}
+
+function cloudRunner(over) {
+  return {
+    runnerId: 'cloud-0a1b2c3d', name: 'Cloud', org: 'Personal', region: 'lhr', createdAt: Date.now(), keyExpiresAt: Date.now() + 365 * 86_400_000,
+    app: 'threadbear-5f0c2a9b71de4c3aa812', state: 'creating', ...over,
+  };
+}
+
+// A click on Cloud's: kept for the specs, held while mock.holdCloud is on, and
+// refused with mock.cloud's `refuse` words, once.
+async function cloudAsk(method, params) {
+  if (!cloud.on && method !== 'cloudRunner.remove') throw rpcError(-32060, 'A cloud runner is set up from the main Mac, with its experiment on.');
+  cloud.calls.push({ method, params });
+  await sleep(150);
+  await cloud.hold?.promise;
+  const { refuse } = cloud;
+  cloud.refuse = undefined;
+  if (refuse) throw rpcError(-32602, refuse);
+}
+
+function setCloud(next) {
+  cloud.state = { ...cloud.state, ...next };
+  if (cloud.on) broadcast('cloudRunner.changed', { state: cloud.state });
+  broadcastRemote();
 }
 
 // A box on its way up: up a few seconds later, its thread's first turn run.

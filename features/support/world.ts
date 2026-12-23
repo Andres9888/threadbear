@@ -164,6 +164,9 @@ Before(async function (this: ThreadbearWorld, { pickle }) {
   // each state (MOCK_VIRTUAL_RUNNERS in its server.mjs).
   if (pickle.tags.some((t) => t.name === '@virtual-runners')) process.env.MOCK_VIRTUAL_RUNNERS = '1';
   else delete process.env.MOCK_VIRTUAL_RUNNERS;
+  // Cloud on offer in Runs on, not set up yet (MOCK_CLOUD in its server.mjs).
+  if (pickle.tags.some((t) => t.name === '@cloud-start')) process.env.MOCK_CLOUD = '1';
+  else delete process.env.MOCK_CLOUD;
   // Nested threads: the mock's starter thread and the threads it started, with
   // the nestedThreads experiment on, or off with @nested-threads-off.
   const nestedOff = pickle.tags.some((t) => t.name === '@nested-threads-off');

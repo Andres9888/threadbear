@@ -54,6 +54,12 @@ pub fn timeout_for(method: &str, params: &Value) -> Duration {
         "actions.run" => Duration::from_secs(11 * 60),
         // claude setup-token waits on Mike in the browser, 10 minutes at most.
         "cloudTokens.make" => Duration::from_secs(11 * 60),
+        // Fly makes the app and its key, and the backend may first need a
+        // key of its own set, a minute or two each (cloud-runner.ts).
+        "cloudRunner.create" => Duration::from_secs(6 * 60),
+        // Run here first has Cloud promise it won't start the thread too,
+        // which takes a minute or two when it has to wake (cloud-start.md).
+        "threads.cloudStart" => Duration::from_secs(4 * 60),
         // A slow parse of "when" on the pool's CLI, a Convex CLI's first key.
         "threads.hibernateWhen" | "panels.convexDeployments" | "panels.convexKey" => {
             Duration::from_secs(150)

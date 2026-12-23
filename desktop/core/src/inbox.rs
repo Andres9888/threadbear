@@ -283,6 +283,9 @@ pub struct ThreadSummary {
     /// thread (panel_requests.rs).
     #[serde(default, deserialize_with = "crate::wire::field")]
     pub panel_request: Option<crate::panel_requests::PanelRequest>,
+    /// It waits here to start on Cloud, its message in its queue (cloud.rs).
+    #[serde(default, deserialize_with = "crate::wire::field")]
+    pub cloud_start: Option<crate::cloud::CloudStart>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]

@@ -11,6 +11,7 @@ pub mod archive_search;
 pub mod ask_box;
 pub mod browserbear;
 pub mod chips;
+pub mod cloud;
 pub mod completion_sound;
 pub mod composer;
 pub mod confetti;

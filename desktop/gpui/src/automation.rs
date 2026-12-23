@@ -1760,6 +1760,11 @@ fn step(
             app.update(cx, |t, cx| t.token_card_press(&press, cx))?;
             Ok(json!("ok"))
         }
+        // The card of a thread waiting for Cloud (cloud_card.rs).
+        "cloud-card" => {
+            app.update(cx, |t, cx| t.cloud_card_command(cmd, window, cx))?;
+            Ok(json!("ok"))
+        }
         "menu" => {
             let (row, click) = (
                 text(cmd, "row").to_string(),

@@ -310,6 +310,8 @@ pub(crate) struct MenuRow {
     trailing: Option<(&'static str, &'static str, MenuAction)>,
     /// Shortcut display string ("⌘E", "⇧⌘C") shown right-aligned on the line.
     shortcut: Option<String>,
+    /// Those words in a colour of their own (Cloud's "Set up…").
+    shortcut_color: Option<Hsla>,
     /// Status text read with the title and kept visible on the right.
     detail: Option<SharedString>,
     /// Its icon's own colour (a Tasks badge's dot).
@@ -330,6 +332,7 @@ impl MenuRow {
             separator: false,
             trailing: None,
             shortcut: None,
+            shortcut_color: None,
             detail: None,
             tint: None,
             heads: None,
@@ -359,6 +362,7 @@ impl MenuRow {
             separator: false,
             trailing: None,
             shortcut: None,
+            shortcut_color: None,
             detail: None,
             tint: None,
             heads: None,
@@ -381,6 +385,7 @@ impl MenuRow {
             separator: true,
             trailing: None,
             shortcut: None,
+            shortcut_color: None,
             detail: None,
             tint: None,
             heads: None,
@@ -393,6 +398,10 @@ impl MenuRow {
     }
     pub(crate) fn with_shortcut(mut self, shortcut: Option<String>) -> Self {
         self.shortcut = shortcut;
+        self
+    }
+    pub(crate) fn with_shortcut_color(mut self, color: Hsla) -> Self {
+        self.shortcut_color = Some(color);
         self
     }
     pub(crate) fn with_detail(mut self, detail: impl Into<SharedString>) -> Self {
@@ -431,6 +440,7 @@ impl MenuRow {
             separator: false,
             trailing: None,
             shortcut: None,
+            shortcut_color: None,
             detail: None,
             tint: None,
             heads: None,
@@ -461,6 +471,7 @@ impl MenuRow {
             separator: false,
             trailing: None,
             shortcut: None,
+            shortcut_color: None,
             detail: None,
             tint: None,
             heads: None,
@@ -478,6 +489,7 @@ impl MenuRow {
             separator: false,
             trailing: None,
             shortcut: None,
+            shortcut_color: None,
             detail: None,
             tint: None,
             heads: None,
@@ -495,6 +507,7 @@ impl MenuRow {
             separator: false,
             trailing: None,
             shortcut: None,
+            shortcut_color: None,
             detail: None,
             tint: None,
             heads: None,
@@ -1895,6 +1908,13 @@ impl Threadbear {
                 "xmark.circle",
                 MenuAction::CancelMove,
             ));
+        } else if t.cloud_start.is_some() {
+            // The runner refuses it: it has to run here first.
+            rows.push(
+                MenuRow::item("Move to", "arrow.right.square", MenuAction::CopyId)
+                    .with_detail("Waiting for Cloud")
+                    .disabled(),
+            );
         } else {
             let targets = self.move_targets(t.runner_id.as_deref());
             if !targets.is_empty() {
@@ -3025,6 +3045,8 @@ impl Threadbear {
         self.note_navigation();
         self.new_thread.picks.project = None;
         self.new_thread.focus_pending = true;
+        // How Cloud is, for Runs on.
+        self.load_cloud(cx);
         // Its CLI starts now, while the message is written (warm start).
         self.warm_new_thread(cx);
         cx.notify();
@@ -5511,6 +5533,9 @@ pub(crate) fn fill_menu(
         }
         if let Some(shortcut) = &row.shortcut {
             item = item.shortcut(shortcut.clone());
+        }
+        if let Some(color) = row.shortcut_color {
+            item = item.detail_color(color);
         }
         if let Some((symbol, tip, action)) = row.trailing.clone() {
             let (entity2, thread2) = (entity.clone(), thread.clone());

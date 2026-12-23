@@ -116,6 +116,8 @@ pub struct Threadbear {
     pub(crate) failed_on_account: HashMap<String, String>,
     /// Each Claude login's cloud token card (token_card.rs).
     pub(crate) token_cards: crate::token_card::TokenCards,
+    /// The owner's cloud runner, and how setting it up is going (cloud_card.rs).
+    pub(crate) cloud: crate::cloud_card::Cloud,
     /// Logins a Use a reset is on its way for (`use_reset`).
     pub(crate) resetting: std::collections::HashSet<String>,
     /// The Threads button's badge, kept until the app next changes (the same
@@ -695,6 +697,7 @@ impl Threadbear {
             menus_stale: true,
             failed_on_account: HashMap::new(),
             token_cards: Default::default(),
+            cloud: Default::default(),
             resetting: Default::default(),
             inbox_count_cache: Default::default(),
             sections_cache: Default::default(),
@@ -1204,6 +1207,7 @@ impl Threadbear {
                     self.load_user_prefs(cx);
                     self.load_schedules(cx);
                     self.load_remote(cx);
+                    self.load_cloud(cx);
                     self.load_clis(cx);
                     self.load_connectors(cx);
                     self.load_recipes(cx);
@@ -1317,20 +1321,16 @@ impl Threadbear {
                         }
                     }
                 }
+                "cloudRunner.changed" => self.cloud_changed(&params, cx),
                 "thread.deleted" => {
                     let id = params["threadId"].as_str().unwrap_or("");
                     crate::terminal::thread_deleted(id, cx);
-                    if !self.moved_away(id, cx) {
-                        crate::open_motion::forget_titles(|t| t != id);
-                        self.kept.forget(id, cx);
-                        // Its panel of its own goes with it (`forget`).
-                        self.close_thread_panel(id, cx);
-                        self.close_review_pane(id, cx);
-                        self.threads.remove(id);
-                        self.failed_on_account.remove(id);
-                        self.remote.recent.forget(id);
-                        self.pending_updates.forget(id);
-                        self.refresh_dock_badge();
+                    // It goes on as another, on Cloud (cloud_card.rs).
+                    let moved_to = params["movedTo"].as_str().filter(|to| !to.is_empty());
+                    if let Some(to) = moved_to {
+                        self.follow_moved(id.to_owned(), to.to_owned(), cx);
+                    } else if !self.moved_away(id, cx) {
+                        self.forget_thread(id, cx);
                     } else {
                         self.apply_remote_index(false, cx);
                     }
@@ -1394,6 +1394,8 @@ impl Threadbear {
                     // or the Plugins page's.
                     self.load_live_pages(false, cx);
                     self.load_plugins_page(cx);
+                    // Or Cloud's.
+                    self.load_cloud(cx);
                     // Small jobs may have a pool now: ⌘K asks again.
                     self.anything_ask_off = false;
                 }
@@ -1520,6 +1522,20 @@ impl Threadbear {
                 &self.settings,
             );
         }
+        self.refresh_dock_badge();
+    }
+
+    /// A deleted thread, out of everything kept by its id.
+    pub(crate) fn forget_thread(&mut self, id: &str, cx: &mut Context<Self>) {
+        crate::open_motion::forget_titles(|t| t != id);
+        self.kept.forget(id, cx);
+        // Its panel of its own goes with it (`forget`).
+        self.close_thread_panel(id, cx);
+        self.close_review_pane(id, cx);
+        self.threads.remove(id);
+        self.failed_on_account.remove(id);
+        self.remote.recent.forget(id);
+        self.pending_updates.forget(id);
         self.refresh_dock_badge();
     }
 
@@ -2819,6 +2835,8 @@ impl Threadbear {
         dump["importNote"] = json!(self.import_note);
         // A virtual runner's thread waiting on a cloud token (token_card.rs).
         dump["tokenCard"] = self.token_card_dump();
+        // A thread waiting to start on Cloud (cloud_card.rs).
+        dump["cloudCard"] = self.cloud_card_dump();
         // Panels pinned to their threads (pinned_panels.rs).
         dump["pinnedPanels"] = self.pinned_panels_dump(cx);
         // GitHub PR panels open in the dock (pr_view.rs).

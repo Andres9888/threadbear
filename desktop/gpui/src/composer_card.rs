@@ -4357,7 +4357,7 @@ fn tick_circle(ticked: bool, popping: Option<Duration>, cx: &App) -> impl IntoEl
     }
 }
 
-fn radio_circle(picked: bool, cx: &App) -> impl IntoElement {
+pub(crate) fn radio_circle(picked: bool, cx: &App) -> impl IntoElement {
     let side = px(16.);
     if picked {
         div()
