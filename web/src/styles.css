@@ -1233,7 +1233,7 @@ a.lab-review-head:hover { color: var(--muted); }
 .task-history .ask-librarian { font-size: 13px; padding: 4px 9px; font-weight: 500; }
 .task-history .ask-librarian.on { border-color: var(--accent); }
 .librarian-box { margin: 10px calc(-1 * clamp(14px, 2vw, 32px)) 0; padding: 10px clamp(14px, 2vw, 32px); border-block: 1px solid var(--line); background: var(--fill); font-size: 13.5px; line-height: 1.5; }
-.librarian-turns { display: grid; gap: 12px; max-height: 260px; margin-bottom: 8px; overflow-y: auto; }
+.librarian-turns { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; max-height: 260px; margin-bottom: 8px; overflow-y: auto; }
 .task-history .librarian-box p { margin: 0; }
 .task-history .librarian-turn p + p { margin-top: 4px; }
 .librarian-task { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 0 6px; border: 0; border-radius: 5px; background: var(--hover); color: var(--text); font: inherit; line-height: 1.5; text-align: left; vertical-align: bottom; }
