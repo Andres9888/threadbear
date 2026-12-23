@@ -1,12 +1,14 @@
 // GitHub's sign-in on the cloud runner (src/github-sign-in.ts), with a gh
 // that says what GitHub's says and signs in when a file appears.
-import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { GitHubSignIn } from '../../src/github-sign-in.ts';
 import { nullLogger } from '../../src/log.ts';
+import { testSkippedOnWindows } from '../helpers/platform.ts';
+
+const test = testSkippedOnWindows("The pretend gh is a #! script, which Windows can't start as a program, and only the cloud runner, a Linux machine, signs in this way");
 
 function fakeGh(says = "echo '! First copy your one-time code: AB12-CD34' >&2") {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-gh-'));

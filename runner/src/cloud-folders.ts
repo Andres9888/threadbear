@@ -114,7 +114,10 @@ export class CloudFolders {
     const names = fs.readdirSync(this.deps.work, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
     for (const n of names.filter((n) => !n.startsWith('.'))) {
       const dir = realpath(path.join(this.deps.work, n));
-      if (!fs.existsSync(path.join(dir, '.git')) || (await repoTop(dir)) !== dir) continue;
+      if (!fs.existsSync(path.join(dir, '.git'))) continue;
+      // git writes a Windows path with forward slashes.
+      const top = await repoTop(dir);
+      if (!top || realpath(top) !== dir) continue;
       // As it was cloned, before any address of git's own is put in its place.
       const origin = (await untrustedGit(dir, ['config', '--get', 'remote.origin.url'])).stdout.trim();
       if (origin && repoKey(origin) === repoKey(repo.origin)) return this.upToDate(dir, repo);
