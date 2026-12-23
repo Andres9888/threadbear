@@ -1059,6 +1059,38 @@ test("search_threads says a thread that's in the index has newer text on disk, w
   }
 });
 
+test("search_threads, of a runner that's draining: a record that couldn't be read when it handed over is said, however long ago it was written", async () => {
+  const o = setUp();
+  o.index.close();
+  const home = path.dirname(o.threadsDir);
+  const m = mineOf([A, B]);
+  const s = searchIn(home, m);
+  const deps = (s as unknown as { deps: Record<string, unknown> }).deps;
+  const file = path.join(o.threadsDir, B, 'thread.json');
+  const longAgo = () => (s as unknown as { freshAt: number }).freshAt = Date.now() + 60_000;
+  try {
+    s.start();
+    await indexed(s);
+    fs.writeFileSync(file, '{');
+    m.recs.delete(B);
+    m.stuck.add(B);
+    await s.stopWriting();
+    // It has none of them now, nor asks after them.
+    m.recs.clear();
+    deps.stuck = () => [];
+    deps.record = (id: string) => (id === B && !m.stuck.has(B) ? meta(B) : undefined);
+    longAgo();
+    for (const more of [{}, { folder: '/tmp/2' }]) assert.match(await endOf(s, 'nowhere', more), /1 thread's record can't be read now/);
+    // It can be again.
+    m.stuck.clear();
+    longAgo();
+    assert.match(await s.search('another', { query: 'mid', mode: 'exact' }), /^Events holding[^]*22222222/);
+    assert.doesNotMatch(await s.search('another', { query: 'nowhere', mode: 'exact' }), /can't be read now/);
+  } finally {
+    await s.close();
+  }
+});
+
 test("search_threads reads in what was just said first, and names a thread that's only seconds behind when it isn't being read", async () => {
   const o = setUp();
   o.index.close();

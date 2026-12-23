@@ -1313,6 +1313,8 @@ export class ArchiveSearch implements ArchiveToolControl {
   /** A handover: this runner stops writing the index (the new one takes it over), and its agents can still search. */
   async stopWriting(): Promise<void> {
     if (!this.writing) return;
+    // Those whose record can't be read now too, however long ago it was written: nothing else would say so.
+    this.unread = new Set(this.known().flatMap((t) => (t.cuts ? [] : [t.id])));
     this.snapshot = new Map(this.all().map((t) => [t.id, t]));
     this.writing = false;
     this.freshAt = Date.now();
