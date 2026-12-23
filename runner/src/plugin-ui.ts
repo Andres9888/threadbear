@@ -53,8 +53,8 @@ const HIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f
 const HIDDEN_ALL = new RegExp(HIDDEN.source, 'gu');
 // A stretch of nothing, which would push what comes after it out of sight on
 // the sheet you approve. Fewer of the wide spaces make one (Japanese has a
-// single one between words, which is fine).
-const GAP = /[^\S\n]{20}|[^\S \t\r\n]{5}|(?:[^\S\n]*\n){5}/u;
+// single one between words, which is fine), and a tab is drawn as four.
+const GAP = /[^\S\n]{20}|(?:\t *){8}|[^\S \t\r\n]{5}|(?:[^\S\n]*\n){5}/u;
 
 type ReachKind = 'run' | 'git' | 'thread' | 'links' | 'prompt' | 'open' | 'page' | 'press';
 export type PluginReach = { key: string; kind: ReachKind; text: string; code?: string };

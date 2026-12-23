@@ -1558,6 +1558,17 @@ export class AgentPluginsStore {
     return Boolean(loaded.valid && loaded.ui && !loaded.ui.problem && !newReach(loaded.ui, ui.allowed).length && !(ui.everywhere && needsProject(loaded.ui)));
   }
 
+  // Why a newer version of a Limited plugin isn't used: it can't be read, or
+  // something you have wouldn't work in it (it needs a newer Threadbear, say).
+  // The one allowed carries on.
+  private unusable(entry: StoredPlugin, loaded: LoadedPlugin): string | undefined {
+    if (!loaded.uiOnly || !loaded.ui || loaded.ui.problem) return loaded.ui?.problem;
+    if (!entry.ui || !entry.trustedDigest || loaded.digest === entry.trustedDigest) return undefined;
+    const works = new Set((this.uiRun(entry)?.run.ui?.contributions ?? []).filter((c) => !c.off).map((c) => c.id));
+    const lost = loaded.ui.contributions.find((c) => c.off && works.has(c.id));
+    return lost && `“${lost.title}” wouldn't work in it. ${lost.off}`;
+  }
+
   private uiViewOf(entry: StoredPlugin, loaded: LoadedPlugin): Partial<PluginView> {
     if (!this.uiOn()) return {};
     // Without our section, only why it's Full access: `access` says it has one.
@@ -1577,7 +1588,8 @@ export class AgentPluginsStore {
     const half = !differs && more.length > 0;
     // A newer version that can't be used at all has nothing to say yes to: the
     // one allowed carries on, and `uiProblem` says why the newer one didn't.
-    const broken = loaded.uiOnly && ui?.problem !== undefined;
+    const uiProblem = this.unusable(entry, loaded);
+    const broken = loaded.uiOnly && uiProblem !== undefined;
     const waits = !broken && (unseen || (mine && !held && (half || (differs && (!loaded.uiOnly || mine.full || !this.fits(mine, loaded))))));
     const readProblem = this.readProblems.get(entry.id);
     const version = loaded.version ? { version: loaded.version } : {};
@@ -1589,7 +1601,7 @@ export class AgentPluginsStore {
       ...(limited ? {} : { fullWhy: fullWhy(loaded) }),
       adds: ui ? addsOf(ui) : [],
       ...(loaded.page ? { page: loaded.page } : {}),
-      ...(ui?.problem ? { uiProblem: ui.problem } : {}),
+      ...(uiProblem ? { uiProblem } : {}),
       reach: ui?.reach ?? [],
       ...(more.length ? { more } : {}),
       needsProject: ui ? needsProject(ui) : false,
@@ -1741,7 +1753,7 @@ export class AgentPluginsStore {
         continue;
       }
       if (now - seen.at < STILL_MS || !loaded.digest || loaded.digest === entry.trustedDigest || loaded.digest === entry.ui.held?.digest) continue;
-      if (!loaded.uiOnly || !loaded.rootReal || !this.fits(entry.ui, loaded) || this.ownFileProblem(loaded, entry.dir)) continue;
+      if (!loaded.uiOnly || !loaded.rootReal || !this.fits(entry.ui, loaded) || this.unusable(entry, loaded) || this.ownFileProblem(loaded, entry.dir)) continue;
       try {
         // As the user's click does: a copy, checked to be what was just read.
         this.goTo(entry, this.snapshot(loaded.rootReal, entry.id, loaded.digest), loaded.version, 'itself');

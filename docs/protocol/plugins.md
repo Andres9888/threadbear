@@ -147,7 +147,7 @@ field), `links` (each host), `page` (a web panel's page), and for a button, each
 its id and title, `prompt` (its message), `open` (its page) or `press` (its
 command). A version whose
 every key is allowed goes in by itself once its folder has been still for two
-seconds; anything else leaves the version you have running and waits, with the
+seconds, unless a button or panel you have wouldn't work in it; anything else leaves the version you have running and waits, with the
 new ones in `more`. A command that names a file of the plugin's own, or would run
 in the plugin's folder, is refused: approving words wouldn't cover what's in the
 file. So is one with code in its words (`sh -c`, `node -e`, `python -c`), which
@@ -179,7 +179,7 @@ access?: 'limited' | 'full';
 fullWhy?: string[];
 adds?: { id: string; kind: 'button' | 'panel' | 'other'; title: string; detail: string; off?: string }[];
 title?: string;               // what to call it: its own word, so untrusted; without one, `name`
-uiProblem?: string;           // why none of what the folder's version adds works. With `running`, that one still does, and nothing is `waiting`
+uiProblem?: string;           // why the folder's version isn't used: it can't be, or something you have wouldn't work in it. With `running`, that one still does, and nothing is `waiting`
 reach?: PluginReach[];        // what the folder's version can reach
 more?: PluginReach[];         // of those, what you haven't allowed (after the first time)
 needsProject?: boolean;       // it can't be on everywhere

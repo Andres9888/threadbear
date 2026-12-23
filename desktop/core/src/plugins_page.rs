@@ -2300,7 +2300,7 @@ mod tests {
         assert_eq!(titled(&more), "Turn on new in 3 projects?");
         assert_eq!(
             trust_request(&p, &place).unwrap(),
-            json!({ "id": "new", "digest": "f1", "enable": true, "folder": "/w/walkies" })
+            json!({ "id": "new", "digest": "f1", "enable": true, "folder": "/w/walkies", "reach": reach_keys(&p.reach) })
         );
     }
 
@@ -2357,7 +2357,7 @@ mod tests {
         // The one on screen, not the one it has; where it's on stays as it is.
         assert_eq!(
             trust_request(&p, &Place::of(&p)).unwrap(),
-            json!({ "id": "checks", "digest": "n4", "enable": true })
+            json!({ "id": "checks", "digest": "n4", "enable": true, "reach": reach_keys(&p.reach) })
         );
         // Turned off, it's updated and stays off.
         let off = Installed {
@@ -2416,7 +2416,7 @@ mod tests {
         place.add("/w/walkies");
         assert_eq!(
             trust_request(&p, &place).unwrap(),
-            json!({ "id": "checks", "digest": "n4", "enable": true, "folder": "/w/walkies" })
+            json!({ "id": "checks", "digest": "n4", "enable": true, "folder": "/w/walkies", "reach": reach_keys(&p.reach) })
         );
     }
 
@@ -2576,7 +2576,7 @@ mod tests {
         // Nothing it adds is in a project, so none is sent.
         assert_eq!(
             trust_request(&p, &Place::of(&p)).unwrap(),
-            json!({ "id": "convex", "digest": "c", "enable": true })
+            json!({ "id": "convex", "digest": "c", "enable": true, "reach": reach_keys(&p.reach) })
         );
         let changed = Installed {
             trust: TrustState::Changed,

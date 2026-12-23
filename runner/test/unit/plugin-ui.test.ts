@@ -126,7 +126,7 @@ test("nothing in it can hide the rest or speak as Threadbear", () => {
   const web = { id: 'web', kind: 'button', title: 'Web', url: 'https://a.com' };
   for (const words of [['echo', `ok${' '.repeat(40)}`], ['echo', `ok${'\u3000'.repeat(5)}; x`], ['echo', `a${'\u00a0'.repeat(20)}b`]]) assert.match(read({ reach: { run: { a: words } }, contributions: [web] }).problem!, /long gap/, JSON.stringify(words));
   const say = (prompt: string) => read({ contributions: [web, { id: 'b', kind: 'button', title: 'B', prompt }] }).contributions[1]!.off;
-  for (const prompt of [`Look.${'\n'.repeat(5)}Then push.`, `Look.${' \n'.repeat(5)}Then push.`, `Look.${' '.repeat(20)}Then push.`]) assert.match(say(prompt) ?? '', /long gap/, JSON.stringify(prompt));
+  for (const prompt of [`Look.${'\n'.repeat(5)}Then push.`, `Look.${' \n'.repeat(5)}Then push.`, `Look.${' '.repeat(20)}Then push.`, `Look.${'\t'.repeat(8)}Then push.`]) assert.match(say(prompt) ?? '', /long gap/, JSON.stringify(prompt));
   assert.equal(say('\u898b\u3066\u3000\u76f4\u3059'), undefined);
   assert.equal(say('Look at it.\n\n- One\n    - Two\n\n\nThen say.'), undefined);
   assert.equal(read({ reach: { run: { a: ['echo', 'two  spaces'] } }, contributions: [web] }).problem, undefined);
@@ -428,6 +428,17 @@ test("a newer version that can't be used says why, asks nothing, and leaves the 
   assert.equal(t.view().waiting, undefined);
   assert.equal(t.view().running!.version, '1.0.0');
   assert.equal(t.s.activeUi().length, 1);
+  // Nor does one that would only lose you the panel you have.
+  plugin(t.dir, { contributions: [panel({ needs: ['toggle'] }), { id: 'web', kind: 'button', title: 'Web', url: 'https://a.com' }] }, { version: '2.1.0' });
+  t.settle();
+  assert.match(t.view().uiProblem!, /“Panel” wouldn't work in it\. Needs a newer Threadbear/);
+  assert.equal(t.view().waiting, undefined);
+  assert.equal(t.view().running!.version, '1.0.0');
+  // Taking it out, or adding another that doesn't work here, is the author's to do.
+  plugin(t.dir, { contributions: [panel(), panel({ id: 'q', needs: ['toggle'] })] }, { version: '2.2.0' });
+  t.settle();
+  assert.equal(t.view().running!.version, '2.2.0');
+  assert.equal(t.view().uiProblem, undefined);
 });
 
 test("a skill put in while it's being read doesn't make a Limited one Full", () => {

@@ -46,9 +46,10 @@ impl PluginSheet {
         self.scroll.max_offset().y + self.scroll.offset().y
     }
 
-    /// The blue button: yes, once there's nothing left to see.
+    /// The blue button: yes, once the end's been drawn. Till then it only
+    /// moves down, however fast it's pressed.
     fn press(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.read && self.below() > px(2.) {
+        if !self.read {
             let at = self.scroll.offset();
             let page = (self.scroll.bounds().size.height - px(40.)).max(px(40.));
             let to = (at.y - page).max(-self.scroll.max_offset().y);
