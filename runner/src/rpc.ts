@@ -1329,14 +1329,13 @@ export class RpcServer {
       case 'github.prAct': {
         const ref = reqPrRef(p);
         if (p.images !== undefined && (!Array.isArray(p.images) || p.images.some((i) => typeof i !== 'string'))) throw bad('images must be an array of paths');
-        const action = { action: reqString(p, 'action'), method: optString(p, 'method'), body: optString(p, 'body'), images: p.images, id: optString(p, 'id'), content: optString(p, 'content'), on: p.on !== false } as PrAction;
+        const action = { action: reqString(p, 'action'), method: optString(p, 'method'), body: optString(p, 'body'), images: p.images, id: optString(p, 'id'), content: optString(p, 'content'), thread: optString(p, 'thread'), on: p.on !== false } as PrAction;
         return ghCall(async () => {
           try {
-            await prAct(ref, action, undefined, paths.inbox(r.cfg.home));
+            return await prAct(ref, action, undefined, paths.inbox(r.cfg.home));
           } finally {
             forgetStates(ref);
           }
-          return {};
         });
       }
       // Each starts its work and answers at once; progress comes through

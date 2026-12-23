@@ -10,9 +10,9 @@ import type { Dump } from '../support/driver.ts';
 // Activity's rows as drawn (`activityRows`): a person's in full, a bot's
 // entry or run folded to a line until opened; and each <details> showing
 // (`folds`).
-type ActivityRowDump = { author: string; bot: boolean; full: boolean; count?: number; summary?: string; open?: boolean; entries?: { summary: string; open: boolean }[]; reactions?: { content: string; count: number; mine: boolean }[]; actions?: string[] };
+type ActivityRowDump = { author: string; bot: boolean; full: boolean; count?: number; summary?: string; open?: boolean; entries?: { summary: string; open: boolean }[]; code?: { place: string; resolved: boolean; lines: number; replies: string[] } | null; reactions?: { content: string; count: number; mine: boolean }[]; actions?: string[] };
 // The reply box at the panel's foot (`reply`).
-type ReplyDump = { open: boolean; text: string; mode: string; replyingTo?: string | null; pictures: number; gaps: number; drafting: boolean; drafted: boolean; reads: string; holding: boolean; confirmGap: boolean; note?: string | null; picturesComing?: number };
+type ReplyDump = { open: boolean; text: string; mode: string; replyingTo?: string | null; replyingOn?: string | null; aside?: string[]; pictures: number; gaps: number; drafting: boolean; drafted: boolean; reads: string; holding: boolean; confirmGap: boolean; note?: string | null; picturesComing?: number };
 type PrDump = { url: string; tab?: string | null; busy?: string | null; error?: string | null; pr: { title: string; state: string; status: string; checks: string; failed?: string | null; files: string[]; filesLater?: boolean; activity: string[]; activityRows?: ActivityRowDump[]; reply?: ReplyDump; sort?: string; newLine?: string | null; folds?: { summary: string; open: boolean }[]; diffHighlights?: { syntaxLines: number; wordDiffLines: number } } | string };
 type PrPanelEntry = { id: string; url: string; title?: string | null; tip?: string | null; showing: boolean; floating: boolean; perThread: boolean; pr: PrDump; autoFix?: { on: boolean; pending: boolean; default?: boolean | null } | null };
 const prPanels = (d: Dump): PrPanelEntry[] => ((d as unknown as { prPanels?: PrPanelEntry[] }).prPanels ?? []);
@@ -300,12 +300,49 @@ When('I edit the PR comment by {string} to {string}', async function (this: Thre
   await prReply(this, { do: 'edit', author, text: words });
 });
 
-When("I sort the PR's activity the other way", async function (this: ThreadbearWorld) {
-  await prReply(this, { do: 'sort' });
+When("I choose {string} from the PR's open menu", async function (this: ThreadbearWorld, title: string) {
+  await this.until(`"${title}" in the open menu`, async () => {
+    const menus = JSON.parse((await this.app.do({ cmd: 'context-menus' })).replace(/^ok\s*/, '')) as string[][];
+    return menus.some((items) => items.includes(title));
+  });
+  await this.app.do({ cmd: 'click', title });
 });
 
 Then("the PR's activity starts with {string}", async function (this: ThreadbearWorld, author: string) {
   await this.until(`${author} first in the PR's activity`, (d) => loaded(d)?.activityRows?.[0]?.author === author);
+});
+
+// Comments on lines of code: a row with `code`.
+const onCode = (d: Dump, author: string) => activityRows(d, author).filter((r) => r.code);
+
+Then("the PR's activity has {string} on {string} with {int} lines of code and {int} reply/replies", async function (this: ThreadbearWorld, author: string, place: string, lines: number, replies: number) {
+  await this.until(`${author}'s comment on ${place}`, (d) => onCode(d, author).some((r) => r.full && r.code?.place === place && r.code.lines === lines && r.code.replies.length === replies));
+});
+
+Then("the PR's reply box is going on {string}", async function (this: ThreadbearWorld, place: string) {
+  await this.until(`the reply box going on ${place}`, (d) => reply(d)?.replyingOn === place);
+});
+
+Then('the PR comment on code by {string} is {word}', async function (this: ThreadbearWorld, author: string, state: string) {
+  const resolved = state === 'resolved';
+  await this.until(`${author}'s comment on code ${state}`, (d) => onCode(d, author).some((r) => r.code?.resolved === resolved && r.full === !resolved));
+});
+
+When("I open the PR's folded comment on code by {string}", async function (this: ThreadbearWorld, author: string) {
+  await this.app.do({ cmd: 'click', tip: `Show ${author}'s comment on code` });
+  await this.until(`${author}'s comment on code open`, (d) => onCode(d, author).some((r) => r.open === true));
+});
+
+Then("the PR's reply box is going on the PR", async function (this: ThreadbearWorld) {
+  await this.until('the reply box going on the PR', (d) => { const r = reply(d); return Boolean(r && !r.replyingOn); });
+});
+
+Then("the PR's reply box keeps {string} to one side", async function (this: ThreadbearWorld, words: string) {
+  await this.until(`"${words}" kept to one side`, (d) => { const aside = reply(d)?.aside; return aside?.length === 1 && aside[0] === words; });
+});
+
+Then("the PR's activity shows {int} rows", async function (this: ThreadbearWorld, n: number) {
+  await this.until(`${n} rows of activity`, (d) => loaded(d)?.activityRows?.length === n);
 });
 
 // Dropped, pasted or picked: all three come to this.

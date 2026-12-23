@@ -1334,7 +1334,29 @@ function mockPrActivity() {
     { kind: 'review', review: 'commented', ...bot('review-bot', 'in/15368'), at: at(150), body: '**1 issue found** in `runner/src/swift-changes.ts`: a commit touching only `desktop/` now returns `ported` before it checks for Swift files. A very long line so the row has to cut it short with an ellipsis at its end.' },
     { kind: 'comment', author: 'ianmacartney', bot: false, ...(process.env.TB_MOCK_PR_AVATARS ? { avatar: 'https://avatars.githubusercontent.com/u/583231?s=64&v=4' } : {}), at: at(60), body: 'Good catch from the bot:\n\n> a commit touching only `desktop/` now returns `ported`\n\nFixed in the last push.' },
     { kind: 'comment', author: 'mikecann', at: at(30), body: 'Thanks, looking now.', mine: true },
-  ].map((a, i) => ({ ...a, id: `${a.kind === 'review' ? 'PRR' : 'IC'}_mock${i}`, url: `${MOCK_PR_URL}#issuecomment-${i + 1}`, ...(a.author === 'ianmacartney' ? { reactions: [{ content: 'HEART', count: 2, mine: false }] } : {}) }));
+    ...mockLineComments(at, bot),
+  ].map((a, i) => (a.code ? a : { ...a, id: `${a.kind === 'review' ? 'PRR' : 'IC'}_mock${i}`, url: `${MOCK_PR_URL}#issuecomment-${i + 1}`, ...(a.author === 'ianmacartney' ? { reactions: [{ content: 'HEART', count: 2, mine: false }] } : {}) })).sort((a, b) => a.at.localeCompare(b.at));
+}
+// Comments on lines of code: two of the reviewer bot's resolved, one it
+// left open, and a person's with a reply.
+function mockLineComments(at, bot) {
+  const line = (n, who, minutes, body, code, replies = []) => ({
+    kind: 'line', ...who, at: at(minutes), body, id: `PRRC_mock${n}`, url: `${MOCK_PR_URL}#discussion_r${n}`,
+    code: { thread: `PRRT_mock${n}`, path: 'runner/src/swift-changes.ts', canReply: true, canResolve: true, ...code }, replies,
+  });
+  const hunk = mockHunk();
+  const reviewer = bot('review-bot', 'in/15368');
+  return [
+    line(1, reviewer, 149, '**Nit:** this name says less than it could.', { line: 41, resolved: true, hunk: { ...hunk, lines: hunk.lines.slice(0, 1) } }),
+    line(2, reviewer, 149, 'The type here is wider than it needs to be.', { line: 45, resolved: true, outdated: true }),
+    line(3, reviewer, 149, "**A fork's own `desktop/` files count too.** Check the folder is the repo's before you call it ported.\n\n<details>\n<summary>Prompt for agents</summary>\n\nCheck the finding is real first.\n\n</details>", { line: 43, hunk: { ...hunk, lines: hunk.lines.slice(0, 4) } }),
+    line(4, { author: 'priya', bot: false }, 50, 'Could this miss a file in a folder that only starts with `desktop`?', { startLine: 42, line: 43, hunk: { ...hunk, lines: hunk.lines.slice(0, 4) } }, [
+      { kind: 'line', author: 'ianmacartney', bot: false, at: at(40), body: 'The slash rules those out, but I can add a test for it.', id: 'PRRC_mock41', url: `${MOCK_PR_URL}#discussion_r41` },
+    ]),
+  ];
+}
+function mockHunk() {
+  return { oldStart: 41, oldLines: 3, newStart: 41, newLines: 5, lines: ['   const touched = files.filter(isSwift)', "-  if (touched.length) return 'port'", "+  if (!touched.length) return 'none'", "+  if (files.some((f) => f.startsWith('desktop/'))) return 'ported'", "+  return 'port'"] };
 }
 // Set once a TB_MOCK_PR_DRAFT draft is marked ready, so it stays open.
 let mockPrReadied = false;
@@ -1355,7 +1377,7 @@ const mockPr = {
   // deploy bot, a reviewer bot's run of four, a CI bot's alert, the
   // reviewer again, then people.
   activity: mockPrActivity(),
-  files: [{ path: 'runner/src/swift-changes.ts', additions: 3, deletions: 1, hunks: [{ oldStart: 41, oldLines: 3, newStart: 41, newLines: 5, lines: ['   const touched = files.filter(isSwift)', "-  if (touched.length) return 'port'", "+  if (!touched.length) return 'none'", "+  if (files.some((f) => f.startsWith('desktop/'))) return 'ported'", "+  return 'port'"] }] }],
+  files: [{ path: 'runner/src/swift-changes.ts', additions: 3, deletions: 1, hunks: [mockHunk()] }],
 };
 
 // Nested threads (the nestedThreads experiment): a coordinator thread and the
@@ -3184,7 +3206,12 @@ async function dispatch(client, method, p) {
         if (/\bfail\b/.test(String(p.body ?? ''))) throw rpcError(-32000, 'GitHub said no.');
         const pictures = (p.images ?? []).map((_, i) => `![Picture ${i + 1}](https://github.com/user-attachments/assets/mock-${i + 1})`);
         mockPr.activity = [...mockPr.activity, { kind: 'comment', author: 'mikecann', mine: true, id: `IC_mock${Date.now()}`, url: `${MOCK_PR_URL}#issuecomment-${Date.now()}`, body: [String(p.body ?? ''), ...pictures].filter(Boolean).join('\n\n'), at: iso() }];
-      } else if (p.action === 'edit') mockPr.activity = mockPr.activity.map((a) => (a.id === p.id ? { ...a, body: String(p.body ?? '') } : a));
+      } else if (p.action === 'reply') {
+        if (/\bfail\b/.test(String(p.body ?? ''))) throw rpcError(-32000, 'GitHub said no.');
+        const reply = { kind: 'line', author: 'mikecann', bot: false, mine: true, id: `PRRC_mock${Date.now()}`, url: `${MOCK_PR_URL}#discussion_r${Date.now()}`, body: String(p.body ?? ''), at: iso() };
+        mockPr.activity = mockPr.activity.map((a) => (a.code?.thread === p.thread ? { ...a, replies: [...a.replies, reply] } : a));
+      } else if (p.action === 'resolve') mockPr.activity = mockPr.activity.map((a) => (a.code?.thread === p.thread ? { ...a, code: { ...a.code, resolved: p.on } } : a));
+      else if (p.action === 'edit') mockPr.activity = mockPr.activity.map((a) => (a.id === p.id ? { ...a, body: String(p.body ?? '') } : a));
       else if (p.action === 'react')
         mockPr.activity = mockPr.activity.map((a) => {
           if (a.id !== p.id) return a;

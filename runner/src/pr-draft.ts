@@ -84,27 +84,45 @@ export function draftSystem(voice: string | undefined): string {
 
 const DID: Record<string, string> = { approved: 'approved', changes: 'asked for changes', commented: 'reviewed' };
 
+/** Every comment, the replies on lines of code too, the oldest first. */
+function listSaid(activity: readonly PrActivity[]): PrActivity[] {
+  const all = activity.flatMap((a) => [a, ...(a.replies ?? []).map((r) => ({ ...r, code: a.code }))]);
+  return all.sort((a, b) => a.at.localeCompare(b.at));
+}
+
+/** The line of code a comment is on. */
+function whereOn({ code }: PrActivity): string {
+  return code ? ` on ${code.path}${code.line ? `, line ${code.line}` : ''}${code.resolved ? ' (resolved)' : ''}` : '';
+}
+
 function entryLines(a: PrActivity): string {
   const who = `${a.author}${a.mine ? ' (the user)' : a.bot ? ' (a bot)' : ''}`;
   const did = a.kind === 'review' ? DID[a.review ?? ''] ?? 'reviewed' : 'commented';
-  return `--- ${who} ${did}, ${a.at.slice(0, 16).replace('T', ' ')}\n${clip(a.body.trim(), a.bot ? BOT_CHARS : PERSON_CHARS)}`;
+  return `--- ${who} ${did}${whereOn(a)}, ${a.at.slice(0, 16).replace('T', ' ')}\n${clip(a.body.trim(), a.bot ? BOT_CHARS : PERSON_CHARS)}`;
 }
 
 // A quoted fence can't be closed from inside it.
 const fenced = (tag: string, text: string): string => `<${tag}>\n${text.replaceAll(`</${tag}>`, `<\\/${tag}>`)}\n</${tag}>`;
 
 export function draftPrompt(pr: Pick<PrView, 'title' | 'author' | 'body' | 'state' | 'activity' | 'owner' | 'repo' | 'number'>, o: { typed?: string; replyTo?: string; said?: Said[] }): string {
-  const target = o.replyTo ? pr.activity.find((a) => a.id === o.replyTo) : undefined;
-  // With nobody picked: the last thing a person who isn't the user said.
-  const to = target ?? [...pr.activity].reverse().find((a) => !a.bot && !a.mine && a.body.trim());
+  const all = listSaid(pr.activity);
+  const target = o.replyTo ? all.find((a) => a.id === o.replyTo) : undefined;
+  // With nobody picked: the last thing a person who isn't the user said on
+  // the PR itself, where this will go. One on a line of code is answered there.
+  const to = target ?? [...all].reverse().find((a) => !a.bot && !a.mine && !a.code && a.body.trim());
   const typed = (o.typed ?? '').trim();
+  // The code itself, and what's been said on it, for one on a line.
+  const about = to?.code?.hunk
+    ? ['', 'It is on these lines of the change:', fenced('code', to.code.hunk.lines.join('\n')), 'All that has been said there:', fenced('said_there', all.filter((a) => a.code?.thread === to.code?.thread).map(entryLines).join('\n\n'))]
+    : [];
   return [
     `Pull request ${pr.owner}/${pr.repo}#${pr.number}, ${pr.state}, opened by ${pr.author}.`,
     '',
-    fenced('pull_request', [`Title: ${pr.title}`, clip(pr.body.trim(), DESCRIPTION_CHARS), ...pr.activity.slice(-ENTRIES).map(entryLines)].join('\n\n')),
+    fenced('pull_request', [`Title: ${pr.title}`, clip(pr.body.trim(), DESCRIPTION_CHARS), ...all.slice(-ENTRIES).map(entryLines)].join('\n\n')),
     ...(o.said?.length ? ['', "The user's private conversation with their agent, the newest last:", fenced('conversation', threadText(o.said)), `Everything on a "My agent said" line was done, tested or found by the agent: the comment says "my agent" for it, never "I".`] : []),
     '',
     to ? `Reply to this one, by ${to.author}:\n${fenced('replying_to', clip(to.body.trim(), PERSON_CHARS))}` : 'Write the next comment the user would want to leave.',
+    ...about,
     ...(typed ? ['', 'What is in the comment box already (lines starting with > are quotes that stay above your text; the rest is what the user roughly wants to say):', fenced('typed', clip(typed, TYPED_CHARS))] : []),
   ].join('\n');
 }

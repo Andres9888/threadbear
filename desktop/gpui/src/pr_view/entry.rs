@@ -10,8 +10,9 @@ use gpui_kit::component::{h_flex, v_flex, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use threadbear_core::pr_activity::activity_key;
+use threadbear_core::pr_code::list_said;
 use threadbear_core::pr_reply::{self as rules, ActivitySort, REACTIONS};
-use threadbear_core::pull_requests::{PrActivity, PrView};
+use threadbear_core::pull_requests::PrActivity;
 
 /// What a comment's menus do to it.
 #[derive(Clone, Debug)]
@@ -70,7 +71,7 @@ impl SidePane {
             )
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 let items = this.reaction_menu(&url, &key);
-                this.open_pr_menu(&url, items, under(e), window, cx);
+                this.open_pr_menu(&url, items, super::under(e), window, cx);
             }))
         });
         let more = {
@@ -81,7 +82,7 @@ impl SidePane {
             )
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 let items = this.entry_menu(&url, &key);
-                this.open_pr_menu(&url, items, under(e), window, cx);
+                this.open_pr_menu(&url, items, super::under(e), window, cx);
             }))
         };
         h_flex()
@@ -282,46 +283,59 @@ impl SidePane {
             .is_some_and(|ui| ui.reply.held.is_some() || !ui.reply.posted.is_empty())
     }
 
-    /// Those comments, as they'll look, in the order Activity runs.
-    pub(super) fn sent_entries(
+    /// Comments of yours pressed and not read back yet, the oldest first, and
+    /// where each has got to: those going under a line of code, or on the PR.
+    pub(super) fn list_sent(
         &mut self,
-        place: Place<'_>,
-        pr: &PrView,
-        alone: bool,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let newest = self.prs.sort() == ActivitySort::Newest;
-        let ui = self.reply(place.url);
-        let mut sent: Vec<(Held, &'static str)> = ui
-            .posted
-            .iter()
-            .map(|h| (h.clone(), "commented · now"))
-            .collect();
-        if let Some(held) = &ui.held {
-            let words = if held.sending {
+        url: &str,
+        thread: Option<&str>,
+    ) -> Vec<(Held, &'static str)> {
+        let ui = self.reply(url);
+        let held = ui.held.iter().map(|h| {
+            let words = if h.sending {
                 "posting…"
             } else {
                 "posting in a moment"
             };
-            sent.push((held.clone(), words));
+            (h, words)
+        });
+        ui.posted
+            .iter()
+            .map(|h| (h, "commented · now"))
+            .chain(held)
+            .filter(|(h, _)| h.thread() == thread)
+            .map(|(h, words)| (h.clone(), words))
+            .collect()
+    }
+
+    /// You, as the PR's comments have you.
+    pub(super) fn signed_in(&self, url: &str) -> PrActivity {
+        let me = self
+            .prs
+            .ready(url)
+            .and_then(|pr| list_said(&pr.activity).rev().find(|a| a.mine));
+        PrActivity {
+            kind: "comment".into(),
+            author: me.map_or_else(|| "You".into(), |a| a.author.clone()),
+            avatar: me.and_then(|a| a.avatar.clone()),
+            mine: true,
+            ..Default::default()
         }
+    }
+
+    /// Those on the PR itself, as they'll look, in the order Activity runs.
+    pub(super) fn sent_entries(
+        &mut self,
+        place: Place<'_>,
+        alone: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let newest = self.prs.sort() == ActivitySort::Newest;
+        let mut sent = self.list_sent(place.url, None);
         if newest {
             sent.reverse();
         }
-        let me = pr.activity.iter().rev().find(|a| a.mine);
-        let who = PrActivity {
-            kind: "comment".into(),
-            author: me.map_or_else(|| "You".into(), |a| a.author.clone()),
-            body: String::new(),
-            at: String::new(),
-            review: None,
-            bot: false,
-            avatar: me.and_then(|a| a.avatar.clone()),
-            id: None,
-            url: None,
-            mine: true,
-            reactions: Vec::new(),
-        };
+        let who = self.signed_in(place.url);
         let n = sent.len();
         sent.into_iter()
             .enumerate()
@@ -375,12 +389,6 @@ impl SidePane {
             .children(held_pictures(&held.images, p));
         rail_row(avatar(who, RAIL, true), 9., ends, card, 10., cx)
     }
-}
-
-/// Just under a click, for its menu.
-fn under(e: &ClickEvent) -> Point<Pixels> {
-    let at = e.position();
-    point(at.x, at.y + px(12.))
 }
 
 /// "New since you last looked", across the pane.

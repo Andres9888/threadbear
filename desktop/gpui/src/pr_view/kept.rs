@@ -9,6 +9,7 @@ use gpui_kit::*;
 use std::path::PathBuf;
 use std::sync::Arc;
 use threadbear_core::pr_activity::activity_key;
+use threadbear_core::pr_code::{find_said, find_said_mut};
 use threadbear_core::pr_reply::{self as rules, ActivitySort, DraftReads, KeptReplies, KeptReply};
 use threadbear_core::pull_requests::{PrActivity, PrView};
 
@@ -47,10 +48,7 @@ impl PrPanes {
     }
 
     pub(super) fn entry(&self, url: &str, key: &str) -> Option<&PrActivity> {
-        self.ready(url)?
-            .activity
-            .iter()
-            .find(|a| activity_key(a) == key)
+        find_said(&self.ready(url)?.activity, |a| activity_key(a) == key).map(|(a, _)| a)
     }
 
     /// A change to a comment GitHub has taken, before the PR's read again.
@@ -61,13 +59,31 @@ impl PrPanes {
         change: impl FnOnce(&mut PrActivity),
     ) {
         if let Some(PrLoad::Ready(pr)) = self.loads.get_mut(url) {
-            if let Some(a) = Arc::make_mut(pr)
-                .activity
-                .iter_mut()
-                .find(|a| a.id.as_deref() == Some(id))
-            {
+            let activity = &mut Arc::make_mut(pr).activity;
+            if let Some(a) = find_said_mut(activity, |a| a.id.as_deref() == Some(id)) {
                 change(a);
             }
+        }
+    }
+
+    /// A line of code's comment GitHub has resolved or opened again, before
+    /// the PR's read again: it folds, however it was before.
+    pub(super) fn mark_resolved(&mut self, url: &str, thread: &str, on: bool) {
+        let Some(PrLoad::Ready(pr)) = self.loads.get_mut(url) else {
+            return;
+        };
+        // A read already on its way may still have it as it was.
+        self.first_read.insert(url.to_owned(), self.reads_begun + 1);
+        let hit = Arc::make_mut(pr)
+            .activity
+            .iter_mut()
+            .find(|a| a.code.as_ref().is_some_and(|c| c.thread == thread));
+        let Some(a) = hit else { return };
+        if let Some(code) = &mut a.code {
+            code.resolved = on;
+        }
+        if let Some(ui) = self.ui.get_mut(url).filter(|_| on) {
+            ui.flipped.remove(&activity_key(a));
         }
     }
 }
@@ -163,6 +179,7 @@ impl SidePane {
             return;
         };
         ui.reply.looking = false;
+        ui.filter = Default::default();
         let Some(up_to) = self.prs.ready(url).and_then(|pr| rules::seen_up_to(pr)) else {
             return;
         };
