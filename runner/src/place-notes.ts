@@ -17,7 +17,7 @@
 import type { ArchivedBy } from './protocol.ts';
 
 // How a place note starts: the same list as RowContent::is_place_note.
-const PLACE_NOTE_STARTS = ['Archived', 'Brought back', 'Back in the archive', 'Back in the inbox', 'Hibernated ', 'Hibernating until', 'Not hibernated', 'Woken ', 'Moved to Hibernating'];
+const PLACE_NOTE_STARTS = ['Archived', 'Brought back', 'Back in the archive', 'Back in the inbox', 'Hibernated ', 'Hibernating until', 'Not hibernated', 'Woken ', 'Moved to Hibernating', 'Back to waiting ', 'Back to hibernating '];
 
 export function isPlaceNote(text: string): boolean {
   return PLACE_NOTE_STARTS.some((s) => text.startsWith(s));

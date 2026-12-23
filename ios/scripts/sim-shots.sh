@@ -61,6 +61,7 @@ shot tasks-board -ThreadbearTasks -ThreadbearTasksLayout board
 shot tasks-month -ThreadbearTasks -ThreadbearTasksLayout month
 shot tasks-month-undated -ThreadbearTasks -ThreadbearTasksLayout month -ThreadbearTasksUndated
 shot task-open -ThreadbearTasks -ThreadbearTasksLayout list -ThreadbearTaskOpen t_work3
+shot task-status -ThreadbearTasks -ThreadbearTasksLayout list -ThreadbearTaskOpen t_work15 -ThreadbearTaskStatusMenu
 shot task-due -ThreadbearTasks -ThreadbearTasksLayout list -ThreadbearTaskDue t_work1
 shot new-task -ThreadbearTaskWorkspace -ThreadbearNewTask -ThreadbearNewTaskText "Get the bike brakes fixed this weekend, they're rubbing on the back wheel. Pretty urgent"
 shot tasks-grouped -ThreadbearTasks -ThreadbearTasksLayout list -taskGroup status -taskShowClosed YES

@@ -63,6 +63,8 @@ pub(crate) enum SidebarMode {
     /// The Live pages page (live_pages_list.rs), while the runner keeps the
     /// list.
     LivePages,
+    /// The Plugins page (plugins_page.rs), while the runner has it.
+    Plugins,
 }
 
 impl SidebarMode {
@@ -75,6 +77,7 @@ impl SidebarMode {
             SidebarMode::Librarian => "librarian",
             SidebarMode::Recipes => "recipes",
             SidebarMode::LivePages => "livepages",
+            SidebarMode::Plugins => "plugins",
         }
     }
 
@@ -88,6 +91,7 @@ impl SidebarMode {
             "librarian" => SidebarMode::Librarian,
             "recipes" => SidebarMode::Recipes,
             "livepages" => SidebarMode::LivePages,
+            "plugins" => SidebarMode::Plugins,
             _ => SidebarMode::Inbox,
         }
     }
@@ -477,6 +481,7 @@ actions!(
         ShowLibrarian,
         ShowRecipes,
         ShowLivePages,
+        ShowPlugins,
         ShowHibernating,
         ShowArchived,
         OpenSettings,
@@ -642,6 +647,7 @@ commands!(
         ShowLivePages,
         Some(ShortcutCommand::ShowLivePages)
     ),
+    (ShowPlugins, ShowPlugins, Some(ShortcutCommand::ShowPlugins)),
     (
         ShowHibernating,
         ShowHibernating,
@@ -787,17 +793,23 @@ impl Threadbear {
             BROWSER => "Browser".into(),
             LIVE_PAGES => threadbear_core::live_pages::TITLE.into(),
             PATCHES => "Patches".into(),
-            _ => self
-                .pane_thread()
-                .and_then(|t| {
+            _ => {
+                let titled = |t: &threadbear_core::inbox::ThreadSummary| {
                     t.panels
                         .iter()
                         .flatten()
                         .find(|p| p["id"].as_str() == Some(panel))
                         .and_then(|p| p["title"].as_str())
                         .map(String::from)
-                })
-                .unwrap_or_else(|| panel.to_string()),
+                };
+                // With no thread open it's still called what it was in
+                // whichever has it, never by its id.
+                self.pane_thread()
+                    .as_ref()
+                    .and_then(titled)
+                    .or_else(|| self.threads.values().find_map(|t| titled(t)))
+                    .unwrap_or_else(|| "Panel".to_string())
+            }
         }
     }
 
@@ -812,6 +824,7 @@ impl Threadbear {
             SidebarMode::Recipes => "Recipes".into(),
             SidebarMode::Tasks => "Tasks".into(),
             SidebarMode::LivePages => threadbear_core::live_pages::TITLE.into(),
+            SidebarMode::Plugins => threadbear_core::plugins_page::TITLE.into(),
             SidebarMode::Scheduled => "Scheduled".into(),
             SidebarMode::Inbox => match self.open_thread() {
                 Some(t) if t.title.is_empty() => "Untitled".into(),
@@ -1351,11 +1364,16 @@ impl Threadbear {
             | Command::ShowLibrarian
             | Command::ShowRecipes
             | Command::ShowLivePages
+            | Command::ShowPlugins
             | Command::ShowHibernating
             | Command::ShowArchived => {
                 // Its key and menu item do nothing when the runner keeps no
                 // list (for example a box runner or an older runner).
                 if matches!(command, Command::ShowLivePages) && !self.live_pages.on {
+                    return;
+                }
+                // Nor Plugins' while the runner hasn't got the page.
+                if matches!(command, Command::ShowPlugins) && !self.plugins_page.on {
                     return;
                 }
                 self.unfold_threads(cx);
@@ -1368,6 +1386,7 @@ impl Threadbear {
                         self.show_recipes(page, cx);
                     }
                     Command::ShowLivePages => self.show_live_pages(None, cx),
+                    Command::ShowPlugins => self.show_plugins_page(cx),
                     Command::ShowHibernating => self.show_folded_section("hibernating", cx),
                     Command::ShowArchived => self.show_folded_section("archived", cx),
                     _ => self.set_mode(SidebarMode::Inbox, cx),
@@ -1531,7 +1550,6 @@ impl Threadbear {
     /// main panel too (`showSchedules`); picking a thread puts the thread back.
     pub(crate) fn set_mode(&mut self, mode: SidebarMode, cx: &mut Context<Self>) {
         if mode == SidebarMode::Scheduled {
-            self.scheduled.watch_thread = None;
             self.scheduled.detail = None;
         }
         let home = mode != SidebarMode::Inbox;
@@ -1588,6 +1606,7 @@ impl Threadbear {
     /// thread opened before its page goes back over it) aren't places, and
     /// recording one cut off the history ahead.
     pub(crate) fn note_navigation(&mut self) {
+        self.drop_day_picker_off_page();
         if self.restoring_place {
             return;
         }
@@ -1697,6 +1716,9 @@ impl Threadbear {
         self.shows_home = place.home;
         self.projects.home_mode = place.projects_home_mode;
         if let Some(filter) = place.task_filter {
+            if self.tasks.page.filter != filter {
+                self.drop_pending();
+            }
             // A project's list whose project has gone since shows them all.
             self.tasks.page.filter = match filter {
                 crate::task_workspace::Filter::Project(id) if self.project(&id).is_none() => {
@@ -1735,6 +1757,7 @@ impl Threadbear {
         // keeping Forward, rather than recorded as somewhere new.
         let now = self.place();
         self.history.settle_current(now);
+        self.drop_day_picker_off_page();
         cx.notify();
     }
 
@@ -1784,6 +1807,7 @@ impl Threadbear {
                 },
                 (Some(SidebarMode::Recipes), _) => "Recipes".to_string(),
                 (Some(SidebarMode::LivePages), _) => "Live pages".to_string(),
+                (Some(SidebarMode::Plugins), _) => "Plugins".to_string(),
                 (Some(_), _) => "Librarian".to_string(),
                 (None, Some(t)) if t.title.is_empty() => "Untitled".to_string(),
                 (None, Some(t)) => t.title.clone(),
@@ -2154,6 +2178,9 @@ impl Threadbear {
             // After them, so the terminal's own keys still win there
             // (terminal::own_keys says why).
             cx.bind_keys(crate::terminal::own_keys());
+            // And the PR reply box's Bold and Link, which are Toggle Threads
+            // and Open Anything everywhere else.
+            cx.bind_keys(crate::pr_view::own_keys());
         }
         self.bound_keys = desired;
     }
@@ -2303,7 +2330,7 @@ impl Threadbear {
         let terminal_shown = self.is_panel_showing(TERMINAL, cx);
         let archived = t.is_some_and(|t| t.is_archived());
         let busy = t.is_some_and(|t| t.busy());
-        let live_pages_on = self.live_pages.on;
+        let (live_pages_on, plugins_on) = (self.live_pages.on, self.plugins_page.on);
         use MenuEntry::*;
         let item = |title: &str, command: Command| MenuEntry::item(title, command);
         // Restart to Update is there only while a newer build is staged
@@ -2465,21 +2492,24 @@ impl Threadbear {
                     item("Show Librarian", Command::ShowLibrarian).enabled(self.projects_supported),
                     item("Show Recipes", Command::ShowRecipes),
                     item("Show Live Pages", Command::ShowLivePages),
+                    item("Show Plugins", Command::ShowPlugins),
                     Separator,
                     item("Show Hibernating", Command::ShowHibernating),
                     item("Show Archived", Command::ShowArchived),
                 ]
                 .into_iter()
-                // Only while the runner keeps the list (live_pages_list.rs).
-                .filter(|entry| {
-                    live_pages_on
-                        || !matches!(
-                            entry,
-                            MenuEntry::Item {
-                                command: Command::ShowLivePages,
-                                ..
-                            }
-                        )
+                // Only while the runner keeps the list (live_pages_list.rs)
+                // or has the page (plugins_page.rs).
+                .filter(|entry| match entry {
+                    MenuEntry::Item {
+                        command: Command::ShowLivePages,
+                        ..
+                    } => live_pages_on,
+                    MenuEntry::Item {
+                        command: Command::ShowPlugins,
+                        ..
+                    } => plugins_on,
+                    _ => true,
                 })
                 .collect(),
             ),
@@ -2736,6 +2766,8 @@ impl Threadbear {
                 self.render_swipe_card(cx)
                     .map(|card| deferred(card).with_priority(1)),
             )
+            // The quilt, and a square being sewn on (quilt.rs).
+            .children(self.render_quilt(window, cx))
             // The tour and the pages' intros, over everything (tour.rs).
             .children(self.render_tour(window, cx))
             // The first launch's setup cards, over all of it (hello.rs).
@@ -2829,6 +2861,7 @@ impl Threadbear {
                     .main_view
                     .get_or_insert_with(|| cx.new(|cx| MainPanelView::new(&app, cx)))
                     .clone();
+                crate::spinner::view_shown(view.entity_id(), window);
                 AnyView::from(view)
                     .cached(StyleRefinement::default().size_full())
                     .into_any_element()
@@ -2844,7 +2877,12 @@ impl Threadbear {
             LIVE_PAGES if ghost => div().size_full().into_any_element(),
             LIVE_PAGES => self.render_live_pages_panel(cx),
             TASK_DETAIL if ghost => div().size_full().into_any_element(),
-            TASK_DETAIL => self.render_task_detail_panel(window, cx),
+            TASK_DETAIL => {
+                // Drawn in the dock's own view, every frame the dock is.
+                crate::spinner::hosting(false, window);
+                crate::spinner::view_shown(window.current_view(), window);
+                self.render_task_detail_panel(window, cx)
+            }
             // A thread in a panel of its own (thread_panels.rs).
             _ if crate::thread_panels::pinned_thread(panel).is_some() => {
                 self.thread_panel_view(panel, ghost, window, cx)
@@ -2893,6 +2931,7 @@ impl Threadbear {
             SidebarMode::Recipes => self.render_recipes_list(cx),
             SidebarMode::Tasks => self.render_task_filters(cx),
             SidebarMode::LivePages => self.render_live_pages_list(window, cx),
+            SidebarMode::Plugins => self.render_plugins_list(cx),
             SidebarMode::Projects => self.render_projects_list(cx),
         };
         // A view the activity bar's just switched to fades up into place
@@ -2956,6 +2995,7 @@ impl Threadbear {
             (_, Some(SidebarMode::Recipes)) => self.render_recipes_home(cx),
             (_, Some(SidebarMode::Tasks)) => self.render_all_tasks(window, cx),
             (_, Some(SidebarMode::LivePages)) => self.render_live_pages_home(window, cx),
+            (_, Some(SidebarMode::Plugins)) => self.render_plugins_home(cx),
             (_, Some(_)) => self.render_projects_home(window, cx),
             // An archived session read-only in the thread's place (archive_search.rs).
             (None, None) if self.archive_page_showing() => self.render_archive_page(cx),
@@ -3228,6 +3268,8 @@ impl Render for MainPanelView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         match self.app.upgrade() {
             Some(app) => app.update(cx, |t, cx| {
+                // The tasks' turning rings, under a toast or the shortcuts.
+                crate::spinner::hosting(t.has_main_overlay(), window);
                 t.render_main_panel(window, cx).into_any_element()
             }),
             None => div().into_any_element(),

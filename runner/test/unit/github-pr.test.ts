@@ -1,6 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parsePrUrl, parseGithubRepoUrl, listRepoPrs, fetchPr, fetchPrFiles, prAct, splitPatch, prStates, prStatus, forgetStates } from '../../src/github-pr.ts';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { canAttach } from '../../src/github-pr.ts';
 import type { Gh } from '../../src/land-gate.ts';
 
 const view = {
@@ -92,7 +96,7 @@ test('fetchPr reads the PR, its repo and its diff through gh -R, outside any rep
     'pr diff': { ok: true, stdout: patch },
   });
   const pr = await fetchPr({ owner: 'acme', repo: 'app', number: 72 }, gh);
-  for (const c of calls) assert.ok((c.includes('acme/app') && c.includes('-R')) || (c[1] === 'graphql' && c.includes('owner=acme') && c.includes('name=app') && c.includes('number=72')), c.join(' '));
+  for (const c of calls.filter((x) => x[0] !== '--version')) assert.ok((c.includes('acme/app') && c.includes('-R')) || (c[1] === 'graphql' && c.includes('owner=acme') && c.includes('name=app') && c.includes('number=72')), c.join(' '));
   assert.equal(pr.state, 'open');
   assert.equal(pr.author, 'ian');
   assert.equal(pr.head, 'approvals-fixes');
@@ -253,16 +257,17 @@ test('prAct refuses what it should and passes on gh errors', async () => {
 test('prStates asks once per repo and keeps the answer a while', async () => {
   const calls: string[][] = [];
   const gh = fakeGh(calls, {
-    'pr list -R acme/app': { ok: true, stdout: JSON.stringify([{ number: 72, state: 'OPEN', isDraft: false }, { number: 44, state: 'MERGED', isDraft: false }]) },
+    'pr list -R acme/app': { ok: true, stdout: JSON.stringify([{ number: 72, state: 'OPEN', isDraft: false, title: 'Fix invoice totals' }, { number: 44, state: 'MERGED', isDraft: false }]) },
     'pr list -R acme/other': { ok: true, stdout: JSON.stringify([{ number: 3, state: 'OPEN', isDraft: true }]) },
   });
   const urls = ['https://github.com/acme/app/pull/72', 'https://github.com/acme/app/pull/44', 'https://github.com/acme/other/pull/3', 'https://github.com/acme/app/pull/999', 'https://example.com/x'];
-  const states = await prStates(urls, gh, 1000);
+  const { states, titles } = await prStates(urls, gh, 1000);
   assert.deepEqual(states, {
     'https://github.com/acme/app/pull/72': 'open',
     'https://github.com/acme/app/pull/44': 'merged',
     'https://github.com/acme/other/pull/3': 'draft',
   });
+  assert.deepEqual(titles, { 'https://github.com/acme/app/pull/72': 'Fix invoice totals' }, 'one with no title is left out');
   assert.equal(calls.length, 2);
   await prStates(urls.slice(0, 2), gh, 1000);
   assert.equal(calls.length, 2, 'cached');
@@ -355,4 +360,71 @@ test('listRepoPrs deduplicates folders, caches per repo/state, and clears on for
   forgetStates({ owner: 'acme', repo: 'repo-list', number: 18 });
   await listRepoPrs(['/tmp/a1'], { state: 'open', resolveRepo }, gh, 10_000);
   assert.equal(calls.length, 2);
+});
+
+test("fetchPr gives each entry its id, link and reactions by node id, and says when it's mine", async () => {
+  const v = { ...view, comments: [{ id: 'IC_abcd1', author: { login: 'mike' }, body: 'Thanks!', createdAt: '2026-11-17T09:00:00Z' }], reviews: [] };
+  const node = { id: 'IC_abcd1', url: 'https://github.com/acme/app/pull/72#issuecomment-1', viewerDidAuthor: true, author: { login: 'mike', __typename: 'User' }, reactionGroups: [{ content: 'HEART', viewerHasReacted: true, reactors: { totalCount: 2 } }, { content: 'EYES', viewerHasReacted: false, reactors: { totalCount: 0 } }] };
+  const gh = fakeGh([], { 'pr view': { ok: true, stdout: JSON.stringify(v) }, 'api graphql': { ok: true, stdout: graph(authors([node])) }, 'pr diff': { ok: true, stdout: '' }, '--version': { ok: true, stdout: 'gh version 2.108.0 (2026-12-16)' } });
+  const pr = await fetchPr({ owner: 'acme', repo: 'app', number: 72 }, gh);
+  assert.deepEqual(pr.activity[0], { kind: 'comment', author: 'mike', body: 'Thanks!', at: '2026-11-17T09:00:00Z', id: 'IC_abcd1', bot: false, url: 'https://github.com/acme/app/pull/72#issuecomment-1', mine: true, reactions: [{ content: 'HEART', count: 2, mine: true }] });
+  assert.equal(pr.attach, true);
+});
+
+test('canAttach: gh 2.99 and later, unknown when the version is unreadable', () => {
+  assert.equal(canAttach('gh version 2.96.0 (2026-07-02)'), false);
+  assert.equal(canAttach('gh version 2.99.0 (2026-09-01)'), true);
+  assert.equal(canAttach('gh version 3.0.1 (2027-01-01)'), true);
+  assert.equal(canAttach(''), undefined);
+});
+
+test('prAct edits and reacts by node id, with the words as variables', async () => {
+  const calls: string[][] = [];
+  const gh = fakeGh(calls, { 'api graphql': { ok: true, stdout: '{}' } });
+  const ref = { owner: 'acme', repo: 'app', number: 72 };
+  await prAct(ref, { action: 'edit', id: 'IC_abcd1', body: '"}) evil' }, gh);
+  await prAct(ref, { action: 'edit', id: 'PRR_abcd1', body: 'Better' }, gh);
+  await prAct(ref, { action: 'react', id: 'IC_abcd1', content: 'ROCKET', on: true }, gh);
+  await prAct(ref, { action: 'react', id: 'IC_abcd1', content: 'ROCKET', on: false }, gh);
+  assert.match(calls[0][3], /updateIssueComment\(input:\{id:\$id,body:\$body\}/);
+  assert.ok(!calls[0][3].includes('evil') && calls[0].includes('body="}) evil'));
+  assert.match(calls[1][3], /updatePullRequestReview\(input:\{pullRequestReviewId:\$id/);
+  assert.match(calls[2][3], /addReaction/);
+  assert.match(calls[3][3], /removeReaction/);
+  await assert.rejects(prAct(ref, { action: 'edit', id: 'U_kg1234', body: 'x' }, gh), /can't be edited/);
+  await assert.rejects(prAct(ref, { action: 'react', id: 'IC_abcd1', content: 'NOPE', on: true }, gh), /can't be reacted/);
+  assert.equal(calls.length, 4);
+});
+
+test('prAct attaches only pictures from the inbox, under plain names, and clears up after', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-act-'));
+  const inbox = path.join(home, 'inbox');
+  fs.mkdirSync(inbox);
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+  const inside = path.join(inbox, 'a#b.png');
+  const outside = path.join(home, 'secret.png');
+  fs.writeFileSync(inside, png);
+  fs.writeFileSync(outside, png);
+  fs.writeFileSync(path.join(inbox, 'notes.png'), 'not a picture');
+  fs.symlinkSync(outside, path.join(inbox, 'link.png'));
+  const calls: string[][] = [];
+  let seen: string | undefined;
+  const gh: Gh = async (args) => {
+    calls.push(args);
+    if (args[0] === '--version') return { ok: true, stdout: 'gh version 2.108.0', stderr: '' };
+    seen = args.find((a) => a.startsWith('--attach='))?.slice('--attach='.length).split('#')[0];
+    assert.ok(seen && fs.existsSync(seen));
+    return { ok: true, stdout: '', stderr: '' };
+  };
+  const ref = { owner: 'acme', repo: 'app', number: 72 };
+  await prAct(ref, { action: 'comment', images: [inside] }, gh, inbox);
+  assert.ok(!calls[1].some((a) => a.startsWith('--body')));
+  assert.match(calls[1].at(-1) ?? '', /picture-1\.png#Picture 1$/);
+  assert.ok(seen && !fs.existsSync(path.dirname(seen)), 'the copies are gone');
+  for (const bad of [outside, path.join(inbox, 'notes.png'), path.join(inbox, 'link.png'), path.join(inbox, '..', 'secret.png')])
+    await assert.rejects(prAct(ref, { action: 'comment', body: 'x', images: [bad] }, gh, inbox), /not a picture/);
+  await assert.rejects(prAct(ref, { action: 'comment', body: 'x', images: [inside] }, gh), /can't be sent from here/);
+  const old: Gh = async () => ({ ok: true, stdout: 'gh version 2.96.0', stderr: '' });
+  await assert.rejects(prAct(ref, { action: 'comment', body: 'x', images: [inside] }, old, inbox), /2\.99\.0/);
+  fs.rmSync(home, { recursive: true });
 });

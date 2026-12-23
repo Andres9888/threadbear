@@ -205,6 +205,42 @@ export function typicalCheckSeconds(timesFile: string): number | undefined {
   return last.length ? last[Math.floor(last.length / 2)] : undefined;
 }
 
+// Why this commit isn't checked again: its own whole check already failed at
+// a step on the same main, so nothing it checks has changed. On
+// 22 Dec 2026 a `tb land || tb land` checked one twice, 14 minutes with two
+// landings behind it; of the 20 such repeats since 4 December none passed.
+// Only what's sure to be the commit's own: never a group's check, a run of
+// what failed alone, a host that was away or full (68, 69), or a check that
+// was stopped, which says nothing about it. The newest check counts, so a
+// pass since clears it.
+const NO_HOST_EXITS = new Set([68, 69]);
+export function failedBefore(timesFile: string, { commit, base }: { commit: string; base: string }, check: string | undefined, now = Date.now()): string | undefined {
+  if (!check) return undefined;
+  let text: string;
+  try {
+    text = fs.readFileSync(timesFile, 'utf8');
+  } catch {
+    return undefined;
+  }
+  type Row = { at?: string; commit?: string; ok?: boolean; exit?: number | null; failedClean?: boolean; base?: string; alone?: boolean; together?: string[]; check?: string; steps?: { name?: string; status?: string; why?: string }[] };
+  let last: Row | undefined;
+  for (const line of text.split('\n')) {
+    if (!line.includes(commit)) continue;
+    try {
+      const e = JSON.parse(line) as Row;
+      if (e.commit === commit && e.check === check && typeof e.ok === 'boolean' && !e.alone && !e.together?.length) last = e;
+    } catch {
+      // A line cut short.
+    }
+  }
+  if (!last || last.ok || !last.failedClean || last.base !== base || typeof last.exit !== 'number' || last.exit >= 128 || NO_HOST_EXITS.has(last.exit)) return undefined;
+  const failed = (last.steps ?? []).filter((s) => s.status === 'FAIL' && s.name);
+  if (!failed.length) return undefined;
+  const ago = Math.round((now - Date.parse(last.at ?? '')) / 1000);
+  const when = Number.isFinite(ago) && ago >= 0 ? (ago < 5400 ? `${minutes(ago)} ago` : `${Math.round(ago / 3600)} hours ago`) : 'before';
+  return `${commit.slice(0, 9)} already failed this check ${when} (${[...new Set(failed.map((s) => s.name))].join(', ')}), and neither it nor main has changed since, so it isn't checked again and nothing landed. Fix it, commit, and run tb land again. If the failure wasn't the branch's own (a flaky test, a machine in trouble), run tb land --again.`;
+}
+
 const minutes = (s: number): string => (s < 60 ? 'under a minute' : s < 90 ? '1 min' : `${Math.round(s / 60)} min`);
 
 // Where a waiting landing is in the line, and roughly how long it has.

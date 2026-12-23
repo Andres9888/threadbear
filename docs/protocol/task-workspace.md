@@ -10,6 +10,40 @@ projectId except for unfiled. `tags?: string[]` are labels. Both allow up to
 12 entries, tags up to 40 characters. Backlog and Up next are todo tasks
 in lists named Backlog and Up next. Saving or commenting never starts work.
 
+## Status, and whether it needs you
+
+Every open task shows two separate things: a status (how far the work is)
+and a yes or no, Needs you (whether it's the user's turn). Neither hides the
+other, and neither is stored: both are worked out from the task and what its
+linked threads are doing, the same way everywhere
+(shared/cases/task-status.json).
+
+The statuses are a fixed set in three groups, in this order:
+
+| group | statuses |
+|---|---|
+| To do | `upNext` Up next, `todo` To do, `backlog` Backlog |
+| In progress | `doing` In progress, `waiting` Waiting |
+| Complete | `done` Done, `dropped` Dropped |
+
+- `done` and `dropped` are the stored `state`.
+- `doing`: the state is doing, or a linked thread is running.
+- `waiting`: the state is waiting.
+- A `todo` state is `backlog` or `upNext` when its `list` is named that
+  (case and spaces round it ignored), else `todo`.
+
+Needs you is on for an open task when a linked thread is waiting on the
+user. Otherwise it's off while a linked thread runs, and else on for a
+question, and for a task owned by the user that somebody else added (`by`
+isn't `you`) whose status is `upNext`, `todo` or `waiting`: a job an agent
+left them. A to-do the user wrote themselves only says who it's on, and one
+put in the Backlog doesn't ask.
+
+Picking a status writes `state` and, as Backlog and Up next are lists on the
+wire, `list` with it: Backlog and Up next set `todo` and that list; To do,
+In progress and Waiting set the state and clear the list when it's one of
+those two (any other list stays); Done and Dropped leave the list alone.
+
 - `tasks.list` also returns `workspace: true` when enabled. With no project
   filter it returns each row once. `tasks.updated` continues to replace one
   storage group, keyed by the original projectId.
@@ -305,8 +339,8 @@ moving its icon or label.
 The phones and the website don't read every task for this: from backend API
 164 the runner counts each badge for them (runner/src/task-badge.ts
 `taskBadges`) over its open tasks, from the synced `userPrefs.taskViews`,
-each task's status the list shows (worked out from its threads, as the
-Mac's), on this machine's local date, and sends
+each task's status and Needs you as the list shows them (worked out from
+its threads, as the Mac's), on this machine's local date, and sends
 `taskBadges: [{ color: "red" | "amber" | "blue", count, view }]` on its
 heartbeat, `view` the view's name (up to 40 characters), in red, amber, blue
 order, only the colours with a count above 0. It is sent as `[]` when the
@@ -324,6 +358,13 @@ the pills of the runner their Tasks opens on (the main Mac, else the first),
 so they match the list; the tooltip or accessibility value names each
 count's view ("2 in Overdue, 5 in Needs you"). With no `taskBadges` (an
 older runner or backend) they show the old single badge.
+
+On the website a right-click on the Tasks button picks the view each colour
+counts (web/src/tasks-button.tsx), once the synced list and `taskBadges` have
+come; it saves the whole list as the page's own edits do. A colour moved
+there hides its pill until the runner's count is of the new view. Android's
+Tasks button (kit `TasksButton`) is in the Inbox's bar and opens its own
+Tasks page; it shows only when a runner has Tasks on.
 
 That old badge, `taskBadge: { count, tone: "amber" | "red" }` (API 148),
 stays on the heartbeat as it was for older apps: open tasks overdue, due
@@ -403,13 +444,31 @@ type TaskView = {
 type Filter =
   | { all: (Clause | AnyGroup)[] }     // "and": every entry holds; up to 12
   | { any: (Clause | AllGroup)[] };    // "or": one entry is enough; up to 12
-type Clause = { field: Field; op: 'is' | 'isNot'; values: string[] };  // 1 to 20 values, each up to 200
+type Clause =
+  | { field: Field; op: 'is' | 'isNot'; values: string[] }   // 1 to 20 values, each up to 200
+  | { field: 'due'; op: DateOp; values: [string] }           // one day, "YYYY-MM-DD"
+  | { field: 'due'; op: 'between'; values: [string, string] };  // first and last day
+type DateOp = 'on' | 'before' | 'after' | 'onOrBefore' | 'onOrAfter';
 type AnyGroup = { any: Clause[] };     // holds when one of its 2 to 6 clauses does
 type AllGroup = { all: Clause[] };     // holds when all of its 2 to 6 clauses do
 ```
 
 A clause with `is` holds when the task matches any of its values, one with
 `isNot` when it matches none. Text values compare without case.
+
+The date ops (22 Dec 2026) compare the task's due day, on this machine's
+clock as for `due`'s values, with days that stay put: `on` that day,
+`before` and `after` it (the day itself doesn't hold), `onOrBefore` and
+`onOrAfter` (it does), and `between` from the first day to the last, both
+included. `between` is written earliest first and read in either order, and
+its two days may be the same. A task with no due date, or one that can't be
+read, holds for none of them. Only `due` takes them, with exactly one value
+(`between` exactly two), each a real day written `YYYY-MM-DD` and nothing
+else; anything off (another field, a time, "today", 31 February, a value too
+many) makes the clause one the reader doesn't know: kept as it is and
+ignored. That is also what a reader from before them does with the op, so an
+older app shows more tasks rather than hiding some, which a day as a value
+of `is` would do.
 
 The filter joins its entries one way, and a group joins its clauses the
 other way. With `all` (and), a group joins with "or": "due today or
@@ -437,7 +496,9 @@ with a value list offers Is and Is not (`tag` and `project`, which a task
 can have several of, say Contains and Does not contain); fields a task can
 leave unset offer Is empty and Is not empty too, which are `is [none]` and
 `isNot [none]` (`due` and `threads` write Is not empty as `is [any]`, and
-read both). There is no op for them on the wire. A clause with `none`
+read both). There is no wire op for those two. `due` also offers the date
+ops, between the two pairs: Is, Is not; Is on, Is before, Is after, Is on or
+before, Is on or after, Is between; Is empty, Is not empty. A clause with `none`
 beside other values (`priority is [high, none]`) is read as it always was
 and shown as its values. `status`, `addedBy`, `added` and `changed` are
 never empty, so they offer Is and Is not only, and `threads` offers only
@@ -445,7 +506,7 @@ the two empty ones.
 
 | field | values | matches |
 |---|---|---|
-| `status` | `todo`, `doing`, `needsYou`, `waiting`, `done`, `dropped` | the status the list shows, worked out from its threads |
+| `status` | `todo`, `plainTodo`, `backlog`, `upNext`, `doing`, `waiting`, `done`, `dropped`, `needsYou` | the status the list shows ("Status, and whether it needs you", above). `todo` is the whole To do group, as it was before Backlog and Up next were statuses; `plainTodo` is To do itself. `needsYou` isn't a status: it matches a task that needs the user, whatever its status |
 | `list` | a list's name (`Backlog`, `Up next`, `Ideas`, or the user's own), `none` | the task's list |
 | `priority` | `urgent`, `high`, `medium`, `low`, `none` | |
 | `due` | `overdue`, `today`, `tomorrow`, `thisWeek`, `next7Days`, `thisMonth`, `any`, `none` | the due day on this machine's clock: `overdue` is before today, `thisWeek` Monday to Sunday of this week, `next7Days` today and the six days after, `any` has a date, `none` has none |
@@ -457,6 +518,21 @@ the two empty ones.
 | `threads` | `any`, `none` | whether a thread is linked |
 | `title` | text | the title contains it |
 | `added`, `changed` | `today`, `last7Days`, `last30Days` | when it was added, or last changed |
+
+Needs you is written as a `status` value because that's how it was before it
+was split from the status: a field of its own would be ignored by an app
+from before, which would then show every task. The apps show a `status`
+clause of just `[needsYou]` as its own condition, Needs you, Yes (`is`) or
+No (`isNot`), and offer it beside Status, never in Status's menu. A clause
+mixing it with statuses matches either, as it always did, and its menu shows
+Needs you only so it can be unticked.
+
+Status's menu lists the statuses under their groups. A group's own line
+ticks or unticks all of it, and shows a dash when some are ticked. The whole
+To do group is written `todo` (some of it as `upNext`, `plainTodo` and
+`backlog`), and a chip names a whole group once: "To do (all)", "In progress
+(all)", "Complete". An app from before these values matches nothing by
+`plainTodo`, `backlog` and `upNext`.
 
 A clause whose field or op a reader doesn't know is kept as it is when the
 view is saved and ignored when matching; an unknown value matches nothing.
@@ -470,7 +546,10 @@ view never comes up empty by a switch: done and dropped tasks show in a view
 whose `status` clause with `is` names `done` or `dropped`, and tasks an agent
 or the librarian added show in one whose `addedBy` clause with `is` names
 them, a clause in a group as well. A view's `sort`, `group` and `layout` are used while it is open, and
-changing one from the page's top saves it on that view; All tasks and the
+changing one from the page's top saves it on that view; `group: 'status'` is
+a heading per group (In progress, To do, Complete), a row naming its status
+when it isn't the one its group is named after, and the columns are one per
+status under their group's heading (To do, In progress, Complete); All tasks and the
 project rows keep the app's own (`layout` unset is the app's too). A
 `layout` the Mac doesn't know is kept on save and read as unset; the phones
 and the website ignore the field.
@@ -499,8 +578,24 @@ filter keeps the empty op until a value is ticked (closing the menu with
 none ticked leaves the chip as it was), as a clause needs a value. ＋ then a field puts a dashed chip for
 it on the line with its values open and nothing ticked; its op can be
 changed first, and it is saved (added to the filter) when a value is ticked
-or an empty op picked, and goes when its menu closes with neither. Between
-the line's entries is the joiner word, "and" or "or"; with two or more
+or an empty op picked, and goes when its menu closes with neither.
+
+A date op's value is a day picked from a month calendar, opened where the
+values menu would be: quick picks beside it (each with its date, as the day
+is kept, not the words) for one day, and for `between` two clicks, the first
+day then the last, in either order. The pick saves and closes it. The chip
+shows the days as "25 Dec", each with its year when that isn't this one, and
+`between` as "25 Dec – 3 Jan 2027" (one day when both are the same). Moving
+between two one-day ops keeps the day and saves at once, and so does
+`between` to a one-day op, which keeps the first day. Any other move to or
+from a date op (Is, Is not or an empty op to a date op, a date op to Is or
+Is not, a day to `between`) holds the new op on the chip with its picker
+open, as from an empty op: the saved filter doesn't change until a value
+or day is picked (both, for `between`), and closing first leaves the chip as
+it was. A day going to `between` is shown as the first of the two. The
+calendar has the chip's Or… (And…) at its foot, as the values menu does.
+
+Between the line's entries is the joiner word, "and" or "or"; with two or more
 saved entries the first is a menu (And, Or) switching how the whole line
 joins, and the rest follow it. A line of fewer than two saved entries is
 "and" (an "or" view cut down to one is written and read as `all`). A
@@ -614,14 +709,18 @@ filled, runner/src/task-autofill.ts) to read the sentence, given the
 projects, the tags and list names in use and a few task titles for each tag.
 Every clause is checked against the table: one with an unknown field or op is
 dropped, values not allowed for its field are dropped, a project value must
-be a live project's id, and a clause left with no values is dropped; a group
+be a live project's id, a date op is kept only as the table above has it (its
+two days put in order), and a clause left with no values is dropped; a group
 is kept to 6 clauses that hold up, and one left with a single clause becomes
 it; a group joining the same way as the filter is spread into it when that
 keeps it to 12 entries (else it stays a group, which matches the same). "Or"
 between conditions on different fields makes an `any` group; "or" between
 values of one field stays one clause; the rest is joined by "and". A
 sentence that is mostly "or" ("tagged weekday, or urgent and on Up next")
-makes an `any` filter with `all` groups. `name`
+makes an `any` filter with `all` groups. The model is told today's date, so
+"due before Christmas" and "due in January" become date ops; a stretch that
+moves with today and that no `due` value names ("in the next two weeks") is
+left in `unused`, as a fixed day would go stale. `name`
 is a few words for the left bar. `unused` are the parts of the sentence no
 clause covers, in the user's words, for the app to show ("Couldn't use:
 …"). `view` is left out, with `reason` in plain words, when no model can

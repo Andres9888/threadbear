@@ -212,6 +212,30 @@ pub struct PrActivity {
     /// allows; the first letter of their name otherwise.
     #[serde(default)]
     pub avatar: Option<String>,
+    /// GitHub's id for it, to react to it or change it by. An older runner
+    /// sends none, nor the three below, and their controls don't show.
+    #[serde(default)]
+    pub id: Option<String>,
+    /// Its own page on GitHub.
+    #[serde(default)]
+    pub url: Option<String>,
+    /// You wrote it, so you can change it.
+    #[serde(default)]
+    pub mine: bool,
+    #[serde(default)]
+    pub reactions: Vec<PrReaction>,
+}
+
+/// One kind of reaction on a comment, by GitHub's name for it
+/// (`pr_reply::REACTIONS`).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct PrReaction {
+    pub content: String,
+    #[serde(default)]
+    pub count: u64,
+    /// Yours is among them.
+    #[serde(default)]
+    pub mine: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -312,6 +336,10 @@ pub struct PrView {
     /// from `github.prFiles`.
     #[serde(default)]
     pub files_later: bool,
+    /// Whether the runner's gh can put pictures in a comment (2.99.0 or
+    /// newer). None from a runner that can't be asked to.
+    #[serde(default)]
+    pub attach: Option<bool>,
 }
 
 /// A PR's files alone (`github.prFiles`), read apart from the rest as a big
@@ -510,16 +538,118 @@ pub const MARK_SCHEME: &str = "tbpr:";
 /// Each PR a reply links to, its tidy url, once each in order.
 pub fn pr_links(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for (_, url) in pr_link_starts(text) {
-        if !out.contains(&url) {
-            out.push(url);
+    for link in pr_link_starts(text) {
+        if !out.contains(&link.pr) {
+            out.push(link.pr);
         }
     }
     out
 }
 
-/// `text` with a state mark's link before each link to a PR, or `text` as
-/// it was when there's none. Links in code are text, so they're left alone.
+/// The link a PR's pill is drawn for in a reply (the app's pr_pills.rs):
+/// `[words](<tbprpill:url>)` in place of a link whose words are the PR's name.
+pub const PILL_SCHEME: &str = "tbprpill:";
+
+/// What a PR's pill says of it besides its state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrName {
+    /// "#72", or "app#72" when the link's words named the repo.
+    pub label: String,
+    /// What the link's words call it besides that ("Fix login" of
+    /// "Fix login #72").
+    pub words: Option<String>,
+}
+
+impl PrName {
+    /// The PR `pr` as a link's `words` name it, or None when they're part of
+    /// a sentence ("fixed in this PR", "fixed in #72"), which a pill in
+    /// their place would break. A pill never loses words the link had.
+    pub fn of(words: &str, pr: &PrRef) -> Option<PrName> {
+        let words = words.trim();
+        let number = pr.tab_title();
+        let bare = |label: String| Some(PrName { label, words: None });
+        let is_address = |w: &str| {
+            PrRef::parse(w)
+                .or_else(|| PrRef::parse(&format!("https://{w}")))
+                .is_some_and(|r| r == *pr)
+        };
+        if is_address(words) {
+            return bare(format!("{}{number}", pr.repo));
+        }
+        let lower = words.to_ascii_lowercase();
+        let rest = ["pull request ", "pr "]
+            .iter()
+            .find(|p| lower.starts_with(*p))
+            .map(|p| words[p.len()..].trim());
+        if let Some(rest) = rest {
+            if rest == number || rest == &number[1..] {
+                return bare(number);
+            }
+        }
+        let before = words.strip_suffix(number.as_str())?;
+        if before.is_empty() {
+            return bare(number);
+        }
+        // "app#72", "acme/app#72".
+        if before.eq_ignore_ascii_case(&pr.repo)
+            || before.eq_ignore_ascii_case(&format!("{}/{}", pr.owner, pr.repo))
+        {
+            return bare(words.to_owned());
+        }
+        let name = before.strip_suffix(' ')?.trim();
+        let last = name.rsplit(' ').next()?.to_ascii_lowercase();
+        let is_name = name.contains(' ')
+            && name.chars().count() <= NAME_ROOM
+            && !LEADS_TO_A_NUMBER.contains(&last.as_str())
+            && !last.ends_with([':', ',', '(', '-', '\u{2013}', '\u{2014}']);
+        is_name.then(|| PrName {
+            label: number,
+            words: Some(name.to_owned()),
+        })
+    }
+
+    /// The name for a PR's chip in a message, whatever its link says: a
+    /// long title is cut to its first few words.
+    pub fn for_chip(title: &str, pr: &PrRef) -> PrName {
+        if let Some(name) = PrName::of(title, pr) {
+            return name;
+        }
+        let label = pr.tab_title();
+        let title = title.trim();
+        let rest = title
+            .strip_prefix(label.as_str())
+            .filter(|r| r.starts_with(' '))
+            .or_else(|| title.strip_suffix(label.as_str()))
+            .unwrap_or(title)
+            .trim();
+        PrName {
+            label,
+            words: (!rest.is_empty()).then(|| crate::task_mentions::short_title(rest)),
+        }
+    }
+}
+
+/// The longest name of a link's own a pill shows; a longer one stays a link.
+const NAME_ROOM: usize = 40;
+
+/// Words that lead up to a PR's number in a sentence, so the words before
+/// them aren't its name: "fixed in #72", "the open PR #72".
+const LEADS_TO_A_NUMBER: &[&str] = &[
+    "a", "after", "and", "as", "at", "before", "by", "for", "from", "in", "into", "is", "of", "on",
+    "or", "per", "pr", "prs", "pull", "request", "see", "than", "the", "to", "via", "was", "with",
+];
+
+/// A link to a PR as a message holds it, its number then its title, so its
+/// chip there says what its pill did.
+pub fn pr_reference(url: &str, label: &str, title: Option<&str>) -> String {
+    let words = title.map_or_else(|| label.to_owned(), |t| format!("{label} {t}"));
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    format!("[{}]({url})", words.replace('[', "\\[").replace(']', "\\]"))
+}
+
+/// `text` with each link that names a PR as its pill's link, and a state
+/// mark's link before each other link to one; or `text` as it was when
+/// there's none. Links in code are text, so they're left alone.
 pub fn with_pr_marks(text: &str) -> std::borrow::Cow<'_, str> {
     let at = pr_link_starts(text);
     if at.is_empty() {
@@ -527,16 +657,39 @@ pub fn with_pr_marks(text: &str) -> std::borrow::Cow<'_, str> {
     }
     let mut out = String::with_capacity(text.len() + at.len() * 60);
     let mut from = 0;
-    for (start, url) in at {
-        out.push_str(&text[from..start]);
-        out.push_str(&format!("[\u{2060}]({MARK_SCHEME}{url})"));
-        from = start;
+    for link in at {
+        out.push_str(&text[from..link.range.start]);
+        if let Some(words) = link.pill {
+            // Escaped, so words a link holds can't be read as markdown again.
+            out.push('[');
+            for c in words.chars() {
+                if c.is_ascii_punctuation() {
+                    out.push('\\');
+                }
+                out.push(c);
+            }
+            out.push_str(&format!("](<{PILL_SCHEME}{}>)", link.url));
+            from = link.range.end;
+        } else {
+            out.push_str(&format!("[\u{2060}]({MARK_SCHEME}{})", link.pr));
+            from = link.range.start;
+        }
     }
     out.push_str(&text[from..]);
     std::borrow::Cow::Owned(out)
 }
 
-fn pr_link_starts(text: &str) -> Vec<(usize, String)> {
+/// A link to a PR in a reply.
+struct PrLink {
+    range: std::ops::Range<usize>,
+    /// The PR's tidy url, and the link's own (`/files`, `#discussion_r1`).
+    pr: String,
+    url: String,
+    /// The link's words, when they name the PR (`PrName::of`).
+    pill: Option<String>,
+}
+
+fn pr_link_starts(text: &str) -> Vec<PrLink> {
     if !text.contains("github.com/") {
         return Vec::new();
     }
@@ -545,14 +698,34 @@ fn pr_link_starts(text: &str) -> Vec<(usize, String)> {
     };
     let mut at = Vec::new();
     crate::link_marks::collect(&tree, &mut |link| {
-        let Some(start) = link.position.as_ref().map(|p| p.start.offset) else {
+        let Some(range) = link
+            .position
+            .as_ref()
+            .map(|p| p.start.offset..p.end.offset)
+            .filter(|r| text.get(r.clone()).is_some())
+        else {
             return;
         };
-        if let Some(r) = PrRef::parse(&link.url).filter(|_| text.is_char_boundary(start)) {
-            at.push((start, r.url()));
+        if let Some(r) = PrRef::parse(&link.url) {
+            // Words only: a picture in the link would be lost in a pill.
+            let plain = !link
+                .children
+                .iter()
+                .any(|c| matches!(c, markdown::mdast::Node::Image(_)));
+            // An address the pill's own link couldn't hold as it is.
+            let holds = !link
+                .url
+                .contains(['<', '>', '\\', '&', '|', '\n', '\r', ' ']);
+            let words: String = link.children.iter().map(ToString::to_string).collect();
+            at.push(PrLink {
+                range,
+                pr: r.url(),
+                url: link.url.clone(),
+                pill: (plain && holds && PrName::of(&words, &r).is_some()).then_some(words),
+            });
         }
     });
-    at.sort_by_key(|(start, _)| *start);
+    at.sort_by_key(|link| link.range.start);
     at
 }
 
@@ -591,6 +764,8 @@ pub enum PrTone {
 /// How long a PR's status counts as new: Highlights asks again after this
 /// as it redraws (the runner keeps its own answer 30 seconds).
 pub const PR_STATUS_FRESH_MS: i64 = 30_000;
+/// The most statuses the runner gets at once (its `STATUS_MAX`).
+pub const PR_STATUS_MAX: usize = 40;
 
 impl PrStatus {
     pub fn decode(value: &serde_json::Value) -> Option<PrStatus> {
@@ -729,7 +904,11 @@ mod tests {
         let text = "Try [#72](https://github.com/acme/app/pull/72/files) or https://github.com/acme/app/pull/77, not `https://github.com/acme/app/pull/9` or [docs](https://github.com/acme/app).";
         assert_eq!(
             with_pr_marks(text),
-            "Try [\u{2060}](tbpr:https://github.com/acme/app/pull/72)[#72](https://github.com/acme/app/pull/72/files) or [\u{2060}](tbpr:https://github.com/acme/app/pull/77)https://github.com/acme/app/pull/77, not `https://github.com/acme/app/pull/9` or [docs](https://github.com/acme/app)."
+            "Try [\\#72](<tbprpill:https://github.com/acme/app/pull/72/files>) or [https\\:\\/\\/github\\.com\\/acme\\/app\\/pull\\/77](<tbprpill:https://github.com/acme/app/pull/77>), not `https://github.com/acme/app/pull/9` or [docs](https://github.com/acme/app)."
+        );
+        assert_eq!(
+            with_pr_marks("It's [fixed in this PR](https://github.com/acme/app/pull/72)."),
+            "It's [\u{2060}](tbpr:https://github.com/acme/app/pull/72)[fixed in this PR](https://github.com/acme/app/pull/72)."
         );
         assert_eq!(
             pr_links(text),
@@ -742,6 +921,67 @@ mod tests {
             with_pr_marks("No links here"),
             std::borrow::Cow::Borrowed(_)
         ));
+    }
+
+    #[test]
+    fn a_link_that_names_a_pr_is_a_pill_and_one_in_a_sentence_is_not() {
+        let pr = PrRef::parse("https://github.com/acme/app/pull/72").unwrap();
+        let name = |words: &str| PrName::of(words, &pr).map(|n| (n.label, n.words));
+        let bare = |label: &str| Some((label.to_owned(), None));
+        assert_eq!(name("#72"), bare("#72"));
+        assert_eq!(name("PR #72"), bare("#72"));
+        assert_eq!(name("Pull request 72"), bare("#72"));
+        assert_eq!(name("app#72"), bare("app#72"));
+        assert_eq!(name("acme/app#72"), bare("acme/app#72"));
+        assert_eq!(name("https://github.com/acme/app/pull/72"), bare("app#72"));
+        assert_eq!(name("github.com/acme/app/pull/72/files"), bare("app#72"));
+        assert_eq!(
+            name("Timer confirmation #72"),
+            Some(("#72".to_owned(), Some("Timer confirmation".to_owned())))
+        );
+        for sentence in [
+            "",
+            "fixed in this PR",
+            "the crash fixed in #72",
+            "Merged #72",
+            "your open PR #72",
+            "#720",
+            "#7",
+            "PR 7",
+            "other#72",
+            "https://github.com/acme/app/pull/73",
+            "A name so long that it would take up most of a line #72",
+        ] {
+            assert_eq!(name(sentence), None, "{sentence:?}");
+        }
+    }
+
+    #[test]
+    fn a_dropped_pr_keeps_its_number_and_title_in_its_chip() {
+        let url = "https://github.com/acme/app/pull/72";
+        let pr = PrRef::parse(url).unwrap();
+        let title = "Fix [beta] invoice totals when the tax rate changes";
+        let link = pr_reference(url, "#72", Some(title));
+        assert_eq!(
+            link,
+            "[#72 Fix \\[beta\\] invoice totals when the tax rate changes](https://github.com/acme/app/pull/72)"
+        );
+        let chips = crate::chips::find_chips(&link);
+        assert_eq!(chips.len(), 1);
+        let name = PrName::for_chip(&chips[0].title, &pr);
+        assert_eq!(name.label, "#72");
+        assert_eq!(name.words, Some(crate::task_mentions::short_title(title)));
+        assert_eq!(
+            PrName::for_chip("#72", &pr),
+            PrName {
+                label: "#72".into(),
+                words: None
+            }
+        );
+        assert_eq!(
+            PrName::for_chip("README images", &pr).words.as_deref(),
+            Some("README images")
+        );
     }
 
     #[test]

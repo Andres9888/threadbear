@@ -12,9 +12,8 @@ other, and the app never connects to another Mac.
 
 ### Personal cloud runner
 
-The [Fly trial](../cloud-runner.md) uses one ordinary runner with a key of
-its own. The owner opts in for a specific deployment, runner key, machine
-and volume. The backend's other-runners lists can include `wakeUntil` (UTC
+The [cloud runner](../cloud-runner.md) is one ordinary runner with a key of
+its own, on a machine the backend made and can wake. The backend's other-runners lists can include `wakeUntil` (UTC
 milliseconds). Until then the Mac can send work even if the runner has
 stopped reporting a heartbeat. Keep `lastSeenAt` as reported. An older
 client ignores the deadline and an older server omits it.
@@ -53,8 +52,9 @@ because the runner disappeared. It may have acted before the crash.
   `threadIndex` row per thread there: `threadId, title, cwd, accountId,
   provider, model?, status, needsYou, unread, preview, createdAt,
   lastActivityAt, snoozedUntil?, archivedAt?, startedBy?, asked?, keywords?,
-  permissionMode?`
+  permissionMode?, turnStartedAt?`
   (`startedBy` from API 23, without its `threadId`; `asked` from API 32; `keywords` from API 74;
+  `turnStartedAt`, for a working row's timer, from API 170;
   `permissionMode` from API 88, which the backend cuts to 16 bytes for a
   runner key). Another Mac's composer shows a thread's `permissionMode` as
   it is, read-only (a mode can't be changed through the backend), and

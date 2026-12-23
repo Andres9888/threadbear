@@ -163,6 +163,22 @@ test('pools: a runner key sees members named by email and its own runner id, nev
   assert.deepEqual(((await call(s.ctx, sync.pools, { key: OWNER })) as any[])[0].members, members);
 });
 
+test('pools: keepThreads stays on when a runner from before 171 saves without it, and goes when turned off or the folders do', async () => {
+  const s = await setup();
+  const pool = { id: 'client', title: 'Client work', members: [{ provider: 'claude', email: MINE }], folders: ['~/clients'] };
+  const save = (p: object) => call(s.ctx, sync.savePools, { key: OWNER, runnerId: LAPTOP, pools: [p] });
+  const kept = async () => ((await call(s.ctx, sync.pools, { key: MINI_KEY })) as { keepThreads?: boolean }[])[0].keepThreads;
+  await save({ ...pool, keepThreads: true });
+  assert.equal(await kept(), true);
+  await save({ ...pool, title: 'Clients' });
+  assert.equal(await kept(), true);
+  await save({ ...pool, keepThreads: false });
+  assert.equal(await kept(), undefined);
+  await save({ ...pool, keepThreads: true });
+  await save({ ...pool, folders: undefined });
+  assert.equal(await kept(), undefined);
+});
+
 test('pools: a member with an email and an id goes to every runner key, without another runner\'s id (API 75)', async () => {
   const s = await setup();
   const members = [{ provider: 'claude', email: MINE, runnerId: LAPTOP, accountId: 'claude-2' }, { provider: 'claude', email: MINE, runnerId: MINI, accountId: 'claude-1' }];

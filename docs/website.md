@@ -88,12 +88,16 @@ Built 28 Oct 2026 (thread 66935d23).
   menu (Rename, Duplicate, Delete), its counts and the Mac's named Sort,
   Group and Show tools, then its conditions as chips, edited as on the Mac
   (docs/protocol/task-workspace.md, "Saved views (desktop)", editing by hand): the op ▾ for the
-  field's ops (is, is not, contains, is empty...), the values for a menu
+  field's ops (is, is not, contains, is empty..., and for Due date is on,
+  is before, is after, is between..., with a month calendar for the day),
+  the values for a menu
   to tick several (with Or…, And… on an "or" line, for another condition
   beside it as a group), × to take one away, ＋ for a field (a dashed chip
   saved once a value is ticked) or a Group, the first and ▾ / or ▾ between
   chips to switch the line, **Edit** to say what to change, and **Undo**
-  (one level) for the last change. Dashed chips and unfinished groups
+  (one level) for the last change. Status's menu has its three groups,
+  each ticked whole or in part, and Needs you is a chip of its own, Yes or
+  No. Dashed chips and unfinished groups
   live only on the page. Every change goes
   up at once as the whole list through `phone:setUserPrefs`, rolled back
   with a note if it's refused; a list from the Mac replaces what's shown
@@ -147,7 +151,13 @@ to make the card. Updates replace the card and making a page private takes
 it down. Chat apps may keep copies they already fetched.
 
 Hosted artifacts take one UTF-8 HTML file up to 10 MB, stored in Convex file
-storage (`_storage`). Opening a local HTML preview in the desktop app uploads
+storage (`_storage`). Inline uploads up to 512 KiB live in `artifactBodies`.
+The gate and status poll read only the page metadata. A private page reads
+its HTML after the browser has presented a valid ticket. The first deploy
+moves existing inline copies automatically. Page requests return 503 with
+a retry time during that step.
+
+Opening a local HTML preview in the desktop app uploads
 it automatically as **Private** (viewable only when signed in to Threadbear in
 that browser via a one-use HttpOnly ticket cookie) and shows **Open on web**,
 a visibility menu (**Private** / **Anyone with link**), and **Copy link**.
@@ -188,6 +198,13 @@ get a push when away, throttled per page, using an opaque push id so the page sl
 owner runner, deployment admins, and signed-in owner phones/browsers answering
 an access request can change visibility; only the owner runner and deployment
 admins can upload or remove artifacts.
+
+For each page, one source can request 120 page loads or preview cards
+a minute and make another 120 status polls. A tab waiting for approval
+polls 20 times a minute. Visitors without a trusted address share larger
+allowances of 1,200 per page per minute for each. When a limit is reached,
+the server returns 429 with `Retry-After` before reading the
+page contents. Sign-ins and table operations have separate limits.
 
 A page can declare tables of its own (API 121; the guide's "Pages with
 data"), parsed from its `<script id="threadbear-tables">` block by the runner

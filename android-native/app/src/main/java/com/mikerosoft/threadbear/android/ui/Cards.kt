@@ -129,7 +129,7 @@ fun Pill(
 
 /** A link in a card: accent text with an arrow, no outline. */
 @Composable
-private fun TextLink(title: String, onClick: () -> Unit) {
+internal fun TextLink(title: String, onClick: () -> Unit) {
     val accent = LocalSignals.current.accent
     Row(Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClick = onClick).padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically) {
@@ -413,7 +413,8 @@ fun DoneCard(
             next.forEachIndexed { i, step ->
                 val on = i in ticked
                 val suggested = pickOne && nextSuggested == i
-                val offer = carryOn?.let { carryOnOffer(i) }
+                // One already started links to its thread even where this phone can't start one.
+                val offer = carryOnOffer(i).takeIf { carryOn != null || it is CarryOnOffer.Open }
                 // Not while it's being started in a new thread: it would go with the next message too.
                 val ticks = offer?.ticks != false
                 Row(
@@ -456,6 +457,16 @@ fun DoneCard(
                                 Icon(Line.HelpCircle, null, Modifier.size(12.dp), tint = accent)
                                 Spacer(Modifier.width(4.dp))
                                 Text("Asking what this means", style = MaterialTheme.typography.labelSmall, color = accent)
+                            }
+                        }
+                        if (offer is CarryOnOffer.Open) {
+                            Row(
+                                Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClickLabel = "Open the new thread") { openCarried(offer.threadId) }.padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("Started in a new thread", style = MaterialTheme.typography.labelMedium, color = accent)
+                                Spacer(Modifier.width(3.dp))
+                                Icon(Line.ArrowUpRight, null, Modifier.size(12.dp), tint = accent)
                             }
                         }
                     }

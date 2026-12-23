@@ -66,6 +66,118 @@ Feature: Pull requests open beside the thread
     Then the pane shows no PR tab
     And the link opens where a web link opens
 
+  # The reply box at the foot of the panel (Mike's pick, 22 Dec 2026), one
+  # line until it's used.
+  @pane.prs
+  Scenario: Quoting a comment opens the reply box, and the reply goes on the PR
+    When I follow the PR link "https://github.com/acme/app/pull/72" in the thread
+    Then the PR's reply box is folded
+    When I quote the PR comment by "ianmacartney"
+    Then the PR's reply box is open, replying to "ianmacartney"
+    And the PR's reply box has "> Good catch from the bot:"
+    When I type "Works for me." in the PR's reply box
+    And I comment on the PR
+    Then the PR's comment waits with Undo
+    And the PR's activity includes "Works for me."
+
+  @pane.prs
+  Scenario: Undo takes a comment back before it's sent
+    When I follow the PR link "https://github.com/acme/app/pull/72" in the thread
+    And I type "Not yet." in the PR's reply box
+    And I comment on the PR
+    And I undo the PR comment
+    Then the PR's reply box has "Not yet."
+    And the PR's activity doesn't include "Not yet."
+
+  @pane.prs
+  Scenario: A comment GitHub refuses comes back to the box
+    When I follow the PR link "https://github.com/acme/app/pull/72" in the thread
+    And I type "This will fail" in the PR's reply box
+    And I comment on the PR
+    Then the PR shows the error "GitHub said no."
+    And the PR's reply box has "This will fail"
+
+  # The draft is the user's to edit: a gap in it is asked about before it
+  # goes, and Undo draft puts back what they'd typed.
+  @pane.prs
+  Scenario: Draft reply fills the box with a gap to fill in, and Undo puts my words back
+    When I follow the PR link "https://github.com/acme/app/pull/72" in the thread
+    And I type "ye fine" in the PR's reply box
+    And I draft a reply on the PR
+    Then the PR's reply box has "[say whether you tried it]"
+    And the PR's reply box has 1 gap to fill in
+    When I comment on the PR
+    Then the PR's reply box asks about the gap
+    When I undo the PR draft
+    Then the PR's reply box has "ye fine"
+
+  @pane.prs
+  Scenario: Activity can go newest first
+    When I follow the PR link "https://github.com/acme/app/pull/72" in the thread
+    Then the PR's activity starts with "deploy-bot"
+    When I sort the PR's activity the other way
+    Then the PR's activity starts with "mikecann"
+
+  @pane.prs
+  Scenario: Reacting to a comment, and editing my own
+    When I follow the PR link "https://github.com/acme/app/pull/72" in the thread
+    And I react to the PR comment by "ianmacartney" with "THUMBS_UP"
+    Then the PR comment by "ianmacartney" has my "THUMBS_UP"
+    When I edit the PR comment by "mikecann" to "Thanks, looked."
+    Then the PR's activity includes "Thanks, looked."
+
+  @pane.prs
+  Scenario: A picture goes with the comment
+    When I follow the PR link "https://github.com/acme/app/pull/72" in the thread
+    And I type "Here it is." in the PR's reply box
+    And I add a picture to the PR's reply box
+    Then the PR's reply box has 1 picture
+    When I comment on the PR
+    Then the PR's comment waits with Undo
+    And the PR's activity includes "user-attachments/assets/mock-1"
+
+  @pane.prs @old-gh
+  Scenario: A gh too old for pictures says how to update it
+    When I follow the PR link "https://github.com/acme/app/pull/72" in the thread
+    And I add a picture to the PR's reply box
+    Then the PR's reply box says "Pictures need GitHub's gh 2.99.0 or newer"
+    And the PR's reply box has 0 pictures
+
+  @pane.prs
+  Scenario: An unsent comment is still there after a restart
+    When I follow the PR link "https://github.com/acme/app/pull/72" in the thread
+    And I type "Half a thought" in the PR's reply box
+    Then the PR's unsent comment "Half a thought" is kept
+    When the app opens again
+    And I open the thread "Make uploads resume after a crash"
+    And I follow the PR link "https://github.com/acme/app/pull/72" in the thread
+    Then the PR's reply box has "Half a thought"
+
+  # The app quit (or lost the runner) with a comment on its way to GitHub:
+  # it's never offered again as if it hadn't gone.
+  @pane.prs
+  Scenario: A comment that did reach GitHub isn't left in the box to post twice
+    Given my comment "Thanks, looking now." on "https://github.com/acme/app/pull/72" was on its way 31 minutes ago
+    When I follow the PR link "https://github.com/acme/app/pull/72" in the thread
+    Then the PR's reply box says "That comment did reach GitHub"
+    And the PR's reply box is empty
+
+  @pane.prs
+  Scenario: A comment that may have reached GitHub asks before it goes again
+    Given my comment "Is it up?" on "https://github.com/acme/app/pull/72" was on its way 1 minutes ago
+    When I follow the PR link "https://github.com/acme/app/pull/72" in the thread
+    Then the PR's reply box says "This may already be on GitHub"
+    When I comment on the PR
+    Then the PR's reply box has "Is it up?"
+    When I comment on the PR
+    Then the PR's comment waits with Undo
+
+  @pane.prs
+  Scenario: What came since I last looked is under a line
+    Given I last looked at the PR "https://github.com/acme/app/pull/72" 90 minutes ago
+    When I follow the PR link "https://github.com/acme/app/pull/72" in the thread
+    Then the PR's new line is above "ianmacartney"
+
   @pane.prs
   Scenario: The diff tab lists the changed files with syntax and word-diff highlights
     When I follow the PR link "https://github.com/acme/app/pull/72" in the thread
@@ -130,6 +242,62 @@ Feature: Pull requests open beside the thread
     When I follow the PR link "https://github.com/acme/app/pull/72" in the thread
     And I press the PR's button "Closes the PR on GitHub"
     Then the mark before the PR "https://github.com/acme/app/pull/72" says "Closed"
+
+  # A link that only names its PR is a pill with a tab in its state's colour,
+  # its number and its title (Mike, 22 Dec 2026); one in a sentence stays a
+  # link, as its words can't be swapped for a title.
+  @pane.prs @pane.prpills
+  Scenario: A PR a reply names is a pill with its number, title and state, and a click opens it
+    When a reply linking the PR "https://github.com/acme/app/pull/72" streams in
+    Then the thread has 1 PR pill named "Pull request #72 Fewer approvals when a fork brings in a release · Open"
+    When I click the PR pill "Pull request #72 Fewer approvals when a fork brings in a release · Open"
+    Then the pane shows the PR "Fewer approvals when a fork brings in a release"
+
+  @pane.prs @pane.prpills
+  Scenario Outline: A PR's pill says when it's a draft, merged or closed
+    When a reply linking "PR <number>" to "https://github.com/acme/app/pull/<number>" streams in
+    Then the thread has 1 PR pill named "Pull request #<number> <title> · <state>"
+
+    Examples:
+      | number | title                      | state  |
+      | 73     | Tidy the imports           | Draft  |
+      | 74     | Faster search              | Merged |
+      | 75     | Bring back the old sidebar | Closed |
+
+  @pane.prs @pane.prpills
+  Scenario: A PR link that's part of a sentence stays a link
+    When a reply linking "fixed in this one" to "https://github.com/acme/app/pull/72" streams in
+    Then the mark before the PR "https://github.com/acme/app/pull/72" says "Open"
+    And the thread has 0 PR pills named "Pull request #72 Fewer approvals when a fork brings in a release · Open"
+
+  @pane.prs @pane.prpills
+  Scenario: Open in Panel on a PR's pill opens its tab
+    When a reply linking "#72" to "https://github.com/acme/app/pull/72" streams in
+    And I choose "Open in Panel" from the menu of the link "#72"
+    Then the pane shows the PR "Fewer approvals when a fork brings in a release"
+
+  @pane.prs @pane.prpills
+  Scenario: Drag a PR's pill into a draft
+    When a reply linking the PR "https://github.com/acme/app/pull/72" streams in
+    Then the thread has 1 PR pill named "Pull request #72 Fewer approvals when a fork brings in a release · Open"
+    When I type "can you rebase " in the composer
+    And I drag the PR pill "Pull request #72 Fewer approvals when a fork brings in a release · Open" into the composer
+    Then the composer says "can you rebase [#72 Fewer approvals when a fork brings in a release](https://github.com/acme/app/pull/72) "
+    And the composer's chips are "pr: #72 Fewer approvals when a fork brings in a release"
+
+  @pane.prs @pane.prpills
+  Scenario: The # menu has the title a PR's pill shows
+    When a reply linking "#74" to "https://github.com/acme/app/pull/74" streams in
+    Then the thread has 1 PR pill named "Pull request #74 Faster search · Merged"
+    When I type "see #74" in the composer
+    Then the thread picker lists "#74  Faster search"
+
+  @pane.prs @pane.prpills
+  Scenario: Drag a PR's link from a sentence into a draft
+    When a reply linking "fixed in this one" to "https://github.com/acme/app/pull/72" streams in
+    Then the PR "https://github.com/acme/app/pull/72" is being read
+    When I drag the link "fixed in this one" onto the message box
+    Then the composer's chips are "pr: #72 Fewer approvals when a fork brings in a release"
 
   @pane.prs
   Scenario: Resting the pointer on a PR link starts reading it before the click

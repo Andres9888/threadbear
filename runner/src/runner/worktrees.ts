@@ -27,6 +27,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { ThreadState } from '../runner.ts';
+import { movedNotice } from './mail.ts';
 
 export const worktreesPart = {
   // ------------------------------------------------------------ worktrees
@@ -619,7 +620,7 @@ export const worktreesPart = {
     this.tellActivity({ kind: 'moved', threadId: rec.id, from, to });
     if (!fresh) {
       this.emit(st, { type: 'system.note', text: words.main(to) }, turnId);
-      rec.agentNotice = `[Threadbear] ${words.told} You're now in the main checkout, ${to}, which other threads share: stage your own files by name.`;
+      rec.agentNotice = movedNotice(rec.agentNotice, `[Threadbear] ${words.told} You're now in the main checkout, ${to}, which other threads share: stage your own files by name.`);
       return rec.agentNotice;
     }
     const nw = fresh.made.worktree;
@@ -629,12 +630,16 @@ export const worktreesPart = {
     // no point setting it up. As prepareWorktreeNow does.
     // Saved with the move, before setup, so a runner that stops during
     // setup still tells the agent with its next message (deliver).
-    rec.agentNotice = `[Threadbear] ${words.told} You're now in a fresh worktree of your own at ${nw.path}, on the branch ${nw.branch}, made from main as it is now. Commit there and run tb land when it's done, as before.`;
+    rec.agentNotice = movedNotice(rec.agentNotice, `[Threadbear] ${words.told} You're now in a fresh worktree of your own at ${nw.path}, on the branch ${nw.branch}, made from main as it is now. Commit there and run tb land when it's done, as before.`);
     this.markDirty(st);
     if (!rec.archivedAt) await this.setUpWorktree(st, fresh.made, fresh.patch, turnId);
     // Moved to another folder during setup: the notice no longer says where
     // it is.
-    if (rec.cwd !== to) delete rec.agentNotice;
+    if (rec.cwd !== to) {
+      const notIt = movedNotice(rec.agentNotice);
+      if (notIt) rec.agentNotice = notIt;
+      else delete rec.agentNotice;
+    }
     return rec.agentNotice;
   },
 

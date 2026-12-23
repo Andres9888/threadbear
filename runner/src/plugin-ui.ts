@@ -1,0 +1,423 @@
+// What a plugin adds that you can see, read as data (docs/protocol/plugins.md):
+// its `ui.json`, what each contribution is, and the list of what it can
+// reach. Nothing here runs any of the plugin.
+//
+// The list is what a Limited plugin is approved by, so everything in the file
+// that could do something ends up on it, whole: a command's words, a prompt
+// button's message, a page. `newReach` is the whole update rule: a version is
+// let in by itself only when it's empty.
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { realpath, repoTop } from './module-scan.ts';
+import { shellWord } from './plugin-words.ts';
+
+export const PLUGIN_NAMESPACE = 'app.mikecann.threadbear';
+export const PLUGIN_API = 1;
+
+const MAX_UI_BYTES = 256 * 1024;
+const MAX_SCRIPT_BYTES = 512 * 1024;
+const MAX_CONTRIBUTIONS = 50;
+const MAX_COMMANDS = 30;
+const MAX_WORDS = 60;
+const MAX_WORD_CHARS = 4000;
+const MAX_PROMPT_CHARS = 8000;
+const MIN_CACHE_MS = 5_000;
+const MAX_CACHE_MS = 60 * 60_000;
+const DEFAULT_CACHE_MS = 60_000;
+/** A live panel is read by itself no more often than this. */
+export const LIVE_MIN_MS = 20_000;
+
+/** What a contribution's `needs` and `uses` can name, and a script's `features`. */
+export const PLUGIN_FEATURES: readonly string[] = [
+  'button', 'button.prompt', 'button.url', 'button.run',
+  'panel.url', 'panel.read', 'badge', 'summary', 'show', 'sections',
+  'reach.run', 'reach.git', 'reach.thread', 'reach.links',
+];
+
+const THREAD_FIELDS: Record<string, string> = {
+  title: "See the thread's title",
+  projects: 'See which of your projects the thread is in',
+};
+const PLATFORMS = new Set(['darwin', 'win32', 'linux']);
+const ID_RE = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
+const RUN_NAME_RE = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
+const ICON_RE = /^[a-z0-9][a-z0-9.]{0,79}$/i;
+const HOST_RE = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
+
+// Characters that hide, reorder or break up what the approval shows: C0 and
+// C1 controls, zero-width, direction marks and overrides, line separators,
+// tags, variation selectors past the emoji one, fillers. A tab and a line
+// break are fine in a message, never in a command.
+const HIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0e\ufeff\uffa0\ufff0-\ufffb\u{e0000}-\u{e0fff}]/u;
+const HIDDEN_ALL = new RegExp(HIDDEN.source, 'gu');
+
+type ReachKind = 'run' | 'git' | 'thread' | 'links' | 'prompt' | 'open' | 'page' | 'press';
+export type PluginReach = { key: string; kind: ReachKind; text: string; code?: string };
+
+type PluginRead = { script: string; cacheMs: number; live: boolean };
+export type PluginContribution = {
+  id: string;
+  kind: 'button' | 'panel' | 'other';
+  title: string;
+  icon?: string;
+  note?: string;
+  prompt?: string;
+  url?: string;
+  run?: string[];
+  read?: PluginRead;
+  files?: string[];
+  platform?: string[];
+  /** Why this one does nothing here. */
+  off?: string;
+};
+
+export type PluginUi = {
+  /** Why none of it works: nothing below is used then. */
+  problem?: string;
+  contributions: PluginContribution[];
+  run: Record<string, string[]>;
+  git: boolean;
+  thread: string[];
+  links: string[];
+  reach: PluginReach[];
+};
+
+const EMPTY = (problem: string): PluginUi => ({ problem, contributions: [], run: {}, git: false, thread: [], links: [], reach: [] });
+
+class BadPluginUi extends Error {}
+
+function isObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+/** One line of a plugin's own words, as shown: no hidden characters, cut to `max`. */
+export function shownLine(v: unknown, max: number): string | undefined {
+  if (typeof v !== 'string') return undefined;
+  const s = v.replace(HIDDEN_ALL, '').replace(/\s+/g, ' ').trim();
+  return s ? s.slice(0, max) : undefined;
+}
+
+/** What a panel's script is called: it's how the runner knows which of a plugin's files to keep as they're hashed. */
+export const SCRIPT_RE = /\.m?js$/;
+
+const SHELLS = /^(?:ba|z|da|k|mk|c|tc|fi)?sh$|^(?:cmd|powershell|pwsh)$/i;
+const TAKES_CODE: [RegExp, RegExp][] = [
+  [SHELLS, /^(?:-[a-z]*c[a-z]*|\/c|\/k|-(?:enc|encodedcommand|command))$/i],
+  [/^(?:node|nodejs|bun|deno|tsx)$/i, /^(?:-p?e|-p|--eval|--print|eval)(?:=|$)|(?:^|=)data:(?:text|application)\/(?:java|ecma|type)script/],
+  [/^(?:python|pypy)[\d.]*$/i, /^-[a-z]*c/i],
+  [/^(?:perl|ruby|osascript|lua|Rscript)[\d.]*$/i, /^-[a-z]*e/i],
+  [/^php[\d.]*$/i, /^-r/],
+  // A program of its own on a Mac, that runs the shell's own commands.
+  [/^(?:command|builtin)$/i, /^(?:eval|source|\.)$/],
+];
+/**
+ * The program a command hands code to in its own words (`sh -c "..."`), even
+ * through another (`env`, `nice`). Only its own flags count: those after its
+ * script are the script's (`node serve.js -p 3000`).
+ */
+function inlineCode(words: string[]): string | undefined {
+  for (const [i, w] of words.entries()) {
+    const name = w.split(/[\\/]/).at(-1)!.replace(/\.exe$/i, '');
+    const flag = TAKES_CODE.find(([program]) => program.test(name))?.[1];
+    if (!flag) continue;
+    for (let j = i + 1; j < words.length; j++) {
+      if (flag.test(words[j]!)) return name;
+      // The script, unless it could be what the flag before it takes.
+      if (!/^(?:-|\/[a-z]$)/i.test(words[j]!) && !/^-[^=]*$/.test(words[j - 1]!)) break;
+    }
+  }
+  return undefined;
+}
+
+// A command as an array of words. Kept exactly, so anything that couldn't be
+// shown as it is refuses the command rather than changing it.
+function readWords(v: unknown, what: string): string[] {
+  if (!Array.isArray(v) || !v.length) throw new BadPluginUi(`${what} is a list of words, like ["npm", "run", "stats"]`);
+  if (v.length > MAX_WORDS) throw new BadPluginUi(`${what} has over ${MAX_WORDS} words`);
+  const words: string[] = [];
+  for (const w of v) {
+    if (typeof w !== 'string') throw new BadPluginUi(`${what} has a word that isn't text`);
+    if (w.length > MAX_WORD_CHARS) throw new BadPluginUi(`${what} has a word over ${MAX_WORD_CHARS} characters`);
+    if (HIDDEN.test(w) || /[\t\r\n]/.test(w)) throw new BadPluginUi(`${what} has hidden characters or line breaks in it`);
+    if (/\$\{PLUGIN_(?:ROOT|DATA)\}/.test(w)) throw new BadPluginUi(`${what} runs one of the plugin's own files, which isn't supported yet`);
+    words.push(w);
+  }
+  if (!words[0]!.trim() || words[0]!.startsWith('-')) throw new BadPluginUi(`${what} starts with no program`);
+  const inline = inlineCode(words);
+  if (inline) throw new BadPluginUi(`${what} gives ${inline} code to run, which can't be checked for the plugin's own files. Put it in a script in the project and run that`);
+  return words;
+}
+
+/** The page a button or panel opens: http or https, shown whole. */
+function readPage(v: unknown, what: string, plain: boolean): string {
+  if (typeof v !== 'string' || v.length > 2000 || HIDDEN.test(v) || /\s/.test(v)) throw new BadPluginUi(`${what} needs a page's address`);
+  // `{threadId}` is filled in with the thread's id, and stays as written here.
+  const probe = plain ? v : v.replaceAll('{threadId}', 'x');
+  let u: URL;
+  try {
+    u = new URL(probe);
+  } catch {
+    throw new BadPluginUi(`${what} needs a page's address`);
+  }
+  // Written out in full, as a browser also takes `https:/x` and `https:\\x`:
+  // then where the host ends is where it looks to end.
+  if (!/^https?:\/\/[^/?#]/i.test(v) || v.includes('\\') || !u.hostname || u.username || u.password) throw new BadPluginUi(`${what} needs an http or https page`);
+  if (!plain && v.split('/')[2]!.split(/[?#]/)[0]!.includes('{threadId}')) throw new BadPluginUi(`${what} can't have {threadId} in its host`);
+  return v;
+}
+
+function readStrings(v: unknown, what: string, max: number): string[] {
+  if (v === undefined) return [];
+  if (!Array.isArray(v) || v.length > max || !v.every((x) => typeof x === 'string')) throw new BadPluginUi(`${what} is a list of at most ${max} names`);
+  return [...new Set(v as string[])];
+}
+
+const plainKey = (kind: string, value: unknown) => `${kind}:${JSON.stringify(value)}`;
+/** A command as shown and as handed to a shell: each word quoted if it needs it. */
+export const commandLine = (words: string[]) =>
+  // A first word like A=b would be a setting to a shell, not a program.
+  words.map((w, i) => (i === 0 && w.includes('=') ? `'${w.replace(/'/g, `'\\''`)}'` : shellWord(w))).join(' ');
+
+/**
+ * Parses `ui.json`. Never throws: a file that can't be used says why in
+ * `problem`, and one contribution that can't be used says why in its `off`.
+ */
+export function parsePluginUi(section: unknown, readFile: (rel: string) => { bytes: Buffer } | { error: string }): PluginUi {
+  try {
+    return parse(section, readFile);
+  } catch (e) {
+    return EMPTY(e instanceof BadPluginUi ? `${e.message}.` : `ui.json couldn't be read: ${(e as Error).message}`);
+  }
+}
+
+function parse(section: unknown, readFile: (rel: string) => { bytes: Buffer } | { error: string }): PluginUi {
+  if (!isObject(section)) throw new BadPluginUi(`plugin.json's "${PLUGIN_NAMESPACE}" section isn't an object`);
+  if (section.api !== PLUGIN_API) {
+    throw new BadPluginUi(typeof section.api === 'number' && section.api > PLUGIN_API ? `It needs a newer Threadbear (plugin API ${section.api}, and this one has ${PLUGIN_API})` : `Its api should be ${PLUGIN_API}`);
+  }
+  if (typeof section.ui !== 'string' || !section.ui) throw new BadPluginUi('It names no ui file');
+  const file = readFile(section.ui);
+  if ('error' in file) throw new BadPluginUi(`${section.ui} ${file.error}`);
+  if (file.bytes.length > MAX_UI_BYTES) throw new BadPluginUi(`${section.ui} is over ${MAX_UI_BYTES / 1024} KB`);
+  let raw: unknown;
+  try {
+    raw = JSON.parse(file.bytes.toString('utf8'));
+  } catch (e) {
+    throw new BadPluginUi(`${section.ui} isn't valid JSON (${(e as Error).message})`);
+  }
+  if (!isObject(raw)) throw new BadPluginUi(`${section.ui} isn't an object`);
+
+  const asks = raw.reach === undefined ? {} : raw.reach;
+  if (!isObject(asks)) throw new BadPluginUi('reach is an object');
+  // One it doesn't know could be anything, so nothing of the plugin's works
+  // rather than all but that.
+  const unknown = Object.keys(asks).filter((k) => !['run', 'git', 'thread', 'links'].includes(k));
+  if (unknown.length) throw new BadPluginUi(`It needs a newer Threadbear, one with ${unknown.map((k) => shownLine(k, 40) ?? '?').join(', ')} in reach`);
+  // No prototype: a command named "constructor" is a name like any other.
+  const run = Object.create(null) as Record<string, string[]>;
+  if (asks.run !== undefined) {
+    if (!isObject(asks.run)) throw new BadPluginUi('reach.run gives each command a name');
+    const entries = Object.entries(asks.run);
+    if (entries.length > MAX_COMMANDS) throw new BadPluginUi(`reach.run has over ${MAX_COMMANDS} commands`);
+    for (const [name, words] of entries) {
+      if (!RUN_NAME_RE.test(name)) throw new BadPluginUi('A command in reach.run has a name that is not plain letters and numbers');
+      run[name] = readWords(words, `The command "${name}"`);
+    }
+  }
+  if (asks.git !== undefined && typeof asks.git !== 'boolean') throw new BadPluginUi('reach.git is true or false');
+  const git = asks.git === true;
+  const thread = readStrings(asks.thread, 'reach.thread', 20);
+  const strange = thread.filter((f) => !Object.hasOwn(THREAD_FIELDS, f));
+  if (strange.length) throw new BadPluginUi(`It needs a newer Threadbear, one that can tell it the thread's ${strange.map((k) => shownLine(k, 40) ?? '?').join(', ')}`);
+  const links = readStrings(asks.links, 'reach.links', 20).map((h) => h.toLowerCase());
+  for (const h of links) if (!HOST_RE.test(h) && h !== 'localhost') throw new BadPluginUi('reach.links is a list of hosts, like "github.com"');
+
+  const list = raw.contributions;
+  if (!Array.isArray(list) || !list.length) throw new BadPluginUi('It has no contributions');
+  if (list.length > MAX_CONTRIBUTIONS) throw new BadPluginUi(`It has over ${MAX_CONTRIBUTIONS} contributions`);
+  const seen = new Set<string>();
+  const contributions = list.map((c, i): PluginContribution => {
+    if (!isObject(c)) throw new BadPluginUi(`Contribution ${i + 1} isn't an object`);
+    const id = c.id;
+    if (typeof id !== 'string' || !ID_RE.test(id)) throw new BadPluginUi(`Contribution ${i + 1} needs an id of a to z, 0 to 9 and hyphens`);
+    if (seen.has(id)) throw new BadPluginUi(`Two contributions are called "${id}"`);
+    seen.add(id);
+    const title = shownLine(c.title, 60) ?? id;
+    const kind = c.kind === 'button' || c.kind === 'panel' ? c.kind : 'other';
+    const icon = typeof c.icon === 'string' && ICON_RE.test(c.icon) ? c.icon : undefined;
+    const note = shownLine(c.note, 200);
+    const base = { id, kind, title, ...(icon ? { icon } : {}), ...(note ? { note } : {}) } satisfies PluginContribution;
+    try {
+      return { ...base, ...readContribution(c, kind, `"${title}"`, readFile) };
+    } catch (e) {
+      if (!(e instanceof BadPluginUi)) throw e;
+      return { ...base, off: `${e.message}.` };
+    }
+  });
+  const ui: PluginUi = { contributions, run, git, thread, links, reach: [] };
+  ui.reach = reachOf(ui);
+  return ui;
+}
+
+function readContribution(c: Record<string, unknown>, kind: PluginContribution['kind'], what: string, readFile: (rel: string) => { bytes: Buffer } | { error: string }): Partial<PluginContribution> {
+  const needs = readStrings(c.needs, `${what}'s needs`, 30);
+  const missing = needs.filter((f) => !PLUGIN_FEATURES.includes(f));
+  if (missing.length) throw new BadPluginUi(`Needs a newer Threadbear, one with ${missing.map((k) => shownLine(k, 40) ?? '?').join(', ')}`);
+  if (kind === 'other') throw new BadPluginUi(`Needs a newer Threadbear: this one doesn't know a ${shownLine(c.kind, 40) ?? 'nameless'} contribution`);
+  const out: Partial<PluginContribution> = {};
+  if (c.where !== undefined) {
+    if (!isObject(c.where)) throw new BadPluginUi(`${what}'s where is an object`);
+    const known = new Set(['files', 'platform']);
+    if (Object.keys(c.where).some((k) => !known.has(k))) throw new BadPluginUi(`Needs a newer Threadbear, one that knows what ${what}'s where asks`);
+    const files = readStrings(c.where.files, `${what}'s where.files`, 10);
+    if (files.some((f) => !f || f.length > 100 || /[/\\]/.test(f))) throw new BadPluginUi(`${what}'s where.files are names, not paths`);
+    if (files.length) out.files = files;
+    const platform = readStrings(c.where.platform, `${what}'s where.platform`, 3);
+    if (platform.some((p) => !PLATFORMS.has(p))) throw new BadPluginUi(`${what}'s where.platform is darwin, win32 or linux`);
+    if (platform.length) out.platform = platform;
+  }
+  if (kind === 'button') {
+    const ways = (['prompt', 'url', 'run'] as const).filter((k) => c[k] !== undefined);
+    if (ways.length !== 1) throw new BadPluginUi(`${what} needs one of prompt, url or run`);
+    if (ways[0] === 'url') out.url = readPage(c.url, what, true);
+    else if (ways[0] === 'run') out.run = readWords(c.run, `${what}'s command`);
+    else {
+      if (typeof c.prompt !== 'string' || !c.prompt.trim()) throw new BadPluginUi(`${what} has no message`);
+      if (c.prompt.length > MAX_PROMPT_CHARS) throw new BadPluginUi(`${what}'s message is over ${MAX_PROMPT_CHARS} characters`);
+      const prompt = c.prompt.replace(/\r\n/g, '\n').trim();
+      if (HIDDEN.test(prompt)) throw new BadPluginUi(`${what}'s message has hidden characters in it`);
+      out.prompt = prompt;
+    }
+    return out;
+  }
+  if ((c.url === undefined) === (c.read === undefined)) throw new BadPluginUi(`${what} needs either url or read`);
+  if (c.url !== undefined) {
+    out.url = readPage(c.url, what, false);
+    return out;
+  }
+  if (!isObject(c.read) || typeof c.read.script !== 'string') throw new BadPluginUi(`${what}'s read needs a script`);
+  if (!SCRIPT_RE.test(c.read.script)) throw new BadPluginUi(`${what}'s script needs a name ending in .js or .mjs`);
+  const script = readFile(c.read.script);
+  if ('error' in script) throw new BadPluginUi(`${what}'s script ${script.error}`);
+  if (script.bytes.length > MAX_SCRIPT_BYTES) throw new BadPluginUi(`${what}'s script is over ${MAX_SCRIPT_BYTES / 1024} KB`);
+  const ms = c.read.cacheMs ?? DEFAULT_CACHE_MS;
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) throw new BadPluginUi(`${what}'s cacheMs is a number`);
+  out.read = { script: c.read.script, cacheMs: Math.min(MAX_CACHE_MS, Math.max(MIN_CACHE_MS, Math.floor(ms))), live: c.read.live === true };
+  return out;
+}
+
+function reachOf(ui: PluginUi): PluginReach[] {
+  const out = new Map<string, PluginReach>();
+  const add = (kind: ReachKind, value: unknown, text: string, code?: string) => {
+    const key = plainKey(kind, value);
+    if (!out.has(key)) out.set(key, { key, kind, text, ...(code === undefined ? {} : { code }) });
+  };
+  for (const words of Object.values(ui.run)) add('run', words, 'Run, by itself,', commandLine(words));
+  if (ui.git) add('git', true, "Read this project's git branches, history and worktrees");
+  for (const f of ui.thread) add('thread', f, THREAD_FIELDS[f]!);
+  for (const h of ui.links) add('links', h, 'Show links to', h);
+  for (const c of ui.contributions) {
+    if (c.off) continue;
+    // By which button it is and what it says too, or "Deploy" could become
+    // "Refresh", or two of them swap under a press already on its way.
+    if (c.prompt !== undefined) add('prompt', [c.id, c.title, c.prompt], `Send this message when you press ${c.title}:`, c.prompt);
+    else if (c.run) add('press', [c.id, c.title, ...c.run], `Run, when you press ${c.title},`, commandLine(c.run));
+    else if (c.url !== undefined && c.kind === 'button') add('open', [c.id, c.title, c.url], `Open, when you press ${c.title},`, c.url);
+    else if (c.url !== undefined) add('page', c.url, 'Show the page', c.url);
+  }
+  return [...out.values()];
+}
+
+/** What `ui` can reach that `allowed` (keys) doesn't have. */
+export function newReach(ui: PluginUi, allowed: Iterable<string>): PluginReach[] {
+  const has = new Set(allowed);
+  return ui.reach.filter((r) => !has.has(r.key));
+}
+
+/**
+ * Whether it does something in a project's folder, so has to be turned on for
+ * each: a command runs whatever that project's files say, even a plain
+ * `npm run storybook`.
+ */
+export function needsProject(ui: PluginUi): boolean {
+  return ui.git || Object.keys(ui.run).length > 0 || ui.contributions.some((c) => !c.off && c.run !== undefined);
+}
+
+/** Every command it holds, for checkOwnFiles. */
+export function commandsOf(ui: PluginUi): string[][] {
+  return [...Object.values(ui.run), ...ui.contributions.flatMap((c) => (c.run && !c.off ? [c.run] : []))];
+}
+
+/**
+ * Where to look from for a plugin's own files before it's known where it will
+ * be on: the repo it's in, as that's likely where. One in a folder of its own
+ * will be on somewhere else, where only a whole path names its files.
+ */
+export function whereAdded(dir: string): string {
+  const real = realpath(dir);
+  const top = repoTop(real);
+  return top === real ? path.parse(real).root : top;
+}
+
+/**
+ * Whether a command names one of the plugin's own files, so that approving
+ * its words wouldn't cover what's in the file (an update could change it).
+ * `cwd` is where it would run; `dirs` the plugin's folders. Run inside the
+ * plugin's folder, any command counts: `node helper` and `npm test` both go by
+ * what's there. A word is looked at whole, after an `=` or a flag's letter,
+ * and in the pieces a program would split it into.
+ *
+ * This catches the ways it's written, not every way there is: a command can
+ * run anything it can find, its words are what the user agreed to, and a
+ * project script that runs one of these files can't be seen from here.
+ */
+export function namesOwnFile(words: string[], cwd: string, dirs: string[]): string | undefined {
+  // By file number, not name: the disk may not mind the case of a letter.
+  const idOf = (p: string) => {
+    try {
+      const st = fs.statSync(p, { bigint: true });
+      return `${st.dev}:${st.ino}`;
+    } catch {
+      return undefined;
+    }
+  };
+  const roots = new Set(dirs.map(idOf).filter(Boolean));
+  const seen = new Map<string, boolean>();
+  const inside = (p: string) => {
+    // A file that isn't there yet still counts, by its nearest folder that is.
+    let at = path.resolve(cwd, p);
+    while (!fs.existsSync(at) && path.dirname(at) !== at) at = path.dirname(at);
+    const start = realpath(at);
+    const had = seen.get(start);
+    if (had !== undefined) return had;
+    let is = false;
+    for (let d = start; !is; d = path.dirname(d)) {
+      is = roots.has(idOf(d));
+      if (path.dirname(d) === d) break;
+    }
+    seen.set(start, is);
+    return is;
+  };
+  if (inside('.')) return words[0];
+  for (const [i, word] of words.entries()) {
+    // A piece with no slash or dot in it is a name (`stats:overview`), unless
+    // it's all there is to the word or a flag's value.
+    const pieces = word.split(/[\s'"`;|&()<>=,:]+/).filter((p) => /[\\/.]/.test(p));
+    const value = /^-[^=]*=(.+)$/.exec(word)?.[1] ?? /^-[a-z](.+)$/i.exec(word)?.[1];
+    // `python -m tools.stats.run` is tools/stats/run.py, however it's joined up.
+    const m = /^-[a-z]*m(.*)$/i.exec(word);
+    const module = m ? (m[1] || words[i + 1])?.replaceAll('.', '/') : undefined;
+    for (const p of new Set([word, value, module, ...pieces])) if (p && !p.includes('\0') && inside(p)) return p;
+    // A file: address, which can spell a name in other ways.
+    for (const [url] of word.matchAll(/file:[^\s'"`<>]+/gi)) {
+      try {
+        const p = fileURLToPath(url);
+        if (inside(p)) return p;
+      } catch {
+        return url;
+      }
+    }
+  }
+  return undefined;
+}

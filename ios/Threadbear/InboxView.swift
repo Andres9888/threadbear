@@ -715,7 +715,7 @@ struct ThreadRow: View {
                     .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
                 // How long the turn has run, ticking once a second.
                 TimelineView(.periodic(from: .now, by: 1)) { context in
-                    let elapsed = RowStatus.workingLabel(since: thread.lastActivityAt, now: context.date)
+                    let elapsed = RowStatus.workingLabel(since: thread.workingSince(now: context.date), now: context.date)
                     Text(underRunning ? elapsed : "Working " + elapsed)
                         .monospacedDigit()
                         .contentTransition(.numericText(countsDown: false))

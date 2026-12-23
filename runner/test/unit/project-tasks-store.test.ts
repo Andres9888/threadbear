@@ -11,8 +11,8 @@ import { FakeClock } from '../../src/clock.ts';
 import { nullLogger } from '../../src/log.ts';
 import type { Notification } from '../../src/runner.ts';
 import { fillTask, tagExamples, weekendDue } from '../../src/task-autofill.ts';
-import { taskBadge, taskBadges, dueDay, statusOf, threadLive, type ThreadLive } from '../../src/task-badge.ts';
-import { matchesView, readMatchView, type ShownStatus, type ViewClock } from '../../src/task-view-match.ts';
+import { taskBadge, taskBadges, dueDay, needsYouOf, statusOf, threadLive, type ThreadLive } from '../../src/task-badge.ts';
+import { matchesView, readMatchView, type Shown, type ShownStatus, type ViewClock } from '../../src/task-view-match.ts';
 import { buildViewSystem, listViewLists, parseView, readCurrentView, readViewAnswer, viewContext, type ViewParseDeps } from '../../src/task-views.ts';
 
 // docs/protocol/projects.md, "Tasks".
@@ -1937,16 +1937,19 @@ test('the Tasks badges count the open tasks each badge view matches, a task in t
   assert.deepEqual(taskBadge(tasks, today), { count: 2, tone: 'red' }, 'the old badge goes on as it was');
 });
 
-test("a task's status is raised by its threads, as the Mac's list shows it", () => {
-  const t = (extra: Partial<ProjectTask>) => ({ id: 't1', type: 'task', state: 'todo', threadIds: ['th1'], ...extra }) as ProjectTask;
-  const with_ = (live: ThreadLive | undefined) => () => live;
-  assert.equal(statusOf(t({}), with_('needsYou')), 'needsYou');
-  assert.equal(statusOf(t({}), with_('running')), 'doing');
-  assert.equal(statusOf(t({ state: 'waiting' }), with_('idle')), 'waiting');
-  assert.equal(statusOf(t({}), with_(undefined)), 'todo');
-  assert.equal(statusOf(t({ owner: { kind: 'you' } }), with_('idle')), 'needsYou');
-  assert.equal(statusOf(t({ type: 'question' }), with_('running')), 'doing');
-  assert.equal(statusOf(t({ state: 'done' }), with_('needsYou')), 'done');
+// The Mac's, the website's and the iPhone's too (docs/protocol/task-workspace.md, "Status, and whether it needs you").
+test('the shared task status cases', () => {
+  type Case = { name: string; task: ProjectTask; threads: Record<string, ThreadLive>; expect: Shown };
+  const file = path.join(import.meta.dirname, '../../..', 'shared/cases/task-status.json');
+  const { cases } = JSON.parse(fs.readFileSync(file, 'utf8')) as { cases: Case[] };
+  for (const c of cases) {
+    const live = (id: string) => c.threads[id];
+    assert.deepEqual({ status: statusOf(c.task, live), needsYou: needsYouOf(c.task, live) }, c.expect, c.name);
+  }
+  assert.ok(cases.length >= 30);
+});
+
+test("a thread's wait state says whether it runs or needs the user", () => {
   assert.deepEqual(
     (['card', 'review', 'needsYou', 'working', 'job', 'landing', 'done', 'hibernating', 'archived', undefined] as const).map(threadLive),
     ['needsYou', 'needsYou', 'needsYou', 'running', 'running', 'running', 'idle', 'idle', 'idle', undefined],
@@ -1956,7 +1959,7 @@ test("a task's status is raised by its threads, as the Mac's list shows it", () 
 // The website's and the Mac's saved view cases, through the runner's copy of
 // the matcher (task-view-match.ts), which the badges count with.
 test('the shared saved view cases', () => {
-  type Case = { name: string; view: unknown; task?: ProjectTask; status?: ShownStatus; now?: string; expect: unknown };
+  type Case = { name: string; view: unknown; task?: ProjectTask; status?: ShownStatus; needsYou?: boolean; now?: string; expect: unknown };
   const file = path.join(import.meta.dirname, '../../..', 'shared/cases/task-views.json');
   const { cases } = JSON.parse(fs.readFileSync(file, 'utf8')) as { cases: Case[] };
   const clockAt = (now: string): ViewClock => {
@@ -1968,11 +1971,15 @@ test('the shared saved view cases', () => {
     if (!c.task) continue;
     const view = readMatchView(c.view);
     assert.ok(view, `${c.name}: the view reads`);
-    assert.equal(matchesView(view, c.task, c.status!, clockAt(c.now!)), c.expect, c.name);
+    assert.equal(matchesView(view, c.task, { status: c.status!, needsYou: c.needsYou === true }, clockAt(c.now!)), c.expect, c.name);
     ran++;
   }
   assert.ok(ran >= 200);
 });
+
+// What the model is told today is, when it reads a view's sentence.
+const TUESDAY = { iso: '2026-12-22', weekday: 'Tuesday' };
+const tuesday = () => new Date(2026, 11, 22, 9).getTime();
 
 // docs/protocol/task-workspace.md, "Saved views (desktop)": tasks.parseView.
 test("a saved view's sentence becomes a filter the model can't stretch past the contract", async () => {
@@ -1988,6 +1995,7 @@ test("a saved view's sentence becomes a filter the model can't stretch past the 
   const deps: ViewParseDeps = {
     generate: async (p) => (calls.push(p), answer === undefined ? { ok: false as const, reason: 'no-room' as const, message: 'out' } : { ok: true as const, value: answer, model: 'opus' }),
     log: nullLogger,
+    now: tuesday,
     context: () => ctx,
   };
 
@@ -2003,7 +2011,7 @@ test("a saved view's sentence becomes a filter the model can't stretch past the 
   assert.match(calls[0].system ?? '', /^Lists: Backlog, Up next, Ideas, errands$/m);
   assert.match(calls[0].system ?? '', /- weekend: "Put up the pegboard wall"/);
   assert.match(calls[0].system ?? '', /- video$/m);
-  assert.equal(buildViewSystem(ctx), calls[0].system);
+  assert.equal(buildViewSystem(ctx, TUESDAY), calls[0].system);
 
   // Unknown fields and ops, bad values and unknown ids are dropped; a
   // clause left with nothing goes; names and lists are matched without case.
@@ -2060,6 +2068,9 @@ test("a saved view's sentence becomes a filter the model can't stretch past the 
   // Nothing usable: no view, a reason, and what it couldn't use.
   answer = '{"name":"Cats","filter":{"all":[{"field":"tag","op":"is","values":["cats"]}]},"unused":["about cats"]}';
   assert.deepEqual(await parseView(deps, 'about cats'), { unused: ['about cats'], reason: 'Nothing in that could be made into a filter.' });
+  // A day that isn't real takes its condition out, and is said to have been.
+  answer = JSON.stringify({ name: 'Urgent', filter: { all: [{ field: 'priority', op: 'is', values: ['urgent'] }, { any: [{ field: 'due', op: 'on', values: ['2027-02-29'] }, { field: 'due', op: 'between', values: ['2027-01-01'] }, { field: 'due', op: 'on', values: [' '] }] }] }, unused: [] });
+  assert.deepEqual((await parseView(deps, 'urgent, on 29 feb')).unused, ['2027-02-29', '2027-01-01', 'the due date']);
 
   // An unreadable reply, a model out of room, and no model at all.
   answer = 'Sure! Here is your view: high priority';
@@ -2080,7 +2091,7 @@ test('"or" between fields reads as a group inside all, checked like any clause, 
   const urgent = { field: 'priority', op: 'is', values: ['urgent'] };
   const weekend = { field: 'tag', op: 'is', values: ['weekend'] };
   const said = 'urgent tasks, so things due today or overdue or with the urgent priority flag';
-  assert.match(buildViewSystem(ctx), /"or" between conditions on different fields makes one group/);
+  assert.match(buildViewSystem(ctx, TUESDAY), /"or" between conditions on different fields makes one group/);
   assert.deepEqual(readViewAnswer({ name: 'Urgent', filter: { all: [{ any: [due, urgent] }] }, unused: [] }, said, ctx), {
     view: { name: 'Urgent', filter: { all: [{ any: [due, urgent] }] } },
     unused: [],
@@ -2107,11 +2118,11 @@ test('a mostly-"or" sentence reads as an any filter of and-groups; groups joinin
   const ctx = { projects: [{ id: 'p1', title: 'Threadbear' }], lists: listViewLists([]), tags: ['weekday', 'weekend'] };
   const weekday = { field: 'tag', op: 'is', values: ['weekday'] };
   const urgent = { field: 'priority', op: 'is', values: ['urgent'] };
-  const upNext = { field: 'list', op: 'is', values: ['Up next'] };
+  const upNext = { field: 'status', op: 'is', values: ['upNext'] };
   const bug = { field: 'kind', op: 'is', values: ['bug'] };
-  const said = 'tagged weekday, or urgent and on Up next';
-  const system = buildViewSystem(ctx);
-  assert.ok(system.includes('"tagged weekday, or urgent and on Up next" is any: [tag is [weekday], {"all": [priority is [urgent], list is [Up next]]}]'), 'the prompt shows an or filter of and-groups');
+  const said = 'tagged weekday, or urgent and up next';
+  const system = buildViewSystem(ctx, TUESDAY);
+  assert.ok(system.includes('"tagged weekday, or urgent and up next" is any: [tag is [weekday], {"all": [priority is [urgent], status is [upNext]]}]'), 'the prompt shows an or filter of and-groups');
   assert.match(system, /"has a due date" is due is \[any\]/, 'and how to say "has one"');
   assert.match(system, /isNot \[none\]/);
   // An "or" filter with an and-group, written with no `all` key.
@@ -2146,7 +2157,7 @@ test('with `current` a change can switch the open view to "or", and a view that 
   const ctx = { projects: [], lists: listViewLists([]), tags: ['weekday'] };
   let answer = '';
   const calls: { system?: string; prompt: string }[] = [];
-  const deps: ViewParseDeps = { generate: async (p) => (calls.push(p), { ok: true as const, value: answer, model: 'opus' }), log: nullLogger, context: () => ctx };
+  const deps: ViewParseDeps = { generate: async (p) => (calls.push(p), { ok: true as const, value: answer, model: 'opus' }), log: nullLogger, now: tuesday, context: () => ctx };
   const weekday = { field: 'tag', op: 'is' as const, values: ['weekday'] };
   const urgent = { field: 'priority', op: 'is' as const, values: ['urgent'] };
   const upNext = { field: 'list', op: 'is' as const, values: ['Up next'] };
@@ -2161,7 +2172,7 @@ test('with `current` a change can switch the open view to "or", and a view that 
   answer = JSON.stringify({ name: 'Either', filter: { any: [weekday, { all: [urgent, someday] }, upNext] } });
   assert.deepEqual(await parseView(deps, 'or on up next', orLine), { view: { name: 'Either', filter: { any: [weekday, { all: [urgent, someday] }, upNext] } }, unused: [], changed: true });
   assert.ok(calls[1].prompt.includes(JSON.stringify(orLine)));
-  assert.equal(calls[1].system, buildViewSystem({ ...ctx, lists: [...ctx.lists, 'Someday'] }, true));
+  assert.equal(calls[1].system, buildViewSystem({ ...ctx, lists: [...ctx.lists, 'Someday'] }, TUESDAY, true));
   // Back as it was, written either way round, is no change.
   answer = JSON.stringify({ name: 'Either', filter: { all: [], any: [weekday, { all: [urgent, someday] }] } });
   assert.deepEqual(await parseView(deps, 'hmm', orLine), { unused: [], reason: "That didn't change anything in this view.", changed: true });
@@ -2177,6 +2188,7 @@ test('with `current` the model changes the open view: it sees the view, keeps th
   const deps: ViewParseDeps = {
     generate: async (p) => (calls.push(p), answer === undefined ? { ok: false as const, reason: 'no-room' as const, message: 'out' } : { ok: true as const, value: answer, model: 'opus' }),
     log: nullLogger,
+    now: tuesday,
     context: () => ctx,
   };
   const due = { field: 'due', op: 'is' as const, values: ['overdue', 'today'] };
@@ -2195,7 +2207,7 @@ test('with `current` the model changes the open view: it sees the view, keeps th
   assert.match(calls[0].prompt, /also anything urgent/);
   assert.ok(calls[0].prompt.includes(JSON.stringify(current)), 'the view goes to the model as JSON in its own shape');
   assert.match(calls[0].system ?? '', /"also X"/);
-  assert.equal(calls[0].system, buildViewSystem({ ...ctx, tags: ['weekend', 'someday'] }, true));
+  assert.equal(calls[0].system, buildViewSystem({ ...ctx, tags: ['weekend', 'someday'] }, TUESDAY, true));
 
   // No name, or one it can't use, keeps the view's; asking for one renames it.
   answer = JSON.stringify({ filter: { all: [due] } });
@@ -2225,7 +2237,7 @@ test('with `current` the model changes the open view: it sees the view, keeps th
   const before = calls.length;
   assert.deepEqual(await parseView(deps, 'urgent'), { view: { name: 'Urgent', filter: { all: [urgent] } }, unused: [] });
   assert.equal(calls[before].prompt, 'They said: urgent');
-  assert.equal(calls[before].system, buildViewSystem(ctx));
+  assert.equal(calls[before].system, buildViewSystem(ctx, TUESDAY));
   assert.doesNotMatch(calls[before].system ?? '', /"also X"/);
 });
 
@@ -2299,6 +2311,53 @@ test('`current` is read as strictly as a view the model writes: anything off is 
   assert.deepEqual(await taskMethods(store)['tasks.parseView']({ text: 'x', current: { name: 'A', filter: { all: [] } } }), { unused: [], reason: 'No model is set up on this runner to read that.', changed: true });
 });
 
+test('a due clause takes days with a date op, exactly as the contract has them, and between is written earliest first', async () => {
+  const ctx = { projects: [], lists: listViewLists([]), tags: ['weekday'] };
+  const urgent = { field: 'priority', op: 'is' as const, values: ['urgent'] };
+  const dueOn = (op: string, ...values: unknown[]) => ({ field: 'due', op, values });
+  const january = dueOn('between', '2027-01-01', '2027-01-31');
+  const flipped = dueOn('between', '2027-01-31', '2027-01-01');
+  const oneDay = dueOn('between', '2026-12-25', '2026-12-25');
+  const answered = (filter: unknown) => readViewAnswer({ name: 'V', filter }, 'v', ctx).view?.filter;
+
+  const kept = [...['on', 'before', 'after', 'onOrBefore', 'onOrAfter'].map((op) => dueOn(op, '2026-12-25')), january, oneDay];
+  assert.deepEqual(answered({ all: kept }), { all: kept });
+  assert.deepEqual(answered({ all: [flipped, { any: [flipped, urgent] }] }), { all: [january, { any: [january, urgent] }] });
+  assert.deepEqual(answered({ any: [{ all: [flipped, urgent] }, oneDay] }), { any: [{ all: [january, urgent] }, oneDay] });
+
+  // Anything else is dropped from an answer, and refused in the open view.
+  for (const bad of [
+    dueOn('before'), dueOn('before', '2026-12-25', '2026-12-26'), dueOn('before', 'today'), dueOn('before', '2026-12-25T00:00:00Z'),
+    dueOn('on', '2026-02-31'), dueOn('on', ' 2026-12-25 '), dueOn('on', 20261225), dueOn('Before', '2026-12-25'),
+    dueOn('between', '2026-12-25'), dueOn('between', '2026-12-25', '2026-13-01'), dueOn('between', '2026-12-25', '2026-12-26', '2026-12-27'),
+    { field: 'due', op: 'on', values: '2026-12-25' }, { field: 'due', op: 'on' }, dueOn('is', '2026-12-25'), dueOn('isNot', '2026-12-25'),
+    { field: 'added', op: 'before', values: ['2026-12-01'] }, { field: 'title', op: 'on', values: ['2026-12-25'] },
+  ]) {
+    assert.deepEqual(answered({ all: [bad, urgent] }), { all: [urgent] }, JSON.stringify(bad));
+    assert.equal(typeof readCurrentView({ name: 'A', filter: { all: [bad] } }), 'string', JSON.stringify(bad));
+    assert.equal(typeof readCurrentView({ name: 'A', filter: { any: [urgent, { all: [bad, urgent] }] } }), 'string', JSON.stringify(bad));
+  }
+
+  // The open view is taken as saved, its days either way round.
+  for (const clause of [...kept, flipped]) {
+    for (const filter of [{ all: [clause] }, { any: [urgent, { all: [clause, urgent] }] }]) assert.deepEqual(readCurrentView({ name: 'A', filter }), { name: 'A', filter });
+  }
+  // The same days the other way round are no change; other days are.
+  let answer = '';
+  const calls: { system?: string }[] = [];
+  const deps: ViewParseDeps = { generate: async (p) => (calls.push(p), { ok: true as const, value: answer, model: 'opus' }), log: nullLogger, now: tuesday, context: () => ctx };
+  const current = readCurrentView({ name: 'A', filter: { all: [flipped] } });
+  assert.ok(typeof current !== 'string');
+  answer = JSON.stringify({ name: 'A', filter: { all: [january] } });
+  assert.deepEqual(await parseView(deps, 'hmm', current), { unused: [], reason: "That didn't change anything in this view.", changed: true });
+  answer = JSON.stringify({ name: 'A', filter: { all: [{ any: [flipped, dueOn('is', 'overdue')] }] } });
+  assert.deepEqual((await parseView(deps, 'also overdue', current)).view?.filter, { all: [{ any: [january, dueOn('is', 'overdue')] }] });
+
+  // The local day and its weekday, so the model can work days out.
+  assert.match(calls[0].system ?? '', /^Today is Tuesday 2026-12-22\.$/m);
+  assert.match(buildViewSystem(ctx, TUESDAY), /onOrBefore/);
+});
+
 test('tasks.parseView refuses empty or overlong text, says when there is no model, and is unknown with Tasks off', async () => {
   const { store } = make({ workspace: true });
   const seen: string[] = [];
@@ -2332,7 +2391,7 @@ test("a view's sentence is read without private projects or their tasks' titles"
   // Through answerParseView, as the command calls it, to the model's prompt.
   const { store } = make({ workspace: true });
   const prompts: string[] = [];
-  const read = (text: string) => parseView({ generate: async (p) => (prompts.push(`${p.system}\n${p.prompt}`), { ok: true as const, value: '{"name":"Garden","filter":{"all":[{"field":"tag","op":"is","values":["garden"]}]}}', model: 'opus' }), log: nullLogger, context: () => ctx }, text);
+  const read = (text: string) => parseView({ generate: async (p) => (prompts.push(`${p.system}\n${p.prompt}`), { ok: true as const, value: '{"name":"Garden","filter":{"all":[{"field":"tag","op":"is","values":["garden"]}]}}', model: 'opus' }), log: nullLogger, now: tuesday, context: () => ctx }, text);
   assert.deepEqual(await answerParseView(store, read, { text: ' garden things ' }), { view: { name: 'Garden', filter: { all: [{ field: 'tag', op: 'is', values: ['garden'] }] } }, unused: [] });
   assert.match(prompts[0]!, /Home/);
   assert.match(prompts[0]!, /Plant the bulbs/);

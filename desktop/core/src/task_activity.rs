@@ -202,6 +202,55 @@ pub fn phrases(body: &str) -> Vec<Phrase> {
         .collect()
 }
 
+/// An entry's phrases as its author's row says them. The librarian filling in
+/// a new task sets several fields at once, each already on show as a chip
+/// above, so that's one phrase naming them.
+pub fn said_by(by: &str, body: &str) -> Vec<Phrase> {
+    let all = phrases(body);
+    if by != "librarian" {
+        return all;
+    }
+    let parts: Vec<&str> = body
+        .split(" · ")
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    let named: Option<Vec<&str>> = parts.iter().map(|p| filled_field(p)).collect();
+    match named.as_deref() {
+        Some([first @ .., last]) if !first.is_empty() => {
+            vec![Phrase::said(format!(
+                "filled in the {} and {last}",
+                first.join(", ")
+            ))]
+        }
+        _ => all,
+    }
+}
+
+/// The field a part set, None for anything but setting one for the first
+/// time (a renamed task counts: long text starts with a rough title).
+fn filled_field(part: &str) -> Option<&'static str> {
+    if part.starts_with("Renamed “") {
+        return Some("title");
+    }
+    match part {
+        "Changed tags" => return Some("tags"),
+        "Changed projects" => return Some("projects"),
+        _ => {}
+    }
+    let (field, now) = part.split_once(" none → ")?;
+    if now == "none" {
+        return None;
+    }
+    Some(match field {
+        "priority" => "priority",
+        "due" => "due date",
+        "list" => "list",
+        "kind" => "type",
+        _ => return None,
+    })
+}
+
 /// Who made an entry: "You", "Librarian", the model for an agent that
 /// recorded one ("Opus 5.5"), its provider's name, or "Agent" for entries
 /// from before the model was recorded.
@@ -277,6 +326,33 @@ mod tests {
 
     fn texts(body: &str) -> Vec<String> {
         phrases(body).iter().map(Phrase::text).collect()
+    }
+
+    #[test]
+    fn the_librarian_filling_in_a_task_is_one_phrase() {
+        let texts = |by, body| {
+            said_by(by, body)
+                .iter()
+                .map(Phrase::text)
+                .collect::<Vec<_>>()
+        };
+        let body =
+            "Renamed “Rough” to “Neat” · due none → 2026-12-22 · kind none → feature · Changed tags";
+        assert_eq!(
+            texts("librarian", body),
+            ["filled in the title, due date, type and tags"]
+        );
+        // The user's own changes, a single one and a real change of mind keep
+        // their words.
+        assert_eq!(texts("you", body).len(), 4);
+        assert_eq!(
+            texts("librarian", "due none → 2026-12-22"),
+            ["set the due date to 22 Dec"]
+        );
+        assert_eq!(
+            texts("librarian", "Changed tags · priority low → high"),
+            ["changed the tags", "raised priority to High from Low"]
+        );
     }
 
     #[test]

@@ -24,7 +24,6 @@ import os from 'node:os';
 import path from 'node:path';
 // The tour's sample threads, the runner's own (it runs TypeScript as it is).
 import { SAMPLE_THREADS } from '../runner/src/samples.ts';
-import { localWhen } from '../runner/src/wake-when.ts';
 import { fileURLToPath } from 'node:url';
 import { reviewDraft, reviewReply, sameDraft } from '../runner/src/reviews.ts';
 import { authProof, isNonce, newNonce } from '../runner/src/rpc-auth.ts';
@@ -973,6 +972,44 @@ function livePagesRequest(method, p) {
   }
   throw rpcError(-32601, `Unknown method ${method}`);
 }
+// The quilt (docs/protocol/quilt.md): off unless TB_MOCK_QUILT is set or
+// `mock.quilt { on: true }` asks. It has someone's 11 squares, all looked at but
+// the 5,000 threads one, which the app hasn't celebrated yet (`celebrated: true`
+// for one that has nothing waiting). `mock.quiltEarn { id }` earns another now.
+const QUILT_AT = '2026-12-01T02:00:00.000Z';
+const QUILT_SQUARES = [
+  ['threads-100'], ['threads-1000'], ['threads-5000'], ['threads-10000', { have: 5000, of: 10000 }],
+  ['days-30'], ['days-100', { have: 58, of: 100 }], ['day-100'], ['agents-5'],
+  ['night'], ['away'], ['month'], ['max'], ['allowance'], ['plugin'], ['asleep'], ['inbox'],
+].map(([name, progress]) => ({ id: `threadbear.${name}`, progress }));
+const QUILT_UNEARNED = ['threads-10000', 'days-100', 'allowance', 'asleep', 'inbox'].map((name) => `threadbear.${name}`);
+let mockQuilt = makeQuilt({ on: Boolean(process.env.TB_MOCK_QUILT) });
+function makeQuilt({ on, celebrated = false }) {
+  const earned = new Map(QUILT_SQUARES.filter((s) => !QUILT_UNEARNED.includes(s.id)).map((s) => [s.id, { at: QUILT_AT, shownAt: QUILT_AT, seenAt: QUILT_AT }]));
+  if (!celebrated) earned.set('threadbear.threads-5000', { at: iso() });
+  return { on, earned, threads: 5000 };
+}
+function quiltNow() {
+  if (!mockQuilt.on) return { on: false };
+  const squares = QUILT_SQUARES.map(({ id, progress }) => {
+    const square = mockQuilt.earned.get(id);
+    return { id, ...(square ?? (progress ? { progress } : {})) };
+  });
+  return { on: true, squares, stats: { threads: mockQuilt.threads, daysInARow: 58, mostInADay: 120, agents: 5 } };
+}
+function markQuilt(ids, fields) {
+  if (!Array.isArray(ids)) throw rpcError(-32602, 'ids is the list of squares.');
+  if (!mockQuilt.on) return quiltNow();
+  let changed = false;
+  for (const id of ids) {
+    const square = mockQuilt.earned.get(id);
+    if (!square || fields.every((f) => square[f])) continue;
+    for (const f of fields) square[f] ??= iso();
+    changed = true;
+  }
+  if (changed) broadcast('quilt.updated', quiltNow());
+  return quiltNow();
+}
 // `artifacts.manage` with `source`, a row's id, in place of a path: a web
 // copy with no file on this Mac is looked up, shared, made private or taken
 // down by it.
@@ -999,6 +1036,256 @@ function manageLivePage(p) {
   return { ...now(), changed: true };
 }
 
+// TB_MOCK_PLUGINS: the Plugins page (docs/protocol/plugins.md) with made-up
+// plugins. Walkies suggests two and Threadbear one with Full access. Added
+// already: Rust checks, whose 1.4.0 wants to reach more; Worktrees, which
+// updated itself; Tandem, with Full access; and Dev server, a folder that's
+// never been allowed and has to be told its projects. `off` lists the added
+// ones without `ui`, as a runner with the experiment off does. Without the
+// switch there's no `plugins.list` at all, as on a runner from before it.
+const pluginDigest = (name, version) => crypto.createHash('sha256').update(`${name} ${version}`).digest('hex');
+const mockPlugins = process.env.TB_MOCK_PLUGINS ? pluginsDemo() : null;
+function pluginsDemo() {
+  const reach = (kind, text, code) => ({ key: `${kind}:${code ?? text}`, kind, text, ...(code ? { code } : {}) });
+  const run = (command) => reach('run', 'Run, by itself,', command);
+  const git = reach('git', "Read this project's git branches, history and worktrees");
+  const title = reach('thread', "See the thread's title");
+  const links = (host) => reach('links', 'Show links to', host);
+  const open = (name, url) => reach('open', `Open, when you press ${name},`, url);
+  const day = 24 * 60 * 60_000;
+  const at = (days) => Date.now() - days * day;
+  const version = (name, v, days, how) => ({ digest: pluginDigest(name, v), version: v, at: at(days), how });
+  const walkies = '/Users/alex/dev/walkies';
+  const threadbear = '/Users/alex/code/threadbear';
+  const files = {
+    // What each folder holds now, and what it can reach.
+    stats: {
+      name: 'walkies-stats', title: 'Walkies stats', version: '1.2.0', description: 'Live numbers from production',
+      adds: [
+        { id: 'stats', kind: 'panel', title: 'Walkies stats', detail: 'reads by itself, at most every 5 minutes' },
+        { id: 'site', kind: 'button', title: 'Website', detail: 'opens walkies.example' },
+        { id: 'map', kind: 'other', title: 'Walk map', detail: '', off: "Needs a newer Threadbear: this one doesn't know a map contribution" },
+      ],
+      reach: [run('npx convex run --prod stats:overview'), title, open('Website', 'https://walkies.example/')],
+    },
+    storybook: {
+      name: 'storybook', title: 'Storybook', version: '1.8.0', description: 'Your Storybook beside the thread',
+      adds: [{ id: 'book', kind: 'panel', title: 'Storybook', detail: 'shows localhost:6006' }],
+      reach: [reach('page', 'Show the page', 'http://localhost:6006')],
+    },
+    release: {
+      name: 'release-tools', title: 'Release tools', version: '0.9.0', description: 'Cuts a release and writes its notes', access: 'full',
+      adds: [], reach: [], fullWhy: ['It runs a program of its own as you, for your agents to use.', "It gives your agents instructions, which they follow with your threads' access."],
+      // Too long for a line, its last word too long for one by itself: the
+      // page has to wrap it, as a cut one could hide its end.
+      mcpCommands: [`release: node ./server.mjs --repo threadbear --channel stable --notes ./notes/next.md --also ${'very-'.repeat(30)}long --then ./last-thing-it-does.sh`],
+      skills: [{ name: 'Cut a release', description: 'Tags the version and writes the notes' }],
+    },
+    rust: {
+      name: 'rust-checks', title: 'Rust checks', version: '1.4.0', description: 'Clippy warnings beside the thread',
+      adds: [{ id: 'clippy', kind: 'panel', title: 'Clippy', detail: 'reads by itself, at most every 10 minutes' }],
+      reach: [links('github.com'), run('cargo audit --json'), run('cargo clippy --message-format=json')],
+    },
+    worktrees: {
+      name: 'worktrees', title: 'Worktrees', version: '2.0.2', description: 'Which worktrees have work left',
+      adds: [{ id: 'trees', kind: 'panel', title: 'Worktrees', detail: 'reads by itself, at most every minute' }],
+      reach: [git, run('git log -1 --format=%cd'), title],
+    },
+    tandem: {
+      name: 'tandem', title: 'Tandem', version: '3.1.0', description: 'Your turn, for video folders', access: 'full',
+      adds: [{ id: 'turn', kind: 'button', title: 'Your turn', detail: 'sends a message' }], reach: [reach('prompt', 'Send this message when you press Your turn:', 'It is my turn in Tandem.')], fullWhy: ['It runs a program of its own as you, for your agents to use.'],
+      mcpCommands: ['tandem: node ./server.mjs --folder ~/Movies'], skills: [],
+    },
+    dev: {
+      name: 'dev-server', title: 'Dev server', version: '0.1.0', description: 'Starts the project and shows its page',
+      adds: [
+        { id: 'start', kind: 'button', title: 'Start', detail: 'runs a command' },
+        { id: 'page', kind: 'panel', title: 'Page', detail: 'shows localhost:5173' },
+      ],
+      reach: [reach('press', 'Run, when you press Start,', 'npm run dev'), reach('page', 'Show the page', 'http://localhost:5173')],
+    },
+  };
+  for (const f of Object.values(files)) f.digest = pluginDigest(f.name, f.version);
+  const allowed = (file, { without = [], versions, projects }) => ({
+    allowed: file.reach.filter((r) => !without.includes(r.code)).map((r) => r.key), projects, everywhere: false, versions, runs: versions[0].digest,
+  });
+  return {
+    files,
+    suggested: [
+      { repo: walkies, repoName: 'Walkies', path: 'tools/walkies-stats', why: 'How many walks are on right now', file: files.stats },
+      { repo: walkies, repoName: 'Walkies', path: 'tools/storybook', why: 'Our component gallery', file: files.storybook },
+      { repo: threadbear, repoName: 'Threadbear', path: 'tools/release', why: 'How we cut a release', file: files.release },
+    ],
+    added: [
+      { id: 'rust-checks', dir: '/Users/alex/plugins/rust-checks', enabled: true, file: files.rust,
+        mine: allowed(files.rust, { without: ['github.com', 'cargo audit --json'], projects: [threadbear], versions: [version('rust-checks', '1.3.0', 13, 'you')] }) },
+      { id: 'worktrees', dir: '/Users/alex/plugins/worktrees', enabled: true, file: files.worktrees,
+        mine: allowed(files.worktrees, { projects: [walkies, threadbear], versions: [version('worktrees', '2.0.2', 2, 'itself'), version('worktrees', '2.0.1', 13, 'you')] }) },
+      { id: 'tandem', dir: '/Users/alex/plugins/tandem', enabled: true, file: files.tandem,
+        mine: { ...allowed(files.tandem, { projects: [walkies], versions: [version('tandem', '3.1.0', 20, 'you')] }), full: true } },
+      { id: 'dev-server', dir: '/Users/alex/plugins/dev-server', enabled: false, file: files.dev },
+    ],
+  };
+}
+const eachProject = (file) => file.reach.some((r) => r.kind === 'run' || r.kind === 'git' || r.kind === 'press');
+function pluginsNow() {
+  const off = process.env.TB_MOCK_PLUGINS === 'off';
+  const plugins = mockPlugins.added.map(({ id, dir, enabled, file, mine, trusted }) => {
+    // `trusted`: for its skills alone, with nothing it adds allowed.
+    const full = file.access === 'full';
+    const runs = trusted ?? mine?.runs;
+    const base = {
+      id, dir, name: file.name, ...(file.title ? { title: file.title } : {}), version: file.version, description: file.description, enabled, valid: true,
+      trustState: !runs ? 'untrusted' : runs === file.digest ? 'trusted' : 'changed', digest: file.digest,
+      mcpCommands: file.mcpCommands ?? [], skills: file.skills ?? [], mcpServers: [], ignoredExtensions: [], warnings: [], errors: [],
+    };
+    // One that adds nothing you see has none of the rest, but why it's Full access.
+    if (off) return base;
+    if (!file.adds.length) return { ...base, ...(full ? { fullWhy: file.fullWhy } : {}) };
+    const running = mine?.versions.find((v) => v.digest === mine.runs);
+    const more = mine || trusted ? file.reach.filter((r) => !mine?.allowed.includes(r.key)) : [];
+    const held = mine?.held?.digest === file.digest ? mine.held : undefined;
+    return {
+      ...base, access: full ? 'full' : 'limited', ...(full ? { fullWhy: file.fullWhy } : {}), adds: file.adds, reach: file.reach,
+      ...(more.length ? { more } : {}), needsProject: eachProject(file), projects: mine?.projects ?? [], everywhere: mine?.everywhere ?? false,
+      ...(running ? { running: { digest: running.digest, version: running.version, at: running.at } } : {}),
+      ...((trusted && !mine) || (mine && mine.runs !== file.digest && !held) ? { waiting: { digest: file.digest, version: file.version } } : {}),
+      ...(held ? { held } : {}),
+      versions: (mine?.versions ?? []).map((v) => ({ ...v, ...(v === running ? { running: true } : {}), ...(mine.full ? { gone: true } : {}) })),
+    };
+  });
+  if (off) return { enabled: true, plugins };
+  const suggested = mockPlugins.suggested.filter((s) => !mockPlugins.added.some((a) => a.dir === path.posix.join(s.repo, s.path))).map(({ file, ...s }) => ({
+    ...s, dir: path.posix.join(s.repo, s.path), name: file.name, ...(file.title ? { title: file.title } : {}), version: file.version, description: file.description,
+    access: file.access ?? 'limited', ...(file.fullWhy ? { fullWhy: file.fullWhy, skills: file.skills ?? [], mcpCommands: file.mcpCommands ?? [] } : {}),
+    adds: file.adds, reach: file.reach, digest: file.digest,
+  }));
+  return { enabled: true, plugins, ui: true, suggested };
+}
+function pluginsChanged() {
+  broadcast('plugins.updated', {});
+  return pluginsNow();
+}
+// The runner's own rules and words (runner/src/agent-plugins.ts), as far as
+// the page can meet them.
+async function pluginsRequest(method, p) {
+  if (!mockPlugins || oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
+  // Long enough to see a button spin.
+  if (method !== 'plugins.list') await sleep(150);
+  const bad = (message) => rpcError(-32602, message);
+  const now = Date.now();
+  const allow = (entry, digest, folder, everywhere) => {
+    const { file } = entry;
+    const full = file.access === 'full';
+    if (file.adds.length && digest === undefined) throw bad('Say which version was shown (digest).');
+    if (digest !== undefined && digest !== file.digest) {
+      broadcast('plugins.updated', {});
+      throw bad('The plugin changed since it was shown. Look at it again, then trust it.');
+    }
+    if (full && !file.adds.length) {
+      entry.trusted = file.digest;
+      return;
+    }
+    delete entry.trusted;
+    const had = entry.mine;
+    const projects = [...new Set([...(had?.projects ?? []), ...(folder ? [folder] : [])])];
+    const all = everywhere ?? (folder ? false : had?.everywhere ?? false);
+    if (all && eachProject(file)) throw bad("It runs commands or reads git, so it can't be on everywhere. Pick the projects to turn it on for.");
+    if (!full && !all && !projects.length) throw bad('Pick a project to turn it on for.');
+    entry.mine = {
+      allowed: [...new Set([...(had?.allowed ?? []), ...file.reach.map((r) => r.key)])], projects, everywhere: all, runs: digest, ...(full ? { full } : {}),
+      versions: [{ digest, version: file.version, at: now, how: 'you' }, ...(had?.versions ?? []).filter((v) => v.digest !== digest)].slice(0, 10),
+    };
+  };
+  const mustGet = () => {
+    const entry = mockPlugins.added.find((a) => a.id === p.id);
+    if (!entry) throw bad('No such plugin.');
+    return entry;
+  };
+  switch (method) {
+    case 'plugins.list':
+    case 'plugins.reload':
+      return pluginsNow();
+    case 'plugins.add': {
+      if (typeof p.dir !== 'string' || !path.posix.isAbsolute(p.dir)) throw bad('Pick a folder.');
+      const suggested = mockPlugins.suggested.find((s) => path.posix.join(s.repo, s.path) === p.dir);
+      if (!suggested && !p.dir.includes('plugin')) throw bad('No plugin.json in that folder.');
+      let entry = mockPlugins.added.find((a) => a.dir === p.dir);
+      if (!entry) {
+        const id = path.posix.basename(p.dir);
+        entry = { id, dir: p.dir, enabled: false, file: suggested?.file ?? { ...mockPlugins.files.storybook, name: id, title: undefined, digest: pluginDigest(id, '1.0.0'), version: '1.0.0' } };
+        mockPlugins.added.push(entry);
+      }
+      const list = pluginsChanged();
+      return { plugin: list.plugins.find((x) => x.id === entry.id), list };
+    }
+    case 'plugins.addSuggested': {
+      const s = mockPlugins.suggested.find((x) => x.repo === p.repo && path.posix.join(x.repo, x.path) === p.dir);
+      if (!s) throw bad("That repo doesn't suggest this plugin now. Look again.");
+      if (p.digest !== s.file.digest) throw bad('The plugin changed since it was shown. Look at it again.');
+      const entry = { id: path.posix.basename(s.path), dir: p.dir, enabled: false, file: s.file };
+      // Full access is only added: it's trusted on its own page.
+      if (s.file.access !== 'full') {
+        allow(entry, p.digest, p.repo);
+        entry.enabled = true;
+      }
+      mockPlugins.added.push(entry);
+      return pluginsChanged();
+    }
+    case 'plugins.trust': {
+      const entry = mustGet();
+      allow(entry, p.digest, p.folder, p.everywhere);
+      if (p.enable !== false) entry.enabled = true;
+      return pluginsChanged();
+    }
+    case 'plugins.setEnabled':
+      mustGet().enabled = p.enabled === true;
+      return pluginsChanged();
+    case 'plugins.setProjects': {
+      const entry = mustGet();
+      if (!entry.mine) throw bad('Turn this plugin on first.');
+      if (p.everywhere && eachProject(entry.file)) throw bad("It runs commands or reads git, so it can't be on everywhere.");
+      entry.mine.projects = [...new Set(p.projects)];
+      entry.mine.everywhere = p.everywhere === true;
+      return pluginsChanged();
+    }
+    case 'plugins.goBack': {
+      const entry = mustGet();
+      const to = entry.mine?.versions.find((v) => v.digest === p.digest);
+      if (entry.mine?.full) throw bad("A Full access plugin can't go back to an earlier version yet.");
+      if (!to) throw bad("That version isn't kept any more.");
+      const { file, mine } = entry;
+      mine.versions = [{ ...to, at: now, how: 'back' }, ...mine.versions.filter((v) => v !== to)];
+      mine.runs = to.digest;
+      if (file.digest === to.digest) delete mine.held;
+      else mine.held = { digest: file.digest, version: file.version };
+      return pluginsChanged();
+    }
+    case 'plugins.remove': {
+      const entry = mustGet();
+      mockPlugins.added = mockPlugins.added.filter((a) => a !== entry);
+      return pluginsChanged();
+    }
+    // Specs only: trusted with the experiment off, so what it adds to
+    // threads has never been allowed.
+    case 'mock.pluginUnseen': {
+      const entry = mustGet();
+      entry.trusted = entry.file.digest;
+      delete entry.mine;
+      pluginsChanged();
+      return {};
+    }
+    // Specs only: the folder's files change, unannounced, as they can between
+    // your reading what a plugin reaches and turning it on.
+    case 'mock.pluginFilesChanged': {
+      const file = Object.values(mockPlugins.files).find((f) => f.title === p.title);
+      if (!file) throw bad('No such demo plugin.');
+      file.digest = pluginDigest(file.name, `${file.version}+${now}`);
+      return {};
+    }
+  }
+  throw rpcError(-32601, `Unknown method ${method}`);
+}
 // TB_MOCK_LIVE_PAGES=<an .html file>: demo_live_page, a thread whose reply
 // shows that page as a live page.
 function addLivePageDemo(page) {
@@ -1020,6 +1307,12 @@ function addLivePageDemo(page) {
 // GitHub for the PR tab, made up: one open PR whose checks
 // have a failure, which Close turns closed a moment later, as gh would.
 const MOCK_PR_URL = 'https://github.com/acme/app/pull/72';
+// One in each other state, for the pills in a reply: a state and title only.
+const MOCK_OTHER_PRS = {
+  'https://github.com/acme/app/pull/73': { state: 'draft', title: 'Tidy the imports' },
+  'https://github.com/acme/app/pull/74': { state: 'merged', title: 'Faster search' },
+  'https://github.com/acme/app/pull/75': { state: 'closed', title: 'Bring back the old sidebar' },
+};
 // TB_MOCK_PR_AVATARS: GitHub's own pictures for them (fetched from GitHub),
 // for a screenshot; without it every one shows its letter, and no spec
 // reaches out to GitHub.
@@ -1040,8 +1333,8 @@ function mockPrActivity() {
     { kind: 'comment', ...bot('ci-bot', 'in/15368'), at: at(200), body: '> [!IMPORTANT]\n> This PR changes a file other teams use, so one of them should look at it too.[^1]\n\n[^1]: The shared files are listed in `CODEOWNERS`.' },
     { kind: 'review', review: 'commented', ...bot('review-bot', 'in/15368'), at: at(150), body: '**1 issue found** in `runner/src/swift-changes.ts`: a commit touching only `desktop/` now returns `ported` before it checks for Swift files. A very long line so the row has to cut it short with an ellipsis at its end.' },
     { kind: 'comment', author: 'ianmacartney', bot: false, ...(process.env.TB_MOCK_PR_AVATARS ? { avatar: 'https://avatars.githubusercontent.com/u/583231?s=64&v=4' } : {}), at: at(60), body: 'Good catch from the bot:\n\n> a commit touching only `desktop/` now returns `ported`\n\nFixed in the last push.' },
-    { kind: 'comment', author: 'mikecann', at: at(30), body: 'Thanks, looking now.' },
-  ];
+    { kind: 'comment', author: 'mikecann', at: at(30), body: 'Thanks, looking now.', mine: true },
+  ].map((a, i) => ({ ...a, id: `${a.kind === 'review' ? 'PRR' : 'IC'}_mock${i}`, url: `${MOCK_PR_URL}#issuecomment-${i + 1}`, ...(a.author === 'ianmacartney' ? { reactions: [{ content: 'HEART', count: 2, mine: false }] } : {}) }));
 }
 // Set once a TB_MOCK_PR_DRAFT draft is marked ready, so it stays open.
 let mockPrReadied = false;
@@ -1052,6 +1345,8 @@ const mockPr = {
   state: 'open', head: 'approvals-fixes', base: 'main', additions: 33, deletions: 11, changedFiles: 2,
   body: 'Changes from a fork bringing in a release while switching to the new app.\n\n- A Swift commit that also changed `desktop/` now counts as ported.\n\n<details>\n<summary>How I tested it</summary>\n\nBrought a release into a fork with two Swift commits waiting, and checked each was marked ported.\n\n</details>',
   createdAt: new Date(Date.now() - 3600_000).toISOString(), review: '', mergeable: 'yes', canMerge: true, mergeMethods: ['rebase', 'squash'],
+  // TB_MOCK_PR_OLD_GH: a gh from before it could take pictures.
+  attach: !process.env.TB_MOCK_PR_OLD_GH,
   checks: [
     { name: 'Windows', state: 'failed', url: 'https://github.com/acme/app/actions/runs/1', seconds: 451 },
     { name: 'Quick check', state: 'passed', url: 'https://github.com/acme/app/actions/runs/2', seconds: 64 },
@@ -1283,11 +1578,40 @@ async function dispatch(client, method, p) {
       broadcast('artifacts.accessRequests', { requests: mockAccessRequests });
       return { ok: true, slug: req.slug, changed: true };
     }
+    case 'quilt.get':
+    case 'quilt.shown':
+    case 'quilt.seen':
+      if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
+      if (method === 'quilt.shown') return markQuilt(p.ids, ['shownAt']);
+      if (method === 'quilt.seen') return markQuilt(p.ids, ['shownAt', 'seenAt']);
+      mockQuilt.threads = Math.max(mockQuilt.threads, p.threads ?? 0);
+      return quiltNow();
+    case 'mock.quilt':
+      mockQuilt = makeQuilt({ on: p.on !== false, celebrated: p.celebrated === true });
+      broadcast('quilt.updated', quiltNow());
+      return quiltNow();
+    case 'mock.quiltEarn':
+      if (!QUILT_SQUARES.some((square) => square.id === p.id)) throw rpcError(-32602, 'No such square.');
+      if (!mockQuilt.earned.has(p.id)) mockQuilt.earned.set(p.id, { at: iso() });
+      broadcast('quilt.updated', quiltNow());
+      return quiltNow();
     case 'artifacts.list':
     case 'artifacts.preview':
     case 'artifacts.recordOpen':
     case 'artifacts.forget':
       return livePagesRequest(method, p);
+    case 'plugins.list':
+    case 'plugins.reload':
+    case 'plugins.add':
+    case 'plugins.addSuggested':
+    case 'plugins.trust':
+    case 'plugins.setEnabled':
+    case 'plugins.setProjects':
+    case 'plugins.goBack':
+    case 'plugins.remove':
+    case 'mock.pluginFilesChanged':
+    case 'mock.pluginUnseen':
+      return pluginsRequest(method, p);
     case 'artifacts.manage': {
       if (p.path === undefined && typeof p.source === 'string' && SOURCE_RE.test(p.source)) return manageLivePage(p);
       if (typeof p.path !== 'string' || !path.isAbsolute(p.path) || !/\.html?$/i.test(p.path) || p.path.length > 4096) {
@@ -1413,7 +1737,7 @@ async function dispatch(client, method, p) {
       if (oldRunner) throw rpcError(-32601, 'Method not found');
       validatePools(p.pools);
       // Saved ones are runner.json's, not the code default's.
-      pools = p.pools.map(({ id, title, accountIds, folders, icon, backup }) => ({ id, title: title || id, accountIds, ...(backup ? { backup } : {}), ...(folders?.length ? { folders } : {}), ...(icon ? { icon } : {}) }));
+      pools = p.pools.map(({ id, title, accountIds, folders, keepThreads, icon, backup }) => ({ id, title: title || id, accountIds, ...(backup ? { backup } : {}), ...(folders?.length ? { folders } : {}), ...(keepThreads && folders?.length ? { keepThreads } : {}), ...(icon ? { icon } : {}) }));
       broadcast('pools.updated', { pools });
       return { pools };
     }
@@ -1762,54 +2086,6 @@ async function dispatch(client, method, p) {
     case 'mock.vanishOnUpdate':
       need(p.threadId).vanishOnUpdate = true;
       return {};
-    case 'mock.watch': {
-      const t = [...threads.values()].find((entry) => entry.summary.title === p.title);
-      if (!t) throw rpcError(-32602, 'No such thread');
-      const until = new Date(Date.now() + 86_400_000).toISOString();
-      const eventWatch = {
-        id: crypto.randomUUID(), title: 'Ian’s reply', person: 'Ian Macartney', until, since: new Date().toISOString(),
-        sources: [
-          { kind: 'slack', label: '#support · SSH approval prompts', url: 'https://example.slack.com/archives/C0123/p1700000000000000' },
-          { kind: 'email', label: 'Work inbox · SSH approvals', url: 'https://mail.google.com/mail/u/0/#inbox/abc' },
-        ],
-      };
-      if (p.directMessage) Object.assign(eventWatch, {
-        title: 'Alex’s message', person: 'Alex Example',
-        sources: [{ kind: 'slack', label: 'Personal notes', url: 'https://example.slack.com/archives/D0123', directMessage: true }],
-      });
-      if (p.message) {
-        const id = t.summary.id;
-        const turn = 'turn_watch';
-        persist(id, { type: 'user.message', text: 'Let me know when Ian replies about the SSH approval prompts, on Slack or by email.', images: [] }, turn);
-        persist(id, { type: 'turn.started' }, turn);
-        persist(id, { type: 'assistant.text', itemId: 'watch_reply', text: p.message, final: true }, turn);
-        armEventWatch(t, eventWatch);
-        persist(id, { type: 'turn.completed', outcome: 'completed', needs: 'nothing', durationMs: 1400 }, turn);
-      } else armEventWatch(t, eventWatch);
-      return { thread: t.summary };
-    }
-    case 'threads.editWatch': {
-      const t = need(p.threadId);
-      const watch = t.summary.eventWatch;
-      if (!watch || watch.id !== p.id) throw rpcError(-32602, 'Watch changed');
-      if (p.action === 'undo') {
-        if (!t.previousWatch) throw rpcError(-32602, 'Nothing to undo');
-        t.summary.eventWatch = { ...t.previousWatch, id: crypto.randomUUID(), undo: false };
-        delete t.previousWatch;
-      } else {
-        t.previousWatch = watch;
-        const sources = watch.sources.filter((_, i) => p.action !== 'stop' && p.indices.includes(i) === (p.action === 'only'));
-        t.summary.eventWatch = { ...watch, id: crypto.randomUUID(), undo: true, stopped: !sources.length, sources: sources.length ? sources : watch.sources };
-      }
-      const next = t.summary.eventWatch;
-      if (next.stopped) {
-        delete t.summary.snoozedUntil;
-        t.summary.waitState = 'done';
-        persist(t.summary.id, { type: 'system.note', text: 'Stopped watching.' });
-      } else if (watch.stopped) armEventWatch(t, next);
-      else broadcastSummary(t.summary.id);
-      return { thread: t.summary };
-    }
     case 'threads.update': {
       if (threads.get(p.threadId)?.vanishOnUpdate) threads.delete(p.threadId);
       const t = need(p.threadId);
@@ -2208,6 +2484,10 @@ async function dispatch(client, method, p) {
       broadcast('tasks.updated', { projectId: task.projectId, tasks: tasksOf(task.projectId) });
       return { task };
     }
+    // What a thread has been sent, one started in the background and never
+    // opened included.
+    case 'mock.threadEvents':
+      return { events: need(p.threadId).events };
     case 'mock.taskActivity':
       return listTaskActivity(p);
     case 'mock.threadByTitle': {
@@ -2306,6 +2586,18 @@ async function dispatch(client, method, p) {
       scheduleWake(s.id);
       broadcastSummary(s.id);
       return { thread: s };
+    }
+    // "Not it, keep waiting": its turn on the message stops and the wait
+    // goes back as it was.
+    case 'threads.keepWaiting': {
+      const t = need(p.threadId);
+      if (!t.lastWait || t.summary.keepWaiting?.id !== p.id) throw rpcError(-32000, "That message isn't the one that woke this thread any more.");
+      if (t.interrupt) t.interrupt();
+      await new Promise((r) => setTimeout(r, 400));
+      waitForPerson(t.summary, t.lastWait.wakeWhen, t.lastWait.until);
+      persist(t.summary.id, { type: 'system.note', text: `Back to waiting for ${t.summary.wakeWhen.person}.` });
+      broadcastSummary(t.summary.id);
+      return { thread: t.summary };
     }
     case 'threads.explain': {
       // A canned answer after a moment, like the small model's few seconds.
@@ -2815,7 +3107,15 @@ async function dispatch(client, method, p) {
       await new Promise((resolve) => setTimeout(resolve, Number(process.env.TB_MOCK_PR_FILES_MS ?? 0)));
       return { files: mockPr.files };
     case 'github.prStates':
-      return { states: Object.fromEntries((p.urls ?? []).filter((u) => String(u).startsWith(MOCK_PR_URL)).map((u) => [u, mockPr.state])) };
+      {
+        const states = {};
+        const titles = {};
+        for (const url of p.urls ?? []) {
+          const pr = url === MOCK_PR_URL ? mockPr : MOCK_OTHER_PRS[url];
+          if (pr) [states[url], titles[url]] = [pr.state, pr.title];
+        }
+        return { states, titles };
+      }
     case 'github.repoPrs': {
       const folders = Array.isArray(p.folders) ? p.folders : [];
       if (!folders.length) return { prs: [], repos: [] };
@@ -2856,6 +3156,11 @@ async function dispatch(client, method, p) {
       const prs = p.state === 'all' ? all : all.filter((x) => x.state === 'open' || x.state === 'draft');
       return { prs, repos: [`${mockPr.owner}/${mockPr.repo}`] };
     }
+    // Draft reply: made-up words, with a gap, after a moment.
+    case 'github.prDraft': {
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      return { text: 'Good catch, happy with that. [say whether you tried it] Cheers!', read: p.threadId ? 'thread' : 'pr' };
+    }
     case 'github.prAct': {
       await new Promise((resolve) => setTimeout(resolve, 400));
       if (p.action === 'close') mockPr.state = 'closed';
@@ -2865,7 +3170,19 @@ async function dispatch(client, method, p) {
         mockPrReadied = true;
       }
       else if (p.action === 'merge') mockPr.state = 'merged';
-      else if (p.action === 'comment') mockPr.activity = [...mockPr.activity, { kind: 'comment', author: 'mikecann', body: String(p.body ?? ''), at: iso() }];
+      else if (p.action === 'comment') {
+        // "fail" in the words: GitHub says no, as it would.
+        if (/\bfail\b/.test(String(p.body ?? ''))) throw rpcError(-32000, 'GitHub said no.');
+        const pictures = (p.images ?? []).map((_, i) => `![Picture ${i + 1}](https://github.com/user-attachments/assets/mock-${i + 1})`);
+        mockPr.activity = [...mockPr.activity, { kind: 'comment', author: 'mikecann', mine: true, id: `IC_mock${Date.now()}`, url: `${MOCK_PR_URL}#issuecomment-${Date.now()}`, body: [String(p.body ?? ''), ...pictures].filter(Boolean).join('\n\n'), at: iso() }];
+      } else if (p.action === 'edit') mockPr.activity = mockPr.activity.map((a) => (a.id === p.id ? { ...a, body: String(p.body ?? '') } : a));
+      else if (p.action === 'react')
+        mockPr.activity = mockPr.activity.map((a) => {
+          if (a.id !== p.id) return a;
+          const was = (a.reactions ?? []).find((r) => r.content === p.content) ?? { content: p.content, count: 0, mine: false };
+          const now = { ...was, mine: p.on, count: was.count + (p.on === was.mine ? 0 : p.on ? 1 : -1) };
+          return { ...a, reactions: [...(a.reactions ?? []).filter((r) => r.content !== p.content), now].filter((r) => r.count > 0) };
+        });
       return {};
     }
     case 'instructions.get':
@@ -2990,6 +3307,12 @@ async function dispatch(client, method, p) {
       const s = entry.summary;
       s.needs = 'nothing';
       s.needsYou = false;
+      // Its own work outside its CLI (`work`), as a schedule's waitingFor says.
+      if (p.work) {
+        Object.assign(s, { waitState: 'job', waitingForWork: { what: p.work, line: "Checked every 5 minutes. Carries on by itself once it's over." } });
+        broadcastSummary(s.id);
+        return { thread: s };
+      }
       s.snoozedUntil = new Date(Date.now() + 86_400_000).toISOString();
       if (p.app) s.awaitingAppRestart = true;
       else {
@@ -2998,6 +3321,38 @@ async function dispatch(client, method, p) {
         s.waitingOn = [{ threadId: other.summary.id, title: other.summary.title }];
       }
       broadcastSummary(s.id);
+      return { thread: s };
+    }
+    // A thread hibernating until a person writes (docs/protocol/
+    // hibernation.md, "Waiting on a person"), as its agent's end_turn snooze
+    // leaves one. `unwatched`: with the email watcher off.
+    case 'mock.personWait': {
+      const entry = [...threads.values()].find((t) => t.summary.title === p.title);
+      if (!entry) throw rpcError(-32602, `No thread called "${p.title}"`);
+      waitForPerson(entry.summary, { said: p.said ?? 'until Priya sends the test files, or Friday', person: p.person ?? 'Priya to send the test files', topic: p.topic ?? 'Priya has sent the test files', ...(p.unwatched ? {} : { watched: true }), agent: true }, p.until);
+      persist(entry.summary.id, { type: 'system.note', text: `Hibernating until ${entry.summary.wakeWhen.topic}, or ${new Date(entry.summary.snoozedUntil).toDateString()} at the latest.` });
+      broadcastSummary(entry.summary.id);
+      return { thread: entry.summary };
+    }
+    // The message it waits for lands: its agent starts on it, or on a Codex
+    // thread it's kept for his next message.
+    case 'mock.personReplies': {
+      const entry = [...threads.values()].find((t) => t.summary.title === p.title);
+      const s = entry?.summary;
+      if (!s?.wakeWhen?.person) throw rpcError(-32602, `"${p.title}" isn't waiting for anyone`);
+      const reply = { id: 'mail_' + crypto.randomBytes(4).toString('hex'), from: p.from ?? 'Priya', ...(p.email ? {} : { app: p.app ?? 'Slack' }), ...(p.subject ? { subject: p.subject } : {}), text: p.text ?? 'Here are the test files, plus one more case I hit yesterday.', at: iso(), url: p.url ?? 'https://example.slack.com/archives/D0MOCK/p1' };
+      const noun = reply.app ? `a ${reply.app} message` : 'an email';
+      entry.lastWait = { wakeWhen: s.wakeWhen, until: s.snoozedUntil };
+      delete s.wakeWhen;
+      delete s.snoozedUntil;
+      s.keepWaiting = { id: reply.id, from: reply.from, ...(reply.app ? { app: reply.app } : {}) };
+      if (s.provider === 'codex') {
+        persist(s.id, { type: 'system.note', text: `${noun[0].toUpperCase()}${noun.slice(1)} came in that looks like what this thread was waiting for. Its agent reads it with your next message.`, reply });
+        broadcastSummary(s.id);
+        return { thread: s };
+      }
+      persist(s.id, { type: 'system.note', text: `Woke up: ${noun} came in that looks like what it was waiting for.` });
+      fakeTurn(s.id, `You hibernated this thread until: ${entry.lastWait.wakeWhen.said}\n\n${reply.text}`, [], undefined, 'runner', { wakeReason: `${noun[0].toUpperCase()}${noun.slice(1)} it was waiting for came in`, reply });
       return { thread: s };
     }
     // A sub-agent whose record the CLI has cleaned up: threads.subagent
@@ -3570,6 +3925,8 @@ async function fakeTurn(threadId, text, images, turnId = 'turn_' + crypto.random
   let interrupted = false;
   t.interrupt = () => { interrupted = true; };
   const started = Date.now();
+  // Any other turn is him, or the thread, moving on from what woke it.
+  if (!extra.reply) delete t.summary.keepWaiting;
   persist(threadId, { type: 'user.message', text, images, ...(origin ? { origin } : {}), ...extra }, turnId);
   persist(threadId, { type: 'turn.started', turnId }, turnId);
   setStatus(threadId, 'running');
@@ -3926,6 +4283,18 @@ function labReviewStarts(threadId, turnId, started, review) {
   }, review.waitMs ?? 6000));
 }
 
+// Away until a person writes, or `until` (three days on, 9 am).
+function waitForPerson(s, wakeWhen, until) {
+  const day = new Date(Date.now() + 3 * 86_400_000);
+  day.setHours(9, 0, 0, 0);
+  s.wakeWhen = wakeWhen;
+  s.snoozedUntil = until ?? day.toISOString();
+  s.needs = 'nothing';
+  s.needsYou = false;
+  delete s.keepWaiting;
+  setStatus(s.id, 'idle', false);
+}
+
 function finishTurn(threadId, turnId, started, outcome, said) {
   const t = threads.get(threadId);
   persist(threadId, { type: 'turn.completed', turnId, outcome, durationMs: Date.now() - started, costUsd: 0.0123, ...(said ?? {}) }, turnId);
@@ -4243,12 +4612,6 @@ function updateReviewCount(t) {
 }
 
 // ---------------------------------------------------------------- events
-
-function armEventWatch(t, watch) {
-  Object.assign(t.summary, { eventWatch: watch, snoozedUntil: watch.until, waitState: 'hibernating' });
-  const at = localWhen(Date.parse(watch.until), Intl.DateTimeFormat().resolvedOptions().timeZone);
-  persist(t.summary.id, { type: 'system.note', text: `Hibernating until the first match for “${watch.title}”, or ${at} at the latest.` });
-}
 
 function persist(threadId, fields, turnId) {
   const t = threads.get(threadId);
@@ -4859,7 +5222,8 @@ function parseOrView(said) {
 // With `current`, a change to that view: a few fixed sentences, each
 // answered with the whole view after it and `changed: true`, read or not.
 // "old runner" answers as a runner from before changes did, with no
-// `changed`, so a spec can see the app refuse it.
+// `changed`, so a spec can see the app refuse it; "runner from before
+// dates" refuses the view itself.
 const VIEW_CHANGES = {
   // "also X": another choice beside the first condition.
   'also anything urgent': (filter) => addChoice(filter, { field: 'priority', op: 'is', values: ['urgent'] }),
@@ -4879,6 +5243,8 @@ function changeView(said, current) {
   }
   const [key, unused] = said.endsWith(' by friday') ? [said.slice(0, -' by friday'.length), ['by friday']] : [said, []];
   if (key === 'old runner') return PARSED_VIEWS['high priority with no due date'];
+  // As a runner from before the date ops refuses a view that has one.
+  if (key === 'runner from before dates') throw rpcError(-32602, 'current.filter.all[0] is not a clause or group a view can hold.');
   const change = VIEW_CHANGES[key];
   if (!change) return { unused: [], reason: 'Nothing in that could be read as a change.', changed: true };
   const view = structuredClone({ name: current.name, filter: current.filter, sort: current.sort, group: current.group });

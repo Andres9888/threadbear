@@ -1195,7 +1195,7 @@ pub fn thread_status<Tz: TimeZone>(t: &ThreadSummary, now: &DateTime<Tz>) -> Str
     match t.status.as_str() {
         "running" | "starting" => format!(
             "Working {}",
-            sidebar::working_label(t.activity_ms(), now_ms)
+            sidebar::working_label(t.working_since_ms(now_ms), now_ms)
         ),
         "waiting" => "Needs you".into(),
         "error" => "Failed".into(),

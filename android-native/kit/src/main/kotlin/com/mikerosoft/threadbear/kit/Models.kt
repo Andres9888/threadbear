@@ -250,9 +250,25 @@ data class PhoneThread(
     val effort: String? = null,
     /** Effective effort level in use on this thread (backend API 107). */
     val effortInUse: String? = null,
+    /** When the turn under way started (backend API 170). */
+    val turnStartedAt: Instant? = null,
 ) {
     val id get() = threadId
     val isBusy get() = status == ThreadStatus.RUNNING || status == ThreadStatus.STARTING
+
+    /**
+     * When the turn under way started, as its runner says: what its row and
+     * its "Bear with me" line both count from. Null from a runner that
+     * doesn't say, or for a time that can't be right (as Turns.liveStart).
+     */
+    fun turnStart(now: Instant = Instant.now()): Instant? =
+        turnStartedAt?.takeIf { it <= now && it >= now.minusSeconds(7L * 24 * 3600) }
+
+    /**
+     * What a working row's timer counts from. The last activity, which a
+     * message sent into the turn moves, only when there's no start.
+     */
+    fun workingSince(now: Instant = Instant.now()): Instant = turnStart(now) ?: lastActivityAt
 
     /** Whether the Done card follow-ups are mutually exclusive choices. */
     val nextPickOne: Boolean get() = nextPick == "one" && (next?.size ?: 0) > 1
@@ -362,6 +378,7 @@ data class PhoneThread(
             modelInUse = o.str("modelInUse"),
             effort = o.str("effort"),
             effortInUse = o.str("effortInUse"),
+            turnStartedAt = o.date("turnStartedAt"),
         )
     }
 }
@@ -464,6 +481,13 @@ data class PhoneMessage(
      * the note's sentence (NoteView.sentence), and a bad one is dropped, not the row.
      */
     val noteCard: NoteCard? = null,
+    /** On a note: the thread its follow-up was started in (backend API 167), which its pill opens. */
+    val startedThreadId: String? = null,
+    /**
+     * The email or message that woke the thread, on the runner's own message
+     * or note about it (backend API 174): drawn as its sender's (WokenBy).
+     */
+    val reply: MailReply? = null,
 ) {
     companion object {
         fun read(o: JsonObject): PhoneMessage = PhoneMessage(
@@ -491,6 +515,8 @@ data class PhoneMessage(
             wakeReason = o.str("wakeReason"),
             answers = o.arr("answers")?.lossy { val a = it as JsonObject; AskAnswer(a.needStr("action"), a.needStr("answer")) },
             noteCard = o.obj("noteCard")?.let { runCatching { NoteCard.read(it) }.getOrNull() },
+            startedThreadId = o.str("startedThreadId")?.ifEmpty { null },
+            reply = o.obj("reply")?.let { runCatching { MailReply.read(it) }.getOrNull() },
         )
     }
 }
@@ -540,6 +566,62 @@ data class ThreadDetail(val thread: PhoneThread, val messages: List<PhoneMessage
     }
 }
 
+/**
+ * One Tasks badge pill (backend API 164, runner/src/task-badge.ts
+ * taskBadges): the open tasks the saved view holding `color` matches, and
+ * that view's name (docs/protocol/task-workspace.md, "The Tasks badge").
+ */
+data class TaskBadgeCount(val color: String, val count: Int, val view: String) {
+    companion object {
+        /** The colours the pills stack in, top first. */
+        val ORDER = listOf("red", "amber", "blue")
+
+        fun read(o: JsonObject) = TaskBadgeCount(
+            color = o.needStr("color"),
+            count = o.needNum("count").wholeCount() ?: throw BadRow("Not a count"),
+            view = o.needStr("view"),
+        )
+
+        /** Each colour once, with a count, red, amber then blue; a colour this version doesn't know is left out. */
+        fun pills(badges: List<TaskBadgeCount>): List<TaskBadgeCount> =
+            ORDER.mapNotNull { color -> badges.firstOrNull { it.color == color }?.takeIf { it.count > 0 } }
+    }
+}
+
+/** The one count from before views held badges (backend API 148): red when a task is overdue, else amber. */
+data class TaskBadge(val count: Int, val tone: String) {
+    companion object {
+        fun read(o: JsonObject) = TaskBadge(o.needNum("count").wholeCount() ?: throw BadRow("Not a count"), o.needStr("tone"))
+    }
+}
+
+/** What the Tasks button shows: its pills, top first, and what TalkBack reads for it. */
+data class TasksButton(val pills: List<Pill>, val spoken: String) {
+    data class Pill(val color: String, val count: Int) {
+        val label: String get() = if (count > 99) "99+" else "$count"
+    }
+
+    companion object {
+        /**
+         * The button for the runner Tasks opens on, as the website's and the
+         * iPhone's: the main Mac, else the first with Tasks on. Null when no
+         * runner has them. A runner with no `taskBadges` shows its old count.
+         */
+        fun of(runners: List<PhoneRunner>): TasksButton? {
+            val tasked = runners.filter { it.taskWorkspace == true }
+            val shown = tasked.firstOrNull { it.main == true } ?: tasked.firstOrNull() ?: return null
+            shown.taskBadges?.let { badges ->
+                val pills = TaskBadgeCount.pills(badges)
+                return TasksButton(pills.map { Pill(it.color, it.count) }, say(pills.joinToString(", ") { "${it.count} in ${it.view}" }))
+            }
+            val old = shown.taskBadge?.takeIf { it.count > 0 } ?: return TasksButton(emptyList(), say(""))
+            return TasksButton(listOf(Pill(if (old.tone == "red") "red" else "amber", old.count)), say("${old.count} overdue, due today or urgent"))
+        }
+
+        private fun say(counts: String) = if (counts.isEmpty()) "Tasks" else "Tasks, $counts"
+    }
+}
+
 data class PhoneRunner(
     val runnerId: String,
     val name: String,
@@ -558,6 +640,13 @@ data class PhoneRunner(
      * leaves it out) is a machine.
      */
     val box: Boolean = false,
+    /** This runner has Tasks on, so the Tasks page shows them. */
+    val taskWorkspace: Boolean? = null,
+    val taskBadge: TaskBadge? = null,
+    /** Empty when no view's badge counts anything; null from a runner before API 164. */
+    val taskBadges: List<TaskBadgeCount>? = null,
+    /** The open tasks an agent says it finished (backend API 161). */
+    val agentFinished: List<PhoneAgentFinished> = emptyList(),
 ) {
     fun isOnline(now: Instant): Boolean = now.toEpochMilli() - lastSeenAt.toEpochMilli() < OFFLINE_AFTER_MS
 
@@ -576,6 +665,10 @@ data class PhoneRunner(
             usagePools = o.arr("usagePools")?.lossy { PhoneUsagePool.read(it as JsonObject) },
             defaults = o.obj("defaults")?.let { runCatching { PhoneRunnerDefaults.read(it) }.getOrNull() },
             box = o.bool("box") == true,
+            taskWorkspace = o.bool("taskWorkspace"),
+            taskBadge = o.obj("taskBadge")?.let { runCatching { TaskBadge.read(it) }.getOrNull() },
+            taskBadges = o.arr("taskBadges")?.lossy { TaskBadgeCount.read(it as JsonObject) },
+            agentFinished = o.arr("agentFinished")?.lossy { PhoneAgentFinished.read(it as JsonObject) } ?: emptyList(),
         )
 
         /**
@@ -669,6 +762,20 @@ object BackendApi {
      * it in a new thread). Older backends: no menu item.
      */
     const val CARRY_ON = 166
+    /** From 147 `phone:createTask` takes `details`. */
+    const val TASK_DETAILS = 147
+    /**
+     * From 153 `phone:createTask` takes the New task box's fields, and fills
+     * in the ones named in `autoFields`.
+     */
+    const val TASK_AUTO_FILL = 153
+    /**
+     * From 155 `phone:updateTask` changes a task's fields. Older backends can
+     * only tick one off or open it again (`phone:setTaskState`).
+     */
+    const val TASK_EDIT = 155
+    /** From 161 phone:update's taskClosing takes `settle`: the user says it isn't finished. */
+    const val AGENT_FINISHED = 161
 }
 
 /** Synced model-picker favourites (`phone:starredModels`, `phone:setStarredModels`, API 116). */
@@ -787,6 +894,8 @@ data class UserPrefsSnapshot(
     val lastPicker: LastPickerPrefs? = null,
     val accent: String? = null,
     val dictationWords: List<String>? = null,
+    /** The Mac's saved Tasks views (API 158), which the phone only reads. Null until the Mac has synced them. */
+    val taskViews: List<SavedTaskView>? = null,
     val revs: Map<String, Int> = emptyMap(),
 ) {
     fun rev(field: String): Int = revs[field] ?: 0
@@ -802,6 +911,7 @@ data class UserPrefsSnapshot(
                 lastPicker = o.obj("lastPicker")?.let(LastPickerPrefs::read),
                 accent = o.str("accent"),
                 dictationWords = o.arr("dictationWords")?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content },
+                taskViews = o.arr("taskViews")?.let(SavedTaskView::listViews),
                 revs = revs,
             )
         }
@@ -914,6 +1024,8 @@ sealed class ThreadChange {
     data class Rename(val title: String) : ThreadChange()
     data class Star(val on: Boolean) : ThreadChange()
     data class Settings(val settings: ThreadSettingsChange) : ThreadChange()
+    /** An agent said it finished this task of the user's, and the user says it isn't (API 161). */
+    data class TaskNotFinished(val taskId: String) : ThreadChange()
 
     val json: JsonElement
         get() = when (this) {
@@ -928,6 +1040,9 @@ sealed class ThreadChange {
             is Rename -> buildJsonObject { put("title", title) }
             is Star -> buildJsonObject { put("star", on) }
             is Settings -> settings.json
+            is TaskNotFinished -> buildJsonObject {
+                put("taskClosing", buildJsonObject { put("taskId", taskId); put("on", false); put("settle", true) })
+            }
         }
 }
 

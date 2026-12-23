@@ -375,6 +375,8 @@ export class PatchTrust implements PatchTrustStore {
   private file?: string;
   private folders = new Map<string, string[]>();
   private always: string[];
+  // A box approves one patch version at a time, never a repo's future patches.
+  private readonly exactPatches: boolean;
   // Bounds the .mcp.json search (claude-trust.ts); tests set it.
   private claudeHome?: string;
   // Each patch file's hash, cached while nothing it was made from changes.
@@ -414,8 +416,9 @@ export class PatchTrust implements PatchTrustStore {
   // Home's patches folder (~/.threadbear/patches), as given (tests).
   private readonly homePatches: string;
 
-  constructor(opts: { file?: string; always?: string[]; claudeHome?: string; offThread?: TrustOffThread; byContent?: boolean; homePatches?: string } = {}) {
+  constructor(opts: { file?: string; always?: string[]; exactPatches?: boolean; claudeHome?: string; offThread?: TrustOffThread; byContent?: boolean; homePatches?: string } = {}) {
     this.file = opts.file;
+    this.exactPatches = opts.exactPatches ?? false;
     this.homePatches = path.resolve(opts.homePatches ?? path.join(os.homedir(), '.threadbear', 'patches'));
     this.byContent = opts.byContent ?? IS_WINDOWS;
     this.claudeHome = opts.claudeHome;
@@ -729,6 +732,10 @@ export class PatchTrust implements PatchTrustStore {
     };
     const rec = this.repos.get(key);
     if (!rec) return waits('new');
+    if (this.exactPatches) {
+      const approved = rec.patchHashes?.[path.resolve(file)];
+      if (approved !== hash) return waits(approved ? 'changed' : 'new');
+    }
     // Trusted the old way, and this folder was there then (made before it
     // was carried over): as far as the old check would have passed.
     // A folder made since counts as a new checkout of a trusted repo only
@@ -1126,7 +1133,8 @@ export class PatchTrust implements PatchTrustStore {
       // From the start of time: the repo's other folders are looked at
       // against every window, not only those after this yes.
       const rec = this.repos.ensure(key, 0);
-      this.approveDir(rec, file, entry.dir, true, !known);
+      if (this.exactPatches) (rec.patchHashes ??= {})[path.resolve(file)] = entry.hash;
+      this.approveDir(rec, file, entry.dir, true, !known && !this.exactPatches);
     });
   }
 
@@ -1329,6 +1337,7 @@ export class PatchTrust implements PatchTrustStore {
   }
 
   trustAgentWrite(file: string, sha256: string, base: string | null, folder: string): string[] {
+    if (this.exactPatches) return [];
     const target = realpath(path.resolve(file));
     // The thread's own folder only: an agent working in one repo doesn't
     // vouch for another project's patches, or a tool patch's.
@@ -1407,7 +1416,7 @@ export class PatchTrust implements PatchTrustStore {
     this.load();
     if (this.alwaysFor(folderKey(file), file)) return true;
     const rec = this.repos.get(folderKey(file));
-    if (!rec) return false;
+    if (!rec || (this.exactPatches && rec.patchHashes?.[path.resolve(file)] !== hash)) return false;
     try {
       const fresh = patchHash(file);
       if (fresh.incomplete || fresh.hash !== hash) return false;

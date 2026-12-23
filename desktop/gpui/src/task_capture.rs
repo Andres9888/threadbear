@@ -27,7 +27,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
-use threadbear_core::project_tasks::{Priority, ProjectTask, Status, WorkKind};
+use threadbear_core::project_tasks::{status_of_list, Priority, ProjectTask, Status, WorkKind};
 use threadbear_core::task_capture::{
     captured_task_with_details, due_label, guess_project, priority_for_key, rank_choices,
     suggested_projects, today, DuePreset, NaiveDate, ProjectWords, PRIORITY_ROWS,
@@ -890,7 +890,9 @@ impl TaskCapture {
                             {
                                 app.replace_task_if_newer(task.clone());
                                 if !this.modal {
-                                    app.tasks.page.collapsed.remove("status:Backlog");
+                                    let group = app.task_standing(&task).status.group();
+                                    let key = format!("status:{}", group.heading());
+                                    app.tasks.page.collapsed.remove(&key);
                                     if !app.task_lens_matches(&task) {
                                         app.tasks.page.filter = Filter::All;
                                         // Another list showing is a step:
@@ -1084,7 +1086,7 @@ impl TaskCapture {
             self.chip(
                 Some(Picker::List),
                 "task-capture-list",
-                status_icon(Status::Todo, cx),
+                status_icon(status_of_list(&label).unwrap_or(Status::Todo), cx),
                 label,
                 look(Picker::List, false),
                 cx,

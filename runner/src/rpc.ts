@@ -7,6 +7,7 @@ import type { Duplex } from 'node:stream';
 import { awakeTimeout, type AwakeTimer } from './awake-timer.ts';
 import { WebSocketServer, WebSocket } from 'ws';
 import type { Runner, Notification, CliControl } from './runner.ts';
+import { paths } from './config.ts';
 import type { Logger } from './log.ts';
 import { AGENT_MESSAGE_PREFIX, ARCHIVE_VERDICTS, UNARCHIVE_VERDICTS, CARRY_ON_MOVING, CLI_POLICIES, EFFORT_LEVELS, ErrorCode, PROVIDERS, RpcError, isEffortLevel, isPermissionMode, isProvider } from './protocol.ts';
 import { askRuleOf, type AskViews } from './rule-cards.ts';
@@ -117,8 +118,8 @@ export const THREAD_METHODS = new Set([
   'threads.commands',
   'threads.contextUsage',
   'threads.explain',
-  'threads.editWatch',
   'threads.hibernateWhen',
+  'threads.keepWaiting',
   'threads.removeHighlight',
   'threads.panelShown',
   'threads.showPanel',
@@ -152,6 +153,8 @@ export type RemoteThreads = {
   call(threadId: string, method: string, params: Record<string, unknown>): Promise<unknown>;
   summaries(include: Bucket[]): ThreadSummary[];
   search(query: string, limit: number): Promise<ThreadSummary[]>;
+  /** Why a thread between the two runners can't be reached now (handover.ts). */
+  notHereYet?(threadId: string): RpcError | undefined;
 };
 
 // relay.ts's Relay, as the server uses it.
@@ -839,6 +842,8 @@ export class RpcServer {
       // its threads waits for the thread to move (round-two review).
       if (method === 'threads.carryOn' && this.opts.remote?.owns(tid)) throw new RpcError(ErrorCode.busy, CARRY_ON_MOVING);
       if (this.opts.remote?.owns(tid)) return this.forward(conn, method, p, tid);
+      const notYet = this.opts.remote?.notHereYet?.(tid);
+      if (notYet) throw notYet;
       if (this.opts.onlyOwn) throw new RpcError(ErrorCode.moved, 'This runner has handed that thread over to the new one.');
       if (this.opts.relay?.owns(tid)) {
         return this.opts.relay.call(tid, method, p).then((res) => {
@@ -1137,10 +1142,10 @@ export class RpcServer {
           accountId: p.accountId === undefined ? undefined : reqString(p, 'accountId'),
           permissionMode: optMode(p),
         });
-      case 'threads.editWatch':
-        return { thread: r.editWatch(reqString(p, 'threadId'), reqString(p, 'id'), reqString(p, 'action'), p.indices) };
       case 'threads.hibernateWhen':
         return r.hibernateWhen({ threadId: reqString(p, 'threadId'), said: reqString(p, 'said') });
+      case 'threads.keepWaiting':
+        return r.keepWaiting(reqString(p, 'threadId'), reqString(p, 'id'));
       case 'threads.removeHighlight':
         return r.removeHighlight(reqString(p, 'threadId'), reqString(p, 'highlightId'));
       case 'threads.panelShown':
@@ -1298,7 +1303,7 @@ export class RpcServer {
         return ghCall(() => fetchPrFiles(reqPrRef(p)));
       case 'github.prStates': {
         if (!Array.isArray(p.urls) || p.urls.some((u) => typeof u !== 'string')) throw bad('urls must be an array of strings');
-        return ghCall(async () => ({ states: await prStates(p.urls as string[]) }));
+        return ghCall(() => prStates(p.urls as string[]));
       }
       // What decides whether each of a thread's PRs can merge, for
       // Highlights' Pull requests.
@@ -1322,10 +1327,11 @@ export class RpcServer {
         return r.listPrWatch();
       case 'github.prAct': {
         const ref = reqPrRef(p);
-        const action = { action: reqString(p, 'action'), method: optString(p, 'method'), body: optString(p, 'body') } as PrAction;
+        if (p.images !== undefined && (!Array.isArray(p.images) || p.images.some((i) => typeof i !== 'string'))) throw bad('images must be an array of paths');
+        const action = { action: reqString(p, 'action'), method: optString(p, 'method'), body: optString(p, 'body'), images: p.images, id: optString(p, 'id'), content: optString(p, 'content'), on: p.on !== false } as PrAction;
         return ghCall(async () => {
           try {
-            await prAct(ref, action);
+            await prAct(ref, action, undefined, paths.inbox(r.cfg.home));
           } finally {
             forgetStates(ref);
           }

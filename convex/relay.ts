@@ -19,7 +19,7 @@ import { docBytes, isThreadId, mayTouch, ownThreadOnly } from './runnerAccess';
 import { queued, request as requestMachine } from './machines';
 import { requestStateFrom } from './requestStates';
 import { steppingFor } from './stepping';
-import { messageButton, noteCard, usagePool } from './schema';
+import { mailReply, messageButton, noteCard, usagePool } from './schema';
 import { deleteIfUnused, MAX_COMMAND_FILES, MAX_RUNNER_UPLOAD_BYTES, storageInUse } from './sync';
 import { UPLOAD_CLAIM_MS, newClaim } from './uploads';
 
@@ -57,11 +57,16 @@ const relayRow = v.object({
   // What a note's pill shows (API 149). The desktop reads it from the
   // words itself; passed on whole for any other reader.
   noteCard: v.optional(noteCard),
+  // The thread a note's follow-up was started in (API 167), so its pill
+  // opens it on another Mac too.
+  startedThreadId: v.optional(v.string()),
+  // The email or message that woke the thread (API 173), drawn there too.
+  reply: v.optional(mailReply),
   at: v.string(),
 });
 
 type Button = { id: string; title: string; kind: 'start' | 'send'; target?: string; pressedThreadId?: string; failed?: string };
-type Row = { seq: number; role: 'user' | 'assistant' | 'tool' | 'note'; text: string; origin?: string; toolKind?: string; summary?: boolean; plan?: boolean; planDecision?: 'go' | 'revise'; turn?: string; wokeBy?: { kind: string; description: string }[]; buttons?: Button[]; pictures?: number; answers?: { action: string; answer: string }[]; wakeReason?: string; noteCard?: Doc<'messages'>['noteCard']; at: string };
+type Row = { seq: number; role: 'user' | 'assistant' | 'tool' | 'note'; text: string; origin?: string; toolKind?: string; summary?: boolean; plan?: boolean; planDecision?: 'go' | 'revise'; turn?: string; wokeBy?: { kind: string; description: string }[]; buttons?: Button[]; pictures?: number; answers?: { action: string; answer: string }[]; wakeReason?: string; noteCard?: Doc<'messages'>['noteCard']; startedThreadId?: string; reply?: Doc<'messages'>['reply']; at: string };
 function toRow(m: Row): Row {
   return {
     seq: m.seq,
@@ -82,6 +87,8 @@ function toRow(m: Row): Row {
     ...(m.role === 'user' && m.answers?.length ? { answers: m.answers } : {}),
     ...(m.role === 'user' && m.origin === 'runner' && m.wakeReason ? { wakeReason: m.wakeReason } : {}),
     ...(m.role === 'note' && m.noteCard ? { noteCard: m.noteCard } : {}),
+    ...(m.role === 'note' && m.startedThreadId ? { startedThreadId: m.startedThreadId } : {}),
+    ...((m.role === 'note' || (m.role === 'user' && m.origin === 'runner')) && m.reply ? { reply: m.reply } : {}),
     at: m.at,
   };
 }
@@ -397,12 +404,15 @@ export function commandArgs(kind: Kind, raw: unknown): Record<string, unknown> {
         // An agent on the main Mac made it (its threadbear tools): that
         // runner keeps a sandboxed thread in its sandbox and starts no turn.
         if (a.by === 'agent') out.by = 'agent';
-        const others = pick(a, ['snooze', 'wake', 'archive', 'unarchive', 'markSeen', 'title', 'star']);
+        const others = pick(a, ['snooze', 'wake', 'archive', 'unarchive', 'markSeen', 'title', 'star', 'keepWaiting']);
         if (Object.keys(others).length) throw bad('an update changes one thing');
         break;
       }
-      out = pick(a, ['snooze', 'wake', 'archive', 'unarchive', 'markSeen', 'title', 'star']);
+      // keepWaiting (API 173): "Not it, keep waiting", threads.keepWaiting
+      // there, with the id of the message that isn't it.
+      out = pick(a, ['snooze', 'wake', 'archive', 'unarchive', 'markSeen', 'title', 'star', 'keepWaiting']);
       if (Object.keys(out).length !== 1) throw bad('an update changes one thing');
+      if (out.keepWaiting !== undefined && !(typeof out.keepWaiting === 'string' && /^[\w-]{1,64}$/.test(out.keepWaiting))) throw bad("keepWaiting is a message's id");
       // How it went, with an archive (API 42), as phone:update takes it.
       if (out.archive === true && ['worked', 'didntWork', 'notNeeded'].includes(String(a.verdict))) out.verdict = a.verdict;
       // And Quiet inbox's "Should've shown me" with an unarchive (API 156).

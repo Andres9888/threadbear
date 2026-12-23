@@ -178,10 +178,16 @@ const USERS_ALONE: [method: string, params: Params, says: RegExp][] = [
   ['artifacts.list', {}, /Live pages list is kept in Threadbear/],
   ['artifacts.recordOpen', { path: '/tmp/a.html' }, /Live pages list is kept in Threadbear/],
   ['artifacts.forget', { id: 'a'.repeat(64) }, /Live pages list is kept in Threadbear/],
+  ['quilt.get', { threads: 10_000 }, /quilt is the user's/],
+  ['quilt.shown', { ids: [] }, /quilt is the user's/],
+  ['quilt.seen', { ids: [] }, /quilt is the user's/],
   ['threads.warm', { cwd: '/tmp' }, /the app's to do/],
   // A follow-up's new thread is Mike's own (no startedBy): a thread asking would pass for him.
   ['threads.carryOn', { threadId: THEM.full, index: 0, text: 'Ship it' }, /new thread is the user's/],
   ['threads.carryOn', { threadId: ME.full, index: 0, text: 'Ship it' }, /new thread is the user's/],
+  // Saying a stranger's message isn't what a thread waits for is his too.
+  ['threads.keepWaiting', { threadId: THEM.full, id: 'm1' }, /back to waiting is the user's/],
+  ['threads.keepWaiting', { threadId: ME.full, id: 'm1' }, /back to waiting is the user's/],
   ['runner.reinstall', {}, /Reinstall now/],
   ['accounts.yearToken', { accountId: 'claude-3' }, /year-long token is the user's/],
   ['runners.shareLogins', { runnerId: 'bruce', on: true }, /logins with another runner is the user's/],

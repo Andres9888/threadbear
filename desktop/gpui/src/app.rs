@@ -203,7 +203,6 @@ pub struct Threadbear {
     pub(crate) supports_persistent_once: bool,
     /// The Scheduled view: the list, its folded headings, what's on the way
     /// (scheduled.rs).
-    pub(crate) editing_watches: HashSet<String>,
     pub(crate) scheduled: crate::scheduled::ScheduledState,
     /// The schedule editor, while it's up (schedule_editor.rs).
     pub(crate) schedule_editor: Option<Entity<crate::schedule_editor::ScheduleEditor>>,
@@ -220,6 +219,10 @@ pub struct Threadbear {
     pub(crate) recipes: crate::recipes::RecipesState,
     /// The Live pages list and its views (live_pages_list.rs).
     pub(crate) live_pages: crate::live_pages_list::LivePagesState,
+    /// The quilt of earned squares (quilt.rs).
+    pub(crate) quilt: crate::quilt::QuiltState,
+    /// The Plugins page (plugins_page.rs).
+    pub(crate) plugins_page: crate::plugins_page::PluginsState,
     /// The Memory Vault browser view (memory_vault.rs).
     pub(crate) memory_vault: crate::memory_vault::MemoryVaultState,
     /// Bumped on every `plugins.updated` notification so Settings › Plugins refreshes.
@@ -736,7 +739,6 @@ impl Threadbear {
             website_url: None,
             schedules_supported: false,
             supports_persistent_once: false,
-            editing_watches: HashSet::new(),
             scheduled,
             schedule_editor: None,
             shows_home: false,
@@ -744,6 +746,8 @@ impl Threadbear {
             librarian: crate::librarian::LibrarianState::new(),
             recipes: crate::recipes::RecipesState::new(),
             live_pages: crate::live_pages_list::LivePagesState::new(live_pages_hide_one_offs),
+            quilt: Default::default(),
+            plugins_page: Default::default(),
             memory_vault: crate::memory_vault::MemoryVaultState::new(),
             agent_plugins_rev: 0,
             librarian_pokes: crate::home_page::Pokes::new(crate::home_page::Art::Librarian),
@@ -1207,6 +1211,8 @@ impl Threadbear {
                     self.load_connectors(cx);
                     self.load_recipes(cx);
                     self.load_live_pages(false, cx);
+                    self.quilt_connected(cx);
+                    self.load_plugins_page(cx);
                     self.load_memory_vault(cx);
                     self.load_artifact_access_requests(cx);
                     self.load_setup_devices(cx);
@@ -1353,6 +1359,7 @@ impl Threadbear {
                     ))
                 }
                 "recipes.updated" => self.load_recipes(cx),
+                "quilt.updated" => self.quilt_updated(&params, cx),
                 "artifacts.updated" => self.live_pages_updated(&params["pages"], cx),
                 "artifacts.dataChanged" => {
                     if let Some(path) = params["path"].as_str() {
@@ -1378,6 +1385,7 @@ impl Threadbear {
                 "memoryVault.updated" => self.load_memory_vault(cx),
                 "plugins.updated" => {
                     self.agent_plugins_rev = self.agent_plugins_rev.wrapping_add(1);
+                    self.load_plugins_page(cx);
                 }
                 "settings.updated" => {
                     self.runner_settings_state
@@ -1385,8 +1393,10 @@ impl Threadbear {
                     self.sync_default_folder(cx);
                     self.load_memory_vault(cx);
                     self.load_project_tasks(cx);
-                    // The Live pages list's experiment may have been switched.
+                    // The Live pages list's experiment may have been switched,
+                    // or the Plugins page's.
                     self.load_live_pages(false, cx);
+                    self.load_plugins_page(cx);
                     // Small jobs may have a pool now: ⌘K asks again.
                     self.anything_ask_off = false;
                 }
@@ -2730,6 +2740,7 @@ impl Threadbear {
         }
         sidebar["recipes"] = self.recipes_dump();
         sidebar["livePages"] = self.live_pages_dump(cx);
+        sidebar["plugins"] = self.plugins_dump();
         if self.archive_on() {
             sidebar["archive"] = self.archive_search_dump(cx);
         }
@@ -2750,6 +2761,7 @@ impl Threadbear {
                 Some(SidebarMode::Projects) => json!({ "title": "Projects" }),
                 Some(SidebarMode::Tasks) => json!({"title":"Tasks"}),
                 Some(SidebarMode::LivePages) => json!({ "title": threadbear_core::live_pages::TITLE }),
+                Some(SidebarMode::Plugins) => json!({ "title": threadbear_core::plugins_page::TITLE }),
                 Some(_) => self.librarian_home_dump(),
                 None => Value::Null,
             },
@@ -2835,6 +2847,10 @@ impl Threadbear {
         dump["threadPicker"] = self
             .composer(cx)
             .map_or(Value::Null, |c| c.read(cx).thread_picker_dump(cx));
+        // The : emoji list there (emoji_palette.rs).
+        dump["emojiPicker"] = self
+            .composer(cx)
+            .map_or(Value::Null, |c| c.read(cx).emoji_picker_dump(cx));
         // The tour or a page's intro on show, and Finish setting up (tour.rs, setup_panel.rs).
         dump["tour"] = self.tour_dump(cx);
         dump["setup"] = self.setup_dump(cx);
@@ -2861,6 +2877,7 @@ impl Threadbear {
                 .and_then(|p| p.read(cx).entering.box_drop());
             json!({ "thread": id, "how": how.name(), "boxDrop": dropped })
         });
+        dump["quilt"] = self.quilt_dump(cx);
         dump["milestoneNote"] = json!(self.milestone.note.map(threadbear_core::milestones::title));
         dump["systemAccent"] = json!(Rgba::from(crate::style::control_accent(cx)));
         // The small motions, as last seen (juice.feature): the row a click
@@ -3359,7 +3376,7 @@ impl Render for Threadbear {
         // below (a live page in the transcript drew over the viewer: Gemini's
         // review, 19 Nov).
         let tour = self.updates_panel.tour.is_open();
-        let intro = self.tour.tour.is_on() || self.hello.at.is_some();
+        let intro = self.tour.tour.is_on() || self.hello.at.is_some() || self.quilt.is_open();
         let threads_hover = self.threads_hover_cover(window, cx);
         let pages = {
             let side = self.side.read(cx);

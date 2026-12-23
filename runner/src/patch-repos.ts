@@ -29,7 +29,7 @@ import { atomicWriteFileSync } from './fsutil.ts';
 import { digestOf } from './trusted-fs.ts';
 
 export type DirRecord = { at: number; fp?: string; seen?: number; held?: string; heldAt?: number; heldFp?: string; pinned?: string };
-export type RepoRecord = { at: number; scripts: Record<string, string[]>; dirs: Record<string, DirRecord>; vouchedFps?: string[]; migrated?: true };
+export type RepoRecord = { at: number; scripts: Record<string, string[]>; dirs: Record<string, DirRecord>; patchHashes?: Record<string, string>; vouchedFps?: string[]; migrated?: true };
 
 const VERSION = 1;
 // Versions kept per script: enough for a few branches.
@@ -185,11 +185,18 @@ function readRecord(v: unknown): RepoRecord | undefined {
       };
     }
   }
+  const patchHashes: Record<string, string> = Object.create(null) as Record<string, string>;
+  if (o.patchHashes && typeof o.patchHashes === 'object') {
+    for (const [file, hash] of Object.entries(o.patchHashes)) {
+      if (typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash)) patchHashes[file] = hash;
+    }
+  }
   const vouchedFps = Array.isArray(o.vouchedFps) ? o.vouchedFps.filter((s): s is string => typeof s === 'string').slice(-VOUCHED_FPS_KEPT) : undefined;
   return {
     at: o.at,
     scripts,
     dirs,
+    ...(Object.keys(patchHashes).length ? { patchHashes } : {}),
     ...(vouchedFps?.length ? { vouchedFps } : {}),
     ...(o.migrated === true ? { migrated: true as const } : {}),
   };

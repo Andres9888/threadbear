@@ -387,7 +387,7 @@ pub fn split_body_blocks(text: &str) -> Vec<BodyBlock> {
 }
 
 /// `text` with every `<details>` block taken out.
-fn drop_details(text: &str) -> String {
+pub(crate) fn drop_details(text: &str) -> String {
     let masked = mask(text);
     let mut out = String::new();
     let mut cursor = 0;
@@ -816,6 +816,10 @@ mod tests {
             review: review.map(str::to_owned),
             bot,
             avatar: None,
+            id: None,
+            url: None,
+            mine: false,
+            reactions: Vec::new(),
         }
     }
 

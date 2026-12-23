@@ -63,6 +63,12 @@ pub fn timeout_for(method: &str, params: &Value) -> Duration {
         // and still take it (19 Nov: four minutes, then it went). Better a
         // long wait than a box that says it wasn't sent when it was.
         "threads.send" => Duration::from_secs(5 * 60),
+        // A comment's pictures upload first, for up to three minutes
+        // (github-pr.ts, prAct): given up on sooner, it could say it failed
+        // and still go up.
+        "github.prAct" => Duration::from_secs(4 * 60),
+        // The PR is read, then a model writes for up to 90 s (pr-draft.ts).
+        "github.prDraft" => Duration::from_secs(150),
         _ => Duration::from_secs(120),
     }
 }

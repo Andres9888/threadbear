@@ -177,6 +177,9 @@ Before(async function (this: ThreadbearWorld, { pickle }) {
   // The mock's PR as a draft, until Ready for review opens it.
   if (pickle.tags.some((t) => t.name === '@draft-pr')) process.env.TB_MOCK_PR_DRAFT = '1';
   else delete process.env.TB_MOCK_PR_DRAFT;
+  // A gh from before it could send pictures.
+  if (pickle.tags.some((t) => t.name === '@old-gh')) process.env.TB_MOCK_PR_OLD_GH = '1';
+  else delete process.env.TB_MOCK_PR_OLD_GH;
   // The mock's PR among the thread's Highlights, as one it linked to is.
   if (pickle.tags.some((t) => t.name === '@pr-row')) process.env.TB_MOCK_PR_ROW = '1';
   else delete process.env.TB_MOCK_PR_ROW;
@@ -189,12 +192,20 @@ Before(async function (this: ThreadbearWorld, { pickle }) {
   else delete process.env.TB_MOCK_RECIPES;
   if (pickle.tags.some((t) => t.name === '@composer.svgpreviews')) process.env.TB_MOCK_SVG_PREVIEWS = '1';
   else delete process.env.TB_MOCK_SVG_PREVIEWS;
+  // The quilt of earned squares, off otherwise (its experiment).
+  if (pickle.tags.some((t) => t.name === '@quilt')) process.env.TB_MOCK_QUILT = '1';
+  else delete process.env.TB_MOCK_QUILT;
   // The Live pages list: seeds the mock's made-up pages (@live-pages), or
   // answers `{ on: false, pages: [] }` as a box runner does (@live-pages-off).
   if (pickle.tags.some((t) => t.name === '@live-pages')) process.env.TB_MOCK_PAGES_LIST = '1';
   else delete process.env.TB_MOCK_PAGES_LIST;
   if (pickle.tags.some((t) => t.name === '@live-pages-off')) process.env.TB_MOCK_PAGES_LIST_OFF = '1';
   else delete process.env.TB_MOCK_PAGES_LIST_OFF;
+  // The Plugins page: seeds the mock's made-up plugins (@plugins), or lists
+  // the added ones without `ui`, as with the experiment off (@plugins-off).
+  if (pickle.tags.some((t) => t.name === '@plugins')) process.env.TB_MOCK_PLUGINS = '1';
+  else if (pickle.tags.some((t) => t.name === '@plugins-off')) process.env.TB_MOCK_PLUGINS = 'off';
+  else delete process.env.TB_MOCK_PLUGINS;
   // The projectTasks experiment, on in the mock unless @project-tasks-off.
   if (pickle.tags.some((t) => t.name === '@task-workspace')) process.env.TB_MOCK_TASK_WORKSPACE = '1';
   else delete process.env.TB_MOCK_TASK_WORKSPACE;

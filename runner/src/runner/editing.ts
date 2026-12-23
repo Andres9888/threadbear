@@ -16,6 +16,8 @@ import { appliedChanges, undoChanges } from '../undo-edits.ts';
 import crypto from 'node:crypto';
 import type { ThreadState } from '../runner.ts';
 import { checkImages } from './messages.ts';
+import { keptElsewhere } from './pools.ts';
+import { poolAccounts } from '../pools.ts';
 import { providerName } from '../providers.ts';
 
 export const editingPart = {
@@ -47,6 +49,10 @@ export const editingPart = {
     if (!adapter?.rewind) throw new RpcError(ErrorCode.badParams, `${providerName(rec.provider)} threads can't go back to an earlier message.`);
     const account = this.accounts.get(rec.accountId);
     if (!account) throw new RpcError(ErrorCode.badParams, this.formatLoginNotice(rec.accountId, rec.provider));
+    // Its folder's threads are kept on another pool: the session is cut
+    // there, not on the login it's leaving (below), so one must be here.
+    const off = this.offKeptPool(rec);
+    if (off && !poolAccounts(off, this.usableAccounts()).length) throw new RpcError(ErrorCode.badParams, keptElsewhere(off));
     // Going back needs a fresh CLI (it resumes at the cut), and releasing
     // this one stops its background shells and sub-agents, which may have
     // been started turns before the edited message (an upload, 4 Nov). So
@@ -61,6 +67,7 @@ export const editingPart = {
     try {
       // Messages waiting behind the turn were sent after the edited one,
       // so they go with the rest.
+      const waiting = rec.queue;
       if (rec.queue.length) {
         rec.queue = [];
         this.markDirty(st);
@@ -77,6 +84,11 @@ export const editingPart = {
       if (rt.session) this.releaseSession(st);
       while (rt.closing) await rt.closing;
       if (rt.deleted || this.threads.get(rec.id) !== st) throw new RpcError(ErrorCode.threadNotFound, `Thread not found: ${threadId}`);
+      if (!this.holdToKeptPool(st)) {
+        rec.queue = [...waiting, ...rec.queue];
+        this.markDirty(st);
+        throw new RpcError(ErrorCode.badParams, keptElsewhere(this.keptPool(rec)!));
+      }
       // Cut the native session. One never started (its first turn failed
       // before the CLI got going) has nothing to cut.
       let cut: RewindResult = { fresh: true };

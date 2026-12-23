@@ -124,7 +124,7 @@ class WireRowsTest {
             "provider" to t.provider, "poolId" to t.poolId,
             "model" to t.model, "modelInUse" to t.modelInUse, "effort" to t.effort, "effortInUse" to t.effortInUse,
             "status" to t.status.name.lowercase(), "needsYou" to t.needsYou,
-            "unread" to t.unread, "preview" to t.preview, "lastActivityAt" to ms(t.lastActivityAt), "snoozedUntil" to ms(t.snoozedUntil),
+            "unread" to t.unread, "preview" to t.preview, "lastActivityAt" to ms(t.lastActivityAt), "turnStartedAt" to ms(t.turnStartedAt), "snoozedUntil" to ms(t.snoozedUntil),
             "snoozedUntilRestart" to t.snoozedUntilRestart, "wakeNote" to t.wakeNote, "woke.at" to ms(t.woke?.at), "woke.since" to ms(t.woke?.since),
             "startedBy.kind" to t.startedBy?.kind, "startedBy.label" to t.startedBy?.label, "startedBy.icon" to t.startedBy?.icon,
             "startedBy.why" to t.startedBy?.why, "asked" to t.asked, "archivedAt" to ms(t.archivedAt), "starredAt" to ms(t.starredAt),

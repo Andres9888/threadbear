@@ -135,7 +135,12 @@ When it refuses it says why and what to fix: commit your changes, sort out
 the conflicting files, fix the check, or wait for whoever has uncommitted
 changes in the main checkout. A failed check ends with the `./check.sh
 --only "..."` that runs just what failed, from the checkout's top: use it to
-see your fix work, then commit and run `tb land` again. Don't edit the
+see your fix work, then commit and run `tb land` again. The same commit on the
+same main isn't checked twice: `tb land` refuses at once, saying what failed
+and when (`failedBefore`, `runner/src/land-queue.ts`). That's only when its
+own check finished with a step failed: not a timeout, a host in trouble or
+files changed under it, nor when `THREADBEAR_CHECK_HOST` says where to check. `tb land --again`
+checks it anyway, for a failure that wasn't the branch's. Don't edit the
 worktree while its own `tb land` is still running: it uses it for retries.
 
 On a runner with `followOrigin` on, `tb land` refuses in the repo the runner
@@ -299,8 +304,19 @@ their own (`runner/src/land-queue.ts`):
   so with how to rejoin.
 - While it waits a landing says whose check is running, how many are ahead
   and roughly how long it has to go, every three minutes.
+- When main moves while a landing waits, it looks (in git's objects, not the
+  worktree) at whether the branch still goes on. If its rebase would stop at a
+  conflict, it leaves the line then and names the files, as its turn would
+  have. When it can't be sure (a check of it has begun, a merge or a format
+  commit is involved, either side changed `.gitattributes`, git's
+  `diff.algorithm` is set, git fails), it waits for its turn as before
+  (`clashesWith`, `runner/src/worktrees.ts`).
 - In this repo `tb land` first scans the rebased branch for unused exports
-  when code changed. Fix any it finds in the branch and land again.
+  when code changed, then runs the few quick tests that break landings most
+  (`runner/test/quick-guards.txt`, about 6 seconds) in the worktree. A branch
+  that fails either never joins the line. Fix it in the branch and land again.
+  The quick tests are left to the full check on Windows, and when the
+  worktree's packages aren't the ones its `package-lock.json` asks for.
 
 If a group's check fails, nothing lands. The holder looks for the landing
 that broke it (next section). When that can't say, the group is halved:
@@ -364,10 +380,12 @@ Every check, passing or failing, leaves a line in
 when, branch, commit, `ok`, `seconds`, how long it waited, the host, the
 steps and their times, `together` (the other branches in the check), and
 `intact` (the worktree was unchanged when it ended). A failure has `exit`,
-a dry run `dryRun: true`, a step that passed on a second run of its failing
+and `failedClean` when it was the commit's own (same worktree, no trouble on
+the host), with the main it was on as `base`, a dry run `dryRun: true`, a step that passed on a second run of its failing
 files `secondRun`, and a run looking for who broke a group `alone: true`.
-Rows with the same `landingId`, in `attempt` order, show what held a group
-up. Past 1 MiB it's cut to the newest 1000 lines. It stays on this machine,
+A branch the quick tests turned away has only `quickGuards` (the files) and
+`tookSeconds`: it was never checked. Rows with the same `landingId`, in
+`attempt` order, show what held a group up. Past 1 MiB it's cut to the newest 1000 lines. It stays on this machine,
 and a log that can't be written never stops a landing.
 
 The runner's self-update reads it for proof that a commit's check passed on

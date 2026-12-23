@@ -26,6 +26,7 @@ import {
   isEligibleSiblingRecord,
   linkKeys,
   matchLinkSiblings,
+  matchTopicSiblings,
   MAX_THREAD_LINKS,
   normalizeSiblingTitle,
   parseAskProposals,
@@ -225,6 +226,55 @@ test('a fresh thread opening with a PR link another thread worked on hears of it
   s.librarian.stop();
 });
 
+test('same topic: rarer words shared with a title match, everyday words, helpers, schedules and old threads never do', () => {
+  const now = 50 * 86_400_000;
+  const day = 86_400_000;
+  const source = makeCand({ id: '00000000-0000-0000-0000-000000000001', title: 'Fresh' });
+  const cand = (n: string, title: string, over: Partial<SiblingCandidate> = {}) => makeCand({ id: `${n.repeat(8)}-0000-0000-0000-000000000000`, title, lastActivityMs: now - day, ...over });
+  const cands = [
+    cand('a', 'Christmas cruise entry numbers', { status: 'archived', lastActivityMs: now - 14 * day }),
+    cand('b', 'Daily standup draft for today', { brief: '- what people have open today' }),
+    cand('c', 'Helper: cruise entries photos', { startedBy: '99999999-0000-0000-0000-000000000000', automated: true }),
+    cand('d', 'Cruise entries daily check', { automated: true }),
+    cand('e', 'Christmas cruise entries last year', { lastActivityMs: now - 40 * day }),
+    cand('g', 'Чёрный экран после обновления'),
+    cand('f', 'Booking dinner', { brief: '- after the cruise, near the christmas tree' }),
+  ];
+  const titles = (text: string) => matchTopicSiblings(source, text, cands, now).map((m) => m.candidate.title);
+  assert.deepEqual(titles('some of the Christmas cruise entries have no photo'), ['Christmas cruise entry numbers'], 'archived counts, and entries matches entry');
+  assert.deepEqual(titles('what do people have open today?'), [], 'everyday words are no topic');
+  assert.deepEqual(titles('[Picture 1] fix pls'), []);
+  assert.deepEqual(titles('see https://example.com/christmas/cruise and `/Users/x/christmas/cruise.mp4`'), [], 'the words in a link or path are no topic');
+  assert.deepEqual(titles('снова чёрный экран'), ['Чёрный экран после обновления'], 'other alphabets match too');
+  assert.deepEqual(titles(`cruise entries for christmas ${'pasted log '.repeat(300)}`), ['Christmas cruise entry numbers'], 'a long paste leaves the question');
+  assert.deepEqual(titles('Carried on from [Christmas cruise entry numbers](thread:aaaaaaaa-0000-0000-0000-000000000000): cruise entries'), [], 'a thread the message names itself is no news');
+
+  const lead = selectRelatedThreadsLead([], [], matchTopicSiblings(source, 'christmas cruise entries', cands, now));
+  assert.ok(lead?.text.includes('thread:aaaaaaaa-0000-0000-0000-000000000000'), 'gives the full thread: link to name it with');
+  assert.ok(lead?.text.includes('If none did, say nothing'), 'leaves the call to the agent');
+});
+
+test('a thread the user starts hears of an old archived one on its topic, or of none', async () => {
+  const s = setupCrossThread({ enabled: true });
+  const create = (text: string) => s.h.runner.create({ text, cwd: s.misc, accountId: 'claude-3', permissionMode: 'full' }).thread;
+  const old = create('Retic controls broken on the canvas');
+  await s.finish(old.id, 'Fixed the retic controls.');
+  // The fake model titles every thread with the same JSON.
+  s.h.runner.update({ threadId: old.id, title: 'Fix the retic controls on the canvas', archived: true });
+  s.h.clock.advance(10 * 86_400_000);
+
+  const same = create('the retic controls have stopped again');
+  await tick();
+  const first = s.sentTo(same.id)[0] ?? '';
+  assert.ok(first.includes(`thread:${old.id}`) && first.includes('maybe the same topic'), 'ten days old and archived still counts');
+  assert.ok(first.endsWith('the retic controls have stopped again'), "the user's message follows the note");
+
+  const other = create('does josh have soccer today?');
+  await tick();
+  assert.equal(s.sentTo(other.id)[0], 'does josh have soccer today?', 'nothing is added when nothing matches');
+  s.librarian.stop();
+});
+
 test('cross-thread eligibility and title normalization filter out excluded threads', () => {
   assert.equal(normalizeSiblingTitle('Omi improvement sweep (6 Dec)'), normalizeSiblingTitle('Omi improvement sweep (5 Dec)'));
   assert.equal(isEligibleSiblingRecord({ title: 'Review: Fix bug', cwd: '/repo' }), false);
@@ -379,16 +429,19 @@ test('turn-start sibling briefs inject matching live siblings and enforce permis
   const fullSib = s.h.runner.create({ text: 'Neon billing on Convex Gemini key', cwd: s.misc, accountId: 'claude-3', permissionMode: 'full' }).thread;
   await s.finish(fullSib.id, 'Swapped starred Neon from OpenCode Convex key to Antigravity.');
   s.h.runner.setBrief(fullSib.id, '- Swapped starred Neon to Antigravity personal plan');
+  s.h.runner.update({ threadId: fullSib.id, title: 'Neon billing on Antigravity' });
 
   // 2. Lower-access (ask) sibling on the exact same topic — MUST NOT leak into a Full thread!
   const askSib = s.h.runner.create({ text: 'Neon Antigravity ask-mode secret check', cwd: s.misc, accountId: 'claude-3', permissionMode: 'ask' }).thread;
   await s.finish(askSib.id, 'Ask-mode findings about Neon Antigravity.');
   s.h.runner.setBrief(askSib.id, '- Ask-mode Neon Antigravity details');
+  s.h.runner.update({ threadId: askSib.id, title: 'Neon Antigravity ask-mode check' });
 
   // 3. Outside-tainted sibling — MUST NOT leak!
   const taintedSib = s.h.runner.create({ text: 'Neon Antigravity email alert', cwd: s.misc, accountId: 'claude-3', permissionMode: 'full' }).thread;
   await s.finish(taintedSib.id, 'Email alert about Neon Antigravity.');
   s.h.runner.setBrief(taintedSib.id, '- Outside email Neon Antigravity');
+  s.h.runner.update({ threadId: taintedSib.id, title: 'Neon Antigravity email alert' });
   s.h.runner.threads.get(taintedSib.id)!.rec.outside = { source: 'email', since: new Date(s.h.clock.now()).toISOString() };
 
   // Start a new Full-access thread on the same topic

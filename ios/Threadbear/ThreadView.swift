@@ -360,6 +360,7 @@ struct ThreadView: View {
                         case let .tools(run): ToolRunView(items: run)
                         case let .worked(worked): WorkedView(worked: worked)
                         case let .gap(gap): NoteRow(gap: gap)
+                        case let .reply(message): WokenByRow(message: message, unread: Turns.replyUnread(message, in: messages))
                         case let .note(note):
                             let pill = NotePill(note: note)
                             NoteRow(note: note,
@@ -376,6 +377,12 @@ struct ThreadView: View {
                             }
                         }
                     }
+                    // The transcript can be tapped to put the reply keyboard away.
+                    // Only the reply box answers this: a tap into a live page's
+                    // own field mustn't take the focus from it.
+                    .simultaneousGesture(TapGesture().onEnded {
+                        UIApplication.shared.sendAction(#selector(PastingTextView.putKeyboardAway), to: nil, from: nil, for: nil)
+                    })
                     ForEach(pins.trailing) { PinnedPicture(image: $0) }
                     let offline = model.offlineRunner(of: thread)
                     let shown = WaitingSends.shown(waiting + gone, messages: messages)
@@ -391,7 +398,7 @@ struct ThreadView: View {
                             .id(pending.id)
                             .transition(Juice.cardGoes)
                     } else if thread.isBusy || (thread.working != nil && !asksShowing(thread)) {
-                        WorkingLine(text: thread.working, since: thread.isBusy && history.live != nil ? Turns.liveStart(messages) : nil)
+                        WorkingLine(text: thread.working, since: thread.isBusy ? thread.turnStart() ?? (history.live != nil ? Turns.liveStart(messages) : nil) : nil)
                             .id("working:\(thread.status == .running)")
                     } else if let asks = thread.asks, !asks.isEmpty, showsAsks(thread) {
                         // A finished turn's card shows while its sub-agents
@@ -442,7 +449,12 @@ struct ThreadView: View {
                         } : nil, state: { index in
                             let next = thread.next ?? []
                             guard next.indices.contains(index) else { return .none }
-                            return model.carryOnState(CarryOnRow(threadId: thread.threadId, card: Turns.doneCardSeq(messages), index: index, text: next[index]))
+                            let card = Turns.doneCardSeq(messages)
+                            let state = model.carryOnState(CarryOnRow(threadId: thread.threadId, card: card, index: index, text: next[index]))
+                            // Started from another device, or before the app was
+                            // reopened: its note says which thread it's in.
+                            guard state == .none || state == .started(nil), let made = Turns.startedRows(next, messages: messages, card: card)[index] else { return state }
+                            return .started(made)
                         })
                         .onChange(of: Turns.doneCardSeq(messages), initial: true) {
                             // A new reply's card starts with nothing ticked.

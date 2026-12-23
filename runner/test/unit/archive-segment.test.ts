@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { cutToken, ftsTokens, Tokens, MAX_ENTRY, MAX_REPACKS, MAX_TOKEN_BYTES, partsReader, readFront, segmentTokens, SegmentReader, SegmentError, SLOT_BYTES, utf8, type ReadRange } from '../../src/archive-segment.ts';
+import { cutToken, ftsTokens, Tokens, MAX_ENTRY, MAX_REPACKS, MAX_TOKEN_BYTES, partsReader, readFront, segmentTokens, SegmentReader, SegmentError, SegmentTooBig, SLOT_BYTES, utf8, type ReadRange } from '../../src/archive-segment.ts';
 import { SegmentWriter } from '../../src/archive-segment-build.ts';
 import { FTS5_SQLITE } from '../../src/archive-tokens.ts';
 
@@ -349,4 +349,32 @@ test("a reader opened from a stored header (Convex's segment row) reads what one
     assert.throws(() => SegmentReader.fromHeader(bad, r.read), SegmentError);
   }
   assert.throws(() => readFront(bytes.subarray(0, SLOT_BYTES - 1)), SegmentError);
+});
+
+// ---- S6a: the size cap checked as postings go in (Neon 2, Opus 3)
+
+// One thread of `docs` documents, each the one word: about four bytes of postings each.
+function zebras(w: SegmentWriter, docs: number): void {
+  w.thread(1);
+  for (let i = 0; i < docs; i++) w.add(i + 1, 0, 1_700_000_000_000, 'zebra');
+}
+
+test('S6a: a period whose postings alone are past the cap stops as they pass it, holding one arena block, not at the end after a full pack', () => {
+  const w = new SegmentWriter({ runnerId: 'r', rules: 1, t0: 0, t1: null, builtRev: 0, buildSeq: 1, maxBytes: 20_000 });
+  assert.throws(() => zebras(w, 20_000), (e: unknown) => e instanceof SegmentTooBig && /postings alone are past 20000 bytes/.test(e.message));
+  assert.equal(w.bytes, 4 * 1024 * 1024, 'one block');
+});
+
+test('S6a: a period that fits is never refused: a segment of N bytes is written with the cap at N, and only the end refuses it at N - 1', () => {
+  const size = (maxBytes?: number) => {
+    const w = new SegmentWriter({ runnerId: 'r', rules: 1, t0: 0, t1: null, builtRev: 0, buildSeq: 1, ...(maxBytes !== undefined ? { maxBytes } : {}) });
+    zebras(w, 20_000);
+    let n = 0;
+    return w.finish((b) => (n += b.length)).stats.bytes;
+  };
+  const n = size();
+  // Under the arena's own block (4 MiB): a cap on the arena, not on what's stored, would refuse it.
+  assert.ok(n < 4 * 1024 * 1024, String(n));
+  assert.equal(size(n), n);
+  assert.throws(() => size(n - 1), (e: unknown) => e instanceof SegmentTooBig && /the segment would be \d+ bytes, past/.test(e.message));
 });

@@ -1325,6 +1325,87 @@ test("hibernating in words goes as an update with the words, and answers the row
   await assert.rejects(h.relay.call(T, 'threads.hibernateWhen', { threadId: T, said: '  ' }), /Say when/);
 });
 
+test('Not it, keep waiting on another runner\'s thread is its own update, and the row says whose reply it was until then', async () => {
+  const h = harness();
+  await h.relay.call(T, 'threads.subscribe', { threadId: T, afterSeq: 119 });
+  const watch = h.subs.get('relay:remoteThread')![0]!;
+  type Told = { params: { thread: { keepWaiting?: unknown; wakeWhen?: unknown } } };
+  const updates = () => h.published.filter((event) => (event as { method: string }).method === 'thread.updated') as unknown as Told[];
+  const from = { id: 'm1', from: 'Priya', app: 'Slack' };
+  watch.onUpdate({ ...idle, keepWaiting: from });
+  assert.deepEqual(updates().at(-1)?.params.thread.keepWaiting, from);
+  const listed = () => (h.relay.overlay(h.remote).threads[0] as unknown as { keepWaiting?: unknown }).keepWaiting;
+  assert.deepEqual(listed(), from, 'the sidebar list keeps it');
+  await assert.rejects(h.relay.call(T, 'threads.keepWaiting', { threadId: T }), /id must be/);
+  const p = h.relay.call(T, 'threads.keepWaiting', { threadId: T, id: 'm1' });
+  await new Promise((r) => setImmediate(r));
+  // Put away as it's pressed, so there's nothing to press again.
+  assert.equal(listed(), undefined);
+  assert.deepEqual(h.calls.find((c) => c.fn === 'relay:queueCommand')!.args, { key: 'owner', runnerId: 'mac-mini', threadId: T, kind: 'update', args: { keepWaiting: 'm1' } });
+  h.remote.threads[0]!.snoozedUntil = at(3600);
+  h.subs.get('relay:commandState')![0]!.onUpdate({ state: 'done' });
+  const { thread } = (await p) as { thread: Record<string, unknown> };
+  assert.deepEqual([thread.id, thread.snoozedUntil, thread.keepWaiting], [T, at(3600), undefined]);
+  // Its row says whom it waits for, for the waiting card, while it's asleep.
+  const wait = { said: 'until Priya sends the test files', person: 'Priya to send the test files', agent: true as const, watched: true as const };
+  watch.onUpdate({ ...idle, wakeWhen: wait });
+  assert.deepEqual(updates().at(-1)?.params.thread.wakeWhen, wait);
+  const waits = () => (h.relay.overlay(h.remote).threads[0] as unknown as { wakeWhen?: unknown }).wakeWhen;
+  assert.deepEqual(waits(), wait, 'the sidebar list keeps it');
+  delete h.remote.threads[0]!.snoozedUntil;
+  assert.equal(waits(), undefined, 'awake there since');
+});
+
+test('Not it, keep waiting for a wait with no latest time is answered as soon as the row shows it asleep, and a wake after that shows', async () => {
+  // A wait with no latest time has the same far-off time as an interim one,
+  // which hibernateWhen waits past for its model's answer.
+  const h = harness();
+  const NO_LATEST = '9999-12-31T00:00:00.000Z';
+  const p = h.relay.call(T, 'threads.keepWaiting', { threadId: T, id: 'm1' });
+  await new Promise((r) => setImmediate(r));
+  h.remote.threads[0]!.snoozedUntil = NO_LATEST;
+  h.subs.get('relay:commandState')![0]!.onUpdate({ state: 'done' });
+  // Without the clock moving on: it isn't looked at over and over.
+  const { thread } = (await Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error('still waiting')), 1000))])) as { thread: Record<string, unknown> };
+  assert.equal(thread.snoozedUntil, NO_LATEST);
+  const listed = () => (h.relay.overlay(h.remote).threads[0] as { snoozedUntil?: unknown }).snoozedUntil;
+  assert.equal(listed(), NO_LATEST);
+  delete h.remote.threads[0]!.snoozedUntil;
+  assert.equal(listed(), undefined, 'the next match wakes it at once');
+  // Done before the row has it: looked for briefly, as before.
+  const late = harness();
+  const q = late.relay.call(T, 'threads.keepWaiting', { threadId: T, id: 'm1' });
+  await new Promise((r) => setImmediate(r));
+  late.subs.get('relay:commandState')![0]!.onUpdate({ state: 'done' });
+  await new Promise((r) => setImmediate(r));
+  late.remote.threads[0]!.snoozedUntil = NO_LATEST;
+  late.clock.advance(1000);
+  assert.equal(((await q) as { thread: Record<string, unknown> }).thread.snoozedUntil, NO_LATEST);
+});
+
+test('Not it, keep waiting for a thread its next message has woken before any row showed it asleep: that row shows as it is', async () => {
+  const h = harness();
+  const p = h.relay.call(T, 'threads.keepWaiting', { threadId: T, id: 'm1' });
+  await new Promise((r) => setImmediate(r));
+  h.subs.get('relay:commandState')![0]!.onUpdate({ state: 'done' });
+  for (let i = 0; i < 10; i++) {
+    await new Promise((r) => setImmediate(r));
+    h.clock.advance(1000);
+  }
+  const { thread } = (await p) as { thread: Record<string, unknown> };
+  const row = h.relay.overlay(h.remote).threads[0] as { snoozedUntil?: unknown };
+  assert.deepEqual([thread.snoozedUntil, row.snoozedUntil], [undefined, undefined], 'not put away over it for a minute more');
+});
+
+test("Not it, keep waiting refused on another runner says why, and the thread is awake again", async () => {
+  const h = harness();
+  const p = h.relay.call(T, 'threads.keepWaiting', { threadId: T, id: 'm1' });
+  await new Promise((r) => setImmediate(r));
+  h.subs.get('relay:commandState')![0]!.onUpdate({ state: 'failed', note: "That message isn't the one that woke this thread any more." });
+  await assert.rejects(p, /isn't the one that woke this thread any more/);
+  assert.equal((h.relay.overlay(h.remote).threads[0] as { snoozedUntil?: unknown }).snoozedUntil, undefined);
+});
+
 test('hibernating in words: done before the row has its time still answers it as put away', async () => {
   // Codex's review: done can beat the row, and the app then put an awake row over its guess.
   const h = harness();
@@ -1567,13 +1648,14 @@ test('a watch from before the backend had login notes asks for them once it does
   assert.equal(tails()[1]!.args.notes, true);
   assert.equal(h.subs.get('relay:remoteThread')!.at(-1)!.closed, false);
   // The note in the new watch's tail shows, and nothing watches a third time.
-  const moved: RelayRow = { seq: 15, role: 'note', text: 'Moved to alex@example.org: alex@example.net hit its 5-hour limit.', at: at(30) };
+  const moved: RelayRow = { seq: 15, role: 'note', text: 'Moved to alex@example.org: alex@example.net hit its 5-hour limit.', startedThreadId: 'th_new', at: at(30) };
   tails()[1]!.onUpdate({ messages: [...rows.slice(-2), moved], hasMore: true });
   await new Promise((r) => setImmediate(r));
   assert.equal(tails().length, 2);
-  const { events } = (await h.relay.call(T, 'threads.events', { threadId: T })) as { events: { type: string; text?: string; login?: boolean }[] };
+  const { events } = (await h.relay.call(T, 'threads.events', { threadId: T })) as { events: { type: string; text?: string; login?: boolean; startedThreadId?: string }[] };
   const note = events.find((e) => e.type === 'system.note');
   assert.equal(note?.text, moved.text);
+  assert.equal(note?.startedThreadId, 'th_new', "a follow-up's note still opens its thread");
   assert.equal(note?.login, true);
 });
 
@@ -2331,6 +2413,26 @@ test('the Mac still hears a slow cloud wake succeed or fail after a normal send 
   }
   await Promise.all([failure, success]);
   assert.equal(subs.length, 2);
+});
+
+test("a watched remote thread's own work reaches the app, and goes when it's over", async () => {
+  const h = harness();
+  await h.relay.call(T, 'threads.subscribe', { threadId: T, afterSeq: 119 });
+  const watch = h.subs.get('relay:remoteThread')![0]!;
+  type Sent = { waitingForWork?: { what: string } };
+  const updates = () => h.published.filter((event) => (event as { method: string }).method === 'thread.updated') as unknown as { params: { thread: Sent } }[];
+  h.remote.threads[0]!.waitState = 'job';
+  watch.onUpdate({ ...idle, waitState: 'job', working: 'Waiting for the YouTube upload' });
+  assert.deepEqual(updates().at(-1)?.params.thread.waitingForWork, { what: 'the YouTube upload' });
+  assert.deepEqual((h.relay.overlay(h.remote).threads[0] as Sent).waitingForWork, { what: 'the YouTube upload' }, 'the sidebar list keeps it');
+  // A job its CLI runs has its own words.
+  watch.onUpdate({ ...idle, waitState: 'job', working: 'npm run build' });
+  assert.equal(updates().at(-1)?.params.thread.waitingForWork, undefined);
+  watch.onUpdate({ ...idle, waitState: 'job', working: 'Waiting for the YouTube upload' });
+  h.remote.threads[0]!.waitState = 'done';
+  watch.onUpdate({ ...idle, waitState: 'done' });
+  assert.equal(updates().at(-1)?.params.thread.waitingForWork, undefined);
+  assert.equal((h.relay.overlay(h.remote).threads[0] as Sent).waitingForWork, undefined);
 });
 
 test("a watched remote thread's council stage bar reaches the app as it changes, and goes when it ends", async () => {

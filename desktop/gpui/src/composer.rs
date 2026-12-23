@@ -54,6 +54,8 @@ pub(crate) struct PictureChip {
     /// (juice::picture_drop), timed from the first frame that draws it.
     /// None for one that came with a draft, and under Reduce Motion.
     pub(crate) dropping: Option<Cell<Option<Instant>>>,
+    /// Its thumbnail's, which the viewer grows it out of.
+    pub(crate) place: crate::viewer::Place,
 }
 
 pub struct Composer {
@@ -121,6 +123,15 @@ pub struct Composer {
     /// (thread_palette.rs).
     pub(crate) thread_picker: threadbear_core::thread_mentions::PickerState,
     pub(crate) thread_scroll: ScrollHandle,
+    /// While a # is being typed: draws again as PR titles come.
+    pub(crate) pr_titles_sub: Option<Subscription>,
+    /// The PRs the thread's messages linked to as that # was typed.
+    pub(crate) linked_prs: Vec<String>,
+    /// How far the thread had got when they were read, and its rows, which
+    /// come a moment after.
+    pub(crate) linked_prs_at: Option<(i64, usize)>,
+    /// The : emoji list's own state (emoji_palette.rs).
+    pub(crate) emoji_picker: crate::emoji_palette::EmojiPicker,
     /// The box's width at the last paint, for the palette's columns.
     pub(crate) card_width: Rc<Cell<f32>>,
     /// The chip row's right edge and the send button's, at the last paint:
@@ -274,6 +285,7 @@ impl Composer {
                 InputEvent::Change => {
                     this.palette_text_changed(cx);
                     this.thread_picker_text_changed(cx);
+                    this.emoji_picker_text_changed(window, cx);
                     // Marks, and a correction as a word ends (composer_spelling.rs).
                     this.spelling_after_edit(window, cx);
                     // Kept across a quit (drafts.rs).
@@ -356,7 +368,11 @@ impl Composer {
             palette_asked: None,
             palette_scroll: ScrollHandle::new(),
             thread_picker: Default::default(),
+            pr_titles_sub: None,
+            linked_prs: Vec::new(),
+            linked_prs_at: None,
             thread_scroll: ScrollHandle::new(),
+            emoji_picker: Default::default(),
             card_width: Rc::new(Cell::new(style::MAX_CONTENT_WIDTH)),
             controls_fit: Rc::new(Cell::new((0., 0.))),
             box_top: Rc::new(Cell::new(f32::MAX)),
@@ -1694,6 +1710,7 @@ impl Composer {
                     source: path.clone(),
                     image: None,
                     dropping,
+                    place: Default::default(),
                 },
             );
         }
@@ -2156,12 +2173,14 @@ impl Composer {
         self.hover_serial += 1;
         self.hovered_chip = None;
         self.peek_shown = None;
-        let paths = Self::chips_in(target, cx)
+        let pictures = Self::chips_in(target, cx)
             .iter()
-            .filter_map(|(_, chip)| self.picture_path(chip))
-            .map(|p| p.to_string_lossy().into_owned())
+            .filter_map(|(_, chip)| {
+                let path = self.picture_path(chip)?.to_string_lossy().into_owned();
+                Some((path, self.pictures.get(chip)?.place.clone()))
+            })
             .collect();
-        let opened = crate::viewer::open_from_composer(paths, &chosen, window, cx);
+        let opened = crate::viewer::open_from_composer(pictures, &chosen, window, cx);
         let ok = opened.is_some();
         #[cfg(feature = "automation")]
         {
@@ -2325,7 +2344,8 @@ impl Composer {
                 .border_1()
                 .border_color(edge)
                 .overflow_hidden()
-                .bg(style::chip_fill(cx));
+                .bg(style::chip_fill(cx))
+                .children(chip.map(|c| c.place.tracker()));
             let tile = match image {
                 Some(image) => tile.child(
                     img(crate::rows::markdown::file_picture(&image.path))
@@ -2595,6 +2615,7 @@ impl Composer {
         let click_target = this.clone();
         let token_owner = this.clone();
         let task_drop = this.clone();
+        let pr_drop = this.clone();
         let thread_drop = this.clone();
         let file_drop = this.clone();
         let drop_target = this;
@@ -2698,6 +2719,12 @@ impl Composer {
                 if let Some(this) = task_drop.upgrade() {
                     let at = window.mouse_position();
                     this.update(cx, |this, cx| this.take_task_drop(task, at, window, cx));
+                }
+            })
+            .on_drop(move |pr: &crate::pr_pills::PrPill, window, cx| {
+                if let Some(this) = pr_drop.upgrade() {
+                    let at = window.mouse_position();
+                    this.update(cx, |this, cx| this.take_pr_drop(pr, at, window, cx));
                 }
             })
             .on_drop(
@@ -2908,10 +2935,12 @@ impl Render for Composer {
         let review_chips = self.render_review_pane_chips(cx);
         let needs_you = self.open_card(cx).is_some_and(|c| !c.is_done());
         // The slash palette, on the box's top edge, or else the # thread
-        // picker, on the text's (thread_palette.rs).
+        // picker or the : emoji list, on the text's (thread_palette.rs,
+        // emoji_palette.rs).
         let palette = self.render_palette(window, cx);
         let thread_picker = if palette.is_none() {
             self.render_thread_picker(window, cx)
+                .or_else(|| self.render_emoji_picker(cx))
         } else {
             None
         };

@@ -7428,7 +7428,9 @@ version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
  "cc",
+ "color_quant",
  "futures",
+ "gif 0.14.2",
  "gpui-kit",
  "image",
  "libc",
@@ -7440,6 +7442,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-quartz-core 0.3.2",
  "raw-window-handle",
+ "resvg 0.46.0",
  "rust-embed",
  "serde",
  "serde_json",

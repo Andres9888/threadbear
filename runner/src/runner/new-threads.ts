@@ -12,7 +12,7 @@ import { expandHome, peekRunnerJson } from '../config.ts';
 import { isDirectory } from '../fsutil.ts';
 import { ceilingMode, higherMode, LOWERED_SINCE, raises } from '../access.ts';
 import { poolLoginNote } from '../place-notes.ts';
-import { standInFor } from '../pools.ts';
+import { poolAccounts, standInFor } from '../pools.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -25,6 +25,7 @@ import { providerInfo, providerName } from '../providers.ts';
 import { cutSafely } from '../safe-cut.ts';
 import type { Spare } from './warm-start.ts';
 import { heldMode } from './outside.ts';
+import { keptElsewhere, keptFrom } from './pools.ts';
 
 // What a box's thread says when it was made again (boxThreadLost).
 export const BOX_THREAD_LOST_NOTE = "This thread's earlier messages are gone: its last cloud machine stopped before it saved them. It carries on here in a fresh copy of the repo.";
@@ -106,6 +107,7 @@ async function startFollowUpOnce(r: Runner, params: { threadId: string; index: n
       creatorMode: heldMode(rec),
       ...(projectIds.length ? { projectIds } : {}),
       ...(outside ? { outside } : {}),
+      ...keptFrom(r, rec),
       ...(params.origin ? { origin: params.origin } : {}),
     };
   };
@@ -190,6 +192,9 @@ export const newThreadsPart = {
     // held back until Mike writes there (runner/outside.ts). A thread that
     // a held-back one starts is held back too.
     outside?: string;
+    // The pool the thread it comes from is kept on (Pool.keepThreads): a
+    // follow-up, a review or a council's seat is too, wherever it runs.
+    keptPoolId?: string;
   }, { probed }: { probed?: ReadonlySet<string> } = {}): { thread: ThreadSummary; turnId: string } {
     if (!params.text && !params.images?.length && !params.videos?.length) throw new RpcError(ErrorCode.badParams, 'text or images required');
     checkImages(params.images ?? []);
@@ -408,6 +413,7 @@ export const newThreadsPart = {
     worktree?: boolean;
     startedBy?: ThreadStartedBy;
     creatorMode?: PermissionMode;
+    keptPoolId?: string;
     fromThread?: true;
     detached?: boolean;
     id?: string;
@@ -425,10 +431,19 @@ export const newThreadsPart = {
     // An accountId pins the thread to that login. Otherwise a pool picks
     // the login (docs/protocol/settings.md, "Pools"), except on a dev runner whose
     // keepAccount pins new threads to its own account.
+    // A folder that keeps its threads on a pool overrides both: another
+    // login or pool named (a schedule's, the phone's last pick) gives way.
+    const kept = this.keptPool({ cwd, keptPoolId: params.keptPoolId });
+    if (kept && !poolAccounts(kept, this.usableAccounts()).length) {
+      throw new RpcError(ErrorCode.badParams, keptElsewhere(kept));
+    }
+    const offPool = kept && (params.accountId !== undefined ? !kept.accountIds.includes(params.accountId) : params.poolId !== undefined && params.poolId !== kept.id);
+    if (kept && (offPool || params.accountId === undefined)) params = { ...params, accountId: undefined, poolId: kept.id };
     let poolId: string | undefined;
     let accountId = params.accountId;
     let model = params.model;
     let usesFallback = false;
+    let movedOffGoogle = false;
     const strictModel = params.origin === 'schedule' && params.modelFallback === false;
     const scheduleFallback = Boolean(params.origin === 'schedule' && params.poolId && params.model && params.modelFallback === true && !accountId);
     const allowFallback = Boolean(model && !accountId && !strictModel);
@@ -437,6 +452,10 @@ export const newThreadsPart = {
       if (picked) {
         ({ poolId, accountId } = picked);
         usesFallback = picked.useDefaultModel === true;
+        if (picked.model) {
+          model = picked.model;
+          movedOffGoogle = true;
+        }
       }
     }
     // A schedule pinned to a signed-out login runs this time on a pool
@@ -444,7 +463,7 @@ export const newThreadsPart = {
     let loginNote: string | undefined;
     if (params.origin === 'schedule' && accountId !== undefined && params.poolId === undefined) {
       const accounts = this.usableAccounts();
-      const stand = standInFor(this.pools(), accounts, accountId, cwd);
+      const stand = standInFor(kept ? [kept] : this.pools(), accounts, accountId, cwd);
       if (stand) {
         const title = (id: string) => accounts.find((a) => a.id === id)?.title ?? id;
         const ended = accounts.find((a) => a.id === accountId)?.planEnded;
@@ -473,6 +492,7 @@ export const newThreadsPart = {
       cwd,
       accountId,
       ...(poolId ? { poolId } : {}),
+      ...(kept ? { keptPoolId: kept.id } : {}),
       ...(poolId && scheduleFallback ? { modelFallback: true as const } : poolId && strictModel && params.model ? { modelFallback: false as const } : {}),
       ...startCeiling(params, permissionMode),
       provider: account.provider,
@@ -493,6 +513,8 @@ export const newThreadsPart = {
     };
     const selectedModel = usesFallback ? model : model || this.defaultModelFor(account.provider);
     const checked = this.checkSettings(account, selectedModel, params.effort ?? this.defaultEffortFor(account.provider));
+    if (offPool) checked.notes.unshift(`This folder's threads are kept on ${kept.title}, so this one runs there.`);
+    if (movedOffGoogle) checked.notes.unshift(`Your Google login can't run Claude right now, so this thread runs on ${account.title}.`);
     if (usesFallback && fallbackModel !== null) {
       const uses = checked.model ?? account.defaultModel;
       const where = params.origin === 'schedule' ? "the schedule's pool" : 'the pool';

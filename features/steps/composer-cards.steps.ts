@@ -456,7 +456,7 @@ Then('the runner was asked to start follow-up {int} {string} of {string} in a ne
   );
 });
 
-// The row's own line once the runner's made the thread ("new thread: <id>"
+// The row's own line once the runner's made the thread ("Started in a new thread: <id>"
 // in the dump, under its why).
 Then('the follow-up {string} links to the thread it started', async function (this: ThreadbearWorld, followUp: string) {
   let started: string | undefined;
@@ -464,7 +464,7 @@ Then('the follow-up {string} links to the thread it started', async function (th
   await this.until(`"${followUp}" linking to its new thread`, (d) => {
     const lines = cardLines(d);
     const at = lines.findIndex((l) => /^\[[ x]\] /.test(l) && l.includes(followUp));
-    return at >= 0 && lines.slice(at + 1, at + 3).includes(`    new thread: ${started}`);
+    return at >= 0 && lines.slice(at + 1, at + 3).includes(`    Started in a new thread: ${started}`);
   });
 });
 
@@ -472,7 +472,7 @@ Then('the follow-up {string} links to no new thread', async function (this: Thre
   await this.until(`"${followUp}" with no new thread`, (d) => {
     const lines = cardLines(d);
     const at = lines.findIndex((l) => /^\[[ x]\] /.test(l) && l.includes(followUp));
-    return at >= 0 && !lines.slice(at + 1, at + 3).some((l) => l.startsWith('    new thread:'));
+    return at >= 0 && !lines.slice(at + 1, at + 3).some((l) => /^ {4}(Started in a )?new thread:/.test(l));
   });
 });
 
@@ -544,6 +544,19 @@ Then("the done card's button is {string}", async function (this: ThreadbearWorld
     await new Promise((r) => setTimeout(r, 100));
   }
   assert.fail(`the done card's button wasn't "${label}": ${seen.filter((l) => l.endsWith('this thread')).join(', ')}`);
+});
+
+// Called once the card's heading has changed, so the button had its turn to go.
+Then('the done card has no Archive button', async function (this: ThreadbearWorld) {
+  let seen: string[] = [];
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    const labels = JSON.parse(await this.app.do({ cmd: 'labels' })) as { label: string }[];
+    seen = labels.map((control) => control.label);
+    if (seen.length && !seen.includes('Archive this thread')) return;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.fail(`the done card still has "Archive this thread"`);
 });
 
 When('the next turn asks about the beta group again before a new question', async function (this: ThreadbearWorld) {

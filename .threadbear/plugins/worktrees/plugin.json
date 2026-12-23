@@ -1,0 +1,9 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "worktrees",
+  "version": "1.0.0",
+  "description": "Which worktrees of a repo have work that isn't on main yet, and which are dirty.",
+  "extensions": {
+    "app.mikecann.threadbear": { "api": 1, "title": "Worktrees", "ui": "app.mikecann.threadbear/ui.json" }
+  }
+}

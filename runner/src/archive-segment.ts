@@ -41,9 +41,10 @@ export const MAX_SEGMENT_BYTES = PART_BYTES * MAX_PARTS;
 // The most a segment may be once it's put (the plan's SEG_MAX): one
 // definition for both sides, Convex's put (convex/archiveFiles.ts
 // PUT_MAX_PARTS, PUT_MAX_BYTES) importing it from here, and a test holding
-// them together. The writer above still allows 32 parts: bringing a build
-// under this (a closed month that doesn't fit keeps its weeks, a week
-// that doesn't fails its build) is S5's, and changes what a build makes.
+// them together. A build stops at it (archive-build.ts, S5): a period
+// whose segment would pass it isn't built and says so, `tooBig`, and is
+// cut smaller (archive-periods.ts, layout). The writer's own limit above bounds what any
+// segment may be, read or written.
 export const SEG_MAX_PARTS = 8;
 export const SEG_MAX_BYTES = PART_BYTES * SEG_MAX_PARTS;
 export const SLOT_BYTES = 2048;
@@ -262,6 +263,8 @@ export const zigzag = (n: number) => (n < 0 ? -2 * n - 1 : 2 * n);
 const unzigzag = (n: number) => (n % 2 ? -(n + 1) / 2 : n / 2);
 
 export class SegmentError extends Error {}
+/** A segment past the most it may be (SegmentBuildOptions.maxBytes, SEG_MAX_BYTES for a build): sizes only in its words. */
+export class SegmentTooBig extends SegmentError {}
 
 // Reads what a segment holds, never past `end`: a bad segment is an error, never a wrong answer.
 class Cursor {

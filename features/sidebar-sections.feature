@@ -176,6 +176,18 @@ Feature: Section headings in the sidebar
     Then the "Running" section lists "Add dark mode to the dashboard"
     And the row "Add dark mode to the dashboard" says "Waiting for the app update" on the right
 
+  # 22 Dec 2026: a thread checking on its own YouTube upload sat in the Inbox
+  # saying Done, with an Archive button, while it was still uploading.
+  @sidebar.sections @card.done
+  Scenario: A thread watching its own upload stays under Running and doesn't say Done
+    When I open the thread "Tidy the imports in the uploader"
+    Then the done card's button is "Archive this thread"
+    When "Tidy the imports in the uploader" waits for its own work "the YouTube upload"
+    Then the "Running" section lists "Tidy the imports in the uploader"
+    And the row "Tidy the imports in the uploader" says "Waiting for the YouTube upload" on the right
+    And the card in the composer says "Waiting for the YouTube upload"
+    And the done card has no Archive button
+
   # The Swift app is frozen (AGENTS.md, "The GPUI port"), so only the GPUI app has these.
   @sidebar.sections
   Scenario: Dragging a section heading folds open sections, reorders them live, and remembers the order

@@ -5,7 +5,7 @@
 import type { Runner } from '../runner.ts';
 import type { RunnerPart } from './part.ts';
 import { convexFolderFor, type ConvexKey, type ConvexDeployments, type ConvexLogin } from '../convex-keys.ts';
-import type { EventBody, Panel } from '../protocol.ts';
+import type { Action, EventBody, Panel } from '../protocol.ts';
 import { borrowedPanelId } from './buttons.ts';
 import { ErrorCode, RpcError } from '../protocol.ts';
 import { Projects } from '../projects.ts';
@@ -175,6 +175,7 @@ export const patchesPart = {
     const key = entry.key;
     let base: PatchSet;
     let set: PatchSet;
+    let pluginsLive = false;
     try {
       base = await this.loadSharedPatchSet(cwd, this.projects?.foldersFor(rec) ?? [], this.projects?.allFolders() ?? []);
       // Claude threads only: a Codex thread doesn't read them.
@@ -182,6 +183,9 @@ export const patchesPart = {
       if (claude) base = { ...base, patches: [...base.patches, claude] };
       base = await this.withEditsAsk(base, cwd);
       set = await applyLive(base, { cwd, threadId: rec.id, thread: this.patchThread(rec), run: (command, dir, opts) => this.runLiveCommand(rec.id, command, dir, opts), verify: (file, hash) => this.patchTrust.verify(file, hash), outside: (command, dir, all) => this.patchTrust.outsideProblem?.(command, dir, all) });
+      const plugins = this.pluginsFor(st);
+      if (plugins?.panels.length || plugins?.actions.length) set = { ...set, panels: [...set.panels, ...plugins.panels], actions: [...set.actions, ...plugins.actions] };
+      pluginsLive = plugins?.live ?? false;
       const pressesBefore = entry.presses ?? 0;
       const borrowed = await this.borrowedPanelSet(st);
       if (borrowed.length) set = { ...set, panels: [...set.panels, ...borrowed] };
@@ -222,10 +226,32 @@ export const patchesPart = {
     const changed = JSON.stringify(entry.set) !== JSON.stringify(set);
     entry.base = base;
     entry.set = set;
-    entry.live = hasLive(base);
+    entry.live = hasLive(base) || pluginsLive;
     entry.loaded = true;
     if (changed) this.markSummaryDirty(st);
     if (entry.live) this.armLivePoll();
+  },
+
+  // What plugins on for this folder's project add (plugin-panels.ts). Never
+  // takes the folder's patches down with it.
+  pluginsFor(this: Runner, st: ThreadState): { panels: Panel[]; actions: Action[]; live: boolean } | undefined {
+    if (!this.pluginPanels) return undefined;
+    try {
+      return this.pluginPanels.forThread({ ...this.pluginThread(st.rec), live: this.bucket(st.rec) === 'inbox' });
+    } catch (e) {
+      this.log.warn('could not read what plugins add', { threadId: st.rec.id, error: String(e) });
+      return undefined;
+    }
+  },
+
+  // The thread as a plugin may be told of it.
+  pluginThread(this: Runner, rec: ThreadRecord): { id: string; cwd: string; title: string; projects: string[] } {
+    return { id: rec.id, cwd: rec.cwd, title: rec.title, projects: this.patchThread(rec).projects.map((p) => p.title) };
+  },
+
+  // A plugin's live panel says something new: the folder's threads read it.
+  rereadPluginPanels(this: Runner, cwd: string): void {
+    for (const st of this.threads.values()) if (!st.rt.deleted && st.rec.cwd === cwd) this.rereadPatches(st);
   },
 
   // Panel buttons' panels (docs/protocol/events.md, "Reply buttons"): each pressed
@@ -737,7 +763,8 @@ export const patchesPart = {
   // are, since this runner was already running them. Anything new after
   // this asks.
   seedPatchTrust(this: Runner, threadFolders: string[]): void {
-    if (this.patchTrust.existed) return;
+    // A saved thread on a new box brings its folder, never an approval.
+    if (this.boxThread !== undefined || this.patchTrust.existed) return;
     const home = this.panelsRoot ?? os.homedir();
     const folders = new Set<string>(threadFolders);
     for (const f of Projects.savedFolders(this.cfg.home)) folders.add(f);
@@ -761,6 +788,7 @@ export const patchesPart = {
     const st = this.mustGet(threadId);
     const panel = this.patchSet(st).panels.find((p) => p.id === panelId);
     if (!panel) throw new RpcError(ErrorCode.badParams, `This thread has no panel called ${panelId}`);
+    if (this.pluginPanels?.has(panel.id)) return (await this.pluginPanels.render(this.pluginThread(st.rec), panel.id)) ?? { note: 'This panel has nothing to show.' };
     if (panel.kind === 'list') return renderListPanel(panel, this.patchSet(st), this.listPanelContext(threadId));
     return renderPanel(panel, paths.panels(this.cfg.home, threadId), this.screenshot);
   },
@@ -971,6 +999,14 @@ export const patchesPart = {
     const set = this.patchSet(st);
     const action = this.actionsOf(st, set).find((a) => a.id === actionId);
     if (!action) throw new RpcError(ErrorCode.badParams, `This thread has no action called ${actionId}`);
+    // A plugin turned off, changed or gone since the thread's list was read.
+    const plugin = action.patch.startsWith('plugin:');
+    const stillGiven = () => {
+      if (!plugin || this.pluginPanels?.gives(this.pluginThread(st.rec), action)) return;
+      this.rereadPatches(st);
+      throw new RpcError(ErrorCode.other, `Didn't run ${action.title}: its plugin has just changed, isn't on here now, or runs one of its own files. Look at it again, or in Plugins.`);
+    };
+    stillGiven();
     if (action.kind === 'prompt') return this.send(threadId, action.prompt ?? '');
     if (action.kind === 'url') {
       // Apps that know url actions open the page themselves, on the device
@@ -986,6 +1022,7 @@ export const patchesPart = {
     // thread's or a borrower's by now, so nothing runs there (Codex, 8 Nov).
     // An archive's cleanup running now decides whether the folder stays.
     while (st.rt.cleaning) await st.rt.cleaning;
+    stillGiven();
     const gone = st.rec.worktree;
     if (gone?.removedAt && isInside(action.folder ?? st.rec.cwd, gone.path)) {
       throw new RpcError(ErrorCode.other, `Didn't run ${action.title}: this thread's worktree at ${gone.path} was removed when it was archived, and the folder may be another thread's now. Send the thread a message first, and it carries on in a fresh worktree.`);
@@ -1005,11 +1042,15 @@ export const patchesPart = {
     running.add(actionId);
     try {
       const actionCwd = (Object.hasOwn(action, 'folder') && typeof action.folder === 'string' ? action.folder : undefined) ?? st.rec.cwd;
-      const env = { ...process.env, ...threadEnv(threadId, this.cfg.home) };
-      const outcome = await runCommand(command, {
+      // A plugin's isn't the thread's agent: no thread key, and nothing in the
+      // project ahead of your own programs on PATH, as its panels' commands run.
+      const env = plugin ? trustBoundEnv(() => ({}), { home: os.homedir(), top: repoTop(realpath(actionCwd)) }) : { ...process.env, ...threadEnv(threadId, this.cfg.home) };
+      // `exec`: a plugin's first word is a program, never one of the shell's
+      // own commands (`eval`, `.`), which would read the others as more shell.
+      const outcome = await runCommand(plugin ? `exec ${command}` : command, {
         cwd: actionCwd,
         env,
-        shell: this.actionShell,
+        shell: plugin ? (this.actionShell ?? plainShell()) : this.actionShell,
         // Landing waits for the repo lock as well as the remote check
         // queue. The ordinary ten-minute action limit can kill it before
         // validation has even started.

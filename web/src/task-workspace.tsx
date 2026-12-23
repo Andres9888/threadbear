@@ -8,14 +8,16 @@ import { useLiveQuery } from './live';
 import { useInbox } from './inbox';
 import type { ThreadRow } from './sections';
 import { errorText } from './command';
-import { Mark, useTicks } from './project-tasks-view';
-import { cleanTitle, isClosed, statusOf, threadLive, withTicks, TASK_TITLE_MAX, type ProjectTask, type Status } from './project-tasks';
-import { counts, GROUPS, lines, loadView, quietKey, rows, saveView, sections, SORTS, VIEW_DEFAULT, when, workspaceGroup, type Line, type Show, type View } from './task-view';
+import { useTicks } from './project-tasks-view';
+import { Mark, NeedsYou, StatusWord } from './task-mark';
+import { cleanTitle, isClosed, shownOf, STATUS_LABELS, threadLive, withTicks, TASK_TITLE_MAX, type ProjectTask, type Shown } from './project-tasks';
+import { counts, GROUPS, lines, loadView, quietKey, rows, saveView, sections, SORTS, VIEW_DEFAULT, when, type Line, type Section, type Show, type View } from './task-view';
 import { MenuChoice, Pop } from './menu';
 import { useClock } from './clock';
 import { threadPath } from './route';
 import * as Icon from './icons';
 import { ActivityTimeline } from './task-activity-view';
+import { getToday } from './days';
 import { applySavedView, findSavedView, getViewChoice, getViewClock, isObject, matchesView, readTaskViews, resolveFilter } from './task-views';
 import { deleteView, describeView, duplicateView, findBadgeHolder, getBadge, getCurrent, makeEmptyView, makeViewFromDraft, makeViewId, renameView, setBadge, setOrder, takeChange, updateView, VIEWS_MAX, type ParsedDraft, type ViewsEdit } from './task-view-edit';
 import { findReading, makeConvexParser, type ReaderRunner } from './view-parse';
@@ -114,7 +116,7 @@ export function TasksPage({ token, runnerId, live, names, threads, saved: source
   const task = live.find((t) => t.id === selected);
   const query = search.trim().toLowerCase();
   const byId = new Map(threads.map((t) => [t.threadId, t]));
-  const status = (t: ProjectTask) => statusOf(t, (id) => {
+  const show = (t: ProjectTask) => shownOf(t, (id) => {
     const row = byId.get(id);
     return row ? threadLive(row) : undefined;
   });
@@ -125,12 +127,12 @@ export function TasksPage({ token, runnerId, live, names, threads, saved: source
   const shown = live.filter((t) => {
     if (query && ![t.title, t.details, labels(t, names), '#' + t.number].join(' ').toLowerCase().includes(query)) return false;
     if (!choice) return true;
-    if (saved) return matchesView(saved, t, status(t), clock);
+    if (saved) return matchesView(saved, t, show(t), clock);
     if (choice === 'unfiled') return !memberships(t).length;
     if (choice.startsWith('tag:')) return t.tags?.includes(choice.slice(4));
     return memberships(t).includes(choice);
   });
-  const c = counts(shown.map((t) => [t, status(t)]), now);
+  const c = counts(shown.map((t) => [t, show(t)]), now);
   const full = list.length >= VIEWS_MAX;
 
   // A change from the page's top, picking `show` after it (the open view by default).
@@ -159,7 +161,9 @@ export function TasksPage({ token, runnerId, live, names, threads, saved: source
     const changing = dialog?.changing;
     setDialog(undefined);
     if (changing) {
-      change(updateView(list, changing, (v) => takeChange(v, draft)), 'view:' + changing, note);
+      setRenaming(undefined);
+      editing.changeAll(updateView(list, changing, (v) => takeChange(v, draft)), choice, 'view:' + changing, note);
+      setFilter('view:' + changing);
       return;
     }
     const made = makeViewFromDraft(draft, said, makeViewId(makeSeed(), list), list);
@@ -268,7 +272,7 @@ export function TasksPage({ token, runnerId, live, names, threads, saved: source
             {pressing ? (
               <p className="view-pressing">What the Tasks badge counts: overdue, due today or urgent.</p>
             ) : (
-              <ConditionLine key={`${saved.id}:${editing.resets}`} view={raw} tasks={live} projects={names} change={changeOpen} edit={() => { setRenaming(undefined); setDialog({ changing: saved.id }); }} undo={undoHere} />
+              <ConditionLine key={`${saved.id}:${editing.resets}`} view={raw} tasks={live} projects={names} today={getToday(now)} change={changeOpen} edit={() => { setRenaming(undefined); setDialog({ changing: saved.id }); }} undo={undoHere} />
             )}
             {note ? <p className="view-note">{note}</p> : null}
             {problem}
@@ -299,7 +303,7 @@ export function TasksPage({ token, runnerId, live, names, threads, saved: source
           {saved ? null : <ViewMenus view={view} setView={setView} />}
         </div>
         {shown.length ? (
-          <WorkspaceList token={token} runnerId={runnerId} now={now} all={live} shown={shown} status={status} view={applied} showClosed={() => setView({ ...view, show: { ...view.show, closed: true } })} projects={names} selected={selected} select={select} finished={new Set(finished?.map((f) => f.taskId))} />
+          <WorkspaceList token={token} runnerId={runnerId} now={now} all={live} shown={shown} show={show} view={applied} showClosed={() => setView({ ...view, show: { ...view.show, closed: true } })} projects={names} selected={selected} select={select} finished={new Set(finished?.map((f) => f.taskId))} />
         ) : <p className="muted">{live.length ? 'No matching tasks.' : 'Add a task to come back to later.'}</p>}
       </section>
       {task ? <TaskHistory key={task.id} token={token} runnerId={runnerId} task={task} projects={names} close={() => select(undefined)} /> : null}
@@ -404,7 +408,7 @@ type ListProps = Runner & {
   now: number;
   all: ProjectTask[];
   shown: ProjectTask[];
-  status: (t: ProjectTask) => Status;
+  show: (t: ProjectTask) => Shown;
   view: View;
   showClosed: () => void;
   projects: Projects;
@@ -416,7 +420,7 @@ type ListProps = Runner & {
 // The one list: newest added first with no headings, until the menus say
 // otherwise. A row with subtasks folds them, with a count, and opens them in
 // place; agent subtasks nobody has touched for two weeks sink into one dim line.
-function WorkspaceList({ token, runnerId, now, all, shown, status, view, showClosed, projects, selected, select, finished }: ListProps) {
+function WorkspaceList({ token, runnerId, now, all, shown, show, view, showClosed, projects, selected, select, finished }: ListProps) {
   const { ticks, sending, problem, setProblem, tick } = useTicks(token, runnerId);
   const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(new Set());
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
@@ -425,32 +429,30 @@ function WorkspaceList({ token, runnerId, now, all, shown, status, view, showClo
     if (!next.delete(key)) next.add(key);
     return next;
   };
-  const pair = (t: ProjectTask): [ProjectTask, Status] => [t, status(t)];
+  const pair = (t: ProjectTask): [ProjectTask, Shown] => [t, show(t)];
   const allPairs = withTicks(all, ticks).map(pair);
   const shownIds = new Set(shown.map((t) => t.id));
   const matching = allPairs.filter(([t]) => shownIds.has(t.id));
   const list = lines(matching, allPairs, view.show, view.sort);
-  const hidden = view.show.closed ? 0 : matching.filter(([, s]) => isClosed(s)).length;
+  const hidden = view.show.closed ? 0 : matching.filter(([, s]) => isClosed(s.status)).length;
   const byStatus = view.group === 'status';
   const parentOf = (t: ProjectTask) => (t.parentId ? all.find((p) => p.id === t.parentId && p.projectId === t.projectId) : undefined);
 
-  const taskRow = (line: Line, depth: number, open: boolean | undefined, quiet: boolean, section: string) => {
+  const taskRow = (line: Line, depth: number, open: boolean | undefined, quiet: boolean, section: Section) => {
     const t = line.task;
     const busy = sending.has(t.id);
     const note = t.details?.trim().split('\n')[0];
     const secondary: string[] = [];
     if (depth > 0) {
-      secondary.push(workspaceGroup(t, line.status));
       if (note) secondary.push(t.by && t.by !== 'you' ? `Why: ${note.replace(/^Why:\s*/, '')}` : note);
     } else {
       secondary.push(labels(t, projects));
-      if (!byStatus) secondary.push(workspaceGroup(t, line.status));
       const parent = parentOf(t);
       if (parent) secondary.push(`Subtask of ${parent.title}`);
       else if (note) secondary.push(note);
     }
     return (
-      <li key={`${section}:${depth}:${t.id}`} className={`task-row ${selected === t.id ? 'chosen' : ''} ${quiet ? 'quiet' : ''}`} style={{ paddingLeft: 4 + 18 * depth }}>
+      <li key={`${section.key}:${depth}:${t.id}`} className={`task-row ${selected === t.id ? 'chosen' : ''} ${quiet ? 'quiet' : ''}`} style={{ paddingLeft: 4 + 18 * depth }}>
         <span className="task-fold">
           {open === undefined ? null : (
             <button title={`${open ? 'Hide' : 'Show'} subtasks of ${t.title}`} aria-label={`${open ? 'Hide' : 'Show'} subtasks of ${t.title}`} aria-expanded={open} onClick={() => setUnfolded(flip(unfolded, t.id))}>
@@ -472,6 +474,8 @@ function WorkspaceList({ token, runnerId, now, all, shown, status, view, showClo
             <span className={`task-title ${isClosed(t.state) ? 'closed' : ''}`}>{t.title}</span>
             <span className="task-labels">{secondary.filter(Boolean).join(' · ')}</span>
           </span>
+          {line.needsYou ? <NeedsYou /> : null}
+          <StatusWord label={STATUS_LABELS[line.status]} heading={byStatus ? section.title : undefined} />
           {line.subtasks ? <span className="task-chip" title={`${line.subtasks[0]} of ${line.subtasks[1]} subtasks done`}><Icon.TurnDownRight />{line.subtasks[0]} of {line.subtasks[1]}</span> : null}
           {t.threadIds.length ? <span className="task-chip" title={`${t.threadIds.length} linked ${t.threadIds.length === 1 ? 'thread' : 'threads'}`}><Icon.Bubbles />{t.threadIds.length}</span> : null}
           {finished.has(t.id) && !isClosed(t.state) ? <span className="task-agent-finished" title="An agent says this is finished. Tick it to mark it done">Agent finished</span> : null}
@@ -506,7 +510,7 @@ function WorkspaceList({ token, runnerId, now, all, shown, status, view, showClo
               <ul className="task-list">
                 {rows(section.lines, allPairs, unfolded, view.show, now).map((row) =>
                   row.kind === 'task' ? (
-                    taskRow(row.line, row.depth, row.open, row.quiet, section.key)
+                    taskRow(row.line, row.depth, row.open, row.quiet, section)
                   ) : (
                     <li key={`${section.key}:quiet:${row.parent.id}`} className="task-row quiet" style={{ paddingLeft: 4 + 18 * row.depth }}>
                       <button

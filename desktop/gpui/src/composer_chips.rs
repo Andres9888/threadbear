@@ -83,6 +83,27 @@ impl Composer {
     /// guess) first, as it's what a click just changed, then the pane's copy.
     /// For the new-thread page's box, what the draft is set to.
     pub(crate) fn chip_data(&self, cx: &App) -> ChipData {
+        let mut data = self.all_chip_data(cx);
+        // A thread its folder keeps on a pool is offered only that pool. One
+        // still elsewhere (the switch is new) shows where it is until its
+        // next turn moves it.
+        let kept = data.summary.as_ref().and_then(|s| {
+            let kept = threadbear_core::new_thread::kept_pool(
+                &data.logins.pools,
+                s.kept_pool_id.as_deref(),
+                &s.cwd,
+                &crate::files::home_dir(),
+            )?;
+            let there = data.is_new || kept.account_ids.contains(&s.account_id);
+            there.then(|| kept.id.clone())
+        });
+        if let Some(kept) = kept {
+            data.logins = data.logins.only_pool(&kept);
+        }
+        data
+    }
+
+    fn all_chip_data(&self, cx: &App) -> ChipData {
         let Some(app) = self.app.upgrade() else {
             return ChipData {
                 summary: None,
@@ -3432,7 +3453,10 @@ pub(crate) fn model_pick(
     data: &ChipData,
 ) -> Option<PickChange> {
     let settings = data.settings()?;
-    let model = (!row.is_default).then(|| row.id.clone());
+    // An existing thread names the row even when it's the default one: there
+    // that's the model last in use, and null would run the login's own default
+    // instead (Sonnet, then Opus, then back to Sonnet before sending ran Opus).
+    let model = (!row.is_default || !data.is_new).then(|| row.id.clone());
     if settings.uses_pools() {
         if column == UNPOOLED_COLUMN {
             if settings.is_pinned_to_unpooled() && provider == settings.provider {
@@ -4137,6 +4161,60 @@ fn unpooled_provider_switch(
 ) -> Option<(String, String)> {
     let account = logins.accounts.iter().find(|a| a.provider_id() == column)?;
     Some((account.id.clone(), row.id.clone()))
+}
+
+#[cfg(test)]
+mod model_pick_tests {
+    use super::{model_pick, ChipData};
+    use serde_json::{json, Value};
+    use threadbear_core::inbox::ThreadSummary;
+    use threadbear_core::logins::RunnerLogins;
+
+    /// What picking Sonnet sends, on a thread that last ran it.
+    fn picking_sonnet(model: Option<&str>, is_new: bool) -> Value {
+        let logins = RunnerLogins::from_hello(&json!({
+            "accounts": [{ "id": "claude-main", "provider": "claude", "defaultModel": "opus", "models": [
+                { "id": "opus", "model": "claude-opus-5-5", "title": "Opus 5.5" },
+                { "id": "sonnet", "model": "claude-sonnet-5-5", "title": "Sonnet 5.5" }
+            ]}],
+            "pools": [{ "id": "main", "title": "Main", "accountIds": ["claude-main"] }],
+            "defaults": { "cwd": "/x", "accountId": "claude-main", "models": { "claude": "sonnet" } }
+        }));
+        let data = ChipData {
+            summary: Some(ThreadSummary {
+                account_id: "claude-main".into(),
+                provider: "claude".into(),
+                pool_id: Some("main".into()),
+                model: model.map(str::to_owned),
+                model_in_use: Some("claude-sonnet-5-5".into()),
+                ..Default::default()
+            }),
+            logins,
+            is_new,
+            away: None,
+            runner: None,
+        };
+        let sections = data.settings().unwrap().sections("main", "");
+        let row = sections
+            .iter()
+            .flat_map(|s| &s.rows)
+            .find(|r| r.id == "sonnet")
+            .unwrap();
+        assert!(row.is_default);
+        model_pick(row, "main", "claude", &data).unwrap().params
+    }
+
+    #[test]
+    fn going_back_to_the_model_last_in_use_names_it() {
+        for own in [Some("opus"), None] {
+            assert_eq!(picking_sonnet(own, false), json!({ "model": "sonnet" }));
+        }
+    }
+
+    #[test]
+    fn the_default_on_a_new_thread_stays_unset() {
+        assert_eq!(picking_sonnet(None, true), json!({ "model": null }));
+    }
 }
 
 #[cfg(test)]

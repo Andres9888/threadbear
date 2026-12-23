@@ -38,7 +38,7 @@ const MachinesPage = lazy(() => import('./machines'));
 const ThreadReviews = lazy(() => import('./review-board'));
 import { OpenReview } from './review-open';
 import { NewThread, ProjectPage, ProjectsList, RunnerPage, RunnersList, ScheduledList, SchedulePage, UsageList, UsagePage } from './pages';
-import { doneCardSeq, duration, fold, isNote, splitTurns } from './turns';
+import { doneCardSeq, duration, fold, isNote, splitTurns, startedRows } from './turns';
 import { folderName, linkWords } from './format';
 import { lastSleepNoteSeq, type NoteButtonId } from './note-card';
 import * as Icon from './icons';
@@ -458,7 +458,7 @@ function ThreadView({ token, threadId }: { token: string; threadId: string }) {
           noteActions={noteActions}
         />
         {meta ? <div className="meta">{meta}</div> : null}
-        {busy(t) ? (
+        {busy(t) || (t.working && stillWorking(t)) ? (
           <WorkingLine text={t.working} />
         ) : t.status === 'error' ? (
           <div className="failed-note">The last turn failed. Send a message to try again.</div>
@@ -469,7 +469,7 @@ function ThreadView({ token, threadId }: { token: string; threadId: string }) {
       <div className="dock">
         <CommandNote command={change} sending />
         {t.council ? <CouncilStageBar token={token} threadId={threadId} bar={t.council} /> : null}
-        <Dock token={token} thread={t} cardSeq={cardSeq} onArchive={() => act({ archive: true })} archiving={change.busy} linkTo={linkTo} />
+        <Dock token={token} thread={t} cardSeq={cardSeq} onArchive={() => act({ archive: true })} archiving={change.busy} linkTo={linkTo} startedIn={startedRows(t.next ?? [], rows, cardSeq)} />
       </div>
       {reviewShown !== undefined ? (
         <Suspense fallback={<div className="rb"><div className="rb-wait center"><span className="spinner" /></div></div>}>
@@ -522,7 +522,7 @@ function bookedWhen(at: string): string {
 // the Done card's rows to carry on and to ask about, for its last message.
 type Draft = { text: string; picks: { card?: number; by: Record<number, number> }; ticked: { seq?: number; set: Set<number> }; explained: { seq?: number; set: Set<number> } };
 
-function Dock({ token, thread: t, cardSeq, onArchive, archiving, linkTo }: { token: string; thread: Row; cardSeq?: number; onArchive: () => void; archiving: boolean; linkTo: (id: string) => string }) {
+function Dock({ token, thread: t, cardSeq, onArchive, archiving, linkTo, startedIn }: { startedIn: ReadonlyMap<number, string>; token: string; thread: Row; cardSeq?: number; onArchive: () => void; archiving: boolean; linkTo: (id: string) => string }) {
   const send = useMutation(api.phone.send);
   const interrupt = useMutation(api.phone.interrupt);
   const openReview = useContext(OpenReview);
@@ -791,6 +791,7 @@ function Dock({ token, thread: t, cardSeq, onArchive, archiving, linkTo }: { tok
               const row = {
                 words: linkWords(n),
                 note: notes[i] ? linkWords(notes[i]) : undefined,
+                startedIn: startedIn.has(i) ? { href: linkTo(startedIn.get(i)!), open: () => go(linkTo(startedIn.get(i)!)) } : undefined,
                 saved: saved.seq === cardSeq && saved.rows[i] ? savedLine(saved.rows[i]) : undefined,
                 suggested: pickOne && t.nextSuggested === i,
                 pickOne,

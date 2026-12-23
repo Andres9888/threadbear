@@ -4,7 +4,8 @@
 // closed week blocks (days 1-7, 8-14, 15-21, 22-28, 29 to the end), the open
 // week block up to today, and today, open-ended so text stamped in the
 // future lands there too. A row's period is decided by its `ts` alone, a
-// time before 1970 counting as 0.
+// time before 1970 counting as 0. A period whose segment was too big for
+// one put is laid out as smaller ones (layout).
 export type Period = { t0: number; t1: number | null };
 
 export const UNDATED_END = Date.UTC(2024, 0, 1);
@@ -47,15 +48,54 @@ export function periodOf(periods: Period[], ts: number): Period {
   return periods[lo]!;
 }
 
+const DAY_MS = 86_400_000;
+
+/** The end of a period as a time: its own, or for today the end of the day. */
+export function endOf(p: Period): number {
+  return p.t1 ?? p.t0 + DAY_MS;
+}
+
 /**
- * Whether `p` is still one of plan(now)'s periods, exactly. A build lays
+ * What a period too big for one segment is laid out as instead: a month
+ * its week blocks (the ones it had while it was open, so their segments
+ * stay), a few days a day each. Empty: a day, or the undated text, which
+ * stay whole, whatever their size (days are what changes are kept by).
+ */
+function cut(p: Period): Period[] {
+  const end = endOf(p);
+  if (p.t0 < UNDATED_END || end - p.t0 <= DAY_MS) return [];
+  const d = new Date(p.t0);
+  const y = d.getUTCFullYear();
+  const m = d.getUTCMonth();
+  const month = d.getUTCDate() === 1 && end === Date.UTC(y, m + 1, 1);
+  const starts = month ? BLOCK_DAYS.map((day) => Date.UTC(y, m, day)).filter((t) => t < end) : Array.from({ length: (end - p.t0) / DAY_MS }, (_, i) => p.t0 + i * DAY_MS);
+  return starts.map((t0, i) => ({ t0, t1: starts[i + 1] ?? end }));
+}
+
+/**
+ * plan(now) with every period that can't be one segment cut smaller: one
+ * holding a span known to be `big` (built once, too big for one put). A
+ * span once too big stays so for whatever holds it, so a month with a big
+ * day keeps its weeks, and that day's week its days.
+ */
+export function layout(now: number, big: readonly { t0: number; t1: number }[] = []): Period[] {
+  const split = (p: Period): Period[] => {
+    if (!big.some((b) => b.t0 >= p.t0 && (p.t1 === null || b.t1 <= p.t1))) return [p];
+    const pieces = cut(p);
+    return pieces.length ? pieces.flatMap(split) : [p];
+  };
+  return plan(now).flatMap(split);
+}
+
+/**
+ * Whether `p` is still one of the periods laid out, exactly. A build lays
  * its periods out once and builds each as laid out: past a UTC midnight or
  * a month end, one that's no longer there (today become yesterday, a
  * week's blocks merged into the month) is skipped as stale, never built
  * as whatever period now holds its start.
  */
-export function stillPlanned(p: Period, now: number): boolean {
-  return plan(now).some((x) => x.t0 === p.t0 && x.t1 === p.t1);
+export function stillPlanned(p: Period, periods: readonly Period[]): boolean {
+  return periods.some((x) => x.t0 === p.t0 && x.t1 === p.t1);
 }
 
 /** A period as a build's lines name it: `undated..2024-01-01`, `2026-12-01..2026-12-08`, `2026-12-19..now`. */

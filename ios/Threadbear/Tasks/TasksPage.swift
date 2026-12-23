@@ -277,8 +277,9 @@ struct TasksPage: View {
             if store.isAgentFinished(task), store.canSettle {
                 Button("It isn't finished") { store.notFinished(task, backend: backend) }
             }
-            ForEach(TaskStatusPick.allCases.filter { !$0.isCurrent(for: task) }, id: \.self) { pick in
-                Button("Move to \(pick.title)") { store.change(task, pick.edits, backend: backend) }
+            // Mark done, above, is Done.
+            ForEach(TaskStatus.allCases.filter { !$0.isCurrent(for: task) && $0 != .done }, id: \.self) { status in
+                Button("Move to \(status.title)") { store.change(task, status.listEdits(for: task), backend: backend) }
             }
             Button("Due date…") { dueTarget = task }
             Button("Priority…") { priorityTarget = task }
@@ -309,7 +310,8 @@ struct TasksPage: View {
 
     /// For screenshots: `-ThreadbearTasksLayout list|board|month`,
     /// `-ThreadbearTasksFilter <key>`, `-ThreadbearTasksUndated` (the Month's
-    /// no due date list open), `-ThreadbearTaskOpen <id>` and
+    /// no due date list open), `-ThreadbearTaskOpen <id>`, with
+    /// `-ThreadbearTaskStatusMenu` for its status menu, and
     /// `-ThreadbearTaskDue <id>` (its Due sheet).
     private func applyLaunchArguments() {
         guard !launched else { return }
@@ -330,6 +332,12 @@ struct TasksPage: View {
             // Once the tasks are in.
             for _ in 0..<40 where store.serverTasks == nil { try? await Task.sleep(for: .milliseconds(50)) }
             if let open { openTaskId = OpenTask(id: open) }
+            #if DEBUG
+            if args.contains("-ThreadbearTaskStatusMenu") {
+                try? await Task.sleep(for: .milliseconds(600))
+                MenuOpener.openFirstOnSheet()
+            }
+            #endif
             if let due, let task = store.findTask(due) { dueTarget = task }
         }
     }
