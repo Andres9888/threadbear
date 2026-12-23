@@ -1621,7 +1621,7 @@ for (const how of ['by itself', 'asked for'] as const)
 
 // Only these noted as too big, days of December.
 function noted(c: Runner, big: [number, number][]): void {
-  const db = new DatabaseSync(path.join(c.home, 'archive-search', 'index.db'));
+  const db = new DatabaseSync(path.join(c.home, 'archive-search', 'index.db'), { timeout: 10_000 });
   db.exec('DELETE FROM seg_big');
   for (const days of big) db.prepare('INSERT INTO seg_big(t0, t1) VALUES (?, ?)').run(...(days.map((n) => Date.UTC(2026, 11, n)) as [number, number]));
   db.close();
@@ -1993,7 +1993,7 @@ test("S9: today from an older runner, dirty as a whole: its hours to come are cl
     await c.say(A, 'early', Date.UTC(2026, 11, 22, 6, 5));
     await c.say(A, 'today');
     await c.s.close();
-    const db = new DatabaseSync(path.join(c.home, 'archive-search', 'index.db'));
+    const db = new DatabaseSync(path.join(c.home, 'archive-search', 'index.db'), { timeout: 10_000 });
     db.exec("DELETE FROM dirt_hour; DELETE FROM seg_tries; DELETE FROM dirt; UPDATE meta SET value = '9' WHERE key = 'dseq'");
     db.prepare("INSERT INTO dirt(day, dseq, kind, since, at) VALUES (?, 9, 'grew', ?, ?)").run(Date.UTC(2026, 11, 22) / DAY, c.now() - 8 * HOUR, c.now());
     const dirty = () => (db.prepare('SELECT count(*) AS n FROM dirt_hour').get() as { n: number }).n;
@@ -2201,7 +2201,7 @@ async function gone(c: Runner, w: string, most = 130): Promise<number> {
 }
 // What's kept of each part put since `from` made as big as `mib` says (their real words are a few).
 function sized(c: Runner, mib: (p: Period) => number): void {
-  const db = new DatabaseSync(path.join(c.home, 'archive-search', 'index.db'));
+  const db = new DatabaseSync(path.join(c.home, 'archive-search', 'index.db'), { timeout: 10_000 });
   try {
     for (const r of db.prepare('SELECT t0, t1 FROM seg_tries WHERE t0 >= ? AND needs > 0 AND needs < 1000000 AND fails = 0').all(dayStart(c.now())) as { t0: number; t1: number | null }[]) db.prepare('UPDATE seg_tries SET needs = ? WHERE t0 = ?').run(Math.round(mib(r) * MIB), r.t0);
   } finally {
@@ -3131,7 +3131,7 @@ test('S7: the first run after an update, its dirt from before S7: newest first a
     for (const m of [8, 9, 10]) c.threads[A]!.add(Date.UTC(2026, m, 5), user(`month${m}`));
     await c.say(A, 'today');
     await c.s.close();
-    const db = new DatabaseSync(path.join(c.home, 'archive-search', 'index.db'));
+    const db = new DatabaseSync(path.join(c.home, 'archive-search', 'index.db'), { timeout: 10_000 });
     db.exec('UPDATE dirt SET kind = NULL, dropped = NULL, since = NULL, at = NULL, drop_at = NULL; DROP TABLE dirt_hour');
     db.close();
     await c.restart();
@@ -3449,7 +3449,7 @@ test("S9: a list of live segments cut short says nothing of the rest: what is ta
     const look = (more: boolean) => ({ live: { segments: [today('x')], more }, free, at: Date.now() });
     // A failure of everyone's five times over, 12 minutes ago, then something taken out.
     const fail = () => {
-      const d = new DatabaseSync(db);
+      const d = new DatabaseSync(db, { timeout: 10_000 });
       d.prepare('INSERT OR REPLACE INTO seg_tries(t0, t1, at, fails, dseq) VALUES (-1, NULL, ?, 5, 0)').run(Date.now() - 12 * MIN);
       d.close();
     };
@@ -3458,13 +3458,13 @@ test("S9: a list of live segments cut short says nothing of the rest: what is ta
     await w.call(cut);
     fail();
     assert.deepEqual(await due(), {}, 'not in any it lists');
-    const clear = new DatabaseSync(db);
+    const clear = new DatabaseSync(db, { timeout: 10_000 });
     clear.exec('DELETE FROM seg_tries');
     clear.close();
     await due(look(true));
     fail();
     assert.deepEqual(await due(), { look: true }, 'cut short');
-    const again = new DatabaseSync(db);
+    const again = new DatabaseSync(db, { timeout: 10_000 });
     again.exec('DELETE FROM seg_tries');
     again.close();
     await due(look(false));
@@ -3488,7 +3488,7 @@ test("S9: a cut the index can't take out of its rows: its thread is left out who
     await c.uploaded(A);
     await c.say(B, 'beside');
     await c.pass();
-    const db = () => new DatabaseSync(path.join(c.home, 'archive-search', 'index.db'));
+    const db = () => new DatabaseSync(path.join(c.home, 'archive-search', 'index.db'), { timeout: 10_000 });
     const run = (sql: string) => {
       const d = db();
       d.exec(sql);
@@ -3654,7 +3654,7 @@ test('S7: while the index still reads threads in (built again, say), no period i
     await cutFirst(c);
     await c.s.close();
     // As a new index format has it: every row to be read again, the drop still pending.
-    const db = new DatabaseSync(path.join(c.home, 'archive-search', 'index.db'));
+    const db = new DatabaseSync(path.join(c.home, 'archive-search', 'index.db'), { timeout: 10_000 });
     assert.equal((db.prepare("SELECT count(*) AS n FROM dirt WHERE kind = 'drop'").get() as { n: number }).n > 0, true);
     db.exec("UPDATE meta SET value = 'older' WHERE key = 'format'");
     db.close();
@@ -3839,7 +3839,7 @@ test("S7: a try's note: begun, a failure that stands; excused, all as it was bef
     assert.deepEqual([row().fails, row().needs], [1, null]);
     for (const how of ['begun', 'begun', 'excused']) await note({ how });
     assert.equal(row().fails, 2, 'back to the one before it');
-    const db0 = new DatabaseSync(path.join(home, 'archive-search', 'index.db'));
+    const db0 = new DatabaseSync(path.join(home, 'archive-search', 'index.db'), { timeout: 10_000 });
     await note({ how: 'begun' });
     assert.doesNotMatch((db0.prepare('SELECT was FROM seg_tries').get() as { was: string }).was, /"was"/, 'only the one before');
     db0.exec('DELETE FROM seg_tries');
@@ -3850,7 +3850,7 @@ test("S7: a try's note: begun, a failure that stands; excused, all as it was bef
     // Four failures, a size, a put and an early drop, all from before.
     const before = { at: Date.now() - DAY, fails: 4, dseq: -1, needs: 9, put: 3, early: 2, lost: 5 };
     const set = () => {
-      const db = new DatabaseSync(path.join(home, 'archive-search', 'index.db'));
+      const db = new DatabaseSync(path.join(home, 'archive-search', 'index.db'), { timeout: 10_000 });
       db.prepare('UPDATE seg_tries SET at = ?, fails = ?, dseq = ?, needs = ?, put = ?, early = ?, lost = ?, was = NULL WHERE t0 = ?').run(before.at, before.fails, before.dseq, before.needs, before.put, before.early, before.lost, period.t0);
       db.close();
     };
@@ -3871,7 +3871,7 @@ test("S7: a try's note: begun, a failure that stands; excused, all as it was bef
     await note({ how: 'refused', needs: 8 });
     assert.deepEqual([row().fails, row().needs, row().dseq >= 0], [5, 8, true]);
     const was = () => {
-      const db = new DatabaseSync(path.join(home, 'archive-search', 'index.db'));
+      const db = new DatabaseSync(path.join(home, 'archive-search', 'index.db'), { timeout: 10_000 });
       const r = db.prepare('SELECT was FROM seg_tries WHERE t0 = ?').get(period.t0) as { was: string | null };
       db.close();
       return r.was;
@@ -3897,7 +3897,7 @@ for (const how of ['stopped', 'no more uploads', 'no answer', 'no thread numbers
       await c.say(A, 'today');
       await c.pass(20 * MIN);
       assert.deepEqual(await c.live(), [NOV, TODAY]);
-      const db = new DatabaseSync(path.join(c.home, 'archive-search', 'index.db'));
+      const db = new DatabaseSync(path.join(c.home, 'archive-search', 'index.db'), { timeout: 10_000 });
       db.prepare('UPDATE seg_tries SET fails = 6, at = ?1, put = ?1 WHERE t0 = ?2').run(c.now() - 20 * MIN, nov);
       db.close();
       // More text too, of a thread with no number yet: it needs one, and more room than it had.
@@ -4271,7 +4271,7 @@ test('S8: a day whose build had no text to put is said as nothing uploaded', () 
     await c.pass();
     const p = (await status(c)).progress!;
     assert.deepEqual([p.built, p.behind], [undefined, []]);
-    const db = new DatabaseSync(path.join(c.home, 'archive-search', 'index.db'));
+    const db = new DatabaseSync(path.join(c.home, 'archive-search', 'index.db'), { timeout: 10_000 });
     assert.equal(db.prepare("SELECT value FROM meta WHERE key = 'builtAt'").get(), undefined, 'no time kept for a put that may come after');
     db.close();
   }));
@@ -4464,7 +4464,7 @@ test("S8: threads Convex won't take, being sent again, or whose file can't be re
     c.be.notMine.add(B);
     c.threads[B]!.add(c.now(), user('mine'), turnEnd);
     const refusal = () => (db.prepare('SELECT tries FROM refusals WHERE id = ?').get(B) as { tries: number } | undefined)?.tries;
-    const db = new DatabaseSync(path.join(c.home, 'archive-search', 'index.db'));
+    const db = new DatabaseSync(path.join(c.home, 'archive-search', 'index.db'), { timeout: 10_000 });
     const ask = (tries: number) => until(async () => (await c.s.range(B, { fromSeq: 1 }), await c.s.uploadNow(), refusal() === tries), `refused ${tries}`);
     await ask(1);
     assert.equal((await status(c)).leftOut.refused.n, 0, "a new thread's first wait isn't said");
@@ -4514,7 +4514,7 @@ test("S8: threads left out are named, never one that's private: its number only"
     c.recs.set(B, { ...meta(B), title: 'Hidden one' });
     await c.say(A, 'today');
     await c.say(B, 'today too');
-    const db = new DatabaseSync(path.join(c.home, 'archive-search', 'index.db'));
+    const db = new DatabaseSync(path.join(c.home, 'archive-search', 'index.db'), { timeout: 10_000 });
     // Their numbers not given yet: in no segment, and only counted. One moved here, with nothing of its own but its move-in note, too.
     assert.equal((await status(c)).leftOut.noNum, 2);
     db.prepare('UPDATE threads SET moved_in = sent WHERE id = ?').run(A);
