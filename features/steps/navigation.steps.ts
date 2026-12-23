@@ -30,6 +30,10 @@ async function onlyNeedMe(world: ThreadbearWorld, titles: string[]) {
   const d = await world.until('the demo threads', (now) => (titles.every((t) => world.thread(now, t)) ? now : undefined));
   const keep = new Set(titles.map((t) => world.thread(d, t)?.id));
   const inbox = d.sidebar.sections.filter((s) => s.name === 'Inbox' || s.name === 'Starred').flatMap((s) => s.threads);
+  // Opening one with the window in front marks it read, which ends an unread
+  // reply's wait but not an open question's (runner/src/wait-state.ts): they
+  // went quiet on GitHub's Windows, the one with the window in front (23 Dec).
+  for (const threadId of keep) await world.app.do({ cmd: 'mock', method: 'status', params: { threadId, waitState: 'needsYou' } });
   for (const t of inbox) {
     if (keep.has(t.id)) continue;
     await world.app.do({ cmd: 'mock', method: 'status', params: { threadId: t.id, status: 'idle', needsYou: false, needs: 'nothing', reviewed: true } });
