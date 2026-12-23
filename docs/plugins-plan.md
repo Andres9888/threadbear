@@ -1,6 +1,7 @@
 # Plugins: the plan that replaces patches
 
-Status: a plan, 22 Dec 2026 (thread eef61e14). Nothing here is built. Mike has
+Status, 23 Dec 2026 (thread eef61e14): stages 1 and 2 are built and on for Mike
+as an experiment, and stage 3 is under way ("Built in stages"). Mike has
 decided that patches go and plugins replace them. The rest is a proposal, from
 a council of Codex, Grok and Gemini, a look at Mike's own patches, and a read of
 Ghostex's public extension catalogue. Plugins get a page of their own on the left
@@ -388,7 +389,7 @@ about four months, some by outside authors, so a directory grows slowly.
 
 ## Built in stages
 
-1. **Buttons and one live panel.** The new section, the Limited engine in its own
+1. **Buttons and one live panel** (built 22 Dec 2026). The new section, the Limited engine in its own
    process with `run` and `git`, the list of what it can reach, repo
    suggestions, the Plugins page, asking only when the list grows, Go back, and
    `tb plugin new`, `check` and `preview`. This repo's own Worktrees panel moves
@@ -400,7 +401,21 @@ about four months, some by outside authors, so a directory grows slowly.
    `checks.ts` goes, once every runner of Mike's reads the setting.
 3. **Mike's other patches move**, 18 in 15 projects and his two personal ones.
    An agent can do each. Built-in panels (Convex, Simulator) become ordinary
-   built-in features and stop being "patches" underneath.
+   built-in features and stop being "patches" underneath. Under way:
+   - Built for it, 23 Dec 2026: a button that comes and goes (`button.read`), a
+     count beside a web page (`panel.url.read`), plugins that follow a thread's
+     projects as patches do, and `replaces`, which takes over a patch's parts one
+     at a time while the plugin is on, so the two never show together and turning
+     it off brings the patch back.
+   - Walkies goes first, as it has nearly every kind there is. A plugin's rows are
+     compared with its patch's before it lands.
+   - A pipe or `~` moves into a script in the repo. A script's own code can't be
+     approved that way, only its name, which is why a plugin that runs one is on
+     per project.
+   - Still need something new: a page whose address is worked out as it's shown
+     (`storybook`), an icon that's a picture (`tandem`), and a check on every
+     project (`lint`). Not repos, so they'd be added as folders: `channel`,
+     `workbench-storage`.
 4. **Plugin pages and the directory.** Sample panels, pictures and clips, then
    listing, updates from it, reports and the block list.
 5. **Patches go.** First a release that says so in What's new, with a prompt

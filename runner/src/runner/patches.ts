@@ -25,7 +25,7 @@ import { trustBoundEnv } from '../script-trust.ts';
 import { plainShell } from '../system-tools.ts';
 import { clicksOnly } from '../platform.ts';
 import { folderHolding, isWorktreeJson, parseWorktreeJson, readWorktreeJsonBytes } from '../worktree-json.ts';
-import type { PluginCheck, PluginThread } from '../plugin-panels.ts';
+import { withoutReplaced, type PluginCheck, type PluginThread } from '../plugin-panels.ts';
 import { liveCommandEnv } from '../shell-allowlist.ts';
 import { SCAN_SHOWN_MS, codeOfUnhashedPatch, commandShown, type CodeScan, type UnsureWhy } from '../unhashed-scan.ts';
 import type { EditsAsk } from '../trust-off-thread.ts';
@@ -193,7 +193,8 @@ export const patchesPart = {
       const claude = rec.provider === 'claude' ? await this.claudePatchInfo(cwd, claudeOptions(rec)) : undefined;
       if (claude) base = { ...base, patches: [...base.patches, claude] };
       base = await this.withEditsAsk(base, cwd);
-      set = await applyLive(base, { cwd, threadId: rec.id, thread: this.patchThread(rec), run: (command, dir, opts) => this.runLiveCommand(rec.id, command, dir, opts), verify: (file, hash) => this.patchTrust.verify(file, hash), outside: (command, dir, all) => this.patchTrust.outsideProblem?.(command, dir, all) });
+      // `base` keeps what a plugin takes over: the patch still gives it.
+      set = await applyLive(this.withoutPluginParts(st, base), { cwd, threadId: rec.id, thread: this.patchThread(rec), run: (command, dir, opts) => this.runLiveCommand(rec.id, command, dir, opts), verify: (file, hash) => this.patchTrust.verify(file, hash), outside: (command, dir, all) => this.patchTrust.outsideProblem?.(command, dir, all) });
       const plugins = this.pluginsFor(st);
       if (plugins?.panels.length || plugins?.actions.length) set = { ...set, panels: [...set.panels, ...plugins.panels], actions: [...set.actions, ...plugins.actions] };
       pluginsLive = plugins?.live ?? false;
@@ -248,21 +249,39 @@ export const patchesPart = {
   pluginsFor(this: Runner, st: ThreadState): { panels: Panel[]; actions: Action[]; live: boolean } | undefined {
     if (!this.pluginPanels) return undefined;
     try {
-      return this.pluginPanels.forThread({ ...this.pluginThread(st), live: this.bucket(st.rec) === 'inbox', full: () => this.modeOf(st.rec) === 'full' });
+      return this.pluginPanels.forThread(this.pluginThreadNow(st));
     } catch (e) {
       this.log.warn('could not read what plugins add', { threadId: st.rec.id, error: String(e) });
       return undefined;
     }
   },
 
-  // The thread as a plugin may be told of it.
-  pluginThread(this: Runner, { rec, rt }: ThreadState): Omit<PluginThread, 'live' | 'full'> {
-    return { id: rec.id, cwd: rec.cwd, title: rec.title, projects: this.patchThread(rec).projects.map((p) => p.title), ...(rt.waitingChecks ? { waiting: rt.waitingChecks } : {}) };
+  withoutPluginParts(this: Runner, st: ThreadState, base: PatchSet): PatchSet {
+    if (!this.pluginPanels) return base;
+    try {
+      return withoutReplaced(base, this.pluginPanels.replaced(this.pluginThread(st)));
+    } catch (e) {
+      this.log.warn('could not read what plugins take over', { threadId: st.rec.id, error: String(e) });
+      return base;
+    }
   },
 
-  // A plugin's live panel says something new: the folder's threads read it.
-  rereadPluginPanels(this: Runner, cwd: string): void {
-    for (const st of this.threads.values()) if (!st.rt.deleted && st.rec.cwd === cwd) this.rereadPatches(st);
+  // The thread as a plugin may be told of it.
+  pluginThreadNow(this: Runner, st: ThreadState): PluginThread {
+    return { ...this.pluginThread(st), live: this.bucket(st.rec) === 'inbox', full: () => this.modeOf(st.rec) === 'full' };
+  },
+
+  pluginThread(this: Runner, { rec, rt }: ThreadState): Omit<PluginThread, 'live' | 'full'> {
+    return { id: rec.id, cwd: rec.cwd, title: rec.title, projects: this.patchThread(rec).projects.map((p) => p.title), folders: (this.projects?.foldersFor(rec) ?? []).map((f) => f.folder), ...(rt.waitingChecks ? { waiting: rt.waitingChecks } : {}) };
+  },
+
+  // A plugin's live panel says something new: the folder's threads read it,
+  // and the inbox's that have the folder through a project.
+  rereadPluginPanels(this: Runner, folder: string): void {
+    for (const st of this.threads.values()) {
+      if (st.rt.deleted || !st.rt.patches) continue;
+      if (st.rec.cwd === folder || (this.bucket(st.rec) === 'inbox' && this.pluginPanels?.places(this.pluginThread(st)).includes(folder))) this.rereadPatches(st);
+    }
   },
 
   // Panel buttons' panels (docs/protocol/events.md, "Reply buttons"): each pressed
@@ -892,7 +911,8 @@ export const patchesPart = {
   // message from the runner, which starts a turn. A hook whose turn fails
   // the same way again is told HOOK_TELL_LIMIT times, then only posted.
   async runHooks(this: Runner, st: ThreadState, turn: Turn): Promise<void> {
-    const hooks: AfterTurn[] = this.patchSet(st).hooks.filter((h) => h.on === 'turn.end' && hookApplies(h, turn.edited, st.rec.cwd)).map((h) => this.patchJob(st, h));
+    // Asked again: a plugin may have taken one over since the folder was read.
+    const hooks: AfterTurn[] = this.withoutPluginParts(st, this.patchSet(st)).hooks.filter((h) => h.on === 'turn.end' && hookApplies(h, turn.edited, st.rec.cwd)).map((h) => this.patchJob(st, h));
     hooks.push(...this.pluginChecks(st, turn).map((c) => this.pluginJob(st, c)));
     if (!hooks.length) return;
     st.rt.hooksRunning = (st.rt.hooksRunning ?? 0) + 1;
@@ -1107,7 +1127,7 @@ export const patchesPart = {
     // A plugin turned off, changed or gone since the thread's list was read.
     const plugin = action.patch.startsWith('plugin:');
     const stillGiven = () => {
-      if (!plugin || this.pluginPanels?.gives(this.pluginThread(st), action)) return;
+      if (!plugin || this.pluginPanels?.gives(this.pluginThreadNow(st), action)) return;
       if (st.rt.runningActions?.has(actionId)) throw new RpcError(ErrorCode.busy, `${action.title} is already running.`);
       this.rereadPatches(st);
       // A check that isn't waiting any more: a press took it.
@@ -1192,6 +1212,10 @@ export const patchesPart = {
       // commands' finished output is from before it ran, so it goes too;
       // one still running is kept, so a slow command shared by many
       // threads isn't started again beside itself.
+      if (plugin) {
+        this.pluginPanels?.pressed(action.patch, actionCwd);
+        this.rereadPluginPanels(actionCwd);
+      }
       if (st.rt.patches) {
         this.dropFinishedLiveRuns();
         this.rereadPatches(st);

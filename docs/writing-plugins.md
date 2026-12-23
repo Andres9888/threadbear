@@ -67,12 +67,40 @@ export async function read({ run }) {
   refused: the user can't judge code in a list of commands.
 - A command can't run a file in the plugin's own folder yet. The user approves the command's
   words, and those don't say what's in the file.
+- There's no `Intl`: times are this computer's, but `toLocaleString("en-AU")` leaves out the
+  commas and takes no options. Write the few lines, or have the command print it ready.
 - A row has `title` and any of `detail`, `trailing`, `section`, `icon`, `url`, `path` and
   `tone` (`attention`, `working`, `done`, `failed`, `warning`).
 - `"live": true` keeps the badge and summary fresh while the panel is closed, for every
   thread in the inbox. Leave it out unless the badge matters.
 - A read gets 25 seconds in all, and each command 20.
 - Scripts run only where the runner is on Node 25 or newer. Elsewhere the panel says so.
+
+## A button that shows only when there's something to do
+
+Give the button a `read` as well as what it does. It's there once the script says so, with
+a count if it gives one:
+
+```json
+{ "id": "release", "kind": "button", "title": "Release it", "prompt": "Apple has approved a version. Release it.",
+  "read": { "script": "app.mikecann.threadbear/app-store.js", "cacheMs": 900000 }, "needs": ["button.read"] }
+```
+
+```js
+export async function read({ panel, run }) {
+  const versions = JSON.parse(await run("versions"));
+  if (panel === "release") return { show: versions[0]?.state === "PENDING_DEVELOPER_RELEASE" };
+  return { items: versions.map((v) => ({ title: v.version, detail: v.state })) };
+}
+```
+
+- `panel` is the id of whatever is being read for, so one script can serve a panel and its
+  buttons. They share what a command printed for as long as `cacheMs`, so keep that the same
+  on all of them and the command runs once.
+- A script that fails hides its button. In a thread without Full access, one whose plugin
+  runs commands doesn't show.
+- A panel with a `url` can have a `read` beside it too, for a count and a summary
+  (`"needs": ["panel.url.read"]`).
 
 ## A check after each turn
 
@@ -87,6 +115,26 @@ export async function read({ run }) {
 - Make it quick, and quiet when all is well: it runs after every matching turn.
 - The same rules as any command: a list of words, no shell, no file of the plugin's own.
 - In a thread without Full access it waits as a button instead of running by itself.
+
+## Moving a patch to a plugin
+
+Do it an item at a time, and leave the patch where it is. `replaces` names what each part
+takes over, by the patch's file name and the title in small letters with hyphens:
+
+```json
+{ "id": "release", "kind": "button", "title": "Release it", "replaces": ["walkies.release-it"], "prompt": "…" }
+```
+
+While the plugin is on, the patch's own isn't there. Until then, and on a computer or in a
+copy of Threadbear without plugins, it is. The plugin has to be in the same repo as the patch.
+
+- `when` and `badge` become a button's `read`; `items`, `summary` and `badge` a panel's.
+- A cache of the patch's own goes: `cacheMs` does that.
+- Shell in a command (`&&`, a pipe, `~`, `$HOME`) goes in a script in the repo that the
+  plugin runs by name. Have it print JSON.
+- `where.files` is the nearest to `appliesTo`. A page whose address is worked out as it's
+  shown, and a panel of rows with switches, can't move yet.
+- Try it with `tb plugin preview`, and compare the rows with the patch's.
 
 ## Ask for as little as you can
 
@@ -126,6 +174,7 @@ The user decides from its page, so write that too. `tb plugin new` makes one to 
 
 ## Not yet
 
-Worktree setup and switches on rows are still patches
-([protocol/patches.md](protocol/patches.md)), and so is a panel that has to run its own files.
-[plugins-plan.md](plugins-plan.md) says when each comes over.
+Switches on rows are still for patches ([protocol/patches.md](protocol/patches.md)), and so is a
+panel that has to run its own files. [plugins-plan.md](plugins-plan.md) says when each comes
+over. How a repo sets up each thread's own copy isn't a plugin at all: that's
+`.threadbear/worktree.json` ([thread-worktrees.md](thread-worktrees.md)).

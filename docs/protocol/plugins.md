@@ -39,6 +39,8 @@ for clients. `ui` is a path inside the plugin folder:
     { "id": "site", "kind": "button", "title": "Website", "url": "https://example.com" },
     { "id": "explain", "kind": "button", "title": "Explain", "prompt": "Explain this repo." },
     { "id": "seed", "kind": "button", "title": "Seed", "run": ["npm", "run", "seed"] },
+    { "id": "release", "kind": "button", "title": "Release it", "prompt": "Release the approved version.",
+      "read": { "script": "app.mikecann.threadbear/stats.js", "cacheMs": 900000 }, "needs": ["button.read"] },
     { "id": "book", "kind": "panel", "title": "Storybook", "url": "http://localhost:6006" },
     { "id": "stats", "kind": "panel", "title": "Stats", "icon": "gauge.with.dots.needle.33percent",
       "read": { "script": "app.mikecann.threadbear/stats.js", "cacheMs": 60000, "live": true } },
@@ -55,15 +57,32 @@ for clients. `ui` is a path inside the plugin folder:
   project) and `platform` (`darwin`, `win32`, `linux`).
 - `needs` lists features the contribution can't do without: without one it's
   off and `off` says why. `uses` lists ones it can. The features here:
-  `button`, `button.prompt`, `button.url`, `button.run`, `panel.url`,
-  `panel.read`, `badge`, `summary`, `show`, `sections`, `afterTurn`, `reach.run`,
-  `reach.git`, `reach.thread`, `reach.links`. A contribution of a kind this
-  Threadbear doesn't know is off the same way; the rest works.
+  `button`, `button.prompt`, `button.url`, `button.run`, `button.read`, `panel.url`,
+  `panel.read`, `panel.url.read`, `badge`, `summary`, `show`, `sections`, `afterTurn`,
+  `replaces`, `reach.run`, `reach.git`, `reach.thread`, `reach.links`. A contribution of a
+  kind this Threadbear doesn't know is off the same way; the rest works.
 - An `api` other than 1, or a `reach` key it doesn't know, turns off everything
   the plugin adds, with the reason in `uiProblem`.
 - `read.script` is one JavaScript file in the plugin (`.js` or `.mjs`, at most
   512 KB, no imports), exporting `read`. It and `ui.json` are files under those
   very names: a link, or other capitals, isn't taken.
+- A button can have a `read` too, beside what it does, for whether it's there and its count
+  ("A read"). So can a panel beside its `url`, for its badge, summary and whether it's
+  there. A Threadbear from before `button.read` would show such a button all the time, so
+  it lists that in `needs`.
+- `replaces` is what it takes over from a patch, by the patch's own ids: the file's name,
+  then the title in small letters with hyphens (`checks.runner-typecheck`). While the
+  plugin gives a thread the one, the patch doesn't give it the other, whether or not the
+  one can do anything there just then (below Full access, or a button with nothing to
+  say); one that's `off`, or whose script can't run on this computer (before Node 25),
+  takes nothing over. Only patches in the plugin's own repo, or
+  beside it in the same `.threadbear` folder, so it asks for nothing: whoever can change
+  the plugin can change those. A patch's worktree setup is never taken over.
+
+A thread has what's on for its own folder, then what's on for the folders of the Threadbear
+projects it's in, each once. What came from a project's folder runs there, and says so
+(`Action.folder`); one inside the repo the thread has a worktree of is the worktree's own
+copy, not the main checkout. An `afterTurn` is only ever the thread's own folder's.
 
 ### After a turn
 
@@ -128,13 +147,25 @@ export async function read({ panel, thread, features, run, git }) {
 
 One answer for everything: `items` (`PanelItem`s without `toggle`, at most 200),
 `badge`, `summary` (at most four lines) and `show` (`false` hides the panel).
+`panel` is the id of what's being read for, so one script can serve several.
 The answer is kept for `cacheMs` (5 seconds to an hour, 60 seconds unless said)
-for each project folder, and callers meanwhile share a read already going. A panel
+for each project folder, and callers meanwhile share a read already going. What a
+command printed is shared the same way by everything one version of a plugin reads in a
+folder: one that's running is joined, and what one printed under the reader's own
+`cacheMs` ago is used again. An answer then counts as old as the oldest of those it was
+made from, so using one again never puts off the next look. A command that failed is run
+again. A panel
 is read when it's opened; with `live`, also by itself every `cacheMs` (in a thread below
 Full access only if the plugin runs no commands; at least
 20 seconds) for threads in the inbox, which is what keeps `badge`, `summary` and
 `show` fresh. One you leave open is read again every so often, as a watcher you started
-would be. Below Full access an agent can't open one that runs commands (`show_panel` says
+would be. A button's read, and a web page panel's, is always `live`, as nothing opens it.
+A button with one is there only while its last read worked and didn't say `show: false`,
+so not before the first. Where it can't be read by itself (below Full access, if the plugin
+runs commands) it goes once that's old. Buttons with a read come after the ones without, so none of those
+moves as they come and go. Pressed as it goes, or within five seconds of coming, it's
+refused. Pressing one that runs a command has everything of its plugin's in that folder read
+again. Below Full access an agent can't open one that runs commands (`show_panel` says
 to tell you it's there), since opening it is what runs them.
 
 The script runs in QuickJS compiled to WebAssembly, a new one for each read
@@ -190,7 +221,9 @@ five seconds of a button becoming something else is refused, as it names only th
 button and may have meant what it was.
 
 It's on for the projects you turn it on for (`projects`: main checkouts, their
-worktrees counting as them), or `everywhere`, unless it runs commands with no press of
+worktrees counting as them), and in a thread working elsewhere that's in a Threadbear
+project with such a folder: there it runs in that folder, and an `Action` says so in
+`folder`, but an `afterTurn` is only for the thread's own. Or it's on `everywhere`, unless it runs commands with no press of
 yours (`reach.run`, `afterTurn`): a command runs whatever the project's files say, and a
 project you've only just opened mustn't have its code run by that. Reading git runs
 nothing of the project's, and a button is yours to press. Going from some projects to

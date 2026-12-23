@@ -2255,11 +2255,21 @@ export class AgentPluginsStore {
 // How a contribution comes to do anything, beside its title. Commands and
 // addresses are whole in the list of what it reaches.
 function detailOf(c: PluginContribution): string {
+  const patches = [...new Set((c.replaces ?? []).map((r) => r.slice(0, r.indexOf('.'))))];
+  const does = whatItDoes(c);
+  return does && patches.length ? `${does}, in place of the ${patches.join(' and ')} patch's` : does;
+}
+
+function whatItDoes(c: PluginContribution): string {
   if (c.kind === 'afterTurn') return c.run ? `runs ${afterWhat(c)}` : '';
-  if (c.read) return c.read.live ? `reads by itself, at most every ${every(Math.max(LIVE_MIN_MS, c.read.cacheMs))}` : "reads while it's open";
-  if (c.url !== undefined) return `${c.kind === 'panel' ? 'shows' : 'opens'} ${new URL(c.url).host}`;
-  if (c.prompt !== undefined) return 'sends a message';
-  return c.run ? 'runs a command' : '';
+  const often = c.read?.live ? `at most every ${every(Math.max(LIVE_MIN_MS, c.read.cacheMs))}` : undefined;
+  let does = '';
+  if (c.url !== undefined) does = `${c.kind === 'panel' ? 'shows' : 'opens'} ${new URL(c.url).host}`;
+  else if (c.prompt !== undefined) does = 'sends a message';
+  else if (c.run) does = 'runs a command';
+  else if (c.read) return often ? `reads by itself, ${often}` : "reads while it's open";
+  if (!often) return does;
+  return c.kind === 'button' ? `${does}, and checks whether to show ${often}` : `${does}, and counts ${often}`;
 }
 
 function every(ms: number): string {

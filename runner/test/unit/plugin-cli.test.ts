@@ -66,6 +66,25 @@ test("check says what's wrong and runs none of it; preview stays in the plugin's
   assert.match(bad.out, /files/);
 });
 
+test("a button's script is previewed too, and check says what an older Threadbear has to be told", { skip: process.platform === 'win32' || engineProblem() }, async () => {
+  const root = tmpDir();
+  const dir = path.join(root, 'p');
+  await run(['new', dir]);
+  const read = { script: 'app.mikecann.threadbear/read.js' };
+  fs.writeFileSync(path.join(path.dirname(ui(dir)), 'page.json'), '{}');
+  fs.writeFileSync(path.join(path.dirname(ui(dir)), 'read.js'), 'export async function read({ panel }) { return { show: panel === "release", badge: 2 }; }');
+  const put = (contributions: unknown[]) => fs.writeFileSync(ui(dir), JSON.stringify({ contributions }));
+  put([{ id: 'release', kind: 'button', title: 'Release it', prompt: 'x', read }, { id: 'web', kind: 'panel', title: 'Web', url: 'http://localhost:1/', read }]);
+  const told = await run(['check', dir]);
+  assert.equal(told.code, 1);
+  assert.match(told.out, /Release it: list "button\.read"/);
+  assert.match(told.out, /Web: list "panel\.url\.read"/);
+  put([{ id: 'release', kind: 'button', title: 'Release it', prompt: 'x', read, needs: ['button.read'] }, { id: 'build', kind: 'button', title: 'Build it', prompt: 'x', read, needs: ['button.read'] }]);
+  assert.equal((await run(['check', dir])).code, 0);
+  assert.match((await run(['preview', dir], { in: root })).out, /^Release it \(2\): shows, read in/);
+  assert.match((await run(['preview', dir], { in: root, panel: 'build' })).out, /^Build it \(2\): hidden just now/);
+});
+
 test('a preview page has nothing in it that runs', () => {
   const page = previewPage('<script>x</script>', { items: [{ title: '<img src=x onerror=1>', section: '"\'&' }] as never });
   assert.doesNotMatch(page, /<script|<img/);

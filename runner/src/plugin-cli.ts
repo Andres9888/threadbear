@@ -84,6 +84,11 @@ function problemsOf(p: LoadedPlugin, dir: string): string[] {
   if (p.valid && !p.ui) out.push(`plugin.json has no "${PLUGIN_NAMESPACE}" section, so it adds no buttons or panels.`);
   if (p.ui?.problem) out.push(p.ui.problem);
   for (const c of p.ui?.contributions ?? []) if (c.off) out.push(`${c.title}: ${c.off}`);
+  // One from before these would show the button all the time, or not the panel, and say nothing of why.
+  for (const c of p.ui?.contributions ?? []) {
+    const needs = c.off || !c.read ? undefined : c.kind === 'button' ? 'button.read' : c.url !== undefined ? 'panel.url.read' : undefined;
+    if (needs && !c.needs?.includes(needs)) out.push(`${c.title}: list "${needs}" in its needs, for a Threadbear from before that.`);
+  }
   for (const words of p.ui ? commandsOf(p.ui) : []) {
     const own = namesOwnFile(words, whereAdded(dir), [dir]);
     if (own) out.push(`A command runs ${own}, one of the plugin's own files, which isn't supported yet.`);
@@ -126,10 +131,10 @@ function checkPlugin(dir: string, json: boolean): number {
 async function previewPlugin(dir: string, flags: Flags): Promise<number> {
   const p = loadAgentPlugin(dir, path.join(os.tmpdir(), 'plugin-data'));
   const problems = problemsOf(p, dir);
-  const panels = (p.ui?.contributions ?? []).filter((c) => c.read && !c.off);
-  const panel = typeof flags.panel === 'string' ? panels.find((c) => c.id === flags.panel) : panels[0];
+  const reads = (p.ui?.contributions ?? []).filter((c) => c.read && !c.off);
+  const panel = typeof flags.panel === 'string' ? reads.find((c) => c.id === flags.panel) : (reads.find((c) => c.kind === 'panel') ?? reads[0]);
   if (!panel?.read || !p.ui || !p.rootReal) {
-    console.error(problems.join('\n') || (typeof flags.panel === 'string' ? `It has no panel with a script called ${flags.panel}.` : 'It has no panel with a script.'));
+    console.error(problems.join('\n') || (typeof flags.panel === 'string' ? `It has no panel or button with a script called ${flags.panel}.` : 'It has no panel or button with a script.'));
     return 1;
   }
   const cwd = path.resolve(typeof flags.in === 'string' ? flags.in : '.');
@@ -162,6 +167,11 @@ async function previewPlugin(dir: string, flags: Flags): Promise<number> {
     const answer = await readAnswer(value, ui.links, cwd);
     if (flags.json) {
       console.log(JSON.stringify(answer, null, 2));
+      return 0;
+    }
+    // A button has nothing to draw but its count.
+    if (panel.kind === 'button') {
+      console.log(`${panel.title}${answer.badge ? ` (${answer.badge})` : ''}: ${answer.show ? 'shows' : 'hidden just now'}, read in ${Date.now() - started} ms`);
       return 0;
     }
     const out = typeof flags.out === 'string' ? path.resolve(flags.out) : path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-preview-')), `${panel.id}.html`);

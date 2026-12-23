@@ -31,9 +31,9 @@ export const LIVE_MIN_MS = 20_000;
 
 /** What a contribution's `needs` and `uses` can name, and a script's `features`. */
 export const PLUGIN_FEATURES: readonly string[] = [
-  'button', 'button.prompt', 'button.url', 'button.run',
-  'panel.url', 'panel.read', 'badge', 'summary', 'show', 'sections',
-  'afterTurn',
+  'button', 'button.prompt', 'button.url', 'button.run', 'button.read',
+  'panel.url', 'panel.read', 'panel.url.read', 'badge', 'summary', 'show', 'sections',
+  'afterTurn', 'replaces',
   'reach.run', 'reach.git', 'reach.thread', 'reach.links',
 ];
 
@@ -48,6 +48,8 @@ const ICON_RE = /^[a-z0-9][a-z0-9.]{0,79}$/i;
 // What `edited` can be made of. No spaces or quotes, so it can't end the
 // sentence it's shown in and carry on as ours: `?` stands for a space.
 const PATTERN_RE = /^[\p{L}\p{N}_@.+*?{},/()[\]-]{1,200}$/u;
+// A patch's item, by the id it has in the app: `<patch>.<slug of its title>`.
+const PATCH_ITEM_RE = /^[A-Za-z0-9][\w-]{0,79}\.[a-z0-9][a-z0-9-]{0,99}$/;
 const HOST_RE = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
 
 // Characters that hide, reorder or break up what the approval shows: C0 and
@@ -81,6 +83,9 @@ export type PluginContribution = {
   tell?: Hook['tell'];
   files?: string[];
   platform?: string[];
+  /** What it takes over from a patch in the same place as the plugin, by id. */
+  replaces?: string[];
+  needs?: string[];
   /** Why this one does nothing here. */
   off?: string;
 };
@@ -279,7 +284,7 @@ function readContribution(c: Record<string, unknown>, kind: PluginContribution['
   const missing = needs.filter((f) => !PLUGIN_FEATURES.includes(f));
   if (missing.length) throw new BadPluginUi(`Needs a newer Threadbear, one with ${missing.map((k) => shownLine(k, 40) ?? '?').join(', ')}`);
   if (kind === 'other') throw new BadPluginUi(`Needs a newer Threadbear: this one doesn't know a ${shownLine(c.kind, 40) ?? 'nameless'} contribution`);
-  const out: Partial<PluginContribution> = {};
+  const out: Partial<PluginContribution> = needs.length ? { needs } : {};
   if (c.where !== undefined) {
     if (!isObject(c.where)) throw new BadPluginUi(`${what}'s where is an object`);
     const known = new Set(['files', 'platform']);
@@ -291,6 +296,10 @@ function readContribution(c: Record<string, unknown>, kind: PluginContribution['
     if (platform.some((p) => !PLATFORMS.has(p))) throw new BadPluginUi(`${what}'s where.platform is darwin, win32 or linux`);
     if (platform.length) out.platform = platform;
   }
+  // Asks for nothing: whoever can change the plugin can change that patch.
+  const replaces = readStrings(typeof c.replaces === 'string' ? [c.replaces] : c.replaces, `${what}'s replaces`, 20);
+  if (replaces.some((r) => !PATCH_ITEM_RE.test(r))) throw new BadPluginUi(`${what}'s replaces is what it takes over from a patch, like "checks.worktrees": the patch file's name, then the title in small letters with hyphens`);
+  if (replaces.length) out.replaces = replaces;
   if (kind === 'button') {
     const ways = (['prompt', 'url', 'run'] as const).filter((k) => c[k] !== undefined);
     if (ways.length !== 1) throw new BadPluginUi(`${what} needs one of prompt, url or run`);
@@ -304,6 +313,7 @@ function readContribution(c: Record<string, unknown>, kind: PluginContribution['
       if (GAP.test(prompt)) throw new BadPluginUi(`${what}'s message has a long gap in it, which could hide the rest of it`);
       out.prompt = prompt;
     }
+    if (c.read !== undefined) out.read = { ...readRead(c.read, what, readFile), live: true };
     return out;
   }
   if (kind === 'afterTurn') {
@@ -321,20 +331,22 @@ function readContribution(c: Record<string, unknown>, kind: PluginContribution['
     out.tell = tell;
     return out;
   }
-  if ((c.url === undefined) === (c.read === undefined)) throw new BadPluginUi(`${what} needs either url or read`);
-  if (c.url !== undefined) {
-    out.url = readPage(c.url, what, false);
-    return out;
-  }
-  if (!isObject(c.read) || typeof c.read.script !== 'string') throw new BadPluginUi(`${what}'s read needs a script`);
-  if (!SCRIPT_RE.test(c.read.script)) throw new BadPluginUi(`${what}'s script needs a name ending in .js or .mjs`);
-  const script = readFile(c.read.script);
+  if (c.url === undefined && c.read === undefined) throw new BadPluginUi(`${what} needs a url or a read`);
+  if (c.url !== undefined) out.url = readPage(c.url, what, false);
+  // A page isn't read by being opened, so its badge and the rest are by itself.
+  if (c.read !== undefined) out.read = { ...readRead(c.read, what, readFile), ...(out.url === undefined ? {} : { live: true }) };
+  return out;
+}
+
+function readRead(v: unknown, what: string, readFile: (rel: string) => { bytes: Buffer } | { error: string }): PluginRead {
+  if (!isObject(v) || typeof v.script !== 'string') throw new BadPluginUi(`${what}'s read needs a script`);
+  if (!SCRIPT_RE.test(v.script)) throw new BadPluginUi(`${what}'s script needs a name ending in .js or .mjs`);
+  const script = readFile(v.script);
   if ('error' in script) throw new BadPluginUi(`${what}'s script ${script.error}`);
   if (script.bytes.length > MAX_SCRIPT_BYTES) throw new BadPluginUi(`${what}'s script is over ${MAX_SCRIPT_BYTES / 1024} KB`);
-  const ms = c.read.cacheMs ?? DEFAULT_CACHE_MS;
+  const ms = v.cacheMs ?? DEFAULT_CACHE_MS;
   if (typeof ms !== 'number' || !Number.isFinite(ms)) throw new BadPluginUi(`${what}'s cacheMs is a number`);
-  out.read = { script: c.read.script, cacheMs: Math.min(MAX_CACHE_MS, Math.max(MIN_CACHE_MS, Math.floor(ms))), live: c.read.live === true };
-  return out;
+  return { script: v.script, cacheMs: Math.min(MAX_CACHE_MS, Math.max(MIN_CACHE_MS, Math.floor(ms))), live: v.live === true };
 }
 
 /** When an afterTurn runs. */
