@@ -2015,22 +2015,31 @@ test("S9: today from an older runner, dirty as a whole: its hours to come are cl
     }
   }));
 
-test("S9: an hour whose only text is taken out, while Convex won't have it: said to be behind until it goes, with nothing left to put", () =>
+test("S9: an hour whose only text is taken out in an outage: said to be behind until it goes, with nothing left to put; Convex taking it ends the wait of all the rest", () =>
   using({ start: Date.UTC(2026, 11, 22, 9, 30) }, async (c) => {
     await c.say(B, 'early', Date.UTC(2026, 11, 22, 7, 5));
     await c.say(A, 'today');
     await c.pass();
     assert.deepEqual(await c.find('early'), [TODAY]);
-    c.cs.hooks.ticket = c.cs.hooks.put = () => ({ throw: new Error('fetch failed') });
+    c.advance(11 * MIN);
+    c.cs.hooks.ticket = c.cs.hooks.put = noAnswer;
+    await c.say(A, 'more');
+    for (let i = 0; i < 100 && (tryOf(c, -1)?.fails ?? 0) < 4; i++) await c.pass(MIN, MIN);
+    c.advance(5 * MIN);
     await cutOut(c, B);
-    await c.pass(20 * MIN, 4 * MIN);
+    await c.pass();
     const down = await status(c);
     assert.ok(down.progress!.behind.map(span).includes('2026-12-22T07:00..2026-12-22T08:00'));
     assert.match(down.failing!, /fetch failed/);
+    assert.equal(down.wait, 'failed');
     c.cs.hooks.ticket = c.cs.hooks.put = undefined;
-    await c.pass(65 * MIN, 5 * MIN);
-    assert.deepEqual(await c.find('early'), []);
-    assert.deepEqual((await status(c)).progress!.behind, []);
+    const took = await gone(c, 'early');
+    assert.ok(took <= 6, `${took}`);
+    // Nothing of it to upload, but Convex answered: the rest goes with it, and nothing's said to fail.
+    assert.equal((await c.find('more')).length, 1);
+    assert.equal(tryOf(c, -1), undefined);
+    const { progress, failing, wait } = await status(c);
+    assert.deepEqual([progress!.behind, failing, wait], [[], undefined, undefined]);
   }));
 
 test('S9: today, when it was last uploaded: by whichever part has the newest of it, its hour over too', () =>

@@ -76,8 +76,8 @@ export type ArchiveRequest = { id: number } & (
   | { kind: 'buildCancel' }
   // Whether a cut it was sent is still to be applied (a buildStart refused with `cuts`).
   | { kind: 'cutsWait' }
-  // Guard 7: Convex took the segments of build `buildSeq`; `live`: what it holds since.
-  | { kind: 'buildDone'; buildSeq: number; live?: LiveSegment[] }
+  // Guard 7: Convex took the segments of build `buildSeq`; `live`: what it holds since; `none`: there was nothing to ask it.
+  | { kind: 'buildDone'; buildSeq: number; live?: LiveSegment[]; none?: true }
   | { kind: 'chunk'; threadId: string; from: number; to: number; maxChars: number; maxBlock: number; maxFile: number; maxEvent: number }
 );
 export type ArchiveStats = { pending: number; failed: number; threads: number; bytes: number };
@@ -743,7 +743,7 @@ export class ArchiveSearch implements ArchiveToolControl {
           free = left;
           state.done.push(p);
           if (!out.none) this.noteSent(1, 0);
-          await this.buildDone(result.buildSeq, state.live.segments);
+          await this.buildDone(result.buildSeq, state.live.segments, out.none);
           this.unputSaid.delete(periodSpan(p));
           if (!out.none) {
             this.failing = undefined;
@@ -976,9 +976,9 @@ export class ArchiveSearch implements ArchiveToolControl {
   // Guard 7: Convex took the build's segment. Refused (the index opened
   // again, the build cancelled), its dirt stays and the sequence goes on:
   // the next build puts the period again, replacing this one.
-  private async buildDone(buildSeq: number, live: LiveSegment[]): Promise<void> {
+  private async buildDone(buildSeq: number, live: LiveSegment[], none?: true): Promise<void> {
     try {
-      await this.index.call<{ clean: number }>({ kind: 'buildDone', buildSeq, live }, 30_000);
+      await this.index.call<{ clean: number }>({ kind: 'buildDone', buildSeq, live, ...(none ? { none } : {}) }, 30_000);
     } catch (e) {
       this.deps.log.warn('thread index: a period put kept its dirt (built again next time)', { error: e instanceof Error ? e.message : String(e) });
     }

@@ -2584,9 +2584,11 @@ stops offering Agent Archive's thread search.
        (`dropsReach`, at every look and every put), where it cuts short that
        period's waits and stands until its put has taken the old segment
        out, though the newer hour's own put went first.
-     - A put with nothing in it (an hour just begun, or a quiet one) asks
-       nothing of Convex, so it doesn't end the wait every period is in
-       while Convex doesn't answer.
+     - A build with no words and nothing live to take out (an hour just
+       begun, or a quiet one) asks nothing of Convex, so it doesn't end the
+       wait every period is in while Convex doesn't answer. One that takes a
+       segment out has nothing to upload either, but Convex answered it, so
+       that does, in the index and in what `tb status` says.
      - A day taken over from an older runner is dirty in all 24 of its
        hours. The open hour's first put cleans those to come; a closed one
        with no text here or in Convex is built once, sends nothing, and

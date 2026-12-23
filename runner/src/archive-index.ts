@@ -2428,9 +2428,10 @@ export class ArchiveIndex {
    * now. Only ever for a build put: one thrown away, failed, too big or
    * stale leaves its dirt. `by`: the build and its snapshot's
    * time, kept for today's (openBuilt), unless it was empty. `live`: what
-   * Convex holds since that put (dropsReach). Returns how many hours went clean.
+   * Convex holds since that put (dropsReach). `none`: there was nothing to
+   * put or take out (an hour just begun), so Convex wasn't asked. Returns how many hours went clean.
    */
-  buildDone(periods: readonly (Period & { bytes?: number })[], dseq: number, by?: { buildSeq: number; at: number }, { live = [] }: { live?: readonly Period[] } = {}): number {
+  buildDone(periods: readonly (Period & { bytes?: number })[], dseq: number, by?: { buildSeq: number; at: number }, { live = [], none }: { live?: readonly Period[]; none?: true } = {}): number {
     this.db.exec('BEGIN');
     try {
       let n = 0;
@@ -2438,9 +2439,8 @@ export class ArchiveIndex {
       this.reachBack(live);
       for (const p of periods) {
         const early = this.lastOf(p)?.early;
-        // What it retired, or stood in the place of; and every period's wait, but
-        // for one with nothing to put (an hour just begun), which asks nothing of Convex.
-        this.write('DELETE FROM seg_tries WHERE (t0 >= ? AND t0 < ?) OR t0 = ?', p.t0, rowsTo(p), p.bytes ? EVERY : p.t0);
+        // What it retired, or stood in the place of; and every period's wait, as Convex answered.
+        this.write('DELETE FROM seg_tries WHERE (t0 >= ? AND t0 < ?) OR t0 = ?', p.t0, rowsTo(p), none ? p.t0 : EVERY);
         this.setLast(p, { at: now, fails: 0, dseq, needs: p.bytes ?? 0, put: now, ...(early !== undefined ? { early } : {}) });
         // Holding the newest text there is (the tail's hour just closed, say).
         if (p.bytes && by && (p.t1 === null || !this.anyRow(p.t1, Number.MAX_SAFE_INTEGER))) this.write("INSERT OR REPLACE INTO meta(key, value) VALUES('openBuilt', ?)", JSON.stringify({ buildSeq: by.buildSeq, at: by.at }));
