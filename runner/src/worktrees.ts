@@ -1093,12 +1093,13 @@ async function landPinned(
   if (opts.sayWhenStopped) for (const s of pinSignals) process.once(s, onPinSignal);
   let release: (() => Promise<void>) | undefined;
   const wait = { waitedSeconds: 0, lockGapSeconds: 0 };
+  const waitingSince = Date.now();
   try {
     release = await lockLanding(
       wait,
       path.join(common, 'threadbear-land.lock'),
       out,
-      () => waitingLine(common, timesFile, undefined) + longWait(asked),
+      () => waitingLine(common, timesFile, { waitingSince }) + longWait(asked),
       () => false,
       pinStop.signal,
     );
@@ -1674,6 +1675,7 @@ export async function land(t: LandTarget, opts: LandOptions = {}): Promise<numbe
     if (opts.sayWhenStopped) for (const s of signals) process.once(s, stopped);
     const wait = { waitedSeconds: 0, lockGapSeconds: 0 };
     let waitTimedOut = false;
+    const waitingSince = Date.now();
     try {
       // Landed with its group meanwhile: it stops waiting too. The lock had
       // nothing left for it to do (its own worktree is moved below), and on
@@ -1683,7 +1685,7 @@ export async function land(t: LandTarget, opts: LandOptions = {}): Promise<numbe
         wait,
         path.join(common, 'threadbear-land.lock'),
         out,
-        () => waitingLine(common, timesFile, entry) + longWait(asked),
+        () => waitingLine(common, timesFile, entry ?? { waitingSince }) + longWait(asked),
         () => !!refused() || !!landedMeanwhile() || !!(clashed ??= clash?.()),
         waitStop.signal,
         () => { waitTimedOut = true; },
@@ -4074,8 +4076,7 @@ async function landLocked(
 // pushAfterLanding). On 17 Nov main here was 36 commits ahead of GitHub's
 // and GitHub's 9 hours stale: GitHub's main had three commits of its own,
 // so scripts/sync-main.sh needed the landing lock, and with landings queued
-// all afternoon it waited over an hour and never got it (lockf isn't a fair
-// queue). The landing's own holder has the lock already, so it does it:
+// all afternoon it waited over an hour and never got it. The landing's own holder has the lock already, so it does it:
 //
 // - GitHub's main is behind this one: push.
 // - GitHub's has moved too: merge it in (a merge, never a rebase, so main

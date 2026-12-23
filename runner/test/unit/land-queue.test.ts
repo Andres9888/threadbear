@@ -874,8 +874,24 @@ test('the waiting line counts only landings outside the running group as ahead',
   me.at = Math.max(active.at, ahead.at, me.at) + 1;
   setRunning(common, { startedAt: now - 120_000, branches: ['thread/holder', active.branch] });
   assert.equal(waitingLine(common, times, me, now), ': the check for thread/holder and 1 more has been running 2 min; 1 more waiting ahead of this one, all checked together with it next, so roughly 10 min to go (a check takes about 6 min here).');
-  // A caller without an entry (such as a dry run) is outside this check.
-  assert.equal(waitingLine(common, times, undefined, now), ': the check for thread/holder and 1 more has been running 2 min; 2 more waiting ahead of this one, all checked together with it next, so roughly 10 min to go (a check takes about 6 min here).');
+});
+
+test('the waiting line of one with no entry counts only who came before it, and says it is checked by itself', () => {
+  const { main } = makeRepo();
+  const common = path.join(main, '.git');
+  const times = path.join(common, 'threadbear-land-times.log');
+  fs.writeFileSync(times, JSON.stringify({ ok: true, seconds: 360 }) + '\n');
+  const now = Date.now();
+  const first = joinQueue(common, { branch: 'thread/first', path: '/first', base: 'b', commit: 'c' });
+  const later = joinQueue(common, { branch: 'thread/later', path: '/later', base: 'b', commit: 'c' });
+  writeEntry(common, { ...first, at: now - 60_000 });
+  writeEntry(common, { ...later, at: now - 20_000 });
+  setRunning(common, { startedAt: now - 120_000, branches: ['thread/holder'] });
+  const running = ': the check for thread/holder has been running 2 min; ';
+  // Those ahead have a check of their own before this one's.
+  assert.equal(waitingLine(common, times, { waitingSince: now - 40_000 }, now), `${running}1 more waiting ahead of this one, then it's checked by itself, so roughly 16 min to go (a check takes about 6 min here).`);
+  // Both joined after it: neither is ahead.
+  assert.equal(waitingLine(common, times, { waitingSince: now - 90_000 }, now), `${running}this one is checked next, by itself, so roughly 10 min to go (a check takes about 6 min here).`);
 });
 
 test('the waiting line distinguishes a new entry on a branch already being checked', () => {
