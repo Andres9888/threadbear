@@ -23,7 +23,7 @@ import path from 'node:path';
 import { SHARE_ENV, Worker } from 'node:worker_threads';
 import type { Logger } from './log.ts';
 import type { KnownValues } from './secret-values.ts';
-import type { Cut, LostIn, RangeAnswer, SearchAnswer, SearchOptions } from './archive-index.ts';
+import type { Cut, Known, LostIn, RangeAnswer, SearchAnswer, SearchOptions } from './archive-index.ts';
 import type { PersistedEvent } from './protocol.ts';
 import { spawnGateInstalled } from './spawn-gate.ts';
 import { isFolderPrivate } from './cross-thread.ts';
@@ -69,7 +69,7 @@ export type ArchiveRequest = { id: number } & (
   | { kind: 'buildDue'; look?: Look }
   // For tb status (S8).
   // `mine`: the runner's threads, for what of them a search in Convex may miss.
-  | { kind: 'indexState'; look?: Look; going?: Period; mine?: { id: string; cuts: Cut[] }[] }
+  | { kind: 'indexState'; look?: Look; going?: Period; mine?: Known[] }
   | { kind: 'buildNote'; period?: Period; how: Noted; needs?: number }
   | { kind: 'buildPieces'; t0: number; t1: number | null; live?: LiveSegment[] }
   | { kind: 'buildStart'; t0: number; t1: number | null; held: string[] }
@@ -83,7 +83,8 @@ export type ArchiveRequest = { id: number } & (
   | { kind: 'putUnsure' }
   | { kind: 'chunk'; threadId: string; from: number; to: number; maxChars: number; maxBlock: number; maxFile: number; maxEvent: number }
 );
-export type ArchiveStats = { pending: number; failed: number; threads: number; bytes: number };
+// `failing`: the ids of those that failed.
+export type ArchiveStats = { pending: number; failed: number; threads: number; bytes: number; failing?: string[] };
 // tb status's: whether it's up, and how far it's got.
 export type ArchiveStatus = { on: true; state: 'up' | 'starting' | 'down' | 'waiting'; error?: string; upload?: UploadStatus; index?: IndexStatus | NoIndex } & Partial<ArchiveStats>;
 export type ArchiveReply =
@@ -800,25 +801,39 @@ export class ArchiveSearch implements ArchiveToolControl {
   private async lookAtIndex(): Promise<void> {
     if (!this.segmentsNow()) return;
     const { failing } = this;
-    const s = await this.index.call<IndexState>({ kind: 'indexState', ...(this.lastLook ? { look: this.lastLook } : {}), ...(this.going ? { going: this.going } : {}), mine: this.mine().map((t) => ({ id: t.id, cuts: cutsOf(t) })) }, 60_000).catch(() => undefined);
+    const s = await this.index.call<IndexState>({ kind: 'indexState', ...(this.lastLook ? { look: this.lastLook } : {}), ...(this.going ? { going: this.going } : {}), mine: this.known().filter((t) => this.deps.isPrivate?.(t.id) !== true) }, 60_000).catch(() => undefined);
     if (!s) return;
     this.indexState = s;
     // The wait after a failure is over (not one since this was asked).
     if (!s.wait && this.failing === failing) this.failing = undefined;
   }
 
-  // The threads a search here is of: none that's private now, though the sweep hasn't been round.
-  private mine(): IndexedThread[] {
-    return this.all().filter((t) => this.deps.isPrivate?.(t.id) !== true);
+  // Every thread that's this runner's to index or search, whatever its
+  // state: one whose record can't be read too (kept or stuck), with no cuts.
+  // Of those listed none is asked whether it's private: for each one let go
+  // of, that's a record read from disk.
+  private known(): Known[] {
+    const known: Known[] = this.all().map((t) => ({ id: t.id, cuts: cutsOf(t) }));
+    const listed = new Set(known.map((t) => t.id));
+    for (const id of new Set([...(this.deps.ids?.() ?? []), ...(this.deps.stuck?.() ?? [])])) if (!listed.has(id) && !this.hidden(id)) known.push({ id });
+    return known;
+  }
+
+  // Never to be told of: private now, or once.
+  private hidden(id: string): boolean {
+    return this.excluded.has(id) || this.deps.isPrivate?.(id) === true;
   }
 
   // What may be missing, by why, each thread's names as any other list's. One held says so, not what it's short of.
   private proven({ to, gaps, threads, lost }: Proof): NonNullable<IndexStatus['proof']> {
     const by = new Map<Why | 'held', string[]>();
     for (const t of threads) {
-      if (this.excluded.has(t.id)) continue;
+      // Private since the worker was asked, too: another thread's lack of it is none.
+      if (this.hidden(t.id)) continue;
       const why = this.held.has(t.id) && t.why !== 'tool' ? 'held' : t.why;
-      by.set(why, [...(by.get(why) ?? []), t.id]);
+      const ids = by.get(why);
+      if (ids) ids.push(t.id);
+      else by.set(why, [t.id]);
     }
     return { to, gaps, lost, threads: [...by].map(([why, ids]) => ({ why, ...this.names(ids, ids.length) })) };
   }
@@ -1361,7 +1376,8 @@ export class ArchiveSearch implements ArchiveToolControl {
     const side = this.writing ? this.index : this.query;
     const upload = this.writing && this.uploader ? { upload: this.uploader.status() } : {};
     const index = this.writing ? this.indexStatus() : undefined;
-    if (side.ready && (!this.writing || this.stats)) return { on: true, state: 'up', ...(this.stats ?? {}), ...upload, ...(index ? { index } : {}) };
+    const { failing: _, ...stats } = this.stats ?? {};
+    if (side.ready && (!this.writing || this.stats)) return { on: true, state: 'up', ...stats, ...upload, ...(index ? { index } : {}) };
     if (side.error) return { on: true, state: 'down', error: side.error };
     return { on: true, state: 'starting' };
   }
@@ -1842,13 +1858,6 @@ export class ArchiveSearch implements ArchiveToolControl {
     this.sendValues();
   }
 
-  // What a search's last line says about what it couldn't cover.
-  private coverage(): { pending: number; failed: number; down?: string } {
-    if (!this.writing) return { pending: 0, failed: 0 };
-    if (!this.index.ready) return { pending: 0, failed: 0, down: this.index.error ?? 'starting' };
-    return { pending: this.stats?.pending ?? 0, failed: this.stats?.failed ?? 0 };
-  }
-
   // ---- the tools
 
   async search(selfId: string, args: SearchArgs): Promise<string> {
@@ -1867,12 +1876,15 @@ export class ArchiveSearch implements ArchiveToolControl {
       const folder = args.folder ? path.resolve(args.folder.replace(/^~(?=$|\/)/, os.homedir())) : undefined;
       const under = folder === undefined ? '' : folder.endsWith(path.sep) ? folder : folder + path.sep;
       const projects = args.project ? new Set(this.deps.projectIds?.(args.project) ?? [args.project]) : undefined;
-      only = this.mine()
+      only = this.all()
         .filter((t) => (!folder || t.cwd === folder || t.cwd.startsWith(under)) && (!projects || (t.projects ?? []).some((p) => projects.has(p))))
         .map((t) => t.id);
     }
     const mode = args.mode ?? 'ranked';
     await this.ready();
+    const known = this.known().filter((t) => t.id !== selfId);
+    const asked = only && new Set(only);
+    const all = known.filter((t) => t.cuts && (!asked || asked.has(t.id)));
     const answer = await this.query.call<SearchAnswer>(
       {
         kind: 'search',
@@ -1886,18 +1898,33 @@ export class ArchiveSearch implements ArchiveToolControl {
           ...(until !== undefined ? { until: /^\d{4}-\d{2}-\d{2}$/.test(args.until!) ? until + 86_400_000 : until } : {}),
           ...(only ? { only } : {}),
           exclude: [selfId],
-          all: (only ?? this.mine().map((t) => t.id)).filter((id) => id !== selfId),
+          all,
           now: this.deps.now?.() ?? Date.now(),
           deadline: Date.now() + this.searchMs,
         },
       },
       this.searchMs + this.stuckMs,
     );
-    // Threads the worker doesn't count as waiting (held, or heard of since) aren't indexed either; of only some, just those count.
-    const has = this.coverage();
-    const unread = answer.unread ?? 0;
-    const cover = only ? { ...has, pending: unread, failed: 0 } : { ...has, pending: Math.max(has.pending, unread - has.failed) };
-    return formatSearch(answer, { query, mode, ...cover, thread: (id) => this.meta(id), scrub: this.deps.scrub });
+    // What only the writer knows: that it's down, and which threads failed.
+    const failing = new Set(this.writing ? this.stats?.failing : []);
+    const behind = [...new Set([...(answer.behind ?? []), ...all.flatMap((t) => (failing.has(t.id) ? [t.id] : []))])];
+    return formatSearch(
+      { ...answer, behind },
+      {
+        query,
+        mode,
+        failing,
+        // They may be of the folder asked for, and nothing says they aren't private.
+        unread: known.flatMap((t) => (t.cuts ? [] : [t.id])),
+        unreadable: (id) => !this.excluded.has(id) && this.deps.isPrivate !== undefined && this.deps.isPrivate(id) === undefined,
+        ...(this.writing && !this.index.ready ? { down: this.index.error ?? 'starting' } : {}),
+        ...(only || since !== undefined || until !== undefined ? { scoped: true } : {}),
+        ...(args.cursor ? { further: true } : {}),
+        thread: (id) => this.meta(id),
+        hidden: (id) => this.hidden(id),
+        scrub: this.deps.scrub,
+      },
+    );
   }
 
   starter(threadId: string): { startedBy?: StartedByLink; outsideAt?: unknown } | undefined {
@@ -2107,16 +2134,30 @@ const LOST: Record<LostIn['why'], (n: number) => string> = {
   cut: (n) => `${n} output${n === 1 ? '' : 's'} too long to index whole`,
   line: (n) => `${n} event${n === 1 ? '' : 's'} too big to read`,
   tool: (n) => `${n} tool call${n === 1 ? '' : 's'} or result${n === 1 ? '' : 's'} from when over 200 were open at once`,
+  short: (n) => `${n} event${n === 1 ? '' : 's'} cut short as ${n === 1 ? 'it was' : 'they were'} written`,
+  long: (n) => `${n} command${n === 1 ? '' : 's'} or output${n === 1 ? '' : 's'} left out as the command was too long to check for secrets`,
+  check: (n) => `${n} event${n === 1 ? '' : 's'} left out as the check for secrets failed`,
   open: (n) => `tool calls still running in ${n} thread${n === 1 ? '' : 's'}`,
 };
 
-// Events not indexed whole, of threads that may be shown, and where the first few are.
-function lostNote(all: LostIn[], thread: (id: string) => unknown): string {
-  const lost = all.filter((x) => thread(x.threadId));
+// How many threads an answer's last lines ask of (each may be a record read from disk): the rest are taken as they come.
+const ASKED = 100;
+function sifted(ids: Iterable<string>, out: (id: string) => boolean): string[] {
+  return [...new Set(ids)].filter((id, i) => i >= ASKED || !out(id));
+}
+
+// A few of them, as the tools take them, after a word.
+function named(ids: string[], thread: (id: string) => unknown, word = ''): string {
+  const some: string[] = [];
+  for (const id of ids.slice(0, ASKED)) if (some.length < 3 && thread(id)) some.push(id.slice(0, 8));
+  return some.length ? ` (${word}${some.join(', ')}${ids.length > some.length ? `, and ${ids.length - some.length} more` : ''})` : '';
+}
+
+// Events not indexed whole, and where the first few are.
+function lostNote(lost: LostIn[], thread: (id: string) => unknown): string {
   if (!lost.length) return '';
   const what = (Object.keys(LOST) as LostIn['why'][]).flatMap((why) => ((n) => (n ? [LOST[why](n)] : []))(lost.reduce((n, x) => n + (x.why === why ? x.n : 0), 0)));
-  const ids = [...new Set(lost.map((x) => x.threadId.slice(0, 8)))];
-  return `A match may be missing from ${what.join(', ')} (in ${ids.slice(0, 3).join(', ')}${ids.length > 3 ? `, and ${ids.length - 3} more threads` : ''}).`;
+  return `A match may be missing from ${what.join(', ')} ${named([...new Set(lost.map((x) => x.threadId))], thread, 'in ').trim()}.`;
 }
 
 /** search_threads' answer: each thread with its best events, then how complete it is. */
@@ -2125,9 +2166,17 @@ export function formatSearch(
   o: {
     query: string;
     mode: 'ranked' | 'exact';
-    pending: number;
-    failed?: number;
+    // Threads the writer couldn't index; `down`, why it isn't running.
+    failing?: ReadonlySet<string>;
     down?: string;
+    // Threads whose record can't be read; whether one is that.
+    unread?: string[];
+    unreadable?: (id: string) => boolean;
+    // Only some threads or dates were asked for; it's not the first page.
+    scoped?: boolean;
+    further?: boolean;
+    // Never to be told of, whatever the index has.
+    hidden?: (id: string) => boolean;
     thread: (id: string) => Pick<IndexedThread, 'title' | 'cwd' | 'lastActivityAt'> | undefined;
     scrub: (text: string) => string;
   },
@@ -2135,6 +2184,9 @@ export function formatSearch(
   const blocks: string[] = [];
   let size = 0;
   let shown = 0;
+  const showing = new Set<string>();
+  const unread = new Set(o.unread);
+  const unreadable = (id: string) => unread.has(id) || (o.unreadable?.(id) === true && Boolean(unread.add(id)));
   let dropped = false;
   // Where the next page starts: past the last thread (ranked) or hit (exact) shown.
   let resume: string | undefined;
@@ -2142,6 +2194,7 @@ export function formatSearch(
     const meta = o.thread(t.threadId);
     // Moved away, deleted or private since it was indexed: not this runner's to show.
     if (!meta) {
+      unreadable(t.threadId);
       resume = t.cursor ?? t.hits.at(-1)?.cursor ?? resume;
       continue;
     }
@@ -2162,6 +2215,7 @@ export function formatSearch(
       }
       if (kept.length > 1) {
         blocks.push(kept.join('\n'));
+        showing.add(t.threadId);
         size = at;
       }
       if (dropped) break;
@@ -2172,19 +2226,36 @@ export function formatSearch(
         break;
       }
       blocks.push(block);
+      showing.add(t.threadId);
       size += block.length + 2;
       resume = t.cursor;
       shown++;
     }
   }
   const next = dropped ? resume : a.next;
-  const lost = lostNote(a.lost ?? [], o.thread);
+  const behind = sifted(a.behind ?? [], (id) => o.hidden?.(id) === true || unreadable(id));
+  const failed = behind.filter((id) => o.failing?.has(id));
+  const pending = behind.filter((id) => !o.failing?.has(id));
+  // Events not indexed whole are told of when they may be what was asked
+  // for: any there are when only some threads or dates were, or nothing's
+  // shown, else those of the threads shown (not tools still running: a live
+  // one nearly always has one). Of the rest, only that there are some.
+  const here = new Set(sifted((a.lost ?? []).map((x) => x.threadId), (id) => !o.thread(id) && (unreadable(id), true)));
+  const partly = (a.lost ?? []).filter((x) => here.has(x.threadId));
+  const any = o.scoped || (!shown && !o.further);
+  const lost = partly.filter((x) => any || (x.why !== 'open' && showing.has(x.threadId)));
+  const quiet = partly.filter((x) => !lost.includes(x));
+  const but = [...(quiet.some((x) => x.why === 'open') ? ['tools still running'] : []), ...(quiet.some((x) => x.why !== 'open') ? ['text indexed only in part'] : [])].join(' or ');
+  const complete = !o.down && !unread.size && !a.unlooked && !behind.length && !lost.length;
   const missing = [
     o.down ? `The index is down (${o.down}), so new events aren't being indexed.` : '',
-    o.pending ? `${o.pending} thread${o.pending === 1 ? ' is' : 's are'} still being indexed, so a match may be missing.` : '',
-    o.failed ? `${o.failed} thread${o.failed === 1 ? '' : 's'} couldn't be indexed and will be tried again.` : '',
-    !o.down && !o.pending && !o.failed && !lost ? 'Every thread here is indexed.' : '',
-    lost,
+    pending.length ? `${pending.length} thread${pending.length === 1 ? ' is' : 's are'} still being indexed${named(pending, o.thread)}, so a match may be missing.` : '',
+    failed.length ? `${failed.length} thread${failed.length === 1 ? '' : 's'} couldn't be indexed${named(failed, o.thread)} and will be tried again.` : '',
+    unread.size ? `${unread.size} thread${unread.size === 1 ? "'s record" : "s' records"} can't be read now, so nothing in ${unread.size === 1 ? 'it' : 'them'} is shown.` : '',
+    a.unlooked ? "There wasn't time to check that every thread is indexed, so a match may be missing." : '',
+    complete ? `Every thread here is indexed${but ? `, but some have ${but}` : ''}.` : '',
+    lostNote(lost, o.thread),
+    !complete && but ? `Some threads have ${but}.` : '',
     a.leftOut?.length ? `Left out as too common to rank by: ${a.leftOut.map((w) => `"${w}"`).join(', ')}.` : '',
     a.letters?.length ? `Not searched for, as single letters or digits: ${a.letters.map((w) => `"${w}"`).join(', ')} (exact mode finds them).` : '',
     a.over ? `Only the first ${MAX_WORDS} words were searched for, not the last ${a.over}.` : '',

@@ -32,6 +32,8 @@ import type { ArchiveReply, ArchiveRequest, BuildDue, IndexState, Pieces } from 
 import { failWords, maskFailWords } from './archive-fail-words.ts';
 
 const SLICE_MS = 50;
+// How long one look at the index may read rows for its proof (archive-proof.ts).
+const PROOF_MS = 200;
 // A thread that failed is tried again after this, doubling each time, up to an hour.
 const RETRY_MS = 30_000;
 const RETRY_MAX_MS = 3600_000;
@@ -236,7 +238,7 @@ function pending(): number {
 }
 
 function stats() {
-  return { pending: pending(), failed: failed.size, ...index!.stats() };
+  return { pending: pending(), failed: failed.size, failing: [...failed.keys()], ...index!.stats() };
 }
 
 function fail(id: string, e: unknown): void {
@@ -573,7 +575,7 @@ function answer(req: ArchiveRequest): unknown {
       const { periods, all } = index.periodStates(req.look?.live.segments ?? []);
       const wait = !listed || backfill.length ? { reading: backfill.length, ...(!listed || !index.marksRead() || backfill.some((id) => index!.inConvex(id)) ? { short: true as const } : {}) } : !index.marksRead() ? 'marks' : !known || index.holdLeft() !== undefined ? 'start' : waits(all, now, -1, SHARED) ? 'failed' : undefined;
       // Convex holding more segments than it lists, or not asked yet what it holds: nothing's known of any thread.
-      const proof = req.mine && req.look && !req.look.live.more && index.marksRead() ? index.proof(req.mine, req.look.live.segments) : undefined;
+      const proof = req.mine && req.look && !req.look.live.more && index.marksRead() ? index.proof(req.mine, req.look.live.segments, PROOF_MS) : undefined;
       return { ...(req.look ? { progress: progressOf(periods, req.look, now, index.builtAt(), req.going) } : {}), ...(wait ? { wait } : {}), leftOut: index.leftOut([...failed.keys()].filter((id) => !cutFailed.has(id)), [...cutFailed.keys()]), ...(proof ? { proof } : {}) } satisfies IndexState;
     }
     case 'buildNote': {

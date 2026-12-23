@@ -8,7 +8,7 @@
 // search never finds it and read_thread can say why it's missing. The same
 // rules as full sync's BodyCollector (full-sync.ts), kept per event here,
 // as that one joins a tool's call, result and diffs into one body.
-import type { PersistedEvent } from './protocol.ts';
+import { LIMITS, type PersistedEvent } from './protocol.ts';
 import { isLetter } from './archive-segment.ts';
 import { outputOfJob, withholdPath, withholdReason } from './withhold.ts';
 
@@ -16,8 +16,9 @@ type DocKind = 'user' | 'agent' | 'reasoning' | 'call' | 'result' | 'diff' | 'ac
 
 // A document about to go in, not yet scrubbed: `text` as the event has it,
 // a call's `input` (scrubbed field by field, as full sync does), or `blob`
-// naming the file that holds a cut tool result whole.
-export type RawDoc = { seq: number; ts: number; kind: DocKind; tool?: string; text: string; input?: Record<string, unknown>; blob?: string; reason?: string };
+// naming the file that holds a cut tool result whole. `short`: cut as it
+// was written, with the rest kept nowhere.
+export type RawDoc = { seq: number; ts: number; kind: DocKind; tool?: string; text: string; input?: Record<string, unknown>; blob?: string; short?: true; reason?: string };
 
 // Tools a thread can have open before the oldest is forgotten (as full sync).
 const OPEN_PER_THREAD = 200;
@@ -81,7 +82,7 @@ export class DocBuilder {
       case 'action.run': {
         const why = withholdReason({ input: { command: e.command } });
         if (why) return [{ seq: e.seq, ts, kind: 'withheld', tool: 'action', text: '', reason: why }];
-        return text(e.seq, ts, 'action', eventText(e));
+        return text(e.seq, ts, 'action', eventText(e)).map((d) => (e.truncated ? { ...d, short: true } : d));
       }
       case 'tool.call': {
         const input = e.input ?? {};
@@ -147,7 +148,7 @@ export class DocBuilder {
         const out = o.sent ? [] : this.finish(o);
         if (COPY_TOOLS.test(o.name)) return out;
         const blob = e.truncated && e.blobPath ? e.blobPath : undefined;
-        out.push({ seq: e.seq, ts, kind: 'result', tool: o.name, text: e.text ?? '', ...(blob ? { blob } : {}) });
+        out.push({ seq: e.seq, ts, kind: 'result', tool: o.name, text: e.text ?? '', ...(blob ? { blob } : e.truncated ? { short: true } : {}) });
         return out;
       }
       case 'turn.completed': {
@@ -175,12 +176,24 @@ export class DocBuilder {
     return low;
   }
 
+  /** The earliest time of anything a tool not finished may still give out: a clock set back can date it before what came before it. */
+  earliestOpen(): number | undefined {
+    const ts = [...this.open.values()].flatMap((o) => (o.withheld || o.sent ? [] : [o.ts, ...o.diffs.map((d) => d.ts)]));
+    return ts.length ? Math.min(...ts) : undefined;
+  }
+
   private finish(o: Open): RawDoc[] {
-    const out: RawDoc[] = [{ seq: o.seq, ts: o.ts, kind: 'call', tool: o.name, text: [o.name, o.title].filter(Boolean).join('\n'), input: o.input }, ...o.diffs];
+    const out: RawDoc[] = [{ seq: o.seq, ts: o.ts, kind: 'call', tool: o.name, text: [o.name, o.title].filter(Boolean).join('\n'), input: o.input, ...(cutShort(o.input) ? { short: true as const } : {}) }, ...o.diffs];
     o.sent = out.map((d) => d.seq);
     o.diffs = [];
     return out;
   }
+}
+
+// Whether any string in a call's input was cut as it was written (tools.ts, truncateInput).
+function cutShort(v: unknown): boolean {
+  if (typeof v === 'string') return v.length > LIMITS.toolInputString && v.endsWith('\n[truncated]');
+  return v !== null && typeof v === 'object' && Object.values(v).some(cutShort);
 }
 
 function withheldDoc(seq: number, ts: number, tool: string, reason: string): RawDoc {

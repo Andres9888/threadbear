@@ -150,7 +150,7 @@ const MISSING: Record<Why | 'held', string> = {
 
 // What's in it for sure, and what may not be: one line, short when all is.
 function proofLine(p: NonNullable<IndexStatus['proof']>, now: number): string {
-  const lost = p.lost ? ` (${count(p.lost, 'long output')} only in part)` : '';
+  const lost = p.lost ? ` (${count(p.lost, 'event')} only in part)` : '';
   const spans = p.gaps.slice(0, SPANS).map((g) => (g.from <= 0 ? `before ${clock(g.to, now)}` : `${clock(g.from, now)} to ${clock(g.to, now)}`));
   const missing = [
     ...(spans.length ? [`text from ${spans.join(', ')}${p.gaps.length > SPANS ? ` and ${p.gaps.length - SPANS} more times` : ''}`] : []),

@@ -12,7 +12,7 @@ import type { StatementSync } from 'node:sqlite';
 import { UNDATED_END, type Period } from './archive-periods.ts';
 import { firstOwnSeq } from './archive-format.ts';
 import type { PeriodState } from './archive-schedule.ts';
-import type { BuiltAt, Cut, Hole } from './archive-index.ts';
+import type { BuiltAt, Cut, Hole, Known } from './archive-index.ts';
 
 // `new`: not in this computer's index yet. `unread`: something new in its
 // file, or a removal taken back, still to be read. `tool`: a tool call not
@@ -24,31 +24,55 @@ export type Why = (typeof WHYS)[number];
 type Missing = { id: string; why: Why; from: number };
 export type Span = { from: number; to: number };
 // `at`: when it was worked out; `to`: all text before it is there but what's listed.
-// `lost`: events not indexed whole here either (the search on this computer lacks them too).
+// `lost`: events of those threads not indexed whole here either (the search on this computer lacks them too).
 export type Proof = { at: number; to: number; gaps: Span[]; threads: Missing[]; lost: number };
 
 // What's this new is only a little behind, as today always is: `to` says so, and nothing is listed for it.
 const RECENT_MS = 3 * 3_600_000;
 const TAIL_BYTES = 64 * 1024;
 
-type Row = { n: number; id: string; seq: number; size: number; ino: string | null; mtime: number; cuts: string; offset: number; settled: number; redo: number | null; again: number; sent: number; moved_in: number; through: number | null; holes: string | null; num: number | null; refused: number };
-export type ProofIndex = { read: (sql: string) => StatementSync; file: (id: string) => string; rowid: (n: number, seq: number) => number };
+type Row = { n: number; id: string; seq: number; size: number; ino: string | null; mtime: number; cuts: string; offset: number; settled: number; open_ts: number | null; low_ts: number | null; redo: number | null; again: number; mark: string | null; sent: number; moved_in: number; through: number | null; holes: string | null; num: number | null; refused: number };
+// The earliest time of a thread's rows from one seq to another (firstIn),
+// kept from call to call, by the rows it's of: with much of a thread not
+// sent, that's a read of it all, too long for every minute.
+export type Firsts = Map<string, { key: string; to: number; ts: number | undefined }>;
+// `mark`: markOf. `maxMs`: how long it may read rows for, before it stops unfinished.
+export type ProofIndex = { read: (sql: string) => StatementSync; file: (id: string) => string; rowid: (n: number, seq: number) => number; mark: (fd: number, at: number) => string; firsts: Firsts; maxMs: number };
+type Pass = ProofIndex & { used: Set<string>; spent: number };
+class OutOfTime extends Error {}
 
-export function prove(db: ProofIndex, mine: readonly { id: string; cuts: Cut[] }[], periods: readonly PeriodState[], live: readonly (Period & { id: string })[], builtAt: BuiltAt, now: number): Proof {
+/** Undefined: not worked out in `db.maxMs`. What was is kept in `db.firsts`, so the next call gets further. */
+export function prove(db: ProofIndex, mine: readonly Known[], periods: readonly PeriodState[], live: readonly (Period & { id: string })[], builtAt: BuiltAt, now: number): Proof | undefined {
+  try {
+    const pass = { ...db, used: new Set<string>(), spent: 0 };
+    const proof = proveIn(pass, mine, periods, live, builtAt, now);
+    // Those of threads that are gone, or of rows sent since.
+    for (const at of db.firsts.keys()) if (!pass.used.has(at)) db.firsts.delete(at);
+    return proof;
+  } catch (e) {
+    if (e instanceof OutOfTime) return undefined;
+    throw e;
+  }
+}
+
+function proveIn(db: Pass, mine: readonly Known[], periods: readonly PeriodState[], live: readonly (Period & { id: string })[], builtAt: BuiltAt, now: number): Proof {
   const rows = new Map(
     (
       db
         .read(
-          'SELECT t.n, t.id, t.seq, t.size, t.ino, t.mtime, t.cuts, t.offset, t.settled, t.redo, t.again, t.sent, t.moved_in, c.through, c.holes, m.num, EXISTS (SELECT 1 FROM refusals f WHERE f.id = t.id) AS refused FROM threads t LEFT JOIN confirmed c ON c.id = t.id LEFT JOIN nums m ON m.id = t.id',
+          'SELECT t.n, t.id, t.seq, t.size, t.ino, t.mtime, t.cuts, t.offset, t.settled, t.open_ts, t.low_ts, t.redo, t.again, t.mark, t.sent, t.moved_in, c.through, c.holes, m.num, EXISTS (SELECT 1 FROM refusals f WHERE f.id = t.id) AS refused FROM threads t LEFT JOIN confirmed c ON c.id = t.id LEFT JOIN nums m ON m.id = t.id',
         )
         .all() as Row[]
     ).map((r) => [r.id, r]),
   );
   const left = new Map<string, { t0: number; t1: number | null }[]>();
   for (const r of db.read('SELECT id, t0, t1 FROM left_out').all() as { id: string; t0: number; t1: number | null }[]) left.set(r.id, [...(left.get(r.id) ?? []), r]);
+  const lostOf = new Map((db.read(`SELECT id / ${db.rowid(1, 0)} AS n, count(*) AS c FROM lost GROUP BY 1`).all() as { n: number; c: number }[]).map((r) => [r.n, r.c]));
+  let lost = 0;
   const threads: Missing[] = [];
   for (const t of mine) {
     const r = rows.get(t.id);
+    if (r) lost += lostOf.get(r.n) ?? 0;
     const found = r ? [...unread(db, r, t.cuts), ...unsent(db, r), ...leftOut(db, r, left.get(t.id))] : newThread(db.file(t.id));
     if (found.length) threads.push({ id: t.id, why: found.reduce((a, b) => (WHYS.indexOf(b.why) < WHYS.indexOf(a.why) ? b : a)).why, from: Math.min(...found.map((f) => f.from)) });
   }
@@ -56,7 +80,6 @@ export function prove(db: ProofIndex, mine: readonly { id: string; cuts: Cut[] }
   // What's only a little behind moves the time said, and the rest is listed.
   const recent = now - RECENT_MS;
   const to = Math.min(now, ...[...threads, ...gaps].map((x) => x.from).filter((from) => from >= recent));
-  const lost = (db.read('SELECT id FROM lost').all() as { id: number }[]).length;
   return { at: now, to, gaps: gaps.filter((g) => g.from < to).map((g) => ({ from: g.from, to: Math.min(g.to, to) })), threads: threads.filter((t) => t.from < to), lost };
 }
 
@@ -73,11 +96,11 @@ function newThread(file: string): Found {
 }
 
 // What its file has that the index doesn't.
-function unread(db: ProofIndex, r: Row, cuts: Cut[]): Found {
+function unread(db: ProofIndex, r: Row, cuts: Cut[] | undefined): Found {
   const out: Found = [];
   const was = r.cuts ? (JSON.parse(r.cuts) as Cut[]) : [];
   // Taken back: what it took out is in no row.
-  const back = was.filter((w) => !cuts.some((c) => c.from === w.from && c.to === w.to));
+  const back = was.filter((w) => cuts && !cuts.some((c) => c.from === w.from && c.to === w.to));
   if (back.length) out.push({ why: 'unread', from: timeBefore(db, r, Math.min(...back.map((c) => c.from))) });
   let st: fs.Stats;
   try {
@@ -94,17 +117,18 @@ function unread(db: ProofIndex, r: Row, cuts: Cut[]): Found {
     // Written to, but no longer: something in what was read may be other than it was.
     if (st.size === r.size) return [...out, { why: 'unread', from: 0 }];
   }
-  return [...out, { why: 'unread', from: firstTime(db.file(r.id), r.offset) ?? timeBefore(db, r, r.seq + 1) }];
+  return [...out, { why: 'unread', from: firstTime(db, r) ?? timeBefore(db, r, r.seq + 1) }];
 }
 
 // What's in the index and not in Convex, or not so that a segment can have it.
-function unsent(db: ProofIndex, r: Row): Found {
+function unsent(db: Pass, r: Row): Found {
   const out: Found = [];
   const own = firstOwnSeq(r.moved_in);
-  // A tool still going isn't in the index either, only what came before it.
-  if (r.settled < r.seq) out.push({ why: 'tool', from: timeBefore(db, r, r.settled + 1) });
+  // A tool still going isn't in the index either, only what came before it (which a clock set back can date after it).
+  if (r.settled < r.seq) out.push({ why: 'tool', from: Math.min(timeBefore(db, r, r.settled + 1), r.open_ts ?? Infinity) });
   const through = r.again ? -1 : Math.min(r.through ?? -1, r.sent, r.redo === null ? Infinity : r.redo - 1);
-  const from = firstIn(db, r, Math.max(own, through + 1), r.settled);
+  // To its end, what came after an open tool too: a clock set back gives that any time.
+  const from = firstIn(db, r, Math.max(own, through + 1), r.seq);
   if (from !== undefined) out.push({ why: r.refused ? 'refused' : 'sending', from });
   if (r.num === null) {
     const first = firstIn(db, r, own, through);
@@ -118,17 +142,36 @@ function unsent(db: ProofIndex, r: Row): Found {
   return out;
 }
 
-function leftOut(db: ProofIndex, r: Row, spans: { t0: number; t1: number | null }[] = []): Found {
+function leftOut(db: Pass, r: Row, spans: { t0: number; t1: number | null }[] = []): Found {
   return spans.flatMap((s) => {
-    const { ts } = db.read('SELECT min(ts) AS ts FROM rows WHERE id >= ? AND id < ? AND ts >= ? AND ts < ?').get(db.rowid(r.n, firstOwnSeq(r.moved_in)), db.rowid(r.n + 1, 0), s.t0 === 0 ? -Number.MAX_SAFE_INTEGER : s.t0, s.t1 ?? Number.MAX_SAFE_INTEGER) as { ts: number | null };
-    return ts === null ? [] : [{ why: 'left' as const, from: ts }];
+    const ts = firstIn(db, r, firstOwnSeq(r.moved_in), r.seq, s);
+    return ts === undefined ? [] : [{ why: 'left' as const, from: ts }];
   });
 }
 
-// The earliest time of its rows from one seq to another; none: undefined.
-function firstIn(db: ProofIndex, r: Row, from: number, to: number): number | undefined {
+// The earliest time of its rows from one seq to another (of those in a
+// period); none: undefined. From its first row on (none of it sent), the
+// earliest any may have (0: not known) is near enough, and kept. Of rows looked at before, only those added
+// since are: with the same cuts, a row there keeps its time.
+function firstIn(db: Pass, r: Row, from: number, to: number, p: { t0: number; t1: number | null } = { t0: 0, t1: null }): number | undefined {
   if (to < from) return undefined;
-  return (db.read('SELECT min(ts) AS ts FROM rows WHERE id >= ? AND id < ?').get(db.rowid(r.n, from), db.rowid(r.n, to + 1)) as { ts: number | null }).ts ?? undefined;
+  if (from === 0 && p.t0 === 0 && p.t1 === null) {
+    const any = db.read('SELECT 1 AS x FROM rows WHERE id >= ? AND id < ? LIMIT 1').get(db.rowid(r.n, 0), db.rowid(r.n, to + 1));
+    return any && (r.low_ts ?? 0);
+  }
+  const at = `${r.n} ${from} ${p.t0} ${p.t1}`;
+  const key = `${r.ino} ${r.again} ${r.cuts}`;
+  const was = db.firsts.get(at);
+  db.used.add(at);
+  const had = was && was.key === key && was.to <= to ? was : undefined;
+  if (had?.to === to) return had.ts;
+  if (db.spent > db.maxMs) throw new OutOfTime();
+  const began = performance.now();
+  const { ts } = db.read('SELECT min(ts) AS ts FROM rows WHERE id >= ? AND id < ? AND ts >= ? AND ts < ?').get(db.rowid(r.n, had ? had.to + 1 : from), db.rowid(r.n, to + 1), p.t0 === 0 ? -Number.MAX_SAFE_INTEGER : p.t0, p.t1 ?? Number.MAX_SAFE_INTEGER) as { ts: number | null };
+  db.spent += performance.now() - began;
+  const first = ts === null ? had?.ts : Math.min(ts, had?.ts ?? Infinity);
+  db.firsts.set(at, { key, to, ts: first });
+  return first;
 }
 
 // The time of its last row before a seq, as what's at it came no sooner; 0: none, so any time.
@@ -136,11 +179,14 @@ function timeBefore(db: ProofIndex, r: Row, seq: number): number {
   return (db.read('SELECT ts FROM rows WHERE id >= ? AND id < ? ORDER BY id DESC LIMIT 1').get(db.rowid(r.n, 0), db.rowid(r.n, Math.max(0, seq))) as { ts: number } | undefined)?.ts ?? 0;
 }
 
-// The time of the first event from `at` in a thread's file, by the start of its line.
-function firstTime(file: string, at: number): number | undefined {
+// The time of the first event in a thread's file past what was read of it,
+// by the start of its line; 0 if what was read isn't what's there now.
+function firstTime(db: ProofIndex, r: Row): number | undefined {
+  const at = r.offset;
   try {
-    const fd = fs.openSync(file, 'r');
+    const fd = fs.openSync(db.file(r.id), 'r');
     try {
+      if (at > 0 && db.mark(fd, at) !== r.mark) return 0;
       const buf = Buffer.alloc(TAIL_BYTES);
       const head = buf.toString('utf8', 0, fs.readSync(fd, buf, 0, buf.length, at));
       const line = head.slice(0, (head.indexOf('\n') + 1 || head.length + 1) - 1);

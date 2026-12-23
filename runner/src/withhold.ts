@@ -6,7 +6,9 @@
 //
 // Full sync asks this before sending a tool (full-sync.ts), and a tapped picture too.
 
-export type WithholdReason = 'environment' | 'secret command' | 'secret file' | 'too long to check' | 'output of an earlier command';
+// The one reason that says nothing about secrets: what it's of may be asked for (archive-index.ts notes it).
+export const TOO_LONG = 'too long to check';
+export type WithholdReason = 'environment' | 'secret command' | 'secret file' | typeof TOO_LONG | 'output of an earlier command';
 
 // A word that names a file holding secrets. Matched against each word of a
 // command and each path a tool was given.
@@ -114,7 +116,7 @@ export function withholdReason(call: { kind?: string; name?: string; title?: str
   if (command !== undefined) {
     // What's past that wasn't looked at, or was already cut before it got here
     // (tools.ts truncateInput), so nothing can say it's safe.
-    if (given!.length > 16_384 || given!.endsWith('\n[truncated]')) return 'too long to check';
+    if (given!.length > 16_384 || given!.endsWith('\n[truncated]')) return TOO_LONG;
     if (JOB_OUTPUT_FILE.test(command)) return 'output of an earlier command';
     if (ENV_COMMAND.test(command)) return 'environment';
     if (SECRET_COMMAND.test(command)) return 'secret command';

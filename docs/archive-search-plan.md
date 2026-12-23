@@ -2743,15 +2743,31 @@ stops offering Agent Archive's thread search.
        be read, is said for as long as that lasts.
      - `gap_hour` has the earliest text each dirty hour may lack. It's a
        table of its own as an older runner writes `dirt_hour` by position.
-     - This computer's own search says what it hasn't whole (`lost`), where
-       that touches what was asked for.
-     - The check is the rule itself: in the random days, every word said is
-       found or covered by what's said.
-     - Left: events not whole in threads read before `lost` was there
-       aren't known; events cut at 16 MB as they go to Convex aren't
-       counted (for C2); a moved thread's older part isn't in the line; and
-       text dated before what its file says next may be missed until it's
-       read.
+       An hour an older runner touched is said whole, till it's put again.
+     - The times it needs of unsent text are kept from minute to minute
+       (`low_ts`, `firsts`), and one look at them stops after 200 ms, the
+       next going on from there. On the real index (1.55 million rows) a
+       look takes about 30 ms, with all of it sent or none.
+     - This computer's own search looks at each thread's file on disk at
+       every search, by the test the index itself goes by (`otherwise`), so
+       there's no list of reasons for a thread to be behind: a folder not
+       read, a runner handing over and the seconds before new text is sent
+       are all one. A thread whose record can't be read is said apart.
+     - It says what it hasn't whole (`lost`) where that touches what was
+       asked for, decided once threads that aren't shown are taken out.
+       Else only that there are some. Besides what's cut or lost here, that
+       is text cut as it was written, commands too long to check for
+       secrets, and events the check failed on. A rebuild keeps the notes.
+     - The check is the rule itself: in the random days, and in this
+       computer's search at random (threads held, let go of, or with no
+       record to read; a rebuild; an older runner between), every word said
+       is found or covered by what's said, of that thread and that kind.
+     - Left: events not whole in threads read before `lost` was there, or
+       by an older runner since, aren't known; events cut at 16 MB as they
+       go to Convex aren't counted (for C2); a moved thread's older part
+       isn't in the line; text dated before what its file says next may be
+       missed until it's read; and the index doesn't read again what a cut
+       took out if the cut is taken back (nothing takes one back today).
    - For piece C, from S8's reviews: what of a thread other computers can't
      find yet. A first go (`notFindable`) said "nothing missing" in the
      cases below, so it was taken out (C3, above, says them). Its tests, one each:

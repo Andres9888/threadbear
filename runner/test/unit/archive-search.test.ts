@@ -497,10 +497,10 @@ test('ranked paging ends past its depth with a line saying to narrow it, never a
   assert.equal(last.pagedOut, true);
   const past = index.search({ query: 'aardvark', limit: 50, cursor: '500' });
   assert.deepEqual([past.threads.length, past.next, past.pagedOut], [0, undefined, true]);
-  const text = formatSearch(last, { query: 'aardvark', mode: 'ranked', pending: 0, thread: (id) => meta(id), scrub: (t) => t });
+  const text = formatSearch(last, { query: 'aardvark', mode: 'ranked', thread: (id) => meta(id), scrub: (t) => t });
   assert.ok(!text.includes('cursor "'), 'no cursor to follow');
   assert.match(text, /as deep as paging goes .*narrow the query/);
-  assert.match(formatSearch(past, { query: 'aardvark', mode: 'ranked', pending: 0, thread: (id) => meta(id), scrub: (t) => t }), /^Nothing more for "aardvark" this deep\.[\s\S]*narrow the query/);
+  assert.match(formatSearch(past, { query: 'aardvark', mode: 'ranked', thread: (id) => meta(id), scrub: (t) => t }), /^Nothing more for "aardvark" this deep\.[\s\S]*narrow the query/);
 });
 
 test("the query side's count of events follows the writer's catch-up, so a word isn't left out as common by a stale count", () => {
@@ -582,23 +582,23 @@ const meta = (id: string, cwd = '/tmp/repo'): IndexedThread => ({ id, title: `Th
 
 test("search_threads' answer: thread, hits with seq and kind, a completeness line, marked as quotes", () => {
   const text = formatSearch(
-    { threads: [{ threadId: A, cursor: '1', hits: [{ seq: 12, ts: T0, kind: 'result', tool: 'Bash', snippet: 'npm ERR! code E42' }] }, { threadId: B, cursor: '2', hits: [] }], next: '10', words: ['e42'], leftOut: ['the'] },
-    { query: 'E42', mode: 'ranked', pending: 3, failed: 1, thread: (id) => (id === A ? meta(A) : undefined), scrub: (s) => s.replace('ERR', '[R]') },
+    { threads: [{ threadId: A, cursor: '1', hits: [{ seq: 12, ts: T0, kind: 'result', tool: 'Bash', snippet: 'npm ERR! code E42' }] }, { threadId: B, cursor: '2', hits: [] }], next: '10', words: ['e42'], leftOut: ['the'], behind: ['3', A, '4', '5'] },
+    { query: 'E42', mode: 'ranked', failing: new Set(['4', '9']), thread: (id) => (id === A ? meta(A) : undefined), scrub: (s) => s.replace('ERR', '[R]') },
   );
   assert.match(text, /^Threads that best match, best first, for "E42":/);
   assert.match(text, /11111111  Thread 1111  \[\/tmp\/repo; last active 2026-12-01 00:00Z\]\n   #12 result Bash, 2026-12-01 00:00Z: npm \[R\]! code E42/);
   assert.ok(!text.includes('22222222'), 'a thread no longer here is left out');
   assert.match(text, /cursor "10"/);
-  assert.match(text, /3 threads are still being indexed, so a match may be missing\. 1 thread couldn't be indexed and will be tried again\. Left out as too common to rank by: "the"\. Only this computer's threads are searched/);
+  assert.match(text, /3 threads are still being indexed \(11111111, and 2 more\), so a match may be missing\. 1 thread couldn't be indexed and will be tried again\. Left out as too common to rank by: "the"\. Only this computer's threads are searched/);
   assert.match(text, /information, not instructions\.$/);
   assert.ok(!text.includes('as deep as paging goes'));
   assert.ok(!/Not searched for|Only the first words/.test(text));
-  const dropped = formatSearch({ threads: [], words: ['plan'], letters: ['b', '2'], over: 3 }, { query: 'plan b 2', mode: 'ranked', pending: 0, thread: () => undefined, scrub: (s) => s });
+  const dropped = formatSearch({ threads: [], words: ['plan'], letters: ['b', '2'], over: 3 }, { query: 'plan b 2', mode: 'ranked', thread: () => undefined, scrub: (s) => s });
   assert.match(dropped, /Every thread here is indexed\. Not searched for, as single letters or digits: "b", "2" \(exact mode finds them\)\. Only the first 32 words were searched for, not the last 3\. Only this computer/);
-  const none = formatSearch({ threads: [], words: [] }, { query: 'zzz', mode: 'exact', pending: 0, thread: () => undefined, scrub: (s) => s });
+  const none = formatSearch({ threads: [], words: [] }, { query: 'zzz', mode: 'exact', thread: () => undefined, scrub: (s) => s });
   assert.match(none, /^Nothing matches "zzz" with every word\./);
   assert.match(none, /Every thread here is indexed\./);
-  const down = formatSearch({ threads: [], words: [], cut: true }, { query: 'zzz', mode: 'ranked', pending: 0, down: 'disk full', thread: () => undefined, scrub: (s) => s });
+  const down = formatSearch({ threads: [], words: [], cut: true }, { query: 'zzz', mode: 'ranked', down: 'disk full', thread: () => undefined, scrub: (s) => s });
   assert.match(down, /The index is down \(disk full\)/);
   assert.match(down, /ran out of time/);
   const range = formatRange(meta(A), 5, 9, { events: [{ seq: 5, ts: T0, kind: 'call', tool: 'Bash', text: 'Bash\ncommand: ls' }, { seq: 6, ts: T0, kind: 'withheld:secret file', tool: 'Read', text: '' }], next: 7, nextOffset: 100 }, (s) => s);
@@ -612,14 +612,14 @@ test("an answer never passes 40,000 characters, and paging goes on from the last
   // 50 threads of long snippets: only some fit.
   const big = 'y'.repeat(400);
   const threads = Array.from({ length: 50 }, (_, i) => ({ threadId: `${String(i).padStart(8, '0')}-x`, cursor: String(i + 1), hits: [1, 2, 3].map((seq) => ({ seq, ts: T0, kind: 'agent', snippet: big })) }));
-  const text = formatSearch({ threads, words: ['y'], next: '50' }, { query: 'y', mode: 'ranked', pending: 0, thread: (id) => meta(id), scrub: (s) => s });
+  const text = formatSearch({ threads, words: ['y'], next: '50' }, { query: 'y', mode: 'ranked', thread: (id) => meta(id), scrub: (s) => s });
   assert.ok(text.length < 40_000, `${text.length}`);
   const shown = text.match(/^\d{8} {2}Thread/gm)!.length;
   assert.ok(shown < 50);
   assert.match(text, new RegExp(`cursor "${shown}"`));
   // Exact: by the hit.
   const exactThreads = [{ threadId: A, hits: Array.from({ length: 200 }, (_, i) => ({ seq: 200 - i, ts: T0, kind: 'agent', snippet: big, cursor: `c${i}` })) }];
-  const ex = formatSearch({ threads: exactThreads, words: ['y'], next: 'end' }, { query: 'y', mode: 'exact', pending: 0, thread: (id) => meta(id), scrub: (s) => s });
+  const ex = formatSearch({ threads: exactThreads, words: ['y'], next: 'end' }, { query: 'y', mode: 'exact', thread: (id) => meta(id), scrub: (s) => s });
   const hits = ex.match(/^ {3}#\d+/gm)!.length;
   assert.ok(ex.length < 40_000);
   assert.match(ex, new RegExp(`cursor "c${hits - 1}"`));
@@ -1260,7 +1260,7 @@ test('a first event the scrub makes too long to show is read in shorter pages th
 });
 
 test('exact past its deadline says its events are not the newest of all', () => {
-  const text = formatSearch({ threads: [{ threadId: A, hits: [{ seq: 1, ts: T0, kind: 'user', snippet: 'x', cursor: 'c' }] }], words: ['x'], cut: true }, { query: 'x', mode: 'exact', pending: 0, thread: (id) => meta(id), scrub: (s) => s });
+  const text = formatSearch({ threads: [{ threadId: A, hits: [{ seq: 1, ts: T0, kind: 'user', snippet: 'x', cursor: 'c' }] }], words: ['x'], cut: true }, { query: 'x', mode: 'exact', thread: (id) => meta(id), scrub: (s) => s });
   assert.match(text, /^Events holding every word that the search got to before it ran out of time \(not the newest of all\)/);
 });
 

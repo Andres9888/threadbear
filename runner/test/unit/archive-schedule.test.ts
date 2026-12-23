@@ -1147,8 +1147,14 @@ async function runner(extra: Extra = {}) {
     live: async () => once((await cs.live()).segments.map((s) => folded(s, now()))),
     exactly: async () => spans((await cs.live()).segments),
     builds: () => kinds.filter((k) => k === 'buildStart').length,
-    restart: async () => {
+    // `between`: what something else does to the index.
+    restart: async (between?: (db: DatabaseSync) => void) => {
       await c.s.close();
+      if (between) {
+        const db = new DatabaseSync(path.join(home, 'archive-search', 'index.db'));
+        between(db);
+        db.close();
+      }
       Object.assign(c, make());
       await up();
     },
@@ -2703,7 +2709,8 @@ async function atRandom(seed: number, more = false): Promise<number[]> {
           mark('A part read, and no more of it');
         }
         if (rnd() < 0.01) {
-          await c.restart();
+          // At times an older runner had it between, which moves an hour's touch and not what its segment lacks (gap_hour), or cleared and touched it.
+          await c.restart((db) => (i % 2 ? undefined : db.exec(i % 4 ? 'DELETE FROM gap_hour' : 'UPDATE gap_hour SET dseq = dseq - 1, lo = 9e15')));
           hook();
           mark('started again');
         }
@@ -2740,10 +2747,19 @@ async function atRandom(seed: number, more = false): Promise<number[]> {
         else if (!live.has(w)) assert.fail(`seed ${seed}: ${say(words.get(w)!)} not to be found\n${log.join('\n')}`);
       }
       await proven();
+      // Said where it can't be read yet: this computer's search tells of that thread, and so does the proof.
+      if (shut && i % 3 === 0) {
+        const { id } = shut;
+        const w = `shut${i}x`;
+        c.threads[id]!.add(c.now(), user(w));
+        heard(c, id);
+        words.set(w, { id, w, seq: c.threads[id]!.seq, ts: c.now() });
+        await proven();
+      }
       // This computer's own search too, of the last few said and one other.
       for (const [w, t] of [...[...words].slice(-2), ...[...words].slice(i % (words.size || 1)).slice(0, 1)]) {
         const answer = await c.s.search('another', { query: w, mode: 'exact' });
-        assert.ok(answer.startsWith('Events holding') || !answer.includes('Every thread here is indexed.'), `seed ${seed}: ${say(t)} not found by search_threads, and not said\n${log.join('\n')}`);
+        assert.ok(answer.startsWith('Events holding') || new RegExp(`indexed \\([^)]*${t.id.slice(0, 8)}`).test(answer), `seed ${seed}: ${say(t)} not found by search_threads, and not said\n${log.join('\n')}`);
       }
       sized(c, (p) => mib(p, c.now()));
       const layout = plan(c.now());
@@ -4126,7 +4142,7 @@ test("search_threads says a thread that isn't indexed as its folder can't be rea
     heard(c, C);
     await flushed(c);
     const ends = async (folder?: string) => (await c.s.search('another', { query: 'evening', mode: 'exact', ...(folder ? { folder } : {}) })).split('\n').filter((l) => /ndexed/.test(l)).join();
-    const waits = /^1 thread is still being indexed, so a match may be missing\./;
+    const waits = /^1 thread is still being indexed \(33333333\), so a match may be missing\. Only/;
     assert.match(await ends(), waits);
     assert.match(await ends('/tmp/away'), waits);
     assert.match(await ends('/tmp/repo'), /^Every thread here is indexed\./);
@@ -4137,7 +4153,7 @@ test("search_threads says a thread that isn't indexed as its folder can't be rea
     heard(c, D);
     await flushed(c);
     await until(async () => (await ends()).includes("couldn't be indexed"), 'not to be read');
-    assert.match(await ends('/tmp/broken'), waits);
+    assert.match(await ends('/tmp/broken'), /^1 thread couldn't be indexed \(44444444\) and will be tried again\. Only/);
     assert.match(await ends('/tmp/repo'), /^Every thread here is indexed\./);
     // One that's private now counts nowhere, though nothing has been told so.
     const missing = async () => ((await status(c)).proof?.threads ?? []).reduce((n, x) => n + x.n, 0);
@@ -4147,6 +4163,10 @@ test("search_threads says a thread that isn't indexed as its folder can't be rea
     c.secret.add(C);
     assert.match(await ends('/tmp/away'), /^Every thread here is indexed\./);
     assert.equal(await missing(), 1);
+    // Before the index is asked again too.
+    c.secret.add(D);
+    const now = c.s.status()!.index as IndexStatus;
+    assert.deepEqual(now.proof!.threads, []);
   }));
 
 test("nothing is said of what a search in Convex has while it holds more segments than it lists, or hasn't said what text it holds", () =>
