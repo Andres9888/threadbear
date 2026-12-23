@@ -2027,14 +2027,15 @@ without naming has its pill on a line under the reply. The thread header
 shows outstanding work.
 
 For a question about a task that isn't worth a thread, open it on the Mac
-and press **Ask librarian**, beside Mark complete. Ask "isn't this a
+or the website and press **Ask librarian** at its top. Ask "isn't this a
 duplicate?" or "have I done this already?", or say what to change: "move
 this back until the video is out", "put this in Ideas". What you tell it to
 do to that task it does straight away, with **Undo**. Merging tasks,
 dropping one or changing a different one waits for you to press a button.
 It only changes tasks, and starts no thread. The box closes when you press
 its ✕ or Esc, or by itself after a quiet minute. It waits if there's a button
-you haven't pressed.
+you haven't pressed. Your Mac does the answering, so it has to be awake when
+you ask from the website.
 
 The top level of the list is yours. An agent adds a task there only when
 you ask it to in that message ("track this", "add a task for..."). If you
