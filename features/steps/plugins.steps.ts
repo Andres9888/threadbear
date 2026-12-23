@@ -200,7 +200,9 @@ When('I give the plugin the project {string}', async function (this: ThreadbearW
 });
 
 When('I take the plugin off {string}', async function (this: ThreadbearWorld, name: string) {
-  await this.app.do({ cmd: 'click', title: `Turn it off for ${name}` });
+  const tip = `Turn it off for ${name}`;
+  await scrollTo(this, tip);
+  await this.app.do({ cmd: 'click', title: tip });
 });
 
 When('I add the plugin folder {string}', async function (this: ThreadbearWorld, dir: string) {
@@ -219,6 +221,7 @@ Then("the plugin's versions start with {string}", async function (this: Threadbe
 When('I press {string} beside version {string}', async function (this: ThreadbearWorld, label: string, version: string) {
   const d = await this.until(`${label} beside ${version}`, (x) => detail(x)?.versions.some((v) => v.button === label && v.text.startsWith(version)) && x);
   const line = detail(d)!.versions.find((v) => v.button === label && v.text.startsWith(version))!;
+  await scrollTo(this, line.tip!);
   await this.app.do({ cmd: 'click', title: line.tip });
 });
 

@@ -21,6 +21,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use threadbear_core::plugins_page::{Pick, Sheet, Tile};
 
+const CANCEL_TIP: &str = "Leave it as it is";
+const REST_TIP: &str = "There's more it can do further down";
 const CHANGED: &str = "It changed while you were reading, so nothing was done. Look at it again.";
 
 /// The one that's up.
@@ -89,6 +91,12 @@ impl Threadbear {
             pick: of,
             sheet: sheet.clone(),
         });
+        // The blue button's own tooltip would come up over the list.
+        crate::tips::cover(Some(vec![
+            CANCEL_TIP.into(),
+            REST_TIP.into(),
+            sheet.confirm_tip.clone().into(),
+        ]));
         let app = cx.entity().downgrade();
         let view = cx.new(|_| PluginSheet {
             app: app.clone(),
@@ -118,7 +126,7 @@ impl Threadbear {
                 // Escape.
                 .on_close(move |_, _, cx| {
                     app.update(cx, |app, cx| {
-                        app.plugins_page.sheet = None;
+                        app.plugins_page.take_sheet();
                         cx.notify();
                     })
                     .ok();
@@ -132,7 +140,7 @@ impl Threadbear {
     /// still what it would ask.
     fn answer_plugin_sheet(&mut self, yes: bool, window: &mut Window, cx: &mut Context<Self>) {
         window.close_dialog(cx);
-        let Some(up) = self.plugins_page.sheet.take() else {
+        let Some(up) = self.plugins_page.take_sheet() else {
             return;
         };
         cx.notify();
@@ -181,10 +189,7 @@ impl Render for PluginSheet {
                 .ok();
         };
         let (yes, yes_tip) = if more {
-            (
-                "See the rest",
-                "There's more it can do further down".to_owned(),
-            )
+            ("See the rest", REST_TIP.to_owned())
         } else {
             (s.confirm, s.confirm_tip.clone())
         };
@@ -235,7 +240,7 @@ impl Render for PluginSheet {
                     .gap(px(8.))
                     .pt(px(4.))
                     .child(
-                        PushButton::new("plugin-sheet-cancel", "Cancel", "Leave it as it is")
+                        PushButton::new("plugin-sheet-cancel", "Cancel", CANCEL_TIP)
                             .render(cx, cancel),
                     )
                     .child(

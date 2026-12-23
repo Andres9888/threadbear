@@ -139,6 +139,12 @@ impl PluginsState {
             .map_or((false, false), |p| (true, p.what == what))
     }
 
+    /// The sheet comes down, and the page's own tooltips show again.
+    fn take_sheet(&mut self) -> Option<sheet::Up> {
+        crate::tips::cover(None);
+        self.sheet.take()
+    }
+
     /// Where a plugin being turned on would be.
     fn place(&self, p: &Installed) -> Place {
         self.places
