@@ -56,6 +56,28 @@ test('tb tail --until-done waits for the turn that is running, not an old one in
   }
 });
 
+test('tb new --wait ends when the thread it was given has no new turn', async () => {
+  // Bring Them In's words open the thread already on the release (bring-in.ts).
+  const h = makeHarness();
+  const { thread } = h.runner.create({ text: 'on the release', accountId: 'claude-3' });
+  const s = h.adapter.last;
+  s.init();
+  const bringIn = { pressed: () => Promise.resolve({ thread: h.runner.get(thread.id) }) };
+  const server = new RpcServer({ host: '127.0.0.1', port: 0, token: readToken(h.home), runner: h.runner, log: nullLogger, bringIn });
+  const { port } = await server.listen();
+  const text = "Bring in Mike's release release/2026-12-22 (3 new changes) to this copy of Threadbear.";
+  const t = tb(h, `ws://127.0.0.1:${port}/rpc`, ['new', text, '--wait'], { THREADBEAR_THREAD_ID: '' });
+  try {
+    assert.equal(await settled(t.exited, 1500), false, 'its turn is still running');
+    s.text('m1:0', 'done');
+    s.result();
+    assert.equal(await settled(t.exited, 10_000), true, t.out());
+  } finally {
+    t.kill();
+    await server.close();
+  }
+});
+
 test('tb send --wait shows the new message and leaves the thread unread', async () => {
   const { h, server, url } = await serve();
   const { thread } = h.runner.create({ text: 'first', accountId: 'claude-3' });
