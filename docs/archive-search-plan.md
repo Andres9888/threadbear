@@ -2522,11 +2522,14 @@ stops offering Agent Archive's thread search.
        undoes the joins at full speed (about 0.5 GB for Mike), as it lays
        those weeks out in days again.
      - What changed is kept by UTC hour (`dirt_hour`), for the same periods,
-       built and put as before: a test runs weeks of touches, builds,
-       midnights and restarts through this and through S7's own statements
-       by day, and both choose the same period each time. One thing is
-       steadier: text a put left counts as waiting since that put across a
-       midnight too, where S7 forgot the put.
+       built and put as before. One thing is steadier: text a put left
+       counts as waiting since that put across a midnight too, where S7
+       forgot the put once the period was another. A test runs weeks of
+       touches, builds, midnights and restarts, with an older runner in
+       between at times, through this and through S7's own statements by
+       day. Both have the same dirt and choose the same period each time,
+       but for that: there the time may only be later, and no later than
+       the put.
      - Going back to an older runner loses nothing. The day rows (`dirt`)
        are written beside the hours in the same transaction, so it finds
        what's still to go. At every open a day whose last touch isn't its

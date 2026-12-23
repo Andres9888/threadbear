@@ -2041,7 +2041,7 @@ export class ArchiveIndex {
         drop ? dseq : null,
         now,
         // Only a number: nothing arrived, so what's waiting for quiet in that day waits no longer for it.
-        how === 'num' ? ((this.read('SELECT at FROM dirt WHERE day = ?').get(dayOf(hour)) as { at: number | null } | undefined)?.at ?? now) : now,
+        how === 'num' ? ((this.read('SELECT coalesce(at, 0) AS at FROM dirt WHERE day = ?').get(dayOf(hour)) as { at: number } | undefined)?.at ?? now) : now,
         drop ? now : null,
       );
     }
@@ -2383,7 +2383,7 @@ export class ArchiveIndex {
         n += Number(this.write('DELETE FROM dirt_hour WHERE hour >= ? AND hour < ? AND dseq <= ?', from, to, dseq).changes);
         this.write("UPDATE dirt_hour SET kind = 'grew', dropped = NULL, drop_at = NULL WHERE hour >= ? AND hour < ? AND kind = 'drop' AND dropped <= ?", from, to, dseq);
         // What it didn't take came after it (or as it was built): waiting since this put, whatever period it's in by midnight.
-        this.write('UPDATE dirt_hour SET since = max(since, ?), drop_at = max(drop_at, ?) WHERE hour >= ? AND hour < ?', now, now, from, to);
+        this.write("UPDATE dirt_hour SET since = max(coalesce(since, 0), ?), drop_at = CASE WHEN kind IS NOT 'grew' THEN max(coalesce(drop_at, 0), ?) END WHERE hour >= ? AND hour < ?", now, now, from, to);
         this.dayDirt(hours.map((h) => dayOf(h.hour)));
       }
       this.db.exec('COMMIT');
