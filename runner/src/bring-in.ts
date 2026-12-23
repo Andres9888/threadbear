@@ -84,9 +84,10 @@ export function releaseAsked(text: string): ReleaseAsk | undefined {
 // BringIn's reach into the runner's threads, and a draining runner's.
 export function releaseThreads(
   runner: Pick<Runner, 'has' | 'get' | 'update' | 'send'>,
-  peers?: { owns(threadId: string): boolean; isArriving(threadId: string): boolean; summaries(include: ('inbox' | 'snoozed' | 'archived')[]): ThreadSummary[] },
-): Pick<BringInDeps, 'place' | 'show' | 'send'> {
+  peers?: { owns(threadId: string): boolean; isArriving(threadId: string): boolean; notHereYet(threadId: string): RpcError | undefined; summaries(include: ('inbox' | 'snoozed' | 'archived')[]): ThreadSummary[] },
+): Pick<BringInDeps, 'place' | 'notHereYet' | 'show' | 'send'> {
   return {
+    notHereYet: (id) => peers?.notHereYet(id),
     place: (id) => {
       if (runner.has(id)) return runner.get(id).archivedAt ? 'archived' : 'open';
       return peers?.owns(id) || peers?.isArriving(id) ? 'moving' : undefined;
@@ -111,6 +112,8 @@ export type BringInDeps = {
   start: (r: { text: string; title: string; why: string }) => string;
   // Where a thread is now; undefined once it's deleted.
   place: (threadId: string) => ThreadPlace | undefined;
+  // Why a moving one can't be reached: soon here, or only after a restart.
+  notHereYet?: (threadId: string) => RpcError | undefined;
   // Its summary for the app to open, taken out of the archive first.
   show: (threadId: string) => ThreadSummary | undefined;
   // Queues a message to it: the runner's own, or the owner's with `asOwner`.
@@ -192,6 +195,12 @@ export class BringIn {
     return made;
   }
 
+  // Why a moving thread can't be shown or told now. One given up on says so:
+  // only a restart brings it here.
+  private notHere(threadId: string): RpcError {
+    return this.deps.notHereYet?.(threadId) ?? new RpcError(ErrorCode.busy, 'The thread on this release is moving to the updated runner. Try again in a moment.');
+  }
+
   private async openOrMake(ask: ReleaseAsk, text: string, make: () => Promise<{ thread: ThreadSummary }>): Promise<{ thread: ThreadSummary }> {
     this.save();
     const s = this.read();
@@ -200,7 +209,7 @@ export class BringIn {
     if (s && on && place) {
       const goAhead = on.discuss === true && !ask.discuss;
       // One that's moving can't be told anything yet.
-      if (goAhead && place === 'moving') throw new RpcError(ErrorCode.busy, 'The thread on this release is moving to the updated runner. Try again in a moment.');
+      if (goAhead && place === 'moving') throw this.notHere(on.threadId);
       if (goAhead) {
         // It only talked the release through: this press is the go-ahead to work on it.
         this.deps.send(on.threadId, text, true);
@@ -208,7 +217,7 @@ export class BringIn {
         else this.write({ ...s, earlier: { ...s.earlier, [ask.tag]: { threadId: on.threadId } } });
       }
       const thread = this.deps.show(on.threadId);
-      if (!thread) throw new RpcError(ErrorCode.busy, 'The thread on this release is moving to the updated runner. Try again in a moment.');
+      if (!thread) throw this.notHere(on.threadId);
       this.deps.log.info('opened the thread already on a release', { threadId: on.threadId, tag: ask.tag });
       return { thread };
     }

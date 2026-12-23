@@ -8,6 +8,7 @@ import { startOwnThread } from '../../src/own-threads.ts';
 import { tmpDir } from '../helpers/tmp.ts';
 import { FakeClock } from '../../src/clock.ts';
 import { nullLogger } from '../../src/log.ts';
+import { ErrorCode, RpcError } from '../../src/protocol.ts';
 import { BringIn, parseBringIn, releaseAsked, releaseDay, releaseThreads } from '../../src/bring-in.ts';
 import type { BringInSetting } from '../../src/bring-in.ts';
 import type { UpstreamStatus } from '../../src/upstream.ts';
@@ -333,12 +334,16 @@ test('presses for two releases at once keep both threads', async () => {
 
 test("a thread on its way from a runner that died isn't started again", async () => {
   const arriving = new Set<string>();
-  const { h, b, home, press, all, close } = await app({ owns: () => false, isArriving: (id) => arriving.has(id), summaries: () => [] });
+  let givenUp: RpcError | undefined;
+  const { h, b, home, press, all, close } = await app({ owns: () => false, isArriving: (id) => arriving.has(id), notHereYet: () => givenUp, summaries: () => [] });
   try {
     arriving.add('on-its-way');
     fs.mkdirSync(`${home}/runner`, { recursive: true });
     fs.writeFileSync(`${home}/runner/bring-in.json`, JSON.stringify({ since: new Date(h.clock.now() - 9 * DAY).toISOString(), threadId: 'on-its-way', tag: TAG }));
     await assert.rejects(press(bringText(TAG)), /moving to the updated runner/);
+    // Given up on: a moment's wait won't bring it, so it doesn't say so.
+    givenUp = new RpcError(ErrorCode.other, "That thread couldn't be opened after an update: restarting Threadbear's runner tries again.");
+    await assert.rejects(press(bringText(TAG)), /restarting Threadbear's runner tries again/);
     assert.equal(b.consider(release(TAG)), 'waiting');
     assert.equal(all().length, 0);
   } finally { await close(); }
