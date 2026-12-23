@@ -10,6 +10,7 @@
 // as that one joins a tool's call, result and diffs into one body.
 import type { PersistedEvent } from './protocol.ts';
 import { isLetter } from './archive-segment.ts';
+import { WROTE_INSTEAD } from './runner/carry-on.ts';
 import { EARLIER, outputOfJob, wasCut, withholdPath, withholdReason } from './withhold.ts';
 
 type DocKind = 'user' | 'agent' | 'reasoning' | 'call' | 'result' | 'diff' | 'action' | 'plan' | 'note' | 'error' | 'withheld';
@@ -42,7 +43,7 @@ type Open = {
   // Diffs under it not given out yet.
   diffs: RawDoc[];
   // Given out at a turn's end with no answer yet: what went in.
-  sent?: number[];
+  sent?: { seq: number; ts: number }[];
 };
 
 /**
@@ -81,6 +82,9 @@ export class DocBuilder {
         return text(e.seq, ts, 'note', e.text);
       case 'error':
         return text(e.seq, ts, 'error', e.message);
+      case 'approval.resolved':
+        // What the user wrote as they refused, not what the runner says for them.
+        return text(e.seq, ts, 'user', e.decision === 'deny' && e.message !== WROTE_INSTEAD ? e.message : undefined);
       case 'action.run': {
         const why = withholdReason({ input: { command: e.command } });
         if (why) return [{ seq: e.seq, ts, kind: 'withheld', tool: 'action', text: '', reason: why }];
@@ -114,18 +118,18 @@ export class DocBuilder {
         }
         const why = withholdPath(e.path);
         if (why && !o.withheld) {
+          // The call, and each change of it before this one, given out already or not.
+          for (const x of o.sent ?? []) if (x.seq !== o.seq) this.retract.push({ ...x, reason: why, tool: o.name });
+          const out = [o, ...o.diffs, { seq: e.seq, ts }].map((x) => withheldDoc(x.seq, x.ts, o.name, why));
           o.withheld = why;
           o.diffs = [];
-          const out = [withheldDoc(o.seq, o.ts, o.name, why)];
-          for (const seq of o.sent ?? []) if (seq !== o.seq) this.retract.push({ seq, reason: why, ts, tool: o.name });
           o.sent = undefined;
-          out.push(withheldDoc(e.seq, ts, o.name, why));
           return out;
         }
         if (o.withheld) return [withheldDoc(e.seq, ts, o.name, o.withheld)];
         const doc: RawDoc = { seq: e.seq, ts, kind: 'diff', tool: o.name, text: eventText(e) };
         if (o.sent) {
-          o.sent.push(e.seq);
+          o.sent.push({ seq: e.seq, ts });
           return [doc];
         }
         o.diffs.push(doc);
@@ -187,7 +191,7 @@ export class DocBuilder {
 
   private finish(o: Open): RawDoc[] {
     const out: RawDoc[] = [{ seq: o.seq, ts: o.ts, kind: 'call', tool: o.name, text: [o.name, o.title].filter(Boolean).join('\n'), input: o.input, ...(cutShort(o.input) ? { short: true as const } : {}) }, ...o.diffs];
-    o.sent = out.map((d) => d.seq);
+    o.sent = out.map(({ seq, ts }) => ({ seq, ts }));
     o.diffs = [];
     return out;
   }

@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import zlib from 'node:zlib';
 import { tmpDir } from '../helpers/tmp.ts';
 import { ArchiveIndex, type Cut } from '../../src/archive-index.ts';
 import { UNDATED_END, type Period } from '../../src/archive-periods.ts';
@@ -16,6 +17,7 @@ import { ArchiveSearch, formatSearch, type IndexedThread } from '../../src/archi
 import { nullLogger } from '../../src/log.ts';
 import { KnownValues } from '../../src/secret-values.ts';
 import { truncateInput } from '../../src/tools.ts';
+import { WROTE_INSTEAD } from '../../src/runner/carry-on.ts';
 
 const HOUR = 3_600_000;
 const NOW = Date.UTC(2026, 11, 22, 12, 30);
@@ -345,6 +347,17 @@ test("what a search in Convex may miss: a last line cut off, though nothing's wr
   o.index.close();
 });
 
+test("what a search in Convex may miss: from the first text not sent yet, as more of it is", () => {
+  const o = setUp();
+  o.add(A, ago(4.5), user('one'));
+  o.add(A, ago(4), user('two'));
+  o.read(A);
+  assert.deepEqual(o.said([A])[0], ['1 sending 4.5']);
+  o.send(A, o.seqs.get(A)! - 1);
+  assert.deepEqual(o.said([A])[0], ['1 sending 4']);
+  o.index.close();
+});
+
 test('what a search in Convex may miss: nothing of a thread that is not asked about, or is out for good', () => {
   const o = setUp();
   o.add(A, ago(4), user('x'));
@@ -458,12 +471,13 @@ test("an output that can't be cut into pieces is said, on search_threads and in 
 });
 
 const big = 'z'.repeat(16 * 1024);
+const aKey = `API_KEY=${'aB3dE5fG7h'.repeat(100)}`;
 const SHORT: [string, Record<string, unknown>[], number][] = [
   ["a tool's result", [call('r'), result('r', 'start', { truncated: true })], 1],
   ['what a command run from the app printed', [{ type: 'action.run', command: 'make', output: 'start', truncated: true, exitCode: 0 }], 1],
   ["a call's input", [{ ...call('r'), name: 'Write', input: { content: `${big}\n[truncated]` } }, result('r', 'done')], 1],
   ['one deep in it', [{ ...call('r'), input: { edits: [{ text: 'x' }, { text: `${big}\n[truncated]` }] } }, result('r', 'done')], 1],
-  ['one cut sooner, to keep a secret whole', [{ ...call('r'), name: 'Write', input: truncateInput({ content: `${'z '.repeat(8000)}${'q'.repeat(2000)}` }) }, result('r', 'done')], 1],
+  ['one cut sooner, to keep a secret whole', [{ ...call('r'), name: 'Write', input: truncateInput({ content: `${'z '.repeat(8000)}${aKey}` }) }, result('r', 'done')], 1],
   ['nothing: text that says so on its way', [{ ...call('r'), input: { content: 'echo\n[truncated]\n', other: big } }, result('r', 'done')], 0],
 ];
 for (const [what, events, n] of SHORT)
@@ -498,6 +512,96 @@ for (const [what, events, line] of LEFT)
     o.index.close();
   });
 
+test("changes a call made before it touched a secret file are each left out by a row of their own, given out already or not, with their own times", () => {
+  for (const turn of [[], [ended]]) {
+    const o = setUp();
+    o.add(A, ago(4), call('r'));
+    o.add(A, ago(3), diff('r'), ...turn);
+    o.add(A, ago(2), { ...diff('r'), path: '/tmp/x/.env' });
+    o.read(A);
+    assert.match(ends(o, 'nowhere'), secretOnes(3));
+    for (const h of [4, 3, 2]) assert.match(ends(o, 'nowhere', { since: ago(h + 0.1), until: ago(h - 0.1) }), secretOnes(1));
+    assert.equal(o.proof().withheld, 3);
+    o.index.close();
+  }
+});
+
+test("a line that can't be read is said whatever's cut before it, and after it", () => {
+  const bad = "A match may be missing from at least 1 line that couldn't be read (in 11111111).";
+  for (const lines of ['broken\n', '{"type":"user.message","text":"hi"}\n', 'broken\nand again\n', '{"seq":5,"text":"bro\n']) {
+    const o = setUp([user('out')]);
+    // Cut before it's read, after an event that's cut.
+    o.cuts.set(A, [{ from: 4, to: 4 }]);
+    fs.appendFileSync(o.file(A), lines);
+    o.read(A);
+    assert.equal(ends(o, 'nowhere'), bad);
+    // And cut after it was read, as a rewind does too, and as the next start looks for what an older runner took out.
+    o.cuts.set(A, [{ from: 3, to: 4 }]);
+    o.read(A);
+    assert.equal(ends(o, 'nowhere'), bad);
+    o.add(A, ago(1), { type: 'thread.rewound', fromSeq: 2, toSeq: 4 });
+    o.read(A);
+    assert.equal(ends(o, 'nowhere'), bad);
+    o.reopen();
+    assert.equal(ends(o, 'nowhere'), bad);
+    // Its thread gone, so is the note.
+    o.index.drop(A);
+    assert.equal(o.proof([A]).lost, 0);
+    assert.equal(o.index.db.prepare('SELECT count(*) AS n FROM lost').get()!.n, 0);
+    o.index.close();
+  }
+});
+
+test("a tool call still running is said in a thread read only in part, when what's left is of other dates or only seconds old", () => {
+  for (const [at, more] of [[ago(2), { until: ago(3) }], [Date.now(), {}]] as const) {
+    const o = setUp();
+    o.add(A, ago(4), call('r'));
+    o.add(A, at, user('later'), user('later still'));
+    // One event a time.
+    assert.equal(o.index.catchUp(A, [], 0).done, false);
+    if (at > NOW) (o.index as unknown as { clock: () => number }).clock = Date.now;
+    assert.equal(ends(o, 'make', more), 'A match may be missing from tool calls still running in 1 thread (in 11111111).');
+    // Behind: its answer may be there to read.
+    o.add(A, ago(4), result('r', 'x'));
+    assert.equal(ends(o, 'make', { since: ago(5) }).includes('still running'), at > NOW);
+    o.index.close();
+  }
+});
+
+test("the index of what's left out is made in a call of its own for one that has rows, which the runner's told may be long", async () => {
+  const o = setUp([call('r', 'cat .env')]);
+  o.index.db.exec('DROP INDEX withheld');
+  o.index.close();
+  const home = path.dirname(o.threadsDir);
+  const open = () => new ArchiveIndex({ dbFile: path.join(home, 'index.db'), threadsDir: o.threadsDir, scrub: (t) => t, sliced: true, holdMs: 0 });
+  const has = (i: ArchiveIndex) => i.db.prepare("SELECT 1 AS x FROM sqlite_master WHERE name = 'withheld'").get() !== undefined;
+  let i = open();
+  assert.deepEqual([i.open, i.unlisted, has(i)], [false, true, false]);
+  assert.equal(i.openMore(0), true);
+  assert.deepEqual([i.open, i.unlisted, has(i)], [true, false, true]);
+  i.db.exec('DROP INDEX withheld');
+  i.close();
+  fs.mkdirSync(path.join(home, 'archive-search'));
+  fs.renameSync(path.join(home, 'index.db'), path.join(home, 'archive-search', 'index.db'));
+  const s = searchIn(home, mineOf([A, B]));
+  const side = (s as unknown as { index: { send: (ask: { kind: string }, ms: number) => Promise<unknown> } }).index;
+  const send = side.send.bind(side);
+  const calls: [string, number][] = [];
+  side.send = (ask, ms) => (calls.push([ask.kind, ms]), send(ask, ms));
+  try {
+    s.start();
+    await until(async () => secretOnes(1).test(await endOf(s, 'nowhere')), 'up');
+    assert.deepEqual(calls.slice(0, 2), [['init', 60_000], ['initMore', 15 * 60_000]]);
+  } finally {
+    await s.close();
+  }
+  // None there yet: made at once.
+  i = new ArchiveIndex({ dbFile: path.join(home, 'new.db'), threadsDir: o.threadsDir, scrub: (t) => t, sliced: true, holdMs: 0 });
+  while (!i.openMore(0)) assert.ok(!i.unlisted);
+  assert.deepEqual([i.open, has(i)], [true, true]);
+  i.close();
+});
+
 test("search_threads says there's nothing to look for in a query of signs only", () => {
   const o = setUp();
   for (const mode of ['ranked', 'exact'] as const) assert.match(formatSearch(o.index.search({ query: '--- !', mode }), { query: '--- !', mode, thread: () => undefined, scrub: (t) => t }), /\nThere's no word or number in that to search for\. Every/);
@@ -510,7 +614,7 @@ test("search_threads says a line of a thread's file can't be read, whatever date
   fs.appendFileSync(o.file(A), '{"seq":4,"ts":"2026-12-22T01:00:00.000Z","text":"wor\n');
   o.add(A, ago(4), user('after'), { ...call('r'), input: Array.from({ length: 30 }).reduce<object>((v) => ({ in: [v] }), { at: 'deepword' }) as Record<string, unknown> }, result('r', 'x'));
   o.read(A);
-  for (const more of [{}, { since: ago(1) }, { until: ago(9) }]) assert.equal(ends(o, 'nowhere', more), "A match may be missing from 1 line that couldn't be read (in 11111111).");
+  for (const more of [{}, { since: ago(1) }, { until: ago(9) }]) assert.equal(ends(o, 'nowhere', more), "A match may be missing from at least 1 line that couldn't be read (in 11111111).");
   assert.equal(o.index.search({ query: 'deepword', mode: 'exact' }).threads.length, 1);
   // At the very start of one, it's that thread's all the same.
   fs.mkdirSync(path.dirname(o.file('3')), { recursive: true });
@@ -531,6 +635,96 @@ test("search_threads counts only threads it asked about: past a hundred, it's \"
   assert.match(say({ lost: ids.map((threadId) => ({ threadId, why: 'blob', n: 2 })) }, (id) => id < '00000010'), /missing from at least 180 long outputs/);
 });
 
+test("search_threads names every kind of loss there is, however many threads have the usual ones, and a real one first", () => {
+  const id = (k: number) => `${String(k).padStart(8, '0')}-aaaa`;
+  const usual = Array.from({ length: 300 }, (_, k) => ({ threadId: id(k), why: k % 2 ? ('secret' as const) : ('earlier' as const), n: 1 }));
+  const real = Array.from({ length: 120 }, (_, k) => ({ threadId: id(300 + k), why: 'short' as const, n: 1 }));
+  const last = [{ threadId: 'aaaaaaaa', why: 'blob' as const, n: 1 }, { threadId: 'bbbbbbbb', why: 'bad' as const, n: 2 }, { threadId: 'cccccccc', why: 'open' as const, n: 1 }];
+  let asked = 0;
+  const say = (more: object = {}, hidden: (id: string) => boolean = () => false) => ((asked = 0), formatSearch({ threads: [], words: [], lost: [...usual, ...real, ...last], ...more }, { query: 'x', mode: 'ranked', thread: (t) => (asked++, hidden(t) ? undefined : meta(t)), scrub: (t) => t }));
+  assert.match(say(), /missing from 1 long output of which only the start was kept, at least 16 events cut short as they were written, at least 2 lines that couldn't be read, tool calls still running in 1 thread, at least 16 outputs of an earlier command left out, at least 16 events left out as they may hold secrets \(in aaaaaaaa, 00000300, 00000301, and at least 48 more\)\./);
+  assert.ok(asked < 110, `${asked}`);
+  // With something found, in few words.
+  const threads = [{ threadId: 'dddddddd', cursor: '1', hits: [{ seq: 1, ts: NOW, kind: 'user', snippet: 'x', cursor: 'c' }] }];
+  assert.match(say({ threads }), /indexed, but some have tools still running or text indexed only in part or output left out\./);
+  // One of the words is nowhere: what it may be in, but for what's left out on purpose.
+  const some = say({ threads, none: ['x1', 'x2', 'x3', 'x4', 'x5', 'x6'] });
+  assert.match(some, /\nNo event searched has "x1", "x2", "x3", "x4", "x5" or 1 more of the words\. A match may be missing from 1 long output [^.]*tool calls still running in 1 thread \(in [^.]*\)\. Some threads have output left out\./);
+  // Threads not to be told of don't stand for the rest of their kind; all of a kind asked about, nothing's said.
+  assert.match(say({}, (t) => t < id(200)), /at least 1 output of an earlier command left out, at least 1 event left out/);
+  assert.doesNotMatch(say({}, (t) => t < id(300)), /left out|wasn't time/);
+  // Too many to ask about: that's said, and nothing of what they have.
+  const many = Array.from({ length: 1500 }, (_, k) => ({ threadId: id(k), why: 'secret' as const, n: 1 }));
+  assert.match(say({ lost: many }, () => true), /\nThere wasn't time to check every thread for text that isn't in the index, so a match may be missing\. Only/);
+});
+
+test("search_threads says at least when more threads failed than it asked about, apart from those still being read", () => {
+  const ids = Array.from({ length: 150 }, (_, k) => `${String(k).padStart(8, '0')}-aaaa`);
+  const said = formatSearch({ threads: [], words: [], behind: [...ids, 'ffffffff'] }, { query: 'x', mode: 'exact', failing: new Set(['ffffffff']), thread: meta, scrub: (t) => t });
+  assert.match(said, /At least 100 threads are still being indexed .* 1 thread couldn't be indexed \(ffffffff\)/);
+});
+
+test('ranked mode says which words no event has, of those it was to look in', () => {
+  const o = setUp();
+  o.add(B, ago(1), user('onlyinb'));
+  o.read(B);
+  const all = [A, B].map((id) => ({ id, cuts: [] }));
+  const none = (query: string, more: object = {}) => o.index.search({ query, all, ...more }).none;
+  assert.deepEqual(none('mid zebrabuild'), ['zebrabuild']);
+  assert.equal(none('mid onlyinb'), undefined);
+  assert.deepEqual(none('mid onlyinb', { all: [{ id: A, cuts: [] }] }), ['onlyinb']);
+  assert.deepEqual(none('mid onlyinb', { exclude: [B] }), ['onlyinb']);
+  assert.deepEqual(none('last onlyinb', { until: ago(2) }), ['onlyinb']);
+  // Nothing found at all says that itself; no time left, nothing's known.
+  for (const more of [{ query: 'zebrabuild' }, { mode: 'exact' }, { deadline: Date.now() - 1000 }, { cursor: '1' }]) assert.equal(none('mid onlyinb', { all: [{ id: A, cuts: [] }], ...more }), undefined);
+  // Nor of a word it runs out of time looking for, once others are found.
+  const inNone = (deadline?: number) => (o.index as unknown as { inNone: (words: string[], o: object) => string[] }).inNone(['onlyinb', 'zebrabuild'], { query: 'x', deadline });
+  assert.deepEqual([inNone(), inNone(Date.now() - 1000)], [['zebrabuild'], ['zebrabuild']]);
+  o.index.close();
+});
+
+test('exact mode finds words together in one part of a long output, and not either side of a cut', () => {
+  const o = setUp();
+  fs.writeFileSync(path.join(o.threadsDir, A, 'blobs', 'r.txt'), Array.from({ length: 300_000 }, (_, k) => `n${k}w`).join('\n'));
+  o.add(A, ago(4), call('r'), result('r', 'x', { truncated: true, blobPath: 'r.txt' }));
+  o.read(A);
+  const parts = (o.index.db.prepare("SELECT z FROM rows WHERE kind = 'result' ORDER BY id").all() as { z: Uint8Array }[]).map(({ z }) => zlib.inflateRawSync(z).toString().match(/n\d+w/g)!);
+  assert.ok(parts.length > 1);
+  const [left, right] = [parts[0]!.at(-1)!, parts[1]![0]!];
+  const found = (query: string) => o.index.search({ query, mode: 'exact' }).threads.length;
+  assert.deepEqual([left, right, `${left} ${right}`, `"${left} ${right}"`, `${parts[0]![0]} ${left}`, `${right} ${parts[1]!.at(-1)}`].map(found), [1, 1, 0, 0, 1, 1]);
+  o.index.close();
+});
+
+test("what the user wrote as they refused is found, and not what's written for them", () => {
+  const o = setUp();
+  const answer = (decision: string, message: string) => ({ type: 'approval.resolved', approvalId: 'p', decision, message });
+  o.add(A, ago(4), answer('deny', 'notlikethis'), answer('deny', WROTE_INSTEAD), answer('expired', 'Cancelled.'), answer('answered', 'answerword'));
+  o.read(A);
+  const found = (query: string) => o.index.search({ query, mode: 'exact' }).threads.flatMap((t) => t.hits.map((h) => h.kind));
+  assert.deepEqual(['notlikethis', 'instead', 'Cancelled', 'answerword'].map(found), [['user'], [], [], []]);
+  o.index.close();
+});
+
+test("search_threads says a project isn't known, rather than that nothing's in it; and looks in one that is", async () => {
+  const o = setUp();
+  o.index.close();
+  const m = mineOf([A, B]);
+  m.recs.set(A, { ...meta(A), cwd: '/tmp/1', projects: ['garden'] });
+  const s = searchIn(path.dirname(o.threadsDir), m);
+  // As main.ts has it: asked of whichever runner has the projects.
+  (s as unknown as { deps: object }).deps = { ...(s as unknown as { deps: object }).deps, projectIds: async (q: string) => (q === 'Garden' ? ['garden'] : []) };
+  try {
+    s.start();
+    await indexed(s);
+    assert.match(await s.search('another', { query: 'mid', project: 'Garden' }), /11111111/);
+    assert.doesNotMatch(await s.search('another', { query: 'mid', project: 'Garden' }), /22222222/);
+    await assert.rejects(s.search('another', { query: 'mid', project: 'Gardn' }), /No one project is called Gardn/);
+  } finally {
+    await s.close();
+  }
+});
+
 test("search_threads says a long command and what it printed are left out, as neither can be checked", () => {
   const o = setUp([call('r', `${big}\n[truncated]`), result('r', 'printed')]);
   assert.equal(ends(o, 'printed'), 'A match may be missing from 2 commands or outputs left out as the command was too long to check for secrets (in 11111111).');
@@ -541,7 +735,7 @@ test("search_threads says a long command and what it printed are left out, as ne
 test("an event the check for secrets fails on is left out, and that's said", () => {
   const o = setUp([user('checkfails'), user('fine')]);
   assert.equal(ends(o, 'checkfails'), 'A match may be missing from 1 event left out as the check for secrets failed (in 11111111).');
-  assert.match(ends(o, 'fine'), /in 11111111/);
+  assert.equal(ends(o, 'fine'), 'Every thread here is indexed, but some have output left out.');
   assert.equal(o.index.search({ query: 'fine' }).threads.length, 1);
   assert.deepEqual([o.proof().lost, o.proof().withheld], [0, 1]);
   o.index.close();
@@ -728,6 +922,7 @@ function searchIn(home: string, m: Mine): ArchiveSearch {
     thread: (id) => m.recs.get(id),
     ids: () => [...m.recs.keys()],
     stuck: () => [...m.stuck],
+    projectIds: (q) => (/^p/.test(q) ? [q] : []),
     isPrivate: (id) => (m.asked.push(id), m.secret.has(id) ? true : m.stuck.has(id) ? undefined : false),
     script: new URL(`file://${script}`),
   });
@@ -843,6 +1038,96 @@ test("search_threads reads in what was just said first, and names a thread that'
   }
 });
 
+test("searches that come together read what's new in once between them, for a moment at most, and not at all once that's over", async () => {
+  const o = setUp();
+  o.index.close();
+  const ids = Array.from({ length: 30 }, (_, k) => `${String(k).padStart(8, '0')}${A.slice(8)}`);
+  for (const id of ids) o.add(id, ago(1), user('first'));
+  const m = mineOf(ids);
+  const s = searchIn(path.dirname(o.threadsDir), m);
+  type Call = { kind: string; threadId: string; by?: number; cuts?: Cut[]; maxMs?: number };
+  const side = (s as unknown as { index: { call: (ask: Call, ms: number) => Promise<unknown> } }).index;
+  const call = side.call.bind(side);
+  const reads: [Call, number, number][] = [];
+  side.call = (ask, ms) => (ask.kind === 'catchUp' && reads.push([ask, ms, Date.now()]), call(ask, ms));
+  const settled = m.known.settled.bind(m.known);
+  try {
+    s.start();
+    await indexed(s);
+    const ask = async (word: string) => {
+      for (const id of ids) (o.add(id, Date.now(), user(word)), heard(s, id));
+      reads.length = 0;
+      return Promise.all(Array.from({ length: 8 }, () => s.search('another', { query: word, mode: 'exact' })));
+    };
+    for (const x of await ask('together')) assert.match(x, /^Events holding/);
+    assert.equal(reads.length, 20);
+    // One time for them all, and a limit no big output runs past.
+    for (const [r, ms, at] of reads) assert.ok(r.by === reads[0]![0].by && r.by! <= at + 300 && ms === 30_000, JSON.stringify([r, ms, at]));
+    // The secrets files slow to be read: the searches don't wait for them, and nothing's read in for them later.
+    let open = () => {};
+    const shut = new Promise<void>((r) => (open = r));
+    m.known.settled = async (ms) => (await shut, settled(ms));
+    await ask('slowly');
+    open();
+    await until(async () => !(s as unknown as { taken: Set<string> }).taken.size, 'flushed');
+    assert.equal(reads.length, 0);
+    await until(async () => (await s.search('another', { query: 'slowly', mode: 'exact' })).startsWith('Events'), 'read in as any other');
+    m.known.settled = settled;
+    // Its time over as its turn comes: not begun, but read in soon after. read_thread's always gets a slice.
+    const cuts: Cut[] = [];
+    o.add(ids[0]!, ago(1), user('overdue'));
+    assert.deepEqual(await call({ kind: 'catchUp', threadId: ids[0]!, cuts, by: Date.now() - 1 }, 5000), { done: false });
+    await until(async () => (await s.search('another', { query: 'overdue', mode: 'exact' })).startsWith('Events'), 'read in after');
+    o.add(ids[0]!, ago(1), user('opened'));
+    assert.deepEqual(await call({ kind: 'catchUp', threadId: ids[0]!, cuts, maxMs: 0 }, 5000), { done: true });
+  } finally {
+    await s.close();
+  }
+});
+
+test("what's read in for searches doesn't keep a look for a new secret value waiting till it's all done", async () => {
+  const o = setUp();
+  o.index.close();
+  const home = path.dirname(o.threadsDir);
+  // Its worker says how many reads there had been at each step of a look.
+  const steps = path.join(home, 'steps');
+  fs.writeFileSync(steps, '');
+  fs.writeFileSync(path.join(home, 'worker.mjs'), `import fs from 'node:fs';
+const [{ Looks }, { ArchiveIndex }] = [await import('${src}archive-looks.ts'), await import('${src}archive-index.ts')];
+let reads = 0;
+const { catchUp } = ArchiveIndex.prototype;
+ArchiveIndex.prototype.catchUp = function (...a) {
+  if (a[0].startsWith('2')) reads++;
+  for (const end = performance.now() + 1; performance.now() < end; );
+  return catchUp.apply(this, a);
+};
+const { step } = Looks.prototype;
+Looks.prototype.step = function (...a) {
+  fs.appendFileSync('${steps}', reads + ' ');
+  return step.apply(this, a);
+};
+await import('${src}archive-worker.ts');
+`);
+  const s = searchIn(home, mineOf([A, B]));
+  const side = (s as unknown as { index: { call: (ask: object, ms: number) => Promise<unknown>; sendValues: (values: string[], key: string) => void } }).index;
+  try {
+    s.start();
+    await indexed(s);
+    // Convex may hold all of A.
+    const db = new DatabaseSync(s.dbFile);
+    db.exec(`UPDATE threads SET sent = seq, cov = 0 WHERE id = '${A}'`);
+    db.close();
+    fs.writeFileSync(steps, '');
+    const reads = Array.from({ length: 300 }, () => side.call({ kind: 'catchUp', threadId: B, cuts: [], by: Date.now() + 60_000 }, 60_000));
+    side.sendValues(['a-new-secret-value'], 'new');
+    await Promise.all(reads);
+    await until(async () => fs.readFileSync(steps, 'utf8') !== '', 'looked');
+    assert.ok(Number.parseInt(fs.readFileSync(steps, 'utf8'), 10) < 100, fs.readFileSync(steps, 'utf8'));
+  } finally {
+    await s.close();
+  }
+});
+
 test("search_threads, of a runner that's draining: threads started, moved, cut or made private since are as they are now, one that can't be read is said, and one that's gone isn't", async () => {
   const o = setUp();
   o.index.close();
@@ -890,9 +1175,16 @@ test("search_threads, of a runner that's draining: threads started, moved, cut o
     (s as unknown as { freshAt: number }).freshAt = Date.now() + 60_000;
     assert.match(await s.search('another', { query: 'begunsince', mode: 'exact' }), /33333333/);
     (s as unknown as { freshAt: number }).freshAt = 0;
-    // Moved to another computer, or deleted: nothing of it.
-    put(C, 'broken');
+    // Moved to another computer, or deleted: nothing of it, though its record's still there.
     gone.add(C);
+    o.add(C, ago(2), user('begunsince'));
+    for (const again of [false, true]) {
+      // Its record read again before the search, or not.
+      (s as unknown as { freshAt: number }).freshAt = again ? 0 : Date.now() + 3_600_000;
+      assert.equal(await endOf(s, 'begunsince'), ALL);
+      await assert.rejects(s.range(C, { fromSeq: 1 }));
+    }
+    put(C, 'broken');
     deps.ids = () => [C];
     assert.equal(await endOf(s, 'begunsince'), ALL);
     deps.ids = () => [];
@@ -961,20 +1253,27 @@ for (const seed of (process.env.LOCAL ?? '1,2,3,4').split(',').map(Number))
     const ids = [A, B, C];
     o.add(C, ago(9), user('first'));
     const secret = new Set<string>();
+    // Every other time, more threads than an answer asks about have something left out, or lost.
+    const crowd = seed % 2 ? Array.from({ length: 130 }, (_, k) => `f${String(k).padStart(7, '0')}${A.slice(8)}`) : [];
+    crowd.forEach((id, k) => o.add(id, ago(9), user('first'), ...(k % 3 ? [call('r', 'printenv'), result('r', 'x')] : [call('r'), result('r', 'x', { truncated: true })])));
     // `why`: what the answer says of a word that's indexed as far as it will be; `from`: the seqs it was said with.
     type Word = { id: string; ts: number; why?: RegExp; from: number; to: number };
     const words = new Map<string, Word>();
     const cuts: { id: string; from: number; to: number }[] = [];
+    // Those said as it's said: the index may be seconds behind, and that isn't.
+    const recent: { id: string; ts: number; from: number }[] = [];
     const log: string[] = [];
     let [found, covered, n] = [0, 0, 0];
     const kinds = new Set<string>();
     const say = (id: string) => {
-      const ts = ago(12 * rnd());
+      let ts = ago(12 * rnd());
       const from = o.seqs.get(id)! + 1;
       const w = (why?: RegExp) => (words.set(`w${n}x`, { id, ts, from, to: Infinity, ...(why ? { why } : {}) }), `w${n++}x`);
       const r = `r${n++}`;
+      let ends = false;
       const long = (after: string) => `${'z '.repeat(8192)}${after}`;
-      const how = pick(['words', 'words', 'words', 'tool', 'blob', 'gone', 'solid', 'cut', 'action', 'input', 'heredoc', 'fails', 'open', 'ended', 'many', 'deep', 'huge', 'sooner', 'job', 'another job', 'env', 'stray', 'broken']);
+      const how = pick(['words', 'words', 'words', 'tool', 'blob', 'gone', 'solid', 'cut', 'action', 'input', 'heredoc', 'fails', 'open', 'ended', 'many', 'deep', 'huge', 'sooner', 'job', 'another job', 'env', 'stray', 'broken', 'parts', 'refused', 'late secret', 'torn', 'just now']);
+      if (how === 'just now') (ts = Date.now()), recent.push({ id, ts, from });
       const blob = (text: string) => fs.writeFileSync(path.join(o.threadsDir, id, 'blobs', `${r}.txt`), text);
       // What it was cut to leaves no word of the rest on disk at all.
       const evs: Record<string, () => object[]> = {
@@ -999,7 +1298,7 @@ for (const seed of (process.env.LOCAL ?? '1,2,3,4').split(',').map(Number))
         ended: () => [ended],
         deep: () => [{ ...call(r), input: Array.from({ length: 20 }).reduce<object>((v) => ({ in: [v] }), { at: w() }) as Record<string, unknown> }, result(r, 'done')],
         huge: () => [{ ...call(r), name: 'Write', input: { parts: [...Array.from({ length: 300 }, () => long('').slice(0, 16_000)), w(/too long to index whole/)] } }, result(r, w())],
-        sooner: () => [{ ...call(r), name: 'Write', input: truncateInput({ content: `${'z '.repeat(8000)}${'q'.repeat(2000)}${w(/cut short/)}` }) }, result(r, w())],
+        sooner: () => [{ ...call(r), name: 'Write', input: truncateInput({ content: `${'z '.repeat(8000)}${aKey}${w(/cut short/)}` }) }, result(r, w())],
         job: () => [
           { ...call(r), input: { command: 'make', run_in_background: true } },
           result(r, `Command running in background with ID: ${r}`),
@@ -1010,6 +1309,21 @@ for (const seed of (process.env.LOCAL ?? '1,2,3,4').split(',').map(Number))
         env: () => [call(r, `cat .env ${w(/may hold secrets/)}`), result(r, w(/may hold secrets/))],
         stray: () => [result(r, w(/couldn't be matched up/))],
         broken: () => (fs.appendFileSync(o.file(id), `{"seq":${o.seqs.get(id)! + 1},"text":"${w(/couldn't be read/)}\n`), [user('after')]),
+        // Long enough to be cut in parts, with a word in the first and one in the last.
+        parts: () => {
+          const [start, rest] = [w(), w()];
+          blob(`${start} ${'z '.repeat(1_200_000)}${rest}`);
+          return [call(r), result(r, 'start', { truncated: true, blobPath: `${r}.txt` })];
+        },
+        // A change of one file, then of a secret one, before its turn ends or after.
+        'late secret': () => {
+          const change = (more: object) => ({ ...diff(r), hunks: [{ lines: [`+${w(/may hold secrets/)}`] }], ...more });
+          return [call(r, w(/may hold secrets/)), change({}), ...(rnd() < 0.5 ? ((ends = true), [ended]) : []), change({ path: '/tmp/x/.env' })];
+        },
+        // Two lines with no seq, one after the other.
+        torn: () => (fs.appendFileSync(o.file(id), `"text":"${w(/couldn't be read/)}\n${rnd() < 0.5 ? `{"type":"user.message","text":"${w(/couldn't be read/)}"}` : 'broken'}\n`), [user('after')]),
+        'just now': () => [user(w())],
+        refused: () => [{ type: 'approval.resolved', approvalId: r, decision: 'deny', message: w() }],
         many: () => {
           const c = w(/over 200 were open/);
           return [call(r, c), ...Array.from({ length: 200 }, (_, k) => call(`${r}.${k}`)), result(r, w(/over 200 were open/)), ended];
@@ -1017,11 +1331,11 @@ for (const seed of (process.env.LOCAL ?? '1,2,3,4').split(',').map(Number))
       };
       o.add(id, ts, ...(evs[how]!() as Record<string, unknown>[]));
       // A call open till now has ended with its turn.
-      if (how === 'ended' || how === 'many') for (const t of words.values()) if (t.id === id && t.to === Infinity && String(t.why).includes('still running')) (t.why = /over 200 were open/), kinds.add('ended');
+      if (how === 'ended' || how === 'many' || ends) for (const t of words.values()) if (t.id === id && t.to === Infinity && String(t.why).includes('still running')) (t.why = /over 200 were open/), kinds.add('ended');
       for (const t of words.values()) if (t.id === id && t.to === Infinity) t.to = o.seqs.get(id)!;
       log.push(`${how} in ${id[0]} ${from}-${o.seqs.get(id)}`);
     };
-    const m = mineOf(ids);
+    const m = mineOf([...crowd, ...ids]);
     // Every record as it's on disk, which is all a draining runner has of a thread it let go of, or that was started since.
     const save = (id: string) => fs.writeFileSync(path.join(o.threadsDir, id, 'thread.json'), m.stuck.has(id) ? '{' : JSON.stringify({ ...rec(id), wasPrivate: secret.has(id) }));
     const onDisk = (id: string): (IndexedThread & { wasPrivate?: boolean }) | undefined => {
@@ -1034,14 +1348,19 @@ for (const seed of (process.env.LOCAL ?? '1,2,3,4').split(',').map(Number))
     m.secret = secret;
     let shut = '';
     m.known.folderRead = (cwd) => cwd !== shut;
+    // While the secrets files are slow to be read.
+    let slow: Promise<void> | undefined;
+    const settled = m.known.settled.bind(m.known);
+    m.known.settled = async (ms) => (await slow, settled(ms));
     let s = searchIn(home, m);
     // One that's draining, whose threads the other now has.
     let old: ArchiveSearch | undefined;
-    const rec = (id: string): IndexedThread => ({ ...meta(id), cwd: `/tmp/${id[0]}`, rewinds: cuts.filter((c) => c.id === id) });
-    for (const id of ids) save(id);
+    const rec = (id: string): IndexedThread => ({ ...meta(id), cwd: `/tmp/${id[0]}`, projects: [`p${id[0]}`], rewinds: cuts.filter((c) => c.id === id) });
+    for (const id of [...crowd, ...ids]) (m.recs.set(id, rec(id)), save(id));
     const update = async (id: string) => (m.recs.has(id) && m.recs.set(id, rec(id)), save(id), heard(s, id), rnd() < 0.7 && (await flush(s)));
-    const look = async (side: ArchiveSearch, w: string, t: Word, at: object = pick([{}, { folder: `/tmp/${t.id[0]}` }, { since: new Date(t.ts - 1000).toISOString(), until: new Date(t.ts + 1000).toISOString() }])): Promise<void> => {
-      const said = await side.search('another', { query: w, mode: pick(['exact', 'exact', 'ranked']), ...at });
+    const look = async (side: ArchiveSearch, w: string, t: Word, at: object = pick([{}, { folder: `/tmp/${t.id[0]}` }, { project: `p${t.id[0]}` }, { since: new Date(t.ts - 1000).toISOString(), until: new Date(t.ts + 1000).toISOString() }])): Promise<void> => {
+      const mode = pick(['exact', 'exact', 'ranked'] as const);
+      const said = await side.search('another', { query: w, mode, ...at });
       const end = said.split('\n').at(-1)!;
       const id = t.id.slice(0, 8);
       if (secret.has(t.id)) {
@@ -1049,13 +1368,30 @@ for (const seed of (process.env.LOCAL ?? '1,2,3,4').split(',').map(Number))
         return assert.ok(!said.includes(id) && !said.startsWith('Events') && !said.startsWith('Threads'), `${w} of ${id}, private now: ${said}\n${log.join('\n')}`);
       }
       if (cuts.some((c) => c.id === t.id && c.from <= t.from && t.to <= c.to)) return;
-      if (said.startsWith('Events holding') || said.startsWith('Threads that best')) return void found++;
-      // Only a few are named: asked of its own folder, it's one of them (unless its record can't be read: that's of no folder).
-      if (!('folder' in at) && !m.stuck.has(t.id) && /and \d+ more\)/.test(end)) return look(side, w, t, { folder: `/tmp/${t.id[0]}` });
-      // Behind, by its name; or its record can't be read.
-      const behind = m.stuck.has(t.id) ? /thread(?:'s record|s' records) can't be read now/.test(end) : new RegExp(`indexed \\([^)]*${id}`).test(end);
+      if (said.startsWith('Events holding') || said.startsWith('Threads that best')) {
+        if (mode === 'ranked' && rnd() < 0.5) assert.doesNotMatch(await side.search('another', { query: `${w} first`, mode, ...at }), new RegExp(`No event searched has [^.]*"${w}"`));
+        return void found++;
+      }
+      // Behind, by its name, or one of more than are named; or its record can't be read.
+      const behind = m.stuck.has(t.id) ? /thread(?:'s record|s' records) can't be read now/.test(end) : new RegExp(`indexed \\([^)]*(${id}|\\d more\\))`).test(end);
       const partly = /A match may be missing from (.*?) \(in ([^)]*)\)/.exec(end);
-      const lost = Boolean(t.why && partly && t.why.test(partly[1]!) && partly[2]!.includes(id));
+      const lost = Boolean(t.why && partly && t.why.test(partly[1]!) && new RegExp(`${id}|\\d more$`).test(partly[2]!));
+      // Beside a word that's found, it's said that this one's in nothing, and of what may have it as before, but for what's left out on purpose.
+      if (mode === 'ranked') {
+        const both = await side.search('another', { query: `${w} first`, mode, ...at });
+        // Read in between the two: found.
+        if (new RegExp(`\n   #.*${w}`).test(both)) return void found++;
+        if (both.startsWith('Threads that best')) {
+          assert.ok(both.includes(`No event searched has "${w}".`), `${w} of ${id}: ${both}\n${log.join('\n')}`);
+          const purpose = t.why && /hold secrets|too long to check|earlier command|check for secrets/.test(String(t.why));
+          if (lost && !behind) assert.match(both, purpose ? /output left out/ : t.why!, log.join('\n'));
+          kinds.add('beside');
+        }
+      }
+      // Only seconds behind: not said.
+      if (recent.some((y) => y.id === t.id && y.from <= t.from && Date.now() - y.ts < 15_000)) return void kinds.add('recent');
+      // Of its own folder it's one of those named, more often than not.
+      if (!('folder' in at) && !m.stuck.has(t.id) && !end.includes(id)) await look(side, w, t, { folder: `/tmp/${t.id[0]}` });
       assert.ok(behind || lost, `${w} of ${id} (${t.from}, ${t.why}) not found, and not said (${JSON.stringify(at)}): ${end}\n${log.join('\n')}`);
       kinds.add(behind ? 'behind' : /[a-z]+ [a-z]+/.exec(String(t.why))![0]);
       covered++;
@@ -1132,6 +1468,17 @@ for (const seed of (process.env.LOCAL ?? '1,2,3,4').split(',').map(Number))
               for (const y of notes) index.db.prepare('INSERT OR REPLACE INTO lost VALUES (?, ?)').run(y.id, y.ts);
               index.close();
               log.push(`an older runner read ${id[0]}`);
+              // Or one read only in part, by a runner that stopped, and no more of it for now.
+              if (rnd() < 0.6) {
+                const part = pick(ids);
+                for (let k = 0; k < 4; k++) say(part);
+                const reader = new ArchiveIndex({ dbFile, threadsDir: o.threadsDir, scrub: (t) => (t.includes('checkfails') ? assert.fail('the check') : t), holdMs: 0 });
+                reader.noteValues([]);
+                for (let k = 0; k < 1 + 3 * rnd(); k++) reader.catchUp(part, rec(part).rewinds as Cut[], 0);
+                reader.close();
+                shut = `/tmp/${part[0]}`;
+                log.push(`part of ${part[0]} read, and shut`);
+              }
             }
             s = searchIn(home, m);
             s.start();
@@ -1140,6 +1487,17 @@ for (const seed of (process.env.LOCAL ?? '1,2,3,4').split(',').map(Number))
         }
         const all = [...words];
         for (const [w, t] of [...all.slice(-3), ...Array.from({ length: 4 }, () => pick(all))]) for (const side of old ? [s, old] : [s]) await look(side, w, t);
+        // Some that come together, with secrets files slow to be read.
+        if (rnd() < 0.2) {
+          say(pick(ids));
+          let read = () => {};
+          slow = new Promise<void>((r) => (read = r));
+          for (const id of ids) heard(s, id);
+          const looks = Array.from({ length: 6 }, () => look(s, ...pick([...words])));
+          if (rnd() < 0.7) await Promise.race(looks).finally(read);
+          await Promise.all(looks).finally(read);
+          slow = undefined;
+        }
       }
       // In the end, all of them read: said of nothing but what isn't whole.
       await old?.close();
@@ -1155,7 +1513,7 @@ for (const seed of (process.env.LOCAL ?? '1,2,3,4').split(',').map(Number))
       for (const [w, t] of words) await look(s, w, t);
       for (const id of ids) {
         if (secret.has(id)) continue;
-        const left = [...words.values()].filter((t) => t.id === id && t.why && !cuts.some((c) => c.id === id && c.from <= t.from && t.to <= c.to));
+        const left = [...words.values()].filter((t) => t.id === id && t.why && (/couldn't be read/.test(String(t.why)) || !cuts.some((c) => c.id === id && c.from <= t.from && t.to <= c.to)));
         const strict = await endOf(s, 'nowhere', { folder: `/tmp/${id[0]}` });
         if (!left.length) assert.doesNotMatch(strict, /A match may be missing from (?!tool calls still)/, log.join('\n'));
         // Nor of any kind there's none of.

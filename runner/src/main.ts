@@ -1931,8 +1931,8 @@ async function main(): Promise<void> {
             return rec ? { startedBy: rec.startedBy, outsideAt: rec.outsideAt } : undefined;
           },
           alive: (pid) => lockHolderAlive(pid, processInfo, (p, info) => runnerAlive(p, info)),
-          projectIds: (q) => {
-            const p = projects.find(q);
+          projectIds: async (q) => {
+            const p = await projectControl().find(q);
             return p ? [p.id] : [];
           },
           // Its text to the user's own Convex too (archive-upload.ts, stage 2).

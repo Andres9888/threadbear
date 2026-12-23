@@ -2760,19 +2760,32 @@ stops offering Agent Archive's thread search.
      - What was heard of and isn't in yet is read in before a search, for
        300 ms at the most. A thread that's behind by under 10 seconds
        isn't named (the tool's description says it once), unless it isn't
-       being read at all.
+       being read at all. Searches that come together share one read, in
+       which no part starts after the 300 ms, so after a slow look at the
+       secrets files there's none; a due look for secrets still gets its
+       turn in between.
      - A runner that has handed over reads the records changed since from
        disk before each search, so threads started, moved, renamed, cut or
        made private on the new one are as they are now.
      - It says what it hasn't whole (`lost`), and what was left out, by
        why. That's read from the rows themselves (the `withheld` index), so
        it's known of old threads too; anything that has to do with secrets
-       is only "may hold secrets". A rebuild keeps the notes.
-     - All of it is said when nothing was found; when something was, only
-       what's lost of the threads shown in exact mode, and else "but some
-       have ..." in a few words. Of twenty everyday searches with agents at
-       work, 2 have the long line (17 before), both of them having found
-       nothing.
+       is only "may hold secrets". A rebuild keeps the notes. An index
+       from before `withheld` gets it at the first start, in a call with 15
+       minutes of its own (about 10 seconds for 2 GB).
+     - All of it is said when nothing was found. When something was: in
+       exact mode, what's lost of the threads shown; in ranked mode, the
+       words that no event searched has, and with such a word all that's
+       lost and any tools still running, but what's left out for secrets'
+       sake only in few words. Else "but some have ..." in a few words.
+       Of twenty everyday searches with agents at work, 2 have the long
+       line (17 at first), both having found nothing; with a word that's in
+       nothing put into five more, those five have it too.
+     - Each kind of loss gets its own share of the 100 threads an answer
+       asks about, real losses first, so none is left out for there being
+       many of another. It goes on past its share till it has one that may
+       be told of, up to 1,000 threads in all; past that it says "There
+       wasn't time to check".
      - The check is the rule itself: in the random days, and in this
        computer's search at random (threads held, let go of, or with no
        record to read; a rebuild; an older runner between), every word said
@@ -2782,32 +2795,33 @@ stops offering Agent Archive's thread search.
 
        | Where | Dropped | What's said |
        |---|---|---|
-       | `readLines` | a line over 64 MB | "too big to read" |
-       | `readLines`, `catchUp` | a line that isn't JSON, or has no seq | "line that couldn't be read", whatever the dates |
+       | `readLines` | a line over 64 MB | "too big to read"; if its start has no seq, as the next |
+       | `readLines`, `catchUp` | a line that isn't JSON, or has no seq | "at least N lines that couldn't be read" (several in a row count as one), whatever the dates, and whatever is cut before or after, as its place isn't known |
        | `readLines` | a last line with no end yet | the thread is behind |
        | `catchUp` | a file that can't be opened or read, or any other throw | "couldn't be indexed" |
        | `catchUp` | a file that's gone | nothing: what was read stays, and there's no more of it |
        | `catchUp` | what a rewind, an edit or a message held back took out (`cutOut`) | nothing: it's out on purpose |
        | `catchUp` | a seq over 16.7 million | nothing: no thread comes near |
        | `catchUp` | an event with no time that can be read | found, but not in a search by dates; nothing said (the runner writes the time itself) |
-       | `DocBuilder.see` | questions, approvals and answers, plan steps, a turn's error, cards and other events that aren't text | the tool's description |
+       | `DocBuilder.see` | questions to the user, approval and review cards, answers to them (but what the user wrote as they refused, which is indexed), plan steps, a turn's error | the tool's description |
+       | `DocBuilder.see` | the runner's own events with no words of the thread's in them (a turn's start, a usage notice, a button's label) | nothing |
        | `DocBuilder.see` | what `search_threads` itself printed | the tool's description |
        | `DocBuilder.see` | a call past 200 open at once, its result and diffs | "from when over 200 were open at once" |
        | `DocBuilder.see` | a result or diff with no call, a second result, a second call with one id | "couldn't be matched up" |
-       | `DocBuilder.see` | a call not ended yet | "tool calls still running", unless its dates rule it out |
-       | `DocBuilder.see`, `retract` | withheld, for any reason | by the row: "of an earlier command", "too long to check", else "may hold secrets" |
+       | `DocBuilder.see` | a call not ended yet | "tool calls still running", unless its dates rule it out, in a thread read in part too; if that thread is said to be behind, only that |
+       | `DocBuilder.see`, `retract` | withheld, for any reason: the call, its result, and each of its changes, those from before the one that touched a secret file too | by a row of its own, at its own time: "of an earlier command", "too long to check", else "may hold secrets" |
        | `DocBuilder.finish` | text cut as it was written | "cut short as it was written" |
        | `persistedOutput` | a long output that couldn't be copied | the same (it's written as cut) |
        | `inputText` | what's past 4 MB of a call's input, however deep | "too long to index whole" |
        | `inputText` | null, and a key with nothing in it | nothing: there's no text |
-       | `put` | the check for secrets throws, or a kept piece won't open | "the check for secrets failed" |
+       | `put` | the check for secrets throws, or a kept piece won't open | "the check for secrets failed"; when something's found, with what's left out |
        | `blobPieces` | an output's file that's gone or can't be read | "only the start was kept" |
        | `blobPieces` | the rest of an output that can't be cut cleanly, or has too many pieces | "too long to index whole" |
        | `spansOf` | a row whose masks can't be read is masked whole | the runner's log only |
        | `catchUp`, `isExcluded` | private threads | the answer's last line, always |
        | `dropGone`, `reconcile` | a thread deleted or moved away | nothing: it isn't this computer's |
        | `flushIds`, `hold` | a thread whose folder's secrets can't be read | the thread is behind, at once |
-       | `readIn` | not read in within 300 ms, or a flush that fails | the thread is behind, from 10 seconds on |
+       | `readIn` | not read in within 300 ms, past the first 20 threads, or a flush that fails | the thread is behind, from 10 seconds on |
        | `freshRecords`, `known` | a record that's there and can't be read | "record can't be read" |
        | `recordsSince` | a thread's folder with no record, after a handover | nothing till there is one; found by the index, "record can't be read" |
        | `behindOf` | no time to look at every file | "There wasn't time to check" |
@@ -2816,11 +2830,14 @@ stops offering Agent Archive's thread search.
        | `search`, `exact` | the time ran out | "ran out of time" |
        | `ranked` | common words, single letters, words past 32, threads past 500 | each said |
        | `exact` | over 32 words | the search fails, and says so |
-       | `exact` | words over 1 MB apart in one output | the tool's description |
+       | `exact` | words either side of a cut in an output over about 1 MB, which is indexed in parts | the tool's description |
+       | `ranked`, `inNone` | a word that's in no event searched, beside one that's found | "No event searched has" it |
+       | `search` | a project no one project is called | the search fails, and says so |
        | `rankedMatch`, `exactMatch` | a query with no word in it | "no word or number in that" |
        | `formatSearch` | a thread found that may not be shown | its record can't be read: said; gone or private: nothing |
        | `formatSearch` | what doesn't fit | "More than fits here", with a cursor |
-       | `sifted` | threads past the first 100 | "at least", and never a count of ones not asked about |
+       | `sifted` | threads behind past the first 100 | "at least"; none of the 100 to be told of: "There wasn't time to check" |
+       | `siftLost` | threads with a loss past its kind's share | "at least"; none to be told of in 1,000: "There wasn't time to check" |
 
      - Left: events not whole (but those withheld) in threads read before
        `lost` was there, or by an older runner since, aren't known, nor is

@@ -53,7 +53,8 @@ let backfill: string[] = [];
 // The first list of threads is in: before it, an empty backfill says nothing.
 let listed = false;
 const failed = new Map<string, { tries: number; due: number; error: string }>();
-const urgent: { id: number; threadId: string; until: number }[] = [];
+// `brief`: for a search, which waits for it only till then, so it's not begun after.
+const urgent: { id: number; threadId: string; until: number; brief: boolean }[] = [];
 let wake: (() => void) | undefined;
 let statusDue = false;
 // The looks through what the archive may hold in Convex for values it
@@ -419,10 +420,17 @@ function pathsOf(id: string | undefined): string[] {
 // sends nothing else until the last answer, and the pump waits.
 let excluding: string[] = [];
 let excludeMs = 10_000;
+// Whether the runner's been told that the next initMore may be long (index `unlisted`).
+let longSaid = false;
 function excludeSome(): unknown {
   // A rebuild still carrying its old rows: a slice of it, the only
   // thing this message does (its last, dropping the old tables, too).
   if (!index!.open) {
+    // One long statement: this call only says so, and the next has the time for it.
+    if (index!.unlisted && !longSaid) {
+      longSaid = true;
+      return { more: true, long: true };
+    }
     if (!index!.openMore(excludeMs)) return { more: true };
     opened();
     if (excluding.length) return { more: true };
@@ -446,6 +454,7 @@ function excludeSome(): unknown {
 function answer(req: ArchiveRequest): unknown {
   if (req.kind === 'init') {
     open(req);
+    longSaid = false;
     excluding = role === 'index' ? [...(req.exclude ?? [])] : [];
     excludeMs = req.excludeMs ?? excludeMs;
     spansAskMs = req.spansAskMs ?? spansAskMs;
@@ -739,7 +748,7 @@ function answer(req: ArchiveRequest): unknown {
     case 'catchUp':
       // Answered by the pump, when it's done or out of time.
       setCuts(req.threadId, req.cuts, true);
-      urgent.push({ id: req.id, threadId: req.threadId, until: Date.now() + req.maxMs });
+      urgent.push({ id: req.id, threadId: req.threadId, until: req.by ?? Date.now() + (req.maxMs ?? 0), brief: req.by !== undefined });
       return LATER;
   }
 }
@@ -833,16 +842,18 @@ async function pump(): Promise<void> {
       post({ id: building.id, ok: true, value: { going: true } });
       building.id = undefined;
     }
-    const u = urgent[0];
-    if (u) {
+    // A search's as the live ones below: a look that's due (it takes secrets out of Convex) or a build isn't kept waiting for long.
+    const u = urgent.find((x) => !x.brief) ?? urgent[0];
+    if (u && !(u.brief && (scanning || slices) && ++liveTurns >= SCAN_SHARE)) {
       let done = false;
       let error: string | undefined;
       const cuts = cutsOf(u.threadId);
       // Dropped or excluded since it was asked for: not read back in.
       const gone = !cutsById.has(u.threadId);
       try {
-        if (!gone) {
-          done = index!.catchUp(u.threadId, cuts, SLICE_MS * 2).done;
+        const ms = u.brief ? Math.min(SLICE_MS * 2, u.until - Date.now()) : SLICE_MS * 2;
+        if (!gone && ms > 0) {
+          done = index!.catchUp(u.threadId, cuts, ms).done;
           if (done) readTo(u.threadId, cuts);
         }
       } catch (e) {
@@ -850,7 +861,7 @@ async function pump(): Promise<void> {
         fail(u.threadId, e);
       }
       if (gone || done || error || Date.now() >= u.until) {
-        urgent.shift();
+        urgent.splice(urgent.indexOf(u), 1);
         // Out of time, part read: read to the end with the live ones.
         if (!gone && !done && !error) live.add(u.threadId);
         post({ id: u.id, ok: true, value: { done, ...(error ? { error } : {}) } });

@@ -539,6 +539,11 @@ test('output the CLI saved to a file is copied into the thread and pointed at', 
   outs = n.handle({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu3', content: preview }] }, tool_use_result: { stdout: '1\n2\n', persistedOutputPath: '/acct/projects/x/tool-results/b1.txt' }, parent_tool_use_id: null });
   r = events(outs)[0];
   assert.deepEqual([r.text, r.truncated, r.blobPath], [preview, true, undefined]);
+  // Long itself: what was saved of that is pointed at.
+  n.handle({ type: 'assistant', message: { id: 'm4', content: [{ type: 'tool_use', id: 'tu4', name: 'Bash', input: { command: 'seq 1 60000' } }] }, parent_tool_use_id: null });
+  outs = n.handle({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu4', content: 'x'.repeat(100_000) }] }, tool_use_result: { stdout: '1', persistedOutputPath: '/acct/projects/x/tool-results/b1.txt' }, parent_tool_use_id: null });
+  r = events(outs)[0];
+  assert.deepEqual([r.text.length, r.truncated, typeof r.blobPath], [64 * 1024, true, 'string']);
   // Without the structured field, a path in the text is only what the tool
   // printed (an agent can print one naming the runner's secrets, R15): the
   // preview stays as the result and nothing is copied.

@@ -460,8 +460,9 @@ export class ClaudeNormalizer {
   private persistedOutput(id: string, text: string, tur: AnyMsg | undefined): { text: string; truncated: boolean; blobPath?: string } | null {
     const src = typeof tur?.persistedOutputPath === 'string' ? (tur.persistedOutputPath as string) : '';
     if (!src) return null;
-    const blobPath = this.ctx.copyBlob(id, src);
+    const copy = this.ctx.copyBlob(id, src);
     const r = truncateText(text, id, this.ctx);
+    const blobPath = copy ?? r.blobPath;
     // No copy: a preview all the same, and said to be one.
     return { text: r.text, truncated: true, ...(blobPath ? { blobPath } : {}) };
   }

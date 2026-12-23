@@ -171,6 +171,7 @@ const NO_ROWS = Number.MAX_SAFE_INTEGER;
 // nowhere. In this order in what's stored.
 const LOST = ['blob', 'cut', 'line', 'tool', 'short', 'stray', 'bad'] as const;
 type Lost = (typeof LOST)[number];
+const BAD = LOST.indexOf('bad');
 // And why one is left out whole, by its row (`withheld:` and the reason):
 // what an earlier command printed; a command too long to check; the check
 // for secrets failed on it. Any other reason says something about secrets,
@@ -214,9 +215,10 @@ export type SearchOptions = {
 // the threads and dates asked for, and `open`, tool calls still going,
 // which go in once they end. `behind`: threads of `all` not indexed as they
 // are on disk, `recent` those by only the last few seconds; `unlooked`: there wasn't time to look at every one.
-// `blank`: no word or number in what was asked for.
+// `blank`: no word or number in what was asked for. `none`: words that no
+// event looked in has (ranked, the first page, when others were found).
 export type LostIn = { threadId: string; why: Lost | 'earlier' | 'long' | 'check' | 'secret' | 'open'; n: number };
-export type SearchAnswer = { threads: ThreadHits[]; next?: string; words: string[]; leftOut?: string[]; letters?: string[]; over?: number; cut?: boolean; pagedOut?: boolean; lost?: LostIn[]; behind?: string[]; recent?: string[]; unlooked?: true; blank?: true };
+export type SearchAnswer = { threads: ThreadHits[]; next?: string; words: string[]; leftOut?: string[]; letters?: string[]; over?: number; cut?: boolean; pagedOut?: boolean; lost?: LostIn[]; behind?: string[]; recent?: string[]; unlooked?: true; blank?: true; none?: string[] };
 export type Known = { id: string; cuts?: Cut[] };
 type RangeEvent = { seq: number; ts: number; kind: string; tool?: string; text: string; from?: number };
 export type RangeAnswer = { events: RangeEvent[]; next?: number; nextOffset?: number };
@@ -337,6 +339,7 @@ export class ArchiveIndex {
     // The wall clock periods are laid out by (archive-periods.ts).
     this.clock = o.clock ?? Date.now;
     this.holdMs = o.holdMs ?? HOLD_MS;
+    this.sliced = o.sliced === true;
     // The hold's clock: one that never goes back (a wall clock set back
     // would hold uploads for as long).
     this.now = o.now ?? (() => performance.now());
@@ -413,13 +416,22 @@ export class ArchiveIndex {
     this.opened(want);
   }
 
+  private readonly sliced: boolean;
   // The format a rebuild under way builds, until its old rows are carried
   // and gone and the index is open (openMore).
   private rebuilding?: string;
 
-  /** Whether the index is open yet: false while a rebuild is still carrying its old rows (openMore). */
+  /**
+   * What's withheld isn't in its partial index yet, in an index that has
+   * rows (one built before there was one, `sliced`): making it reads them
+   * all in one statement, so it's a call of its own (openMore), with a long
+   * limit (archive-worker.ts, excludeSome).
+   */
+  unlisted = false;
+
+  /** Whether the index is open yet: false while a rebuild is still carrying its old rows, or `unlisted` (openMore). */
   get open(): boolean {
-    return this.rebuilding === undefined;
+    return this.rebuilding === undefined && !this.unlisted;
   }
 
   /**
@@ -430,7 +442,10 @@ export class ArchiveIndex {
    */
   openMore(maxMs: number): boolean {
     const want = this.rebuilding;
-    if (want === undefined) return true;
+    if (want === undefined) {
+      if (this.unlisted) this.listWithheld();
+      return true;
+    }
     // The old tables dropped in a call of their own (a few seconds a GB),
     // never after a slice of the carry in the same one.
     const carried = this.metaValue('carryAt') === 'done';
@@ -459,6 +474,11 @@ export class ArchiveIndex {
 
   private metaValue(key: string): string | undefined {
     return (this.db.prepare('SELECT value FROM meta WHERE key = ?').get(key) as { value?: string } | undefined)?.value;
+  }
+
+  private listWithheld(): void {
+    this.db.exec(`CREATE INDEX IF NOT EXISTS withheld ON rows(kind, ts) WHERE ${IS_WITHHELD}`);
+    this.unlisted = false;
   }
 
   // The rest of opening, the index's tables there (built again or not).
@@ -605,7 +625,8 @@ export class ArchiveIndex {
     this.dropOrphans();
     // What's withheld, to be counted without a read of every row: made once
     // (seconds, for a big index), then kept by whatever runner writes.
-    this.db.exec(`CREATE INDEX IF NOT EXISTS withheld ON rows(kind, ts) WHERE ${IS_WITHHELD}`);
+    this.unlisted = this.sliced && this.db.prepare("SELECT 1 AS x FROM sqlite_master WHERE type = 'index' AND name = 'withheld'").get() === undefined && this.db.prepare('SELECT 1 AS x FROM rows LIMIT 1').get() !== undefined;
+    if (!this.unlisted) this.listWithheld();
     // Spans whose segment was too big for one put: laid out smaller from then on (archive-periods.ts, layout).
     this.db.exec('CREATE TABLE IF NOT EXISTS seg_big(t0 INTEGER NOT NULL, t1 INTEGER NOT NULL, PRIMARY KEY(t0, t1))');
     // When it was found so (a try, for the wait between joins: lastTried).
@@ -738,12 +759,13 @@ export class ArchiveIndex {
 
   // Notes in `lost` of events an older runner took out, as it doesn't know
   // of them: their thread or row gone, or, for the kinds that never had
-  // one, a cut over them.
+  // one, a cut over them (never `bad`, as in dropRows).
   private dropOrphans(): void {
-    const noRow = (['line', 'tool', 'stray', 'bad'] as const).map((why) => LOST.indexOf(why)).join();
+    const noRow = (['line', 'tool', 'stray'] as const).map((why) => LOST.indexOf(why)).join();
     const seq = `(lost.id % ${THREAD}) / ${PIECES}`;
     this.db.exec(`DELETE FROM lost WHERE NOT EXISTS (SELECT 1 FROM threads t WHERE t.n = lost.id / ${THREAD})
-      OR CASE WHEN id % ${PIECES} IN (${noRow})
+      OR CASE WHEN id % ${PIECES} = ${BAD} THEN 0
+        WHEN id % ${PIECES} IN (${noRow})
         THEN EXISTS (SELECT 1 FROM threads t, json_each(CASE t.cuts WHEN '' THEN '[]' ELSE t.cuts END) c WHERE t.n = lost.id / ${THREAD} AND ${seq} BETWEEN json_extract(c.value, '$.from') AND json_extract(c.value, '$.to'))
         ELSE NOT EXISTS (SELECT 1 FROM rows r WHERE r.id BETWEEN lost.id - lost.id % ${PIECES} AND lost.id - lost.id % ${PIECES} + ${PIECES - 1} AND r.ts = lost.ts) END`);
   }
@@ -1194,6 +1216,7 @@ export class ArchiveIndex {
   // Inside the caller's transaction: its rows, its row in threads, the count.
   private dropThread(r: ThreadRow): void {
     this.dropRows(r.n * THREAD, r.n * THREAD + THREAD - 1);
+    this.write('DELETE FROM lost WHERE id BETWEEN ? AND ?', r.n * THREAD, r.n * THREAD + THREAD - 1);
     this.write('DELETE FROM threads WHERE n = ?', r.n);
     this.write('DELETE FROM left_out WHERE id = ?', r.id);
     this.saveCount();
@@ -1220,7 +1243,8 @@ export class ArchiveIndex {
     for (const r of ids) if (seqOf(r.id) <= through) this.touchTs(r.ts, 'drop', true);
     for (const r of ids) this.write('DELETE FROM docs WHERE rowid = ?', r.id);
     this.write('DELETE FROM rows WHERE id BETWEEN ? AND ?', lo, hi);
-    this.write('DELETE FROM lost WHERE id BETWEEN ? AND ?', lo, hi);
+    // A line that couldn't be read stays, till its thread goes: where it was isn't known, so it may be after them.
+    this.write(`DELETE FROM lost WHERE id BETWEEN ? AND ? AND id % ${PIECES} != ${BAD}`, lo, hi);
     if (ids.length) this.removals++;
     this.count(-ids.length);
   }
@@ -1406,7 +1430,7 @@ export class ArchiveIndex {
           for (const c of cuts) this.dropSeqs(base, c.from, c.to);
         }
         const got = readLines(fd, r.offset, size, (e) => {
-          if (typeof e.seq !== 'number' || e.seq < 0) return void (cutOut(seq) || this.noteLost(base, seq, 0, 'bad'));
+          if (typeof e.seq !== 'number' || e.seq < 0) return this.noteLost(base, seq, 0, 'bad');
           seq = Math.max(seq, e.seq);
           events++;
           if (e.type === 'thread.rewound') {
@@ -1431,11 +1455,13 @@ export class ArchiveIndex {
           }
           for (const x of state.builder.dropped.splice(0)) if (!cutOut(x.seq)) this.noteLost(base, x.seq, x.ts, x.why);
         }, over, (head, why) => {
-          // Its own seq and time, from the start of the line; no seq: that of
-          // what came before it. A broken one may be several, of any time.
-          const at = Number(/"seq":(\d+)/.exec(head)?.[1] ?? seq);
+          // Its own seq and time, from the start of the line. One that's
+          // broken, or has no seq, may be several, of any time and any seq:
+          // noted at what came before it, whatever is cut.
+          const own = why === 'line' ? /"seq":(\d+)/.exec(head)?.[1] : undefined;
+          if (own === undefined) return this.noteLost(base, seq, 0, 'bad');
           const ts = Date.parse(/"ts":"([^"]+)"/.exec(head)?.[1] ?? '');
-          if (!cutOut(at)) this.noteLost(base, at, why === 'bad' || Number.isNaN(ts) ? 0 : ts, why);
+          if (!cutOut(Number(own))) this.noteLost(base, Number(own), Number.isNaN(ts) ? 0 : ts, why);
         });
         state.pos = got.at;
         done = !got.stopped;
@@ -1825,15 +1851,28 @@ export class ArchiveIndex {
     try {
       const look = o.all ? this.behindOf(o) : {};
       const { value, late } = this.timed(o.deadline, () => (o.mode === 'exact' ? this.exact(o) : this.ranked(o)));
-      const lost = this.lostIn(o);
-      return { ...value, ...(late ? { cut: true } : {}), ...(lost.length ? { lost } : {}), ...look };
+      const lost = this.lostIn(o, look.behind);
+      const none = o.mode === 'exact' || o.cursor || !value.threads.length ? [] : this.inNone(value.words, o);
+      return { ...value, ...(none.length ? { none } : {}), ...(late ? { cut: true } : {}), ...(lost.length ? { lost } : {}), ...look };
     } finally {
       if (this.db.isTransaction) this.db.exec('ROLLBACK');
     }
   }
 
+  // Which of these words no event has, of those it was to look in; not one it had no time to look for.
+  private inNone(words: string[], o: SearchOptions): string[] {
+    const params: (number | string)[] = [];
+    const where = this.filters({ ...o, ...(o.all ? { only: o.all.map((t) => t.id) } : {}) }, params, this.threadNumbers().n);
+    const any = this.db.prepare(`SELECT 1 AS x FROM docs WHERE docs MATCH ?${where} AND tb_live() LIMIT 1`);
+    return words.filter((w) => {
+      if (!this.docsWith(w)) return true;
+      const { value, late } = this.timed(o.deadline, () => any.get(rankedMatch(w)!.match, ...params));
+      return !value && !late;
+    });
+  }
+
   // Events not indexed whole in the threads and dates a search asks for: which of them to say is up to what's shown (formatSearch).
-  private lostIn(o: SearchOptions): LostIn[] {
+  private lostIn(o: SearchOptions, behind: string[] = []): LostIn[] {
     // An older runner's index (one being handed over) has none noted.
     if (!this.read("SELECT 1 AS x FROM sqlite_master WHERE type = 'index' AND name = 'withheld'").get()) return [];
     const only = o.only && new Set(o.only);
@@ -1851,10 +1890,11 @@ export class ArchiveIndex {
       if (was) was.n += n;
       else out.set(`${threadId} ${why}`, { threadId, why, n });
     }
-    // A call still going: what there is of it may be from any time not
+    // A call still going, in a thread part read too (one said to be behind
+    // may have its answer unread): what there is of it may be from any time not
     // known (an older runner's), or from its first event to its last.
-    for (const t of this.read('SELECT id, open_ts, open_to FROM threads WHERE size >= 0 AND settled < seq').all() as { id: string; open_ts: number | null; open_to: number | null }[]) {
-      if (asked(t.id) && (t.open_ts ?? 0) < (o.until ?? Infinity) && (t.open_to ?? Infinity) >= (o.since ?? 0)) out.set(`${t.id} open`, { threadId: t.id, why: 'open', n: 1 });
+    for (const t of this.read('SELECT id, size, open_ts, open_to FROM threads WHERE settled < seq').all() as { id: string; size: number; open_ts: number | null; open_to: number | null }[]) {
+      if (asked(t.id) && (t.size >= 0 || !behind.includes(t.id)) && (t.open_ts ?? 0) < (o.until ?? Infinity) && (t.open_to ?? Infinity) >= (o.since ?? 0)) out.set(`${t.id} open`, { threadId: t.id, why: 'open', n: 1 });
     }
     return [...out.values()];
   }

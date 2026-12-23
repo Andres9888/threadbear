@@ -53,7 +53,8 @@ export type ArchiveRequest = { id: number } & (
   | { kind: 'update'; threads: { id: string; cuts: Cut[] }[] }
   | { kind: 'drop'; threadId: string }
   | { kind: 'exclude'; threadId: string }
-  | { kind: 'catchUp'; threadId: string; cuts: Cut[]; maxMs: number }
+  // `by`: not begun after then (ms since 1970), in place of `maxMs`, which always gets a slice.
+  | { kind: 'catchUp'; threadId: string; cuts: Cut[]; maxMs?: number; by?: number }
   | { kind: 'search'; options: SearchOptions }
   | { kind: 'changed'; since: number }
   | { kind: 'range'; threadId: string; fromSeq: number; toSeq: number; maxChars: number; charOffset: number }
@@ -158,6 +159,8 @@ const PUT_TOO_OLD = "the Convex backend is older than API 169, so it can't take 
 const RANGE_CATCH_UP_MS = 5000;
 // How long a search waits for what's new to be read in, and of how many threads.
 const READ_IN_MS = 300;
+// The time for a step of a start that's one long statement (seconds a GB: ten times a big index's on a slow disk).
+const LONG_INIT_MS = 15 * 60_000;
 const READ_IN = 20;
 // Records changed this long before a draining runner's last look are looked at again: file times are coarse, and one may land late.
 const FRESH_OVERLAP_MS = 5000;
@@ -283,7 +286,7 @@ class Side {
       let got = await this.send<unknown>(init, 60_000);
       while (got && typeof got === 'object' && (got as { more?: unknown }).more === true) {
         still();
-        got = await this.send<unknown>({ kind: 'initMore' }, 60_000);
+        got = await this.send<unknown>({ kind: 'initMore' }, (got as { long?: unknown }).long === true ? LONG_INIT_MS : 60_000);
       }
       still();
       this.ready = true;
@@ -426,7 +429,8 @@ export class ArchiveSearch implements ArchiveToolControl {
     starter?: (id: string) => { startedBy?: StartedByLink; outsideAt?: unknown } | undefined;
     // Whether the runner that holds the writer's lock is still running (handover.ts's runnerAlive: not a pid reused since).
     alive?: (pid: number) => boolean;
-    projectIds?: (q: string) => string[];
+    // A project's ids, by id or title; none: there's no such one, or more than one.
+    projectIds?: (q: string) => string[] | Promise<string[]>;
     script?: URL;
     now?: () => number;
     // Tests' shorter waits.
@@ -1346,8 +1350,8 @@ export class ArchiveSearch implements ArchiveToolControl {
     if (this.excluded.has(id)) return undefined;
     const t = this.deps.thread(id);
     if (t || !this.snapshot?.has(id)) return t;
-    // Let go of: still searchable, unless its folder's been made private since.
-    return this.deps.isPrivate?.(id) === false ? this.snapshot.get(id) : undefined;
+    // Let go of: still searchable, unless it's been deleted or moved away, or its folder made private, since.
+    return !this.deps.gone?.(id) && this.deps.isPrivate?.(id) === false ? this.snapshot.get(id) : undefined;
   }
 
   // A record that's there and can't be read now: nothing says what its thread is, nor that it isn't private.
@@ -1374,12 +1378,24 @@ export class ArchiveSearch implements ArchiveToolControl {
   }
 
   // What was heard and isn't indexed yet, read in before a search: for a moment at most, and what isn't by then is said if it's old.
-  private async readIn(): Promise<void> {
+  // One at a time: searches that come meanwhile wait for the same one.
+  private reading?: Promise<void>;
+  private readIn(): Promise<void> {
+    return (this.reading ??= this.readInNow().finally(() => {
+      this.reading = undefined;
+    }));
+  }
+
+  private async readInNow(): Promise<void> {
     const ids = [...this.taken, ...this.dirty];
     if (!this.writing || !this.index.ready || !ids.length) return;
+    const by = Date.now() + READ_IN_MS;
     const work = this.flush().then(() => {
+      // Too late for the search (slow secrets files): the flush has sent them to be read as any other.
+      if (Date.now() >= by) return undefined;
       const list = ids.flatMap((id) => (this.held.has(id) ? [] : (this.meta(id) ?? []))).filter((t) => this.deps.known.folderRead(t.cwd));
-      return Promise.all(list.slice(0, READ_IN).map((t) => this.index.call({ kind: 'catchUp', threadId: t.id, cuts: cutsOf(t), maxMs: READ_IN_MS }, RANGE_CATCH_UP_MS + this.stuckMs)));
+      // A long limit, as a big output goes in without a break, and a call past its limit ends the worker.
+      return Promise.all(list.slice(0, READ_IN).map((t) => this.index.call({ kind: 'catchUp', threadId: t.id, cuts: cutsOf(t), by }, 30_000)));
     });
     let timer: NodeJS.Timeout | undefined;
     // One that fails is tried again as any flush is.
@@ -1391,7 +1407,7 @@ export class ArchiveSearch implements ArchiveToolControl {
     const list = this.deps.threads().filter((t) => !this.excluded.has(t.id));
     if (!this.snapshot) return list;
     const seen = new Set(list.map((t) => t.id));
-    return [...list, ...[...this.snapshot.values()].filter((t) => !seen.has(t.id) && !this.excluded.has(t.id))];
+    return [...list, ...[...this.snapshot.values()].filter((t) => !seen.has(t.id) && !this.excluded.has(t.id) && !this.deps.gone?.(t.id))];
   }
 
   // Threads private now leave the index for good (its excluded list), even
@@ -1922,6 +1938,8 @@ export class ArchiveSearch implements ArchiveToolControl {
     };
     const since = when(args.since, 'since');
     const until = when(args.until, 'until');
+    const projects = args.project ? new Set((await this.deps.projectIds?.(args.project)) ?? [args.project]) : undefined;
+    if (projects && !projects.size) throw new Error(`No one project is called ${args.project}. list_projects shows them, and an id always works.`);
     await this.ready();
     await this.freshRecords();
     await this.readIn();
@@ -1929,7 +1947,6 @@ export class ArchiveSearch implements ArchiveToolControl {
     if (args.folder || args.project) {
       const folder = args.folder ? path.resolve(args.folder.replace(/^~(?=$|\/)/, os.homedir())) : undefined;
       const under = folder === undefined ? '' : folder.endsWith(path.sep) ? folder : folder + path.sep;
-      const projects = args.project ? new Set(this.deps.projectIds?.(args.project) ?? [args.project]) : undefined;
       only = this.all()
         .filter((t) => (!folder || t.cwd === folder || t.cwd.startsWith(under)) && (!projects || (t.projects ?? []).some((p) => projects.has(p))))
         .map((t) => t.id);
@@ -2185,23 +2202,25 @@ function capped(body: string, tail: string): string {
   return tail ? `${fits}\n\n${tail}` : fits;
 }
 
-const LOST: Record<LostIn['why'], (n: number) => string> = {
-  blob: (n) => `${n} long output${n === 1 ? '' : 's'} of which only the start was kept`,
-  cut: (n) => `${n} event${n === 1 ? '' : 's'} too long to index whole`,
-  line: (n) => `${n} event${n === 1 ? '' : 's'} too big to read`,
-  tool: (n) => `${n} tool call${n === 1 ? '' : 's'} or result${n === 1 ? '' : 's'} from when over 200 were open at once`,
-  short: (n) => `${n} event${n === 1 ? '' : 's'} cut short as ${n === 1 ? 'it was' : 'they were'} written`,
-  stray: (n) => `${n} tool call${n === 1 ? '' : 's'} or result${n === 1 ? '' : 's'} that couldn't be matched up`,
-  bad: (n) => `${n} line${n === 1 ? '' : 's'} that couldn't be read`,
-  earlier: (n) => `${n} output${n === 1 ? '' : 's'} of an earlier command left out`,
-  secret: (n) => `${n} event${n === 1 ? '' : 's'} left out as ${n === 1 ? 'it' : 'they'} may hold secrets`,
-  long: (n) => `${n} command${n === 1 ? '' : 's'} or output${n === 1 ? '' : 's'} left out as the command was too long to check for secrets`,
-  check: (n) => `${n} event${n === 1 ? '' : 's'} left out as the check for secrets failed`,
-  open: (n) => `tool calls still running in ${n} thread${n === 1 ? '' : 's'}`,
+// What matters most first: the names an answer gives are of those.
+const LOST: Record<LostIn['why'], (n: number, at: string) => string> = {
+  blob: (n, at) => `${at}${n} long output${n === 1 ? '' : 's'} of which only the start was kept`,
+  cut: (n, at) => `${at}${n} event${n === 1 ? '' : 's'} too long to index whole`,
+  line: (n, at) => `${at}${n} event${n === 1 ? '' : 's'} too big to read`,
+  tool: (n, at) => `${at}${n} tool call${n === 1 ? '' : 's'} or result${n === 1 ? '' : 's'} from when over 200 were open at once`,
+  short: (n, at) => `${at}${n} event${n === 1 ? '' : 's'} cut short as ${n === 1 ? 'it was' : 'they were'} written`,
+  stray: (n, at) => `${at}${n} tool call${n === 1 ? '' : 's'} or result${n === 1 ? '' : 's'} that couldn't be matched up`,
+  // Broken ones one after another are noted once.
+  bad: (n) => `at least ${n} line${n === 1 ? '' : 's'} that couldn't be read`,
+  check: (n, at) => `${at}${n} event${n === 1 ? '' : 's'} left out as the check for secrets failed`,
+  open: (n, at) => `tool calls still running in ${at}${n} thread${n === 1 ? '' : 's'}`,
+  earlier: (n, at) => `${at}${n} output${n === 1 ? '' : 's'} of an earlier command left out`,
+  secret: (n, at) => `${at}${n} event${n === 1 ? '' : 's'} left out as ${n === 1 ? 'it' : 'they'} may hold secrets`,
+  long: (n, at) => `${at}${n} command${n === 1 ? '' : 's'} or output${n === 1 ? '' : 's'} left out as the command was too long to check for secrets`,
 };
 
-// Left out on purpose, or not there yet: every day's, so said in few words of a thread that's shown.
-const USUAL: LostIn['why'][] = ['earlier', 'secret', 'long', 'open'];
+// Left out whole for secrets' sake: every day's, so said in few words when something's found.
+const USUAL: LostIn['why'][] = ['check', 'earlier', 'secret', 'long'];
 
 // How many threads an answer's last lines ask of (each may be a record read from disk). Of the rest nothing's said but that there are `more`.
 const ASKED = 100;
@@ -2210,18 +2229,49 @@ function sifted(ids: Iterable<string>, out: (id: string) => boolean): { ids: str
   return { ids: all.slice(0, ASKED).filter((id) => !out(id)), more: all.length > ASKED };
 }
 
+// What's lost, of the threads that may be told of, each kind with its own
+// share of those asked about, and at least one that may be, or none ever
+// fits. `least`: kinds with more than were asked about; `unsure`: one of which only such threads have.
+const ASKED_AT_MOST = 1000;
+function siftLost(lost: LostIn[], shown: ReadonlySet<string>, may: (id: string) => boolean): { some: LostIn[]; least: Set<LostIn['why']>; unsure: boolean } {
+  const seen = new Map([...shown].map((id) => [id, true]));
+  const kinds = (Object.keys(LOST) as LostIn['why'][]).map((why) => lost.filter((x) => x.why === why)).filter((xs) => xs.length);
+  const share = Math.max(10, Math.floor(ASKED / kinds.length));
+  const some: LostIn[] = [];
+  const least = new Set<LostIn['why']>();
+  let unsure = false;
+  for (const xs of kinds) {
+    let asked = 0;
+    let found = false;
+    for (const x of [...xs.filter((x) => shown.has(x.threadId)), ...xs.filter((x) => !shown.has(x.threadId))]) {
+      let ok = seen.get(x.threadId);
+      if (ok === undefined) {
+        if ((asked >= share && found) || seen.size >= ASKED_AT_MOST) {
+          least.add(x.why);
+          continue;
+        }
+        asked++;
+        seen.set(x.threadId, (ok = may(x.threadId)));
+      }
+      if (ok) (some.push(x), (found = true));
+    }
+    unsure ||= !found && least.has(xs[0]!.why);
+  }
+  return { some, least, unsure };
+}
+
 // A few of them, as the tools take them, after a word.
-function named(ids: string[], thread: (id: string) => unknown, word = ''): string {
+function named(ids: string[], thread: (id: string) => unknown, word = '', more = false): string {
   const some: string[] = [];
   for (const id of ids) if (some.length < 3 && thread(id)) some.push(id.slice(0, 8));
-  return some.length ? ` (${word}${some.join(', ')}${ids.length > some.length ? `, and ${ids.length - some.length} more` : ''})` : '';
+  return some.length ? ` (${word}${some.join(', ')}${ids.length > some.length ? `, and ${more ? 'at least ' : ''}${ids.length - some.length} more` : ''})` : '';
 }
 
 // Events not indexed whole, and where the first few are.
-function lostNote(lost: LostIn[], more: boolean, thread: (id: string) => unknown): string {
+function lostNote(lost: LostIn[], least: ReadonlySet<LostIn['why']>, thread: (id: string) => unknown): string {
   if (!lost.length) return '';
-  const what = (Object.keys(LOST) as LostIn['why'][]).flatMap((why) => ((n) => (n ? [LOST[why](n)] : []))(lost.reduce((n, x) => n + (x.why === why ? x.n : 0), 0)));
-  return `A match may be missing from ${more ? 'at least ' : ''}${what.join(', ')}${named([...new Set(lost.map((x) => x.threadId))], thread, 'in ')}.`;
+  const what = (Object.keys(LOST) as LostIn['why'][]).flatMap((why) => ((n) => (n ? [LOST[why](n, least.has(why) ? 'at least ' : '')] : []))(lost.reduce((n, x) => n + (x.why === why ? x.n : 0), 0)));
+  return `A match may be missing from ${what.join(', ')}${named([...new Set(lost.map((x) => x.threadId))], thread, 'in ', lost.some((x) => least.has(x.why)))}.`;
 }
 
 /** search_threads' answer: each thread with its best events, then how complete it is. */
@@ -2296,37 +2346,38 @@ export function formatSearch(
     }
   }
   const next = dropped ? resume : a.next;
-  const { ids: behind, more } = sifted(a.behind ?? [], (id) => o.hidden?.(id) === true || unreadable(id));
-  const least = more ? 'At least ' : '';
+  const untold = (id: string) => o.hidden?.(id) === true || unreadable(id);
+  const { ids: failed, more: failedMore } = sifted((a.behind ?? []).filter((id) => o.failing?.has(id)), untold);
+  const { ids: pending, more: pendingMore } = sifted((a.behind ?? []).filter((id) => !o.failing?.has(id)), untold);
   // None of those asked of may be told of, and the rest weren't asked.
-  const unlooked = a.unlooked || (more && !behind.length);
-  const failed = behind.filter((id) => o.failing?.has(id));
-  const pending = behind.filter((id) => !o.failing?.has(id));
+  const unlooked = a.unlooked || (pendingMore && !pending.length) || (failedMore && !failed.length);
   // Events not indexed whole may be what was asked for when nothing was
   // found, so each kind there is is told of. In exact mode, which gives
   // every event, so is what's lost of the threads shown (ranked gives a
-  // thread, and has it). Of the rest, only that there is some.
-  const ofThem = sifted([...showing, ...(a.lost ?? []).map((x) => x.threadId)], (id) => !o.thread(id) && (unreadable(id), true));
-  const here = new Set(ofThem.ids);
-  const partly = (a.lost ?? []).filter((x) => here.has(x.threadId));
+  // thread, and has it). Where ranked found nothing for one of the words, so
+  // is all but what's left out on purpose. Of the rest, only that there is some.
+  const { some: partly, least, unsure } = siftLost(a.lost ?? [], showing, (id) => Boolean(o.thread(id)) || (unreadable(id), false));
   const any = !shown && !o.further;
-  const lost = partly.filter((x) => any || (o.mode === 'exact' && showing.has(x.threadId) && !USUAL.includes(x.why)));
+  const none = (shown && a.none) || [];
+  const lost = partly.filter((x) => any || (!USUAL.includes(x.why) && (none.length > 0 || (o.mode === 'exact' && x.why !== 'open' && showing.has(x.threadId)))));
   const quiet = partly.filter((x) => !lost.includes(x));
   const but = [
     ...(quiet.some((x) => x.why === 'open') ? ['tools still running'] : []),
-    ...(quiet.some((x) => !USUAL.includes(x.why)) ? ['text indexed only in part'] : []),
-    ...(quiet.some((x) => x.why !== 'open' && USUAL.includes(x.why)) ? ['output left out'] : []),
+    ...(quiet.some((x) => x.why !== 'open' && !USUAL.includes(x.why)) ? ['text indexed only in part'] : []),
+    ...(quiet.some((x) => USUAL.includes(x.why)) ? ['output left out'] : []),
   ].join(' or ');
-  const complete = !o.down && !unread.size && !unlooked && !behind.length && !lost.length;
+  const complete = !o.down && !unread.size && !unlooked && !pending.length && !failed.length && !lost.length && !unsure;
   const missing = [
+    none.length ? `No event searched has ${none.slice(0, 5).map((w) => `"${w}"`).join(', ')}${none.length > 5 ? ` or ${none.length - 5} more of the words` : ''}.` : '',
     a.blank ? "There's no word or number in that to search for." : '',
     o.down ? `The index is down (${o.down}), so new events aren't being indexed.` : '',
-    pending.length ? `${least}${pending.length} thread${pending.length === 1 ? ' is' : 's are'} still being indexed${named(pending, o.thread)}, so a match may be missing.` : '',
-    failed.length ? `${least}${failed.length} thread${failed.length === 1 ? '' : 's'} couldn't be indexed${named(failed, o.thread)} and will be tried again.` : '',
+    pending.length ? `${pendingMore ? 'At least ' : ''}${pending.length} thread${pending.length === 1 ? ' is' : 's are'} still being indexed${named(pending, o.thread)}, so a match may be missing.` : '',
+    failed.length ? `${failedMore ? 'At least ' : ''}${failed.length} thread${failed.length === 1 ? '' : 's'} couldn't be indexed${named(failed, o.thread)} and will be tried again.` : '',
     unread.size ? `${unread.size} thread${unread.size === 1 ? "'s record" : "s' records"} can't be read now, so nothing in ${unread.size === 1 ? 'it' : 'them'} is shown.` : '',
     unlooked ? "There wasn't time to check that every thread is indexed, so a match may be missing." : '',
     complete ? `Every thread here is indexed${but ? `, but some have ${but}` : ''}.` : '',
-    lostNote(lost, any && ofThem.more, o.thread),
+    lostNote(lost, least, o.thread),
+    unsure ? "There wasn't time to check every thread for text that isn't in the index, so a match may be missing." : '',
     !complete && but ? `Some threads have ${but}.` : '',
     a.leftOut?.length ? `Left out as too common to rank by: ${a.leftOut.map((w) => `"${w}"`).join(', ')}.` : '',
     a.letters?.length ? `Not searched for, as single letters or digits: ${a.letters.map((w) => `"${w}"`).join(', ')} (exact mode finds them).` : '',
