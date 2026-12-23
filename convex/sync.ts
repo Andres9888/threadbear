@@ -2183,10 +2183,14 @@ export const heartbeat = mutation({
     if (!existing?.wakesSeeded) await seedWakes(ctx, runner.runnerId);
     // A runner from before view counts gets its count within a minute of
     // this backend, without waiting for a thread to change.
-    if (!(await ctx.db.query('viewCounts').withIndex('by_runnerId', (q) => q.eq('runnerId', runner.runnerId)).unique())) await recountViews(ctx, runner.runnerId);
+    const readCounts = () => ctx.db.query('viewCounts').withIndex('by_runnerId', (q) => q.eq('runnerId', runner.runnerId)).unique();
+    let counted = await readCounts();
+    if (!counted) {
+      await recountViews(ctx, runner.runnerId);
+      counted = await readCounts();
+    }
     // API 40: link the threads it had before projectThreads, once. Marked
     // before it runs, so the next heartbeat doesn't start a second pass.
-    const counted = await ctx.db.query('viewCounts').withIndex('by_runnerId', (q) => q.eq('runnerId', runner.runnerId)).unique();
     if (counted && !counted.projectsLinked) {
       await ctx.db.patch(counted._id, { projectsLinked: true });
       await ctx.scheduler.runAfter(0, internal.sync.linkProjects, { runnerId: runner.runnerId, cursor: null });
@@ -2194,14 +2198,15 @@ export const heartbeat = mutation({
     // API 48: every project from before projectHeads, once.
     await seedHeads(ctx);
     // 7 Nov 2026: rows from before the backend's limits, once (limitsMigration).
-    await startLimitsMigration(ctx);
+    const limitsReady = await markSet(ctx, LIMITS_DONE);
+    if (!limitsReady) await startLimitsMigration(ctx);
     // 16 Nov 2026: shared pictures' storage URLs from before /share/image
     // ended, once (shareRekey.ts).
     // Only once limitsMigration is done: before, a file's check can say in
     // use when it isn't, and a page of old rows can be too big to read whole.
     // A run that has got no further for SHARE_REKEY_STALE_MS (a failure ends
     // it) goes on from where it got to; it goes on until one gets to the end.
-    if ((await markSet(ctx, LIMITS_DONE)) && !(await markSet(ctx, SHARE_REKEY_DONE))) {
+    if (limitsReady && !(await markSet(ctx, SHARE_REKEY_DONE))) {
       const started = await ctx.db.query('backendMarks').withIndex('by_name', (q) => q.eq('name', SHARE_REKEY_STARTED)).first();
       if (!started || (started.at ?? 0) < Date.now() - SHARE_REKEY_STALE_MS) {
         if (started) await ctx.db.patch(started._id, { at: Date.now() });
@@ -4110,7 +4115,9 @@ export const upsertAccounts = mutation({
     await actAs(ctx, caller, runnerId);
     const one = (id: string) => ctx.db.query('accounts').withIndex('by_runner_id', (q) => q.eq('runnerId', runnerId).eq('id', id)).unique();
     // A runner key's, as setAccounts: fitted, ones too big left out, at most CAP.accounts.
-    let count = caller.owner ? 0 : (await ctx.db.query('accounts').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).take(CAP.accounts + 1)).length;
+    // Only a new login needs a free slot. Usage updates can leave the other
+    // logins and their model lists unread.
+    let slotsLeft: number | undefined;
     const now = Date.now();
     await fillReadings(ctx);
     for (const given of accounts) {
@@ -4118,10 +4125,17 @@ export const upsertAccounts = mutation({
       if (!a) continue;
       const existing = await one(a.id);
       if (existing) await ctx.db.replace(existing._id, { ...a, runnerId });
-      else if (caller.owner || count < CAP.accounts) {
+      else {
+        if (!caller.owner) {
+          if (slotsLeft === undefined) {
+            const current = await ctx.db.query('accounts').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).take(CAP.accounts + 1);
+            slotsLeft = Math.max(0, CAP.accounts - current.length);
+          }
+          if (!slotsLeft) continue;
+          slotsLeft--;
+        }
         await ctx.db.insert('accounts', { ...a, runnerId });
-        count++;
-      } else continue;
+      }
       await putReading(ctx, runnerId, a);
     }
     for (const id of removed) {
@@ -5027,8 +5041,8 @@ async function markSet(ctx: QueryCtx | MutationCtx, name: string): Promise<boole
 // step is safe to run twice.
 const LIMITS_STALE_MS = 10 * 60_000;
 const limitsAt = (step: number, cursor: string | null) => JSON.stringify({ step, cursor });
+// Called by heartbeat and pruneFiles only while the completion mark is absent.
 async function startLimitsMigration(ctx: MutationCtx): Promise<void> {
-  if (await markSet(ctx, LIMITS_DONE)) return;
   const started = await ctx.db.query('backendMarks').withIndex('by_name', (q) => q.eq('name', LIMITS_STARTED)).first();
   if (started && (started.at ?? 0) > Date.now() - LIMITS_STALE_MS) return;
   // Anything but a position limitsAt wrote: from the beginning.
