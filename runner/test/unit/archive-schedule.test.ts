@@ -1030,11 +1030,11 @@ async function until(f: () => Promise<boolean> | boolean, what: string): Promise
 
 // `span`: a part of the day it was put in as that day's `..now`, as most of
 // these tests are about other things than how today is laid out; `exact`: as put.
-type Put = { span: string; exact: string; at: number; words: boolean; replaced: number };
+type Put = { t0: number; span: string; exact: string; at: number; words: boolean; replaced: number; t1: number | null };
 const folded = (p: Period, now: number): string => (p.t0 >= dayStart(now) ? span({ t0: dayStart(now), t1: null }) : span(p));
 // One after another the same, once.
 const once = (names: readonly string[]) => names.filter((x, i) => x !== names[i - 1]);
-type Extra = { start?: number; tickMs?: number; maxSegment?: number; kept?: () => string[]; handingOver?: () => string | undefined; disk?: true; answers?: string; cutWaitMs?: number };
+type Extra = { start?: number; tickMs?: number; maxSegment?: number; kept?: () => string[]; handingOver?: () => string | undefined; disk?: true; answers?: string };
 // A kept thread's thread.json, as the runner that keeps it writes it.
 const record = (home: string, id: string, more: Partial<ThreadRecord> = {}) => fs.writeFileSync(path.join(home, 'threads', id, 'thread.json'), JSON.stringify({ ...meta(id), status: 'idle', permissionMode: 'ask', ...more }));
 // The runner's side over a clock that runs on from `start`, moved by
@@ -1063,7 +1063,7 @@ async function runner(extra: Extra = {}) {
   const said: string[] = [];
   const told: string[] = [];
   const sw = { on: true, sync: true, segments: true, owner: true, tooOld: false, nums: true };
-  cs.hooks.put = (a) => (puts.push({ span: folded(a.span, now()), exact: span(a.span), at: now(), words: Boolean(a.segment), replaced: a.replaces.length }), undefined);
+  cs.hooks.put = (a) => (puts.push({ t0: a.span.t0, t1: a.span.t1, span: folded(a.span, now()), exact: span(a.span), at: now(), words: Boolean(a.segment), replaced: a.replaces.length }), undefined);
   const kinds: string[] = [];
   const known = { now: new KnownValues({ env: {}, folders: false, ...(extra.answers ? { answersDir: extra.answers } : {}) }) };
   // `disk`: B isn't this runner's, but the older one's, read from its files as main.ts does.
@@ -1092,7 +1092,7 @@ async function runner(extra: Extra = {}) {
       isPrivate: (id) => (secret.has(id) ? true : !extra.disk || recs.has(id) ? false : ((r) => r && Boolean(r.wasPrivate))(load(id))),
       now,
       script: new URL(`file://${workerFile}`),
-      limits: { tickMs: extra.tickMs ?? 3_600_000, putRetryMs: 0, ...(extra.cutWaitMs === undefined ? {} : { cutWaitMs: extra.cutWaitMs }), ...(extra.maxSegment ? { buildMaxSegment: extra.maxSegment } : {}) },
+      limits: { tickMs: extra.tickMs ?? 3_600_000, putRetryMs: 0, ...(extra.maxSegment ? { buildMaxSegment: extra.maxSegment } : {}) },
       ...(extra.kept ? { kept: extra.kept } : {}),
       ...(extra.handingOver ? { handingOver: extra.handingOver } : {}),
       text: {
@@ -1120,7 +1120,8 @@ async function runner(extra: Extra = {}) {
       await c.s.uploadNow();
       return (be.stored.get(id)?.throughSeq ?? -1) >= threads[id]!.seq;
     }, 'uploaded');
-    await until(async () => (await c.inner.index.call<{ pending: number }>({ kind: 'status' }, 10_000)).pending === 0, 'nothing pending');
+    // But one whose file can't be read (atRandom).
+    await until(async () => ((x) => x.pending === x.failed)(await c.inner.index.call<{ pending: number; failed: number }>({ kind: 'status' }, 10_000)), 'nothing pending');
   };
   return Object.assign(c, {
     home,
@@ -1152,16 +1153,18 @@ async function runner(extra: Extra = {}) {
       await up();
     },
     // The live segments that answer for a word, one name each: today twice is two files with it.
-    find: async (word: string) => {
-      const out: string[] = [];
+    find: async (word: string) => (await holders(word)).map((x) => folded(x, now())),
+    holders,
+  });
+  async function holders(word: string) {
+      const out: LiveSegment[] = [];
       for (const x of (await cs.live()).segments) {
         const files = cs.b.rows('archiveSegmentFiles').filter((f) => f.segmentId === x.id).sort((p, q) => p.part - q.part);
         const seg = await SegmentReader.open(partsReader(async (part, start, end) => new Uint8Array(cs.blobs.get(files[part]!.storageId)!.subarray(start, end))));
-        if (await seg.lookup(word)) out.push(folded(x, now()));
+        if (await seg.lookup(word)) out.push(x);
       }
       return out;
-    },
-  });
+  }
 }
 type Runner = Awaited<ReturnType<typeof runner>>;
 async function using(extra: Extra, f: (c: Runner) => Promise<void>): Promise<void> {
@@ -1705,8 +1708,10 @@ test("S9: something taken out of a week live as days while Convex answers nothin
     assert.equal(c.builds() - built, 1);
     // Hours begun meanwhile, with nothing to put, say nothing of Convex: said to fail once.
     assert.equal(reasons(c, 'every period'), 1, c.said.join('\n'));
+    // That try failing too counts from it, not on from those before it was taken out.
+    assert.equal(tryOf(c, -1)?.fails, 1);
     down = false;
-    await c.pass(65 * MIN, 5 * MIN);
+    await c.pass(12 * MIN, 2 * MIN);
     assert.deepEqual(await c.find('out'), []);
   }));
 
@@ -2114,6 +2119,21 @@ test("S9: a part refused as the day moves over from one segment: said to be uplo
   assert.equal(got({ old: AFTER }), undefined);
 });
 
+test('S9: tb status, today not put yet but yesterday\'s open segment built since midnight: it has some of today, by when it was built', () => {
+  const q = quiet(AFTER);
+  const open = dayStart(AFTER);
+  const old: LiveSegment = { id: 'old', t0: open - HOUR, t1: null, bytes: MIB };
+  q.live.segments = [...q.live.segments.filter((x) => x.t0 < old.t0), old];
+  const built = (at?: number) => progressOf(q.periods, q, AFTER, at === undefined ? {} : { old: at }).built;
+  assert.equal(built(open + 5 * MIN), open + 5 * MIN);
+  assert.equal(built(open), undefined);
+  assert.equal(built(), undefined);
+  old.at = open + MIN;
+  assert.equal(built(), true);
+  Object.assign(old, { t1: open });
+  assert.equal(built(open + 5 * MIN), undefined);
+});
+
 test('S9: a build asked for, of a block too big with an hour too big in it: the hour before, which that one holds back, is said to wait on it by its name', () =>
   using({ start: Date.UTC(2026, 11, 22, 11), maxSegment: SMALL }, async (c) => {
     c.threads[A]!.add(Date.UTC(2026, 11, 22, 0, 10), user('first'));
@@ -2285,6 +2305,45 @@ test("S9: a drop in the newer hour, noted after the last look: the closed hour's
   o.index.close();
 });
 
+test("S9: a drop in an hour begun after an old open segment was built isn't its, but one of text it was built with, stamped ahead, is", () => {
+  const o = openIndex();
+  const [H, next] = [
+    { t0: clockAt(0), t1: clockAt(1) },
+    { t0: clockAt(1), t1: null },
+  ];
+  o.clock.now = clockAt(0, 50);
+  const t = new Thread(o.threadsDir, A);
+  t.add(clockAt(0, 30), user('one'));
+  t.add(clockAt(2, 5), user('ahead'));
+  o.catchUp(A);
+  const db = o.index.db;
+  const old = { id: 'old', t0: H.t0, t1: null, buildSeq: 1 };
+  db.exec('DELETE FROM dirt_hour');
+  o.index.buildDone([{ t0: H.t0, t1: null, bytes: 1 }], 1, { buildSeq: 1, at: clockAt(0, 50) }, { live: [old] });
+  o.clock.now = clockAt(3, 30);
+  const live = [old, { id: 'new', t0: next.t0, t1: null, buildSeq: 2 }];
+  const drop = (h: number, dseq: number) => db.prepare("INSERT OR REPLACE INTO dirt_hour(hour, dseq, kind, dropped, since, at, drop_at) VALUES (?, ?, 'drop', ?, 1, 1, 1)").run(clockAt(h) / HOUR, dseq, dseq);
+  const reached = () => (db.prepare('SELECT dropped FROM dirt_hour WHERE hour = ?').get(clockAt(0) / HOUR) as { dropped: number } | undefined)?.dropped;
+  drop(3, 7);
+  o.index.dropsReach(live);
+  assert.equal(reached(), undefined);
+  drop(2, 8);
+  o.index.dropsReach(live);
+  assert.equal(reached(), 8);
+  // Another put keeps what was known of it, and forgets it with it.
+  db.exec('DELETE FROM dirt_hour');
+  o.index.buildDone([{ t0: clockAt(3), t1: null, bytes: 1 }], 9, { buildSeq: 3, at: clockAt(3, 30) }, { live: [old, { id: 'tail', t0: clockAt(3), t1: null, buildSeq: 3 }] });
+  drop(2, 10);
+  o.index.dropsReach(live);
+  assert.equal(reached(), 10);
+  // When it was built not known: all since may be its.
+  db.exec("DELETE FROM dirt_hour; DELETE FROM meta WHERE key IN ('builtAt', 'heldTo')");
+  drop(3, 11);
+  o.index.dropsReach(live);
+  assert.equal(reached(), 11);
+  o.index.close();
+});
+
 for (const first of ['an hour', 'the whole day, from the version before', 'an hour, and once more after it,'] as const)
   test(`S9: ${first} refused time after time as its newer text goes up, the old open segment still live with some of that: what is taken out of it is gone in 15 minutes`, () =>
     using({ start: first.startsWith('an hour') ? clockAt(1, 2) : clockAt(0, 20) }, async (c) => {
@@ -2331,45 +2390,62 @@ for (const first of ['an hour', 'the whole day, from the version before', 'an ho
 
 // A day at random, over ends of hours and of six, asleep, started again, with
 // Convex not answering, taking no more uploads, or refusing all but the open
-// hour, in parts up to 28 MiB: each word taken out is gone about as
-// soon as S7's rules, with all of the day in one segment, would have had it out after the same failures.
+// hour, in parts up to 28 MiB, a thread's read stopped part way and its file
+// not to be read for a while: each word taken out is gone as soon as the
+// longest of the waits that may hold it (each run beside the others), by
+// what is seen from outside, never by what the runner keeps of its tries. And
+// one taken out while a period is being built is in nothing put from it.
 async function atRandom(seed: number): Promise<number[]> {
   let x = seed * 2654435761;
   const rnd = () => ((x = (Math.imul(x ^ (x >>> 15), 2246822519) + 0x9e3779b9) | 0), ((x ^ (x >>> 13)) >>> 0) / 2 ** 32);
   const pick = <T>(xs: readonly T[]) => xs[Math.floor(rnd() * xs.length)]!;
-  const perHour = pick([1, 4.6]);
+  const perHour = pick([1, 4.6, 20]);
   const out: number[] = [];
   const log: string[] = [];
   await using({ start: clockAt(0, 20) + Math.floor(rnd() * 13) * HOUR }, async (c) => {
-    const said: { id: string; w: string; seq: number; ts: number }[] = [];
-    const taken: { w: string; ts: number; at: number; by7?: number }[] = [];
+    type Word = { id: string; w: string; seq: number; ts: number };
+    const said: Word[] = [];
+    const taken: { w: string; ts: number; at: number }[] = [];
     let down: { how: string; from: number; until: number } | undefined;
-    // When Convex last wouldn't, or this Mac was asleep.
-    let since = 0;
+    // What Convex last wouldn't take, and since when it does again; when this Mac was last asleep.
+    let last = { how: '', until: 0 };
+    let woke = 0;
+    // Puts sooner after the one before, of the same part, than its size allows: once an hour, for something taken out.
+    const ahead: { t0: number; at: number }[] = [];
+    const mib = (p: { t0: number; t1: number | null }, at: number) => Math.min(28, perHour * Math.max(0.1, ((p.t1 ?? at) - p.t0) / HOUR));
     let talk = 0.3;
-    // S7's day: when it was put last, and when a drop last had it put ahead of its time; text it lacks.
-    const day = { put: 0, early: 0, dirty: false };
+    // A's file not to be read, part way through it, until then.
+    let away = 0;
     c.cs.hooks.ticket = () => (down?.how === 'no answer' ? noAnswer() : down?.how === 'no more' ? refusal('rateLimited') : down?.how === 'refused' && (c.s as unknown as { going: Period }).going.t1 !== null ? refusal('tooMany') : undefined);
     const mark = (what: string) => log.push(`${new Date(c.now()).toISOString().slice(11, 16)} ${what}`);
-    const s7 = () => {
-      const now = c.now();
-      const db = new DatabaseSync(path.join(c.home, 'archive-search', 'index.db'), { readOnly: true });
-      const failed = (where: string) => db.prepare(`SELECT max(at) AS at, max(fails) AS fails FROM seg_tries WHERE fails > 0 AND ${where}`).get() as { at: number | null; fails: number };
-      const [all, own] = [failed('t0 = -1'), failed(`t0 >= ${dayStart(now)}`)];
-      db.close();
-      const waiting = taken.filter((t) => t.by7 === undefined);
-      const newest = Math.max(0, ...waiting.map((t) => t.at));
-      const held = (l: typeof all, least: number, most: number) => l.at !== null && now - l.at < (newest > l.at ? least : Math.min(most, least * 2 ** (l.fails - 1)));
-      if (down || held(all, 10 * MIN, HOUR) || held(own, 15 * MIN, 6 * HOUR) || now - day.put < 15 * MIN) return;
-      const soon = now - day.put < Math.min(120, 3 * perHour * ((now - dayStart(now)) / HOUR)) * MIN;
-      if (waiting.length) {
-        if (soon && now - day.early < HOUR) return;
-        if (now - newest < 2 * MIN && now - Math.min(...waiting.map((t) => t.at)) < 10 * MIN) return;
-        if (soon) day.early = now;
-        for (const t of waiting) t.by7 = now;
-      } else if (soon || !day.dirty) return;
-      Object.assign(day, { put: now, dirty: false });
+    const { file } = c.threads[A]!;
+    const mend = () => {
+      if (!away) return;
+      fs.rmdirSync(file);
+      fs.renameSync(`${file}.was`, file);
+      away = 0;
+      mark('A read again');
     };
+    // One taken out as a build has begun, or is about to end.
+    let during: { t: Word; when: string; had: Set<string> } | undefined;
+    const hook = () => {
+      const { index } = c.inner;
+      const call = index.call;
+      index.call = async (ask, ms) => {
+        const { kind } = ask as { kind: string };
+        const answer = kind === 'buildRun' && during?.when === 'built' ? await call<never>(ask, ms) : undefined;
+        if (during && (kind === during.when || answer) && !taken.some((t) => t.w === during!.t.w)) {
+          const { t } = during;
+          during.had = new Set((await c.cs.live()).segments.map((s) => s.id));
+          cutTo(c, t.id, t.seq, t.seq);
+          heard(c, t.id);
+          taken.push({ w: t.w, ts: t.ts, at: c.now() });
+          mark(`out ${t.w}, at ${during.when}`);
+        }
+        return answer ?? call(ask, ms);
+      };
+    };
+    hook();
     for (let i = 0, end = c.now() + 6 * HOUR; c.now() < end || taken.length; i++) {
       // More likely when it's hardest: just after a put, or as Convex answers again.
       let likely = 0.03;
@@ -2378,27 +2454,43 @@ async function atRandom(seed: number): Promise<number[]> {
         mark('up');
         likely = 0.7;
         if (down.how === 'refused') refused = down.from;
+        last = { how: down.how, until: c.now() };
         down = undefined;
+      }
+      if (away && c.now() >= Math.min(away, end)) {
+        mend();
+        await c.uploaded(A);
       }
       if (c.puts.at(-1) && c.now() - c.puts.at(-1)!.at < 4 * MIN) likely = 0.15;
       if (rnd() < 0.03) talk = pick([0, 0, 0.3]);
       if (c.now() < end) {
         if (rnd() < talk) {
-          const id = pick([A, B]);
+          const id = away ? B : pick([A, B]);
           const w = `w${i}x`;
           const ts = rnd() < 0.2 ? Math.max(dayStart(c.now()), c.now() - Math.floor(rnd() * 5 * HOUR)) : c.now();
           said.push({ id, w, seq: await word(c, id, w, ts), ts });
-          day.dirty = true;
         }
         if (said.length && rnd() < likely) {
           // After refusals, the first from just after an hour began: the segment of the hour before, still open, has it too.
           const t = said.find((x) => x.ts > refused && x.ts % HOUR < 15 * MIN) ?? pick(said);
           said.splice(said.indexOf(t), 1);
           if ((await c.find(t.w)).length) {
-            await takeOut(c, t.id, t.seq);
+            if (away && t.id === A) {
+              cutTo(c, A, t.seq, t.seq);
+              heard(c, A);
+              await flushed(c);
+            } else await takeOut(c, t.id, t.seq);
             taken.push({ w: t.w, ts: t.ts, at: c.now() });
             mark(`out ${t.w}`);
+            // At times its first try is the one that fails.
+            if (!down && rnd() < 0.3) {
+              down = { how: pick(['no answer', 'no more']), from: c.now(), until: c.now() + (12 + rnd() * 15) * MIN };
+              mark(down.how);
+            }
           }
+        } else if (said.length && rnd() < 0.1) {
+          const t = pick(said);
+          if ((await c.find(t.w)).length) during = { t, when: pick(['buildStart', 'buildRun', 'built']), had: new Set() };
         }
         if (!down && rnd() < 0.03) {
           const how = pick(['no answer', 'no more', 'refused']);
@@ -2406,42 +2498,82 @@ async function atRandom(seed: number): Promise<number[]> {
           if (how === 'refused') talk = 0.3;
           mark(how);
         }
-        if (rnd() < 0.01) await c.restart();
-      }
-      s7();
+        if (!away && said.some((t) => t.id === A) && rnd() < 0.015) {
+          // Something short first: a worker started again reads a thread's file from its start before it goes on.
+          await c.say(A, 'before it');
+          c.slowly(true);
+          c.threads[A]!.add(c.now(), ...Array.from({ length: 1500 }, (_, k) => user(`${'long words here '.repeat(40)}n${k}`)));
+          await c.inner.index.call({ kind: 'update', threads: [{ id: A, cuts: cutsNow(c, A) }] }, 10_000);
+          await until(async () => !(await wholeNow(c, A)), 'part read');
+          fs.renameSync(file, `${file}.was`);
+          fs.mkdirSync(file);
+          c.slowly(false);
+          await until(async () => (await c.inner.index.call<{ failed: number }>({ kind: 'status' }, 60_000)).failed === 1, 'not to be read');
+          away = c.now() + (20 + rnd() * 150) * MIN;
+          mark('A part read, and no more of it');
+        }
+        if (rnd() < 0.01) {
+          await c.restart();
+          hook();
+          mark('started again');
+        }
+      } else mend();
       const n = c.puts.length;
       await c.pass();
-      for (const p of c.puts.slice(n)) mark(`put ${p.exact.replaceAll('2026-12-22', '')}`);
-      if (down) {
-        since = c.now();
-        // S7's may have got it out just before; as well not.
-        for (const t of taken) t.by7 = undefined;
+      for (const [k, p] of c.puts.entries()) {
+        if (k < n) continue;
+        mark(`put ${p.exact.replaceAll('2026-12-22', '')}`);
+        const was = c.puts.slice(0, k).findLast((q) => q.exact === p.exact);
+        if (was && p.at - was.at < 3 * MIN * mib(p, was.at) + 2 * MIN) ahead.push({ t0: p.t0, at: p.at });
       }
-      sized(c, (p) => Math.min(28, perHour * Math.max(0.1, ((p.t1 ?? c.now()) - p.t0) / HOUR)));
+      if (during) {
+        const { t, had } = during;
+        if (taken.some((x) => x.w === t.w)) {
+          assert.deepEqual((await c.holders(t.w)).filter((s) => !had.has(s.id)).map(span), [], `seed ${seed}: ${t.w} put after it was taken out\n${log.join('\n')}`);
+          said.splice(said.indexOf(t), 1);
+          if (!(away && t.id === A)) await c.uploaded(t.id);
+        }
+        during = undefined;
+      }
+      sized(c, (p) => mib(p, c.now()));
+      const layout = plan(c.now());
       for (const t of [...taken]) {
-        // Never held to less than its longest ordinary wait: 15 minutes after a put, and 10 to be quiet.
-        // The second of a part within the hour waits for the hour, as S7's did for the whole day (there the first may not have counted).
-        const early = tryOf(c, periodOf(plan(c.now()), t.ts).t0)?.early ?? 0;
-        const by = Math.max(t.by7 ?? Infinity, Math.max(t.at, since) + 27 * MIN, early + HOUR) + 4 * MIN;
-        if ((await c.find(t.w)).length) {
-          assert.ok(c.now() <= by, `seed ${seed}, ${perHour} MiB an hour: ${t.w} still there\n${log.join('\n')}`);
+        const holds = await c.holders(t.w);
+        if (!holds.length) {
+          mark(`gone ${t.w}`);
+          out.push((c.now() - t.at) / MIN);
+          taken.splice(taken.indexOf(t), 1);
           continue;
         }
-        mark(`gone ${t.w}`);
-        out.push((c.now() - t.at) / MIN);
-        taken.splice(taken.indexOf(t), 1);
+        // Only a put of the period one starts in takes it out: refused, unless that's the open hour.
+        const parts = holds.map((s) => periodOf(layout, s.t0));
+        const inOne = (ts: number) => parts.some((p) => ts >= p.t0 && ts < (p.t1 ?? Infinity));
+        const closed = parts.some((p) => p.t1 !== null);
+        const stops = (how: string) => how && (how !== 'refused' || closed);
+        if (down && stops(down.how)) continue;
+        const by = Math.max(
+          // Quiet, 10 minutes at most, from when it was taken out or this Mac woke.
+          Math.max(t.at, woke) + 10 * MIN,
+          // 15 minutes after a put of its part.
+          ...c.puts.filter((p) => inOne(p.t0)).map((p) => p.at + 15 * MIN),
+          // The second out of a part within the hour waits for the hour.
+          ...ahead.filter((p) => inOne(p.t0)).map((p) => p.at + HOUR),
+          // After failures, as long again as they had gone on since it was taken out.
+          stops(last.how) ? last.until + (last.how === 'refused' ? 15 * MIN + Math.max(0, last.until - t.at) : Math.min(HOUR, 10 * MIN + Math.max(0, last.until - t.at))) : 0,
+        );
+        assert.ok(c.now() <= by + 4 * MIN, `seed ${seed}, ${perHour} MiB an hour: ${t.w} still there\n${log.join('\n')}`);
       }
       const asleep = rnd() < 0.01;
       c.advance((asleep ? 10 + Math.floor(rnd() * 90) : 2) * MIN);
-      if (asleep) (mark('awake'), (since = c.now()));
+      if (asleep) (mark('awake'), (woke = c.now()));
     }
   });
   return out;
 }
 
 // Those that found each of what the review did, before it was fixed; `SEEDS=1,2,3` for others.
-for (const seed of process.env.SEEDS?.split(',').map(Number) ?? [8, 32, 34, 36])
-  test(`S9: what is taken out of today, at random (${seed}), beside S7's rules`, async () => void (await atRandom(seed)));
+for (const seed of process.env.SEEDS?.split(',').map(Number) ?? [17, 33, 45, 100])
+  test(`S9: what is taken out of today, at random (${seed})`, async () => void (await atRandom(seed)));
 
 for (const what of ['the experiment', 'sync', 'an older backend (the archive)', 'an older backend (its segments)', 'a runner key', 'a handover'] as const) {
   test(`S7: off by ${what}: no build and no call; on again, it goes on; switched off mid-put, it stops there`, async () => {
@@ -2791,18 +2923,6 @@ test('S7b: `sent` rising touches days only up to what Convex was known to hold a
   }
 });
 
-test('S7b: a cut waits only where the thread is in with other cuts, not one with none new, nor one not read yet', () => {
-  const o = openIndex();
-  new Thread(o.threadsDir, A).add(NOW, user('one'), user('two'));
-  const cut = [{ from: 1, to: 1 }];
-  const waits = () => [o.index.cutsWait(A, []), o.index.cutsWait(A, cut)];
-  assert.deepEqual(waits(), [false, false]);
-  o.catchUp(A);
-  assert.deepEqual(waits(), [false, true]);
-  o.catchUp(A, cut);
-  assert.deepEqual(waits(), [true, false]);
-});
-
 test("S7b: `sent` rising touches nothing from before the thread was moved here: that text is another runner's", () => {
   const o = openIndex();
   const t = new Thread(o.threadsDir, A);
@@ -2888,61 +3008,6 @@ test("S7b: a cut in a thread whose file can't be read holds nothing up", () =>
     assert.deepEqual([c.builds(), await c.find('today')], [1, [TODAY]]);
     const left = await readSeq(c, B);
     assert.deepEqual([left.includes('longrun'), left.includes('stays')], [false, true], 'only what was cut is out of the index');
-  }));
-
-test('S7b: a cut that never gets applied holds a build up for a minute, not one for each try: given up, put later', () =>
-  using({ cutWaitMs: 0 }, async (c) => {
-    // Two periods to build: the second waits for the same cut, so isn't tried.
-    c.threads[A]!.add(FIRST, user('november'));
-    await c.say(A, 'today');
-    const call = c.inner.index.call;
-    // Said to be in at times, but never for long enough to start.
-    let asks = 0;
-    c.inner.index.call = async (ask, ms) => {
-      const { kind } = ask as { kind: string };
-      if (kind === 'buildStart') return (c.kinds.push(kind), { cuts: true } as never);
-      return kind === 'cutsWait' ? ((++asks % 100 !== 0) as never) : call(ask, ms);
-    };
-    const s = c.s as unknown as { freshForBuild: () => Promise<string[]> };
-    const fresh = s.freshForBuild.bind(c.s);
-    let made = 0;
-    s.freshForBuild = () => (made++, fresh());
-    // And one try ended by something else part way.
-    const settled = c.known.now.settled.bind(c.known.now);
-    c.known.now.settled = async (ms?: number) => (made === 2 ? false : settled(ms));
-    assert.deepEqual(await c.pass(), []);
-    assert.ok(asks >= 299 && asks <= 300, `${asks} asks`);
-    assert.equal(tryOf(c, -1)?.fails, 1, 'what holds every period up, not a failure of this one');
-    // Once at each try's start and once each time the cut was said to be in.
-    assert.equal(made, 5, `everything made fresh ${made} times`);
-    assert.ok(c.said.some((m) => m.includes('still being taken out of the index')), c.said.join());
-    c.inner.index.call = call;
-    assert.deepEqual([...new Set(spanOf(await c.pass(2 * HOUR)))].sort(), [NOV, TODAY].sort());
-  }));
-
-test("S7b: a cut sent with a read_thread's look counts at once for a build, though the thread's file couldn't be read before", () =>
-  using({}, async (c) => {
-    await c.say(B, 'longrun');
-    const { file } = c.threads[B]!;
-    fs.renameSync(file, `${file}.was`);
-    fs.mkdirSync(file);
-    const ask = (more: object) => c.inner.index.call<object>({ threadId: B, ...more }, 10_000);
-    const failed = async () => (await c.inner.index.call<{ failed: number }>({ kind: 'status' }, 10_000)).failed;
-    (c.s as unknown as { mark: (id: string) => void }).mark(B);
-    await flushed(c);
-    await until(async () => (await failed()) === 1, 'tried and failed');
-    fs.rmdirSync(file);
-    fs.renameSync(`${file}.was`, file);
-    const waits = () => c.inner.index.call<boolean>({ kind: 'cutsWait' }, 10_000);
-    assert.equal(await waits(), false);
-    // Behind a look at a big one, so the worker is asked before it gets to this.
-    const big = '44444444-dddd-4000-8000-000000000001';
-    new Thread(path.join(c.home, 'threads'), big).add(FIRST, ...Array.from({ length: 4000 }, (_, i) => user(`filler ${i} ${'x y z '.repeat(200)}`)));
-    const [, , waiting] = await Promise.all([ask({ threadId: big, kind: 'catchUp', cuts: [], maxMs: 5_000 }), ask({ kind: 'catchUp', cuts: [{ from: 1, to: 1 }], maxMs: 5_000 }), waits()]);
-    assert.equal(waiting, true);
-    await until(async () => (await failed()) === 0, 'read again');
-    assert.equal(await waits(), false);
-    assert.equal((await readSeq(c, B)).includes('longrun'), false);
   }));
 
 test("S7b: an ask_secret answered on a kept thread is masked in what's indexed next, and one on this runner's own starts no look", async () => {
@@ -3186,6 +3251,7 @@ const forty = async (late: boolean) => {
     while ((up as { more?: true } | undefined)?.more) up = await w.call({ kind: 'initMore' });
     const busy = ids.slice(0, 40);
     for (const t of threads.slice(0, 40)) t.add(NOW, user('begun'));
+    await w.call({ kind: 'confirm', marks: [], complete: true });
     await w.call({ kind: 'threads', threads: list(busy) });
     const due = async () => Boolean(((await w.call({ kind: 'buildDue' })) as { look?: true }).look);
     await until(due, 'read once');
@@ -3289,6 +3355,264 @@ test('S9: the runner started again with a thread part read: the schedule goes on
     assert.ok((await go(14 * MIN)).length, 'put meanwhile');
     assert.deepEqual(await c.find('beside'), [TODAY]);
     await rest();
+  }));
+
+const cutsNow = (c: Runner, id: string) => (c.recs.get(id)!.rewinds ?? []).map(({ from, to }) => ({ from, to }));
+const wholeNow = async (c: Runner, id: string) => (await c.inner.index.call<{ threads: { id: string; whole: boolean }[] }>({ kind: 'uploadState' }, 60_000)).threads.find((t) => t.id === id)!.whole;
+
+for (const [when, how] of [['as it begins', 'not heard of'], ['as it ends', 'heard of']] as const)
+    test(`S9: a message cut while its period is built (${when}, ${how}), its thread long to read again: not in what is put`, () =>
+      using({}, async (c) => {
+        const { say } = await partWay(c);
+        await say('more');
+        c.advance(15 * MIN);
+        const had = c.puts.length;
+        const { index } = c.inner;
+        const call = index.call;
+        index.call = async (ask, ms) => {
+          if ((ask as { kind: string }).kind !== 'buildRun') return call(ask, ms);
+          index.call = call;
+          const answer = when === 'as it ends' ? await call<never>(ask, ms) : undefined;
+          cutTo(c, A, 1, 1);
+          if (how === 'heard of') heard(c, A);
+          return answer ?? call(ask, ms);
+        };
+        await c.pass();
+        assert.ok(c.puts.length > had, 'put all the same');
+        assert.equal(await wholeNow(c, A), false, 'read too soon to tell');
+        assert.deepEqual([await c.find('longword'), await c.find('more')], [[], [TODAY]]);
+        c.slowly(false);
+      }));
+
+test("S9: a message cut from a thread part read, whose file then can't be read: gone at the next put, and in no later one", () =>
+  using({}, async (c) => {
+    const { say } = await partWay(c);
+    const { file } = c.threads[A]!;
+    fs.renameSync(file, `${file}.was`);
+    fs.mkdirSync(file);
+    c.slowly(false);
+    await until(async () => (await c.inner.index.call<{ failed: number }>({ kind: 'status' }, 60_000)).failed === 1, 'not to be read');
+    cutTo(c, A, 1, 1);
+    heard(c, A);
+    for (let i = 0; i < 6; i++) {
+      await say(`beside${i}`);
+      await c.pass(20 * MIN);
+      assert.deepEqual([await c.find('longword'), await c.find(`beside${i}`)], [[], [TODAY]]);
+    }
+    assert.equal(await wholeNow(c, A), false);
+  }));
+
+test("S9: a cut made while its period is built that can't be sent (its folder's secrets not read): what was built isn't put; its thread is left out till it's sent", () =>
+  using({}, async (c) => {
+    await word(c, A, 'secretword');
+    await c.say(B, 'beside');
+    const s = c.s as unknown as { flushIds: (ids: string[]) => Promise<void> };
+    const flushIds = s.flushIds.bind(c.s);
+    const { index } = c.inner;
+    const call = index.call;
+    index.call = async (ask, ms) => {
+      if ((ask as { kind: string }).kind === 'buildRun' && index.call !== call) {
+        index.call = call;
+        cutTo(c, A, 1, 1);
+        s.flushIds = async (ids) => flushIds(ids.filter((id) => id !== A));
+        heard(c, A);
+      }
+      return call(ask, ms);
+    };
+    await c.pass();
+    assert.deepEqual([await c.find('secretword'), await c.find('beside')], [[], [TODAY]]);
+    s.flushIds = flushIds;
+    await c.pass(20 * MIN);
+    assert.deepEqual(await c.find('secretword'), []);
+  }));
+
+test("S9: a list of live segments cut short says nothing of the rest: what is taken out of any period hurries the shared wait", async () => {
+  const w = worker();
+  const home = tmpDir();
+  const db = path.join(home, 'archive-search', 'index.db');
+  const t = new Thread(path.join(home, 'threads'), A);
+  t.add(Date.now(), user('one'), user('two'));
+  const today = (id: string) => ({ id, t0: Date.UTC(2026, 9, 1), t1: Date.UTC(2026, 10, 1), bytes: 1 });
+  const free = { recent: 1e12, older: 1e12 };
+  try {
+    await w.call({ kind: 'values', values: [] });
+    const init = async () => {
+      let up = await w.call({ kind: 'init', dbFile: db, threadsDir: path.join(home, 'threads') });
+      while ((up as { more?: true } | undefined)?.more) up = await w.call({ kind: 'initMore' });
+      await w.call({ kind: 'threads', threads: [{ id: A, cuts: [] }] });
+      await w.call({ kind: 'confirm', marks: [{ id: A, through: 2, rev: 1, holes: [] }], complete: true });
+      await w.call({ kind: 'sent', marks: [[A, 2]] });
+    };
+    await init();
+    const due = async (look?: object) => ((await w.call({ kind: 'buildDue', ...(look ? { look } : {}) })) as { look?: true; due?: object });
+    await until(async () => Boolean((await due()).look), 'read');
+    const look = (more: boolean) => ({ live: { segments: [today('x')], more }, free, at: Date.now() });
+    // A failure of everyone's five times over, 12 minutes ago, then something taken out.
+    const fail = () => {
+      const d = new DatabaseSync(db);
+      d.prepare('INSERT OR REPLACE INTO seg_tries(t0, t1, at, fails, dseq) VALUES (-1, NULL, ?, 5, 0)').run(Date.now() - 12 * MIN);
+      d.close();
+    };
+    await due(look(false));
+    const cut = { kind: 'catchUp', threadId: A, cuts: [{ from: 1, to: 1 }], maxMs: 5000 };
+    await w.call(cut);
+    fail();
+    assert.deepEqual(await due(), {}, 'not in any it lists');
+    const clear = new DatabaseSync(db);
+    clear.exec('DELETE FROM seg_tries');
+    clear.close();
+    await due(look(true));
+    fail();
+    assert.deepEqual(await due(), { look: true }, 'cut short');
+    const again = new DatabaseSync(db);
+    again.exec('DELETE FROM seg_tries');
+    again.close();
+    await due(look(false));
+    fail();
+    assert.deepEqual(await due(), {});
+    await w.call({ kind: 'putUnsure' });
+    assert.deepEqual(await due(), { look: true }, 'a put with no answer');
+    await due(look(false));
+    fail();
+    assert.deepEqual(await due(), {});
+    await init();
+    await until(async () => Boolean((await due()).look), 'the index opened again');
+  } finally {
+    await w.close();
+  }
+});
+
+test("S9: a cut the index can't take out of its rows: its thread is left out whole, and noted; once it can, all but the cut is back", () =>
+  using({}, async (c) => {
+    c.threads[A]!.add(c.now(), user('secretword'), user('stays'));
+    await c.uploaded(A);
+    await c.say(B, 'beside');
+    await c.pass();
+    const db = () => new DatabaseSync(path.join(c.home, 'archive-search', 'index.db'));
+    const run = (sql: string) => {
+      const d = db();
+      d.exec(sql);
+      d.close();
+    };
+    run("CREATE TRIGGER no BEFORE DELETE ON rows BEGIN SELECT RAISE(ABORT, 'no'); END");
+    cutTo(c, A, 1, 1);
+    heard(c, A);
+    await flushed(c);
+    c.threads[B]!.add(c.now(), user('more'), turnEnd);
+    await until(async () => {
+      await c.s.range(B, { fromSeq: c.threads[B]!.seq - 1 });
+      await c.s.uploadNow();
+      return (c.be.stored.get(B)?.throughSeq ?? -1) >= c.threads[B]!.seq;
+    }, 'uploaded');
+    await c.pass(15 * MIN);
+    assert.deepEqual([await c.find('secretword'), await c.find('stays'), await c.find('more')], [[], [], [TODAY]]);
+    const d = db();
+    assert.deepEqual(d.prepare('SELECT id FROM left_out').all().map((r) => (r as { id: string }).id), [A]);
+    d.close();
+    assert.ok(c.said.some((m) => m.includes('taking what was cut out of a thread failed')));
+    run('DROP TRIGGER no');
+    c.advance(HOUR);
+    await c.inner.index.call({ kind: 'threads', threads: [A, B].map((id) => ({ id, cuts: cutsNow(c, id) })) }, 10_000);
+    await c.uploaded(A);
+    await c.pass(20 * MIN);
+    assert.deepEqual([await c.find('secretword'), await c.find('stays')], [[], [TODAY]]);
+  }));
+
+test('S9: a removal whose early put fails is tried again as any failure is, 15 minutes on, then 30 and 60; the one that works counts for the hour', () =>
+  using({ start: clockAt(12, 10) }, async (c) => {
+    const first = await word(c, A, 'secretone', clockAt(7));
+    const second = await word(c, A, 'secrettwo', clockAt(8));
+    c.advance(6 * MIN);
+    await c.pass();
+    const at = c.now();
+    sized(c, () => 28);
+    c.advance(MIN);
+    c.cs.hooks.ticket = () => refusal('tooMany');
+    await takeOut(c, A, first);
+    const tries: number[] = [];
+    for (let m = 1; m < 65; m++) {
+      const n = c.builds();
+      await c.pass();
+      if (c.builds() > n) tries.push(Math.round((c.now() - at) / MIN));
+      c.advance(MIN);
+    }
+    assert.deepEqual(tries.slice(0, 3).map((t, i) => t - (tries[i - 1] ?? 0)), [15, 15, 30]);
+    assert.equal(tryOf(c, clockAt(6))!.early, null, 'none of them counts');
+    // Another out ends the wait: put at once, and that one counts.
+    c.cs.hooks.ticket = undefined;
+    c.advance(15 * MIN);
+    await takeOut(c, A, second);
+    assert.ok((await gone(c, 'secrettwo')) <= 11);
+    assert.deepEqual(await c.find('secretone'), []);
+  }));
+
+test('S9: a put that went in, its answer lost, then no answer at all: what is taken out of it as Convex answers again hurries the shared wait', () =>
+  using({ start: clockAt(6, 5) }, async (c) => {
+    await c.say(A, 'before', clockAt(5));
+    c.advance(11 * MIN);
+    await c.pass();
+    assert.deepEqual(await c.exactly(), ['2026-12-22..2026-12-22T06:00']);
+    const seq = await word(c, A, 'secretone');
+    const count = c.cs.hooks.put!;
+    c.cs.hooks.put = (a, n) => (void count(a, n), (c.cs.hooks.live = c.cs.hooks.ticket = noAnswer), (c.cs.hooks.put = noAnswer), { lose: true });
+    for (let i = 0; i < 260 && (tryOf(c, -1)?.fails ?? 0) < 5; i++) await c.pass(MIN, MIN);
+    assert.equal((await c.find('secretone')).length, 1);
+    c.cs.hooks.live = c.cs.hooks.ticket = undefined;
+    c.cs.hooks.put = count;
+    await takeOut(c, A, seq);
+    const took = await gone(c, 'secretone');
+    assert.ok(took <= 11, `${took}`);
+  }));
+
+for (const read of ['every thread read in', 'none read in yet'] as const)
+  test(`S9: the index made again, ${read}, before Convex has said what it holds: nothing is put, asked for or not, and nothing is lost there`, () =>
+    using({}, async (c) => {
+      c.threads[A]!.add(Date.UTC(2026, 10, 5), user('november'));
+      await c.say(A, 'today');
+      await c.pass(20 * MIN);
+      await c.s.close();
+      fs.rmSync(path.join(c.home, 'archive-search'), { recursive: true });
+      c.slowly(read === 'none read in yet');
+      // The day over: laid out otherwise than what's live.
+      c.advance(DAY);
+      await c.restart();
+      if (read === 'every thread read in') await until(async () => ((x) => x.threads === 1 && !x.pending)(await c.inner.index.call<{ pending: number; threads: number }>({ kind: 'status' }, 60_000)), 'read');
+      for (const at of [undefined, Date.UTC(2026, 10, 5)]) {
+        const r = await c.s.build({ upload: true, ...(at ? { at } : {}) });
+        assert.match(JSON.stringify(r), /nothing is put/);
+      }
+      assert.deepEqual(await c.pass(2 * HOUR), []);
+      assert.deepEqual([(await c.find('november')).length, (await c.find('today')).length], [1, 1]);
+      if (read === 'every thread read in') assert.match(formatIndex({ ...(await status(c)), progress: undefined } as never), /starts once Convex has said what it holds/);
+      c.slowly(false);
+      await c.uploaded(A);
+      await c.pass(2 * HOUR);
+      assert.deepEqual([(await c.find('november')).length, (await c.find('today')).length], [1, 1]);
+    }));
+
+test('S9: an hour too big for one segment, the old open one still live in its place: what is taken out of hours begun since does not build it again; what is taken out of it does', () =>
+  using({ start: clockAt(1, 50), maxSegment: SMALL }, async (c) => {
+    fifty(c, 'x', 22);
+    await c.uploaded(A);
+    await c.pass();
+    assert.equal((await c.cs.live()).segments[0]!.t1, null);
+    fifty(c, 'y', 22);
+    await c.uploaded(A);
+    c.advance(2 * HOUR);
+    await c.pass(HOUR);
+    const tries = () => tryOf(c, clockAt(1))!.at;
+    const was = tries();
+    for (let i = 0; i < 6; i++) {
+      const seq = await word(c, B, `later${i}`);
+      await c.pass(16 * MIN);
+      await takeOut(c, B, seq);
+      await c.pass(16 * MIN);
+      assert.deepEqual(await c.find(`later${i}`), []);
+    }
+    assert.equal(tries(), was, 'not once');
+    await cutFirst(c, 1);
+    await c.pass(20 * MIN);
+    assert.ok(tries() > was);
   }));
 
 test('S7: nothing is due before the threads are listed, however empty the queue; once they are, it is', () =>
@@ -3531,10 +3855,10 @@ test("S7: a try's note: begun, a failure that stands; excused, all as it was bef
       db.close();
     };
     set();
-    await note({ how: 'begun', early: true });
+    await note({ how: 'begun' });
     const begun = row();
-    assert.ok(begun.at > before.at && begun.dseq >= 0 && begun.early! > 2);
-    assert.deepEqual([begun.fails, begun.needs, begun.put, begun.lost], [5, null, 3, 5]);
+    assert.ok(begun.at > before.at && begun.dseq >= 0);
+    assert.deepEqual([begun.fails, begun.needs, begun.put, begun.early, begun.lost], [5, null, 3, 2, 5]);
     await note({ how: 'excused' });
     assert.deepEqual(row(), before);
     await note({ how: 'begun' });
@@ -3939,6 +4263,7 @@ test('S8: tb status end to end: when today last went up, what waits for room, an
 test('S8: a day whose build had no text to put is said as nothing uploaded', () =>
   using({}, async (c) => {
     // Its text isn't in Convex yet, so the build of today is empty.
+    await c.s.uploadNow();
     c.threads[A]!.add(c.now(), user('today'));
     await c.s.range(A, { fromSeq: 1 });
     const r = await c.s.build({ upload: true, at: c.now() });
@@ -4061,6 +4386,8 @@ test("S8: why there is no index at all: a key other than the main Mac's, or a ba
     assert.deepEqual(c.s.status()!.index, { none: 'tooOld' });
     assert.match(formatArchiveSearch(c.s.status()!), /\n {2}search index in Convex: none from this computer: the Convex backend is too old/);
     c.sw.segments = true;
+    assert.equal((await status(c)).wait, 'marks');
+    await c.s.uploadNow();
     assert.equal((await status(c)).wait, undefined);
   }));
 

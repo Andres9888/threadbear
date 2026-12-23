@@ -534,23 +534,25 @@ test("a thread's file gone: a part-read one's read fails; a whole one with a cut
   assert.ok(index.catchUp(A, [{ from: 3, to: 3 }]).done, 'then nothing to do');
   assert.throws(() => index.catchUp(A, []), 'a cut taken back: not done with it unapplied');
   assert.throws(() => index.catchUp(A, [{ from: 3, to: 4 }]), 'a cut widened: its old range is taken back');
+  assert.equal(rows(), had - 2, 'what it adds is applied at once');
   assert.throws(() => index.catchUp(A, [{ from: 2, to: 3 }]), 'two cuts merged: the same');
+  assert.equal(rows(), had - 3);
   // The file back: read on from where it was, the cut row not made again.
   fs.renameSync(`${t.file}.away`, t.file);
   assert.ok(index.catchUp(A, [{ from: 3, to: 3 }], 60_000).done);
   assert.equal(found(), 0, 'not back');
-  assert.equal(rows(), had - 1);
+  assert.equal(rows(), had - 3);
   if (process.platform !== 'win32' && process.getuid?.() !== 0) {
     // There but unreadable: an added cut is applied, and the read fails (tried again later).
     fs.chmodSync(t.file, 0o000);
     try {
       assert.throws(() => index.catchUp(A, [{ from: 3, to: 3 }, { from: 5, to: 5 }]), /EACCES/);
-      assert.equal(rows(), had - 2, 'the added cut applied first');
+      assert.equal(rows(), had - 4, 'the added cut applied first');
       // Tried again, still unreadable: nothing applied twice.
       const x = index as unknown as { removals: number };
       const [redo, removals] = [stateOf(index, A)!.redo, x.removals];
       assert.throws(() => index.catchUp(A, [{ from: 3, to: 3 }, { from: 5, to: 5 }]), /EACCES/);
-      assert.deepEqual([stateOf(index, A)!.redo, x.removals, rows()], [redo, removals, had - 2]);
+      assert.deepEqual([stateOf(index, A)!.redo, x.removals, rows()], [redo, removals, had - 4]);
       fs.chmodSync(t.file, 0o644);
       assert.ok(index.catchUp(A, [{ from: 3, to: 3 }, { from: 5, to: 5 }], 60_000).done, 'readable again: read');
     } finally {

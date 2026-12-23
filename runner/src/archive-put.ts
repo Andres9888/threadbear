@@ -145,8 +145,9 @@ class PutStopped extends Error {}
 // or retire). `room`: Convex had no room for it. `stopped`: the handover
 // guard said no, so no other period goes either. `lost`: its last try had
 // no answer from Convex, so another period's may not either; `limited`: no
-// more upload URLs this hour, so it wouldn't. Anything but done keeps the period's dirt.
-export type PutOutcome = { done: true; id?: string; none?: true; replaced: string[]; tries: number } | { done: false; why: string; room?: true; stopped?: true; lost?: true; limited?: true; refused?: PutRefused; tries: number };
+// more upload URLs this hour, so it wouldn't. `unsure`: a putSegment had no
+// answer and nothing since says whether Convex took it. Anything but done keeps the period's dirt.
+export type PutOutcome = { done: true; id?: string; none?: true; replaced: string[]; tries: number } | { done: false; why: string; room?: true; stopped?: true; lost?: true; limited?: true; unsure?: true; refused?: PutRefused; tries: number };
 
 const MORE_LIVE = 'Convex has more live segments of this runner than it lists';
 
@@ -175,6 +176,7 @@ export async function putPeriod(
   let stored: string[] | undefined;
   let last = '';
   let lost = false;
+  let unsure = false;
   let later = 0;
   // `state.live` is out of date: the next try reads it before anything else.
   let relist = false;
@@ -184,7 +186,7 @@ export async function putPeriod(
   // A retire-only put whose answer was lost: what it named, so a later
   // look that finds them gone says it retired them.
   let retiring: string[] = [];
-  const give = (why: string, more: { room?: true; stopped?: true; lost?: true; limited?: true; refused?: PutRefused } = {}): PutOutcome => ({ done: false, why, tries, ...more });
+  const give = (why: string, more: { room?: true; stopped?: true; lost?: true; limited?: true; refused?: PutRefused } = {}): PutOutcome => ({ done: false, why, tries, ...(unsure ? { unsure } : {}), ...more });
   const noRoom = (e: unknown) => give(`no room for it in Convex now (${messageOf(e)})`, { room: true });
   const guard = () => {
     const busy = o.mayPut();
@@ -193,7 +195,7 @@ export async function putPeriod(
   const list = async (): Promise<void> => {
     guard();
     state.live = await be.liveSegments();
-    relist = false;
+    relist = unsure = false;
   };
   // This put is over (its parts with it): a fresh name, from what's live now.
   const afresh = () => {
@@ -267,11 +269,13 @@ export async function putPeriod(
         if (kind === 'forbidden') throw e;
         // retryLater (its front couldn't be read), or no answer: the same put again.
         lost = kind === undefined;
+        unsure ||= lost;
         last = kind === 'retryLater' ? `Convex couldn't read it back yet (${messageOf(e)})` : `putSegment got no answer (${messageOf(e)})`;
         if (!stored && kind !== 'retryLater') retiring = replaces;
         if (kind === 'retryLater' && !lastTry) await o.wait((o.retryMs ?? PUT_RETRY_MS) * 2 ** later++);
         continue;
       }
+      unsure = false;
       if ('ok' in a) {
         state.live.segments = [...state.live.segments.filter((s) => !replaces.includes(s.id)), ...(a.id ? [{ id: a.id, t0: p.t0, t1: p.t1, buildSeq: built.buildSeq, bytes: built.parts.reduce((n, x) => n + x.length, 0) }] : [])].sort((x, y) => x.t0 - y.t0);
         return { done: true, ...(a.id ? { id: a.id } : {}), replaced: replaces, tries };

@@ -33,8 +33,9 @@ export type IndexStatus = {
   progress?: Progress;
   // Nothing is asked or built yet, and why: threads still to be read in, a
   // start's wait for secret values, or one after a failure. `short`: Convex
-  // holds text of one still to be read, so a build now would lack it.
-  wait?: { reading: number; short?: true } | 'start' | 'failed';
+  // holds text of one still to be read (or it isn't known what it holds), so a
+  // build now would lack it. `marks`: what it holds hasn't been read yet.
+  wait?: { reading: number; short?: true } | 'marks' | 'start' | 'failed';
   // The names of the first few of each, those that may be shown.
   // `refused`: Convex won't take its text yet. `unread`: its file couldn't be read.
   // `stuck`: couldn't be opened as the last runner handed over, so nothing new of them is read.
@@ -86,7 +87,8 @@ export function progressOf(states: readonly PeriodState[], look: { live: Live; f
     behind.push({ t0: p.t0, t1: p.t1, ...(there(p) ? { put: p.last?.put ?? true } : {}), ...(by ? { why: by.why } : {}), ...(by && by.p.t0 !== p.t0 ? { on: { t0: by.p.t0, t1: by.p.t1 } } : {}) });
   }
   const open = dayStart(now);
-  const has = look.live.segments.filter((s) => s.t0 >= open);
+  // One of yesterday's with no end, built since midnight, has some of today.
+  const has = look.live.segments.filter((s) => s.t0 >= open || (s.t1 === null && (builtAt[s.id] ?? s.at ?? 0) > open));
   return { open, ...(has.length ? { built: builtAt[has.at(-1)!.id] ?? true } : {}), ...(next !== undefined ? { next } : {}), behind, ...(joins.length ? { joins } : {}) };
 }
 
@@ -140,12 +142,13 @@ export function formatIndex(s: IndexStatus | NoIndex, now = Date.now()): string 
   if ('none' in s) return `${head} none from this computer: ${s.none === 'tooOld' ? 'the Convex backend is too old for it (it deploys with the next update)' : "only the main Mac's goes up yet"}`;
   const p = s.progress;
   const reading = typeof s.wait === 'object' ? `still reading your threads in${s.wait.reading ? ` (${s.wait.reading} to go)` : ''}, nothing goes into it until that's done` : undefined;
+  const marks = s.wait === 'marks' ? "starts once Convex has said what it holds of your threads' text" : undefined;
   // Its day is a UTC one: called today only where that's today here, too.
   const isToday = p?.open === startOfDay(now);
   // A part of a day by its hours here; today's or an older one's day by day.
   const name = (x: Period) => (x.t1 !== null ? (x.t1 - x.t0 < 86_400_000 ? `${clock(x.t0, now)} to ${clock(x.t1, now)}` : periodSpan(x)) : x.t0 === startOfDay(now) ? 'today' : `since ${clock(x.t0, now)}`);
   const state = !p
-    ? (reading ?? (s.wait === 'start' ? 'starts a few minutes after the runner does' : s.wait || s.failing ? "what it holds isn't known yet, as the last try failed (will try again)" : "Convex hasn't been asked what it holds yet"))
+    ? (reading ?? marks ?? (s.wait === 'start' ? 'starts a few minutes after the runner does' : s.wait || s.failing ? "what it holds isn't known yet, as the last try failed (will try again)" : "Convex hasn't been asked what it holds yet"))
     : p.built === undefined
       ? isToday
         ? 'nothing of today uploaded yet'
@@ -154,7 +157,7 @@ export function formatIndex(s: IndexStatus | NoIndex, now = Date.now()): string 
   // Not while something holds it all up, said below, or it's going now.
   const next = p?.next === undefined || s.wait || s.failing || p.behind.some((b) => b.t1 === null) ? '' : `, ${p.built === undefined ? '' : 'newer text '}goes up next at about ${clock(Math.max(p.next, now), now)}`;
   const lines = [`${head} ${state}${next}; ${mib(s.sent.bytes)} sent since ${clock(s.sent.since, now)}, ${count(s.sent.puts, 'upload')} done`];
-  if (p && reading) lines.push(`    ${reading}`);
+  if (p && (reading ?? marks)) lines.push(`    ${reading ?? `nothing goes up: it ${marks}`}`);
   if (p && s.wait === 'start') lines.push('    nothing goes up in the first few minutes after the runner starts');
   if (s.failing || (p && s.wait === 'failed')) lines.push(`    the last try failed, will try again${s.failing ? `: ${s.failing}` : ''}`);
   const text = s.text && textLine(s.text, now);

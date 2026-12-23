@@ -595,6 +595,90 @@ test('S9: a thread read to its end before, part read now: built as far as it was
   }
 });
 
+// What `f` does, as a runner from before `whole` would: the columns it doesn't know left as they were, NULL in a row it makes.
+function older(o: ReturnType<typeof open>, f: () => void): void {
+  const was = o.index.db.prepare('SELECT n, whole, whole_at FROM threads').all() as { n: number; whole: number | null; whole_at: number | null }[];
+  f();
+  o.index.db.exec(`UPDATE threads SET whole = NULL, whole_at = NULL${was.length ? ` WHERE n NOT IN (${was.map((r) => r.n).join()})` : ''}`);
+  for (const r of was) o.index.db.prepare('UPDATE threads SET whole = ?, whole_at = ? WHERE n = ?').run(r.whole, r.whole_at, r.n);
+}
+// Its next lines read, not to the end; an index opened again reads what it had of the file first, a line a call too.
+function partReadOn(o: ReturnType<typeof open>, cuts: { from: number; to: number }[] = []): void {
+  const seq = () => o.index.uploadState().find((x) => x.id === A)!.seq;
+  for (const was = seq(); seq() === was; ) o.index.catchUp(A, cuts, 0);
+  partRead(o, A, 0);
+}
+const reopen = (o: ReturnType<typeof open>) => (o.index.close(), open({ dbFile: o.dbFile, threadsDir: o.threadsDir }));
+
+test('S9: how far a thread was read to its end is as of the end of that read, in one go or several, and of a thread read before it was kept', async () => {
+  for (const [how, then] of (['one go', 'several', 'before it was kept'] as const).flatMap((h) => (['read on', 'to be read again'] as const).map((t) => [h, t] as const))) {
+    let o = open();
+    const t = new Thread(o.threadsDir, A);
+    t.add(OCT, user('mine first'), user('mine second'));
+    o.catchUp(A);
+    t.add(OCT, user('mine third'), user('mine fourth'));
+    if (how === 'several') partRead(o, A, 1);
+    o.catchUp(A);
+    held(o.index, [{ id: A, through: 4, rev: 1 }]);
+    if (how === 'before it was kept') {
+      o.index.db.exec('ALTER TABLE threads DROP COLUMN whole; ALTER TABLE threads DROP COLUMN whole_at');
+      o = reopen(o);
+    }
+    if (then === 'read on') {
+      t.add(OCT, user('later one'), user('later two'));
+      partReadOn(o);
+    } else o.index.db.exec('UPDATE threads SET size = -1');
+    // The row's own `size` said it was whole until just now: so does what's kept, opened again.
+    o = reopen(o);
+    assert.equal(o.index.readWhole(A), true, `${how}, ${then}`);
+    clean(o.index);
+    const seg = await reader(build(o.index, o.dbFile, { at: OCT }).keep, OCT);
+    assert.deepEqual(await hits(seg, 'mine'), ['1:1', '1:2', '1:3', '1:4'], `${how}, ${then}`);
+  }
+});
+
+test("S9: an older runner in between: a thread it read on from is not taken for read as far as it was, too low or too high; one it read to its end is; what it cut, rewound or found rewritten is in nothing built", async () => {
+  for (const what of ['read part way', 'read to its end', 'cut', 'rewound', 'rewritten', 'moved in'] as const) {
+    let o = open();
+    const t = new Thread(o.threadsDir, A);
+    t.add(OCT, user('mine first'), user('gone second'), user('mine third'));
+    o.catchUp(A);
+    held(o.index, [{ id: A, through: 3, rev: 1 }]);
+    older(o, () => {
+      if (what === 'read part way' || what === 'read to its end') {
+        t.add(OCT, user('mine fourth'), user('mine fifth'), user('mine sixth'));
+        if (what === 'read to its end') o.catchUp(A);
+        else partRead(o, A, 2);
+        held(o.index, [{ id: A, through: 5, rev: 2 }]);
+      } else if (what === 'cut') o.index.catchUp(A, [{ from: 2, to: 2 }]);
+      else if (what === 'rewound') {
+        t.add(OCT, { type: 'thread.rewound', fromSeq: 2, toSeq: 3 }, user('mine fifth'));
+        partRead(o, A, 1);
+      } else {
+        fs.writeFileSync(t.file, '');
+        t.seq = 0;
+        t.add(OCT, user('gone theirs'), user('gone too'), ...(what === 'moved in' ? [{ type: 'system.note', text: 'Moved from the laptop' }] : []), user('mine last'));
+        partRead(o, A, 2);
+      }
+    });
+    o = reopen(o);
+    const whole = what === 'read to its end' || what === 'cut';
+    assert.equal(o.index.readWhole(A), whole, what);
+    // Then more of it, part read here.
+    t.add(OCT, user('late'), user('later'));
+    partReadOn(o, what === 'cut' ? [{ from: 2, to: 2 }] : []);
+    o.index.clearRedo(A, stateOfRedo(o), undefined);
+    clean(o.index);
+    const { keep, r } = build(o.index, o.dbFile, { at: OCT });
+    if (!whole) assert.equal(periodsOf(r)[0]!.threads, 0, what);
+    else {
+      const seg = await reader(keep, OCT);
+      assert.deepEqual([await hits(seg, 'gone'), await hits(seg, 'mine')], what === 'cut' ? [[], ['1:1', '1:3']] : [['1:2'], ['1:1', '1:3', '1:4', '1:5']], what);
+    }
+  }
+});
+const stateOfRedo = (o: ReturnType<typeof open>) => o.index.uploadState().find((x) => x.id === A)!.redo;
+
 test('S9: a thread part read, with nothing in Convex past where it was: nothing of it was left out, so its read ending builds nothing again', () => {
   const o = busy();
   o.t.add(OCT, user('later one'), user('later two'));

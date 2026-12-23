@@ -2394,10 +2394,9 @@ stops offering Agent Archive's thread search.
          the first time is past Convex's mark, so uploads touch nothing.
        - A thread that has just left the older runner is looked at once
          more (`keptMarked`), for a last cut or a delete not heard of.
-       - `buildStart` answers `{ cuts: true }` while a cut the worker has
-         been sent isn't applied. The build then asks for that alone
-         (`cutsWait`), for a minute in all however many tries, and gives up
-         as for anything that holds every period up.
+       - A build waited, up to a minute, while a cut the worker had been
+         sent wasn't applied. Since S9's second review it applies them
+         itself instead (below).
        - Held threads stay held till a flush finds them readable: the
          minute's tick only marks them again. It used to clear the list,
          which a build part way through asking what's held then missed.
@@ -2609,6 +2608,38 @@ stops offering Agent Archive's thread search.
        never read, which held every period back until it was; and a build
        under way gets one turn in 4 beside threads being read, where it had
        none until they were done.
+     - From its second review (23 Dec):
+       - No row under a cut the worker was sent is in a file that's put,
+         whatever its thread waits for (to be read, part read, a file that
+         can't be read, held). Every cut not applied yet is taken out of
+         the rows the index has, at the start of a build and again at its
+         end (`applyWaiting`); one that had any to take out at the end ends
+         the build. A thread it can't be done for is left out whole and
+         noted. Before the end the runner also sends what was cut
+         meanwhile, and a build that has a thread whose cut can't be sent
+         isn't put. Left: a cut heard of between that and the put's last
+         step goes up, and comes out as anything taken out does.
+       - `whole` counts only while the file offset stored with it is still
+         the row's own. An older runner doesn't know the column but moves
+         the offset, so what it read, cut or found rewritten can leave
+         `whole` neither too low nor too high. It's set as a read ends, and
+         for threads read already as the column is added.
+       - Taking something out ahead of a part's pace is used up only by a
+         put that worked. One that failed is tried again by its own waits
+         (15 minutes, doubling).
+       - What Convex holds is forgotten after a put whose answer was lost, a
+         list cut short, and an index opened again: anything taken out then
+         cuts the shared wait short. So does a try that failed just after
+         something was taken out: its failures are counted from there. The
+         random test found that one, a wait of up to an hour.
+       - Nothing is built or put until what Convex holds of the threads'
+         text was read once into this index (`marksRead`). An index made
+         again with nothing left to read in had every period empty until
+         then, on the schedule too, and an empty one takes the place of a
+         full one.
+       - An old segment with no end counts as holding what's taken out only
+         up to when it was built, or to the last text stamped ahead that it
+         has. It used to be all since, for days.
      - Near the limit an hour that has just closed may not fit beside the
        segment it's being split from. Then it waits, and with it anything
        taken out of that hour: `tb status` says there's no room. Search is to

@@ -67,17 +67,16 @@ export type ArchiveRequest = { id: number } & (
   | { kind: 'buildDue'; look?: Look }
   // For tb status (S8).
   | { kind: 'indexState'; look?: Look; going?: Period }
-  | { kind: 'buildNote'; period?: Period; how: Noted; needs?: number; early?: true }
+  | { kind: 'buildNote'; period?: Period; how: Noted; needs?: number }
   | { kind: 'buildPieces'; t0: number; t1: number | null; live?: LiveSegment[] }
   | { kind: 'buildStart'; t0: number; t1: number | null; held: string[] }
   | { kind: 'buildRun'; nums: { threadId: string; num: number }[]; runnerId: string; answerMs?: number; sliceMs?: number; maxSegment?: number }
   | { kind: 'buildMore' }
   | { kind: 'buildEnd'; keep?: string }
   | { kind: 'buildCancel' }
-  // Whether a cut it was sent is still to be applied (a buildStart refused with `cuts`).
-  | { kind: 'cutsWait' }
   // Guard 7: Convex took the segments of build `buildSeq`; `live`: what it holds since; `none`: there was nothing to ask it.
-  | { kind: 'buildDone'; buildSeq: number; live?: LiveSegment[]; none?: true }
+  | { kind: 'buildDone'; buildSeq: number; live?: LiveSegment[]; none?: true; early?: true }
+  | { kind: 'putUnsure' }
   | { kind: 'chunk'; threadId: string; from: number; to: number; maxChars: number; maxBlock: number; maxFile: number; maxEvent: number }
 );
 export type ArchiveStats = { pending: number; failed: number; threads: number; bytes: number };
@@ -139,10 +138,6 @@ const NUMS_A_CALL = 200;
 // A period's tries: each ended by something changed under it (buildMark:
 // its values, private set, or something taken away).
 const BUILD_TRIES = 3;
-// Times a period's build asks whether the worker has applied the cuts it
-// was sent, and how far apart: a minute in all.
-const CUT_WAITS = 300;
-const CUT_WAIT_MS = 200;
 // The schedule: most periods a pass (it stops when none is due; the next
 // tick goes on), and how long a Look is gone by while nothing is put.
 const MOST_A_PASS = 200;
@@ -420,7 +415,7 @@ export class ArchiveSearch implements ArchiveToolControl {
     script?: URL;
     now?: () => number;
     // Tests' shorter waits.
-    limits?: { searchMs?: number; stuckMs?: number; tickMs?: number; excludeMs?: number; spansAskMs?: number; buildAnswerMs?: number; buildSliceMs?: number; buildCallMs?: number; buildMaxSegment?: number; putRetryMs?: number; cutWaitMs?: number };
+    limits?: { searchMs?: number; stuckMs?: number; tickMs?: number; excludeMs?: number; spansAskMs?: number; buildAnswerMs?: number; buildSliceMs?: number; buildCallMs?: number; buildMaxSegment?: number; putRetryMs?: number };
     // The archive's text to Convex (archive-upload.ts, stage 2): the backend
     // as sync has it, and a file's sha256. None: nothing uploads.
     text?: { backend: () => ArchiveTextBackend | 'tooOld' | undefined; sha256: (bytes: Uint8Array) => string; limits?: ConstructorParameters<typeof ArchiveUploader>[0]['limits'] };
@@ -578,6 +573,7 @@ export class ArchiveSearch implements ArchiveToolControl {
       // One put now would lack a thread not read in yet, and take the place of one that has it (the schedule waits for any).
       const { wait } = await this.index.call<IndexState>({ kind: 'indexState' }, 60_000);
       if (typeof wait === 'object' && wait.short) return { failed: `nothing is put while the index still reads threads in (${wait.reading} to go)` };
+      if (wait === 'marks') return { failed: "nothing is put until what Convex holds of the threads' text has been read (within a minute of the runner's start, once it's connected)" };
       const layout = await this.index.call<Period[]>({ kind: 'buildLayout' }, 60_000);
       const live = await seg.liveSegments();
       if (live.more) return { failed: "Convex lists more live index segments of this runner than it gives at once (512), so nothing is built or put; the runner's own builds take the old ones out first" };
@@ -610,7 +606,7 @@ export class ArchiveSearch implements ArchiveToolControl {
   private async run(backend: NumberedBackend, plan: Period[], o: { keep?: string; put?: { seg: SegmentBackend; live: Live; layout: Period[]; guard: () => string | undefined }; free?: Free; early?: true; tries?: number }): Promise<BuildResult> {
     const { put: to } = o;
     let free = o.free;
-    const note = async (period: Period, how: Noted, more: { needs?: number; early?: true } = {}) => {
+    const note = async (period: Period, how: Noted, more: { needs?: number } = {}) => {
       return free && (await this.index.call<boolean | undefined>({ kind: 'buildNote', period, how, ...more }, 30_000));
     };
     const say = (p: Period, why: string, what?: string) => free && this.say(periodSpan(p), why, what);
@@ -645,7 +641,7 @@ export class ArchiveSearch implements ArchiveToolControl {
           continue;
         }
         if (to) this.going = p;
-        await note(p, 'begun', o.early && samePeriod(p, plan.at(-1)!) ? { early: true } : {});
+        await note(p, 'begun');
         let got: Awaited<ReturnType<typeof this.buildPeriod>>;
         try {
           got = await this.buildPeriod(backend, p, dir);
@@ -722,6 +718,7 @@ export class ArchiveSearch implements ArchiveToolControl {
               ...(this.deps.limits?.putRetryMs !== undefined ? { retryMs: this.deps.limits.putRetryMs } : {}),
             });
           } catch (e) {
+            await this.unsure();
             if (!(e instanceof PutForbidden)) throw e;
             await note(p, 'excused');
             const put = periods.length;
@@ -730,6 +727,7 @@ export class ArchiveSearch implements ArchiveToolControl {
             for (let i = 0; i < built.parts; i++) fs.rmSync(path.join(dir!, `${p.t0}.${i}`), { force: true });
           }
           if (!out.done) {
+            if (out.unsure) await this.unsure();
             if (out.stopped || out.limited) await note(p, 'excused');
             if (out.room) await note(p, 'refused', { needs: built.bytes });
             // No answer (or no more uploads this hour), so the next may get none either: every one waits.
@@ -743,7 +741,7 @@ export class ArchiveSearch implements ArchiveToolControl {
           free = left;
           state.done.push(p);
           if (!out.none) this.noteSent(1, 0);
-          await this.buildDone(result.buildSeq, state.live.segments, out.none);
+          await this.buildDone(result.buildSeq, state.live.segments, { ...(out.none ? { none: out.none } : {}), ...(o.early && samePeriod(p, plan.at(-1)!) ? { early: o.early } : {}) });
           this.unputSaid.delete(periodSpan(p));
           if (!out.none) {
             this.failing = undefined;
@@ -973,12 +971,18 @@ export class ArchiveSearch implements ArchiveToolControl {
     return Array.from({ length: built.parts }, (_, i) => fs.readFileSync(path.join(dir, `${built.t0}.${i}`)));
   }
 
+  // A put ended without saying whether Convex took it: the index forgets what
+  // Convex was last known to hold. Not there to be told, it knows nothing anyway.
+  private async unsure(): Promise<void> {
+    await this.index.call<void>({ kind: 'putUnsure' }, 30_000).catch(() => undefined);
+  }
+
   // Guard 7: Convex took the build's segment. Refused (the index opened
   // again, the build cancelled), its dirt stays and the sequence goes on:
   // the next build puts the period again, replacing this one.
-  private async buildDone(buildSeq: number, live: LiveSegment[], none?: true): Promise<void> {
+  private async buildDone(buildSeq: number, live: LiveSegment[], how: { none?: true; early?: true }): Promise<void> {
     try {
-      await this.index.call<{ clean: number }>({ kind: 'buildDone', buildSeq, live, ...(none ? { none } : {}) }, 30_000);
+      await this.index.call<{ clean: number }>({ kind: 'buildDone', buildSeq, live, ...how }, 30_000);
     } catch (e) {
       this.deps.log.warn('thread index: a period put kept its dirt (built again next time)', { error: e instanceof Error ? e.message : String(e) });
     }
@@ -1013,28 +1017,17 @@ export class ArchiveSearch implements ArchiveToolControl {
     // It was given up for what holds every period's build up.
     let shared = false;
     let tries = 0;
-    let cutWaits = 0;
     while (tries < BUILD_TRIES) {
       tries++;
       shared = false;
       let started = false;
       try {
         let held = await this.freshForBuild();
-        type Start = { wait: number } | { cuts: true } | { stale: true } | { buildSeq: number; periods: number; needNums: string[] };
+        type Start = { wait: number } | { stale: true } | { buildSeq: number; periods: number; needNums: string[] };
         let start: Start;
         for (;;) {
           start = await this.index.call<Start>({ kind: 'buildStart', ...period, held }, 60_000);
           if ('stale' in start) return { result: start, tries };
-          if ('cuts' in start) {
-            // Cuts still being applied: waited for, a minute in all however
-            // many tries, then fresh again and asked again.
-            do {
-              if (++cutWaits > CUT_WAITS) return { result: { aborted: 'what was taken out of a thread is still being taken out of the index' }, tries, shared: true };
-              await new Promise((r) => setTimeout(r, this.deps.limits?.cutWaitMs ?? CUT_WAIT_MS));
-            } while (await this.index.call<boolean>({ kind: 'cutsWait' }, 60_000));
-            held = await this.freshForBuild();
-            continue;
-          }
           if (!('wait' in start)) break;
           const wait = start.wait;
           await new Promise((r) => setTimeout(r, Math.min(wait + 100, 5_000)));
@@ -1056,6 +1049,15 @@ export class ArchiveSearch implements ArchiveToolControl {
         let ran = await this.index.call<Run>({ kind: 'buildRun', nums, runnerId: backend.runnerId ?? '', ...(answerMs !== undefined ? { answerMs } : {}), ...(sliceMs !== undefined ? { sliceMs } : {}), ...(maxSegment !== undefined ? { maxSegment } : {}) }, callMs);
         while (ran && 'going' in ran) ran = await this.index.call<Run>({ kind: 'buildMore' }, callMs);
         // The end: finished if nothing changed under it (the worker's check).
+        // What was cut meanwhile sent first; not to be sent (its folder's secrets unread): not finished.
+        if (ran && 'ready' in ran) {
+          await this.flushForBuild();
+          const left = new Set(held);
+          if (this.cutsUnsent().some((id) => !left.has(id))) {
+            last = { aborted: 'what was taken out of a thread is still to be sent to the index' };
+            continue;
+          }
+        }
         last = ran && 'ready' in ran ? await this.index.call<BuildResult>({ kind: 'buildEnd', ...(keep ? { keep } : {}) }, callMs) : (ran ?? { failed: 'no answer' });
         started = false;
         if (!('aborted' in last)) return { result: last, tries };
@@ -1095,7 +1097,15 @@ export class ArchiveSearch implements ArchiveToolControl {
     await this.flushForBuild();
     await this.sweepForBuild();
     this.sendValuesNow();
-    return this.heldNow();
+    return [...new Set([...this.heldNow(), ...this.cutsUnsent()])];
+  }
+
+  // Threads whose cuts the index hasn't been sent as they are now.
+  private cutsUnsent(): string[] {
+    return this.all().flatMap((t) => {
+      const key = JSON.stringify(cutsOf(t));
+      return key === (this.cutKeys.get(t.id) ?? '[]') ? [] : [t.id];
+    });
   }
 
   // The threads a draining runner still keeps, each to be read again from its
@@ -1159,6 +1169,8 @@ export class ArchiveSearch implements ArchiveToolControl {
   }
 
   private async flushForBuild(): Promise<void> {
+    // A cut nothing was heard of (or sent only with a read of the thread, range()) goes too.
+    for (const id of this.cutsUnsent()) this.mark(id);
     if (this.flushTimer) clearTimeout(this.flushTimer);
     this.flushTimer = undefined;
     try {

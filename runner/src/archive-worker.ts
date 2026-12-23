@@ -25,7 +25,7 @@ import { redactSecrets, SCRUB_RULES_VERSION } from './redaction.ts';
 import { packFiles } from './archive-format.ts';
 import { buildDir, SegmentBuild, type BuildResult, type BuildStep } from './archive-build.ts';
 import { periodOf, samePeriod, stillPlanned, type Period } from './archive-periods.ts';
-import { lastPut, nextDue, SHARED, waits, type Last } from './archive-schedule.ts';
+import { lastPut, nextDue, SHARED, waits, type Last, type PeriodState } from './archive-schedule.ts';
 import { inPeriod, type LiveSegment } from './archive-put.ts';
 import { progressOf } from './archive-progress.ts';
 import type { ArchiveReply, ArchiveRequest, BuildDue, IndexState, Pieces } from './archive-search.ts';
@@ -85,8 +85,11 @@ let maskedSince = 0;
 // for the next. `heapPeak`: the most this worker's heap and buffers held
 // over its slices.
 let snapshot: BuildSnapshot | undefined;
-// What Convex was last known to hold live (none: not heard since this worker began).
+// What Convex was last known to hold live (none: not heard since the index
+// opened, or since something that may have changed it: a put with no answer, a list cut short).
 let lastLive: readonly LiveSegment[] | undefined;
+// The newest drop of something Convex may have, by what it last held (-1: none): only that hurries the wait every period shares.
+const newestDrop = (periods: readonly PeriodState[]): number => Math.max(-1, ...periods.map((p) => (p.dirt?.drop && (p.held || !lastLive) ? p.dirt.drop.seq : -1)));
 // The period last begun (buildNote), and what was kept of one starting with it, to put back if it's cut smaller (buildPieces).
 let before: { p: Period; was: ReturnType<ArchiveIndex['tryAt']> } | undefined;
 // The last build that ended finished (buildEnd), until buildDone or another
@@ -267,9 +270,10 @@ const heldCuts = new Set<string>();
 function setCuts(id: string, cuts: Cut[], due: boolean): void {
   const was = cutsById.get(id);
   cutsById.set(id, cuts);
+  const changed = !was || JSON.stringify(was) !== JSON.stringify(cuts);
+  if (changed) unapplied.add(id);
   const f = failed.get(id);
   if (!f) return;
-  const changed = !was || JSON.stringify(was) !== JSON.stringify(cuts);
   if (!due) {
     if (changed) heldCuts.add(id);
     return;
@@ -282,11 +286,25 @@ function cutsOf(id: string): Cut[] {
   return cutsById.get(id) ?? NO_CUTS;
 }
 
-// Whether a cut sent here is still to be applied. One whose file couldn't be
-// read counts only while its next try is due: that applies it, or not.
-function cutsDue(): boolean {
-  const next = [...live, ...[...failed].flatMap(([id, f]) => (f.due <= Date.now() ? [id] : []))];
-  return next.some((id) => index!.cutsWait(id, cutsOf(id)));
+// Threads whose cuts are other than when they were last applied to the rows they have.
+const unapplied = new Set<string>();
+// Those the build under way leaves out whole (buildStart).
+let leftOut: ReadonlySet<string> = new Set();
+
+// Every cut sent here is out of the rows before a build takes any, and
+// again before it ends: whatever its thread waits for. Answers those it couldn't be done for.
+function applyWaiting(): string[] {
+  const not: string[] = [];
+  for (const id of unapplied) {
+    try {
+      index!.applyCuts(id, cutsOf(id));
+      unapplied.delete(id);
+    } catch (e) {
+      not.push(id);
+      post({ log: `taking what was cut out of a thread failed (tried again at the next build): ${failWords(e, pathsOf(id))}`, threadId: id });
+    }
+  }
+  return not;
 }
 
 // A read of a thread to its end, with `cuts`: done with only if those are
@@ -313,6 +331,7 @@ function indexed(id: string): void {
 // Gone from the index (dropped, excluded, no longer this runner's): nothing of it stays queued.
 function forget(id: string): void {
   cutsById.delete(id);
+  unapplied.delete(id);
   heldCuts.delete(id);
   live.delete(id);
   failed.delete(id);
@@ -328,6 +347,8 @@ function open(req: Extract<ArchiveRequest, { kind: 'init' }>): void {
   spansLast = { n: -1, times: 0, rows: 0 };
   spansFailed.clear();
   stopBuild('the index opened again');
+  lastLive = undefined;
+  for (const id of cutsById.keys()) unapplied.add(id);
   index?.close();
   index = undefined;
   // A build's files left by a runner that stopped mid-build: never kept.
@@ -503,13 +524,17 @@ function answer(req: ArchiveRequest): unknown {
       // in for the first time: a period built then would lack them, and take
       // the whole one's place. Not even a drop's: that always ends, as a
       // thread that can't be read leaves the backfill (`failed`).
-      if (!known || building || snapshot || index.holdLeft() !== undefined || !listed || backfill.length) return {} satisfies BuildDue;
+      // Nor before what Convex holds of each was ever read: none would count
+      // as there, so each would be built with nothing in it, and take the full one's place.
+      if (!known || building || snapshot || index.holdLeft() !== undefined || !listed || backfill.length || !index.marksRead()) return {} satisfies BuildDue;
       const now = Date.now();
-      if (req.look) index.dropsReach((lastLive = req.look.live.segments));
-      const { periods, all } = index.periodStates(lastLive ?? []);
-      // Only a drop of something Convex may have hurries that: by what it last held, as this is before the look.
-      const drops = periods.map((p) => (p.dirt?.drop && (p.held || !lastLive) ? p.dirt.drop.seq : -1));
-      if (waits(all, now, Math.max(-1, ...drops), SHARED)) return {} satisfies BuildDue;
+      if (req.look) {
+        const { segments, more } = req.look.live;
+        index.dropsReach(segments);
+        lastLive = more ? undefined : segments;
+      }
+      const { periods, all } = index.periodStates(req.look?.live.segments ?? lastLive ?? []);
+      if (waits(all, now, newestDrop(periods), SHARED)) return {} satisfies BuildDue;
       if (!req.look) return { look: true } satisfies BuildDue;
       const due = nextDue(periods, req.look, now, index.lastTried(now));
       return (due ? { due: { ...due, layout: index.periods() } } : {}) satisfies BuildDue;
@@ -518,7 +543,7 @@ function answer(req: ArchiveRequest): unknown {
       // For tb status (archive-progress.ts): nothing written. `wait`: as buildDue has it.
       const now = Date.now();
       const { periods, all } = index.periodStates(req.look?.live.segments ?? []);
-      const wait = !listed || backfill.length ? { reading: backfill.length, ...(!listed || backfill.some((id) => index!.inConvex(id)) ? { short: true as const } : {}) } : !known || index.holdLeft() !== undefined ? 'start' : waits(all, now, -1, SHARED) ? 'failed' : undefined;
+      const wait = !listed || backfill.length ? { reading: backfill.length, ...(!listed || !index.marksRead() || backfill.some((id) => index!.inConvex(id)) ? { short: true as const } : {}) } : !index.marksRead() ? 'marks' : !known || index.holdLeft() !== undefined ? 'start' : waits(all, now, -1, SHARED) ? 'failed' : undefined;
       return { ...(req.look ? { progress: progressOf(periods, req.look, now, index.builtAt(), req.going) } : {}), ...(wait ? { wait } : {}), leftOut: index.leftOut([...failed.keys()]) } satisfies IndexState;
     }
     case 'buildNote': {
@@ -532,15 +557,15 @@ function answer(req: ArchiveRequest): unknown {
       // its own (true) only if Convex has taken another since the last time.
       // `failed`: a failure that stands, whatever its try was noted as since:
       // a join's, or with no period, none's own.
-      const { period: p, how, needs, early } = req;
+      const { period: p, how, needs } = req;
       const l = index.lastOf(p);
       const now = Date.now();
       if (how === 'begun' || how === 'failed' || !l) {
         const { was: _, ...was } = (how === 'failed' && l?.was) || (l ?? { was: undefined, at: 0, fails: 0, dseq: -1 });
         // A drop since the last try starts the count again, so it's never left for hours by what failed before it.
-        const drop = p && index.periodStates([]).periods.find((q) => q.t0 === p.t0)?.dirt?.drop?.seq;
+        const drop = p ? index.periodStates([]).periods.find((q) => q.t0 === p.t0)?.dirt?.drop?.seq : newestDrop(index.periodStates(lastLive ?? []).periods);
         if (how === 'begun' && p) before = { p, was: index.tryAt(p) };
-        index.setLast(p, { ...was, at: now, fails: (drop ?? -1) > was.dseq ? 1 : was.fails + 1, dseq: index.lastTouch(), needs: undefined, ...(early ? { early: now } : {}), ...(how === 'begun' && p ? { was } : {}) });
+        index.setLast(p, { ...was, at: now, fails: (drop ?? -1) > was.dseq ? 1 : was.fails + 1, dseq: index.lastTouch(), needs: undefined, ...(how === 'begun' && p ? { was } : {}) });
         return undefined;
       }
       const was: Last = l.was ?? l;
@@ -571,20 +596,17 @@ function answer(req: ArchiveRequest): unknown {
       if (!known) throw new Error('no secret values yet');
       const period = { t0: req.t0, t1: req.t1 };
       if (!stillPlanned(period, index.periods())) return { stale: true };
-      // A cut it has been sent and not applied yet (pump, a few threads and
-      // the backfill before it): asked again once it's in, or the snapshot
-      // would have what was taken out.
-      if (cutsDue()) return { cuts: true };
-      // Guard 4: the main thread's held threads left out (archive-build.ts).
-      const s = index.buildSnapshot([period], new Set(req.held));
+      // No row under a cut it was sent goes in: every one is applied first.
+      // Guard 4: the main thread's held threads left out (archive-build.ts),
+      // and so is one whose cut couldn't be.
+      leftOut = new Set([...req.held, ...applyWaiting()]);
+      const s = index.buildSnapshot([period], leftOut);
       if ('wait' in s) return s;
       snapshot = s;
       heapPeak = 0;
       noteHeap();
       return { buildSeq: s.buildSeq, periods: s.periods.length, needNums: [...new Set(s.periods.flatMap((p) => p.threads.filter((t) => t.num === undefined).map((t) => t.id)))] };
     }
-    case 'cutsWait':
-      return cutsDue();
     case 'buildRun': {
       // Step 4's nums in, then step 5, a slice at a time (pump), answered as it ends.
       if (!snapshot || building) throw new Error('no build to run');
@@ -612,12 +634,16 @@ function answer(req: ArchiveRequest): unknown {
     }
     case 'buildEnd': {
       // Guard 3's last check (SegmentBuild.finish): finished if nothing was
-      // taken away and no value changed since the snapshot. It reads no
-      // file and writes nothing to the index.
+      // taken away and no value changed since the snapshot. A cut sent
+      // meanwhile and still to be read in is taken away first, so it counts.
       if (!building?.ready || building.stopped) throw new Error('no build to end');
       const b = building;
       building = undefined;
       try {
+        if (applyWaiting().some((id) => !leftOut.has(id))) {
+          b.build.stop();
+          return { aborted: "what was taken out of a thread couldn't be taken out of the index" };
+        }
         const r = b.build.finish(req.keep);
         noteHeap();
         if (!('periods' in r)) return r;
@@ -637,12 +663,16 @@ function answer(req: ArchiveRequest): unknown {
       // finished (S6's put): its periods' days touched at or before its
       // snapshot go clean. Any other build (thrown away, failed, too big,
       // stale, cancelled, or one since) has none to clear.
+      if (req.live) lastLive = req.live;
       const f = finished;
       if (f?.buildSeq !== req.buildSeq) throw new Error('no finished build to record put');
       finished = undefined;
-      if (req.live) lastLive = req.live;
       return { clean: index.buildDone(f.periods, f.dseq, f, req) };
     }
+    case 'putUnsure':
+      // Convex may have taken it, though it never said so: what it holds isn't known until it's asked.
+      lastLive = undefined;
+      return undefined;
     case 'confirm':
       index.confirm(req.marks, { ...(req.stretch ? { stretch: req.stretch } : {}), ...(req.complete ? { complete: true } : {}) });
       return undefined;
