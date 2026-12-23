@@ -462,7 +462,8 @@ export class ClaudeNormalizer {
     if (!src) return null;
     const blobPath = this.ctx.copyBlob(id, src);
     const r = truncateText(text, id, this.ctx);
-    return blobPath ? { text: r.text, truncated: true, blobPath } : r;
+    // No copy: a preview all the same, and said to be one.
+    return { text: r.text, truncated: true, ...(blobPath ? { blobPath } : {}) };
   }
 
   private diffFromResult(

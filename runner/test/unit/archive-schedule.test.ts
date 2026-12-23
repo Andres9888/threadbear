@@ -2756,6 +2756,27 @@ async function atRandom(seed: number, more = false): Promise<number[]> {
         words.set(w, { id, w, seq: c.threads[id]!.seq, ts: c.now() });
         await proven();
       }
+      // A tool still going, more said meanwhile, and its end: what it gives out goes in before what came after it.
+      if (more && !shut && !away && c.now() < end && rnd() < 0.15) {
+        const id = pick([A, B]);
+        const w = `open${i}x`;
+        const th = c.threads[id]!;
+        const ts = Math.max(dayStart(c.now()), c.now() - Math.floor(rnd() * 5 * HOUR));
+        const seen = async () => (await c.s.range(id, { fromSeq: th.seq }), await proven());
+        th.add(ts, { type: 'tool.call', itemId: w, turnId: 't', name: 'Bash', input: { command: w } });
+        words.set(w, { id, w, seq: th.seq, ts });
+        await seen();
+        if (rnd() < 0.7) {
+          th.add(c.now(), { type: 'user.message', text: 'meanwhile', images: [] });
+          await seen();
+        }
+        th.add(c.now(), { type: 'tool.result', itemId: w, turnId: 't', text: 'done', truncated: false, isError: false }, turnEnd);
+        await seen();
+        mark(`a tool in ${id === A ? 'A' : 'B'} ${words.get(w)!.seq}`);
+        heard(c, id);
+        await sent(id);
+        due.set(w, c.puts.length);
+      }
       // This computer's own search too, of the last few said and one other.
       for (const [w, t] of [...[...words].slice(-2), ...[...words].slice(i % (words.size || 1)).slice(0, 1)]) {
         const answer = await c.s.search('another', { query: w, mode: 'exact' });

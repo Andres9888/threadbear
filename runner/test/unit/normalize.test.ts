@@ -533,6 +533,12 @@ test('output the CLI saved to a file is copied into the thread and pointed at', 
   let r = events(outs)[0];
   assert.deepEqual([r.text, r.truncated, r.blobPath], [preview, true, '/blobs/tu1.txt']);
   assert.equal(c.copied.tu1, '/acct/projects/x/tool-results/b1.txt');
+  // It couldn't be copied: the preview is said to be only that.
+  n.handle({ type: 'assistant', message: { id: 'm3', content: [{ type: 'tool_use', id: 'tu3', name: 'Bash', input: { command: 'seq 1 60000' } }] }, parent_tool_use_id: null });
+  c.copyBlob = () => null;
+  outs = n.handle({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu3', content: preview }] }, tool_use_result: { stdout: '1\n2\n', persistedOutputPath: '/acct/projects/x/tool-results/b1.txt' }, parent_tool_use_id: null });
+  r = events(outs)[0];
+  assert.deepEqual([r.text, r.truncated, r.blobPath], [preview, true, undefined]);
   // Without the structured field, a path in the text is only what the tool
   // printed (an agent can print one naming the runner's secrets, R15): the
   // preview stays as the result and nothing is copied.

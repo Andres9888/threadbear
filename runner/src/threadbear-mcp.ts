@@ -2684,7 +2684,7 @@ export function buildThreadbearTools(
     ? [
         tool(
           'search_threads',
-          `Searches every word of this computer's Threadbear threads, tool calls and their output included, scrubbed of secrets: for a past command, path, error, name or decision. ranked (default) gives the best threads first, each with its best events (seq, kind, snippet); exact gives every event holding all the words and "quoted phrases", newest first. Open a hit with read_thread's fromSeq. ${QUOTED}`,
+          `Searches every word of this computer's Threadbear threads, tool calls and their output included, scrubbed of secrets: for a past command, path, error, name or decision. ranked (default) gives the best threads first, each with its best events (seq, kind, snippet); exact gives every event holding all the words and "quoted phrases", newest first. Open a hit with read_thread's fromSeq. Text from the last few seconds may not be in yet, and questions to the user, their answers, plan steps, turn errors and what this tool itself found aren't in it; in exact mode, words far apart (about 1 MB) in one output aren't found together. ${QUOTED}`,
           {
             query: z.string().min(1).max(2000).describe('Words to find. Paths, names and error text work as typed.'),
             mode: z.enum(['ranked', 'exact']).optional().describe('Default ranked.'),

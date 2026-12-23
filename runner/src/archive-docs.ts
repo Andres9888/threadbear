@@ -8,9 +8,9 @@
 // search never finds it and read_thread can say why it's missing. The same
 // rules as full sync's BodyCollector (full-sync.ts), kept per event here,
 // as that one joins a tool's call, result and diffs into one body.
-import { LIMITS, type PersistedEvent } from './protocol.ts';
+import type { PersistedEvent } from './protocol.ts';
 import { isLetter } from './archive-segment.ts';
-import { outputOfJob, withholdPath, withholdReason } from './withhold.ts';
+import { EARLIER, outputOfJob, wasCut, withholdPath, withholdReason } from './withhold.ts';
 
 type DocKind = 'user' | 'agent' | 'reasoning' | 'call' | 'result' | 'diff' | 'action' | 'plan' | 'note' | 'error' | 'withheld';
 
@@ -58,9 +58,11 @@ export class DocBuilder {
   // a secret file under a tool given out at its turn's end): the caller
   // takes them out.
   readonly retract: { seq: number; reason: string; ts: number; tool: string }[] = [];
-  // Those in no document, as too many tools were open at once: a call dropped
-  // before it was given out, and what came of one dropped (the caller notes them).
-  readonly dropped: { seq: number; ts: number }[] = [];
+  // Those in no document (the caller notes them). `tool`: too many tools were
+  // open at once, so a call dropped before it was given out, or what came of
+  // one dropped. `stray`: what came of a call that isn't known here, or has
+  // its answer already, and a call with another's id while that one's open.
+  readonly dropped: { seq: number; ts: number; why: 'tool' | 'stray' }[] = [];
   private droppedIds = new Set<string>();
 
   /** The documents this event makes or finishes. */
@@ -88,17 +90,17 @@ export class DocBuilder {
         const input = e.input ?? {};
         // Stopping a job prints nothing of what it printed.
         const job = /stop|kill/i.test(e.name) ? undefined : outputOfJob(input);
-        const withheld = withholdReason(e) ?? (job !== undefined && !this.safeJobs.has(job) ? 'output of an earlier command' : undefined);
+        const withheld = withholdReason(e) ?? (job !== undefined && !this.safeJobs.has(job) ? EARLIER : undefined);
         const o: Open = { seq: e.seq, ts, name: e.name, input, background: input.run_in_background === true, diffs: [], ...(e.title ? { title: e.title } : {}), ...(withheld ? { withheld } : {}) };
+        const was = this.open.get(e.itemId);
+        if (was && !was.withheld && !was.sent) for (const x of [was, ...was.diffs]) this.dropped.push({ seq: x.seq, ts: x.ts, why: 'stray' });
         this.open.set(e.itemId, o);
         if (this.open.size > OPEN_PER_THREAD) {
           const [id, old] = this.open.entries().next().value!;
           this.open.delete(id);
-          // Withheld, none of it was to be found.
-          if (!old.withheld) {
-            if (!old.sent) for (const x of [old, ...old.diffs]) this.dropped.push({ seq: x.seq, ts: x.ts });
-            this.droppedIds.add(id);
-          }
+          // Withheld: its row says so.
+          if (!old.withheld && !old.sent) for (const x of [old, ...old.diffs]) this.dropped.push({ seq: x.seq, ts: x.ts, why: 'tool' });
+          this.droppedIds.add(id);
         }
         // Withheld: an empty row now, so read_thread can say why.
         return withheld ? [withheldDoc(e.seq, ts, e.name, withheld)] : [];
@@ -107,7 +109,7 @@ export class DocBuilder {
         const o = this.open.get(e.itemId);
         // From before anything here followed the thread: nothing says it's safe.
         if (!o) {
-          if (this.droppedIds.has(e.itemId)) this.dropped.push({ seq: e.seq, ts });
+          this.dropped.push({ seq: e.seq, ts, why: this.droppedIds.has(e.itemId) ? 'tool' : 'stray' });
           return [];
         }
         const why = withholdPath(e.path);
@@ -132,7 +134,8 @@ export class DocBuilder {
       case 'tool.result': {
         const o = this.open.get(e.itemId);
         if (!o) {
-          if (this.droppedIds.delete(e.itemId)) this.dropped.push({ seq: e.seq, ts });
+          if (this.droppedIds.delete(e.itemId)) this.dropped.push({ seq: e.seq, ts, why: 'tool' });
+          else if (e.text || e.truncated) this.dropped.push({ seq: e.seq, ts, why: 'stray' });
           return [];
         }
         this.open.delete(e.itemId);
@@ -176,10 +179,10 @@ export class DocBuilder {
     return low;
   }
 
-  /** The earliest time of anything a tool not finished may still give out: a clock set back can date it before what came before it. */
-  earliestOpen(): number | undefined {
+  /** The earliest and latest time of anything a tool not finished may still give out: a clock set back can date it before what came before it. */
+  openTimes(): [number, number] | undefined {
     const ts = [...this.open.values()].flatMap((o) => (o.withheld || o.sent ? [] : [o.ts, ...o.diffs.map((d) => d.ts)]));
-    return ts.length ? Math.min(...ts) : undefined;
+    return ts.length ? [Math.min(...ts), Math.max(...ts)] : undefined;
   }
 
   private finish(o: Open): RawDoc[] {
@@ -190,9 +193,9 @@ export class DocBuilder {
   }
 }
 
-// Whether any string in a call's input was cut as it was written (tools.ts, truncateInput).
+// Whether any string in a call's input was cut as it was written.
 function cutShort(v: unknown): boolean {
-  if (typeof v === 'string') return v.length > LIMITS.toolInputString && v.endsWith('\n[truncated]');
+  if (typeof v === 'string') return wasCut(v);
   return v !== null && typeof v === 'object' && Object.values(v).some(cutShort);
 }
 
@@ -215,7 +218,7 @@ function eventText(e: PersistedEvent): string {
     case 'action.run':
       return [e.title, e.command, e.text].filter(Boolean).join('\n');
     case 'tool.call':
-      return [e.name, e.title, inputText(e.input ?? {})].filter(Boolean).join('\n');
+      return [e.name, e.title, inputText(e.input ?? {}).text].filter(Boolean).join('\n');
     case 'edit.diff':
       return `${e.path}\n${(e.hunks ?? []).flatMap((h) => h.lines.map((l) => l.slice(1))).join('\n')}`;
     default:
@@ -230,15 +233,24 @@ function text(seq: number, ts: number, kind: DocKind, t: string | undefined): Ra
 // A tool's input as words: each string or number with its key, so a path
 // or a command reads as it was typed (JSON would glue `\n` onto the next word).
 // Given it already scrubbed (scrubEveryString), which knows what a field's
-// name says about its value.
-export function inputText(v: unknown, key = '', out: string[] = [], depth = 0): string {
-  if (depth > 8) return out.join('\n');
-  if (typeof v === 'string') out.push(key ? `${key}: ${v}` : v);
-  else if (typeof v === 'number' || typeof v === 'boolean') out.push(key ? `${key}: ${v}` : String(v));
-  else if (Array.isArray(v)) for (const x of v) inputText(x, key, out, depth + 1);
-  else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) inputText(x, key ? `${key}.${k}` : k, out, depth + 1);
-  return depth === 0 ? out.join('\n') : '';
+// name says about its value. As deep as it goes, up to INPUT_MAX of text:
+// what's past that is `left` out.
+export function inputText(input: unknown): { text: string; left: boolean } {
+  const out: string[] = [];
+  let size = 0;
+  const walk = (v: unknown, key: string): boolean => {
+    if (Array.isArray(v)) return v.every((x) => walk(x, key));
+    if (v !== null && typeof v === 'object') return Object.entries(v).every(([k, x]) => walk(x, key ? `${key}.${k}` : k));
+    if (v === null || v === undefined) return true;
+    const line = key ? `${key}: ${v}` : String(v);
+    if ((size += line.length + 1) > INPUT_MAX) return false;
+    out.push(line);
+    return true;
+  };
+  const all = walk(input, '');
+  return { text: out.join('\n'), left: !all };
 }
+const INPUT_MAX = 4 * 1024 * 1024;
 
 // ---- Queries. Nothing an agent typed reaches FTS5's query syntax: each word
 // goes in as a quoted string ("" for a quote), so paths, dotted names,

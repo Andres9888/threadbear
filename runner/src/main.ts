@@ -1920,6 +1920,11 @@ async function main(): Promise<void> {
             return rec ? !searchable(rec) : undefined;
           },
           ids: () => [...runner.threads.keys(), ...keptIds()],
+          record: (id) => {
+            const rec = store.load(id);
+            return rec && searchable(rec) ? asIndexed(rec) : undefined;
+          },
+          gone: (id) => Boolean(runner.threads.get(id)?.rt.deleted || movesRef?.gone(id)),
           // A draining runner has let go of most of its threads, so from disk.
           starter: (id) => {
             const rec = runner.threads.get(id)?.rec ?? store.load(id);

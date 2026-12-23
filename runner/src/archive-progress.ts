@@ -45,8 +45,10 @@ export type IndexStatus = {
   leftOut: { held: Named; cut?: Named; part: Named; again: Named; refused: Named; unread: Named; stuck: Named; noNum: number };
   // What of this runner's threads is in it (archive-proof.ts), as of when it
   // was last asked: all text before `to`, but in `gaps` and of `threads`.
-  // `lost`: events that aren't whole in this computer's own index.
-  proof?: { to: number; gaps: Span[]; threads: ({ why: Why | 'held' } & Named)[]; lost: number };
+  // `lost`: events that aren't whole in this computer's own index;
+  // `withheld`: those left out of it. `unproved`: not worked out in the time it had, so far.
+  proof?: { to: number; gaps: Span[]; threads: ({ why: Why | 'held' } & Named)[]; lost: number; withheld: number };
+  unproved?: true;
   // What went up (tries that failed too) since then: midnight UTC, or the runner's start.
   sent: { since: number; puts: number; bytes: number };
   // Why the last try at all of it failed, until a put goes or the wait after it is over.
@@ -150,7 +152,8 @@ const MISSING: Record<Why | 'held', string> = {
 
 // What's in it for sure, and what may not be: one line, short when all is.
 function proofLine(p: NonNullable<IndexStatus['proof']>, now: number): string {
-  const lost = p.lost ? ` (${count(p.lost, 'event')} only in part)` : '';
+  const parts = [...(p.lost ? [`${count(p.lost, 'event')} only in part`] : []), ...(p.withheld ? [`${p.withheld.toLocaleString('en-US')} withheld`] : [])];
+  const lost = parts.length ? ` (${parts.join(', ')})` : '';
   const spans = p.gaps.slice(0, SPANS).map((g) => (g.from <= 0 ? `before ${clock(g.to, now)}` : `${clock(g.from, now)} to ${clock(g.to, now)}`));
   const missing = [
     ...(spans.length ? [`text from ${spans.join(', ')}${p.gaps.length > SPANS ? ` and ${p.gaps.length - SPANS} more times` : ''}`] : []),
@@ -195,7 +198,7 @@ export function formatIndex(s: IndexStatus | NoIndex, now = Date.now()): string 
   if (text) lines.push(text);
   // Not while threads are read in for the first time (most are missing), or
   // Convex holds text of more than are read (it may miss some): said above.
-  if (s.proof && !many && typeof s.wait !== 'object') lines.push(proofLine(s.proof, now));
+  if ((s.proof || s.unproved) && !many && typeof s.wait !== 'object') lines.push(s.proof ? proofLine(s.proof, now) : "    how much of your threads' text is in it isn't worked out yet");
   const say = (what: string, why: Behind['why']) => {
     const some = (p?.behind ?? []).filter((b) => b.why === why);
     if (!some.length) return;

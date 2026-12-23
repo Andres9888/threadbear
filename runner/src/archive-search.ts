@@ -55,6 +55,7 @@ export type ArchiveRequest = { id: number } & (
   | { kind: 'exclude'; threadId: string }
   | { kind: 'catchUp'; threadId: string; cuts: Cut[]; maxMs: number }
   | { kind: 'search'; options: SearchOptions }
+  | { kind: 'changed'; since: number }
   | { kind: 'range'; threadId: string; fromSeq: number; toSeq: number; maxChars: number; charOffset: number }
   | { kind: 'status' }
   | { kind: 'uploadState' }
@@ -100,7 +101,7 @@ export type Look = { live: Live; free: Free };
 // pace is up. `look`: it needs a Look first. Neither: nothing's due.
 export type BuildDue = { due?: { period: Period; order: Period[]; layout: Period[]; early?: true; join?: true }; look?: true };
 // How far the index in Convex goes, as the worker sees it (archive-progress.ts).
-export type IndexState = Pick<IndexStatus, 'progress' | 'wait'> & { leftOut: LeftOut; proof?: Proof };
+export type IndexState = Pick<IndexStatus, 'progress' | 'wait'> & { leftOut: LeftOut; proof?: Proof; unproved?: true };
 // What the schedule notes of a try (archive-worker.ts buildNote).
 type Noted = 'begun' | 'excused' | 'sized' | 'refused' | 'lost' | 'failed';
 // A period cut smaller: all its pieces, and those to build.
@@ -155,6 +156,11 @@ const PUT_NOT_OWNER = "only the main Mac's runner (on the owner key) puts index 
 const PUT_TOO_OLD = "the Convex backend is older than API 169, so it can't take index segments yet (it deploys with the next update); nothing was built or put";
 // How long read_thread waits for its thread to be caught up.
 const RANGE_CATCH_UP_MS = 5000;
+// How long a search waits for what's new to be read in, and of how many threads.
+const READ_IN_MS = 300;
+const READ_IN = 20;
+// Records changed this long before a draining runner's last look are looked at again: file times are coarse, and one may land late.
+const FRESH_OVERLAP_MS = 5000;
 // read_thread's waits on a folder's secrets, when the thread moves folder during one.
 const RANGE_FOLDER_TRIES = 3;
 // The workers' young generation (V8's nursery: two 4 MiB halves and a
@@ -412,6 +418,10 @@ export class ArchiveSearch implements ArchiveToolControl {
     // one once), from its record, one a draining runner let go of included;
     // undefined when there's no record. Private ones leave the index for good.
     isPrivate?: (id: string) => boolean | undefined;
+    // One's record as it's on disk, if it may be searched: a draining runner's look at what changed since.
+    record?: (id: string) => IndexedThread | undefined;
+    // Whether one has left this runner, whatever's still on disk: deleted, or moved to another.
+    gone?: (id: string) => boolean;
     // Who started a thread, when the runner may have let go of it (a draining one).
     starter?: (id: string) => { startedBy?: StartedByLink; outsideAt?: unknown } | undefined;
     // Whether the runner that holds the writer's lock is still running (handover.ts's runnerAlive: not a pid reused since).
@@ -487,6 +497,9 @@ export class ArchiveSearch implements ArchiveToolControl {
   // A draining runner lets go of the threads it doesn't keep, but its agents
   // still search them: what they were when it stopped writing.
   private snapshot?: Map<string, IndexedThread>;
+  // When it last looked at what the new runner has changed since, and those whose record it couldn't read (freshRecords).
+  private freshAt = 0;
+  private unread = new Set<string>();
 
   constructor(deps: ArchiveSearch['deps']) {
     if (spawnGateInstalled()) throw new Error(BOX_REFUSED);
@@ -815,7 +828,7 @@ export class ArchiveSearch implements ArchiveToolControl {
   private known(): Known[] {
     const known: Known[] = this.all().map((t) => ({ id: t.id, cuts: cutsOf(t) }));
     const listed = new Set(known.map((t) => t.id));
-    for (const id of new Set([...(this.deps.ids?.() ?? []), ...(this.deps.stuck?.() ?? [])])) if (!listed.has(id) && !this.hidden(id)) known.push({ id });
+    for (const id of new Set([...(this.deps.ids?.() ?? []), ...(this.deps.stuck?.() ?? []), ...this.unread])) if (!listed.has(id) && !this.deps.gone?.(id) && !this.hidden(id)) known.push({ id });
     return known;
   }
 
@@ -825,7 +838,7 @@ export class ArchiveSearch implements ArchiveToolControl {
   }
 
   // What may be missing, by why, each thread's names as any other list's. One held says so, not what it's short of.
-  private proven({ to, gaps, threads, lost }: Proof): NonNullable<IndexStatus['proof']> {
+  private proven({ to, gaps, threads, lost, withheld }: Proof): NonNullable<IndexStatus['proof']> {
     const by = new Map<Why | 'held', string[]>();
     for (const t of threads) {
       // Private since the worker was asked, too: another thread's lack of it is none.
@@ -835,7 +848,7 @@ export class ArchiveSearch implements ArchiveToolControl {
       if (ids) ids.push(t.id);
       else by.set(why, [t.id]);
     }
-    return { to, gaps, lost, threads: [...by].map(([why, ids]) => ({ why, ...this.names(ids, ids.length) })) };
+    return { to, gaps, lost, withheld, threads: [...by].map(([why, ids]) => ({ why, ...this.names(ids, ids.length) })) };
   }
 
   // As search has it, each name asked for as it's shown: never a thread
@@ -873,7 +886,7 @@ export class ArchiveSearch implements ArchiveToolControl {
       ...(progress ? { progress } : {}),
       ...(s.wait ? { wait: s.wait } : {}),
       leftOut: { held: this.names(held, held.size), cut: this.names(cut.ids, cut.n), part: this.names(part.ids, part.n), again: this.names(again.ids, again.n), refused: this.names(refused.ids, refused.n), unread: this.names(unread.ids, unread.n), stuck: this.names(stuck, stuck.length), noNum },
-      ...(s.proof ? { proof: this.proven(s.proof) } : {}),
+      ...(s.proof ? { proof: this.proven(s.proof) } : s.unproved ? { unproved: s.unproved } : {}),
       sent: this.sentNow(),
       ...(this.failing ? { failing: this.brief(this.failing.why, 200) } : {}),
       ...(this.uploader ? { text: this.uploader.status() } : {}),
@@ -1298,6 +1311,7 @@ export class ArchiveSearch implements ArchiveToolControl {
     if (!this.writing) return;
     this.snapshot = new Map(this.all().map((t) => [t.id, t]));
     this.writing = false;
+    this.freshAt = Date.now();
     if (this.flushTimer) clearTimeout(this.flushTimer);
     this.flushTimer = undefined;
     this.dirty.clear();
@@ -1334,6 +1348,43 @@ export class ArchiveSearch implements ArchiveToolControl {
     if (t || !this.snapshot?.has(id)) return t;
     // Let go of: still searchable, unless its folder's been made private since.
     return this.deps.isPrivate?.(id) === false ? this.snapshot.get(id) : undefined;
+  }
+
+  // A record that's there and can't be read now: nothing says what its thread is, nor that it isn't private.
+  private unreadable(id: string): boolean {
+    return !this.excluded.has(id) && this.deps.isPrivate !== undefined && this.deps.isPrivate(id) === undefined && !this.deps.gone?.(id) && fs.existsSync(path.join(this.deps.home, 'threads', id));
+  }
+
+  // Handed over, this runner no longer hears of the threads it let go of,
+  // or of new ones: those started, moved, renamed, cut or made private
+  // since are read from disk before a search, as is one that couldn't be.
+  private async freshRecords(): Promise<void> {
+    const { snapshot } = this;
+    if (!snapshot || !this.deps.record) return;
+    const at = Date.now();
+    const changed = await this.query.call<string[]>({ kind: 'changed', since: this.freshAt - FRESH_OVERLAP_MS }, this.searchMs + this.stuckMs);
+    for (const id of new Set([...changed, ...this.unread])) {
+      const t = this.excluded.has(id) ? undefined : this.deps.record(id);
+      if (t) snapshot.set(id, t);
+      else snapshot.delete(id);
+      if (!t && this.unreadable(id)) this.unread.add(id);
+      else this.unread.delete(id);
+    }
+    this.freshAt = at;
+  }
+
+  // What was heard and isn't indexed yet, read in before a search: for a moment at most, and what isn't by then is said if it's old.
+  private async readIn(): Promise<void> {
+    const ids = [...this.taken, ...this.dirty];
+    if (!this.writing || !this.index.ready || !ids.length) return;
+    const work = this.flush().then(() => {
+      const list = ids.flatMap((id) => (this.held.has(id) ? [] : (this.meta(id) ?? []))).filter((t) => this.deps.known.folderRead(t.cwd));
+      return Promise.all(list.slice(0, READ_IN).map((t) => this.index.call({ kind: 'catchUp', threadId: t.id, cuts: cutsOf(t), maxMs: READ_IN_MS }, RANGE_CATCH_UP_MS + this.stuckMs)));
+    });
+    let timer: NodeJS.Timeout | undefined;
+    // One that fails is tried again as any flush is.
+    await Promise.race([work.catch(() => undefined), new Promise((r) => (timer = setTimeout(r, READ_IN_MS)))]);
+    clearTimeout(timer);
   }
 
   private all(): IndexedThread[] {
@@ -1871,6 +1922,9 @@ export class ArchiveSearch implements ArchiveToolControl {
     };
     const since = when(args.since, 'since');
     const until = when(args.until, 'until');
+    await this.ready();
+    await this.freshRecords();
+    await this.readIn();
     let only: string[] | undefined;
     if (args.folder || args.project) {
       const folder = args.folder ? path.resolve(args.folder.replace(/^~(?=$|\/)/, os.homedir())) : undefined;
@@ -1881,7 +1935,6 @@ export class ArchiveSearch implements ArchiveToolControl {
         .map((t) => t.id);
     }
     const mode = args.mode ?? 'ranked';
-    await this.ready();
     const known = this.known().filter((t) => t.id !== selfId);
     const asked = only && new Set(only);
     const all = known.filter((t) => t.cuts && (!asked || asked.has(t.id)));
@@ -1907,7 +1960,9 @@ export class ArchiveSearch implements ArchiveToolControl {
     );
     // What only the writer knows: that it's down, and which threads failed.
     const failing = new Set(this.writing ? this.stats?.failing : []);
-    const behind = [...new Set([...(answer.behind ?? []), ...all.flatMap((t) => (failing.has(t.id) ? [t.id] : []))])];
+    // New text that isn't being read in isn't only late.
+    const waits = (answer.recent ?? []).filter((id) => this.held.has(id) || !this.deps.known.folderRead(this.meta(id)?.cwd ?? ''));
+    const behind = [...new Set([...(answer.behind ?? []), ...waits, ...all.flatMap((t) => (failing.has(t.id) ? [t.id] : []))])];
     return formatSearch(
       { ...answer, behind },
       {
@@ -1916,9 +1971,8 @@ export class ArchiveSearch implements ArchiveToolControl {
         failing,
         // They may be of the folder asked for, and nothing says they aren't private.
         unread: known.flatMap((t) => (t.cuts ? [] : [t.id])),
-        unreadable: (id) => !this.excluded.has(id) && this.deps.isPrivate !== undefined && this.deps.isPrivate(id) === undefined,
+        unreadable: (id) => this.unreadable(id),
         ...(this.writing && !this.index.ready ? { down: this.index.error ?? 'starting' } : {}),
-        ...(only || since !== undefined || until !== undefined ? { scoped: true } : {}),
         ...(args.cursor ? { further: true } : {}),
         thread: (id) => this.meta(id),
         hidden: (id) => this.hidden(id),
@@ -1934,6 +1988,8 @@ export class ArchiveSearch implements ArchiveToolControl {
   async range(threadId: string, args: { fromSeq: number; toSeq?: number; charOffset?: number }): Promise<string> {
     // Ready first: the list of threads left out for good comes with it.
     await this.ready();
+    // Started, or let go of, since this runner handed over.
+    if (!this.meta(threadId)) await this.freshRecords();
     const t = this.meta(threadId);
     if (!t) throw new Error(NOT_HERE);
     const fromSeq = Math.max(1, Math.floor(args.fromSeq));
@@ -2131,33 +2187,41 @@ function capped(body: string, tail: string): string {
 
 const LOST: Record<LostIn['why'], (n: number) => string> = {
   blob: (n) => `${n} long output${n === 1 ? '' : 's'} of which only the start was kept`,
-  cut: (n) => `${n} output${n === 1 ? '' : 's'} too long to index whole`,
+  cut: (n) => `${n} event${n === 1 ? '' : 's'} too long to index whole`,
   line: (n) => `${n} event${n === 1 ? '' : 's'} too big to read`,
   tool: (n) => `${n} tool call${n === 1 ? '' : 's'} or result${n === 1 ? '' : 's'} from when over 200 were open at once`,
   short: (n) => `${n} event${n === 1 ? '' : 's'} cut short as ${n === 1 ? 'it was' : 'they were'} written`,
+  stray: (n) => `${n} tool call${n === 1 ? '' : 's'} or result${n === 1 ? '' : 's'} that couldn't be matched up`,
+  bad: (n) => `${n} line${n === 1 ? '' : 's'} that couldn't be read`,
+  earlier: (n) => `${n} output${n === 1 ? '' : 's'} of an earlier command left out`,
+  secret: (n) => `${n} event${n === 1 ? '' : 's'} left out as ${n === 1 ? 'it' : 'they'} may hold secrets`,
   long: (n) => `${n} command${n === 1 ? '' : 's'} or output${n === 1 ? '' : 's'} left out as the command was too long to check for secrets`,
   check: (n) => `${n} event${n === 1 ? '' : 's'} left out as the check for secrets failed`,
   open: (n) => `tool calls still running in ${n} thread${n === 1 ? '' : 's'}`,
 };
 
-// How many threads an answer's last lines ask of (each may be a record read from disk): the rest are taken as they come.
+// Left out on purpose, or not there yet: every day's, so said in few words of a thread that's shown.
+const USUAL: LostIn['why'][] = ['earlier', 'secret', 'long', 'open'];
+
+// How many threads an answer's last lines ask of (each may be a record read from disk). Of the rest nothing's said but that there are `more`.
 const ASKED = 100;
-function sifted(ids: Iterable<string>, out: (id: string) => boolean): string[] {
-  return [...new Set(ids)].filter((id, i) => i >= ASKED || !out(id));
+function sifted(ids: Iterable<string>, out: (id: string) => boolean): { ids: string[]; more: boolean } {
+  const all = [...new Set(ids)];
+  return { ids: all.slice(0, ASKED).filter((id) => !out(id)), more: all.length > ASKED };
 }
 
 // A few of them, as the tools take them, after a word.
 function named(ids: string[], thread: (id: string) => unknown, word = ''): string {
   const some: string[] = [];
-  for (const id of ids.slice(0, ASKED)) if (some.length < 3 && thread(id)) some.push(id.slice(0, 8));
+  for (const id of ids) if (some.length < 3 && thread(id)) some.push(id.slice(0, 8));
   return some.length ? ` (${word}${some.join(', ')}${ids.length > some.length ? `, and ${ids.length - some.length} more` : ''})` : '';
 }
 
 // Events not indexed whole, and where the first few are.
-function lostNote(lost: LostIn[], thread: (id: string) => unknown): string {
+function lostNote(lost: LostIn[], more: boolean, thread: (id: string) => unknown): string {
   if (!lost.length) return '';
   const what = (Object.keys(LOST) as LostIn['why'][]).flatMap((why) => ((n) => (n ? [LOST[why](n)] : []))(lost.reduce((n, x) => n + (x.why === why ? x.n : 0), 0)));
-  return `A match may be missing from ${what.join(', ')} ${named([...new Set(lost.map((x) => x.threadId))], thread, 'in ').trim()}.`;
+  return `A match may be missing from ${more ? 'at least ' : ''}${what.join(', ')}${named([...new Set(lost.map((x) => x.threadId))], thread, 'in ')}.`;
 }
 
 /** search_threads' answer: each thread with its best events, then how complete it is. */
@@ -2172,8 +2236,7 @@ export function formatSearch(
     // Threads whose record can't be read; whether one is that.
     unread?: string[];
     unreadable?: (id: string) => boolean;
-    // Only some threads or dates were asked for; it's not the first page.
-    scoped?: boolean;
+    // It's not the first page.
     further?: boolean;
     // Never to be told of, whatever the index has.
     hidden?: (id: string) => boolean;
@@ -2233,28 +2296,37 @@ export function formatSearch(
     }
   }
   const next = dropped ? resume : a.next;
-  const behind = sifted(a.behind ?? [], (id) => o.hidden?.(id) === true || unreadable(id));
+  const { ids: behind, more } = sifted(a.behind ?? [], (id) => o.hidden?.(id) === true || unreadable(id));
+  const least = more ? 'At least ' : '';
+  // None of those asked of may be told of, and the rest weren't asked.
+  const unlooked = a.unlooked || (more && !behind.length);
   const failed = behind.filter((id) => o.failing?.has(id));
   const pending = behind.filter((id) => !o.failing?.has(id));
-  // Events not indexed whole are told of when they may be what was asked
-  // for: any there are when only some threads or dates were, or nothing's
-  // shown, else those of the threads shown (not tools still running: a live
-  // one nearly always has one). Of the rest, only that there are some.
-  const here = new Set(sifted((a.lost ?? []).map((x) => x.threadId), (id) => !o.thread(id) && (unreadable(id), true)));
+  // Events not indexed whole may be what was asked for when nothing was
+  // found, so each kind there is is told of. In exact mode, which gives
+  // every event, so is what's lost of the threads shown (ranked gives a
+  // thread, and has it). Of the rest, only that there is some.
+  const ofThem = sifted([...showing, ...(a.lost ?? []).map((x) => x.threadId)], (id) => !o.thread(id) && (unreadable(id), true));
+  const here = new Set(ofThem.ids);
   const partly = (a.lost ?? []).filter((x) => here.has(x.threadId));
-  const any = o.scoped || (!shown && !o.further);
-  const lost = partly.filter((x) => any || (x.why !== 'open' && showing.has(x.threadId)));
+  const any = !shown && !o.further;
+  const lost = partly.filter((x) => any || (o.mode === 'exact' && showing.has(x.threadId) && !USUAL.includes(x.why)));
   const quiet = partly.filter((x) => !lost.includes(x));
-  const but = [...(quiet.some((x) => x.why === 'open') ? ['tools still running'] : []), ...(quiet.some((x) => x.why !== 'open') ? ['text indexed only in part'] : [])].join(' or ');
-  const complete = !o.down && !unread.size && !a.unlooked && !behind.length && !lost.length;
+  const but = [
+    ...(quiet.some((x) => x.why === 'open') ? ['tools still running'] : []),
+    ...(quiet.some((x) => !USUAL.includes(x.why)) ? ['text indexed only in part'] : []),
+    ...(quiet.some((x) => x.why !== 'open' && USUAL.includes(x.why)) ? ['output left out'] : []),
+  ].join(' or ');
+  const complete = !o.down && !unread.size && !unlooked && !behind.length && !lost.length;
   const missing = [
+    a.blank ? "There's no word or number in that to search for." : '',
     o.down ? `The index is down (${o.down}), so new events aren't being indexed.` : '',
-    pending.length ? `${pending.length} thread${pending.length === 1 ? ' is' : 's are'} still being indexed${named(pending, o.thread)}, so a match may be missing.` : '',
-    failed.length ? `${failed.length} thread${failed.length === 1 ? '' : 's'} couldn't be indexed${named(failed, o.thread)} and will be tried again.` : '',
+    pending.length ? `${least}${pending.length} thread${pending.length === 1 ? ' is' : 's are'} still being indexed${named(pending, o.thread)}, so a match may be missing.` : '',
+    failed.length ? `${least}${failed.length} thread${failed.length === 1 ? '' : 's'} couldn't be indexed${named(failed, o.thread)} and will be tried again.` : '',
     unread.size ? `${unread.size} thread${unread.size === 1 ? "'s record" : "s' records"} can't be read now, so nothing in ${unread.size === 1 ? 'it' : 'them'} is shown.` : '',
-    a.unlooked ? "There wasn't time to check that every thread is indexed, so a match may be missing." : '',
+    unlooked ? "There wasn't time to check that every thread is indexed, so a match may be missing." : '',
     complete ? `Every thread here is indexed${but ? `, but some have ${but}` : ''}.` : '',
-    lostNote(lost, o.thread),
+    lostNote(lost, any && ofThem.more, o.thread),
     !complete && but ? `Some threads have ${but}.` : '',
     a.leftOut?.length ? `Left out as too common to rank by: ${a.leftOut.map((w) => `"${w}"`).join(', ')}.` : '',
     a.letters?.length ? `Not searched for, as single letters or digits: ${a.letters.map((w) => `"${w}"`).join(', ')} (exact mode finds them).` : '',
