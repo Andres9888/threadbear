@@ -284,7 +284,8 @@ says which one project it's `for`, and a `path` is from the home folder:
 
 Its `repo` is then that project, and `own` is true, so an app doesn't say the repo
 suggests it. One for a folder that isn't on this computer, or that holds the home folder,
-is left out. In a repo's file `for` means nothing.
+is left out, so several computers can share the file. In a repo's file `for` means
+nothing, and a plugin that's in both is listed once, as the user's own.
 
 It's only read as data, at most 64 KB and 20 entries, and a `path` must stay inside
 the repo (or the home folder). Entries of a kind it doesn't know (the directory's, later) are skipped.

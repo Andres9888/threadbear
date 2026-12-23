@@ -30,30 +30,50 @@ export function readSuggestions(folders: string[], home: string = os.homedir()):
     const top = worktreeOf(real)?.main ?? repoTop(real);
     if (fs.existsSync(path.join(top, '.git'))) repos.add(top);
   }
-  const mine = realpath(home);
+  const mine = trueName(home);
+  const own = ownIn(mine);
   const suggested = [...repos].flatMap((repo) => {
     // `for` is only yours to say: in a repo it's a word this doesn't know.
-    const entries = entriesIn(repo).filter((e) => repo !== mine || e.for === undefined);
+    const entries = entriesIn(repo).filter((e) => (e.for === undefined || trueName(repo) !== mine) && !own.some((o) => o.dir === e.dir));
     return entries.map(({ for: _, ...e }) => ({ repo, repoName: path.basename(repo), ...e }));
   });
-  return [...ownIn(mine), ...suggested].slice(0, MAX_IN_ALL);
+  return [...own, ...suggested].slice(0, MAX_IN_ALL);
 }
 
 function ownIn(home: string): Suggestion[] {
-  return entriesIn(home).flatMap(({ for: at, ...e }) => {
+  const out: Suggestion[] = [];
+  for (const { for: at, ...e } of entriesIn(home)) {
     const repo = typeof at === 'string' ? projectAt(expandHome(at.trim(), home)) : undefined;
-    // A folder your home folder is in has every project of yours in it, so it isn't one.
-    if (!repo || isInside(home, repo)) return [];
-    return [{ repo, repoName: path.basename(repo), ...e, own: true as const }];
-  });
+    // A folder your home folder is in has every project of yours in it, so it isn't one. Nor is a whole drive.
+    if (!repo || isInside(home, repo) || path.dirname(repo) === repo || out.some((o) => o.dir === e.dir)) continue;
+    out.push({ repo, repoName: path.basename(repo), ...e, own: true });
+  }
+  return out;
 }
 
-// Nothing for one that isn't on this computer: the file can be shared by several.
+// As it'll be when it's agreed to, or nothing: a folder in a worktree is its
+// main checkout's, which might not have it, or have a link out in its place.
+// Nothing too for one that isn't on this computer, as several can share the file.
 function projectAt(folder: string): string | undefined {
+  if (!path.isAbsolute(folder) || !isLocalPath(folder) || !isFolder(folder)) return undefined;
+  const at = mainProject(trueName(folder));
+  return isFolder(at) && trueName(at) === at && mainProject(at) === at ? at : undefined;
+}
+
+function isFolder(p: string): boolean {
   try {
-    return path.isAbsolute(folder) && isLocalPath(folder) && fs.statSync(folder).isDirectory() ? mainProject(folder) : undefined;
+    return fs.statSync(p).isDirectory();
   } catch {
-    return undefined;
+    return false;
+  }
+}
+
+// As the disk spells it: a Mac doesn't mind the case it's asked for in.
+function trueName(p: string): string {
+  try {
+    return fs.realpathSync.native(p);
+  } catch {
+    return p;
   }
 }
 
@@ -82,10 +102,10 @@ function entriesIn(top: string): Entry[] {
       if (at.includes('\0') || !fs.existsSync(path.join(top, at))) continue;
       const dir = realpath(path.join(top, at));
       const rel = path.relative(top, dir);
-      if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel) || !fs.statSync(dir).isDirectory()) continue;
-      if (out.some((o) => o.dir === dir)) continue;
-      const why = shownLine((s as { why?: unknown }).why, 200);
+      if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel) || !isFolder(dir)) continue;
       const project = (s as { for?: unknown }).for;
+      if (out.some((o) => o.dir === dir && o.for === project)) continue;
+      const why = shownLine((s as { why?: unknown }).why, 200);
       out.push({ path: rel, dir, ...(why ? { why } : {}), ...(project === undefined ? {} : { for: project }) });
     }
   } catch {
