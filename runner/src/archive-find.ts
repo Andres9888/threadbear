@@ -74,8 +74,8 @@ export type Place = { runnerId: string; segment: string; num: number; seq: numbe
  * those dates (`segments` 0), or a header of its can't be read, so there's no
  * telling what it covers). It says nothing of text in no segment.
  */
-export type Reach = { runnerId: string; segments: number; searched: number; from?: number; none?: true };
-export type FindCost = {
+type Reach = { runnerId: string; segments: number; searched: number; from?: number; none?: true };
+type FindCost = {
   // Segments the dates and computers asked for; of those, how many were searched.
   segments: number;
   searched: number;
