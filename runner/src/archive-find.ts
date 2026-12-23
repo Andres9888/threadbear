@@ -14,12 +14,13 @@
 //   2. A ranked search of several words looks them all up in its biggest
 //      segment, and goes on without the ones too common to tell events apart.
 //   3. Each word's dictionary entry in each segment: one small read, which
-//      says how big its postings are.
-//   4. Within `bytes`: the commonest words go, then the oldest segments.
+//      says how big its postings are. A small segment is read whole instead.
+//      Half of `reads` and of `bytes` at most, newest first.
+//   4. Within what's left of `bytes`: the words with most to read go, then the oldest segments.
 //   5. The postings, scored as they come and dropped.
 // What it left out (words, older text, a segment it couldn't read) is
 // always in the answer.
-import { cutToken, ftsTokens, minuteOf, PART_BYTES, partsReader, SegmentReader, type Postings, type ReadRange, type SegmentHeader, type TermEntry } from './archive-segment.ts';
+import { cutToken, ftsTokens, minuteOf, isLetter, PART_BYTES, partsReader, SegmentError, SegmentReader, SLOT_BYTES, type PostingsWalk, type SegmentHeader, type TermEntry } from './archive-segment.ts';
 
 /** A live segment: its header (the row's), Convex's time it was committed, and a read of one of its parts. */
 export type FindSegment = { id: string; header: SegmentHeader; at: number; readPart: (part: number, start: number, end: number) => Promise<Uint8Array> };
@@ -29,20 +30,20 @@ export type FindLimits = {
   reads: number;
   bytes: number;
   atOnce: number;
-  // Bytes of postings held at once (they take up to 4 times that once
-  // decoded). One group of segments bigger than it is read on its own.
+  // Bytes of postings read at once, for segments that share no event. Those
+  // that may (`together`) are read as one, however big: `bytes` at the most.
   held: number;
-  // A segment this small is read whole, in one read.
+  // A segment this small is read whole, in one read, while `bytes` has room for it and for looking the words up in the older ones.
   whole: number;
   // How many of each computer's newest segments come before anyone's older ones.
   floor: number;
   // The most words a ranked search looks up in every segment: the rarest, by its biggest one.
   words: number;
-  // The most places answered, and of one thread (ranked).
+  // The most places answered at once, and of one thread (ranked).
   places: number;
   perThread: number;
 };
-export const FIND_LIMITS: FindLimits = { reads: 400, bytes: 8 * 1024 * 1024, atOnce: 24, held: 2 * 1024 * 1024, whole: 128 * 1024, floor: 8, words: 32, places: 100, perThread: 4 };
+export const FIND_LIMITS: FindLimits = { reads: 800, bytes: 8 * 1024 * 1024, atOnce: 48, held: 2 * 1024 * 1024, whole: 128 * 1024, floor: 8, words: 32, places: 100, perThread: 4 };
 
 export type FindOptions = {
   query: string;
@@ -59,9 +60,20 @@ export type FindOptions = {
   limits?: Partial<FindLimits>;
 };
 
-/** An event's piece that held the words when `segment` was built. */
-export type Place = { runnerId: string; segment: string; num: number; seq: number; piece: number; minute: number; score: number };
-/** How far back a computer's text was searched: all of it that was asked for (`from` undefined), from a time on, or none of it (`none`). */
+/**
+ * An event's piece that held the words when `segment` was built. `old`: a
+ * newer segment of the same time, searched too, doesn't have it with them
+ * (they've gone from its text, or the event has, or its thread was left out
+ * of that one for a while), so it comes after every other.
+ */
+export type Place = { runnerId: string; segment: string; num: number; seq: number; piece: number; minute: number; score: number; old?: true };
+/**
+ * How far back a computer's text was searched: all its segments for the dates
+ * asked for (neither `from` nor `none`), those from a time on, or nothing
+ * that can be said to be searched (`none`: its newest wasn't, it has none for
+ * those dates (`segments` 0), or a header of its can't be read, so there's no
+ * telling what it covers). It says nothing of text in no segment.
+ */
 export type Reach = { runnerId: string; segments: number; searched: number; from?: number; none?: true };
 export type FindCost = {
   // Segments the dates and computers asked for; of those, how many were searched.
@@ -78,20 +90,35 @@ export type FindCost = {
 };
 export type FindAnswer = {
   places: Place[];
-  // Events that matched, more than `places` may have (a ranked search's also stop at perThread).
+  // For places whose text no longer holds the words (removed, or moved to
+  // another piece): the next best not answered yet, a thread with fewer left
+  // given more. None: that's all that was kept (`unkept`).
+  more: (failed: readonly Place[]) => Place[];
+  // Matches past what's kept for `more`: with any, one of them could still have been good.
+  unkept: number;
+  // Events that matched, each once however many of its pieces do (one that
+  // two computers have, once for each); and those with only an `old` place.
   matched: number;
+  old: number;
   words: string[];
-  // Words not searched for: too common, or past MAX_WORDS. An exact
-  // search's are still in `need`, so its text check has them.
+  // Words not searched for: too common, one letter beside longer words, or
+  // past MAX_WORDS. An exact search's are still in `need`, so its text check has them.
   leftOut: string[];
   // What the text must hold: a phrase is several words in a row. Ranked: any of them. Exact: all.
   need: string[][];
   reach: Reach[];
-  failed: { segment: string; runnerId: string; t0: number; t1: number | null; why: string }[];
+  // Its period too, unless its header is what couldn't be read.
+  failed: { segment: string; runnerId: string; t0?: number; t1?: number | null; why: string }[];
   cost: FindCost;
 };
 
 const MAX_WORDS = 32;
+const MIN = 60_000;
+// Kept for `more`: so many times what's answered; and of one event, its best few pieces.
+const RESERVE = 4;
+const PIECES_KEPT = 3;
+// What a word's lookup reads (SegmentReader.entry).
+const LOOKUP_BYTES = 2 * SLOT_BYTES;
 // A word in more than this share of the events is common (as the thread index's search has it).
 const COMMON = 0.1;
 // FTS5's BM25, as the thread index ranks.
@@ -116,9 +143,9 @@ function parse(query: string, mode: 'ranked' | 'exact'): { words: string[]; need
     return { words: words.slice(0, MAX_WORDS), need, over: words.slice(MAX_WORDS) };
   }
   const all = [...new Set(ftsTokens(query))];
-  const long = all.filter((w) => w.length >= 2);
+  const long = all.filter((w) => !isLetter(w));
   const use = long.length ? long : all;
-  return { words: [...new Set(use.slice(0, MAX_WORDS).map(cutToken))], need: use.slice(0, MAX_WORDS).map((w) => [w]), over: use.slice(MAX_WORDS) };
+  return { words: [...new Set(use.slice(0, MAX_WORDS).map(cutToken))], need: use.slice(0, MAX_WORDS).map((w) => [w]), over: [...use.slice(MAX_WORDS), ...(long.length ? all.filter(isLetter) : [])] };
 }
 
 /** Whether a text holds what a search needs (FindAnswer.need), its words cut as the index cuts them, none shortened: `any` of it, or all. */
@@ -166,8 +193,11 @@ class Gate {
 type Seg = {
   s: FindSegment;
   t1: number;
+  // Reads one of its parts, counted.
+  part: (p: number, start: number, end: number) => Promise<Uint8Array>;
   reader: SegmentReader;
-  small: boolean;
+  // To be read whole: its words' postings are then in their entries (`inline`).
+  whole: boolean;
   // Each word's entry, once looked up.
   entries: Map<string, TermEntry>;
 };
@@ -182,8 +212,17 @@ function newer(a: FindSegment, b: FindSegment): number {
 }
 
 /** The order places are answered in. */
-const best = (a: Place, b: Place) => b.score - a.score || newest(a, b);
-const newest = (a: Place, b: Place) => b.minute - a.minute || b.num - a.num || b.seq - a.seq || b.piece - a.piece || (a.runnerId < b.runnerId ? -1 : a.runnerId > b.runnerId ? 1 : 0);
+const best = (a: Place, b: Place) => oldLast(a, b) || b.score - a.score || newest(a, b);
+const newest = (a: Place, b: Place) => oldLast(a, b) || b.minute - a.minute || b.num - a.num || b.seq - a.seq || b.piece - a.piece || (a.runnerId < b.runnerId ? -1 : a.runnerId > b.runnerId ? 1 : 0);
+const oldLast = (a: Place, b: Place) => Number(a.old ?? false) - Number(b.old ?? false);
+
+/** All of them, or the first error once none is still running (so nothing's read or held after it). */
+async function every<T>(list: Promise<T>[]): Promise<T[]> {
+  const got = await Promise.allSettled(list);
+  const failed = got.find((x) => x.status === 'rejected');
+  if (failed) throw failed.reason;
+  return got.map((x) => (x as PromiseFulfilledResult<T>).value);
+}
 
 export async function findInSegments(segments: readonly FindSegment[], o: FindOptions): Promise<FindAnswer> {
   const limits = { ...FIND_LIMITS, ...o.limits };
@@ -194,38 +233,52 @@ export async function findInSegments(segments: readonly FindSegment[], o: FindOp
   const leftOut = new Set(over);
   const reads = new Gate(limits.atOnce);
 
-  // 1. What the dates and computers asked for, before any read.
+  // 1. What the dates and computers asked for, before any read. A header is
+  // checked before its dates are trusted: one that's wrong may cover any.
   const asked: Seg[] = [];
   const bad = new Set<FindSegment>();
-  const fail = (s: FindSegment, e: unknown) => {
+  const lost = new Set<string>();
+  const fail = (s: FindSegment, e: unknown, period: { t0?: number; t1?: number | null } = { t0: s.header.t0, t1: s.header.t1 }) => {
     if (bad.has(s)) return;
     bad.add(s);
-    failed.push({ segment: s.id, runnerId: s.header.runnerId, t0: s.header.t0, t1: s.header.t1, why: why(e) });
+    failed.push({ segment: s.id, runnerId: s.header.runnerId, ...period, why: why(e) });
   };
-  const wanted = segments.filter((s) => (!o.runners || o.runners.has(s.header.runnerId)) && (o.until === undefined || s.header.t0 < o.until) && (o.since === undefined || s.header.t1 === null || s.header.t1 > o.since));
-  for (const s of words.length ? wanted : []) {
-    const small = s.header.bytes <= Math.min(limits.whole, PART_BYTES);
+  const wanted: FindSegment[] = [];
+  for (const s of segments) {
+    if (o.runners && !o.runners.has(s.header.runnerId)) continue;
     const part = (p: number, start: number, end: number) =>
       reads.run(1, () => {
         cost.reads++;
         cost.bytes += end - start;
         return s.readPart(p, start, end);
       });
+    let reader: SegmentReader;
     try {
-      asked.push({ s, t1: s.header.t1 ?? Infinity, small, reader: SegmentReader.fromHeader(s.header, small ? wholeReader(s.header.bytes, part, cost) : partsReader(part)), entries: new Map() });
+      reader = SegmentReader.fromHeader(s.header, partsReader(part));
     } catch (e) {
-      fail(s, e);
+      fail(s, e, {});
+      lost.add(s.header.runnerId);
+      wanted.push(s);
+      continue;
     }
+    if ((o.until !== undefined && s.header.t0 >= o.until) || (o.since !== undefined && s.header.t1 !== null && s.header.t1 <= o.since)) continue;
+    wanted.push(s);
+    if (words.length) asked.push({ s, t1: s.header.t1 ?? Infinity, part, whole: false, reader, entries: new Map() });
   }
   const order = inOrder(asked, limits.floor);
 
   // 2. The words worth looking up, by the biggest segment.
   let use = words;
+  const small = (g: Seg) => g.s.header.bytes <= Math.min(limits.whole, PART_BYTES);
   const lookUp = async (g: Seg, list: readonly string[]) => {
     try {
-      await Promise.all(
+      if (g.whole) {
+        cost.whole++;
+        g.entries = await readWhole(g, list);
+        return;
+      }
+      await every(
         list.map(async (w) => {
-          if (!g.small) cost.entries++;
           const e = await g.reader.entry(w);
           if (e) g.entries.set(w, e);
         }),
@@ -234,8 +287,11 @@ export async function findInSegments(segments: readonly FindSegment[], o: FindOp
       fail(g.s, e);
     }
   };
-  const probe = mode === 'ranked' && words.length > 1 && asked.length > 1 ? asked.reduce((a, b) => (b.s.header.docs > a.s.header.docs ? b : a)) : undefined;
+  // The newest of the biggest, when the caps have room for it as well as others.
+  const first = words.length * LOOKUP_BYTES;
+  const probe = mode === 'ranked' && words.length > 1 && order.length > 1 && words.length <= limits.reads / 4 && first <= limits.bytes / 4 ? order.reduce((a, b) => (b.s.header.docs > a.s.header.docs ? b : a)) : undefined;
   if (probe) {
+    probe.whole = small(probe) && probe.s.header.bytes <= Math.max(first, limits.bytes / 4);
     await lookUp(probe, words);
     if (!bad.has(probe.s)) use = withoutCommon(words, (w) => probe.entries.get(w)?.df ?? 0, probe.s.header.docs);
     // Rarest first; one not there at all may be the rarest of them.
@@ -246,16 +302,29 @@ export async function findInSegments(segments: readonly FindSegment[], o: FindOp
     }
   }
 
-  // 3. Their entries, as far back as `reads` goes with as many again for the postings.
+  // 3. Their entries, as far back as `reads` and `bytes` go with as much again
+  // for the postings. One read whole has its postings too, and none to come.
   const looked: Seg[] = [];
   let room = Math.floor((limits.reads - cost.reads) / 2);
+  let left = limits.bytes / 2 - cost.bytes;
+  let older = order.length - (probe ? 1 : 0);
   for (const g of order) {
-    const n = g === probe ? 0 : g.small ? 1 : use.length;
-    if (n > room) break;
-    room -= n;
+    if (g !== probe) {
+      older--;
+      const lookups = use.length * LOOKUP_BYTES;
+      const size = g.s.header.bytes;
+      // Reading it whole mustn't take the bytes that the reads left could look older ones up with.
+      const spare = left - lookups * Math.min(older, Math.floor((room - 1) / use.length));
+      g.whole = small(g) && (size <= lookups || size <= spare);
+      const [n, bytes] = g.whole ? [1, size] : [use.length, lookups];
+      if (n > room || bytes > left) break;
+      room -= n;
+      left -= bytes;
+    }
     looked.push(g);
   }
   await Promise.all(looked.filter((g) => g !== probe).map((g) => lookUp(g, use)));
+  cost.entries = cost.reads - cost.whole;
   let read = looked.filter((g) => !bad.has(g.s));
 
   // 4. Common words over all of them, then what `bytes` and `reads` allow.
@@ -263,102 +332,114 @@ export async function findInSegments(segments: readonly FindSegment[], o: FindOp
   if (mode === 'ranked') use = withoutCommon(use, df, read.reduce((n, g) => n + g.s.header.docs, 0));
   // An exact search reads nothing of a segment without every word.
   const reading = (g: Seg) => (mode === 'exact' && !words.every((w) => g.entries.has(w)) ? [] : use.filter((w) => g.entries.has(w)));
-  const costOf = (g: Seg) => {
-    let bytes = 0;
-    let n = 0;
-    if (!g.small) {
-      for (const w of reading(g)) {
-        const e = g.entries.get(w)!;
-        if (e.inline) continue;
-        bytes += e.bytes;
-        n += readsOf(e.at, e.bytes);
-      }
+  const costOf = (g: Seg, list = reading(g)) => {
+    const c = { bytes: 0, reads: 0 };
+    for (const w of list) {
+      const e = g.entries.get(w)!;
+      if (e.inline) continue;
+      c.bytes += e.bytes;
+      c.reads += readsOf(e.at, e.bytes);
     }
-    return { bytes, reads: n };
+    return c;
   };
-  for (;;) {
-    const total = read.reduce((n, g) => n + costOf(g).bytes, cost.bytes);
+  while (read.reduce((n, g) => n + costOf(g).bytes, cost.bytes) > limits.bytes) {
     const there = use.filter((w) => df(w) > 0);
-    if (total <= limits.bytes || there.length < 2) break;
-    const most = there.reduce((a, b) => (df(b) > df(a) ? b : a));
+    if (there.length < 2) break;
+    const size = new Map(there.map((w) => [w, read.reduce((n, g) => n + (reading(g).includes(w) ? costOf(g, [w]).bytes : 0), 0)]));
+    const most = there.reduce((a, b) => (size.get(b)! > size.get(a)! ? b : a));
     use = use.filter((w) => w !== most);
   }
-  let bytes = cost.bytes;
-  let count = cost.reads;
-  const within = read.findIndex((g) => {
+  // Newest first till one doesn't fit; of those older, the ones with nothing more to read.
+  let { bytes, reads: count } = cost;
+  read = read.filter((g) => {
     const c = costOf(g);
+    if (!c.reads) return true;
     bytes += c.bytes;
     count += c.reads;
-    return bytes > limits.bytes || count > limits.reads;
+    return bytes <= limits.bytes && count <= limits.reads;
   });
-  if (within >= 0) read = read.slice(0, within);
   for (const w of words) if (!use.includes(w)) leftOut.add(w);
 
   // 5. The postings, those of segments that may hold the same event together.
   const docs = read.reduce((n, g) => n + g.s.header.docs, 0);
   const tokens = read.reduce((n, g) => n + g.s.header.tokens, 0);
   const idf = new Map(use.map((w) => [w, Math.max(1e-6, Math.log((docs - df(w) + 0.5) / (df(w) + 0.5)))]));
-  const average = tokens / Math.max(1, docs);
+  const average = Math.max(1, tokens) / Math.max(1, docs);
   const lengths = Float64Array.from({ length: 256 }, (_, n) => K1 * (1 - B + (B * (2 ** (n / 8) - 1)) / average));
   const from = o.since === undefined ? 0 : minuteOf(o.since);
   const to = o.until === undefined ? Infinity : minuteOf(o.until);
-  const now = o.now / 60_000;
+  const now = o.now / MIN;
   const found = new Found(mode, limits.places, limits.perThread);
   const memory = new Gate(limits.held);
   await Promise.all(
     together(read).map((group) =>
       memory.run(group.reduce((n, g) => n + costOf(g).bytes, 0), async () => {
-        const lists: List[] = [];
-        for (const got of await Promise.all(
-          group.map(async (g) => {
-            try {
-              return await Promise.all(
-                reading(g).map(async (w) => {
-                  const e = g.entries.get(w)!;
-                  if (!g.small && !e.inline) cost.postings += readsOf(e.at, e.bytes);
-                  return { g, p: await g.reader.postings(e), idf: idf.get(w)!, i: 0 };
-                }),
-              );
-            } catch (e) {
-              fail(g.s, e);
-              return [];
-            }
-          }),
-        ))
-          lists.push(...got);
+        const lists = (
+          await Promise.all(
+            group.map(async (g) => {
+              try {
+                return await every(reading(g).map(async (w) => ({ g, p: await g.reader.walk(g.entries.get(w)!), idf: idf.get(w)! })));
+              } catch (e) {
+                fail(g.s, e);
+                return [];
+              }
+            }),
+          )
+        ).flat();
+        // Each one's newer ones of the same time, all of them searched: an
+        // exact search needn't read one that hasn't every word to know so.
+        const searched = group.filter((g) => !bad.has(g.s));
+        const after = new Map(searched.map((g) => [g, searched.filter((x) => x !== g && newer(x.s, g.s) < 0)]));
         merge(lists, (g, at, hits) => {
-          const minute = at.p.ts[at.i]!;
+          const { p: on } = at;
+          const minute = on.ts[on.i]!;
           cost.scored += hits.length;
-          if (minute < from || minute > to || (mode === 'exact' && hits.length < use.length) || o.exclude?.has(at.p.hi[at.i]!)) return;
+          if (minute < from || minute > to || (mode === 'exact' && hits.length < use.length) || o.exclude?.has(on.num)) return;
           let score = 0;
-          for (const l of hits) {
-            const tf = l.p.tf[l.i]!;
-            score += (l.idf * tf * (K1 + 1)) / (tf + lengths[l.p.norm[l.i]!]!);
+          for (const { p, idf } of hits) {
+            const tf = p.tf[p.i]!;
+            score += (idf * tf * (K1 + 1)) / (tf + lengths[p.norm[p.i]!]!);
           }
           score *= 1 + RECENCY_BOOST * 0.5 ** (Math.max(0, now - minute) / RECENCY_HALF_LIFE_MIN);
-          const lo = at.p.lo[at.i]!;
-          found.add({ runnerId: g.s.header.runnerId, segment: g.s.id, num: at.p.hi[at.i]!, seq: Math.floor(lo / 256), piece: lo % 256, minute, score });
+          const lo = on.lo[on.i]!;
+          const old = after.get(g)!.some((x) => x.s.header.t0 <= minute * MIN && (minute + 1) * MIN <= x.t1);
+          found.add({ runnerId: g.s.header.runnerId, segment: g.s.id, num: on.num, seq: Math.floor(lo / 256), piece: lo % 256, minute, score, ...(old ? { old } : {}) });
         });
       }),
     ),
   );
+  cost.postings = cost.reads - cost.whole - cost.entries;
 
   const done = new Set(read.map((g) => g.s).filter((s) => !bad.has(s)));
   cost.segments = wanted.length;
   cost.searched = done.size;
-  return { places: found.places(), matched: found.matched, words: use, leftOut: [...leftOut], need: mode === 'ranked' ? need.filter((n) => use.includes(cutToken(n[0]!))) : need, reach: words.length ? reachOf(wanted, done) : [], failed, cost };
+  const places = found.more([]);
+  return {
+    places,
+    more: (gone) => found.more(gone),
+    unkept: found.unkept,
+    matched: found.matched,
+    old: found.old,
+    words: use,
+    leftOut: [...leftOut],
+    need: mode === 'ranked' ? need.filter((n) => use.includes(cutToken(n[0]!))) : need,
+    reach: reachOf(o.runners ?? new Set(segments.map((x) => x.header.runnerId)), wanted, done, lost, o.until),
+    failed,
+    cost,
+  };
 }
 
-/** A small segment, read whole the first time any of it is. */
-function wholeReader(bytes: number, part: (p: number, start: number, end: number) => Promise<Uint8Array>, cost: FindCost): ReadRange {
-  let all: Promise<Uint8Array> | undefined;
-  return async (start, end) => {
-    if (!all) {
-      cost.whole++;
-      all = part(0, 0, bytes);
-    }
-    return (await all).subarray(start, end);
-  };
+/** A small segment read whole: its words' entries with their postings in them, and the rest of it let go. */
+async function readWhole(g: Seg, words: readonly string[]): Promise<Map<string, TermEntry>> {
+  const all = await g.part(0, 0, g.s.header.bytes);
+  if (all.length !== g.s.header.bytes) throw new SegmentError('a segment ends early');
+  const reader = SegmentReader.fromHeader(g.s.header, async (start, end) => all.subarray(start, end));
+  const out = new Map<string, TermEntry>();
+  for (const w of words) {
+    const e = await reader.entry(w);
+    if (e) out.set(w, e.inline ? e : { df: e.df, bytes: e.bytes, inline: all.slice(e.at, e.at + e.bytes) });
+  }
+  return out;
 }
 
 /** Newest first, but each computer's newest `floor` before anyone's older ones, so a busy one doesn't take all the room. */
@@ -394,18 +475,18 @@ function together(segs: readonly Seg[]): Seg[][] {
   return groups.map((g) => g.of);
 }
 
-type List = { g: Seg; p: Postings; idf: number; i: number };
+type List = { g: Seg; p: PostingsWalk; idf: number };
 
 /** Each event's piece once, with the words its newest copy has (`hits`, all of segment `g`; `at` is one of them). */
 function merge(lists: List[], each: (g: Seg, at: List, hits: List[]) => void): void {
-  const live = lists.filter((l) => l.i < l.p.df);
+  const live = [...lists];
   const hits: List[] = [];
   while (live.length) {
     let hi = Infinity;
     let lo = Infinity;
     for (const l of live) {
-      const h = l.p.hi[l.i]!;
-      const k = l.p.lo[l.i]!;
+      const h = l.p.num;
+      const k = l.p.lo[l.p.i]!;
       if (h < hi || (h === hi && k < lo)) {
         hi = h;
         lo = k;
@@ -414,7 +495,7 @@ function merge(lists: List[], each: (g: Seg, at: List, hits: List[]) => void): v
     hits.length = 0;
     let g: Seg | undefined;
     for (const l of live) {
-      if (l.p.hi[l.i] !== hi || l.p.lo[l.i] !== lo) continue;
+      if (l.p.num !== hi || l.p.lo[l.p.i] !== lo) continue;
       if (g !== l.g && (!g || newer(l.g.s, g.s) < 0)) {
         g = l.g;
         hits.length = 0;
@@ -424,19 +505,28 @@ function merge(lists: List[], each: (g: Seg, at: List, hits: List[]) => void): v
     each(g!, hits[0]!, hits);
     for (let k = live.length - 1; k >= 0; k--) {
       const l = live[k]!;
-      if (l.p.hi[l.i] === hi && l.p.lo[l.i] === lo && ++l.i >= l.p.df) live.splice(k, 1);
+      if (l.p.num === hi && l.p.lo[l.p.i] === lo && !l.p.step()) live.splice(k, 1);
     }
   }
 }
 
-/** The best places so far: a ranked search's by thread, an event once; an exact one's newest. */
+/**
+ * The best matches so far, more of them than are answered: a ranked search's
+ * by thread, an exact one's newest. Answered an event at a time (its best
+ * piece, from one computer), and again without those that failed.
+ */
 class Found {
   matched = 0;
+  old = 0;
+  unkept = 0;
+  private last?: Place;
   private mode: 'ranked' | 'exact';
   private most: number;
   private perThread: number;
   private threads = new Map<number, Place[]>();
   private list: Place[] = [];
+  private answered = new Set<Place>();
+  private failed = new Set<Place>();
 
   constructor(mode: 'ranked' | 'exact', most: number, perThread: number) {
     this.mode = mode;
@@ -445,39 +535,88 @@ class Found {
   }
 
   add(p: Place): void {
-    this.matched++;
+    // An event's pieces come one after another.
+    const { last } = this;
+    const same = last?.num === p.num && last.seq === p.seq && last.runnerId === p.runnerId;
+    if (!same) this[p.old ? 'old' : 'matched']++;
+    else if (last.old && !p.old) {
+      this.old--;
+      this.matched++;
+    }
+    if (!same || !p.old) this.last = p;
     if (this.mode === 'exact') {
       this.list.push(p);
-      if (this.list.length >= 4 * this.most) this.list = this.list.sort(newest).slice(0, this.most);
+      if (this.list.length >= 2 * RESERVE * this.most) this.trim();
       return;
     }
     const top = this.threads.get(p.num);
-    if (!top) return void this.threads.set(p.num, [p]);
-    const same = top.findIndex((x) => x.seq === p.seq && x.runnerId === p.runnerId);
-    if (same >= 0) {
-      if (best(p, top[same]!) < 0) top[same] = p;
-    } else top.push(p);
-    top.sort(best);
-    if (top.length > this.perThread) top.pop();
+    if (!top) {
+      this.threads.set(p.num, [p]);
+      if (this.threads.size >= 2 * RESERVE * this.most) this.fewer();
+      return;
+    }
+    if (top.length >= RESERVE * this.perThread && best(top.at(-1)!, p) < 0) return void this.unkept++;
+    let at = top.length;
+    while (at > 0 && best(p, top[at - 1]!) < 0) at--;
+    top.splice(at, 0, p);
+    // Too many of its event's pieces: the worst of those goes, else the worst of all.
+    const its = top.filter((x) => x.seq === p.seq);
+    if (its.length > PIECES_KEPT) top.splice(top.indexOf(its.at(-1)!), 1);
+    else if (top.length > RESERVE * this.perThread) top.pop();
+    else return;
+    this.unkept++;
   }
 
-  places(): Place[] {
-    return (this.mode === 'exact' ? this.list.sort(newest) : [...this.threads.values()].flat().sort(best)).slice(0, this.most);
+  more(failed: readonly Place[]): Place[] {
+    for (const p of failed) this.failed.add(p);
+    this.trim();
+    const good = [...this.answered].filter((p) => !this.failed.has(p));
+    const event = (p: Place) => `${p.num}:${p.seq}`;
+    const shown = new Set(good.map(event));
+    const count = new Map<number, number>();
+    for (const p of good) count.set(p.num, (count.get(p.num) ?? 0) + 1);
+    const out: Place[] = [];
+    for (const p of this.mode === 'exact' ? this.list : [...this.threads.values()].flat().sort(best)) {
+      if (out.length >= this.most) break;
+      const n = count.get(p.num) ?? 0;
+      if (this.answered.has(p) || shown.has(event(p)) || (this.mode === 'ranked' && n >= this.perThread)) continue;
+      out.push(p);
+      shown.add(event(p));
+      count.set(p.num, n + 1);
+      this.answered.add(p);
+    }
+    return out;
+  }
+
+  // Only the threads whose best are among the best: none of the others' can be answered before all of those.
+  private fewer(): void {
+    const order = [...this.threads].sort((a, b) => best(a[1][0]!, b[1][0]!));
+    for (const [num, list] of order.slice(RESERVE * this.most)) {
+      this.threads.delete(num);
+      this.unkept += list.length;
+    }
+  }
+
+  private trim(): void {
+    this.list.sort(newest);
+    this.unkept += Math.max(0, this.list.length - RESERVE * this.most);
+    this.list.length = Math.min(this.list.length, RESERVE * this.most);
   }
 }
 
-/** How far back each computer's text was searched: up to the end of the newest segment that wasn't. */
-function reachOf(wanted: readonly FindSegment[], done: ReadonlySet<FindSegment>): Reach[] {
-  const out = new Map<string, Reach>();
-  for (const s of wanted) {
-    const id = s.header.runnerId;
-    const r = out.get(id) ?? { runnerId: id, segments: 0, searched: 0 };
-    out.set(id, r);
-    r.segments++;
-    if (done.has(s)) r.searched++;
-    else if (s.header.t1 === null) r.none = true;
-    else r.from = Math.max(r.from ?? 0, s.header.t1);
-  }
-  for (const r of out.values()) if (r.none) delete r.from;
-  return [...out.values()].sort((a, b) => (a.runnerId < b.runnerId ? -1 : 1));
+/**
+ * How far back each computer's text was searched: up to the end of the newest
+ * segment that wasn't. None when no searched one goes past that, or it's past
+ * what was asked for, or one's dates can't be known (`lost`).
+ */
+function reachOf(runners: ReadonlySet<string>, wanted: readonly FindSegment[], done: ReadonlySet<FindSegment>, lost: ReadonlySet<string>, until = Infinity): Reach[] {
+  const end = (s: FindSegment) => s.header.t1 ?? Infinity;
+  return [...runners].sort().map((runnerId) => {
+    const its = wanted.filter((s) => s.header.runnerId === runnerId);
+    const [yes, not] = [its.filter((s) => done.has(s)), its.filter((s) => !done.has(s))];
+    const r = { runnerId, segments: its.length, searched: yes.length };
+    if (lost.has(runnerId)) return { ...r, none: true };
+    const from = Math.max(-Infinity, ...not.map(end));
+    return from >= until || !yes.some((s) => end(s) > from) ? { ...r, none: true } : not.length ? { ...r, from } : r;
+  });
 }

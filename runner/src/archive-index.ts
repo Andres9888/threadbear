@@ -171,8 +171,10 @@ export type SearchOptions = {
 // `next`: where the page after this starts. Each thread (ranked) or hit
 // (exact) has its own `cursor` too, for an answer that shows only some.
 // `pagedOut`: there's more, past as deep as paging goes. `cut`: a deadline
-// or a ceiling stopped it before it had looked at every match.
-export type SearchAnswer = { threads: ThreadHits[]; next?: string; words: string[]; leftOut?: string[]; cut?: boolean; pagedOut?: boolean };
+// or a ceiling stopped it before it had looked at every match. Not searched
+// for (ranked): `leftOut`, too common; `letters`, single ones; `over`, how
+// many words past the most it takes.
+export type SearchAnswer = { threads: ThreadHits[]; next?: string; words: string[]; leftOut?: string[]; letters?: string[]; over?: number; cut?: boolean; pagedOut?: boolean };
 type RangeEvent = { seq: number; ts: number; kind: string; tool?: string; text: string; from?: number };
 export type RangeAnswer = { events: RangeEvent[]; next?: number; nextOffset?: number };
 export type CatchUp = { done: boolean; events: number };
@@ -1697,10 +1699,11 @@ export class ArchiveIndex {
         q = rankedMatch(o.query, common)!;
       }
     }
+    const unasked = { ...(leftOut.length ? { leftOut } : {}), ...(q.letters.length ? { letters: q.letters } : {}), ...(q.over ? { over: q.over } : {}) };
     const limit = o.limit ?? 10;
     const skip = Math.max(0, Number.parseInt(o.cursor ?? '0', 10) || 0);
     // As deep as paging goes.
-    if (skip >= MAX_SKIP) return { threads: [], words: q.words, pagedOut: true, ...(leftOut.length ? { leftOut } : {}) };
+    if (skip >= MAX_SKIP) return { threads: [], words: q.words, pagedOut: true, ...unasked };
     const end = Math.min(skip + limit, MAX_SKIP);
     const per = o.hitsPerThread ?? 3;
     const now = o.now ?? Date.now();
@@ -1766,7 +1769,7 @@ export class ArchiveIndex {
         words: q.words,
         ...(order.length > end && end < MAX_SKIP ? { next: String(end) } : {}),
         ...(order.length > end && end >= MAX_SKIP ? { pagedOut: true } : {}),
-        ...(leftOut.length ? { leftOut } : {}),
+        ...unasked,
         ...(cut ? { cut } : {}),
       };
     }

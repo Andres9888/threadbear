@@ -62,25 +62,41 @@ const find = (segs: readonly FindSegment[], query: string, o: Partial<FindOption
 const where = (p: { runnerId: string; num: number; seq: number; piece: number }) => `${p.runnerId} ${p.num}:${p.seq}.${p.piece}`;
 const count = (list: readonly string[], w: string) => list.filter((x) => x === w).length;
 
-// The same by reading every event of every segment: for each event's piece, its newest copy that has any of the words.
-function scan(segs: readonly Made[], words: string[], o: { exact?: boolean; since?: number; until?: number } = {}): Map<string, { segment: string; score: number; minute: number }> {
+// The same by reading every event of every segment: each event's piece by its
+// newest copy with any of the words (every one, exact), `old` when a newer
+// segment of its time hasn't it with them. An exact search takes a copy with
+// only some of them as the event's text now, if that segment has every word
+// somewhere (it's not read otherwise, so an older copy may be answered, `old`).
+type Hit = { segment: string; score: number; minute: number; old: boolean };
+function scan(segs: readonly Made[], words: string[], o: { exact?: boolean; since?: number; until?: number } = {}): Map<string, Hit> {
   const docs = segs.reduce((n, s) => n + s.header.docs, 0);
   const average = segs.reduce((n, s) => n + s.header.tokens, 0) / docs;
   const df = new Map(words.map((w) => [w, segs.reduce((n, s) => n + s.docs.filter((d) => ftsTokens(d.text).includes(w)).length, 0)]));
-  const best = new Map<string, { s: Made; d: Doc }>();
-  const after = (a: Made, b: Made) => a.header.builtRev - b.header.builtRev || a.at - b.at || a.header.buildSeq - b.header.buildSeq;
-  for (const s of segs)
-    for (const d of s.docs) {
-      if (!ftsTokens(d.text).some((t) => words.includes(t))) continue;
-      const k = where({ runnerId: s.header.runnerId, ...d });
-      const had = best.get(k);
-      if (!had || after(s, had.s) > 0) best.set(k, { s, d });
+  const newestFirst = [...segs].sort((a, b) => b.header.builtRev - a.header.builtRev || b.at - a.at || b.header.buildSeq - a.header.buildSeq);
+  const everyWord = new Map(segs.map((s) => [s, words.every((w) => s.docs.some((d) => ftsTokens(d.text).includes(w)))]));
+  const best = new Map<string, { s: Made; d: Doc; old: boolean }>();
+  for (const runnerId of new Set(segs.map((s) => s.header.runnerId))) {
+    const its = newestFirst.filter((s) => s.header.runnerId === runnerId);
+    const times = new Map(its.flatMap((s) => s.docs.map((d) => [where({ runnerId, ...d }), d.ts])));
+    for (const [k, ts] of times) {
+      let old = false;
+      for (const s of its.filter((x) => x.header.t0 <= ts && (x.header.t1 === null || ts < x.header.t1))) {
+        const d = s.docs.find((x) => where({ runnerId, ...x }) === k);
+        const has = words.filter((w) => d && ftsTokens(d.text).includes(w)).length;
+        if (d && (o.exact ? has === words.length : has)) {
+          best.set(k, { s, d, old });
+          break;
+        }
+        if (o.exact && has && everyWord.get(s)) break;
+        old = true;
+      }
     }
-  const out = new Map<string, { segment: string; score: number; minute: number }>();
-  for (const [k, { s, d }] of best) {
+  }
+  const out = new Map<string, Hit>();
+  for (const [k, { s, d, old }] of best) {
     const list = ftsTokens(d.text);
     const minute = minuteOf(d.ts);
-    if ((o.exact && !words.every((w) => list.includes(w))) || minute < (o.since === undefined ? 0 : minuteOf(o.since)) || minute > (o.until === undefined ? Infinity : minuteOf(o.until))) continue;
+    if (minute < (o.since === undefined ? 0 : minuteOf(o.since)) || minute > (o.until === undefined ? Infinity : minuteOf(o.until))) continue;
     // A length is kept as a power of 2^(1/8), as the segment has it.
     const length = 2 ** (Math.round(8 * Math.log2(list.length + 1)) / 8) - 1;
     let score = 0;
@@ -88,7 +104,7 @@ function scan(segs: readonly Made[], words: string[], o: { exact?: boolean; sinc
       const tf = Math.min(31, count(list, w));
       if (tf) score += (Math.max(1e-6, Math.log((docs - df.get(w)! + 0.5) / (df.get(w)! + 0.5))) * tf * 2.2) / (tf + 1.2 * (0.25 + (0.75 * length) / average));
     }
-    out.set(k, { segment: s.id, score: score * recencyFactor(NOW - minute * MIN), minute });
+    out.set(k, { segment: s.id, score: score * recencyFactor(NOW - minute * MIN), minute, old });
   }
   return out;
 }
@@ -126,6 +142,7 @@ function corpus(seed: number): { segs: Made[]; r: () => number } {
 for (const seed of [1, 2, 3, 4])
   test(`a search over segments finds what a scan of their events does, each once, by its newest copy, with the same scores (${seed})`, async () => {
     const { segs, r } = corpus(seed);
+    let olds = 0;
     for (let i = 0; i < 40; i++) {
       const words = [...new Set(Array.from({ length: 1 + Math.floor(r() * 4) }, () => VOCAB[Math.floor(r() ** 2 * VOCAB.length)]!))];
       const exact = r() < 0.4;
@@ -137,29 +154,33 @@ for (const seed of [1, 2, 3, 4])
       const asked = segs.filter((s) => (!runners || runners.has(s.header.runnerId)) && (until === undefined || s.header.t0 < until) && (since === undefined || s.header.t1 === null || s.header.t1 > since));
       const want = scan(asked, got.words, { exact, ...(since ? { since } : {}), ...(until ? { until } : {}) });
       const say = `${words.join(' ')}${exact ? ' exact' : ''}`;
-      assert.equal(got.matched, want.size, say);
-      // A ranked search answers an event once, by its best piece.
-      const events = new Map<string, string>();
-      for (const [k, w] of want) {
-        const event = exact ? k : k.replace(/\.\d+$/, '');
-        if (!events.has(event) || w.score >= want.get(events.get(event)!)!.score) events.set(event, k);
-      }
-      assert.deepEqual(got.places.map((p) => (exact ? where(p) : where(p).replace(/\.\d+$/, ''))).sort(), [...events.keys()].sort(), say);
+      // Answered once each: an event's best piece, or an exact search's newest, whichever computer has it.
+      const event = (k: string) => k.replace(/^\S+ |\.\d+$/g, '');
+      const value = (w: { score: number; minute: number; old?: boolean }) => (exact ? w.minute : w.score) - (w.old ? 1e9 : 0);
+      const top = new Map<string, number>();
+      for (const [k, w] of want) top.set(event(k), Math.max(top.get(event(k)) ?? -Infinity, value(w)));
+      const matched = (some: [string, Hit][]) => new Set(some.map(([k]) => k.replace(/\.\d+$/, '')));
+      const sure = matched([...want].filter(([, w]) => !w.old));
+      assert.deepEqual([got.matched, got.old], [sure.size, matched([...want]).size - sure.size], say);
+      olds += got.old;
+      assert.deepEqual(got.places.map((p) => event(where(p))).sort(), [...top.keys()].sort(), say);
+      assert.equal(got.unkept, 0);
       assert.deepEqual([...got.words, ...got.leftOut].sort(), [...words].sort());
       if (exact) assert.deepEqual(got.leftOut, []);
       for (const p of got.places) {
         const w = want.get(where(p))!;
-        if (!exact) assert.ok(p.score > want.get(events.get(where(p).replace(/\.\d+$/, ''))!)!.score - 1e-6, `${say}: ${where(p)}`);
+        assert.ok(value(p) > top.get(event(where(p)))! - 1e-6, `${say}: ${where(p)}`);
         assert.equal(p.segment, w.segment, `${say}: ${where(p)}`);
-        assert.equal(p.minute, w.minute);
+        assert.deepEqual([p.minute, p.old ?? false], [w.minute, w.old]);
         assert.ok(Math.abs(p.score - w.score) < 1e-6 * Math.max(1, Math.abs(w.score)), `${say}: ${p.score}, not ${w.score}`);
       }
-      const key = (p: Place) => (exact ? p.minute : p.score);
+      const key = value;
       for (let k = 1; k < got.places.length; k++) assert.ok(key(got.places[k - 1]!) >= key(got.places[k]!), 'in order');
       assert.ok(got.reach.every((x) => x.from === undefined && !x.none && x.searched === x.segments));
       assert.equal(got.cost.segments, asked.length);
       if (small) assert.equal(got.cost.reads, asked.length, 'each read whole, once');
     }
+    assert.ok(olds > 0, 'some only an older copy has');
   });
 
 test('of two copies the newer is the one built from the later revision, then committed later, then built later; the minutes of `since` and `until` are in', async () => {
@@ -238,24 +259,101 @@ test("reads run out: the newest segments are searched, each computer's newest fe
   assert.equal(got.matched, 20 * 60);
   // Without the floor the quiet one's, all older, would have none.
   const none = await find(segs, 'apple', { limits: { ...RANGED, reads: 40, floor: 0 } });
-  assert.deepEqual(none.reach[1], { runnerId: 'quiet', segments: 5, searched: 0, from: T0 - 90 * DAY });
+  assert.deepEqual(none.reach[1], { runnerId: 'quiet', segments: 5, searched: 0, none: true });
 });
 
 test('bytes run out: the commonest words go first, then the oldest segments; both are said, and no more is read than the limit', async () => {
-  const texts = [...many('apple', 60), ...many('pear', 90), ...many('other', 1500)];
-  const segs = months('a', 10, texts);
+  // Both in more than a tenth of the events, so neither is left out for that. The oldest has few, all in its lookups.
+  const segs = months('a', 5, [...many('apple', 4000), ...many('pear', 6000), ...many('other', 1000)]);
+  segs[0] = segment(events(T0, ['apple', 'pear', ...many('other', 1000)]), { t0: T0, t1: T0 + DAY });
   const all = await find(segs, 'apple pear', { limits: { ...RANGED, ...FREE } });
+  assert.deepEqual([all.words, all.cost.searched], [['apple', 'pear'], 5]);
   const entries = all.cost.entries * 4096;
-  const postings = all.cost.bytes - entries;
-  // Room for one word's.
-  const one = await find(segs, 'apple pear', { limits: { ...RANGED, bytes: entries + postings / 2 } });
-  assert.deepEqual([one.words, one.leftOut, one.cost.searched], [['apple'], ['pear'], 10]);
-  assert.ok(one.cost.bytes <= entries + postings / 2);
-  // Not even that: half of its segments.
-  const apple = one.cost.bytes - entries;
-  const half = await find(segs, 'apple pear', { limits: { ...RANGED, bytes: entries + apple / 2 } });
-  assert.deepEqual([half.words, half.cost.searched, half.reach[0]!.from], [['apple'], 5, T0 + 5 * DAY]);
-  assert.ok(half.cost.bytes <= entries + apple / 2);
+  const apple = (await find(segs, 'apple', { limits: { ...RANGED, ...FREE } })).cost.bytes - entries / 2;
+  // Room for the rarer word's in all four, then in two of them; the oldest has nothing more to read.
+  const search = async (bytes: number) => {
+    assert.ok(bytes > 2 * entries && bytes < all.cost.bytes, 'only the postings are too much');
+    const got = await find(segs, 'apple pear', { limits: { ...RANGED, bytes } });
+    assert.ok(got.cost.bytes <= bytes);
+    return [got.words, got.leftOut, got.cost.searched, got.reach[0]!.from];
+  };
+  assert.deepEqual(await search(entries + apple), [['apple'], ['pear'], 5, undefined]);
+  assert.deepEqual(await search(entries + 0.7 * apple), [['apple'], ['pear'], 3, T0 + 3 * DAY]);
+});
+
+test('reads run out on the postings: no more than the limit, and the oldest looked up go unsearched', async () => {
+  const segs = months('a', 6, [...many('apple', 80), ...many('pear', 80), ...many('other', 1800)]);
+  // Two for the first look, six of the twelve left for three more segments, and six for postings.
+  const got = await find(segs, 'apple pear', { limits: { ...RANGED, reads: 14 } });
+  assert.deepEqual([got.cost.entries, got.cost.postings, got.cost.reads], [8, 6, 14]);
+  assert.equal(got.cost.searched, 3);
+  assert.equal(got.matched, 3 * 160);
+  assert.deepEqual(got.reach[0]!.from, T0 + 3 * DAY);
+  // The first look is at the newest of the biggest, so it's one of those searched.
+  const odd = await find(segs, 'apple pear', { limits: { ...RANGED, reads: 13 } });
+  assert.deepEqual([odd.cost.reads, odd.cost.searched], [12, 3]);
+});
+
+// `n` segments small enough to be read whole, each with `needle` in one event.
+const small = (n: number, o: { runnerId?: string; t0?: number; kib?: number } = {}) =>
+  Array.from({ length: n }, (_, i) => {
+    const t0 = (o.t0 ?? T0) + i * HOUR;
+    // Each its own thread's.
+    return segment(events(t0, ['the needle', ...Array.from({ length: 24 * (o.kib ?? 40) }, (_, k) => `f${i}x${k}a f${i}x${k}b`)], i + 1), { runnerId: o.runnerId ?? 'a', t0, t1: t0 + HOUR });
+  });
+
+test('many small segments: read whole only while there is room to look the words up in the rest, so none goes unsearched for want of bytes', async () => {
+  const segs = small(60);
+  const size = segs[0]!.header.bytes;
+  assert.ok(size > 3 * 4096 && size < FIND_LIMITS.whole, String(size));
+  const total = segs.reduce((n, s) => n + s.header.bytes, 0);
+  for (const query of ['needle', 'needle nowhere'])
+    for (const share of [0.1, 0.3, 0.6, 1, 1.5, 2.5]) {
+      const got = await find(segs, query, { limits: { places: 100, perThread: 100, bytes: total * share } });
+      const say = `${query} ${share}`;
+      assert.ok(got.cost.bytes <= total * share, say);
+      assert.ok(got.cost.searched > 0 && got.matched === got.cost.searched, say);
+      const oldest = segs[60 - got.cost.searched]!;
+      assert.deepEqual(got.reach, [{ runnerId: 'a', segments: 60, searched: got.cost.searched, ...(got.cost.searched < 60 ? { from: oldest.header.t0 } : {}) }], say);
+      // The newest are the ones read.
+      assert.equal(Math.min(...got.places.map((p) => p.minute)), minuteOf(oldest.header.t0), say);
+      // All of them wherever half the bytes would look the words up in each, however many could be read whole.
+      const lookups = got.words.length * 60 * 4096;
+      if (lookups * 2.5 < total * share) assert.equal(got.cost.searched, 60, say);
+      if (share === 1) assert.ok(got.cost.whole > 0 && got.cost.whole < 60, say);
+      if (share > 2) assert.equal(got.cost.whole, 60, say);
+    }
+});
+
+test('a segment read whole is let go of once its words are read: only their postings are kept', async () => {
+  // Its postings in the file, not in its dictionary.
+  const seg = segment(events(T0, [...many('needle', 60), ...Array.from({ length: 900 }, (_, k) => `f${k}a f${k}b`)]));
+  let kept = 0;
+  const walk = SegmentReader.prototype.walk;
+  SegmentReader.prototype.walk = function (e) {
+    kept = e.inline!.buffer.byteLength;
+    return walk.call(this, e);
+  };
+  try {
+    const got = await find([seg], 'needle');
+    assert.deepEqual([got.cost.whole, got.cost.reads, got.matched], [1, 1, 60]);
+  } finally {
+    SegmentReader.prototype.walk = walk;
+  }
+  assert.ok(kept >= 240 && kept < 1000, `${kept} of ${seg.header.bytes} bytes`);
+});
+
+test("one computer's many small old segments beside another's big new ones: each is searched or said not to be", async () => {
+  const old = small(70, { runnerId: 'old', t0: T0 - 100 * DAY });
+  const big = months('new', 12, ['the needle', ...many('needle', 60), ...many('other', 1500)]);
+  for (const bytes of [200_000, 500_000, 2_000_000, FIND_LIMITS.bytes]) {
+    const got = await find([...old, ...big], 'needle', { limits: { bytes } });
+    assert.ok(got.cost.bytes <= bytes);
+    const [a, b] = [got.reach.find((x) => x.runnerId === 'new')!, got.reach.find((x) => x.runnerId === 'old')!];
+    assert.ok(a.searched >= Math.min(8, 12) && b.searched >= 8, `${bytes}: ${a.searched}, ${b.searched}`);
+    assert.equal(got.matched, a.searched * 61 + b.searched);
+    assert.equal(b.from, b.searched === 70 ? undefined : old[70 - b.searched]!.header.t0);
+  }
 });
 
 test("a segment that can't be read doesn't fail the search: it's named, and its computer's text said to be searched only since", async () => {
@@ -286,23 +384,45 @@ test('no more reads at once, nor bytes of postings held, than allowed', async ()
   }));
   const free = await find(segs, 'apple pear', { limits: { ...RANGED, ...FREE, atOnce: 7 } });
   assert.equal(most, 7);
-  most = 0;
-  // Held a byte: one group's postings at a time (both words of a segment).
-  const held = await find(segs, 'apple pear', { limits: { ...RANGED, ...FREE, atOnce: 60, held: 1 } });
+  // Held a byte: one group's postings at a time (both words of a segment). They're read once every lookup is.
+  const lookups = segs.length * 2;
+  let [asked, reading, together] = [0, 0, 0];
+  const counted = segs.map((s) => ({
+    ...s,
+    readPart: async (part: number, start: number, end: number) => {
+      if (++asked <= lookups) return s.readPart(part, start, end);
+      together = Math.max(together, ++reading);
+      return s.readPart(part, start, end).finally(() => reading--);
+    },
+  }));
+  const held = await find(counted, 'apple pear', { limits: { ...RANGED, ...FREE, atOnce: 60, held: 1 } });
   assert.deepEqual(held.places, free.places);
   assert.equal(held.cost.reads, free.cost.reads);
+  assert.equal(together, 2);
+});
+
+test("a segment whose postings can't be read is named, and not counted as searched", async () => {
+  const segs = months('a', 4, [...many('apple', 80), ...many('other', 900)]);
+  let n = 0;
+  const bad = { ...segs[1]!, readPart: async (p: number, a: number, b: number) => {
+    if (n++) throw new Error('gone since');
+    return segs[1]!.readPart(p, a, b);
+  } };
+  const got = await find([segs[0]!, bad, segs[2]!, segs[3]!], 'apple', { limits: RANGED });
+  assert.deepEqual([got.failed.map((f) => f.why), got.cost.searched, got.matched], [['gone since'], 3, 240]);
+  assert.deepEqual(got.reach, [{ runnerId: 'a', segments: 4, searched: 3, from: T0 + 2 * DAY }]);
 });
 
 test('the places answered: at most so many, and so many of a thread, an event once however many of its pieces match; an exact search has the newest', async () => {
   const docs = Array.from({ length: 10 }, (_, t) => Array.from({ length: 10 }, (_, i) => [0, 1].map((piece): Doc => ({ num: t + 1, seq: i, piece, ts: T0 + (t * 10 + i) * MIN, text: `apple ${'x '.repeat(i)}` })))).flat(2);
   const segs = [segment([...docs, ...events(T0, many('other', 3000), 50)])];
   const got = await find(segs, 'apple', { limits: { places: 25, perThread: 2 } });
-  assert.deepEqual([got.places.length, got.matched], [20, 200]);
+  assert.deepEqual([got.places.length, got.matched], [20, 100]);
   const per = new Map<number, Place[]>();
   for (const p of got.places) per.set(p.num, [...(per.get(p.num) ?? []), p]);
   for (const list of per.values()) assert.ok(list.length === 2 && new Set(list.map((p) => p.seq)).size === list.length);
   const exact = await find(segs, 'apple', { mode: 'exact', limits: { places: 25, perThread: 3 } });
-  assert.deepEqual(exact.places.slice(0, 3).map((p) => [p.num, p.seq, p.piece]), [[10, 9, 1], [10, 9, 0], [10, 8, 1]]);
+  assert.deepEqual(exact.places.slice(0, 3).map((p) => [p.num, p.seq, p.piece]), [[10, 9, 1], [10, 8, 1], [10, 7, 1]]);
   assert.equal(exact.places.length, 25);
   assert.ok((await find(segs, 'apple', { exclude: new Set([3]), limits: FREE })).places.every((p) => p.num !== 3));
 });
@@ -324,3 +444,215 @@ test("an exact search's phrases: every word looked up, the order left to the tex
   assert.deepEqual([textHolds(long, found.need, false), textHolds(`${long}z`, found.need, false)], [true, false]);
 });
 
+test('single letters beside longer words are left out and said to be; one that is a word in Chinese or Japanese is looked up', async () => {
+  const segs = [segment(events(T0, ['猫 b', 'photo of a b', 'plan b', '猫 photo', 'ab photo', ...many('other', 200)]))];
+  const got = await find(segs, '猫 b photo');
+  assert.deepEqual([got.words, got.leftOut, got.need], [['猫', 'photo'], ['b'], [['猫'], ['photo']]]);
+  assert.deepEqual(got.places.map((p) => p.seq).sort(), [1, 2, 4, 5]);
+  assert.deepEqual((await find(segs, '猫')).places.map((p) => p.seq).sort(), [1, 4]);
+  // On its own a letter is looked up, and an exact search has it anyway.
+  const alone = await find(segs, 'b');
+  assert.deepEqual([alone.words, alone.leftOut, alone.matched], [['b'], [], 3]);
+  const exact = await find(segs, 'plan b', { mode: 'exact' });
+  assert.deepEqual([exact.words, exact.leftOut, exact.matched], [['plan', 'b'], [], 1]);
+  // Two letters are a word.
+  assert.deepEqual((await find(segs, 'ab nowhere')).leftOut, []);
+});
+
+test('words past the most a search takes are left out, and said to be', async () => {
+  const list = Array.from({ length: 35 }, (_, i) => `w${i}`);
+  const segs = [segment(events(T0, list))];
+  const got = await find(segs, `${list.join(' ')} b`);
+  assert.deepEqual([got.words.length, got.leftOut, got.need.length, got.matched], [32, ['w32', 'w33', 'w34', 'b'], 32, 32]);
+  // An exact search's phrase keeps them in what the text must hold.
+  const exact = await find([segment(events(T0, [list.join(' ')]))], `"${list.join(' ')}"`, { mode: 'exact' });
+  assert.deepEqual([exact.words.length, exact.leftOut, exact.need[0]!.length, exact.matched], [32, ['w32', 'w33', 'w34'], 35, 1]);
+});
+
+test('more, for places whose text no longer holds the words: the next best, to the same limits, each once, and what was not kept is counted', async () => {
+  const docs = [1, 2, 3].flatMap((num) => Array.from({ length: 12 }, (_, i): Doc => ({ num, seq: i, piece: 0, ts: T0 + (num * 100 + i) * MIN, text: `apple ${'x '.repeat(i)}` })));
+  const segs = [segment([...docs, ...events(T0, many('other', 900), 50)])];
+  const id = (p: Place) => `${p.num}:${p.seq}`;
+  const got = await find(segs, 'apple', { limits: { places: 6, perThread: 2 } });
+  assert.deepEqual([got.places.length, got.matched, got.unkept], [6, 36, 3 * 4]);
+  assert.deepEqual(got.more([]), [], 'full already');
+  // Thread 1's two are gone: its next two take their place.
+  const gone = got.places.filter((p) => p.num === 1);
+  const next = got.more(gone);
+  assert.deepEqual(next.map((p) => p.num), [1, 1]);
+  // By score: the shortest texts first.
+  assert.deepEqual([...gone, ...next].map((p) => p.seq).sort(), [0, 1, 2, 3]);
+  const seen = new Set([...got.places, ...next].map(id));
+  assert.equal(seen.size, 8);
+  // All gone, again and again: every one kept is answered once, then no more.
+  let last = [...got.places, ...next];
+  for (let list = got.more(last); list.length; list = got.more(list)) {
+    assert.ok(list.length <= 6);
+    for (const p of list) {
+      assert.ok(!seen.has(id(p)), id(p));
+      seen.add(id(p));
+    }
+    last = list;
+  }
+  assert.equal(seen.size, 3 * 8);
+  // Exact: the newest, then those before them.
+  const exact = await find(segs, 'apple', { mode: 'exact', limits: { places: 5 } });
+  assert.deepEqual([exact.places.map(id), exact.unkept], [['3:11', '3:10', '3:9', '3:8', '3:7'], 16]);
+  assert.deepEqual(exact.more(exact.places.slice(0, 2)).map(id).slice(0, 2), ['3:6', '3:5']);
+});
+
+test("more: when an event's best piece fails, its next piece or the other computer's copy may still do", async () => {
+  const at = (piece: number, text: string): Doc => ({ num: 1, seq: 1, piece, ts: T0 + MIN, text });
+  const pieces = segment([at(0, 'apple'), at(1, 'apple x x x'), ...events(T0, many('other', 50), 9)]);
+  const got = await find([pieces], 'apple');
+  assert.deepEqual([got.places.map((p) => p.piece), got.matched], [[0], 1]);
+  assert.deepEqual(got.more(got.places).map((p) => p.piece), [1]);
+  // A thread moved between computers: answered once, counted for each.
+  const both = await find([segment([at(0, 'apple')], { runnerId: 'a' }), segment([at(0, 'apple')], { runnerId: 'b' })], 'apple');
+  assert.deepEqual([both.places.length, both.matched], [1, 2]);
+  const other = both.more(both.places);
+  assert.deepEqual([other.length, new Set([...both.places, ...other].map((p) => p.runnerId)).size], [1, 2]);
+  assert.deepEqual(both.more(other), []);
+  // Of an event of many pieces a few are kept, so it doesn't push its thread's others out.
+  const long = await find([segment([...Array.from({ length: 40 }, (_, i) => at(i, 'apple')), { num: 1, seq: 2, piece: 0, ts: T0, text: `apple ${'x '.repeat(50)}` }])], 'apple', { limits: { perThread: 2 } });
+  assert.deepEqual([long.places.map((p) => p.seq), long.unkept], [[1, 2], 37]);
+});
+
+test('how far back: never from later than what was asked for, and a computer with nothing in segments is said to have none searched', async () => {
+  const texts = many('apple', 60);
+  // The open one can't be read, nor can the last whole day.
+  const segs = months('a', 5, texts, { broken: 3 });
+  const reach = async (o: Partial<FindOptions>, query = 'apple') => (await find(segs, query, o)).reach;
+  assert.deepEqual(await reach({}), [{ runnerId: 'a', segments: 5, searched: 4, from: T0 + 4 * DAY }]);
+  // Asked for up to midday of the day that can't be read.
+  assert.deepEqual(await reach({ until: T0 + 3.5 * DAY }), [{ runnerId: 'a', segments: 4, searched: 3, none: true }]);
+  assert.deepEqual(await reach({ until: T0 + 4 * DAY }), [{ runnerId: 'a', segments: 4, searched: 3, none: true }]);
+  assert.deepEqual(await reach({ until: T0 + 4 * DAY + MIN }), [{ runnerId: 'a', segments: 5, searched: 4, from: T0 + 4 * DAY }]);
+  // The same when a wider one was searched past it.
+  const wide = segment(events(T0, texts), { t1: T0 + 30 * DAY });
+  assert.deepEqual((await find([...segs, wide], 'apple', { until: T0 + 3.5 * DAY })).reach, [{ runnerId: 'a', segments: 5, searched: 4, none: true }]);
+  // One asked for that has none, and one with none for those dates.
+  assert.deepEqual(await reach({ runners: new Set(['b', 'a']), until: T0 + 2 * DAY }), [{ runnerId: 'a', segments: 2, searched: 2 }, { runnerId: 'b', segments: 0, searched: 0, none: true }]);
+  assert.deepEqual(await reach({ until: T0 - DAY }), [{ runnerId: 'a', segments: 0, searched: 0, none: true }]);
+  // No words: nothing searched.
+  assert.deepEqual(await reach({}, '!!'), [{ runnerId: 'a', segments: 5, searched: 0, none: true }]);
+  assert.deepEqual(await reach({ until: T0 + 2 * DAY }, ''), [{ runnerId: 'a', segments: 2, searched: 0, none: true }]);
+});
+
+test("what only an older segment still has comes after everything a newer one confirms, and isn't counted with it", async () => {
+  const at = (num: number, ts: number, text: string): Doc => ({ num, seq: 1, piece: 0, ts, text });
+  const gone = Array.from({ length: 100 }, (_, i) => at(i + 1, T0 + 2 * HOUR + i * MIN, 'apple'));
+  const live = Array.from({ length: 10 }, (_, i) => at(i + 201, T0 + i * MIN, `apple ${'x '.repeat(30)}`));
+  const older = segment([...gone, ...live], { t1: null, builtRev: 1 });
+  // From an hour on, without what was removed there.
+  const newer = segment([at(300, T0 + 3 * HOUR, 'other')], { t0: T0 + HOUR, t1: null, builtRev: 2 });
+  for (const mode of ['ranked', 'exact'] as const) {
+    const got = await find([older, newer], 'apple', { mode, limits: { places: 20 } });
+    assert.deepEqual([got.matched, got.old, got.places.length], [10, 100, 20], mode);
+    assert.ok(got.places.slice(0, 10).every((p) => p.num > 200 && !p.old), mode);
+    assert.ok(got.places.slice(10).every((p) => p.num <= 100 && p.old), mode);
+    // The newer one not searched: nothing says they're gone.
+    const alone = await find([older, { ...newer, readPart: async () => Promise.reject(new Error('gone')) }], 'apple', { mode, limits: { places: 20 } });
+    assert.deepEqual([alone.matched, alone.old], [110, 0], mode);
+  }
+  // Nor when it's only its postings that can't be read.
+  let reads = 0;
+  const half = segment([at(300, T0 + 3 * HOUR, 'other'), ...many('apple', 80).map((t, i) => at(400 + i, T0 + 4 * HOUR, t)), ...many('other', 900).map((t, i) => at(500 + i, T0 + 4 * HOUR, t))], { t0: T0 + HOUR, t1: null, builtRev: 2 });
+  const failing = { ...half, readPart: async (p: number, a: number, b: number) => (reads++ ? Promise.reject(new Error('gone')) : half.readPart(p, a, b)) };
+  const got = await find([older, failing], 'apple', { limits: RANGED });
+  assert.deepEqual([got.failed.length, got.matched, got.old], [1, 110, 0]);
+  // An exact search, a word gone from the event's newest text.
+  const was = segment([at(1, T0 + MIN, 'rare apple')], { builtRev: 1 });
+  const now = segment([at(1, T0 + MIN, 'apple')], { builtRev: 2 });
+  const [p] = (await find([was, now], 'rare apple', { mode: 'exact' })).places;
+  assert.deepEqual([p!.segment, p!.old], [was.id, true]);
+  // The newer one has both words, elsewhere: it's read, and the event as it is now hasn't them.
+  const both = segment([at(1, T0 + MIN, 'apple'), at(2, T0 + MIN, 'rare')], { builtRev: 2 });
+  assert.deepEqual((await find([was, both], 'rare apple', { mode: 'exact' })).places, []);
+  // One of another time says nothing of it; nor does an older one.
+  const later = segment([at(9, T0 + 2 * DAY, 'other')], { t0: T0 + DAY, t1: T0 + 3 * DAY, builtRev: 3 });
+  const wide = segment([at(1, T0 + MIN, 'apple')], { t1: T0 + 2 * DAY, builtRev: 2 });
+  const old = segment([at(8, T0 + MIN, 'other')], { builtRev: 1 });
+  assert.deepEqual((await find([wide, later, old], 'apple')).places.map((x) => x.old), [undefined]);
+  // An event with one piece confirmed is counted as that.
+  const two = [0, 1].map((piece): Doc => ({ num: 1, seq: 1, piece, ts: T0 + MIN, text: 'apple' }));
+  for (const left of [0, 1]) {
+    const got = await find([segment(two, { builtRev: 1 }), segment([two[left]!], { builtRev: 2 })], 'apple');
+    assert.deepEqual([got.matched, got.old, got.places.map((x) => x.piece)], [1, 0, [left]]);
+  }
+});
+
+test("a segment whose header is wrong is named, whatever dates were asked for, and nothing's claimed of its computer", async () => {
+  const good = months('a', 3, many('apple', 60));
+  const other = segment(events(T0, ['apple']), { runnerId: 'b' });
+  for (const wrong of [{ t1: NaN }, { t1: 0 }, { t0: -1 }, { docs: -1 }])
+    for (const o of [{}, { since: T0 + DAY }, { until: T0 + DAY }]) {
+      const damaged = { ...good[1]!, id: 'damaged', header: { ...good[1]!.header, ...wrong } };
+      const got = await find([...good, damaged, other], 'apple', o);
+      const say = JSON.stringify([wrong, o]);
+      assert.deepEqual(got.failed.map((f) => [f.segment, f.runnerId, f.t0, f.t1]), [['damaged', 'a', undefined, undefined]], say);
+      assert.deepEqual(got.reach.map((r) => [r.runnerId, r.from, r.none]), [['a', undefined, true], ['b', undefined, undefined]], say);
+      assert.ok(got.matched > 0);
+    }
+});
+
+test('none searched, or not the newest, is said as none, not as a time', async () => {
+  const texts = many('apple', 60);
+  const closed = (broken: number[]) => [0, 1, 2].map((i) => segment(events(T0 + i * DAY, texts), { t0: T0 + i * DAY, t1: T0 + (i + 1) * DAY, broken: broken.includes(i) }));
+  const reach = async (broken: number[]) => (await find(closed(broken), 'apple')).reach[0]!;
+  assert.deepEqual(await reach([0, 1, 2]), { runnerId: 'a', segments: 3, searched: 0, none: true });
+  assert.deepEqual(await reach([2]), { runnerId: 'a', segments: 3, searched: 2, none: true });
+  assert.deepEqual(await reach([1]), { runnerId: 'a', segments: 3, searched: 2, from: T0 + 2 * DAY });
+});
+
+test('a file shorter than its header says is an error, read whole or not', async () => {
+  const seg = segment(events(T0, [...many('apple', 80), ...many('other', 400)]));
+  const short = { ...seg, readPart: async (p: number, a: number, b: number) => (await seg.readPart(p, a, b)).subarray(0, b - a - 1) };
+  for (const limits of [RANGED, {}]) {
+    const got = await find([short], 'apple', { limits });
+    assert.deepEqual([got.matched, got.failed.length, got.reach[0]!.none], [0, 1, true]);
+    assert.match(got.failed[0]!.why, /ends early/);
+  }
+});
+
+test('the first look, at the common words, keeps to the caps too', async () => {
+  const segs = months('a', 6, [...many('apple', 80), ...many('pear', 80), ...many('other', 1800)]);
+  const query = `apple pear ${Array.from({ length: 14 }, (_, i) => `w${i}`).join(' ')}`;
+  assert.ok(segs[0]!.header.bytes > 40_000 && segs[0]!.header.bytes < FIND_LIMITS.whole);
+  for (const limits of [{ reads: 10 }, { reads: 40 }, { bytes: 40_000 }, { bytes: 100_000 }, { bytes: 200_000 }, { reads: 100 }]) {
+    for (const [words, whole] of [[query, 0], [query, FIND_LIMITS.whole], ['apple pear', 0], ['apple pear', FIND_LIMITS.whole]] as const) {
+      const got = await find(segs, words, { limits: { whole, ...limits } });
+      const say = JSON.stringify([limits, whole]);
+      assert.ok(got.cost.reads <= (limits.reads ?? Infinity) && got.cost.bytes <= (limits.bytes ?? Infinity), `${say}: ${got.cost.reads} reads, ${got.cost.bytes} bytes`);
+      assert.equal(got.reach[0]!.searched, got.cost.searched);
+      if (!got.cost.searched) assert.equal(got.reach[0]!.none, true, say);
+    }
+  }
+});
+
+test('when bytes run out the word with most to read goes, not the one most segments have', async () => {
+  const seg = (i: number, texts: string[]) => segment(events(T0 + i * DAY, texts), { t0: T0 + i * DAY, t1: T0 + (i + 1) * DAY });
+  // Both words in the first; the second has only pear, a great many, so an exact search reads none of it.
+  const segs = [seg(0, [...many('apple pear', 100), ...many('apple', 9000)]), seg(1, many('pear', 20_000))];
+  const bytes = 4 * 4096 + 5000;
+  const got = await find(segs, 'apple pear', { mode: 'exact', limits: { ...RANGED, bytes: Math.max(bytes, 2 * 4 * 4096) } });
+  assert.deepEqual([got.leftOut, got.cost.searched], [['apple'], 2]);
+  assert.ok(got.places.length > 0);
+});
+
+test('a word in very many threads: no more of them kept than could be answered, and the best are the same', async () => {
+  const r = rng(7);
+  const docs = Array.from({ length: 3000 }, (_, i): Doc => ({ num: i + 1, seq: 1, piece: 0, ts: T0 + Math.floor(r() * 1e4) * MIN, text: `apple ${'x '.repeat(Math.floor(r() * 60))}` }));
+  const segs = [segment([...docs, ...events(T0, many('other', 100), 5000)])];
+  const id = (p: Place) => p.num;
+  const all = await find(segs, 'apple', { limits: FREE });
+  const got = await find(segs, 'apple', { limits: { places: 20 } });
+  assert.deepEqual(got.places.map(id), all.places.slice(0, 20).map(id));
+  assert.deepEqual([got.matched, all.matched, all.unkept], [3000, 3000, 0]);
+  const next = got.more(got.places);
+  assert.deepEqual(next.map(id), all.places.slice(20, 40).map(id));
+  let kept = 40;
+  for (let list = got.more(next); list.length; list = got.more(list)) kept += list.length;
+  assert.ok(kept >= 80 && kept <= 160, String(kept));
+  assert.equal(kept + got.unkept, 3000);
+});

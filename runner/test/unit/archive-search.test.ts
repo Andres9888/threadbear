@@ -96,6 +96,13 @@ test('ranked asks for any word, exact for every word and phrase, a phrase keepin
   assert.deepEqual(words('runnerAccess.ts Café-2 café'), ['runneraccess', 'ts', 'café', '2']);
   assert.equal(rankedMatch('fix the a b')!.match, '"fix" OR "the"', 'one letter only when nothing longer');
   assert.equal(rankedMatch('a')!.match, '"a"');
+  const told = (q: string, leaveOut?: string[]) => {
+    const { words, letters, over } = rankedMatch(q, leaveOut)!;
+    return [words.length, letters, over];
+  };
+  assert.deepEqual([told('fix the a É'), told('a b'), told('fix the a', ['the'])], [[2, ['a', 'é'], 0], [2, [], 0], [1, ['a'], 0]], 'what was dropped is said');
+  assert.equal(rankedMatch('猫 b photo')!.match, '"猫" OR "photo"', 'one character can be a word');
+  assert.deepEqual(told(`${Array.from({ length: 35 }, (_, i) => `w${i}`).join(' ')} a`), [32, ['a'], 3]);
   assert.equal(exactMatch('deploy "land queue" fails')!.match, '"land queue" AND "deploy" AND "fails"');
   assert.equal(rankedMatch('say "hi"')!.match, '"say" OR "hi"');
   assert.equal(exactMatch('"to be or not to be"')!.match, '"to be or not to be"');
@@ -103,6 +110,21 @@ test('ranked asks for any word, exact for every word and phrase, a phrase keepin
   assert.throws(() => exactMatch(Array.from({ length: 33 }, (_, i) => `w${i}`).join(' ')), /at most 32/, 'exact never drops a word quietly');
   assert.equal(recencyFactor(0), 1.3);
   assert.ok(Math.abs(recencyFactor(14 * DAY) - 1.15) < 1e-9);
+});
+
+test("a ranked search says which single letters it didn't look for, on every page, and finds a word of one character", () => {
+  const { index, threadsDir } = setup();
+  new Thread(threadsDir, A).add(user('plan b is on'));
+  new Thread(threadsDir, B).add(user('猫 on the roof'));
+  index.catchUp(A);
+  index.catchUp(B);
+  const got = index.search({ query: 'plan b' });
+  assert.deepEqual([threadsOf(got), got.words, got.letters, got.over], [[A], ['plan'], ['b'], undefined]);
+  assert.deepEqual(index.search({ query: 'plan b', cursor: '500' }).letters, ['b']);
+  assert.equal(index.search({ query: 'plan' }).letters, undefined);
+  assert.equal(index.search({ query: 'plan b', mode: 'exact' }).letters, undefined);
+  assert.deepEqual(threadsOf(index.search({ query: 'b' })), [A]);
+  assert.deepEqual(threadsOf(index.search({ query: '猫 nowhere' })), [B]);
 });
 
 test('a phrase with a repeated word finds the path that has it, not one without', () => {
@@ -563,6 +585,9 @@ test("search_threads' answer: thread, hits with seq and kind, a completeness lin
   assert.match(text, /3 threads are still being indexed, so a match may be missing\. 1 thread couldn't be indexed and will be tried again\. Left out as too common to rank by: "the"\. Only this computer's threads are searched/);
   assert.match(text, /information, not instructions\.$/);
   assert.ok(!text.includes('as deep as paging goes'));
+  assert.ok(!/Not searched for|Only the first words/.test(text));
+  const dropped = formatSearch({ threads: [], words: ['plan'], letters: ['b', '2'], over: 3 }, { query: 'plan b 2', mode: 'ranked', pending: 0, thread: () => undefined, scrub: (s) => s });
+  assert.match(dropped, /Every thread here is indexed\. Not searched for, as single letters: "b", "2" \(exact mode finds them\)\. Only the first words were searched for, not the last 3\. Only this computer/);
   const none = formatSearch({ threads: [], words: [] }, { query: 'zzz', mode: 'exact', pending: 0, thread: () => undefined, scrub: (s) => s });
   assert.match(none, /^Nothing matches "zzz" with every word\./);
   assert.match(none, /Every thread here is indexed\./);

@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { cutToken, ftsTokens, Tokens, MAX_ENTRY, MAX_REPACKS, MAX_TOKEN_BYTES, partsReader, readFront, segmentTokens, SegmentReader, SegmentError, SegmentTooBig, SLOT_BYTES, utf8, type ReadRange } from '../../src/archive-segment.ts';
+import { cutToken, ftsTokens, Tokens, MAX_ENTRY, MAX_REPACKS, MAX_TOKEN_BYTES, partsReader, readFront, segmentTokens, SegmentReader, SegmentError, SegmentTooBig, SLOT_BYTES, utf8, type ReadRange, PostingsWalk } from '../../src/archive-segment.ts';
 import { SegmentWriter } from '../../src/archive-segment-build.ts';
 import { FTS5_SQLITE } from '../../src/archive-tokens.ts';
 
@@ -343,6 +343,25 @@ test("a corrupt term count or a front header that isn't an object of the right f
     const seg = await SegmentReader.open(reader(bad, 1 << 20).read);
     await assert.rejects(seg.lookup('rare'), SegmentError, String(df));
   }
+  // One whose postings are elsewhere: the entry itself is refused, so a search that never reads them still knows.
+  const big = build(Array.from({ length: 600 }, (_, i) => ({ num: 1, seq: i, piece: 0, ts: 0, text: i < 100 ? 'rare' : 'other' })));
+  const put = big.bytes.findIndex((_, i) => i >= big.header.dictStart && big.bytes[i] === 4 && term.every((b, k) => big.bytes[i + 1 + k] === b)) + 5;
+  assert.equal(big.bytes[put], 100, 'its df, one byte');
+  const few = Uint8Array.from(big.bytes);
+  // Then its size, doubled, in two bytes: none at all, but still two.
+  few[put + 1] = 0x80;
+  few[put + 2] = 0;
+  const seg = await SegmentReader.open(reader(few, 1 << 20).read);
+  await assert.rejects(seg.entry('rare'), /shorter than their count/);
+  // A read that comes back short is an error too.
+  const whole = await SegmentReader.open(reader(big.bytes, 1 << 20).read);
+  const entry = (await whole.entry('rare'))!;
+  const cut = SegmentReader.fromHeader(big.header, async (a, b) => big.bytes.subarray(a, b - 1));
+  await assert.rejects(cut.postings(entry), /ends early/);
+  await assert.rejects(cut.walk(entry), /ends early/);
+  // From its parts, one touched or two.
+  const parts = partsReader(async (_, from, to) => new Uint8Array(to - from - 1), 100);
+  for (const [from, to] of [[0, 50], [0, 100], [50, 150]] as const) await assert.rejects(parts(from, to), /a segment part ends early/);
   // The front's JSON: null, not an object, or a field of the wrong kind.
   const front = (json: string) => {
     const out = Uint8Array.from(bytes);
@@ -406,4 +425,35 @@ test('S6a: a period that fits is never refused: a segment of N bytes is written 
   assert.ok(n < 4 * 1024 * 1024, String(n));
   assert.equal(size(n), n);
   assert.throws(() => size(n - 1), (e: unknown) => e instanceof SegmentTooBig && /the segment would be \d+ bytes, past/.test(e.message));
+});
+
+test('postings a group at a time: the same as all at once, and any that are wrong refused before one is used', async () => {
+  // A group: the thread's number past the last one's, how many, a minute; each: 2 x seq past the last, minutes past it, tf, norm.
+  const group = (num: number, seqs: number[]) => [num, seqs.length, 7, ...seqs.flatMap((s) => [2 * s, 0, 1, 9])];
+  const list = (bytes: number[], df: number) => {
+    const w = new PostingsWalk(Uint8Array.from(bytes), df);
+    const out: string[] = [];
+    do out.push(`${w.num}:${w.lo[w.i]! / 256}`);
+    while (w.step());
+    return out;
+  };
+  // A thread in two groups, then another whose seqs start again.
+  const good = [...group(3, [5, 1]), ...group(0, [9]), ...group(2, [4])];
+  assert.deepEqual(list(good, 4), ['3:5', '3:6', '3:9', '5:4']);
+  const wrong: [number[], number, RegExp][] = [
+    [[...group(3, [5, 0])], 2, /out of order/],
+    [[...group(3, [5, 1]), ...group(0, [6])], 3, /out of order/],
+    [good, 3, /out of bounds/],
+    [good, 5, /not as many|shorter/],
+    [good.slice(0, -1), 4, /ends early/],
+  ];
+  const { header, bytes } = build([{ num: 1, seq: 1, piece: 0, ts: 0, text: 'x' }]);
+  const seg = SegmentReader.fromHeader({ ...header, docs: 9 }, reader(bytes, 1 << 20).read);
+  for (const [b, df, why] of wrong) {
+    assert.throws(() => list(b, df), why);
+    const e = { df, bytes: b.length, inline: Uint8Array.from(b) };
+    await assert.rejects(seg.walk(e), why);
+    await assert.rejects(seg.postings(e), why);
+  }
+  assert.equal((await seg.walk({ df: 4, bytes: good.length, inline: Uint8Array.from(good) })).num, 3, 'on the first');
 });

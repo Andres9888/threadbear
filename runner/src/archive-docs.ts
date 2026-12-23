@@ -9,6 +9,7 @@
 // rules as full sync's BodyCollector (full-sync.ts), kept per event here,
 // as that one joins a tool's call, result and diffs into one body.
 import type { PersistedEvent } from './protocol.ts';
+import { isLetter } from './archive-segment.ts';
 import { outputOfJob, withholdPath, withholdReason } from './withhold.ts';
 
 type DocKind = 'user' | 'agent' | 'reasoning' | 'call' | 'result' | 'diff' | 'action' | 'plan' | 'note' | 'error' | 'withheld';
@@ -236,12 +237,17 @@ function quoted(s: string): string {
   return `"${s.replace(/"/g, '""')}"`;
 }
 
-/** Ranked mode: any of the words (one letter only when there's nothing longer), BM25 over them. */
-export function rankedMatch(query: string, leaveOut: string[] = []): { match: string; words: string[] } | undefined {
+/**
+ * Ranked mode: any of the words, BM25 over them. Not searched for, and said:
+ * single `letters` when there's anything longer, and how many words were
+ * `over` the most it takes.
+ */
+export function rankedMatch(query: string, leaveOut: string[] = []): { match: string; words: string[]; letters: string[]; over: number } | undefined {
   const all = words(query);
-  const long = all.filter((w) => w.length >= 2);
-  const use = (long.length ? long : all).slice(0, MAX_WORDS).filter((w) => !leaveOut.includes(w));
-  return use.length ? { match: use.map(quoted).join(' OR '), words: use } : undefined;
+  const long = all.filter((w) => !isLetter(fold(w)));
+  const able = long.length ? long : all;
+  const use = able.slice(0, MAX_WORDS).filter((w) => !leaveOut.includes(w));
+  return use.length ? { match: use.map(quoted).join(' OR '), words: use, letters: long.length ? all.filter((w) => !long.includes(w)) : [], over: Math.max(0, able.length - MAX_WORDS) } : undefined;
 }
 
 /** Exact mode: every word and every "quoted phrase" (its words in order, repeats kept), in any order. */
