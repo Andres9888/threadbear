@@ -286,7 +286,7 @@ impl ReplyUi {
         let now = self.in_box();
         self.take_back(kept);
         self.warned = false;
-        if now.has_words() {
+        if now.is_worth_keeping() {
             self.aside.push(now);
         }
     }

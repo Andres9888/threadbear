@@ -628,12 +628,15 @@ impl SidePane {
         ui.error_at_box = true;
     }
 
-    /// The PR's been read, by a read that began at `began`: comments
-    /// GitHub had by then are in it.
-    pub(super) fn drop_posted(&mut self, url: &str, began: i64) {
-        self.reply(url)
-            .posted
-            .retain(|h| h.posted_at.is_some_and(|at| at > began));
+    /// `pr` is in, by a read that began at `began`: comments GitHub had by
+    /// then are in it, but for a reply on a line when those weren't all read.
+    pub(super) fn drop_posted(&mut self, url: &str, pr: &PrView, began: i64) {
+        self.reply(url).posted.retain(|h| {
+            let missed = pr.lines_error.is_some()
+                && h.thread().is_some()
+                && !h.going().went_through(&pr.activity);
+            missed || h.posted_at.is_some_and(|at| at > began)
+        });
     }
 
     /// To where the new comment shows: the end with the oldest first, or
@@ -724,6 +727,10 @@ impl SidePane {
         };
         ui.take_back(&editing.before);
         ui.open = !ui.is_empty();
+        // Shut, it's the PR's box again, as when it's folded.
+        if !ui.open {
+            ui.to = None;
+        }
         self.keep_replies_soon(cx);
         cx.notify();
     }

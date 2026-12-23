@@ -343,7 +343,7 @@ type PrView = {
   filesCut?: number;       // lines left out past 20,000
   filesLater?: boolean;    // asked for with files: false
   attach?: boolean;        // gh is 2.99.0 or later, so a comment can take pictures
-  linesError?: string;     // the comments on code couldn't be read
+  linesError?: string;     // some or all of the comments on code couldn't be read, or came too late
   linesCut?: number;       // threads on code left out, past the newest 100
 };
 type PrCode = {

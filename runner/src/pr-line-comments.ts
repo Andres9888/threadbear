@@ -47,6 +47,8 @@ const THREAD = `id path isResolved isOutdated line originalLine startLine origin
 // Fifty to a page: GitHub gives up (HTTP 502) on a hundred of a busy PR's.
 const QUERY = `query($owner:String!,$name:String!,$number:Int!,$before:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(last:50,before:$before){totalCount pageInfo{hasPreviousPage startCursor} nodes{${THREAD}}}}}}`;
 const PAGES = 2;
+/** The rest of the PR waits for these, so not for long. */
+const LIMIT_MS = 12_000;
 
 type GhComment = {
   id?: string;
@@ -145,12 +147,12 @@ function threadEntry(t: GhThread): PrActivity | undefined {
   return { ...first, code, ...(replies.length ? { replies } : {}) };
 }
 
-export type LineComments = { entries: PrActivity[]; /** Why there are none when there may be. */ error?: string; /** Older threads left out. */ cut?: number };
+export type LineComments = { entries: PrActivity[]; /** Why some or all are missing. */ error?: string; /** Older threads left out. */ cut?: number };
 
 type Page = { totalCount?: number; pageInfo?: { hasPreviousPage?: boolean; startCursor?: string | null }; nodes?: GhThread[] };
 
 /** The PR's threads on its code, the oldest first: the newest hundred. */
-export async function fetchLineComments(ref: PrRef, run: (args: string[]) => ReturnType<Gh>): Promise<LineComments> {
+export async function fetchLineComments(ref: PrRef, run: (args: string[]) => ReturnType<Gh>, limitMs = LIMIT_MS): Promise<LineComments> {
   const ask = async (before?: string): Promise<{ page?: Page; error: string }> => {
     const out = await run(['api', 'graphql', '-f', `query=${QUERY}`, '-f', `owner=${ref.owner}`, '-f', `name=${ref.repo}`, '-F', `number=${ref.number}`, ...(before ? ['-f', `before=${before}`] : [])]);
     let page: Page | undefined;
@@ -166,17 +168,26 @@ export async function fetchLineComments(ref: PrRef, run: (args: string[]) => Ret
     const first = await ask(before);
     return first.page || !/HTTP 5\d\d/.test(first.error) ? first : ask(before);
   };
-  const { page: newest, error } = await read();
-  if (!newest?.nodes) return { entries: [], error };
-  let threads = newest.nodes;
-  let from = newest.pageInfo;
-  for (let n = 1; n < PAGES && from?.hasPreviousPage && from.startCursor; n++) {
-    const { page } = await read(from.startCursor);
-    // Without them, they count as left out below.
-    if (!page?.nodes) break;
-    threads = [...page.nodes, ...threads];
-    from = page.pageInfo;
-  }
-  const cut = (Number(newest.totalCount) || 0) - threads.length;
-  return { entries: threads.map(threadEntry).filter((e) => e !== undefined), ...(cut > 0 ? { cut } : {}) };
+  let threads: GhThread[] = [];
+  let total = 0;
+  const readAll = async (): Promise<string | undefined> => {
+    let before: string | undefined;
+    for (let n = 0; n < PAGES; n++) {
+      const { page, error } = await read(before);
+      if (!page?.nodes) return error;
+      threads = [...page.nodes, ...threads];
+      total = Math.max(total, Number(page.totalCount) || 0);
+      if (!page.pageInfo?.hasPreviousPage || !page.pageInfo.startCursor) break;
+      before = page.pageInfo.startCursor;
+    }
+    return undefined;
+  };
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<string>((done) => {
+    timer = setTimeout(() => done('GitHub is taking too long'), limitMs);
+  });
+  const error = await Promise.race([readAll(), late]);
+  clearTimeout(timer);
+  const cut = error ? 0 : total - threads.length;
+  return { entries: threads.map(threadEntry).filter((e) => e !== undefined), ...(error ? { error } : {}), ...(cut > 0 ? { cut } : {}) };
 }

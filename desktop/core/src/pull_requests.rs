@@ -431,13 +431,16 @@ impl PrView {
         self
     }
 
-    /// Read without its comments on code, as GitHub didn't give them, it
-    /// keeps those an earlier read had: a refresh that half worked shouldn't
-    /// take them off the screen.
+    /// Read without its comments on code, or some of them, as GitHub didn't
+    /// give them, it keeps those an earlier read had: a refresh that half
+    /// worked shouldn't take them off the screen.
     pub fn keeping_lines_of(mut self, before: &PrView) -> Self {
         if self.lines_error.is_some() {
-            let lines = before.activity.iter().filter(|a| a.code.is_some());
-            self.activity.extend(lines.cloned());
+            let thread = |a: &PrActivity| a.code.as_ref().map(|c| c.thread.clone());
+            let read: Vec<String> = self.activity.iter().filter_map(thread).collect();
+            let missed = |a: &&PrActivity| thread(a).is_some_and(|t| !read.contains(&t));
+            let missed: Vec<PrActivity> = before.activity.iter().filter(missed).cloned().collect();
+            self.activity.extend(missed);
             self.activity.sort_by_key(|a| crate::inbox::parse_ms(&a.at));
             self.lines_cut = before.lines_cut;
         }
@@ -1141,6 +1144,7 @@ mod tests {
         let mut line = said("line", "2026-12-02T00:00:00Z");
         line["code"] =
             json!({ "thread": "T", "path": "a.ts", "canReply": true, "canResolve": true });
+        let line_again = line.clone();
         let before = view(json!({ "activity": [said("comment", "2026-12-01T00:00:00Z"), line] }));
         let after = json!([
             said("comment", "2026-12-01T00:00:00Z"),
@@ -1156,6 +1160,14 @@ mod tests {
         let failed = failed.keeping_lines_of(&before);
         assert_eq!(kinds(&failed), ["comment", "line", "comment"]);
         assert_eq!(crate::pr_reply::seen_up_to(&failed), None);
+        // Some were read: those aren't in it twice.
+        let mut half = json!(after);
+        half.as_array_mut().unwrap().push(line_again);
+        let half = view(json!({ "activity": half, "linesError": "HTTP 502" }));
+        assert_eq!(
+            kinds(&half.keeping_lines_of(&before)),
+            ["comment", "line", "comment"]
+        );
         // Read, and there are none: they've gone.
         let read = view(json!({ "activity": after })).keeping_lines_of(&before);
         assert_eq!(kinds(&read), ["comment", "comment"]);

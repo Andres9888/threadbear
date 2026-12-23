@@ -360,11 +360,11 @@ impl SidePane {
                         (ui.error, ui.error_at_box) = (Some(e), false)
                     }
                     (load, _) => {
-                        if matches!(load, PrLoad::Ready(_)) {
+                        if let PrLoad::Ready(pr) = &load {
                             this.prs.read_at.insert(url.clone(), now_ms());
                             this.prs.first_read.insert(url.clone(), read);
                             this.prs.from_cache.remove(&url);
-                            this.drop_posted(&url, began);
+                            this.drop_posted(&url, pr, began);
                         }
                         this.prs.loads.insert(url.clone(), load);
                         this.keep_pr(&url, cx);

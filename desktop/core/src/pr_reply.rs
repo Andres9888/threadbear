@@ -816,6 +816,13 @@ impl KeptReply {
         !self.text.trim().is_empty() || !self.images.is_empty()
     }
 
+    /// It has words to go back to: its own, those from before a draft, or a
+    /// draft not used yet.
+    pub fn is_worth_keeping(&self) -> bool {
+        let drafts = [&self.before_draft, &self.spare_draft];
+        self.has_words() || drafts.into_iter().flatten().any(|d| !d.trim().is_empty())
+    }
+
     fn thread(&self) -> Option<&str> {
         self.to.as_ref().and_then(|to| to.thread.as_deref())
     }
@@ -824,10 +831,12 @@ impl KeptReply {
     /// before anything typed since. One that was going somewhere else than
     /// what's here is given back instead: two comments for two places are
     /// never made into one, as half of it would be posted in the wrong place.
+    /// Nor is one joined to words that may be on GitHub already, which are
+    /// looked for at the start of the box (`Going::taken_out_of`).
     pub fn join(&mut self, back: KeptReply) -> Option<KeptReply> {
         let same = self.thread() == back.thread();
         if self.has_words() {
-            if !same {
+            if !same || self.going.is_some() {
                 return Some(back);
             }
             self.to = back.to.or(self.to.take());
@@ -845,9 +854,12 @@ impl KeptReply {
 
     /// Where it goes, for the line that says it's been put to one side.
     pub fn describe_aside(&self) -> String {
-        let what = match self.to.as_ref().and_then(|to| to.place.as_ref()) {
-            Some(place) => format!("Your reply on {place} is kept here"),
-            None => "Your comment on the PR is kept here".to_owned(),
+        let place = self.to.as_ref().and_then(|to| to.place.as_ref());
+        let what = match (place, self.has_words()) {
+            (Some(place), true) => format!("Your reply on {place} is kept here"),
+            (Some(place), false) => format!("A draft for {place} is kept here"),
+            (None, true) => "Your comment on the PR is kept here".to_owned(),
+            (None, false) => "A draft for the PR is kept here".to_owned(),
         };
         if self.going.is_some() {
             format!("{what}. It may already be on GitHub")
@@ -871,7 +883,7 @@ pub fn settle_aside(aside: &mut Vec<KeptReply>, activity: &[PrActivity]) -> bool
             kept.images.retain(|i| !going.images.contains(i));
         }
     }
-    aside.retain(KeptReply::has_words);
+    aside.retain(KeptReply::is_worth_keeping);
     settled
 }
 
@@ -1379,6 +1391,28 @@ mod tests {
         let mut now = unsent("", Some("a"));
         assert_eq!(now.join(unsent("One", None)), Some(unsent("One", None)));
         assert_eq!(now, unsent("", Some("a")));
+    }
+
+    #[test]
+    fn a_comment_never_goes_before_one_that_may_be_on_github_already() {
+        let mut now = unsent("A", None);
+        now.going = Some(Going {
+            text: "A".into(),
+            ..Default::default()
+        });
+        let was = now.clone();
+        assert_eq!(now.join(unsent("B", None)), Some(unsent("B", None)));
+        assert_eq!(now, was);
+    }
+
+    #[test]
+    fn a_draft_with_no_words_in_the_box_is_still_worth_keeping() {
+        let mut kept = unsent("", Some("a"));
+        kept.before_draft = Some(" ".into());
+        assert!(!kept.is_worth_keeping());
+        kept.spare_draft = Some("Fixed in the last push.".into());
+        assert!(kept.is_worth_keeping());
+        assert_eq!(kept.describe_aside(), "A draft for a.ts:4 is kept here");
     }
 
     #[test]

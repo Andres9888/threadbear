@@ -224,16 +224,16 @@ impl SidePane {
             .then(|| say(format!("Nothing here under \"{}\".", filter.title())));
         let unread = pr.lines_error.as_ref().map(|e| {
             let url = place.url.to_owned();
-            // Those from an earlier read still show.
+            // Those that were read, now or earlier, still show.
             let what = if pr.activity.iter().any(|a| a.code.is_some()) {
-                "latest comments on code"
+                "all the comments on code"
             } else {
-                "comments on code"
+                "the comments on code"
             };
             h_flex()
                 .flex_wrap()
                 .gap(px(8.))
-                .child(say(format!("Couldn't read the {what}: {e}")))
+                .child(say(format!("Couldn't read {what}: {e}")))
                 .child(
                     words_button("pr-lines-again", "Try again", "Read the PR again", p).on_click(
                         cx.listener(move |this, _: &ClickEvent, _, cx| this.refresh_pr(&url, cx)),

@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { canAttach } from '../../src/github-pr.ts';
-import { trimHunk } from '../../src/pr-line-comments.ts';
+import { fetchLineComments, trimHunk } from '../../src/pr-line-comments.ts';
 import type { Gh } from '../../src/land-gate.ts';
 
 const view = {
@@ -499,6 +499,16 @@ test('a busy PR is read a page at a time, asking again when GitHub gives up', as
   assert.deepEqual(asked, ['newest', 'newest', 'before=abc']);
   assert.deepEqual(pr.activity.filter((a) => a.kind === 'line').map((a) => a.id), ['PRRC_1', 'PRRC_2']);
   assert.deepEqual([pr.linesError, pr.linesCut], [undefined, 3]);
+});
+
+test('comments on code that come late, or only some of them, never hold up or empty the rest', async () => {
+  const page = { totalCount: 80, pageInfo: { hasPreviousPage: true, startCursor: 'abc' }, nodes: [lineThread('T_new', [lineComment('PRRC_2')])] };
+  const ok = { ok: true, stderr: '', stdout: JSON.stringify({ data: { repository: { pullRequest: { reviewThreads: page } } } }) };
+  const ref = { owner: 'acme', repo: 'app', number: 72 };
+  const failed = await fetchLineComments(ref, async (args) => (args.some((a) => a.startsWith('before=')) ? { ok: false, stdout: '', stderr: 'gh: HTTP 502' } : ok));
+  assert.deepEqual([failed.entries.map((e) => e.id), failed.error, failed.cut], [['PRRC_2'], 'gh: HTTP 502', undefined]);
+  const late = await fetchLineComments(ref, (args) => (args.some((a) => a.startsWith('before=')) ? new Promise(() => {}) : Promise.resolve(ok)), 20);
+  assert.deepEqual([late.entries.map((e) => e.id), late.error], [['PRRC_2'], 'GitHub is taking too long']);
 });
 
 test("a line that has moved since is numbered where it is now, as the heading has it", async () => {
