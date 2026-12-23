@@ -1016,6 +1016,12 @@ test('rows are held to text, allowed hosts and the project', async () => {
   assert.equal(allowedLink('https://github.com@evil.com', ['github.com']), undefined);
   assert.equal(allowedLink('http://github.com', ['github.com']), undefined);
   assert.equal(allowedLink('https://github.com:8443', ['github.com']), undefined);
+  assert.equal(allowedLink('http://nas.example/a', ['http://nas.example']), 'http://nas.example/a');
+  for (const no of ['https://nas.example/a', 'http://nas.example:81/a', 'http://a.nas.example', 'http://x@nas.example']) assert.equal(allowedLink(no, ['http://nas.example']), undefined, no);
+  assert.equal(allowedLink('http://nas.example:81/a', ['http://nas.example:81']), 'http://nas.example:81/a');
+  const links = (link: string) => parsePluginUi({ api: 1, ui: 'ui.json' }, () => ({ bytes: Buffer.from(JSON.stringify({ reach: { links: [link] }, contributions: [CHECK] })) }));
+  assert.deepEqual(links('http://NAS.example').reach.at(0)!.code, 'http://nas.example', 'said whole, so it reads as what it is');
+  for (const no of ['http://nas.example/', 'http://nas.example/a', 'http://nas.example:80', 'http://nas.example:99999', 'http://x@nas.example', 'https://nas.example', 'http://nas', 'http://github.com.​']) assert.match(links(no).problem ?? '', /list of hosts/, no);
   assert.equal(allowedLink('http://localhost:3000/a', []), undefined);
   assert.equal(allowedLink('http://localhost:3000/a', ['localhost']), 'http://localhost:3000/a');
 });

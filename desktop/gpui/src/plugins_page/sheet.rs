@@ -10,7 +10,7 @@
 //
 // A list too long for the sheet is read to its end first: till then the button
 // that says yes says "See the rest" and moves it down.
-use super::{blue_button, look};
+use super::{blue_button, look, PluginsState};
 use crate::app::Threadbear;
 use crate::push_button::PushButton;
 use crate::style::{self, px};
@@ -19,16 +19,27 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, StyledExt as _, WindowExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use threadbear_core::plugins_page::{Pick, Sheet, Tile};
+use threadbear_core::plugins_page::{Page, Pick, Sheet, Tile};
 
 const CANCEL_TIP: &str = "Leave it as it is";
 const REST_TIP: &str = "There's more it can do further down";
 const CHANGED: &str = "It changed while you were reading, so nothing was done. Look at it again.";
 
-/// The one that's up.
+/// The one that's up. No `pick`: it asks about all the suggested ones.
 pub(super) struct Up {
-    pub(super) pick: Pick,
+    pub(super) pick: Option<Pick>,
     pub(super) sheet: Sheet,
+}
+
+impl Up {
+    /// Whether it's still what the page would ask.
+    pub(super) fn current(&self, state: &PluginsState) -> bool {
+        let now = match &self.pick {
+            Some(pick) => (state.detail().filter(|(of, _)| of == pick)).and_then(|(_, d)| d.sheet),
+            None => state.together(),
+        };
+        now.as_ref() == Some(&self.sheet)
+    }
 }
 
 struct PluginSheet {
@@ -82,13 +93,31 @@ impl Threadbear {
         let Some(sheet) = detail.sheet else {
             return self.press_plugin_main(of, cx);
         };
+        self.ask_plugin_sheet(Some(of), sheet, detail.tile, window, cx);
+    }
+
+    /// Turn on all, beside Suggested.
+    pub(super) fn press_turn_on_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(sheet) = self.plugins_page.together() {
+            self.ask_plugin_sheet(None, sheet, Page::default().tile(), window, cx);
+        }
+    }
+
+    fn ask_plugin_sheet(
+        &mut self,
+        pick: Option<Pick>,
+        sheet: Sheet,
+        tile: Tile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if window.has_active_dialog(cx) {
             return;
         }
         // One for want of a project still says what to send (press_plugin_main).
         self.plugins_page.refusal = (self.plugins_page.refusal.take()).filter(|r| r.about_place);
         self.plugins_page.sheet = Some(Up {
-            pick: of,
+            pick,
             sheet: sheet.clone(),
         });
         // The blue button's own tooltip would come up over the list.
@@ -101,7 +130,7 @@ impl Threadbear {
         let view = cx.new(|_| PluginSheet {
             app: app.clone(),
             sheet,
-            tile: detail.tile,
+            tile,
             scroll: ScrollHandle::new(),
             drawn: false,
             read: false,
@@ -147,15 +176,14 @@ impl Threadbear {
         if !yes {
             return;
         }
-        let same = self
-            .plugins_page
-            .detail()
-            .is_some_and(|(pick, now)| pick == up.pick && now.sheet.as_ref() == Some(&up.sheet));
-        if same {
-            self.press_plugin_main(up.pick, cx);
+        if up.current(&self.plugins_page) {
+            match up.pick {
+                Some(pick) => self.press_plugin_main(pick, cx),
+                None => self.turn_on_all(cx),
+            }
         } else {
             self.plugins_page.refusal = Some(super::Refusal {
-                pick: Some(up.pick),
+                pick: up.pick,
                 message: CHANGED.to_owned(),
                 about_place: false,
             });

@@ -71,6 +71,8 @@ export async function read({ run }) {
   commas and takes no options. Write the few lines, or have the command print it ready.
 - A row has `title` and any of `detail`, `trailing`, `section`, `icon`, `url`, `path` and
   `tone` (`attention`, `working`, `done`, `failed`, `warning`).
+- A row's `url` needs its host in `reach.links` (`["github.com"]`). That's for https: one at
+  home with only http is listed whole (`"http://nas.example"`).
 - `"live": true` keeps the badge and summary fresh while the panel is closed, for every
   thread in the inbox. Leave it out unless the badge matters.
 - A read gets 25 seconds in all, and each command 20.

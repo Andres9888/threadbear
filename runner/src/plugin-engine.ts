@@ -73,9 +73,13 @@ export function engineArgs(child = CHILD): string[] {
   const dir = path.dirname(child);
   const root = path.dirname(dir);
   const reads = new Set([child, path.join(dir, 'package.json'), path.join(root, 'package.json')]);
-  // In a worktree node_modules is a link to the main checkout's.
+  // In a worktree node_modules is a link to the main checkout's. Node would
+  // look where it leads, and letting it look at the folder lets it read every
+  // package there, so it goes by the paths as they're written.
+  const modules = path.join(root, 'node_modules');
+  const linked = fs.lstatSync(modules, { throwIfNoEntry: false })?.isSymbolicLink() ?? false;
   for (const name of ['quickjs-emscripten-core', '@jitl']) {
-    const at = path.join(root, 'node_modules', name);
+    const at = path.join(modules, name);
     reads.add(path.join(at, '*'));
     try {
       reads.add(path.join(fs.realpathSync(at), '*'));
@@ -83,7 +87,7 @@ export function engineArgs(child = CHILD): string[] {
       // not installed: the import says so
     }
   }
-  return ['--permission', ...[...reads].map((r) => `--allow-fs-read=${r}`), '--max-old-space-size=128', '--no-warnings', child];
+  return ['--permission', ...(linked ? ['--preserve-symlinks'] : []), ...[...reads].map((r) => `--allow-fs-read=${r}`), '--max-old-space-size=128', '--no-warnings', child];
 }
 
 export class PluginEngine {

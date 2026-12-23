@@ -1196,6 +1196,12 @@ const COMMANDS: [ReachKind; 3] = [ReachKind::Run, ReachKind::Turn, ReachKind::Pr
 /// knowing about the rest. A command it runs can read files and go online
 /// itself, so neither is ruled out for a plugin with one.
 pub fn cannot(reach: &[Reach]) -> (&'static str, Vec<&'static str>) {
+    let ((one, _), notes) = limits(reach);
+    (one, notes)
+}
+
+/// The same for one plugin and for several.
+fn limits(reach: &[Reach]) -> ((&'static str, &'static str), Vec<&'static str>) {
     let has = |kinds: &[ReachKind]| reach.iter().any(|r| kinds.contains(&r.kind));
     let runs = has(&COMMANDS);
     let mut notes = Vec::new();
@@ -1210,13 +1216,25 @@ pub fn cannot(reach: &[Reach]) -> (&'static str, Vec<&'static str>) {
     }
     // Its git questions name files, though never what's in them.
     let words = if has(&[ReachKind::Other]) {
-        "It can't do anything that isn't listed here."
+        (
+            "It can't do anything that isn't listed here.",
+            "None of them can do anything that isn't listed here.",
+        )
     } else if runs {
-        "It can't run anything else, or read your files or go online by itself."
+        (
+            "It can't run anything else, or read your files or go online by itself.",
+            "None of them can run anything else, or read your files or go online by itself.",
+        )
     } else if has(&[ReachKind::Page, ReachKind::Open, ReachKind::Links]) {
-        "It can't read what's in your files, run commands or go anywhere else online."
+        (
+            "It can't read what's in your files, run commands or go anywhere else online.",
+            "None of them can read what's in your files, run commands or go anywhere else online.",
+        )
     } else {
-        "It can't read what's in your files, run commands or go online."
+        (
+            "It can't read what's in your files, run commands or go online.",
+            "None of them can read what's in your files, run commands or go online.",
+        )
     };
     (words, notes)
 }
@@ -1272,6 +1290,71 @@ fn full_sections(
         notes: Vec::new(),
     })
     .collect()
+}
+
+/// The suggested ones that one yes can turn on together, each for the repo
+/// that suggests it. One with Full access is trusted on its own page, and one
+/// folder two repos suggest is a choice between them.
+pub fn suggested_together(list: &Snapshot) -> Vec<&Suggested> {
+    let all = &list.suggested;
+    all.iter()
+        .filter(|s| s.access != Access::Full && s.problem.is_none() && s.digest.is_some())
+        .filter(|s| all.iter().filter(|o| o.dir == s.dir).count() == 1)
+        .collect()
+}
+
+/// Where one of several goes on. Its name is its author's and two repos'
+/// folders can share one, so it's the whole path; with two of one name in a
+/// repo, which of them it is too.
+fn whose(s: &Suggested, of: &[&Suggested], home: &str) -> Vec<Line> {
+    let line = |text: &str, path: &str| Line {
+        icon: Some("folder"),
+        text: text.to_owned(),
+        strong: Some(shown_path(path, home)),
+        ..Line::default()
+    };
+    let twice = (of.iter()).any(|o| o.dir != s.dir && o.repo == s.repo && o.name == s.name);
+    let mut lines = vec![line("On in", &s.repo)];
+    lines.extend(twice.then(|| line("From", &s.dir)));
+    lines
+}
+
+/// What turning them all on asks: everything each can do, under its name.
+/// Nothing for fewer than two, which has a page to do it on.
+pub fn together_sheet(of: &[&Suggested], home: &str) -> Option<Sheet> {
+    if of.len() < 2 {
+        return None;
+    }
+    let n = of.len();
+    let every: Vec<Reach> = of.iter().flat_map(|s| s.reach.iter().cloned()).collect();
+    let ((_, none_can), notes) = limits(&every);
+    Some(Sheet {
+        digest: (of.iter().filter_map(|s| s.digest.as_deref()))
+            .collect::<Vec<_>>()
+            .join(" "),
+        // Which is which too: two could swap repos and read the same.
+        places: of
+            .iter()
+            .flat_map(|s| [s.dir.clone(), s.repo.clone()])
+            .collect(),
+        title: format!("Turn on {n} plugins?"),
+        from: "Each one for the repo that suggests it".to_owned(),
+        full: None,
+        sections: of
+            .iter()
+            .map(|s| Section {
+                title: s.name.clone(),
+                lines: (whose(s, of, home).into_iter())
+                    .chain(able_to(by_risk(&s.reach, false)).lines)
+                    .collect(),
+                notes: Vec::new(),
+            })
+            .collect(),
+        cannot: Some(none_can),
+        notes,
+        confirm: "Turn them on",
+        confirm_tip: format!("Turn on all {n}, each for its own repo"),
+    })
 }
 
 pub fn suggested_detail(s: &Suggested) -> Detail {
@@ -2523,6 +2606,88 @@ mod tests {
             "walkies-stats"
         );
         assert_eq!(suggested(json!({})).name, "stats");
+    }
+
+    #[test]
+    fn the_suggested_ones_go_on_together_with_each_ones_list() {
+        let suggest = |dir: &str, over: Value| {
+            let base = json!({ "repo": format!("/w/{dir}"), "dir": format!("/w/{dir}/plugin"), "name": dir, "access": "limited", "digest": format!("d-{dir}"),
+                "reach": [{ "key": "k", "kind": "run", "text": "Run, by itself,", "code": format!("./{dir}.sh") }] });
+            with(base, over)
+        };
+        let list = |of: Vec<Value>| Snapshot::decode(&json!({ "ui": true, "suggested": of }));
+        let two = list(vec![
+            suggest("a", json!({})),
+            suggest("full", json!({ "access": "full" })),
+            suggest("odd", json!({ "problem": "no name" })),
+            suggest("unread", json!({ "digest": null })),
+            suggest("b", json!({ "title": "Bees" })),
+        ]);
+        let of = suggested_together(&two);
+        let together_sheet = |of: &[&Suggested]| together_sheet(of, "/w");
+        assert_eq!(
+            of.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+            ["a", "Bees"]
+        );
+        let sheet = together_sheet(&of).unwrap();
+        assert_eq!(sheet.title, "Turn on 2 plugins?");
+        let lists: Vec<(&str, &str, Option<&str>)> = (sheet.sections.iter())
+            .map(|s| {
+                let place = s.lines[0].strong.as_deref().unwrap();
+                (s.title.as_str(), place, s.lines[1].code.as_deref())
+            })
+            .collect();
+        assert_eq!(
+            lists,
+            [
+                ("a", "~/a", Some("./a.sh")),
+                ("Bees", "~/b", Some("./b.sh"))
+            ]
+        );
+        assert!(sheet
+            .cannot
+            .unwrap()
+            .starts_with("None of them can run anything else"));
+        // Any of them changing, or being somewhere else, is another question.
+        for other in [
+            json!({ "digest": "d2" }),
+            json!({ "repo": "/w/c" }),
+            json!({ "dir": "/w/c/plugin" }),
+        ] {
+            let now = list(vec![
+                suggest("a", json!({})),
+                suggest("b", with(json!({ "title": "Bees" }), other)),
+            ]);
+            assert_ne!(together_sheet(&suggested_together(&now)).unwrap(), sheet);
+        }
+        // Two of one name are told apart, by repo and then by folder.
+        let alike = |repo: &str, dir: &str| suggest("a", json!({ "repo": repo, "dir": dir }));
+        let same = list(vec![
+            alike("/w/x/a", "/w/x/a/1"),
+            alike("/w/y/a", "/w/y/a/1"),
+            alike("/w/y/a", "/w/y/a/2"),
+        ]);
+        let sheet = together_sheet(&suggested_together(&same)).unwrap();
+        let places: Vec<Vec<&str>> = (sheet.sections.iter())
+            .map(|s| s.lines.iter().filter_map(|l| l.strong.as_deref()).collect())
+            .collect();
+        assert_eq!(
+            places,
+            [
+                vec!["~/x/a"],
+                vec!["~/y/a", "~/y/a/1"],
+                vec!["~/y/a", "~/y/a/2"]
+            ]
+        );
+        // One folder two repos suggest is a choice between them.
+        let shared = list(vec![
+            alike("/w/x", "/w/x/y/1"),
+            alike("/w/x/y", "/w/x/y/1"),
+            suggest("b", json!({})),
+        ]);
+        assert_eq!(suggested_together(&shared).len(), 1);
+        // One alone has its own page.
+        assert!(together_sheet(&of[..1]).is_none());
     }
 
     #[test]

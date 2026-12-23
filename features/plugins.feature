@@ -5,7 +5,7 @@ Feature: Plugins
 
   # The Plugins page (docs/protocol/plugins.md, the `plugins` experiment): the
   # GPUI app only. The mock's plugins (TB_MOCK_PLUGINS, seeded with @plugins):
-  # Walkies suggests Walkies stats and Storybook, and Threadbear Release tools
+  # Walkies suggests Walkies stats, and Threadbear Storybook and Release tools
   # (Full access). Added already: Rust checks, whose 1.4.0 wants to do more;
   # Worktrees, which updated itself to 2.0.2; Tandem (Full access); and Dev
   # server, a folder that has never been turned on.
@@ -54,7 +54,7 @@ Feature: Plugins
     And I pick the plugin "Storybook"
     Then the picture of the plugin has "Story tests" after the turn
     When I press "Turn on" on the plugin's page
-    Then the plugin's sheet asks "Turn on Storybook in Walkies?"
+    Then the plugin's sheet asks "Turn on Storybook in Threadbear?"
     And the sheet lists under "It will be able to":
       | Run “Story tests” after a turn that changes “src/**/*.stories.tsx”, and tell the agent if it fails npx test-storybook |
       | Show the page http://localhost:6006                                                                                   |
@@ -169,11 +169,44 @@ Feature: Plugins
     Then the Plugins list reads "Needs you: Rust checks | On: Worktrees, Tandem | Off: Dev server | Suggested: Walkies stats, Storybook, Release tools"
 
   @plugins.detail @plugins
+  Scenario: The suggested ones can go on together, with one yes to each one's list
+    When I open the Plugins page
+    And I press "Turn on all" beside Suggested
+    Then the plugin's sheet asks "Turn on 2 plugins?"
+    And the sheet lists under "Walkies stats":
+      | On in /Users/alex/dev/walkies                             |
+      | Run, by itself npx convex run --prod stats:overview       |
+      | Open, when you press “Website” https://walkies.example/   |
+      | See the thread's title                                    |
+    And the sheet lists under "Storybook":
+      | On in /Users/alex/code/threadbear                                                                                     |
+      | Run “Story tests” after a turn that changes “src/**/*.stories.tsx”, and tell the agent if it fails npx test-storybook |
+      | Show the page http://localhost:6006                                                                                   |
+    When I press "Turn them on" on the sheet
+    # Full access is still agreed to on a page of its own.
+    Then the Plugins list reads "Needs you: Rust checks | On: Worktrees, Tandem, Walkies stats, Storybook | Off: Dev server | Suggested: Release tools"
+    When I pick the plugin "Walkies stats"
+    Then the plugin is on for "/Users/alex/dev/walkies"
+    When I pick the plugin "Storybook"
+    Then the plugin is on for "/Users/alex/code/threadbear"
+
+  @plugins.detail @plugins
+  Scenario: Turning them on together, one that changed meanwhile stays off and says so
+    When I open the Plugins page
+    And I press "Turn on all" beside Suggested
+    Then the plugin's sheet asks "Turn on 2 plugins?"
+    # The app hasn't heard, so it's the runner that says no.
+    When the plugin "Storybook"'s files change
+    And I press "Turn them on" on the sheet
+    Then the Plugins list reads "Needs you: Rust checks | On: Worktrees, Tandem, Walkies stats | Off: Dev server | Suggested: Storybook, Release tools"
+    And the Plugins page says no with "Storybook isn't on: The plugin changed since it was shown. Look at it again."
+
+  @plugins.detail @plugins
   Scenario: You only agree to what you were reading
     When I open the Plugins page
     And I pick the plugin "Storybook"
     And I press "Turn on" on the plugin's page
-    Then the plugin's sheet asks "Turn on Storybook in Walkies?"
+    Then the plugin's sheet asks "Turn on Storybook in Threadbear?"
     # The app hears of it with the sheet still up.
     When the plugin "Storybook"'s files change and the app is told
     And I press "Turn on" on the sheet
@@ -193,7 +226,7 @@ Feature: Plugins
     And I pick the plugin "Storybook"
     And the plugin "Storybook" asks for more than the sheet can show
     And I press "Turn on" on the plugin's page
-    Then the plugin's sheet asks "Turn on Storybook in Walkies?"
+    Then the plugin's sheet asks "Turn on Storybook in Threadbear?"
     And the sheet can't be said yes to before its end
     When I press "Turn on" on the sheet
     Then the plugin's switch is on

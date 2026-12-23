@@ -407,11 +407,16 @@ about four months, some by outside authors, so a directory grows slowly.
      projects as patches do, and `replaces`, which takes over a patch's parts one
      at a time while the plugin is on, so the two never show together and turning
      it off brings the patch back.
-   - Walkies goes first, as it has nearly every kind there is. A plugin's rows are
-     compared with its patch's before it lands.
+   - 11 of Mike's repos have one each, 23 Dec 2026: Walkies, Poddle, Stash It,
+     Cannvas, Sammy Cam, Bruce, Dad's shed, Pool, Stocks, Port Geo and the blog.
+     Every panel and button gave the same rows as its patch on live data. Turn on
+     all is for this: one yes to a list of what each can do, rather than eleven.
    - A pipe or `~` moves into a script in the repo. A script's own code can't be
      approved that way, only its name, which is why a plugin that runs one is on
      per project.
+   - This repo's App Store panel is Mike's alone, so a plugin suggested here would
+     be offered to everyone with a copy. It wants somewhere personal to live, as
+     do the two in his home folder: `~/.threadbear/plugins.json`, say.
    - Still need something new: a page whose address is worked out as it's shown
      (`storybook`), an icon that's a picture (`tandem`), and a check on every
      project (`lint`). Not repos, so they'd be added as folders: `channel`,

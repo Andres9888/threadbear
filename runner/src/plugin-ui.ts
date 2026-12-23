@@ -250,7 +250,7 @@ function parse(section: unknown, readFile: (rel: string) => { bytes: Buffer } | 
   const strange = thread.filter((f) => !Object.hasOwn(THREAD_FIELDS, f));
   if (strange.length) throw new BadPluginUi(`It needs a newer Threadbear, one that can tell it the thread's ${strange.map((k) => shownLine(k, 40) ?? '?').join(', ')}`);
   const links = readStrings(asks.links, 'reach.links', 20).map((h) => h.toLowerCase());
-  for (const h of links) if (!HOST_RE.test(h) && h !== 'localhost') throw new BadPluginUi('reach.links is a list of hosts, like "github.com"');
+  for (const h of links) if (!HOST_RE.test(h) && h !== 'localhost' && !plainHttp(h)) throw new BadPluginUi('reach.links is a list of hosts, like "github.com", or "http://nas.example" for one that has no https');
 
   const list = raw.contributions;
   if (!Array.isArray(list) || !list.length) throw new BadPluginUi('It has no contributions');
@@ -353,6 +353,13 @@ function readRead(v: unknown, what: string, readFile: (rel: string) => { bytes: 
 export function afterWhat(c: Pick<PluginContribution, 'edited'>): string {
   const which = (c.edited ?? []).map((p) => `“${p}”`);
   return which.length ? `after a turn that changes ${which.length > 1 ? `${which.slice(0, -1).join(', ')} or ${which.at(-1)}` : which[0]}` : 'after every turn';
+}
+
+// A host asked for over http, as a computer at home often is: said in full, so
+// a host alone is always https.
+function plainHttp(link: string): boolean {
+  const host = /^http:\/\/([^/:]+)(?::\d{1,5})?$/.exec(link)?.[1];
+  return host !== undefined && HOST_RE.test(host) && URL.canParse(link) && new URL(link).origin === link;
 }
 
 function reachOf(ui: PluginUi): PluginReach[] {

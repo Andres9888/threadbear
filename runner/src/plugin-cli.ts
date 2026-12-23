@@ -102,7 +102,7 @@ function pageAdvice(p: LoadedPlugin): string[] {
   const out: string[] = [];
   if (!p.page?.about) out.push('Say what it is for: "about" in its page file.');
   if (!p.page?.use) out.push('Say how it is used: "use" in its page file.');
-  if (p.ui.contributions.some((c) => c.kind === 'panel' && !c.off) && !p.page?.sample) out.push('Give its panel made-up rows to be drawn with: "sample" in its page file.');
+  if (p.ui.contributions.some((c) => c.kind === 'panel' && c.read && !c.off) && !p.page?.sample) out.push('Give its panel made-up rows to be drawn with: "sample" in its page file.');
   return out;
 }
 

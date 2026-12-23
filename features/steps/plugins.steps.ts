@@ -55,6 +55,11 @@ Then('only the plugin {string} has a dot', async function (this: ThreadbearWorld
   await this.until(`a dot on "${name}" alone`, (d) => rows(d).filter((r) => r.dot).map((r) => r.name).join() === name);
 });
 
+When('I press "Turn on all" beside Suggested', async function (this: ThreadbearWorld) {
+  await this.until('the suggested plugins', (d) => plugins(d)?.groups.some((g) => g.name === 'Suggested'));
+  await this.app.do({ cmd: 'click', title: 'See what each of these can do, and turn them all on with one yes' });
+});
+
 When('I pick the plugin {string}', async function (this: ThreadbearWorld, name: string) {
   await this.until(`"${name}" on the list`, (d) => rows(d).some((r) => r.name === name));
   await this.app.do({ cmd: 'click', title: `Show ${name}` });

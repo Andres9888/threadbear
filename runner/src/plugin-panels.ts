@@ -579,7 +579,7 @@ export async function readAnswer(value: unknown, links: string[], cwd: string): 
   return { items, ...(badge ? { badge } : {}), ...(summary ? { summary } : {}), show: v.show !== false };
 }
 
-/** The link as it may be opened, or nothing: https to an allowed host, or http to this computer if "localhost" is. */
+/** The link as it may be opened, or nothing: https to an allowed host, http to one allowed as "http://…", or either to this computer if "localhost" is. */
 export function allowedLink(url: string, links: string[]): string | undefined {
   let u: URL;
   try {
@@ -590,5 +590,6 @@ export function allowedLink(url: string, links: string[]): string | undefined {
   if (u.username || u.password) return undefined;
   const local = u.hostname === 'localhost' || u.hostname === '127.0.0.1';
   if (local) return (u.protocol === 'http:' || u.protocol === 'https:') && links.includes('localhost') ? u.href : undefined;
+  if (u.protocol === 'http:') return links.includes(u.origin) ? u.href : undefined;
   return u.protocol === 'https:' && !u.port && links.includes(u.hostname.toLowerCase()) ? u.href : undefined;
 }

@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { engineArgs, engineProblem, PluginEngine, type EngineHost } from '../../src/plugin-engine.ts';
 import { tmpDir } from '../helpers/tmp.ts';
 
@@ -150,6 +151,7 @@ test('the process has no files, programs or network of its own', old, () => {
     import fs from 'node:fs'; import cp from 'node:child_process'; import { Worker } from 'node:worker_threads'; import net from 'node:net';
     const t = (n, f) => { try { f(); console.log(n, 'GOT OUT'); } catch (e) { console.log(n, e.code); } };
     t('read', () => fs.readFileSync(${JSON.stringify(path.join(import.meta.dirname, 'plugin-engine.test.ts'))}));
+    t('package', () => fs.readdirSync(${JSON.stringify(path.dirname(path.dirname(fileURLToPath(import.meta.resolve('ws')))))}));
     t('home', () => fs.readdirSync(${JSON.stringify(process.env.HOME ?? '/')}));
     t('write', () => fs.writeFileSync(${JSON.stringify(path.join(import.meta.dirname, 'x'))}, 'x'));
     t('spawn', () => cp.spawnSync('ls'));
@@ -159,7 +161,7 @@ test('the process has no files, programs or network of its own', old, () => {
   `], { encoding: 'utf8', env: {} });
   const out = tried.stdout;
   assert.doesNotMatch(out, /GOT OUT/, out + tried.stderr);
-  for (const n of ['read', 'home', 'write', 'spawn', 'worker']) assert.match(out, new RegExp(`${n} ERR_ACCESS_DENIED`));
+  for (const n of ['read', 'package', 'home', 'write', 'spawn', 'worker']) assert.match(out, new RegExp(`${n} ERR_ACCESS_DENIED`));
   assert.match(out, /net ERR_ACCESS_DENIED/, out);
 });
 

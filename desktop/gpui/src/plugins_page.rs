@@ -42,8 +42,10 @@ use threadbear_core::plugins_page::{
 use threadbear_core::plugins_page::{Line, Section};
 
 const FULL: &str = "Full access";
+const SUGGESTED: &str = "Suggested";
 const ADD_TIP: &str = "Add a plugin from a folder on this computer";
 const STAY_TIP: &str = "Leave it as it is. You won't be asked again about this version";
+const ALL_TIP: &str = "See what each of these can do, and turn them all on with one yes";
 const THREAD_TIP: &str = "Go to the thread you used last that has it";
 const FOLDER_TIP: &str = "See its files, on this computer";
 const REMOVE_TIP: &str = "Take it out of Threadbear";
@@ -100,6 +102,11 @@ pub(crate) struct PluginsState {
     picked: Option<Pick>,
     pending: HashMap<Pick, Pending>,
     adding: bool,
+    /// Turn on all is under way.
+    turning_all: bool,
+    /// The ones it was refused for, by folder, and why. Each is said only
+    /// while it's still suggested: an answer that was lost may have been a yes.
+    not_on: Vec<(String, String)>,
     refusal: Option<Refusal>,
     /// The sheet that's asking, while it's up (sheet.rs).
     sheet: Option<sheet::Up>,
@@ -151,6 +158,28 @@ impl PluginsState {
             .get(&p.id)
             .cloned()
             .unwrap_or_else(|| Place::of(p))
+    }
+
+    /// What Turn on all would ask, while there's more than one it can turn on.
+    fn together(&self) -> Option<rules::Sheet> {
+        rules::together_sheet(&self.candidates(), &crate::files::home_dir())
+    }
+
+    /// The suggested ones it would turn on: not one being turned on already.
+    fn candidates(&self) -> Vec<&rules::Suggested> {
+        let mut of = rules::suggested_together(&self.list);
+        of.retain(|s| !self.pending.contains_key(&Pick::Suggested(s.dir.clone())));
+        of
+    }
+
+    /// What's wrong that's about no one plugin's page.
+    fn list_problem(&self) -> Option<String> {
+        let refusal = self.refusal.as_ref().filter(|r| r.pick.is_none());
+        let not_on = (self.not_on.iter()).filter(|(dir, _)| self.list.suggestion(dir).is_some());
+        let said: Vec<&str> = (refusal.map(|r| r.message.as_str()).into_iter())
+            .chain(not_on.map(|(_, why)| why.as_str()))
+            .collect();
+        (!said.is_empty()).then(|| said.join("\n"))
     }
 
     fn refused(&self, pick: &Pick) -> Option<&Refusal> {
@@ -306,6 +335,7 @@ impl Threadbear {
         let state = &mut self.plugins_page;
         state.pending.insert(pick.clone(), pending);
         state.refusal = None;
+        state.not_on.clear();
         // An answer still on its way was read before this.
         state.asked += 1;
         cx.notify();
@@ -430,6 +460,72 @@ impl Threadbear {
                 );
             }
         }
+    }
+
+    /// Every suggestion the sheet listed, once it's been said yes to: one after
+    /// another, each as its own page's button would. One that's refused stays
+    /// suggested, and the list says why.
+    fn turn_on_all(&mut self, cx: &mut Context<Self>) {
+        let state = &mut self.plugins_page;
+        if state.turning_all {
+            return;
+        }
+        let asks: Vec<(String, String, String, Value)> = state.candidates().into_iter()
+            .map(|s| {
+                let params = json!({ "dir": s.dir, "digest": s.digest, "repo": s.repo, "reach": rules::reach_keys(&s.reach) });
+                (s.dir.clone(), s.repo.clone(), s.name.clone(), params)
+            })
+            .collect();
+        for (dir, ..) in &asks {
+            let pick = Pick::Suggested(dir.clone());
+            state.pending.insert(pick, Pending::of("main"));
+        }
+        state.turning_all = true;
+        state.refusal = None;
+        state.not_on.clear();
+        // An answer still on its way was read before this.
+        state.asked += 1;
+        cx.notify();
+        let client = self.client.clone();
+        cx.spawn(async move |this, cx| {
+            for (dir, repo, name, params) in asks {
+                let answer = call_action(client.clone(), "plugins.addSuggested", params).await;
+                let there = this.update(cx, |this, cx| {
+                    let pick = Pick::Suggested(dir.clone());
+                    let state = &mut this.plugins_page;
+                    state.pending.remove(&pick);
+                    match answer {
+                        Ok(v) => {
+                            let had: Vec<String> =
+                                state.list.installed.iter().map(|p| p.id.clone()).collect();
+                            let on_show = state.picked.as_ref() == Some(&pick);
+                            state.asked += 1;
+                            this.set_plugins(Snapshot::decode(&v), cx);
+                            if on_show {
+                                this.show_added_plugin(&dir, repo, &had, cx);
+                            }
+                        }
+                        Err(e) => {
+                            let why = format!("{name} isn't on: {}", e.message);
+                            state.not_on.push((dir.clone(), why));
+                        }
+                    }
+                    cx.notify();
+                });
+                if there.is_err() {
+                    return;
+                }
+            }
+            this.update(cx, |this, cx| {
+                this.plugins_page.turning_all = false;
+                // A folder may have changed since it was shown, and an answer
+                // that was lost may have been a yes.
+                this.load_plugins_page(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// A suggestion turned on is an installed plugin: its page there. One with
@@ -744,16 +840,17 @@ impl Threadbear {
         let p = palette(cx);
         let list = self.plugins_page.shown();
         let mut rows = v_flex().px(px(OUTER_INSET)).pb(px(32.));
-        if let Some(refusal) = (self.plugins_page.refusal.as_ref()).filter(|r| r.pick.is_none()) {
+        if let Some(problem) = self.plugins_page.list_problem() {
             rows = rows.child(
                 div()
                     .px(px(LEADING))
                     .pt(px(8.))
-                    .child(look::problem_line(&refusal.message, cx)),
+                    .child(look::problem_line(&problem, cx)),
             );
         }
         for (name, of) in list_rows(&list) {
-            rows = rows.child(group_heading(name, of.len(), &p));
+            let all = (name == SUGGESTED).then(|| self.render_turn_on_all(cx));
+            rows = rows.child(group_heading(name, of.len(), all.flatten(), &p));
             for row in of {
                 rows = rows.child(self.render_plugin_row(row, &p, cx));
             }
@@ -784,6 +881,23 @@ impl Threadbear {
                 ),
             )
             .into_any_element()
+    }
+
+    /// Beside Suggested, while there's more than one it can turn on.
+    fn render_turn_on_all(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let busy = self.plugins_page.turning_all;
+        if !busy && self.plugins_page.together().is_none() {
+            return None;
+        }
+        let me = cx.entity().downgrade();
+        let button = PushButton::new("plugins-turn-on-all", "Turn on all", ALL_TIP)
+            .small()
+            .busy(busy)
+            .render(cx, move |_, window, cx| {
+                me.update(cx, |this, cx| this.press_turn_on_all(window, cx))
+                    .ok();
+            });
+        Some(button.into_any_element())
     }
 
     /// What the list says with nothing on it.
@@ -1415,10 +1529,7 @@ impl Threadbear {
             .collect();
         let detail = state.detail();
         // `current`: still what the page would ask.
-        let sheet = state.sheet.as_ref().map(|up| {
-            let now = detail.as_ref().and_then(|(_, d)| d.sheet.as_ref());
-            sheet_dump(&up.sheet, now == Some(&up.sheet))
-        });
+        let sheet = (state.sheet.as_ref()).map(|up| sheet_dump(&up.sheet, up.current(state)));
         let thread = (detail.as_ref()).and_then(|(pick, d)| self.plugin_thread(pick, d));
         json!({
             "on": state.on,
@@ -1428,9 +1539,11 @@ impl Threadbear {
             "detail": detail.map(|(_, d)| detail_dump(&d)),
             "thread": thread,
             "sheet": sheet,
-            "refusal": state.refusal.as_ref().map(|r| json!({ "message": r.message, "byProjects": r.about_place })),
+            "refusal": state.refusal.as_ref().map(|r| json!({ "message": r.message, "byProjects": r.about_place }))
+                .or_else(|| state.list_problem().map(|said| json!({ "message": said, "byProjects": false }))),
             "busy": state.pending.values().map(|p| p.what.as_str()).collect::<Vec<_>>(),
             "adding": state.adding,
+            "turningAll": state.turning_all,
         })
     }
 }
@@ -1471,7 +1584,7 @@ fn list_rows(list: &Snapshot) -> Vec<(&'static str, Vec<Row>)> {
             full: s.access == Access::Full,
             dot: false,
         });
-        out.push(("Suggested", rows.collect()));
+        out.push((SUGGESTED, rows.collect()));
     }
     out
 }
@@ -1569,7 +1682,13 @@ fn centred(what: impl IntoElement) -> Div {
 }
 
 /// A group's name, a line across, and how many are in it.
-fn group_heading(title: &'static str, count: usize, p: &Palette) -> Div {
+/// `button` goes before the count, so the counts line up down the list.
+fn group_heading(
+    title: &'static str,
+    count: usize,
+    button: Option<AnyElement>,
+    p: &Palette,
+) -> Div {
     h_flex()
         .px(px(LEADING))
         .pt(px(18.))
@@ -1581,6 +1700,7 @@ fn group_heading(title: &'static str, count: usize, p: &Palette) -> Div {
         .text_color(p.secondary)
         .child(div().flex_none().font_medium().child(title))
         .child(div().flex_1().h(px(1.)).bg(p.hairline))
+        .children(button)
         .child(
             div()
                 .flex_none()

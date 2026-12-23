@@ -1160,7 +1160,7 @@ function pluginsDemo() {
     files,
     suggested: [
       { repo: walkies, repoName: 'Walkies', path: 'tools/walkies-stats', why: 'How many walks are on right now', file: files.stats },
-      { repo: walkies, repoName: 'Walkies', path: 'tools/storybook', why: 'Our component gallery', file: files.storybook },
+      { repo: threadbear, repoName: 'Threadbear', path: 'tools/storybook', why: 'Our component gallery', file: files.storybook },
       { repo: threadbear, repoName: 'Threadbear', path: 'tools/release', why: 'How we cut a release', file: files.release },
     ],
     added: [
@@ -1271,6 +1271,8 @@ async function pluginsRequest(method, p) {
       const s = mockPlugins.suggested.find((x) => x.repo === p.repo && path.posix.join(x.repo, x.path) === p.dir);
       if (!s) throw bad("That repo doesn't suggest this plugin now. Look again.");
       if (p.digest !== s.file.digest) throw bad('The plugin changed since it was shown. Look at it again.');
+      // The runner takes no notice of these. Here one is a request that isn't this plugin's.
+      if (p.reach.some((k) => !s.file.reach.some((r) => r.key === k))) throw bad("It isn't on that plugin's list.");
       const entry = { id: path.posix.basename(s.path), dir: p.dir, enabled: false, file: s.file };
       // Full access is only added: it's trusted on its own page.
       if (s.file.access !== 'full') {
