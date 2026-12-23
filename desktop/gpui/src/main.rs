@@ -48,6 +48,7 @@ mod composer_chips;
 mod composer_context;
 mod composer_drafts;
 mod composer_inline;
+mod composer_keys;
 mod composer_media;
 mod composer_send;
 mod composer_spelling;

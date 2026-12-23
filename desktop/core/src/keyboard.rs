@@ -66,10 +66,10 @@ pub fn group(command: ShortcutCommand) -> Group {
         | SendFastOnce
         | SendAndOpenNextDecision => Group::Threads,
         FindInThread => Group::Edit,
-        Back | Forward | NextInboxThread | NextDecision | OpenAnything | OpenAnythingAlso
-        | OpenAnythingPalette | FocusMessageBox | ShowInbox | ShowScheduled | ShowProjects
-        | ShowLibrarian | ShowRecipes | ShowLivePages | ShowHibernating | ShowArchived
-        | Settings => Group::Go,
+        Back | Forward | NextInboxThread | NextDecision | OpenDecisionLink | OpenAnything
+        | OpenAnythingAlso | OpenAnythingPalette | FocusMessageBox | ShowInbox | ShowScheduled
+        | ShowProjects | ShowLibrarian | ShowRecipes | ShowLivePages | ShowHibernating
+        | ShowArchived | Settings => Group::Go,
         ZoomIn | ZoomOut | ActualSize | ToggleThreads | TogglePanels | ToggleTerminal
         | ToggleTerminalAlso | ToggleThreadsAlso | ResetPanelLayout | CollapseThreads
         | ToggleSidebarPanels => Group::View,

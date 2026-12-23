@@ -464,6 +464,7 @@ actions!(
         GoForward,
         NextInboxThread,
         NextDecision,
+        OpenDecisionLink,
         SendFastOnce,
         SendAndOpenNextDecision,
         OpenAnything,
@@ -584,6 +585,11 @@ commands!(
         NextDecision,
         NextDecision,
         Some(ShortcutCommand::NextDecision)
+    ),
+    (
+        OpenDecisionLink,
+        OpenDecisionLink,
+        Some(ShortcutCommand::OpenDecisionLink)
     ),
     (Back, GoBack, Some(ShortcutCommand::Back)),
     (Forward, GoForward, Some(ShortcutCommand::Forward)),
@@ -1287,6 +1293,22 @@ impl Threadbear {
             Command::NextInboxThread => self.next_inbox_thread(window, cx),
             Command::NextDecision => {
                 if !self.open_next_decision(window, cx) {
+                    crate::composer_answers::beep();
+                }
+            }
+            Command::OpenDecisionLink => {
+                let composer = self
+                    .focused_panel_pane(window, cx)
+                    .map(|pane| pane.read(cx).composer.clone())
+                    .or_else(|| self.composer(cx));
+                if let Some(composer) = composer {
+                    // The composer reads the pane, which reads this app.
+                    window.defer(cx, move |window, cx| {
+                        if !composer.update(cx, |c, cx| c.open_decision_link(window, cx)) {
+                            crate::composer_answers::beep();
+                        }
+                    });
+                } else {
                     crate::composer_answers::beep();
                 }
             }
@@ -2406,6 +2428,7 @@ impl Threadbear {
                     Separator,
                     item("Next Inbox Thread", Command::NextInboxThread),
                     item("Next Decision", Command::NextDecision),
+                    item("Open Decision Link", Command::OpenDecisionLink),
                     Separator,
                     item("Open Anything…", Command::OpenAnything),
                     item("Go to Message Box", Command::FocusMessageBox),

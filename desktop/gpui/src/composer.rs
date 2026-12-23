@@ -18,7 +18,8 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::A11yDisabledExt as _;
 use gpui_kit::component::input::{
     Copy, Cut, Enter, Escape, IndentInline, InlineToken, InlineTokenContext, InlineTokenHoverEvent,
-    InputContent, InputEvent, InputHistory, MoveDown, MoveUp, Textarea, TextareaState,
+    InputContent, InputEvent, InputHistory, MoveDown, MoveLeft, MoveRight, MoveUp, Textarea,
+    TextareaState,
 };
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::prelude::*;
@@ -38,6 +39,7 @@ use threadbear_client::runner::Client;
 use threadbear_core::composer::{
     self, BOX_MAX_LINES, BOX_MIN_LINES, PICTURE_MARK, PICTURE_MARK_STR,
 };
+use threadbear_core::decision_keys::CardKey;
 use threadbear_core::reducer::ImageRef;
 use threadbear_core::slash::{PaletteKey, PaletteState};
 
@@ -2612,13 +2614,44 @@ impl Composer {
             }))
             // The palette's keys, while it's open (ComposerView.paletteKey);
             // otherwise the box has them as usual.
+            // Then the open card's, with the box empty (composer_keys.rs).
             .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
-                if this.palette_key(PaletteKey::Up, window, cx) {
+                if this.palette_key(PaletteKey::Up, window, cx)
+                    || this.card_key(CardKey::Up, window, cx)
+                {
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
-                if this.palette_key(PaletteKey::Down, window, cx) {
+                if this.palette_key(PaletteKey::Down, window, cx)
+                    || this.card_key(CardKey::Down, window, cx)
+                {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &MoveLeft, window, cx| {
+                if this.card_key(CardKey::Left, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &MoveRight, window, cx| {
+                if this.card_key(CardKey::Right, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            // A digit or Space, with no modifier: the open card's while the
+            // box is empty, before the box types it.
+            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                let m = &ev.keystroke.modifiers;
+                if m.platform || m.control || m.alt || m.shift || m.function {
+                    return;
+                }
+                let Some(key) = CardKey::parse(&ev.keystroke.key)
+                    .filter(|k| matches!(k, CardKey::Digit(_) | CardKey::Space))
+                else {
+                    return;
+                };
+                if this.card_key(key, window, cx) {
                     cx.stop_propagation();
                 }
             }))
@@ -2645,6 +2678,8 @@ impl Composer {
                 } else if this.editing.as_ref().is_some_and(|e| !e.sending) {
                     // Esc while editing a message leaves the edit.
                     this.cancel_editing(window, cx);
+                    cx.stop_propagation();
+                } else if this.card_escape(cx) {
                     cx.stop_propagation();
                 }
             }))

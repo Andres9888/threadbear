@@ -958,6 +958,15 @@ impl ReviewPane {
 
     // ------------------------------------------------------------ ticks and the answer
 
+    /// Loaded, still waiting for an answer, and not sending one.
+    pub(crate) fn takes_keys(&self) -> bool {
+        !self.loading
+            && self.load_error.is_none()
+            && self.review().is_pending()
+            && !self.session.submitting()
+            && !self.review().options.is_empty()
+    }
+
     /// The ticks waiting to go with the next message.
     pub(crate) fn picks(&self) -> Option<Picks> {
         let draft = self.session.draft();
@@ -1024,6 +1033,37 @@ impl ReviewPane {
         if self.session.pick(option) {
             self.edited(cx);
         }
+    }
+
+    /// A key from the message box while it gives keys to this review
+    /// (composer_keys.rs): a digit picks that option, ← → show the one
+    /// before or after, Space picks the one on show. None when the key
+    /// isn't the review's, or it can't take picks now.
+    pub(crate) fn key(
+        &mut self,
+        key: threadbear_core::decision_keys::CardKey,
+        cx: &mut Context<Self>,
+    ) -> Option<threadbear_core::decision_keys::ListEffect> {
+        use threadbear_core::decision_keys::{review_key, ListEffect};
+        if !self.takes_keys() {
+            return None;
+        }
+        let pickable: Vec<bool> = self.review().options.iter().map(|o| !o.reference).collect();
+        let effect = review_key(&pickable, self.option, key)?;
+        match effect {
+            ListEffect::Toggle(i) => {
+                let id = self.review().options[i].id.clone();
+                self.go(i, cx);
+                self.pick(&id, cx);
+                cx.notify();
+            }
+            ListEffect::Highlight(i) => {
+                self.go(i, cx);
+                cx.notify();
+            }
+            ListEffect::Beep => {}
+        }
+        Some(effect)
     }
 
     pub(crate) fn toggle_none(&mut self, cx: &mut Context<Self>) {
@@ -2570,6 +2610,21 @@ impl Composer {
             return None;
         }
         open_for(self.thread_id.as_ref()?, cx)
+    }
+
+    /// A key for the review beside the thread (composer_keys.rs): None with
+    /// no review there taking picks, Some(None) when the key isn't one it
+    /// takes, else what it did.
+    pub(crate) fn review_pane_key(
+        &mut self,
+        key: threadbear_core::decision_keys::CardKey,
+        cx: &mut Context<Self>,
+    ) -> Option<Option<threadbear_core::decision_keys::ListEffect>> {
+        let pane = self.review_pane(cx)?;
+        if !pane.read(cx).takes_keys() {
+            return None;
+        }
+        Some(pane.update(cx, |p, cx| p.key(key, cx)))
     }
 
     fn review_pane_picks(&self, cx: &App) -> Option<(Entity<ReviewPane>, Picks)> {

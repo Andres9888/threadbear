@@ -184,6 +184,9 @@ pub enum ShortcutCommand {
     Forward,
     NextInboxThread,
     NextDecision,
+    /// ⌘O: the first link of the ask the keys are on in the open card
+    /// (composer_keys.rs), a review mostly.
+    OpenDecisionLink,
     SendFastOnce,
     SendAndOpenNextDecision,
     /// ⌘K: the box for opening any thread, panel, project or page by name
@@ -237,7 +240,7 @@ pub enum ShortcutCommand {
 }
 
 impl ShortcutCommand {
-    pub const ALL: [ShortcutCommand; 39] = [
+    pub const ALL: [ShortcutCommand; 40] = [
         Self::NewThread,
         Self::NewTask,
         Self::NewTab,
@@ -251,6 +254,7 @@ impl ShortcutCommand {
         Self::Forward,
         Self::NextInboxThread,
         Self::NextDecision,
+        Self::OpenDecisionLink,
         Self::OpenAnything,
         Self::OpenAnythingAlso,
         Self::OpenAnythingPalette,
@@ -292,6 +296,7 @@ impl ShortcutCommand {
             Self::Forward => "forward",
             Self::NextInboxThread => "nextInboxThread",
             Self::NextDecision => "nextDecision",
+            Self::OpenDecisionLink => "openDecisionLink",
             Self::SendFastOnce => "sendFastOnce",
             Self::SendAndOpenNextDecision => "sendAndOpenNextDecision",
             Self::OpenAnything => "openAnything",
@@ -340,6 +345,7 @@ impl ShortcutCommand {
             Self::Forward => "Forward",
             Self::NextInboxThread => "Next Inbox Thread",
             Self::NextDecision => "Next Decision",
+            Self::OpenDecisionLink => "Open Decision Link",
             Self::SendFastOnce => "Send fast once",
             Self::SendAndOpenNextDecision => "Send and open next decision",
             Self::OpenAnything => "Open Anything",
@@ -406,7 +412,9 @@ impl ShortcutCommand {
             Self::ToggleThreadsAlso => Some(ShortcutKey::new("b")),
             Self::CollapseThreads => Some(ShortcutKey::new("/")),
             Self::ToggleSidebarPanels => Some(ShortcutKey::with("b", false, false, true)),
-            // A for attach; ⌘U and ⌘O stay free for formatting and opening.
+            // O for open: what the decision in front links to, its mockups mostly.
+            Self::OpenDecisionLink => Some(ShortcutKey::new("o")),
+            // A for attach; ⌘U stays free for formatting.
             Self::AttachFiles => Some(ShortcutKey::with("a", false, false, true)),
             // Every editor's and browser's key for finding words.
             Self::FindInThread => Some(ShortcutKey::new("f")),
@@ -601,6 +609,10 @@ mod tests {
         assert_eq!(ShortcutCommand::SendFastOnce.default_key(), None);
         assert_eq!(ShortcutCommand::SendAndOpenNextDecision.default_key(), None);
         assert_eq!(ShortcutCommand::NextDecision.default_key(), None);
+        assert_eq!(
+            ShortcutCommand::OpenDecisionLink.default_key(),
+            Some(key("cmd+o"))
+        );
         assert_eq!(
             ShortcutCommand::NewTask.default_key(),
             Some(key("cmd+shift+n"))

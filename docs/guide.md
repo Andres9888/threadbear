@@ -404,6 +404,18 @@ anything you wrote in the message box at the end. Return in an empty
 message box does the same with your picks. To send with some left
 unanswered, press ⌘Return.
 
+You can answer a card without the mouse. With the message box empty, each
+answer of the ask in front shows a number: press it to pick that answer,
+or 0 for Something else. ↑ and ↓ move a highlight through the answers
+(and on to the next ask), ← and → go between asks, and Space picks the
+highlighted one. Esc takes the highlight off. On a Done card the numbers
+tick follow-ups. Once you've typed something in the box, the keys type as
+usual, so to start a message with a number, type a letter first. When the
+ask links to something, such as the options to compare, its first link
+shows ⌘O (Go > Open Decision Link): press it to open the link. If it opens
+a review, the number keys, ← → and Space pick options there until you
+press Esc. Then press Return to send.
+
 When an ask is about pictures the agent put up to compare, its button can
 open the review pane straight from the card.
 
@@ -3463,6 +3475,7 @@ key:
 - Forward: `forward`, ⌘]
 - Next Inbox Thread: `nextInboxThread`, ⌥⌘↓
 - Next Decision: `nextDecision`, no default
+- Open Decision Link: `openDecisionLink`, ⌘O, opens the first link of the ask in front on the open card
 - Send fast once: `sendFastOnce`, no default
 - Send and open next decision: `sendAndOpenNextDecision`, no default
 - Open Anything: `openAnything`, ⌘K, `openAnythingAlso`, ⌘P, and `openAnythingPalette`, ⇧⌘P

@@ -56,6 +56,17 @@ pub(crate) struct CardState {
     pub(crate) last_fill: Option<(usize, i64)>,
     /// The ask a paged card is showing.
     pub(crate) page: usize,
+    /// The answer row ↑ and ↓ have moved to (composer_keys.rs).
+    pub(crate) highlight: Option<threadbear_core::decision_keys::Highlight>,
+    /// The done card's follow-up ↑ and ↓ have moved to.
+    pub(crate) follow_highlight: Option<usize>,
+    /// ⌘O opened the ask's review: digits, ← → and Space go to it, till Esc.
+    pub(crate) keys_on_review: bool,
+    /// The ask the keys act on, worked out as the card's drawn: its rows
+    /// show their digits, its first link the key that opens it.
+    pub(crate) keys_front: Option<usize>,
+    /// What the Open Decision Link command's key looks like ("⌘O").
+    pub(crate) link_shortcut: Option<SharedString>,
     /// A press on ‹ or › came while the cursor was in the showing ask's
     /// box: the press itself takes the cursor before the click turns the
     /// page (`turn_page`).
@@ -286,7 +297,7 @@ impl Composer {
     /// first unanswered ask.
     /// The words in its Something else boxes from before a restart come
     /// back (drafts.rs).
-    fn sync_card(&mut self, card: &AsksCard, cx: &mut Context<Self>) {
+    pub(crate) fn sync_card(&mut self, card: &AsksCard, cx: &mut Context<Self>) {
         if self.card.source_seq != Some(card.source_seq) {
             let previous = std::mem::take(&mut self.card);
             self.card = CardState {
@@ -828,7 +839,7 @@ impl Composer {
     /// and a paste (Voice Type's) sent to its box went nowhere (16 Dec
     /// 2026): they go to the new page's Something else box if it's open,
     /// else to the message box.
-    fn turn_page(&mut self, page: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn turn_page(&mut self, page: usize, window: &mut Window, cx: &mut Context<Self>) {
         let from = self.card.page;
         let was_in_box =
             std::mem::take(&mut self.card.arrow_from_box) || self.in_page_box(window, cx);
@@ -2224,6 +2235,8 @@ impl Composer {
             let this2 = this.clone();
             let group = SharedString::from(format!("follow-up-row-{index}"));
             let started = self.follow_up_started(card, index);
+            let highlighted = self.card.follow_highlight == Some(index);
+            let digit = crate::composer_keys::follow_up_digit(index, card.next.len());
             // A row is a body line, 8 over and 8 under; its hover fill
             // reaches 5 past the line each way (drawHoveredRow), so the
             // fills sit 6 apart.
@@ -2240,6 +2253,7 @@ impl Composer {
                     .rounded(px(6.))
                     .cursor_pointer()
                     .hover(|s| s.bg(style::hover_fill(cx)))
+                    .when(highlighted, |s| s.bg(style::hover_fill(cx)))
                     .tip(if pick_one {
                         "Pick this direction to send"
                     } else {
@@ -2314,6 +2328,14 @@ impl Composer {
                                 s.child(self.follow_up_started_line(index, id, this, cx))
                             }),
                     )
+                    .children(digit.map(|key| {
+                        div()
+                            .flex_none()
+                            .h(px(style::size::BODY_LINE))
+                            .flex()
+                            .items_center()
+                            .child(crate::composer_keys::key_cap(key, false, cx))
+                    }))
                     .child(self.follow_up_more_button(
                         index, follow_up, why, ticked, explained, started, group, this, cx,
                     )),
@@ -2332,6 +2354,7 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.prepare_card_keys(card, cx);
         let paged = is_paged(card);
         let page = self.card.page.min(card.asks.len().saturating_sub(1));
         let words = asks_card_title(card);
@@ -2506,7 +2529,12 @@ impl Composer {
     /// `?`, `%` and spaces kept as part of the name: pasted into `file://`,
     /// a `#` in a folder's name cut the path short there (the open gate's
     /// source check caught it).
-    fn open_ask_link(&mut self, target: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_ask_link(
+        &mut self,
+        target: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let url = if target.starts_with('/') {
             threadbear_core::open_policy::file_url(target)
         } else {
@@ -2572,6 +2600,19 @@ pub(crate) trait AskHost: Sized + 'static {
         None
     }
     fn ask_link_key(&self, _ask: usize, _link: usize) -> Option<SharedString> {
+        None
+    }
+    /// The key that picks this answer row, shown at its right: a digit on
+    /// the ask the keys are on (composer_keys.rs).
+    fn ask_row_key(&self, _ask: usize, _row: usize, _own: bool) -> Option<SharedString> {
+        None
+    }
+    /// Whether ↑ and ↓ have moved to this answer row.
+    fn ask_row_highlighted(&self, _ask: usize, _row: usize) -> bool {
+        false
+    }
+    /// The key that opens this ask's first link, shown on its button.
+    fn ask_link_shortcut(&self, _ask: usize, _cx: &App) -> Option<SharedString> {
         None
     }
     fn ask_answer_box(
@@ -2757,6 +2798,9 @@ pub(crate) trait AskHost: Sized + 'static {
                     .filter(|k| crate::chips::card_shown(k, crate::chips::SLOWER))
                     .and_then(|_| self.ask_link_card(&title, &target, cx))
                     .map(|card| crate::chips::under(metrics::BUTTON_HEIGHT, card));
+                let shortcut = (n == 0)
+                    .then(|| self.ask_link_shortcut(index, cx))
+                    .flatten();
                 let button = card_button(
                     ("ask-link", index * 100 + n),
                     &format!("{title} ↗"),
@@ -2764,6 +2808,10 @@ pub(crate) trait AskHost: Sized + 'static {
                     tip,
                     cx,
                 )
+                .when_some(shortcut, |b, key| {
+                    b.gap(px(6.))
+                        .child(crate::composer_keys::key_cap(key, true, cx))
+                })
                 .relative()
                 .when_some(key, |b, key| {
                     b.on_hover(move |on, window, cx| {
@@ -2919,6 +2967,8 @@ pub(crate) trait AskHost: Sized + 'static {
                 .then(|| ask.option_notes.get(n).cloned())
                 .flatten()
                 .filter(|s| !s.is_empty());
+            let row_key = self.ask_row_key(index, n, own);
+            let highlighted = self.ask_row_highlighted(index, n);
             rows = rows.child(
                 h_flex()
                     .id(("answer-row", index * 100 + n))
@@ -2941,6 +2991,19 @@ pub(crate) trait AskHost: Sized + 'static {
                     })
                     .cursor_pointer()
                     .hover(|s| s.bg(style::hover_fill(cx)))
+                    // A bar of its own: a left border would move the words and
+                    // colour the line over the row too.
+                    .when(highlighted, |s| {
+                        s.relative().bg(style::hover_fill(cx)).child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top_0()
+                                .bottom_0()
+                                .w(px(2.))
+                                .bg(style::control_accent(cx)),
+                        )
+                    })
                     .tip(if own {
                         "Answer in your own words"
                     } else {
@@ -3008,7 +3071,8 @@ pub(crate) trait AskHost: Sized + 'static {
                                         .child(note),
                                 )
                             }),
-                    ),
+                    )
+                    .children(row_key.map(|key| crate::composer_keys::key_cap(key, false, cx))),
             );
         }
         rows.into_any_element()
@@ -3047,6 +3111,21 @@ impl AskHost for Composer {
         cx: &mut Context<Self>,
     ) {
         self.pick_answer(ask, option, window, cx);
+    }
+
+    fn ask_row_key(&self, ask: usize, row: usize, own: bool) -> Option<SharedString> {
+        self.card_row_key(ask, row, own)
+    }
+
+    fn ask_row_highlighted(&self, ask: usize, row: usize) -> bool {
+        !self.card.keys_on_review
+            && self.card.highlight == Some(threadbear_core::decision_keys::Highlight { ask, row })
+    }
+
+    fn ask_link_shortcut(&self, ask: usize, _cx: &App) -> Option<SharedString> {
+        (self.card.keys_front == Some(ask))
+            .then(|| self.card.link_shortcut.clone())
+            .flatten()
     }
 
     fn ask_picked_at(&self, ask: usize, option: i64) -> Option<Instant> {

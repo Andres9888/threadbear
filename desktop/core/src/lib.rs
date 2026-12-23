@@ -21,6 +21,7 @@ pub mod convex_panel;
 pub mod council_bar;
 pub mod crash_report;
 pub mod data_pictures;
+pub mod decision_keys;
 pub mod den;
 pub mod devices;
 pub mod draft_block;
