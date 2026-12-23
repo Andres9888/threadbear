@@ -1,8 +1,9 @@
 // What `tb status` and `tb archive limits` say of the archive's search
 // index in Convex (docs/archive-search-plan.md, stage 3, S8): when it last
 // took today's text, and what it's short of, from what the schedule already
-// keeps (archive-schedule.ts). It says what's known and no more: never that
-// all of something is in it, as text may be waiting anywhere before it.
+// keeps (archive-schedule.ts). It says what's known and no more: that all
+// of something is in it only by the proof (archive-proof.ts), which looks
+// at each thread.
 // Any of this runner's threads may ask too (runner.status, rpc-gate.ts), as
 // they may for every title but a private thread's, which is never in it.
 import { dayStart, periodSpan, samePeriod, type Period } from './archive-periods.ts';
@@ -11,6 +12,7 @@ import { blocker, nextAt, type Blocked, type PeriodState } from './archive-sched
 import type { BuiltAt } from './archive-index.ts';
 import type { Free } from './archive-limits.ts';
 import type { UploadStatus } from './archive-upload.ts';
+import type { Span, Why } from './archive-proof.ts';
 
 // A period with something its segment lacks, or with none. `put`: when it
 // last went up (true: at a time not kept; none: Convex has none of it).
@@ -41,6 +43,10 @@ export type IndexStatus = {
   // `cut`: something removed from it couldn't be taken out of this computer's index (an older runner doesn't say).
   // `stuck`: couldn't be opened as the last runner handed over, so nothing new of them is read.
   leftOut: { held: Named; cut?: Named; part: Named; again: Named; refused: Named; unread: Named; stuck: Named; noNum: number };
+  // What of this runner's threads is in it (archive-proof.ts), as of when it
+  // was last asked: all text before `to`, but in `gaps` and of `threads`.
+  // `lost`: events that aren't whole in this computer's own index.
+  proof?: { to: number; gaps: Span[]; threads: ({ why: Why | 'held' } & Named)[]; lost: number };
   // What went up (tries that failed too) since then: midnight UTC, or the runner's start.
   sent: { since: number; puts: number; bytes: number };
   // Why the last try at all of it failed, until a put goes or the wait after it is over.
@@ -131,6 +137,28 @@ function textLine(s: UploadStatus, now: number): string | undefined {
   return some.length ? `    text upload, which it's built from: ${some.join('; ')}` : undefined;
 }
 
+const MISSING: Record<Why | 'held', string> = {
+  new: "not in this computer's index yet",
+  unread: 'with something new not read yet',
+  held: "whose folder can't be read yet",
+  tool: 'waiting for a tool to finish',
+  refused: "whose text Convex won't take yet",
+  sending: 'not all uploaded yet',
+  number: 'waiting for the next upload of the index',
+  left: 'waiting for the next upload of the index',
+};
+
+// What's in it for sure, and what may not be: one line, short when all is.
+function proofLine(p: NonNullable<IndexStatus['proof']>, now: number): string {
+  const lost = p.lost ? ` (${count(p.lost, 'long output')} only in part)` : '';
+  const spans = p.gaps.slice(0, SPANS).map((g) => (g.from <= 0 ? `before ${clock(g.to, now)}` : `${clock(g.from, now)} to ${clock(g.to, now)}`));
+  const missing = [
+    ...(spans.length ? [`text from ${spans.join(', ')}${p.gaps.length > SPANS ? ` and ${p.gaps.length - SPANS} more times` : ''}`] : []),
+    ...p.threads.map((t) => `${count(t.n, 'thread')} ${MISSING[t.why]}${t.names.length ? ` (${t.names.map((n) => `"${n}"`).join(', ')}${t.n > t.names.length ? `, and ${t.n - t.names.length} more` : ''})` : ''}`),
+  ];
+  return `    all text to ${clock(p.to, now)} is in it${lost}${missing.length ? `, but maybe not: ${missing.join('; ')}` : ''}`;
+}
+
 /** What `tb archive limits <size>` says instead of lines worked out under the old limit. */
 export function formatRecheck(s: IndexStatus | NoIndex): string {
   if ('none' in s) return formatIndex(s);
@@ -165,6 +193,9 @@ export function formatIndex(s: IndexStatus | NoIndex, now = Date.now()): string 
   if (s.failing || (p && s.wait === 'failed')) lines.push(`    the last try failed, will try again${s.failing ? `: ${s.failing}` : ''}`);
   const text = s.text && textLine(s.text, now);
   if (text) lines.push(text);
+  // Not while threads are read in for the first time (most are missing), or
+  // Convex holds text of more than are read (it may miss some): said above.
+  if (s.proof && !many && typeof s.wait !== 'object') lines.push(proofLine(s.proof, now));
   const say = (what: string, why: Behind['why']) => {
     const some = (p?.behind ?? []).filter((b) => b.why === why);
     if (!some.length) return;

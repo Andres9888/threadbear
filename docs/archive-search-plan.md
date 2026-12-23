@@ -2730,9 +2730,31 @@ stops offering Agent Archive's thread search.
      builds from it, and the old one has given the thread up. Until
      stage 4 handles it, it isn't findable through segments, and the
      completeness line must say so.
+   - C3, the first half: what a search in Convex may miss of this
+     computer's threads (`archive-proof.ts`), worked out in the index's
+     worker from what's stored, and one line of it in `tb status`.
+     - A thread's text is sure to be found only when its file is read as it
+       is now, all of it is in Convex with a number and none is being sent
+       again, no segment left it out, and nothing has changed in its hours
+       since their segment was put. Anything else is said, from the time it
+       may be missing. What's under three hours behind only moves the time
+       up to which all is there.
+     - So text Convex dropped for a cut, not sent again as its file can't
+       be read, is said for as long as that lasts.
+     - `gap_hour` has the earliest text each dirty hour may lack. It's a
+       table of its own as an older runner writes `dirt_hour` by position.
+     - This computer's own search says what it hasn't whole (`lost`), where
+       that touches what was asked for.
+     - The check is the rule itself: in the random days, every word said is
+       found or covered by what's said.
+     - Left: events not whole in threads read before `lost` was there
+       aren't known; events cut at 16 MB as they go to Convex aren't
+       counted (for C2); a moved thread's older part isn't in the line; and
+       text dated before what its file says next may be missed until it's
+       read.
    - For piece C, from S8's reviews: what of a thread other computers can't
      find yet. A first go (`notFindable`) said "nothing missing" in the
-     cases below, so it was taken out. Its tests, one each:
+     cases below, so it was taken out (C3, above, says them). Its tests, one each:
      - seqs in `confirmed.holes`, which a build skips;
      - a thread held now (`ArchiveSearch.held`), with new text or not,
        before any build has noted it;

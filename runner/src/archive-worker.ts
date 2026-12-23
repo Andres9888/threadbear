@@ -572,7 +572,9 @@ function answer(req: ArchiveRequest): unknown {
       const now = Date.now();
       const { periods, all } = index.periodStates(req.look?.live.segments ?? []);
       const wait = !listed || backfill.length ? { reading: backfill.length, ...(!listed || !index.marksRead() || backfill.some((id) => index!.inConvex(id)) ? { short: true as const } : {}) } : !index.marksRead() ? 'marks' : !known || index.holdLeft() !== undefined ? 'start' : waits(all, now, -1, SHARED) ? 'failed' : undefined;
-      return { ...(req.look ? { progress: progressOf(periods, req.look, now, index.builtAt(), req.going) } : {}), ...(wait ? { wait } : {}), leftOut: index.leftOut([...failed.keys()].filter((id) => !cutFailed.has(id)), [...cutFailed.keys()]) } satisfies IndexState;
+      // Convex holding more segments than it lists, or not asked yet what it holds: nothing's known of any thread.
+      const proof = req.mine && req.look && !req.look.live.more && index.marksRead() ? index.proof(req.mine, req.look.live.segments) : undefined;
+      return { ...(req.look ? { progress: progressOf(periods, req.look, now, index.builtAt(), req.going) } : {}), ...(wait ? { wait } : {}), leftOut: index.leftOut([...failed.keys()].filter((id) => !cutFailed.has(id)), [...cutFailed.keys()]), ...(proof ? { proof } : {}) } satisfies IndexState;
     }
     case 'buildNote': {
       // The schedule's tries. `begun`, before a build: a failure unless it's

@@ -2507,6 +2507,30 @@ async function atRandom(seed: number, more = false): Promise<number[]> {
       await until(async () => mine.every(has) || (await c.s.uploadNow(), false), 'sent again');
       for (const [w] of mine) (again.delete(w), due.set(w, c.puts.length));
     };
+    // Convex's revision for each stretch it holds, by where the stretch starts: a search trusts no segment built before it.
+    const revs = new Map<string, number>();
+    const add = c.be.addText.bind(c.be);
+    c.be.addText = async (a) => {
+      const r = await add(a);
+      if ('rev' in r && 'ok' in r) revs.set(`${a.threadId} ${a.fromSeq}`, r.rev!);
+      return r;
+    };
+    // Every word said is found by the rules a search in Convex goes by, or covered by what the proof says may be missing.
+    const proven = async (now = false) => {
+      const s = c.s as unknown as { lookAtIndex: () => Promise<void>; indexState?: IndexState };
+      await s.lookAtIndex();
+      const proof = s.indexState?.proof;
+      if (!proof) return;
+      const { segments } = await c.cs.live();
+      for (const [w, t] of words) {
+        const row = c.be.rows.find((r) => r.threadId === t.id && r.fromSeq <= t.seq && t.seq <= r.toSeq);
+        const rev = row && revs.get(`${t.id} ${row.fromSeq}`);
+        if (rev !== undefined && segments.some((s) => has.get(s.id)?.get(w) && (s.builtRev ?? -1) >= rev)) continue;
+        const covered: boolean = t.ts >= proof.to || proof.gaps.some((g) => t.ts >= g.from && t.ts < g.to) || proof.threads.some((x) => x.id === t.id && t.ts >= x.from);
+        assert.ok(covered && !now, `seed ${seed}: ${say(t)} may be missing, and isn't said: ${JSON.stringify(proof)}\n${log.join('\n')}`);
+      }
+      return proof;
+    };
     // Until when A's or B's folder can't be read.
     let shut: { id: string; until: number } | undefined;
     const taken: { w: string; ts: number; at: number }[] = [];
@@ -2532,6 +2556,8 @@ async function atRandom(seed: number, more = false): Promise<number[]> {
     };
     // One taken out as a build has begun, or is about to end.
     let during: { t: Word; when: string; had: Set<string> } | undefined;
+    // Nothing more goes wrong.
+    let over = false;
     // How many tries in a row something was cut at.
     let inRow = 0;
     const hook = () => {
@@ -2560,7 +2586,7 @@ async function atRandom(seed: number, more = false): Promise<number[]> {
       s.sweepForBuild = async () => {
         await sweep();
         // A build is tried three times over: one at each would put it off as a failure does, a quarter of an hour.
-        if (rnd() < 0.15 && inRow < 2) (heldBack(), inRow++);
+        if (!over && rnd() < 0.15 && inRow < 2) (heldBack(), inRow++);
         else inRow = 0;
       };
       const real = c.known.now.folderRead.bind(c.known.now);
@@ -2580,7 +2606,7 @@ async function atRandom(seed: number, more = false): Promise<number[]> {
       const put = c.cs.hooks.put!;
       c.cs.hooks.put = async (a, n) => {
         const r = await put(a, n);
-        if (rnd() >= 0.05) return r;
+        if (over || rnd() >= 0.05) return r;
         mark('its answer lost');
         return { lose: true };
       };
@@ -2713,6 +2739,12 @@ async function atRandom(seed: number, more = false): Promise<number[]> {
         if (mayLack(w) && (!live.has(w) || putSince(n, w))) there.delete(w);
         else if (!live.has(w)) assert.fail(`seed ${seed}: ${say(words.get(w)!)} not to be found\n${log.join('\n')}`);
       }
+      await proven();
+      // This computer's own search too, of the last few said and one other.
+      for (const [w, t] of [...[...words].slice(-2), ...[...words].slice(i % (words.size || 1)).slice(0, 1)]) {
+        const answer = await c.s.search('another', { query: w, mode: 'exact' });
+        assert.ok(answer.startsWith('Events holding') || !answer.includes('Every thread here is indexed.'), `seed ${seed}: ${say(t)} not found by search_threads, and not said\n${log.join('\n')}`);
+      }
       sized(c, (p) => mib(p, c.now()));
       const layout = plan(c.now());
       for (const t of [...taken]) {
@@ -2757,6 +2789,12 @@ async function atRandom(seed: number, more = false): Promise<number[]> {
     assert.deepEqual([...words.values()].filter((t) => !live.has(t.w)).map(say), [], `seed ${seed}: not to be found in the end\n${log.join('\n')}`);
     // Said, and had to be there from a put on: not passed for want of words.
     assert.ok(checked.size >= 3, `seed ${seed}: ${checked.size} of ${count} words looked for`);
+    // Nothing's short of anything, and the proof says so, once what went wrong last was tried again.
+    over = true;
+    await c.pass(2 * HOUR, 10 * MIN);
+    await lookFor();
+    const proof = await proven(true);
+    assert.deepEqual([proof?.threads, proof?.gaps, proof && proof.at - proof.to], [[], [], 0]);
   });
   return out;
 }
@@ -4076,6 +4114,50 @@ test("S9: with marks of more threads in Convex than are read, a build to put say
     await c.restart();
     await until(async () => (await c.s.uploadNow(), page >= 400), 'the marks asked for');
     assert.deepEqual(await c.s.build({ upload: true }), { failed: 'nothing can be put: Convex holds text of more threads than are read here (400)' });
+  }));
+
+test("search_threads says a thread that isn't indexed as its folder can't be read, but not to a search of another folder", () =>
+  using({}, async (c) => {
+    await c.say(A, 'morning');
+    c.known.now.folderRead = (cwd) => cwd !== '/tmp/away';
+    const C = '33333333-cccc-4000-8000-000000000003';
+    new Thread(path.join(c.home, 'threads'), C).add(c.now(), user('evening'));
+    c.recs.set(C, { ...meta(C), cwd: '/tmp/away' });
+    heard(c, C);
+    await flushed(c);
+    const ends = async (folder?: string) => (await c.s.search('another', { query: 'evening', mode: 'exact', ...(folder ? { folder } : {}) })).split('\n').filter((l) => /ndexed/.test(l)).join();
+    const waits = /^1 thread is still being indexed, so a match may be missing\./;
+    assert.match(await ends(), waits);
+    assert.match(await ends('/tmp/away'), waits);
+    assert.match(await ends('/tmp/repo'), /^Every thread here is indexed\./);
+    // Nor is one the worker couldn't read.
+    const D = '44444444-dddd-4000-8000-000000000004';
+    fs.mkdirSync(path.join(c.home, 'threads', D, 'events.ndjson'), { recursive: true });
+    c.recs.set(D, { ...meta(D), cwd: '/tmp/broken' });
+    heard(c, D);
+    await flushed(c);
+    await until(async () => (await ends()).includes("couldn't be indexed"), 'not to be read');
+    assert.match(await ends('/tmp/broken'), waits);
+    assert.match(await ends('/tmp/repo'), /^Every thread here is indexed\./);
+    // One that's private now counts nowhere, though nothing has been told so.
+    const missing = async () => ((await status(c)).proof?.threads ?? []).reduce((n, x) => n + x.n, 0);
+    await c.pass(20 * MIN);
+    assert.equal(await missing(), 2);
+    assert.deepEqual((await status(c)).proof!.threads.map((x) => x.why).sort(), ['held', 'new']);
+    c.secret.add(C);
+    assert.match(await ends('/tmp/away'), /^Every thread here is indexed\./);
+    assert.equal(await missing(), 1);
+  }));
+
+test("nothing is said of what a search in Convex has while it holds more segments than it lists, or hasn't said what text it holds", () =>
+  using({}, async (c) => {
+    await c.say(A, 'morning');
+    const { segments } = await c.cs.live();
+    const proof = async (more = false) => (await c.inner.index.call<IndexState>({ kind: 'indexState', look: { live: { segments, more }, free: { recent: Infinity, older: Infinity } }, mine: [] }, 10_000)).proof;
+    assert.ok(await proof());
+    assert.equal(await proof(true), undefined);
+    sql(c, "DELETE FROM meta WHERE key = 'marks'");
+    assert.equal(await proof(), undefined);
   }));
 
 test('S9: cuts not sent at any try of any build keep no new text out: the last try goes without their thread, which is built in again', () =>

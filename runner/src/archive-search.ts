@@ -23,7 +23,7 @@ import path from 'node:path';
 import { SHARE_ENV, Worker } from 'node:worker_threads';
 import type { Logger } from './log.ts';
 import type { KnownValues } from './secret-values.ts';
-import type { Cut, RangeAnswer, SearchAnswer, SearchOptions } from './archive-index.ts';
+import type { Cut, LostIn, RangeAnswer, SearchAnswer, SearchOptions } from './archive-index.ts';
 import type { PersistedEvent } from './protocol.ts';
 import { spawnGateInstalled } from './spawn-gate.ts';
 import { isFolderPrivate } from './cross-thread.ts';
@@ -40,6 +40,7 @@ import { indexFree, INDEX_SHARE, OLDER_SHARE, type Free } from './archive-limits
 import { roomLeft } from './archive-schedule.ts';
 import { SEG_MAX_BYTES } from './archive-segment.ts';
 import { MAX_WORDS } from './archive-docs.ts';
+import type { Proof, Why } from './archive-proof.ts';
 import { formatIndex, NAMES, type Behind, type IndexStatus, type LeftOut, type NoIndex } from './archive-progress.ts';
 
 export const ARCHIVE_SEARCH_EXPERIMENT = 'archiveSearch';
@@ -67,7 +68,8 @@ export type ArchiveRequest = { id: number } & (
   // The schedule's (S7): what's due, what became of it, and a period cut smaller.
   | { kind: 'buildDue'; look?: Look }
   // For tb status (S8).
-  | { kind: 'indexState'; look?: Look; going?: Period }
+  // `mine`: the runner's threads, for what of them a search in Convex may miss.
+  | { kind: 'indexState'; look?: Look; going?: Period; mine?: { id: string; cuts: Cut[] }[] }
   | { kind: 'buildNote'; period?: Period; how: Noted; needs?: number }
   | { kind: 'buildPieces'; t0: number; t1: number | null; live?: LiveSegment[] }
   | { kind: 'buildStart'; t0: number; t1: number | null; held: string[] }
@@ -97,7 +99,7 @@ export type Look = { live: Live; free: Free };
 // pace is up. `look`: it needs a Look first. Neither: nothing's due.
 export type BuildDue = { due?: { period: Period; order: Period[]; layout: Period[]; early?: true; join?: true }; look?: true };
 // How far the index in Convex goes, as the worker sees it (archive-progress.ts).
-export type IndexState = Pick<IndexStatus, 'progress' | 'wait'> & { leftOut: LeftOut };
+export type IndexState = Pick<IndexStatus, 'progress' | 'wait'> & { leftOut: LeftOut; proof?: Proof };
 // What the schedule notes of a try (archive-worker.ts buildNote).
 type Noted = 'begun' | 'excused' | 'sized' | 'refused' | 'lost' | 'failed';
 // A period cut smaller: all its pieces, and those to build.
@@ -798,11 +800,27 @@ export class ArchiveSearch implements ArchiveToolControl {
   private async lookAtIndex(): Promise<void> {
     if (!this.segmentsNow()) return;
     const { failing } = this;
-    const s = await this.index.call<IndexState>({ kind: 'indexState', ...(this.lastLook ? { look: this.lastLook } : {}), ...(this.going ? { going: this.going } : {}) }, 60_000).catch(() => undefined);
+    const s = await this.index.call<IndexState>({ kind: 'indexState', ...(this.lastLook ? { look: this.lastLook } : {}), ...(this.going ? { going: this.going } : {}), mine: this.mine().map((t) => ({ id: t.id, cuts: cutsOf(t) })) }, 60_000).catch(() => undefined);
     if (!s) return;
     this.indexState = s;
     // The wait after a failure is over (not one since this was asked).
     if (!s.wait && this.failing === failing) this.failing = undefined;
+  }
+
+  // The threads a search here is of: none that's private now, though the sweep hasn't been round.
+  private mine(): IndexedThread[] {
+    return this.all().filter((t) => this.deps.isPrivate?.(t.id) !== true);
+  }
+
+  // What may be missing, by why, each thread's names as any other list's. One held says so, not what it's short of.
+  private proven({ to, gaps, threads, lost }: Proof): NonNullable<IndexStatus['proof']> {
+    const by = new Map<Why | 'held', string[]>();
+    for (const t of threads) {
+      if (this.excluded.has(t.id)) continue;
+      const why = this.held.has(t.id) && t.why !== 'tool' ? 'held' : t.why;
+      by.set(why, [...(by.get(why) ?? []), t.id]);
+    }
+    return { to, gaps, lost, threads: [...by].map(([why, ids]) => ({ why, ...this.names(ids, ids.length) })) };
   }
 
   // As search has it, each name asked for as it's shown: never a thread
@@ -840,6 +858,7 @@ export class ArchiveSearch implements ArchiveToolControl {
       ...(progress ? { progress } : {}),
       ...(s.wait ? { wait: s.wait } : {}),
       leftOut: { held: this.names(held, held.size), cut: this.names(cut.ids, cut.n), part: this.names(part.ids, part.n), again: this.names(again.ids, again.n), refused: this.names(refused.ids, refused.n), unread: this.names(unread.ids, unread.n), stuck: this.names(stuck, stuck.length), noNum },
+      ...(s.proof ? { proof: this.proven(s.proof) } : {}),
       sent: this.sentNow(),
       ...(this.failing ? { failing: this.brief(this.failing.why, 200) } : {}),
       ...(this.uploader ? { text: this.uploader.status() } : {}),
@@ -1848,8 +1867,7 @@ export class ArchiveSearch implements ArchiveToolControl {
       const folder = args.folder ? path.resolve(args.folder.replace(/^~(?=$|\/)/, os.homedir())) : undefined;
       const under = folder === undefined ? '' : folder.endsWith(path.sep) ? folder : folder + path.sep;
       const projects = args.project ? new Set(this.deps.projectIds?.(args.project) ?? [args.project]) : undefined;
-      only = this
-        .all()
+      only = this.mine()
         .filter((t) => (!folder || t.cwd === folder || t.cwd.startsWith(under)) && (!projects || (t.projects ?? []).some((p) => projects.has(p))))
         .map((t) => t.id);
     }
@@ -1868,13 +1886,18 @@ export class ArchiveSearch implements ArchiveToolControl {
           ...(until !== undefined ? { until: /^\d{4}-\d{2}-\d{2}$/.test(args.until!) ? until + 86_400_000 : until } : {}),
           ...(only ? { only } : {}),
           exclude: [selfId],
+          all: (only ?? this.mine().map((t) => t.id)).filter((id) => id !== selfId),
           now: this.deps.now?.() ?? Date.now(),
           deadline: Date.now() + this.searchMs,
         },
       },
       this.searchMs + this.stuckMs,
     );
-    return formatSearch(answer, { query, mode, ...this.coverage(), thread: (id) => this.meta(id), scrub: this.deps.scrub });
+    // Threads the worker doesn't count as waiting (held, or heard of since) aren't indexed either; of only some, just those count.
+    const has = this.coverage();
+    const unread = answer.unread ?? 0;
+    const cover = only ? { ...has, pending: unread, failed: 0 } : { ...has, pending: Math.max(has.pending, unread - has.failed) };
+    return formatSearch(answer, { query, mode, ...cover, thread: (id) => this.meta(id), scrub: this.deps.scrub });
   }
 
   starter(threadId: string): { startedBy?: StartedByLink; outsideAt?: unknown } | undefined {
@@ -2079,6 +2102,23 @@ function capped(body: string, tail: string): string {
   return tail ? `${fits}\n\n${tail}` : fits;
 }
 
+const LOST: Record<LostIn['why'], (n: number) => string> = {
+  blob: (n) => `${n} long output${n === 1 ? '' : 's'} of which only the start was kept`,
+  cut: (n) => `${n} output${n === 1 ? '' : 's'} too long to index whole`,
+  line: (n) => `${n} event${n === 1 ? '' : 's'} too big to read`,
+  tool: (n) => `${n} tool call${n === 1 ? '' : 's'} or result${n === 1 ? '' : 's'} from when over 200 were open at once`,
+  open: (n) => `tool calls still running in ${n} thread${n === 1 ? '' : 's'}`,
+};
+
+// Events not indexed whole, of threads that may be shown, and where the first few are.
+function lostNote(all: LostIn[], thread: (id: string) => unknown): string {
+  const lost = all.filter((x) => thread(x.threadId));
+  if (!lost.length) return '';
+  const what = (Object.keys(LOST) as LostIn['why'][]).flatMap((why) => ((n) => (n ? [LOST[why](n)] : []))(lost.reduce((n, x) => n + (x.why === why ? x.n : 0), 0)));
+  const ids = [...new Set(lost.map((x) => x.threadId.slice(0, 8)))];
+  return `A match may be missing from ${what.join(', ')} (in ${ids.slice(0, 3).join(', ')}${ids.length > 3 ? `, and ${ids.length - 3} more threads` : ''}).`;
+}
+
 /** search_threads' answer: each thread with its best events, then how complete it is. */
 export function formatSearch(
   a: SearchAnswer,
@@ -2138,11 +2178,13 @@ export function formatSearch(
     }
   }
   const next = dropped ? resume : a.next;
+  const lost = lostNote(a.lost ?? [], o.thread);
   const missing = [
     o.down ? `The index is down (${o.down}), so new events aren't being indexed.` : '',
     o.pending ? `${o.pending} thread${o.pending === 1 ? ' is' : 's are'} still being indexed, so a match may be missing.` : '',
     o.failed ? `${o.failed} thread${o.failed === 1 ? '' : 's'} couldn't be indexed and will be tried again.` : '',
-    !o.down && !o.pending && !o.failed ? 'Every thread here is indexed.' : '',
+    !o.down && !o.pending && !o.failed && !lost ? 'Every thread here is indexed.' : '',
+    lost,
     a.leftOut?.length ? `Left out as too common to rank by: ${a.leftOut.map((w) => `"${w}"`).join(', ')}.` : '',
     a.letters?.length ? `Not searched for, as single letters or digits: ${a.letters.map((w) => `"${w}"`).join(', ')} (exact mode finds them).` : '',
     a.over ? `Only the first ${MAX_WORDS} words were searched for, not the last ${a.over}.` : '',

@@ -8168,6 +8168,7 @@ test("S1b: a note of ours in a kept event (the rest of a blob left out) is neith
   const rows = rowsOf(after, A).filter((r) => r.seq === 2);
   assert.equal(rows.at(-1)!.raw, note, 'put in as it was');
   assert.equal(after.search({ query: 'splitting' }).threads.length, 0, 'no words');
+  assert.deepEqual(after.search({ query: 'splitting' }).lost, [{ threadId: A, why: 'cut', n: 1 }], 'and said');
 });
 
 test("S1b: an event now withheld takes only its own kept text with it; the thread's other events keep theirs", () => {

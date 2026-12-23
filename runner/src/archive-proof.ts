@@ -1,0 +1,186 @@
+// What a search of the archive in Convex may miss of this runner's threads
+// (docs/archive-search-plan.md, piece C): worked out in the index's worker
+// from what's stored, never guessed. A thread's text can be found only when
+// its file is read as it is now, all of it is in Convex and none is being
+// sent again, it has a number, no segment left it out, and nothing changed
+// in its hours since their segment was built. Anything else is said, from
+// the time it may be missing. So all text of a thread listed is there but
+// from `from` on, all text of any is but in `gaps` and from `to` on, and
+// what's dated before its file says (a time set back) may be missed.
+import fs from 'node:fs';
+import type { StatementSync } from 'node:sqlite';
+import { UNDATED_END, type Period } from './archive-periods.ts';
+import { firstOwnSeq } from './archive-format.ts';
+import type { PeriodState } from './archive-schedule.ts';
+import type { BuiltAt, Cut, Hole } from './archive-index.ts';
+
+// `new`: not in this computer's index yet. `unread`: something new in its
+// file, or a removal taken back, still to be read. `tool`: a tool call not
+// finished, which all after it waits for. `sending`: not in Convex yet, or
+// taken out and not back. `refused`: Convex won't take it yet. `number`:
+// Convex gave it none yet. `left`: a segment was built without it.
+const WHYS = ['new', 'unread', 'tool', 'refused', 'sending', 'number', 'left'] as const;
+export type Why = (typeof WHYS)[number];
+type Missing = { id: string; why: Why; from: number };
+export type Span = { from: number; to: number };
+// `at`: when it was worked out; `to`: all text before it is there but what's listed.
+// `lost`: events not indexed whole here either (the search on this computer lacks them too).
+export type Proof = { at: number; to: number; gaps: Span[]; threads: Missing[]; lost: number };
+
+// What's this new is only a little behind, as today always is: `to` says so, and nothing is listed for it.
+const RECENT_MS = 3 * 3_600_000;
+const TAIL_BYTES = 64 * 1024;
+
+type Row = { n: number; id: string; seq: number; size: number; ino: string | null; mtime: number; cuts: string; offset: number; settled: number; redo: number | null; again: number; sent: number; moved_in: number; through: number | null; holes: string | null; num: number | null; refused: number };
+export type ProofIndex = { read: (sql: string) => StatementSync; file: (id: string) => string; rowid: (n: number, seq: number) => number };
+
+export function prove(db: ProofIndex, mine: readonly { id: string; cuts: Cut[] }[], periods: readonly PeriodState[], live: readonly (Period & { id: string })[], builtAt: BuiltAt, now: number): Proof {
+  const rows = new Map(
+    (
+      db
+        .read(
+          'SELECT t.n, t.id, t.seq, t.size, t.ino, t.mtime, t.cuts, t.offset, t.settled, t.redo, t.again, t.sent, t.moved_in, c.through, c.holes, m.num, EXISTS (SELECT 1 FROM refusals f WHERE f.id = t.id) AS refused FROM threads t LEFT JOIN confirmed c ON c.id = t.id LEFT JOIN nums m ON m.id = t.id',
+        )
+        .all() as Row[]
+    ).map((r) => [r.id, r]),
+  );
+  const left = new Map<string, { t0: number; t1: number | null }[]>();
+  for (const r of db.read('SELECT id, t0, t1 FROM left_out').all() as { id: string; t0: number; t1: number | null }[]) left.set(r.id, [...(left.get(r.id) ?? []), r]);
+  const threads: Missing[] = [];
+  for (const t of mine) {
+    const r = rows.get(t.id);
+    const found = r ? [...unread(db, r, t.cuts), ...unsent(db, r), ...leftOut(db, r, left.get(t.id))] : newThread(db.file(t.id));
+    if (found.length) threads.push({ id: t.id, why: found.reduce((a, b) => (WHYS.indexOf(b.why) < WHYS.indexOf(a.why) ? b : a)).why, from: Math.min(...found.map((f) => f.from)) });
+  }
+  const gaps = merged([...uncovered(periods, live, builtAt), ...changed(db)]);
+  // What's only a little behind moves the time said, and the rest is listed.
+  const recent = now - RECENT_MS;
+  const to = Math.min(now, ...[...threads, ...gaps].map((x) => x.from).filter((from) => from >= recent));
+  const lost = (db.read('SELECT id FROM lost').all() as { id: number }[]).length;
+  return { at: now, to, gaps: gaps.filter((g) => g.from < to).map((g) => ({ from: g.from, to: Math.min(g.to, to) })), threads: threads.filter((t) => t.from < to), lost };
+}
+
+type Found = { why: Why; from: number }[];
+
+// Not in the index at all: missing, unless there's nothing in its file.
+function newThread(file: string): Found {
+  try {
+    if (!fs.statSync(file).size) return [];
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return [];
+  }
+  return [{ why: 'new', from: 0 }];
+}
+
+// What its file has that the index doesn't.
+function unread(db: ProofIndex, r: Row, cuts: Cut[]): Found {
+  const out: Found = [];
+  const was = r.cuts ? (JSON.parse(r.cuts) as Cut[]) : [];
+  // Taken back: what it took out is in no row.
+  const back = was.filter((w) => !cuts.some((c) => c.from === w.from && c.to === w.to));
+  if (back.length) out.push({ why: 'unread', from: timeBefore(db, r, Math.min(...back.map((c) => c.from))) });
+  let st: fs.Stats;
+  try {
+    st = fs.statSync(db.file(r.id));
+  } catch (e) {
+    // Gone: there's no more of it to read.
+    return (e as NodeJS.ErrnoException).code === 'ENOENT' ? out : [...out, { why: 'unread', from: timeBefore(db, r, r.seq + 1) }];
+  }
+  if (st.isFile()) {
+    // Another file than was read, or less of it: read again from its start.
+    if (r.offset > 0 && (String(st.ino) !== r.ino || st.size < r.offset)) return [...out, { why: 'unread', from: 0 }];
+    // As it was read, to its end.
+    if (st.size === r.size && st.mtimeMs === r.mtime) return out;
+    // Written to, but no longer: something in what was read may be other than it was.
+    if (st.size === r.size) return [...out, { why: 'unread', from: 0 }];
+  }
+  return [...out, { why: 'unread', from: firstTime(db.file(r.id), r.offset) ?? timeBefore(db, r, r.seq + 1) }];
+}
+
+// What's in the index and not in Convex, or not so that a segment can have it.
+function unsent(db: ProofIndex, r: Row): Found {
+  const out: Found = [];
+  const own = firstOwnSeq(r.moved_in);
+  // A tool still going isn't in the index either, only what came before it.
+  if (r.settled < r.seq) out.push({ why: 'tool', from: timeBefore(db, r, r.settled + 1) });
+  const through = r.again ? -1 : Math.min(r.through ?? -1, r.sent, r.redo === null ? Infinity : r.redo - 1);
+  const from = firstIn(db, r, Math.max(own, through + 1), r.settled);
+  if (from !== undefined) out.push({ why: r.refused ? 'refused' : 'sending', from });
+  if (r.num === null) {
+    const first = firstIn(db, r, own, through);
+    if (first !== undefined) out.push({ why: 'number', from: first });
+  }
+  // Seqs Convex never got, and no segment has.
+  for (const h of r.holes ? (JSON.parse(r.holes) as Hole[]) : []) {
+    const first = firstIn(db, r, Math.max(own, h.from), h.to);
+    if (first !== undefined) out.push({ why: 'sending', from: first });
+  }
+  return out;
+}
+
+function leftOut(db: ProofIndex, r: Row, spans: { t0: number; t1: number | null }[] = []): Found {
+  return spans.flatMap((s) => {
+    const { ts } = db.read('SELECT min(ts) AS ts FROM rows WHERE id >= ? AND id < ? AND ts >= ? AND ts < ?').get(db.rowid(r.n, firstOwnSeq(r.moved_in)), db.rowid(r.n + 1, 0), s.t0 === 0 ? -Number.MAX_SAFE_INTEGER : s.t0, s.t1 ?? Number.MAX_SAFE_INTEGER) as { ts: number | null };
+    return ts === null ? [] : [{ why: 'left' as const, from: ts }];
+  });
+}
+
+// The earliest time of its rows from one seq to another; none: undefined.
+function firstIn(db: ProofIndex, r: Row, from: number, to: number): number | undefined {
+  if (to < from) return undefined;
+  return (db.read('SELECT min(ts) AS ts FROM rows WHERE id >= ? AND id < ?').get(db.rowid(r.n, from), db.rowid(r.n, to + 1)) as { ts: number | null }).ts ?? undefined;
+}
+
+// The time of its last row before a seq, as what's at it came no sooner; 0: none, so any time.
+function timeBefore(db: ProofIndex, r: Row, seq: number): number {
+  return (db.read('SELECT ts FROM rows WHERE id >= ? AND id < ? ORDER BY id DESC LIMIT 1').get(db.rowid(r.n, 0), db.rowid(r.n, Math.max(0, seq))) as { ts: number } | undefined)?.ts ?? 0;
+}
+
+// The time of the first event from `at` in a thread's file, by the start of its line.
+function firstTime(file: string, at: number): number | undefined {
+  try {
+    const fd = fs.openSync(file, 'r');
+    try {
+      const buf = Buffer.alloc(TAIL_BYTES);
+      const head = buf.toString('utf8', 0, fs.readSync(fd, buf, 0, buf.length, at));
+      const line = head.slice(0, (head.indexOf('\n') + 1 || head.length + 1) - 1);
+      const ts = Date.parse((JSON.parse(line) as { ts?: string }).ts ?? '');
+      return Number.isNaN(ts) ? undefined : ts;
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+// The time of each period no live segment has whole. One that's still held
+// by a segment from before it was laid out (the open hour's, just closed) is
+// all there as that was built: what changed since is dirt.
+function uncovered(periods: readonly PeriodState[], live: readonly (Period & { id: string })[], builtAt: BuiltAt): Span[] {
+  return periods.flatMap((p) => {
+    if (p.covered || p.inParts || p.empty) return [];
+    const holds = live.some((s) => builtAt[s.id] !== undefined && s.t0 <= p.t0 && (s.t1 === null || (p.t1 !== null && s.t1 >= p.t1)) && (s.t0 === p.t0 || p.last?.put === undefined));
+    return holds ? [] : [{ from: p.t0, to: p.t1 ?? Infinity }];
+  });
+}
+
+// The hours with something their segment lacks, each from the first of it.
+function changed(db: ProofIndex): Span[] {
+  const rows = db.read('SELECT d.hour, CASE WHEN g.dseq = d.dseq THEN g.lo END AS lo FROM dirt_hour d LEFT JOIN gap_hour g ON g.hour = d.hour').all() as { hour: number; lo: number | null }[];
+  return rows.flatMap(({ hour, lo }) => {
+    const [from, to] = hour < 0 ? [0, UNDATED_END] : [hour * 3_600_000, (hour + 1) * 3_600_000];
+    const first = Math.max(from, lo ?? from);
+    return first < to ? [{ from: first, to }] : [];
+  });
+}
+
+function merged(spans: Span[]): Span[] {
+  const out: Span[] = [];
+  for (const s of [...spans].sort((a, b) => a.from - b.from)) {
+    const last = out.at(-1);
+    if (last && s.from <= last.to) last.to = Math.max(last.to, s.to);
+    else out.push({ ...s });
+  }
+  return out;
+}

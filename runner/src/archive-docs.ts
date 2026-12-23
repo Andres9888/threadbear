@@ -57,6 +57,10 @@ export class DocBuilder {
   // a secret file under a tool given out at its turn's end): the caller
   // takes them out.
   readonly retract: { seq: number; reason: string; ts: number; tool: string }[] = [];
+  // Those in no document, as too many tools were open at once: a call dropped
+  // before it was given out, and what came of one dropped (the caller notes them).
+  readonly dropped: { seq: number; ts: number }[] = [];
+  private droppedIds = new Set<string>();
 
   /** The documents this event makes or finishes. */
   see(e: PersistedEvent): RawDoc[] {
@@ -86,14 +90,25 @@ export class DocBuilder {
         const withheld = withholdReason(e) ?? (job !== undefined && !this.safeJobs.has(job) ? 'output of an earlier command' : undefined);
         const o: Open = { seq: e.seq, ts, name: e.name, input, background: input.run_in_background === true, diffs: [], ...(e.title ? { title: e.title } : {}), ...(withheld ? { withheld } : {}) };
         this.open.set(e.itemId, o);
-        if (this.open.size > OPEN_PER_THREAD) this.open.delete(this.open.keys().next().value!);
+        if (this.open.size > OPEN_PER_THREAD) {
+          const [id, old] = this.open.entries().next().value!;
+          this.open.delete(id);
+          // Withheld, none of it was to be found.
+          if (!old.withheld) {
+            if (!old.sent) for (const x of [old, ...old.diffs]) this.dropped.push({ seq: x.seq, ts: x.ts });
+            this.droppedIds.add(id);
+          }
+        }
         // Withheld: an empty row now, so read_thread can say why.
         return withheld ? [withheldDoc(e.seq, ts, e.name, withheld)] : [];
       }
       case 'edit.diff': {
         const o = this.open.get(e.itemId);
         // From before anything here followed the thread: nothing says it's safe.
-        if (!o) return [];
+        if (!o) {
+          if (this.droppedIds.has(e.itemId)) this.dropped.push({ seq: e.seq, ts });
+          return [];
+        }
         const why = withholdPath(e.path);
         if (why && !o.withheld) {
           o.withheld = why;
@@ -115,7 +130,10 @@ export class DocBuilder {
       }
       case 'tool.result': {
         const o = this.open.get(e.itemId);
-        if (!o) return [];
+        if (!o) {
+          if (this.droppedIds.delete(e.itemId)) this.dropped.push({ seq: e.seq, ts });
+          return [];
+        }
         this.open.delete(e.itemId);
         // A job started here that could be indexed: what's read of it later can too.
         if (!o.withheld && o.background) {
