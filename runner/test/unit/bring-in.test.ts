@@ -180,19 +180,20 @@ const bringText = (tag: string) => `Bring in Mike's release ${tag} (137 new chan
 const discussText = (tag: string) => `Mike's release ${tag} has 137 new changes for this copy of Threadbear. Before bringing any of it in, talk me through it: what's in it that I'd notice.`;
 const TAG = 'release/2026-12-22';
 
-async function app() {
+async function app(peers?: Parameters<typeof releaseThreads>[1]) {
   const h = makeHarness();
+  const home = tmpDir('tb-bring-in-');
   const b = new BringIn({
-    home: tmpDir('tb-bring-in-'), clock: h.clock, log: nullLogger, setting: () => 1,
+    home, clock: h.clock, log: nullLogger, setting: () => 1,
     start: (r) => startOwnThread(h.runner, r, undefined),
-    ...releaseThreads(h.runner),
+    ...releaseThreads(h.runner, peers),
   });
   const server = new RpcServer({ host: '127.0.0.1', port: 0, token: 'test-token-0123456789', runner: h.runner, log: nullLogger, bringIn: b });
   const { port } = await server.listen();
   const c = await RunnerClient.connect(`ws://127.0.0.1:${port}/rpc`, 'test-token-0123456789');
   const press = async (text: string): Promise<string> => (await c.call('threads.create', { text, title: "Bring in Mike's release of 21 Dec", permissionMode: 'full' })).thread.id;
   const all = () => h.runner.list(['inbox', 'snoozed', 'archived']);
-  return { h, b, c, press, all, close: async () => { c.close(); await server.close(); } };
+  return { h, b, c, home, press, all, close: async () => { c.close(); await server.close(); } };
 }
 
 test('Bring Them In opens the thread already on that release, however often it is pressed', async () => {
@@ -295,6 +296,72 @@ test("the timer's message to a discussing thread leaves Bring Them In its go-ahe
     const said = h.events(id).filter((e) => e.type === 'user.message').map((e) => e.text);
     assert.equal(said.length, 3);
     assert.equal(said[2], bringText(TAG));
+  } finally { await close(); }
+});
+
+// CodeRabbit's review, 23 Dec 2026: the next four.
+test("a press for another release leaves the first one's thread to open again", async () => {
+  const { h, press, all, close } = await app();
+  const other = 'release/2026-12-23';
+  try {
+    const first = await press(discussText(TAG));
+    h.adapter.last.init();
+    h.adapter.last.result('completed');
+    await tick();
+    const next = await press(bringText(other));
+    assert.notEqual(next, first);
+    h.runner.update({ threadId: first, archived: true });
+    assert.equal(await press(bringText(TAG)), first);
+    assert.equal(await press(bringText(TAG)), first);
+    assert.equal(await press(bringText(other)), next);
+    assert.equal(all().length, 2);
+    // It was only discussing that one: its go-ahead still went to it, once.
+    assert.deepEqual(h.events(first).filter((e) => e.type === 'user.message').map((e) => e.text), [discussText(TAG), bringText(TAG)]);
+  } finally { await close(); }
+});
+
+test('presses for two releases at once keep both threads', async () => {
+  const { press, all, close } = await app();
+  const other = 'release/2026-12-23';
+  try {
+    const [x, y] = await Promise.all([press(bringText(TAG)), press(bringText(other))]);
+    assert.equal(await press(bringText(TAG)), x);
+    assert.equal(await press(bringText(other)), y);
+    assert.equal(all().length, 2);
+  } finally { await close(); }
+});
+
+test("a thread on its way from a runner that died isn't started again", async () => {
+  const arriving = new Set<string>();
+  const { h, b, home, press, all, close } = await app({ owns: () => false, isArriving: (id) => arriving.has(id), summaries: () => [] });
+  try {
+    arriving.add('on-its-way');
+    fs.mkdirSync(`${home}/runner`, { recursive: true });
+    fs.writeFileSync(`${home}/runner/bring-in.json`, JSON.stringify({ since: new Date(h.clock.now() - 9 * DAY).toISOString(), threadId: 'on-its-way', tag: TAG }));
+    await assert.rejects(press(bringText(TAG)), /moving to the updated runner/);
+    assert.equal(b.consider(release(TAG)), 'waiting');
+    assert.equal(all().length, 0);
+  } finally { await close(); }
+});
+
+test("a thread or a go-ahead whose record couldn't be saved isn't made or sent twice", async () => {
+  const { h, home, press, all, close } = await app();
+  try {
+    // A file where its folder goes: every save fails.
+    fs.rmSync(`${home}/runner`, { recursive: true, force: true });
+    fs.writeFileSync(`${home}/runner`, '');
+    const id = await press(discussText(TAG));
+    h.adapter.last.init();
+    h.adapter.last.result('completed');
+    await tick();
+    assert.equal(await press(bringText(TAG)), id);
+    assert.equal(await press(bringText(TAG)), id);
+    assert.equal(all().length, 1);
+    assert.deepEqual(h.events(id).filter((e) => e.type === 'user.message').map((e) => e.text), [discussText(TAG), bringText(TAG)]);
+    // Saved once it can be.
+    fs.rmSync(`${home}/runner`);
+    assert.equal(await press(bringText(TAG)), id);
+    assert.equal(JSON.parse(fs.readFileSync(`${home}/runner/bring-in.json`, 'utf8')).threadId, id);
   } finally { await close(); }
 });
 

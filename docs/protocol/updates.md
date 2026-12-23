@@ -292,7 +292,8 @@ a thread already on that release, wherever it is in the lists, it makes
 nothing and answers `{ thread }` with that one, out of the archive. Nothing
 is said to it, so a yes to landing given there still stands, except that Bring
 Them In on a thread only asked to discuss the release sends it that message,
-once. A deleted thread starts a new one. The runner knows the words
+once. A press for another release makes that one's own thread, and the first
+release keeps its. A deleted thread starts a new one. The runner knows the words
 (`releaseAsked` in `bring-in.ts`), so apps from before this get it too;
 reword them in `desktop/core/src/updates.rs` and there together.
 

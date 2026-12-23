@@ -56,11 +56,16 @@ type State = {
   tag?: string;
   // It was only asked to talk that release through (Let's Discuss).
   discuss?: true;
+  // The threads on releases asked for before that one, by tag.
+  earlier?: Record<string, OnRelease>;
   // Important commits already acted on, so each starts at most one thread.
   important?: string[];
 };
 
-// moving: a draining runner still has it, so it's here in a moment.
+type OnRelease = { threadId: string; discuss?: true };
+
+// moving: a draining runner still has it, or died with it, so it's here in
+// a moment.
 export type ThreadPlace = 'open' | 'archived' | 'moving';
 
 export type ReleaseAsk = { tag: string; discuss: boolean };
@@ -79,12 +84,12 @@ export function releaseAsked(text: string): ReleaseAsk | undefined {
 // BringIn's reach into the runner's threads, and a draining runner's.
 export function releaseThreads(
   runner: Pick<Runner, 'has' | 'get' | 'update' | 'send'>,
-  peers?: { owns(threadId: string): boolean; summaries(include: ('inbox' | 'snoozed' | 'archived')[]): ThreadSummary[] },
+  peers?: { owns(threadId: string): boolean; isArriving(threadId: string): boolean; summaries(include: ('inbox' | 'snoozed' | 'archived')[]): ThreadSummary[] },
 ): Pick<BringInDeps, 'place' | 'show' | 'send'> {
   return {
     place: (id) => {
       if (runner.has(id)) return runner.get(id).archivedAt ? 'archived' : 'open';
-      return peers?.owns(id) ? 'moving' : undefined;
+      return peers?.owns(id) || peers?.isArriving(id) ? 'moving' : undefined;
     },
     show: (id) => {
       if (!runner.has(id)) return peers?.summaries(['inbox', 'snoozed', 'archived']).find((t) => t.id === id);
@@ -120,6 +125,10 @@ export class BringIn {
   // The last press still being answered, by release: the next one waits for it.
   private readonly starting = new Map<string, Promise<{ thread: ThreadSummary }>>();
 
+  // What couldn't be saved yet: a full disk mustn't make a second thread or
+  // send a go-ahead twice.
+  private unsaved?: State;
+
   constructor(deps: BringInDeps) {
     this.deps = deps;
   }
@@ -129,6 +138,7 @@ export class BringIn {
   }
 
   private read(): State | undefined {
+    if (this.unsaved) return this.unsaved;
     try {
       const s = JSON.parse(fs.readFileSync(this.file(), 'utf8')) as State;
       return typeof s.since === 'string' ? s : undefined;
@@ -138,7 +148,34 @@ export class BringIn {
   }
 
   private write(s: State): void {
-    atomicWriteFileSync(this.file(), JSON.stringify(s, null, 2) + '\n');
+    this.unsaved = s;
+    this.save();
+  }
+
+  private save(): void {
+    if (!this.unsaved) return;
+    try {
+      atomicWriteFileSync(this.file(), JSON.stringify(this.unsaved, null, 2) + '\n');
+      this.unsaved = undefined;
+    } catch (e) {
+      this.deps.log.error("couldn't save which thread is on a release", { error: String(e) });
+    }
+  }
+
+  private threadOn(s: State | undefined, tag: string): OnRelease | undefined {
+    if (s?.threadId && s.tag === tag) return { threadId: s.threadId, ...(s.discuss ? { discuss: true as const } : {}) };
+    return s?.earlier?.[tag];
+  }
+
+  // `earlier` for a state about to name `tag`: the one it names now joins it,
+  // and deleted threads leave.
+  private earlierThan(s: State | undefined, tag: string): Pick<State, 'earlier'> {
+    const all = { ...s?.earlier };
+    const now = s?.tag ? this.threadOn(s, s.tag) : undefined;
+    if (s?.tag && now) all[s.tag] = now;
+    delete all[tag];
+    const kept = Object.entries(all).filter(([, t]) => this.deps.place(t.threadId));
+    return { earlier: kept.length ? Object.fromEntries(kept) : undefined };
   }
 
   // Bring Them In or Let's Discuss was pressed: the thread already on that
@@ -156,26 +193,29 @@ export class BringIn {
   }
 
   private async openOrMake(ask: ReleaseAsk, text: string, make: () => Promise<{ thread: ThreadSummary }>): Promise<{ thread: ThreadSummary }> {
+    this.save();
     const s = this.read();
-    const place = s?.threadId && s.tag === ask.tag ? this.deps.place(s.threadId) : undefined;
-    if (s?.threadId && place) {
-      const goAhead = s.discuss === true && !ask.discuss;
+    const on = this.threadOn(s, ask.tag);
+    const place = on && this.deps.place(on.threadId);
+    if (s && on && place) {
+      const goAhead = on.discuss === true && !ask.discuss;
       // One that's moving can't be told anything yet.
       if (goAhead && place === 'moving') throw new RpcError(ErrorCode.busy, 'The thread on this release is moving to the updated runner. Try again in a moment.');
       if (goAhead) {
         // It only talked the release through: this press is the go-ahead to work on it.
-        this.deps.send(s.threadId, text, true);
-        const { discuss: _d, ...rest } = s;
-        this.write(rest);
+        this.deps.send(on.threadId, text, true);
+        if (s.tag === ask.tag) this.write({ ...s, discuss: undefined });
+        else this.write({ ...s, earlier: { ...s.earlier, [ask.tag]: { threadId: on.threadId } } });
       }
-      const thread = this.deps.show(s.threadId);
+      const thread = this.deps.show(on.threadId);
       if (!thread) throw new RpcError(ErrorCode.busy, 'The thread on this release is moving to the updated runner. Try again in a moment.');
-      this.deps.log.info('opened the thread already on a release', { threadId: s.threadId, tag: ask.tag });
+      this.deps.log.info('opened the thread already on a release', { threadId: on.threadId, tag: ask.tag });
       return { thread };
     }
     const made = await make();
-    const { discuss: _d, ...rest } = this.read() ?? { since: '' };
-    this.write({ ...rest, since: new Date(this.deps.clock.now()).toISOString(), threadId: made.thread.id, tag: ask.tag, ...(ask.discuss ? { discuss: true as const } : {}) });
+    // Read again: a press for another release may have finished meanwhile.
+    const now = this.read();
+    this.write({ ...now, ...this.earlierThan(now, ask.tag), since: new Date(this.deps.clock.now()).toISOString(), threadId: made.thread.id, tag: ask.tag, discuss: ask.discuss ? true : undefined });
     return made;
   }
 
@@ -185,6 +225,7 @@ export class BringIn {
     const setting = this.deps.setting();
     if (setting === 'off') return 'off';
     const now = this.deps.clock.now();
+    this.save();
     let s = this.read();
     if (!s) {
       // The first time: the timer starts now. An important release that's
@@ -215,7 +256,7 @@ export class BringIn {
     if (place !== 'open') {
       const byHand = this.deps.openByHand?.();
       if (byHand) {
-        s = { ...s, threadId: byHand, tag: undefined, discuss: undefined };
+        s = { ...s, ...this.earlierThan(s, r.tag), threadId: byHand, tag: undefined, discuss: undefined };
         place = this.deps.place(byHand);
       }
     }
@@ -224,12 +265,12 @@ export class BringIn {
       if (s.tag === r.tag && !fresh.length) return 'waiting';
       this.deps.send(s.threadId, followUp(r, fresh));
       // Still only discussing it: this message is no go-ahead.
-      this.write({ ...s, since: new Date(now).toISOString(), tag: r.tag, important });
+      this.write({ ...s, ...this.earlierThan(s, r.tag), since: new Date(now).toISOString(), tag: r.tag, important });
       this.deps.log.info('told the bring-in thread about a newer release', { threadId: s.threadId, tag: r.tag });
       return 'sent';
     }
     const threadId = this.deps.start({ text: firstMessage(r, fresh, setting), title: title(r, fresh), why: fresh.length ? "an important release from Mike" : "Mike's new releases" });
-    this.write({ since: new Date(now).toISOString(), threadId, tag: r.tag, important });
+    this.write({ ...this.earlierThan(s, r.tag), since: new Date(now).toISOString(), threadId, tag: r.tag, important });
     this.deps.log.info('started a thread to bring in a release', { threadId, tag: r.tag, important: fresh.length });
     return 'started';
   }
