@@ -14,7 +14,7 @@ import { atomicWriteFileSync, readJsonSync } from './fsutil.ts';
 import { startupEnv } from './startup-env.ts';
 import type { Logger } from './log.ts';
 import { ErrorCode, RpcError } from './protocol.ts';
-import { LIVE_MIN_MS, PLUGIN_NAMESPACE, SCRIPT_RE, commandsOf, namesOwnFile, needsProject, newReach, parsePluginUi, shownLine, whereAdded, type PluginContribution, type PluginReach, type PluginUi } from './plugin-ui.ts';
+import { LIVE_MIN_MS, PLUGIN_NAMESPACE, SCRIPT_RE, afterWhat, commandsOf, namesOwnFile, needsProject, newReach, parsePluginUi, shownLine, whereAdded, type PluginContribution, type PluginReach, type PluginUi } from './plugin-ui.ts';
 import { readPluginPage, type PluginPage } from './plugin-page.ts';
 import { mainProject, projectHas } from './plugin-projects.ts';
 import { readSuggestions } from './plugin-suggestions.ts';
@@ -1582,7 +1582,7 @@ export class AgentPluginsStore {
     // to threads is still to be allowed.
     const unseen = !mine && ui !== undefined && entry.trustedDigest !== undefined;
     // On everywhere, and now wanting what's allowed a project at a time.
-    const widened = mine?.everywhere && ui && needsProject(ui) ? ui.reach.filter((r) => r.kind === 'run' || r.kind === 'git' || r.kind === 'press') : [];
+    const widened = mine?.everywhere && ui && needsProject(ui) ? ui.reach.filter((r) => r.kind === 'run' || r.kind === 'git' || r.kind === 'press' || r.kind === 'turn') : [];
     const more = unseen ? ui.reach : mine && ui ? [...new Set([...newReach(ui, mine.allowed), ...widened])] : [];
     // Trusted as it is, but with the experiment off, so what it adds wasn't seen.
     const half = !differs && more.length > 0;
@@ -2249,6 +2249,7 @@ export class AgentPluginsStore {
 // How a contribution comes to do anything, beside its title. Commands and
 // addresses are whole in the list of what it reaches.
 function detailOf(c: PluginContribution): string {
+  if (c.kind === 'afterTurn') return c.run ? `runs ${afterWhat(c)}` : '';
   if (c.read) return c.read.live ? `reads by itself, at most every ${every(Math.max(LIVE_MIN_MS, c.read.cacheMs))}` : "reads while it's open";
   if (c.url !== undefined) return `${c.kind === 'panel' ? 'shows' : 'opens'} ${new URL(c.url).host}`;
   if (c.prompt !== undefined) return 'sends a message';

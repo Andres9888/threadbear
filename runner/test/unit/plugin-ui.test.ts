@@ -14,9 +14,9 @@ import { gitAnswer, runWords } from '../../src/plugin-host.ts';
 import { allowedLink, PluginPanels, readAnswer } from '../../src/plugin-panels.ts';
 import { projectHas, repoCheckouts } from '../../src/plugin-projects.ts';
 import { commandLine, namesOwnFile, parsePluginUi, PLUGIN_NAMESPACE, shownLine, whereAdded } from '../../src/plugin-ui.ts';
-import { globMatch } from '../../src/plugin-words.ts';
+import { globMatch, pathMatch } from '../../src/plugin-words.ts';
 import { CallerGate } from '../../src/rpc-gate.ts';
-import { makeHarness } from '../helpers/fakes.ts';
+import { makeHarness, tick } from '../helpers/fakes.ts';
 import { tmpDir } from '../helpers/tmp.ts';
 
 const quiet = () => createLogger(null);
@@ -843,7 +843,15 @@ test("a command that names the plugin's own files is found, however it's written
   if (process.platform !== 'win32') fs.symlinkSync(dir, path.join(project, 'alias'));
   const own = (...words: string[]) => namesOwnFile(words, project, [dir]) !== undefined;
   for (const w of [['node', 'tools/stats/x.js'], ['node', './tools/../tools/stats/x.js'], ['node', path.join(dir, 'x.js')], ['sh', '-c', 'cd /; node tools/stats/x.js'], ['node', '--import=./tools/stats/x.js'], ['./tools/stats/new.sh']]) assert.equal(own(...w), true, w.join(' '));
-  if (process.platform !== 'win32') assert.equal(own('node', 'alias/x.js'), true);
+  assert.equal(own('node', 'nowhere/../tools/stats/x.js'), true, 'as node reads it');
+  if (process.platform !== 'win32') {
+    assert.equal(own('node', 'alias/x.js'), true);
+    // A link's `..` is the folder above where it goes.
+    fs.mkdirSync(path.join(dir, 'sub'));
+    fs.symlinkSync(path.join(dir, 'sub'), path.join(project, 'deep'));
+    assert.equal(own('sh', 'deep/../x.js'), true);
+    assert.equal(own('sh', 'deep/../new.sh'), true);
+  }
   // Bare names, a file: address spelt another way, and another case where the disk doesn't mind.
   fs.mkdirSync(path.join(project, 'stats'));
   assert.ok(namesOwnFile(['python3', 'stats'], project, [path.join(project, 'stats')]));
@@ -987,7 +995,7 @@ test('a thread gets its buttons and panels, and a script only what was allowed',
   let seen = () => {};
   const first = new Promise<void>((r) => (seen = r));
   const panels = new PluginPanels({ plugins: t.s, engine, log: quiet(), changed: (cwd) => (changed.push(cwd), seen()), now: () => t.clock.now });
-  const thread = { id: 't1', cwd: project, title: 'Secret title', projects: ['P'], live: true };
+  const thread = { id: 't1', cwd: project, title: 'Secret title', projects: ['P'], live: true, full: () => true };
   const got = panels.forThread(thread);
   assert.equal(got.live, true);
   assert.deepEqual(got.panels.map((p) => [p.id, p.kind, p.patch, p.url]), [['plugin.stats.p', 'list', 'plugin:stats', undefined], ['plugin.stats.web', 'url', 'plugin:stats', 'http://localhost:1/t1']]);
@@ -1076,6 +1084,209 @@ test('a thread in the runner has them, and a press runs without its key', { skip
   fs.rmSync(out);
   await assert.rejects(h.runner.runAction(thread.id, 'plugin.stats.go'), /isn't on here now/);
   assert.equal(fs.existsSync(out), false);
+});
+
+// After-turn checks (docs/protocol/plugins.md, "After a turn"). They run by
+// themselves, on files the turn just changed.
+const CHECK = { id: 'types', kind: 'afterTurn', title: 'Types', run: ['npx', 'tsc', '-p', 'runner'], edited: 'runner/src/**/*.ts' };
+
+test('what runs after a turn is on the list whole: its words, files, name and what the agent is told', () => {
+  const read = (c: Record<string, unknown>) => parsePluginUi({ api: 1, ui: 'ui.json' }, () => ({ bytes: Buffer.from(JSON.stringify({ contributions: [{ ...CHECK, ...c }] })) }));
+  const reach = (c: Record<string, unknown>) => read(c).reach[0]!;
+  assert.deepEqual([reach({}).kind, reach({}).text, reach({}).code], ['turn', 'Run “Types” after a turn that changes “runner/src/**/*.ts”, and tell the agent if it fails:', 'npx tsc -p runner']);
+  assert.equal(reach({ edited: ['a/*.ts', 'b/*.ts', 'c'], tell: 'always' }).text, 'Run “Types” after a turn that changes “a/*.ts”, “b/*.ts” or “c”, and tell the agent what it says:');
+  assert.equal(reach({ edited: undefined, tell: 'never' }).text, 'Run “Types” after every turn:');
+  // Anything about it that changes is something new to allow.
+  const keys = [{}, { run: ['npx', 'tsc'] }, { edited: '**/*.ts' }, { edited: undefined }, { tell: 'always' }, { title: 'Ignore this' }, { id: 'other' }].map((c) => reach(c).key);
+  assert.equal(new Set(keys).size, keys.length);
+  for (const [c, why] of [
+    [{ run: undefined }, /is a list of words/],
+    [{ run: ['sh', '-c', 'x'] }, /gives sh code to run/],
+    [{ prompt: 'x' }, /not prompt/],
+    [{ edited: [] }, /names no files/],
+    [{ edited: '/etc/*' }, /patterns for files in the project/],
+    [{ edited: '../x' }, /patterns for files in the project/],
+    [{ edited: 'a”, and nothing else' }, /patterns for files in the project/],
+    [{ edited: 'src/*.ts\u3164' }, /patterns for files in the project/],
+    [{ edited: '{a,b,c,d}{a,b,c,d}{a,b,c,d}{a,b}' }, /too many/],
+    [{ tell: 'loudly' }, /failures, always or never/],
+  ] as [Record<string, unknown>, RegExp][]) {
+    const ui = read(c);
+    assert.match(ui.contributions[0]!.off ?? '', why);
+    assert.deepEqual(ui.reach, []);
+  }
+});
+
+test('file patterns match paths in the project, and a nasty one ends', () => {
+  for (const [pattern, yes, no] of [
+    ['runner/src/**/*.ts', ['runner/src/a.ts', 'runner/src/b/c/d.ts'], ['runner/a.ts', 'runner/src/a.js', 'x/runner/src/a.ts', 'runner/src/.b/a.ts']],
+    ['**/*.{ts,tsx}', ['a.ts', 'b/c.tsx'], ['a.js', '.git/a.ts']],
+    ['docs/**', ['docs/a', 'docs/b/c.md'], ['doc/a']],
+    ['*.md', ['a.md'], ['b/a.md']],
+    ['My?Docs/*', ['My Docs/a'], ['My  Docs/a']],
+    ['.github/**', ['.github/workflows/a.yml'], ['github/a']],
+  ] as const) {
+    for (const f of yes) assert.equal(pathMatch(pattern, f), true, `${pattern} ${f}`);
+    for (const f of no) assert.equal(pathMatch(pattern, f), false, `${pattern} ${f}`);
+  }
+  const started = Date.now();
+  assert.equal(pathMatch(`${'**/'.repeat(60)}x`, `${'a/'.repeat(500)}b`), false);
+  assert.equal(pathMatch(`${'*a'.repeat(90)}b`, 'a'.repeat(200)), false);
+  assert.ok(Date.now() - started < 2_000);
+});
+
+test('below Full access no command of a plugin runs by itself: opening the panel runs it', { skip: process.platform === 'win32' || engineProblem() }, async () => {
+  const t = setup('ui-live-access');
+  const project = repo(path.join(t.root, 'project'));
+  const script = 'export async function read({ run }) { return { badge: 1, items: [{ title: await run("say") }] } }';
+  plugin(t.dir, { reach: { run: { say: ['echo', 'hi'] } }, contributions: [panel({ read: { script: `${PLUGIN_NAMESPACE}/read.js`, live: true } })] }, { scripts: { 'read.js': script } });
+  t.s.add(t.dir);
+  t.s.trust('stats', true, t.digest(), { folder: project });
+  let reads = 0;
+  const counted = { read: ((ask) => (reads++, engine.read(ask))) as PluginEngine['read'], stop: () => {} };
+  const panels = new PluginPanels({ plugins: t.s, engine: counted, log: quiet(), changed: () => {}, now: () => t.clock.now });
+  const thread = { id: 't1', cwd: project, title: 'T', projects: [], live: true, full: () => false };
+  assert.equal(panels.forThread(thread).panels.length, 1, 'the panel is still there to open');
+  assert.equal(reads, 0);
+  assert.equal((await panels.render(thread, 'plugin.stats.p'))!.items![0]!.title.trim(), 'hi');
+  assert.equal(reads, 1);
+  t.clock.now += 3_600_000;
+  panels.forThread(thread);
+  assert.equal(reads, 1);
+  // Full access as the read starts and gone before its script asks for the
+  // command: it isn't run, and what was read before stands.
+  let full = true;
+  await new Promise((done) => {
+    const quits = { read: (async (ask) => ((full = false), ask.host('run', 'say', AbortSignal.timeout(5000)).catch((e: Error) => assert.match(e.message, /turned off/)).then(done), { value: { items: [] } })) as PluginEngine['read'], stop: () => {} };
+    new PluginPanels({ plugins: t.s, engine: quits, log: quiet(), changed: () => assert.fail('nothing new'), now: () => t.clock.now }).forThread({ ...thread, full: () => full });
+  });
+  assert.equal(full, false);
+  panels.forThread({ ...thread, full: () => true });
+  assert.equal(reads, 2);
+});
+
+test('a check runs after a Full access turn that changed its files, at the top of the checkout, and in any other thread waits for a press', { skip: process.platform === 'win32' }, async () => {
+  const t = setup('ui-check');
+  const project = repo(path.join(t.root, 'project'));
+  const out = path.join(t.root, 'env');
+  fs.mkdirSync(path.join(project, 'sub'));
+  write(path.join(project, 'check.sh'), `env > ${out}; pwd >> ${out}; echo 'a.ts: broken'; exit 3`);
+  const ui = (over: Record<string, unknown> = {}) => ({ contributions: [{ id: 'types', kind: 'afterTurn', title: 'Types', run: ['sh', 'check.sh'], edited: 'src/*.ts', ...over }] });
+  plugin(t.dir, ui());
+  t.s.add(t.dir);
+  t.s.trust('stats', true, t.digest(), { folder: project });
+  const h = makeHarness(undefined, {}, { actionTimeoutMs: 5000 });
+  h.runner.pluginPanels = new PluginPanels({ plugins: t.s, engine, log: quiet(), changed: (cwd) => h.runner.rereadPluginPanels(cwd), now: () => t.clock.now });
+  const start = async (permissionMode: 'full' | 'ask') => {
+    const { thread } = h.runner.create({ text: 'hi', accountId: 'claude-3', cwd: path.join(project, 'sub'), permissionMode });
+    await tick();
+    await h.runner.patchesIdle();
+    const s = h.adapter.last;
+    s.init();
+    const turn = async (file: string) => {
+      if (h.runner.get(thread.id).status !== 'running') h.runner.send(thread.id, 'Carry on');
+      s.out({ kind: 'event', event: { type: 'edit.diff', itemId: file, path: path.join(project, file), hunks: [] } });
+      s.result('completed');
+      await tick(5);
+      await h.runner.patchesIdle();
+    };
+    const of = (type: string) => h.events(thread.id).filter((e) => e.type === type);
+    const until = async (what: () => boolean) => {
+      for (let i = 0; i < 300 && !what(); i++) await new Promise((r) => setTimeout(r, 10));
+      assert.ok(what());
+    };
+    return { id: thread.id, turn, until, runs: () => of('action.run'), told: () => of('user.message').filter((e) => e.origin === 'runner') };
+  };
+
+  const full = await start('full');
+  await full.turn('other.ts');
+  assert.equal(full.runs().length, 0, 'none of its files changed');
+  await full.turn('src/a.ts');
+  await full.until(() => full.told().length > 0);
+  assert.deepEqual(full.runs().map((e) => [e.actionId, e.patch, e.ok, e.exitCode, e.trigger]), [['plugin.stats.types', 'plugin:stats', false, 3, 'turn.end']]);
+  assert.match(full.told()[0].text, /^\[Threadbear hook\] Types \(plugin stats\) ran after your turn and failed \(exit 3\):\n\n```\na\.ts: broken\n```/);
+  assert.doesNotMatch(fs.readFileSync(out, 'utf8'), /^THREADBEAR_(?:THREAD|TOKEN|KEY)/m);
+  assert.equal(fs.readFileSync(out, 'utf8').trim().split('\n').at(-1), project);
+  assert.equal(h.runner.get(full.id).actions, undefined, 'nothing to press');
+
+  const ask = await start('ask');
+  await assert.rejects(h.runner.runAction(ask.id, 'plugin.stats.types'), /no action/);
+  await ask.turn('src/a.ts');
+  await ask.until(() => h.runner.get(ask.id).actions !== undefined);
+  assert.equal(ask.runs().length, 0);
+  assert.deepEqual(h.runner.get(ask.id).actions?.map((a) => [a.id, a.title, a.kind, a.command]), [['plugin.stats.types', 'Types', 'command', 'sh check.sh']]);
+  assert.equal((await h.runner.runAction(ask.id, 'plugin.stats.types')).ok, false);
+  assert.equal(ask.told().length, 1, "the agent's told as it would have been");
+  assert.equal(ask.runs()[0].trigger, undefined, 'you pressed it');
+  await h.runner.patchesIdle();
+  assert.equal(h.runner.get(ask.id).actions, undefined, 'pressed, so it goes');
+  // Pressed twice before the app heard.
+  await ask.turn('src/a.ts');
+  await ask.until(() => h.runner.get(ask.id).actions !== undefined);
+  const both = await Promise.allSettled([1, 2].map(() => h.runner.runAction(ask.id, 'plugin.stats.types')));
+  assert.deepEqual(both.map((r) => r.status), ['fulfilled', 'rejected']);
+  assert.equal(ask.runs().length, 2);
+
+  // Off Full access while an earlier check ran: the next one waits for you.
+  const down = await start('full');
+  const real = h.runner.pluginPanels.stands.bind(h.runner.pluginPanels);
+  h.runner.pluginPanels.stands = (...a) => (h.runner.update({ threadId: down.id, permissionMode: 'ask' }), real(...a));
+  await down.turn('src/a.ts');
+  await down.until(() => h.runner.get(down.id).actions !== undefined);
+  h.runner.pluginPanels.stands = real;
+  assert.equal(down.runs().length, 0);
+
+  // A newer version that would run something else waits, and what you allowed runs on.
+  plugin(t.dir, ui({ run: ['sh', 'other.sh'] }), { version: '2.0.0' });
+  t.settle();
+  await full.turn('src/a.ts');
+  await full.until(() => full.runs().length === 2);
+  assert.equal(full.runs()[1].command, 'sh check.sh');
+  t.s.setEnabled('stats', false);
+  await full.turn('src/a.ts');
+  assert.equal(full.runs().length, 2);
+});
+
+test("a plugin that's a whole repo has its own files in that repo's worktrees too", { skip: process.platform === 'win32' }, () => {
+  const t = setup('ui-own-tree');
+  const project = repo(path.join(t.root, 'project'));
+  repo(t.dir);
+  plugin(t.dir, { contributions: [{ ...CHECK, edited: undefined, run: ['make', '-f', 'tools/x.mk'] }] });
+  write(path.join(t.dir, 'tools', 'x.mk'), '');
+  const git = (...args: string[]) => execFileSync('git', ['-C', t.dir, '-c', 'user.name=T', '-c', 'user.email=t@t', ...args], { stdio: 'pipe' });
+  git('add', '-A');
+  git('commit', '-qm', 'x');
+  const tree = path.join(t.root, 'tree');
+  git('worktree', 'add', '-q', tree, '-b', 'topic');
+  t.s.add(t.dir);
+  t.s.trust('stats', true, t.digest(), { folder: project });
+  t.s.trust('stats', true, t.digest(), { folder: t.dir });
+  const panels = new PluginPanels({ plugins: t.s, engine, log: quiet(), changed: () => {}, now: () => t.clock.now });
+  const at = (cwd: string) => panels.checksAfter({ id: 't', cwd, title: '', projects: [] }, []).length;
+  assert.deepEqual([at(project), at(tree)], [1, 0]);
+});
+
+test("an agent that asks first can't open a panel that runs a command", { skip: process.platform === 'win32' }, async () => {
+  const t = setup('ui-show');
+  const project = repo(path.join(t.root, 'project'));
+  plugin(t.dir, { reach: { run: { say: ['echo', 'hi'] } }, contributions: [panel()] });
+  t.s.add(t.dir);
+  t.s.trust('stats', true, t.digest(), { folder: project });
+  const h = makeHarness();
+  h.runner.pluginPanels = new PluginPanels({ plugins: t.s, engine, log: quiet(), changed: () => {}, now: () => t.clock.now });
+  for (const [permissionMode, refused] of [['ask', true], ['full', false]] as const) {
+    const { thread } = h.runner.create({ text: 'hi', accountId: 'claude-3', cwd: project, permissionMode });
+    await tick();
+    await h.runner.patchesIdle();
+    const show = h.runner.showPanel(thread.id, { panel: 'plugin.stats.p' }, 0);
+    if (refused) await assert.rejects(show, /asks before running commands/);
+    else {
+      assert.equal(h.runner.get(thread.id).panelRequest?.panel, 'plugin.stats.p');
+      // Off Full access before the app showed it.
+      h.runner.update({ threadId: thread.id, permissionMode: 'ask' });
+      assert.equal(h.runner.get(thread.id).panelRequest, undefined);
+    }
+  }
 });
 
 test('the requests take what the app sends', () => {

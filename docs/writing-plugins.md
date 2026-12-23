@@ -1,7 +1,7 @@
 # Writing a plugin
 
-How to make a Threadbear plugin that adds buttons above the message box or panels beside a
-thread. Written for agents as much as people. Every field is in
+How to make a Threadbear plugin that adds buttons above the message box, panels beside a
+thread, or a check that runs after an agent's turn. Written for agents as much as people. Every field is in
 [protocol/plugins.md](protocol/plugins.md); this is how to get one working. It needs the
 **Plugins** experiment (Settings > Advanced > Experiments).
 
@@ -70,6 +70,20 @@ export async function read({ run }) {
 - A read gets 25 seconds in all, and each command 20.
 - Scripts run only where the runner is on Node 25 or newer. Elsewhere the panel says so.
 
+## A check after each turn
+
+```json
+{ "id": "types", "kind": "afterTurn", "title": "Typecheck",
+  "run": ["npx", "tsc", "--noEmit"], "edited": "src/**/*.{ts,tsx}" }
+```
+
+- It runs at the top of the project once a turn has changed a file `edited` matches, and the
+  agent gets what it printed if it fails. `"tell": "always"` tells it either way, `"never"`
+  only leaves the result in the thread.
+- Make it quick, and quiet when all is well: it runs after every matching turn.
+- The same rules as any command: a list of words, no shell, no file of the plugin's own.
+- In a thread without Full access it waits as a button instead of running by itself.
+
 ## Ask for as little as you can
 
 `reach` and every button's command, message and page are what the user reads before turning
@@ -100,13 +114,13 @@ The user decides from its page, so write that too. `tb plugin new` makes one to 
 ## Old and new Threadbears
 
 - `"api": 1` is the contract this is written to. New things are added to it, never changed.
-- `needs` on a button or panel lists what it can't work without (`["badge"]`). A Threadbear
+- `needs` on any of them lists what it can't work without (`["badge"]`). A Threadbear
   that lacks one turns off that part and says why. Without `needs`, unknown extras are
   ignored.
 - In a script, look in `features` before using something newer.
 
 ## Not yet
 
-After-turn checks, worktree setup and switches on rows are still patches
+Worktree setup and switches on rows are still patches
 ([protocol/patches.md](protocol/patches.md)), and so is a panel that has to run its own files.
 [plugins-plan.md](plugins-plan.md) says when each comes over.

@@ -52,8 +52,12 @@ Feature: Plugins
   Scenario: Cancelling turns nothing on
     When I open the Plugins page
     And I pick the plugin "Storybook"
-    And I press "Turn on" on the plugin's page
+    Then the picture of the plugin has "Story tests" after the turn
+    When I press "Turn on" on the plugin's page
     Then the plugin's sheet asks "Turn on Storybook in Walkies?"
+    And the sheet lists under "It will be able to":
+      | Run “Story tests” after a turn that changes “src/**/*.stories.tsx”, and tell the agent if it fails npx test-storybook |
+      | Show the page http://localhost:6006                                                                                   |
     When I press "Cancel" on the sheet
     Then no plugin's sheet is up
     And the Plugins list reads "Needs you: Rust checks | On: Worktrees, Tandem | Off: Dev server | Suggested: Walkies stats, Storybook, Release tools"

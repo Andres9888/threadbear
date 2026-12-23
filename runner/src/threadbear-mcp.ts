@@ -3437,7 +3437,7 @@ export function pluginsLine(guide = guidePath(), exists: (p: string) => boolean 
   const how = path.join(path.dirname(guide), 'writing-plugins.md');
   if (!exists(how)) return '';
   return (
-    'When the user asks for a button above the message box (one that runs a command or sends you a message) or a panel beside the thread (a web page, or a list of rows), for this folder or a project, make it a Threadbear plugin: ' +
+    'When the user asks for a button above the message box (to run a command or message you), a panel beside the thread (a web page or rows) or a check after your turns, for this folder or a project, make it a Threadbear plugin: ' +
     `\`tb plugin new .threadbear/plugins/<name>\` in that folder, then as ${how} describes. Look at it with \`tb plugin preview\`. ` +
     'Only the user can turn it on, in Plugins on the left bar: tell them it is there and what it can reach. Not a Claude Code plugin, hook, mod or slash command, and not a pin.'
   );

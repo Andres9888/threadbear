@@ -3771,12 +3771,13 @@ Skills and MCP servers both come from a read-only copy of the folder Threadbear 
 
 ### The Plugins page
 
-While the **Plugins** experiment is on (Settings > Advanced > Experiments), plugins can also add buttons and side panels to your threads, and **Plugins** in the left bar (⌘7) has a page for them:
+While the **Plugins** experiment is on (Settings > Advanced > Experiments), plugins can also add buttons, side panels and checks that run after a turn to your threads, and **Plugins** in the left bar (⌘7) has a page for them:
 
 - The list has the ones you've added, then under **Suggested** the ones your repos suggest. Pick one to see what it's for, how you use it, and a picture of it in a thread with made-up rows.
 - **Turn on** asks once: it lists everything the plugin will be able to do, with each command in full, and what it can't. Nothing runs before you say yes, and a list too long to fit is read to its end first. A suggested one is then on for the repo that suggested it. **Open a thread with it** takes you to one that has it.
 - **Add a folder** adds one of your own. One that runs commands or reads git has to be told which projects it's on for. Each has a switch, its projects, its earlier versions with **Go back**, and **Remove** at the foot.
-- One that only adds buttons and panels updates itself, and only asks when a new version wants to do more. The left bar's button gets a dot, **Review** shows what's new, and until you say yes you keep the version you have. **Stay on** that version and it stops asking until there's another.
+- A check runs a command by itself after a turn that changed the files it's about, and tells the agent if it fails. In a thread without Full access it waits as a button above the message box instead, and a panel that runs a command to fill itself is only filled when you open it.
+- One with no skills or MCP servers updates itself, and only asks when a new version wants to do more. The left bar's button gets a dot, **Review** shows what's new, and until you say yes you keep the version you have. **Stay on** that version and it stops asking until there's another.
 - A plugin with skills or MCP servers is **Full access**: it can do anything you can do on this computer, and it waits for you to trust it again whenever its files change. A suggested one is only added, turned off, and turning it on warns you and lists what it starts.
 
 ### How plugins bridge across harnesses

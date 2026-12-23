@@ -41,7 +41,9 @@ for clients. `ui` is a path inside the plugin folder:
     { "id": "seed", "kind": "button", "title": "Seed", "run": ["npm", "run", "seed"] },
     { "id": "book", "kind": "panel", "title": "Storybook", "url": "http://localhost:6006" },
     { "id": "stats", "kind": "panel", "title": "Stats", "icon": "gauge.with.dots.needle.33percent",
-      "read": { "script": "app.mikecann.threadbear/stats.js", "cacheMs": 60000, "live": true } }
+      "read": { "script": "app.mikecann.threadbear/stats.js", "cacheMs": 60000, "live": true } },
+    { "id": "types", "kind": "afterTurn", "title": "Typecheck", "run": ["npx", "tsc", "--noEmit"],
+      "edited": "src/**/*.ts", "tell": "failures" }
   ]
 }
 ```
@@ -54,7 +56,7 @@ for clients. `ui` is a path inside the plugin folder:
 - `needs` lists features the contribution can't do without: without one it's
   off and `off` says why. `uses` lists ones it can. The features here:
   `button`, `button.prompt`, `button.url`, `button.run`, `panel.url`,
-  `panel.read`, `badge`, `summary`, `show`, `sections`, `reach.run`,
+  `panel.read`, `badge`, `summary`, `show`, `sections`, `afterTurn`, `reach.run`,
   `reach.git`, `reach.thread`, `reach.links`. A contribution of a kind this
   Threadbear doesn't know is off the same way; the rest works.
 - An `api` other than 1, or a `reach` key it doesn't know, turns off everything
@@ -62,6 +64,27 @@ for clients. `ui` is a path inside the plugin folder:
 - `read.script` is one JavaScript file in the plugin (`.js` or `.mjs`, at most
   512 KB, no imports), exporting `read`. It and `ui.json` are files under those
   very names: a link, or other capitals, isn't taken.
+
+### After a turn
+
+An `afterTurn` runs its command by itself when an agent finishes a turn (not one that was
+stopped or failed, or that a background job woke), at the top of the thread's checkout, as
+a patch's hook does.
+
+- `edited` is one pattern or up to ten for files in the project, from its top: `*` and `?`
+  within a name, `**` for any folders, `{ts,tsx}` for either, and `?` for a space. It runs
+  only after a turn whose edits touched one. Without it, it runs after every turn. Only
+  what the agent's edit tools changed counts, not what a command of its own did.
+- `tell` is when what it printed goes to the agent as a message, which starts a turn:
+  `failures` (the default), `always` or `never`. One that keeps failing is told twice
+  between your messages. Either way it's in the thread as an `action.run` with `trigger`
+  `turn.end` and `patch` `plugin:<plugin id>`.
+- It runs what the project's files say, as you, just after an agent changed them. So **it
+  runs by itself only in a thread with Full access**, whose agent could have run it anyway.
+  In any other, and on Windows for now, it becomes a button above the message box (an
+  `Action` with `kind` `command`) until it's pressed, and the agent is then told the same way.
+  The access is looked at again as each one is about to run. A button stands for the check
+  that turn set off: a newer version's, or the thread in another checkout, doesn't have it.
 
 ### The page
 
@@ -106,9 +129,12 @@ One answer for everything: `items` (`PanelItem`s without `toggle`, at most 200),
 `badge`, `summary` (at most four lines) and `show` (`false` hides the panel).
 The answer is kept for `cacheMs` (5 seconds to an hour, 60 seconds unless said)
 for each project folder, and callers meanwhile share a read already going. A panel
-is read when it's opened; with `live`, also by itself every `cacheMs` (at least
+is read when it's opened; with `live`, also by itself every `cacheMs` (in a thread below
+Full access only if the plugin runs no commands; at least
 20 seconds) for threads in the inbox, which is what keeps `badge`, `summary` and
-`show` fresh.
+`show` fresh. One you leave open is read again every so often, as a watcher you started
+would be. Below Full access an agent can't open one that runs commands (`show_panel` says
+to tell you it's there), since opening it is what runs them.
 
 The script runs in QuickJS compiled to WebAssembly, a new one for each read
 with 64 MB of memory and a second of computing, in a process
@@ -142,7 +168,8 @@ a changed one waits, and `fullWhy` says what makes it so.
 A Limited plugin is approved by what it can **reach**, not by its version. `reach`
 is a list, each `{ key, kind, text, code? }`: the app shows `text`, then `code` (a
 command, a message, a page or a host, whole and as written), and `key`
-identifies it. Kinds: `run` (each command, by its words), `git`, `thread` (each
+identifies it. Kinds: `run` (each command, by its words), `turn` (each `afterTurn`, by its id,
+title, `edited`, `tell` and words, as the agent is told its title), `git`, `thread` (each
 field), `links` (each host), `page` (a web panel's page), and for a button, each with
 its id and title, `prompt` (its message), `open` (its page) or `press` (its
 command). A version whose
@@ -177,7 +204,7 @@ so those can change without a version you allowed no longer being it.
 ```ts
 access?: 'limited' | 'full';
 fullWhy?: string[];
-adds?: { id: string; kind: 'button' | 'panel' | 'other'; title: string; detail: string; off?: string }[];
+adds?: { id: string; kind: 'button' | 'panel' | 'afterTurn' | 'other'; title: string; detail: string; off?: string }[];
 title?: string;               // what to call it: its own word, so untrusted; without one, `name`
 uiProblem?: string;           // why the folder's version isn't used: it can't be, or something you have wouldn't work in it. With `running`, that one still does, and nothing is `waiting`
 reach?: PluginReach[];        // what the folder's version can reach

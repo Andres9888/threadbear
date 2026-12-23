@@ -288,7 +288,11 @@ pub(super) fn sketch(of: &Sketch, tile: &Tile, cx: &App) -> AnyElement {
                     .text_size(px(12.))
                     .line_height(px(17.))
                     .text_color(style::secondary_text(cx))
-                    .child("What's left to do here?"),
+                    .child(if of.panel.is_some() {
+                        "What's left to do here?"
+                    } else {
+                        "Fix the login button"
+                    }),
             ),
         )
         .child(
@@ -302,7 +306,18 @@ pub(super) fn sketch(of: &Sketch, tile: &Tile, cx: &App) -> AnyElement {
                 .child(bar(0.94, cx))
                 .child(bar(0.61, cx))
                 .child(bar(0.8, cx).mt(px(6.)))
-                .child(bar(0.47, cx)),
+                .child(bar(0.47, cx))
+                .children(of.checks.iter().enumerate().map(|(i, title)| {
+                    h_flex()
+                        .gap(px(7.))
+                        .when(i == 0, |s| s.pt(px(8.)))
+                        .text_size(px(12.))
+                        .line_height(px(17.))
+                        .text_color(style::secondary_text(cx))
+                        .child(icon("checkmark", 11., style::status_progress(cx)))
+                        .child(div().min_w_0().truncate().child(title.clone()))
+                        .child(div().flex_none().child("after the turn"))
+                })),
         )
         .when(!of.buttons.is_empty(), |s| {
             s.child(h_flex().gap(px(6.)).pb(px(8.)).children(buttons))

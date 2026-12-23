@@ -151,6 +151,9 @@ export const editingPart = {
         delete rec.panelRequest;
         this.endPanelWait(st, false);
       }
+      // A plugin's check of a turn that's cut too.
+      this.setWaitingChecks(st, new Map());
+      rt.rewinds = (rt.rewinds ?? 0) + 1;
       this.markDirty(st);
       this.log.info('went back to an earlier message', { threadId: rec.id, seq, toSeq, how: files.how, undone: files.undone.length, failed: files.failed.length, fresh: Boolean(cut.fresh) });
       rt.editing = false;

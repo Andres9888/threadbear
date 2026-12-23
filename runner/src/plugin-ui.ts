@@ -10,7 +10,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { realpath, repoTop } from './module-scan.ts';
-import { shellWord } from './plugin-words.ts';
+import type { Hook } from './protocol.ts';
+import { eitherOf, shellWord } from './plugin-words.ts';
 
 export const PLUGIN_NAMESPACE = 'app.mikecann.threadbear';
 export const PLUGIN_API = 1;
@@ -32,6 +33,7 @@ export const LIVE_MIN_MS = 20_000;
 export const PLUGIN_FEATURES: readonly string[] = [
   'button', 'button.prompt', 'button.url', 'button.run',
   'panel.url', 'panel.read', 'badge', 'summary', 'show', 'sections',
+  'afterTurn',
   'reach.run', 'reach.git', 'reach.thread', 'reach.links',
 ];
 
@@ -43,6 +45,9 @@ const PLATFORMS = new Set(['darwin', 'win32', 'linux']);
 const ID_RE = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
 const RUN_NAME_RE = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
 const ICON_RE = /^[a-z0-9][a-z0-9.]{0,79}$/i;
+// What `edited` can be made of. No spaces or quotes, so it can't end the
+// sentence it's shown in and carry on as ours: `?` stands for a space.
+const PATTERN_RE = /^[\p{L}\p{N}_@.+*?{},/()[\]-]{1,200}$/u;
 const HOST_RE = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
 
 // Characters that hide, reorder or break up what the approval shows: C0 and
@@ -56,13 +61,13 @@ const HIDDEN_ALL = new RegExp(HIDDEN.source, 'gu');
 // single one between words, which is fine), and a tab is drawn as four.
 const GAP = /[^\S\n]{20}|(?:\t *){8}|[^\S \t\r\n]{5}|(?:[^\S\n]*\n){5}/u;
 
-type ReachKind = 'run' | 'git' | 'thread' | 'links' | 'prompt' | 'open' | 'page' | 'press';
+type ReachKind = 'run' | 'git' | 'thread' | 'links' | 'prompt' | 'open' | 'page' | 'press' | 'turn';
 export type PluginReach = { key: string; kind: ReachKind; text: string; code?: string };
 
 type PluginRead = { script: string; cacheMs: number; live: boolean };
 export type PluginContribution = {
   id: string;
-  kind: 'button' | 'panel' | 'other';
+  kind: 'button' | 'panel' | 'afterTurn' | 'other';
   title: string;
   icon?: string;
   note?: string;
@@ -70,6 +75,10 @@ export type PluginContribution = {
   url?: string;
   run?: string[];
   read?: PluginRead;
+  /** afterTurn: only after a turn that changed a file one of these matches. */
+  edited?: string[];
+  /** afterTurn: when what it printed goes to the agent. */
+  tell?: Hook['tell'];
   files?: string[];
   platform?: string[];
   /** Why this one does nothing here. */
@@ -249,7 +258,7 @@ function parse(section: unknown, readFile: (rel: string) => { bytes: Buffer } | 
     if (seen.has(id)) throw new BadPluginUi(`Two contributions are called "${id}"`);
     seen.add(id);
     const title = shownLine(c.title, 60) ?? id;
-    const kind = c.kind === 'button' || c.kind === 'panel' ? c.kind : 'other';
+    const kind = c.kind === 'button' || c.kind === 'panel' || c.kind === 'afterTurn' ? c.kind : 'other';
     const icon = typeof c.icon === 'string' && ICON_RE.test(c.icon) ? c.icon : undefined;
     const note = shownLine(c.note, 200);
     const base = { id, kind, title, ...(icon ? { icon } : {}), ...(note ? { note } : {}) } satisfies PluginContribution;
@@ -297,6 +306,21 @@ function readContribution(c: Record<string, unknown>, kind: PluginContribution['
     }
     return out;
   }
+  if (kind === 'afterTurn') {
+    // Any other way of saying what it does would be shown as nothing.
+    const odd = (['prompt', 'url', 'read', 'command'] as const).find((k) => c[k] !== undefined);
+    if (odd) throw new BadPluginUi(`${what} runs a command after a turn, so it has run, not ${odd}`);
+    out.run = readWords(c.run, `${what}'s command`);
+    const edited = readStrings(typeof c.edited === 'string' ? [c.edited] : c.edited, `${what}'s edited`, 10);
+    if (c.edited !== undefined && !edited.length) throw new BadPluginUi(`${what}'s edited names no files`);
+    if (edited.some((p) => !PATTERN_RE.test(p) || HIDDEN.test(p) || p.startsWith('/') || p.split('/').some((x) => x === '..' || x === '.'))) throw new BadPluginUi(`${what}'s edited is patterns for files in the project, like "src/**/*.ts", with ? for a space`);
+    if (edited.some((p) => !eitherOf(p))) throw new BadPluginUi(`${what}'s edited has too many {a,b} in it`);
+    if (edited.length) out.edited = edited;
+    const tell = c.tell ?? 'failures';
+    if (tell !== 'failures' && tell !== 'always' && tell !== 'never') throw new BadPluginUi(`${what}'s tell is failures, always or never`);
+    out.tell = tell;
+    return out;
+  }
   if ((c.url === undefined) === (c.read === undefined)) throw new BadPluginUi(`${what} needs either url or read`);
   if (c.url !== undefined) {
     out.url = readPage(c.url, what, false);
@@ -311,6 +335,12 @@ function readContribution(c: Record<string, unknown>, kind: PluginContribution['
   if (typeof ms !== 'number' || !Number.isFinite(ms)) throw new BadPluginUi(`${what}'s cacheMs is a number`);
   out.read = { script: c.read.script, cacheMs: Math.min(MAX_CACHE_MS, Math.max(MIN_CACHE_MS, Math.floor(ms))), live: c.read.live === true };
   return out;
+}
+
+/** When an afterTurn runs. */
+export function afterWhat(c: Pick<PluginContribution, 'edited'>): string {
+  const which = (c.edited ?? []).map((p) => `“${p}”`);
+  return which.length ? `after a turn that changes ${which.length > 1 ? `${which.slice(0, -1).join(', ')} or ${which.at(-1)}` : which[0]}` : 'after every turn';
 }
 
 function reachOf(ui: PluginUi): PluginReach[] {
@@ -330,7 +360,10 @@ function reachOf(ui: PluginUi): PluginReach[] {
     const name = c.title.replace(/["\u201c-\u201f\u00ab\u00bb\u2039\u203a\u2033\u2036\u300c-\u300f\u301d-\u301f\uff02]/g, "'");
     // By which button it is and what it says too, or "Deploy" could become
     // "Refresh", or two of them swap under a press already on its way.
-    if (c.prompt !== undefined) add('prompt', [c.id, c.title, c.prompt], `Send this message when you press “${name}”:`, c.prompt);
+    if (c.kind === 'afterTurn') {
+      const told = c.tell === 'always' ? ', and tell the agent what it says' : c.tell === 'failures' ? ', and tell the agent if it fails' : '';
+      add('turn', [c.id, c.title, c.edited ?? [], c.tell, ...c.run!], `Run “${name}” ${afterWhat(c)}${told}:`, commandLine(c.run!));
+    } else if (c.prompt !== undefined) add('prompt', [c.id, c.title, c.prompt], `Send this message when you press “${name}”:`, c.prompt);
     else if (c.run) add('press', [c.id, c.title, ...c.run], `Run, when you press “${name}”,`, commandLine(c.run));
     else if (c.url !== undefined && c.kind === 'button') add('open', [c.id, c.title, c.url], `Open, when you press “${name}”,`, c.url);
     else if (c.url !== undefined) add('page', c.url, c.url.includes('{threadId}') ? "Show this page, and tell it which of your threads you're in" : 'Show the page', c.url);
@@ -393,11 +426,21 @@ export function namesOwnFile(words: string[], cwd: string, dirs: string[]): stri
   };
   const roots = new Set(dirs.map(idOf).filter(Boolean));
   const seen = new Map<string, boolean>();
-  const inside = (p: string) => {
-    // A file that isn't there yet still counts, by its nearest folder that is.
-    let at = path.resolve(cwd, p);
-    while (!fs.existsSync(at) && path.dirname(at) !== at) at = path.dirname(at);
-    const start = realpath(at);
+  // A file that isn't there yet still counts, by its nearest folder that is.
+  const opened = (p: string) => {
+    for (let at = p; at; at = at.replace(/[\\/]*[^\\/]*$/, '')) {
+      try {
+        return fs.realpathSync.native(at);
+      } catch {
+        // the folder it's in
+      }
+    }
+    return path.parse(path.resolve(cwd)).root;
+  };
+  // Both as the system opens it, where `link/..` is the folder above where the
+  // link goes, and as a program that tidies the path first (node) would.
+  const inside = (p: string) => within(opened(path.isAbsolute(p) ? p : `${cwd}/${p}`)) || within(opened(path.resolve(cwd, p)));
+  const within = (start: string) => {
     const had = seen.get(start);
     if (had !== undefined) return had;
     let is = false;

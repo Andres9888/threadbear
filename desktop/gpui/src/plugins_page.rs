@@ -1521,7 +1521,7 @@ fn detail_dump(d: &Detail) -> Value {
         "about": d.about,
         "uses": d.uses.iter().map(|u| u.text.as_str()).collect::<Vec<_>>(),
         "sketch": d.sketch.as_ref().map(|s| json!({
-            "buttons": s.buttons,
+            "buttons": s.buttons, "checks": s.checks,
             "panel": s.panel.as_ref().map(|p| json!({
                 "title": p.title, "summary": p.summary, "shows": p.shows,
                 "rows": p.items.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(),

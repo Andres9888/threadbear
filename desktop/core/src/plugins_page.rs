@@ -116,6 +116,8 @@ impl Access {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReachKind {
     Run,
+    /// A command after a turn.
+    Turn,
     Git,
     Thread,
     Links,
@@ -141,6 +143,7 @@ impl Reach {
     fn decode(v: &Value) -> Option<Self> {
         let kind = match v["kind"].as_str().unwrap_or_default() {
             "run" => ReachKind::Run,
+            "turn" => ReachKind::Turn,
             "git" => ReachKind::Git,
             "thread" => ReachKind::Thread,
             "links" => ReachKind::Links,
@@ -182,7 +185,7 @@ impl Reach {
         Line {
             new,
             icon: Some(match self.kind {
-                ReachKind::Run | ReachKind::Press => "terminal",
+                ReachKind::Run | ReachKind::Turn | ReachKind::Press => "terminal",
                 ReachKind::Git => "arrow.triangle.branch",
                 ReachKind::Thread => "bubble.left",
                 ReachKind::Links => "link",
@@ -202,7 +205,7 @@ impl Reach {
     }
 }
 
-/// A button or panel it adds.
+/// A button, a panel or a command after a turn that it adds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Adds {
     pub id: String,
@@ -217,6 +220,7 @@ pub struct Adds {
 pub enum AddsKind {
     Button,
     Panel,
+    AfterTurn,
     Other,
 }
 
@@ -225,6 +229,7 @@ impl Adds {
         let kind = match v["kind"].as_str() {
             Some("button") => AddsKind::Button,
             Some("panel") => AddsKind::Panel,
+            Some("afterTurn") => AddsKind::AfterTurn,
             _ => AddsKind::Other,
         };
         Some(Self {
@@ -246,6 +251,7 @@ impl Adds {
         let (text, icon) = match self.kind {
             AddsKind::Button => ("A button,", "cursorarrow.click"),
             AddsKind::Panel => ("A side panel,", "sidebar.right"),
+            AddsKind::AfterTurn => ("A command,", "terminal"),
             AddsKind::Other => (
                 "Something this Threadbear doesn't know,",
                 "questionmark.circle",
@@ -966,6 +972,8 @@ fn sample_row(v: &Value) -> Option<PanelItem> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sketch {
     pub buttons: Vec<String>,
+    /// What runs after the turn, under what the agent said.
+    pub checks: Vec<String>,
     pub panel: Option<SketchPanel>,
 }
 
@@ -980,11 +988,15 @@ pub struct SketchPanel {
 
 fn sketch(adds: &[Adds], page: &Page) -> Option<Sketch> {
     let there = || adds.iter().filter(|a| a.off.is_none());
-    let buttons: Vec<String> = there()
-        .filter(|a| a.kind == AddsKind::Button)
-        .map(|a| a.title.clone())
-        .take(3)
-        .collect();
+    let named = |kind: AddsKind, most: usize| -> Vec<String> {
+        there()
+            .filter(|a| a.kind == kind)
+            .map(|a| a.title.clone())
+            .take(most)
+            .collect()
+    };
+    let buttons = named(AddsKind::Button, 3);
+    let checks = named(AddsKind::AfterTurn, 3);
     let panels = || there().filter(|a| a.kind == AddsKind::Panel);
     let sampled = panels().find_map(|a| {
         let s = page.samples.iter().find(|s| s.panel == a.id)?;
@@ -1003,7 +1015,11 @@ fn sketch(adds: &[Adds], page: &Page) -> Option<Sketch> {
             shows: (!a.detail.is_empty()).then(|| a.detail.clone()),
         })
     });
-    (panel.is_some() || !buttons.is_empty()).then_some(Sketch { buttons, panel })
+    (panel.is_some() || !buttons.is_empty() || !checks.is_empty()).then_some(Sketch {
+        buttons,
+        checks,
+        panel,
+    })
 }
 
 // ------------------------------------------------------------- the detail
@@ -1132,13 +1148,14 @@ fn by_risk<'a>(reach: impl IntoIterator<Item = &'a Reach>, new: bool) -> Vec<Lin
     of.sort_by_key(|r| match r.kind {
         ReachKind::Other => 0,
         ReachKind::Run => 1,
-        ReachKind::Press => 2,
-        ReachKind::Prompt => 3,
-        ReachKind::Page => 4,
-        ReachKind::Open => 5,
-        ReachKind::Links => 6,
-        ReachKind::Git => 7,
-        ReachKind::Thread => 8,
+        ReachKind::Turn => 2,
+        ReachKind::Press => 3,
+        ReachKind::Prompt => 4,
+        ReachKind::Page => 5,
+        ReachKind::Open => 6,
+        ReachKind::Links => 7,
+        ReachKind::Git => 8,
+        ReachKind::Thread => 9,
     });
     of.into_iter().map(|r| r.shown(new)).collect()
 }
@@ -1168,13 +1185,17 @@ fn able_to(lines: Vec<Line>) -> Section {
     }
 }
 
+/// The ways it runs a command.
+const COMMANDS: [ReachKind; 3] = [ReachKind::Run, ReachKind::Turn, ReachKind::Press];
+
 /// What a Limited plugin can't do, given what it can, and what's worth
 /// knowing about the rest. A command it runs can read files and go online
 /// itself, so neither is ruled out for a plugin with one.
 pub fn cannot(reach: &[Reach]) -> (&'static str, Vec<&'static str>) {
     let has = |kinds: &[ReachKind]| reach.iter().any(|r| kinds.contains(&r.kind));
+    let runs = has(&COMMANDS);
     let mut notes = Vec::new();
-    if has(&[ReachKind::Run, ReachKind::Press]) {
+    if runs {
         notes.push("A command does whatever it does when you run it yourself, which can include reading files and going online.");
     }
     if has(&[ReachKind::Prompt]) {
@@ -1186,7 +1207,7 @@ pub fn cannot(reach: &[Reach]) -> (&'static str, Vec<&'static str>) {
     // Its git questions name files, though never what's in them.
     let words = if has(&[ReachKind::Other]) {
         "It can't do anything that isn't listed here."
-    } else if has(&[ReachKind::Run, ReachKind::Press]) {
+    } else if runs {
         "It can't run anything else, or read your files or go online by itself."
     } else if has(&[ReachKind::Page, ReachKind::Open, ReachKind::Links]) {
         "It can't read what's in your files, run commands or go anywhere else online."
@@ -1226,7 +1247,7 @@ fn full_sections(
         ..Line::default()
     });
     let (own, other): (Vec<&Reach>, Vec<&Reach>) =
-        (reach.iter()).partition(|r| matches!(r.kind, ReachKind::Run | ReachKind::Press));
+        (reach.iter()).partition(|r| COMMANDS.contains(&r.kind));
     let own = by_risk(own, false);
     let skills = skills.iter().map(|(name, about)| Line {
         icon: Some("text.alignleft"),
@@ -2104,7 +2125,7 @@ mod tests {
             "It can't read what's in your files, run commands or go anywhere else online."
         );
         // A command reads files and goes online as it likes.
-        for kind in ["run", "press"] {
+        for kind in ["run", "turn", "press"] {
             let (words, notes) = of(&[kind, "git"]);
             assert_eq!(
                 words,
@@ -2214,6 +2235,10 @@ mod tests {
             Some("reads while it's open")
         );
         assert!(sketch(with(stats(), json!({ "adds": [] }))).is_none());
+        // One that only runs after a turn is drawn under what the agent said.
+        let check = json!([{ "id": "types", "kind": "afterTurn", "title": "Types", "detail": "runs after every turn" }]);
+        let s = sketch(with(stats(), json!({ "adds": check }))).unwrap();
+        assert_eq!((s.checks, s.panel), (vec!["Types".to_owned()], None));
     }
 
     #[test]

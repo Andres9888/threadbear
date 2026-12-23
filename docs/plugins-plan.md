@@ -9,7 +9,7 @@ bar (Mike's pick, 22 Dec), which can be hidden like any other button there.
 ## What a plugin is for
 
 A plugin can add things you see (buttons, side panels, badges), things that
-happen (a check after a turn, setting up a worktree) and things agents use
+happen (a check after a turn) and things agents use
 (skills, MCP servers). One plugin can hold any mix.
 
 Rules everything below follows:
@@ -72,8 +72,7 @@ your settings and other plugins may refer to it.
 | `button` | A chip above the message box: a `url`, a `prompt`, or a `run` command | Only when pressed, and only `run` |
 | `panel` with `url` | A web page beside the thread | No |
 | `panel` with `read` | Rows, a badge and a summary from the plugin's script | Yes, held to its list |
-| `afterTurn` | A command after a turn that changed matching files | Yes, by itself |
-| `worktree` | Setup, check and teardown for new worktrees | Yes, by itself |
+| `afterTurn` | A command after a turn that changed matching files | Yes, by itself, where the agent has Full access |
 
 ```json
 {
@@ -140,7 +139,7 @@ handful of functions Threadbear provides, each checked against the plugin's list
 | `thread: ["title"]` | Sees thread titles | Only the named fields |
 
 **Full access.** Anything with its own native program, an MCP server, a skill, a
-command that runs one of the plugin's own files, or jobs that run by themselves.
+command that runs one of the plugin's own files.
 The screen says "It can do anything you can do on this computer". No list is
 shown, as it would promise something we can't keep.
 
@@ -205,9 +204,23 @@ agent changing a plugin in its own worktree tries it with `tb plugin preview`, a
 threads get it once it lands. (The first plan had each thread use its own
 worktree's version. A second list of what's allowed per branch wasn't worth it.)
 
-**After-turn checks and worktree setup** use scripts in the repo, not in the
-plugin. The approval lists those scripts, and a changed one asks again before
-it runs by itself, as patches do now. So `script-trust.ts` stays.
+**After-turn checks are Limited** (23 Dec 2026). This plan first had them as Full
+access, each repo script they run approved by its bytes and asked about again when it
+changed, as patches do. But a panel's command already runs by itself approved by its words
+alone, so that was half a wall, and a click for every change to a script is what Mike said
+no to. Instead the thread decides: with Full access the check just runs, as its agent could
+have run it, and in any other thread it waits as a button. Live panels that run commands
+now go by the same rule. (Gemini Neon's second opinion, checked against the code.) It
+leaves one gap patches don't have: a script changed by an agent that asks first, in a
+checkout it shares with a Full access thread, runs after that thread's turn. That thread's
+agent would run it too.
+
+**Worktree setup isn't a plugin.** One of Mike's 20 or so patches has it, it means nothing
+outside its own repo, a repo can have only one, and `tb land` reads it with no runner
+running. So it becomes a setting of the repo's own (`.threadbear/worktree.json`: `setup`,
+`check`, `teardown`, `keep`), approved once for the repo and again only when its words
+change. Still to design: where that's asked, and what runs when a thread's branch has
+changed the script (a worktree moved from another runner, and teardown).
 
 ### Working on your own plugin
 
@@ -375,7 +388,8 @@ about four months, some by outside authors, so a directory grows slowly.
    over. Behind an experiment, off by default. Not in it: scripts with imports,
    `fetch` and `files`, a command that runs the plugin's own files, commands on
    Windows, and other computers' threads.
-2. **After-turn checks, worktree setup.** The first Full access jobs. This repo's
+2. **After-turn checks** (built 23 Dec 2026), then **worktree setup** as a repo's own
+   setting, not a plugin (above). With both, this repo's
    `checks.ts` goes.
 3. **Mike's other patches move**, 18 in 15 projects and his two personal ones.
    An agent can do each. Built-in panels (Convex, Simulator) become ordinary
@@ -438,5 +452,5 @@ run, on 22 Dec 2026:
    `release/2026-12-01` and record what starts and what it asks. Stage 1. *Held
    there and on `release/2026-12-22`: our section is listed as ignored, nothing
    starts, and it stays off until it's trusted, as before.*
-4. **Script approval covers real worktree setup.** Change
+4. **A repo's worktree setup can't run what you didn't say yes to.** Change
    `runner/scripts/find-node.sh`, which setup runs, and see it wait. Stage 2.

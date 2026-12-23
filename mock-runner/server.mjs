@@ -1099,9 +1099,12 @@ function pluginsDemo() {
     },
     storybook: {
       name: 'storybook', title: 'Storybook', version: '1.8.0', description: 'Your Storybook beside the thread',
-      adds: [{ id: 'book', kind: 'panel', title: 'Storybook', detail: 'shows localhost:6006' }],
-      reach: [reach('page', 'Show the page', 'http://localhost:6006')],
-      page: { icon: 'book', color: 'pink', about: "Shows this project's Storybook next to the conversation, so you can watch a component change as the agent works on it.", use: [{ icon: 'sidebar.right', text: 'Open Storybook on the right of the thread' }, { icon: 'arrow.clockwise', text: 'It redraws as the agent saves' }] },
+      adds: [
+        { id: 'book', kind: 'panel', title: 'Storybook', detail: 'shows localhost:6006' },
+        { id: 'stories', kind: 'afterTurn', title: 'Story tests', detail: 'runs after a turn that changes “src/**/*.stories.tsx”' },
+      ],
+      reach: [reach('page', 'Show the page', 'http://localhost:6006'), reach('turn', 'Run “Story tests” after a turn that changes “src/**/*.stories.tsx”, and tell the agent if it fails:', 'npx test-storybook')],
+      page: { icon: 'book', color: 'pink', about: "Shows this project's Storybook next to the conversation, so you can watch a component change as the agent works on it.", use: [{ icon: 'sidebar.right', text: 'Open Storybook on the right of the thread' }, { icon: 'arrow.clockwise', text: 'It redraws as the agent saves' }, { icon: 'checkmark', text: 'A story test that fails after a turn goes back to the agent' }] },
     },
     release: {
       name: 'release-tools', title: 'Release tools', version: '0.9.0', description: 'Cuts a release and writes its notes', access: 'full',
@@ -1168,7 +1171,7 @@ function pluginsDemo() {
     ],
   };
 }
-const eachProject = (file) => file.reach.some((r) => r.kind === 'run' || r.kind === 'git' || r.kind === 'press');
+const eachProject = (file) => file.reach.some((r) => r.kind === 'run' || r.kind === 'git' || r.kind === 'press' || r.kind === 'turn');
 function pluginsNow() {
   const off = process.env.TB_MOCK_PLUGINS === 'off';
   const plugins = mockPlugins.added.map(({ id, dir, enabled, file, mine, trusted, later }) => {

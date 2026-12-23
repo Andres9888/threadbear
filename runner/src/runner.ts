@@ -816,6 +816,10 @@ export type Runtime = {
   // keeps failing stops being told to the agent after HOOK_TELL_LIMIT, so
   // two can't go round for ever; a message from anyone else resets it.
   hookTurns?: Map<string, number>;
+  // Plugins' after-turn checks waiting for a press, by id (pluginChecks).
+  waitingChecks?: ReadonlyMap<string, import('./plugin-panels.ts').PluginCheck>;
+  // How often it's gone back to an earlier message: a check queued before that isn't run.
+  rewinds?: number;
   // Turn-end hooks still running; a draining runner waits for them, since
   // one may tell the agent something and start a turn.
   hooksRunning?: number;
@@ -7631,7 +7635,7 @@ export class Runner {
     if (rec.detached) s.detached = true;
     if (rec.asked) s.asked = rec.asked;
     if (rec.keywords) s.keywords = rec.keywords;
-    if (rec.panelRequest) s.panelRequest = { ...rec.panelRequest };
+    if (rec.panelRequest && !this.opensCommand(st, rec.panelRequest.panel)) s.panelRequest = { ...rec.panelRequest };
     // A record from 28 Oct may say "people" (sharing with specific people,
     // since dropped): that's not shared.
     if (rec.share) s.share = { access: rec.share.access === 'link' ? 'link' : 'off', slug: rec.share.slug, updatedAt: rec.share.updatedAt };

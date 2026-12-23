@@ -11,7 +11,7 @@ type Projects = { everywhere: boolean | null; folders: string[]; note: string | 
 type Section = { title: string; lines: { text: string }[] };
 type Detail = {
   title: string; icon: string; line: string | null; full: boolean; waits: string | null; problems: string[]; notes: string[]; about: string | null; uses: string[];
-  sketch: { buttons: string[]; panel: { title: string; summary: string | null; shows: string | null; rows: string[] } | null } | null;
+  sketch: { buttons: string[]; checks: string[]; panel: { title: string; summary: string | null; shows: string | null; rows: string[] } | null } | null;
   sections: Section[]; choose: Projects | null; main: { label: string; tip: string; blocked: string | null } | null; stay: string | null; on: boolean | null;
   projects: Projects | null; versions: { text: string; button: string | null; tip: string | null }[]; from: string; version: string | null;
 };
@@ -82,6 +82,10 @@ Then('the picture of the plugin has the button {string} and the rows {string}', 
     const drawn = detail(d)?.sketch;
     return drawn?.buttons.join(', ') === button && drawn.panel?.rows.join(', ') === want;
   });
+});
+
+Then('the picture of the plugin has {string} after the turn', async function (this: ThreadbearWorld, want: string) {
+  await this.until(`${want} after the turn`, (d) => detail(d)?.sketch?.checks.join(', ') === want);
 });
 
 Then("the plugin's page has {string}", async function (this: ThreadbearWorld, title: string) {
