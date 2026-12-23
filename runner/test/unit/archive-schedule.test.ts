@@ -1126,7 +1126,7 @@ async function runner(extra: Extra = {}) {
       Object.assign(c, make());
       await up();
     },
-    // The live segments that answer for a word: each reaching to the next one's start.
+    // The live segments that answer for a word, one name each: today twice is two files with it.
     find: async (word: string) => {
       const out: string[] = [];
       for (const x of (await cs.live()).segments) {
@@ -1134,7 +1134,7 @@ async function runner(extra: Extra = {}) {
         const seg = await SegmentReader.open(partsReader(async (part, start, end) => new Uint8Array(cs.blobs.get(files[part]!.storageId)!.subarray(start, end))));
         if (await seg.lookup(word)) out.push(folded(x, now()));
       }
-      return once(out);
+      return out;
     },
   });
 }
