@@ -575,7 +575,6 @@ function mockExperiments() {
     ...(process.env.TB_MOCK_NESTED && !process.env.TB_MOCK_NESTED_OFF ? ['nestedThreads'] : []),
     // Agent Archive in the sidebar's search, with TB_MOCK_ARCHIVE (ARCHIVE_SESSIONS).
     ...(process.env.TB_MOCK_ARCHIVE ? ['archive'] : []),
-    ...(process.env.TB_MOCK_SVG_PREVIEWS ? ['svgPreviews'] : []),
   ];
 }
 

@@ -426,7 +426,7 @@ impl Composer {
         if !self.can_take_pictures(cx) {
             return;
         }
-        let paths = crate::composer_media::choose_images(self.svg_previews(cx), window, cx);
+        let paths = crate::composer_media::choose_images(true, window, cx);
         cx.spawn_in(window, async move |this, cx| match paths.await {
             Ok(Some(paths)) => {
                 this.update_in(cx, |this, window, cx| this.take_paths(paths, window, cx))
