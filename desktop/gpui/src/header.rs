@@ -3004,7 +3004,8 @@ impl Threadbear {
         )
     }
 
-    /// Next Inbox Thread with nowhere to go (`InboxEndToast`): a click takes
+    /// Next Inbox Thread, or Next Thread That Needs You, with nowhere to go
+    /// (`InboxEndToast`): a click takes
     /// it down.
     fn render_inbox_end_toast(
         &mut self,
@@ -3012,11 +3013,7 @@ impl Threadbear {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (secondary, green) = (style::secondary_text(cx), style::tick_green(cx));
-        let (title, detail) = if note.empty {
-            ("Inbox clear", "Nothing's waiting on you")
-        } else {
-            ("That's the end of the inbox", "You're all caught up")
-        };
+        let (title, detail) = note.why.words();
         self.toast_capsule("inbox-end-toast", cx)
             .gap(px(7.))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.dismiss_inbox_end(cx)))

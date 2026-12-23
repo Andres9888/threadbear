@@ -183,6 +183,9 @@ pub enum ShortcutCommand {
     Back,
     Forward,
     NextInboxThread,
+    /// ⌥⇧⌘↓, ⌥⌘↓'s with Shift: the next thread waiting on an answer, Starred
+    /// ones too (`inbox::next_needing_you`). From Andres Gutierrez's fork.
+    NextNeedingYou,
     /// ⌘K: the box for opening any thread, panel, project or page by name
     /// (open_anything.rs). The GPUI app's own; the Swift app keeps the line
     /// in the file without knowing it.
@@ -236,7 +239,7 @@ pub enum ShortcutCommand {
 }
 
 impl ShortcutCommand {
-    pub const ALL: [ShortcutCommand; 37] = [
+    pub const ALL: [ShortcutCommand; 38] = [
         Self::NewThread,
         Self::NewTask,
         Self::NewTab,
@@ -247,6 +250,7 @@ impl ShortcutCommand {
         Self::Back,
         Self::Forward,
         Self::NextInboxThread,
+        Self::NextNeedingYou,
         Self::OpenAnything,
         Self::OpenAnythingAlso,
         Self::OpenAnythingPalette,
@@ -288,6 +292,7 @@ impl ShortcutCommand {
             Self::Back => "back",
             Self::Forward => "forward",
             Self::NextInboxThread => "nextInboxThread",
+            Self::NextNeedingYou => "nextNeedingYou",
             Self::OpenAnything => "openAnything",
             Self::OpenAnythingAlso => "openAnythingAlso",
             Self::OpenAnythingPalette => "openAnythingPalette",
@@ -334,6 +339,7 @@ impl ShortcutCommand {
             Self::Back => "Back",
             Self::Forward => "Forward",
             Self::NextInboxThread => "Next Inbox Thread",
+            Self::NextNeedingYou => "Next Thread That Needs You",
             Self::OpenAnything => "Open Anything",
             Self::OpenAnythingAlso => "Open Anything (second key)",
             Self::OpenAnythingPalette => "Open Anything (third key)",
@@ -377,6 +383,7 @@ impl ShortcutCommand {
             Self::Back => Some(ShortcutKey::new("[")),
             Self::Forward => Some(ShortcutKey::new("]")),
             Self::NextInboxThread => Some(ShortcutKey::with("down", true, false, false)),
+            Self::NextNeedingYou => Some(ShortcutKey::with("down", true, false, true)),
             Self::OpenAnything => Some(ShortcutKey::new("k")),
             Self::OpenAnythingAlso => Some(ShortcutKey::new("p")),
             Self::OpenAnythingPalette => Some(ShortcutKey::with("p", false, false, true)),
@@ -589,7 +596,7 @@ mod tests {
             unique.len(),
             "two commands can't start on one key"
         );
-        assert_eq!(ShortcutCommand::ALL.len(), 37);
+        assert_eq!(ShortcutCommand::ALL.len(), 38);
         assert_eq!(
             ShortcutCommand::NewTask.default_key(),
             Some(key("cmd+shift+n"))

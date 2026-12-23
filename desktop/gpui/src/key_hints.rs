@@ -224,13 +224,14 @@ impl Threadbear {
     pub(crate) fn hud_shortcuts(&self) -> Vec<(&'static str, String)> {
         use threadbear_core::shortcuts::ShortcutCommand as C;
         let has_thread = self.open_thread().is_some();
-        let mut items = Vec::with_capacity(6);
+        let mut items = Vec::with_capacity(7);
         let mut push = |label: &'static str, key: Option<String>| {
             if let Some(key) = key {
                 items.push((label, key));
             }
         };
         push("Next inbox", self.shortcut_display(C::NextInboxThread));
+        push("Needs you", self.shortcut_display(C::NextNeedingYou));
         if has_thread {
             push("Find", self.shortcut_display(C::FindInThread));
         }
