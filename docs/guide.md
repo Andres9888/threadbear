@@ -763,7 +763,7 @@ file.
 
 #### The quilt
 
-An experiment (Settings > Experiments), in the desktop app. You have a quilt
+An experiment (Settings > Advanced > Experiments), in the desktop app. You have a quilt
 with 16 felt squares to earn: your 100th, 1,000th, 5,000th and 10,000th thread, a
 thread every day for 30 or 100 days, one started at 3 am, and so on. Ones you
 managed before it was switched on are already there.
