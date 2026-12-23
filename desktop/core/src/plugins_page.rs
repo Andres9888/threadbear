@@ -1968,7 +1968,10 @@ mod tests {
             says(json!({ "readProblem": "x" })),
             "Its last read didn't work"
         );
-        assert_eq!(says(json!({ "valid": false })), "Threadbear can't read it");
+        assert_eq!(
+            says(json!({ "valid": false, "running": null })),
+            "Threadbear can't read it"
+        );
         assert_eq!(plugin(wants_more()).row_line(), "Wants to do more");
         assert_eq!(plugin(fresh(true)).row_line(), "Not turned on yet");
     }
@@ -2030,14 +2033,12 @@ mod tests {
         assert_eq!(d.main.as_ref().unwrap().label, "Review");
         assert!(d.stay.is_none() && d.waits.is_some() && d.sheet.is_some());
         assert_eq!(d.on, Some(true));
-        // A Full access one is stopped till it's trusted again.
+        // A Full access one's skills are stopped till it's trusted again. What
+        // it adds to threads isn't.
         let full = json!({ "access": "full", "trustState": "changed" });
         let p = later(with(wants_more(), full));
-        assert_eq!(p.group(), Group::Off);
-        assert_eq!(
-            p.row_line(),
-            "Changed since you trusted it, so it's stopped"
-        );
+        assert_eq!(p.group(), Group::On);
+        assert_eq!(p.row_line(), "Its skills and servers are stopped");
         // One with only its skills trusted has those.
         let unseen = json!({ "access": "full", "running": null, "versions": [] });
         let p = later(with(wants_more(), unseen));
@@ -2436,7 +2437,7 @@ mod tests {
             d.sheet.as_ref().unwrap().title,
             "Trust rust-checks as it is now?"
         );
-        assert!(d.on.is_none() && d.projects.is_some());
+        assert!(d.on == Some(true) && d.projects.is_some());
         assert_eq!(d.stay.as_deref(), Some("Not now"));
     }
 
@@ -2615,7 +2616,8 @@ mod tests {
         ));
         let d = detail(&p);
         assert_eq!(d.problems.len(), 2);
-        assert!(d.main.is_none() && d.on.is_none() && d.sections.is_empty() && d.removable);
+        assert!(d.main.is_none() && d.sections.is_empty() && d.removable);
+        assert_eq!(d.on, Some(true), "the one you allowed runs, so it can stop");
     }
 
     #[test]
