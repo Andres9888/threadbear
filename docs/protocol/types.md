@@ -192,8 +192,8 @@ type ThreadSummary = {
   carryOnAtReset?: false // Mike turned off carrying on by itself after a
                         // limit (Pools, "Waiting"). Absent: on
   cloudStart?: { step: 'setup' | 'starting' | 'github' | 'failed'; message?: string;
-    repo?: string; github?: { code: string; url: string } } // held on this Mac until it
-    // has started on Cloud (docs/protocol/cloud-start.md)
+    repo?: string } // held on this Mac until it has started on Cloud
+    // (docs/protocol/cloud-start.md; GitHub's code is in `cloudRunner.state`)
   waitingForNetwork?: { since: string } // its last turn couldn't reach the
                         // API; it carries on by itself once the runner
                         // reaches it again (Pools, "A turn that lost the
