@@ -43,6 +43,17 @@ Feature: Answering a card with the keyboard
     When I press "escape" with ""
     Then nothing is highlighted on the card
 
+  # The highlight stayed on the first page, so the digit changed that answer.
+  @card.keys
+  Scenario: After Space moves a paged card on, a digit answers the page it moved to
+    When I open the thread "Ship the beta to TestFlight"
+    And I press "down" with ""
+    And I press "space" with ""
+    And the card has had a moment to move on
+    Then nothing is highlighted on the card
+    When I press "0" with ""
+    Then ask 2 on the card is answered 'something else: ""'
+
   @card.keys
   Scenario: Words in the box keep the keys for typing
     When I open the thread "Morning brief"

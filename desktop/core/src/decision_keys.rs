@@ -48,6 +48,15 @@ pub struct Highlight {
     pub row: usize,
 }
 
+impl Highlight {
+    /// What's left of a highlight as a paged card turns to `page`: one on
+    /// another page is off, or the next digit would change that page's
+    /// answer (Codex's review, 23 Dec 2026).
+    pub fn on_page(highlight: Option<Self>, page: usize) -> Option<Self> {
+        highlight.filter(|h| h.ask == page)
+    }
+}
+
 /// An asks card as the keys see it.
 pub struct AsksView<'a> {
     /// Each ask's answers, not counting Something else.
@@ -258,6 +267,18 @@ pub fn follow_up_key(count: usize, highlight: Option<usize>, key: CardKey) -> Op
             Some(_) => ListEffect::Beep,
         }),
         CardKey::Left | CardKey::Right => None,
+    }
+}
+
+/// A key for a review still loading: nothing to pick yet, so the keys it
+/// will take beep rather than answer the card under it, and the review keeps
+/// the keys. ↑ and ↓ stay the card's, as once it's loaded.
+pub fn loading_review_key(key: CardKey) -> Option<ListEffect> {
+    match key {
+        CardKey::Up | CardKey::Down => None,
+        CardKey::Digit(_) | CardKey::Space | CardKey::Left | CardKey::Right => {
+            Some(ListEffect::Beep)
+        }
     }
 }
 
@@ -517,5 +538,48 @@ mod tests {
             Some(ListEffect::Toggle(2))
         );
         assert_eq!(review_key(&pickable, 0, CardKey::Down), None);
+    }
+
+    #[test]
+    fn a_page_turn_leaves_the_highlight_only_on_the_page_it_turns_to() {
+        let picks = BTreeMap::from([(0, 1)]);
+        let view = AsksView {
+            choices: &[2, 2],
+            answerable: &[true, true],
+            picks: &picks,
+            paged: true,
+            page: 1,
+        };
+        let digit = CardKey::Digit(1);
+        let picked = Some(Highlight { ask: 0, row: 1 });
+        // Left on the first page, it sent the digit back there.
+        assert_eq!(view.in_front(picked), Some(0));
+        let after = Highlight::on_page(picked, 1);
+        assert_eq!(after, None);
+        assert_eq!(
+            view.key(after, digit),
+            Some(CardEffect::Pick {
+                ask: 1,
+                answer: 0,
+                keep: false
+            })
+        );
+        // Moved on to the next ask while the page was still sliding there.
+        let ahead = Some(Highlight { ask: 1, row: 0 });
+        assert_eq!(Highlight::on_page(ahead, 1), ahead);
+    }
+
+    #[test]
+    fn a_loading_review_keeps_its_keys_from_the_card() {
+        for key in [
+            CardKey::Digit(1),
+            CardKey::Digit(0),
+            CardKey::Space,
+            CardKey::Left,
+            CardKey::Right,
+        ] {
+            assert_eq!(loading_review_key(key), Some(ListEffect::Beep));
+        }
+        assert_eq!(loading_review_key(CardKey::Down), None);
     }
 }

@@ -967,6 +967,12 @@ impl ReviewPane {
             && !self.review().options.is_empty()
     }
 
+    /// Still being fetched: it keeps the keys, though there's nothing to
+    /// pick yet (`loading_review_key`).
+    pub(crate) fn is_loading(&self) -> bool {
+        self.loading
+    }
+
     /// The ticks waiting to go with the next message.
     pub(crate) fn picks(&self) -> Option<Picks> {
         let draft = self.session.draft();
@@ -1044,7 +1050,10 @@ impl ReviewPane {
         key: threadbear_core::decision_keys::CardKey,
         cx: &mut Context<Self>,
     ) -> Option<threadbear_core::decision_keys::ListEffect> {
-        use threadbear_core::decision_keys::{review_key, ListEffect};
+        use threadbear_core::decision_keys::{loading_review_key, review_key, ListEffect};
+        if self.loading {
+            return loading_review_key(key);
+        }
         if !self.takes_keys() {
             return None;
         }
@@ -2627,7 +2636,7 @@ impl Composer {
     }
 
     /// A key for the review beside the thread (composer_keys.rs): None with
-    /// no review there taking picks, Some(None) when the key isn't one it
+    /// no review there taking picks (one still loading is), Some(None) when the key isn't one it
     /// takes, else what it did.
     pub(crate) fn review_pane_key(
         &mut self,
@@ -2635,7 +2644,8 @@ impl Composer {
         cx: &mut Context<Self>,
     ) -> Option<Option<threadbear_core::decision_keys::ListEffect>> {
         let pane = self.review_pane(cx)?;
-        if !pane.read(cx).takes_keys() {
+        let on = pane.read(cx);
+        if !on.takes_keys() && !on.is_loading() {
             return None;
         }
         Some(pane.update(cx, |p, cx| p.key(key, cx)))

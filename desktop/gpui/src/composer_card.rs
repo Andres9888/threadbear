@@ -821,6 +821,8 @@ impl Composer {
         let from = self.card.page;
         self.card.page = page;
         if from != page {
+            self.card.highlight =
+                threadbear_core::decision_keys::Highlight::on_page(self.card.highlight, page);
             // The page goes in the drafts file (`card_page_key`), so a crash
             // brings back the one he was on too.
             let app = self.app.clone();
