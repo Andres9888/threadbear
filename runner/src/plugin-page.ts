@@ -16,7 +16,7 @@ const USE_TEXT_MAX = 140;
 const SAMPLE_ROWS = 8;
 const SAMPLES_MAX = 4;
 
-export const PAGE_COLORS = ['blue', 'green', 'orange', 'pink', 'purple', 'red', 'teal', 'grey'] as const;
+const PAGE_COLORS = ['blue', 'green', 'orange', 'pink', 'purple', 'red', 'teal', 'grey'] as const;
 type PageColor = (typeof PAGE_COLORS)[number];
 
 const ICON_RE = /^[a-z0-9][a-z0-9.]{0,79}$/;
