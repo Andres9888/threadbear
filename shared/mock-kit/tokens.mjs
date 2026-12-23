@@ -181,14 +181,14 @@ export function honeyPot() {
   return { outline, inside };
 }
 
-/** Every `IconName::X` the desktop app's own code draws. */
+/** Every `IconName::X` the desktop app's own code draws (`ALL` is the list of them, not one). */
 export function usedIcons() {
   const names = new Set();
   const read = (dir) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const file = path.join(dir, entry.name);
       if (entry.isDirectory()) read(file);
-      else if (entry.name.endsWith('.rs')) for (const [, name] of fs.readFileSync(file, 'utf8').matchAll(/\bIconName::([A-Z]\w*)/g)) names.add(name);
+      else if (entry.name.endsWith('.rs')) for (const [, name] of fs.readFileSync(file, 'utf8').matchAll(/\bIconName::(?!ALL\b)([A-Z]\w*)/g)) names.add(name);
     }
   };
   read(path.join(ROOT, 'desktop/gpui/src'));

@@ -112,6 +112,9 @@ pub(crate) struct Workspace {
     pub(crate) undo: Option<crate::task_views::ViewUndo>,
     /// Chips and a group on the open view's line not saved yet (task_views.rs).
     pub(crate) pending: crate::task_views::Pending,
+    /// Change icon's card, open under a view's row (task_views/icon_picker.rs).
+    pub(crate) icon_picker: Option<crate::task_views::icon_picker::IconPicker>,
+    pub(crate) drawn_rows: crate::task_views::icon_picker::DrawnRows,
     /// What the last change in words couldn't use, and the pick it's shown on.
     pub(crate) view_note: Option<(Filter, String)>,
     pub(crate) next_parse: u64,

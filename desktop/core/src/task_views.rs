@@ -1634,6 +1634,25 @@ impl TaskView {
         }
     }
 
+    /// The icon picked for it by hand (Change icon), as a Lucide name; None
+    /// takes the automatic one (`symbol`). It stays in `extra` as written,
+    /// so one this version has no drawing of is kept on save.
+    pub fn icon(&self) -> Option<&str> {
+        self.extra.get("icon").and_then(Value::as_str)
+    }
+
+    pub fn set_icon(&mut self, icon: Option<&str>) {
+        match icon {
+            Some(name) => {
+                self.extra
+                    .insert("icon".to_owned(), Value::String(name.to_owned()));
+            }
+            None => {
+                self.extra.remove("icon");
+            }
+        }
+    }
+
     /// Done and dropped tasks show in a view that asks for them by status,
     /// in a group too.
     pub fn shows_closed(&self) -> bool {
@@ -1774,8 +1793,9 @@ impl TaskView {
         }
     }
 
-    /// Its icon in the left bar: the starters keep the ones they had as
-    /// fixed filters, the rest take their first clause's field's.
+    /// Its automatic icon in the left bar, for a view with none picked
+    /// (`icon`): the starters keep the ones they had as fixed filters, the
+    /// rest take their first clause's field's.
     pub fn symbol(&self) -> &'static str {
         if self.is_old_pressing() {
             return "flame";
@@ -3357,6 +3377,29 @@ mod tests {
         let mut renamed = views[3].clone();
         renamed.name = "Later".into();
         assert_eq!(renamed.symbol(), "tray");
+    }
+
+    #[test]
+    fn a_picked_icon_is_kept_beside_the_automatic_one() {
+        let mut view = view(one("tag", "is", &["weekend"]));
+        assert_eq!(view.icon(), None);
+        view.set_icon(Some("coffee"));
+        let saved = serde_json::to_value(&view).unwrap();
+        assert_eq!(saved["icon"], "coffee");
+        let mut read: TaskView = serde_json::from_value(saved).unwrap();
+        assert_eq!(read.icon(), Some("coffee"));
+        // Changing what it shows leaves it, and so does a copy.
+        read.filter = ViewFilter::default();
+        assert_eq!(read.clone().icon(), Some("coffee"));
+        read.set_icon(None);
+        assert!(!serde_json::to_value(&read)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .contains_key("icon"));
+        // Something that isn't a name is kept, and reads as none.
+        read.extra.insert("icon".into(), json!({ "emoji": "x" }));
+        assert_eq!(read.icon(), None);
     }
 
     #[test]

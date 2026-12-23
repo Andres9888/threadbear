@@ -1874,7 +1874,11 @@ last one. **Edit** opens the box again to say what to change ("also
 anything urgent", "not in the backlog"), and a line in amber says anything
 that couldn't be used. Click the view's name to rename it. Right-click a
 view to rename, edit, duplicate or delete it, and drag views up or down to
-reorder them. While a view is open, the sort, grouping and layout you pick
+reorder them. **Change icon…** in that menu opens a card of icons under the
+view: click one, or type what you're after ("work", "trip", "calendar") and
+press Return for the first. Until you pick one a view's icon comes from what
+it shows, and **Back to automatic** on the card goes back to that. The icon is
+only in the desktop app, as the website and iPhone list views by name. While a view is open, the sort, grouping and layout you pick
 are its own. You start with **Needs you**, **Pressing**, **Up next**,
 **Backlog**, **No project** and one view for each tag; change or delete them
 as you like. **Pressing** shows tasks overdue, due today or urgent. With Threadbear

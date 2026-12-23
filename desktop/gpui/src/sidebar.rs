@@ -2900,7 +2900,7 @@ impl Threadbear {
 
     /// The open row or heading menu, drawn over the whole window rather than
     /// inside the sidebar panel (the dock clips what a panel draws).
-    /// Where the open menu (or a view's calendar) is, so a web panel's page (a native view, which
+    /// Where the open menu (or a view's calendar, or its icons) is, so a web panel's page (a native view, which
     /// it can't draw over) gets out of its way (web_panels.rs).
     pub(crate) fn open_menu_at(&self) -> Option<Point<Pixels>> {
         self.sidebar
@@ -2908,6 +2908,7 @@ impl Threadbear {
             .as_ref()
             .map(|m| m.position)
             .or_else(|| self.day_picker_at())
+            .or_else(|| self.icon_picker_at())
     }
 
     pub(crate) fn render_open_menu(&self) -> Option<AnyElement> {

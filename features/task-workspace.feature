@@ -80,6 +80,28 @@ Feature: Tasks across projects
     When I right-click the view "Up next" in Tasks and choose "Tasks badge > Blue"
     Then the activity bar's "Tasks" button's red badge counts 2
 
+  # Mike picked a search over every icon (23 Dec 2026), not a short grid or
+  # emoji and colours. Back to automatic shows only on a view with one picked.
+  @projects.tasks @task-workspace
+  Scenario: A view's icon is picked from its right-click menu
+    When I click "Tasks" in the activity bar
+    And I right-click the view "Up next" in Tasks and choose "Change icon…"
+    Then the thread has 1 task control named "Briefcase"
+    And the thread has 0 task controls named "Take the icon from what this view shows"
+    When I type "trip" in the icon search
+    Then the thread has 1 task control named "Plane"
+    And the thread has 0 task controls named "Briefcase"
+    When I press Return in the icon search
+    Then the thread has 0 task controls named "Plane"
+    And the view "Up next" was saved with the icon "plane"
+    When I right-click the view "Up next" in Tasks and choose "Change icon…"
+    And I press the control "Take the icon from what this view shows"
+    Then the thread has 0 task controls named "Briefcase"
+    And the view "Up next" was saved with no icon
+    When I right-click the view "Up next" in Tasks and choose "Change icon…"
+    And I close the menu
+    Then the thread has 0 task controls named "Briefcase"
+
   # Deleting the view a badge counts would take the badge with it.
   @projects.tasks @task-workspace
   Scenario: Deleting a view that holds a badge asks first

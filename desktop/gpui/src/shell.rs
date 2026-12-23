@@ -1546,6 +1546,7 @@ impl Threadbear {
     /// recording one cut off the history ahead.
     pub(crate) fn note_navigation(&mut self) {
         self.drop_day_picker_off_page();
+        self.drop_stray_icon_picker();
         if self.restoring_place {
             return;
         }
@@ -1697,6 +1698,7 @@ impl Threadbear {
         let now = self.place();
         self.history.settle_current(now);
         self.drop_day_picker_off_page();
+        self.drop_stray_icon_picker();
         cx.notify();
     }
 

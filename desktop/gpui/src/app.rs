@@ -3375,7 +3375,9 @@ impl Render for Threadbear {
                 s.set_placeholder(search_placeholder, window, cx)
             });
         }
-        let open_menu = self.render_open_menu();
+        let open_menu = self
+            .render_open_menu()
+            .or_else(|| self.render_icon_picker(cx));
         #[cfg(feature = "frame-stats")]
         let open_menu = open_menu
             .into_iter()

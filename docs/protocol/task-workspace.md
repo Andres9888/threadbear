@@ -458,6 +458,7 @@ type TaskView = {
   layout?: 'list' | 'columns' | 'calendar';  // the Mac's; unset is the app's own
   badge?: 'red' | 'amber' | 'blue';  // the Tasks badge this view counts for
   inbox?: true;           // its open tasks show in the desktop app's Inbox
+  icon?: string;          // the Mac's: a Lucide icon's name ("coffee"); unset is automatic
 };
 type Filter =
   | { all: (Clause | AnyGroup)[] }     // "and": every entry holds; up to 12
@@ -470,6 +471,12 @@ type DateOp = 'on' | 'before' | 'after' | 'onOrBefore' | 'onOrAfter';
 type AnyGroup = { any: Clause[] };     // holds when one of its 2 to 6 clauses does
 type AllGroup = { all: Clause[] };     // holds when all of its 2 to 6 clauses do
 ```
+
+`icon` is picked by hand in the desktop's left bar (Change icon). Unset, not
+a string or a name the app has no drawing of, the view shows its automatic
+icon: a starter's own, or its first clause's field's. A copy takes it along,
+changing the view in words leaves it, and the website and iPhone, which draw
+no icon for a view, keep it as it came.
 
 A clause with `is` holds when the task matches any of its values, one with
 `isNot` when it matches none. Text values compare without case.

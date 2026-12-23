@@ -31,6 +31,7 @@ use threadbear_core::task_views::{
 use threadbear_core::user_prefs::{TaskViewsSync, UserPrefsPatch};
 
 mod days;
+pub(crate) mod icon_picker;
 
 /// What the page is filtered by, resolved: a view, a project, or nothing.
 #[derive(Clone, Debug)]
@@ -142,6 +143,8 @@ pub(crate) struct ViewUndo {
 pub(crate) enum ViewAction {
     Rename(String),
     Edit(String),
+    /// The card of icons under its row (icon_picker.rs).
+    ChangeIcon(String),
     Duplicate(String),
     /// Asks first when the view holds a Tasks badge.
     Delete(String),
@@ -549,6 +552,7 @@ impl Threadbear {
         if gone {
             self.tasks.page.filter = Filter::All;
         }
+        self.drop_stray_icon_picker();
     }
 
     /// The saved view open now, if a saved view is.
@@ -1403,6 +1407,9 @@ impl Threadbear {
                 this.start_renaming_view(&id, window, cx);
             }),
             ViewAction::Edit(id) => self.start_changing_view(&id, window, cx),
+            ViewAction::ChangeIcon(id) => cx.defer_in(window, move |this, window, cx| {
+                this.open_icon_picker(&id, window, cx);
+            }),
             ViewAction::Duplicate(id) => self.duplicate_view(&id, cx),
             ViewAction::Delete(id) => self.ask_to_delete_view(&id, window, cx),
             ViewAction::Badge(id, color) => {
@@ -1729,7 +1736,7 @@ impl Threadbear {
                 .map(|v| {
                     MenuRow::item(
                         v.name.clone(),
-                        v.symbol(),
+                        icon_picker::view_symbol(v),
                         act(ViewAction::Badge(v.id.clone(), Some(color))),
                     )
                     .checked(holder == Some(v.id.as_str()))
@@ -1763,7 +1770,7 @@ impl Threadbear {
             .map(|v| {
                 MenuRow::item(
                     v.name.clone(),
-                    v.symbol(),
+                    icon_picker::view_symbol(v),
                     act(ViewAction::Inbox(v.id.clone(), !v.in_inbox())),
                 )
                 .checked(v.in_inbox())
@@ -1826,6 +1833,11 @@ impl Threadbear {
             MenuRow::item("Rename", "pencil", act(ViewAction::Rename(id.clone()))),
             MenuRow::item("Edit…", "bubble.left", act(ViewAction::Edit(id.clone()))),
             MenuRow::item(
+                "Change icon…",
+                "lucide:shapes",
+                act(ViewAction::ChangeIcon(id.clone())),
+            ),
+            MenuRow::item(
                 "Duplicate",
                 "doc.on.doc",
                 act(ViewAction::Duplicate(id.clone())),
@@ -1860,7 +1872,7 @@ impl Threadbear {
     fn render_view_row(&self, view: &TaskView, count: usize, cx: &mut Context<Self>) -> AnyElement {
         let filter = Filter::View(view.id.clone());
         let active = self.tasks.page.filter == filter;
-        let symbol = view.symbol();
+        let symbol = icon_picker::view_symbol(view);
         let icon = crate::icons::symbol(symbol)
             .with_size(px(14.))
             .text_color(if active {
@@ -1878,6 +1890,7 @@ impl Threadbear {
             symbol,
         };
         let slot = style::faint_text(cx);
+        let (drawn, drawn_id) = (self.tasks.page.drawn_rows.clone(), view.id.clone());
         let row = crate::task_workspace::render_filter_row(
             &format!("task-view-{}", view.id),
             icon,
@@ -1886,6 +1899,20 @@ impl Threadbear {
             badge,
             active,
             cx,
+        )
+        .relative()
+        // Where it is, for the card of icons that opens under it.
+        .child(
+            canvas(
+                move |bounds, _, _| {
+                    drawn.borrow_mut().insert(drawn_id, bounds);
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
         )
         .on_drag(drag, |drag, _, _, cx| {
             cx.new(|_| ViewGhost {
@@ -1897,20 +1924,26 @@ impl Threadbear {
         .on_drop(cx.listener(move |this, drag: &DraggedView, _, cx| {
             this.move_view(&drag.id, &onto, cx);
         }));
-        tipped(row, format!("Show {} in Tasks", view.name))
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.tasks.page.filter = Filter::View(id.clone());
-                this.drop_pending();
-                this.cancel_view_edit(cx);
-                this.set_mode(crate::shell::SidebarMode::Tasks, cx);
-            }))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                    this.open_menu(None, menu.clone(), ev.position, false, window, cx);
-                }),
-            )
-            .into_any_element()
+        let tip = format!("Show {} in Tasks", view.name);
+        // No tooltip over the card of icons open under it.
+        let row = if self.has_icon_picker(&view.id) {
+            crate::a11y::A11yRole::a11y_role(row.test_support(), Role::Button).aria_label(tip)
+        } else {
+            tipped(row, tip)
+        };
+        row.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.tasks.page.filter = Filter::View(id.clone());
+            this.drop_pending();
+            this.cancel_view_edit(cx);
+            this.set_mode(crate::shell::SidebarMode::Tasks, cx);
+        }))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                this.open_menu(None, menu.clone(), ev.position, false, window, cx);
+            }),
+        )
+        .into_any_element()
     }
 
     /// "＋ New view".

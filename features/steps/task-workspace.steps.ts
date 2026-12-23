@@ -1,5 +1,7 @@
 import { Given, Then, When } from '@cucumber/cucumber';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { okValue } from '../support/driver.ts';
 import type { ThreadbearWorld } from '../support/world.ts';
 
@@ -241,6 +243,33 @@ When('I right-click the view {string} in Tasks and choose {string}', async funct
   });
   await this.app.do({ cmd: 'realMenu', tipPrefix: tip, right: true, keep: true }, 20);
   await this.app.do({ cmd: 'menu-popover', click: line });
+});
+
+// Change icon's search (task_views/icon_picker.rs), which has the keyboard
+// once it opens.
+When('I type {string} in the icon search', async function (this: ThreadbearWorld, text: string) {
+  await this.app.do({ cmd: 'type', here: true, text });
+});
+
+When('I press Return in the icon search', async function (this: ThreadbearWorld) {
+  await this.app.do({ cmd: 'return' });
+});
+
+async function waitForSavedIcon(world: ThreadbearWorld, name: string, icon: string | undefined) {
+  const home = (await world.app.do({ cmd: 'data-dir' })).replace(/^.*?ok /, '').trim();
+  await world.until(`"${name}" saved with ${icon ?? 'no icon'}`, async () => {
+    const saved = JSON.parse(fs.readFileSync(path.join(home, 'desktop-settings.json'), 'utf8')) as { taskViews?: { name: string; icon?: string }[] };
+    const view = saved.taskViews?.find((v) => v.name === name);
+    return view !== undefined && view.icon === icon;
+  });
+}
+
+Then('the view {string} was saved with the icon {string}', async function (this: ThreadbearWorld, name: string, icon: string) {
+  await waitForSavedIcon(this, name, icon);
+});
+
+Then('the view {string} was saved with no icon', async function (this: ThreadbearWorld, name: string) {
+  await waitForSavedIcon(this, name, undefined);
 });
 
 // An agent's subtask nobody has touched for two weeks sinks into its
