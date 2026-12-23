@@ -245,10 +245,10 @@ struct ThreadView: View {
                 try? await Task.sleep(for: .seconds(1))
                 if let thread = detail?.thread, let text = thread.next?.first {
                     let seq = Turns.doneCardSeq(history.live != nil ? history.messages : detail?.messages ?? [])
-                    let followUp = FollowUpToSave(index: 0, seq: seq, text: text, why: thread.nextNote(0))
+                    let followUp = FollowUpToSave(index: 0, seq: seq, text: text)
                     if args.contains("-ThreadbearSavedTask"), let backend = model.backend,
                        let made = try? await backend.createTask(runnerId: thread.runnerId, title: FollowUpTask.title(text), projectIds: [],
-                                                                details: FollowUpTask.details(text, why: thread.nextNote(0)), threadId: thread.threadId) {
+                                                                details: FollowUpTask.details(text), threadId: thread.threadId) {
                         markSaved(followUp, number: made.number, project: nil)
                     } else {
                         followUpToSave = followUp
@@ -429,7 +429,7 @@ struct ThreadView: View {
                         // Ticked follow-ups go from the card's Send on their
                         // own; anything typed stays in the box for later.
                         // Already archived, its button takes it back to the inbox (26 Nov).
-                        DoneCard(next: thread.next ?? [], nextNotes: (thread.next ?? []).indices.map { thread.nextNote($0) },
+                        DoneCard(next: thread.next ?? [],
                                  nextPick: thread.nextPick, nextSuggested: thread.nextSuggestedIndex, looseEnds: thread.looseEnds ?? [],
                                  tasks: DoneTaskRows(strip: thread.doneTasks, pending: model.doneTaskTick(thread.threadId)),
                                  tasksBusy: model.doneTaskBusy(thread.threadId), tick: { model.tickDoneTask(thread.threadId, $0) },
@@ -442,7 +442,7 @@ struct ThreadView: View {
                         .savingTasks(model.canSaveFollowUps(thread) ? { index in
                             let next = thread.next ?? []
                             guard next.indices.contains(index) else { return }
-                            followUpToSave = FollowUpToSave(index: index, seq: Turns.doneCardSeq(messages), text: next[index], why: thread.nextNote(index))
+                            followUpToSave = FollowUpToSave(index: index, seq: Turns.doneCardSeq(messages), text: next[index])
                         } : nil, savedAs: savedFollowUps.seq == Turns.doneCardSeq(messages) ? savedFollowUps.rows : [:])
                         .carryingOn(explained: $nextExplains, start: model.canCarryOn(thread) ? { index in
                             carryOn(thread, card: Turns.doneCardSeq(messages), index: index)

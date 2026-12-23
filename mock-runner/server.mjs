@@ -1937,8 +1937,7 @@ async function dispatch(client, method, p) {
         throw rpcError(-32602, message);
       }
       const s = src.summary;
-      const why = done.nextNotes?.[p.index];
-      const text = `${p.text}\n\n(Carried on from "${s.title}", thread ${s.id.slice(0, 8)}.${why ? ` Why: ${why}` : ''} Use read_thread on it for the context.)`;
+      const text = `${p.text}\n\n(Carried on from "${s.title}", thread ${s.id.slice(0, 8)}. Use read_thread on it for the context.)`;
       const { thread } = await dispatch(client, 'threads.create', {
         text, title: safeSlice(p.text, 0, 60), cwd: s.cwd,
         ...(s.poolId ? { poolId: s.poolId, provider: s.provider } : { accountId: s.accountId }),

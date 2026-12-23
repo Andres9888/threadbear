@@ -1025,9 +1025,6 @@ export type EventBody =
       asks?: OpenAsk[];
       // With needs "nothing": end_turn's suggested follow-ups.
       next?: string[];
-      // Why each of `next` is suggested, the muted line under its row: parallel
-      // to it, "" for a row without one, only when one has a why.
-      nextNotes?: string[];
       // "one" when the follow-ups are mutually exclusive directions to choose between; absent means "any" (multi-pick).
       nextPick?: 'one';
       // Index into `next` of the agent's recommendation when nextPick is "one".

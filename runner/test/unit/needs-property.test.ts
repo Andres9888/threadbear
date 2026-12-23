@@ -102,7 +102,6 @@ function within(n: ReturnType<typeof needsFromTool>, input: unknown): void {
   }
   assert.ok((n.next?.length ?? 0) <= 3, 'at most 3 follow-ups');
   for (const x of n.next ?? []) assert.ok(x.length <= 1000);
-  for (const x of n.nextNotes ?? []) assert.ok(x.length <= 500);
   assert.equal(new Set(n.next ?? []).size, n.next?.length ?? 0, 'follow-ups once each');
   if (n.nextSuggested !== undefined) assert.ok(n.nextPick === 'one' && n.nextSuggested >= 0 && n.nextSuggested < n.next!.length);
 }

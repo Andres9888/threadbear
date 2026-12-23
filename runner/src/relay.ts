@@ -319,7 +319,6 @@ export type RelayThreadRow = {
   asksSeq?: number;
   next?: string[];
   // Why each of next is suggested (backend API 163), "" for a row without one.
-  nextNotes?: string[];
   nextPick?: 'one';
   nextSuggested?: number;
   // The done card's loose ends (backend API 73), while that card stands.
@@ -624,7 +623,6 @@ export function relayEvents(threadId: string, rows: RelayRow[], row: RelayThread
           ...(last && row?.needs === 'nothing' && row.next?.length
             ? {
                 next: row.next,
-                ...nextNotesFor(row.next, row.nextNotes),
                 ...(row.nextPick === 'one' && row.next.length > 1 ? { nextPick: 'one' as const } : {}),
                 ...(row.nextPick === 'one' && row.next.length > 1 && typeof row.nextSuggested === 'number' && Number.isInteger(row.nextSuggested) && row.nextSuggested >= 0 && row.nextSuggested < row.next.length
                   ? { nextSuggested: row.nextSuggested }
@@ -3119,12 +3117,4 @@ function buttonsOf(rows: RelayRow[]): Record<string, unknown>[] {
     }
   }
   return [...out.values()];
-}
-
-// A row's nextNotes, one per follow-up ("" for none), only when one has a
-// why: anything past the rows, or not a string, goes.
-function nextNotesFor(next: string[], notes: unknown): { nextNotes?: string[] } {
-  if (!Array.isArray(notes)) return {};
-  const out = next.map((_, i) => (typeof notes[i] === 'string' ? (notes[i] as string) : ''));
-  return out.some((n) => n) ? { nextNotes: out } : {};
 }

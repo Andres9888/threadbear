@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { canAddTasks, canCarryOn, giveBackRow, mayCarryOnFrom, takeRow, canSaveFollowUps, cleanTitle, followUpDetails, followUpMessage, followUpNotes, followUpTitle, grouped, isPending, nextState, ownerLabel, shownOf, threadLive, withAdding, withTicks, type ProjectTask, type Shown, type ThreadLive } from './project-tasks.ts';
+import { canAddTasks, canCarryOn, giveBackRow, mayCarryOnFrom, takeRow, canSaveFollowUps, cleanTitle, followUpDetails, followUpMessage, followUpTitle, grouped, isPending, nextState, ownerLabel, shownOf, threadLive, withAdding, withTicks, type ProjectTask, type Shown, type ThreadLive } from './project-tasks.ts';
 import type { ThreadRow } from './sections.ts';
 
 let n = 0;
@@ -136,23 +136,9 @@ test('Save as task fills the title from a follow-up: link words, cut at a word t
   assert.equal(followUpTitle('Ship it.'), 'Ship it');
 });
 
-test('each follow-up row gets its own why, missing ones empty and extras dropped', () => {
-  assert.deepEqual(followUpNotes(3, ['Checks the fix on a phone', '', 'Last step']), ['Checks the fix on a phone', '', 'Last step']);
-  assert.deepEqual(followUpNotes(3, undefined), ['', '', '']);
-  assert.deepEqual(followUpNotes(3, ['Only the first']), ['Only the first', '', '']);
-  assert.deepEqual(followUpNotes(2, ['a', 'b', 'c']), ['a', 'b']);
-  assert.deepEqual(followUpNotes(2, [42, '  spaced  ']), ['', 'spaced']);
-  assert.deepEqual(followUpNotes(0, ['a']), []);
-});
-
-test('Save as task details: the why when the title holds the row, the row then the why when it was cut', () => {
-  // The title holds it all (a closing full stop aside): details are the why.
-  assert.equal(followUpDetails('Review [PR #59](https://github.com/o/r/pull/59).', 'It fixes the [crash](thread:abc) you hit'), 'It fixes the crash you hit');
-  // The title was cut: the whole row, a blank line, then the why.
+test('Save as task details: the whole row, links as their words', () => {
+  assert.equal(followUpDetails(' Review [PR #59](https://github.com/o/r/pull/59). '), 'Review PR #59.');
   const long = 'Install the latest Threadbear iPhone build on my phone, then check the Done card, the Tasks sheet and the new Save as task button';
-  assert.equal(followUpDetails(long, 'The fix only shows on a real phone'), `${long}\n\nThe fix only shows on a real phone`);
-  // No why: the whole row, as before.
-  assert.equal(followUpDetails('Rename the helper file', '  '), 'Rename the helper file');
   assert.equal(followUpDetails(long), long);
 });
 

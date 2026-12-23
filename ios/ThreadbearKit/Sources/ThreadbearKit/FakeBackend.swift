@@ -398,7 +398,7 @@ public final class FakeBackend: Backend, @unchecked Sendable {
     }
 
     /// `-ThreadbearDone`: a finished turn with three follow-ups of different
-    /// lengths, each with why the agent suggests it ("thread/done" story,
+    /// lengths ("thread/done" story,
     /// as the seeded `story_dark_mode` on Android and the web).
     private static func doneThread(now: Date) -> (thread: PhoneThread, messages: [PhoneMessage]) {
         let ago = { (minutes: Double) in now.addingTimeInterval(-minutes * 60) }
@@ -409,9 +409,6 @@ public final class FakeBackend: Backend, @unchecked Sendable {
                                  next: ["Check chart contrast in light and dark mode",
                                         "Add a manual theme toggle in Settings so people can override the system appearance",
                                         "Ship it to the beta testers"],
-                                 nextNotes: ["The line chart greys were picked by eye and never measured against the dark background",
-                                             "Two beta testers asked for it, and the dashboard follows the system setting only",
-                                             "Builds and passes its tests, but nobody has opened it on a real phone yet"],
                                  needs: "nothing")
         let messages = [
             PhoneMessage(seq: 1, role: .user, text: "Add dark mode to the dashboard.", turn: "dm1", at: ago(20)),
@@ -1465,8 +1462,7 @@ public final class FakeBackend: Backend, @unchecked Sendable {
             throw TransportError.server("That follow-up isn't on the card any more.")
         }
         let id = UUID().uuidString.lowercased()
-        let why = source.nextNote(index).map { " Why: \($0)." } ?? ""
-        let message = text + "\n\n(Carried on from \"\(source.title)\", thread \(threadId.prefix(8)).\(why) Use read_thread on it for the context.)"
+        let message = text + "\n\n(Carried on from \"\(source.title)\", thread \(threadId.prefix(8)). Use read_thread on it for the context.)"
         let commandId = "cmd_" + UUID().uuidString.prefix(8)
         lock.withLock { commands[commandId] = CommandStatus(state: .pending) }
         Task {
@@ -1646,7 +1642,6 @@ public final class FakeBackend: Backend, @unchecked Sendable {
                         poolId: "main", modelInUse: "sonnet", effortInUse: "medium",
                         preview: "Removed six flags nothing reads any more.", lastActivityAt: ago(190),
                         next: ["Delete the flags dashboard once nobody opens it", "Remove the flag helpers too"],
-                        nextNotes: ["Two people opened it this week, so it isn't dead yet", "Nothing calls them now, but they're still exported"],
                         looseEnds: [PhoneLooseEnd(kind: "uncommitted", text: "2 files it changed in api aren't committed"),
                                     PhoneLooseEnd(kind: "thread", text: "\"Search box for the docs\", a thread it started, is still working", threadId: "a5")],
                         doneTasks: PhoneDoneTasks(closes: [.init(taskId: "t_flags", number: 7, title: "Remove the old feature flags", on: false)])),

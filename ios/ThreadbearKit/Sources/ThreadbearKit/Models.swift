@@ -309,17 +309,6 @@ public struct PhoneThread: Codable, Sendable, Hashable, Identifiable {
               next.indices.contains(idx) else { return nil }
         return idx
     }
-    /// Why the agent suggests each of `next` (backend API 163): one per row,
-    /// "" for a row without one, drawn muted under it. Absent from older
-    /// backends; read it through `nextNote(_:)`.
-    public var nextNotes: [String]?
-    /// The reason under follow-up row `index`, nil when there's none. A list
-    /// shorter than `next` leaves the rest without, and extras are ignored.
-    public func nextNote(_ index: Int) -> String? {
-        guard let next, next.indices.contains(index), let notes = nextNotes, notes.indices.contains(index) else { return nil }
-        let note = notes[index].trimmingCharacters(in: .whitespacesAndNewlines)
-        return note.isEmpty ? nil : note
-    }
     /// What the runner found still open on a thread whose last turn needs
     /// nothing (docs/protocol/threads.md, "Loose ends"; backend API 73), for the
     /// done card's "Still open" list. Nil when it hasn't checked, and from
@@ -365,7 +354,7 @@ public struct PhoneThread: Codable, Sendable, Hashable, Identifiable {
         costUsd: Double? = nil, projects: [ProjectRef]? = nil, working: String? = nil,
         pendingApproval: PendingApproval? = nil, earliestSeq: Double? = nil,
         asks: [PhoneAsk]? = nil, asksSeq: Double? = nil, next: [String]? = nil,
-        nextPick: String? = nil, nextSuggested: Double? = nil, nextNotes: [String]? = nil,
+        nextPick: String? = nil, nextSuggested: Double? = nil,
         needs: String? = nil, pendingReviews: Double? = nil, waitingForRoom: PhoneWaitingForRoom? = nil,
         links: [PhoneLink]? = nil, asked: String? = nil, looseEnds: [PhoneLooseEnd]? = nil, doneTasks: PhoneDoneTasks? = nil, waitState: String? = nil, coordinatorProjectId: String? = nil, turnStartedAt: Date? = nil
     ) {
@@ -406,7 +395,6 @@ public struct PhoneThread: Codable, Sendable, Hashable, Identifiable {
         self.next = next
         self.nextPick = nextPick
         self.nextSuggested = nextSuggested
-        self.nextNotes = nextNotes
         self.needs = needs
         self.pendingReviews = pendingReviews
         self.waitingForRoom = waitingForRoom

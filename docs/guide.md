@@ -340,9 +340,7 @@ job or sub-agent it started is still going in the background, the card
 says Still running instead, with no Archive, and turns into Done when the
 work is over. When something it talked about is
 still worth doing (a piece it didn't get to, a check that's due), the
-card lists them under "Or carry on", each with a short grey line under it
-saying why it's worth doing (what's still unchecked, what's broken, or
-what it found). Click any of them to tick them
+card lists them under "Or carry on". Click any of them to tick them
 (click again to untick), add anything you like in the message box, and
 send: the ticked ones go to the agent together, with your words. When
 the follow-ups are mutually exclusive directions rather than independent
@@ -1986,8 +1984,8 @@ card, under **Or carry on**. Every follow-up has **Save as a task** in its ⋯ m
 on a local desktop thread: edit the title, priority, projects and tags,
 then save to Backlog without sending a reply. The iPhone app and the
 website have it too, in the same ⋯ menu, when that Mac has Tasks on: it opens a short form with the
-title (the follow-up's words, cut to fit), its why line as its details
-and the thread's project, which you can change or clear. Save adds
+title (the follow-up's words, cut to fit), the whole follow-up as its
+details and the thread's project, which you can change or clear. Save adds
 it to Backlog, its history links back to the thread, and the row then says
 **Saved as #N** while the card is open. It works while the Mac sleeps. Under a task you already have, agents add milestones and
 research as subtasks, each with a line on why. When an agent

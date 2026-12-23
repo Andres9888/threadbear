@@ -148,7 +148,6 @@ pasted (`Desktop only for now.` for all three) is left out of this table.
 | Needs you or done | `turn.needs` | Yes | Yes | Yes |
 | Needs-you card | `turn.asks` | Yes | Yes | Yes |
 | Done card's follow-ups | `turn.next` | Yes | Yes | Yes |
-| Why each done-card follow-up is suggested, the line under its row | `turn.nextNotes` | Yes | Yes | Yes |
 | Done card's pick-one follow-up mode | `turn.nextPick` | Yes | Yes | Yes |
 | Done card's recommended follow-up | `turn.nextSuggested` | Yes | Yes | Yes |
 | Another lab's review ledger | `turn.review` | Yes | Yes | Yes |
