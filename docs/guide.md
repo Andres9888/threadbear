@@ -4676,7 +4676,8 @@ If the disk fills up anyway, running threads carry on. What they say is kept
 in memory, up to 16 MB a thread, and saved by itself once there's room; a
 message at the top of the app says so. Free up some space soon, as anything
 not saved yet is lost if the runner stops or the computer restarts. A message
-you send meanwhile waits in the queue and goes once it can be saved.
+you send meanwhile can be refused, with your words back in the box; one
+already waiting in the queue goes by itself once it can be saved.
 
 ### Mike's updates
 

@@ -1088,7 +1088,7 @@ class MissingLoginError extends Error {}
 export interface Runner extends LooseEndsPart, QuietInboxPart, InboxGuessPart, NestedPart, CeilingPart, MailPart, OutsidePart, ColdCompactPart, LabReviewPart, NewThreadsPart, HibernationPart, TitlesPart, HighlightsPart, CiRunsPart, PrWatchPart, PatchesPart, EditingPart, ClisPart, ReviewsPart, ButtonsPart, ApprovalsPart, ProjectsHostPart, StoppedWorkPart, HandoversPart, PoolsPart, NetworkPart, WorktreesPart, CommandsPart, ContextUsagePart, MovesPart, WarmStartPart, CouncilPart {}
 // What a CLI says and how its turn ended: kept in memory while the disk is
 // full (Runner.emit).
-const HELD_WHEN_FULL: ReadonlySet<string> = new Set(['assistant.text', 'reasoning', 'tool.call', 'tool.result', 'edit.diff', 'image', 'usage.banner', 'error', 'turn.completed'] satisfies EventBody['type'][]);
+const HELD_WHEN_FULL: ReadonlySet<string> = new Set(['assistant.text', 'reasoning', 'tool.call', 'tool.result', 'edit.diff', 'usage.banner', 'error', 'turn.completed'] satisfies EventBody['type'][]);
 
 export class Runner {
   // While main.ts is still starting up: waking a thread for its waits
