@@ -2373,6 +2373,13 @@ test('council: a script is cut out of a long answer where it is, not where its w
   }
   assert.equal(readScript(`\`\`\`markdown\nnotes\n\`\`\`\n## Script\n\`\`\`\n${script}\n\`\`\``), script, 'nor its last block one with no language');
   assert.equal(readScript(`\`\`\`markdown\nnotes\n\`\`\`\n## Script\n${fenced(script)}`), script, 'one that only begins with such a block');
+  // The marks alone can't tell these from the two above: where the headings are does.
+  const bare = `\`\`\`\n${script}\n\`\`\``;
+  assert.equal(readScript(`\`\`\`markdown\n## Script\n${bare}\n\`\`\``), script, 'a script with no language in one');
+  assert.equal(readScript(`\`\`\`markdown\nFor example:\n${bare}\nSo:\n## Script\n${bare}\n\`\`\``), script, 'nor the second of two');
+  const r = answered({ phase: 'round1', round: 1, seats: [seat(), seat({ letter: 'B', threadId: 't2', state: 'working' })] });
+  settleReply(r, { kind: 'seat', threadId: 't2', who: 'B' }, `\`\`\`markdown\n${ANSWER('two')}\n### Script\n${bare}\n\`\`\``);
+  assert.deepEqual([r.seats[1].state, readSeatScript(r.seats[1].answer)], ['answered', script]);
 });
 
 test("council: a long pick and a long attack go through the runner whole", async () => {

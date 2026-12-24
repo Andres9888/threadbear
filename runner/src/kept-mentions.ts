@@ -53,7 +53,9 @@ export type KeptMentionsOptions = {
 };
 
 const TIMEOUT_MS = 8_000;
-const MAX_FOLDERS = 20_000;
+// Every worktree under a kept folder is looked through too: about 10,000
+// folders in Mike's, in a third of a second (24 Dec 2026).
+const MAX_FOLDERS = 60_000;
 const MAX_TEXT_CHARS = 100_000;
 const MAX_PATHS = 500;
 // A real config is a few KB; one of a repo with thousands of branches, more.
@@ -304,10 +306,11 @@ export function addressesIn(text: string): Address[] {
     const bare = m[0].replace(/^[:+#-]+/, '');
     const marks = /^_*/.exec(bare)![0].length;
     const said = bare.slice(marks);
-    // A repo's name can end in `-` or `_`, and in a link that is what it is.
+    // A repo's name can end in `-` or `_`, and in a link or a path of GitHub's
+    // API that is what it is.
     // Not the `_` of `_acme/app_`, in italics, nor, for bare words, the end of
     // a longer run in italics or a dash.
-    const link = said.includes('://') || readAddress(said)?.host !== undefined;
+    const link = said.includes('://') || /^\/?repos\/[^/]+\/[^/]/i.test(said) || readAddress(said)?.host !== undefined;
     let word = said.replace(link ? /[.:#]+$/ : /[.:#-]+$/, '');
     if (marks) word = word.replace(new RegExp(`_{1,${Math.min(marks, 3)}}$`), '').replace(/[.:#]+$/, '');
     else if (!link && word.endsWith('_') && /(?:^|[\s(*])_[^\s_][^\n]*$/.test(rest.slice(Math.max(0, m.index - 300), m.index))) word = word.replace(/_+$/, '');
@@ -439,8 +442,6 @@ async function reposUnder(root: Root, visit: () => void, read: Map<string, Promi
     const entries = await list(dir);
     const checkout = entries.some((e) => e.name === '.git') ? await checkoutAt(dir) : undefined;
     await take(dir, checkout);
-    // A worktree has its main checkout's folders, which are looked in there.
-    if (checkout && path.basename(checkout.common) === '.git' && same(mainOf(checkout)) !== same(dir) && isInside(mainOf(checkout), root.real)) return [];
     const next: Next[] = [];
     for (const e of entries) {
       if (e.name === '.git') continue;

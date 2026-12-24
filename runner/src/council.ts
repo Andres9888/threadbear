@@ -441,6 +441,10 @@ function fencedBlocks(text: string): Fenced[] {
   return out;
 }
 
+// A heading any of the briefs asks for, marked as one. Not one `#`, which
+// begins a comment in a script.
+const REPLY_HEADING = /^[ \t]{0,3}(?:#{2,6}[ \t]*|\*\*|__)(?:Design|Rival|Killable claim|Measurement|Pass mark|Script|Run by|Nothing to measure|Attack|Weakest assumption|Position|New check|Ran|Result|Check|Decision|What decided it|Worth taking|Dissent|Open questions)\b/im;
+
 // A whole reply put in one Markdown block, without the block: the headings
 // and scripts in it are the reply's. One whose marks are no longer than those
 // of a block inside it is taken off too, if what is left closes every block
@@ -452,9 +456,11 @@ function unwrapped(reply: string): string {
   if (!m || last < m[0].length || !text.slice(last).trim().startsWith(m[1]!) || /[^`~\s]/.test(text.slice(last))) return reply;
   const inner = text.slice(m[0].length, last);
   if (fencedBlocks(text)[0]?.to === text.length) return inner.trim();
-  // The first marks in it are bare: they close the block the reply begins with.
-  const first = /^[ \t]*(?:`{3,}|~{3,})[^\n]*/m.exec(inner)?.[0].trim();
-  if (first?.startsWith(m[1]!) && !/[^`~]/.test(first)) return reply;
+  // Bare marks first in it either close the block the reply begins with, or
+  // open one inside it. They close it when the headings only come after.
+  const first = /^[ \t]*(?:`{3,}|~{3,})[^\n]*/m.exec(inner);
+  const marked = first?.[0].trim() ?? '';
+  if (first && marked.startsWith(m[1]!) && !/[^`~]/.test(marked) && !REPLY_HEADING.test(inner.slice(0, first.index)) && REPLY_HEADING.test(outsideFences(text))) return reply;
   const marks = inner.split('\n').filter((l) => /^[ \t]*(?:`{3,}(?!.*`)|~{3,})/.test(l)).length;
   return marks === fencedBlocks(inner).length * 2 ? inner.trim() : reply;
 }

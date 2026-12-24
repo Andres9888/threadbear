@@ -324,9 +324,9 @@ test('kept mentions: plain relative paths with spaces in them', async () => {
 
 test('kept mentions: a name that ends in - or _ in a link or after -R is not the one without it', async () => {
   const s = setup();
-  for (const text of ['https://github.com/acme/app-', 'gh pr diff 7 -R acme/app-', 'gh pr diff 7 --repo=acme/app_', 'See _notes, then https://github.com/acme/app_', 'git@github.com:acme/app-', 'github.com/acme/app_.']) assert.deepEqual(await s.said(text), [], text);
+  for (const text of ['https://github.com/acme/app-', 'gh pr diff 7 -R acme/app-', 'gh pr diff 7 --repo=acme/app_', 'See _notes, then https://github.com/acme/app_', 'git@github.com:acme/app-', 'github.com/acme/app_.', 'gh api /repos/acme/app-', 'gh api repos/acme/app_']) assert.deepEqual(await s.said(text), [], text);
   s.checkout('work/dash', 'https://github.com/acme/dash-');
-  for (const text of ['https://github.com/acme/dash-/pull/7', 'https://github.com/acme/dash-.', 'gh pr diff -R acme/dash-']) assert.deepEqual(await s.said(text), ['acme/dash-'], text);
+  for (const text of ['https://github.com/acme/dash-/pull/7', 'https://github.com/acme/dash-.', 'gh pr diff -R acme/dash-', 'gh api /repos/acme/dash-/pulls', 'gh api repos/acme/dash-']) assert.deepEqual(await s.said(text), ['acme/dash-'], text);
   // Marks around it are still marks, and a dash after bare words is a dash.
   for (const text of ['_https://github.com/acme/app_', '__https://github.com/acme/app__.', '_acme/app_', '_see acme/app_', 'acme/app- the main one', 'https://github.com/acme/app:']) assert.deepEqual(await s.said(text), ['acme/app'], text);
 });
@@ -349,17 +349,18 @@ test('kept mentions: .. in a plain relative path is beside where a link goes', a
   assert.deepEqual(await s.said('Read link/../secrets.txt'), ['link/../secrets.txt']);
 });
 
-test('kept mentions: the worktrees of a kept repo cost one look each, and its git folder is read once', async () => {
+test("kept mentions: a clone only a worktree has is found, and the worktrees' git folder is read once", async () => {
   const s = setup();
   const slots = Array.from({ length: 5 }, (_, i) => worktreeOf(s.app, path.join(s.kept, 'slots', `slot-${i}`)));
-  for (const dir of slots) fs.mkdirSync(path.join(dir, 'src', 'deep'));
   for (let i = 0; i < 5; i++) fs.mkdirSync(path.join(s.app, '.git', 'modules', `m${i}`), { recursive: true });
-  // work, pr12, slots, app and its 5 empty modules, and 5 slots.
-  assert.equal((await s.ask('someone/thing', { maxFolders: 14 })).incomplete, undefined);
-  assert.match((await s.ask('someone/thing', { maxFolders: 13 })).incomplete ?? '', /more than 13 folders/);
+  // work, pr12, slots, app and its 5 empty modules, and 5 slots with a src each.
+  assert.equal((await s.ask('someone/thing', { maxFolders: 19 })).incomplete, undefined);
+  assert.match((await s.ask('someone/thing', { maxFolders: 18 })).incomplete ?? '', /more than 18 folders/);
   assert.deepEqual(await s.said('acme/app'), ['acme/app']);
-  // One whose main checkout is elsewhere has nobody else to look in it.
+  s.checkout(path.relative(s.home, path.join(slots[3]!, 'vendor', 'private')), 'https://github.com/acme/private');
+  assert.deepEqual(await s.said('https://github.com/acme/private/pull/7'), ['acme/private']);
+  // The same in one whose main checkout is elsewhere.
   const slot = worktreeOf(s.checkout('dev/site', 'https://github.com/acme/site'), path.join(s.kept, 'site-1'));
-  s.checkout(path.relative(s.home, path.join(slot, 'vendor', 'private')), 'https://github.com/acme/private');
-  assert.deepEqual(await s.said('acme/private'), ['acme/private']);
+  s.checkout(path.relative(s.home, path.join(slot, 'vendor', 'other')), 'https://github.com/acme/other');
+  assert.deepEqual(await s.said('acme/other'), ['acme/other']);
 });
