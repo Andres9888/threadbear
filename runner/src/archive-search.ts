@@ -32,8 +32,8 @@ import { END_MS, endWorker, startWorker } from './worker-end.ts';
 import { isPrivate } from './models/index.ts';
 import type { StartedByLink } from './memory-vault.ts';
 import { toolName } from './archive-format.ts';
-import { ArchiveUploader, IndexStopped, formatArchiveUpload, type ArchiveTextBackend, type BuiltChunk, type UploadStatus } from './archive-upload.ts';
-import type { Confirm, Refusal, UploadState } from './archive-index.ts';
+import { ArchiveUploader, IndexStopped, formatArchiveUpload, type ArchiveTextBackend, type BuiltChunk, type TextSource, type UploadStatus } from './archive-upload.ts';
+import type { Confirm, Refusal } from './archive-index.ts';
 import type { BuildResult, BuildStep, GaveUp, PeriodBuilt } from './archive-build.ts';
 import { periodSpan, samePeriod, type Period } from './archive-periods.ts';
 import { errorKind, putOrder, putPeriod, PutForbidden, waitsOn, type Live, type LiveSegment, type PutOutcome, type SegmentBackend } from './archive-put.ts';
@@ -64,6 +64,8 @@ export type ArchiveRequest = { id: number } & (
   | { kind: 'range'; threadId: string; fromSeq: number; toSeq: number; maxChars: number; charOffset: number }
   | { kind: 'status' }
   | { kind: 'uploadState' }
+  | { kind: 'findNamed'; after: number }
+  | { kind: 'takeNamed'; most: number; not: string[] }
   | { kind: 'refusal'; threadId: string; refusal?: Refusal }
   | { kind: 'clearRedo'; threadId: string; redo?: number; again?: number }
   | { kind: 'cleared'; threadId: string }
@@ -592,7 +594,9 @@ export class ArchiveSearch implements ArchiveToolControl {
         ...(deps.now ? { now: deps.now } : {}),
         ...(text.limits ? { limits: text.limits } : {}),
         source: {
-          state: () => this.index.call<{ threads: UploadState[]; excluded: string[]; uncleared: string[]; holdMs?: number }>({ kind: 'uploadState' }, 30_000),
+          state: () => this.index.call<Awaited<ReturnType<TextSource['state']>>>({ kind: 'uploadState' }, 30_000),
+          findNamed: (after) => this.index.call<number | undefined>({ kind: 'findNamed', after }, 30_000),
+          takeNamed: (most, not) => this.index.call<{ id: string; redo: number }[]>({ kind: 'takeNamed', most, not }, 30_000),
           refusal: (threadId, refusal) => this.index.call<void>({ kind: 'refusal', threadId, ...(refusal ? { refusal } : {}) }, 30_000),
           // The values known this moment go first (the worker reads its
           // messages in order), so the stretch is masked with every one.

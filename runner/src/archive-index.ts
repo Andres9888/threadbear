@@ -653,6 +653,11 @@ export class ArchiveIndex {
     // have gone up): dropped from Convex once, then 0 (archive-upload.ts).
     this.db.exec('CREATE TABLE IF NOT EXISTS excluded(id TEXT PRIMARY KEY, maybe INTEGER NOT NULL DEFAULT 1)');
     if (!(this.db.prepare('PRAGMA table_info(excluded)').all() as { name: string }[]).some((c) => c.name === 'maybe')) this.db.exec('ALTER TABLE excluded ADD COLUMN maybe INTEGER NOT NULL DEFAULT 1');
+    // Threads Convex holds text of from before a command given as a tool's
+    // name was left out of what goes up (archive-format.ts toolName), each
+    // with the first seq with one: listed once (findNamed), sent again a few
+    // at a time (takeNamed). By id, as `kept` is, so a rebuild leaves it.
+    this.db.exec('CREATE TABLE IF NOT EXISTS named(id TEXT PRIMARY KEY, seq INTEGER NOT NULL)');
     // The secret values the archive's upload has known, by keyed hash (never
     // the values), each with the epoch it was learned in (noteValues).
     this.db.exec('CREATE TABLE IF NOT EXISTS vals(h TEXT PRIMARY KEY, epoch INTEGER NOT NULL, present INTEGER NOT NULL)');
@@ -1137,6 +1142,7 @@ export class ArchiveIndex {
       if (r) this.dropThread(r);
       this.write('DELETE FROM left_out WHERE id = ?', id);
       this.write('DELETE FROM kept WHERE id = ?', id);
+      this.write('DELETE FROM named WHERE id = ?', id);
       this.dropKept(id);
       this.write('DELETE FROM refusals WHERE id = ?', id);
       this.write('INSERT OR IGNORE INTO excluded(id, maybe) VALUES (?, ?)', id, maybe);
@@ -2218,6 +2224,64 @@ export class ArchiveIndex {
   noteRefusal(id: string, r: Refusal | undefined): void {
     if (r) this.write('INSERT OR REPLACE INTO refusals(id, seq, tries, at, until, fordrop) VALUES (?, ?, ?, ?, ?, ?)', id, r.seq, r.tries, r.at, r.until, r.drop ? 1 : 0);
     else this.write('DELETE FROM refusals WHERE id = ?', id);
+  }
+
+  /**
+   * How many threads are still to go up again for a tool's name that isn't
+   * one (`named`), or 'unlisted' before they've all been looked for. One no
+   * longer here isn't counted: its text goes with it, or is another
+   * runner's. It stays listed, for if it comes back.
+   */
+  namedLeft(): number | 'unlisted' {
+    if (!this.metaValue('named')) return 'unlisted';
+    return (this.read('SELECT count(*) AS c FROM named JOIN threads USING (id)').get() as { c: number }).c;
+  }
+
+  /**
+   * Lists the threads that Convex may hold such a name of, from the one
+   * numbered after `after` on, for about `maxMs`: where to go on from, or
+   * undefined once all are listed. Stopped before that, it's begun again.
+   */
+  findNamed(after: number, maxMs: number): number | undefined {
+    const started = Date.now();
+    const next = this.read('SELECT n, id, sent, moved_in FROM threads WHERE n > ? AND sent >= 0 ORDER BY n LIMIT 1');
+    const first = this.read(`SELECT id FROM rows WHERE id BETWEEN ? AND ? AND (length(tool) > 100 OR tool GLOB '[^A-Za-z_]*' OR tool GLOB '*[^A-Za-z0-9_.:-]*' OR instr(tool, char(0))) ORDER BY id LIMIT 1`);
+    for (let at = after; ; ) {
+      const t = next.get(at) as { n: number; id: string; sent: number; moved_in: number } | undefined;
+      if (!t) {
+        this.write("INSERT OR REPLACE INTO meta(key, value) VALUES('named', 'listed')");
+        return undefined;
+      }
+      at = t.n;
+      const row = first.get(t.n * THREAD + firstOwnSeq(t.moved_in) * PIECES, t.n * THREAD + t.sent * PIECES + PIECES - 1) as { id: number } | undefined;
+      if (row) this.write('INSERT OR REPLACE INTO named(id, seq) VALUES (?, ?)', t.id, seqOf(row.id));
+      if (this.asked() || Date.now() - started >= maxMs) return at;
+    }
+  }
+
+  /**
+   * The next `most` of them, but none of `not` nor one part read: what
+   * Convex holds of each from its first such name on (its own: one moved
+   * away and back since has another runner's before that) is to be redone, as for any
+   * other change (`redo`), and it's off the list in the same write, so it's
+   * never both or neither.
+   */
+  takeNamed(most: number, not: ReadonlySet<string>): { id: string; redo: number }[] {
+    const all = this.read('SELECT id, coalesce(min(redo, at), at) AS redo FROM (SELECT t.id, t.redo, t.last_ts, max(m.seq, t.moved_in) AS at FROM named m JOIN threads t ON t.id = m.id WHERE t.size >= 0) ORDER BY last_ts DESC').all() as { id: string; redo: number }[];
+    const take = all.filter((t) => !not.has(t.id)).slice(0, most).map(({ id, redo }) => ({ id, redo }));
+    if (!take.length) return take;
+    this.db.exec('BEGIN');
+    try {
+      for (const t of take) {
+        this.write('UPDATE threads SET redo = ? WHERE id = ?', t.redo, t.id);
+        this.write('DELETE FROM named WHERE id = ?', t.id);
+      }
+      this.db.exec('COMMIT');
+    } catch (e) {
+      if (this.db.isTransaction) this.db.exec('ROLLBACK');
+      throw e;
+    }
+    return take;
   }
 
   private upload(n: number): Upload | undefined {

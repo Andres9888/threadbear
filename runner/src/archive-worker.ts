@@ -546,7 +546,13 @@ function answer(req: ArchiveRequest): unknown {
     case 'status':
       return stats();
     case 'uploadState':
-      return { threads: index.uploadState(), excluded: index.excludedIds(), uncleared: index.unclearedIds(), holdMs: index.holdLeft() };
+      // `named`: not while threads are still being read in, nor before Convex
+      // said what it holds of each: one of those not known yet would be missed.
+      return { threads: index.uploadState(), excluded: index.excludedIds(), uncleared: index.unclearedIds(), holdMs: index.holdLeft(), ...(listed && !backfill.length && index.marksRead() ? { named: index.namedLeft() } : {}) };
+    case 'findNamed':
+      return index.findNamed(req.after, SLICE_MS);
+    case 'takeNamed':
+      return index.takeNamed(req.most, new Set(req.not));
     case 'refusal':
       index.noteRefusal(req.threadId, req.refusal);
       return undefined;

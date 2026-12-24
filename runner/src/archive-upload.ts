@@ -55,6 +55,9 @@ const NUDGE_MS = 8_000;
 // A thread asked about (TextThreadAnswer) counts as a stretch of these too.
 const LIVE_CHUNKS = 20;
 const BACKFILL_CHUNKS = 4;
+// Threads sent again for a tool's name that isn't one, begun a look (sendNamed):
+// few enough that a look mostly drops and sends the whole of each.
+const NAMED_A_LOOK = 2;
 // And threads asked about at most, a look, whatever comes of it.
 const ASKS_A_LOOK = 8;
 // Private threads whose text it makes sure is gone, a look.
@@ -172,7 +175,11 @@ export type BuiltChunk = { fromSeq: number; toSeq: number; files: Uint8Array[]; 
 export type TextSource = {
   // `uncleared`: private threads whose text Convex may still hold.
   // `holdMs`: nothing is built for that much longer (ArchiveIndex.holdLeft).
-  state(): Promise<{ threads: UploadState[]; excluded: string[]; uncleared: string[]; holdMs?: number }>;
+  // `named`: threads still to be sent again for a tool's name that isn't one
+  // (ArchiveIndex.namedLeft), or that they aren't listed yet; none said while the index can't.
+  state(): Promise<{ threads: UploadState[]; excluded: string[]; uncleared: string[]; holdMs?: number; named?: number | 'unlisted' }>;
+  findNamed(after: number): Promise<number | undefined>;
+  takeNamed(most: number, not: string[]): Promise<{ id: string; redo: number }[]>;
   // Convex won't take the thread (remembered), or, undefined, it will.
   refusal(threadId: string, r: Refusal | undefined): Promise<void>;
   // `fault`: building it failed, for a reason of that thread's own.
@@ -202,6 +209,8 @@ export type UploadStatus = {
   // Threads left for now, each for a reason of its own (the last one's).
   skipped?: number;
   skipReason?: string;
+  // Threads whose text is still to go again without the commands some tools had as names.
+  named?: number;
   usage?: ArchiveUsage;
   error?: string;
   retryAt?: string;
@@ -459,7 +468,7 @@ export class ArchiveUploader {
     }
     for (const [id, until] of this.closedUntil) if (until <= now) this.closedUntil.delete(id);
     const { sweep } = this;
-    const { threads, excluded, uncleared, holdMs } = await this.deps.source.state();
+    const { threads, excluded, uncleared, holdMs, named } = await this.deps.source.state();
     const holdUntil = holdMs !== undefined ? now + holdMs : undefined;
     // Threads no longer in the index (deleted, private, moved away) aren't being worked on here.
     const inIndex = new Set(threads.map((t) => t.id));
@@ -475,6 +484,8 @@ export class ArchiveUploader {
     // First every drop due, whatever happens to the sending (decision 1 of
     // the stage 2 review, round 2): private threads, then each thread's redo.
     if ((await this.dropPrivate(b, marks, excluded, uncleared, now)) && sweep) this.cleanSweep = sweep;
+    if (holdUntil === undefined && named) await this.sendNamed(threads, marks, named, now);
+    else this.stat.named = typeof named === 'number' && named ? named : undefined;
     const notReady = new Set<string>();
     // A thread left for a fault of its sending still has its drops: they never wait.
     for (const t of threads) {
@@ -606,6 +617,37 @@ export class ArchiveUploader {
     this.dropRead.delete(id);
     marks.delete(id);
     await this.deps.source.cleared(id);
+  }
+
+  /**
+   * The threads Convex holds a command of as a tool's name, sent again once:
+   * a few marked as changed from there on, whose drop and re-send are then
+   * those of any other change. No more are begun until those before have
+   * gone up, nor while nothing may, so none waits without its text behind others.
+   */
+  private async sendNamed(threads: UploadState[], marks: Map<string, TextMark>, named: number | 'unlisted', now: number): Promise<void> {
+    const { findNamed, takeNamed, state } = this.deps.source;
+    if (named === 'unlisted') {
+      for (let at: number | undefined = -1; at !== undefined; ) {
+        if (this.closed || !this.deps.on()) return;
+        at = await findNamed(at);
+      }
+      const left = (await state()).named;
+      named = typeof left === 'number' ? left : 0;
+    }
+    this.stat.named = named || undefined;
+    if (!named || now < Math.max(this.pausedUntil, this.overUntil) || this.stat.usage?.allowance === 0) return;
+    // Those that can't go now, or are being worked on (a send of theirs may be held back a while).
+    const not = new Set(threads.filter((t) => this.live.has(t.id) || this.isSkipped(t.id, now) || refused(t, now) || (this.closedUntil.get(t.id) ?? 0) > now || this.isPrivate(t.id)).map((t) => t.id));
+    // With the backfill stopped, only what Convex held before goes.
+    const last = (t: UploadState) => (this.backfillStopped() ? Math.min(t.settled, marks.get(t.id)?.high ?? -1) : t.settled);
+    if (threads.some((t) => t.whole && !not.has(t.id) && (t.redo !== undefined || t.again || last(t) >= this.firstToSend(t, marks)))) return;
+    const taken = await takeNamed(NAMED_A_LOOK, [...not]);
+    this.stat.named = named - taken.length || undefined;
+    for (const { id, redo } of taken) {
+      const t = threads.find((x) => x.id === id);
+      if (t) t.redo = redo;
+    }
   }
 
   // A thread's drops due: what changed after it went up (`redo`, from where
@@ -1058,7 +1100,8 @@ export function formatArchiveUpload(s: UploadStatus): string {
   const index = s.usage?.total !== undefined && s.usage.textTotal !== undefined ? s.usage.total - s.usage.textTotal : 0;
   const usage = total === undefined || limit === undefined ? '' : index ? `; ${mb(total)} of text and ${mb(index)} of search index in use, of the archive's ${mb(limit)} storage limit` : `; ${mb(total)} of the archive's ${mb(limit)} storage limit in use`;
   const skipped = s.skipped ? `, ${s.skipped} left for an hour (${s.skipReason ?? 'refused'})` : '';
-  const sent = `${s.sent} files (${mb(s.bytes)}) sent since start, ${s.behind} threads behind${skipped}`;
+  const named = s.named ? `, ${s.named} threads' text still to go again without the commands some tools had as names` : '';
+  const sent = `${s.sent} files (${mb(s.bytes)}) sent since start, ${s.behind} threads behind${skipped}${named}`;
   switch (s.state) {
     case 'off':
       return '  archive upload: off';

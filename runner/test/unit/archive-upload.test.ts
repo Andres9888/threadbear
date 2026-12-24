@@ -15,7 +15,7 @@ import { ArchiveIndex, maskedEpoch, type ScanCursor, type UploadState } from '..
 import { Looks, MAX_WAITS } from '../../src/archive-looks.ts';
 import { formatArchiveLimits, parseSize } from '../../src/archive-limits.ts';
 import { DatabaseSync } from 'node:sqlite';
-import { inflateRaw, packFiles, readHeader } from '../../src/archive-format.ts';
+import { inflateRaw, packFiles, readHeader, toolName } from '../../src/archive-format.ts';
 import { endWorker, startWorker } from '../../src/worker-end.ts';
 import { ArchiveSearch, formatArchiveSearch, type IndexedThread } from '../../src/archive-search.ts';
 import { buildExit, formatBuild, type BuildResult } from '../../src/archive-build.ts';
@@ -241,8 +241,10 @@ function source(index: ArchiveIndex, excluded?: () => string[]): TextSource {
     state: async () => {
       const ex = excluded ? excluded() : index.excludedIds();
       const holdMs = index.holdLeft();
-      return { threads: index.uploadState(), excluded: ex, uncleared: excluded ? ex : index.unclearedIds(), ...(holdMs !== undefined ? { holdMs } : {}) };
+      return { threads: index.uploadState(), excluded: ex, uncleared: excluded ? ex : index.unclearedIds(), ...(holdMs !== undefined ? { holdMs } : {}), named: index.namedLeft() };
     },
+    findNamed: async (after) => index.findNamed(after, 0),
+    takeNamed: async (most, not) => index.takeNamed(most, new Set(not)),
     refusal: async (id, r) => index.noteRefusal(id, r),
     chunk: async (a) => {
       const c = index.chunk(a.threadId, a.from, a.to, { maxChars: a.maxChars, maxBlock: a.maxBlock, maxBytes: a.maxFile, maxEvent: a.maxEvent });
@@ -3212,6 +3214,8 @@ test("an index made again under an uploader whose marks are cached: a stretch pa
     sent: (marks, doubt) => source(current).sent(marks, doubt),
     confirm: (marks, o) => source(current).confirm(marks, o),
     refusal: (id, r) => source(current).refusal(id, r),
+    findNamed: (after) => source(current).findNamed(after),
+    takeNamed: (most, not) => source(current).takeNamed(most, not),
   };
   const u = uploader({ index, backend: () => be.api, source: src });
   await u.run();
@@ -8651,4 +8655,271 @@ test("S4b: a build whose nums call fails builds nothing and touches nothing: its
   } finally {
     await c.s.close();
   }
+});
+
+// ---- text sent before a command given as a tool's name was left out (archive-format.ts toolName), sent again once
+
+const COMMAND = "sed -n '1,20p' notes.txt";
+// The index as one from before it: which threads are to go again not known.
+function unlist(dbFile: string): void {
+  const db = new DatabaseSync(dbFile);
+  db.exec("PRAGMA busy_timeout = 5000; DELETE FROM meta WHERE key = 'named'; DELETE FROM named");
+  db.close();
+}
+const idOf = (i: number) => `${String(i).padStart(8, '0')}-aaaa-4000-8000-000000000001`;
+// `n` threads, the first the newest, each with a command as a tool's name at seq 3 and all of it in Convex.
+async function namedThreads(n: number, clock = { t: T0 }) {
+  const s = setup();
+  const ids = Array.from({ length: n }, (_, i) => idOf(i + 1));
+  const threads = ids.map((id, i) => {
+    const t = new Thread(s.threadsDir, id);
+    const ts = new Date(T0 + (n - i) * 3600_000).toISOString();
+    t.add(...[user('start'), agent('noted'), call('c', COMMAND, { command: COMMAND }), result('c', 'hi'), turnEnd].map((e) => ({ ...e, ts })));
+    s.index.catchUp(id);
+    return t;
+  });
+  const be = new FakeBackend();
+  const u = uploader({ index: s.index, backend: () => be.api, clock });
+  for (let i = 0; i < n; i++) await u.run();
+  assert.deepEqual(ids.map((id) => be.stored.get(id)?.throughSeq), ids.map(() => 5));
+  unlist(s.dbFile);
+  be.calls.length = 0;
+  return { ...s, ids, threads, be, u, clock };
+}
+const drops = (be: FakeBackend) => be.calls.filter((c) => c.startsWith('dropText'));
+const filesOf = (be: FakeBackend, id: string) => be.rows.filter((r) => r.threadId === id).map((r) => r.storageId);
+
+test("threads with a command as a tool's name go again once, from there on, two a look and none before those are back: the others stay, the old files go, and status counts down", async () => {
+  const { index, threadsDir, dbFile, ids, be, u } = await namedThreads(5);
+  const plain = new Thread(threadsDir, A);
+  plain.add(user('plain'), call('c', 'Bash', { command: 'ls' }), result('c', 'a.txt'), turnEnd);
+  index.catchUp(A);
+  await u.run();
+  unlist(dbFile);
+  be.calls.length = 0;
+  const old = new Map([A, ...ids].map((id) => [id, filesOf(be, id)]));
+  const gone = () => ids.filter((id) => !old.get(id)!.some((f) => be.files.has(f)));
+  const back = () => ids.every((id) => be.stored.get(id)!.throughSeq === 5 && be.texts(id).size === 4);
+  const left: (number | undefined)[] = [];
+  for (let i = 1; i <= 3; i++) {
+    await u.run();
+    assert.ok(back(), 'none waits for a later look');
+    left.push(u.status().named);
+    assert.deepEqual(gone(), ids.slice(0, i * 2), 'newest first');
+  }
+  assert.deepEqual(left, [3, 1, undefined]);
+  assert.deepEqual(drops(be), ids.map(() => 'dropText 3'));
+  assert.deepEqual(filesOf(be, A), old.get(A), "a thread with none isn't sent again");
+  assert.equal(index.namedLeft(), 0);
+  // Once: not at the next look, nor after a restart.
+  const n = be.calls.length;
+  await u.run();
+  await uploader({ index, backend: () => be.api }).run();
+  assert.deepEqual(be.calls.slice(n).filter((c) => c !== 'thread'), []);
+  assert.doesNotMatch(formatArchiveUpload(u.status()), /still to go again/);
+});
+
+test("a thread with a command as a tool's name keeps its text while nothing can go up: at the limit, not allowed, the index held, or others still behind", async () => {
+  const clock = { t: T0 };
+  const { index, ids, be, u, threads } = await namedThreads(3, clock);
+  const kept = (v = u) => {
+    assert.deepEqual(drops(be), []);
+    assert.equal(v.status().named, 3, 'counted all the same');
+  };
+  // The index waiting for a value missing at its start.
+  assert.equal(index.findNamed(-1, 60_000), undefined);
+  const src = source(index);
+  const held = uploader({ index, backend: () => be.api, clock, source: { ...src, state: async () => ({ ...(await src.state()), holdMs: 60_000 }) } });
+  await held.run();
+  assert.equal(held.status().state, 'held');
+  kept(held);
+  assert.match(formatArchiveUpload(held.status()), /3 threads' text still to go again/);
+  // Not allowed.
+  be.allowed = false;
+  const off = uploader({ index, backend: () => be.api, clock });
+  await off.run();
+  await off.run();
+  assert.equal(off.status().state, 'notAllowed');
+  kept(off);
+  be.allowed = true;
+  // Another's new text to go: that first.
+  threads[2]!.add(user('more'), turnEnd);
+  index.catchUp(ids[2]!);
+  await u.run();
+  kept();
+  assert.equal(be.stored.get(ids[2]!)!.throughSeq, 7);
+  // At the limit, as a thread being worked on found (its text waiting holds up nothing else).
+  const worked = new Thread(threads[0]!.dir, B);
+  worked.add(user('new'), turnEnd);
+  index.catchUp(B);
+  be.stored.set(B, { threadId: B, throughSeq: -1 });
+  let first = true;
+  const v = uploader({ index, backend: () => be.api, clock, source: { ...src, state: async () => ({ ...(await src.state()), ...(first ? { named: undefined } : {}) }) } });
+  v.noteEvent(B, 'turn.completed');
+  clock.t += 10 * 60_000;
+  be.fail = 'later';
+  await v.run();
+  first = false;
+  await v.run();
+  assert.equal(v.status().state, 'over');
+  kept(v);
+  // Room again: two, then the last.
+  be.fail = undefined;
+  clock.t += 20 * 60_000;
+  await v.run();
+  await v.run();
+  await v.run();
+  assert.equal(drops(be).length, 3);
+  assert.equal(index.namedLeft(), 0);
+});
+
+test("sending threads again for a tool's name, stopped anywhere: while they're listed, once taken, once dropped; the next start ends it, once each", async () => {
+  for (const at of ['listing', 'taken', 'dropped', 'sending'] as const) {
+    const { index, ids, be } = await namedThreads(3);
+    const stop = new IndexStopped('handed over');
+    const src = source(index);
+    let calls = 0;
+    const cut: TextSource = {
+      ...src,
+      findNamed: async (after) => (at === 'listing' && ++calls === 2 ? Promise.reject(stop) : src.findNamed(after)),
+      takeNamed: async (most, not) => {
+        const t = await src.takeNamed(most, not);
+        if (at === 'taken') throw stop;
+        return t;
+      },
+      clearRedo: async (id, redo, again) => (at === 'dropped' ? Promise.reject(stop) : src.clearRedo(id, redo, again)),
+      chunk: async (a) => (at === 'sending' ? Promise.reject(stop) : src.chunk(a)),
+    };
+    await uploader({ index, backend: () => be.api, source: cut }).run();
+    assert.equal(index.namedLeft(), at === 'listing' ? 'unlisted' : 1, at);
+    const u = uploader({ index, backend: () => be.api });
+    for (let i = 0; i < 3; i++) await u.run();
+    assert.equal(index.namedLeft(), 0, at);
+    for (const id of ids) {
+      assert.equal(be.stored.get(id)!.throughSeq, 5, at);
+      assert.deepEqual([...be.texts(id).keys()], [1, 2, 3, 4], at);
+    }
+    assert.equal(be.files.size, be.rows.length, 'no old file left');
+    assert.equal(drops(be).length, at === 'dropped' ? 4 : 3, at);
+  }
+});
+
+test("a listed thread made private, deleted, moved away, live, refused or part read since: none is taken, none holds up the rest", async () => {
+  const { index, threads, ids, be, dbFile } = await namedThreads(6);
+  const [live, refused, part, secret, deleted, last] = ids as [string, string, string, string, string, string];
+  assert.equal(index.findNamed(-1, 60_000), undefined);
+  assert.equal(index.namedLeft(), 6);
+  index.exclude(secret);
+  index.drop(deleted);
+  assert.equal(index.namedLeft(), 4, 'those no longer here not counted');
+  index.noteRefusal(refused, { seq: 5, at: T0, tries: 9, until: T0 + 3600_000 });
+  // More of it to read than one slice reads.
+  threads[2]!.add(...Array.from({ length: 5000 }, (_, i) => agent(`more ${i}`)));
+  index.catchUp(part, [], 0);
+  assert.equal(stateOf(index, part)!.whole, false);
+  const u = uploader({ index, backend: () => be.api });
+  u.noteEvent(live, 'assistant.text');
+  await u.run();
+  assert.deepEqual(drops(be).sort(), ['dropText 0', 'dropText 3'], 'the private one as ever, and the last');
+  assert.equal(be.stored.has(secret), false);
+  assert.deepEqual([...be.texts(last).keys()], [1, 2, 3, 4]);
+  assert.equal(u.status().named, 1 + 1 + 1);
+  // Its turn over: it goes.
+  u.noteEvent(live, 'turn.completed');
+  for (let i = 0; i < 3; i++) await u.run();
+  assert.equal(drops(be).length, 3);
+  assert.equal(be.stored.get(live)!.throughSeq, 5);
+  // Private: off the list for good. One back later still is on it.
+  const db = new DatabaseSync(dbFile, { readOnly: true });
+  assert.equal((db.prepare('SELECT count(*) AS n FROM named WHERE id = ?').get(secret) as { n: number }).n, 0);
+  db.close();
+  index.catchUp(deleted);
+  assert.equal(index.namedLeft(), 3);
+});
+
+test("another runner's text before a move-in note isn't sent again for a tool's name, whether it was listed before the move or after", () => {
+  const { index, threadsDir } = setup();
+  const t = new Thread(threadsDir, A);
+  const note: Ev = { type: 'system.note', text: 'Moved from Laptop to Mini, in /x.' };
+  t.add(user('there'), call('c', COMMAND, {}), result('c', 'hi'), turnEnd, note, user('here'), turnEnd);
+  index.catchUp(A);
+  index.noteSent(A, 7);
+  const listed = () => {
+    unlist(path.join(path.dirname(threadsDir), 'archive-search', 'index.db'));
+    assert.equal(index.findNamed(-1, 60_000), undefined);
+    return index.namedLeft();
+  };
+  assert.equal(listed(), 0, 'only theirs');
+  t.add(call('d', COMMAND, {}), result('d', 'hi'), turnEnd);
+  index.catchUp(A);
+  assert.equal(listed(), 0, "not sent yet: it goes up without it");
+  index.noteSent(A, 10);
+  assert.equal(listed(), 1);
+  // Moved away and back since it was listed: from the new note on.
+  t.add(note, user('back'), turnEnd);
+  index.catchUp(A);
+  assert.deepEqual(index.takeNamed(2, new Set()), [{ id: A, redo: 11 }]);
+  assert.equal(stateOf(index, A)!.redo, 11);
+  assert.equal(index.namedLeft(), 0);
+});
+
+test("what's to go again from sooner for another reason stays so; the list is any tool toolName wouldn't show, and only those", () => {
+  const names = ['Bash', 'mcp__x__do.it', 'a:b-c', '_x', 'n'.repeat(100), 'n'.repeat(101), COMMAND, 'ls', 'ls\n', '1x', '-x', '', ' Bash', 'Bash ', 'é', 'a]b', 'a[b', 'a^b', 'a*', 'a/b', 'a\u0000b', '\u0000'];
+  const { index, threadsDir, dbFile } = setup();
+  const want: string[] = [];
+  for (const [i, name] of names.entries()) {
+    const t = new Thread(threadsDir, idOf(i + 1));
+    t.add(user('start'), call('c', name, {}), result('c', 'hi'), turnEnd);
+    index.catchUp(t.id);
+    index.noteSent(t.id, 4);
+    if (name && toolName(name) === undefined) want.push(t.id);
+  }
+  assert.equal(want.length, 15);
+  assert.equal(index.findNamed(-1, 60_000), undefined);
+  const db = new DatabaseSync(dbFile);
+  db.prepare('UPDATE threads SET redo = 1 WHERE id = ?').run(want[0]!);
+  db.close();
+  const taken = index.takeNamed(100, new Set());
+  assert.deepEqual(taken.map((t) => t.id).sort(), want);
+  assert.deepEqual(taken.filter((t) => t.redo !== 2), [{ id: want[0], redo: 1 }]);
+});
+
+test("the runner sends such threads again by itself, once all are read in, and says how many are left", async () => {
+  const { home, index, dbFile, ids, be } = await namedThreads(3);
+  index.close();
+  // The index lost too: made again, none is listed until every thread is in.
+  fs.rmSync(path.dirname(dbFile), { recursive: true });
+  const old = be.rows.map((r) => r.storageId);
+  const recs = new Map<string, IndexedThread>(ids.map((id) => [id, meta(id)]));
+  const start = () =>
+    new ArchiveSearch({
+      home,
+      log: nullLogger,
+      on: () => true,
+      known: new KnownValues({ env: {}, folders: false }),
+      scrub: (t) => t,
+      threads: () => [...recs.values()],
+      thread: (id) => recs.get(id),
+      ids: () => ids,
+      text: { backend: () => be.api, sha256: (x) => crypto.createHash('sha256').update(x).digest('hex') },
+    });
+  const seen = new Set<number | undefined>();
+  const s = start();
+  try {
+    s.start();
+    await until(async () => {
+      await s.uploadNow();
+      seen.add(s.status()?.upload?.named);
+      return !old.some((f) => be.files.has(f));
+    }, 'sent again');
+    await s.uploadNow();
+    assert.ok(seen.has(1), [...seen].join());
+    assert.equal(s.status()?.upload?.named, undefined);
+    assert.deepEqual(ids.map((id) => be.stored.get(id)!.throughSeq), [5, 5, 5]);
+  } finally {
+    await s.close();
+  }
+  const db = new DatabaseSync(dbFile, { readOnly: true });
+  assert.deepEqual(db.prepare("SELECT (SELECT value FROM meta WHERE key = 'named') AS v, (SELECT count(*) FROM named) AS n").get(), Object.assign(Object.create(null), { v: 'listed', n: 0 }));
+  db.close();
 });

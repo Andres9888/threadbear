@@ -2957,6 +2957,23 @@ stops offering Agent Archive's thread search.
        can't, and only then does the local proof say why it isn't. What
        neither explains is printed as NOT EXPLAINED: a fault, a word Convex
        weighs differently, or a moved thread when more came than are named. It costs up to 11 searches, one after another.
+     - A command as a tool's name (24 Dec). Some agents, up to 9 Dec, gave a
+       command's whole text as its tool's name. A text file's header held it
+       unmasked, and a search couldn't read a header with one of over 1,000
+       characters. Now a tool is said only if it's a name (`toolName`), in
+       new files, Convex's answers and this computer's own search and
+       read_thread. 336 threads had gone up with one (356 of 10,006 files), so the
+       runner sends those again by itself, once: it lists them in its index
+       (`named`, a second or so), then marks two a look as changed from the
+       first such tool on (`redo`), so the drop and the sending are those of
+       any other change. Two at a time and only while nothing else waits to
+       go, as all drops go in one look but only four files do: marked all at once,
+       some would have had no text in Convex for an hour. About 85 minutes in
+       all. `tb status` counts those left. `node
+       runner/scripts/archive-names.ts <deployment>` reads every stored
+       header and counts the files with such a name: none, once it's done.
+       An index made again from nothing sends them once more, as it can't
+       tell what was sent since.
    - For piece C, from S8's reviews: what of a thread other computers can't
      find yet. A first go (`notFindable`) said "nothing missing" in the
      cases below, so it was taken out (C3, above, says them). Its tests, one each:
