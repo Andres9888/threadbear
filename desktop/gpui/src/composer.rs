@@ -922,7 +922,7 @@ impl Composer {
 
     // ---- Sending ----
 
-    fn loading_pictures(&self, cx: &App) -> bool {
+    pub(crate) fn loading_pictures(&self, cx: &App) -> bool {
         let mut inputs = if self.editing.is_some() {
             Vec::new()
         } else {
@@ -2982,10 +2982,15 @@ impl Render for Composer {
         let creating = self.creating(cx);
         // Typing, answering and sending wait while the thread moves.
         let locked = creating || moving.is_some();
-        let send_button = self.render_send_button(running, creating, cx);
+        let stacked = self.shows_send_stack(running, locked, cx);
+        let send_button = if stacked {
+            self.render_send_stack(cx)
+        } else {
+            self.render_send_button(running, creating, cx)
+        };
         // Right-click it to send the message later (composer_send.rs).
         let show_corner =
-            !creating && !self.loading_pictures(cx) && (!running || self.can_send(cx));
+            !stacked && !creating && !self.loading_pictures(cx) && (!running || self.can_send(cx));
         let send_button = self.with_send_menu(send_button, show_corner, cx);
         let controls = self.render_controls(send_button, window, cx);
         // The box: the limit box and open card, each over a line, then the
@@ -3085,7 +3090,13 @@ impl Render for Composer {
                     .w_full()
                     .flex()
                     .flex_col()
-                    .child(self.render_text_field(locked, cx))
+                    .child(
+                        div()
+                            .w_full()
+                            // The stack stands beside the words as well as the chips.
+                            .when(stacked, |s| s.pr(px(style::size::SEND_STACK_WIDTH + 10.)))
+                            .child(self.render_text_field(locked, cx)),
+                    )
                     .children(self.easing(cx))
                     .children(thread_picker),
             )

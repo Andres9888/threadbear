@@ -1975,6 +1975,9 @@ impl Threadbear {
         &self,
         intent: crate::composer_send::SendIntent,
     ) -> Option<DecisionAdvance> {
+        if matches!(intent, crate::composer_send::SendIntent::Stay) {
+            return None;
+        }
         let once = matches!(intent, crate::composer_send::SendIntent::NextDecision);
         (once || self.settings.saved.open_next_decision_after_send == Some(true)).then(|| {
             DecisionAdvance {
@@ -1995,20 +1998,47 @@ impl Threadbear {
             && self.open_next_decision(window, cx)
     }
 
+    /// The threads Next Decision looks through, in the order they're shown.
+    fn decision_rows(
+        &self,
+        cx: &App,
+        now: i64,
+    ) -> Vec<std::sync::Arc<threadbear_core::inbox::ThreadSummary>> {
+        self.shown_sections(cx, now)
+            .iter()
+            .filter(|s| s.key == "starred" || s.key == "inbox")
+            .flat_map(|s| &s.rows)
+            .filter(|t| !crate::thread::sending_now(&t.id, cx))
+            .cloned()
+            .collect()
+    }
+
+    /// How many other threads have a decision waiting, when `thread` is the
+    /// one open in the main panel: what a send there could go on to. None
+    /// anywhere else, as sending from there doesn't move the main panel.
+    pub(crate) fn decisions_after(&self, thread: &str, cx: &App) -> Option<usize> {
+        let place = self.place();
+        if place.home || place.project.is_some() || place.thread.as_deref() != Some(thread) {
+            return None;
+        }
+        let now = crate::now_ms();
+        let rows = self.decision_rows(cx, now);
+        let rows: Vec<_> = rows.iter().map(|t| t.as_ref()).collect();
+        Some(threadbear_core::inbox::other_decisions(
+            &rows,
+            Some(thread),
+            now,
+        ))
+    }
+
     pub(crate) fn open_next_decision(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let now = crate::now_ms();
-        let sections = self.shown_sections(cx, now);
-        let rows: Vec<_> = sections
-            .iter()
-            .filter(|s| s.key == "starred" || s.key == "inbox")
-            .flat_map(|s| &s.rows)
-            .filter(|t| !crate::thread::sending_now(&t.id, cx))
-            .map(|t| t.as_ref())
-            .collect();
+        let rows = self.decision_rows(cx, now);
+        let rows: Vec<_> = rows.iter().map(|t| t.as_ref()).collect();
         let Some(next) =
             threadbear_core::inbox::next_decision(&rows, self.selected.as_deref(), now)
         else {

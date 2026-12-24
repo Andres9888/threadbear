@@ -201,6 +201,13 @@ Then('the composer shows the sticky decision bar {string}', async function (this
   await this.until(`the sticky decision bar "${expected}"`, (d) => stickyCard(d) === expected);
 });
 
+// By the name it has for VoiceOver, wherever it is in the window.
+When('I click the button {string}', async function (this: ThreadbearWorld, title: string) {
+  await this.until(`the button "${title}"`, async () => {
+    return this.app.do({ cmd: 'click', title }).then(() => true, () => false);
+  });
+});
+
 When('I click the sticky decision bar', async function (this: ThreadbearWorld) {
   await this.app.do({ cmd: 'click', title: 'Jump to decision card', tip: 'Jump to decision card' });
 });

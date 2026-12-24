@@ -5,10 +5,11 @@ use crate::composer::Composer;
 use crate::style::{self, px};
 use crate::tips::Tip as _;
 use gpui_kit::assets::IconName;
+use gpui_kit::base::A11yDisabledExt as _;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{v_flex, Icon, Sizable as _};
+use gpui_kit::component::{v_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use threadbear_core::chrono::Local;
@@ -20,13 +21,19 @@ pub(crate) const SCHEDULE_TITLE: &str = "Schedule…";
 /// What the send button's states are called to VoiceOver and to a script
 /// (SendButton's accessibility labels).
 #[cfg(feature = "automation")]
-const SEND_BUTTON_NAMES: [&str; 4] = ["Send", "Stop", "Stopping", "Starting the thread"];
+const SEND_BUTTON_NAMES: [&str; 5] = ["Send", "Stop", "Stopping", "Starting the thread", SEND_STAY];
+
+/// The two stacked buttons a decision has in Send's place (`render_send_stack`).
+const SEND_NEXT: &str = "Send and open next decision";
+const SEND_STAY: &str = "Send and stay here";
 
 #[derive(Clone, Copy)]
 pub(crate) enum SendIntent {
     Normal,
     Once(SendOnce),
     NextDecision,
+    /// Stays on the thread, whatever Open next decision after sending says.
+    Stay,
 }
 
 impl SendIntent {
@@ -184,6 +191,112 @@ impl Composer {
             provider,
             crate::now_ms(),
         )
+    }
+
+    /// Whether Send is two buttons: an open decision in the main panel, with
+    /// another one waiting to go on to.
+    pub(crate) fn shows_send_stack(&self, running: bool, locked: bool, cx: &App) -> bool {
+        !running
+            && !locked
+            && self.editing.is_none()
+            && !self.loading_pictures(cx)
+            && self.open_card(cx).is_some_and(|c| !c.is_done())
+            && self.other_decisions(cx) > 0
+    }
+
+    /// Other threads with a decision waiting that sending here could open.
+    pub(crate) fn other_decisions(&self, cx: &App) -> usize {
+        self.app
+            .upgrade()
+            .zip(self.thread_id.as_deref())
+            .and_then(|(app, id)| app.read(cx).decisions_after(id, cx))
+            .unwrap_or(0)
+    }
+
+    /// Next over Stay, as tall as the box (Andres's pick, 24 Dec 2026): both
+    /// send, and Next goes on to the next decision. Both wait for an answer
+    /// or words, so a second click can't answer the decision it lands on.
+    pub(crate) fn render_send_stack(&self, cx: &mut Context<Self>) -> AnyElement {
+        let can_send = self.can_send(cx);
+        let key = self.app.upgrade().and_then(|a| {
+            a.read(cx).shortcut_display(
+                threadbear_core::shortcuts::ShortcutCommand::SendAndOpenNextDecision,
+            )
+        });
+        let next_tip = match key {
+            Some(key) => format!("{SEND_NEXT} ({key})"),
+            None => SEND_NEXT.to_owned(),
+        };
+        let button = |id: &'static str, name: &'static str, words: &'static str, main: bool| {
+            let (fg, bg) = match (can_send, main) {
+                (false, _) => (style::faint_text(cx), style::send_faint_fill(cx)),
+                (true, true) => (cx.theme().background, cx.theme().foreground),
+                (true, false) => (style::label_text(cx), style::button_fill(cx)),
+            };
+            div()
+                .id(id)
+                .test_support()
+                .role(Role::Button)
+                .aria_label(name)
+                .w_full()
+                .h(px(style::size::SEND_STACK_BUTTON))
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(4.))
+                .rounded(px(9.))
+                .bg(bg)
+                .text_color(fg)
+                .text_size(px(style::size::LABEL))
+                .font_weight(FontWeight::SEMIBOLD)
+                .when(can_send, |s| s.cursor_pointer().hover(|s| s.opacity(0.85)))
+                .child(
+                    Icon::from(IconName::ArrowUp)
+                        .with_size(px(14.))
+                        .text_color(fg),
+                )
+                .child(words)
+        };
+        v_flex()
+            .flex_none()
+            .w(px(style::size::SEND_STACK_WIDTH))
+            .gap(px(4.))
+            .child(
+                button("composer-send-next", SEND_NEXT, "Next", true)
+                    .when(can_send, |s| {
+                        s.on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                            // Half of a double-click could land on the next decision.
+                            if ev.click_count() < 2 {
+                                this.click_send_next(window, cx)
+                            }
+                        }))
+                    })
+                    .tip(next_tip)
+                    .a11y_disabled(!can_send),
+            )
+            .child(
+                button("composer-send-stay", SEND_STAY, "Stay", false)
+                    .when(can_send, |s| {
+                        s.on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                            if ev.click_count() < 2 {
+                                this.send_with_intent(SendIntent::Stay, window, cx)
+                            }
+                        }))
+                    })
+                    .tip("Send and stay here. Right-click for more options")
+                    .a11y_disabled(!can_send),
+            )
+            .into_any_element()
+    }
+
+    /// As its shortcut goes: with only answers picked, an ask still open
+    /// comes first, so leaving the thread never sends a half-answered card.
+    fn click_send_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let intent = SendIntent::NextDecision;
+        if self.input.read(cx).value().is_empty() && self.return_with_picks(intent, window, cx) {
+            return;
+        }
+        self.send_with_intent(intent, window, cx);
     }
 
     /// The send button (or Stop, or a spinner, as it stands) with its

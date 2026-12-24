@@ -448,6 +448,13 @@ anything you wrote in the message box at the end. Return in an empty
 message box does the same with your picks. To send with some left
 unanswered, press ⌘Return.
 
+When another thread has a decision waiting too, Send becomes two buttons while
+a decision is open. **Next** sends your answer and opens the next decision, and
+**Stay** sends it and keeps you on the thread. Both are grey until you pick an
+answer or type something. If the card has another ask still open, Next goes to
+that ask first. **Skip ›** at the top of the card opens the next decision
+without sending. Right-click either button for the times you can send it later.
+
 You can answer a card without the mouse. With the message box empty, each
 answer of the ask in front shows a number: press it to pick that answer,
 or 0 for Something else. ↑ and ↓ move a highlight through the answers

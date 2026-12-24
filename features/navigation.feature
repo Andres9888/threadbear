@@ -93,6 +93,56 @@ Feature: Getting around the app
     Then the open thread is "Ship the beta to TestFlight"
     And the card in the composer says "Needs you"
 
+  @nav.nextdecision @nav.sendstack
+  Scenario: Next on a decision sends the answer and opens the next decision
+    When I open the thread "Morning brief"
+    And the agent there finishes a long reply that asks for a decision
+    And I pick answer 2 of ask 1 on the card
+    And I click the button "Send and open next decision"
+    Then the open thread is "Ship the beta to TestFlight"
+    And the box shows no picked answers
+    When I open the thread "Morning brief"
+    Then the transcript shows my message "Ship the depth cutout prototype? Keep testing"
+
+  @nav.nextdecision @nav.sendstack
+  Scenario: Stay sends the answer and keeps the thread, even with auto-advance on
+    When I open the thread "Morning brief"
+    And the agent there finishes a long reply that asks for a decision
+    And I open Settings on "general"
+    And I press "Open next decision after sending" in Settings
+    And I close the Settings window
+    And I pick answer 2 of ask 1 on the card
+    And I click the button "Send and stay here"
+    Then the transcript shows my message "Ship the depth cutout prototype? Keep testing"
+    And the open thread is "Morning brief"
+
+  @nav.nextdecision @nav.sendstack
+  Scenario: Next with nothing picked does nothing
+    When I open the thread "Morning brief"
+    And the agent there finishes a long reply that asks for a decision
+    And I click the button "Send and open next decision"
+    Then the open thread is "Morning brief"
+    And the card in the composer asks "Ship the depth cutout prototype?"
+
+  @nav.nextdecision @nav.sendstack
+  Scenario: Next with an ask still open stays on the card
+    When I open the thread "Morning brief"
+    And the agent there finishes a long reply that asks for a decision
+    And I open the thread "Ship the beta to TestFlight"
+    And I pick answer 1 of ask 1 on the card
+    And I click the button "Send and open next decision"
+    Then the open thread is "Ship the beta to TestFlight"
+    And the transcript doesn't show my message "1. Accept the new agreement in App Store Connect"
+
+  @nav.nextdecision @nav.sendstack
+  Scenario: Skip opens the next decision and sends nothing
+    When I open the thread "Morning brief"
+    And the agent there finishes a long reply that asks for a decision
+    And I click the button "Skip to the next decision"
+    Then the open thread is "Ship the beta to TestFlight"
+    When I open the thread "Morning brief"
+    Then the card in the composer asks "Ship the depth cutout prototype?"
+
   @nav.nextdecision
   Scenario: An accepted request opens the next decision when the setting is on
     When I open the thread "Morning brief"

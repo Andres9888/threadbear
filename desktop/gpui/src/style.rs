@@ -432,6 +432,9 @@ pub mod size {
     pub const CHIP: f32 = 13.;
     pub const COMPOSER_CONTROLS: f32 = 28.;
     pub const SEND_BUTTON: f32 = 36.;
+    /// Next and Stay, one over the other in Send's place on a decision.
+    pub const SEND_STACK_WIDTH: f32 = 78.;
+    pub const SEND_STACK_BUTTON: f32 = 30.;
     /// A picture's chip among the words (PictureChip.Metrics at 15 pt).
     pub const CHIP_HEIGHT: f32 = 20.;
     /// A picture in the strip over the words (AttachmentThumbnail.size).

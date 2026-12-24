@@ -1070,12 +1070,7 @@ pub fn next_decision<'a>(
     rows[start..]
         .iter()
         .chain(&rows[..start])
-        .find(|t| {
-            Some(t.id.as_str()) != current
-                && !t.snoozed(now_ms)
-                && t.waiting_on_mike()
-                && t.asks.as_ref().is_some_and(|asks| !asks.is_empty())
-        })
+        .find(|t| Some(t.id.as_str()) != current && open_decision(t, now_ms))
         .map(|t| t.id.as_str())
 }
 
@@ -1097,6 +1092,19 @@ pub fn next_needing_you<'a>(
         .chain(above)
         .find(|t| Some(t.id.as_str()) != current && t.awaits_answer(now_ms))
         .map(|t| t.id.as_str())
+}
+
+/// How many threads `next_decision` could go to from `current`.
+pub fn other_decisions(rows: &[&ThreadSummary], current: Option<&str>, now_ms: i64) -> usize {
+    rows.iter()
+        .filter(|t| Some(t.id.as_str()) != current && open_decision(t, now_ms))
+        .count()
+}
+
+fn open_decision(t: &ThreadSummary, now_ms: i64) -> bool {
+    !t.snoozed(now_ms)
+        && t.waiting_on_mike()
+        && t.asks.as_ref().is_some_and(|asks| !asks.is_empty())
 }
 
 /// `ThreadSections.needsYouCount`: the threads waiting on Mike, for the Dock
@@ -1729,6 +1737,9 @@ mod tests {
         assert_eq!(next_decision(&rows, Some("t3"), now()), Some("t1"));
         assert_eq!(next_decision(&rows, Some("missing"), now()), Some("t1"));
         assert_eq!(next_decision(&[&first, &ordinary], Some("t1"), now()), None);
+        assert_eq!(other_decisions(&rows, Some("t1"), now()), 1);
+        assert_eq!(other_decisions(&rows, Some("missing"), now()), 2);
+        assert_eq!(other_decisions(&[&first, &ordinary], Some("t1"), now()), 0);
     }
 
     #[test]

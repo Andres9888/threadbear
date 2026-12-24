@@ -2457,7 +2457,16 @@ impl Composer {
                         }
                     },
                 ));
-            heading = heading.child(right);
+            heading = heading.child(
+                h_flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(10.))
+                    .children(self.render_skip(false, cx))
+                    .child(right),
+            );
+        } else {
+            heading = heading.children(self.render_skip(true, cx));
         }
         let mut column = v_flex()
             .w_full()
@@ -2527,6 +2536,58 @@ impl Composer {
             }
         }
         column.into_any_element()
+    }
+
+    /// "3 waiting · Skip ›": on to the next decision with nothing sent. The
+    /// count is left off a paged card, whose ‹ 1 of 3 › is there already.
+    fn render_skip(&self, counted: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let others = self.other_decisions(cx);
+        if others == 0 {
+            return None;
+        }
+        let app = self.app.clone();
+        let key = self.app.upgrade().and_then(|a| {
+            a.read(cx)
+                .shortcut_display(threadbear_core::shortcuts::ShortcutCommand::NextDecision)
+        });
+        let tip = match key {
+            Some(key) => format!("Go to the next decision without sending ({key})"),
+            None => "Go to the next decision without sending".to_owned(),
+        };
+        Some(
+            h_flex()
+                .flex_none()
+                .items_center()
+                .gap(px(8.))
+                .text_size(px(style::size::LABEL))
+                .when(counted, |row| {
+                    row.child(
+                        div()
+                            .text_color(style::secondary_label(cx))
+                            .child(format!("{} waiting", others + 1)),
+                    )
+                })
+                .child(
+                    div()
+                        .id("card-skip")
+                        .test_support()
+                        .role(Role::Button)
+                        .aria_label("Skip to the next decision")
+                        .cursor_pointer()
+                        .text_color(style::accent(cx))
+                        .hover(|s| s.opacity(0.85))
+                        .child("Skip ›")
+                        .on_click(move |_, window, cx| {
+                            let app = app.clone();
+                            window.defer(cx, move |window, cx| {
+                                app.update(cx, |app, cx| app.open_next_decision(window, cx))
+                                    .ok();
+                            });
+                        })
+                        .tip(tip),
+                )
+                .into_any_element(),
+        )
     }
 
     fn render_card_ask(
