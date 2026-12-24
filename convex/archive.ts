@@ -1270,7 +1270,7 @@ async function sharesByLeave(ctx: QueryCtx | MutationCtx, runnerId: string): Pro
  */
 export const listRunnerArchives = query({
   args: { key: v.string() },
-  returns: v.array(v.object({ runnerId: v.string(), name: v.string(), live: v.boolean(), shares: v.boolean(), searches: v.boolean(), used: usedToday, textBytes: v.number(), indexBytes: v.number(), files: v.number(), allowance: v.number(), movedIn: v.number(), said: v.union(v.null(), archiveSaid) })),
+  returns: v.array(v.object({ runnerId: v.string(), name: v.string(), live: v.boolean(), shares: v.boolean(), searches: v.boolean(), used: usedToday, textBytes: v.number(), indexBytes: v.number(), files: v.number(), allowance: v.number(), movedIn: v.number(), said: v.union(v.null(), archiveSaid), there: v.optional(v.union(v.literal('off'), v.literal('here'), v.literal('shared'))) })),
   handler: async (ctx, { key }) => {
     await runnerAuth(ctx, key, 'listRunnerArchives');
     const names = new Map<string, string>();
@@ -1288,7 +1288,7 @@ export const listRunnerArchives = query({
       if (state === 'revoked' && !held.files) continue;
       const row = await ctx.db.query('runners').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();
       const movedIn = (await ctx.db.query('archiveMarks').withIndex('by_moved', (q) => q.eq('movedTo', runnerId)).take(21)).length;
-      out.push({ runnerId, name: row?.name ?? given, live: state === 'live', shares: state === 'live' && usage?.allowed === true, searches: state === 'live' && usage?.searches === true, used: await usedBy(ctx, keyOf.get(runnerId) ?? '', Date.now()), ...held, allowance: RUNNER_ARCHIVE_BYTES, movedIn, said: saidOf(await archiveReport(ctx, runnerId)) });
+      out.push({ runnerId, name: row?.name ?? given, live: state === 'live', shares: state === 'live' && usage?.allowed === true, searches: state === 'live' && usage?.searches === true, used: await usedBy(ctx, keyOf.get(runnerId) ?? '', Date.now()), ...held, allowance: RUNNER_ARCHIVE_BYTES, movedIn, said: saidOf(await archiveReport(ctx, runnerId)), ...(row?.threadSearch ? { there: row.threadSearch } : {}) });
     }
     return out;
   },

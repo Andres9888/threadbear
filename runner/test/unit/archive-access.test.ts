@@ -98,7 +98,7 @@ test("letting a computer's agents search the others says what they can read and 
   // tb status has it, though it shares nothing, with what its agents did today.
   const now = Date.now();
   const lines = async () => archiveAccessLines(await listArchiveAccess(w.deps), now);
-  assert.equal((await lines())[1], "  bruce (bruce0000001): doesn't share its threads; its agents search the others: none yet today (UTC)");
+  assert.equal((await lines())[1], "  bruce (bruce0000001): isn't allowed to share its threads; its agents search the others: none yet today (UTC)");
   const key = w.b.rows('runnerKeys').find((k) => k.runnerId === BRUCE)!._id;
   const use = (over: Record<string, unknown>) => ({ from: now - (now % 3_600_000), reads: 0, bytes: 0, ...over });
   await w.b.ctx.db.insert('archiveSearchUse', { key: `key:${key}`, hour: use({ reads: 14_500 }), day: use({ from: now - (now % 86_400_000), bytes: 3 * MIB, searches: 280, texts: 1 }) });
@@ -153,7 +153,7 @@ test('clearing a computer says what it removes, and does nothing until --yes; th
   assert.ok(w.calls.filter((c) => c === 'archive:clearRunnerArchive').length >= 3, 'a batch a call');
   assert.deepEqual([...new Set(w.b.rows('archiveMarks').map((m) => m.runnerId))], [CLOUD]);
   assert.equal(w.allowed(BRUCE), false);
-  assert.match((await w.tb('')).out, /bruce \(bruce0000001\): doesn't share its threads$/m);
+  assert.match((await w.tb('')).out, /bruce \(bruce0000001\): isn't allowed to share its threads$/m);
 });
 
 test('a clear Convex stops part way is an error, and run again it goes on', async () => {
@@ -198,7 +198,7 @@ test('each computer in a line: whether it shares, what it holds, what may be mis
     "Other computers' threads in search:",
     '  bruce (bruce0000001): shares its threads; 3.0 MiB of text and 2.0 MiB of search index, of the 300.0 MiB it may hold; some may be missing, of 3 threads (said 5 min ago)',
     // Its name, which that computer gives itself, can't move the cursor.
-    "  cloud [2J (cloud0000001): doesn't share its threads; 5.0 MiB from before is still in Convex, and hidden (tb runner archive cloud0000001 clear removes it)",
+    "  cloud [2J (cloud0000001): isn't allowed to share its threads; 5.0 MiB from before is still in Convex, and hidden (tb runner archive cloud0000001 clear removes it)",
   ]);
   const saying = (says: string, over: Partial<ArchiveAccessRow> = {}) => formatArchiveAccess({ runners: [{ runnerId: BRUCE, name: 'bruce', live: true, shares: true, textBytes: 0, indexBytes: 0, files: 0, allowance: MIB, movedIn: 0, said: says === 'none' ? null : { at: now, says: says as 'all', threads: 0, gaps: 0 }, ...over }] }, now).split('\n')[0]!;
   assert.match(saying('none'), /hasn't said yet/);
@@ -208,7 +208,7 @@ test('each computer in a line: whether it shares, what it holds, what may be mis
   assert.match(saying('all', { movedIn: 21 }), /what more than 20 threads had before/);
   // More is lacking than is counted.
   assert.match(saying('some', { said: { at: now, says: 'some', threads: 1, gaps: 0, more: true } }), /some may be missing, of 1 thread and maybe more \(said/);
-  assert.match(saying('off'), /thread search is off there/);
+  assert.match(saying('off'), /sharing is off there/);
   assert.match(saying('reading'), /still reading/);
   assert.match(saying('unsure'), /can't say/);
   await call(w.b.ctx, sync.revokeRunnerKey, { key: OWNER, runnerId: BRUCE });
@@ -242,4 +242,25 @@ test('there is no switch for this Mac, a computer with no key, sync off, a runne
     await assert.rejects(clearArchiveOf(x.deps, BRUCE), why);
     assert.deepEqual(x.calls, [], 'nothing is asked of the backend');
   }
+});
+
+test("allowed here and not turned on there, or the other way round, or thread search off there: each said as it is", async () => {
+  const w = await world();
+  const beat = async (threadSearch: 'off' | 'here' | 'shared') => {
+    const row = w.b.rows('runners').find((r) => r.runnerId === BRUCE)!;
+    await w.b.ctx.db.patch(row._id, { threadSearch });
+  };
+  const line = async () => (await w.tb('')).out.split('\n').find((l) => l.startsWith('bruce'))!;
+  await beat('shared');
+  assert.equal(await line(), "bruce (bruce0000001): isn't allowed to share its threads, though it is turned on there");
+  await beat('here');
+  assert.equal(await line(), "bruce (bruce0000001): isn't allowed to share its threads");
+  const on = await w.tb(`${BRUCE} share on --yes`);
+  assert.match(on.out, /"Share this computer's threads for search" isn't turned on there, so nothing goes until then\./);
+  assert.match(on.out, /^On\. .* sends nothing yet: "Share this computer's threads for search" isn't turned on there;/m);
+  assert.equal(await line(), "bruce (bruce0000001): allowed to share its threads, but \"Share this computer's threads for search\" isn't turned on there, so it sends nothing");
+  await beat('off');
+  assert.match(await line(), /allowed to share its threads, but thread search is off there, so it sends nothing$/);
+  await beat('shared');
+  assert.match(await line(), /: shares its threads; .*it hasn't said yet what can be found$/);
 });

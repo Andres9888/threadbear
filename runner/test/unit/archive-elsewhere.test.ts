@@ -225,6 +225,23 @@ test("while no other computer shares, a search asks Convex nothing: it goes by w
   assert.equal(asked, 2);
 });
 
+test('with no other computer at all, who shares is asked hourly by the tick, and behind a search that nobody waits for', async () => {
+  convex({ others: [], search: () => assert.fail('searched') });
+  const start = now;
+  for (let m = 0; m < 180; m++, now += 60_000) await far.look();
+  assert.equal(calls.length, 3, `${(now - start) / 60_000} minutes`);
+  // One added since: the next search says as before, and the one after has it.
+  (backend as FarBackend).others = async () => ({ computers: [{ name: 'Laptop', shares: true }] });
+  (backend as FarBackend).search = async () => answer({ hits: [hit()] });
+  await search();
+  await inner.learning;
+  assert.match(await search(), /On other computers/);
+  // With one that doesn't share, it's asked as often as ever.
+  convex({ others: [{ name: 'Laptop', shares: false }] });
+  for (let m = 0; m < 60; m++, now += 60_000) await far.look();
+  assert.equal(calls.length, 6);
+});
+
 test('the switch turned on here is known at once, a look on its way when it was among them', async () => {
   convex({ others: [{ name: 'Laptop', shares: false }], search: () => answer({ hits: [hit()] }) });
   let give = (_: { computers: { name: string; shares: boolean }[] }) => {};

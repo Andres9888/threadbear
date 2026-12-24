@@ -177,7 +177,9 @@ export type TextSource = {
   // `holdMs`: nothing is built for that much longer (ArchiveIndex.holdLeft).
   // `named`: threads still to be sent again for a tool's name that isn't one
   // (ArchiveIndex.namedLeft), or that they aren't listed yet; none said while the index can't.
-  state(): Promise<{ threads: UploadState[]; excluded: string[]; uncleared: string[]; holdMs?: number; named?: number | 'unlisted' }>;
+  // `owing`: threads still to be looked at for the values to be made sure of (ArchiveIndex.owing);
+  // `unread`: some of those are still being read.
+  state(): Promise<{ threads: UploadState[]; excluded: string[]; uncleared: string[]; holdMs?: number; named?: number | 'unlisted'; owing?: number; unread?: boolean }>;
   findNamed(after: number): Promise<number | undefined>;
   takeNamed(most: number, not: string[]): Promise<{ id: string; redo: number }[]>;
   // Convex won't take the thread (remembered), or, undefined, it will.
@@ -196,6 +198,13 @@ export type TextSource = {
   // `complete`: every mark read, so one missing is gone.
   confirm(marks: Confirm[], o?: { stretch?: { id: string; from: number; to: number }; complete?: boolean }): Promise<void>;
 };
+// What's still to be made sure of before this computer says it shares its
+// threads again: Convex may hold text with a secret learned since it went,
+// or of a thread made private since. `owing`: threads still to be looked at;
+// `held`: the start's wait for secret values; `drops`: those whose drop
+// Convex hasn't taken, `priv` how many of them are private; `unread`: threads it holds text of
+// that aren't read in whole here; `values`: not looked at yet since it was switched on, with every secret value read again.
+export type Unclean = { owing?: number; held?: true; drops?: string[]; priv?: number; unread?: number; values?: true };
 export type UploadStatus = {
   // `over`: new text paused at the limit; `stopped`: the backfill stopped at
   // BACKFILL_SHARE of it (live threads go on); in both, re-sends and drops go on.
@@ -257,6 +266,9 @@ export class ArchiveUploader {
     packed?: (threadId: string) => boolean;
     // This runner's threads now: a private one among them is made sure gone from Convex.
     mine?: () => Set<string>;
+    // Whether nothing is said of what it shares before that's all made sure of (unclean), and that it is now, after a look that found it wasn't.
+    holding?: () => boolean;
+    cleaned?: () => void;
     now?: () => number;
     limits?: { tickMs?: number; nudgeMs?: number; chunkChars?: number; maxFile?: number; maxEvent?: number };
   };
@@ -303,6 +315,8 @@ export class ArchiveUploader {
   private sweeps = 0;
   private sweep = 0;
   private cleanSweep?: number;
+  // What the last look since a sweep left to be made sure of.
+  private looked?: { sweep: number; left?: Unclean };
   private busy = false;
   private again = false;
   // The look under way, or the last.
@@ -521,7 +535,7 @@ export class ArchiveUploader {
     }
     for (const [id, until] of this.closedUntil) if (until <= now) this.closedUntil.delete(id);
     const { sweep } = this;
-    const { threads, excluded, uncleared, holdMs, named } = await this.deps.source.state();
+    const { threads, excluded, uncleared, holdMs, named, owing, unread } = await this.deps.source.state();
     const holdUntil = holdMs !== undefined ? now + holdMs : undefined;
     // Threads no longer in the index (deleted, private, moved away) aren't being worked on here.
     const inIndex = new Set(threads.map((t) => t.id));
@@ -536,20 +550,33 @@ export class ArchiveUploader {
     }
     // First every drop due, whatever happens to the sending (decision 1 of
     // the stage 2 review, round 2): private threads, then each thread's redo.
-    if ((await this.dropPrivate(b, marks, excluded, uncleared, now)) && sweep) this.cleanSweep = sweep;
+    const clean = await this.dropPrivate(b, marks, excluded, uncleared, now);
     this.stat.named = named === undefined ? 'unlisted' : named || undefined;
     if (holdUntil === undefined && named) await this.sendNamed(threads, marks, named, now);
     const notReady = new Set<string>();
+    const left = new Set<string>();
+    const part = new Set<string>();
+    let recheck = false;
+    const undropped = (t: UploadState) => (t.sent >= 0 || marks.has(t.id)) && !this.noneThere(t.id, marks, t.refusal?.drop ? t.refusal.at : undefined);
     // A thread left for a fault of its sending still has its drops: they never wait.
     for (const t of threads) {
       if (this.closed || !this.deps.on()) return;
       try {
-        if (!(await this.settle(b, t, marks, now))) notReady.add(t.id);
+        if (!(await this.settle(b, t, marks, now))) {
+          notReady.add(t.id);
+          // Not read in whole, and no drop of it refused: that's what is waited for.
+          if (undropped(t)) (t.whole || t.refusal?.drop ? left : part).add(t.id);
+          recheck ||= left.has(t.id) && t.refusal?.drop === true && !marks.has(t.id);
+        }
       } catch (e) {
         if (!(e instanceof ThreadFault) && !isThreadFault(e)) throw e;
         this.skip(t.id, (e as Error)?.message ?? String(e));
+        left.add(t.id);
       }
     }
+    if (sweep) this.noteLeft(sweep, { threads, excluded, marks, left, part: part.size, values: unread === true, clean, recheck, owing, held: holdUntil !== undefined, now });
+    // Only now, so that a thread's own drops (a secret learned while nothing was shared, say) come before a word of sharing too.
+    if (clean && sweep) this.cleanSweep = sweep;
     await this.tellMoved(b, threads, marks);
     this.failures = 0;
     const behind = () => threads.filter((t) => !this.isSkipped(t.id, now) && !refused(t, now) && t.settled >= this.firstToSend(t, marks)).length;
@@ -598,6 +625,41 @@ export class ArchiveUploader {
     this.stat = { ...this.stat, state, behind: behind(), error: over ? this.stat.error : undefined, retryAt: over ? new Date(this.overUntil).toISOString() : undefined, skipped: this.skips.size, skipReason: [...this.skips.values()].at(-1) };
     delete this.stat.all;
     if (!this.skips.size) delete this.stat.skipReason;
+  }
+
+  // Nothing of this runner's is there to drop, as Convex says itself: every mark read since its refusal, and none for it.
+  private noneThere(id: string, marks: Map<string, TextMark>, refusedAt: number | undefined): boolean {
+    return refusedAt !== undefined && this.marksComplete && !marks.has(id) && this.marksAt > refusedAt;
+  }
+
+  // What this look found still to be made sure of (Unclean).
+  private noteLeft(sweep: number, o: { threads: UploadState[]; excluded: string[]; marks: Map<string, TextMark>; left: Set<string>; part: number; values: boolean; clean: boolean; recheck: boolean; owing?: number; held: boolean; now: number }): void {
+    const { marks, left } = o;
+    const any = marks.size > 0 || o.threads.some((t) => t.sent >= 0);
+    const priv = this.dropLater.size + (o.clean ? 0 : 1);
+    const known = new Set([...o.threads.map((t) => t.id), ...o.excluded]);
+    const mine = this.deps.mine?.();
+    const unread = o.part + (mine ? [...marks.keys()].filter((id) => mine.has(id) && !known.has(id)).length : 0);
+    // One refused with no mark of it cached: gone, as marks read since would say, sooner than the hour's.
+    if (this.deps.holding?.() && !this.marksSoon && (o.recheck || [...this.dropLater.keys()].some((id) => !marks.has(id)))) this.marksSoon = o.now + DROP_MARKS_MS;
+    const u: Unclean = {
+      ...(o.owing ? { owing: o.owing } : {}),
+      ...(o.held && any ? { held: true as const } : {}),
+      ...(left.size ? { drops: [...left] } : {}),
+      ...(priv ? { priv } : {}),
+      ...(unread ? { unread } : {}),
+      ...(o.values ? { values: true as const } : {}),
+    };
+    const waited = this.looked?.sweep === sweep && this.looked.left !== undefined;
+    this.looked = { sweep, left: Object.keys(u).length ? u : undefined };
+    if (waited && !this.looked.left) this.deps.cleaned?.();
+  }
+
+  /** What's left to be made sure of before it says it shares its threads; undefined: nothing. */
+  unclean(): Unclean | undefined {
+    const { looked } = this;
+    if (!looked || !this.sweep || looked.sweep !== this.sweep) return { values: true };
+    return looked.left;
   }
 
   // Not allowed, or a re-send past its margin (`all`): nothing sent for a

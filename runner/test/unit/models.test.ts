@@ -206,15 +206,17 @@ test('settings: experiments lists each with its switch, and update saves only kn
   assert.ok(listed.every((x) => x.name && x.does), 'each has a name and what it does');
   const r = s.methods['settings.update']({ experiments: { [other]: true } }) as { settings: any };
   assert.equal(r.settings.experiments.find((x: any) => x.id === other).on, true);
-  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).experiments, { nestedThreads: true, [other]: true }, 'the others are kept');
+  // Sharing threads for search is always written down, off here (archive-share.ts).
+  const kept = { nestedThreads: true, archiveShare: false, [other]: true };
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).experiments, kept, 'the others are kept');
   assert.equal(s.published.at(-1)?.method, 'settings.updated');
   for (const bad of [{ experiments: { nope: true } }, { experiments: { [other]: 'yes' } }, { experiments: [] }, { experiments: null }]) {
     assert.throws(() => s.methods['settings.update'](bad), (e: RpcError) => e.code === ErrorCode.badParams, JSON.stringify(bad));
   }
-  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).experiments, { nestedThreads: true, [other]: true }, 'a refused update changed nothing');
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).experiments, kept, 'a refused update changed nothing');
   // A removed experiment's switch, from an app that still shows it, is taken and dropped.
   s.methods['settings.update']({ experiments: { coordinators: true } });
-  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).experiments, { nestedThreads: true, [other]: true });
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).experiments, kept);
   // Its key left in runner.json is no error either, and lists nothing.
   fs.writeFileSync(file, JSON.stringify({ experiments: { coordinators: true } }));
   assert.ok(!s.svc.get().experiments.some((x) => x.id === 'coordinators'));

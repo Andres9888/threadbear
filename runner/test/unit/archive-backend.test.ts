@@ -2844,6 +2844,12 @@ test("S4-2: the main Mac lists each other runner's switch, what it holds and wha
   await call(b.ctx, archive.movedIn, { key: MINI_KEY, runnerId: MINI, threads: [{ threadId: threads[MINI]![1]!, at: 5 }] });
   const lacking = (await list())[0];
   assert.deepEqual([lacking.said.threads, lacking.said.more, lacking.movedIn, after[0].said.more], [1, true, 1, undefined]);
+  // What it says of its own switches (API 183), beside whether it's let: nothing till it has.
+  assert.equal('there' in (await list())[0], false);
+  for (const threadSearch of ['off', 'here', 'shared'] as const) {
+    await call(b.ctx, sync.heartbeat, { key: MINI_KEY, runner: { runnerId: MINI, name: MINI, version: 'v', startedAt: '2026-12-16T00:00:00.000Z', draining: false, threadCount: 1, threadSearch } });
+    assert.deepEqual([(await list())[0].there, (await list())[0].shares], [threadSearch, true]);
+  }
   // Switched off, and its key gone: listed while it holds anything.
   await call(b.ctx, archive.allowTextUploads, { key: OWNER, runnerId: MINI, allowed: false });
   assert.equal((await list())[0].shares, false);

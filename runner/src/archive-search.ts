@@ -32,7 +32,7 @@ import { END_MS, endWorker, startWorker } from './worker-end.ts';
 import { isPrivate } from './models/index.ts';
 import type { StartedByLink } from './memory-vault.ts';
 import { toolName } from './archive-format.ts';
-import { ArchiveUploader, IndexStopped, formatArchiveUpload, type ArchiveTextBackend, type BuiltChunk, type TextSource, type UploadStatus } from './archive-upload.ts';
+import { ArchiveUploader, IndexStopped, formatArchiveUpload, type ArchiveTextBackend, type BuiltChunk, type TextSource, type Unclean, type UploadStatus } from './archive-upload.ts';
 import type { Confirm, Refusal } from './archive-index.ts';
 import type { BuildResult, BuildStep, GaveUp, PeriodBuilt } from './archive-build.ts';
 import { periodSpan, samePeriod, type Period } from './archive-periods.ts';
@@ -42,6 +42,7 @@ import { compare, type CloudAnswer } from './archive-compare.ts';
 import { farNotes, farRange, writeElsewhere, type Elsewhere, type ElsewhereSearch, type Held, type Written } from './archive-elsewhere.ts';
 import { indexFree, INDEX_SHARE, OLDER_SHARE, type Free } from './archive-limits.ts';
 import { roomLeft, SHARED } from './archive-schedule.ts';
+import { sentBefore, SHARE_NAME, SHARE_OFF, ShareNote } from './archive-share.ts';
 import { SEG_MAX_BYTES } from './archive-segment.ts';
 import { MAX_WORDS, withheldLabel } from './archive-docs.ts';
 import type { Proof, Why } from './archive-proof.ts';
@@ -64,7 +65,7 @@ export type ArchiveRequest = { id: number } & (
   | { kind: 'changed'; since: number }
   | { kind: 'range'; threadId: string; fromSeq: number; toSeq: number; maxChars: number; charOffset: number }
   | { kind: 'status' }
-  | { kind: 'uploadState' }
+  | { kind: 'uploadState'; upTo?: number }
   | { kind: 'findNamed'; after: number }
   | { kind: 'takeNamed'; most: number; not: string[] }
   | { kind: 'refusal'; threadId: string; refusal?: Refusal }
@@ -97,7 +98,10 @@ export type ArchiveRequest = { id: number } & (
 // `failing`: the ids of those that failed.
 export type ArchiveStats = { pending: number; failed: number; threads: number; bytes: number; failing?: string[] };
 // tb status's: whether it's up, and how far it's got.
-export type ArchiveStatus = { on: true; state: 'up' | 'starting' | 'down' | 'waiting'; error?: string; upload?: UploadStatus; index?: IndexStatus | NoIndex } & Partial<ArchiveStats>;
+// `unshared`: this computer's threads aren't sent for the others to search (archive-share.ts); `telling`: Convex, which has some, hasn't answered yet that it knows;
+// `noNote`: they'd be, but that can't be written down here first (why). `unclean`: they are, but that isn't said yet (ArchiveSearch.unclean).
+// Search off (`state` too): only while Convex is still to be told.
+export type ArchiveStatus = { on: boolean; state: 'up' | 'starting' | 'down' | 'waiting' | 'off'; error?: string; upload?: UploadStatus; unshared?: 'off' | 'telling' | { noNote: string }; unclean?: Unclean; index?: IndexStatus | NoIndex } & Partial<ArchiveStats>;
 export type ArchiveReply =
   | { id: number; ok: true; value: unknown }
   | { id: number; ok: false; error: string }
@@ -461,6 +465,8 @@ export class ArchiveSearch implements ArchiveToolControl {
     home: string;
     log: Logger;
     on: () => boolean;
+    // Whether this computer sends its threads to Convex for the others to search (archive-share.ts), while search is on. None: it does.
+    share?: () => boolean;
     known: KnownValues;
     // The runner's own scrub (one that never throws), over everything
     // shown, on top of the workers' own.
@@ -518,6 +524,18 @@ export class ArchiveSearch implements ArchiveToolControl {
   private indexState?: IndexState;
   // What was last sent of it (report); null: that search is off here.
   private reported?: Reported | null;
+  // Whether Convex may still show others something of this computer's, and whether it shared as last asked (sharing).
+  private note: ShareNote;
+  private shared?: boolean;
+  // How often it was switched on: what Convex answers to a word from before that says nothing of now.
+  private turns = 0;
+  private noteError?: string;
+  // Whether the word that it's off is still to be asked after (unshare), and
+  // whether every folder's secrets were read since it was switched on (readSecrets).
+  private doubt = true;
+  private freshValues = true;
+  // The newest value known as they were (its epoch in the index): what was sent is made sure of for those up to it.
+  private sureOf?: number;
   // The last report Convex wouldn't take (without its `to`): not sent again as it is.
   private reportRefused?: string;
   // The word on its way, and when Convex had the last (its `at`).
@@ -585,6 +603,7 @@ export class ArchiveSearch implements ArchiveToolControl {
     if (spawnGateInstalled()) throw new Error(BOX_REFUSED);
     this.deps = deps;
     this.sent.since = this.now();
+    this.note = new ShareNote(deps.home);
     const script = deps.script ?? new URL('./archive-worker.ts', import.meta.url);
     const lost = (role: string) => (why: string) => {
       if (this.closed) return;
@@ -602,14 +621,26 @@ export class ArchiveSearch implements ArchiveToolControl {
     if (text) {
       // Only the index's writer uploads, from what it holds, while it's on.
       this.uploader = new ArchiveUploader({
-        on: () => this.on() && this.writing && this.index.ready,
+        on: () => this.sharing() && this.writing && this.index.ready,
         backend: text.backend,
         sha256: text.sha256,
         log: deps.log,
         ...(deps.now ? { now: deps.now } : {}),
         ...(text.limits ? { limits: text.limits } : {}),
         source: {
-          state: () => this.index.call<Awaited<ReturnType<TextSource['state']>>>({ kind: 'uploadState' }, 30_000),
+          // With the values known this moment, as `chunk`. The first since every
+          // folder was read again as it was switched on: those are the ones
+          // everything sent is made sure of for before a word of sharing. One
+          // learned later is taken out as ever, so values that keep arriving
+          // don't hold it off.
+          state: async () => {
+            const { turns, freshValues, sureOf } = this;
+            this.sendValuesNow();
+            const { newest, ...s } = await this.index.call<Awaited<ReturnType<TextSource['state']>> & { newest: number }>({ kind: 'uploadState', ...(sureOf !== undefined ? { upTo: sureOf } : {}) }, 30_000);
+            // Not while a start waits for values it knew before (holdMs): the newest leaves those out.
+            if (freshValues && turns === this.turns && s.holdMs === undefined) this.sureOf ??= newest;
+            return { ...s, unread: !freshValues || turns !== this.turns };
+          },
           findNamed: (after) => this.index.call<number | undefined>({ kind: 'findNamed', after }, 30_000),
           takeNamed: (most, not) => this.index.call<{ id: string; redo: number }[]>({ kind: 'takeNamed', most, not }, 30_000),
           refusal: (threadId, refusal) => this.index.call<void>({ kind: 'refusal', threadId, ...(refusal ? { refusal } : {}) }, 30_000),
@@ -634,6 +665,9 @@ export class ArchiveSearch implements ArchiveToolControl {
         },
         packed: (id) => this.deps.packed?.(id) === true,
         mine: () => new Set(this.deps.ids?.() ?? this.deps.threads().map((t) => t.id)),
+        holding: () => this.note.held(),
+        // What was held back goes now, not at the next minute.
+        cleaned: () => void (this.note.held() && this.lookAtIndex()),
       });
     }
   }
@@ -652,7 +686,7 @@ export class ArchiveSearch implements ArchiveToolControl {
    */
   async sendThread(id: string, ms: number, upTo: number, ended?: AbortSignal): Promise<boolean> {
     const { uploader } = this;
-    if (!uploader || !this.on() || !this.writing || !this.index.ready || !this.meta(id)) return false;
+    if (!uploader || !this.sharing() || !this.writing || !this.index.ready || !this.meta(id)) return false;
     const by = this.now() + ms;
     const late = () => ended?.aborted === true || this.now() >= by;
     const work = async () => {
@@ -690,6 +724,7 @@ export class ArchiveSearch implements ArchiveToolControl {
     if (!backend || backend === 'tooOld' || !backend.nums) throw new Error(SEGMENTS_TOO_OLD);
     const seg = o.upload ? backend.segments : undefined;
     if (o.upload) {
+      if (!this.sharing()) throw new Error(`nothing is put: ${SHARE_OFF}`);
       if (o.keep) throw new Error('a build that uploads keeps no files: --keep is for a trial build');
       if (!seg) throw new Error(backend.segmentsOwnerOnly ? PUT_NOT_OWNER : PUT_TOO_OLD);
       const busy = this.mayPut();
@@ -945,6 +980,7 @@ export class ArchiveSearch implements ArchiveToolControl {
 
   // What tb status says of the index in Convex, asked each minute and after each put, so it never waits for the worker.
   private async lookAtIndex(): Promise<void> {
+    if (!this.sharing()) return this.unshare();
     // On a key of its own: no segments yet, but whether it shares its threads is its to say.
     if (!this.segmentsNow()) return this.report({ cant: 'unsure' });
     const { failing } = this;
@@ -966,7 +1002,9 @@ export class ArchiveSearch implements ArchiveToolControl {
     const b = this.saying();
     if (!b || this.reporting) return;
     // Any word but off says it shares its threads: not before those made private meanwhile are out of Convex.
-    if (say && (!this.on() || !this.uploader?.privateGone())) return;
+    if (say && (!this.sharing() || !this.uploader?.privateGone())) return;
+    // Nor as it's shared again: Convex has it as off, so nothing there is found till it's all been made sure of.
+    if (say && this.unclean()) return;
     // Nor from one the main Mac hasn't let share: Convex has forgotten what it said, so it's said anew once it's let.
     if (say && this.uploader?.status().usage?.allowance === 0) return void (this.reported = undefined);
     // A thread whose record can't be read may be private.
@@ -988,6 +1026,62 @@ export class ArchiveSearch implements ArchiveToolControl {
     await this.send(b, send);
   }
 
+  // What's left to be made sure of before it's said this computer shares its
+  // threads, the first time since it was switched on; undefined: nothing.
+  private unclean(): Unclean | undefined {
+    if (!this.note.held() || !this.uploader) return undefined;
+    // An .env changed while nothing was sent: looked for as it's switched on, not at the next look due.
+    return this.freshValues ? this.uploader.unclean() : { values: true };
+  }
+
+  // Every folder's secrets read again, from here on, however long that takes.
+  private async readSecrets(): Promise<void> {
+    const { turns } = this;
+    const over = () => this.closed || turns !== this.turns;
+    this.deps.known.readAgain();
+    while (!(await this.deps.known.settled())) if (over()) return;
+    if (over()) return;
+    this.freshValues = true;
+    // What's left to be made sure of is looked at now, not at the next look of each.
+    await this.sweepPrivate();
+    await this.uploader?.run();
+  }
+
+  // Sharing is off here (or search is): Convex is told, till it has answered,
+  // so that nothing this computer sent is found any more, whatever state the
+  // index is in. Never one with nothing there. One told before is asked once
+  // a start whether that still stands (an older runner, gone back to, sends
+  // and says so by itself): if it does, nothing is written there.
+  private async unshare(): Promise<void> {
+    if (!this.writing) return;
+    if (!this.note.has()) {
+      if (!this.doubt) return;
+      if (this.note.none() && !sentBefore(this.dbFile)) return void (this.doubt = false);
+      if (this.reported === null) this.reported = undefined;
+      this.saidAt ??= this.note.offAt();
+    }
+    await this.report();
+  }
+
+  // Whether the note of what Convex was told is this runner's to write. Handed
+  // over or closed, it's the next one's, as is the word to Convex: an answer
+  // that comes after that changes nothing, and the next one asks or looks again.
+  private keepsNote(): boolean {
+    return this.writing && !this.closed;
+  }
+
+  // Convex knows it's off. If it was on again meanwhile, that's to be said again as it's next switched off.
+  private told(turns: number): void {
+    if (this.sharing() || turns !== this.turns) return void (this.reported = undefined);
+    this.doubt = false;
+    if (!this.keepsNote()) return;
+    try {
+      this.note.off(this.saidAt);
+    } catch (e) {
+      this.deps.log.debug("thread index: couldn't note that it isn't shared", { error: (e as Error).message });
+    }
+  }
+
   private hiddenNow = (id: string): boolean | undefined => this.excluded.has(id) || (this.deps.isPrivate ? this.deps.isPrivate(id) : false);
 
   // A thread is private now: if what was last said names it, that's said
@@ -1004,6 +1098,8 @@ export class ArchiveSearch implements ArchiveToolControl {
         await this.reporting;
         const b = this.saying();
         const last = this.reported;
+        // Once it isn't shared, that's what is said.
+        if (!this.sharing() || this.unclean()) return;
         if (!b || this.reporting || !last || 'cant' in last || !namesHidden(last, this.hiddenNow)) return;
         const { at: _, taken, ...found } = last;
         const left = without(found, this.hiddenNow);
@@ -1027,7 +1123,7 @@ export class ArchiveSearch implements ArchiveToolControl {
       return next;
     });
     if (!(await this.reporting)) this.stales = 0;
-    else if (++this.stales < 3) await (this.on() ? this.lookAtIndex() : this.report());
+    else if (++this.stales < 3) await this.lookAtIndex();
     else this.stales = 0;
   }
 
@@ -1035,17 +1131,25 @@ export class ArchiveSearch implements ArchiveToolControl {
   private async sendWord(report: Report, send: Word): Promise<boolean> {
     const shape = JSON.stringify({ ...send.said, to: undefined });
     if (shape === this.reportRefused) return false;
+    const { turns } = this;
     try {
       const r = await report(send.said, send.taken, this.saidAt);
       if (r && 'stale' in r) {
         this.saidAt = r.stale ?? undefined;
         this.reported = undefined;
+        // Another has spoken since it was told this is off. Not once it's switched on again: that's held.
+        if (!send.said && !this.sharing() && turns === this.turns && this.keepsNote()) this.note.leave();
         return true;
       }
       this.saidAt = r?.at;
       // A report answered with nothing isn't kept: it isn't let share, as the uploader will find.
-      this.reported = !r && send.said && !('cant' in send.said) ? undefined : send.as;
+      this.reported = turns !== this.turns || (!r && send.said && !('cant' in send.said)) ? undefined : send.as;
       this.reportRefused = undefined;
+      if (!send.said) this.told(turns);
+      // Shared, so anything there is found: from here on a secret learned is
+      // taken out as ever. Only ever after a look that found all of it made
+      // sure of since this switch-on (report).
+      else if (r && turns === this.turns && this.note.held() && this.keepsNote()) this.note.tell();
     } catch (e) {
       // Tried again at the next look; one it won't take, once it's another.
       if (errorKind(e) === 'badArgs') this.reportRefused = shape;
@@ -1238,7 +1342,7 @@ export class ArchiveSearch implements ArchiveToolControl {
   // Why the schedule may not run now: off (the experiment, sync, an older
   // backend or another key), or as a build asked for may not (mayPut).
   private scheduleGuard(): string | undefined {
-    if (!this.on() || !this.segmentsNow()) return 'putting index segments into Convex is off';
+    if (!this.sharing() || !this.segmentsNow()) return 'putting index segments into Convex is off';
     // Convex would refuse it once it's built.
     if (this.uploader?.status().state === 'notAllowed') return "the main Mac hasn't allowed this computer to upload";
     return this.mayPut();
@@ -1287,6 +1391,7 @@ export class ArchiveSearch implements ArchiveToolControl {
    */
   private mayPut(): string | undefined {
     if (!this.writing || !this.index.ready) return 'this runner no longer writes the thread index (a handover)';
+    if (!this.sharing()) return SHARE_OFF;
     return this.deps.handingOver?.();
   }
 
@@ -1511,6 +1616,48 @@ export class ArchiveSearch implements ArchiveToolControl {
     return !this.closed && this.deps.on();
   }
 
+  /**
+   * Whether this computer's threads go to Convex now. Every way there asks
+   * this, so whichever does first as it's switched on begins afresh: what
+   * Convex holds may have been cleared meanwhile, and threads made private
+   * are out of it before a word of sharing. Noted before anything is sent.
+   */
+  private sharing(): boolean {
+    let now = this.on() && (this.deps.share?.() ?? true);
+    // Nor is closing a switch off.
+    if (!this.keepsNote()) return now;
+    if (!now && this.note.has()) {
+      try {
+        // Whatever comes of telling Convex, it's held once it's on again.
+        this.note.leave();
+      } catch (e) {
+        this.deps.log.debug("thread index: couldn't note that it's switched off", { error: (e as Error).message });
+      }
+    }
+    if (now) {
+      try {
+        this.note.add(this.shared === false);
+        this.noteError = undefined;
+      } catch (e) {
+        now = false;
+        const error = (e as Error).message;
+        if (error !== this.noteError) this.deps.log.warn('thread index: nothing is sent to Convex, as that could not be noted', { error });
+        this.noteError = error;
+      }
+    }
+    if (now && this.shared === false) {
+      this.uploader?.forgetMarks();
+      this.look = undefined;
+      this.reported = undefined;
+      this.turns++;
+      this.freshValues = false;
+      this.sureOf = undefined;
+      this.shared = now;
+      void this.readSecrets();
+    }
+    return (this.shared = now);
+  }
+
   /** Who else shares, asked while it's on: each minute, and as the backend is first heard from. */
   lookElsewhere(): void {
     if (this.on()) void this.deps.elsewhere?.look();
@@ -1532,10 +1679,10 @@ export class ArchiveSearch implements ArchiveToolControl {
           for (const id of this.held) this.mark(id);
           void this.lookAtIndex();
           void this.scheduleNow();
-        }
+        } else if (!this.sharing()) void this.unshare();
       } else {
         void this.stopAll('switched off');
-        void this.report();
+        void (this.sharing() || this.unshare());
       }
       this.tickTimer = setTimeout(tick, this.deps.limits?.tickMs ?? TICK_MS);
       this.tickTimer.unref();
@@ -1668,6 +1815,10 @@ export class ArchiveSearch implements ArchiveToolControl {
     if (!this.writing || !this.index.ready || this.sweeping) return;
     if (!this.deps.isPrivate) return this.uploader?.swept();
     this.sweeping = true;
+    // One begun before sharing was switched on may have looked at a thread before it was made private.
+    this.sharing();
+    const { turns } = this;
+    let over = false;
     try {
       const ids = (this.deps.ids?.() ?? this.deps.threads().map((t) => t.id)).filter((id) => !this.excluded.has(id));
       for (let i = 0; i < ids.length; i += SWEEP_CHUNK) {
@@ -1675,10 +1826,13 @@ export class ArchiveSearch implements ArchiveToolControl {
         if (!this.writing || !this.index.ready) return;
         for (const id of ids.slice(i, i + SWEEP_CHUNK)) if (this.deps.isPrivate(id) === true) this.exclude(id);
       }
-      this.uploader?.swept();
+      this.sharing();
+      over = turns === this.turns;
+      if (over) this.uploader?.swept();
     } finally {
       this.sweeping = false;
     }
+    if (!over) await this.sweepPrivate();
   }
 
   private exclude(id: string): void {
@@ -1692,15 +1846,20 @@ export class ArchiveSearch implements ArchiveToolControl {
   }
 
   status(): ArchiveStatus | undefined {
-    if (!this.on()) return undefined;
-    if (this.writing && this.waiting) return { on: true, state: 'waiting' };
+    const mine = this.writing && this.uploader !== undefined;
+    const sharing = mine && this.sharing();
+    const telling = this.note.has() ? ('telling' as const) : undefined;
+    if (!this.on()) return mine && telling && !this.closed ? { on: false, state: 'off', unshared: telling } : undefined;
+    const unshared = mine && !sharing ? { unshared: telling ?? (this.noteError !== undefined && this.deps.share?.() !== false ? { noNote: this.noteError } : ('off' as const)) } : {};
+    if (this.writing && this.waiting) return { on: true, state: 'waiting', ...unshared };
     const side = this.writing ? this.index : this.query;
-    const upload = this.writing && this.uploader ? { upload: this.uploader.status() } : {};
-    const index = this.writing ? this.indexStatus() : undefined;
+    const unclean = sharing ? this.unclean() : undefined;
+    const upload = sharing ? { upload: this.uploader!.status(), ...(unclean ? { unclean } : {}) } : unshared;
+    const index = this.writing && this.shared ? this.indexStatus() : undefined;
     const { failing: _, ...stats } = this.stats ?? {};
     if (side.ready && (!this.writing || this.stats)) return { on: true, state: 'up', ...stats, ...upload, ...(index ? { index } : {}) };
-    if (side.error) return { on: true, state: 'down', error: side.error };
-    return { on: true, state: 'starting' };
+    if (side.error) return { on: true, state: 'down', error: side.error, ...unshared };
+    return { on: true, state: 'starting', ...unshared };
   }
 
   private fromIndex(m: ArchiveReply): void {
@@ -2067,6 +2226,8 @@ export class ArchiveSearch implements ArchiveToolControl {
         this.index.retryAt = Date.now() + 5000;
         return;
       }
+      // Another runner had it till now, and may have sent.
+      if (this.waiting) this.doubt = true;
       this.waiting = false;
       try {
         // Each thread's folder's .env values, before any of its text is scrubbed.
@@ -2307,6 +2468,7 @@ export class ArchiveSearch implements ArchiveToolControl {
   async compare(args: Pick<SearchArgs, 'query' | 'mode' | 'since' | 'until'>, cloud: { runnerId: string; search: (a: Ranges & { query: string; mode: 'ranked' | 'exact' }) => Promise<CloudAnswer> }): Promise<string> {
     const query = args.query.trim();
     if (!query) throw new Error('query is required.');
+    if (!this.sharing()) throw new Error(`There's nothing of this computer's to find in Convex: ${SHARE_OFF}.`);
     const dates = ranges(args);
     const mode = args.mode ?? 'ranked';
     await this.ready();
@@ -2504,14 +2666,37 @@ function signalable(pid: number): boolean {
 }
 
 /** tb status's line. */
+function formatUnshared(u: NonNullable<ArchiveStatus['unshared']>, on: boolean): string {
+  if (typeof u === 'object') return `  sent for search from your other computers: no (it has to be noted on this computer first, and that failed: ${u.noNote})`;
+  const why = on ? `"${SHARE_NAME}" is off in Settings > Advanced > Experiments` : 'thread search is off';
+  return `  sent for search from your other computers: no (${why})${u === 'telling' ? '; what it sent before is found until Convex has been told, which is tried each minute' : ''}`;
+}
+
+// A few of the threads by their ids, as a title may be what's private.
+function formatUnclean(u: Unclean): string {
+  const threads = (n: number) => `${n} thread${n === 1 ? '' : 's'}`;
+  const ids = u.drops ?? [];
+  const waits = [
+    u.owing ? `${threads(u.owing)} still being checked for secrets learned since they were sent` : '',
+    u.held ? 'the first few minutes after the runner starts' : '',
+    ids.length ? `text to be taken out of ${threads(ids.length)} (${ids.slice(0, 3).join(', ')}${ids.length > 3 ? ', ...' : ''}), which Convex hasn't done yet: it is tried again within the hour` : '',
+    u.priv ? 'text of threads made private, which Convex has not taken out yet: it is tried again within the hour' : '',
+    u.unread ? `${threads(u.unread)} still being read in here` : '',
+    u.values ? 'a look through what it sent before, for the secrets known now' : '',
+  ].filter(Boolean);
+  return `    not said to be shared again yet, so your other computers may not find any of it. Waiting for: ${waits.join('; ')}`;
+}
+
 export function formatArchiveSearch(s: ArchiveStatus): string {
-  if (s.state === 'down') return `Thread search: the index is down (${s.error ?? 'unknown'}), trying again.`;
-  if (s.state === 'waiting') return 'Thread search: waiting for the runner before this one to stop writing the index.';
-  if (s.state === 'starting' || s.threads === undefined) return 'Thread search: starting.';
+  const unshared = s.unshared ? `\n${formatUnshared(s.unshared, s.on)}` : '';
+  if (s.state === 'off') return `Thread search: off.${unshared}`;
+  if (s.state === 'down') return `Thread search: the index is down (${s.error ?? 'unknown'}), trying again.${unshared}`;
+  if (s.state === 'waiting') return `Thread search: waiting for the runner before this one to stop writing the index.${unshared}`;
+  if (s.state === 'starting' || s.threads === undefined) return `Thread search: starting.${unshared}`;
   const mb = Math.round((s.bytes ?? 0) / 1e6);
   const behind = [s.pending ? `${s.pending} to catch up` : '', s.failed ? `${s.failed} failed (tried again later)` : ''].filter(Boolean).join(', ');
   const line = `Thread search: ${s.threads} threads indexed (${mb} MB)${behind ? `, ${behind}` : ', up to date'}.`;
-  return s.upload ? `${line}\n${formatArchiveUpload(s.upload)}${s.index ? `\n${formatIndex(s.index)}` : ''}` : line;
+  return unshared ? line + unshared : s.upload ? `${line}\n${formatArchiveUpload(s.upload)}${s.unclean ? `\n${formatUnclean(s.unclean)}` : ''}${s.index ? `\n${formatIndex(s.index)}` : ''}` : line;
 }
 
 function when(ts: number): string {

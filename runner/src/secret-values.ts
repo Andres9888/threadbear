@@ -309,6 +309,14 @@ export class KnownValues {
     void this.refresh();
   }
 
+  // Every folder read again, however lately it was, those looked at only once
+  // too: settled() waits for it. What's known of each stands meanwhile, so
+  // none counts as not read (folderRead).
+  readAgain(): void {
+    for (const dir of this.folders.keys()) this.folders.set(dir, -Infinity);
+    this.answerSoon();
+  }
+
   // A folder a thread works in. Looked at soon, and mask() is right for it
   // once settled() has answered.
   noteFolder(dir: string | undefined, once = false): void {

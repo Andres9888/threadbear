@@ -465,7 +465,7 @@ anyone's); "any runner" is any good key. Anything not sorted is owner only.
 | `others` | its own | `runnerId`: the other active computers and whether each has anything to search, `{ computers: { name, shares }[], more? }` (API 181); a runner key's from API 182, only `notLet: true` till the owner lets it (`allowSearch`) |
 | `allowTextUploads` | owner only | lets a runner on a key of its own upload archive text, or stops it (API 151) |
 | `allowSearch` | owner only | `runnerId`, `allowed`: lets the agents of a runner on a key of its own search and read what every other computer shares, or stops them (API 182). `badArgs` for the main Mac's own runner, a box, one that never had a key, and `allowed: true` for one whose key is revoked |
-| `listRunnerArchives` | owner only | each other runner's archive (API 180): `{ runnerId, name, live, shares, textBytes, indexBytes, files, allowance, said }`. `shares` is `allowTextUploads`' switch; `said` its last report in a word (`all`, `some`, `reading`, `unsure`, `off`) with counts and when (`more`: something is lacking that isn't in the counts), or null, and never a thread's id. `movedIn`: how many threads came to it in a move, up to 21; what those had before may not be found. It counts those Convex has a mark of, so not one the runner has sent nothing of since the move, or since a clear. Not the main Mac's own nor a box; one whose key is revoked (`live: false`) only while it still holds something. From API 182 `searches`, `allowSearch`'s switch, and `used`, `{ searches, texts, bytes, full? }`: how many searches and reads its key began since midnight UTC and what they read, and `full` (`hour` or `day`) when it has no room for another search |
+| `listRunnerArchives` | owner only | each other runner's archive (API 180): `{ runnerId, name, live, shares, textBytes, indexBytes, files, allowance, said }`. `shares` is `allowTextUploads`' switch; `said` its last report in a word (`all`, `some`, `reading`, `unsure`, `off`) with counts and when (`more`: something is lacking that isn't in the counts), or null, and never a thread's id. `movedIn`: how many threads came to it in a move, up to 21; what those had before may not be found. It counts those Convex has a mark of, so not one the runner has sent nothing of since the move, or since a clear. Not the main Mac's own nor a box; one whose key is revoked (`live: false`) only while it still holds something. From API 182 `searches`, `allowSearch`'s switch, and `used`, `{ searches, texts, bytes, full? }`: how many searches and reads its key began since midnight UTC and what they read, and `full` (`hour` or `day`) when it has no room for another search. From API 183 `there`, what the runner's heartbeat says of its own switches (`threadSearch`): `off`, `here` (its own agents only) or `shared`; none until it has said |
 | `clearRunnerArchive` | owner only | takes out one runner's archive and nothing else, a batch a call, `{ done }` (API 180; "Archive text" below). `badArgs` for the main Mac's own runner, a box and one that never had a key |
 | `textLimits` | owner only | the archive's text limit, how much text it holds and how much search index (API 152) |
 | `setLimits` | owner only | sets the archive's text limit, or with null puts back the default (API 152) |
@@ -827,8 +827,9 @@ Runner removal calls accept at most 100 valid, distinct thread IDs after dedupli
 
 The archive's text in Convex (API 151; `convex/archive.ts`,
 `runner/src/archive-upload.ts`, docs/archive-search-plan.md stage 2). Only
-a runner with the `archiveSearch` experiment on calls any of it; an older
-runner, the phone and the website never do, and see no change.
+a runner with the `archiveSearch` and `archiveShare` experiments on calls any of
+it to send, or to say it doesn't any more; an older runner, the phone and the
+website never do, and see no change.
 
 - **The files.** One stretch of one thread's events (`fromSeq..toSeq`) as
   the runner's thread index holds them: scrubbed, a tool it withholds as an
@@ -1207,7 +1208,7 @@ runner, the phone and the website never do, and see no change.
     before the answer: any of them gone by then gives the refusal and nothing
     else. The main Mac's threads are one of "the others" there, shown and
     hidden as any computer's: never a private one, which has no text in
-    Convex, and none while its thread search is off.
+    Convex, and none while its thread search or its sharing is off.
   - Thrown, with no word of the query in any: `searchOff` (182), `rateLimited` (`per`: `hour` or
     `day`; `again`: when, in ms), `tooManyWords` (over 32 words and phrases in
     `exact`), `outside`, `badArgs`, and `failed` for anything that broke.

@@ -11,7 +11,7 @@ import { call, load, memoryBackend, outcome, THREAD_BASICS } from '../helpers/co
 import { makeHarness, tick, tmpDir } from '../helpers/fakes.ts';
 import { nullLogger } from '../../src/log.ts';
 import type { TaskBadgeCount } from '../../src/task-badge.ts';
-import { BACKEND_API_VERSION, ConvexSync, PARSE_VIEW_API_VERSION, PARSE_VIEW_STALE_MS, PR_STATES_API_VERSION, PR_STATES_STALE_MS, ASK_TASK_API_VERSION, ASK_TASK_STALE_MS, POOL_FOLDER_KEPT_API_VERSION, TASK_BADGES_API_VERSION, TASK_VIEWS_API_VERSION, USER_PREFS_API_VERSION, validateUserPrefsPatch } from '../../src/sync.ts';
+import { BACKEND_API_VERSION, ConvexSync, PARSE_VIEW_API_VERSION, PARSE_VIEW_STALE_MS, PR_STATES_API_VERSION, PR_STATES_STALE_MS, ASK_TASK_API_VERSION, ASK_TASK_STALE_MS, POOL_FOLDER_KEPT_API_VERSION, TASK_BADGES_API_VERSION, TASK_VIEWS_API_VERSION, THREAD_SEARCH_API_VERSION, type ThreadSearchHere, USER_PREFS_API_VERSION, validateUserPrefsPatch } from '../../src/sync.ts';
 import { RpcError, ErrorCode } from '../../src/protocol.ts';
 import type { Notification } from '../../src/runner.ts';
 
@@ -570,7 +570,7 @@ test('phone:parseView checks what it queues, only for a runner that reads views,
   assert.deepEqual(await call(s.ctx, phoneFn.command, { token: s.token, commandId: bad }), { state: 'failed', note: 'current.filter.all[0] is not a clause or group a view can hold.' });
 });
 
-function parseViewSync(apiVersion: number, opts: { workspace?: boolean; parseView?: (p: Record<string, unknown>) => Promise<unknown>; prStates?: (urls: string[]) => Promise<unknown>; askTask?: (p: Record<string, unknown>) => Promise<unknown>; applyTaskChanges?: (p: Record<string, unknown>) => unknown } = {}) {
+function parseViewSync(apiVersion: number, opts: { workspace?: boolean; parseView?: (p: Record<string, unknown>) => Promise<unknown>; prStates?: (urls: string[]) => Promise<unknown>; askTask?: (p: Record<string, unknown>) => Promise<unknown>; applyTaskChanges?: (p: Record<string, unknown>) => unknown; threadSearch?: () => ThreadSearchHere } = {}) {
   const h = makeHarness();
   const posted: { fn: string; args: Record<string, unknown> }[] = [];
   let pushCommands: ((value: unknown) => void) | undefined;
@@ -588,6 +588,7 @@ function parseViewSync(apiVersion: number, opts: { workspace?: boolean; parseVie
     },
     commands: { schedule: () => undefined, ...(opts.parseView ? { parseView: opts.parseView } : {}), ...(opts.prStates ? { prStates: opts.prStates } : {}), ...(opts.askTask ? { askTask: opts.askTask, applyTaskChanges: opts.applyTaskChanges } : {}) } as never,
     taskWorkspace: () => opts.workspace !== false,
+    ...(opts.threadSearch ? { threadSearch: opts.threadSearch } : {}),
     clock: h.clock,
     log: nullLogger,
     post: async (_kind, fn, args) => {
@@ -624,6 +625,24 @@ test("the runner says it reads views only to a backend that takes it, with Tasks
   assert.equal((await flag(PARSE_VIEW_API_VERSION - 1, { parseView: read })).parseView, undefined, 'an older backend refuses the field');
   assert.equal((await flag(PARSE_VIEW_API_VERSION, { parseView: read, workspace: false })).parseView, undefined);
   assert.equal((await flag(PARSE_VIEW_API_VERSION, {})).parseView, undefined, 'no way to read them (a box)');
+});
+
+test('the runner says how far thread search is on here, as it is at each heartbeat, and only to a backend that takes it', async () => {
+  for (const [apiVersion, want] of [[THREAD_SEARCH_API_VERSION, ['here', 'shared']], [THREAD_SEARCH_API_VERSION - 1, [undefined, undefined]]] as const) {
+    let here: ThreadSearchHere = 'here';
+    const r = parseViewSync(apiVersion, { threadSearch: () => here });
+    const beat = async () => {
+      await r.h.clock.advance(60_000);
+      await tick();
+      return (r.posted.filter((c) => c.fn === 'sync:heartbeat').at(-1)?.args.runner as { threadSearch?: string }).threadSearch;
+    };
+    r.sync.start();
+    await tick();
+    const first = await beat();
+    here = 'shared';
+    assert.deepEqual([first, await beat()], want);
+    await r.sync.stop();
+  }
 });
 
 test("a parseView command is tasks.parseView's answer as it is; a bad one, a stale one or Tasks off fails with a plain note", async () => {

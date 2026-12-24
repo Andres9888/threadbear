@@ -50,6 +50,7 @@ import { KeepAwake } from './keep-awake.ts';
 import { experimentOn } from './experiments.ts';
 import { AgentArchive, ARCHIVE_EXPERIMENT, ARCHIVE_MCP_NAME, archiveMcpServer, archiveMethods } from './agent-archive.ts';
 import { ElsewhereSearch } from './archive-elsewhere.ts';
+import { carryShare, type AskedBy } from './archive-share.ts';
 import { ARCHIVE_SEARCH_EXPERIMENT, ArchiveSearch, FolderPrivacy, keptThreadIds, lockHolderAlive, type IndexedThread } from './archive-search.ts';
 import { askMethods, ThreadAsk } from './thread-ask.ts';
 import { PluginEngine } from './plugin-engine.ts';
@@ -60,7 +61,7 @@ import { prDraftMethods, saidIn } from './pr-draft.ts';
 import { AgentPluginsStore, agentPluginMethods, wrapStdioWithCwd, type RunnerMcpServer } from './agent-plugins.ts';
 import { MemorySync } from './memory-sync.ts';
 import { listMemoryAccess, setMemoryAccess, type MemoryAccessDeps } from './memory-access.ts';
-import { clearArchiveOf, listArchiveAccess, setArchiveAccess, setArchiveSearch } from './archive-access.ts';
+import { clearArchiveOf, listArchiveAccess, setArchiveAccess, setArchiveSearch, usersOnly } from './archive-access.ts';
 import { MemoryVault, mainCheckoutPath, memoryToolControl, memoryVaultMethods, runnerVaultHooks } from './memory-vault.ts';
 import { RULES_PATH, rulesForThread, VaultRules, writesGlobalRules } from './vault-rules.ts';
 import { ruleProposalHost } from './rule-cards.ts';
@@ -312,6 +313,9 @@ async function main(): Promise<void> {
     }
   };
   const box = boxBoot ? await startBox(boxBoot) : undefined;
+  // Thread search here, and whether its threads go to Convex for the user's other computers (archive-share.ts).
+  const searchOn = () => experimentOn(cfg.home, ARCHIVE_SEARCH_EXPERIMENT);
+  const shareOn = box || copyOfReal ? () => false : carryShare(cfg.home, (e) => log.warn('the switch for sharing threads for search could not be written down', { error: e instanceof Error ? e.message : String(e) }));
   // The provider's processes, spared when a stopping save kills everything
   // else in the box (box-procs.ts): taken once, by the first start after a
   // fresh exchange, before anything of the thread runs, and kept in
@@ -1564,7 +1568,7 @@ async function main(): Promise<void> {
             saving: () => saveHold?.saving ?? false,
           },
         }
-      : { sample: machineSampler(cfg.home), schedules: scheduler, pools: sharedPools, memory: memorySync, sharedUsage: usage, taskWorkspace: () => taskStore.workspace(), taskBadge: () => taskBadge(taskStore.list(), localDay(new Date())), taskBadges: (views) => countTaskBadges(views), doneTasks: doneTaskCard }),
+      : { sample: machineSampler(cfg.home), schedules: scheduler, pools: sharedPools, memory: memorySync, sharedUsage: usage, threadSearch: () => (!searchOn() ? 'off' : shareOn() ? 'shared' : 'here'), taskWorkspace: () => taskStore.workspace(), taskBadge: () => taskBadge(taskStore.list(), localDay(new Date())), taskBadges: (views) => countTaskBadges(views), doneTasks: doneTaskCard }),
     // The sidebar's list carries what the relay has changed that the
     // backend's rows don't show yet (relay.ts overlay); made below.
     publish: (n) => {
@@ -1934,7 +1938,8 @@ async function main(): Promise<void> {
       : new ArchiveSearch({
           home: cfg.home,
           log,
-          on: () => experimentOn(cfg.home, ARCHIVE_SEARCH_EXPERIMENT),
+          on: searchOn,
+          share: shareOn,
           known: scrubber.known,
           scrub: scrubber.safeText,
           threads: () => [...[...runner.threads.values()].flatMap((st) => indexedThread(st) ?? []), ...keptIds().flatMap((id) => keptThread(id) ?? [])],
@@ -2222,7 +2227,7 @@ async function main(): Promise<void> {
       alwaysDue: () => peekRunnerJson(cfg.home).tasks?.alwaysDue === true,
     }, task, fields)
       .catch((err: unknown) => log.warn('task fill failed', { taskId: task.id, error: String(err) })));
-  const methods = {
+  const methods: NonNullable<ConstructorParameters<typeof RpcServer>[0]['methods']> = {
     ...restartMethods(restarter),
     ...scheduleMethods(scheduler),
     ...projectMethods(projects),
@@ -2698,15 +2703,20 @@ async function main(): Promise<void> {
       throw new RpcError(ErrorCode.badParams, (e as Error).message);
     }
   };
-  const archiveSwitch = (set: typeof setArchiveAccess) => (p: unknown) =>
-    archiveOf(p, (runnerId, on) => {
+  const archiveSwitch = (set: typeof setArchiveAccess) => (p: unknown, by?: AskedBy) => {
+    usersOnly(by);
+    return archiveOf(p, (runnerId, on) => {
       if (typeof on !== 'boolean') throw new Error('runnerId and on, please');
       return set(memoryAccessDeps, runnerId, on).finally(() => farThreads.forget());
     });
+  };
   methods['runners.setArchiveAccess'] = archiveSwitch(setArchiveAccess);
   // Whether that computer's agents may search the others' (API 182).
   methods['runners.setArchiveSearch'] = archiveSwitch(setArchiveSearch);
-  methods['runners.clearArchive'] = (p) => archiveOf(p, (runnerId) => clearArchiveOf(memoryAccessDeps, runnerId).finally(() => farThreads.forget()));
+  methods['runners.clearArchive'] = (p, by) => {
+    usersOnly(by);
+    return archiveOf(p, (runnerId) => clearArchiveOf(memoryAccessDeps, runnerId).finally(() => farThreads.forget()));
+  };
   // Virtual runners from the Mac (virtual-runners.ts): a thread started on
   // one, and a login's cloud token for its boxes, on the main Mac's key.
   const virtualRunners = new VirtualRunners({

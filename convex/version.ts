@@ -949,4 +949,9 @@
 //    read is a quarter of the main one's. archive:listRunnerArchives says
 //    `searches` and `used`, what each has searched and read today. A runner
 //    asks with a runner key only of 182 or later.
-export const API_VERSION = 182;
+// 183: sharing a computer's threads for search is a switch of its own there.
+//    A runner's heartbeat says `threadSearch` (`off`, `here`: its own agents
+//    search its own threads, `shared`: they're sent here too), never a box's,
+//    and archive:listRunnerArchives gives each one's. A runner sends it only
+//    to 183 or later.
+export const API_VERSION = 183;

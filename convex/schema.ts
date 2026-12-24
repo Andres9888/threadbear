@@ -600,6 +600,8 @@ export const appSchema = defineSchema({
     prStates: v.optional(v.boolean()),
     // API 177: it answers a task's Ask librarian box (phone:askTask). Only with taskWorkspace; never a box's.
     askTask: v.optional(v.boolean()),
+    // API 183: thread search there: off, on for its own agents (`here`), or its threads sent here for the others too (`shared`). Never a box's.
+    threadSearch: v.optional(v.union(v.literal('off'), v.literal('here'), v.literal('shared'))),
     // API 148: how many open tasks are overdue, due today or urgent, and red
     // when any is overdue (runner/src/task-badge.ts), for the Tasks button on
     // the phone and the website. Absent when none is.

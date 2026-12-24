@@ -2031,6 +2031,8 @@ export const heartbeat = mutation({
       prStates: v.optional(v.boolean()),
       // API 177: it answers the phones' and website's askTask commands.
       askTask: v.optional(v.boolean()),
+      // API 183: thread search there, and whether its threads are shared for it (runner/src/archive-share.ts).
+      threadSearch: v.optional(v.union(v.literal('off'), v.literal('here'), v.literal('shared'))),
       // API 161: the tasks an agent says it finished (runner/src/project-tasks-store.ts agentFinished).
       agentFinished: v.optional(agentFinishedValidator),
     }),
@@ -2113,7 +2115,7 @@ export const heartbeat = mutation({
     const { machineId, ...sent } = runner;
     runner = sent;
     if (caller.box) {
-      const { rpcUrl: _rpcUrl, taskWorkspace: _workspace, taskBadge: _badge, taskBadges: _badges, parseView: _parse, askTask: _ask, agentFinished: _finished, ...rest } = runner;
+      const { rpcUrl: _rpcUrl, taskWorkspace: _workspace, taskBadge: _badge, taskBadges: _badges, parseView: _parse, askTask: _ask, threadSearch: _search, agentFinished: _finished, ...rest } = runner;
       runner = rest;
     }
     // The Tasks badge (API 148) only with Tasks on and a sane count: one

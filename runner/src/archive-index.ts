@@ -3082,10 +3082,21 @@ export class ArchiveIndex {
     // already looked at for it (`cov` at or past its epoch) is looked at.
     this.forgetGone();
     const floor = this.holdLeft() !== undefined ? Math.max(...this.gone.values()) : 0;
+    // The one furthest behind first, so values that keep arriving keep none waiting.
     // All of its file read (`size` set), so every row up to `sent` is in as it will be.
-    const t = this.read('SELECT n, id, cov FROM threads WHERE sent >= 0 AND cov < ? AND cov >= ? AND size >= 0 ORDER BY n LIMIT 1').get(this.newestKnown, floor) as { n: number; id: string; cov: number } | undefined;
+    const t = this.read('SELECT n, id, cov FROM threads WHERE sent >= 0 AND cov < ? AND cov >= ? AND size >= 0 ORDER BY cov, n LIMIT 1').get(this.newestKnown, floor) as { n: number; id: string; cov: number } | undefined;
     if (!t) return undefined;
     return { n: t.n, id: t.id, next: t.n * THREAD, cov: t.cov, epoch: this.gen };
+  }
+
+  /** The epoch of the newest value known now. */
+  newest(): number {
+    return this.newestKnown;
+  }
+
+  /** How many threads Convex may hold text of that a value known now, of those learned by `upTo` (an epoch; all, if none), wasn't looked for in yet, those scanNext can't take up now too. */
+  owing(upTo = Infinity): number {
+    return (this.read('SELECT count(*) AS c FROM threads WHERE sent >= 0 AND cov < ?').get(Math.min(upTo, this.newestKnown)) as { c: number }).c;
   }
 
   /** One step of a thread's look (scanNext): where it got to, `done` once it's through. */

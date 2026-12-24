@@ -43,6 +43,8 @@ const ANSWER_MS = 12_000;
 // How long what's known of who shares is gone by while none does, and how old it is when it's asked for again.
 const KNOWN_MS = 15 * 60_000;
 const LOOK_MS = 10 * 60_000;
+// With no other computer at all, both: one has to be added and let share before there's anything to find, which is asked behind each search too.
+const ALONE_MS = 60 * 60_000;
 // While Convex isn't answering it's asked again no sooner than this, and nobody waits for it.
 const PROBE_MS = 30_000;
 // While this computer isn't let search, the tick asks about this often: within five minutes, whichever tick that falls on.
@@ -121,7 +123,7 @@ export class ElsewhereSearch {
     if (typeof b === 'string') return;
     if (this.notLet && this.within(this.probedAt, NOT_LET_MS)) return;
     if (this.away === 'query' || this.notLet) return this.probe(b);
-    if (!this.within(this.known?.at, LOOK_MS)) await this.lookNow(b);
+    if (!this.within(this.known?.at, this.alone() ? ALONE_MS : LOOK_MS)) await this.lookNow(b);
   }
 
   /** A switch was changed, here or as Convex says: what was known isn't any more. */
@@ -176,8 +178,18 @@ export class ElsewhereSearch {
     return this.known !== undefined && !this.known.computers.some((c) => c.shares);
   }
 
+  // No other computer, as Convex last said.
+  private alone(): boolean {
+    return this.known?.computers.length === 0 && !this.known.more;
+  }
+
+  // What's known is recent enough to go by.
+  private fresh(): boolean {
+    return this.within(this.known?.at, this.alone() ? ALONE_MS : KNOWN_MS);
+  }
+
   private someShare(): boolean {
-    return this.within(this.known?.at, KNOWN_MS) && !this.noneShares();
+    return this.fresh() && !this.noneShares();
   }
 
   // Waits for a call as long as any may take. None in time: no search waits for the next.
@@ -246,7 +258,7 @@ export class ElsewhereSearch {
       return { kind: 'failed', failed: { why: 'notLet' } };
     }
     const none = (): Elsewhere | undefined => {
-      if (!this.noneShares() || !this.within(this.known!.at, KNOWN_MS)) return undefined;
+      if (!this.noneShares() || !this.fresh()) return undefined;
       if (!this.away && !this.within(this.known!.at, 60_000)) void this.lookNow(b);
       return { kind: 'none', ...this.known! };
     };
@@ -272,7 +284,7 @@ export class ElsewhereSearch {
         await this.hear(b);
         // Not known: that's asked first, and no search made for nothing.
         // Again if a switch was changed as it was asked; never a search with nobody known to share.
-        for (let tries = 0; tries < 3 && !this.within(this.known?.at, KNOWN_MS); tries++) await this.learn(b);
+        for (let tries = 0; tries < 3 && !this.fresh(); tries++) await this.learn(b);
         const known = none();
         if (known) return known;
         if (over || !this.someShare()) throw new Slow(true);

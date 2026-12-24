@@ -280,7 +280,8 @@ const SPEND_LIMIT_API_VERSION = 139;
 // (ARCHIVE_ELSEWHERE_API_VERSION).
 // API 182: other computers' agents do too, once the user lets each
 // (ARCHIVE_KEYED_SEARCH_API_VERSION).
-export const BACKEND_API_VERSION = 182;
+// API 183: the heartbeat's `threadSearch` (THREAD_SEARCH_API_VERSION).
+export const BACKEND_API_VERSION = 183;
 // An index segment's part (up to 8 MiB) is given the time it takes at a
 // slow uplink (1 Mbit/s: a phone hotspot, hotel wifi), never less than any
 // other POST: at 15 s a part needs 4.5 Mbit/s, so a slower link could never
@@ -601,6 +602,12 @@ const PR_STATES_LINE = ':prStates';
 // The heartbeat's `askTask`: this runner answers a task's Ask librarian box on
 // the phones and the website (an `askTask` command, task-ask.ts).
 export const ASK_TASK_API_VERSION = 177;
+// The heartbeat's `threadSearch`: whether thread search is on here, and
+// whether this computer's threads are shared for it too (archive-share.ts), so
+// the main Mac can tell one that isn't let share from one it isn't turned on
+// at (archive:listRunnerArchives).
+export const THREAD_SEARCH_API_VERSION = 183;
+export type ThreadSearchHere = 'off' | 'here' | 'shared';
 // Not started past this: the box takes one back after 45 seconds unstarted,
 // and a change made after it said nothing was would be a surprise.
 export const ASK_TASK_STALE_MS = 60_000;
@@ -1228,6 +1235,8 @@ export type SyncDeps = {
   // This machine's figures (runner-stats.ts). Absent in tests, which report none.
   sample?: () => Promise<MachineStats>;
   taskWorkspace?: () => boolean;
+  // How far thread search is on here (threadSearch on the heartbeat).
+  threadSearch?: () => ThreadSearchHere;
   // The Tasks badge's count and tone, or nothing pressing (task-badge.ts).
   taskBadge?: () => { count: number; tone: 'amber' | 'red' } | undefined;
   // Each badge colour's pill from the synced saved views (task-badge.ts
@@ -6304,6 +6313,7 @@ export class ConvexSync {
       ...((this.backendApiVersion ?? 0) >= TASK_WORKSPACE_API_VERSION && this.deps.taskWorkspace?.() ? {taskWorkspace:true} : {}),
       // The website offers saved views in words only to a runner that says so.
       ...((this.backendApiVersion ?? 0) >= PARSE_VIEW_API_VERSION && this.deps.taskWorkspace?.() && this.deps.commands?.parseView ? { parseView: true } : {}),
+      ...((this.backendApiVersion ?? 0) >= THREAD_SEARCH_API_VERSION && !this.deps.box && this.deps.threadSearch ? { threadSearch: this.deps.threadSearch() } : {}),
       ...((this.backendApiVersion ?? 0) >= PR_STATES_API_VERSION && this.deps.commands?.prStates ? { prStates: true } : {}),
       ...((this.backendApiVersion ?? 0) >= ASK_TASK_API_VERSION && this.deps.taskWorkspace?.() && this.deps.commands?.askTask ? { askTask: true } : {}),
       ...(() => {

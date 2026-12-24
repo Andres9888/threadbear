@@ -3313,3 +3313,67 @@ search that read any has `older` in its log line (`threads`, `whole`, `reads`,
 `bytes`, `ms`). `whole` below `threads` means some of it wasn't read: the
 limit, the time, or a file that couldn't be. A secret found later in the older
 part takes out all of it from there on, for good, and the line says so.
+
+## Stage 6, piece 1 (24 Dec, API 183): searching here and sharing are two switches
+
+Thread search on one computer needs nothing from Convex, yet its switch also
+uploaded everything. Now it's the local index and `search_threads` alone, under
+the same key (`archiveSearch`). Sending is a second experiment, "Share this
+computer's threads for search" (`archiveShare`, `runner/src/archive-share.ts`).
+
+- **Carried over once.** The first start since writes `archiveShare` in
+  `runner.json`, true where `archiveSearch` was on, so uploads there don't
+  stop. Every change to any experiment writes it too, as it was before the
+  change. So thread search turned on later never starts uploading. What's
+  written is the only record: delete the key by hand and it's carried over
+  again. Any value there but true is off. If the file can't be written, the runner goes by what it was at the
+  start and tries again at the next.
+- **An older runner** knows only the first key, and uploads by that. It keeps
+  the second as it is, so a handover either way carries on, and a roll back
+  with sharing off uploads again until the update.
+- **Never on: no archive call for sending.** `archive:others` is still asked
+  where agents may search the other computers, once an hour while there is no
+  other computer, and behind any search then.
+- **Turned off after it was on**, the runner says `report: off` each minute
+  until Convex has taken it, whether the index is up, waiting for another
+  runner or switched off, and `tb status` says so. What's stored is then in no
+  search, and stays until it's cleared. The main Mac has no command to clear
+  its own.
+- **What Convex was last told** is in a file, `archive-search/shared`, there
+  from before the first upload: `held` (on, not said yet), `on`, `telling`
+  (switched off, no answer from Convex yet), or `off` with the time it gave.
+  Every switch from off to on, seen as it's made or found at a start, writes
+  `held`, whatever the note said, and only a look that began after that switch
+  and found nothing wanting takes it away; what an earlier off was still doing
+  can't. A computer that shared before this switch was its own is noted as `on`
+  and never held. A runner that has handed the index over leaves the note
+  alone and says nothing to Convex of sharing. An older runner, gone back to, knows nothing of it, but
+  whatever it says moves Convex's time on. So a start with sharing off asks
+  once, giving that time: nothing is written if it stands, and Convex is told
+  again if it doesn't. With no file, the index says whether anything was ever
+  sent, and if nothing was, Convex isn't asked.
+- **On again** (`held`), nothing is said until one look finds it all made sure
+  of: every folder's secrets read afresh, whenever it was last looked at,
+  archived threads' too; every sent thread looked through for the values known
+  once that was done (`owing`), one learned later being taken out as on any
+  computer that shares, so values that keep coming don't hold it; no wait for values at a start; and every drop taken by Convex, one refused,
+  put off or failed counting as not. Convex has the computer as off till then,
+  so none of it is found. One drop that never goes holds it for good, on
+  purpose: `tb status` names the thread. The look goes through about 14 MB of
+  text a second with nothing running: 300 MB took 22 seconds (25 Dec, 3,000
+  made-up threads). A first share has nothing to look through, and one already
+  said isn't held at a restart.
+- **Which switch is missing.** The heartbeat says `threadSearch`: `off`,
+  `here` or `shared`. `tb runner archive` and `tb status` tell a computer that
+  isn't allowed to share from one that is and hasn't it turned on there. One
+  that hasn't updated says nothing, and is shown as before.
+- **Only the user** turns it. That's checked where the setting is written
+  (`SettingsService.update`), given who asks, so a recipe that switches an
+  experiment is refused too. So is anything the runner itself started (a
+  schedule's check, a button's command), which a thread may have written:
+  `peer.ts` finds it by its parents. `tb runner archive`'s switches and `clear`
+  ask the same. Not covered: a process a thread has cut off from its parents
+  and its key, and `runner.json` edited by hand. Full access can do both. Nor,
+  on Windows, a schedule's check: `peer.ts` goes by the job a process is in
+  there, and a check isn't put in one, so it may count as the user (a button's
+  command isn't run on Windows at all).

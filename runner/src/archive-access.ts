@@ -10,15 +10,22 @@
 // `runners.archiveAccess`, `runners.setArchiveAccess`,
 // `runners.setArchiveSearch` and `runners.clearArchive`, which `tb runner
 // archive` calls. The user's alone: rpc-gate.ts refuses all but the first to
-// every thread.
+// every thread, and usersOnly to what the runner itself started.
 import type { ArchiveLimits } from './archive-limits.ts';
+import { SHARE_NAME, type AskedBy } from './archive-share.ts';
+import { ErrorCode, RpcError } from './protocol.ts';
 
 const ARCHIVE_ACCESS_API_VERSION = 180;
 const ARCHIVE_SEARCH_ACCESS_API_VERSION = 182;
 
+/** Throws unless the user asks: not for the runner's own jobs either (a schedule's check), as a thread writes those. */
+export function usersOnly(by: AskedBy | undefined): void {
+  if (by?.user !== true) throw new RpcError(ErrorCode.notAllowed, "What the user's computers share for search, and whose agents may search it, is the user's to choose: tb runner archive in a terminal of their own.");
+}
+
 type Said = { at: number; says: 'all' | 'some' | 'reading' | 'unsure' | 'off'; threads: number; gaps: number; more?: true };
-/** One computer's switches, what it holds in Convex and what it last said of it. `searches`: whether its agents may search the others, and `used`, what they have today, in UTC (none of either from a backend before API 182). `live`: its key works. `movedIn`: threads that came to it in a move, up to 21, but for any it has sent nothing of since. */
-export type ArchiveAccessRow = { runnerId: string; name: string; live: boolean; shares: boolean; textBytes: number; indexBytes: number; files: number; allowance: number; movedIn: number; said: Said | null; searches?: boolean; used?: { searches: number; texts: number; bytes: number; full?: 'hour' | 'day' } };
+/** One computer's switches, what it holds in Convex and what it last said of it. `searches`: whether its agents may search the others, and `used`, what they have today, in UTC (none of either from a backend before API 182). `live`: its key works. `there`: whether thread search is on at that computer, and its own switch for sharing too (none: a runner or backend from before API 183). `movedIn`: threads that came to it in a move, up to 21, but for any it has sent nothing of since. */
+export type ArchiveAccessRow = { runnerId: string; name: string; live: boolean; shares: boolean; textBytes: number; indexBytes: number; files: number; allowance: number; movedIn: number; said: Said | null; there?: 'off' | 'here' | 'shared'; searches?: boolean; used?: { searches: number; texts: number; bytes: number; full?: 'hour' | 'day' } };
 export type ArchiveAccess = { runners: ArchiveAccessRow[]; blocked?: string };
 
 export type ArchiveAccessDeps = {
@@ -131,7 +138,7 @@ export async function runnerArchive(client: { call: (method: string, params?: Re
     print(beforeSharing(row, await limitsOf(client)));
     if (!f.yes) return fail(again);
     await client.call('runners.setArchiveAccess', { runnerId: id, on: true });
-    print(`On. ${nameOf(row)} starts sending within about 15 minutes, if thread search is on there; tb runner archive shows how far it is.`);
+    print(`On. ${nameOf(row)} ${row.there && row.there !== 'shared' ? `sends nothing yet: ${notThere(row)}` : `starts sending within about 15 minutes, if "${SHARE_NAME}" is on there`}; tb runner archive shows how far it is.`);
     return 0;
   }
   if (share === 'off') {
@@ -191,7 +198,7 @@ function saidLine(r: ArchiveAccessRow, now: number): string {
     case 'reading':
       return `it's still reading its threads (said ${when})`;
     case 'off':
-      return `thread search is off there, so nothing is shown (said ${when})`;
+      return `sharing is off there, so nothing is shown (said ${when})`;
     default:
       return `it can't say what's missing (said ${when})`;
   }
@@ -203,16 +210,20 @@ function searchesLine(r: ArchiveAccessRow): string {
   const u = r.used;
   const n = (k: number, one: string, many: string) => `${k} ${k === 1 ? one : many}`;
   const used = u && (u.searches || u.texts) ? `${n(u.searches, 'search', 'searches')} and ${n(u.texts, 'read', 'reads')} today (UTC), ${mib(u.bytes)} read` : 'none yet today (UTC)';
-  return `; its agents search the others: ${used}${u?.full ? `, and stopped at its limit for this ${u.full}` : ''}${r.said?.says === 'off' ? '; thread search is off there, so they have no search till it is on' : ''}`;
+  return `; its agents search the others: ${used}${u?.full ? `, and stopped at its limit for this ${u.full}` : ''}${(r.there ? r.there === 'off' : r.said?.says === 'off') ? '; thread search is off there, so they have no search till it is on' : ''}`;
 }
 
 const held = (r: ArchiveAccessRow) => `${mib(r.textBytes)} of text and ${mib(r.indexBytes)} of search index, of the ${mib(r.allowance)} it may hold`;
 
+// What isn't on at that computer, for one the main Mac lets share.
+const notThere = (r: ArchiveAccessRow) => (r.there === 'off' ? 'thread search is off there' : `"${SHARE_NAME}" isn't turned on there`);
+
 /** One computer's line, in `tb runner archive`. */
 function rowLine(r: ArchiveAccessRow, now: number): string {
+  if (r.shares && r.there && r.there !== 'shared') return `${nameOf(r)}: allowed to share its threads, but ${notThere(r)}, so it sends nothing${r.files ? `; ${held(r)}${r.said?.says === 'off' ? ', none of it found any more' : ''}` : ''}${searchesLine(r)}`;
   if (r.shares) return `${nameOf(r)}: shares its threads; ${held(r)}; ${saidLine(r, now)}${searchesLine(r)}`;
   const left = r.files ? `; ${mib(r.textBytes + r.indexBytes)} from before is still in Convex, and hidden (tb runner archive ${plain(r.runnerId, 64)} clear removes it)` : '';
-  return `${nameOf(r)}: ${r.live ? "doesn't share its threads" : 'its key is revoked, so it shares nothing'}${left}${searchesLine(r)}`;
+  return `${nameOf(r)}: ${r.live ? `isn't allowed to share its threads${r.there === 'shared' ? ', though it is turned on there' : ''}` : 'its key is revoked, so it shares nothing'}${left}${searchesLine(r)}`;
 }
 
 /** `tb runner archive`. */
@@ -233,7 +244,7 @@ function beforeSharing(r: ArchiveAccessRow, limits: ArchiveLimits | undefined): 
   return [
     `Sharing ${nameOf(r)} sends the text of every thread on it that isn't in a private folder to your own Convex, with the secrets it knows of masked. It starts with everything it has now, and goes on with what's new.`,
     'Private folders are set on each computer: a folder that is private on this Mac may not be there. Check them on that computer first (Settings > Models > Private folders).',
-    'Thread search has to be on there too.',
+    `Thread search and "${SHARE_NAME}" have to be on there too (Settings > Advanced > Experiments on that computer).${r.there && r.there !== 'shared' ? ` ${notThere(r)}, so nothing goes until then.` : ''}`,
     `It uses the archive's storage in your Convex, up to ${mib(r.allowance)} for this computer, out of the one limit all your computers share${limits ? `: ${mib(limits.textTotal + (limits.indexTotal ?? 0))} of ${mib(limits.text)} is in use now` : ''} (tb archive limits shows it and raises it).`,
   ].join('\n');
 }

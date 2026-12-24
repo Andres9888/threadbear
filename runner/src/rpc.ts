@@ -1,4 +1,5 @@
 // WebSocket JSON-RPC 2.0 server at ws://127.0.0.1:<port>/rpc.
+import type { AskedBy } from './archive-share.ts';
 import type { YearTokenParams } from './year-token-maker.ts';
 import { helloExperiments } from './experiments.ts';
 import http from 'node:http';
@@ -56,6 +57,8 @@ type Conn = {
   // undefined caller is nobody, never the owner (Daybreak finding 175).
   owner?: boolean;
   ownerPids?: number[];
+  // Started by this runner or a draining one (a schedule's check, a button's command), so not the user, though no thread's.
+  ownJob?: boolean;
   drainHelloSeen?: boolean;
   // While the process lookup runs, frames wait here so a request can't get
   // ahead of it (a stolen token's first request, say).
@@ -184,7 +187,8 @@ export type RpcServerOptions = {
   // Methods served beside the runner's own (runner.status and
   // runner.restart, from restart.ts), and notices for a client that has
   // just said hello beside the runner's.
-  methods?: Record<string, (params: Record<string, unknown>) => unknown>;
+  // `by`: who asks, for what's only the user's to do (settings.ts, main.ts).
+  methods?: Record<string, (params: Record<string, unknown>, by?: AskedBy) => unknown>;
   helloNotices?: () => { level: 'info' | 'warning' | 'error'; message: string }[];
   // E's CliUpdates, for clis.*. Without it they answer -32601, as an older
   // runner's would.
@@ -461,7 +465,7 @@ export class RpcServer {
             return this.dropConn(conn);
           }
           if (t) conn.caller = t;
-          else if (keyThread === undefined) { conn.owner = true; conn.ownerPids = found.kind === 'owner' ? found.pids : undefined; }
+          else if (keyThread === undefined) { conn.owner = true; conn.ownerPids = found.kind === 'owner' ? found.pids : undefined; conn.ownJob = found.kind === 'owner' && found.above?.some((pid) => pid === process.pid || this.opts.isDrainingPid?.(pid)); }
         })
         .catch((e) => {
           // Under another runner's thread (Daybreak finding 177): no use
@@ -1393,7 +1397,7 @@ export class RpcServer {
           return this.opts.relay.logins(reqString(p, 'runnerId'));
         }
         const methods = this.opts.methods;
-        if (methods && Object.hasOwn(methods, method)) return methods[method](p);
+        if (methods && Object.hasOwn(methods, method)) return methods[method](p, { user: conn.caller === undefined && conn.owner === true && !conn.ownJob });
         throw new RpcError(ErrorCode.methodNotFound, `Unknown method ${method}`);
       }
     }

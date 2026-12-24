@@ -672,8 +672,9 @@ nothing.
 
 ## Archive text (API 151, 18 Dec 2026)
 
-Stage 2 of docs/archive-search-plan.md, behind the `archiveSearch`
-experiment. The runner uploads each thread's scrubbed text as files in
+Stage 2 of docs/archive-search-plan.md, behind the `archiveSearch` and
+`archiveShare` experiments, both on (`threadSearch` on the heartbeat, API 183,
+says how far that is on each runner: `off`, `here` or `shared`). The runner uploads each thread's scrubbed text as files in
 `runner/src/archive-format.ts`'s format (`convex/archive.ts`,
 `convex/archiveFiles.ts`):
 
