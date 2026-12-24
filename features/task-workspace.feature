@@ -37,7 +37,7 @@ Feature: Tasks across projects
     When I press the control "Show in columns"
     Then the thread has 1 task control named "Open task Pick a sidebar layout for tasks"
     And the thread has 0 task controls named "Group tasks"
-    When I press the control "Show as a list"
+    When I press the control "Show as a table"
     Then the thread has 1 task control named "Group tasks"
 
   @projects.tasks @task-workspace
@@ -118,12 +118,32 @@ Feature: Tasks across projects
     And the activity bar's "Tasks" button's amber badge counts 2
 
   @projects.tasks @task-workspace
+  Scenario: Click a heading of the tasks table to sort by it, and again to turn it round
+    When I click "Tasks" in the activity bar
+    # Newest first to begin with, so its heading offers the other way.
+    Then the thread has 1 task control named "Sort by when it was added, oldest first"
+    And the thread has 0 task controls named "Sort tasks"
+    When I press the control "Sort by name, A to Z"
+    Then the task "Compare SQLite and plain files" appears before "Pick a sidebar layout for tasks" in Tasks
+    And the task "Pick a sidebar layout for tasks" appears before "Relay keys" in Tasks
+    When I press the control "Sort by name, Z to A"
+    Then the task "Relay keys" appears before "Pick a sidebar layout for tasks" in Tasks
+    And the task "Pick a sidebar layout for tasks" appears before "Compare SQLite and plain files" in Tasks
+    And the thread has 1 task control named "Sort by name, A to Z"
+    # The layouts with no headings keep the menu, and it knows this order.
+    When I press the control "Show in columns"
+    Then the thread has 1 task control named "Sort tasks"
+    When I press the control "Show as a table"
+    And I press the control "Choose which tasks show"
+    And I choose "Changed column" in the menu
+    Then the thread has 1 task control named "Sort by when it last changed, newest first"
+
+  @projects.tasks @task-workspace
   Scenario: Sort, group and widen the list of tasks from the buttons above it
     # As short as CI's window, so what's below the fold is scrolled to everywhere.
     When the window is 1024 by 640 points
     And I click "Tasks" in the activity bar
-    And I press the control "Sort tasks"
-    And I choose "Oldest added" in the menu
+    And I press the control "Sort by when it was added, oldest first"
     Then the task "Pick a sidebar layout for tasks" appears before "Relay keys" in Tasks
     When I press the control "Group tasks"
     And I choose "Status" in the menu
@@ -142,8 +162,7 @@ Feature: Tasks across projects
     When I scroll back to the top of Tasks
     And I press the control "Group tasks"
     And I choose "No grouping" in the menu
-    And I press the control "Sort tasks"
-    And I choose "Newest added" in the menu
+    And I press the control "Sort by when it was added, newest first"
     Then the thread has 0 task controls named "Open task Ship the release notes"
     When I press the control "Choose which tasks show"
     And I choose "Done and dropped" in the menu
@@ -229,9 +248,13 @@ Feature: Tasks across projects
     And I press the control "Add tags"
     And I press Return
     Then the task "Decide on an offline format" is todo with 0 linked threads
-    And the thread has 1 task control named "Tags: Offline, Design"
+    # The table has no room for these two columns in a window this size.
+    When I press the control "Show on a calendar"
+    And I press the control "Show tasks with no due date, to drag onto a day"
+    Then the thread has 1 task control named "Tags: Offline, Design"
     And the thread has 1 task control named "Projects: Threadbear + Photo sync"
-    When I press the control "Show Threadbear in Tasks"
+    When I press the control "Show as a table"
+    And I press the control "Show Threadbear in Tasks"
     Then the thread has 1 task control named "Open task Decide on an offline format"
     When I press the control "Show Photo sync in Tasks"
     Then the thread has 1 task control named "Open task Decide on an offline format"
@@ -790,7 +813,7 @@ Feature: Tasks across projects
     When I press the control "Show Threadbear in Tasks"
     Then the thread has 0 task controls named "The green bear ticking a checklist on a clipboard with a big pencil"
     And the thread has 0 task controls named "Add a condition"
-    And the thread has 1 task control named "Sort tasks"
+    And the thread has 1 task control named "Sort by when it was added, oldest first"
 
   @projects.tasks @task-workspace
   Scenario: A starter view I delete stays deleted after a restart
@@ -829,13 +852,19 @@ Feature: Tasks across projects
     When I click "Tasks" in the activity bar
     And I press the control "Show Pressing in Tasks"
     Then the task "Compare SQLite and plain files" appears before "Retry with backoff" in Tasks
-    When I press the control "Sort tasks"
-    And I choose "Oldest added" in the menu
+    When I press the control "Sort by when it was added, oldest first"
     Then the task "Retry with backoff" appears before "Compare SQLite and plain files" in Tasks
     When I press the control "Show All tasks in Tasks"
     Then the task "Compare SQLite and plain files" appears before "Relay keys" in Tasks
     When I press the control "Show Pressing in Tasks"
     Then the task "Retry with backoff" appears before "Compare SQLite and plain files" in Tasks
+    # One only the headings offer is kept through a restart too.
+    When I press the control "Sort by name, A to Z"
+    Then the task "Compare SQLite and plain files" appears before "Retry with backoff" in Tasks
+    When the app is quit and opened again
+    And I click "Tasks" in the activity bar
+    And I press the control "Show Pressing in Tasks"
+    Then the thread has 1 task control named "Sort by name, Z to A"
 
   @projects.tasks @task-workspace
   Scenario: Save a suggested follow-up without sending or starting it

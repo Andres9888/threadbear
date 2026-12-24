@@ -15,7 +15,8 @@
 use crate::project_tasks::{Owner, ProjectTask, Standing, Status, StatusGroup};
 use crate::task_badge::{due_day, Rule, Rules};
 use crate::task_calendar::TaskLayout;
-use crate::task_view::{added_ms, changed_ms, Show, TaskGroup, TaskSort};
+use crate::task_table::TaskSort;
+use crate::task_view::{added_ms, changed_ms, Show, TaskGroup};
 use chrono::{Datelike, Duration, FixedOffset, NaiveDate, TimeZone};
 use serde::de::{DeserializeOwned, Error as _};
 use serde::ser::SerializeMap as _;
@@ -86,6 +87,7 @@ pub struct TaskView {
     pub builtin: Option<String>,
     #[serde(default)]
     pub filter: ViewFilter,
+    /// The nearest sort every app knows: `sorted_by` is the one in use.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -98,7 +100,7 @@ pub struct TaskView {
         deserialize_with = "lenient"
     )]
     pub group: Option<TaskGroup>,
-    /// Fields a newer version wrote, kept as they are. `layout`, `badge`
+    /// Fields a newer version wrote, kept as they are. `layout`, `order`, `badge`
     /// and `inbox` live here too, so a value this version doesn't know survives a save.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1694,6 +1696,28 @@ impl TaskView {
         }
     }
 
+    /// The order it's in. One the Sort menu doesn't offer is kept in `order`,
+    /// which apps from before the table keep as it is when they save, with
+    /// the nearest one they know in `sort`. An `order` that isn't `sort`'s
+    /// was left behind by one of them picking another sort, so `sort` holds.
+    pub fn sorted_by(&self) -> Option<TaskSort> {
+        self.extra
+            .get("order")
+            .and_then(|v| serde_json::from_value::<TaskSort>(v.clone()).ok())
+            .filter(|order| Some(order.menu()) == self.sort)
+            .or(self.sort)
+    }
+
+    pub fn set_sort(&mut self, sort: TaskSort) {
+        self.sort = Some(sort.menu());
+        self.extra.remove("order");
+        if sort != sort.menu() {
+            if let Ok(value) = serde_json::to_value(sort) {
+                self.extra.insert("order".to_owned(), value);
+            }
+        }
+    }
+
     /// The view as `tasks.parseView` is given it to change (`current`): its
     /// name, its filter without the clauses this version can't read, and
     /// its sort and grouping.
@@ -1786,7 +1810,10 @@ impl TaskView {
         filter.tidy();
         self.filter = filter;
         self.builtin = None;
-        self.sort = read.sort.or(self.sort);
+        // It's given `sort` and gives it back when nobody asked for another.
+        if let Some(sort) = read.sort.filter(|s| Some(*s) != self.sort) {
+            self.set_sort(sort);
+        }
         self.group = read.group.or(self.group);
         if let Some(name) = tidy_name(&read.name) {
             self.name = name;
@@ -2345,6 +2372,47 @@ mod tests {
 
     fn one(field: &str, op: &str, values: &[&str]) -> Value {
         json!([{ "field": field, "op": op, "values": values }])
+    }
+
+    #[test]
+    fn an_order_older_apps_dont_know_is_kept_beside_the_nearest_sort_they_do() {
+        let mut v: TaskView =
+            serde_json::from_value(json!({ "id": "v_test01", "name": "A" })).expect("a view");
+        assert_eq!(v.sorted_by(), None);
+        let saved = |v: &TaskView| {
+            let v = serde_json::to_value(v).unwrap();
+            (v["sort"].clone(), v["order"].clone())
+        };
+        for (sort, menu) in [
+            (TaskSort::DueReversed, "due"),
+            (TaskSort::Status, "added"),
+            (TaskSort::TitleReversed, "added"),
+        ] {
+            v.set_sort(sort);
+            assert_eq!(v.sorted_by(), Some(sort));
+            assert_eq!(
+                saved(&v),
+                (json!(menu), serde_json::to_value(sort).unwrap())
+            );
+        }
+        // An older app picks another sort and knows nothing of `order`.
+        v.sort = Some(TaskSort::Priority);
+        assert_eq!(v.sorted_by(), Some(TaskSort::Priority));
+        // One the menu offers needs no `order`.
+        v.set_sort(TaskSort::Oldest);
+        assert_eq!(saved(&v), (json!("oldest"), json!(null)));
+        // Words that leave the sort alone leave the order alone.
+        v.set_sort(TaskSort::Tags);
+        v.take_change(ParsedDraft {
+            sort: v.sort,
+            ..ParsedDraft::default()
+        });
+        assert_eq!(v.sorted_by(), Some(TaskSort::Tags));
+        v.take_change(ParsedDraft {
+            sort: Some(TaskSort::Due),
+            ..ParsedDraft::default()
+        });
+        assert_eq!(v.sorted_by(), Some(TaskSort::Due));
     }
 
     #[test]

@@ -77,7 +77,7 @@ pub struct Saved {
     pub task_views_base: Option<Vec<threadbear_core::task_views::TaskView>>,
     pub task_project_filter: Option<crate::task_workspace::ProjectFilter>,
     /// The Tasks page's sort. None is newest added first.
-    pub task_sort: Option<threadbear_core::task_view::TaskSort>,
+    pub task_sort: Option<threadbear_core::task_table::TaskSort>,
     /// The Tasks page's grouping. None groups nothing.
     pub task_group: Option<threadbear_core::task_view::TaskGroup>,
     /// The Tasks page's layout: the list, status columns or a month. None
@@ -88,6 +88,8 @@ pub struct Saved {
     pub task_show_closed: Option<bool>,
     pub task_subtask_rows: Option<bool>,
     pub task_hide_agent_added: Option<bool>,
+    /// The Tasks table's Changed column, off unless it's sorted by it.
+    pub task_changed_column: Option<bool>,
     /// `taskBadge`: what the old Tasks badge counted, rule to tone
     /// (`task_badge::Rules`). Read only to move the retired built-in
     /// Pressing view on (task_views.rs `move_old_pressing_on`); kept as it

@@ -1937,61 +1937,72 @@ The website and the phone apps show the same numbers. On the website,
 right-click its **Tasks** button to pick the view each colour counts. In the
 Android app the **Tasks** button is at the top of the Inbox.
 
-On desktop, **Sort**, **Group** and **Show** above the list
-change it, and the app remembers what you pick: sort by newest or
-oldest added, recently changed, priority or due date; group by status (In
-progress, then To do), project or priority; and choose what shows. Done and dropped tasks stay
-out until you ask for them, there or with the count under the list.
-A subtask is counted on its parent's row (1 of 3 is one of three done) unless
-it needs you or you ask for subtasks as rows of their own, and tasks agents
-added can be hidden. Click the arrow on a row to unfold its subtasks under
-it, and again on any of those to go a level deeper: open ones first, then
-finished ones. A subtask an agent added that nobody has touched for two
-weeks sinks into one dim line at the bottom of its parent, **N quiet for
-over two weeks**. Click it to see them. Nothing asks you about those. **List**, **Columns** and **Calendar** lay the tasks out as the list,
-a board with a column for each status under its group, or a calendar (grouping is the list's own). The
-calendar shows a month, Monday first, each task on the day it's due, subtasks
-included: red once it's late, struck through once done. Use the arrows to
-change month and Today to come back. A day with more than four tasks shows
-three and **+N more**, which lists the rest. Drag a task onto another day to
-change its due date. Beside Today, **N with no due date** opens those tasks
-above the month to drag onto a day; drop a task on that button to clear its
-date. On this month, a red **N overdue from before** does the same for open
-tasks due before the month's first week. Use the filter and sort buttons next to **Projects** to narrow
-the projects or order them by name, recent task activity or number of open
-tasks. Click the **Projects** or **Tags** heading to fold it, or drag one
-above the other to swap them, as with the Threads sidebar's sections; the
-order is remembered. On desktop, right-click a task to open it, draft a thread for it,
-mark it done, change its status, priority, list, projects, owner or type,
-copy its title or number, or delete it. Delete asks first, then removes the
-task for good with its subtasks, comments and history, on every device; it
-can't be undone. To put a task aside instead, drop it with the row's × or
-Status › Dropped: it stays under done and dropped tasks, with Undo.
-Press Shift-Command-N on Mac to capture a task from anywhere. It's one
-box: type a short title, or say the whole thing however it comes out.
-Return saves it and closes straight away (Shift-Return adds a line).
-Anything longer than a short line keeps all your words as the task's
-description and starts with a rough title from its first words. Under the
-box, chips set the list, priority, projects, tags, due date and kind. Each
-starts on automatic, in blue with "auto": a few seconds after you save,
-Opus fills in the ones your words give a reason for ("urgent", "by
-Friday", a project's name, "it's a bug") and a short title for long text,
-and leaves the rest empty. For tags it looks at a few tasks you've
-already given each tag, so a tag like "weekend" goes on new tasks like
-the ones you put it on. Until it answers, the task's row shows a small
-spinner and a grey title, and each field it's still filling is a pulsing
-grey bar. It never changes one you've set, or one you
-change before it's done. Filled-in fields are blue in the task's panel until
-you change them. To set one yourself, click it, or press Shift-Command with B
-(list), P (priority), O (project), L (tags), D (due) or K (kind), then type
-to search. Picking "No priority" (or no project, tags, due date or kind)
-keeps it empty, and Automatic at the top of each menu hands it back. In
-the priority menu, 0 to 4 pick no priority, urgent, high, medium or low.
-The project starts filled in when Threadbear can tell: the open thread's
-project, the project the Tasks list is filtered to, or one whose name and
-tasks share a word with what you typed; the model can still change it if
-your words clearly name another. Command-Return saves from anywhere in the
-box. A task can also have subtasks.
+On desktop, the tasks are a table. Click a heading (Task, Priority,
+Status, Tags, Project, Due, Threads or Added) to sort by it, and again
+to turn the order round; the arrow shows which way it goes. A task with
+nothing in that column stays at the bottom either way. In a narrow pane
+the columns you'd miss least go first, never the one you're sorting by.
+**Group** and **Show** above it change it too, and the app remembers
+what you pick, for each view on its own: group by status (In progress,
+then To do), project or priority; and choose what shows. Done and
+dropped tasks stay out until you ask for them, there or with the count
+under the list. A subtask is counted on its parent's row (1 of 3 is one
+of three done) unless it needs you or you ask for subtasks as rows of
+their own, and tasks agents added can be hidden. **Changed column** adds
+when each task last changed. Click the arrow on a row to unfold its
+subtasks under it, and again on any of those to go a level deeper: open
+ones first, then finished ones. A subtask an agent added that nobody has
+touched for two weeks sinks into one dim line at the bottom of its
+parent, **N quiet for over two weeks**. Click it to see them. Nothing
+asks you about those. **Table**, **Columns** and **Calendar** lay the
+tasks out as the table, a board with a column for each status under its
+group, or a calendar (grouping is the table's own, and the other two
+have a **Sort** menu in place of the headings). A sort only the headings
+offer, such as by tag, shows on the website and phones as the nearest
+one they have. The calendar shows a month, Monday first, each task on
+the day it's due, subtasks included: red once it's late, struck through
+once done. Use the arrows to change month and Today to come back. A day
+with more than four tasks shows three and **+N more**, which lists the
+rest. Drag a task onto another day to change its due date. Beside Today,
+**N with no due date** opens those tasks above the month to drag onto a
+day; drop a task on that button to clear its date. On this month, a red
+**N overdue from before** does the same for open tasks due before the
+month's first week. Use the filter and sort buttons next to **Projects**
+to narrow the projects or order them by name, recent task activity or
+number of open tasks. Click the **Projects** or **Tags** heading to fold
+it, or drag one above the other to swap them, as with the Threads
+sidebar's sections; the order is remembered. On desktop, right-click a
+task to open it, draft a thread for it, mark it done, change its status,
+priority, list, projects, owner or type, copy its title or number, or
+delete it. Delete asks first, then removes the task for good with its
+subtasks, comments and history, on every device; it can't be undone. To
+put a task aside instead, drop it with the row's × or Status › Dropped:
+it stays under done and dropped tasks, with Undo. Press Shift-Command-N
+on Mac to capture a task from anywhere. It's one box: type a short
+title, or say the whole thing however it comes out. Return saves it and
+closes straight away (Shift-Return adds a line). Anything longer than a
+short line keeps all your words as the task's description and starts
+with a rough title from its first words. Under the box, chips set the
+list, priority, projects, tags, due date and kind. Each starts on
+automatic, in blue with "auto": a few seconds after you save, Opus fills
+in the ones your words give a reason for ("urgent", "by Friday", a
+project's name, "it's a bug") and a short title for long text, and
+leaves the rest empty. For tags it looks at a few tasks you've already
+given each tag, so a tag like "weekend" goes on new tasks like the ones
+you put it on. Until it answers, the task's row shows a small spinner
+and a grey title, and each field it's still filling is a pulsing grey
+bar. It never changes one you've set, or one you change before it's
+done. Filled-in fields are blue in the task's panel until you change
+them. To set one yourself, click it, or press Shift-Command with B
+(list), P (priority), O (project), L (tags), D (due) or K (kind), then
+type to search. Picking "No priority" (or no project, tags, due date or
+kind) keeps it empty, and Automatic at the top of each menu hands it
+back. In the priority menu, 0 to 4 pick no priority, urgent, high,
+medium or low. The project starts filled in when Threadbear can tell:
+the open thread's project, the project the Tasks list is filtered to, or
+one whose name and tasks share a word with what you typed; the model can
+still change it if your words clearly name another. Command-Return saves
+from anywhere in the box. A task can also have subtasks.
 
 Click a task to open its panel. **Start**, under the title, puts an agent on
 it in the background and leaves you where you are. Beside it are the folder

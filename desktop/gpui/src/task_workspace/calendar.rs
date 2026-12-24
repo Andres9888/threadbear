@@ -69,6 +69,8 @@ impl Threadbear {
                 ..show
             },
             sort,
+            // The month's own days don't go by project.
+            &[],
         );
         let (days, _) = by_local_day(&every);
         // Under the month, the list's own rows (folded as the list folds).

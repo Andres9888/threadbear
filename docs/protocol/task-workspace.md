@@ -538,8 +538,9 @@ type TaskView = {
   builtin?: 'pressing';   // retired: only in lists from before badges came from views
   filter: Filter;
   sort?: 'added' | 'oldest' | 'changed' | 'priority' | 'due';
+  order?: Order;          // the Mac's: the exact order, when `sort` can't say it
   group?: 'none' | 'status' | 'project' | 'priority';
-  layout?: 'list' | 'columns' | 'calendar';  // the Mac's; unset is the app's own
+  layout?: 'list' | 'columns' | 'calendar';  // the Mac's ('list' is its table); unset is the app's own
   badge?: 'red' | 'amber' | 'blue';  // the Tasks badge this view counts for
   inbox?: true;           // its open tasks show in the Inbox
   icon?: string;          // the Mac's: a Lucide icon's name ("coffee"); unset is automatic
@@ -555,6 +556,18 @@ type DateOp = 'on' | 'before' | 'after' | 'onOrBefore' | 'onOrAfter';
 type AnyGroup = { any: Clause[] };     // holds when one of its 2 to 6 clauses does
 type AllGroup = { all: Clause[] };     // holds when all of its 2 to 6 clauses do
 ```
+
+`order` is one the desktop table's headings give that `sort` has no word
+for: `title`, `status`, `tags`, `project` or `threads`, or one of those,
+`due`, `priority` or `changed` turned round (`titleReversed`, `dueReversed`). `sort` is
+then the nearest it has (`due` for `dueReversed`, else `added`), which is
+what a reader without `order` uses, and what `tasks.parseView` is given and
+gives back. `order` holds only while `sort` is that one: an app from before
+it keeps the field as it is but may save another `sort`, which then wins.
+Tasks with nothing to sort by come last whichever way it goes, and ties are
+newest added first. `status` goes Needs you, then In progress, Waiting, Up
+next, To do, Backlog, Done, Dropped; `tags` and `project` go by the words the row
+shows. The website and the phones use `sort`.
 
 `icon` is picked by hand in the desktop's left bar (Change icon). Unset, not
 a string or a name the app has no drawing of, the view shows its automatic

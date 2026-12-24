@@ -1646,13 +1646,15 @@ impl Threadbear {
     /// saves it on that view; elsewhere it's the app's own.
     pub(crate) fn choose_task_order(
         &mut self,
-        sort: Option<threadbear_core::task_view::TaskSort>,
+        sort: Option<threadbear_core::task_table::TaskSort>,
         group: Option<threadbear_core::task_view::TaskGroup>,
         cx: &mut Context<Self>,
     ) {
         if self.find_open_view().is_some() {
             self.change_open_view(cx, |v| {
-                v.sort = sort.or(v.sort);
+                if let Some(sort) = sort {
+                    v.set_sort(sort);
+                }
                 v.group = group.or(v.group);
             });
             return;

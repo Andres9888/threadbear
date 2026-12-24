@@ -120,6 +120,7 @@ pub mod task_calendar;
 pub mod task_capture;
 pub mod task_librarian;
 pub mod task_mentions;
+pub mod task_table;
 pub mod task_view;
 pub mod task_views;
 pub mod task_work;

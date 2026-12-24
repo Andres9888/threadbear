@@ -77,7 +77,7 @@ pub(crate) enum TaskMenuAction {
     },
     SortProjects(crate::task_workspace::ProjectSort),
     FilterProjects(crate::task_workspace::ProjectFilter),
-    SortTasks(threadbear_core::task_view::TaskSort),
+    SortTasks(threadbear_core::task_table::TaskSort),
     GroupTasks(threadbear_core::task_view::TaskGroup),
     LayTasksOut(threadbear_core::task_calendar::TaskLayout),
     ToggleShown(crate::task_workspace::Shown),
@@ -1276,6 +1276,7 @@ impl Threadbear {
                     crate::task_workspace::Shown::Closed => &mut saved.task_show_closed,
                     crate::task_workspace::Shown::SubtaskRows => &mut saved.task_subtask_rows,
                     crate::task_workspace::Shown::AgentAdded => &mut saved.task_hide_agent_added,
+                    crate::task_workspace::Shown::ChangedColumn => &mut saved.task_changed_column,
                 };
                 *switch = Some(!switch.unwrap_or(false));
                 self.save_settings_soon(cx);
