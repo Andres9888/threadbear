@@ -3964,6 +3964,10 @@ ones, and see how they're all getting on.
 
 While writing a reply, tap a message in the thread to dismiss the keyboard.
 
+An open thread keeps up with new messages while you're at the bottom. Scroll
+up to read back and it stays where you are, whatever comes in, until you
+scroll back down or send something. The website does the same.
+
 The bar at the bottom of the iPhone Inbox opens **Settings**, **Tasks**
 (when enabled) and **Projects**, with a round **New** beside it. With Tasks
 on, **New** asks whether you want a new thread or a new task. It hides while you search.

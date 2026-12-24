@@ -49,9 +49,14 @@ struct ThreadView: View {
     /// may not change the height, so it doesn't wait forever. Not half a
     /// second either: a chunk of long replies took longer than that to lay
     /// out on 8 Nov and left the view at the top. A new message arriving in
-    /// the meantime scrolls to the bottom anyway.
+    /// the meantime ends the wait, or its height would be taken for theirs.
     @State private var prependedUntil: Date?
     @State private var scrollPosition = ScrollPosition()
+    /// New messages scroll the thread to them only while it's at the bottom.
+    @State private var newest = NewestFollower()
+    /// One came while a finger was on the list, which may be starting to
+    /// scroll up: it's scrolled to once the list stops, if that's at the bottom.
+    @State private var followOnceStill = false
     /// Answers picked on the open card of asks (ask index to choice), until
     /// they're sent; the composer sends them along with what's typed.
     @State private var picks: [Int: Int] = [:]
@@ -498,6 +503,10 @@ struct ThreadView: View {
             .onScrollPhaseChange { _, phase in
                 scrolling = phase.isScrolling
                 guard !scrolling else { return }
+                if followOnceStill {
+                    followOnceStill = false
+                    if newest.follows { proxy.scrollTo("bottom", anchor: .bottom) }
+                }
                 // The chunk first: it was asked for before the rows shown now,
                 // and a page reaching further back would make it too late.
                 if let held = heldChunk { putIn(chunk: held.page, before: held.before) }
@@ -510,6 +519,10 @@ struct ThreadView: View {
             // Only growth: if a turn folds below in the same moment and the
             // list comes out shorter, it stays where it is rather than going up.
             .onScrollGeometryChange(for: ScrollGeometry.self, of: { $0 }) { old, new in
+                var moved = newest
+                moved.moved(from: NewestFollower.Place(old), to: NewestFollower.Place(new))
+                // This runs for every frame of a scroll: only a change redraws.
+                if moved != newest { newest = moved }
                 let grew = new.contentSize.height - old.contentSize.height
                 guard let until = prependedUntil, grew != 0 else { return }
                 prependedUntil = nil
@@ -543,10 +556,20 @@ struct ThreadView: View {
                 }
                 .environment(\.threadPictures, pictures)
             }
-            .onChange(of: messages.last?.seq) { proxy.scrollTo("bottom", anchor: .bottom) }
+            .onChange(of: [messages.first?.seq, messages.last?.seq]) { old, new in
+                guard old[1] != new[1] else { return }
+                if newest.follows {
+                    if scrolling { followOnceStill = true } else { proxy.scrollTo("bottom", anchor: .bottom) }
+                } else if old[0] == new[0] {
+                    prependedUntil = nil
+                }
+            }
             // The first page takes over from phone:thread's newest text
             // messages, usually at a different height. Stay on the newest.
-            .onChange(of: history.live != nil) { proxy.scrollTo("bottom", anchor: .bottom) }
+            .onChange(of: history.live != nil) {
+                guard newest.follows else { return }
+                if scrolling { followOnceStill = true } else { proxy.scrollTo("bottom", anchor: .bottom) }
+            }
             .safeAreaInset(edge: .bottom) {
                 let shownThread = model.shown(thread)
                 Composer(text: $draft, placeholder: composerPlaceholder(thread), links: thread.links ?? [],
@@ -982,6 +1005,8 @@ struct ThreadView: View {
             if !answers.isEmpty { askNote = "" }
             nextPicks = []
             nextExplains = []
+            newest.sent()
+            scrollPosition.scrollTo(edge: .bottom)
             return true
         } catch is CancellationError {
             return false
@@ -1767,5 +1792,12 @@ struct EditedDraftChip: View {
                 DraftBlockView(draft: draft)
             }
         }
+    }
+}
+
+private extension NewestFollower.Place {
+    init(_ geometry: ScrollGeometry) {
+        self.init(contentHeight: geometry.contentSize.height, visibleHeight: geometry.containerSize.height,
+                  offset: geometry.contentOffset.y, topInset: geometry.contentInsets.top)
     }
 }

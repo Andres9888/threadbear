@@ -2,7 +2,7 @@
 // sidebar (sidebar.tsx) beside a thread with each finished turn folded to
 // "Worked for 4m 12s" and its reply, and the agent's card of asks joined to
 // the composer. A shared thread (/s/<slug>) is share.tsx.
-import { Component, Fragment, lazy, Suspense, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { Component, Fragment, lazy, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { useConvex, useMutation, useQuery } from 'convex/react';
 import { useLiveQuery } from './live';
 import { InboxProvider, useInbox } from './inbox';
@@ -25,6 +25,7 @@ import { doneTaskRows, type TaskTick } from './done-tasks';
 import { DoneTasksStrip } from './done-tasks-view';
 import { canCarryOn, followUpMessage, giveBackRow, mayCarryOnFrom, takeRow, type TakenRow } from './project-tasks';
 import { SaveTaskDialog, savedLine, useSaveFollowUp, type Saved } from './save-task-dialog';
+import { shouldFollowAfterScroll } from './follow-newest';
 import { FollowUpRow } from './follow-up-row';
 import { STOP_HOLD_MS, unqueued } from './command';
 import { holdStop, releaseStop, stopHeldFor } from './stop-hold';
@@ -308,24 +309,42 @@ function ThreadView({ token, threadId }: { token: string; threadId: string }) {
   const change = useCommand(token);
   const bottom = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
-  const keepFromBottom = useRef<number | null>(null);
+  // Load earlier is on its way: how far up the reader is, and the oldest row it goes above.
+  const keepPlace = useRef<{ fromBottom: number; oldestSeq?: number } | null>(null);
   const seen = useRef(false);
   // The design review board over the page: a review's id, '' for the pending list.
   const [reviewShown, setReviewShown] = useState<string>();
   const lastSeq = shown?.messages.at(-1)?.seq;
+  const oldestSeq = shown?.messages[0]?.seq;
   // What the Done card's ticks, asks and saves are kept against: a note
   // after it (a thread started from one of its rows) doesn't clear them.
   const cardSeq = shown ? doneCardSeq(shown.messages) : undefined;
-  useEffect(() => {
+  // New messages scroll the thread to them only while it's at the bottom.
+  const follows = useRef(true);
+  const topBefore = useRef(0);
+  const followNewest = () => {
+    follows.current = true;
     bottom.current?.scrollIntoView({ block: 'end' });
+    topBefore.current = list.current?.scrollTop ?? 0;
+  };
+  // Before the browser paints, so a turn folding as its reply comes in moves
+  // the list only once it's at the bottom, and isn't taken for a scroll up.
+  useLayoutEffect(() => {
+    if (follows.current) followNewest();
   }, [lastSeq, t?.status]);
   // After loading earlier messages, stay where you were rather than jumping.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = list.current;
-    if (!el || keepFromBottom.current === null) return;
-    el.scrollTop = el.scrollHeight - keepFromBottom.current;
-    keepFromBottom.current = null;
-  }, [shown?.messages.length]);
+    const keep = keepPlace.current;
+    if (!el || !keep) return;
+    if (keep.oldestSeq === oldestSeq) {
+      // Not the older ones yet, but a new message or a turn folding moves the bottom.
+      keep.fromBottom = el.scrollHeight - el.scrollTop;
+      return;
+    }
+    el.scrollTop = el.scrollHeight - keep.fromBottom;
+    keepPlace.current = null;
+  });
 
   // Opening a thread here counts as reading it, like opening it on the Mac.
   useEffect(() => {
@@ -436,7 +455,15 @@ function ThreadView({ token, threadId }: { token: string; threadId: string }) {
         </div>
       </header>
 
-      <div className="messages" ref={list}>
+      <div
+        className="messages"
+        ref={list}
+        onScroll={(e) => {
+          follows.current = shouldFollowAfterScroll(follows.current, topBefore.current, e.currentTarget);
+          topBefore.current = e.currentTarget.scrollTop;
+          if (keepPlace.current) keepPlace.current.fromBottom = e.currentTarget.scrollHeight - e.currentTarget.scrollTop;
+        }}
+      >
         {shown.hasMore ? (
           <button
             type="button"
@@ -444,7 +471,7 @@ function ThreadView({ token, threadId }: { token: string; threadId: string }) {
             disabled={shown.loadingMore}
             onClick={() => {
               const el = list.current;
-              keepFromBottom.current = el ? el.scrollHeight - el.scrollTop : null;
+              keepPlace.current = el ? { fromBottom: el.scrollHeight - el.scrollTop, oldestSeq } : null;
               shown.loadMore();
             }}
           >
@@ -477,7 +504,7 @@ function ThreadView({ token, threadId }: { token: string; threadId: string }) {
       <div className="dock">
         <CommandNote command={change} sending />
         {t.council ? <CouncilStageBar token={token} threadId={threadId} bar={t.council} /> : null}
-        <Dock token={token} thread={t} cardSeq={cardSeq} onArchive={() => act({ archive: true })} archiving={change.busy} linkTo={linkTo} startedIn={startedRows(t.next ?? [], rows, cardSeq)} />
+        <Dock token={token} thread={t} cardSeq={cardSeq} onSend={followNewest} onArchive={() => act({ archive: true })} archiving={change.busy} linkTo={linkTo} startedIn={startedRows(t.next ?? [], rows, cardSeq)} />
       </div>
       {reviewShown !== undefined ? (
         <Suspense fallback={<div className="rb"><div className="rb-wait center"><span className="spinner" /></div></div>}>
@@ -531,7 +558,7 @@ function bookedWhen(at: string): string {
 // the Done card's rows to carry on and to ask about, for its last message.
 type Draft = { text: string; picks: { card?: number; by: Record<number, number> }; ticked: { seq?: number; set: Set<number> }; explained: { seq?: number; set: Set<number> } };
 
-function Dock({ token, thread: t, cardSeq, onArchive, archiving, linkTo, startedIn }: { startedIn: ReadonlyMap<number, string>; token: string; thread: Row; cardSeq?: number; onArchive: () => void; archiving: boolean; linkTo: (id: string) => string }) {
+function Dock({ token, thread: t, cardSeq, onSend, onArchive, archiving, linkTo, startedIn }: { startedIn: ReadonlyMap<number, string>; token: string; thread: Row; cardSeq?: number; onSend: () => void; onArchive: () => void; archiving: boolean; linkTo: (id: string) => string }) {
   const send = useMutation(api.phone.send);
   const interrupt = useMutation(api.phone.interrupt);
   const openReview = useContext(OpenReview);
@@ -671,6 +698,7 @@ function Dock({ token, thread: t, cardSeq, onArchive, archiving, linkTo, started
     const extra = text.trim();
     const body = follow.length || explain.length ? followUpMessage(follow, explain, extra) : answers.length ? answerMessage(asks.length, answers, extra) : extra;
     if (!body) return;
+    onSend();
     await sending.run(() => send({ token, threadId: t.threadId, text: body, ...(answers.length ? { answers: answers.map(({ action, answer }) => ({ action, answer })) } : {}) }), { text, picks, ticked, explained }, { again: true });
   };
 
