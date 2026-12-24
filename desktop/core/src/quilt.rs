@@ -10,7 +10,8 @@
 //! quilt from three designs on 22 Dec 2026, then the numbers on the count
 //! squares and the left-bar button that's only there for a new one, and on 24
 //! Dec the full party for every new square as the quilt's opened, and a
-//! second quilt that starts empty.
+//! second quilt that starts empty. Later that day, the swing tag on a square
+//! in place of a list beside the quilt, which nothing tied to its squares.
 //!
 //! A square is numbered across both quilts, 0 to 31. The drawing works on one
 //! quilt at a time, by its place on it (`on_quilt`), 0 to 15.
@@ -199,6 +200,16 @@ pub struct Progress {
     pub of: u64,
 }
 
+impl Progress {
+    /// How far along it is, 0 to 1.
+    pub fn part(&self) -> f32 {
+        if self.of == 0 {
+            return 0.;
+        }
+        (self.have as f32 / self.of as f32).clamp(0., 1.)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Square {
     /// When it was earned, as the runner wrote it. None is not yet.
@@ -299,6 +310,19 @@ impl Quilt {
             let i = quilt * SQUARES + place;
             self.is_earned(i) && (self.squares[i].seen || played[i])
         })
+    }
+
+    /// The square to talk about first on a quilt: the one furthest along, else
+    /// the first still to earn, else the last that was.
+    pub fn closest_to_done(&self, quilt: usize) -> usize {
+        let part = |i: usize| self.squares[i].progress.map_or(0., |p| p.part());
+        let left = squares_of(quilt).filter(|i| !self.is_earned(*i));
+        left.reduce(|best, i| if part(i) > part(best) { i } else { best })
+            .or_else(|| {
+                let mut earned = self.in_order().into_iter().rev();
+                earned.find(|i| quilt_of(*i) == quilt)
+            })
+            .unwrap_or(quilt * SQUARES)
     }
 
     /// The squares whose party is still to come, in the order they go on: a
@@ -643,18 +667,24 @@ fn squares_apart(a: usize, b: usize) -> f32 {
     (ax - bx).hypot(ay - by)
 }
 
-/// The quilt as it hangs, with `lifted` (0 to 1 each) for the one pointed at.
+/// How far off the quilt the square with the tag on is.
+pub const LIFT: f32 = 0.18;
+
+/// The quilt as it hangs, with `lifted` (0 to 1 each) for the one with the
+/// tag on.
 pub fn hanging(earned: &[bool; SQUARES], lifted: &[f32; SQUARES]) -> Vec<Patch> {
     let mut all: Vec<Patch> = (0..SQUARES)
         .map(|i| {
             let up = lifted[i];
-            if earned[i] {
-                Patch {
-                    height: up * 0.18,
-                    ..Patch::sewn_on(i, 1. + up * 0.09)
-                }
+            let scale = 1. + up * 0.09;
+            let patch = if earned[i] {
+                Patch::sewn_on(i, scale)
             } else {
-                Patch::missing(i, 1. + up * 0.05)
+                Patch::missing(i, scale)
+            };
+            Patch {
+                height: up * LIFT,
+                ..patch
             }
         })
         .collect();
@@ -683,6 +713,29 @@ pub mod beat {
     pub const NEXT_STILL: f32 = 3.;
     /// Where the next one starts from: the quilt's already up.
     pub const OPEN: f32 = 0.42;
+}
+
+/// Whether a square's tag hangs to the left of the quilt: the nearer side.
+pub fn tag_on_left(place: usize) -> bool {
+    place % SIDE < SIDE / 2
+}
+
+/// How far the tag's thread hangs down in the middle, in squares, `t` seconds
+/// after it went on this square: it swings a little and settles.
+pub fn thread_sag(t: f32) -> f32 {
+    0.09 + ring(t, 0.13, 15., 5.)
+}
+/// When the thread has stopped swinging.
+pub const TAG_STILL: f32 = 1.2;
+
+/// A new tag coming in: how far, 0 to 1.
+pub fn tag_in(t: f32) -> f32 {
+    settle(along(t, 0.05, 0.35))
+}
+
+/// The quilt gliding to the middle of the page after a party, 0 to 1.
+pub fn glide(t: f32) -> f32 {
+    smooth(along(t, 0., 0.5))
 }
 
 /// Turning to the other quilt: how far in it is, 0 to 1, and how far off to
@@ -1265,6 +1318,39 @@ mod tests {
         assert!(Quilt::decode(&sent).unwrap().has_second);
         assert_eq!(count_of(31), Some(25_000));
         assert!(is_count(31) && !is_count(16));
+    }
+
+    #[test]
+    fn the_tag_starts_on_the_square_furthest_along() {
+        let mut quilt = mikes();
+        assert_eq!(quilt.closest_to_done(0), 3);
+        quilt.squares[5].progress = Some(Progress { have: 60, of: 100 });
+        assert_eq!(quilt.closest_to_done(0), 5);
+        // Nothing counted: the first to earn. All earned: the last that was.
+        assert_eq!(quilt.closest_to_done(1), 16);
+        for i in squares_of(0).filter(|i| *i != 6) {
+            quilt.squares[i].earned_at = Some("2026-12-01T00:00:00Z".into());
+        }
+        quilt.squares[6].earned_at = Some("2026-12-23T00:00:00Z".into());
+        assert_eq!(quilt.closest_to_done(0), 6);
+        assert_eq!(Progress { have: 3, of: 0 }.part(), 0.);
+        assert_eq!(Progress { have: 3, of: 2 }.part(), 1.);
+    }
+
+    #[test]
+    fn the_square_with_the_tag_on_comes_up_over_the_rest_grey_or_not() {
+        let mut earned = [false; SQUARES];
+        earned[1] = true;
+        for up in [0, 1] {
+            let mut lifted = [0.; SQUARES];
+            lifted[up] = 1.;
+            let top = *hanging(&earned, &lifted).last().unwrap();
+            assert_eq!((top.square, top.height), (up, LIFT));
+            assert_eq!(top.grey, up == 0);
+        }
+        assert!(tag_on_left(5) && !tag_on_left(6));
+        assert!((thread_sag(TAG_STILL) - thread_sag(9.)).abs() < 0.002);
+        assert_eq!((glide(0.), glide(0.5)), (0., 1.));
     }
 
     #[test]

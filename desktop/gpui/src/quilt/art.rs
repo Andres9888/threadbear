@@ -471,11 +471,11 @@ fn straight(picture: &Pixmap, blue_first: bool) -> RgbaImage {
 #[derive(Clone)]
 pub(super) struct Sprites {
     pub(super) quilt: usize,
-    /// The whole quilt, small, to switch to it by.
-    pub(super) small: Arc<RenderImage>,
     pub(super) backing: Arc<RenderImage>,
     /// Each square sewn on, or its greyed-out place.
     pub(super) squares: Vec<Arc<RenderImage>>,
+    /// The ones still to earn, in colour, for the one with the tag on.
+    pub(super) colours: Vec<Option<Arc<RenderImage>>>,
     pub(super) falling: Option<Falling>,
 }
 
@@ -518,9 +518,11 @@ impl Sprites {
         );
         Sprites {
             quilt: sheet.quilt,
-            small: small(&brush, sewn),
             backing: for_window(&backing),
             squares: (0..SQUARES).map(|i| one(i, !sewn[i], sewn[i])).collect(),
+            colours: (0..SQUARES)
+                .map(|i| (!sewn[i]).then(|| one(i, false, false)))
+                .collect(),
             falling: new.map(|square| Falling {
                 square,
                 place: one(square, true, false),
@@ -554,35 +556,11 @@ impl Sprites {
 
     pub(super) fn all(self) -> impl Iterator<Item = Arc<RenderImage>> {
         let falling = self.falling.into_iter().flat_map(Falling::all);
-        [self.backing, self.small]
-            .into_iter()
+        std::iter::once(self.backing)
             .chain(self.squares)
+            .chain(self.colours.into_iter().flatten())
             .chain(falling)
     }
-}
-
-/// How far a small quilt's binding goes past its squares, in squares, and the
-/// pixels a square of it is drawn at.
-pub(super) const SMALL_BINDING: f32 = 0.18;
-const SMALL_SQUARE: f32 = 64.;
-
-/// Drawn at twice the size and halved, or the pictures come out jagged.
-fn small(brush: &Brush, sewn: &[bool; SQUARES]) -> Arc<RenderImage> {
-    let across = ((SIDE as f32 + 2. * SMALL_BINDING) * SMALL_SQUARE) as u32;
-    let mut canvas = blank(across * 2, across * 2);
-    let at = Transform::from_scale(SMALL_SQUARE * 2., SMALL_SQUARE * 2.)
-        .pre_translate(SMALL_BINDING, SMALL_BINDING);
-    draw_backing(&mut canvas, &brush.sheet.linen, SMALL_BINDING, at);
-    for patch in rules::hanging(sewn, &[0.; SQUARES]) {
-        brush.draw(&mut canvas, &patch, at, true, 0.);
-    }
-    let halved = image::imageops::resize(
-        &straight(&canvas, true),
-        across,
-        across,
-        image::imageops::FilterType::Triangle,
-    );
-    Arc::new(RenderImage::new(vec![Frame::new(halved)]))
 }
 
 /// The small note's square, with no stitches.

@@ -87,8 +87,26 @@ Feature: The quilt
     Then the activity bar has no Quilt button
     When I open the quilt from Open Anything
     Then my quilt shows 11 of 16
-    When I point at "threadbear.days-100" on my quilt
-    Then the quilt's words are "King of the woods"
+
+  @quilt @quilt.page
+  Scenario: A tag says what a square's for, starting with the closest to done
+    Given I've seen all of my quilt
+    When I open the quilt from Open Anything
+    Then the quilt's tag says "King of the woods"
+    When I point at "threadbear.night" on my quilt
+    Then the quilt's tag says "Night owl"
+    When I turn to my second quilt
+    Then the quilt's tag says "Put by for winter"
+
+  @quilt @quilt.page
+  Scenario: After a party the tag's on the new square
+    Given I've seen all of my quilt
+    And I earn "threadbear.inbox"
+    When I click the activity bar's Quilt button
+    Then the quilt is sewing on "threadbear.inbox"
+    And the new square is sewn on
+    When I go on to my quilt
+    Then the quilt's tag says "Swept the den"
 
   @quilt @quilt.page
   Scenario: Turning to the second quilt, which starts empty
@@ -98,7 +116,7 @@ Feature: The quilt
     When I turn to my second quilt
     Then my quilt shows 0 of 16
     When I point at "threadbear.council" on my quilt
-    Then the quilt's words are "Ask the owls"
+    Then the quilt's tag says "Ask the owls"
 
   @quilt @quilt.share
   Scenario: Sharing draws my quilt and copies its picture

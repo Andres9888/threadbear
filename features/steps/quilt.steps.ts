@@ -9,7 +9,7 @@ import path from 'node:path';
 import { pastedFile, pastedPicture } from '../support/other-app.ts';
 import type { ThreadbearWorld } from '../support/world.ts';
 
-type Open = { page: 'celebration' | 'hanging' | 'share'; celebrating: string | null; drawn: boolean; sewn: boolean; quilt: number; earned: number; waiting: number; pointedAt: string | null; shareFrame: boolean; saved: string | null };
+type Open = { page: 'celebration' | 'hanging' | 'share'; celebrating: string | null; drawn: boolean; sewn: boolean; quilt: number; earned: number; waiting: number; tag: string | null; shareFrame: boolean; saved: string | null };
 type Quilt = { on: boolean; loaded: boolean; new: number | null; note: string | null; open: Open | null };
 const quilt = (d: unknown): Quilt | undefined => (d as { quilt?: Quilt }).quilt;
 const hasButton = (d: { rails?: { activity: { title: string }[] } | null }): boolean => Boolean(d.rails?.activity.some((b) => b.title === 'Quilt'));
@@ -140,8 +140,13 @@ When('I point at {string} on my quilt', async function (this: ThreadbearWorld, i
   await this.app.do({ cmd: 'quilt', pointAt: id });
 });
 
-Then("the quilt's words are {string}", async function (this: ThreadbearWorld, name: string) {
-  await this.until(`the words for ${name}`, (d) => quilt(d)?.open?.pointedAt === name);
+Then("the quilt's tag says {string}", async function (this: ThreadbearWorld, name: string) {
+  await this.until(`the tag for ${name}`, (d) => quilt(d)?.open?.tag === name);
+});
+
+When('I go on to my quilt', async function (this: ThreadbearWorld) {
+  await this.app.do({ cmd: 'click', title: 'See every square' });
+  await this.until('the quilt hanging', (d) => quilt(d)?.open?.page === 'hanging');
 });
 
 When('I share my quilt', async function (this: ThreadbearWorld) {

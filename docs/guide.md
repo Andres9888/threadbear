@@ -769,8 +769,7 @@ two quilts of 16 felt squares to earn. On the first: your 100th, 1,000th,
 5,000th and 10,000th thread, a thread every day for 30 or 100 days, one started
 at 3 am, and so on. Ones you managed before it was switched on are already
 there. The second starts empty and counts from the day you get it: ask the
-council, finish 100 tasks, take a whole day off. The two small quilts under the
-words switch between them.
+council, finish 100 tasks, take a whole day off. Switch between them at the top.
 
 A new square is a small note at the top, and **Quilt** shows in the left bar
 with a blue dot. Open it and the square drops in and is sewn on, with confetti.
@@ -781,8 +780,8 @@ you're at the app and have stopped typing.
 
 **Quilt** goes from the left bar once every new square is sewn on. Right-click
 it and pick **Always Show** to keep it there. The rest of the time it's in ⌘K as
-**Quilt and achievements**. Point at a square for what it is and how far along
-you are.
+**Quilt and achievements**. Point at a square and a tag on a thread says what
+it's for and how far along you are. It starts on the one closest to done.
 
 **Share** plays that quilt's squares going on one by one, with the ones you
 haven't earned greyed out. **Copy video** copies it as a video to paste into X,

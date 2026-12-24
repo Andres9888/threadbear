@@ -566,8 +566,8 @@ pub(crate) fn automation(app: &Entity<Threadbear>, cmd: &Value, cx: &mut App) ->
             if let Some(quilt) = cmd["turn"].as_u64() {
                 view.turn_to(quilt as usize, cx);
             }
-            if let Some(id) = cmd["pointAt"].as_str() {
-                view.point_at(place(id).map(rules::on_quilt), cx);
+            if let Some(square) = cmd["pointAt"].as_str().and_then(place) {
+                view.point_at(rules::on_quilt(square), cx);
             }
             cx.notify();
         });

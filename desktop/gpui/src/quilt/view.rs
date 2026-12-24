@@ -3,17 +3,19 @@
 // share animation with its buttons. A view of its
 // own, so its frames redraw it and the window's root, never the sidebar or
 // the transcript (as confetti.rs).
+mod hanging;
 mod pictures;
 mod words;
 
-use super::art::{ShareArtist, Sheet};
-use super::paint::{self, Stage};
+use super::art::{ShareArtist, Sheet, BINDING};
+use super::paint::{self, Bars, Stage};
 use crate::app::Threadbear;
 use crate::highlights::tipped;
 use crate::icons;
 use gpui_kit::component::{h_flex, v_flex, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use hanging::Tag;
 use pictures::Pictures;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -35,6 +37,8 @@ const QUILT: f32 = 560.;
 const GAP: f32 = 112.;
 const SIDE: f32 = 400.;
 const SHARE: (f32, f32) = (800., 450.);
+/// How far the green binding goes past the squares.
+const EDGE: f32 = BINDING * QUILT / rules::SIDE as f32;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Page {
@@ -120,7 +124,11 @@ pub(crate) struct QuiltView {
     turned: Option<Instant>,
     /// Turning to the other as soon as it's drawn.
     turning_to: Option<usize>,
-    hovered: Option<usize>,
+    /// When the quilt set off for the middle of the page, after a party.
+    gliding: Option<Instant>,
+    /// The place last pointed at, which keeps the tag.
+    pointed: Option<usize>,
+    tag: Option<Tag>,
     lifted: [f32; SQUARES],
     last_frame: Instant,
     sharing: Sharing,
@@ -159,7 +167,9 @@ impl QuiltView {
             bursts: Vec::new(),
             turned: None,
             turning_to: None,
-            hovered: None,
+            gliding: None,
+            pointed: None,
+            tag: None,
             lifted: [0.; SQUARES],
             last_frame: Instant::now(),
             sharing: Sharing::default(),
@@ -251,7 +261,9 @@ impl QuiltView {
 
     fn up_with(&mut self, page: Page) {
         self.page = page;
-        self.hovered = None;
+        self.gliding = None;
+        self.pointed = None;
+        self.tag = None;
         self.lifted = [0.; SQUARES];
         self.turned = None;
         self.turning_to = None;
@@ -271,8 +283,10 @@ impl QuiltView {
         if let Some(new) = self.still_waiting().first() {
             return self.celebrate(*new, cx);
         }
-        self.celebrated = None;
+        let last = self.celebrated.take();
         self.up_with(Page::Hanging);
+        self.gliding = Some(Instant::now());
+        self.pointed = last.map(rules::on_quilt);
         self.started = self.up.is_some().then(Instant::now);
         // Sewn on now, so it's lifted off the quilt as the rest are.
         if let Some(falling) = self.up.as_mut().and_then(|up| up.sprites.falling.take()) {
@@ -732,13 +746,14 @@ impl QuiltView {
             .collect()
     }
 
-    /// Lifts the square pointed at and lets the last one down. Whether any
+    /// Lifts the square with the tag on and lets the last one down. Whether any
     /// is still moving.
     fn lift(&mut self, now: Instant, still: bool) -> bool {
         let since = now.duration_since(self.last_frame).as_secs_f32().min(0.1);
         let mut moving = false;
+        let tagged = rules::on_quilt(self.tagged());
         for (i, up) in self.lifted.iter_mut().enumerate() {
-            let to = if self.hovered == Some(i) { 1. } else { 0. };
+            let to = if tagged == i { 1. } else { 0. };
             let left = to - *up;
             if left.abs() < 0.004 || still {
                 *up = to;
@@ -761,13 +776,14 @@ impl QuiltView {
         self.move_on(now, still, cx);
         let viewport = window.viewport_size();
         let (w, h) = (f32::from(viewport.width), f32::from(viewport.height));
-        let place = Place::within(w, h);
+        let party = Place::beside_words(w, h);
+        let place = self.place(now, still, (w, h));
         let k = place.k;
         let mut t = self.seconds(now);
         let paper = if still {
             Vec::new()
         } else {
-            self.paper(now, t, &place, (w, h))
+            self.paper(now, t, &party, (w, h))
         };
         let mut moving = !paper.is_empty();
         let sewn = self.quilt.sewn_on(self.which, &self.played);
@@ -792,9 +808,10 @@ impl QuiltView {
             }
             _ => {
                 moving |= self.lift(now, still);
-                moving |= !still && t < 1.2;
+                moving |= !still && t < 0.8;
+                moving |= self.move_tag(now, still);
                 (
-                    Some(self.hanging_words(t, k, cx)),
+                    None,
                     rules::hanging(&sewn, &self.lifted),
                     Camera::STILL,
                     Vec::new(),
@@ -829,20 +846,22 @@ impl QuiltView {
                 stage(across, Camera::STILL),
                 other,
                 patches,
+                self.bars(other.quilt),
                 Vec::new(),
                 t,
                 1. - on,
             )
         });
+        let hanging = self.page == Page::Hanging;
         let quilt = drawing(
             stage(off * side, camera),
             up,
             patches,
+            hanging.then(|| self.bars(self.which)).flatten(),
             fluff,
             t,
             camera.opacity * on,
         );
-        let hanging = self.page == Page::Hanging;
         div()
             .absolute()
             .top_0()
@@ -851,7 +870,11 @@ impl QuiltView {
             .children(going)
             // Comes up out of the dark as it opens.
             .child(quilt)
-            .when(hanging, |s| s.child(self.pointing(&place, cx)))
+            .when(hanging, |s| {
+                s.child(self.pointing(&place, cx))
+                    .child(self.header(t, &place, cx))
+                    .children(self.tag(now, still, &place))
+            })
             .children(words.map(|words| {
                 // Held in the middle of the quilt's height.
                 div()
@@ -879,15 +902,40 @@ impl QuiltView {
             .into_any_element()
     }
 
-    /// Takes the pointer over the quilt, for the square it's on.
+    /// Where the quilt is: beside the words at a party, in the middle of the
+    /// page as it hangs, and on its way there in between.
+    fn place(&mut self, now: Instant, still: bool, (w, h): Spot) -> Place {
+        let beside = Place::beside_words(w, h);
+        if self.page != Page::Hanging {
+            return beside;
+        }
+        let hung = Place::hung(w, h);
+        let gone = self
+            .gliding
+            .filter(|_| !still)
+            .map_or(1., |at| rules::glide(now.duration_since(at).as_secs_f32()));
+        beside.on_the_way_to(&hung, gone)
+    }
+
+    /// How far along each of a quilt's squares is.
+    fn bars(&self, quilt: usize) -> Bars {
+        Some(std::array::from_fn(|place| {
+            let progress = self.quilt.squares[quilt * SQUARES + place].progress;
+            progress.filter(|p| p.of > 0).map(|p| p.part())
+        }))
+    }
+
+    /// Takes the pointer over the quilt, for the square it's on. The binding's
+    /// part of it, so a click there doesn't close the page.
     fn pointing(&self, place: &Place, cx: &mut Context<Self>) -> impl IntoElement {
         let (left, top, square) = (place.left, place.top, place.square);
+        let edge = EDGE * place.k;
         div()
             .id("quilt-squares")
             .absolute()
-            .left(px(left))
-            .top(px(top))
-            .size(px(square * rules::SIDE as f32))
+            .left(px(left - edge))
+            .top(px(top - edge))
+            .size(px(square * rules::SIDE as f32 + 2. * edge))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
                 let col = (f32::from(e.position.x) - left) / square;
@@ -895,27 +943,29 @@ impl QuiltView {
                 let side = 0. ..rules::SIDE as f32;
                 let on = (side.contains(&col) && side.contains(&row))
                     .then(|| row as usize * rules::SIDE + col as usize);
-                this.point_at(on, cx);
-            }))
-            .on_hover(cx.listener(|this, over: &bool, _, cx| {
-                if !over {
-                    this.point_at(None, cx);
+                if let Some(on) = on {
+                    this.point_at(on, cx);
                 }
             }))
     }
 
-    /// Which place on the quilt that's up is pointed at.
-    pub(crate) fn point_at(&mut self, square: Option<usize>, cx: &mut Context<Self>) {
-        if self.hovered != square {
-            self.hovered = square;
+    /// Which place on the quilt that's up is pointed at. It keeps the tag once
+    /// the pointer's gone.
+    pub(crate) fn point_at(&mut self, place: usize, cx: &mut Context<Self>) {
+        if self.pointed != Some(place) {
+            self.pointed = Some(place);
             self.last_frame = Instant::now();
             cx.notify();
         }
     }
 
-    /// The square pointed at.
-    fn pointed(&self) -> Option<usize> {
-        self.hovered.map(|place| self.which * SQUARES + place)
+    /// The square with the tag on: the last pointed at, or to start with the
+    /// closest to done.
+    fn tagged(&self) -> usize {
+        match self.pointed {
+            Some(place) => self.which * SQUARES + place,
+            None => self.quilt.closest_to_done(self.which),
+        }
     }
 
     #[cfg(feature = "automation")]
@@ -933,7 +983,7 @@ impl QuiltView {
             "quilt": self.which + 1,
             "earned": self.quilt.earned_on(self.which),
             "waiting": self.still_waiting().len(),
-            "pointedAt": self.pointed().map(|i| rules::DESIGNS[i].name),
+            "tag": self.tag.as_ref().map(|tag| rules::DESIGNS[tag.square].name),
             "shareFrame": self.sharing.front.is_some(),
             "saved": self.sharing.saved.as_ref().map(|p| p.to_string_lossy().into_owned()),
         })
@@ -981,7 +1031,7 @@ impl Render for QuiltView {
             .left_0()
             .w(viewport.width)
             .h(viewport.height)
-            .bg(rgba(0x080909e0))
+            .bg(rgba(0x080909f6))
             .occlude()
             .track_focus(&self.focus)
             .key_context("Quilt")
@@ -1004,6 +1054,7 @@ impl Render for QuiltView {
 }
 
 /// Where the quilt is in the window.
+#[derive(Clone, Copy)]
 struct Place {
     left: f32,
     top: f32,
@@ -1015,12 +1066,25 @@ struct Place {
 }
 
 impl Place {
-    fn within(w: f32, h: f32) -> Self {
+    /// With a party's words to its right.
+    fn beside_words(w: f32, h: f32) -> Self {
         let across = QUILT + GAP + SIDE;
         let k = ((w - 90.) / across)
             .min((h - 120.) / QUILT)
             .clamp(0.3, 1.35);
-        let (left, top) = ((w - across * k) / 2., (h - QUILT * k) / 2.);
+        Place::at((w - across * k) / 2., (h - QUILT * k) / 2., k)
+    }
+
+    /// In the middle, with its header over it and room for a tag either side.
+    fn hung(w: f32, h: f32) -> Self {
+        let across = QUILT + 2. * (EDGE + hanging::REACH);
+        let tall = QUILT + 2. * EDGE + hanging::HEADER;
+        let k = ((w - 40.) / across).min((h - 60.) / tall).clamp(0.3, 1.45);
+        let top = (h - tall * k) / 2. + (hanging::HEADER + EDGE) * k;
+        Place::at((w - QUILT * k) / 2., top, k)
+    }
+
+    fn at(left: f32, top: f32, k: f32) -> Self {
         Place {
             left,
             top,
@@ -1028,6 +1092,15 @@ impl Place {
             middle: point(px(left + QUILT * k / 2.), px(top + QUILT * k / 2.)),
             k,
         }
+    }
+
+    fn on_the_way_to(&self, to: &Place, gone: f32) -> Self {
+        let mix = |a: f32, b: f32| a + (b - a) * gone;
+        Place::at(
+            mix(self.left, to.left),
+            mix(self.top, to.top),
+            mix(self.k, to.k),
+        )
     }
 
     fn middle_of(&self, square: usize) -> Spot {
@@ -1044,6 +1117,7 @@ fn drawing(
     stage: Stage,
     drawn: &Pictures,
     patches: Vec<Patch>,
+    bars: Bars,
     fluff: Vec<Fluff>,
     t: f32,
     opacity: f32,
@@ -1059,7 +1133,7 @@ fn drawing(
             canvas(
                 |_, _, _| {},
                 move |_, _, window, _| {
-                    paint::quilt(&stage, &sprites, &patches, t, window);
+                    paint::quilt(&stage, &sprites, &patches, bars, t, window);
                     paint::fluff(&stage, &fluff, window);
                 },
             )
