@@ -3299,6 +3299,9 @@ No new API, no new table, and no thread is read that didn't move.
   The end the old computer never sent is a hole Convex learns of only with the
   new one's first stretch, so the line stays till then. A move from before this
   has no `movedSeq`: not read, and the line stays.
+- **The last of the text goes with the move.** With the thread packed, its
+  computer reads the log to its end and sends what's left, ahead of any other
+  thread's, for 30 s at most (`sendThread`). The move goes on whatever comes of it.
 
 Not measured on a real deployment: the limits are guesses on the low side. A
 search that read any has `older` in its log line (`threads`, `whole`, `reads`,

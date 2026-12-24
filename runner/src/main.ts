@@ -2915,6 +2915,8 @@ async function main(): Promise<void> {
   // The schedules each pack carried, so putting the thread away can say which
   // were made after it and didn't go.
   const packedSchedules = new Map<string, Set<string>>();
+  // The longest a move waits for the last of its thread's text to go to Convex (archive-search.ts sendThread).
+  const MOVE_TEXT_MS = 30_000;
   const moves = (movesRef = new Moves({
     self: () => syncRunnerId,
     backend: () => sync.movesBackend(),
@@ -2943,6 +2945,8 @@ async function main(): Promise<void> {
       hasOnDisk: (id) => runner.hasThreadOnDisk(id),
       async pack(id, row) {
         const packed = await runner.packForMove(id, row);
+        // Its log is as it goes now, so this is the last of its text to send, and only this runner may.
+        await archiveSearch?.sendThread(id, MOVE_TEXT_MS);
         const keep = scheduler.forMove(id);
         packedSchedules.set(id, new Set(keep.map((sc) => sc.id)));
         if (keep.some((sc) => sc.check)) packed.leftBehind.push("Its schedules' shell checks stayed behind: set them again here if they're still wanted.");

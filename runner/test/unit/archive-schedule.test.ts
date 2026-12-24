@@ -5956,3 +5956,41 @@ test('S8: the read-out is asked for each minute, with nothing else to do', () =>
     assert.equal(typeof said(c).progress!.built, 'number');
     assert.equal(c.builds(), built);
   }));
+
+test("the last of a moving thread's text is read and sent before it goes, in the time there is; and none of one that's private or not here", () =>
+  using({}, async (c) => {
+    await c.say(A, 'before');
+    // Read a line a go, so the index has only some of it for a while.
+    c.threads[A]!.add(c.now(), ...Array.from({ length: 12 }, (_, i) => user(`part ${i} ${'of the last of it '.repeat(30)}`)));
+    c.slowly(true);
+    const told: unknown[] = [];
+    const { log } = (c.s as unknown as { deps: { log: { info: (m: string, x?: object) => void } } }).deps;
+    log.info = (m, x) => void (m.startsWith('what was left') && told.push((x as { sent: boolean }).sent));
+    assert.equal(await c.s.sendThread(A, 30_000), true);
+    assert.equal(c.be.stored.get(A)!.throughSeq, c.threads[A]!.seq);
+    c.slowly(false);
+    // Convex not answering: given up when the time is up, and sent as ever once it does.
+    c.threads[A]!.add(c.now(), user('one more'));
+    const { addText } = c.be;
+    let answer!: () => void;
+    const held = new Promise<void>((r) => (answer = r));
+    c.be.addText = async (a) => (await held, addText.call(c.be, a));
+    const began = Date.now();
+    assert.equal(await c.s.sendThread(A, 300), false);
+    assert.ok(Date.now() - began < 5000);
+    assert.deepEqual(told, [true, false]);
+    c.be.addText = addText;
+    answer();
+    await c.uploaded(A);
+    // Its log can't be read to the end: not said to be all there, though what's known of it is.
+    const { call } = c.inner.index;
+    c.inner.index.call = async <R>(ask: unknown, ms: number) => ((ask as { kind: string }).kind === 'catchUp' ? ({ done: false, error: 'EIO' } as R) : call<R>(ask, ms));
+    assert.equal(await c.s.sendThread(A, 30_000), false);
+    c.inner.index.call = call;
+    const calls = c.be.calls.length;
+    c.secret.add(B);
+    for (const id of [B, 'none']) assert.equal(await c.s.sendThread(id, 30_000), false);
+    c.sw.on = false;
+    assert.equal(await c.s.sendThread(A, 30_000), false);
+    assert.deepEqual([c.be.calls.length, told.length], [calls, 3]);
+  }));

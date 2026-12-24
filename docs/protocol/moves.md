@@ -241,7 +241,9 @@ these strings, written from it. Its one state runners don't see is
   rows (messages, tool bodies, pictures, and the stored files they name) to
   T in runs of their own, so the thread's history stays on the phone and
   nothing is cut. From then on commands for the thread go to T, and S's
-  writes under the id are refused. Going into a folder that's private on T,
+  writes under the id are refused. Just before, with the thread packed, S sends
+  Convex the last of its archive text, as only S ever may (keys.md, "Archive
+  text"): for 30 s at most, and the move goes on without it. Going into a folder that's private on T,
   the claim says `private: true` (API 178) and the thread's archive text
   goes in the same mutation (docs/protocol/keys.md, "Archive text").
 - **On T.** The thread's folder goes into place with T's `cwd`, `accountId`

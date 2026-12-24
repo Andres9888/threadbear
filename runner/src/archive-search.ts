@@ -641,6 +641,33 @@ export class ArchiveSearch implements ArchiveToolControl {
   }
 
   /**
+   * Sends Convex what's left of a thread that's moving to another computer:
+   * only this one ever may (archive-upload.ts firstToSend). For `ms` at most,
+   * and none when it can't go (off, no backend, over the limit): the move goes
+   * on, and a search says what may be missing. Whether Convex has all of it.
+   */
+  async sendThread(id: string, ms: number): Promise<boolean> {
+    const { uploader } = this;
+    if (!uploader || !this.on() || !this.writing || !this.index.ready || !this.meta(id)) return false;
+    const by = this.now() + ms;
+    const late = () => this.now() >= by;
+    const work = async () => {
+      this.mark(id);
+      await this.flush();
+      const t = this.meta(id);
+      if (late() || !t || this.held.has(id) || !this.deps.known.folderRead(t.cwd)) return false;
+      // Read to its end first. A longer limit: a call past its own ends the worker.
+      const { done } = await this.index.call<{ done: boolean }>({ kind: 'catchUp', threadId: id, cuts: cutsOf(t), by }, ms + 30_000);
+      return done && uploader.sendAll(id, late);
+    };
+    let timer: NodeJS.Timeout | undefined;
+    const sent = await Promise.race([work().catch(() => false), new Promise<false>((r) => (timer = setTimeout(() => r(false), ms)))]);
+    clearTimeout(timer);
+    this.deps.log.info("what was left of a moving thread's text", { threadId: id, sent, ms: ms - (by - this.now()) });
+    return sent;
+  }
+
+  /**
    * A build of index segments into temporary files (archive-build.ts;
    * `tb archive build`): every dirty period, or the one holding `at` (ms
    * since 1970), laid out as now. Without `upload` each is thrown away (or

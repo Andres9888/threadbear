@@ -9261,3 +9261,80 @@ test("status says a tool's name hasn't been looked for yet, whatever the upload 
   more = {};
   assert.doesNotMatch(await says('up'), yet);
 });
+
+// ---- a thread about to move away
+
+test("a moving thread's last text goes at once, however little and however lately it came, and no other thread's beside it", async () => {
+  const { index, threadsDir } = setup();
+  const [a, b] = [new Thread(threadsDir, A), new Thread(threadsDir, B)];
+  a.add(user('sent before'), turnEnd);
+  index.catchUp(A);
+  const be = new FakeBackend();
+  const u = uploader({ index, backend: () => be.api, limits: { chunkChars: 2000 } });
+  await u.run();
+  a.add(user('said just now '.repeat(5)), agent('and answered '.repeat(5)), turnEnd);
+  index.catchUp(A);
+  u.noteEvent(A, 'user.message');
+  await u.run();
+  assert.equal(be.stored.get(A)!.throughSeq, 2, 'held for more, as ever');
+  b.add(user('another thread'));
+  index.catchUp(B);
+  assert.equal(await u.sendAll(A, () => false), true);
+  assert.deepEqual([be.stored.get(A)!.throughSeq, be.stored.has(B)], [a.seq, false]);
+  // Nothing left: nothing sent, and that's whole too. And the others go on as they were.
+  const calls = be.calls.length;
+  assert.equal(await u.sendAll(A, () => false), true);
+  assert.equal(be.calls.length, calls);
+  const other = uploader({ index, backend: () => be.api });
+  await Promise.all([other.sendAll(A, () => false), other.run()]);
+  await other.run();
+  assert.equal(be.stored.get(B)!.throughSeq, 1);
+});
+
+test("a moving thread not all of whose text can go: said, and no more tries than it takes to know", async () => {
+  const cases: [string, (be: FakeBackend, t: Thread) => void, { late?: () => boolean; isPrivate?: () => boolean; on?: () => boolean }?][] = [
+    ['a tool still running', (_, t) => void t.add(call('c', 'Bash', { command: 'make' }))],
+    ['no network', (be) => void (be.fail = 'network')],
+    ['not allowed', (be) => void (be.allowed = false)],
+    ['at the limit', (be) => void (be.full = true)],
+    ['refused', (be) => void be.notMine.add(A)],
+    ['private', () => undefined, { isPrivate: () => true }],
+    ['switched off', () => undefined, { on: () => false }],
+    ['no time', () => undefined, { late: () => true }],
+  ];
+  for (const [name, set, o = {}] of cases) {
+    const { index, threadsDir } = setup();
+    const t = new Thread(threadsDir, A);
+    t.add(user('one'));
+    const be = new FakeBackend();
+    set(be, t);
+    index.catchUp(A);
+    const u = uploader({ index, backend: () => be.api, ...o });
+    assert.equal(await u.sendAll(A, o.late ?? (() => false)), false, name);
+    assert.ok(be.calls.length < 8, `${name}: ${be.calls.join()}`);
+    assert.equal(be.stored.get(A)?.throughSeq, name === 'a tool still running' ? 1 : undefined, name);
+  }
+});
+
+test("a move asked for while a look is under way: it's waited for, and the thread's last text goes in one of its own", async () => {
+  const { index, threadsDir } = setup();
+  const [a, b] = [new Thread(threadsDir, A), new Thread(threadsDir, B)];
+  b.add(user('the one being sent'));
+  index.catchUp(B);
+  const be = new FakeBackend();
+  let go!: () => void;
+  const held = new Promise<void>((r) => (go = r));
+  let began!: () => void;
+  const uploading = new Promise<void>((r) => (began = r));
+  const { upload } = be.api;
+  const u = uploader({ index, backend: () => ({ ...be.api, upload: async (url, bytes) => (began(), await held, upload(url, bytes)) }) });
+  const look = u.run();
+  await uploading;
+  a.add(user('of the one that moves'), turnEnd);
+  index.catchUp(A);
+  const sent = u.sendAll(A, () => false);
+  go();
+  await look;
+  assert.equal(await sent, true);
+  assert.deepEqual([be.stored.get(A)!.throughSeq, be.stored.get(B)!.throughSeq], [2, 1]);
+});

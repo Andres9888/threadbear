@@ -300,6 +300,10 @@ export class ArchiveUploader {
   private cleanSweep?: number;
   private busy = false;
   private again = false;
+  // The look under way, or the last.
+  private looks: Promise<void> = Promise.resolve();
+  // Threads about to move away (sendAll), and whether all of each was in Convex at the last look.
+  private leaving = new Map<string, boolean>();
   private timer?: NodeJS.Timeout;
   private nudgeTimer?: NodeJS.Timeout;
   // Until when nothing is sent (not allowed, a re-send past its margin, or too many uploads this hour),
@@ -403,6 +407,32 @@ export class ArchiveUploader {
       this.again = true;
       return;
     }
+    await (this.looks = this.lookNow());
+  }
+
+  /**
+   * What's left of a thread that's moving to another computer, which never
+   * sends what came before the move: it goes now, none of it held for more,
+   * and no other thread's text beside it (their drops go on). Ends once
+   * Convex has all of it (true), it's `late`, or a look sends none of it.
+   */
+  async sendAll(id: string, late: () => boolean): Promise<boolean> {
+    const through = () => this.marks?.get(id)?.throughSeq ?? -1;
+    this.leaving.set(id, false);
+    try {
+      for (let was = -Infinity; !this.closed && !late() && !this.leaving.get(id) && through() > was; ) {
+        was = through();
+        // One under way looks again before it ends (run).
+        await this.run();
+        await this.looks;
+      }
+      return this.leaving.get(id) === true;
+    } finally {
+      this.leaving.delete(id);
+    }
+  }
+
+  private async lookNow(): Promise<void> {
     this.busy = true;
     try {
       do {
@@ -521,13 +551,14 @@ export class ArchiveUploader {
     // One share for the whole look, used up whether a thread's send ends or fails.
     const share = { live: LIVE_CHUNKS, backfill: BACKFILL_CHUNKS, asks: ASKS_A_LOOK };
     // Threads being worked on first, then the rest newest first (state's order).
-    const order = [...threads.filter((t) => this.live.has(t.id)), ...threads.filter((t) => !this.live.has(t.id))];
+    const order = this.leaving.size ? threads.filter((t) => this.leaving.has(t.id)) : [...threads.filter((t) => this.live.has(t.id)), ...threads.filter((t) => !this.live.has(t.id))];
     for (const t of order) {
       if (this.closed || !this.deps.on()) return;
       if (this.isSkipped(t.id, now) || notReady.has(t.id) || refused(t, now) || (this.closedUntil.get(t.id) ?? 0) > now) continue;
       if (share.live <= 0 && share.backfill <= 0) break;
       try {
         await this.send(b, t, marks, share, now);
+        if (this.leaving.has(t.id)) this.leaving.set(t.id, this.firstToSend(t, marks) > t.seq);
       } catch (e) {
         // Not allowed: no more sent for now, and the drops go on. At the
         // limit: no new text for now, while other threads' re-sends go on;
@@ -759,7 +790,8 @@ export class ArchiveUploader {
       return;
     }
     const maxFile = this.deps.limits?.maxFile ?? MAX_FILE;
-    const key = l ? 'live' : 'backfill';
+    const leaving = this.leaving.has(t.id);
+    const key = l || leaving ? 'live' : 'backfill';
     // New text may go: not paused at the limit, and a live thread or the
     // backfill not stopped. Otherwise only text Convex held before (up to
     // its mark's `high`) goes again: a redo isn't held back by the limit.
@@ -780,7 +812,7 @@ export class ArchiveUploader {
       // Still being worked on: a stretch under a megabyte waits, up to HOLD_MS
       // from its first text, unless its turn ended with enough to be worth a
       // file. One held and no more since isn't built again.
-      const holding = l !== undefined && now - l.since < HOLD_MS;
+      const holding = l !== undefined && !leaving && now - l.since < HOLD_MS;
       const w = this.waiting.get(t.id);
       if (holding && w && w.from === from && w.to === last() && !(l.turnEnded && w.chars >= TURN_CHARS)) return;
       // Nothing of a thread Convex won't take is uploaded: one with no mark
