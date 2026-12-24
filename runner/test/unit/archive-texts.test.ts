@@ -325,9 +325,20 @@ test('older text is searched without the words too common there to tell events a
 
 test('a word left out on one computer alone, as too common there, is left out of the older text of its threads and of no others', async () => {
   const f = file('f', docs(5, () => 'the thing'));
-  const found = { need: [['the'], ['zebra']], leftOutOn: [{ runnerId: 'a', words: ['the'] }], weights: { idf: new Map([['the', 1], ['zebra', 5]]), average: new Map([['a', 2], ['b', 2]]) } };
+  const found = { needRead: [['the'], ['zebra']], leftOutOn: [{ runnerId: 'a', words: ['the'] }], weights: { idf: new Map([['the', 1], ['zebra', 5]]), average: new Map([['a', 2], ['b', 2]]) } };
   const on = async (runnerId: string, big?: true) => (await searchOlder([{ ...older('x', f), runnerId }], { ...found, leftOutOn: [{ ...found.leftOutOn[0]!, ...(big ? { big } : {}) }] }, { now: NOW, reads: 9, bytes: 1e9 }, { read: async (x) => x.data, late: () => false })).hits.length;
   assert.deepEqual([await on('a'), await on('b'), await on('a', true)], [0, 4, 4], 'one only left out as too big to look up is looked for here');
+});
+
+test("a word too much to look up on every computer with an index is still looked for in older text", async () => {
+  const many = docs(40_000, (i) => `${i % 12 ? 'other' : `deploy${' deploy'.repeat(i % 7)}`} ${i === 5 ? 'zebra' : `n${i}`}`);
+  for (const mode of ['ranked', 'exact'] as const) {
+    const found = await findInSegments([segment(many)], { query: 'deploy zebra', now: NOW, mode, limits: { bytes: 17_000 } });
+    assert.deepEqual([found.leftOut, found.leftOutOn], [[], [{ runnerId: 'a', words: ['deploy'], big: true }]], mode);
+    const text = mode === 'ranked' ? 'we deploy now' : 'we deploy a zebra now';
+    const got = await searchOlder([{ ...older('x', file('f', [{ num: 1, seq: 0, text: 'pear' }, { num: 1, seq: 1, text }])), runnerId: 'b' }], found, { now: NOW, mode, reads: 9, bytes: 1e9 }, { read: async (f) => f.data, late: () => false });
+    assert.deepEqual([got.hits.map((h) => h.seq), [...got.whole]], [[1], ['x']], mode);
+  }
 });
 
 test('an event of several pieces is one hit, its best; and older text scores as it would in the index', async () => {

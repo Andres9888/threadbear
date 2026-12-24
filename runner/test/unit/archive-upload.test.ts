@@ -263,7 +263,7 @@ function source(index: ArchiveIndex, excluded?: () => string[]): TextSource {
 }
 
 type Limits = { chunkChars?: number; maxFile?: number; maxEvent?: number };
-function uploader(o: { index: ArchiveIndex; backend: () => ArchiveTextBackend | 'tooOld' | undefined; on?: () => boolean; clock?: { t: number }; excluded?: () => string[]; limits?: Limits; isPrivate?: (id: string) => boolean; mine?: () => Set<string>; source?: TextSource; log?: Logger }) {
+function uploader(o: { index: ArchiveIndex; backend: () => ArchiveTextBackend | 'tooOld' | undefined; on?: () => boolean; clock?: { t: number }; excluded?: () => string[]; limits?: Limits; isPrivate?: (id: string) => boolean; packed?: () => boolean; mine?: () => Set<string>; source?: TextSource; log?: Logger }) {
   const clock = o.clock ?? { t: T0 };
   return new ArchiveUploader({
     on: o.on ?? (() => true),
@@ -274,6 +274,7 @@ function uploader(o: { index: ArchiveIndex; backend: () => ArchiveTextBackend | 
     now: () => clock.t,
     ...(o.limits ? { limits: o.limits } : {}),
     ...(o.isPrivate ? { isPrivate: o.isPrivate } : {}),
+    ...(o.packed ? { packed: o.packed } : {}),
     ...(o.mine ? { mine: o.mine } : {}),
   });
 }
@@ -9279,14 +9280,14 @@ test("a moving thread's last text goes at once, however little and however latel
   assert.equal(be.stored.get(A)!.throughSeq, 2, 'held for more, as ever');
   b.add(user('another thread'));
   index.catchUp(B);
-  assert.equal(await u.sendAll(A, () => false), true);
+  assert.equal(await u.sendAll(A, () => false, 1e9), true);
   assert.deepEqual([be.stored.get(A)!.throughSeq, be.stored.has(B)], [a.seq, false]);
   // Nothing left: nothing sent, and that's whole too. And the others go on as they were.
   const calls = be.calls.length;
-  assert.equal(await u.sendAll(A, () => false), true);
+  assert.equal(await u.sendAll(A, () => false, 1e9), true);
   assert.equal(be.calls.length, calls);
   const other = uploader({ index, backend: () => be.api });
-  await Promise.all([other.sendAll(A, () => false), other.run()]);
+  await Promise.all([other.sendAll(A, () => false, 1e9), other.run()]);
   await other.run();
   assert.equal(be.stored.get(B)!.throughSeq, 1);
 });
@@ -9310,7 +9311,7 @@ test("a moving thread not all of whose text can go: said, and no more tries than
     set(be, t);
     index.catchUp(A);
     const u = uploader({ index, backend: () => be.api, ...o });
-    assert.equal(await u.sendAll(A, o.late ?? (() => false)), false, name);
+    assert.equal(await u.sendAll(A, o.late ?? (() => false), 1e9), false, name);
     assert.ok(be.calls.length < 8, `${name}: ${be.calls.join()}`);
     assert.equal(be.stored.get(A)?.throughSeq, name === 'a tool still running' ? 1 : undefined, name);
   }
@@ -9332,9 +9333,109 @@ test("a move asked for while a look is under way: it's waited for, and the threa
   await uploading;
   a.add(user('of the one that moves'), turnEnd);
   index.catchUp(A);
-  const sent = u.sendAll(A, () => false);
+  const sent = u.sendAll(A, () => false, 1e9);
   go();
   await look;
   assert.equal(await sent, true);
   assert.deepEqual([be.stored.get(A)!.throughSeq, be.stored.get(B)!.throughSeq], [2, 1]);
+});
+
+// A thread of `n` events, each a stretch of its own: more than a look sends.
+function long(n: number) {
+  const { index, threadsDir } = setup();
+  const t = new Thread(threadsDir, A);
+  t.add(...Array.from({ length: n }, (_, i) => user(`event ${i} ${'and more of it '.repeat(150)}`)));
+  index.catchUp(A);
+  return { index, t, be: new FakeBackend(), limits: { chunkChars: 2000 } };
+}
+
+test("a moving thread some of whose text is taken back first: it all goes again, over as many looks as it takes", async () => {
+  const { index, t, be, limits } = long(60);
+  const src = source(index);
+  let redo = false;
+  const state = async () => {
+    const s = await src.state();
+    if (redo) s.threads.find((x) => x.id === A)!.redo = 3;
+    return s;
+  };
+  const u = uploader({ index, backend: () => be.api, limits, source: { ...src, state, clearRedo: async (...a) => ((redo = false), src.clearRedo(...a)) } });
+  assert.equal(await u.sendAll(A, () => false, 1e9), true);
+  assert.equal(be.stored.get(A)!.throughSeq, t.seq);
+  redo = true;
+  assert.equal(await u.sendAll(A, () => false, 1e9), true, 'a redo');
+  assert.equal(be.stored.get(A)!.throughSeq, t.seq);
+  assert.ok(be.calls.includes('dropText 3'));
+  // Convex still taking out the rest of a drop of it: again at the next look.
+  t.add(user('the last'));
+  index.catchUp(A);
+  const { addText } = be;
+  be.addText = async () => ((be.addText = addText), { stale: true, going: true, throughSeq: be.stored.get(A)!.throughSeq });
+  assert.equal(await u.sendAll(A, () => false, 1e9), true, 'a drop going on');
+  assert.equal(be.stored.get(A)!.throughSeq, t.seq);
+});
+
+test('a moving thread goes though the backfill is stopped, being near the limit', async () => {
+  const { index, t, be, limits } = long(3);
+  be.total = 690;
+  const u = uploader({ index, backend: () => be.api, limits });
+  await u.run();
+  assert.deepEqual([u.status().state, be.stored.has(A)], ['stopped', false]);
+  assert.equal(await u.sendAll(A, () => false, 1e9), true);
+  assert.equal(be.stored.get(A)!.throughSeq, t.seq);
+});
+
+test("a moving thread goes up to its last event that was packed, and no further", async () => {
+  const { index, t, be, limits } = long(5);
+  const u = uploader({ index, backend: () => be.api, limits, packed: () => true });
+  assert.equal(await u.sendAll(A, () => false, t.seq - 2), true);
+  await u.run();
+  assert.equal(be.stored.get(A)!.throughSeq, t.seq - 2);
+});
+
+test("once a moving thread's time is up nothing more of it goes, not the file after nor the stretch it was for, till its move is over", async () => {
+  // Late as the first file goes, or once all of them have.
+  for (const files of [1, 2]) {
+    const { index, threadsDir } = setup();
+    const t = new Thread(threadsDir, A);
+    const noise = () => crypto.randomBytes(3000).toString('hex');
+    t.add(user(noise()), user(noise()));
+    index.catchUp(A);
+    const be = new FakeBackend();
+    let [late, packed] = [false, true];
+    const { upload } = be.api;
+    const up = async (url: string, bytes: Uint8Array) => {
+      const id = await upload(url, bytes);
+      late = be.calls.filter((c) => c === 'upload').length >= files;
+      return id;
+    };
+    const u = uploader({ index, backend: () => ({ ...be.api, upload: up }), limits: { maxFile: 5000 }, packed: () => packed });
+    assert.equal(await u.sendAll(A, () => late, 1e9), false);
+    const count = (what: string) => be.calls.filter((c) => c.startsWith(what)).length;
+    assert.deepEqual([count('upload') - count('uploadUrl'), count('addText'), be.discarded.length, be.files.size], [files, 0, files, 0]);
+    await u.run();
+    assert.equal(count('uploadUrl'), files, 'nor at an ordinary look');
+    packed = false;
+    await u.run();
+    assert.equal(be.stored.get(A)!.throughSeq, t.seq);
+  }
+});
+
+test("an old move's wait ending takes nothing from a new move of the same thread", async () => {
+  const { index, t, be, limits } = long(90);
+  let go!: () => void;
+  const held = new Promise<void>((r) => (go = r));
+  let began!: () => void;
+  const uploading = new Promise<void>((r) => (began = r));
+  const { upload } = be.api;
+  const u = uploader({ index, backend: () => ({ ...be.api, upload: async (url, bytes) => (began(), await held, upload(url, bytes)) }), limits, packed: () => true });
+  let late = false;
+  const first = u.sendAll(A, () => late, 1e9);
+  await uploading;
+  late = true;
+  const second = u.sendAll(A, () => false, 1e9);
+  // One late from the start neither.
+  assert.equal(await u.sendAll(A, () => true, 1e9), false);
+  go();
+  assert.deepEqual(await Promise.all([first, second]), [false, true]);
+  assert.equal(be.stored.get(A)!.throughSeq, t.seq);
 });

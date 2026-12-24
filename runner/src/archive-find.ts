@@ -122,6 +122,9 @@ export type FindAnswer = {
   leftOutOn: LeftOutOn[];
   // What the text must hold: a phrase is several words in a row. Ranked: any of them. Exact: all.
   need: string[][];
+  // `need` with the words only dropped for their size (`big`) on every
+  // computer searched: text read itself has them looked for all the same.
+  needRead: string[][];
   reach: Reach[];
   // What its scores went by, for text in no segment to be scored alike
   // (archive-texts.ts searchOlder): how telling each of `words` is, and the
@@ -610,6 +613,7 @@ export async function findInSegments(segments: readonly FindSegment[], o: FindOp
     leftOut: [...leftOut],
     leftOutOn,
     need: mode === 'ranked' ? need.filter((n) => use.includes(cutToken(n[0]!))) : need,
+    needRead: mode === 'ranked' ? need.filter((n) => !leftOut.has(cutToken(n[0]!))) : need,
     weights: { idf: here.size ? idf : new Map(), average },
     reach: reachOf(o.runners ?? new Set(segments.map((x) => x.header.runnerId)), wanted, done, lost, o.until),
     failed,

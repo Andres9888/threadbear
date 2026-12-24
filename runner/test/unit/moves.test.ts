@@ -723,6 +723,33 @@ test('a move cancelled while the thread is being packed stops showing as moving'
   assert.equal(s.putAway, 0);
 });
 
+test('a move cancelled, or its runner closing, ends what its packing waits for at once', async () => {
+  for (const how of ['cancelled', 'closed']) {
+    const w = await world();
+    await call(w.b.ctx, sync.upsertThreads, { key: MINI_KEY, threads: [{ threadId: 'T9', runnerId: MINI, ...THREAD_BASICS, title: 'T', view: 'inbox', needsYou: false }] });
+    const s = source('T9');
+    let ended: AbortSignal | undefined;
+    const pack = s.host.pack!;
+    s.host.pack = async (id, row, over) => {
+      ended = over;
+      await new Promise<void>((r) => over.addEventListener('abort', () => r()));
+      return pack(id, row, over);
+    };
+    const t = target({ cwd: '/x', accountId: 'a', leftBehind: [] });
+    const { ms: from } = runners(w, s, t);
+    await startBound(w, 'T9', s, t);
+    await until(() => Boolean(ended), 'packing');
+    assert.equal(ended!.aborted, false);
+    if (how === 'closed') from.close();
+    else {
+      await call(w.b.ctx, moves.cancelMove, { key: OWNER, moveId: moveRow(w).moveId });
+      await w.refresh();
+      await until(() => s.seen.at(-1)?.state === 'cancelled', 'Mac mini shows it was cancelled');
+    }
+    assert.equal(ended!.aborted, true, how);
+  }
+});
+
 // Daybreak 142 (16 Nov 2026): the move is bound to what its preview showed.
 // The old runner describes the thread once for the preview and again for the
 // move, and may be a compromised extra Mac: anything it changes in between

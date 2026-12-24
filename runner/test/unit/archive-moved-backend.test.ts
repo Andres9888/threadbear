@@ -79,6 +79,25 @@ test("what a thread had before it moved is found, on the computer it's on now; t
   }
 });
 
+test("once a thread has moved, its old computer's late text is refused, on the main key too; and so is its taking any out", async (t) => {
+  const s = await moved(t);
+  const had = [markOf(s), s.b.rows('archiveText').length];
+  for (const rowsFrom of [STUDIO, LAPTOP]) {
+    // The mark and its files with the new computer, or still to follow.
+    await s.b.ctx.db.patch(markOf(s)._id, { runnerId: rowsFrom });
+    await assert.rejects(send(s, LAPTOP, [note(3, 'apple late')]), /not this runner's thread/);
+    for (const [fn, more] of [[archive.dropText, { fromSeq: 0 }], [archive.dropText, { fromSeq: 1, keep: true }], [archive.textThread, {}]] as const) {
+      assert.deepEqual(await call(s.b.ctx, fn, { key: OWNER, runnerId: LAPTOP, threadId: T, ...more }), { refused: "not this runner's thread" });
+    }
+  }
+  await s.b.ctx.db.patch(markOf(s)._id, { runnerId: STUDIO });
+  assert.deepEqual([markOf(s), s.b.rows('archiveText').length], had);
+  assert.deepEqual(lines(await s.search('apple')), ['Studio 1']);
+  // The new one's go on.
+  assert.equal((await call(s.b.ctx, archive.textThread, { key: OWNER, runnerId: STUDIO, threadId: T })).throughSeq, 2);
+  await send(s, STUDIO, [note(3)]);
+});
+
 test('the old computer still has it in its index: each event once', async (t) => {
   const s = await setup(t);
   await simple(s, T, LAPTOP, 7, 6);

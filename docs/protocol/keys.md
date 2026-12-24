@@ -887,7 +887,8 @@ runner, the phone and the website never do, and see no change.
 - **Recording.** `archive:addText({ key, runnerId, threadId, fromSeq,
   toSeq, rules, format, events, files: [{ storageId, sha256 }], gap? })`:
   the thread must exist and be the runner's (`ownThread`, so the owner key
-  is fenced off a runner key's), the files its own unnamed uploads, and
+  is fenced off a runner key's, and its row's `runnerId` the caller's,
+  whichever key: text its old computer sends after a move is refused), the files its own unnamed uploads, and
   `fromSeq` just past the thread's mark (`archiveMarks`), or further with
   `gap: true` (a thread moved here: what came before its move-in note isn't
   this runner's to upload), which the mark records in `holes`. Answers `{
@@ -934,7 +935,7 @@ runner, the phone and the website never do, and see no change.
   its next look), and has `finishDrop` go on at once, one run at a time (the
   mark's `finishAt`). A `keep` drop that lowers the mark says so in the
   runner's own row in the same mutation ("What may be missing", below), and
-  answers with `taken`, which taking out it was. By who has the thread now (`ownThread`), not whose the files
+  answers with `taken`, which taking out it was. By who has the thread now (as `addText`), not whose the files
   are, so mid-move the new runner's drop takes out what the old one's
   upload left; `{ refused }` for a thread that isn't the caller's. Never
   checked against any limit. The mark's `high` takes in the caller's own

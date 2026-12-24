@@ -238,6 +238,9 @@ class ThreadFault extends Error {}
 /** A call to the index refused because it was stopped on purpose (a handover, closing, switched off), not lost. */
 export class IndexStopped extends Error {}
 
+// A thread's text on its way out ahead of its move (sendAll): until when, up to which seq, and whether all of that was in Convex at the last look.
+type Leaving = { late: () => boolean; upTo: number; whole: boolean };
+
 export class ArchiveUploader {
   private deps: {
     // The experiment on, the index up and this runner its writer.
@@ -250,6 +253,8 @@ export class ArchiveUploader {
     // Whether a thread is private now (its folder, or one it came from):
     // asked just before each stretch goes, not only by the minute's sweep.
     isPrivate?: (threadId: string) => boolean;
+    // Whether a thread is packed for its move, so its log here may no longer be the one that goes: nothing of it is sent but by sendAll.
+    packed?: (threadId: string) => boolean;
     // This runner's threads now: a private one among them is made sure gone from Convex.
     mine?: () => Set<string>;
     now?: () => number;
@@ -302,8 +307,8 @@ export class ArchiveUploader {
   private again = false;
   // The look under way, or the last.
   private looks: Promise<void> = Promise.resolve();
-  // Threads about to move away (sendAll), and whether all of each was in Convex at the last look.
-  private leaving = new Map<string, boolean>();
+  // Threads about to move away (sendAll).
+  private leaving = new Map<string, Leaving>();
   private timer?: NodeJS.Timeout;
   private nudgeTimer?: NodeJS.Timeout;
   // Until when nothing is sent (not allowed, a re-send past its margin, or too many uploads this hour),
@@ -413,23 +418,36 @@ export class ArchiveUploader {
   /**
    * What's left of a thread that's moving to another computer, which never
    * sends what came before the move: it goes now, none of it held for more,
-   * and no other thread's text beside it (their drops go on). Ends once
-   * Convex has all of it (true), it's `late`, or a look sends none of it.
+   * and no other thread's text beside it (their drops go on). Only `upTo`,
+   * the last event that goes with it: what this log gets after that isn't
+   * the thread's any more. Ends once Convex has all of it (true), it's
+   * `late` (nothing more goes, not even the rest of a stretch), or a look
+   * leaves Convex's mark where it was. One taken back first (a drop due) is
+   * no end: what was dropped goes again.
    */
-  async sendAll(id: string, late: () => boolean): Promise<boolean> {
-    const through = () => this.marks?.get(id)?.throughSeq ?? -1;
-    this.leaving.set(id, false);
+  async sendAll(id: string, late: () => boolean, upTo: number): Promise<boolean> {
+    if (late()) return false;
+    const through = () => this.marks?.get(id)?.throughSeq;
+    const its: Leaving = { late, upTo, whole: false };
+    this.leaving.set(id, its);
     try {
-      for (let was = -Infinity; !this.closed && !late() && !this.leaving.get(id) && through() > was; ) {
+      for (let was: number | undefined | null = null; !this.closed && !late() && !its.whole && through() !== was; ) {
         was = through();
         // One under way looks again before it ends (run).
         await this.run();
         await this.looks;
       }
-      return this.leaving.get(id) === true;
+      return its.whole;
     } finally {
-      this.leaving.delete(id);
+      // Not a later move's.
+      if (this.leaving.get(id) === its) this.leaving.delete(id);
     }
+  }
+
+  // Whether nothing of a thread may go now: its move is packed and its time to send the last of it isn't on.
+  private stopped(id: string): boolean {
+    const its = this.leaving.get(id);
+    return its ? its.late() : this.deps.packed?.(id) === true;
   }
 
   private async lookNow(): Promise<void> {
@@ -558,7 +576,8 @@ export class ArchiveUploader {
       if (share.live <= 0 && share.backfill <= 0) break;
       try {
         await this.send(b, t, marks, share, now);
-        if (this.leaving.has(t.id)) this.leaving.set(t.id, this.firstToSend(t, marks) > t.seq);
+        const its = this.leaving.get(t.id);
+        if (its) its.whole = this.firstToSend(t, marks) > Math.min(t.seq, its.upTo);
       } catch (e) {
         // Not allowed: no more sent for now, and the drops go on. At the
         // limit: no new text for now, while other threads' re-sends go on;
@@ -790,13 +809,14 @@ export class ArchiveUploader {
       return;
     }
     const maxFile = this.deps.limits?.maxFile ?? MAX_FILE;
-    const leaving = this.leaving.has(t.id);
+    const leaving = this.leaving.get(t.id);
+    const settled = Math.min(t.settled, leaving?.upTo ?? Infinity);
     const key = l || leaving ? 'live' : 'backfill';
-    // New text may go: not paused at the limit, and a live thread or the
-    // backfill not stopped. Otherwise only text Convex held before (up to
-    // its mark's `high`) goes again: a redo isn't held back by the limit.
+    // New text may go: not paused at the limit, and a live thread, one moving
+    // away or the backfill not stopped. Otherwise only text Convex held before
+    // (up to its mark's `high`) goes again: a redo isn't held back by the limit.
     // Asked again each stretch: the backfill stops as soon as an answer's usage says so.
-    const fresh = () => now >= this.overUntil && (l !== undefined || !this.backfillStopped());
+    const fresh = () => now >= this.overUntil && (l !== undefined || leaving !== undefined || !this.backfillStopped());
     const high = () => marks.get(t.id)?.high ?? -1;
     // A thread with no mark cached that Convex may hold text of (`sent`:
     // after a stale answer, or one moved back here) is asked about first,
@@ -805,10 +825,10 @@ export class ArchiveUploader {
     // Only one with text of this runner's own (past what a move brought) to
     // send again, and not again while it says no mark and nothing changed.
     const askFirst = () => !marks.has(t.id) && t.sent >= firstOwnSeq(t.movedIn) && this.noMark.get(t.id) !== t.sent && (this.asked.get(t.id) ?? 0) <= now;
-    const last = () => (fresh() || askFirst() ? t.settled : Math.min(t.settled, high()));
+    const last = () => (fresh() || askFirst() ? settled : Math.min(settled, high()));
     while (from <= last()) {
       if (share[key] <= 0) return;
-      if (this.isPrivate(t.id)) return;
+      if (this.isPrivate(t.id) || this.stopped(t.id)) return;
       // Still being worked on: a stretch under a megabyte waits, up to HOLD_MS
       // from its first text, unless its turn ended with enough to be worth a
       // file. One held and no more since isn't built again.
@@ -845,6 +865,7 @@ export class ArchiveUploader {
       share[key]--;
       const resend = c.toSeq <= high();
       const answer = await this.upload(b, t.id, c, gap, resend);
+      if (!answer) return;
       if ('closed' in answer) {
         this.closedUntil.set(t.id, now + CLOSED_MS);
         // Being cleared: Convex holds nothing of it any more, as after a drop to -1.
@@ -958,10 +979,14 @@ export class ArchiveUploader {
     throw new Error(`dropping a thread's archive text didn't finish in ${DROP_CALLS} calls`);
   }
 
-  private async upload(b: ArchiveTextBackend, threadId: string, c: BuiltChunk, gap: boolean, resend = false): Promise<AddTextAnswer> {
+  // Undefined: none of it recorded, as the thread's time to send ran out on the way (`stopped`).
+  private async upload(b: ArchiveTextBackend, threadId: string, c: BuiltChunk, gap: boolean, resend = false): Promise<AddTextAnswer | undefined> {
     const files: TextFile[] = [];
     let bytes = 0;
-    let answer: AddTextAnswer;
+    let answer: AddTextAnswer | undefined;
+    // What went up of a stretch that didn't: deleted now (only an upload
+    // no stretch names is, so an answer lost after it was recorded loses nothing).
+    const discard = async () => void (files.length && (await b.discard(files.map((f) => f.storageId)).catch(() => undefined)));
     try {
       // A fresh URL for each file, each time: a ticket is good for an hour, and a sleep outlasts it.
       // At the limit (the ticket's, or the route's as the file arrives,
@@ -969,6 +994,7 @@ export class ArchiveUploader {
       // as too many uploads this hour does; new text's only new text.
       const atLimit = (e: unknown) => Object.assign(new AtLimit((e as Error)?.message ?? 'at the limit', resend || kindOf(e) === 'rateLimited'), { data: { kind: 'retryLater' } });
       for (const f of c.files) {
+        if (this.stopped(threadId)) break;
         let url: string;
         try {
           url = await b.uploadUrl(resend ? { threadId, toSeq: c.toSeq } : undefined, f.length);
@@ -988,7 +1014,7 @@ export class ArchiveUploader {
         bytes += f.length;
       }
       try {
-        answer = await b.addText({ threadId, fromSeq: c.fromSeq, toSeq: c.toSeq, rules: c.rules, format: ARCHIVE_FORMAT, events: c.events, files, ...(gap ? { gap: true } : {}) });
+        if (files.length === c.files.length && !this.stopped(threadId)) answer = await b.addText({ threadId, fromSeq: c.fromSeq, toSeq: c.toSeq, rules: c.rules, format: ARCHIVE_FORMAT, events: c.events, files, ...(gap ? { gap: true } : {}) });
       } catch (e) {
         // Its uploads gone before they were named (a re-send's file goes an
         // hour after it came; a sleep outlasts that): that thread's, not the pass's.
@@ -996,12 +1022,11 @@ export class ArchiveUploader {
         throw e;
       }
     } catch (e) {
-      // What went up of a stretch that didn't: deleted now (only an upload
-      // no stretch names is, so an answer lost after it was recorded loses nothing).
-      if (files.length) await b.discard(files.map((f) => f.storageId)).catch(() => undefined);
+      await discard();
       throw e;
     }
-    if ('ok' in answer) {
+    if (!answer) await discard();
+    else if ('ok' in answer) {
       this.stat.sent += files.length;
       this.stat.bytes += bytes;
     }

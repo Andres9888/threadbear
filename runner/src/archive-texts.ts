@@ -201,7 +201,7 @@ export const OLDER_LIMITS = { threads: 20, reads: 60, bytes: 3 * 1024 * 1024, ms
  */
 export async function searchOlder<F extends TextFile>(
   threads: readonly OlderThread<F>[],
-  found: Pick<FindAnswer, 'need' | 'leftOutOn' | 'weights'>,
+  found: Pick<FindAnswer, 'needRead' | 'leftOutOn' | 'weights'>,
   o: Pick<FindOptions, 'mode' | 'since' | 'until' | 'now'> & { reads: number; bytes: number },
   io: { read: (file: F) => Promise<Uint8Array>; late: () => boolean },
 ): Promise<Older> {
@@ -211,7 +211,7 @@ export async function searchOlder<F extends TextFile>(
   const { idf, average } = found.weights;
   for (const runnerId of new Set(threads.map((t) => t.runnerId))) {
     const common = new Set(any ? found.leftOutOn.flatMap((x) => (x.runnerId === runnerId && !x.big ? x.words : [])) : []);
-    const need = found.need.filter((n) => !common.has(cutToken(n[0]!)));
+    const need = found.needRead.filter((n) => !common.has(cutToken(n[0]!)));
     if (!need.length) continue;
     const its = await Promise.all(
       threads.filter((t) => t.runnerId === runnerId).map(async (t) => ({

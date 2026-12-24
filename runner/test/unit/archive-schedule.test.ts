@@ -5966,7 +5966,7 @@ test("the last of a moving thread's text is read and sent before it goes, in the
     const told: unknown[] = [];
     const { log } = (c.s as unknown as { deps: { log: { info: (m: string, x?: object) => void } } }).deps;
     log.info = (m, x) => void (m.startsWith('what was left') && told.push((x as { sent: boolean }).sent));
-    assert.equal(await c.s.sendThread(A, 30_000), true);
+    assert.equal(await c.s.sendThread(A, 30_000, 1e9), true);
     assert.equal(c.be.stored.get(A)!.throughSeq, c.threads[A]!.seq);
     c.slowly(false);
     // Convex not answering: given up when the time is up, and sent as ever once it does.
@@ -5976,21 +5976,42 @@ test("the last of a moving thread's text is read and sent before it goes, in the
     const held = new Promise<void>((r) => (answer = r));
     c.be.addText = async (a) => (await held, addText.call(c.be, a));
     const began = Date.now();
-    assert.equal(await c.s.sendThread(A, 300), false);
+    assert.equal(await c.s.sendThread(A, 300, 1e9), false);
     assert.ok(Date.now() - began < 5000);
     assert.deepEqual(told, [true, false]);
     c.be.addText = addText;
+    // Its move over meanwhile (cancelled): given up at once; and nothing done for one that's over already.
+    const over = new AbortController();
+    const { leaving } = (c.s as unknown as { uploader: { leaving: Map<string, unknown> } }).uploader;
+    const before = leaving.get(A);
+    const waiting = c.s.sendThread(A, 600_000, 1e9, over.signal);
+    await until(() => leaving.get(A) !== before, 'waiting on Convex');
+    over.abort();
+    assert.equal(await waiting, false);
+    const flushed = c.be.calls.length;
+    assert.equal(await c.s.sendThread(A, 600_000, 1e9, over.signal), false);
+    assert.deepEqual([c.be.calls.length, told.splice(2)], [flushed, [false, false]]);
+    // Packed, and no move's wait on: an ordinary look leaves it.
+    const { deps } = c.s as unknown as { deps: { packed?: () => boolean } };
     answer();
+    await c.uploaded(A);
+    c.threads[A]!.add(c.now(), user('and one after it was packed'));
+    deps.packed = () => true;
+    await c.s.range(A, { fromSeq: c.threads[A]!.seq });
+    await c.s.uploadNow();
+    await c.s.uploadNow();
+    assert.ok(c.be.stored.get(A)!.throughSeq < c.threads[A]!.seq);
+    delete deps.packed;
     await c.uploaded(A);
     // Its log can't be read to the end: not said to be all there, though what's known of it is.
     const { call } = c.inner.index;
     c.inner.index.call = async <R>(ask: unknown, ms: number) => ((ask as { kind: string }).kind === 'catchUp' ? ({ done: false, error: 'EIO' } as R) : call<R>(ask, ms));
-    assert.equal(await c.s.sendThread(A, 30_000), false);
+    assert.equal(await c.s.sendThread(A, 30_000, 1e9), false);
     c.inner.index.call = call;
     const calls = c.be.calls.length;
     c.secret.add(B);
-    for (const id of [B, 'none']) assert.equal(await c.s.sendThread(id, 30_000), false);
+    for (const id of [B, 'none']) assert.equal(await c.s.sendThread(id, 30_000, 1e9), false);
     c.sw.on = false;
-    assert.equal(await c.s.sendThread(A, 30_000), false);
+    assert.equal(await c.s.sendThread(A, 30_000, 1e9), false);
     assert.deepEqual([c.be.calls.length, told.length], [calls, 3]);
   }));

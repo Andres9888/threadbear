@@ -884,7 +884,7 @@ export const addText = mutation({
     // for an id with no thread); asked first, so whether some other thread
     // is closed is never told.
     const row = await ctx.db.query('threads').withIndex('by_threadId', (q) => q.eq('threadId', a.threadId)).unique();
-    if (!row || (await ownThread(ctx, caller, a.threadId)) !== 'yes') {
+    if (!row || !(await hasThread(ctx, caller, a.runnerId, row, a.threadId))) {
       await discard();
       return { refused: "not this runner's thread" };
     }
@@ -987,7 +987,8 @@ export const dropText = mutation({
     if (!isSeq(fromSeq) || !isThreadId(threadId)) throw new ConvexError({ kind: 'badArgs', message: 'a thread id and a seq' });
     // By who has the thread now, not whose the mark is: mid-move, the
     // files and mark are still the other runner's until rehomeRows moves them.
-    if ((await ownThread(ctx, caller, threadId)) !== 'yes') return { refused: "not this runner's thread" };
+    const row = await ctx.db.query('threads').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).unique();
+    if (!(await hasThread(ctx, caller, runnerId, row, threadId))) return { refused: "not this runner's thread" };
     const mark = await ctx.db.query('archiveMarks').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).first();
     // From where that one starts, if it's sooner: this finishes both.
     const { low, top, more } = await dropPage(ctx, threadId, Math.min(fromSeq, mark ? mark.throughSeq + 1 : fromSeq), runnerId);
@@ -1010,6 +1011,14 @@ export const dropText = mutation({
     return { throughSeq: through, more, ...(taken === undefined ? {} : { taken }), ...(await markOut(ctx, await ctx.db.get('archiveMarks', mark._id), runnerId)) };
   },
 });
+
+// Whether a thread's text is this runner's to add to or take out: its key may
+// touch it (ownThread), and it's on this runner now. The owner key is several
+// computers' at once, so one a thread has moved off must be told by the row,
+// or what it sent late would pass for the new one's (24 Dec 2026).
+async function hasThread(ctx: QueryCtx | MutationCtx, caller: Caller, runnerId: string, row: Doc<'threads'> | null, threadId: string): Promise<boolean> {
+  return (!row || row.runnerId === runnerId) && (await ownThread(ctx, caller, threadId)) === 'yes';
+}
 
 // Whether files past the thread's mark are still stored (no mark: any): a
 // drop not finished, as nothing else leaves any there. So the mark is all a
@@ -1077,7 +1086,7 @@ export const textThread = query({
     if (!isThreadId(threadId)) return { refused: 'not a thread id' };
     // Its own thread first: whether another's is closed is never told.
     const row = await ctx.db.query('threads').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).unique();
-    if (!row || (await ownThread(ctx, caller, threadId)) !== 'yes') return { refused: "not this runner's thread" };
+    if (!row || !(await hasThread(ctx, caller, runnerId, row, threadId))) return { refused: "not this runner's thread" };
     if (await closedId(ctx, threadId)) return { closed: true as const };
     const mark = await ctx.db.query('archiveMarks').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).first();
     return { throughSeq: mark?.throughSeq ?? -1, ...(mark?.rules !== undefined ? { rules: mark.rules } : {}), ...(await markOut(ctx, mark, runnerId)) };

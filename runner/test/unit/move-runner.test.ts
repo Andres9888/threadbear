@@ -67,6 +67,8 @@ test('a thread moves whole: its log, its queue and its Claude session carry on i
   assert.equal(plan.cwd, work);
 
   const packed = await s.runner.packForMove(id, r);
+  const log = packed.entries.find((e) => e.path === 'thread/events.ndjson')!.data.toString().trimEnd().split('\n');
+  assert.equal(packed.lastSeq, (JSON.parse(log.at(-1)!) as { seq: number }).seq);
   const paths = packed.entries.map((e) => e.path);
   assert.ok(paths.includes('thread/thread.json') && paths.includes('thread/events.ndjson'));
   assert.ok(paths.includes(`transcript/${sid}.jsonl`) && paths.includes(`transcript/${sid}/subagents/agent-1.jsonl`));

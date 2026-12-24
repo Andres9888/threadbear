@@ -3301,7 +3301,12 @@ No new API, no new table, and no thread is read that didn't move.
   has no `movedSeq`: not read, and the line stays.
 - **The last of the text goes with the move.** With the thread packed, its
   computer reads the log to its end and sends what's left, ahead of any other
-  thread's, for 30 s at most (`sendThread`). The move goes on whatever comes of it.
+  thread's, for 30 s at most (`sendThread`), or till the move is cancelled. The
+  move goes on whatever comes of it. It goes though the backfill is stopped, but
+  not past the storage limit, and only up to the last event that was packed: a
+  note added after that has the number of an event the new computer will write.
+  Once the time is up nothing more of the thread goes, and Convex refuses text
+  from a computer the thread has left, on the main key too.
 
 Not measured on a real deployment: the limits are guesses on the low side. A
 search that read any has `older` in its log line (`threads`, `whole`, `reads`,

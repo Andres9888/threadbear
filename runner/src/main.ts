@@ -1947,6 +1947,7 @@ async function main(): Promise<void> {
             const rec = runner.threads.get(id)?.rec ?? store.load(id);
             return rec ? !searchable(rec) : undefined;
           },
+          packed: (id) => movingPacked(runner.threads.get(id)?.rt.moving),
           ids: () => [...runner.threads.keys(), ...keptIds()],
           record: (id) => {
             const rec = store.load(id);
@@ -2943,10 +2944,10 @@ async function main(): Promise<void> {
       movingThreads: () => runner.movingThreads(),
       has: (id) => runner.threads.has(id),
       hasOnDisk: (id) => runner.hasThreadOnDisk(id),
-      async pack(id, row) {
+      async pack(id, row, ended) {
         const packed = await runner.packForMove(id, row);
-        // Its log is as it goes now, so this is the last of its text to send, and only this runner may.
-        await archiveSearch?.sendThread(id, MOVE_TEXT_MS);
+        // The last of the text that goes with it, which only this runner may send.
+        await archiveSearch?.sendThread(id, MOVE_TEXT_MS, packed.lastSeq, ended);
         const keep = scheduler.forMove(id);
         packedSchedules.set(id, new Set(keep.map((sc) => sc.id)));
         if (keep.some((sc) => sc.check)) packed.leftBehind.push("Its schedules' shell checks stayed behind: set them again here if they're still wanted.");

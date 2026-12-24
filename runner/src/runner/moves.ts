@@ -934,8 +934,9 @@ export const movesPart = {
   },
 
   // Releases the CLI and gathers what goes: the thread's folder, its
-  // Claude transcript, and its worktree's git work.
-  async packForMove(this: Runner, threadId: string, row: MoveRow): Promise<{ entries: PackEntry[]; leftBehind: string[] }> {
+  // Claude transcript, and its worktree's git work. `lastSeq`: the last event
+  // of the log that goes (a note may still be added to the one here).
+  async packForMove(this: Runner, threadId: string, row: MoveRow): Promise<{ entries: PackEntry[]; leftBehind: string[]; lastSeq: number }> {
     const st = this.threads.get(threadId);
     if (!st) throw new Error("The thread isn't here any more.");
     const { rec, rt } = st;
@@ -951,6 +952,7 @@ export const movesPart = {
     }
     if (rt.closing) await rt.closing;
     this.store.save(rec);
+    const { lastSeq } = this.store.log(rec.id);
     const entries = readTree(paths.thread(this.cfg.home, rec.id), 'thread', ['panels']).map((e) => {
       if (e.path !== 'thread/thread.json') return e;
       const { moving: _m, ...cleanRec } = rec;
@@ -981,7 +983,7 @@ export const movesPart = {
     }
     // And once more after the waits above: nothing has left yet.
     this.checkKeptHere(rec);
-    return { entries, leftBehind };
+    return { entries, leftBehind, lastSeq };
   },
 
   // After the move: the thread is the other runner's. Its folder goes to

@@ -480,6 +480,8 @@ export class ArchiveSearch implements ArchiveToolControl {
     // one once), from its record, one a draining runner let go of included;
     // undefined when there's no record. Private ones leave the index for good.
     isPrivate?: (id: string) => boolean | undefined;
+    // Whether one is packed for its move to another runner (archive-upload.ts `packed`).
+    packed?: (id: string) => boolean;
     // One's record as it's on disk, if it may be searched: a draining runner's look at what changed since.
     record?: (id: string) => IndexedThread | undefined;
     // Whether one has left this runner, whatever's still on disk: deleted, or moved to another.
@@ -630,6 +632,7 @@ export class ArchiveSearch implements ArchiveToolControl {
           this.exclude(id);
           return true;
         },
+        packed: (id) => this.deps.packed?.(id) === true,
         mine: () => new Set(this.deps.ids?.() ?? this.deps.threads().map((t) => t.id)),
       });
     }
@@ -642,15 +645,16 @@ export class ArchiveSearch implements ArchiveToolControl {
 
   /**
    * Sends Convex what's left of a thread that's moving to another computer:
-   * only this one ever may (archive-upload.ts firstToSend). For `ms` at most,
+   * only this one ever may (archive-upload.ts firstToSend). Up to `upTo`, the
+   * last event packed with it. For `ms` at most, or till the move has `ended`,
    * and none when it can't go (off, no backend, over the limit): the move goes
    * on, and a search says what may be missing. Whether Convex has all of it.
    */
-  async sendThread(id: string, ms: number): Promise<boolean> {
+  async sendThread(id: string, ms: number, upTo: number, ended?: AbortSignal): Promise<boolean> {
     const { uploader } = this;
     if (!uploader || !this.on() || !this.writing || !this.index.ready || !this.meta(id)) return false;
     const by = this.now() + ms;
-    const late = () => this.now() >= by;
+    const late = () => ended?.aborted === true || this.now() >= by;
     const work = async () => {
       this.mark(id);
       await this.flush();
@@ -658,11 +662,15 @@ export class ArchiveSearch implements ArchiveToolControl {
       if (late() || !t || this.held.has(id) || !this.deps.known.folderRead(t.cwd)) return false;
       // Read to its end first. A longer limit: a call past its own ends the worker.
       const { done } = await this.index.call<{ done: boolean }>({ kind: 'catchUp', threadId: id, cuts: cutsOf(t), by }, ms + 30_000);
-      return done && uploader.sendAll(id, late);
+      return done && uploader.sendAll(id, late, upTo);
     };
-    let timer: NodeJS.Timeout | undefined;
-    const sent = await Promise.race([work().catch(() => false), new Promise<false>((r) => (timer = setTimeout(() => r(false), ms)))]);
+    let stop!: () => void;
+    const over = new Promise<false>((r) => (stop = () => r(false)));
+    const timer = setTimeout(stop, ms);
+    ended?.addEventListener('abort', stop);
+    const sent = !late() && (await Promise.race([work().catch(() => false), over]));
     clearTimeout(timer);
+    ended?.removeEventListener('abort', stop);
     this.deps.log.info("what was left of a moving thread's text", { threadId: id, sent, ms: ms - (by - this.now()) });
     return sent;
   }
