@@ -10,6 +10,7 @@ pub mod archive_flight;
 pub mod archive_search;
 pub mod ask_box;
 pub mod browserbear;
+pub mod card_keys;
 pub mod chips;
 pub mod cloud;
 pub mod completion_sound;

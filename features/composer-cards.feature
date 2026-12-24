@@ -398,3 +398,53 @@ Feature: The open card in the composer
     And the rule card puts in "- For a Slack link, try the connector first, then slack-read."
     When I pick answer 1 of ask 1 on the card
     Then ask 1 on the card is answered "Replace"
+
+  # Andres Gutierrez's idea, from his fork (24 Dec 2026).
+  @card.keys @card.answers
+  Scenario: A number picks an answer from the empty message box, and Return sends it
+    When I open the thread "Morning brief"
+    And the agent there finishes a long reply that asks for a decision
+    And I press "2" with ""
+    Then ask 1 on the card is answered "Keep testing"
+    And the composer is empty
+    When I press "3" with ""
+    Then ask 1 on the card is answered "Leave it here"
+    When I press Return
+    Then the transcript shows my message "Ship the depth cutout prototype? Leave it here"
+
+  @card.keys @card.answers
+  Scenario: 0 opens Something else, where numbers type
+    When I open the thread "Morning brief"
+    And the agent there finishes a long reply that asks for a decision
+    And I press "0" with ""
+    Then ask 1 on the card is answered 'something else: ""'
+    When I press "2" with ""
+    Then ask 1 on the card is answered 'something else: "2"'
+
+  @card.keys @card.answers
+  Scenario: A number with no answer beeps and types nothing
+    When I open the thread "Morning brief"
+    And the agent there finishes a long reply that asks for a decision
+    And I press "7" with ""
+    Then the app beeps
+    And the composer is empty
+
+  @card.keys @card.answers
+  Scenario: With words in the box a number types
+    When I open the thread "Morning brief"
+    And the agent there finishes a long reply that asks for a decision
+    And I type "Try" in the composer
+    And I press "2" with ""
+    Then the composer says "Try2"
+    And the box shows no picked answers
+
+  # Scrolled away, he can't see what a number would pick.
+  @card.keys @card.answers
+  Scenario: With the card scrolled out of sight a number types
+    When I open the thread "Morning brief"
+    And the agent there finishes a long reply that asks for a decision
+    And I scroll to the top of the transcript
+    Then the composer shows the sticky decision bar "Decision needed: Ship the depth cutout prototype?"
+    When I press "2" with ""
+    Then the composer says "2"
+    And the box shows no picked answers

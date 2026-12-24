@@ -429,6 +429,12 @@ anything you wrote in the message box at the end. Return in an empty
 message box does the same with your picks. To send with some left
 unanswered, press ⌘Return.
 
+You can answer with the number keys too. While the message box is empty and
+the card's on screen, each answer shows its number: press it to pick that
+answer, or 0 for Something else, then Return to send. With several asks the
+numbers are on the one that's next. Once there's something in the box,
+numbers type as usual.
+
 When an ask is about pictures the agent put up to compare, its button can
 open the review pane straight from the card.
 
