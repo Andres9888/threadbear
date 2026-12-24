@@ -190,7 +190,7 @@ export async function searchText<F extends TextFile>(
 // Why a place couldn't be read, for the log: fixed words, their numbers out so
 // the same ones count together, or an error's class; never its message,
 // which may quote the text.
-const faultOf = (e: unknown): string => (e instanceof TextFault ? e.message.replace(/\d+/g, 'N') : e instanceof Error ? e.name : 'failed');
+const faultOf = (e: unknown): string => (e instanceof TextFault ? e.message.replace(/\d+/g, 'N') : (e instanceof Error && e.name) || 'failed');
 
 // How long a file's header is, front and all, by its first bytes.
 function needOf(front: Uint8Array, size: number): number {

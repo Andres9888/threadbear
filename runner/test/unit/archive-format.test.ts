@@ -148,6 +148,7 @@ test('what a reader in Convex takes on trust is bounded: an inflate past its siz
     { ...doc, rows: [[10, 0, 1, 0, -1, -3, 5]] },
     { ...doc, rows: [[10, 0, 1, 0, -1, 1e12, 5]] },
     { ...doc, kinds: [1] },
+    { ...doc, kinds: ['x'.repeat(1001)] },
     { ...doc, tools: Array.from({ length: 10_001 }, () => 'x') },
     { ...doc, part: 3, parts: 2 },
     { ...doc, fromSeq: 9, toSeq: 2 },
@@ -168,6 +169,12 @@ test('every file is under the size by its bytes, not the estimate: names that gr
   const files = packFiles(META, blocks, max);
   for (const f of files) assert.ok(f.length <= max, `a file of ${f.length}`);
   assert.deepEqual(readBack(files).map((b) => b.seq), blocks.map((b) => b.seq));
+});
+
+test("a command as a tool's name, left out of the header, counts nothing towards a file's size", () => {
+  const blocks = Array.from({ length: 1000 }, (_, i) => ({ ...block(i, 'hi'), tool: `cat ${'x'.repeat(57_000)}` }));
+  // As counted before, over 17 files, which throws.
+  assert.equal(packFiles(META, blocks, 9 << 20).length, 1);
 });
 
 test('ten files or more: part numbers of two digits never make a file longer than the one that fitted; a row past what a block may hold is refused', () => {

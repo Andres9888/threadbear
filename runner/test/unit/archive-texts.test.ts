@@ -274,7 +274,7 @@ test("a file with a command's whole text as a tool's name is read, and no such n
 });
 
 test("why a place couldn't be read is counted in fixed words, or by the error's class, never its message", async () => {
-  const docs = [1, 2, 3, 4].map((num) => ({ num, seq: 1, text: 'apple' }));
+  const docs = [1, 2, 3, 4, 5].map((num) => ({ num, seq: 1, text: 'apple' }));
   const { text } = await run(
     docs,
     (p) => {
@@ -283,9 +283,9 @@ test("why a place couldn't be read is counted in fixed words, or by the error's 
       if (p.num < 3) f.data.set([0xff, 0xff, 0xff, p.num], 8);
       return { threadId: `t${p.num}`, files: [f] };
     },
-    { read: (f) => (f.id === 'f3' ? Promise.reject(new TypeError('about an apple')) : undefined) },
+    { read: (f) => (f.id === 'f3' ? Promise.reject(new TypeError('about an apple')) : f.id === 'f5' ? Promise.reject(Object.assign(new Error('about an apple'), { name: '' })) : undefined) },
   );
-  assert.deepEqual([text.hits.length, text.unsure, text.faults], [1, 3, { 'not an archive text file: a header of N bytes': 2, TypeError: 1 }]);
+  assert.deepEqual([text.hits.length, text.unsure, text.faults], [1, 4, { 'not an archive text file: a header of N bytes': 2, TypeError: 1, failed: 1 }]);
 });
 
 test('a long header is read to its end', async () => {

@@ -56,10 +56,11 @@ export type BlockAt = { seq: number; piece: number; ts: number; kind: string; to
 // (stage 3 reads them inside Convex, from files any allowed runner wrote).
 const MAX_HEADER = 8 * 1024 * 1024;
 const MAX_ROWS = 200_000;
-// Names may be as long as a header may (156 files of Dec 2026 have some of up
-// to 57,000 characters): some agents gave a command's whole text as a
-// tool's name. toolName() says which are shown.
+// Tools' names may be as long as a header may (156 files of Dec 2026 have some
+// of up to 57,000 characters): some agents gave a command's whole text as a
+// tool's name. toolName() says which are shown. Kinds are ours, and shown as they are.
 const MAX_NAMES = 10_000;
+const MAX_KIND = 1000;
 /**
  * The most files one stretch may be: the backend's addText refuses more
  * (convex/archive.ts uses this), and packFiles never makes more. A stretch
@@ -129,7 +130,7 @@ export function packFiles(meta: ArchiveMeta, blocks: ArchiveBlock[], maxBytes: n
   let cur: ArchiveBlock[] = [];
   let size = FRONT + 512;
   for (const b of blocks) {
-    const add = (b.z?.length ?? 0) + ROW_BYTES + 3 * (b.kind.length + (b.tool?.length ?? 0));
+    const add = (b.z?.length ?? 0) + ROW_BYTES + 3 * (b.kind.length + (toolName(b.tool)?.length ?? 0));
     if (cur.length && size + add > maxBytes) {
       groups.push(cur);
       cur = [];
@@ -182,7 +183,7 @@ function checkHeader(h: unknown): ArchiveHeader {
   if (!isCount(x.rules) || typeof x.threadId !== 'string' || x.threadId.length > 100) bad('rules or thread');
   if (!isCount(x.fromSeq) || !isCount(x.toSeq) || x.fromSeq > x.toSeq) bad('seqs');
   if (!isCount(x.parts, MAX_PARTS) || x.parts < 1 || !isCount(x.part) || x.part >= x.parts) bad('parts');
-  if (!isNames(x.kinds) || !isNames(x.tools)) bad('names');
+  if (!isNames(x.kinds) || x.kinds.some((k) => k.length > MAX_KIND) || !isNames(x.tools)) bad('names');
   if (x.cut !== undefined && !(Array.isArray(x.cut) && x.cut.length <= MAX_ROWS && x.cut.every((n) => isCount(n)))) bad('cut');
   const kinds = x.kinds as string[];
   const tools = x.tools as string[];
