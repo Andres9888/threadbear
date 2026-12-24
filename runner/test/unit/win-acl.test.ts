@@ -70,3 +70,9 @@ test('for real: a folder that is a link is left alone, and said', { skip: !windo
   fs.symlinkSync(elsewhere, linked, 'junction');
   assert.match((await makePrivate(linked)) ?? '', /is a link/);
 });
+
+test('for real: a folder with other letters in its path (C:\\Users\\José)', { skip: !windows && 'Windows only' }, async () => {
+  const dir = path.join(root, 'José 東', 'keys');
+  assert.equal(await makePrivate(dir), undefined);
+  assert.equal(icacls(dir).split(/\r?\n/).filter((l) => /:\(/.test(l)).length, 2);
+});

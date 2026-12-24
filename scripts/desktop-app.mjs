@@ -148,9 +148,8 @@ export function hasDesktop({ platform = process.platform, env = process.env } = 
   return platform !== 'linux' || Boolean(env.DISPLAY || env.WAYLAND_DISPLAY);
 }
 
-// `home` only when it isn't the usual data folder.
-export function openDesktopApp(exe, home) {
-  const child = spawn(exe, [], { detached: true, stdio: 'ignore', cwd: path.dirname(exe), env: { ...process.env, ...(home ? { THREADBEAR_HOME: home } : {}) } });
+export function openDesktopApp(exe) {
+  const child = spawn(exe, [], { detached: true, stdio: 'ignore', cwd: path.dirname(exe) });
   child.on('error', () => {});
   child.unref();
 }

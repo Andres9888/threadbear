@@ -47,7 +47,7 @@ test('setup finds a command the way each system does', () => {
   };
   assert.equal(hasCommand('codex', { platform: 'win32', spawn, env: { SystemRoot: 'C:\\Windows' } }), true);
   hasCommand('codex', { platform: 'darwin', spawn });
-  hasCommand('codex', { platform: 'linux', spawn });
+  hasCommand('codex', { platform: 'linux', spawn, env: { PATH: '/nowhere' } });
   assert.deepEqual(calls, [
     ['C:\\Windows\\System32\\where.exe', ['$PATH:codex']],
     ['/bin/zsh', ['-lc', 'command -v codex']],

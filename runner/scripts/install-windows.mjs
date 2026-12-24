@@ -172,7 +172,8 @@ async function main() {
   const { dataDirFor } = await import('../src/platform.ts');
   const defaultHome = dataDirFor();
   const home = path.resolve(v.home ?? process.env.THREADBEAR_HOME ?? defaultHome);
-  const label = v.label ?? DEFAULT_LABEL;
+  // Trimmed as the task's name is, so it can't pass for another and be the real one.
+  const label = (v.label ?? DEFAULT_LABEL).trim();
   if (home !== path.resolve(defaultHome) && label === DEFAULT_LABEL && !v.status) {
     console.error(`A data dir other than ${defaultHome} needs its own --label, so it doesn't replace the real runner's task.`);
     return 2;

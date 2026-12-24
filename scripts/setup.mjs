@@ -8,7 +8,7 @@
 //   ./threadbear setup [--dry-run] [--yes] [--team SLUG] [--project NAME]
 //                      [--region REGION] [--cwd DIR] [--name NAME]
 //                      [--home DIR] [--skip-install] [--run-checks] [--existing]
-//                      [--app | --no-app] [--label NAME]
+//                      [--app | --no-app]
 //                      [--self-hosted [--local | --tailnet |
 //                                      --url URL --site-url URL]]
 //
@@ -71,8 +71,7 @@
 //      says what to install and carries on without it (desktop-app.mjs).
 //      --no-app leaves it out; on Linux with no screen (a server) that's
 //      what happens unless --app is given
-//   A --home other than the usual data folder is a second Threadbear here,
-//   so its runner needs a name of its own too: --label (or --skip-install).
+//   Off a Mac, a --home of its own only goes with --skip-install.
 //   9. where to pair your iPhone and sign a browser in (the app's Settings)
 //
 // Node built-ins only, so it runs before the repo's packages are installed.
@@ -133,7 +132,6 @@ const { values: v } = parseArgs({
     'run-checks': { type: 'boolean' },
     app: { type: 'boolean' },
     'no-app': { type: 'boolean' },
-    label: { type: 'string' },
     existing: { type: 'boolean' },
     'self-hosted': { type: 'boolean' },
     local: { type: 'boolean' },
@@ -156,8 +154,6 @@ const home = (() => {
   const spelled = (p) => realPath(p).toLowerCase();
   return WINDOWS && spelled(given) === spelled(DEFAULT_HOME) ? path.resolve(DEFAULT_HOME) : given;
 })();
-// What the runner's installers take for a data folder that isn't the usual one.
-const homeArgs = home === path.resolve(DEFAULT_HOME) ? [] : ['--home', home, '--label', v.label ?? ''];
 const secrets = path.join(home, 'secrets');
 const runnerJsonPath = path.join(home, 'runner.json');
 const deployKeyFile = path.join(secrets, 'convex-deploy.env');
@@ -1092,7 +1088,7 @@ function installElsewhere() {
     return true;
   }
   if (LINUX && !userServices()) throw new Fail(NO_USER_SERVICES);
-  const args = [...homeArgs, ...skipChecksArgs()];
+  const args = skipChecksArgs();
   const env = { ...process.env, THREADBEAR_NODE: process.execPath };
   const scripts = path.join(repo, 'runner', 'scripts');
   // The Node itself, not a link to it: fnm's is a folder that goes with its terminal.
@@ -1117,7 +1113,7 @@ function installElsewhere() {
   }
   ok(`desktop app installed in ${places.dir}`);
   note("It doesn't update itself yet, as it does on a Mac. After an update, run setup again to build the new one.");
-  if (hasDesktop()) openDesktopApp(places.exe, homeArgs[1]);
+  if (hasDesktop()) openDesktopApp(places.exe);
   return true;
 }
 
@@ -1157,6 +1153,7 @@ function install() {
   if (dry) return todo('runner/scripts/install-runner.sh, then desktop/scripts/switch-from-swift.sh (the Mac app)'), true;
   if (!desktopSession()) throw new Fail("Nobody is logged in to this Mac's desktop, and macOS only starts the runner (a login agent) for someone who is. Log in, in person or with Screen Sharing, then run setup again.");
   const env = { ...process.env, THREADBEAR_NODE: process.execPath };
+  const homeArgs = path.resolve(home) === DEFAULT_HOME ? [] : ['--home', home];
   const skipChecks = skipChecksArgs();
   runOrFail('Installing the runner', 'bash', [path.join(repo, 'runner', 'scripts', 'install-runner.sh'), ...homeArgs, ...skipChecks], { env });
   if (joining) skipTour();
@@ -1226,8 +1223,7 @@ try {
   // Before anything else, so flags that can't go together stop it straight away.
   plan = selfHostedPlan({ flags: selfHostedFlags, joining, adminKeyFile: fs.existsSync(selfHostedFile), syncUrl: readRunnerJson().sync?.url, syncSite: readRunnerJson().sync?.site });
   if (plan.fail) throw new Fail(plan.fail);
-  if (homeArgs.length && !v.label && !v['skip-install']) throw new Fail(`${home} isn't the usual data folder, so this is a second Threadbear here, and its runner needs a name of its own: add --label com.example.threadbear.second (or --skip-install for no runner).`);
-  if (!homeArgs.length && v.label) throw new Fail('--label only goes with a --home of its own.');
+  if (!MAC && home !== path.resolve(DEFAULT_HOME) && !v['skip-install']) throw new Fail(`Setup only installs the runner for the usual data folder (${DEFAULT_HOME}) here. Leave out --home (and THREADBEAR_HOME), or add --skip-install.`);
   checkComputer();
   say();
   yourCopy();

@@ -54,6 +54,12 @@ if (process.platform === 'win32') {
   }
 }
 
+// PowerShell reads its stdin in the console's own code page, which garbles
+// any other letter (C:\Users\José), so those go as JSON's \u escapes.
+export function asciiJson(value: unknown): string {
+  return JSON.stringify(value).replace(/[\u007f-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+}
+
 export type HelperDeps = {
   // What to start: tests pass a stand-in that speaks the same lines.
   command?: string;
@@ -149,7 +155,7 @@ export class Win32Helper {
         this.stop();
       }, this.warm ? (this.deps.timeoutMs ?? 5000) : (this.deps.startTimeoutMs ?? Math.max(20_000, this.deps.timeoutMs ?? 0)));
       this.pending.set(id, { resolve, reject, timer });
-      child.stdin!.write(JSON.stringify({ id, op, ...params }) + '\n');
+      child.stdin!.write(asciiJson({ id, op, ...params }) + '\n');
     });
   }
 

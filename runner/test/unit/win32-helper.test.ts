@@ -10,7 +10,7 @@ import { coalesce, snapshotOwners, threadOfSocket } from '../../src/peer.ts';
 import { ProcessRegistry, StaleProcess, processInfo, startedAt } from '../../src/proc.ts';
 import { tmpDir } from '../helpers/tmp.ts';
 import path from 'node:path';
-import { HELPER_SCRIPT, Win32Helper, parseProcesses, parseSnapshot, powershellPath, winAddress } from '../../src/win32-helper.ts';
+import { asciiJson, HELPER_SCRIPT, Win32Helper, parseProcesses, parseSnapshot, powershellPath, winAddress } from '../../src/win32-helper.ts';
 import fs from 'node:fs';
 import { PATIENCE_MS } from '../helpers/patience.ts';
 import { onlyOnWindows } from '../helpers/platform.ts';
@@ -27,6 +27,12 @@ rl.on('line', (l) => {
 });`;
 
 const standIn = (timeoutMs = 2000, startTimeoutMs = timeoutMs) => new Win32Helper({ command: process.execPath, args: ['-e', STAND_IN], timeoutMs, startTimeoutMs });
+
+test('a question goes in plain ASCII, whatever letters are in it', () => {
+  const asked = { path: 'C:\\Users\\José 東 🐻' };
+  assert.match(asciiJson(asked), /^[\x20-\x7e]+$/);
+  assert.deepEqual(JSON.parse(asciiJson(asked)), asked);
+});
 
 test('the helper answers each question by its id, keeps running, and says why when it refuses', async () => {
   const h = standIn();

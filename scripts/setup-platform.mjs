@@ -3,14 +3,17 @@
 // (runner/test/unit/setup-platform.test.ts). Node built-ins only, like setup.
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
+import { onPath } from '../runner/src/platform.ts';
 
 // Whether a command is there to run. On a Mac, as a login shell finds it, as
-// an app's or an agent's own PATH can be short; the same on Linux, in bash.
+// an app's or an agent's own PATH can be short. On Linux on this PATH too, as
+// a login bash can miss what nvm added to it.
 // On Windows `where` finds .exe and .cmd alike (npm's codex is a .cmd).
 export function hasCommand(cmd, { platform = process.platform, spawn = spawnSync, env = process.env } = {}) {
   if (!/^[a-z][a-z0-9-]*$/.test(cmd)) throw new Error(`Not a command name: ${cmd}`);
   // $PATH: not the folder setup is run in, which `where` looks in first.
   if (platform === 'win32') return spawn(path.win32.join(env.SystemRoot || 'C:\\Windows', 'System32', 'where.exe'), [`$PATH:${cmd}`], { stdio: 'ignore', windowsHide: true }).status === 0;
+  if (platform === 'linux' && onPath(cmd, env.PATH ?? '', platform)) return true;
   const shell = platform === 'darwin' ? '/bin/zsh' : '/bin/bash';
   return spawn(shell, ['-lc', `command -v ${cmd}`], { stdio: 'ignore' }).status === 0;
 }
@@ -42,7 +45,7 @@ export function joinStepsElsewhere({ platform, hostname, user, name, home }) {
     const P = path.win32;
     return [
       `This computer's runner needs a key of its own. Its id is sync.runnerId in ${P.join(home, 'runner.json')}, once the runner has started.`,
-      `On the computer you set up first, run: tb runner add ${called} --out runner-key --id <that id>`,
+      `On the computer you set up first, in your home folder, run: tb runner add ${called} --out runner-key --id <that id>`,
       `Copy that file here as ${P.join(home, 'secrets', 'convex-key')} without opening or pasting it anywhere, delete the copy there, and set sync.url in runner.json here to the same address as in the first computer's (and sync.site too, if it has one).`,
       'Then restart this runner (tb restart), and its threads show on your phone and your first computer.',
     ];
