@@ -920,4 +920,10 @@
 //    archive:search, an action, the owner's alone: the events that match, as
 //    their text is now, and what it may have missed. archive:addText's files
 //    take `first` and `last`, their own seqs, sent only to 178 or later.
-export const API_VERSION = 178;
+// 179: other computers' index segments. archive:indexUploadUrl, liveSegments
+//    and putSegment take a runner key for its own runner, once the owner
+//    allows it (allowTextUploads), as its text: at most 64 live segments, none
+//    in the future. A runner key's runner asks them only of 179 or later.
+//    archive:search's `leftOutOn`: words left out of some computers' text
+//    alone, as common there.
+export const API_VERSION = 179;

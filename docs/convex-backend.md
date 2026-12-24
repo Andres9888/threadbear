@@ -716,7 +716,7 @@ experiment. The runner uploads each thread's scrubbed text as files in
   Stage 3: `indexBytes` and `indexFiles`, the runner's index uploads,
   counted apart (`countArchive` with its kind) but summed with the text
   against the limit. An index part's ticket (`archive:indexUploadUrl`,
-  owner only until stage 4) says which live segments its put replaces
+  a runner key's from API 179, once allowed) says which live segments its put replaces
   (`replaces`), and `archiveFiles.ts indexRoom` admits it: a segment where
   there's none, or what a replacement grows by, with everything stored within 92% of
   the limit, and within the allowance (a

@@ -1138,9 +1138,10 @@ async function at<T>(ms: number, f: () => Promise<T>): Promise<T> {
   }
 }
 
-test('S3: only the owner key gets an index part ticket, for a runner with no key of its own; a part is 1 byte to PART_BYTES, counted at least MIN, and no more than its ticket asked', async () => {
+test('S3: an index part ticket is a runner\'s own (a runner key\'s only once allowed); a part is 1 byte to PART_BYTES, counted at least MIN, and no more than its ticket asked', async () => {
   const b = await setup();
-  assert.equal(await outcome(indexUrl(b, MINI_KEY, MINI, 1000)), 'forbidden', 'a runner key');
+  assert.equal(await outcome(indexUrl(b, MINI_KEY, MINI, 1000)), 'forbidden', 'a runner key not allowed');
+  assert.equal(await outcome(indexUrl(b, MINI_KEY, LAPTOP, 1000)), 'forbidden', "another's");
   assert.equal(await outcome(indexUrl(b, OWNER, MINI, 1000)), 'forbidden', 'the owner, for a runner with a key of its own');
   assert.equal(await outcome(indexUrl(b, OWNER, 'any', 1000)), 'badArgs', 'no such runner id');
   assert.equal(access.mayCall({ owner: false, runnerId: 'box1', box: { id: 'b', threadId: T, keyHash: 'h' } }, 'indexUploadUrl'), false);
@@ -2241,11 +2242,13 @@ test('S4a F13: a put with no segment only retires; again it is stale', async () 
   assert.equal(retired(b, d), undefined);
 });
 
-test("S4a F14: the owner's alone: a runner key and a box key refused, the owner acting for a runner without a key works", async () => {
+test("S4a F14: a runner's own: a runner key's once allowed (API 179), a box key refused, the owner acting for a runner without a key works", async () => {
   const b = await setup4();
-  await segment(b, MINI, MiB, 1);
-  assert.equal(await outcome(live(b, MINI, MINI_KEY)), 'forbidden');
-  assert.equal(await outcome(putSeg(b, { key: MINI_KEY, runnerId: MINI, put: 'p', span: { t0: 0, t1: null } })), 'forbidden');
+  const theirs = await segment(b, MINI, MiB, 1);
+  assert.equal((await live(b, MINI, MINI_KEY)).segments.length, 1);
+  assert.equal(await outcome(live(b, LAPTOP, MINI_KEY)), 'forbidden', "another's");
+  assert.equal(await outcome(putSeg(b, { key: MINI_KEY, runnerId: LAPTOP, put: 'p', span: { t0: 0, t1: null } })), 'forbidden', "another's");
+  assert.equal(await outcome(putSeg(b, { key: MINI_KEY, runnerId: MINI, put: 'p', span: { t0: 0, t1: null }, replaces: [theirs] })), 'forbidden', 'not allowed');
   assert.equal(await outcome(live(b, MINI)), 'forbidden', 'the owner key for a runner with a key of its own');
   assert.equal((await live(b, LAPTOP)).segments.length, 0);
   assert.deepEqual(await putSeg(b, { put: 'p', span: { t0: 0, t1: null } }), { ok: true });
@@ -2667,4 +2670,123 @@ test("S4b: a segment's caps are one set: Convex's put takes what the runner's SE
   assert.ok(SEG_MAX_BYTES <= RESEND_BYTES, `${SEG_MAX_BYTES} past the margin ${RESEND_BYTES}`);
   // Until S5 caps a build at it, the writer allows more, never less: anything put is a segment it can make and read.
   assert.ok(SEG_MAX_BYTES <= MAX_SEGMENT_BYTES);
+});
+
+// ---- stage 4, piece 1: a runner on a key of its own puts its own segments (API 179)
+
+const HOUR = 60 * 60_000;
+const { MAX_LIVE_KEYED } = archive as { MAX_LIVE_KEYED: number };
+async function keyed() {
+  const b = await setup4();
+  await call(b.ctx, archive.allowTextUploads, { key: OWNER, runnerId: MINI, allowed: true });
+  // Its parts uploaded and put with its own key.
+  const put = async (name: string, span: Span, replaces: string[] = [], front: Partial<SegmentHeader> = {}, runnerId = MINI, key = MINI_KEY) => {
+    const bytes = padded(runnerId, span, 9000, front);
+    const url = await indexUrl(b, key, runnerId, bytes.length, replaces, name);
+    assert.equal(await viaRoute(b, url, bytes), 200);
+    const parts = b.rows('archiveUploads').filter((u) => u.put === name && u.storageId).map((u) => u.storageId as string);
+    return putSeg(b, { key, runnerId, put: name, span, replaces, segment: { builtRev: 5, buildSeq: 1, parts } });
+  };
+  return { b, put };
+}
+
+test('S4-1: a runner key puts its own segments once allowed, counted against its allowance; not once the owner takes that back', async () => {
+  const { b, put } = await keyed();
+  const span = { t0: 0, t1: null };
+  const one = await put('one', span);
+  assert.ok(one.ok, JSON.stringify(one));
+  assert.ok((await put('two', span, [one.id])).ok);
+  assert.deepEqual((await live(b, MINI, MINI_KEY)).segments.length, 1);
+  assert.deepEqual(indexUsage(b, MINI), [18000, 2]);
+  assert.deepEqual(indexUsage(b, LAPTOP), [0, 0]);
+  const url = await indexUrl(b, MINI_KEY, MINI, 9000, [], 'three');
+  await call(b.ctx, archive.allowTextUploads, { key: OWNER, runnerId: MINI, allowed: false });
+  // A ticket from before is no good either, for index or text.
+  assert.notEqual(await viaRoute(b, url, padded(MINI, span, 9000)), 200);
+  assert.equal(await outcome(indexUrl(b, MINI_KEY, MINI, 9000, [], 'four')), 'forbidden');
+  assert.deepEqual(indexUsage(b, MINI), [18000, 2]);
+});
+
+test('S4-1: text and index uploads under way as sharing is switched off, or the key revoked, store and charge nothing', async () => {
+  for (const how of ['off', 'revoked'] as const) {
+    for (const when of ['before its claim', 'after it']) {
+      const { b } = await keyed();
+      const tickets = [ticketOf(await call(b.ctx, archive.textUploadUrl, { key: MINI_KEY, runnerId: MINI })), ticketOf(await indexUrl(b, MINI_KEY, MINI, 9000, [], 'p'))];
+      const stop = () => (how === 'off' ? call(b.ctx, archive.allowTextUploads, { key: OWNER, runnerId: MINI, allowed: false }) : call(b.ctx, sync.revokeRunnerKey, { key: OWNER, runnerId: MINI }));
+      const claims: (string | undefined)[] = [];
+      if (when === 'after it') for (const ticket of tickets) claims.push((await call(b.ctx, archive.claimTextUpload, { ticket })).claim);
+      await stop();
+      for (const [i, ticket] of tickets.entries()) {
+        const claim = claims[i];
+        const said = claim ? await call(b.ctx, archive.finishTextUpload, { ticket, claim, storageId: b.file(`f${i}`, 9000), bytes: 9000 }) : await call(b.ctx, archive.claimTextUpload, { ticket });
+        assert.equal(said, how === 'off' ? 'later' : false, `${how} ${when} ${i}`);
+      }
+      const u = usage(b, MINI);
+      assert.deepEqual([u.bytes, u.files, ...indexUsage(b, MINI)], [0, 0, 0, 0]);
+      // Nor does the index ticket stay in the record of the put.
+      assert.deepEqual(b.rows('archiveStaging').flatMap((r) => r.tickets), [], `${how} ${when}`);
+    }
+  }
+});
+
+test("S4-1: a purge under way: the revoked key's put doesn't commit, and one that did get in between two of its calls goes with the rest", async () => {
+  const { b, put } = await keyed();
+  const span = { t0: 0, t1: null };
+  assert.ok((await put('one', span)).ok);
+  const parts = await (async () => {
+    const bytes = padded(MINI, { t0: 5, t1: 6 }, 9000);
+    assert.equal(await viaRoute(b, await indexUrl(b, MINI_KEY, MINI, bytes.length, [], 'late'), bytes), 200);
+    return b.rows('archiveUploads').filter((u) => u.put === 'late').map((u) => u.storageId as string);
+  })();
+  const purge = async () => (await call(b.ctx, sync.purgeRunner, { key: OWNER, runnerId: MINI })).done as boolean;
+  // Its check passed with the key; revoked, and the purge begun, before its commit.
+  const late = putSeg(b, { key: MINI_KEY, runnerId: MINI, put: 'late', span: { t0: 5, t1: 6 }, segment: { builtRev: 5, buildSeq: 1, parts } }, undefined, async () => {
+    if (b.rows('runnerKeys').find((k) => k.runnerId === MINI)!.revokedAt) return;
+    await call(b.ctx, sync.revokeRunnerKey, { key: OWNER, runnerId: MINI });
+    await purge();
+  });
+  assert.equal(await outcome(late), 'auth');
+  // As if one had all the same.
+  await filed(b, MINI, 9000, 1);
+  let done = false;
+  for (let i = 0; i < 30 && !done; i++) done = await purge();
+  assert.ok(done);
+  assert.deepEqual(['archiveSegments', 'archiveSegmentFiles', 'archiveStaging', 'archiveUploads'].map((t) => b.rows(t).filter((r) => r.runnerId === MINI || r.segmentId).length), [0, 0, 0, 0]);
+  assert.equal(b.rows('archiveUsage').some((u) => u.runnerId === MINI), false);
+});
+
+test("S4-1: a runner key's span isn't in the future, but for a clock a little ahead; the main Mac's is as before", async () => {
+  const { b, put } = await keyed();
+  const now = Date.now();
+  assert.equal((await put('far', { t0: now + 2 * HOUR, t1: null })).refused, 'badArgs');
+  assert.equal((await put('end', { t0: 0, t1: now + 2 * HOUR })).refused, 'badArgs');
+  assert.ok((await put('ahead', { t0: now + 10 * 60_000, t1: null })).ok);
+  assert.ok((await putWhole(b, LAPTOP, 'mine', { t0: now + 2 * HOUR, t1: null }, padded(LAPTOP, { t0: now + 2 * HOUR, t1: null }, 9000))).answer.ok);
+});
+
+test('S4-1: a runner key has at most so many live segments: no ticket for one more, but one that takes the place of another goes; the main Mac has no such limit', async () => {
+  const { b, put } = await keyed();
+  const ids: string[] = [];
+  for (let i = 0; i < MAX_LIVE_KEYED; i++) {
+    ids.push(await segment(b, MINI, 9000, 1, { t0: i * 10, t1: (i + 1) * 10 }));
+    await segment(b, LAPTOP, 9000, 1, { t0: i * 10, t1: (i + 1) * 10 });
+  }
+  const next = { t0: MAX_LIVE_KEYED * 10, t1: null };
+  assert.equal(await outcome(put('more', next)), 'retryLater');
+  assert.equal(b.rows('archiveUploads').length, 0);
+  assert.ok((await put('same', { t0: 0, t1: 10 }, [ids[0]!])).ok);
+  assert.ok((await putWhole(b, LAPTOP, 'mine', next, padded(LAPTOP, next, 9000))).answer.ok);
+  // One fewer, and there is room.
+  assert.ok((await putSeg(b, { key: MINI_KEY, runnerId: MINI, put: 'gone', span: { t0: 10, t1: 20 }, replaces: [ids[1]!] })).ok);
+  assert.ok((await put('more2', next)).ok);
+  // Filled again between its ticket and its commit.
+  const url = await indexUrl(b, MINI_KEY, MINI, 9000, [], 'x').catch(kindOf);
+  assert.equal(url, 'retryLater');
+});
+
+test('S4-1: a front that says more events than its bytes can hold is refused', async () => {
+  const { put } = await keyed();
+  const span = { t0: 0, t1: null };
+  assert.equal((await put('many', span, [], { docs: 9000 / 4 + 1 })).refused, 'front');
+  assert.ok((await put('most', span, [], { docs: 9000 / 4 })).ok);
 });

@@ -271,7 +271,9 @@ const SPEND_LIMIT_API_VERSION = 139;
 // `askTask` command, and the heartbeat's `askTask` saying this runner answers
 // it (ASK_TASK_API_VERSION).
 // API 178: the archive searched in Convex (ARCHIVE_FIND_API_VERSION).
-export const BACKEND_API_VERSION = 178;
+// API 179: a runner key's runner puts its own index segments
+// (ARCHIVE_KEYED_SEGMENTS_API_VERSION).
+export const BACKEND_API_VERSION = 179;
 // An index segment's part (up to 8 MiB) is given the time it takes at a
 // slow uplink (1 Mbit/s: a phone hotspot, hotel wifi), never less than any
 // other POST: at 15 s a part needs 4.5 Mbit/s, so a slower link could never
@@ -301,6 +303,9 @@ const ARCHIVE_NUMS_API_VERSION = 154;
 // backend none is called: `tb archive build --upload` says the backend is
 // too old, and nothing else changes.
 const ARCHIVE_SEGMENTS_API_VERSION = 169;
+// API 179: the same from a runner on a key of its own, for its own threads.
+// Before it only the owner key may.
+const ARCHIVE_KEYED_SEGMENTS_API_VERSION = 179;
 // API 178: the archive's search. From this one a move's claim may say the
 // thread comes into a private folder (moves:moveClaim `private`), so its
 // archive text goes in the switch; and a runner says what of its text may be
@@ -3719,9 +3724,9 @@ export class ConvexSync {
       },
       runnerId,
       ...(this.backendApiVersion >= ARCHIVE_NUMS_API_VERSION ? { nums: async (threadIds: string[]) => (await post('mutation', 'archive:nums', { threadIds })) as { threadId: string; num: number }[] } : {}),
-      // Only the owner key's: Convex takes index segments from no other yet (stage 4).
-      ...(this.backendApiVersion >= ARCHIVE_SEGMENTS_API_VERSION && !this.ownerKey() ? { segmentsOwnerOnly: true as const } : {}),
-      ...(this.backendApiVersion >= ARCHIVE_SEGMENTS_API_VERSION && this.ownerKey()
+      // From before 179 only the owner key's.
+      ...(this.backendApiVersion >= ARCHIVE_SEGMENTS_API_VERSION && this.backendApiVersion < ARCHIVE_KEYED_SEGMENTS_API_VERSION && !this.ownerKey() ? { segmentsOwnerOnly: true as const } : {}),
+      ...(this.backendApiVersion >= (this.ownerKey() ? ARCHIVE_SEGMENTS_API_VERSION : ARCHIVE_KEYED_SEGMENTS_API_VERSION)
         ? {
             segments: {
               liveSegments: async () => (await post('query', 'archive:liveSegments', {})) as Live,
@@ -3758,7 +3763,7 @@ export class ConvexSync {
     return (await this.post('mutation', 'archive:setLimits', { key, text })) as ArchiveLimits;
   }
 
-  /** The archive searched in Convex (API 178; `tb archive search`): the owner key's alone until stage 4. */
+  /** The archive searched in Convex (API 178; `tb archive search`): the owner key's alone until stage 4 lets others. */
   archiveFind(): { runnerId: string; search: (args: Record<string, unknown>) => Promise<CloudAnswer> } {
     if (this.off || !this.deps.key || this.deps.box) throw new Error('sync is off here, so there is no archive in Convex to search');
     if (!this.ownerKey()) throw new Error('only the main Mac (the owner key) can search the archive in Convex');

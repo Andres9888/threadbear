@@ -663,11 +663,26 @@ test("the archive's index segments (archive-put.ts) only from API 169 and the ow
           ['archive:putSegment', 'k', 'r1'],
         ],
       );
-      // A runner on a key of its own: none (Convex takes segments from the owner key only).
+      // A runner on a key of its own: none before 179 (Convex took segments from the owner key only).
       (sync as unknown as { deps: { key: string } }).deps.key = 'tbr_mini';
       const mine = sync.archiveText();
       assert.ok(mine && mine !== 'tooOld' && mine.segments === undefined && mine.segmentsOwnerOnly === true);
     }
+    await sync.stop();
+  }
+});
+
+test('a runner on a key of its own puts its index segments from API 179 on', async () => {
+  for (const api of [178, 179]) {
+    const { sync, calls } = setup({ apiVersion: api });
+    sync.start();
+    await sync.flushNow();
+    (sync as unknown as { deps: { key: string } }).deps.key = 'tbr_mini';
+    const t = sync.archiveText();
+    assert.ok(t && t !== 'tooOld');
+    assert.deepEqual([t.segments !== undefined, t.segmentsOwnerOnly], api >= 179 ? [true, undefined] : [false, true], `api ${api}`);
+    await t.segments?.liveSegments();
+    assert.deepEqual(calls.filter((c) => c.fn === 'archive:liveSegments').map((c) => [c.args.key, c.args.runnerId]), api >= 179 ? [['tbr_mini', 'r1']] : []);
     await sync.stop();
   }
 });

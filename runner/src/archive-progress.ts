@@ -171,7 +171,7 @@ export function formatRecheck(s: IndexStatus | NoIndex): string {
 /** The lines of `tb status` and `tb archive limits`, in this computer's time. */
 export function formatIndex(s: IndexStatus | NoIndex, now = Date.now()): string {
   const head = '  search index in Convex:';
-  if ('none' in s) return `${head} none from this computer: ${s.none === 'tooOld' ? 'the Convex backend is too old for it (it deploys with the next update)' : "only the main Mac's goes up yet"}`;
+  if ('none' in s) return `${head} none from this computer: ${s.none === 'tooOld' ? 'the Convex backend is too old for it (it deploys with the next update)' : "the Convex backend takes only the main Mac's until its next update"}`;
   const p = s.progress;
   const reading = typeof s.wait === 'object' ? `still reading your threads in${s.wait.reading ? ` (${s.wait.reading} to go)` : ''}, nothing goes into it until that's done` : undefined;
   const many = s.text?.tooManyMarks && `Convex holds text of more threads than are read here (${s.text.tooManyMarks.toLocaleString('en-US')})`;

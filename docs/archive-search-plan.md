@@ -1751,7 +1751,7 @@ stops offering Agent Archive's thread search.
        which is bounded below, as an unset field sorts first) and
        `archiveSegmentFiles`. Nothing writes them before S4's put;
        `storageInUse` already counts their files as in use.
-     - `archive:indexUploadUrl` (owner only until stage 4): a one-use URL
+     - `archive:indexUploadUrl` (owner only until API 179): a one-use URL
        for one part, at most `PART_BYTES` (8 MiB), saying which live
        segments of the runner's its put will replace, and naming its put
        (the runner's own name for one try). `indexCeiling` (1.1 L) is
@@ -1812,12 +1812,12 @@ stops offering Agent Archive's thread search.
        `lib.ts` with the put's action.
    - S4a (21 Dec), the put (Convex only, no API bump: nothing calls it
      before S6):
-     - `archive:liveSegments` (owner only until stage 4): a runner's live
+     - `archive:liveSegments` (owner only until API 179): a runner's live
        segments in `t0` order, at most 512, with `more` past that (the
        runner then builds nothing and says so). Read from one index range,
        `by_runner_retire_t0` (`[runnerId, retireAt, t0]`, `retireAt`
        unset), which replaces S3's `by_runner_t0`.
-     - `archive:putSegment` (an action, owner only until stage 4): one put
+     - `archive:putSegment` (an action, owner only until API 179): one put
        is at most one segment, its parts exactly the put's stored parts in
        the staging record, in order (every one but the last 8 MiB, sizes
        from the upload rows). `replaces` must be exactly the runner's live
@@ -1886,15 +1886,19 @@ stops offering Agent Archive's thread search.
      - For S4p or stage 4: a put that commits for a runner while
        `purgeRunnerRows` is between pages (past its segments) leaves that
        segment orphaned when the usage row goes; only the owner can put,
-       and nothing does before S6.
+       and nothing does before S6. (Stage 4, piece 1: nothing to build. A
+       purge needs the runner's key revoked first, and a put checks its key
+       again as it commits; and each call of a purge starts from the
+       segments, so one that did get in goes with the next.)
      - For stage 4: a revoked runner key's ticket stays in the staging
        record until its time is up (its claim and finish refuse it without
        taking it out); harmless while only the owner asks for index
        tickets, and stage 4, which lets runner keys, takes it out on that
-       refusal. The replacement's exemption (growth up to what it
+       refusal (done, piece 1). The replacement's exemption (growth up to what it
        replaces, past `L` into the margin) is per runner, one put each, so
        N runners could take it at once; stage 4 decides whether that
-       stays per runner once runner keys can put.
+       stays per runner once runner keys can put (it does: 64 MiB each,
+       of a 10 GiB limit).
    - S4p (21 Dec), the purge of retired segments, and S4a's second
      reviews' follow-ups (Convex only, no API bump):
      - `archive:purgeRetired` (internal), scheduled 30 s on by each put
@@ -2182,6 +2186,7 @@ stops offering Agent Archive's thread search.
        any POST: at 15 s a part needed 4.5 Mbit/s.
      - A runner key at API 169 is told only the main Mac's runner puts
        segments yet (`segmentsOwnerOnly`), not that the backend is old.
+       From API 179 it puts its own.
      - What a put does to a thread left out of its build (held, part read,
        `again`): it is in no live segment of that period once the period is
        put, until the reason ends (then its days are touched and the next
@@ -3039,7 +3044,9 @@ Archive on Bruce, as do sessions run outside Threadbear.
 5. **The two open points under "A secret found later".**
 6. **When Convex ships its analytics features** (Mike, 16 Dec: "next few
    months"), whether they can replace the index files.
-7. **History from before a move: stage 4's first piece.** Once the old
+7. **History from before a move: stage 4's last piece** (changed 24 Dec:
+   the thread's current computer reads the masked text back from Convex and
+   indexes it, not the old one as below). Once the old
    runner gives a moved thread up and builds its periods again, the text
    before the move-in note is in no segment: the new runner never builds
    from it. Till then a search says so (C2, above). The text itself is
@@ -3071,3 +3078,32 @@ Archive on Bruce, as do sessions run outside Threadbear.
    Not done with C2: it's a change to the index's own tables, the build, the
    secrets sweep and Convex's answers, each of which can leave a private
    word in a segment if it's wrong, and the line is needed whichever way.
+
+## Stage 4, piece 1 (24 Dec, API 179): other computers' segments
+
+A runner on a key of its own puts its own index segments, once the owner
+allows it (`allowTextUploads`; none is allowed yet). Nothing changes for the
+main Mac's own puts: every new limit is for a runner key only, but the last.
+
+- **At most 64 live segments.** A search has 400 lookups to share out, so one
+  runner's 64 and the main one's 24 (Dec 2026) leave room for four words in
+  every segment. The periods make about a dozen a year and up to 15 for the
+  month under way, so 64 is some three years. Past it, a put that takes the
+  place of another still goes, and a new one gets no ticket, before anything
+  is uploaded.
+- **No period more than an hour in the future.** A search looks in the newest
+  first, so segments dated years on would come before everyone else's.
+- **Its text stops at 45% of its own allowance**, and its index at the shares
+  the whole limit has, so that text never fills the room its index needs.
+- **Common words are decided per computer.** A word is left out of a
+  computer's text only when it's common there as well as over all, so a
+  segment with made-up counts can't have a word left out of another
+  computer's. The answer names the computer (`leftOutOn`). Each computer's
+  newest text also gets an even share of what may be read, first.
+- **A front that claims more events than its bytes can hold is refused**, for
+  every runner: an event has at least a word, which is 4 bytes.
+- **A revoked key's index ticket** leaves the staging record as it's refused.
+
+What a tampered computer can still do: sway the order of results a little (word
+counts and lengths within the bound above), and waste reads on places the
+guard then hides.

@@ -149,8 +149,8 @@ const PUT_ID = /^[A-Za-z0-9_-]{1,64}$/;
  * (stage 3, piece B; its put is S4's), `bytes` long (at most PART_BYTES),
  * for put `put` (the runner's own name for one try at a put), which will
  * replace `replaces`, live segments of this runner's (none: a segment where
- * there's none); every part of a put names the same. The owner's alone
- * until stage 4. Every check that can refuse comes first, so a refusal
+ * there's none); every part of a put names the same. A runner key's own
+ * runner only, once allowed (API 179). Every check that can refuse comes first, so a refusal
  * writes nothing; then, when the runner's staging record holds another
  * put, that put is dropped (a runner that crashed mid-put starts again at
  * once), and the ticket goes in the record. Refused for now (retryLater)
@@ -169,6 +169,7 @@ export const indexUploadUrl = mutation({
     const ids = [...new Set(replaces)].sort();
     const charged = await chargedFor(ctx, caller, runnerId);
     if (charged && (await archiveUsageRow(ctx, runnerId))?.allowed !== true) throw forbidden('upload archive index parts until the main Mac allows it for this runner');
+    if (charged && !ids.length && (await atMostLive(ctx, runnerId))) throw later(MANY_LIVE);
     const gate = await ticketGate(ctx, runnerId);
     const staging = await stagingOf(ctx, runnerId);
     // A record whose tickets have all lapsed, with no part stored, binds
@@ -231,7 +232,9 @@ async function ticketRoom(ctx: MutationCtx, row: Doc<'archiveUploads'>, staging:
   return (await archiveRoom(ctx, row.runnerId, charge, charged, 1, await resend())) || 'later';
 }
 
-// The ticket's row while it may still be used: its key not revoked since.
+// The ticket's row while it may still be used: its key not revoked since
+// (an index one is then out of its runner's staging record too, not left
+// there till it lapses).
 async function ticketRow(ctx: MutationCtx, ticket: string) {
   if (!/^[0-9a-f]{48}$/.test(ticket)) return null;
   const hash = await sha256(ticket);
@@ -239,7 +242,11 @@ async function ticketRow(ctx: MutationCtx, ticket: string) {
   if (!row) return null;
   if (row.keyId) {
     const k = await ctx.db.get('runnerKeys', row.keyId);
-    if (!k || k.revokedAt) return null;
+    if (!k || k.revokedAt) {
+      const staged = row.kind === 'index' ? await stagedTicket(ctx, row) : null;
+      if (staged) await unstage(ctx, row, staged.staging);
+      return null;
+    }
   }
   return row;
 }
@@ -393,6 +400,22 @@ export const RETIRE_MS = 30_000;
 // and a few, so decades. Past it `more` says so, never a short list.
 export const MAX_LIVE = 512;
 
+// The most a runner on a key of its own may have live, as every search looks in
+// each: a search has 400 lookups (archive-find.ts), so one runner's 64 and
+// the main one's 24 (Dec 2026) still leave room for four words in all of them.
+// A runner's own are a dozen a year, up to 15 of this month and today, and a
+// few more where a month is too big for one: some three years of them. One
+// that takes another's place always may.
+export const MAX_LIVE_KEYED = 64;
+const MANY_LIVE = `This runner has ${MAX_LIVE_KEYED} index segments, as many as one on a key of its own may; one that replaces another always goes.`;
+async function atMostLive(ctx: QueryCtx | MutationCtx, runnerId: string): Promise<boolean> {
+  return (await liveIn(ctx, runnerId, 0, null).take(MAX_LIVE_KEYED)).length === MAX_LIVE_KEYED;
+}
+// How far past now a keyed runner's period may start or end: its clock may be
+// a little ahead. The newest is searched first, so one dated years on would
+// come before every other computer's.
+const AHEAD_MS = 60 * 60_000;
+
 // A runner's live segments whose t0 lies in [t0, t1) (t1 null: no end), in t0 order.
 function liveIn(ctx: QueryCtx | MutationCtx, runnerId: string, t0: number, t1: number | null) {
   return ctx.db.query('archiveSegments').withIndex('by_runner_retire_t0', (q) => {
@@ -504,7 +527,11 @@ async function checkPut(ctx: QueryCtx | MutationCtx, a: PutArgs): Promise<Checke
   const live = await liveIn(ctx, runnerId, span.t0, span.t1).take(MAX_REPLACES + 1);
   if (live.length > MAX_REPLACES) return refuse('tooMany', `more than ${MAX_REPLACES} live segments start in the span`);
   if (!sameIds(live.map((s) => s._id).sort(), ids)) return refuse('stale', 'replaces is not the live segments starting in the span now');
-  if ((await chargedFor(ctx, caller, runnerId)) && (await archiveUsageRow(ctx, runnerId))?.allowed !== true) return refuse('forbidden', 'put archive index segments until the main Mac allows it for this runner');
+  if (await chargedFor(ctx, caller, runnerId)) {
+    if ((await archiveUsageRow(ctx, runnerId))?.allowed !== true) return refuse('forbidden', 'put archive index segments until the main Mac allows it for this runner');
+    if (Math.max(span.t0, span.t1 ?? 0) > Date.now() + AHEAD_MS) return refuse('badArgs', 'the span is in the future');
+    if (segment && !ids.length && (await atMostLive(ctx, runnerId))) return refuse('tooMany', MANY_LIVE);
+  }
   if (segment) {
     const rev = await ctx.db.query('archiveCounters').withIndex('by_name', (q) => q.eq('name', 'rev')).unique();
     if (segment.builtRev > (rev?.value ?? 0)) return refuse('badArgs', 'builtRev is past the archive’s revision');
@@ -620,6 +647,8 @@ async function frontOf(ctx: ActionCtx, a: PutArgs, part0: Id<'_storage'>, raw: n
   if (h.runnerId !== a.runnerId) return { why: "the front is another runner's" };
   if (h.t0 !== a.span.t0 || h.t1 !== a.span.t1) return { why: "the front's period isn't the span" };
   if (h.builtRev !== seg.builtRev || h.buildSeq !== seg.buildSeq) return { why: "the front's builtRev or buildSeq isn't the put's" };
+  // An event has a word at least, 4 bytes in the index (archive-segment.ts): more of them than fit would make any word look rare.
+  if (h.docs * 4 > h.bytes) return { why: "the front has more events than the segment has room for" };
   if (h.bytes !== raw || Math.ceil(h.bytes / PART_BYTES) !== seg.parts.length) return { why: "the front's size isn't its parts'" };
   return { front: { format: h.format, tokenizer: h.tokenizer, rules: h.rules, seed: h.seed, docs: h.docs, tokens: h.tokens, slots: h.slots, postingsStart: h.postingsStart, bytes: h.bytes } };
 }
@@ -663,8 +692,8 @@ async function firstBytes(res: Response, max: number): Promise<Uint8Array> {
  * span), `badArgs`. A charged runner not allowed is thrown `forbidden`, as
  * indexUploadUrl does. Thrown `retryLater` (or anything else thrown, a
  * timeout too): nothing of the put was discarded, so the same put is tried
- * again. Owner only until stage 4 (docs/protocol/keys.md says what each
- * answer asks of the runner).
+ * again. A runner key's own runner only, once allowed (API 179;
+ * docs/protocol/keys.md says what each answer asks of the runner).
  */
 export const putSegment = action({
   args: putArgs,

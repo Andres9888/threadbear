@@ -5459,7 +5459,7 @@ test('S8: the lines of tb status: short, in local time, the first few of each ki
   s.progress.behind = [day(9, { why: 'room', on: today })];
   inZone('Asia/Shanghai', () => assert.match(formatIndex(s, NOW), /no room .*: 2026-11-09\.\.2026-11-10 \(not uploaded yet, needs since 08:00 first\)/));
   assert.equal(formatIndex({ none: 'tooOld' }), '  search index in Convex: none from this computer: the Convex backend is too old for it (it deploys with the next update)');
-  assert.equal(formatIndex({ none: 'notOwner' }), "  search index in Convex: none from this computer: only the main Mac's goes up yet");
+  assert.equal(formatIndex({ none: 'notOwner' }), "  search index in Convex: none from this computer: the Convex backend takes only the main Mac's until its next update");
 });
 
 test("S8: a text upload that's paused, failing or behind is said beside the index, as what isn't up can't be in it", () => {

@@ -210,11 +210,11 @@ export const ACCESS: Record<string, Access> = {
   discardText: 'own',
   allowTextUploads: 'owner',
   // An index segment's part, the runner's live segments and its put (stage
-  // 3, piece B): the owner's until stage 4 lets a runner key put its own
-  // runner's segments.
-  indexUploadUrl: 'owner',
-  liveSegments: 'owner',
-  putSegment: 'owner',
+  // 3, piece B): a runner's own, a runner key's (API 179) only once the owner
+  // allows it, as its text. Never a box's.
+  indexUploadUrl: 'own',
+  liveSegments: 'own',
+  putSegment: 'own',
   // Whether a runner shares is its own to say: nothing of a thread moved to one that hasn't is shown (archiveGuard.ts).
   indexReport: 'own',
   movedIn: 'own',

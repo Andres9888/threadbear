@@ -175,7 +175,7 @@ type NumberedBackend = ArchiveTextBackend & { nums: NonNullable<ArchiveTextBacke
 // Every period, in what's said of those not put.
 const EVERY = 'every period';
 const SEGMENTS_TOO_OLD = 'the Convex backend is older than API 154 (it deploys with the next update)';
-const PUT_NOT_OWNER = "only the main Mac's runner (on the owner key) puts index segments into Convex yet; nothing was built or put";
+const PUT_NOT_OWNER = "the Convex backend is older than API 179, so it takes index segments from the main Mac's runner alone (it deploys with the next update); nothing was built or put";
 const PUT_TOO_OLD = "the Convex backend is older than API 169, so it can't take index segments yet (it deploys with the next update); nothing was built or put";
 // How long read_thread waits for its thread to be caught up.
 const RANGE_CATCH_UP_MS = 5000;
@@ -1178,7 +1178,7 @@ export class ArchiveSearch implements ArchiveToolControl {
     this.deps.log.warn(line, { period, why });
   }
 
-  // The backend, if segments can be put through it now: the owner key's, at API 169 or later.
+  // The backend, if segments can be put through it now: the owner key's at API 169 or later, a runner key's at 179.
   private segmentsNow(): (NumberedBackend & { segments: SegmentBackend }) | undefined {
     const b = this.deps.text?.backend();
     return b && b !== 'tooOld' && b.nums && b.segments ? { ...b, nums: b.nums, segments: b.segments } : undefined;
