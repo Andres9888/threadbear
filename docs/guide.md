@@ -42,6 +42,9 @@ icons that have one) or **Hide**. Right-click the rail itself, or Threads
 or Settings (which always show), or choose **Edit Left Bar…**, to set them
 all at once and bring a hidden one back. A hidden page still opens from
 its shortcut or ⌘K, and its icon shows while it's open.
+Drag an icon up or down the rail to put it where you want it, or past the gap
+to move it between the top and the foot. The others make room, and Esc before
+you let go puts it back. Threadbear on this computer remembers the order.
 The arrows at the end of the Inbox heading
 sort it newest first or oldest first instead, which is handy for working
 through a long inbox from the bottom up. With Tasks on, **Priority first**

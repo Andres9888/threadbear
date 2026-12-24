@@ -98,6 +98,9 @@ pub struct Saved {
     /// `leftBar`: which left-bar buttons show, and when (`left_bar::Rules`).
     /// None shows them all.
     pub left_bar: Option<threadbear_core::left_bar::Rules>,
+    /// `leftBarOrder`: the left bar's buttons as they've been dragged, by key
+    /// (`left_bar_order`). None is the order they come in.
+    pub left_bar_order: Option<Vec<String>>,
     /// `inboxGroup`: `InboxGroup`'s name. None groups nothing.
     pub inbox_group: Option<String>,
     /// `expandedInboxGroups`: the Inbox's groups opened up, by group

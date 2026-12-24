@@ -52,6 +52,29 @@ Feature: The rails down the window's edges
     And I press the control "Always show Recipes"
     Then the activity bar has a "Recipes" button
 
+  # Andres asked to move the buttons on 24 Dec 2026, and picked dragging the
+  # button itself over rows in Edit left bar and over a move mode.
+  @rail.order
+  Scenario: A button dragged to another place stays there
+    When I drag "Librarian" onto "Threads" in the activity bar
+    Then "Librarian" is above "Threads" in the activity bar
+    When the app is quit and opened again
+    Then "Librarian" is above "Threads" in the activity bar
+
+  @rail.order
+  Scenario: A button dragged past the gap goes to the foot
+    When I drag "Projects" onto "Settings" in the activity bar
+    Then "Projects" is at the foot of the activity bar
+    And "Settings" is above "Projects" in the activity bar
+
+  @rail.order
+  Scenario: Escape puts a dragged button back, and a drag isn't a click
+    When I drag "Projects" onto "Threads" in the activity bar and press Escape
+    Then "Threads" is above "Projects" in the activity bar
+    When I drag "Projects" onto "Threads" in the activity bar
+    Then "Projects" is above "Threads" in the activity bar
+    And the sidebar shows the "inbox" view
+
   # Connectors and Runners were buttons here until 11 Dec 2026: Mike rarely
   # opened them, so they are sections of Settings.
   @rail.activity

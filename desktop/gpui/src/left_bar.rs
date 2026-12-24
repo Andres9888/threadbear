@@ -23,6 +23,8 @@ pub(crate) struct LeftBarState {
     pub(crate) popover: Option<Popover>,
     /// Where the last button menu opened, for Edit Left Bar… in it.
     pub(crate) menu_at: Option<Point<Pixels>>,
+    /// A button being dragged to a new place (left_bar_drag.rs).
+    pub(crate) drag: crate::left_bar_drag::DragState,
 }
 
 pub(crate) struct Popover {
@@ -205,7 +207,11 @@ impl Threadbear {
         let popover = self.left_bar.popover.as_ref()?;
         let rules = self.left_bar_rules();
         let mut list = v_flex().gap(px(2.));
-        for button in Button::ALL.into_iter().filter(|b| self.left_bar_offers(*b)) {
+        // In the bar's own order.
+        let order = self.left_bar_order();
+        let mut buttons = Button::ALL.to_vec();
+        buttons.sort_by_key(|b| order.iter().position(|k| *k == b.key()));
+        for button in buttons.into_iter().filter(|b| self.left_bar_offers(*b)) {
             list = list.child(
                 h_flex()
                     .gap(px(8.))

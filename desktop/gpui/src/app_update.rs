@@ -1202,6 +1202,7 @@ impl Threadbear {
             || self.swipe_nav.under_way()
             || self.sidebar.gestures.under_way()
             || self.sidebar.section_drag.under_way()
+            || self.left_bar.drag.under_way()
             || self.sidebar.menu.is_some()
             || crate::tips::any_menu_up()
             || gpui_kit::base::GlobalState::is_in_deferred_context(cx)
@@ -1269,6 +1270,7 @@ impl Threadbear {
             || self.swipe_nav.under_way()
             || self.sidebar.gestures.under_way()
             || self.sidebar.section_drag.under_way()
+            || self.left_bar.drag.under_way()
         {
             return s("the drag or swipe ends");
         }

@@ -217,6 +217,14 @@ mod tests {
     }
 
     #[test]
+    fn every_button_has_a_place_in_the_order() {
+        let order = crate::left_bar_order::DEFAULT;
+        let placed: Vec<&str> = Button::ALL.into_iter().map(Button::key).collect();
+        let known: Vec<&str> = order.into_iter().filter(|k| placed.contains(k)).collect();
+        assert_eq!(known, placed);
+    }
+
+    #[test]
     fn the_quilt_is_there_for_a_new_square_unless_kept() {
         let mut rules = Rules::default();
         assert_eq!(rules.get(Button::Quilt), Show::NeedsYou);

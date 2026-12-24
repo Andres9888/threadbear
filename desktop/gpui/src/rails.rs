@@ -67,6 +67,30 @@ fn names_fit(height: f32, views: usize, foot: usize, zoomed: impl Fn(f32) -> f32
             + zoomed(FOOT_PAD)
 }
 
+/// Where a bar at `bounds` has room for its `buttons`, as `render_activity_bar`
+/// lays them out: down from under the window's grip, and up from the foot.
+pub(crate) fn bar_slots(
+    bounds: Bounds<Pixels>,
+    buttons: usize,
+) -> threadbear_core::left_bar_order::Slots {
+    let z = style::zoomed;
+    let (height, gap) = if NAMES.with(std::cell::Cell::get) {
+        (z(NAMED_HEIGHT), z(NAMED_GAP))
+    } else {
+        (z(BUTTON), z(GAP))
+    };
+    let pitch = height + gap;
+    let first = f32::from(bounds.top()) + z(crate::header::HEADER_HEIGHT) + gap + height / 2.;
+    // A window too short for them all pushes the last one past its edge.
+    let least = first + buttons.saturating_sub(1) as f32 * pitch + z(SPACE) + gap;
+    let last = f32::from(bounds.bottom()) - z(FOOT_PAD) - height / 2.;
+    threadbear_core::left_bar_order::Slots {
+        first,
+        last: last.max(least),
+        pitch,
+    }
+}
+
 /// What one button says and does, built fresh each frame.
 pub(crate) struct RailButton {
     pub(crate) id: SharedString,
@@ -736,21 +760,20 @@ impl Threadbear {
     /// those this window has and Mike's rules show (left_bar.rs). One that
     /// turns up because it needs him can tip a short window's names away.
     fn activity_counts(&self, cx: &App) -> (usize, usize) {
-        let shown = |buttons: &[LeftButton]| {
-            buttons
-                .iter()
-                .filter(|b| self.left_bar_offers(**b) && self.left_bar_shows(**b, cx))
+        let order = self.left_bar_order();
+        let (views, foot) = threadbear_core::left_bar_order::groups(&order);
+        let count = |keys: &[&'static str]| {
+            keys.iter()
+                .filter(|key| {
+                    match LeftButton::ALL.into_iter().find(|b| b.key() == **key) {
+                        Some(b) => self.left_bar_offers(b) && self.left_bar_shows(b, cx),
+                        // Threads and Settings, always.
+                        None => **key != "setup" || self.setup_shows_icon(),
+                    }
+                })
                 .count()
         };
-        // Threads, then Settings, always. The foot's start at Updates.
-        let foot_at = LeftButton::ALL
-            .iter()
-            .position(|b| *b == LeftButton::Updates)
-            .unwrap_or(LeftButton::ALL.len());
-        let (views, foot) = LeftButton::ALL.split_at(foot_at);
-        let views = 1 + shown(views);
-        let foot = 1 + usize::from(self.setup_shows_icon()) + shown(foot);
-        (views, foot)
+        (count(views), count(foot))
     }
 
     /// Give the sidebar focus so Escape goes back to the inbox.
@@ -767,7 +790,11 @@ impl Threadbear {
     }
 
     /// The views at the top of the bar, the one on show lit.
-    fn activity_views(&mut self, names: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn activity_views(
+        &mut self,
+        names: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<(&'static str, AnyElement)> {
         let inbox_count = self.inbox_count(cx);
         let mut views = vec![];
         let mode = self.mode;
@@ -811,7 +838,10 @@ impl Threadbear {
             },
             cx,
         );
-        views.push(self.with_left_bar_menu(threads, "rail-threads-wrap", None, cx));
+        views.push((
+            "threads",
+            self.with_left_bar_menu(threads, "rail-threads-wrap", None, cx),
+        ));
         let shows = |this: &Self, b: LeftButton, cx: &App| this.left_bar_shows(b, cx);
         if self.task_workspace_on() && shows(self, LeftButton::Tasks, cx) {
             let mut button = view_button(
@@ -829,7 +859,7 @@ impl Threadbear {
                 },
                 cx,
             );
-            views.push(self.with_tasks_menu(tasks, cx));
+            views.push(("tasks", self.with_tasks_menu(tasks, cx)));
         }
         if self.schedules_supported && shows(self, LeftButton::Scheduled, cx) {
             let mut button = view_button(
@@ -846,11 +876,9 @@ impl Threadbear {
                 |this, window, cx| this.show_activity_page(SidebarMode::Scheduled, window, cx),
                 cx,
             );
-            views.push(self.with_left_bar_menu(
-                el,
-                "rail-scheduled-wrap",
-                Some(LeftButton::Scheduled),
-                cx,
+            views.push((
+                "scheduled",
+                self.with_left_bar_menu(el, "rail-scheduled-wrap", Some(LeftButton::Scheduled), cx),
             ));
         }
         if self.projects_supported && shows(self, LeftButton::Projects, cx) {
@@ -867,11 +895,9 @@ impl Threadbear {
                 |this, window, cx| this.show_activity_page(SidebarMode::Projects, window, cx),
                 cx,
             );
-            views.push(self.with_left_bar_menu(
-                el,
-                "rail-projects-wrap",
-                Some(LeftButton::Projects),
-                cx,
+            views.push((
+                "projects",
+                self.with_left_bar_menu(el, "rail-projects-wrap", Some(LeftButton::Projects), cx),
             ));
         }
         if self.projects_supported && shows(self, LeftButton::Librarian, cx) {
@@ -881,7 +907,7 @@ impl Threadbear {
                 "Librarian",
                 mode == SidebarMode::Librarian,
             );
-            views.push(self.librarian_view(button, cx));
+            views.push(("librarian", self.librarian_view(button, cx)));
         }
         // Recipes (recipes.rs): how many are on, plus a blue star when any
         // recipe needs attention (e.g. updated habit wording to approve).
@@ -892,7 +918,7 @@ impl Threadbear {
                 "Recipes",
                 mode == SidebarMode::Recipes,
             );
-            views.push(self.recipes_view(button, cx));
+            views.push(("recipes", self.recipes_view(button, cx)));
         }
         // Live pages (live_pages_list.rs): how many pages are on the list.
         if self.live_pages.on && shows(self, LeftButton::LivePages, cx) {
@@ -918,11 +944,14 @@ impl Threadbear {
                 },
                 cx,
             );
-            views.push(self.with_left_bar_menu(
-                el,
-                "rail-live-pages-wrap",
-                Some(LeftButton::LivePages),
-                cx,
+            views.push((
+                "livePages",
+                self.with_left_bar_menu(
+                    el,
+                    "rail-live-pages-wrap",
+                    Some(LeftButton::LivePages),
+                    cx,
+                ),
             ));
         }
         // The quilt (quilt.rs): only there for a new square, unless kept.
@@ -933,9 +962,12 @@ impl Threadbear {
                 threadbear_core::quilt::TITLE,
                 self.quilt.is_open(),
             );
-            views.push(self.quilt_view(button, cx));
+            views.push(("quilt", self.quilt_view(button, cx)));
         }
-        views.extend(self.plugins_view(&view_button, cx));
+        views.extend(
+            self.plugins_view(&view_button, cx)
+                .map(|el| ("plugins", el)),
+        );
         views
     }
 
@@ -1084,7 +1116,7 @@ impl Threadbear {
         names: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    ) -> Vec<(&'static str, AnyElement)> {
         let mut foot = vec![];
         // Finish setting up, with how many are left: only while something's
         // left and it isn't hidden (setup_panel.rs).
@@ -1097,11 +1129,12 @@ impl Threadbear {
             )
             .named("Setup", names);
             button.badge = Some(self.setup_checklist().left());
-            foot.push(rail_button(
+            let setup = rail_button(
                 button,
                 |this, _, cx| this.toggle_under_threads(shell::SETUP, cx),
                 cx,
-            ));
+            );
+            foot.push(("setup", setup));
         }
         if self.left_bar_shows(LeftButton::Updates, cx) {
             let mut button = RailButton::new(
@@ -1120,7 +1153,7 @@ impl Threadbear {
                 cx,
             );
             // Right-click: the app's update in a popover (updates_panel.rs).
-            foot.push(self.with_update_popover(updates, window, cx));
+            foot.push(("updates", self.with_update_popover(updates, window, cx)));
         }
         // Usage follows the open thread provider's main logins (usage.rs).
         // The tooltip names backup capacity separately. Toggles its panel
@@ -1146,11 +1179,9 @@ impl Threadbear {
                 |this, _, cx| this.toggle_under_threads(shell::USAGE, cx),
                 cx,
             );
-            foot.push(self.with_left_bar_menu(
-                usage,
-                "rail-usage-wrap",
-                Some(LeftButton::Usage),
-                cx,
+            foot.push((
+                "usage",
+                self.with_left_bar_menu(usage, "rail-usage-wrap", Some(LeftButton::Usage), cx),
             ));
         }
         // The gear has the accent dot while a Connectors service needs
@@ -1175,7 +1206,10 @@ impl Threadbear {
             },
             cx,
         );
-        foot.push(self.with_left_bar_menu(settings, "rail-settings-wrap", None, cx));
+        foot.push((
+            "settings",
+            self.with_left_bar_menu(settings, "rail-settings-wrap", None, cx),
+        ));
         foot
     }
 
@@ -1190,8 +1224,10 @@ impl Threadbear {
         let height = f32::from(window.viewport_size().height);
         let names = names_fit(height, view_count, foot_count, style::zoomed);
         NAMES.with(|n| n.set(names));
-        let views = self.activity_views(names, cx);
-        let foot = self.activity_foot(names, window, cx);
+        let mut buttons = self.activity_views(names, cx);
+        buttons.extend(self.activity_foot(names, window, cx));
+        // In the order they've been dragged into (left_bar_drag.rs).
+        let (views, foot) = self.place_left_bar(buttons, cx);
         let gap = if names { NAMED_GAP } else { GAP };
         let hairline = cx.theme().border;
         let popover = self.render_left_bar_popover(cx);
@@ -1210,6 +1246,7 @@ impl Threadbear {
                     this.open_left_bar_popover(e.position, window, cx);
                 }),
             )
+            .child(self.left_bar.drag.marker())
             .children(popover)
             // Starts under the title bar strip: the traffic lights are wider
             // than the bar, so a full-height line cut between the yellow and
@@ -1475,6 +1512,24 @@ impl Threadbear {
                 .find(|button| b["title"] == button.label())
                 .is_none_or(|button| self.left_bar_shows(button, cx))
         });
+        // As drawn, top to foot, and which are below the gap (left_bar_drag.rs).
+        let order = self.left_bar_order();
+        let place = |key: &str| order.iter().position(|k| *k == key);
+        let gap = place(threadbear_core::left_bar_order::GAP);
+        let placed = |b: &serde_json::Value| {
+            let title = b["title"].as_str().unwrap_or_default();
+            LeftButton::ALL
+                .into_iter()
+                .find(|button| button.label() == title)
+                .map_or_else(
+                    || place(&title.to_lowercase()),
+                    |button| place(button.key()),
+                )
+        };
+        activity.sort_by_key(placed);
+        for b in &mut activity {
+            b["foot"] = json!(placed(b) > gap);
+        }
         let mut right = vec![];
         if let Some(thread) = self.pane_thread() {
             let project_page = self.projects.open.is_some();

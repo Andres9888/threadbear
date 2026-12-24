@@ -39,6 +39,25 @@ Then('the activity bar has a {string} button', async function (this: ThreadbearW
   await this.until(`a ${title} button in the activity bar`, (d) => d.rails?.activity.some((b) => b.title === title));
 });
 
+// By the keys of left_bar_order.rs: "Live pages" is livePages.
+const barKey = (title: string) => title.toLowerCase().replace(/ (\w)/g, (_, c: string) => c.toUpperCase());
+
+When(/^I drag "([^"]+)" onto "([^"]+)" in the activity bar( and press Escape)?$/, async function (this: ThreadbearWorld, from: string, to: string, cancel: string | null) {
+  for (const title of [from, to]) await this.until(`${title} in the activity bar`, (d) => d.rails?.activity.some((b) => b.title === title));
+  await this.app.do({ cmd: 'left-bar-drag', from: barKey(from), to: barKey(to), cancel: Boolean(cancel) });
+});
+
+Then('{string} is above {string} in the activity bar', async function (this: ThreadbearWorld, first: string, second: string) {
+  await this.until(`${first} above ${second}`, (d) => {
+    const titles = d.rails?.activity.map((b) => b.title) ?? [];
+    return titles.includes(first) && titles.indexOf(first) < titles.indexOf(second);
+  });
+});
+
+Then('{string} is at the foot of the activity bar', async function (this: ThreadbearWorld, title: string) {
+  await this.until(`${title} at the foot`, (d) => d.rails?.activity.find((b) => b.title === title)?.foot === true);
+});
+
 // Its tooltip starts with its name, then its key, then what needs doing.
 When('I click the Settings gear', async function (this: ThreadbearWorld) {
   await this.app.do({ cmd: 'click', tipPrefix: 'Settings' });

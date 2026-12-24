@@ -276,6 +276,9 @@ async fn run(
     if cmd["cmd"] == "section-drag" {
         return crate::section_drag::section_drag_command(&weak, window, cmd, cx).await;
     }
+    if cmd["cmd"] == "left-bar-drag" {
+        return crate::left_bar_drag::left_bar_drag_command(&weak, window, cmd, cx).await;
+    }
     if cmd["cmd"] == "page-swipe" {
         return crate::swipe_nav::page_swipe_command(&weak, window, cmd, cx).await;
     }

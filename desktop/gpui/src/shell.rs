@@ -2934,6 +2934,7 @@ impl Threadbear {
             .child(self.page_swipe_watch(cx))
             .child(self.row_press_watch(cx))
             .child(self.section_drag_watch(cx))
+            .child(self.left_bar_drag_watch(cx))
             .child(self.render_activity_bar(window, cx))
             .child(
                 div()
