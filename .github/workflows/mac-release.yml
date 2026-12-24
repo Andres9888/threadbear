@@ -272,3 +272,5 @@ jobs:
             "$RUNNER_TEMP/out/threadbear-mac-arm64.sha256" \
             "$RUNNER_TEMP/out/threadbear-mac-arm64.provenance.json" \
             "$RUNNER_TEMP/out/threadbear-mac-arm64.sigstore.jsonl"
+          # The Windows and Linux workflow makes a release without making it "Latest".
+          if [ "$latest" = true ]; then gh release edit "$TAG" --latest; fi

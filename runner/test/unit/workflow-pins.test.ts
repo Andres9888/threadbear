@@ -232,3 +232,10 @@ test('whichever release workflow makes the release first, the others carry on', 
     assert.match(text, /gh release create "\$TAG"[^\n]*\\\r?\n\s+\|\| gh release view "\$TAG" >\/dev\/null/, name);
   }
 });
+
+test("only the Mac's and Android's workflows make a release GitHub's latest, once their files are up", () => {
+  for (const name of ['android.yml', 'mac-release.yml']) assert.match(fs.readFileSync(path.join(workflowsDir, name), 'utf8'), /gh release upload [\s\S]*if \[ "\$latest" = true \]; then gh release edit "\$TAG" --latest; fi/, name);
+  const desktop = fs.readFileSync(path.join(workflowsDir, 'desktop-release.yml'), 'utf8');
+  assert.match(desktop, /gh release create .* --latest=false/);
+  assert.doesNotMatch(desktop, /gh release edit|--latest="/);
+});

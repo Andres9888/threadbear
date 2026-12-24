@@ -243,11 +243,11 @@ jobs:
           current_tag=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)
           [ "$current_tag" = "$EXPECTED_TAG_OID" ] || { echo "The release tag moved after verification." >&2; exit 1; }
           notes="Prebuilt apps for this release. How to check one came from here before opening it: https://github.com/mikecann/threadbear/blob/main/docs/setup-and-updates.md#the-windows-and-linux-app"
-          newest="$(gh api "repos/$GH_REPO/git/matching-refs/tags/release/" --jq '.[].ref' | sed 's#refs/tags/##' | grep -xE 'release/[0-9]{4}-[0-9]{2}-[0-9]{2}' | sort | tail -1)"
-          latest=false; [ "$newest" = "$TAG" ] && latest=true
-          # The Mac's workflow and the other system here may make it first.
+          # Never "Latest": the Mac's and Android's workflows say so once theirs
+          # are up, as the links to releases/latest are to their files.
+          # They, or the other system here, may make the release first.
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --verify-tag --title "$TAG" --notes "$notes" --latest="$latest" \
+            gh release create "$TAG" --verify-tag --title "$TAG" --notes "$notes" --latest=false \
               || gh release view "$TAG" >/dev/null
           fi
           out="$RUNNER_TEMP/out"

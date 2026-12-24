@@ -165,7 +165,8 @@ function install(repo, built, note) {
   const places = appPlaces();
   const suffix = process.platform === 'win32' ? '.exe' : '';
   fs.mkdirSync(places.dir, { recursive: true });
-  for (const name of PROGRAMS) {
+  // The app itself last, so a helper that can't be copied leaves the old app whole.
+  for (const name of [...PROGRAMS].reverse()) {
     const from = path.join(built, name + suffix);
     if (fs.existsSync(from)) putInPlace(from, path.join(places.dir, name + suffix));
     else if (name === PROGRAMS[0]) throw new Error(`There's no ${name + suffix} in ${built}.`);

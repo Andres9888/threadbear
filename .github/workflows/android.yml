@@ -251,6 +251,8 @@ jobs:
           day="${TAG#release/}"
           printf 'versionCode=%s\nversionName=%s\n' "${day//-/}" "$day" > "$RUNNER_TEMP/android-version.txt"
           gh release upload "$TAG" "$RUNNER_TEMP/android-version.txt" --clobber
+          # The desktop apps' workflow makes a release without making it "Latest".
+          if [ "$latest" = true ]; then gh release edit "$TAG" --latest; fi
 
       - name: Never leave the key on the runner
         if: always()
