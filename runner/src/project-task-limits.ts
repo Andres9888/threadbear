@@ -28,7 +28,7 @@ export const TASK_ASK_TURNS_MAX = 6;
 // An answer kept for a follow-up, and what a button's or an Undo's changes
 // may come to as JSON from a phone or the website (phone:applyTaskChanges).
 export const TASK_ASK_SAID_MAX = 2000;
-export const TASK_CHANGES_MAX = 60;
+export const TASK_CHANGES_MAX = 250;
 const TASK_CHANGES_BYTES_MAX = 128 * 1024;
 // A project's or a thread's id, or a person owner's name.
 export const TASK_REF_MAX = 200;

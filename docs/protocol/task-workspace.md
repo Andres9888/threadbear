@@ -420,8 +420,9 @@ against that project's later history.
 
 **Ask librarian** in a task's panel, beside Mark complete on the Mac, opens a
 small box under the bar. It answers questions about the open task ("isn't
-this a duplicate?") and changes it when told to ("move this back until the
-video is out"), without a thread. It can change tasks and nothing else.
+this a duplicate?") and does what it's told to it or to any other tasks
+("move this back until the video is out", "take that tag off the others
+too"), without a thread. It can change and add tasks and nothing else.
 
 - `tasks.askWarm {}` answers `{}`: the box has opened, so the model's
   process can start while the question is typed.
@@ -430,11 +431,14 @@ video is out"), without a thread. It can change tasks and nothing else.
   are read. Answers `{ say?, undo?, offers?, reason? }`.
   - `say`: the answer, plain text, other tasks in it as
     `[#31 Title](task:t_…)` with the title's brackets escaped.
-  - `undo`: a clear change to this task has been made; these changes put it
-    back.
+  - `undo`: what they told it to do has been done, to this task, others or
+    both, all of it or none; these changes put it back. An added task is
+    put back by dropping it.
   - `offers`: up to 3 buttons, `{ label, done, changes }`, for anything to
-    decide first: merging, dropping, or changing another task. `done` is what
-    to say once `changes` has been applied.
+    decide first: merging, dropping, or its own idea. One button can cover
+    any number of tasks. `done` is what to say once `changes` has been
+    applied. Never with `undo`: when a drop was asked for along with other
+    changes, one button makes them all.
   - `reason`: there's no answer, and why, in words to show.
 - `tasks.apply { changes, undo?: true }` makes a button's changes, or an
   Undo's, and answers `{ tasks, undo }`. All are made or none.
@@ -474,7 +478,8 @@ from backend API 177 they ask it through Convex:
   is. A change it made reaches the apps as any task change does.
 - `phone:applyTaskChanges({ token, runnerId, changes, undo? })` queues the
   same kind of command for a button's `changes` or an `undo`, as they came
-  (at most 60, and 128 KB as JSON). `result` is `{ undo }`. Refused by the
+  (at most 250, and 128 KB as JSON; the runner makes no more than that at
+  once either, so an Undo always fits). `result` is `{ undo }`. Refused by the
   runner ("changed since"), it's `failed`, with `note` in plain words.
 - Anything malformed is refused with `badArgs`, an unknown runner (or a box)
   with `notFound`, and a runner that hasn't said it answers these with

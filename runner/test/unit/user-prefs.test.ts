@@ -708,7 +708,7 @@ test('phone:askTask and applyTaskChanges check what they queue, only for a runne
   ] as const) assert.equal(await outcome(ask(args)), 'badArgs', what);
   for (const [what, changes] of [
     ['no changes', []],
-    ['too many', Array.from({ length: 61 }, () => change)],
+    ['too many', Array.from({ length: 251 }, () => change)],
     ['too big', [{ ...change, set: { details: 'x'.repeat(128 * 1024) } }]],
   ] as const) assert.equal(await outcome(apply({ changes })), 'badArgs', what);
   assert.equal(await outcome(ask({ runnerId: 'nobody' })), 'notFound');

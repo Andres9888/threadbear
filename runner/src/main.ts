@@ -716,7 +716,7 @@ async function main(): Promise<void> {
         taskStore.activity({ taskId: id }).then((page) => page.items.filter((i) => i.kind === 'comment' && i.taskId === id).slice(-10).map((i) => i.body)),
         new Promise<string[]>((done) => realClock.setTimeout(() => done([]), 1_500)),
       ]),
-      apply: (changes) => taskStore.applyChanges(changes, 'librarian'),
+      apply: (changes, adds) => taskStore.applyChanges(changes, 'librarian', adds),
       ready: () => experimentOn(cfg.home, 'taskReady'),
       alwaysDue: () => peekRunnerJson(cfg.home).tasks?.alwaysDue === true,
     }, taskId, text, turns),

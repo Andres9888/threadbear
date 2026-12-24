@@ -2699,7 +2699,7 @@ function askBox(opts: { private?: string; ready?: boolean; alwaysDue?: boolean }
     projects: () => [{ id: 'p1', title: 'Videos' }, { id: 'p2', title: 'Acme acquisition' }],
     isPrivate: (id) => id === opts.private,
     comments: async () => ['Waiting on the thumbnail'],
-    apply: (changes) => store.applyChanges(changes, 'librarian'),
+    apply: (changes, adds) => store.applyChanges(changes, 'librarian', adds),
     ready: () => opts.ready === true,
     alwaysDue: () => opts.alwaysDue === true,
   };
@@ -2809,7 +2809,7 @@ test("an answer never claims a change that wasn't made", async () => {
   assert.ok(again.undo);
   store.update(t.id, { due: '2026-12-23', list: 'Backlog' });
   // An offer that's only half right isn't one.
-  assert.equal((await ask({ say: 'Maybe.', offers: [{ label: 'Tidy', task: t.id, set: { due: 'soon', priority: 'low' } }] })).offers, undefined);
+  assert.equal((await ask({ say: 'Maybe.', offers: [{ label: 'Tidy', tasks: [t.id], set: { due: 'soon', priority: 'low' } }] })).offers, undefined);
   // The date moved while it was thinking: theirs stays.
   const raced = await ask(() => (store.update(t.id, { due: '2026-12-30' }), { say: 'Done.', set: { due: '2027-01-05' } }));
   assert.match(raced.reason ?? '', /changed while/);
@@ -2822,12 +2822,78 @@ test("an answer never claims a change that wasn't made", async () => {
   assert.deepEqual([store.get(t.id)?.state, store.get(t.id)?.list], ['todo', 'Up next']);
 });
 
+type Asked = { say?: string; reason?: string; undo?: unknown[]; offers?: { label: string; done: string; changes: unknown[] }[] };
+
+test('told to change a group, the librarian changes them all at once, and one Undo puts them all back', async () => {
+  const { store, rpc, say } = askBox();
+  const t = store.create({ projectId: 'p1', title: 'Threads in a VM', by: 'you' });
+  const others = Array.from({ length: 13 }, (_, i) => store.create({ projectId: 'p1', title: `Idea ${i}`, tags: i ? ['Personal', 'weekend'] : ['personal'], by: 'you' }));
+  const ids = others.map((o) => o.id);
+  const ask = async (a: unknown) => (say(a), await rpc['tasks.ask']!({ taskId: t.id, text: 'the other ones too' }) as Asked);
+  const got = await ask({ say: 'Done. I took personal off the 13 others.', others: [{ tasks: ids, set: { removeTags: ['personal'] } }, { tasks: [ids[1]], set: { priority: 'low', addTags: ['cloud'] } }] });
+  assert.equal(got.say, 'Done. I took personal off the 13 others.');
+  assert.equal(got.offers, undefined);
+  assert.deepEqual(ids.map((id) => store.get(id)?.tags ?? []), [[], ['weekend', 'cloud'], ...Array.from({ length: 11 }, () => ['weekend'])]);
+  assert.equal(store.get(ids[1]!)?.priority, 'low', 'a task in two entries gets both');
+  assert.match((await store.activity({ taskId: ids[2]! })).items.at(-1)?.body ?? '', /Asked by you$/);
+  await rpc['tasks.apply']!({ changes: got.undo, undo: true });
+  assert.deepEqual(ids.map((id) => store.get(id)?.tags), others.map((o) => o.tags));
+  assert.equal(store.get(ids[1]!)?.priority, undefined);
+  // One id it made up, or one task that moved meanwhile: none of it.
+  assert.match((await ask({ say: 'Done.', others: [{ tasks: [ids[0], 't_madeupid00'], set: { priority: 'high' } }] })).say ?? '', /nothing changed/);
+  const raced = await ask(() => (store.update(ids[3]!, { priority: 'urgent' }), { say: 'Done.', others: [{ tasks: ids, set: { priority: 'low' } }] }));
+  assert.match(raced.reason ?? '', /nothing was done/);
+  assert.deepEqual([store.get(ids[0]!)?.priority, store.get(ids[3]!)?.priority], [undefined, 'urgent']);
+});
+
+test('dropping or merging several is one button', async () => {
+  const { store, rpc, say } = askBox();
+  const [t, a, b, c] = ['Keep', 'A', 'B', 'C'].map((title) => store.create({ projectId: 'p1', title, details: `${title} words`, tags: [title], by: 'you' })) as [ProjectTask, ProjectTask, ProjectTask, ProjectTask];
+  const sub = store.create({ projectId: 'p1', title: 'Under B', parentId: b.id, by: 'agent' });
+  const states = () => [t, a, b, c, sub].map((x) => store.get(x.id)?.state);
+  const ask = async (x: unknown) => (say(x), await rpc['tasks.ask']!({ taskId: t.id, text: 'bin those' }) as Asked);
+  const drop = await ask({ say: 'Done.', set: { priority: 'high' }, others: [{ tasks: [a.id, b.id], set: { state: 'dropped' } }] });
+  assert.deepEqual([states(), store.get(t.id)?.priority, drop.undo], [Array(5).fill('todo'), undefined, undefined]);
+  assert.match(drop.say ?? '', /^Nothing has changed yet/);
+  assert.equal(drop.offers?.[0]?.label, 'Drop these 2 tasks and the rest');
+  const dropped = await rpc['tasks.apply']!({ changes: drop.offers![0]!.changes }) as { undo: unknown[] };
+  assert.deepEqual([states(), store.get(t.id)?.priority], [['todo', 'dropped', 'dropped', 'todo', 'dropped'], 'high']);
+  await rpc['tasks.apply']!({ changes: dropped.undo, undo: true });
+  assert.deepEqual(states(), Array(5).fill('todo'));
+  const merge = await ask({ say: 'They are the same.', offers: [{ label: 'Merge all into this', merge: { keep: t.id, drop: [a.id, b.id, c.id] } }] });
+  const merged = await rpc['tasks.apply']!({ changes: merge.offers![0]!.changes }) as { undo: unknown[] };
+  assert.deepEqual([states(), store.get(sub.id)?.parentId], [['todo', 'dropped', 'dropped', 'dropped', 'todo'], t.id]);
+  assert.equal(store.get(t.id)?.details, 'Keep words\n\nFrom #2 (A): A words\n\nFrom #3 (B): B words\n\nFrom #4 (C): C words');
+  assert.deepEqual(store.get(t.id)?.tags, ['Keep', 'A', 'B', 'C']);
+  await rpc['tasks.apply']!({ changes: merged.undo, undo: true });
+  assert.deepEqual([states(), store.get(t.id)?.details, store.get(sub.id)?.parentId], [Array(5).fill('todo'), 'Keep words', b.id]);
+});
+
+test('the librarian adds tasks when told to, names them, and Undo drops them', async () => {
+  const { store, rpc, say } = askBox({ private: 'p2' });
+  const t = store.create({ projectId: 'p1', title: 'Launch', by: 'you' });
+  const ask = async (a: unknown) => (say(a), await rpc['tasks.ask']!({ taskId: t.id, text: 'add those' }) as Asked);
+  const got = await ask({ say: 'Added {{new1}} and {{new2}}, not {{new3}}.', set: { priority: 'high' }, add: [{ title: 'Cut the clip', parent: t.id }, { title: 'Email Liz', due: '2026-12-30', addTags: ['convex'], addDetails: 'About the date.' }] });
+  const [clip, email] = store.list().slice(-2) as [ProjectTask, ProjectTask];
+  assert.equal(got.say, `Added [#2 Cut the clip](task:${clip.id}) and [#3 Email Liz](task:${email.id}), not a new task.`);
+  assert.deepEqual([clip.parentId, clip.projectId, clip.list, clip.by], [t.id, 'p1', undefined, 'you']);
+  assert.deepEqual([email.parentId, email.projectId, email.list, email.due, email.tags, email.details], [undefined, 'p1', 'Backlog', '2026-12-30', ['convex'], 'About the date.']);
+  await rpc['tasks.apply']!({ changes: got.undo, undo: true });
+  assert.deepEqual([store.get(clip.id)?.state, store.get(email.id)?.state, store.get(t.id)?.priority], ['dropped', 'dropped', undefined]);
+  // One that can't be made: none are, and the change with them isn't either.
+  const count = store.list({ all: true }).length;
+  assert.match((await ask({ say: 'Done.', set: { priority: 'low' }, add: [{ title: 'Fine' }, { title: '' }] })).say ?? '', /couldn't set the title, so nothing changed/);
+  assert.match((await ask({ say: 'Done.', add: [{ title: 'Secret', projects: ['p2'] }] })).say ?? '', /projects/);
+  assert.throws(() => store.applyChanges([{ taskId: t.id, set: { priority: 'low' }, was: { priority: null } }], 'librarian', [{ projectId: 'p1', title: 'Fine', by: 'you' }, { projectId: 'gone', title: 'Not', by: 'you' }]), /No project gone/);
+  assert.deepEqual([store.list({ all: true }).length, store.get(t.id)?.priority], [count, undefined]);
+});
+
 test('private projects never reach the librarian box, and it follows the date setting for undated conditions', async () => {
   const { store, rpc, deps, prompts, say } = askBox({ private: 'p2', alwaysDue: true });
   const t = store.create({ projectId: 'p1', title: 'Look at the salary video', by: 'you' });
   const secret = store.create({ projectId: 'p2', title: 'Salary band for Acme', by: 'you' });
   const both = store.create({ projectId: 'p1', projectIds: ['p1', 'p2'], title: 'Salary offer letter', by: 'you' });
-  say({ say: `Like {{${secret.id}}}.`, offers: [{ label: 'Merge', merge: { keep: t.id, drop: both.id } }, { label: 'Drop', task: secret.id, set: { state: 'dropped' } }] });
+  say({ say: `Like {{${secret.id}}}.`, offers: [{ label: 'Merge', merge: { keep: t.id, drop: both.id } }, { label: 'Drop', tasks: [secret.id], set: { state: 'dropped' } }] });
   assert.deepEqual(await rpc['tasks.ask']!({ taskId: t.id, text: 'salary duplicate?' }), { say: 'Like another task.' });
   for (const hidden of ['Acme', 'offer letter', secret.id, both.id]) assert.doesNotMatch(prompts[0]!, new RegExp(hidden));
   assert.match((await rpc['tasks.ask']!({ taskId: secret.id, text: 'hi' }) as { reason: string }).reason, /private/);

@@ -1,8 +1,8 @@
 Feature: Ask the librarian about a task
   The task panel has an Ask librarian button beside Mark complete. It opens a
-  small box under the bar: say what to change and it's done, with Undo, or
-  ask something and get an answer, with buttons when there's something to
-  decide. Nothing is merged or dropped until its button is pressed. The box
+  small box under the bar: say what to change, on this task or others, and
+  it's done, with Undo, or ask something and get an answer, with buttons when
+  there's something to decide. Nothing is merged or dropped until its button is pressed. The box
   closes with its cross, Esc, its button again, or by itself once it's been
   quiet for a minute, but never with an answer coming, something half typed
   or a button still to press.

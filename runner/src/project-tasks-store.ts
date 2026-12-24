@@ -922,8 +922,9 @@ export class ProjectTaskStore {
 
   // Several changes together, all or none (tasks.apply, task-ask.ts): checked
   // first, and one refused part way puts back those before it. Answers what
-  // undoes it, a dropped task's subtasks included.
-  applyChanges(changes: readonly TaskChange[], by: 'you' | 'librarian'): { tasks: ProjectTask[]; undo: TaskChange[] } {
+  // undoes it, a dropped task's subtasks included. `adds` are made with
+  // them, and undoing one drops it.
+  applyChanges(changes: readonly TaskChange[], by: 'you' | 'librarian', adds: readonly NewTask[] = []): { tasks: ProjectTask[]; undo: TaskChange[]; added: ProjectTask[] } {
     this.writable();
     for (const c of changes) {
       const t = this.items.get(c.taskId);
@@ -944,13 +945,17 @@ export class ProjectTaskStore {
       return out;
     };
     const write = (c: TaskChange) => this.update(c.taskId, { ...c.set, by, ...(c.comment ? { comment: c.comment } : {}), ...(by === 'librarian' ? { userAsked: true } : {}) });
+    const added: ProjectTask[] = [];
     try {
       for (const c of changes) write(c);
+      for (const a of adds) added.push(this.create(a));
     } catch (e) {
+      for (const t of added) this.remove(t.id);
       for (const c of undoing()) write(c);
       throw e;
     }
-    return { tasks: changes.map((c) => this.items.get(c.taskId)!), undo: undoing() };
+    const unadd = added.map((t): TaskChange => ({ taskId: t.id, set: { state: 'dropped' }, was: { state: t.state } }));
+    return { tasks: changes.map((c) => this.items.get(c.taskId)!), undo: [...unadd, ...undoing()], added };
   }
 
   // Gone for good, with everything under it and their history: only the
