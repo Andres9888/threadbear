@@ -2,9 +2,11 @@
 // network, WebRTC included (no browser enforces CSP `webrtc 'block'`, so the
 // frame guard in convex/artifactPage.ts does it). Needs playwright-core and its
 // browsers, which the repo doesn't install: point THREADBEAR_PLAYWRIGHT_CORE at
-// a playwright-core folder (or have it resolvable) to run it; skipped otherwise.
+// a playwright-core folder (or have it resolvable, with its browsers) to run it;
+// skipped otherwise.
 import assert from 'node:assert/strict';
 import dgram from 'node:dgram';
+import fs from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
@@ -19,12 +21,16 @@ type Page = {
 };
 type Context = { newPage(): Promise<Page>; on(event: 'page', fn: (p: Page) => void): void; close(): Promise<void> };
 type Browser = { newPage(): Promise<Page>; newContext(): Promise<Context>; close(): Promise<void> };
-type Engine = { launch(opts: { headless: boolean }): Promise<Browser> };
+type Engine = { executablePath(): string; launch(opts: { headless: boolean }): Promise<Browser> };
 
 async function playwright(): Promise<Record<string, Engine> | null> {
   const dir = process.env.THREADBEAR_PLAYWRIGHT_CORE;
   try {
-    return (await import(dir ? pathToFileURL(`${dir}/index.mjs`).href : 'playwright-core')) as Record<string, Engine>;
+    const found = (await import(dir ? pathToFileURL(`${dir}/index.mjs`).href : 'playwright-core')) as Record<string, Engine>;
+    // One that only happens to resolve (a node_modules in a folder above) may have
+    // no browsers. One named on purpose still runs, and fails without them.
+    if (!dir && !['chromium', 'webkit', 'firefox'].every((name) => fs.existsSync(found[name]!.executablePath()))) return null;
+    return found;
   } catch {
     return null;
   }
@@ -67,7 +73,7 @@ const LIVE = `<title>Live</title><body><button id=b onclick="this.textContent='c
   w.onmessage=e=>requestAnimationFrame(()=>console.log('live '+b.textContent+' '+r.innerHTML+' '+!!document.getElementById('status')+' '+e.data));
 </script>`;
 
-test('hosted page scripts reach no network, WebRTC included, in real browsers', { skip: pw ? false : 'playwright-core not found (THREADBEAR_PLAYWRIGHT_CORE)', timeout: 300_000 }, async () => {
+test('hosted page scripts reach no network, WebRTC included, in real browsers', { skip: pw ? false : 'playwright-core or its browsers not found (THREADBEAR_PLAYWRIGHT_CORE)', timeout: 300_000 }, async () => {
   let packets = 0;
   const udp = dgram.createSocket('udp4');
   udp.on('message', () => packets++);
@@ -163,7 +169,7 @@ const SLUG = '8fd09e30f5903a93471048c1c6c32d33';
 const report = (tag: string) => `const seen={};const tally=(s)=>{seen[s]=(seen[s]||0)+1};addEventListener('message',e=>{if(e.data?.type==='threadbear.artifact.data.result'){tally(e.data.status);console.log('${tag} '+JSON.stringify(seen))}});`;
 const flood = (n: number, table = 'hold') => `for(let i=0;i<${n};i++)parent.postMessage({type:'threadbear.artifact.data',reqId:'f'+i,req:{op:'list',table:'${table}'}},'*');`;
 
-test('a page\'s scripts get only so many data requests through the viewer, in real browsers', { skip: pw ? false : 'playwright-core not found (THREADBEAR_PLAYWRIGHT_CORE)', timeout: 300_000 }, async () => {
+test('a page\'s scripts get only so many data requests through the viewer, in real browsers', { skip: pw ? false : 'playwright-core or its browsers not found (THREADBEAR_PLAYWRIGHT_CORE)', timeout: 300_000 }, async () => {
   let html = '';
   let limits: Record<string, number> = {};
   const posts: { at: number; table: string; closed: boolean; answered: boolean }[] = [];
@@ -325,7 +331,7 @@ const DOWNLOADS = `<body><div id=root><button id=attached>a</button><button id=d
   root.addEventListener('click',e=>{if(e.target===stopped)e.preventDefault()});
 </script>`;
 
-test('a page\'s download buttons save their files in real browsers', { skip: pw ? false : 'playwright-core not found (THREADBEAR_PLAYWRIGHT_CORE)', timeout: 300_000 }, async () => {
+test('a page\'s download buttons save their files in real browsers', { skip: pw ? false : 'playwright-core or its browsers not found (THREADBEAR_PLAYWRIGHT_CORE)', timeout: 300_000 }, async () => {
   const server = http.createServer(async (req, res) => {
     if (!req.url?.startsWith('/a/')) { res.end(); return; }
     const page = artifactPage(`<!doctype html>${DOWNLOADS}`, undefined, 'T');
