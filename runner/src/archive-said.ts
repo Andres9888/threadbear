@@ -208,7 +208,7 @@ export function saidShort(s: Searched, now: number): { lines: string[]; whole: b
   const lacks = (c: Computer) => c.missing.reduce((n, m) => n + m.n, 0) + (c.moved?.n ?? 0);
   // All that's lacking, whatever's cut below.
   const but = (c: Computer) => {
-    const all = [c.gaps.length ? `${c.gaps.length} stretch${c.gaps.length === 1 ? '' : 'es'} of time` : '', lacks(c) || c.moved ? `${c.moved?.more ? 'over ' : ''}${more(lacks(c), 'thread')}` : ''].filter(Boolean);
+    const all = [c.gaps.length ? `${c.gaps.length} stretch${c.gaps.length === 1 ? '' : 'es'} of time` : '', lacks(c) ? `${c.moved?.more ? 'over ' : ''}${more(lacks(c), 'thread')}` : c.moved ? 'some threads' : ''].filter(Boolean);
     return all.length ? ` but for ${all.join(' and ')}` : '';
   };
   const lines: string[] = [];
@@ -249,24 +249,28 @@ export function saidShort(s: Searched, now: number): { lines: string[]; whole: b
 // stretch and the first of each kind of thread come before any more of either.
 function shortOf(c: Computer, name: string, most: number, now: number): string {
   const title = (t: Named) => ((x) => (x.length > 50 ? `${x.slice(0, 50)}…` : x))(t.title || t.id.slice(0, 8));
-  const gaps = [...c.gaps].reverse().map((g) => ({ text: g.from > 0 ? `${stamp(g.from, now)} to ${stamp(g.to, now)}` : `anything before ${stamp(g.to, now)}`, n: 1 }));
-  const threads = [...c.missing.map((m) => ({ ...m, why: WHY[m.why] ?? WHY.sending! })), ...(c.moved ? [{ n: c.moved.n, some: c.moved.some, why: ['moved there, what was said before that', 'moved there, what was said before that'] as [string, string] }] : [])].map((m) => {
+  const gaps = [...c.gaps].reverse().map((g) => ({ text: g.from > 0 ? `${stamp(g.from, now)} to ${stamp(g.to, now)}` : `anything before ${stamp(g.to, now)}`, n: 1, over: false }));
+  const threads = [...c.missing.map((m) => ({ ...m, over: false, why: WHY[m.why] ?? WHY.sending! })), ...(c.moved ? [{ n: c.moved.n, over: c.moved.more === true, some: c.moved.some, why: ['moved there, what was said before that', 'moved there, what was said before that'] as [string, string] }] : [])].map((m) => {
     const some = m.some.slice(0, 2).map(title);
     const rest = m.n - some.length;
-    return { text: `${m.n ? `${m.n} thread${m.n === 1 ? '' : 's'}` : 'threads'} ${m.why[m.n === 1 ? 0 : 1]}${some.length ? ` (${some.join(', ')}${rest > 0 ? `, and ${rest} more` : ''})` : ''}`, n: m.n };
+    return { text: `${m.n ? `${m.over ? 'over ' : ''}${m.n} thread${m.n === 1 && !m.over ? '' : 's'}` : 'some threads'} ${m.why[m.n === 1 && !m.over ? 0 : 1]}${some.length ? ` (${some.join(', ')}${rest > 0 ? `, and ${m.over ? 'over ' : ''}${rest} more` : m.over ? ', and more' : ''})` : ''}`, n: m.n, over: m.over };
   });
   const said: string[] = [];
-  let [size, cut] = [`May be missing on ${name}: `.length + ` and 9999 more on ${name}.`.length, 0];
+  let [size, cut] = [`May be missing on ${name}: `.length + ` and over 9999 more on ${name}.`.length, 0];
+  // More of those than anyone counted.
+  let over = false;
   // Threads and stretches by turns.
   for (const part of Array.from({ length: Math.max(gaps.length, threads.length) }, (_, i) => [threads[i], gaps[i]]).flat()) {
     if (!part) continue;
-    if (cut || (said.length && size + part.text.length + 2 > most)) cut += part.n;
-    else {
+    if (cut || over || (said.length && size + part.text.length + 2 > most)) {
+      cut += part.n;
+      over ||= part.over;
+    } else {
       said.push(part.text);
       size += part.text.length + 2;
     }
   }
-  return `May be missing on ${name}: ${said.join('; ')}${cut ? `; and ${cut} more on ${name}` : ''}.`;
+  return `May be missing on ${name}: ${said.join('; ')}${cut || over ? `; and ${cut ? `${over ? 'over ' : ''}${cut} ` : ''}more on ${name}` : ''}.`;
 }
 
 // Times as search_threads and read_thread give them, in UTC; the hour alone, today.

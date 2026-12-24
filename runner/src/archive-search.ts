@@ -1475,6 +1475,11 @@ export class ArchiveSearch implements ArchiveToolControl {
     return !this.closed && this.deps.on();
   }
 
+  /** Who else shares, asked while it's on: each minute, and as the backend is first heard from. */
+  lookElsewhere(): void {
+    if (this.on()) void this.deps.elsewhere?.look();
+  }
+
   /** Looks every minute whether it's on: starts the workers, or stops them. */
   start(): void {
     const tick = () => {
@@ -1482,7 +1487,7 @@ export class ArchiveSearch implements ArchiveToolControl {
       this.switchedOn = this.on();
       if (this.switchedOn) {
         void this.ensure();
-        void this.deps.elsewhere?.look();
+        this.lookElsewhere();
         if (this.writing && this.index.ready) {
           void this.sweepPrivate();
           this.keptMarked();
@@ -2157,11 +2162,11 @@ export class ArchiveSearch implements ArchiveToolControl {
     if (!query) throw new Error('query is required.');
     const dates = ranges(args);
     const why = args.here ? 'here' : args.folder ? 'folder' : args.project ? 'project' : args.cursor ? 'page' : undefined;
-    // At once, beside this computer's own; it never throws.
-    const asked: Promise<Elsewhere | undefined> = why ? Promise.resolve({ kind: 'here', why }) : Promise.resolve(this.deps.elsewhere?.search(selfId, { query, mode: args.mode ?? 'ranked', ...dates }));
     const projects = args.project ? new Set((await this.deps.projectIds?.(args.project)) ?? [args.project]) : undefined;
     if (projects && !projects.size) throw new Error(`No one project is called ${args.project}. list_projects shows them, and an id always works.`);
     await this.ready();
+    // Beside this computer's own, once that can be searched; it never throws.
+    const asked: Promise<Elsewhere | undefined> = why ? Promise.resolve({ kind: 'here', why }) : Promise.resolve(this.deps.elsewhere?.search(selfId, { query, mode: args.mode ?? 'ranked', ...dates }));
     await this.freshRecords();
     await this.readIn();
     let only: string[] | undefined;
@@ -2197,7 +2202,9 @@ export class ArchiveSearch implements ArchiveToolControl {
       },
       this.searchMs + this.stuckMs,
     );
-    const elsewhere = this.deps.elsewhere && (await asked);
+    let elsewhere = this.deps.elsewhere && (await asked);
+    // What has come here or been made private since, on a runner that's handed over; not known, nothing of theirs is told of.
+    if (elsewhere?.kind === 'answer') await this.freshRecords().catch(() => (elsewhere = { kind: 'failed', failed: { why: 'broke' } }));
     // What only the writer knows: that it's down, and which threads failed.
     const failing = new Set(this.writing ? this.stats?.failing : []);
     // New text that isn't being read in isn't only late.
@@ -2232,8 +2239,10 @@ export class ArchiveSearch implements ArchiveToolControl {
   async far(selfId: string, threadId: string, args: RangeArgs): Promise<string | undefined> {
     const { elsewhere } = this.deps;
     if (!elsewhere) return undefined;
+    // Which threads were ever private here comes with the index: with none, nothing is read.
+    await this.ready();
+    await this.freshRecords();
     // Never asked for one that's here: that's read here, or not at all.
-    if (!this.on()) throw new Error(ARCHIVE_OFF);
     if (this.isHere(threadId)) return undefined;
     const fromSeq = Math.max(0, Math.floor(args.fromSeq));
     const toSeq = args.toSeq === undefined ? undefined : Math.max(fromSeq, Math.floor(args.toSeq));
@@ -2242,6 +2251,7 @@ export class ArchiveSearch implements ArchiveToolControl {
     for (;;) {
       const t = await elsewhere.read(selfId, { threadId, fromSeq, ...(toSeq === undefined ? {} : { toSeq }), ...(charOffset ? { charOffset } : {}), ...(maxChars < RANGE_CHARS ? { maxChars } : {}) });
       // Moved here, or made private, while it was asked for.
+      await this.freshRecords();
       if (!t || this.isHere(threadId)) return undefined;
       // As range() does: a first event the scrub makes too long is asked for again shorter.
       const first = t.events[0]?.text;
@@ -2249,7 +2259,7 @@ export class ArchiveSearch implements ArchiveToolControl {
         maxChars = Math.floor(maxChars / 2);
         continue;
       }
-      return formatRange({ id: threadId, title: t.title }, fromSeq, toSeq ?? fromSeq + 10_000, farRange(t), this.deps.scrub, false, { computer: this.brief(t.computer, 60), notes: (to) => farNotes(t, to, toSeq ?? Infinity) });
+      return formatRange({ id: threadId, title: t.title }, fromSeq, toSeq ?? Infinity, farRange(t), this.deps.scrub, false, { computer: this.brief(t.computer, 60), notes: (to) => farNotes(t, to, toSeq ?? Infinity) });
     }
   }
 
@@ -2612,7 +2622,7 @@ export function formatSearch(
       resume = t.cursor ?? t.hits.at(-1)?.cursor ?? resume;
       continue;
     }
-    const head = `${t.threadId.slice(0, 8)}  ${short(o.scrub(meta.title || '(untitled)'), 200)}  [${short(meta.cwd.replace(os.homedir(), '~'), 200)}; last active ${when(Date.parse(meta.lastActivityAt))}]`;
+    const head = `${t.threadId.slice(0, 8)}  ${short(o.scrub(meta.title || '(untitled)').replace(/\s+/g, ' ').trim(), 200)}  [${short(meta.cwd.replace(os.homedir(), '~'), 200)}; last active ${when(Date.parse(meta.lastActivityAt))}]`;
     const lines = t.hits.map((h) => `   #${h.seq} ${kindLabel(h.kind, h.tool)}, ${when(h.ts)}: ${short(o.scrub(h.snippet), 400)}`);
     if (o.mode === 'exact') {
       const kept = [head];
@@ -2707,14 +2717,17 @@ export function formatSearch(
   return capped(shown || theirs?.shown ? `${headLine}\n\n${list}` : headLine, tail);
 }
 
-/** read_thread's range: each event scrubbed, a withheld tool named, and where to go on. */
+/** read_thread's range: each event scrubbed, a withheld tool named, and where to go on. `toSeq` Infinity: to the end, wherever that is. */
 export function formatRange(t: Pick<IndexedThread, 'id' | 'title'>, fromSeq: number, toSeq: number, a: RangeAnswer, scrub: (text: string) => string, indexing = false, far?: { computer: string; notes: (to: number) => string[] }): string {
-  const out = [`Events ${fromSeq} to ${toSeq} of ${t.id.slice(0, 8)} "${short(scrub(t.title || '(untitled)'), 200)}"${far ? ` on ${far.computer}, as Convex has them` : ''}, scrubbed of secrets. ${QUOTED}`, ''];
-  let size = out[0].length + 2;
+  // On one line whatever's in it: it comes before what says it's quoted.
+  const line = (text: string, n: number) => short(scrub(text).replace(/\s+/g, ' ').trim(), n);
+  const head = (to: number) => `Events ${fromSeq}${to === Infinity ? ' on' : ` to ${to}`} of ${t.id.slice(0, 8)} "${line(t.title, 200) || '(untitled)'}"${far ? ` on ${far.computer}, as Convex has them` : ''}, scrubbed of secrets. ${QUOTED}`;
+  const out = [head(toSeq), ''];
+  let size = out[0]!.length + 2;
   let next = a.next;
   let nextOffset = a.nextOffset;
   for (const e of a.events) {
-    const block = `#${e.seq} ${kindLabel(e.kind, e.tool)} (${when(e.ts)})${e.from ? ` from character ${e.from}` : ''}:${e.text ? `\n${scrub(e.text)}` : ''}`;
+    const block = `#${e.seq} ${line(kindLabel(e.kind, e.tool), 120)} (${when(e.ts)})${e.from ? ` from character ${e.from}` : ''}:${e.text ? `\n${scrub(e.text)}` : ''}`;
     // One event at least, so a page always moves on (capped() keeps it in bounds).
     if (size + block.length + 1 > MAX_ANSWER && out.length > 2) {
       // Shown from here next time, from where this one started.
@@ -2725,6 +2738,9 @@ export function formatRange(t: Pick<IndexedThread, 'id' | 'title'>, fromSeq: num
     out.push(block);
     size += block.length + 1;
   }
+  // As far as it shows, when it wasn't asked how far.
+  const last = next !== undefined && !nextOffset ? next - 1 : a.events.findLast((e) => next === undefined || e.seq <= next)?.seq;
+  if (toSeq === Infinity && last !== undefined && last >= fromSeq) out[0] = head(last);
   if (!a.events.length) out.push(indexing ? '(Nothing in that range indexed yet.)' : '(No messages or tool calls in that range.)');
   const tail = [
     ...(next !== undefined ? [`More: read_thread with fromSeq=${next}${nextOffset ? ` and charOffset=${nextOffset}` : ''}.`] : []),
