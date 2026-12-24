@@ -21,7 +21,7 @@ export function hasCommand(cmd, { platform = process.platform, spawn = spawnSync
 export function wordsFor(platform) {
   if (platform === 'darwin') return (s) => s;
   const swaps = [
-    [/\b(this|your first|the first) Mac\b/g, '$1 computer'],
+    [/\b(this|your first|[Tt]he first|another) Mac\b/g, '$1 computer'],
     [/\bThis Mac\b/g, 'This computer'],
     [/\b(a|the) Mac app\b/g, '$1 desktop app'],
     [/\bMac app\b/g, 'desktop app'],
@@ -43,14 +43,14 @@ export function joinStepsElsewhere({ platform, hostname, user, name, home }) {
     return [
       `This computer's runner needs a key of its own. Its id is sync.runnerId in ${P.join(home, 'runner.json')}, once the runner has started.`,
       `On the computer you set up first, run: tb runner add ${called} --out runner-key --id <that id>`,
-      `Copy that file here as ${P.join(home, 'secrets', 'convex-key')} without opening or pasting it anywhere, delete the copy there, and set sync.url in runner.json here to the same address as in the first computer's.`,
+      `Copy that file here as ${P.join(home, 'secrets', 'convex-key')} without opening or pasting it anywhere, delete the copy there, and set sync.url in runner.json here to the same address as in the first computer's (and sync.site too, if it has one).`,
       'Then restart this runner (tb restart), and its threads show on your phone and your first computer.',
     ];
   }
   return [
     `On the computer you set up first, run: tb runner add ${called} --ssh ${user}@${hostname}`,
     "It gives this computer's runner a key of its own and the deployment's address, over ssh. Then restart the runner here (tb restart), and its threads show on your phone and your first computer.",
-    'That needs an ssh server here, and ssh from the first computer has to work without a password or a question: connect once by hand first. tb runner add says which it hit if it fails.',
+    `That needs an ssh server here, and ssh from the first computer has to work without a password or a question. Run ssh -o ForwardAgent=no -o ClearAllForwardings=yes -o ForwardX11=no ${user}@${hostname} there once by hand: answer yes to the host key only if its fingerprint matches this computer's (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub here), and if it asks for a password, run ssh-copy-id -o ClearAllForwardings=yes ${user}@${hostname}. tb runner add says which it hit if it fails.`,
   ];
 }
 

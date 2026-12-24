@@ -12,7 +12,7 @@ const root = path.join(import.meta.dirname, '..', '..', '..');
 const load = (...parts: string[]) => import(pathToFileURL(path.join(root, ...parts)).href);
 const { hasCommand, joinStepsElsewhere, missingLinuxPackages, wordsFor } = await load('scripts', 'setup-platform.mjs');
 const { appPlaces, desktopEntry, hasDesktop, missingBuildTools, putInPlace } = await load('scripts', 'desktop-app.mjs');
-const { npmCommand, toolCommand } = await load('runner', 'scripts', 'node-tools.mjs');
+const { npmCommand, toolCommand, withNodeFirst } = await load('runner', 'scripts', 'node-tools.mjs');
 
 test('npm and the Convex CLI run on Node itself on Windows, and as npm and npx elsewhere', () => {
   const win = { platform: 'win32', node: 'C:\\Program Files\\nodejs\\node.exe' };
@@ -23,6 +23,12 @@ test('npm and the Convex CLI run on Node itself on Windows, and as npm and npx e
   assert.deepEqual(npmCommand(['ci'], mac), ['/opt/node/bin/npm', ['ci']]);
   assert.deepEqual(toolCommand('/bear', 'convex', args, mac), ['/opt/node/bin/npx', ['convex', ...args]]);
   assert.throws(() => toolCommand('/bear', 'toString', []), /No tool called/);
+});
+
+test("this Node's folder goes first on PATH, whatever Windows calls it", () => {
+  assert.deepEqual(withNodeFirst({ Path: 'C:\\a', X: '1' }, { platform: 'win32', node: 'C:\\n\\node.exe' }), { X: '1', PATH: 'C:\\n;C:\\a' });
+  assert.deepEqual(withNodeFirst({ PATH: '/a', Path: 'mine' }, { platform: 'linux', node: '/n/node' }), { Path: 'mine', PATH: '/n:/a' });
+  assert.equal(withNodeFirst({}, { platform: 'linux', node: '/n/node' }).PATH, '/n:');
 });
 
 test('the scripts Windows runs in place of npx are where the packages put them', (t) => {
@@ -58,6 +64,7 @@ test('off a Mac, setup says this computer, and on Windows the command that runs 
   const linux = wordsFor('linux');
   assert.equal(linux('1. This Mac'), '1. This computer');
   assert.equal(linux("8. Runner and Mac app, on this Mac's disk"), "8. Runner and desktop app, on this computer's disk");
+  assert.equal(linux('4. Convex: skipped (this Mac joins a Threadbear another Mac set up)'), '4. Convex: skipped (this computer joins a Threadbear another computer set up)');
   assert.equal(linux('./threadbear setup --yes'), './threadbear setup --yes');
   assert.equal(wordsFor('win32')('run ./threadbear setup --yes'), 'run node scripts\\setup.mjs --yes');
 });
@@ -102,6 +109,8 @@ test('a program is replaced whole, with nothing left behind', () => {
   const [from, to] = [path.join(dir, 'built'), path.join(dir, 'app')];
   fs.writeFileSync(from, 'one');
   putInPlace(from, to);
+  // One left by an install over a running app.
+  fs.writeFileSync(`${to}.old-1`, 'zero');
   fs.writeFileSync(from, 'two');
   putInPlace(from, to);
   assert.equal(fs.readFileSync(to, 'utf8'), 'two');

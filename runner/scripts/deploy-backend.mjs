@@ -26,7 +26,7 @@ import { ConvexAdminError, convexEnv, prodArgs, readConvexAdmin, websiteBuildAdd
 import { Fail, stepRetryingNetwork } from './deploy-steps.mjs';
 import { BackfillStatusError, backfillsAt, isBackfillDone, lastJson, rearmCursor, STEPPING_FILE, withStepping } from './backend-stones.mjs';
 import { FUNCTION_PATHS, SITE_PATHS, EXPORT_PATHS } from './backend-snapshot.mjs';
-import { npmCommand, toolCommand } from './node-tools.mjs';
+import { npmCommand, toolCommand, withNodeFirst } from './node-tools.mjs';
 import { takeWindowsLock } from './windows-lock.mjs';
 
 const HELP = `deploy-backend.mjs: deploy convex/ and web/ at a commit to the runner's Convex deployment, if they changed.
@@ -299,7 +299,7 @@ async function main(argv) {
 
   // Only the key picks the deployment: anything left over from a checkout's
   // .env.local or a thread's environment could point somewhere else.
-  const env = convexEnv(admin, { ...process.env, PATH: [path.dirname(process.execPath), process.env.PATH ?? ''].join(path.delimiter) });
+  const env = convexEnv(admin, withNodeFirst(process.env));
   const convex = (args) => toolCommand(tmp, 'convex', args);
   const opts = { cwd: tmp, env };
 

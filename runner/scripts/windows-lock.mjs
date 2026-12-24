@@ -5,18 +5,13 @@
 // Nothing is ever sent through it. (tb land's lock, src/worktrees.ts, is the
 // same idea held by a child process.)
 import crypto from 'node:crypto';
-import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
+import { realPath } from '../src/platform.ts';
 
 // Named by the data folder, however its path was spelled (case, 8.3 names).
 export function lockPipeName(home) {
-  let real = path.resolve(home);
-  try {
-    real = fs.realpathSync.native(real);
-  } catch {
-    // not made yet
-  }
+  const real = realPath(path.resolve(home));
   return `\\\\.\\pipe\\threadbear-backend-${crypto.createHash('sha256').update(real.toLowerCase()).digest('hex').slice(0, 32)}`;
 }
 

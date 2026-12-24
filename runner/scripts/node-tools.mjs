@@ -22,6 +22,16 @@ export function npmCommand(args, { platform, node } = here()) {
   return runOnNode(npmBeside(node, platform), args, node);
 }
 
+// `env` with this Node's folder first on its PATH. Windows calls it Path, and
+// a copy of the environment with both spellings may pass on the wrong one.
+export function withNodeFirst(env, { platform, node } = here()) {
+  const win = platform === 'win32';
+  const P = win ? path.win32 : path.posix;
+  const isPath = (k) => k === 'PATH' || (win && k.toUpperCase() === 'PATH');
+  const was = env.PATH ?? Object.entries(env).find(([k]) => isPath(k))?.[1] ?? '';
+  return { ...Object.fromEntries(Object.entries(env).filter(([k]) => !isPath(k))), PATH: [P.dirname(node), was].join(P.delimiter) };
+}
+
 // `dir` is the folder whose node_modules has the tool.
 export function toolCommand(dir, tool, args, { platform, node } = here()) {
   if (!Object.hasOwn(TOOLS, tool)) throw new Error(`No tool called ${tool}`);

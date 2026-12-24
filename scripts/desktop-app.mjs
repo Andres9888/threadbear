@@ -36,7 +36,7 @@ function realProbe() {
     // Visual Studio's own finder: where it is with the C++ tools, or nothing.
     msvc: () => {
       const vswhere = path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Microsoft Visual Studio', 'Installer', 'vswhere.exe');
-      return Boolean(quiet(vswhere, ['-latest', '-products', '*', '-requires', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64', '-property', 'installationPath']).stdout?.trim());
+      return Boolean(quiet(vswhere, ['-latest', '-products', '*', '-requires', `Microsoft.VisualStudio.Component.VC.Tools.${process.arch === 'arm64' ? 'ARM64' : 'x86.x64'}`, '-property', 'installationPath']).stdout?.trim());
     },
     compiler: () => Boolean(onPath('cc', process.env.PATH ?? '')),
     library: (name) => quiet('pkg-config', ['--exists', name]).status === 0,
@@ -81,10 +81,19 @@ export function desktopEntry({ exe, icon }) {
 
 // Puts a program in place. One that's running can't be written over (Windows
 // refuses, and Linux says it's busy), but it can be renamed, so the old one
-// is moved aside, and goes at the next install if it was still running.
+// is moved aside, and goes at a later install once nothing runs it.
 export function putInPlace(from, to) {
-  const aside = `${to}.old`;
-  fs.rmSync(aside, { force: true });
+  const clearOld = () => {
+    for (const name of fs.readdirSync(path.dirname(to)).filter((n) => n.startsWith(`${path.basename(to)}.old-`))) {
+      try {
+        fs.rmSync(path.join(path.dirname(to), name), { force: true });
+      } catch {
+        // still running
+      }
+    }
+  };
+  clearOld();
+  const aside = `${to}.old-${Date.now()}`;
   const next = `${to}.new`;
   fs.copyFileSync(from, next);
   if (process.platform !== 'win32') fs.chmodSync(next, 0o755);
@@ -96,11 +105,7 @@ export function putInPlace(from, to) {
     if (had) fs.renameSync(aside, to);
     throw e;
   }
-  try {
-    fs.rmSync(aside, { force: true });
-  } catch {
-    // still running
-  }
+  clearOld();
 }
 
 function startMenuShortcut({ exe, dir, menu }) {

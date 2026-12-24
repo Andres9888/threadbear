@@ -36,8 +36,8 @@ Run these and fix what's missing before going on:
 
 ### On Windows
 
-Windows 10 or 11, as the person who'll use it, in PowerShell. The runner and
-the app need no admin rights. It's native, with no WSL, and newer than the
+Windows 10 or 11, as the person who'll use it, in PowerShell. Setup itself
+needs no admin rights, but installing Microsoft's C++ tools for the app does. It's native, with no WSL, and newer than the
 Mac, so expect rough edges: a project's patches run only when clicked, its
 hooks and worktree setup don't run by themselves, and the Mac-only tools are
 off.
@@ -94,7 +94,8 @@ does too), run `gh auth login --web` and **Ask** them to approve it in the
 browser. If they'd rather not use GitHub, a plain
 `git clone https://github.com/mikecann/threadbear ~/threadbear` works too:
 setup then makes Mike's repo their `upstream`, and they can fork later.
-Work from `~/threadbear` from here on (`$HOME\threadbear` in PowerShell).
+Work from `~/threadbear` from here on. In PowerShell, run the two halves as
+two lines (Windows' own has no `&&`); the folder is `$HOME\threadbear`.
 
 ## 3. Run setup
 
