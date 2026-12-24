@@ -1343,7 +1343,10 @@ export const councilPart = {
       // Only what keepLongScripts wrote: not through a link, nor waiting on a
       // pipe, nor more than a script may be (4 bytes a character at most).
       const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
-      fd = fs.openSync(path.join(this.councilScriptsDir(threadId), path.basename(e.scriptFile)), O_RDONLY | (O_NOFOLLOW ?? 0) | (O_NONBLOCK ?? 0));
+      const file = path.join(this.councilScriptsDir(threadId), path.basename(e.scriptFile));
+      // Windows has no O_NOFOLLOW, so a link is looked for first there.
+      if (O_NOFOLLOW === undefined && !fs.lstatSync(file).isFile()) throw new Error('not a script the runner kept');
+      fd = fs.openSync(file, O_RDONLY | (O_NOFOLLOW ?? 0) | (O_NONBLOCK ?? 0));
       const stat = fs.fstatSync(fd);
       if (!stat.isFile() || stat.size > SCRIPT_CHARS * 4) throw new Error('not a script the runner kept');
       return fs.readFileSync(fd, 'utf8');

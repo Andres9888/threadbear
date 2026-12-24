@@ -103,6 +103,12 @@ function escapeForRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
 }
 
+// A folder as a text may spell it: on Windows with either slash.
+function spelling(dir: string): string {
+  const re = escapeForRegex(dir);
+  return process.platform === 'win32' ? re.replace(/\\[\\/]/g, () => '[\\\\/]') : re;
+}
+
 function expandHome(p: string, home: string): string {
   return p.replace(/^(?:~|\$HOME|\$\{HOME\})(?=$|[\\/])/, () => home);
 }
@@ -123,6 +129,23 @@ async function realPath(p: string): Promise<string> {
       head = up;
     }
   }
+}
+
+// The places a path written with `..` could be. Windows takes `link\..` out of
+// a path before it looks, so there it is beside the link; Git Bash, which
+// models run there, follows the link first, as other systems do. So on
+// Windows it is both.
+async function realPaths(p: string): Promise<string[]> {
+  const found = await realPath(p);
+  if (process.platform !== 'win32') return [found];
+  let followed = path.parse(p).root;
+  const parts = p.slice(followed.length).split(/[\\/]+/);
+  if (!parts.includes('..')) return [found];
+  for (const part of parts) {
+    if (part === '..') followed = path.dirname(await realPath(followed));
+    else followed = path.join(followed, part);
+  }
+  return [...new Set([found, await realPath(followed)])];
 }
 
 // The kept folder that has `file`: the deepest, as poolForFolder picks. More
@@ -154,7 +177,7 @@ function pathsIn(text: string, roots: readonly Root[], home: string): string[] {
     const spelled = new Set([root.folder, root.lexical, root.real]);
     for (const dir of [root.lexical, root.real]) if (isInside(dir, home)) for (const h of ['~', '$HOME', '${HOME}']) spelled.add(h + dir.slice(home.length));
     for (const dir of spelled) {
-      const re = new RegExp(`(?<![\\p{L}\\p{N}_.~-])${escapeForRegex(dir.replace(/[\\/]+$/, ''))}(?![\\p{L}\\p{N}_-]|\\.[\\p{L}\\p{N}_])([\\\\/][^\\s"'\`<>|*?]{0,1000})?`, FOLDS_CASE ? 'giu' : 'gu');
+      const re = new RegExp(`(?<![\\p{L}\\p{N}_.~-])${spelling(dir.replace(/[\\/]+$/, ''))}(?![\\p{L}\\p{N}_-]|\\.[\\p{L}\\p{N}_])([\\\\/][^\\s"'\`<>|*?]{0,1000})?`, FOLDS_CASE ? 'giu' : 'gu');
       for (const m of plain.matchAll(re)) out.add(m[0].replace(/[),.;:!\]}]+$/, ''));
     }
   }
@@ -178,7 +201,7 @@ function relativeIn(text: string, roots: readonly Root[], cwd: string): string[]
     for (const dir of new Set([root.lexical, root.real])) {
       const rel = isInside(dir, cwd) ? path.relative(cwd, dir) : '';
       if (!rel.includes(' ')) continue;
-      for (const m of plain.matchAll(new RegExp(`(?<![\\p{L}\\p{N}_.~/-])${escapeForRegex(rel)}[\\\\/][^\\s"'\`<>|*?]{0,1000}`, FOLDS_CASE ? 'giu' : 'gu'))) found.push(m[0]);
+      for (const m of plain.matchAll(new RegExp(`(?<![\\p{L}\\p{N}_.~/-])${spelling(rel)}[\\\\/][^\\s"'\`<>|*?]{0,1000}`, FOLDS_CASE ? 'giu' : 'gu'))) found.push(m[0]);
     }
   }
   return [...new Set(found.map((x) => x.replace(/(?::\d+){1,2}$|#.*$/, '').replace(/[.:!}]+$/, '')))];
@@ -545,7 +568,7 @@ async function find(o: KeptMentionsOptions, stopped: () => boolean): Promise<Kep
     const raw = expandHome(said, home);
     await addPath(said, at(said));
     // Not resolved first: `link/..` is wherever the link goes.
-    await addWithMain(said, await realPath(path.isAbsolute(raw) ? raw : `${cwd}${path.sep}${raw}`));
+    for (const file of await realPaths(path.isAbsolute(raw) ? raw : `${cwd}${path.sep}${raw}`)) await addWithMain(said, file);
   }
   // Most start with nothing that is in the folder, so that is looked up once
   // for each first word.
@@ -555,9 +578,10 @@ async function find(o: KeptMentionsOptions, stopped: () => boolean): Promise<Kep
     const first = said.split('/')[0]!;
     if (!starts.has(first)) starts.set(first, await isThere(path.join(cwd, first)));
     if (!starts.get(first)) continue;
-    const file = await realPath(`${cwd}${path.sep}${said}`);
-    const root = rootsOf(file, roots)[0];
-    if (!root || (await leadsSomewhere(file, root))) await addWithMain(said, file);
+    for (const file of await realPaths(`${cwd}${path.sep}${said}`)) {
+      const root = rootsOf(file, roots)[0];
+      if (!root || (await leadsSomewhere(file, root))) await addWithMain(said, file);
+    }
   }
 
   const addresses = addressesIn(text);

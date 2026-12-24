@@ -2148,7 +2148,7 @@ test("council: a checkout with two pools' folders in it goes to neither's logins
   h.cfg.pools = (h.cfg.pools as { id: string }[]).map((p) => ({ ...p, folders: [p.id === 'work' ? a : b] })) as never;
   const id = await start(a!, 'claude-3');
   h.runner.send(id, '/council phone or runner?');
-  await until('the refusal', () => h.said(id).some((n) => /^The council didn't start: this thread's own folder is in a checkout that has .*\/b, a folder kept for Own's logins, inside it/.test(n)));
+  await until('the refusal', () => h.said(id).some((n) => /^The council didn't start: this thread's own folder is in a checkout that has .*[\\/]b, a folder kept for Own's logins, inside it/.test(n)));
   nothingSent(id);
 });
 
