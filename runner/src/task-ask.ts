@@ -24,6 +24,8 @@ const SAY_MAX = 1200;
 const LABEL_MAX = 48;
 const OFFERS_MAX = 3;
 const ADDS_MAX = 20;
+// All the buttons together: Convex keeps an answer for the phone up to 256 KB.
+const OFFERS_BYTES_MAX = 200 * 1024;
 const TAGS_MAX = 12;
 const PROJECTS_MAX = 12;
 // The other tasks it's shown: the open ones most like this one and the
@@ -126,7 +128,8 @@ function isPrivateTask(t: ProjectTask, isPrivate: (projectId: string) => boolean
   return [t.projectId, ...listMemberships(t)].some(isPrivate);
 }
 
-function taskLine(t: ProjectTask, titles: Map<string, string>, long = false): string {
+// hidden: private tasks, which aren't named even by id.
+function taskLine(t: ProjectTask, titles: Map<string, string>, hidden: ReadonlySet<string>, long = false): string {
   const parts = [
     t.id,
     `#${t.number}`,
@@ -137,7 +140,7 @@ function taskLine(t: ProjectTask, titles: Map<string, string>, long = false): st
     ...(t.kind ? [t.kind] : []),
     ...(t.tags?.length ? [`tags ${t.tags.join(', ')}`] : []),
     ...(listMemberships(t).length ? [`in ${listMemberships(t).map((id) => titles.get(id) ?? id).join(', ')}`] : []),
-    ...(t.parentId ? [`under ${t.parentId}`] : []),
+    ...(t.parentId && !hidden.has(t.parentId) ? [`under ${t.parentId}`] : []),
     oneLine(t.title, TASK_TITLE_MAX),
   ];
   if (!long && t.details) parts.push(oneLine(t.details, DETAILS_SHOWN));
@@ -174,7 +177,9 @@ export function buildTaskAskPrompt(d: Pick<TaskAskDeps, 'now' | 'tasks' | 'proje
   const today = localDay(d.now());
   const projects = d.projects().filter((p) => !d.isPrivate(p.id));
   const titles = new Map(projects.map((p) => [p.id, p.title]));
-  const others = pickOthers(task, d.tasks(), text, d.isPrivate);
+  const all = d.tasks();
+  const hidden = new Set(all.filter((t) => isPrivateTask(t, d.isPrivate)).map((t) => t.id));
+  const others = pickOthers(task, all, text, d.isPrivate);
   const lists = [...new Set(others.open.map((t) => t.list).filter((l): l is string => !!l))];
   const undated = `Undated conditions: put the condition in the title ("Look at the video again once the launch is out", using when, once or after), shortening the rest of the title rather than the condition if it's over the limit, set list to Backlog and state to todo${d.ready() ? ', and say it comes back when they mention that in Threadbear' : ', and say they will need to bring it back themselves'}. ${d.alwaysDue() ? 'Also set due to a sensible day to look again, two to four weeks from now, and say which. Every task you add needs a due as well: the day they name, else a sensible one.' : 'Set due to null.'}`;
   return [
@@ -186,14 +191,14 @@ export function buildTaskAskPrompt(d: Pick<TaskAskDeps, 'now' | 'tasks' | 'proje
     ...(lists.length ? [`Lists in use: ${lists.join(', ')}`] : []),
     '',
     'Their other open tasks:',
-    ...(others.open.length ? others.open.map((t) => taskLine(t, titles)) : ['none']),
+    ...(others.open.length ? others.open.map((t) => taskLine(t, titles, hidden)) : ['none']),
     ...(others.left ? [`${others.left} more open ones aren't shown, the least like this. If a group they mean could reach those, say you may have missed some.`] : []),
     '',
     'Finished or dropped ones that look alike:',
-    ...(others.closed.length ? others.closed.map((t) => taskLine(t, titles)) : ['none']),
+    ...(others.closed.length ? others.closed.map((t) => taskLine(t, titles, hidden)) : ['none']),
     '',
     'The open task:',
-    taskLine(task, titles, true),
+    taskLine(task, titles, hidden, true),
     ...(task.details ? [`Details: ${task.details}`] : []),
     ...(comments.length ? ['Comments:', ...comments.map((c) => `- ${oneLine(c, 400)}`)] : []),
     ...(turns.length ? ['', 'Earlier in this conversation:', ...turns.flatMap((t) => [`They said: ${t.asked}`, `You said: ${t.said}`])] : []),
@@ -221,7 +226,8 @@ function realDay(v: unknown): v is string {
   return Number.isFinite(at) && new Date(at).toISOString().slice(0, 10) === v;
 }
 
-type SetContext = { task: ProjectTask; projects: ReadonlySet<string>; tasks: ReadonlyMap<string, ProjectTask> };
+// all: private ones too, for a merge or a drop that takes one along unseen.
+type SetContext = { task: ProjectTask; projects: ReadonlySet<string>; tasks: ReadonlyMap<string, ProjectTask>; all: ReadonlyMap<string, ProjectTask> };
 
 // The model's `set`, as the fields it changes on this task. `bad` are the
 // ones it got wrong, in the words the box uses: with any, none of it is made
@@ -372,6 +378,16 @@ function mergeAll(keep: ProjectTask, drops: readonly ProjectTask[], tasks: Reado
   return [...(Object.keys(set).length ? [change(keep, set)] : []), ...rest];
 }
 
+// More than an app can send back to undo it (phone:applyTaskChanges), what a
+// drop takes along included.
+function isTooMuch(changes: readonly TaskChange[], all: ReadonlyMap<string, ProjectTask>): boolean {
+  const named = new Set(changes.map((c) => c.taskId));
+  const drops = changes.filter((c) => c.set.state === 'dropped');
+  const along = drops.length ? [...all.values()].filter((t) => !isClosed(t) && !named.has(t.id) && drops.some((c) => isUnder(t, c.taskId, all))) : [];
+  const undone = [...changes, ...along.map((t) => change(t, { state: 'dropped' }))];
+  return undone.length > 0 && findTaskChangesProblem(undone) !== undefined;
+}
+
 const listIds = (v: unknown): unknown[] => (Array.isArray(v) ? [...new Set(v)] : [v]);
 
 // Entries of {tasks: [ids], set} as one change per task, a task in two of
@@ -396,13 +412,18 @@ function readGroups(entries: readonly { tasks: unknown; set: unknown }[], ctx: O
   for (const [task, v] of asked) {
     const read = readSet(v, { ...ctx, task });
     for (const b of read.bad) bad.add(b);
-    if (Object.keys(read.set).length) changes.push({ task, set: read.set });
+    // A button that says it drops one does only that to it.
+    const set: TaskFields = read.set.state === 'dropped' ? { state: 'dropped' } : read.set;
+    if (Object.keys(set).length) changes.push({ task, set });
   }
   return { changes, bad: [...bad], gave: asked.size > 0 || bad.size > 0 };
 }
 
 function readOffers(v: unknown, open: ProjectTask, ctx: Omit<SetContext, 'task'>): TaskOffer[] {
   const out: TaskOffer[] = [];
+  const offer = (o: TaskOffer) => {
+    if (!isTooMuch(o.changes, ctx.all) && Buffer.byteLength(JSON.stringify([...out, o])) <= OFFERS_BYTES_MAX) out.push(o);
+  };
   for (const o of Array.isArray(v) ? v : []) {
     if (!isObject(o) || out.length >= OFFERS_MAX) continue;
     const label = typeof o.label === 'string' ? oneLine(o.label.replace(/\{\{\s*(t_[a-z0-9]+)\s*\}\}/g, (_, id: string) => (ctx.tasks.has(id) ? `#${ctx.tasks.get(id)!.number}` : '')), LABEL_MAX) : '';
@@ -411,15 +432,19 @@ function readOffers(v: unknown, open: ProjectTask, ctx: Omit<SetContext, 'task'>
       const keep = typeof o.merge.keep === 'string' ? ctx.tasks.get(o.merge.keep) : undefined;
       const drops = listIds(o.merge.drop).map((id) => (typeof id === 'string' ? ctx.tasks.get(id) : undefined));
       if (!keep || !drops.length || !drops.every((t) => t !== undefined)) continue;
-      const changes = mergeAll(keep, drops, ctx.tasks);
-      if (changes && !findTaskChangesProblem(changes)) out.push({ label, changes, done: `Merged. ${drops.length === 1 ? `${chip(drops[0]!)} is closed, and what was on it is` : `${drops.length} are closed, and what was on them is`} on ${keep.id === open.id ? 'this one' : chip(keep)}.` });
+      const changes = mergeAll(keep, drops, ctx.all);
+      if (!changes) continue;
+      const details = changes.find((c) => c.taskId === keep.id)?.set.details ?? keep.details ?? '';
+      const left = drops.filter((t) => t.details?.trim() && !details.includes(t.details.trim()) && !details.includes(`From #${t.number} (`));
+      const where = keep.id === open.id ? 'this one' : chip(keep);
+      offer({ label, changes, done: `Merged. ${drops.length === 1 ? `${chip(drops[0]!)} is closed, and what was on it is` : `${drops.length} are closed, and what was on them is`} on ${where}.${left.length ? ` There was no room for the details of ${andList(left.map((t) => `#${t.number}`), 'and')}, so they're still there.` : ''}` });
       continue;
     }
     const { changes, bad } = readGroups([{ tasks: o.tasks, set: o.set }], ctx);
     // Half of what the button says would be a surprise.
     if (bad.length || !changes.length) continue;
     const made = changes.map((c) => change(c.task, c.set));
-    if (!findTaskChangesProblem(made)) out.push({ label, changes: made, done: changes.every((c) => c.set.state === 'dropped') ? `Dropped ${nameDropped(changes.map((c) => c.task), open)}.` : 'Done.' });
+    offer({ label, changes: made, done: changes.every((c) => c.set.state === 'dropped') ? `Dropped ${nameDropped(changes.map((c) => c.task), open)}.` : 'Done.' });
   }
   return out;
 }
@@ -441,14 +466,16 @@ function readAdds(v: unknown, open: ProjectTask, ctx: Omit<SetContext, 'task'>):
     if (!title) bad.add('title');
     if (state === 'done' || state === 'dropped') bad.add('status');
     if (!title || bad.size) continue;
-    // Under another it goes where that one is (the store's create).
-    const projects = isObject(a) && a.projects !== undefined ? (projectIds ?? []) : listMemberships(open).filter((id) => ctx.projects.has(id));
+    // Under another it goes where that one is (the store's create), and in
+    // any project they named.
+    const named = projectIds ?? [];
+    const projects = isObject(a) && a.projects !== undefined ? named : listMemberships(open).filter((id) => ctx.projects.has(id));
     adds.push({
       ...rest,
       title,
       by: 'you',
       ...(state ? { state } : {}),
-      ...(parentId && parent ? { parentId, projectId: parent.projectId } : { projectId: projects[0] ?? 'unfiled', projectIds: projects, ...(rest.list === undefined && !state ? { list: 'Backlog' } : {}) }),
+      ...(parentId && parent ? { parentId, projectId: parent.projectId, ...(named.length ? { projectIds: [...new Set([...listMemberships(parent), ...named])] } : {}) } : { projectId: projects[0] ?? 'unfiled', projectIds: projects, ...(rest.list === undefined && !state ? { list: 'Backlog' } : {}) }),
     });
   }
   return { adds, bad: [...bad] };
@@ -476,6 +503,7 @@ type Answer = {
   offers: TaskOffer[];
   task: ProjectTask;
   tasks: ReadonlyMap<string, ProjectTask>;
+  all: ReadonlyMap<string, ProjectTask>;
 };
 
 // One go at the model, its answer checked against the tasks as they are once
@@ -502,14 +530,15 @@ async function readAnswer(d: TaskAskDeps, asked: ProjectTask, prompt: string, ti
   }
   // A private one isn't something it was shown, so it can't be named or
   // changed.
-  const tasks = new Map(d.tasks().filter((t) => !isPrivateTask(t, d.isPrivate)).map((t) => [t.id, t]));
+  const all = d.tasks();
+  const tasks = new Map(all.filter((t) => !isPrivateTask(t, d.isPrivate)).map((t) => [t.id, t]));
   const task = tasks.get(taskId);
   if (!task) return { reason: "That task isn't here any more." };
-  const ctx = { projects: new Set(d.projects().map((p) => p.id).filter((id) => !d.isPrivate(id))), tasks };
+  const ctx = { projects: new Set(d.projects().map((p) => p.id).filter((id) => !d.isPrivate(id))), tasks, all: new Map(all.map((t) => [t.id, t])) };
   const others = (Array.isArray(got.others) ? got.others : []).filter(isObject).map((o) => ({ tasks: o.tasks, set: o.set }));
   const { changes, bad, gave } = readGroups([{ tasks: taskId, set: got.set }, ...others], ctx);
   const { adds, bad: badAdds } = readAdds(got.add, task, ctx);
-  return { raw: res.value.trim(), said, changes, adds, bad: [...new Set([...bad, ...badAdds])], gave, offers: readOffers(got.offers, task, ctx), task, tasks };
+  return { raw: res.value.trim(), said, changes, adds, bad: [...new Set([...bad, ...badAdds])], gave, offers: readOffers(got.offers, task, ctx), task, tasks, all: ctx.all };
 }
 
 export async function askAboutTask(d: TaskAskDeps, taskId: string, text: string, turns: readonly AskTurn[] = []): Promise<TaskAskResult> {
@@ -540,7 +569,7 @@ export async function askAboutTask(d: TaskAskDeps, taskId: string, text: string,
   }
   const made = changes.map((c) => change(c.task, c.set));
   // No more than an Undo from a phone can put back (phone:applyTaskChanges).
-  if (made.length && findTaskChangesProblem(made)) return { reason: TOO_MANY };
+  if (made.length && isTooMuch(made, read.all)) return { reason: TOO_MANY };
   const dropped = changes.filter((c) => c.set.state === 'dropped').map((c) => c.task);
   if (dropped.length && adds.length) return { say: "I can't drop tasks and add others in one go, so nothing changed. Ask for one, then the other." };
   // Dropping is a button, whatever the model made of it, and what came with
@@ -563,7 +592,8 @@ export async function askAboutTask(d: TaskAskDeps, taskId: string, text: string,
       d.log.info('task change refused', { taskId, changed: made.length, added: adds.length, error: String(err) });
       return { reason: `That couldn't be changed. ${err instanceof Error ? err.message : ''}`.trim() };
     }
-    // The apps show Undo or the buttons, not both.
+    // The apps show Undo or the buttons, not both, so it says what's left.
+    if (offers.length) say = `${sayWithChips(said, task, tasks, added)} Undo has the buttons' place, so ask again to: ${offers.map((o) => o.label).join('; ')}.`;
     offers = [];
   } else if (gave) {
     say = "It's already like that, so nothing changed.";

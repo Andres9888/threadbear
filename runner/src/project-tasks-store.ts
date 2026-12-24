@@ -942,7 +942,10 @@ export class ProjectTaskStore {
         const fields = TASK_FIELDS.filter((f) => !isDeepStrictEqual(is[f], was[f]));
         if (fields.length) out.push({ taskId: id, set: readTaskFields(old, fields), was: readTaskFields(now, fields) });
       }
-      return out;
+      // Last made, first put back: tasks moved under one another could loop
+      // part way in any other order. What a drop took along comes after it.
+      const order = new Map(changes.map((c, i) => [c.taskId, i]));
+      return out.sort((a, b) => (order.get(b.taskId) ?? -1) - (order.get(a.taskId) ?? -1));
     };
     const write = (c: TaskChange) => this.update(c.taskId, { ...c.set, by, ...(c.comment ? { comment: c.comment } : {}), ...(by === 'librarian' ? { userAsked: true } : {}) });
     const added: ProjectTask[] = [];
@@ -950,8 +953,9 @@ export class ProjectTaskStore {
       for (const c of changes) write(c);
       for (const a of adds) added.push(this.create(a));
     } catch (e) {
-      for (const t of added) this.remove(t.id);
       for (const c of undoing()) write(c);
+      // Last, as an old backend refuses deletes.
+      for (const t of added) this.remove(t.id);
       throw e;
     }
     const unadd = added.map((t): TaskChange => ({ taskId: t.id, set: { state: 'dropped' }, was: { state: t.state } }));

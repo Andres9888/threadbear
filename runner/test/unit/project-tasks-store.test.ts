@@ -2888,6 +2888,35 @@ test('the librarian adds tasks when told to, names them, and Undo drops them', a
   assert.deepEqual([store.list({ all: true }).length, store.get(t.id)?.priority], [count, undefined]);
 });
 
+test('what a big change leaves is put back whole, and a button does what it says', async () => {
+  const { store, rpc, say, prompts } = askBox({ private: 'p2' });
+  const [a, b, c] = ['A', 'B', 'C'].map((title) => store.create({ projectId: 'p1', title, by: 'you' })) as [ProjectTask, ProjectTask, ProjectTask];
+  store.update(a.id, { parentId: b.id });
+  const parents = () => [a, b, c].map((x) => store.get(x.id)?.parentId);
+  const ask = async (x: unknown) => (say(x), await rpc['tasks.ask']!({ taskId: a.id, text: 'do it' }) as Asked);
+  // Turned round: put back in the order made, these would go in a loop.
+  const turned = await ask({ say: 'Done.', set: { parent: null }, others: [{ tasks: [b.id], set: { parent: c.id } }, { tasks: [c.id], set: { parent: a.id } }] });
+  assert.deepEqual(parents(), [undefined, c.id, a.id]);
+  await rpc['tasks.apply']!({ changes: turned.undo, undo: true });
+  assert.deepEqual(parents(), [b.id, undefined, undefined]);
+  assert.match((await ask({ say: 'Done.', set: { parent: null }, others: [{ tasks: [b.id], set: { parent: c.id } }, { tasks: [c.id], set: { parent: a.id } }], add: [{ title: '.' }] })).reason ?? '', /couldn't be changed/);
+  assert.deepEqual(parents(), [b.id, undefined, undefined], 'the same when a new task is refused after them');
+  // Only what the label says, and a private subtask goes along with a merge.
+  const drop = await ask({ say: 'Dropped.', set: { state: 'dropped', title: 'Rewritten' } });
+  assert.deepEqual((drop.offers![0]!.changes[0] as { set: unknown }).set, { state: 'dropped' });
+  const secret = store.create({ projectId: 'p1', projectIds: ['p1', 'p2'], title: 'Hush', parentId: c.id, by: 'you' });
+  const both = await ask({ say: 'Raised it.', set: { priority: 'high' }, offers: [{ label: 'Merge C into this', merge: { keep: a.id, drop: c.id } }] });
+  assert.deepEqual([both.offers, both.say], [undefined, "Raised it. Undo has the buttons' place, so ask again to: Merge C into this."]);
+  const merge = await ask({ say: 'Same.', offers: [{ label: 'Merge C into this', merge: { keep: a.id, drop: c.id } }] });
+  await rpc['tasks.apply']!({ changes: merge.offers![0]!.changes });
+  assert.deepEqual([store.get(secret.id)?.state, store.get(secret.id)?.parentId], ['todo', a.id]);
+  const child = store.create({ projectId: 'p1', title: 'Seen', parentId: secret.id, by: 'you' });
+  store.update(child.id, { projectIds: ['p1'] });
+  await ask({ say: 'Hi.' });
+  assert.match(prompts.at(-1)!, /Seen/);
+  assert.doesNotMatch(prompts.at(-1)!, new RegExp(secret.id));
+});
+
 test('private projects never reach the librarian box, and it follows the date setting for undated conditions', async () => {
   const { store, rpc, deps, prompts, say } = askBox({ private: 'p2', alwaysDue: true });
   const t = store.create({ projectId: 'p1', title: 'Look at the salary video', by: 'you' });
