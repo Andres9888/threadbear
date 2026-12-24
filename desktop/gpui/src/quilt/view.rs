@@ -809,7 +809,8 @@ impl QuiltView {
             _ => {
                 moving |= self.lift(now, still);
                 moving |= !still && t < 0.8;
-                moving |= self.move_tag(now, still);
+                // It comes in once there's a quilt for it to hang from.
+                moving |= self.up.is_some() && self.move_tag(now, still);
                 (
                     None,
                     rules::hanging(&sewn, &self.lifted),
