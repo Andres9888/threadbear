@@ -336,6 +336,22 @@ test('a failed upload leaves the mark, and after a sleep goes again with a fresh
   clock.t += 20 * 60_000;
   await u.run();
   assert.equal(be.stored.get(A)!.throughSeq, 3);
+  // Its limit raised: at once, not once the pause is over. Still over: paused again.
+  t.add(user('four'));
+  index.catchUp(A);
+  be.fail = 'later';
+  await u.run();
+  clock.t += 60_000;
+  u.limitSet();
+  await u.run();
+  assert.deepEqual([u.status().state, be.stored.get(A)!.throughSeq], ['over', 3]);
+  be.fail = undefined;
+  await u.run();
+  assert.equal(be.stored.get(A)!.throughSeq, 3, 'paused');
+  u.limitSet();
+  await u.run();
+  await until(() => be.stored.get(A)!.throughSeq === 4, 'sent');
+  assert.equal(u.status().state, 'up');
 });
 
 test("a look cut off by the index stopped on purpose (a handover, closing) isn't a failure: no warning, no backoff, the marks read again; the index lost still is", async () => {

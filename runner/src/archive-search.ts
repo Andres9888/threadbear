@@ -36,7 +36,7 @@ import { ArchiveUploader, IndexStopped, formatArchiveUpload, type ArchiveTextBac
 import type { Confirm, Refusal } from './archive-index.ts';
 import type { BuildResult, BuildStep, GaveUp, PeriodBuilt } from './archive-build.ts';
 import { periodSpan, samePeriod, type Period } from './archive-periods.ts';
-import { errorKind, putOrder, putPeriod, PutForbidden, waitsOn, type Live, type LiveSegment, type PutOutcome, type SegmentBackend } from './archive-put.ts';
+import { errorKind, MOST_REPLACED, putOrder, putPeriod, PutForbidden, replacesFor, waitsOn, type Live, type LiveSegment, type PutOutcome, type SegmentBackend } from './archive-put.ts';
 import { keepFolder } from './archive-keep.ts';
 import { compare, type CloudAnswer } from './archive-compare.ts';
 import { farNotes, farRange, writeElsewhere, type Elsewhere, type ElsewhereSearch, type Held, type Written } from './archive-elsewhere.ts';
@@ -83,7 +83,7 @@ export type ArchiveRequest = { id: number } & (
   // `mine`: the runner's threads, for what of them a search in Convex may miss.
   | { kind: 'indexState'; look?: Look; going?: Period; mine?: Known[] }
   | { kind: 'buildNote'; period?: Period; how: Noted; needs?: number }
-  | { kind: 'buildPieces'; t0: number; t1: number | null; live?: LiveSegment[] }
+  | { kind: 'buildPieces'; t0: number; t1: number | null; live?: LiveSegment[]; many?: true }
   | { kind: 'buildStart'; t0: number; t1: number | null; held: string[] }
   | { kind: 'buildRun'; nums: { threadId: string; num: number }[]; runnerId: string; answerMs?: number; sliceMs?: number; maxSegment?: number }
   | { kind: 'buildMore' }
@@ -115,7 +115,7 @@ export type Look = { live: Live; free: Free };
 // pace is up. `look`: it needs a Look first. Neither: nothing's due.
 export type BuildDue = { due?: { period: Period; order: Period[]; layout: Period[]; early?: true; join?: true }; look?: true };
 // How far the index in Convex goes, as the worker sees it (archive-progress.ts).
-export type IndexState = Pick<IndexStatus, 'progress' | 'wait'> & { leftOut: LeftOut; proof?: Proof; unproved?: true };
+export type IndexState = Pick<IndexStatus, 'progress' | 'wait' | 'many'> & { leftOut: LeftOut; proof?: Proof; unproved?: true };
 // What the schedule notes of a try (archive-worker.ts buildNote).
 type Noted = 'begun' | 'excused' | 'sized' | 'refused' | 'lost' | 'failed';
 // A period cut smaller: all its pieces, and those to build.
@@ -811,6 +811,16 @@ export class ArchiveSearch implements ArchiveToolControl {
           gaveUp.push({ ...p, why: `not built: ${behind}`, put: true });
           continue;
         }
+        const cutUp = async (many?: true): Promise<boolean> => {
+          const cut = await this.index.call<Pieces | undefined>({ kind: 'buildPieces', ...p!, ...(state ? { live: state.live.segments } : {}), ...(many ? { many } : {}) }, 60_000);
+          if (!cut) return false;
+          queue.unshift(...putOrder(cut.build, state?.live.segments ?? [], cut.all));
+          const was = p!;
+          if (to) to.layout = to.layout.flatMap((q) => (samePeriod(q, was) ? cut.all : [q]));
+          return true;
+        };
+        // More live segments start in it than one put may replace: in pieces first, each with its own, till few enough are left.
+        if (state && replacesFor(state.live.segments, p).length > MOST_REPLACED && (await cutUp(true))) continue;
         if (to) this.going = p;
         await note(p, 'begun');
         let got: Awaited<ReturnType<typeof this.buildPeriod>>;
@@ -854,12 +864,7 @@ export class ArchiveSearch implements ArchiveToolControl {
           continue;
         }
         if ('tooBig' in result) {
-          const cut = await this.index.call<Pieces | undefined>({ kind: 'buildPieces', ...p, ...(state ? { live: state.live.segments } : {}) }, 60_000);
-          if (cut) {
-            queue.unshift(...putOrder(cut.build, state?.live.segments ?? [], cut.all));
-            const was = p;
-            if (to) to.layout = to.layout.flatMap((q) => (samePeriod(q, was) ? cut.all : [q]));
-          } else {
+          if (!(await cutUp())) {
             await note(p, 'sized', { needs: SEG_MAX_BYTES + 1 });
             const why = `${result.tooBig}, and an hour isn't cut any smaller`;
             say(p, why, "thread index: an hour too big for one index segment, so what's new in it can't be found from other computers");
@@ -1224,6 +1229,7 @@ export class ArchiveSearch implements ArchiveToolControl {
     return {
       ...(progress ? { progress } : {}),
       ...(s.wait ? { wait: s.wait } : {}),
+      ...(s.many ? { many: s.many } : {}),
       leftOut: { held: this.names(held, held.size), cut: this.names(cut.ids, cut.n), part: this.names(part.ids, part.n), again: this.names(again.ids, again.n), refused: this.names(refused.ids, refused.n), unread: this.names(unread.ids, unread.n), stuck: this.names(stuck, stuck.length), noNum },
       ...(s.proof ? { proof: this.proven(s.proof) } : s.unproved ? { unproved: s.unproved } : {}),
       sent: this.sentNow(),
@@ -1252,6 +1258,7 @@ export class ArchiveSearch implements ArchiveToolControl {
   limitSet(): void {
     this.limits++;
     this.look = undefined;
+    this.uploader?.limitSet();
   }
 
   /**

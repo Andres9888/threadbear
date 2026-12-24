@@ -3377,3 +3377,20 @@ computer's threads for search" (`archiveShare`, `runner/src/archive-share.ts`).
   on Windows, a schedule's check: `peer.ts` goes by the job a process is in
   there, and a check isn't put in one, so it may count as the user (a button's
   command isn't run on Windows at all).
+
+## Stage 6, piece 2 (24 Dec, API 184): three limits that failed quietly
+
+- **More than 64 live segments in one period.** Convex refuses a put that
+  replaces more, and it was built and refused for ever. Now it's laid out in
+  smaller periods, as one too big is, until 64 or fewer are left, and then
+  whole again (`seg_big.many`). All of its text can be found all along.
+  The same is done for a period only the newest part of which is among the 512
+  below, once nothing else is due: its newer pieces can be joined, the whole
+  of it can't, and with nothing after it to join that would have been for good.
+- **More than 512 live segments.** `archive:liveSegments` gave the oldest, so
+  today's put waited until enough old ones had been joined. Asked with `newest`
+  it gives the newest, and `tb status` says a search looks only in those. A
+  search already took the newest first, 512 of a computer's and 2,000 in all,
+  and says when there are more.
+- **A limit raised while uploads are paused.** Setting it clears the pause on
+  that computer. Any other waits out its own, 15 minutes at most.

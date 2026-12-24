@@ -26,7 +26,7 @@ import { packFiles } from './archive-format.ts';
 import { buildDir, SegmentBuild, type BuildResult, type BuildStep } from './archive-build.ts';
 import { periodOf, samePeriod, stillPlanned, type Period } from './archive-periods.ts';
 import { lastPut, nextDue, SHARED, waits, type Last, type PeriodState } from './archive-schedule.ts';
-import { inPeriod, type LiveSegment } from './archive-put.ts';
+import { inPeriod, partListed, type LiveSegment } from './archive-put.ts';
 import { progressOf } from './archive-progress.ts';
 import type { ArchiveReply, ArchiveRequest, BuildDue, IndexState, Pieces } from './archive-search.ts';
 import { failWords, maskFailWords } from './archive-fail-words.ts';
@@ -588,13 +588,17 @@ function answer(req: ArchiveRequest): unknown {
       const now = Date.now();
       if (req.look) {
         const { segments, more } = req.look.live;
+        index.fewer(req.look.live);
         index.dropsReach(segments);
         lastLive = more ? undefined : segments;
       }
       const { periods, all } = index.periodStates(req.look?.live.segments ?? lastLive ?? []);
       if (waits(all, now, newestDrop(periods), SHARED)) return {} satisfies BuildDue;
       if (!req.look) return { look: true } satisfies BuildDue;
-      const due = nextDue(periods, req.look, now, index.lastTried(now));
+      const next = (all: PeriodState[]) => nextDue(all, req.look!, now, index!.lastTried(now));
+      // Nothing due of what Convex lists, and one it lists only the newest part of: none of it can be put, so it's laid out smaller, and its newer pieces can.
+      const part = partListed(periods, req.look.live);
+      const due = next(periods) ?? (part && index.noteBig(part, true) ? next(index.periodStates(req.look.live.segments).periods) : undefined);
       return (due ? { due: { ...due, layout: index.periods() } } : {}) satisfies BuildDue;
     }
     case 'indexState': {
@@ -605,7 +609,7 @@ function answer(req: ArchiveRequest): unknown {
       // Convex holding more segments than it lists, or not asked yet what it holds: nothing's known of any thread.
       const asked = req.mine && req.look && !req.look.live.more && index.marksRead();
       const proof = asked ? index.proof(req.mine!, req.look!.live.segments, PROOF_MS, PROOF_LOOK_MS) : undefined;
-      return { ...(req.look ? { progress: progressOf(periods, req.look, now, index.builtAt(), req.going) } : {}), ...(wait ? { wait } : {}), leftOut: index.leftOut([...failed.keys()].filter((id) => !cutFailed.has(id)), [...cutFailed.keys()]), ...(proof ? { proof } : asked ? { unproved: true as const } : {}) } satisfies IndexState;
+      return { ...(req.look ? { progress: progressOf(periods, req.look, now, index.builtAt(), req.going) } : {}), ...(wait ? { wait } : {}), ...(req.look?.live.more ? { many: req.look.live.segments.length } : {}), leftOut: index.leftOut([...failed.keys()].filter((id) => !cutFailed.has(id)), [...cutFailed.keys()]), ...(proof ? { proof } : asked ? { unproved: true as const } : {}) } satisfies IndexState;
     }
     case 'buildNote': {
       // The schedule's tries. `begun`, before a build: a failure unless it's
@@ -642,7 +646,7 @@ function answer(req: ArchiveRequest): unknown {
       // given what it holds, or with no text; nor one it holds in parts, which
       // the schedule joins in its own time). None when it can't be cut.
       const p = { t0: req.t0, t1: req.t1 };
-      if (!index.noteBig(p)) return undefined;
+      if (!index.noteBig(p, req.many)) return undefined;
       if (before && samePeriod(before.p, p)) index.untry(p, before.was);
       const all = index.periodStates(req.live ?? []).periods.filter((q) => inPeriod(q.t0, p));
       const bare = (q: Period): Period => ({ t0: q.t0, t1: q.t1 });

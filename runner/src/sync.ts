@@ -281,7 +281,8 @@ const SPEND_LIMIT_API_VERSION = 139;
 // API 182: other computers' agents do too, once the user lets each
 // (ARCHIVE_KEYED_SEARCH_API_VERSION).
 // API 183: the heartbeat's `threadSearch` (THREAD_SEARCH_API_VERSION).
-export const BACKEND_API_VERSION = 183;
+// API 184: archive:liveSegments' `newest` (ARCHIVE_NEWEST_API_VERSION).
+export const BACKEND_API_VERSION = 184;
 // An index segment's part (up to 8 MiB) is given the time it takes at a
 // slow uplink (1 Mbit/s: a phone hotspot, hotel wifi), never less than any
 // other POST: at 15 s a part needs 4.5 Mbit/s, so a slower link could never
@@ -607,6 +608,8 @@ export const ASK_TASK_API_VERSION = 177;
 // the main Mac can tell one that isn't let share from one it isn't turned on
 // at (archive:listRunnerArchives).
 export const THREAD_SEARCH_API_VERSION = 183;
+// archive:liveSegments gives the newest it can when asked, of more than it gives at once.
+const ARCHIVE_NEWEST_API_VERSION = 184;
 export type ThreadSearchHere = 'off' | 'here' | 'shared';
 // Not started past this: the box takes one back after 45 seconds unstarted,
 // and a change made after it said nothing was would be a surprise.
@@ -3737,6 +3740,7 @@ export class ConvexSync {
     const v152 = this.backendApiVersion >= ARCHIVE_LIMITS_API_VERSION;
     // Before it, a file's own seqs aren't an argument it knows.
     const v178 = this.backendApiVersion >= ARCHIVE_FIND_API_VERSION;
+    const newest = this.backendApiVersion >= ARCHIVE_NEWEST_API_VERSION;
     return {
       uploadUrl: async (resend, bytes) => (await post('mutation', 'archive:textUploadUrl', v152 ? { ...(resend ? { resend } : {}), ...(bytes !== undefined ? { bytes } : {}) } : {})) as string,
       upload: (url, bytes) => this.upload(url, bytes, 'application/octet-stream'),
@@ -3755,7 +3759,8 @@ export class ConvexSync {
       ...(this.backendApiVersion >= (this.ownerKey() ? ARCHIVE_SEGMENTS_API_VERSION : ARCHIVE_KEYED_SEGMENTS_API_VERSION)
         ? {
             segments: {
-              liveSegments: async () => (await post('query', 'archive:liveSegments', {})) as Live,
+              // The newest it can give, from 184: today's is then always among them.
+              liveSegments: async () => (await post('query', 'archive:liveSegments', newest ? { newest } : {})) as Live,
               indexUploadUrl: async (a) => (await post('mutation', 'archive:indexUploadUrl', a)) as string,
               upload: (url, bytes) => this.upload(url, bytes, 'application/octet-stream', indexPartTimeoutMs(bytes.length)),
               // An action: as a query goes, never scrubbed (it holds no text).

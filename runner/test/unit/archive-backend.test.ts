@@ -11,6 +11,7 @@ import { call, claimAndFinish, load, memoryBackend, outcome, THREAD_BASICS } fro
 import { ARCHIVE_FORMAT, MAX_PARTS } from '../../src/archive-format.ts';
 import { frontBytes, MAX_SEGMENT_BYTES, PART_BYTES, readFront, SegmentReader, SEG_MAX_BYTES, SEG_MAX_PARTS, SLOT_BYTES, type SegmentHeader } from '../../src/archive-segment.ts';
 import { INDEX_SHARE } from '../../src/archive-limits.ts';
+import { MOST_REPLACED } from '../../src/archive-put.ts';
 import { SegmentWriter } from '../../src/archive-segment-build.ts';
 import { actionCtx, boxBackend, BOX_RUNNER } from '../helpers/box-backend.ts';
 
@@ -2282,6 +2283,16 @@ test('S4a F15: liveSegments answers at most 512, in t0 order, saying there are m
   const one = b.rows('archiveSegments').find((s) => s.t0 === MAX_LIVE + 1)!;
   await b.ctx.db.patch(one._id, { retireAt: Date.now() + RETIRE_MS });
   assert.deepEqual([(await live(b)).more, (await live(b)).segments.length], [false, MAX_LIVE]);
+});
+
+test('S9: liveSegments asked for the newest gives those, in t0 order, and says so; the runner cuts a month at the most one put may replace', async () => {
+  const b = await setup4();
+  for (let i = MAX_LIVE; i >= 0; i--) await segment(b, LAPTOP, MiB, 1, { t0: i + 1 });
+  const got = await call(b.ctx, archive.liveSegments, { key: OWNER, runnerId: LAPTOP, newest: true });
+  assert.deepEqual([got.more, got.newest], [true, true]);
+  assert.deepEqual(got.segments.map((s: { t0: number }) => s.t0), Array.from({ length: MAX_LIVE }, (_, i) => i + 2));
+  assert.equal('newest' in (await live(b)), false, 'an older runner gets what it always has');
+  assert.equal(MOST_REPLACED, (load('archiveFiles') as { MAX_REPLACES: number }).MAX_REPLACES);
 });
 
 test('S4a F16: more than 64 live segments starting in the span is tooMany, and nothing is retired', async () => {

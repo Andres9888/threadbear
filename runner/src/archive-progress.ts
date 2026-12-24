@@ -38,6 +38,8 @@ export type IndexStatus = {
   // holds text of one still to be read (or it isn't known what it holds), so a
   // build now would lack it. `marks`: what it holds hasn't been read yet.
   wait?: { reading: number; short?: true } | 'marks' | 'start' | 'failed';
+  // Convex holds it in more pieces than this many, the most one search looks in of a computer's (convex/archiveSearch.ts MOST_LIVE).
+  many?: number;
   // The names of the first few of each, those that may be shown.
   // `refused`: Convex won't take its text yet. `unread`: its file couldn't be read.
   // `cut`: something removed from it couldn't be taken out of this computer's index (an older runner doesn't say).
@@ -192,6 +194,7 @@ export function formatIndex(s: IndexStatus | NoIndex, now = Date.now()): string 
   const lines = [`${head} ${state}${next}; ${mib(s.sent.bytes)} sent since ${clock(s.sent.since, now)}, ${count(s.sent.puts, 'upload')} done`];
   if (p && (reading ?? marks)) lines.push(`    ${reading ?? `nothing goes up: ${many || `it ${marks}`}`}`);
   else if (many && !marks) lines.push(`    ${many}, so it may miss some`);
+  if (s.many) lines.push(`    it's in more than ${s.many} pieces, and a search looks only in the newest of them: older text may not be found until they've been joined, which goes on by itself`);
   if (p && s.wait === 'start') lines.push('    nothing goes up in the first few minutes after the runner starts');
   if (s.failing || (p && s.wait === 'failed')) lines.push(`    the last try failed, will try again${s.failing ? `: ${s.failing}` : ''}`);
   const text = s.text && textLine(s.text, now);

@@ -330,6 +330,8 @@ export class ArchiveUploader {
   private pausedUntil = 0;
   private overUntil = 0;
   private failUntil = 0;
+  // The archive's limit was set since the last look began.
+  private limit = false;
   private failures = 0;
   private closed = false;
   private stat: UploadStatus = { state: 'starting', sent: 0, bytes: 0, behind: 0, named: 'unlisted' };
@@ -372,6 +374,12 @@ export class ArchiveUploader {
     this.marks = undefined;
     this.waiting.clear();
     this.sweep = 0;
+  }
+
+  /** The archive's limit was set (tb archive limits): how much there's room for is asked again now, not once a pause at the old one is over. */
+  limitSet(): void {
+    this.limit = true;
+    void this.run();
   }
 
   /** The index has been told of every thread that's private now. */
@@ -469,6 +477,12 @@ export class ArchiveUploader {
     try {
       do {
         this.again = false;
+        if (this.limit) {
+          this.limit = false;
+          this.overUntil = 0;
+          if (this.stat.state === 'over') this.pausedUntil = 0;
+          this.marksDue = true;
+        }
         await this.pass();
       } while (this.again && !this.closed);
     } catch (e) {

@@ -417,17 +417,21 @@ const segmentOut = v.object({ id: v.id('archiveSegments'), t0: v.number(), t1: v
 
 /**
  * The runner's live segments (not retired), in t0 order, at most MAX_LIVE;
- * `more` when there are more (the runner builds nothing then). What a put's
+ * `more` when there are more: the oldest are given then or, asked for with
+ * `newest` (API 184), the newest, and the answer says so. What a put's
  * `replaces` is planned from.
  */
 export const liveSegments = query({
-  args: { key: v.string(), runnerId: v.string() },
-  returns: v.object({ segments: v.array(segmentOut), more: v.boolean() }),
-  handler: async (ctx, { key, runnerId }) => {
+  args: { key: v.string(), runnerId: v.string(), newest: v.optional(v.boolean()) },
+  returns: v.object({ segments: v.array(segmentOut), more: v.boolean(), newest: v.optional(v.literal(true)) }),
+  handler: async (ctx, { key, runnerId, newest }) => {
     const caller = await runnerAuth(ctx, key, 'liveSegments');
     await actAs(ctx, caller, runnerId);
-    const rows = await liveIn(ctx, runnerId, 0, null).take(MAX_LIVE + 1);
-    return { segments: rows.slice(0, MAX_LIVE).map((s) => ({ id: s._id, t0: s.t0, t1: s.t1, builtRev: s.builtRev, buildSeq: s.buildSeq, parts: s.parts, bytes: s.bytes, at: s.at })), more: rows.length > MAX_LIVE };
+    const all = liveIn(ctx, runnerId, 0, null);
+    const rows = await (newest ? all.order('desc') : all).take(MAX_LIVE + 1);
+    const given = rows.slice(0, MAX_LIVE);
+    if (newest) given.reverse();
+    return { ...(newest ? { newest: true as const } : {}), segments: given.map((s) => ({ id: s._id, t0: s.t0, t1: s.t1, builtRev: s.builtRev, buildSeq: s.buildSeq, parts: s.parts, bytes: s.bytes, at: s.at })), more: rows.length > MAX_LIVE };
   },
 });
 

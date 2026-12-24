@@ -32,6 +32,7 @@ import { SCRUB_RULES_VERSION, scrubEveryString } from './redaction.ts';
 import { firstOwnSeq, MAX_BLOCK_TEXT, type ArchiveBlock } from './archive-format.ts';
 import { dayStart, layout, periodOf, UNDATED_END, type Period } from './archive-periods.ts';
 import { NAMES, type LeftOut } from './archive-progress.ts';
+import { allListed, MOST_REPLACED, replacesFor, type Live } from './archive-put.ts';
 import type { DirtOf, PeriodState, Last } from './archive-schedule.ts';
 import { snippet } from './archive-snippet.ts';
 import { prove, type Firsts, type Proof } from './archive-proof.ts';
@@ -638,7 +639,9 @@ export class ArchiveIndex {
     // Spans whose segment was too big for one put: laid out smaller from then on (archive-periods.ts, layout).
     this.db.exec('CREATE TABLE IF NOT EXISTS seg_big(t0 INTEGER NOT NULL, t1 INTEGER NOT NULL, PRIMARY KEY(t0, t1))');
     // When it was found so (a try, for the wait between joins: lastTried).
-    if (!(this.db.prepare('PRAGMA table_info(seg_big)').all() as { name: string }[]).some((c) => c.name === 'at')) this.db.exec('ALTER TABLE seg_big ADD COLUMN at INTEGER');
+    // `many`: cut for how many live segments it had, not its size (noteBig).
+    const has = (this.db.prepare('PRAGMA table_info(seg_big)').all() as { name: string }[]).map((c) => c.name);
+    for (const c of ['at', 'many']) if (!has.includes(c)) this.db.exec(`ALTER TABLE seg_big ADD COLUMN ${c} INTEGER`);
     // Two counters that only go up: a touch's (`dseq`) and a build's (`buildSeq`).
     this.db.exec("INSERT OR IGNORE INTO meta(key, value) VALUES('dseq', '0'); INSERT OR IGNORE INTO meta(key, value) VALUES('buildSeq', '0')");
     // Threads a snapshot left out whole that it would otherwise have built
@@ -2960,11 +2963,20 @@ export class ArchiveIndex {
    * A period's segment came out too big for one put: laid out smaller from
    * now on. False: it can't be. The tail isn't noted: it has more than its
    * hour, so what's too big of it now needn't be once that's closed.
+   * `many`: not too big, but with more live segments than one put may
+   * replace, so only till its pieces' own puts have left few enough (fewer).
    */
-  noteBig(p: Period): boolean {
+  noteBig(p: Period, many?: boolean): boolean {
     if (p.t1 === null) return false;
-    this.write('INSERT OR IGNORE INTO seg_big(t0, t1, at) VALUES (?, ?, ?)', p.t0, p.t1, this.clock());
+    if (many) this.write('INSERT OR IGNORE INTO seg_big(t0, t1, many) VALUES (?, ?, 1)', p.t0, p.t1);
+    else this.write('INSERT INTO seg_big(t0, t1, at) VALUES (?, ?, ?) ON CONFLICT(t0, t1) DO UPDATE SET at = coalesce(at, excluded.at), many = NULL', p.t0, p.t1, this.clock());
     return !this.periods().some((q) => q.t0 === p.t0 && q.t1 === p.t1);
+  }
+
+  /** Periods cut only for how many live segments they had, laid out whole again once Convex holds few enough. */
+  fewer(live: Live): void {
+    for (const p of this.read('SELECT t0, t1 FROM seg_big WHERE many = 1').all() as { t0: number; t1: number }[])
+      if (allListed(live, p) && replacesFor(live.segments, p).length <= MOST_REPLACED) this.write('DELETE FROM seg_big WHERE t0 = ? AND t1 = ?', p.t0, p.t1);
   }
 
   /** The periods laid out now with a dirty hour. */

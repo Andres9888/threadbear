@@ -15,6 +15,7 @@ import { setEnvironmentData } from 'node:worker_threads';
 import { tmpDir } from '../helpers/tmp.ts';
 import { FakeBackend } from '../helpers/archive-text-backend.ts';
 import { convexSegments } from '../helpers/segment-backend.ts';
+import { call, load } from '../helpers/convex-memory.ts';
 import { ArchiveIndex } from '../../src/archive-index.ts';
 import { Peers, writeDrainInfo, type PeerClient } from '../../src/handover.ts';
 import { endWorker, startWorker } from '../../src/worker-end.ts';
@@ -244,7 +245,8 @@ test("S4-1: allowed no more, before the upload has heard so: nothing is built fo
     const { usage } = c.cs;
     let asked = 0;
     c.cs.usage = async () => (asked++, { bytes: 0, files: 0, cap: 1, allowance: 0 });
-    c.s.limitSet();
+    // Asked again by the schedule alone (limitSet has the upload ask too).
+    (c.s as unknown as { look?: unknown }).look = undefined;
     // One that takes no more room than what it replaces wouldn't go either.
     await cutFirst(c);
     await c.uploaded(A);
@@ -5595,6 +5597,79 @@ test('S7: more live segments than Convex lists: as the oldest go, it is asked ag
     const puts = await c.pass();
     assert.ok(spanOf(puts).includes(TODAY), spanOf(puts).join());
     assert.deepEqual(await c.live(), [TODAY]);
+  }));
+
+test('S9: more live segments in a month than one put may replace: put in pieces, then as one, all of its text findable all along', () =>
+  using({}, async (c) => {
+    c.threads[A]!.add(Date.UTC(2026, 10, 5), user('november'));
+    await c.say(A, 'today');
+    await c.pass(HOUR);
+    assert.deepEqual(await c.find('november'), [NOV]);
+    const [was] = c.cs.b.rows('archiveSegments').filter((s) => s.t0 === Date.UTC(2026, 10, 1) && !s.retireAt);
+    // As one that never joined them would leave it: an hour each, over four days in each of its weeks.
+    const { _id, _creationTime, ...row } = was as unknown as { _id: string; _creationTime: number } & Record<string, unknown>;
+    for (const day of [2, 9, 16, 23]) for (let h = 0; h < 20; h++) await c.cs.b.ctx.db.insert('archiveSegments', { ...row, put: `x${day}-${h}`, t0: Date.UTC(2026, 10, day, h), t1: Date.UTC(2026, 10, day, h + 1), bytes: 1 });
+    assert.ok((await c.cs.live()).segments.filter((s) => span(s) !== TODAY && s.t0 < Date.UTC(2026, 11, 1)).length > 64);
+    const nov = async () => (await c.exactly()).filter((x) => x < '2026-12');
+    // Something new in it, in another of its weeks, so that it's put.
+    await c.say(A, 'late', Date.UTC(2026, 10, 20));
+    for (let h = 0; h < 80 && (await nov()).join() !== NOV; h++) {
+      await c.pass(HOUR);
+      assert.ok((await c.find('november')).length >= 1, `hour ${h}`);
+    }
+    assert.deepEqual(await nov(), [NOV]);
+    assert.deepEqual([await c.find('november'), await c.find('late')], [[NOV], [NOV]]);
+    assert.ok(c.cs.b.rows('archiveSegments').every((s) => (s.replaces as unknown[]).length <= 64));
+    assert.deepEqual(c.said, []);
+  }));
+
+test('S9: more live segments than Convex gives at once: the newest are given, so today goes first, and tb status says older text may not be found', () =>
+  using({}, async (c) => {
+    const { liveSegments } = c.cs.api;
+    c.cs.api.liveSegments = async () => (await liveSegments(), call(c.cs.b.ctx, load('archive').liveSegments, { key: 'owner-key', runnerId: 'laptop000001', newest: true }) as Promise<Live>);
+    const front = { format: 1, tokenizer: '', rules: 1, seed: 1, docs: 1, tokens: 1, slots: 1, postingsStart: 1, bytes: 1 };
+    for (let i = 520; i > 0; i--) await c.cs.b.ctx.db.insert('archiveSegments', { runnerId: 'laptop000001', put: `o${i}`, replaces: [], t0: Date.UTC(2026, 11, 22) - i * DAY, t1: Date.UTC(2026, 11, 22) - (i - 1) * DAY, builtRev: 1, buildSeq: 1, parts: 1, bytes: 1, at: 1, front });
+    await c.say(A, 'today');
+    const live = await c.cs.api.liveSegments();
+    assert.deepEqual([live.more, live.newest, live.segments.length], [true, true, 512]);
+    assert.ok(live.segments.every((s, i) => !i || s.t0 > live.segments[i - 1]!.t0), 'in order');
+    let first: string | undefined;
+    c.cs.hooks.ticket = () => ((first ??= periodSpan((c.s as unknown as { going: Period }).going)), undefined);
+    await c.s.scheduleNow();
+    assert.equal(first, '2026-12-22..now');
+    assert.ok((await c.cs.api.liveSegments()).segments.some((s) => span(s) === TODAY && s.at !== 1), 'put');
+    assert.match(formatIndex({ sent: { since: 0, puts: 0, bytes: 0 }, leftOut: { held: { n: 0, names: [] }, part: { n: 0, names: [] }, again: { n: 0, names: [] }, refused: { n: 0, names: [] }, unread: { n: 0, names: [] }, stuck: { n: 0, names: [] }, noNum: 0 }, many: 512 }, c.now()), /in more than 512 pieces, and a search looks only in the newest/);
+    // Joined month by month, it's soon all given again.
+    await c.pass(12 * HOUR, 15 * MIN);
+    assert.equal((await c.cs.api.liveSegments()).more, false);
+  }));
+
+// The newest 512 as Convex gives them, those of a month among them in an hour each from its start.
+const hourly = async (c: Runner, from: number, n: number) => {
+  const { liveSegments } = c.cs.api;
+  c.cs.api.liveSegments = async () => (await liveSegments(), call(c.cs.b.ctx, load('archive').liveSegments, { key: 'owner-key', runnerId: 'laptop000001', newest: true }) as Promise<Live>);
+  const [was] = c.cs.b.rows('archiveSegments').filter((s) => s.t0 === from && !s.retireAt);
+  const { _id, _creationTime, ...row } = was as unknown as { _id: string; _creationTime: number } & Record<string, unknown>;
+  await c.cs.b.ctx.db.delete(_id as never);
+  for (let h = 0; h < n; h++) await c.cs.b.ctx.db.insert('archiveSegments', { ...row, put: `h${h}`, t0: from + h * HOUR, t1: from + (h + 1) * HOUR, bytes: 1 });
+};
+
+test('S9: a closed month the 512 newest reach only part of, all after it as it should be: joined all the same, whichever hour of it they reach', () =>
+  using({}, async (c) => {
+    c.threads[A]!.add(Date.UTC(2026, 10, 5), user('november'));
+    c.threads[A]!.add(Date.UTC(2026, 11, 2), user('first'));
+    c.threads[A]!.add(Date.UTC(2026, 11, 9), user('second'));
+    await c.say(A, 'today');
+    await c.pass(3 * HOUR);
+    const others = (await c.exactly()).filter((x) => x !== NOV);
+    assert.equal(others.length, 3);
+    await hourly(c, Date.UTC(2026, 10, 1), 510);
+    const live = await c.cs.api.liveSegments();
+    assert.deepEqual([live.more, live.segments.length, live.segments[0]!.t0], [true, 512, Date.UTC(2026, 10, 1, 1)]);
+    for (let h = 0; h < 48 && !(await c.exactly()).includes(NOV); h++) await c.pass(HOUR);
+    assert.deepEqual((await c.exactly()).filter((x) => x < '2026-12'), [NOV]);
+    assert.deepEqual([(await c.cs.api.liveSegments()).more, await c.find('november')], [false, [NOV]]);
+    assert.deepEqual(c.said, []);
   }));
 
 test("S7: Convex's own count of revisions gone back (another deployment): its marks read again put it right, and segments go", () =>

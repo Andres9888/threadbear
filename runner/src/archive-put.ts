@@ -19,7 +19,8 @@ import crypto from 'node:crypto';
 import { periodOf, periodSpan, type Period } from './archive-periods.ts';
 
 export type LiveSegment = { id: string; t0: number; t1: number | null; builtRev?: number; buildSeq?: number; parts?: number; bytes?: number; at?: number };
-export type Live = { segments: LiveSegment[]; more: boolean };
+// `more`: Convex holds more than these, all older than them (`newest`, API 184) or all newer.
+export type Live = { segments: LiveSegment[]; more: boolean; newest?: true };
 type PutRefused = 'stale' | 'gone' | 'front' | 'tooMany' | 'badArgs';
 export type PutAnswer = { ok: true; id?: string; taken?: number } | { refused: PutRefused; message: string };
 // What the backend gives the sequence (sync.ts archiveText, API 169).
@@ -32,6 +33,8 @@ export type SegmentBackend = {
 
 // Tries at one period in one run, of every kind together.
 const PUT_TRIES = 6;
+// The most live segments one put may replace (convex/archiveFiles.ts MAX_REPLACES): a period with more is put in pieces first (archive-worker.ts buildPieces).
+export const MOST_REPLACED = 64;
 // The first wait before the same put again after a `retryLater`, doubling.
 const PUT_RETRY_MS = 2_000;
 
@@ -122,10 +125,20 @@ export function putOrder(dirty: readonly Period[], live: LiveSegment[], layout: 
   return want.sort((a, b) => b.t0 - a.t0);
 }
 
-/** Whether `live` lists every live segment starting in `p` (all of them do, unless Convex has `more` than it lists, oldest first). */
+/** Whether `live` lists every live segment starting in `p` (all of them do, unless Convex has `more` than it lists). */
 export function allListed(live: Live, p: Period): boolean {
   const last = live.segments.at(-1);
+  // One not listed may start when the oldest that is does.
+  if (live.more && live.newest) return p.t0 > live.segments[0]!.t0;
   return !live.more || (p.t1 !== null && last !== undefined && p.t1 <= last.t0);
+}
+
+/** The period the oldest of the `newest` listed starts in, when more of them do: they can't be joined as it is, as those not listed may start in it too. */
+export function partListed<P extends Period>(periods: readonly P[], live: Live): P | undefined {
+  const oldest = live.segments[0];
+  if (!live.more || !live.newest || !oldest) return undefined;
+  const p = periods.find((q) => inPeriod(oldest.t0, q));
+  return p && replacesFor(live.segments, p).length > 1 ? p : undefined;
 }
 
 // A thrown error's kind (ConvexError's `data.kind`, or as convexPoster words it).
