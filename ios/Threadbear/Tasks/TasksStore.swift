@@ -124,7 +124,7 @@ final class TasksStore {
     /// The Inbox's tasks, most pressing first (InboxTasks).
     private(set) var inboxTasks: [TaskView.Pair] = []
     /// The task each thread in the Inbox stands for there, by thread.
-    private(set) var inboxHeld: [String: TaskView.Pair] = [:]
+    private(set) var inboxHeld: [String: InboxTasks.Held] = [:]
 
     struct ProjectName: Equatable, Identifiable {
         var id: String

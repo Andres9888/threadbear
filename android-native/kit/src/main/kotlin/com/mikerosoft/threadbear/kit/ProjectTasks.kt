@@ -138,13 +138,15 @@ enum class TaskThreadLive { NEEDS_YOU, RUNNING }
 /**
  * What a thread is doing, for the status of a task it's on, as the Mac's
  * thread_live: stuck on a card or a review, or asking, needs the user; still
- * at its own work runs. Null for neither.
+ * at its own work runs, not one only waiting for other threads or a restart.
+ * Null for neither.
  */
 val PhoneThread.taskLive: TaskThreadLive?
     get() = when (waitState) {
         null -> if (needsYou) TaskThreadLive.NEEDS_YOU else if (isBusy) TaskThreadLive.RUNNING else null
         WaitState.CARD, WaitState.REVIEW, WaitState.NEEDS_YOU -> TaskThreadLive.NEEDS_YOU
-        else -> if (waitState.section == PhoneSection.RUNNING) TaskThreadLive.RUNNING else null
+        WaitState.WORKING, WaitState.JOB, WaitState.LANDING, WaitState.SENDING -> TaskThreadLive.RUNNING
+        else -> if (isBusy) TaskThreadLive.RUNNING else null
     }
 
 object ProjectTasks {

@@ -194,8 +194,9 @@ private fun InboxTaskRow(pair: TaskPair, state: TasksState, actions: TaskActions
 
 /** On a thread's row, the task it stands for: "#26 Yesterday", before its place. */
 @Composable
-fun ThreadTaskTag(task: PhoneTask, now: Instant) {
-    val due = TaskDates.findDueDay(task.due)?.let { TaskDates.getDueLabel(it, now.atZone(ZoneId.systemDefault()).toLocalDate()) }
+fun ThreadTaskTag(held: InboxTasks.Held, now: Instant) {
+    val task = held.task
+    val due = held.due?.let { TaskDates.getDueLabel(it, now.atZone(ZoneId.systemDefault()).toLocalDate()) }
     val spoken = listOfNotNull("Task ${task.number}", due?.let { if (it.tone == DueTone.LATE) "overdue, ${it.text}" else "due ${it.text}" }).joinToString(", ")
     Row(
         Modifier.clip(RoundedCornerShape(5.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(horizontal = 5.dp, vertical = 1.dp)

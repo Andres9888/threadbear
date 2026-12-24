@@ -104,7 +104,7 @@ data class TasksState(
     /** The Inbox's tasks, most pressing first ([InboxTasks]). */
     val inboxTasks: List<TaskPair> = emptyList(),
     /** The task each thread in the Inbox stands for there, by thread. */
-    val inboxHeld: Map<String, TaskPair> = emptyMap(),
+    val inboxHeld: Map<String, InboxTasks.Held> = emptyMap(),
 ) {
     /** The saved view picked, if one is. Its own sort and grouping hold while it is, as on the Mac. */
     val view: SavedTaskView? get() = filter.findView(input.views)

@@ -468,6 +468,7 @@ button.fold:hover > svg:last-child, button.fold:focus-visible > svg:last-child {
 .row .shared { width: 12px; height: 12px; color: var(--faint); flex: none; }
 /* The task a thread in the Inbox stands for, before its place. */
 .row .task-tag { display: inline-flex; gap: 4px; margin-right: 6px; padding: 0 4px; border-radius: 4px; background: var(--hover); font-size: 11px; font-variant-numeric: tabular-nums; }
+.row .task-tag:hover { color: var(--text); text-decoration: underline; }
 .row .task-tag .late { color: var(--red); }
 .row .task-tag .today { color: var(--orange); }
 /* A task's circle stands in the gutter, so its title lines up with the

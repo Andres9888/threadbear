@@ -18,8 +18,15 @@ public enum InboxTasks {
         /// The ones over the threads, most pressing first.
         public var tasks: [TaskView.Pair] = []
         /// The ones left out because a thread in the Inbox stands for them, by thread.
-        public var held: [String: TaskView.Pair] = [:]
+        public var held: [String: Held] = [:]
         public init() {}
+    }
+
+    /// A task a thread's row stands for, with the day it's due, its own or its
+    /// nearest parent's, as that's what put it there.
+    public struct Held {
+        public var task: PhoneTask
+        public var due: TaskDay?
     }
 
     /// The tasks to list. `finished` is where an agent
@@ -38,8 +45,8 @@ public enum InboxTasks {
             }
         }
         let byId = Dictionary(fed.map { ($0.task.id, $0) }, uniquingKeysWith: { first, _ in first })
-        out.held = stands.compactMapValues { byId[$0] }
-        let taken = Set(stands.values)
+        out.held = stands.compactMapValues { stand in byId[stand.id].map { Held(task: $0.task, due: stand.due) } }
+        let taken = Set(stands.values.map(\.id))
         out.tasks = fed.filter { !taken.contains($0.task.id) }.map { pair -> (pair: TaskView.Pair, key: [Int]) in
             let due = TaskDates.findDueDay(pair.task.due, timeZone: timeZone)
             let priority = pair.task.priority
@@ -59,19 +66,19 @@ public enum InboxTasks {
     /// The task each thread stands for: its most pressing open one, leaving
     /// out one an agent finished in that thread (it waits there for a tick,
     /// not for more work).
-    private static func threadTasks(_ tasks: [TaskView.Pair], finished: [String: String], today: TaskDay, timeZone: TimeZone) -> [String: String] {
+    private static func threadTasks(_ tasks: [TaskView.Pair], finished: [String: String], today: TaskDay, timeZone: TimeZone) -> [String: (id: String, due: TaskDay?)] {
         let byId = Dictionary(tasks.map { ($0.task.id, $0.task) }, uniquingKeysWith: { first, _ in first })
-        var best: [String: (id: String, key: [Int])] = [:]
+        var best: [String: (id: String, due: TaskDay?, key: [Int])] = [:]
         for (task, status, _) in tasks where !status.isClosed && !task.threadIds.isEmpty {
             let (priority, due) = inherited(task, byId, timeZone)
             let key = [tier(priority, due, today), rank(priority), due.map(today.countDays(to:)) ?? .max,
                        priority != nil || due != nil ? 0 : 1, task.number]
             for thread in task.threadIds where finished[task.id] != thread {
                 if let held = best[thread], !key.lexicographicallyPrecedes(held.key) { continue }
-                best[thread] = (task.id, key)
+                best[thread] = (task.id, due, key)
             }
         }
-        return best.mapValues(\.id)
+        return best.mapValues { ($0.id, $0.due) }
     }
 
     /// A task's priority and due day, each its own or its nearest parent's.

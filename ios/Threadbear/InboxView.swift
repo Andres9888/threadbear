@@ -461,9 +461,9 @@ struct InboxView: View {
         // A plain row, not a NavigationLink: the Mac's rows have no
         // chevron, and the status sits where it would go.
         let under: PhoneSection = running ? .running : scheduled ? .hibernating : starred ? .starred : .inbox
-        let task = under == .inbox ? tasks.inboxHeld[thread.threadId]?.task : nil
+        let task = under == .inbox ? tasks.inboxHeld[thread.threadId] : nil
         Button { path.append(thread.threadId) } label: {
-            ThreadRow(thread: thread, underRunning: running, wake: scheduled ? model.wakes[thread.threadId] : nil, asleep: asleep, task: task)
+            ThreadRow(thread: thread, underRunning: running, wake: scheduled ? model.wakes[thread.threadId] : nil, asleep: asleep, held: task)
                 .reportsFrame(RowFrames.row(thread.threadId, under: under), to: model.rowFrames)
                 // Flying here from another heading: the picture stands in until it lands.
                 .opacity(model.flights[thread.threadId] == nil ? 1 : 0)
@@ -503,7 +503,7 @@ struct InboxView: View {
             }
             Button { model.archive(thread.threadId) } label: { Label("Archive", systemImage: "archivebox") }
             Button { renameTarget = thread } label: { Label("Rename…", systemImage: "pencil") }
-            if let task {
+            if let task = task?.task {
                 Button { taskSheets.open = .init(id: task.id) } label: { Label("Open Task #\(task.number)", systemImage: "checklist") }
             }
             if thread.unread || thread.needsYou {
@@ -640,7 +640,7 @@ struct ThreadRow: View {
     /// Under Starred and hibernating: a moon says so, as there's no heading to.
     var asleep = false
     /// The task it stands for in the Inbox, which isn't listed over the threads.
-    var task: PhoneTask?
+    var held: InboxTasks.Held?
 
     /// Room on the left for the gutter mark; the trailing edge like the Mac's.
     static let insets = EdgeInsets(top: 6, leading: 28, bottom: 6, trailing: 16)
@@ -685,7 +685,7 @@ struct ThreadRow: View {
                                 .font(.footnote)
                                 .accessibilityLabel(thread.bylineText ?? startedBy.label)
                         }
-                        if let task { ThreadTaskTag(task: task, today: TaskDay(date: model.now)) }
+                        if let held { ThreadTaskTag(held: held, today: TaskDay(date: model.now)) }
                         Text(line2)
                             .font(.subheadline)
                             .lineLimit(1)

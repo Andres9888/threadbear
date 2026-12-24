@@ -23,7 +23,10 @@ object InboxTasks {
     private const val PARENTS_MAX = 16
 
     /** `tasks` go over the threads, most pressing first; `held` are left out, each by the thread in the Inbox that stands for it. */
-    data class Listing(val tasks: List<TaskPair> = emptyList(), val held: Map<String, TaskPair> = emptyMap())
+    data class Listing(val tasks: List<TaskPair> = emptyList(), val held: Map<String, Held> = emptyMap())
+
+    /** A task a thread's row stands for, with the day it's due, its own or its nearest parent's, as that's what put it there. */
+    data class Held(val task: PhoneTask, val due: LocalDate?)
 
     /**
      * The tasks to list. `finished` is where an agent
@@ -36,8 +39,8 @@ object InboxTasks {
         // By status, so one just ticked off keeps its place a moment (TasksStore).
         val fed = tasks.filter { pair -> !pair.status.isClosed && feeding.any { it.matches(pair, clock) } }
         val byId = fed.associateBy { it.task.id }
-        val held = stands.mapNotNull { (thread, id) -> byId[id]?.let { thread to it } }.toMap()
-        val taken = stands.values.toHashSet()
+        val held = stands.mapNotNull { (thread, stand) -> byId[stand.first]?.let { thread to Held(it.task, stand.second) } }.toMap()
+        val taken = stands.values.mapTo(HashSet()) { it.first }
         val listed = fed.filter { it.task.id !in taken }
             .map { it to Urgency(it.task.priority, TaskDates.findDueDay(it.task.due, clock.zone), clock.today) }
             .sortedWith(compareBy({ it.second.tier }, { it.second.days }, { it.second.rank }, { it.first.task.number }))
@@ -50,7 +53,7 @@ object InboxTasks {
         // A line for just one more would take the room that one would.
         if (all || total <= SHOWN_COUNT + 1) total to 0 else SHOWN_COUNT to total - SHOWN_COUNT
 
-    private class Urgency(priority: String?, due: LocalDate?, today: LocalDate) {
+    private class Urgency(priority: String?, val due: LocalDate?, today: LocalDate) {
         val days: Long = due?.let { ChronoUnit.DAYS.between(today, it) } ?: Long.MAX_VALUE
         val rank: Int = when (priority) {
             "urgent" -> 0
@@ -75,7 +78,7 @@ object InboxTasks {
      * leaving out one an agent finished in that thread (it waits there for a
      * tick, not for more work).
      */
-    private fun mapThreadTasks(tasks: List<TaskPair>, finished: Map<String, String>, clock: TaskClock): Map<String, String> {
+    private fun mapThreadTasks(tasks: List<TaskPair>, finished: Map<String, String>, clock: TaskClock): Map<String, Pair<String, LocalDate?>> {
         val byId = HashMap<String, PhoneTask>()
         for (pair in tasks) byId.putIfAbsent(pair.task.id, pair.task)
         val order = compareBy<Pair<PhoneTask, Urgency>>({ it.second.tier }, { it.second.rank }, { it.second.days }, { it.second.isBare }, { it.first.number })
@@ -89,7 +92,7 @@ object InboxTasks {
                 if (held == null || order.compare(mine, held) < 0) best[thread] = mine
             }
         }
-        return best.mapValues { it.value.first.id }
+        return best.mapValues { it.value.first.id to it.value.second.due }
     }
 
     /** By a task's priority and due day, each its own or its nearest parent's. */

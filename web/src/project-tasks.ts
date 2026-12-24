@@ -5,7 +5,7 @@
 // under it whatever their own status. No React here, so the tests can run it
 // bare.
 import { linkWords } from './format.ts';
-import { showsWorking, waitStateOf, type ThreadRow } from './sections.ts';
+import { isBusy, showsWorking, waitStateOf, type ThreadRow } from './sections.ts';
 
 export type TaskState = 'todo' | 'doing' | 'waiting' | 'done' | 'dropped';
 export type TaskOwner = { kind: 'you' } | { kind: 'agent' } | { kind: 'person'; name: string };
@@ -70,11 +70,13 @@ export const isClosed = (s: TaskState | Status) => s === 'done' || s === 'droppe
 export type ThreadLive = 'running' | 'needsYou' | 'idle';
 
 // As the Mac's thread_live: stuck on a card or review, or asking Mike, needs
-// him; still at its own work runs.
+// him; still at its own work runs, not one only waiting for other threads or a
+// restart.
 export function threadLive(r: ThreadRow): ThreadLive {
   const state = waitStateOf(r);
   const needs = state !== undefined ? state === 'card' || state === 'review' || state === 'needsYou' : r.needsYou || r.status === 'waiting' || !!r.pendingApproval;
   if (needs) return 'needsYou';
+  if ((state === 'onThreads' || state === 'appRestart') && !isBusy(r)) return 'idle';
   return showsWorking(r) ? 'running' : 'idle';
 }
 

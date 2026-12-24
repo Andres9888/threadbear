@@ -52,11 +52,12 @@ extension PhoneThread {
 
     /// What it's doing, for the status of a task it's on, as the Mac's
     /// thread_live: stuck on a card or a review, or asking, needs the user;
-    /// still at its own work runs. Nil for neither.
+    /// still at its own work runs, not one only waiting for other threads or a
+    /// restart. Nil for neither.
     public var taskLive: TaskThreadLive? {
         if let wait {
             if [.card, .review, .needsYou].contains(wait) { return .needsYou }
-            return wait.section == .running ? .running : nil
+            return isBusy || [.working, .job, .landing, .sending].contains(wait) ? .running : nil
         }
         return needsYou ? .needsYou : isBusy ? .running : nil
     }

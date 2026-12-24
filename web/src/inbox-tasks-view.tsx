@@ -3,12 +3,12 @@
 // done and a click opens it on the Tasks page. The Mac says which views: here
 // they're only read. One provider, as the sidebar lists them and the rail's
 // Threads button counts them.
-import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useContext, useMemo, useState, type MouseEvent, type ReactNode } from 'react';
 import { api } from '../../convex/_generated/api';
 import { useClock } from './clock';
 import * as Icon from './icons';
 import { useInbox } from './inbox';
-import { countShown, describeDue, findTasksRunner, listInboxTasks, showsInInbox } from './inbox-tasks';
+import { countShown, describeDay, describeDue, findTasksRunner, listInboxTasks, showsInInbox, type DueWords, type Listing } from './inbox-tasks';
 import { useLiveQuery } from './live';
 import { projectLabel, shownOf, threadLive, withTicks, type ProjectTask, type Shown } from './project-tasks';
 import { useTicks } from './project-tasks-view';
@@ -19,7 +19,7 @@ import { getViewClock, readTaskViews } from './task-views';
 
 type InboxTasks = {
   tasks: ProjectTask[];
-  held: ReadonlyMap<string, ProjectTask>;
+  held: Listing['held'];
   show: (t: ProjectTask) => Shown;
   projects: ReadonlyMap<string, string>;
   now: number;
@@ -29,7 +29,7 @@ type InboxTasks = {
   dismiss: () => void;
 };
 
-const NONE: { tasks: ProjectTask[]; held: ReadonlyMap<string, ProjectTask> } = { tasks: [], held: new Map() };
+const NONE: Listing = { tasks: [], held: new Map() };
 const Tasks = createContext<InboxTasks | undefined>(undefined);
 
 export const useInboxTaskCount = () => useContext(Tasks)?.tasks.length ?? 0;
@@ -133,16 +133,24 @@ function InboxTaskRow({ task: t, inbox }: { task: ProjectTask; inbox: InboxTasks
   );
 }
 
-const sayDue = (due: NonNullable<ReturnType<typeof describeDue>>) => (due.tone === 'late' ? `overdue, ${due.text}` : `due ${due.text}`);
+const sayDue = (due: DueWords) => (due.tone === 'late' ? `overdue, ${due.text}` : `due ${due.text}`);
 
 // On a thread's row, the task it stands for: "#26 Yesterday", before its place.
+// A click opens it; the row round it is the thread's link, so it can't be one
+// of its own.
 export function ThreadTaskTag({ threadId }: { threadId: string }) {
   const inbox = useContext(Tasks);
-  const task = inbox?.held.get(threadId);
-  if (!inbox || !task) return null;
-  const due = describeDue(task.due, inbox.now);
+  const held = inbox?.held.get(threadId);
+  if (!inbox || !held) return null;
+  const { task } = held;
+  const due = describeDay(held.due, inbox.now);
+  const openTask = (e: MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    go(viewPath('tasks', task.id));
+  };
   return (
-    <span className="task-tag" title={[`Task #${task.number} ${task.title}`, due && sayDue(due)].filter(Boolean).join(', ')}>
+    <span className="task-tag" title={[`Open task #${task.number} ${task.title}`, due && sayDue(due)].filter(Boolean).join(', ')} onClick={openTask}>
       #{task.number}
       {due ? <span className={due.tone}>{due.text}</span> : null}
     </span>

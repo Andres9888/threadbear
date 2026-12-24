@@ -37,6 +37,16 @@ import Testing
         }
     }
 
+    /// The row's tag says the date that put the task there, a parent's too.
+    @Test func aHeldTaskHasItsParentsDueDay() throws {
+        let views = SavedTaskView.listViews(.array([.object(["id": .string("a"), "name": .string("A"), "filter": .object(["all": .array([])]), "inbox": .bool(true)])]))
+        let json = #"[{"id":"top","number":1,"projectId":"p","type":"task","title":"t","state":"todo","threadIds":[],"order":1,"rev":1,"due":"2026-12-22"},{"id":"child","number":2,"projectId":"p","type":"task","title":"t","state":"todo","threadIds":["t"],"order":2,"rev":1,"parentId":"top"}]"#
+        let tasks = try JSONDecoder().decode([PhoneTask].self, from: Data(json.utf8)).map { t -> TaskView.Pair in (t, .todo, false) }
+        let got = InboxTasks.list(views: views, tasks: tasks, finished: [:], inbox: ["t"], now: try #require(ISODate.parse("2026-12-23T03:00:00Z")))
+        #expect(got.held["t"]?.task.id == "child")
+        #expect(got.held["t"]?.due == TaskDay(year: 2026, month: 12, day: 22))
+    }
+
     /// A due time goes by the day its row says, the phone's own.
     @Test func aDueTimeGoesByTheLocalDay() throws {
         func task(_ number: Int, _ due: String) throws -> TaskView.Pair {

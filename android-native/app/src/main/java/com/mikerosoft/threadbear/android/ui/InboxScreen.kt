@@ -75,9 +75,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mikerosoft.threadbear.android.LocalModel
 import com.mikerosoft.threadbear.android.LocalSnackbar
 import com.mikerosoft.threadbear.kit.InboxSections
+import com.mikerosoft.threadbear.kit.InboxTasks
 import com.mikerosoft.threadbear.kit.PhoneProject
 import com.mikerosoft.threadbear.kit.PhoneSection
-import com.mikerosoft.threadbear.kit.PhoneTask
 import com.mikerosoft.threadbear.kit.PhoneThread
 import com.mikerosoft.threadbear.kit.ProjectsByRunner
 import com.mikerosoft.threadbear.kit.ProjectMark
@@ -544,7 +544,7 @@ private fun InboxRow(t: PhoneThread, under: PhoneSection, rows: RowContext, modi
     val model = LocalModel.current
     // Only under Starred can a row be asleep: elsewhere it's in Hibernating.
     val asleep = under == PhoneSection.STARRED && InboxSections.isAsleep(t, rows.now)
-    val task = if (under == PhoneSection.INBOX) rows.tasks.state.inboxHeld[t.threadId]?.task else null
+    val task = if (under == PhoneSection.INBOX) rows.tasks.state.inboxHeld[t.threadId] else null
     var menu by remember { mutableStateOf(false) }
     val state = rememberSwipeToDismissBoxState()
     LaunchedEffect(state.currentValue) {
@@ -586,10 +586,10 @@ private fun InboxRow(t: PhoneThread, under: PhoneSection, rows: RowContext, modi
                 underRunning = under == PhoneSection.RUNNING,
                 wake = if (under == PhoneSection.HIBERNATING) rows.wakes[t.threadId] else null,
                 asleep = asleep,
-                task = task,
+                held = task,
             )
         }
-        RowMenu(t, asleep, menu, dismiss = { menu = false }, hibernate = { rows.hibernate(t) }, task = task, openTask = { rows.tasks.actions.open(it) })
+        RowMenu(t, asleep, menu, dismiss = { menu = false }, hibernate = { rows.hibernate(t) }, task = task?.task, openTask = { rows.tasks.actions.open(it) })
     }
 }
 
@@ -702,7 +702,7 @@ fun ThreadRow(
     /** Under Starred and hibernating: a moon says so, as there's no heading to. */
     asleep: Boolean = false,
     /** The task it stands for in the Inbox, which isn't listed over the threads. */
-    task: PhoneTask? = null,
+    held: InboxTasks.Held? = null,
 ) {
     val signals = LocalSignals.current
     val kind = RowStatus.kind(t)
@@ -743,7 +743,7 @@ fun ThreadRow(
                     Icon(Line.startedBy(it.kind), null, Modifier.size(12.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.width(4.dp))
                 }
-                task?.let {
+                held?.let {
                     ThreadTaskTag(it, now)
                     Spacer(Modifier.width(6.dp))
                 }

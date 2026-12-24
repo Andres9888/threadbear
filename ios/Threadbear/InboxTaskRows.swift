@@ -147,13 +147,13 @@ private struct InboxTaskRow: View {
 
 /// On a thread's row, the task it stands for: "#26 Yesterday", before its place.
 struct ThreadTaskTag: View {
-    let task: PhoneTask
+    let held: InboxTasks.Held
     let today: TaskDay
 
     var body: some View {
-        let due = TaskDates.findDueDay(task.due).map { TaskDates.getDueLabel($0, today: today) }
+        let due = held.due.map { TaskDates.getDueLabel($0, today: today) }
         HStack(alignment: .firstTextBaseline, spacing: 4) {
-            Text("#\(task.number)")
+            Text("#\(held.task.number)")
             if let due { Text(due.text).foregroundStyle(TaskQuietLine.tint(due.tone, closed: false)) }
         }
         .font(.footnote.weight(.medium))
@@ -163,6 +163,6 @@ struct ThreadTaskTag: View {
         .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 5))
         .fixedSize()
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(["Task \(task.number)", due.map { $0.tone == .late ? "overdue, \($0.text)" : "due \($0.text)" }].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityLabel(["Task \(held.task.number)", due.map { $0.tone == .late ? "overdue, \($0.text)" : "due \($0.text)" }].compactMap { $0 }.joined(separator: ", "))
     }
 }

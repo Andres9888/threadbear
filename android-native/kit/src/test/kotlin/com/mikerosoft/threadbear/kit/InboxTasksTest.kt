@@ -30,6 +30,19 @@ class InboxTasksTest {
         }
     }
 
+    /** The row's tag says the date that put the task there, a parent's too. */
+    @Test fun aHeldTaskHasItsParentsDueDay() {
+        fun task(json: String) = PhoneTask.read(parseJson(json) as JsonObject).let { TaskPair(it, ProjectTasks.status(it) { null }, false) }
+        val views = SavedTaskView.listViews(parseJson("""[{ "id": "a", "name": "A", "filter": { "all": [] }, "inbox": true }]"""))
+        val tasks = listOf(
+            task("""{"id":"top","number":1,"projectId":"p","type":"task","title":"t","state":"todo","threadIds":[],"order":1,"rev":1,"due":"2026-12-22"}"""),
+            task("""{"id":"child","number":2,"projectId":"p","type":"task","title":"t","state":"todo","threadIds":["t"],"order":2,"rev":1,"parentId":"top"}"""),
+        )
+        val held = InboxTasks.list(views, tasks, emptyMap(), setOf("t"), TaskClock(Instant.parse("2026-12-23T03:00:00Z"), ZoneOffset.UTC)).held["t"]
+        assertEquals("child", held?.task?.id)
+        assertEquals(java.time.LocalDate.of(2026, 12, 22), held?.due)
+    }
+
     /** A due time goes by the day its row says, the phone's own. */
     @Test fun aDueTimeGoesByTheLocalDay() {
         fun task(n: Int, due: String) = PhoneTask.read(

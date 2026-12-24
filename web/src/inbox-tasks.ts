@@ -58,9 +58,9 @@ function inherited(task: ProjectTask, byId: ReadonlyMap<string, ProjectTask>): {
 
 // The task each thread stands for: its most pressing open one, leaving out one
 // an agent finished in that thread (it waits there for a tick, not more work).
-function threadTasks(tasks: readonly ProjectTask[], finished: Finished, today: number): Map<string, string> {
+function threadTasks(tasks: readonly ProjectTask[], finished: Finished, today: number): Map<string, { id: string; due: number | undefined }> {
   const byId = new Map(tasks.map((t) => [t.id, t]));
-  const best = new Map<string, { id: string; key: number[] }>();
+  const best = new Map<string, { id: string; due: number | undefined; key: number[] }>();
   for (const t of tasks) {
     if (isClosed(t.state) || !t.threadIds.length) continue;
     const { priority, due } = inherited(t, byId);
@@ -68,17 +68,19 @@ function threadTasks(tasks: readonly ProjectTask[], finished: Finished, today: n
     for (const thread of t.threadIds) {
       if (finished.some((f) => f.taskId === t.id && f.threadId === thread)) continue;
       const held = best.get(thread);
-      if (!held || compare(key, held.key) < 0) best.set(thread, { id: t.id, key });
+      if (!held || compare(key, held.key) < 0) best.set(thread, { id: t.id, due, key });
     }
   }
-  return new Map([...best].map(([thread, { id }]) => [thread, id]));
+  return best;
 }
 
 export const showsInInbox = (view: TaskView) => view.inbox === true;
 
 // `tasks` go over the threads, most pressing first; `held` are left out, each
-// by the thread in the Inbox that stands for it.
-export type Listing = { tasks: ProjectTask[]; held: ReadonlyMap<string, ProjectTask> };
+// by the thread in the Inbox that stands for it, with the day it's due (its own
+// or its nearest parent's, as that's what put it there).
+type Held = { task: ProjectTask; due: number | undefined };
+export type Listing = { tasks: ProjectTask[]; held: ReadonlyMap<string, Held> };
 
 // The tasks to list. `inbox` is the threads in the Inbox.
 export function listInboxTasks(views: readonly TaskView[], tasks: readonly ProjectTask[], shown: (t: ProjectTask) => Shown, finished: Finished, inbox: Iterable<string>, clock: ViewClock): Listing {
@@ -88,13 +90,13 @@ export function listInboxTasks(views: readonly TaskView[], tasks: readonly Proje
   const stands = threadTasks(tasks, finished, today);
   const fed = new Map(tasks.filter((t) => !isClosed(t.state) && feeding.some((v) => matchesView(v, t, shown(t), clock))).map((t) => [t.id, t]));
   const taken = new Set<string>();
-  const held = new Map<string, ProjectTask>();
+  const held = new Map<string, Held>();
   for (const thread of inbox) {
-    const id = stands.get(thread);
-    if (id === undefined) continue;
-    taken.add(id);
-    const task = fed.get(id);
-    if (task) held.set(thread, task);
+    const stand = stands.get(thread);
+    if (!stand) continue;
+    taken.add(stand.id);
+    const task = fed.get(stand.id);
+    if (task) held.set(thread, { task, due: stand.due });
   }
   const key = (t: ProjectTask) => {
     const due = dueDay(t.due);
@@ -124,8 +126,13 @@ export function findTasksRunner<R extends { main?: boolean; taskWorkspace?: bool
 // A due date as a row says it: "Yesterday", "2 days late", "Today", "Mon 21"
 // within the week ahead, else "24 Dec" (with the year when it isn't this
 // one's), as the iPhone's TaskDates.
-export function describeDue(due: string | undefined, nowMs: number): { text: string; tone: 'late' | 'today' | '' } | undefined {
-  const day = dueDay(due);
+export function describeDue(due: string | undefined, nowMs: number): DueWords | undefined {
+  return describeDay(dueDay(due), nowMs);
+}
+
+export type DueWords = { text: string; tone: 'late' | 'today' | '' };
+
+export function describeDay(day: number | undefined, nowMs: number): DueWords | undefined {
   if (day === undefined) return undefined;
   const now = getToday(nowMs);
   const [y, m, d] = now.split('-').map(Number) as [number, number, number];
