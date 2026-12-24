@@ -3175,9 +3175,11 @@ was searched. Nobody is switched on by this.
   for", and why. Convex gets 8 s, and the runner gives up after 12.
 - **Once a call got no answer in time, no search waits for one** until Convex
   has answered something, however long that takes, and those waiting stop then
-  too. One call at a time, every 30 s at most, goes out to see, with nobody
+  too. So does any call that took over 2 s and wasn't answered, whatever its
+  error (a connection that can't be made fails after 10 s). One call at a time, every 30 s at most, goes out to see, with nobody
   waiting: `archive:others`, and where it was a search that had no answer, the
-  search now asked for. So the first search after Convex is back may still say
+  search now asked for, unless nobody shares: then a search is never sent. So
+  the first search after Convex is back may still say
   it isn't answering. A `read_thread` always tries, as it has nothing else to
   give.
 - **While no other computer shares, no search is made in Convex.** The runner
@@ -3185,13 +3187,14 @@ was searched. Nobody is switched on by this.
   most; with nothing that new, a search asks that first. The answer says as of
   when. A switch changed on this Mac is known at once. When it's too old and
   can't be asked again, it's still given, as of then, and never as if every
-  computer had been searched.
+  computer had been searched. More computers than Convex looks at is said, and
+  is no reason to search. Boxes aren't read for it (`runners`, `by_box`).
 - **Never sent to a backend that may be older than 181**, which would put the
   query in its log as it refused it. So right after a start, until the backend
   has said its version, the others aren't searched, and that's said.
 - **A thread held back by outside content is refused** before any call, once
-  more when the answer comes, and in Convex by the runner's word or the
-  thread's own row. A thread too new to have a row goes by the runner's word.
+  more when the answer comes, and in Convex by the runner's word (the same
+  check, made again as the call goes) or the thread's own row. A thread too new to have a row goes by the runner's word.
 - **What's private here is never shown or counted**, whatever Convex has. A
   line about some that "couldn't be checked" has no number for that reason.
 - **A read keeps to the search's rules**, by one function
