@@ -28,6 +28,8 @@ type Known = { at: number; computers: Other[]; more?: true };
 export type Held = () => Promise<string | undefined>;
 /** Convex as sync has it (sync.ts archiveElsewhere), or why it can't be asked. */
 export type FarBackend = {
+  // On a key of this computer's own, whose agents search only while the user lets them (API 182).
+  keyed?: true;
   search: (a: FarQuery & { asker: Asker; elsewhere: true; withinMs: number }) => Promise<FarAnswer>;
   read: (a: FarRead & { asker: Asker }) => Promise<FarText | null>;
   others: () => Promise<{ computers: Other[]; more?: true }>;
@@ -96,8 +98,10 @@ export class ElsewhereSearch {
   private away?: 'query' | 'action';
   // Answers of each kind so far: a call given up on after a later one was answered says nothing.
   private answers = { query: 0, action: 0 };
-  // The user hasn't let this computer's agents search the others, as Convex last said: only an agent's own call asks again.
+  // The user hasn't let this computer's agents search the others, as Convex last said: an agent is told so at once, and who shares is asked again behind it (probe).
   private notLet = false;
+  // Convex has said who shares, or that this computer may not know, since the start.
+  private heard = false;
   // Calls on their way that count what they may read (convex/archiveSearch.ts): several at once may leave no room for one more.
   private reading = 0;
   private probing = false;
@@ -112,8 +116,9 @@ export class ElsewhereSearch {
   /** Who shares, asked now and then (the archive's tick), so that a search made while none does waits for nothing. */
   async look(): Promise<void> {
     const b = this.deps.backend();
-    if (typeof b === 'string' || this.notLet) return;
-    if (this.away === 'query') return this.probe(b);
+    if (typeof b === 'string') return;
+    // Not let: at each tick, so that a switch turned on is known within about a minute.
+    if (this.away === 'query' || this.notLet) return this.probe(b);
     if (!this.within(this.known?.at, LOOK_MS)) await this.lookNow(b);
   }
 
@@ -140,6 +145,7 @@ export class ElsewhereSearch {
     const [turn, at] = [this.turn, this.deps.now()];
     const learning = this.ask('query', b.others())
       .then(({ computers, more }) => {
+        this.heard = true;
         if (this.turn === turn) this.known = { at, computers, ...(more ? { more } : {}) };
         // Nothing to search there, so it's no matter whether a search would be answered.
         if (this.turn === turn && this.noneShares()) this.away = undefined;
@@ -148,6 +154,15 @@ export class ElsewhereSearch {
         if (this.learning === learning) this.learning = undefined;
       });
     return (this.learning = learning);
+  }
+
+  // On a key that may not be let, that's heard before anything else is asked:
+  // for 2 s at most, as a computer that isn't let has nothing to wait for.
+  private async hear(b: FarBackend): Promise<void> {
+    if (!b.keyed || this.heard) return;
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<never>((_, no) => (timer = setTimeout(() => no(new Slow(true)), this.deps.slowMs ?? SLOW_MS)));
+    await Promise.race([this.learn(b), late]).finally(() => clearTimeout(timer));
   }
 
   // Only as of when it was last known.
@@ -172,7 +187,7 @@ export class ElsewhereSearch {
     } catch (e) {
       const { why } = failedBy(e);
       if (why === 'notLet') {
-        this.notLet = true;
+        this.notLet = this.heard = true;
         this.forget();
       }
       if (why === 'slow' || (why === 'away' && this.deps.now() - began >= (this.deps.slowMs ?? SLOW_MS))) this.giveUp(what, before);
@@ -220,6 +235,10 @@ export class ElsewhereSearch {
   async search(selfId: string, q: FarQuery, held?: Held): Promise<Elsewhere> {
     const b = this.deps.backend();
     if (typeof b === 'string') return { kind: 'cant', why: b };
+    if (this.notLet) {
+      this.probe(b);
+      return { kind: 'failed', failed: { why: 'notLet' } };
+    }
     const none = (): Elsewhere | undefined => {
       if (!this.noneShares() || !this.within(this.known!.at, KNOWN_MS)) return undefined;
       if (!this.away && !this.within(this.known!.at, 60_000)) void this.lookNow(b);
@@ -244,6 +263,7 @@ export class ElsewhereSearch {
         }, this.deps.answerMs ?? ANSWER_MS);
       });
       const asked = (async (): Promise<Elsewhere> => {
+        await this.hear(b);
         // Not known: that's asked first, and no search made for nothing.
         // Again if a switch was changed as it was asked; never a search with nobody known to share.
         for (let tries = 0; tries < 3 && !this.within(this.known?.at, KNOWN_MS); tries++) await this.learn(b);
@@ -280,8 +300,13 @@ export class ElsewhereSearch {
   async read(selfId: string, a: FarRead, held?: Held): Promise<FarText | null> {
     const b = this.deps.backend();
     if (typeof b === 'string') throw cantRead(CANT[b]);
+    if (this.notLet) {
+      this.probe(b);
+      throw cantRead(NOT_LET);
+    }
     const asker = await askerOf(selfId, held);
     try {
+      await this.hear(b);
       // There's nothing to give without it, so it's tried whether Convex answered the last or not.
       return await this.ask('action', b.read({ ...a, asker }));
     } catch (e) {

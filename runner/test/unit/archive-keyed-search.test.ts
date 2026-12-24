@@ -194,29 +194,35 @@ test("the runner's side of it: told why while the switch is off, no word of a se
   await simple(s);
   await report(s, LAPTOP, fine());
   const its = await bruce(s, false);
+  let now = Date.now();
   const asked: string[] = [];
   const logs: string[] = [];
   const as = <T>(fn: string, f: () => Promise<T>) => (asked.push(fn), f());
   const backend = {
+    keyed: true,
     search: ({ query, ...a }: { query: string }) => as('search', () => s.search(query, { ...its.reads, ...a })),
     read: ({ threadId, fromSeq, ...a }: { threadId: string; fromSeq: number }) => as('read', () => s.read(threadId, fromSeq, { ...its.reads, ...a })),
     others: () => as('others', () => others(s, its.reads)),
   } as unknown as FarBackend;
   const say = (m: string) => void logs.push(m);
-  const far = new ElsewhereSearch({ backend: () => backend, log: { info: say, warn: say, error: say, debug: () => {} } as never, now: () => Date.now() });
+  const far = new ElsewhereSearch({ backend: () => backend, log: { info: say, warn: say, error: say, debug: () => {} } as never, now: () => now });
+  // The runner's next tick, a minute on.
+  const tick = async () => {
+    now += 60_000;
+    await far.look();
+    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+  };
   const search = async (held?: Held) => {
     const w = writeElsewhere(await far.search(ASKER, { query: 'apple', mode: 'ranked' }, held), { mode: 'ranked', now: Date.now(), here: () => false, brief: (x) => x, label: (k) => k });
     return [w.list(10, 8000).text, ...w.lines].join('\n');
   };
   const OFF = /^\nOnly this computer was searched: it isn't allowed to search the others, which the user can change on the main computer \(tb runner archive\)\. Anything on other computers may be missing\.$/;
-  // Its looks each minute: once told, they ask no more.
-  for (let i = 0; i < 5; i++) await far.look();
-  assert.deepEqual(asked, ['others']);
-  assert.match(await search(), OFF);
-  assert.match(await search(), OFF);
-  assert.deepEqual(asked, ['others', 'others', 'others'], 'and never the search itself');
+  for (let i = 0; i < 5; i++) assert.match(await search(), OFF);
+  assert.ok(asked.length <= 2 && asked.every((x) => x === 'others'), 'asked who shares, and never the search itself');
   await assert.rejects(far.read(ASKER, { threadId: T, fromSeq: 1 }), (e: Error & { cant?: true }) => /isn't on this computer, and other computers' can't be read: it isn't allowed to search the others/.test(e.message) && e.cant === true);
+  // Turned on: known by the next tick.
   await its.allow(true);
+  await tick();
   assert.match(await search(), /Thread 7 {2}\[on Laptop; /);
   assert.equal((await far.read(ASKER, { threadId: T, fromSeq: 1 }))!.events.length, 2);
   // Held back by something from outside: Convex refuses its search as the main computer's.
@@ -224,9 +230,57 @@ test("the runner's side of it: told why while the switch is off, no word of a se
   await its.allow(false);
   assert.match(await search(), OFF, 'though it knew who shares a moment ago');
   asked.length = 0;
+  await tick();
   assert.match(await search(), OFF);
   assert.deepEqual(asked, ['others'], 'which it has forgotten since');
   assert.deepEqual(logs.length, 1, 'a switch that is off is no fault to log');
+});
+
+test('Convex hanging holds up nobody on a computer that is not let: at once when that is known, 2 s when nothing was ever heard', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
+  const settle = async () => {
+    for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+  };
+  const hang = () => new Promise<never>(() => {});
+  const off = () => Promise.reject(Object.assign(new Error('x'), { data: { kind: 'searchOff' } }));
+  const sent: string[] = [];
+  const make = (others: () => Promise<unknown>) => {
+    const backend = { keyed: true, others, search: () => (sent.push('search'), hang()), read: () => (sent.push('read'), hang()) } as unknown as FarBackend;
+    return { backend: backend as unknown as Record<string, unknown>, far: new ElsewhereSearch({ backend: () => backend, log: { warn: () => {}, debug: () => {} } as never, now: () => Date.now() }) };
+  };
+  // How each ended, after so long and no sooner.
+  const after = async (far: ElsewhereSearch, ms: number) => {
+    let n = 0;
+    const said = Promise.all([
+      far.search(ASKER, { query: 'x', mode: 'ranked' }).then((e) => (n++, e.kind === 'failed' ? e.failed.why : e.kind)),
+      far.read(ASKER, { threadId: T, fromSeq: 0 }).then(() => 'read', (e: Error) => (n++, e.message)),
+    ]);
+    await settle();
+    if (ms) {
+      t.mock.timers.tick(ms - 1);
+      await settle();
+      assert.equal(n, 0);
+      t.mock.timers.tick(1);
+      await settle();
+    }
+    assert.equal(n, 2, `both by ${ms} ms`);
+    return said;
+  };
+  const told = make(off);
+  await told.far.look();
+  await settle();
+  told.backend.others = hang;
+  for (let i = 0; i < 3; i++) {
+    const [search, read] = await after(told.far, 0);
+    assert.equal(search, 'notLet');
+    assert.match(read!, /it isn't allowed to search the others/);
+    t.mock.timers.tick(31_000);
+    await settle();
+  }
+  const [search, read] = await after(make(hang).far, 2000);
+  assert.equal(search, 'quiet');
+  assert.match(read!, /Convex isn't answering/);
+  assert.deepEqual(sent, [], 'nothing of what was asked for went');
 });
 
 test('over what it may read with others still on their way says to try again soon', async () => {

@@ -3804,6 +3804,7 @@ export class ConvexSync {
     // Its errors as they come: archive-elsewhere.ts goes by their kind.
     const call = (kind: 'action' | 'query', fn: string, a: Record<string, unknown>) => (this.post as (k: string, f: string, x: Record<string, unknown>) => Promise<unknown>)(kind, fn, { key: this.deps.key, runnerId: this.runnerId, ...a });
     return {
+      ...(this.ownerKey() ? {} : { keyed: true as const }),
       search: async (a: Record<string, unknown>) => (await call('action', 'archive:search', a)) as FarAnswer,
       read: async (a) => (await call('action', 'archive:readText', a)) as FarText | null,
       others: async () => (await call('query', 'archive:others', {})) as Awaited<ReturnType<FarBackend['others']>>,

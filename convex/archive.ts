@@ -812,7 +812,6 @@ export const others = query({
   args: { key: v.string(), runnerId: v.string() },
   returns: othersAnswer,
   handler: async (ctx, { key, runnerId }) => {
-    await runnerAuth(ctx, key, 'others');
     await searchGate(ctx, { key, runnerId }, 'others');
     return othersOf(ctx, runnerId);
   },
