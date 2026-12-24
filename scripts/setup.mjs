@@ -8,7 +8,7 @@
 //   ./threadbear setup [--dry-run] [--yes] [--team SLUG] [--project NAME]
 //                      [--region REGION] [--cwd DIR] [--name NAME]
 //                      [--home DIR] [--skip-install] [--run-checks] [--existing]
-//                      [--app | --no-app]
+//                      [--app | --no-app | --app-only]
 //                      [--self-hosted [--local | --tailnet |
 //                                      --url URL --site-url URL]]
 //
@@ -66,9 +66,11 @@
 //      installed from an older main gets main's build staged for its next
 //      start (switch-from-swift.sh).
 //      On Windows the runner is a Scheduled Task (install-windows.mjs), on
-//      Linux a systemd user service (install-runner.sh). The app is built
-//      there too, if this computer has what that needs, and otherwise setup
-//      says what to install and carries on without it (desktop-app.mjs).
+//      Linux a systemd user service (install-runner.sh). The app there is
+//      the ready-made one from Mike's releases, checked with GitHub's CLI
+//      (app-download.mjs), or built here if this computer has what that
+//      needs; otherwise setup says what to install and carries on without it.
+//      --app-only gets the newest app and does nothing else.
 //      --no-app leaves it out; on Linux with no screen (a server) that's
 //      what happens unless --app is given
 //   Off a Mac, a --home of its own only goes with --skip-install.
@@ -84,7 +86,8 @@ import { parseArgs } from 'node:util';
 import { checkedUpstream, repoKey } from './checked-upstream.mjs';
 import { gitResult } from '../runner/scripts/deploy-git.mjs';
 import { npmCommand, toolCommand } from '../runner/scripts/node-tools.mjs';
-import { appPlaces, hasDesktop, installDesktopApp, missingBuildTools, openDesktopApp } from './desktop-app.mjs';
+import { archiveFor, checkingGh, releasesFor } from './app-download.mjs';
+import { appPlaces, hasDesktop, installDesktopApp, installReadyMade, missingBuildTools, openDesktopApp, smartAppControl } from './desktop-app.mjs';
 import { hasCommand, joinStepsElsewhere, missingLinuxPackages, wordsFor } from './setup-platform.mjs';
 import { isJoining, joinSteps, runnerKeyPlan } from './runner-key-plan.mjs';
 import { ADMIN_URL, BACKEND_IMAGE, backendContainer, DASHBOARD_IMAGE, DATA_VOLUME, mustSeeTailnetOff, offTailnetStep, oldAddressStep, origins, OWN_ADDRESSES_FILE, ownAddresses, pinnedImage, PORTS, reachOf, selfHostedPlan, servedOn, tailnetPendingFiles } from './self-hosted-plan.mjs';
@@ -132,6 +135,7 @@ const { values: v } = parseArgs({
     'run-checks': { type: 'boolean' },
     app: { type: 'boolean' },
     'no-app': { type: 'boolean' },
+    'app-only': { type: 'boolean' },
     existing: { type: 'boolean' },
     'self-hosted': { type: 'boolean' },
     local: { type: 'boolean' },
@@ -1080,13 +1084,20 @@ function appPlan() {
 }
 
 // Returns false when the app still needs something installed.
-function installElsewhere() {
+async function installElsewhere() {
   const app = appPlan();
   if (dry) {
     todo(WINDOWS ? 'node runner/scripts/install-windows.mjs (the runner, as a Scheduled Task)' : 'runner/scripts/install-runner.sh (the runner, as a systemd user service)');
     if (app.skip) note(`no desktop app (${app.skip})`);
-    else if (app.missing.length) sayMissing(app.missing);
-    else todo(`build the desktop app and put it in ${appPlaces().dir}`);
+    else {
+      const { releases, why = checkingGh().why } = archiveFor() ? releasesFor(repo) : { why: `there's none for ${process.arch} yet` };
+      if (releases && !why) todo(`download the desktop app, check it's Mike's, and put it in ${appPlaces().dir}`);
+      else {
+        note(`no ready-made desktop app: ${why}`);
+        if (app.missing.length) sayMissing(app.missing);
+        else todo(`build the desktop app and put it in ${appPlaces().dir}`);
+      }
+    }
     return true;
   }
   if (LINUX && !userServices()) throw new Fail(NO_USER_SERVICES);
@@ -1105,20 +1116,33 @@ function installElsewhere() {
     note(`no desktop app (${app.skip})`);
     return true;
   }
-  if (app.missing.length) {
-    sayMissing(app.missing);
-    return false;
-  }
-  note('Building the desktop app: the first build takes 20 to 40 minutes.');
+  return desktopApp(app);
+}
+
+// The ready-made app, or one built here. Returns false when it still needs
+// something installed.
+async function desktopApp(app) {
   const had = fs.existsSync(appPlaces().exe);
   let places;
   try {
-    places = installDesktopApp(repo, { note });
+    const ready = await installReadyMade(repo, { note });
+    places = ready.places;
+    if (places) ok(`desktop app from ${ready.tag} installed in ${places.dir}`);
+    else {
+      note(`No ready-made desktop app: ${ready.why}.`);
+      if (app.missing.length) {
+        sayMissing(app.missing);
+        return false;
+      }
+      note('Building the desktop app: the first build takes 20 to 40 minutes.');
+      places = installDesktopApp(repo, { note });
+      ok(`desktop app installed in ${places.dir}`);
+    }
   } catch (e) {
     throw new Fail(e.message);
   }
-  ok(`desktop app installed in ${places.dir}`);
-  note("It doesn't update itself yet, as it does on a Mac. After an update, run setup again to build the new one.");
+  note(`It doesn't update itself yet, as it does on a Mac. For the newest, run ${WINDOWS ? 'node scripts\\setup.mjs' : './threadbear setup'} --app-only.`);
+  if (smartAppControl()) note("Smart App Control is on here, and it stops apps that aren't signed, this one included. It's in Windows Security, under App & browser control.");
   // Two open at once would write over each other's settings.
   if (had) note('If Threadbear is open, close it and open it again to get the new one.');
   else if (hasDesktop()) openDesktopApp(places.exe);
@@ -1126,7 +1150,7 @@ function installElsewhere() {
 }
 
 function sayMissing(missing) {
-  note("The desktop app is built here, and this computer doesn't have everything that needs yet:");
+  note("To build it here instead, this computer still needs:");
   for (const { what, how } of missing) say(`      ${what}: ${how}`);
 }
 
@@ -1149,7 +1173,7 @@ function skipTour() {
 }
 
 // Returns false when setup finished but the desktop app isn't in yet.
-function install() {
+async function install() {
   say('8. Runner and Mac app');
   if (v['skip-install']) {
     note('skipped (--skip-install)');
@@ -1233,6 +1257,12 @@ try {
   if (plan.fail) throw new Fail(plan.fail);
   if (!MAC && home !== path.resolve(DEFAULT_HOME) && joining) throw new Fail(`Joining a setup you already have only works with the usual data folder (${DEFAULT_HOME}) here. Leave out --home (and THREADBEAR_HOME).`);
   if (!MAC && home !== path.resolve(DEFAULT_HOME) && !v['skip-install']) throw new Fail(`Setup only installs the runner for the usual data folder (${DEFAULT_HOME}) here. Leave out --home (and THREADBEAR_HOME), or add --skip-install.`);
+  if (v['app-only']) {
+    if (MAC) throw new Fail('--app-only is for Windows and Linux: on a Mac the app updates itself.');
+    if (dry) throw new Fail("--app-only has no dry run: it only replaces the app.");
+    const got = await desktopApp({ missing: missingBuildTools() });
+    process.exit(got ? 0 : 1);
+  }
   checkComputer();
   say();
   yourCopy();
@@ -1263,11 +1293,11 @@ try {
   if (joining) say('7. Backend and website: skipped (the first Mac deploys them)');
   else backend();
   say();
-  const complete = install();
+  const complete = await install();
   say();
   if (joining) joined();
   else finish(url, sh);
-  say(dry ? '\nDry run done.' : complete ? '\nThreadbear is set up.' : '\nThreadbear is set up, apart from the desktop app. Install what step 8 lists, open a new terminal, and run setup again to build it.');
+  say(dry ? '\nDry run done.' : complete ? '\nThreadbear is set up.' : '\nThreadbear is set up, apart from the desktop app. Install what step 8 lists, open a new terminal, and run setup again to get it.');
 } catch (e) {
   if (!(e instanceof Fail)) throw e;
   console.error(`\n✗ ${words(e.message)}\nFix that and run setup again; it carries on from where it stopped.`);

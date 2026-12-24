@@ -1,9 +1,9 @@
 // The desktop app on Windows and Linux, for setup (scripts/setup.mjs, step
-// 8): whether this computer can build it, and building and installing it. A
-// Mac has its own way (desktop/scripts/switch-from-swift.sh). Node built-ins
-// only, like setup.
+// 8): getting it and installing it. A Mac has its own way
+// (desktop/scripts/switch-from-swift.sh). Node built-ins only, like setup.
 //
-// Built from this checkout, as there's no ready-made app for either yet, and
+// The ready-made one from a release when there's one that suits this checkout
+// (app-download.mjs), else built here, if this computer can. Either way it's
 // put in a folder of this user's, with no admin rights:
 //
 //   Windows  %LOCALAPPDATA%\Programs\Threadbear, and a Start menu shortcut
@@ -11,12 +11,13 @@
 //            (~/.local/share/applications/threadbear.desktop)
 //
 // Unlike the Mac's, this app doesn't rebuild itself when main moves: running
-// setup again builds and installs the one main has now.
+// setup again (or only this part, --app-only) gets the newest.
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { onPath } from '../runner/src/platform.ts';
+import { downloadApp, missingLibraries } from './app-download.mjs';
 
 const PROGRAMS = ['threadbear-gpui', 'threadbear-web-helper'];
 // Ubuntu's and Debian's names, as desktop/README.md and desktop.yml have them.
@@ -116,6 +117,32 @@ function startMenuShortcut({ exe, dir, menu }) {
   return spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', script], { env: { ...process.env, TB_MENU: menu, TB_EXE: exe, TB_DIR: dir }, windowsHide: true, stdio: ['ignore', 'ignore', 'inherit'] }).status === 0;
 }
 
+// The ready-made app, installed: { places, tag }, or { why } not. Throws if a
+// download fails its check.
+export async function installReadyMade(repo, { note = () => {}, download = downloadApp } = {}) {
+  const app = await download(repo, { note });
+  if (app.why) return app;
+  try {
+    if (process.platform === 'linux') {
+      const ldd = spawnSync('ldd', [path.join(app.dir, PROGRAMS[0])], { encoding: 'utf8' });
+      const { libraries, tooOld } = missingLibraries(`${ldd.stdout ?? ''}${ldd.stderr ?? ''}`);
+      if (tooOld) return { why: 'it needs a newer Linux than this one' };
+      if (libraries.length) note(`The app needs libraries this computer doesn't have yet (${libraries.join(', ')}). On Ubuntu or Debian: sudo apt-get install -y ${LINUX_PACKAGES} mesa-vulkan-drivers`);
+    }
+    return { places: install(repo, app.dir, note), tag: app.tag };
+  } finally {
+    app.done();
+  }
+}
+
+// Windows 11's Smart App Control, when it's on, stops any program that isn't
+// signed, with no way to allow just one. This app isn't, built here or not.
+export function smartAppControl(run = quiet) {
+  if (process.platform !== 'win32') return false;
+  const reg = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'reg.exe');
+  return /VerifiedAndReputablePolicyState\s+REG_DWORD\s+0x1\b/.test(run(reg, ['query', 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\CI\\Policy', '/v', 'VerifiedAndReputablePolicyState']).stdout ?? '');
+}
+
 // Builds the app from `repo` and installs it. Returns where it went, or
 // throws with what failed.
 export function installDesktopApp(repo, { note = () => {} } = {}) {
@@ -125,13 +152,18 @@ export function installDesktopApp(repo, { note = () => {} } = {}) {
   // Fewer connections at once, and more tries, for a flaky one (desktop/README.md).
   const built = spawnSync(cargo, ['build', '--release', '--locked', '-p', 'threadbear-gpui'], { cwd: desktop, stdio: 'inherit', env: { ...process.env, CARGO_TARGET_DIR: path.join(desktop, 'target'), CARGO_HTTP_MULTIPLEXING: 'false', CARGO_NET_RETRY: '10' } });
   if (built.status !== 0) throw new Error(`Building the desktop app failed (${built.error?.message ?? 'cargo build, above'}).`);
+  return install(repo, path.join(desktop, 'target', 'release'), note);
+}
+
+// Puts the programs in `built` where they go, with a menu entry.
+function install(repo, built, note) {
   const places = appPlaces();
   const suffix = process.platform === 'win32' ? '.exe' : '';
   fs.mkdirSync(places.dir, { recursive: true });
   for (const name of PROGRAMS) {
-    const from = path.join(desktop, 'target', 'release', name + suffix);
+    const from = path.join(built, name + suffix);
     if (fs.existsSync(from)) putInPlace(from, path.join(places.dir, name + suffix));
-    else if (name === PROGRAMS[0]) throw new Error(`The build finished without making ${from}.`);
+    else if (name === PROGRAMS[0]) throw new Error(`There's no ${name + suffix} in ${built}.`);
   }
   if (process.platform === 'win32') {
     if (!startMenuShortcut(places)) note(`Couldn't add it to the Start menu. It's at ${places.exe}.`);
