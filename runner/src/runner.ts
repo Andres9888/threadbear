@@ -5108,7 +5108,7 @@ export class Runner {
     const reviewEnded = !turn.local && outcome === 'completed' && !netHeld && this.awaitedReview(rec) &&
       !waitForFromTool(turn.endTurn) && !snoozeFromTool(turn.endTurn) && !runsFromTool(turn.endTurn);
     const done = (reviewEnded || (outcome === 'completed' && said?.needs === 'nothing' && !archive && !forApp &&
-      !snoozeFromTool(turn.endTurn) && !waitForFromTool(turn.endTurn) && !runsFromTool(turn.endTurn))) && !rec.queue.length &&
+      !snoozeFromTool(turn.endTurn) && !waitForFromTool(turn.endTurn) && !runsFromTool(turn.endTurn))) && !rec.queue.length && !rec.councilNext &&
       !rec.subagents?.some((a) => a.status === 'running') && !rt.tasks.length && !rt.approvals.size;
     // A job that ended mid-turn or just before: the CLI may open a turn to
     // read its result, so the finish waits for the wake grace to pass with
@@ -5183,7 +5183,7 @@ export class Runner {
       this.update({ threadId: rec.id, archived: true, archivedBy: 'threadbear', why: 'the thread it was reviewing moved on' });
     }
     // A council it asked for or sits on looks again (runner/council.ts).
-    if (rec.council || rec.councilOf) this.councilTurnEnded(st, outcome, turn.lastText, Boolean(turn.local));
+    if (rec.council || rec.councilOf || rec.councilNext) this.councilTurnEnded(st, outcome, turn.lastText, Boolean(turn.local));
     // However the turn ended: a look that read the thread while it ran, and
     // came back after what it said next, marked it looked at past that, and
     // the sweep passes over it, so a stopped or failed turn needs a look as
@@ -5835,6 +5835,8 @@ export class Runner {
     const closing = { stopped: opts.byMike === true };
     // Stop ends a council the thread is waiting on, as it would a turn.
     if (opts.byMike === true && !turn) this.stopCouncil(st, 'you stopped it');
+    // And one still queued for after a restart, whatever the thread is doing.
+    if (opts.byMike === true) this.dropQueuedCouncil(st, 'you stopped it');
     if (opts.byMike === true && rec.reviewOf && !rec.reviewHeldForMike) {
       rec.reviewHeldForMike = true;
       rec.queue = rec.queue.filter(q => !isReviewReminder(q));
@@ -6361,6 +6363,7 @@ export class Runner {
     }
     if (archiving) {
       this.abandonPendingReview(st, 'the thread it was reviewing was archived', { controlCeiling: params.controlCeiling });
+      this.dropQueuedCouncil(st, 'this thread was archived');
       this.reconcileWaits();
       this.recheckStarter(st);
       this.settleHeldSoon(rec.startedBy?.threadId);

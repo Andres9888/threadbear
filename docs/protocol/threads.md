@@ -432,6 +432,25 @@ Claude, Codex and Gemini are working on it alone, ..."), then
   early, during round 1, so ..." with the stages that were left out.
   With one answer in, it ends as "The council ran short". Once the chair
   is deciding the command changes nothing and a note says so.
+- **Not started, for work kept to a pool.** When the question or a fact
+  names a path in a folder a pool is kept for, or a GitHub repo checked
+  out in one, and the thread isn't kept to that pool, `/council` gets a
+  `system.note` "The council didn't start: ..." and `ask_council` fails
+  with "Not started: ...", each saying what was found and where to move the
+  thread. No seat thread, copy or model call is made. A message meant as
+  a fact is checked too: its note says it went to nobody.
+- **Asked while the runner restarts.** Nothing is refused. `/council` gets
+  a `system.note` "Council · queued: ..." and `ask_council` a result that
+  starts "Queued:" and tells the agent to end its turn. The question is on
+  the thread's record (`councilNext`), and the next runner starts it once,
+  in a turn that opens with a `user.message` of `origin: 'runner'` and
+  `wakeReason: 'The queued council starts'`. Every check is made again
+  then. If one says no, a `system.note` "The queued council didn't start:
+  ..." says why, and the agent that asked is woken with it (`wakeReason:
+  "The council it queued didn't start"`), or, after `/council`, the turn
+  ends in Needs you with that as its ask. The summary
+  has no `council` until it starts. Stop, `/council stop`, archiving,
+  deleting the thread or going back to an earlier message drops it.
 - **Stopping.** `/council stop`, `threads.interrupt` on the asking thread
   while it has no turn, archiving it or deleting it all end the council
   at any stage: a `system.note` "The council stopped: ..." and the

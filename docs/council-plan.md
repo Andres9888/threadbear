@@ -28,6 +28,22 @@ eyes, the measurement, the attack rounds, the card and Finish now on
 19 Dec; asking in words (`ask_council`) and the Ask the council chip
 later that day.
 
+- **Before it starts.** The question and facts are read for work kept in
+  a pool's folder: a path inside one (`~`, `..` and links followed), or
+  `owner/repo` of a GitHub remote of a checkout in one. If the thread
+  isn't kept to that pool, nothing starts and nothing is sent, and the
+  agent is told to move the thread there and ask again. On 21 and 22 Dec
+  2026 councils were asked about such work from folders nobody kept, so
+  it went to other logins. The check reads git's config files itself
+  (`runner/src/kept-mentions.ts`), stops at four folders down, 20,000
+  folders or 8 seconds, and refuses if it couldn't finish. It is made
+  again when a queued council really starts, and on each fact the user
+  adds. The folder and pool are written on the record at the start, and
+  every later seat, chair and copy uses those, wherever the thread moves.
+- **Asked while the runner restarts.** It is kept on the thread's record
+  (`councilNext`) and started by the next runner, once. It used to be
+  refused with "try again in a minute", which could not work: the restart
+  was waiting for the very turn that was trying again.
 - **Round 1.** Up to three seats on three labs, each a thread of its
   own in its own copy of the folder, with no more access than the asking
   thread has. Each must answer under four headings (Design, Rival,
@@ -46,7 +62,16 @@ later that day.
   script with its answer, so that one runs with no second ask unless the
   chair wanted a different script. The
   runner puts the script in a fresh copy of the folder and starts a
-  thread there on another seat's login, which runs it and reports. The
+  thread there on another seat's login, which runs it and reports. A
+  script may be 60,000 characters. A longer one is sent back once with
+  that reason. (Until 24 Dec 2026 every reply was cut to 16,000 before
+  its script was looked for, so four scripts of 19,000 to 26,000 were
+  called missing.) The brief says truthfully who asked for the council,
+  that running this script is what the thread is for, and that installing
+  packages the usual way and removing the script's own files are fine.
+  Anything else is still a reason to refuse, no permission is loosened,
+  and a refused script is reported, never run by the runner or passed to
+  another seat. The
   script and what it printed are kept on the council's record as
   Evidence 1, so they outlive the copy. Only what the runner read from
   the output file counts: a seat that reports without one leaves the

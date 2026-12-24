@@ -467,7 +467,15 @@ output cannot renew image work. Rejected oversized output imports no images.
   wrote into it as `council-evidence-1.sh`, a seat on another lab's login
   runs it there with the access the thread has, and the runner reads
   `council-evidence-1.out` back. The script and up to 6,000
-  characters of its output are kept in the asking thread's record.
+  characters of its output are kept in the asking thread's record, or for a
+  script over 20,000 characters in a file in the `council` folder beside it.
+  Before a council starts, and for each message you add to one, the runner
+  looks for work kept in a pool's folder. If the text names a repo or a path,
+  it lists the folders inside the ones your pools are kept for (four deep at
+  most) and reads each checkout's git config for its remotes. It runs no git
+  and sends nothing.
+  One asked for while the runner restarts is saved in the thread's record
+  until the new runner starts it.
   The fresh-eyes check is one call with no tools on the login that does the
   runner's small jobs (titles and the like): that lab sees the question and
   the seats' answers. It isn't made in a private folder or one a pool is

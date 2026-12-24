@@ -3380,11 +3380,28 @@ Or write your own question or instruction on the card, as on any other.
   repo can't be copied, so there the seats read it where it is and are
   told to change nothing, and nothing is measured. A folder a pool is
   kept for only gets seats on that pool's logins.
+- **Code in another folder.** The seats get a copy of the thread's own
+  folder and nothing else, so move the thread to the repo the question is
+  about before you ask (an agent is told to do the same).
+- **Work kept for one pool.** If the question names a path in a folder a
+  [pool](#accounts) is kept for, or a GitHub repo checked out in one, and the
+  thread isn't in that folder, the council doesn't start: its seats would
+  be on your other logins. Nothing is sent to anyone, and the thread says
+  what it found and which folder to move to. Only that exact repo counts,
+  not everything by the same owner. A message you write while a council
+  runs is checked the same way, and one that names such work goes to
+  nobody. If the check can't finish (a folder it can't read), it says so
+  and doesn't start. It reads names only, so work you describe without a
+  path or repo name isn't caught.
 - **If nothing can be measured.** The chair may find nothing worth
   measuring, the script may not arrive in time, or the model running it
   may fail to. The council carries on without it and the answer says
   what wasn't run and why. Only output the runner read from the script
-  itself counts as evidence, never a model's account of it. The
+  itself counts as evidence, never a model's account of it. A script can
+  be up to 60,000 characters, and a longer one is sent back once. The
+  model running it is told who asked for the council and that running the
+  script is its job, but it can still refuse, and so can its CLI's own
+  permission checks: then the answer says what was refused. The
   fresh-eyes check is skipped in a private folder and in one a pool is
   kept for, and the answer says that too.
 - **If it runs short.** A seat whose answer leaves a part out is asked
@@ -3409,7 +3426,9 @@ The copies are kept while the thread is open, so a seat's thread still
 opens on what it built, and deleted when you archive the thread or ask it
 another question. The scripts and their output are kept with the answer
 whatever happens to the copies. A council carries on when the runner
-restarts for an update.
+restarts for an update. One asked for while it is restarting is queued,
+and starts by itself once the runner is back. Stop, `/council stop`,
+archiving or deleting the thread drops it.
 
 ## Standing instructions
 <!-- slug: instructions -->

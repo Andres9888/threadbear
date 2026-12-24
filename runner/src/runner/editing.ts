@@ -69,6 +69,7 @@ export const editingPart = {
       // Messages waiting behind the turn were sent after the edited one,
       // so they go with the rest.
       const waiting = rec.queue;
+      this.dropQueuedCouncil(st, 'you went back to an earlier message');
       if (rec.queue.length) {
         rec.queue = [];
         this.markDirty(st);

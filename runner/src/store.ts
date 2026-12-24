@@ -12,7 +12,7 @@ import { emailsOf, type Email } from './mail-watch.ts';
 import { askRuleOf, type RuleAsk } from './rule-cards.ts';
 import type { ThreadMoving } from './moves.ts';
 import type { SiblingNote } from './cross-thread.ts';
-import type { CouncilRecord } from './council.ts';
+import type { CouncilRecord, QueuedCouncil } from './council.ts';
 
 // Review by another lab's ledger as the runner keeps it: what goes on the
 // card (LabReviewLedger), plus where it is. delivered: the latest round's
@@ -466,6 +466,9 @@ export type ThreadRecord = {
   // is set on a seat's or the chair's thread (the thread that asked).
   council?: CouncilRecord;
   councilOf?: string;
+  // One asked for while the runner was restarting: the runner that takes
+  // the thread over starts it, once (runner/council.ts, kickQueuedCouncil).
+  councilNext?: QueuedCouncil;
   // Councils its agent started on its own (ask_council) since the user's
   // last message: the runner refuses past the limit (runner/council.ts).
   councilOwn?: number;

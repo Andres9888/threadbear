@@ -569,6 +569,7 @@ export const hibernationPart = {
     if (st.rt.deleted) return;
     // A council it asked for, or sits on (runner/council.ts).
     if (st.rec.council || st.rec.councilOf) this.reconcileCouncil(st);
+    this.kickQueuedCouncil(st);
     this.promoteLegacyReview(st);
     if (st.rec.pendingReview?.length) this.reconcilePendingReview(st);
     const waits = st.rec.waitingOn;
