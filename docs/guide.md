@@ -2517,7 +2517,7 @@ pass it), and the thread is told once. Changing a schedule's words, time or
 folder in the app never approves its check.
 
 If you run Threadbear on more than one Mac (or on a Linux server as well,
-INSTALL.md section 6), a schedule that starts a new
+INSTALL.md section 6, or a Windows PC, section 7), a schedule that starts a new
 thread can run on any of them: pick the Mac under Runs on. A new thread
 can too: Runs on under the box lists the Macs, and its Folder lists that
 Mac's folders, with Other… to type a full path there. It runs there
@@ -4477,6 +4477,11 @@ see it pick back up rather than go quiet. A card nobody answers holds a thread
 on the old runner for 30 minutes; then it lapses, the thread moves to the new
 runner, and its agent asks again there.
 
+On Windows and Linux the desktop app doesn't update itself yet, only the
+runner does. To get the newest app, run `./threadbear setup --app-only` in your
+checkout (`node scripts\setup.mjs --app-only` on Windows). The app's
+updates below are a Mac's.
+
 The desktop app follows `main` too, from the
 checkout you installed it from. Its build takes every core of a Mac for
 minutes. It waits until the desktop app has had no changes for two minutes before
@@ -4602,9 +4607,10 @@ a newer release goes into the same thread. A release Mike marks important
 (a security or data fix) starts one straight away. Change how often, or
 turn it off, in Settings (⌘,) > General > Updates from Mike.
 
-On a Mac, the runner starts at login and can open an update thread even
+The runner starts at login and can open an update thread even
 after you quit the app. To stop the runner altogether, follow the
-[Mac uninstall guide](https://github.com/mikecann/threadbear/blob/main/docs/uninstall-mac.md).
+[Mac uninstall guide](https://github.com/mikecann/threadbear/blob/main/docs/uninstall-mac.md)
+or [the steps for Windows and Linux](https://github.com/mikecann/threadbear/blob/main/INSTALL.md#taking-it-off-again-on-windows-or-linux).
 You can keep your threads and working folders.
 
 ### Moving off the old Mac app
