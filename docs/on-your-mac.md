@@ -170,7 +170,16 @@ output cannot renew image work. Rejected oversized output imports no images.
   checks there's room for all that before it starts. Its
   output is in setup's terminal. Deleting
   `~/Library/Caches/Threadbear/rust` takes that Rust off again.
-- **The app on Windows and Linux** (`scripts/desktop-app.mjs`): setup looks for
+- **The app on Windows and Linux** (`scripts/desktop-app.mjs`,
+  `scripts/app-download.mjs`): setup asks GitHub for the list of Mike's releases
+  (`git ls-remote`, and `git fetch` of his `main` if your clone hasn't got it)
+  and downloads the newest one's app from
+  `github.com/mikecann/threadbear/releases` into a temporary folder. Your `gh`
+  checks its attestation, which fetches Sigstore's public keys, before anything
+  is unpacked; a file that fails stops setup. On Windows it reads whether Smart
+  App Control is on from the registry. If your copy has its own changes to the
+  app, or there's no `gh` that can check, no release yet or no app for your
+  chip, it's built here instead: setup looks for
   Rust and a C++ compiler (`vswhere.exe` on Windows, `pkg-config` on Linux) and
   only says what to install if they're missing: it never installs them. With
   them it builds the app in your clone (`desktop/target`) with
@@ -179,8 +188,8 @@ output cannot renew image work. Rejected oversized output imports no images.
   `rust-toolchain.toml` pins. It copies the app and its
   `threadbear-web-helper` to `%LOCALAPPDATA%\Programs\Threadbear` with a
   shortcut in your Start menu, or to `~/.local/share/threadbear` with an entry
-  at `~/.local/share/applications/threadbear.desktop`, and opens it. Nothing is
-  signed, and it doesn't update itself there: setup run again replaces it.
+  at `~/.local/share/applications/threadbear.desktop`, and opens it. It has no
+  signing certificate, and it doesn't update itself there: `setup --app-only` replaces it.
 - **The GPUI app's web runtime, only if you install it** (its Install web
   runtime button, or Settings > Advanced > Web runtime; nothing is fetched
   until you press one): Chromium, as CEF's official minimal build 158.0.7,
@@ -530,7 +539,7 @@ output cannot renew image work. Rejected oversized output imports no images.
   pnpm, yarn and bun installs, and Windows. `scripts/sync-main.sh` and this
   repo's `worktree-setup.sh` do the same.
   In a repo with a GitHub workflow marked `# tb land: hold while red`
-  (in this one, every workflow but `mac-release.yml`), it runs your `gh` to ask GitHub how that
+  (in this one, every workflow but `mac-release.yml` and `desktop-release.yml`), it runs your `gh` to ask GitHub how that
   workflow's last runs on main went, when the landing changes files it
   checks, to say in a line if it's red (`runner/src/land-gate.ts`), and
   for a cancelled run, its jobs and their annotations, to tell a timeout

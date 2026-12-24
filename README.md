@@ -174,7 +174,7 @@ fine, setup forks it for you as long as `gh` is logged in.
   and pair it from Settings > Phone & browser on the Mac, which shows a code
   to scan. The same place opens the website in your browser, signed in.
 - Your copy updates itself whenever your `main` changes (on Windows and Linux
-  the runner does, and running setup again builds the newest app). My changes come as a
+  the runner does, and `setup --app-only` gets the newest app). My changes come as a
   signed release about once a day. The Updates panel tells you when there's
   one, and Bring Them In starts a thread that merges it with your changes and
   asks you before it lands.

@@ -221,6 +221,6 @@ test('the Windows and Linux release builds, attests and publishes in separate jo
     assert.match(job, /github\.ref == 'refs\/heads\/main'/);
     assert.match(job, /\[ "\$got" = "\$WANT" \]/);
   }
-  assert.match(publish, /gh attestation verify[\s\S]*desktop-release\.yml" \\\n\s+--source-ref refs\/heads\/main --source-digest "\$GITHUB_SHA" --deny-self-hosted-runners/);
+  assert.match(publish, /gh attestation verify[\s\S]*desktop-release\.yml" \\\r?\n\s+--source-ref refs\/heads\/main --source-digest "\$GITHUB_SHA" --deny-self-hosted-runners/);
   assert.match(publish, /\.file == \$file and \.tag == \$tag and \.tagOid == \$tagOid and \.commit == \$commit and \.sha256 == \$sha256/);
 });

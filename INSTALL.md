@@ -37,7 +37,7 @@ Run these and fix what's missing before going on:
 ### On Windows
 
 Windows 10 or 11, as the person who'll use it, in PowerShell. Setup itself
-needs no admin rights, but installing Microsoft's C++ tools for the app does. It's native, with no WSL, and newer than the
+needs no admin rights. It's native, with no WSL, and newer than the
 Mac, so expect rough edges: a project's patches run only when clicked, its
 hooks and worktree setup don't run by themselves, and the Mac-only tools are
 off.
@@ -48,16 +48,24 @@ off.
   nodejs.org unpacked somewhere of theirs.
 - **Claude Code** (`irm https://claude.ai/install.ps1 | iex`, then
   `claude auth login`) or Codex, logged in.
-- **For the desktop app**, which is built here: Rust
-  (`winget install Rustlang.Rustup`) and Visual Studio's C++ build tools:
+- **For the desktop app:** GitHub's CLI (`winget install GitHub.cli`), 2.49 or
+  newer. Setup downloads the ready-made app from Mike's releases and uses it to
+  check the file really came from there. It doesn't need a GitHub login for that.
+
+  Only a copy with its own changes to the app, or a PC with an ARM chip, has to
+  build it instead. That takes Rust (`winget install Rustlang.Rustup`) and
+  Visual Studio's C++ build tools:
 
   ```powershell
   winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
   ```
 
   **Ask** them first: it's several GB, and Windows asks for an admin yes. Setup
-  works without these too: it installs everything but the app, and says what
-  to install.
+  works without any of this too: it installs everything but the app, and says
+  what to install.
+
+  The app isn't signed with a certificate. Windows 11's Smart App Control stops
+  such apps when it's on, and setup says if it is.
 
 Open a new terminal afterwards, so it sees what was installed.
 
@@ -73,11 +81,15 @@ a systemd user service).
 - **Claude Code** (`curl -fsSL https://claude.ai/install.sh | bash`, then
   `claude auth login`) or Codex (`npm i -g @openai/codex`, then
   `codex login --device-auth`), logged in.
-- **For the desktop app**, which is built here: rustup (https://rustup.rs) and
-  `sudo apt-get install -y build-essential pkg-config libasound2-dev
+- **For the desktop app:** GitHub's CLI, 2.49 or newer
+  ([its own packages](https://github.com/cli/cli/blob/trunk/docs/install_linux.md),
+  as Ubuntu's can be older), to check the ready-made app setup downloads, and
+  the app's libraries: `sudo apt-get install -y libasound2-dev
   libfontconfig-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev
-  libzstd-dev libvulkan-dev`. A server with no screen doesn't need these:
-  setup leaves the app out there.
+  libzstd-dev libvulkan-dev mesa-vulkan-drivers`. A copy with its own changes to
+  the app builds it instead, which also takes rustup (https://rustup.rs),
+  `build-essential` and `pkg-config`. A server with no screen needs none of
+  this: setup leaves the app out there.
 
 ## 2. Get the code
 
@@ -197,7 +209,7 @@ On Windows and Linux, `--no-app` leaves the desktop app out. If setup finishes
 with "apart from the desktop app", install what step 8 listed, open a new
 terminal and run the same command again. The app is in the Start menu or the
 apps menu afterwards. **It doesn't update itself there yet**: the runner does,
-and running setup again builds the newest app. The rest of this section is
+and `./threadbear setup --app-only` gets the newest app. The rest of this section is
 about a Mac.
 
 The first run takes 30 to 45 minutes, most of it building the Mac app
@@ -243,7 +255,7 @@ yourself: it can run their agents.
 
 Say what was set up (their Convex project and its URL, where the app is), and
 that the runner and app update themselves when their `main` changes (on
-Windows and Linux only the runner: setup again builds the newest app). Also say,
+Windows and Linux only the runner: `setup --app-only` gets the newest app). Also say,
 in a line, that full sync is off: it would let their phone, the website and other
 machines show tool output and diffs too, and `tb settings full on` turns it on.
 

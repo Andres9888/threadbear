@@ -107,9 +107,11 @@ agent calls `wait_for_app_restart` and hears when it's back on the new build
 (docs/protocol/updates.md, "App restarts"), then checks it with `tb export` of the
 thread and the scripted app (below) rather than asking Mike.
 
-On Windows and Linux, setup builds it and puts it in the Start menu or the apps
-menu (`../scripts/desktop-app.mjs`). It doesn't follow main there: setup run
-again builds the newest.
+On Windows and Linux, setup downloads the newest release's
+(`../scripts/app-download.mjs`, made by `../.github/workflows/desktop-release.yml`),
+or builds it, and puts it in the Start menu or the apps menu
+(`../scripts/desktop-app.mjs`). It doesn't follow main there: `setup --app-only`
+gets the newest.
 
 ## Hangs and crashes
 
