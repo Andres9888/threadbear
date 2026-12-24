@@ -1699,10 +1699,11 @@ output cannot renew image work. Rejected oversized output imports no images.
   folders directly inside it, and up to its repo's root; not `.env.example`
   and the like, your home folder or external drives), and everything in its
   own `secrets/` folder, to know what to take out of text before it goes to
-  your Convex deployment (`runner/src/secret-values.ts`). Looked at when a
-  folder first turns up, when a thread has just touched a file of secrets
-  (including a `.env` in a folder of its choosing), and otherwise at most
-  every 5 minutes. Kept in memory, never logged, written down or sent anywhere.
+  your Convex deployment, or into the note a thread's new session gets when it
+  moves to another login or folder (`runner/src/secret-values.ts`). Looked at
+  when a folder first turns up, when a thread has just touched a file of
+  secrets (including a `.env` in a folder of its choosing), and otherwise at
+  most every 5 minutes. Kept in memory, never logged, written down or sent anywhere.
 
 ## Who it talks to
 

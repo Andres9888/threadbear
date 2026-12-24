@@ -230,6 +230,8 @@ export class KnownValues {
   // Folders marked to be looked at (new, or lookSoon) whose look hasn't
   // answered yet: what's known of them isn't in.
   private unanswered = new Set<string>();
+  // Whether the secrets folder and the answers have been read once.
+  private secretsRead: boolean;
   private lookInFolders: boolean;
   private folderMs: number;
 
@@ -240,6 +242,7 @@ export class KnownValues {
     this.refuseOn = opts.refuseOn;
     this.onSplit = opts.onSplit;
     this.answersDir = opts.answersDir;
+    this.secretsRead = !opts.secretsDir && !opts.answersDir;
     // Tests that check what's read, not how fast, give it longer: a busy
     // check host took over 5 s on 600 small files (7 Nov).
     this.folderMs = opts.folderMs ?? FOLDER_MS;
@@ -344,6 +347,13 @@ export class KnownValues {
     return !this.unanswered.has(dir) && !this.unreadFolders.has(dir);
   }
 
+  // Whether mask() knows all it ever will of text from these folders: the
+  // secrets folder read once since the start, and each of these (folderRead).
+  // For a caller that can't wait for settled().
+  vouchesFor(dirs: string[]): boolean {
+    return this.secretsRead && dirs.every((dir) => this.folderRead(dir));
+  }
+
   // Folders that didn't answer in time on the last look: stuck disks, say. Only
   // the shape rules cover what's in those, and `tb status` says so.
   get unread(): number {
@@ -383,6 +393,7 @@ export class KnownValues {
       lookedIn.add(this.owner);
       await this.lookInSecrets(this.answersDir, 3, true);
     }
+    this.secretsRead = true;
     const due = [...this.folders.entries()].filter(([d, at]) => at === -Infinity || started - at >= (this.onceOnly.has(d) ? (this.unreadFolders.has(d) ? ONCE_AGAIN_MS : Infinity) : REFRESH_MS)).map(([d]) => d);
     for (const dir of due) {
       // Set first: one marked due again during its look gets looked at again.

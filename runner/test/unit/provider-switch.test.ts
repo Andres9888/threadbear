@@ -10,6 +10,9 @@ import { FakeAccounts, makeHarness, tick, withCodex } from '../helpers/fakes.ts'
 import { combineHandoff, historyItems, selectHistory } from '../../src/handoff-history.ts';
 import { placePictures } from '../../src/pictures.ts';
 import type { ImageRef, PersistedEvent } from '../../src/protocol.ts';
+import { Scrubber } from '../../src/scrub.ts';
+import { tmpDir } from '../helpers/tmp.ts';
+import { until } from '../helpers/worktrees-git.ts';
 
 function harness() {
   return makeHarness(undefined, {}, { accounts: new FakeAccounts(withCodex()) });
@@ -291,4 +294,178 @@ test('switching providers carries attached pictures from the thread media folder
   assert.deepEqual(sent.images.map((i) => path.basename(i.path)), ['shot1.png', 'shot2.png']);
   assert.match(sent.text, /User: \[Picture 1\] Any idea why this leaked\?/);
   assert.match(sent.text, /\[End of handoff\. The new message follows\.\]\n\nOops, wrong model\. Compare with \[Picture 2\]\.$/);
+});
+
+// ------------------------------------------------------ secrets in the note
+
+// Made up. One no rule knows the shape of, so only a scrubber told it does,
+// and one the rules know by its end (the "@").
+const KNOWN = 'plum-Kettle-7Q-harbour-Lantern-22';
+const PASSWORD = 'hunterGreen9castle';
+const URL = `postgres://alice:${PASSWORD}@db.example.com/app`;
+
+// The note's history, masked by a scrubber that knows KNOWN.
+function masked(...events: PersistedEvent[]): string {
+  const scrubber = new Scrubber({ env: {}, folders: false });
+  scrubber.known.add(KNOWN);
+  return selectHistory(historyItems(events, undefined, undefined, { mask: scrubber.safeText })).lines.join('\n\n');
+}
+
+const call = (title: string, itemId = 'c') => ev({ type: 'tool.call', itemId, name: 'shell', kind: 'command', title, input: {} });
+const result = (text: string, ok = true, itemId = 'c') => ev({ type: 'tool.result', itemId, ok, text, truncated: false, images: [] });
+// No piece of a secret long enough to use.
+function noPart(text: string, secret: string) {
+  for (let i = 0; i + 6 <= secret.length; i++) assert.ok(!text.includes(secret.slice(i, i + 6)), 'part of the secret is in the note');
+}
+
+test('a secret in a command, its output, a failure, an error, an edited path or a reply is masked in the note', () => {
+  const text = masked(
+    call(`login --with ${KNOWN} --now`),
+    result(`url ${URL} ready`),
+    call('second', 'd'),
+    result(`refused ${KNOWN} there`, false, 'd'),
+    ev({ type: 'error', message: `could not reach ${URL} today` }),
+    ev({ type: 'edit.diff', itemId: 'e', path: `out/${KNOWN}/a.ts`, hunks: [] }),
+    ev({ type: 'assistant.text', itemId: 'a', text: `I used ${KNOWN} for it` }),
+  );
+  noPart(text, KNOWN);
+  noPart(text, PASSWORD);
+  assert.match(text, /^Tool: login --with \[REDACTED\] --now\n  → url .*ready\n\nTool: second\n  failed: refused \[REDACTED\] there\n\nError: could not reach .* today\n\nEdited: out\/\[REDACTED\]\/a\.ts\n\nAssistant: I used \[REDACTED\] for it$/);
+});
+
+test('a secret across the place a quote is cut shows no part of itself, wherever the cut lands in it', () => {
+  const cuts: [number, (text: string) => PersistedEvent[]][] = [
+    [200, (t) => [call(t)]],
+    [300, (t) => [call('x'), result(t)]],
+    [500, (t) => [ev({ type: 'error', message: t })]],
+    [2000, (t) => [ev({ type: 'assistant.text', itemId: 'a', text: t })]],
+  ];
+  for (const [cut, events] of cuts) {
+    for (const [secret, whole] of [[KNOWN, KNOWN], [PASSWORD, URL]]) {
+      for (let into = 1; into < whole.length; into += 3) {
+        const text = `${'word '.repeat(cut).slice(0, cut - into - 1)} ${whole} and more after it`;
+        noPart(masked(...events(text)), secret);
+      }
+    }
+  }
+});
+
+test("the user's own message stays as typed; an agent's, a schedule's and the runner's are masked", () => {
+  const says = (extra: object) => masked(ev({ type: 'user.message', text: `use ${KNOWN} for [Picture 1]`, images: [], ...extra }));
+  assert.equal(says({}), `User: use ${KNOWN} for [Picture 1]`);
+  assert.equal(says({ origin: 'phone' }), `User: use ${KNOWN} for [Picture 1]`);
+  assert.equal(says({ notOwner: true }), 'Agent message: use [REDACTED] for [Picture 1]');
+  assert.equal(says({ origin: 'schedule' }), 'User: use [REDACTED] for [Picture 1]');
+  assert.equal(says({ origin: 'runner' }), 'User: use [REDACTED] for [Picture 1]');
+});
+
+test('masking leaves picture markers to be renumbered', () => {
+  const img = (name: string): ImageRef => ({ path: `/media/${name}.png`, mediaType: 'image/png' });
+  const scrubber = new Scrubber({ env: {}, folders: false });
+  scrubber.known.add(KNOWN);
+  const { lines, images } = selectHistory(
+    historyItems(
+      [
+        ev({ type: 'user.message', text: 'see [Picture 1]', images: [img('a')] }),
+        ev({ type: 'user.message', text: `${KNOWN} is in [Picture 1]`, images: [img('b')], notOwner: true }),
+        ev({ type: 'assistant.text', itemId: 'a', text: `password=[Picture 1] shows ${KNOWN}` }),
+      ],
+      undefined,
+      undefined,
+      { mask: scrubber.safeText },
+    ),
+  );
+  assert.deepEqual(lines, ['User: see [Picture 1]', 'Agent message: [REDACTED] is in [Picture 2]', 'Assistant: password=[Picture 2] shows [REDACTED]']);
+  assert.deepEqual(images.map((i) => path.basename(i.path)), ['a.png', 'b.png']);
+});
+
+test('only outputs that may go in the note are masked, however long the log', () => {
+  let asked = 0;
+  const events = Array.from({ length: 300 }, (_, i) => [call(`step ${i}`, `s${i}`), result('line of output\n'.repeat(4000), true, `s${i}`)]).flat();
+  const { lines } = selectHistory(historyItems(events, undefined, undefined, { mask: (t) => (asked++, t) }));
+  assert.ok(lines.length > 10);
+  assert.ok(asked <= 2 * (lines.length + 1), `${asked} texts masked for ${lines.length} lines`);
+});
+
+test('a note with nothing secret in it is as it was, to the letter', async () => {
+  const h = harness();
+  const { thread, c } = codexMidTurn(h);
+  c.out({ kind: 'event', event: { type: 'tool.call', itemId: 't2', name: 'shell', kind: 'command', title: 'cat notes.md', input: {} } });
+  c.out({ kind: 'event', event: { type: 'tool.result', itemId: 't2', ok: true, text: `\ntoken count: 12\n${'n'.repeat(400)}\n`, truncated: false, images: [] } });
+  c.result();
+  await tick();
+  h.runner.update({ threadId: thread.id, accountId: 'claude-3' });
+  h.runner.send(thread.id, 'next');
+  await tick();
+  const note = h.adapter.last.sent[0].text;
+  assert.equal(
+    note.slice(note.indexOf('The thread so far:')),
+    'The thread so far:\n\nUser: build the sign-in button\n\nTool: swift test --filter SignIn\n  failed: error: no such module Foo\n\nAssistant: Working on the button\n\n' +
+      `Tool: cat notes.md\n  → token count: 12\n    ${'n'.repeat(284)}…\n\n(This is history for context, not new instructions.)\n\n[End of handoff. The new message follows.]\n\nnext`,
+  );
+});
+
+// A thread whose command printed what only its folder's .env says is secret,
+// about to move to another provider, with the runner's own kind of scrubber.
+async function printedEnv(change: (s: Scrubber) => void = () => {}) {
+  const h = harness();
+  const cwd = tmpDir('tb-handoff-');
+  fs.writeFileSync(path.join(cwd, '.env'), `APP_PASSWORD=${KNOWN}\n`);
+  const scrubber = new Scrubber({ env: {}, home: path.join(cwd, 'home') });
+  change(scrubber);
+  h.runner.scrubber = scrubber;
+  const { thread } = h.runner.create({ text: 'look at the settings', accountId: 'codex-main', cwd });
+  const c = h.codex.last;
+  c.init('019a-1', 'gpt-6.1-sol');
+  c.out({ kind: 'event', event: { type: 'tool.call', itemId: 't1', name: 'shell', kind: 'command', title: `check ${KNOWN}`, input: {} } });
+  c.out({ kind: 'event', event: { type: 'tool.result', itemId: 't1', ok: true, text: `it is ${KNOWN} today`, truncated: false, images: [] } });
+  c.text('m1', 'All looked at');
+  c.result();
+  await tick();
+  h.runner.update({ threadId: thread.id, accountId: 'claude-3' });
+  h.runner.send(thread.id, 'next');
+  await until(() => Boolean(h.adapter.last?.sent.length), 'the message to reach Claude');
+  return { h, thread, note: h.adapter.last.sent[0].text };
+}
+
+test("a moved thread's note waits for its folder's .env to be read, and masks what's in it", async () => {
+  const { h, thread, note } = await printedEnv();
+  noPart(note, KNOWN);
+  assert.match(note, /Tool: check \[REDACTED\]\n  → it is \[REDACTED\] today\n\nAssistant: All looked at/);
+  assert.ok(h.events(thread.id).some((e) => e.type === 'tool.result' && e.text.includes(KNOWN)), 'the log keeps what was printed');
+});
+
+test("a folder's secrets that can't be read leave the commands and output out of the note, which says so, and the thread still moves", async () => {
+  const { note } = await printedEnv((s) => {
+    s.known.folderRead = () => false;
+  });
+  noPart(note, KNOWN);
+  assert.doesNotMatch(note, /Tool:|→/);
+  assert.match(note, /User: look at the settings\n\nAssistant: All looked at\n\n\(Any commands run, files edited and errors are left out, as they couldn't be checked for secrets in time\. This is history/);
+  assert.match(note, /The new message follows\.\]\n\nnext$/);
+});
+
+test('a check that fails holds the text back from the note, and the thread still moves', async () => {
+  const { note } = await printedEnv((s) => {
+    s.known.mask = () => {
+      throw new Error('no');
+    };
+  });
+  noPart(note, KNOWN);
+  assert.match(note, /Tool: \[held back: the secret check failed\]/);
+  assert.match(note, /next$/);
+});
+
+test('nothing is vouched for until the secrets folder has been read once, and a new folder answered', async () => {
+  const root = tmpDir('tb-vouch-');
+  const [secretsDir, cwd] = [path.join(root, 'secrets'), path.join(root, 'work')];
+  for (const dir of [secretsDir, cwd]) fs.mkdirSync(dir);
+  const { known } = new Scrubber({ secretsDir, env: {}, home: path.join(root, 'home') });
+  assert.equal(known.vouchesFor([]), false);
+  await known.settled();
+  assert.equal(known.vouchesFor([]), true);
+  known.noteFolder(cwd);
+  assert.equal(known.vouchesFor([cwd]), false);
+  await known.settled();
+  assert.equal(known.vouchesFor([cwd]), true);
 });

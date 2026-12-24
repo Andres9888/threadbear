@@ -135,6 +135,7 @@ import type { Needs } from './needs.ts';
 import { asksForAppRestart, MAX_AGE_MS as APP_RESTART_MAX_AGE_MS } from './app-restarts.ts';
 import type { ConnectorsStatus } from './connectors.ts';
 import type { TrustOffThread } from './trust-off-thread.ts';
+import { Scrubber } from './scrub.ts';
 import { PatchTrust, type ClaudeLook, type ClaudeVerdict, type PatchTrustStore } from './patch-trust.ts';
 import { claudeOptions, claudeSettingsWithoutCommands, type ClaudeOptions } from './claude-trust.ts';
 import {
@@ -957,6 +958,9 @@ export type RunnerDeps = {
   // The trust worker (trust-off-thread.ts) for the slow parts of reading a
   // folder's patches; without one they run on the main thread (tests).
   offThread?: TrustOffThread;
+  // Takes secrets out of what goes to another login (main.ts); without one,
+  // the shape rules alone (tests).
+  scrubber?: Scrubber;
   // The shell command actions run through, and how long they may take;
   // tests pass /bin/sh -c and a short limit.
   actionShell?: string[];
@@ -1048,6 +1052,9 @@ const STARTUP_NOTICE_MS = 10 * 60_000;
 // How long a finished background task keeps the thread counted as busy
 // while the CLI gets round to its own turn (usually well under a second).
 const WAKE_GRACE_MS = 15_000;
+// How long a turn waits for a handoff note's folders to be read for secrets
+// (handoffSecretsKnown) before going without the thread's work in the note.
+const HANDOFF_SECRETS_MS = 10_000;
 // kickQueue's look for a turn on the live CLI, or why it couldn't look.
 type LiveLook = ClaudeLook[] | { failed: string };
 
@@ -1250,6 +1257,8 @@ export class Runner {
   // when sync is on. Without it, or until it has a list, the pools are
   // runner.json's or the built-in ones.
   sharedPools?: SharedPools;
+  // What a handoff note is masked with (runner/pools.ts, handoffNote).
+  scrubber: Scrubber;
   ranDry = new Map<string, number>();
   // Each login's last wait on a spend limit that named no reset, so the
   // next one in a row is longer (pools.ts nextSpendLimitWait).
@@ -1316,6 +1325,7 @@ export class Runner {
       offThread: deps.offThread,
     });
     this.offThread = deps.offThread;
+    this.scrubber = deps.scrubber ?? new Scrubber({ env: {}, folders: false });
     this.actionShell = deps.actionShell;
     this.actionTimeoutMs = deps.actionTimeoutMs;
     this.landRun = deps.landRun;
@@ -3893,6 +3903,13 @@ export class Runner {
       this.leaveMissingFolder(st);
       // The folder it went to may keep its threads on a pool.
       this.holdToKeptPool(st);
+    }
+    // A handoff note quotes the thread's commands and their output, masked:
+    // what's secret in its folders is read first, or they're left out of it.
+    // Asked for any new CLI, as one that can't resume gets a note too.
+    if (!rt.session && !this.handoffSecretsKnown(rec) && rec.handoff) {
+      await this.scrubber.known.settled(HANDOFF_SECRETS_MS);
+      if (gone()) return;
     }
     // For a new CLI: looked at here, after the waits above, and used only
     // if nothing below waits again before startSession (the worktree steps

@@ -435,8 +435,6 @@ async function main(): Promise<void> {
   // Set once it's made, further down. Declared here as `adopt` below reads it
   // from peers.startAdopting() on (a `let` read before its line throws).
   let relayRef: Relay | undefined;
-  // Likewise, for when a draining runner goes (onLost).
-  let knownValues: Scrubber['known'] | undefined;
   // Set once this runner has handed over and is finishing its kept turns.
   let draining = false;
   const scheduleControl = () => scheduleRouter(scheduler, () => primaryLink);
@@ -858,7 +856,25 @@ async function main(): Promise<void> {
   // Not in box mode: its spawn gate (spawn-gate.ts) holds processes on the
   // main thread only, and the look runs git.
   const trustWorker = box ? undefined : new TrustOffThread();
+  // Before the runner, whose first turn may need a handoff note masked.
+  const scrubber = new Scrubber({ secretsDir: paths.secrets(cfg.home), ...(answersInUse ? { answersDir: paths.answers(cfg.home) } : {}), log });
+  // A login's year-long token, whole and without its fixed prefix.
+  onYearToken((t) => {
+    scrubber.known.add(t);
+    scrubber.known.add(t.replace(/^sk-ant-oat01-/, ''));
+  });
+  // Text cut short anywhere in the runner is cut where none of these values
+  // (nor anything the rules know) is split in two (safe-cut.ts). Not counted
+  // in the scrubber's status: nothing is taken out here.
+  useScrubForCuts((text) => redactSecrets(scrubber.known.mask(text)).text);
+  // Sentry's events lose them too (sentry.ts scrubForSentry).
+  useSentryMask((text) => scrubber.known.mask(text));
+  if (box) {
+    scrubber.known.add(box.secrets.boxKey);
+    scrubber.known.add(box.secrets.threadKey);
+  }
   runner = new Runner({
+    scrubber,
     // A box's one thread, and whether its restored worktree's setup must run
     // before any turn (runner/moves.ts setUpRestored).
     // A restored worktree's setup runs before any turn, on every start until it has (box.json's setUp).
@@ -954,6 +970,7 @@ async function main(): Promise<void> {
     },
     poolIds: () => runner.listPools().pools.map((p) => p.id),
   });
+  runner.secrets.onWritten = (value) => scrubber.known.add(value);
   // Runners still finishing turns after a handover: connected before the
   // threads load, so the ones they have are left to them. Nothing after the
   // await below yields until runner.start(), so no thread can arrive first.
@@ -994,7 +1011,7 @@ async function main(): Promise<void> {
       publish: (n) => runner.publish(n),
     },
     usage: (accountId, reading) => usage.record(accountId, reading),
-    onLost: () => knownValues?.answerSoon(),
+    onLost: () => scrubber.known.answerSoon(),
     onChange: () => publishUpdates(),
     sweep: async (pid) => {
       const theirs = new ProcessRegistry(paths.run(cfg.home), log, drainChildrenName(pid));
@@ -1195,24 +1212,6 @@ async function main(): Promise<void> {
   if (cfg.sync.enabled && cfg.sync.url && syncKey) {
     sharedPools.loadCache();
     runner.sharedPools = sharedPools;
-  }
-  const scrubber = new Scrubber({ secretsDir: paths.secrets(cfg.home), ...(answersInUse ? { answersDir: paths.answers(cfg.home) } : {}), log });
-  knownValues = scrubber.known;
-  // A login's year-long token, whole and without its fixed prefix.
-  onYearToken((t) => {
-    scrubber.known.add(t);
-    scrubber.known.add(t.replace(/^sk-ant-oat01-/, ''));
-  });
-  // Text cut short anywhere in the runner is cut where none of these values
-  // (nor anything the rules know) is split in two (safe-cut.ts). Not counted
-  // in the scrubber's status: nothing is taken out here.
-  useScrubForCuts((text) => redactSecrets(scrubber.known.mask(text)).text);
-  // Sentry's events lose them too (sentry.ts scrubForSentry).
-  useSentryMask((text) => scrubber.known.mask(text));
-  runner.secrets.onWritten = (value) => scrubber.known.add(value);
-  if (box) {
-    scrubber.known.add(box.secrets.boxKey);
-    scrubber.known.add(box.secrets.threadKey);
   }
   // A box whose key the backend turns down has been superseded by a newer
   // box for its thread: it stops its CLI and exits, so the provider's

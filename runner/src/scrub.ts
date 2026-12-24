@@ -90,7 +90,7 @@ export class Scrubber {
     this.lastFailure = (e as Error)?.name ?? 'Error';
     if (this.lastFailure !== this.lastLogged) {
       this.lastLogged = this.lastFailure;
-      this.log?.warn('secret check failed: held that text back from Convex', { error: this.lastFailure });
+      this.log?.warn('secret check failed: held that text back', { error: this.lastFailure });
     }
   }
 
