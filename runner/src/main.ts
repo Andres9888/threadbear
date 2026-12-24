@@ -1928,12 +1928,7 @@ async function main(): Promise<void> {
     return rec && searchable(rec) ? asIndexed(rec) : undefined;
   };
   // The other computers' threads, asked of Convex (archive-elsewhere.ts).
-  const farThreads = new ElsewhereSearch({
-    backend: () => sync.archiveElsewhere(),
-    log,
-    now: () => realClock.now(),
-    outside: (id) => (runner.has(id) ? runner.get(id).outside?.source : outsideElsewhere(peers, store, id)),
-  });
+  const farThreads = new ElsewhereSearch({ backend: () => sync.archiveElsewhere(), log, now: () => realClock.now() });
   archiveSearch =
     box || copyOfReal
       ? undefined

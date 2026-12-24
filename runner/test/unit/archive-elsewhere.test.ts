@@ -5,6 +5,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { tmpDir } from '../helpers/tmp.ts';
 import { ElsewhereSearch, type Cant, type FarAnswer, type FarBackend, type FarRead, type FarText } from '../../src/archive-elsewhere.ts';
@@ -14,6 +15,7 @@ import { KnownValues } from '../../src/secret-values.ts';
 import { ErrorCode, RpcError } from '../../src/protocol.ts';
 import { buildThreadbearTools, type ThreadControl } from '../../src/threadbear-mcp.ts';
 import type { Logger } from '../../src/log.ts';
+import { convexPoster } from '../../src/sync.ts';
 
 const id = (n: number, c = 'a') => `${String(n).padStart(8, '0')}-${c.repeat(4)}-4000-8000-000000000001`;
 const SELF = id(999);
@@ -108,7 +110,7 @@ const FAILS: [what: string, on: On | Cant, said: RegExp][] = [
   ['it breaks there', { search: throws(new Error('[Request ID: 1] Server Error')) }, /Other computers weren't searched: the search there failed\. Anything/],
   ['a kind nobody knows', { search: throws(refusal('failed')) }, /Other computers weren't searched: the search there failed\./],
   ['it hangs', { search: () => new Promise<never>(() => {}) }, /Other computers weren't searched: no answer in 12 s\./],
-  ['its request timed out', { search: throws(Object.assign(new Error('x'), { name: 'TimeoutError' })) }, /Convex isn't answering\./],
+  ['its request timed out', { search: throws(Object.assign(new Error('x'), { name: 'TimeoutError' })) }, /no answer in 12 s\./],
   ['too many words', { search: throws(refusal('tooManyWords')) }, /Other computers weren't searched: the query has too many words for them\./],
   ['over what it may read', { search: throws(refusal('rateLimited', { per: 'hour', again: Date.now() + 3_600_000 })) }, /weren't searched: searches there have read all they may this hour; again from (\d{4}-\d\d-\d\d )?\d\d:\d\dZ\./],
   ['over the day', { search: throws(refusal('rateLimited', { per: 'day' })) }, /read all they may this day\./],
@@ -365,6 +367,123 @@ test('a search that hangs though who shares is answered: the next is tried with 
   assert.equal(n.search, 4);
 });
 
+test('any call that takes seconds and gets no answer starts it, whatever its error; one that fails at once, or is refused, does not', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: T0 });
+  const settle = async () => {
+    for (let i = 0; i < 4; i++) await new Promise((r) => setImmediate(r));
+  };
+  for (const [error, ms, waits] of [
+    [new Error('fetch failed (UND_ERR_CONNECT_TIMEOUT)'), 10_000, false],
+    [new Error('fetch failed (ENOTFOUND)'), 2_500, false],
+    [new Error('fetch failed (ECONNREFUSED)'), 5, true],
+    [refusal('failed'), 10_000, true],
+  ] as const) {
+    let n = 0;
+    const slow = <T>() => (n++, new Promise<T>((_, no) => setTimeout(() => no(error), ms)));
+    const e = new ElsewhereSearch({ backend: () => ({ others: () => slow(), search: () => slow<FarAnswer>(), read: () => slow() }), log, now: () => Date.now() });
+    const ask = async () => {
+      let kind = 'waits';
+      void e.search(SELF, { query: 'x', mode: 'ranked' }).then((r) => (kind = r.kind));
+      await settle();
+      const was = kind;
+      t.mock.timers.tick(ms);
+      await settle();
+      assert.equal(kind, 'failed');
+      return was === 'waits';
+    };
+    assert.equal(await ask(), true);
+    assert.equal(await ask(), waits, error.message);
+    assert.equal(await ask(), waits, error.message);
+    assert.equal(n, waits ? 3 : 1);
+  }
+});
+
+test('the same with the real post, and a server that takes the connection and never answers', async () => {
+  const sockets = new Set<net.Socket>();
+  // Let go of after a while, as fetch lets go of a connection it can't make.
+  const server = net.createServer((c) => {
+    sockets.add(c);
+    c.on('error', () => {});
+    c.once('data', () => setTimeout(() => c.destroy(), 200));
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const post = convexPoster(`http://127.0.0.1:${(server.address() as net.AddressInfo).port}`);
+  const call = (kind: 'query' | 'action', fn: string) => () => post(kind as 'query', fn, { withinMs: 1 }) as Promise<never>;
+  const e = new ElsewhereSearch({ backend: () => ({ others: call('query', 'archive:others'), search: call('action', 'archive:search'), read: call('action', 'archive:readText') }), log, now: () => Date.now(), slowMs: 100 });
+  const waited: number[] = [];
+  for (let i = 0; i < 3; i++) {
+    const at = performance.now();
+    assert.equal((await e.search(SELF, { query: 'x', mode: 'ranked' })).kind, 'failed');
+    waited.push(performance.now() - at);
+  }
+  for (const c of sockets) c.destroy();
+  server.close();
+  assert.ok(waited[0]! >= 150 && waited[1]! < 100 && waited[2]! < 100, waited.join());
+  assert.equal(sockets.size, 1);
+});
+
+test("while nobody shares no search ever leaves, whatever isn't answering, and however old that is", async () => {
+  for (const away of [undefined, 'query', 'action']) {
+    for (const age of [60_000, 20 * 60_000]) {
+      for (const know of [true, false]) {
+        convex({ others: [{ name: 'Laptop', shares: false }], search: () => assert.fail('searched') });
+        if (know) await far.look();
+        now += age;
+        Object.assign(far, { away, probedAt: -Infinity });
+        for (let i = 0; i < 3; i++) {
+          await search({ query: WORD });
+          await new Promise((r) => setImmediate(r));
+          now += 31_000;
+        }
+        // Who shares was answered, and there's no search to wait for.
+        assert.equal((far as unknown as { away?: string }).away, undefined);
+        // A switch changed as it's asked who shares: not known, so asked again.
+        far.forget();
+        const b = backend as FarBackend;
+        const was = b.others;
+        b.others = async () => ((b.others = was), far.forget(), { computers: [{ name: 'Laptop', shares: false }] });
+        Object.assign(far, { away, probedAt: -Infinity });
+        await search({ query: WORD });
+        await new Promise((r) => setImmediate(r));
+        // Or changed every time.
+        b.others = async () => (far.forget(), { computers: [{ name: 'Laptop', shares: false }] });
+        assert.match(await search({ query: WORD }), /^Nothing found in what could be searched for/);
+        assert.deepEqual(searches(), [], `${away} ${age} ${know}`);
+        assert.ok(calls.length);
+      }
+    }
+  }
+  inner.answered('action');
+});
+
+test("more computers than are looked at, and none of those shares: no search for that, and it's said", async () => {
+  convex({ search: () => assert.fail('searched') });
+  (backend as FarBackend).others = async () => ({ computers: [{ name: 'Laptop', shares: false }], more: true });
+  for (let i = 0; i < 2; i++) {
+    const got = await search({ query: WORD });
+    assert.match(got, /^Nothing found in what could be searched for/);
+    assert.match(got, /weren't searched: Laptop\.\nThere are more computers than one search looks at: anything there may be missing\./);
+  }
+  // And by what a search answered.
+  convex({ search: () => answer({ computers: [computer({ off: true })], others: true }) });
+  await search();
+  assert.match(await search({ query: WORD }), /There are more computers than one search looks at/);
+  assert.equal(searches().length, 1);
+});
+
+test('the search whose call it was says how long it waited, and is logged once', async () => {
+  convex({ search: () => new Promise<never>((_, no) => setTimeout(() => no(Object.assign(new Error('x'), { name: 'TimeoutError' })), 100)) });
+  assert.match(await search(), /no answer in 12 s/);
+  assert.match(await search(), /Convex isn't answering/);
+  assert.equal(logs.filter((l) => l.startsWith("other computers' threads weren't searched")).length, 1);
+  // One that joined a look which gets none, too.
+  convex({});
+  (backend as FarBackend).others = () => new Promise<never>(() => {});
+  void far.look();
+  assert.match(await search(), /no answer in 12 s/);
+  assert.equal(logs.filter((l) => l.startsWith("other computers' threads weren't searched")).length, 1);
+});
+
 test('the runner is asked to look as the backend is first heard from, and only while search is on', async () => {
   convex({ others: [{ name: 'Laptop', shares: false }] });
   s.lookElsewhere();
@@ -382,10 +501,13 @@ test('what holds a thread back goes with its call, as it is when that goes', asy
   const sent: unknown[] = [];
   let outside: string | undefined;
   const b = { others: async () => ((outside = 'email'), { computers: [{ name: 'Laptop', shares: true }] }), search: async (a: { asker: unknown }) => (sent.push(a.asker), answer()), read: async (a: { asker: unknown }) => (sent.push(a.asker), null) } as unknown as FarBackend;
-  const e = new ElsewhereSearch({ backend: () => b, log, now: () => now, outside: () => outside });
-  await e.read(SELF, { threadId: FAR, fromSeq: 1 });
-  await e.search(SELF, { query: 'x', mode: 'ranked' });
-  assert.deepEqual(sent, [{ threadId: SELF }, { threadId: SELF, outside: 'email' }]);
+  const e = new ElsewhereSearch({ backend: () => b, log, now: () => now });
+  const held = async () => outside;
+  await e.read(SELF, { threadId: FAR, fromSeq: 1 }, held);
+  await e.search(SELF, { query: 'x', mode: 'ranked' }, held);
+  // Not to be told is as good as held.
+  await e.read(SELF, { threadId: FAR, fromSeq: 1 }, () => Promise.reject(new Error('x')));
+  assert.deepEqual(sent, [{ threadId: SELF }, { threadId: SELF, outside: 'email' }, { threadId: SELF, outside: 'unknown' }]);
 });
 
 // ---- The two lists
@@ -602,15 +724,16 @@ test("nothing is asked of Convex till the index is up, with which threads were e
 // ---- The tools
 
 // An agent's tools over all this, its runner's list of other computers' threads empty.
-function tools(me: () => Record<string, unknown>) {
+function tools(me: () => Record<string, unknown>, listed: string[] = [], parent?: () => Record<string, unknown>) {
   const asked: string[] = [];
   const has = async (x: string) => {
     if (x === SELF) return me();
+    if (parent && x === id(77)) return parent();
     if (recs.has(x) || x === PRIVATE) return { id: x };
     throw new RpcError(ErrorCode.threadNotFound, 'none');
   };
   const control = new Proxy({}, { get: (_, k) => (k === 'get' ? has : k === 'listEverywhere' ? undefined : async (...a: unknown[]) => (asked.push(`${String(k)} ${JSON.stringify(a)}`), [])) }) as unknown as ThreadControl;
-  const built = buildThreadbearTools(control, SELF, () => 0, undefined, undefined, undefined, { archive: () => s });
+  const built = buildThreadbearTools(control, SELF, () => 0, undefined, undefined, undefined, { archive: () => s, remote: () => ({ list: async () => ({ runners: [{ id: LAPTOP, name: 'Laptop' }], threads: listed.map((threadId) => ({ threadId, runnerId: LAPTOP, title: 'There' })) }), call: async () => null }) as never });
   const run = async (name: string, args: Record<string, unknown>) => ((await built.find((t) => t.name === name)!.handler(args as never, {})) as { content: { text: string }[] }).content[0]!.text;
   return { run, asked };
 }
@@ -691,6 +814,40 @@ test("a failure isn't looked into further, and what can't be a thread's id is as
   calls.length = 0;
   assert.match(await run('read_thread', { threadId: 'not-a-valid-thread-id-36-chars-long!', fromSeq: 1 }), /No thread with id not-a-valid/);
   assert.deepEqual([asked, calls], [[], []]);
+});
+
+test('Convex is told what the tools go by, a parent thread and what once reached this one too', async () => {
+  const REACHED = '2026-12-01T00:00:00Z';
+  for (const how of ['itself', 'its parent']) {
+    let reached = false;
+    const { run } = tools(() => ({ id: SELF, startedBy: { kind: 'thread', label: 'x', threadId: id(77) }, ...(reached && how === 'itself' ? { outsideAt: REACHED } : {}) }), [], () => ({ id: id(77), ...(reached && how === 'its parent' ? { outsideAt: REACHED } : {}) }));
+    for (const [name, args] of [['search_threads', { query: 'marmot' }], ['read_thread', { threadId: FAR, fromSeq: 1 }]] as const) {
+      reached = false;
+      convex({ search: () => answer(), read: () => text() });
+      await run(name, args);
+      assert.deepEqual(calls.at(-1)!.args.asker, { threadId: SELF });
+      // Reached after the tool's own first look, before the call goes.
+      const it = s as unknown as { ready: () => Promise<void> };
+      const ready = it.ready.bind(s);
+      it.ready = async () => (await ready(), void (reached = true));
+      try {
+        assert.match(await run(name, args), /started from outside/);
+      } finally {
+        delete (it as { ready?: unknown }).ready;
+      }
+      assert.deepEqual(calls.at(-1)!.args.asker, { threadId: SELF, outside: 'outside' }, `${how} ${name}`);
+    }
+  }
+});
+
+test("a computer that can't read the others' tool calls is told how their messages still show, of a thread it lists", async () => {
+  for (const why of ['notOwner', 'off', 'tooOld'] as const) {
+    backend = why;
+    const { run } = tools(() => ({ id: SELF }), [FAR]);
+    for (const threadId of [FAR, FAR.slice(0, 10)]) assert.match(await run('read_thread', { threadId, fromSeq: 1 }), /other computers' can't be read: .*\. Leave fromSeq out to read its messages\./, why);
+    // Not of one nobody lists: that would find nothing.
+    assert.doesNotMatch(await tools(() => ({ id: SELF })).run('read_thread', { threadId: FAR, fromSeq: 1 }), /Leave fromSeq out/);
+  }
 });
 
 test('threads moved there that are all private here, and more than were named: said, with no number, and as much when it is cut', () => {

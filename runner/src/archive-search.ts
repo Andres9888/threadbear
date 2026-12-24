@@ -39,7 +39,7 @@ import { periodSpan, samePeriod, type Period } from './archive-periods.ts';
 import { errorKind, putOrder, putPeriod, PutForbidden, waitsOn, type Live, type LiveSegment, type PutOutcome, type SegmentBackend } from './archive-put.ts';
 import { keepFolder } from './archive-keep.ts';
 import { compare, type CloudAnswer } from './archive-compare.ts';
-import { farNotes, farRange, writeElsewhere, type Elsewhere, type ElsewhereSearch, type Written } from './archive-elsewhere.ts';
+import { farNotes, farRange, writeElsewhere, type Elsewhere, type ElsewhereSearch, type Held, type Written } from './archive-elsewhere.ts';
 import { indexFree, INDEX_SHARE, OLDER_SHARE, type Free } from './archive-limits.ts';
 import { roomLeft, SHARED } from './archive-schedule.ts';
 import { SEG_MAX_BYTES } from './archive-segment.ts';
@@ -124,10 +124,11 @@ type Ask = ArchiveRequest extends infer R ? (R extends { id: number } ? Omit<R, 
 export type IndexedThread = { id: string; title: string; cwd: string; lastActivityAt: string; archived?: boolean; projects?: string[]; rewinds?: Cut[]; withheldSeqs?: number[] };
 
 export type ArchiveToolControl = {
-  search(selfId: string, args: SearchArgs): Promise<string>;
+  // `held`: what holds the asking thread back, by the check of its own tools, as each call to Convex goes.
+  search(selfId: string, args: SearchArgs, held?: Held): Promise<string>;
   range(threadId: string, args: RangeArgs): Promise<string>;
   // A thread that isn't this computer's, as Convex has it; undefined: none that may be read there. `selfId`: whose agent asks.
-  far?(selfId: string, threadId: string, args: RangeArgs): Promise<string | undefined>;
+  far?(selfId: string, threadId: string, args: RangeArgs, held?: Held): Promise<string | undefined>;
   // Who started a thread, for threadTaint, when the runner no longer has it
   // (a draining runner lets go of the threads it doesn't keep).
   starter?(threadId: string): { startedBy?: StartedByLink; outsideAt?: unknown } | undefined;
@@ -2157,7 +2158,7 @@ export class ArchiveSearch implements ArchiveToolControl {
 
   // ---- the tools
 
-  async search(selfId: string, args: SearchArgs): Promise<string> {
+  async search(selfId: string, args: SearchArgs, held?: Held): Promise<string> {
     const query = args.query.trim();
     if (!query) throw new Error('query is required.');
     const dates = ranges(args);
@@ -2166,7 +2167,7 @@ export class ArchiveSearch implements ArchiveToolControl {
     if (projects && !projects.size) throw new Error(`No one project is called ${args.project}. list_projects shows them, and an id always works.`);
     await this.ready();
     // Beside this computer's own, once that can be searched; it never throws.
-    const asked: Promise<Elsewhere | undefined> = why ? Promise.resolve({ kind: 'here', why }) : Promise.resolve(this.deps.elsewhere?.search(selfId, { query, mode: args.mode ?? 'ranked', ...dates }));
+    const asked: Promise<Elsewhere | undefined> = why ? Promise.resolve({ kind: 'here', why }) : Promise.resolve(this.deps.elsewhere?.search(selfId, { query, mode: args.mode ?? 'ranked', ...dates }, held));
     await this.freshRecords();
     await this.readIn();
     let only: string[] | undefined;
@@ -2236,7 +2237,7 @@ export class ArchiveSearch implements ArchiveToolControl {
     return this.hidden(id) || this.meta(id) !== undefined || this.unreadable(id);
   }
 
-  async far(selfId: string, threadId: string, args: RangeArgs): Promise<string | undefined> {
+  async far(selfId: string, threadId: string, args: RangeArgs, held?: Held): Promise<string | undefined> {
     const { elsewhere } = this.deps;
     if (!elsewhere) return undefined;
     // Which threads were ever private here comes with the index: with none, nothing is read.
@@ -2249,7 +2250,7 @@ export class ArchiveSearch implements ArchiveToolControl {
     const charOffset = Math.max(0, Math.floor(args.charOffset ?? 0));
     let maxChars = RANGE_CHARS;
     for (;;) {
-      const t = await elsewhere.read(selfId, { threadId, fromSeq, ...(toSeq === undefined ? {} : { toSeq }), ...(charOffset ? { charOffset } : {}), ...(maxChars < RANGE_CHARS ? { maxChars } : {}) });
+      const t = await elsewhere.read(selfId, { threadId, fromSeq, ...(toSeq === undefined ? {} : { toSeq }), ...(charOffset ? { charOffset } : {}), ...(maxChars < RANGE_CHARS ? { maxChars } : {}) }, held);
       // Moved here, or made private, while it was asked for.
       await this.freshRecords();
       if (!t || this.isHere(threadId)) return undefined;

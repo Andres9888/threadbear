@@ -2666,9 +2666,8 @@ export function buildThreadbearTools(
   // each call (switched off since, or this thread is one outside text or
   // another runner started, which reads no other thread's tool output).
   const archive = opts.archive?.();
-  const archiveNow = async (): Promise<ArchiveToolControl> => {
-    const a = opts.archive?.();
-    if (!a) throw new Error(ARCHIVE_OFF);
+  // What holds this thread back from it, if anything does; Convex is told the same as each call goes (archive-elsewhere.ts Held).
+  const heldBack = async (a: ArchiveToolControl): Promise<string | undefined> => {
     const me = await control.get(selfId);
     // A draining runner has let go of most threads, so who started one may only be on disk.
     const starter = async (id: string): Promise<unknown> => {
@@ -2680,7 +2679,12 @@ export function buildThreadbearTools(
         throw e;
       }
     };
-    if (me.outside || (await threadTaint(me.startedBy, starter, me))) {
+    return me.outside ? (me.outside.source ?? 'outside') : threadTaint(me.startedBy, starter, me);
+  };
+  const archiveNow = async (): Promise<ArchiveToolControl> => {
+    const a = opts.archive?.();
+    if (!a) throw new Error(ARCHIVE_OFF);
+    if (await heldBack(a)) {
       throw new Error("This thread was started from outside (an email, say) or at another runner's request, so it can't search or read other threads' tool calls. read_thread without fromSeq still shows their messages.");
     }
     return a;
@@ -2702,7 +2706,8 @@ export function buildThreadbearTools(
             cursor: z.string().optional().describe('From the last answer, for the next page.'),
           },
           handle(async (args) => {
-            const text = await (await archiveNow()).search(selfId, args);
+            const a = await archiveNow();
+            const text = await a.search(selfId, args, () => heldBack(a));
             // Marked by outside content while it waited on Convex: not given.
             await archiveNow();
             return text;
@@ -2836,6 +2841,9 @@ export function buildThreadbearTools(
         if (archive && more.fromSeq !== undefined) {
           // Refused before anything's asked for.
           const a = await archiveNow();
+          const far = (id: string): Promise<string | undefined> => a.far?.(selfId, id, range, () => heldBack(a)) ?? Promise.resolve(undefined);
+          // One this computer can't read at all, and lists: its messages still show.
+          const said = (e: unknown, listed: boolean) => (listed && (e as { cant?: true }).cant ? new Error(`${(e as Error).message} Leave fromSeq out to read its messages.`) : e);
           const range = { fromSeq: more.fromSeq, ...(more.toSeq !== undefined ? { toSeq: more.toSeq } : {}), ...(more.charOffset !== undefined ? { charOffset: more.charOffset } : {}) };
           // Asked again of each answer just before it's given: marked by outside content while it waited, it gets none.
           const give = async (text: string): Promise<string> => {
@@ -2848,17 +2856,22 @@ export function buildThreadbearTools(
           // No thread's id is anything else (convex/runnerAccess.ts THREAD_ID).
           if (straight && !/^[\w-]{1,64}$/.test(asked)) throw new Error(`No thread with id ${asked}. list_threads shows them.`);
           let failed: unknown;
-          const text = straight ? await a.far?.(selfId, asked, range).catch((e: unknown) => void (failed = e)) : undefined;
+          const text = straight ? await far(asked).catch((e: unknown) => void (failed = e)) : undefined;
           if (text !== undefined) return give(text);
           // Refused is refused, wherever the thread is by now. Any other failure too, unless it's here now or may be on its way (a handover).
-          if (failed && ((failed as { refused?: true }).refused || !(control.listEverywhere || (await hasHere(asked!))))) throw failed;
+          if (failed && ((failed as { refused?: true }).refused || !(control.listEverywhere || (await hasHere(asked!))))) {
+            const rt = (failed as { cant?: true }).cant ? await inTime(others(), ID_REMOTE_TIMEOUT_MS, '').catch(() => undefined) : undefined;
+            throw said(failed, rt?.threads.some((t) => t.threadId === asked) === true);
+          }
           // None there: it may be on its way between two runners here.
           const hit = await (asked ? find(asked) : Promise.resolve({ id: selfId, other: undefined })).catch((e: unknown) => {
             throw failed ?? e;
           });
           if (!hit.other) return give(await a.range(hit.id, range));
-          if (failed) throw failed;
-          const other = straight ? undefined : await a.far?.(selfId, hit.id, range);
+          if (failed) throw said(failed, true);
+          const other = straight ? undefined : await far(hit.id).catch((e: unknown) => {
+            throw said(e, true);
+          });
           if (other !== undefined) return give(other);
           throw new Error(`"${hit.other.t.title}" runs on ${hit.other.runner}, and none of its tool calls can be read from here: that computer doesn't share its threads for search, or hasn't sent this one yet. Leave fromSeq out to read its messages.`);
         }
