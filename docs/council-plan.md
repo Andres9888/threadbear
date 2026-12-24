@@ -424,9 +424,6 @@ Known limits, left as they are:
 - A fact is checked before the council takes it, about a tenth of a second.
   If the chair starts in that moment the fact goes to nobody, and the
   thread says so and to send it again.
-- A council's pool is known by its id. If the pools are reset while one
-  runs and a built-in pool has that same id, its logins count as the
-  council's.
 - A long script is read from its own file only, but the folder that file
   is in isn't checked for being a link to somewhere else.
 

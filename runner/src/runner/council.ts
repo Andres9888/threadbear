@@ -240,6 +240,7 @@ export const councilPart = {
   // for one kept to a pool, only that pool's. Asked each time something is
   // sent, as a thread can change logins while its council runs.
   councilMayTell(this: Runner, c: CouncilRecord, accountId: string): boolean {
+    if (c.poolLogins && !c.poolLogins.includes(accountId)) return false;
     return c.poolId === undefined || Boolean(councilPool(this, c.poolId)?.accountIds.includes(accountId));
   },
 
@@ -649,7 +650,7 @@ export const councilPart = {
     const now = this.clock.now();
     const c: CouncilRecord = { id: crypto.randomUUID().slice(0, 8), question, startedAt: new Date(now).toISOString(), phase: 'round1', round: 1, seats: [], deadline: new Date(now + COUNCIL_ROUND_MS).toISOString(), ...(by ? { by } : {}), folder: rec.cwd, ...(rec.worktree?.mainCheckout ? { mainFolder: rec.worktree.mainCheckout } : {}) };
     const kept = poolKeeping(this, rec);
-    if (kept) c.poolId = kept.id;
+    if (kept) Object.assign(c, { poolId: kept.id, poolLogins: kept.accountIds });
     rec.council = c;
     // Kept until the seats are going, and on disk before the first copy is
     // made: a runner that stops meanwhile leaves the question for the next.

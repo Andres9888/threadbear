@@ -2287,8 +2287,12 @@ test("council: in a folder kept by a built-in pool, when nothing listed has a lo
   const kept = poolKeeping(h.runner, h.rec(id))!;
   assert.deepEqual(kept.accountIds, ['claude-3']);
   assert.deepEqual(h.runner.councilCandidates(h.rec(id)).map((p) => p.accountId), ['claude-3']);
-  const c = { poolId: kept.id } as CouncilRecord;
+  const c = { poolId: kept.id, poolLogins: kept.accountIds } as CouncilRecord;
   assert.deepEqual(['claude-3', 'claude-main', 'codex-main'].map((a) => h.runner.councilMayTell(c, a)), [true, false, false]);
+  // Nor is a login the pool, or another given its id, has only since then.
+  h.runner.cfg.pools = [{ id: kept.id, title: 'Another', accountIds: ['claude-3', 'claude-main'], folders: [top] }];
+  assert.deepEqual(['claude-3', 'claude-main'].map((a) => h.runner.councilMayTell(c, a)), [true, false]);
+  h.runner.cfg.pools = [{ id: 'cursor', title: 'Cursor', accountIds: [ACP_AGENTS.cursor.accountId] }];
   // One in force of that id that keeps no folder isn't the council's.
   h.runner.cfg.poolFolders = {};
   assert.ok(h.runner.pools().some((p) => p.id === kept.id));
@@ -2390,7 +2394,7 @@ test('council: a script is cut out of a long answer where it is, not where its w
   }
   assert.equal(readScript(`\`\`\`markdown\nnotes\n\`\`\`\n## Script\n\`\`\`\n${script}\n\`\`\``), script, 'nor its last block one with no language');
   assert.equal(readScript(`\`\`\`markdown\nnotes\n\`\`\`\n## Script\n${fenced(script)}`), script, 'one that only begins with such a block');
-  for (const head of ['Script:', '# Script', '**Script**', '### Script (seat B)', '## 1. Script']) assert.equal(readScript(`\`\`\`markdown\n## Design notes\nnotes\n\`\`\`\n${head}\n\`\`\`\n${script}\n\`\`\``), script, head);
+  for (const head of ['Script:', '# Script', '**Script**', '### Script (seat B)', '## 1. Script', '# Script (POSIX sh)']) assert.equal(readScript(`\`\`\`markdown\n## Design notes\nnotes\n\`\`\`\n${head}\n\`\`\`\n${script}\n\`\`\``), script, head);
   assert.equal(readScript(`\`\`\`markdown\n## Measurement\nnotes\n\`\`\`\n## Script\n\`\`\`\n${script}\n\`\`\``), script, "one with another of the briefs' headings in it");
   // The marks alone can't tell these from the ones above: where the headings are does.
   const bare = `\`\`\`\n${script}\n\`\`\``;
@@ -2399,6 +2403,21 @@ test('council: a script is cut out of a long answer where it is, not where its w
   const r = answered({ phase: 'round1', round: 1, seats: [seat(), seat({ letter: 'B', threadId: 't2', state: 'working' })] });
   settleReply(r, { kind: 'seat', threadId: 't2', who: 'B' }, `\`\`\`markdown\n${ANSWER('two')}\n### Script\n${bare}\n\`\`\``);
   assert.deepEqual([r.seats[1].state, readSeatScript(r.seats[1].answer)], ['answered', script]);
+});
+
+test('council: a pick in a Markdown block is read, with words after it or a block inside it', () => {
+  const read = (text: string) => {
+    const c = answered({ phase: 'measure', picker: { threadId: 'p', who: 'Claude', state: 'working' } } as Partial<CouncilRecord>);
+    settleReply(c, { kind: 'picker', threadId: 'p', who: 'Claude' }, text);
+    return c.picker!.pick?.kind;
+  };
+  const inside = PICK.replace('### Pass mark', '```sh\ntime a\n```\n### Pass mark');
+  assert.notEqual(inside, PICK);
+  for (const p of [PICK, inside, inside.replace('```sh', '```')]) {
+    assert.equal(read(p), 'measure');
+    for (const mark of ['```', '````']) for (const after of ['', '\nI recommend this one.']) assert.equal(read(`${mark}markdown\n${p}\n${mark}${after}`), 'measure', `${mark}${after}\n${p}`);
+    assert.equal(read(`\`\`\`markdown\nnotes\n\`\`\`\n${p}`), 'measure', 'after a block of notes');
+  }
 });
 
 test("council: a long pick and a long attack go through the runner whole", async () => {

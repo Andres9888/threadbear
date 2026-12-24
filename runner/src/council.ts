@@ -234,6 +234,9 @@ export type CouncilRecord = {
   // as it began (lab-review.ts, poolKeeping). Later seats, the chairs and
   // fresh eyes keep to it wherever the thread has moved since.
   poolId?: string;
+  // That pool's logins then: one it gets later, or another pool given the same
+  // id, isn't told what the council has.
+  poolLogins?: string[];
   // The folder it is about: the thread's as it began. Later copies are made
   // from it and the chairs read it, so a thread that moves meanwhile
   // doesn't put its next folder in front of the seats.
@@ -441,39 +444,20 @@ function fencedBlocks(text: string): Fenced[] {
   return out;
 }
 
-// The headings the briefs ask for that are in `text`, in small letters: each
-// alone on its line, or (`loose`) with words after it when it has two `#` or
-// more. One `#` with words after it is as likely a comment in a script.
-const REPLY_HEADINGS = 'Design|Rival|Killable claim|Measurement|Pass mark|Script by|Script|Run by|Nothing to measure|Attack|Weakest assumption|Position|New check|Ran|Result|Check|Decision|What decided it|Worth taking from the others|Dissent|Open questions';
-const HEADING_ALONE = new RegExp(`^[ \\t]{0,3}(?:#{1,6}[ \\t]*|\\*\\*|__)?(?:\\d+[.)][ \\t]*)?(${REPLY_HEADINGS})[ \\t:*_]*\\r?$`, 'gim');
-const HEADING_LOOSE = new RegExp(`^[ \\t]{0,3}(?:#{2,6}[ \\t]*|\\*\\*|__)(?:\\d+[.)][ \\t]*)?(${REPLY_HEADINGS})\\b`, 'gim');
-
-function headingsIn(text: string, loose = false): Set<string> {
-  return new Set([...text.matchAll(HEADING_ALONE), ...(loose ? text.matchAll(HEADING_LOOSE) : [])].map((m) => m[1]!.toLowerCase()));
-}
-
-// A whole reply put in one Markdown block, without the block: the headings
-// and scripts in it are the reply's. One whose marks are no longer than those
-// of a block inside it is taken off too, if what is left closes every block
-// it opens.
-function unwrapped(reply: string): string {
+// A reply as what it was asked for can be read out of it. Models put a whole
+// reply in a Markdown block, or begin one with a block of notes, and marks
+// alone don't always say which. So it is read as written first, and when what
+// was asked for isn't there, without the line that opens that block.
+function readable(kind: CouncilWorker['kind'], reply: string): string {
   const text = reply.trim();
   const m = /^(`{3,}|~{3,})[ \t]*(?:markdown|md)[ \t]*\r?\n/i.exec(text);
+  if (!m) return reply;
+  const oneBlock = fencedBlocks(text)[0]?.to === text.length;
+  if (!oneBlock && isWhole(kind, text)) return text;
   const last = text.lastIndexOf('\n') + 1;
-  if (!m || last < m[0].length || !text.slice(last).trim().startsWith(m[1]!) || /[^`~\s]/.test(text.slice(last))) return reply;
-  const inner = text.slice(m[0].length, last);
-  if (fencedBlocks(text)[0]?.to === text.length) return inner.trim();
-  // Bare marks first in it either close the block the reply begins with, or
-  // open one inside it. They close it when there are other headings after it,
-  // unless it has the script's.
-  const first = /^[ \t]*(?:`{3,}|~{3,})[^\n]*/m.exec(inner);
-  const marked = first?.[0].trim() ?? '';
-  if (first && marked.startsWith(m[1]!) && !/[^`~]/.test(marked)) {
-    const before = headingsIn(inner.slice(0, first.index));
-    if (!before.has('script') && [...headingsIn(outsideFences(text), true)].some((h) => !before.has(h))) return reply;
-  }
-  const marks = inner.split('\n').filter((l) => /^[ \t]*(?:`{3,}(?!.*`)|~{3,})/.test(l)).length;
-  return marks === fencedBlocks(inner).length * 2 ? inner.trim() : reply;
+  const closed = last >= m[0].length && /^[ \t]*(?:`{3,}|~{3,})[ \t]*$/.test(text.slice(last));
+  const opened = text.slice(m[0].length, closed ? last : undefined).trim();
+  return oneBlock || isWhole(kind, opened) ? opened : text;
 }
 
 // A reply with what is inside its fenced blocks blanked out, every character
@@ -709,13 +693,13 @@ export function scriptBrief(e: CouncilEvidence, minutes: number): string {
   ]);
 }
 
-// The script in a reply: the first fenced block under its heading, else the
-// first one anywhere.
+// The script in a reply: the first fenced block that opens after its heading,
+// whatever block the heading is itself in, else the first one anywhere.
 export function readScript(reply: string | undefined): string | undefined {
-  const text = unwrapped(reply ?? '');
-  const at = headingPattern('Script', 'im').exec(outsideFences(text))?.index ?? 0;
-  const blocks = fencedBlocks(text).filter((f) => f.text.trim());
-  return (blocks.find((f) => f.from >= at) ?? blocks[0])?.text;
+  const text = reply ?? '';
+  const at = headingPattern('Script', 'im').exec(text)?.index ?? 0;
+  const first = (from: string) => fencedBlocks(from).find((f) => f.text.trim())?.text;
+  return first(text.slice(at)) ?? first(text);
 }
 
 const SCRIPT_REMINDER = 'Your reply had no script in it: no fenced code block that opens and closes. Reply once more with the heading `## Script` and the whole shell script in one fenced code block. Don\'t do more work first.';
@@ -1012,21 +996,20 @@ export function councilWants(c: CouncilRecord, threadId: string): boolean {
 
 // Whether a reply is what its worker was asked for.
 function isWhole(kind: CouncilWorker['kind'], reply: string): boolean {
-  const text = unwrapped(reply);
   switch (kind) {
     case 'seat':
-      return !missingHeadings(text).length;
+      return !missingHeadings(reply).length;
     case 'attack':
-      return !missingAttackHeadings(text).length;
+      return !missingAttackHeadings(reply).length;
     case 'script':
-      return readScript(text) !== undefined;
+      return readScript(reply) !== undefined;
     case 'picker':
-      return (hasHeading(text, 'Pass mark') && hasHeading(text, 'Script by')) || hasHeading(text, 'Nothing to measure');
+      return (hasHeading(reply, 'Measurement') && hasHeading(reply, 'Pass mark') && hasHeading(reply, 'Script by')) || hasHeading(reply, 'Nothing to measure');
     case 'measure':
-      return hasHeading(text, 'Ran') && hasHeading(text, 'Result');
+      return hasHeading(reply, 'Ran') && hasHeading(reply, 'Result');
     default:
       // Two of its headings: "Decision delivered." is a line of summary.
-      return hasHeading(text, 'Decision') && (hasHeading(text, 'What decided it') || hasHeading(text, 'Dissent'));
+      return hasHeading(reply, 'Decision') && (hasHeading(reply, 'What decided it') || hasHeading(reply, 'Dissent'));
   }
 }
 
@@ -1035,7 +1018,7 @@ function isWhole(kind: CouncilWorker['kind'], reply: string): boolean {
 // said. A thread often ends its turn with a line of summary after the
 // reply that matters.
 export function bestReply(kind: CouncilWorker['kind'], texts: string[]): string | undefined {
-  return texts.findLast((t) => isWhole(kind, t)) ?? texts.at(-1);
+  return texts.findLast((t) => isWhole(kind, readable(kind, t))) ?? texts.at(-1);
 }
 
 // A worker's thread was sent something (a brief in a thread it already
@@ -1053,7 +1036,7 @@ export function noteAsked(c: CouncilRecord, w: CouncilWorker, since: number): vo
 // Dec 2026 it came cut to 16,000 characters, so a longer script had lost
 // its closing fence and its seat was told, twice, that it had sent none.
 export function settleReply(c: CouncilRecord, w: CouncilWorker, reply: string | undefined, output?: string): { remind?: string } {
-  const text = unwrapped(reply ?? '').trim();
+  const text = readable(w.kind, reply ?? '').trim();
   const e = currentEvidence(c);
   if (w.kind === 'seat') {
     const seat = c.seats.find((s) => s.threadId === w.threadId);
@@ -1080,7 +1063,7 @@ export function settleReply(c: CouncilRecord, w: CouncilWorker, reply: string | 
     return {};
   }
   if (w.kind === 'script' && e) {
-    const script = readScript(text);
+    const script = readScript(reply);
     if (script && script.length <= SCRIPT_CHARS) Object.assign(e, { state: 'ready', script });
     else if (!e.reminded) {
       e.reminded = true;
@@ -1116,7 +1099,7 @@ export function settleReply(c: CouncilRecord, w: CouncilWorker, reply: string | 
 // could be taken for one.
 export function settleGone(c: CouncilRecord, w: CouncilWorker, why: string, partial?: { reply?: string; output?: string }): void {
   const e = currentEvidence(c);
-  const reply = unwrapped(partial?.reply ?? '');
+  const reply = readable(w.kind, partial?.reply ?? '');
   if (w.kind === 'seat') {
     const seat = c.seats.find((s) => s.threadId === w.threadId);
     if (!seat) return;
