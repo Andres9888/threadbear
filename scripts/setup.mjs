@@ -421,8 +421,9 @@ function yourCopy() {
 
 function packages() {
   say('3. Packages');
-  // npm writes .package-lock.json last, so an install that was stopped partway has none.
-  if (['convex', '.package-lock.json'].every((f) => fs.existsSync(path.join(repo, 'node_modules', f)))) return ok('installed');
+  // npm writes .package-lock.json last, so an install that was stopped partway
+  // has none. A Mac's check is as it was: pnpm's install there has none either.
+  if ((MAC ? ['convex'] : ['convex', '.package-lock.json']).every((f) => fs.existsSync(path.join(repo, 'node_modules', f)))) return ok('installed');
   if (dry) return todo('npm ci');
   runOrFail('npm ci', ...npmCommand(['ci', '--no-audit', '--no-fund']));
   ok('installed');
@@ -464,7 +465,8 @@ async function project() {
     const verb = v.existing ? 'use the existing' : 'create a';
     if (dry) {
       todo(`${verb} Convex project "${v.project}"${v.team ? ` on team ${v.team}` : ''} with a dev deployment`);
-      const teams = v.team ? [] : convexTeams();
+      // Off a Mac, asking before there's a login would download the Convex CLI to do it.
+      const teams = v.team || (!MAC && !readJson(path.join(os.homedir(), '.convex', 'config.json')).accessToken) ? [] : convexTeams();
       if (teams.length > 1) note(`your Convex login has ${teams.length} teams, so the real run needs --team and one of: ${teams.map((t) => `${t.slug} (${t.name})`).join(', ')}`);
       return undefined;
     }
@@ -1090,6 +1092,9 @@ function installElsewhere() {
   if (LINUX && !userServices()) throw new Fail(NO_USER_SERVICES);
   const args = skipChecksArgs();
   const env = { ...process.env, THREADBEAR_NODE: process.execPath };
+  // It's the usual data folder by now, perhaps by another spelling the installers would refuse.
+  delete env.THREADBEAR_HOME;
+  delete env.THREADBARE_HOME;
   const scripts = path.join(repo, 'runner', 'scripts');
   // The Node itself, not a link to it: fnm's is a folder that goes with its terminal.
   if (WINDOWS) runOrFail('Installing the runner', fs.realpathSync.native(process.execPath), [path.join(scripts, 'install-windows.mjs'), ...args], { env });
@@ -1105,6 +1110,7 @@ function installElsewhere() {
     return false;
   }
   note('Building the desktop app: the first build takes 20 to 40 minutes.');
+  const had = fs.existsSync(appPlaces().exe);
   let places;
   try {
     places = installDesktopApp(repo, { note });
@@ -1113,7 +1119,9 @@ function installElsewhere() {
   }
   ok(`desktop app installed in ${places.dir}`);
   note("It doesn't update itself yet, as it does on a Mac. After an update, run setup again to build the new one.");
-  if (hasDesktop()) openDesktopApp(places.exe);
+  // Two open at once would write over each other's settings.
+  if (had) note('If Threadbear is open, close it and open it again to get the new one.');
+  else if (hasDesktop()) openDesktopApp(places.exe);
   return true;
 }
 
@@ -1223,6 +1231,7 @@ try {
   // Before anything else, so flags that can't go together stop it straight away.
   plan = selfHostedPlan({ flags: selfHostedFlags, joining, adminKeyFile: fs.existsSync(selfHostedFile), syncUrl: readRunnerJson().sync?.url, syncSite: readRunnerJson().sync?.site });
   if (plan.fail) throw new Fail(plan.fail);
+  if (!MAC && home !== path.resolve(DEFAULT_HOME) && joining) throw new Fail(`Joining a setup you already have only works with the usual data folder (${DEFAULT_HOME}) here. Leave out --home (and THREADBEAR_HOME).`);
   if (!MAC && home !== path.resolve(DEFAULT_HOME) && !v['skip-install']) throw new Fail(`Setup only installs the runner for the usual data folder (${DEFAULT_HOME}) here. Leave out --home (and THREADBEAR_HOME), or add --skip-install.`);
   checkComputer();
   say();

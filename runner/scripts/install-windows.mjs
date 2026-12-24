@@ -250,7 +250,7 @@ async function main() {
   }
   // Asked again: a build takes minutes, and a turn may have started since.
   if (running && !keep && !v.force && deploy(home, label, ['--check-idle']) === 1) {
-    console.error('A thread started while the release was being built, and reinstalling would stop it. Run this again when it finishes, or pass --force.');
+    console.error('A thread started while the release was being built, and reinstalling would stop it. The new release is ready and starts the next time the runner does; run this again when the thread finishes, or pass --force.');
     return 1;
   }
   copyVerifiedLauncher(RUNNER_DIR, path.join(dir, 'launch.mjs'));
