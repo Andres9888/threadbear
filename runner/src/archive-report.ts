@@ -17,7 +17,8 @@ type Found = { to: number; gaps: Span[]; lost: number; threads: { id: string; wh
 // Why it can't say: threads being read in for the first time (or again), or anything else.
 export type Cant = 'reading' | 'unsure';
 // What was last sent, and when: a report, or why there was none.
-export type Reported = (Found | { cant: Cant }) & { at: number };
+// `taken`: the last taking out its index knew of as it was made.
+export type Reported = ((Found & { taken?: number }) | { cant: Cant }) & { at: number };
 
 // Sent about every 10 minutes, so the others see this computer is up; or on
 // the next look, a minute on, once what it said last no longer holds. Not
@@ -42,8 +43,18 @@ export function foundIn({ to, gaps, threads, lost }: Proof, hidden: (id: string)
 }
 
 /** Whether it's to be said that it can't say: at once when nothing said here stands, and as often as a report. What a report said stays true meanwhile: Convex takes back what a drop or a put makes untrue. */
-export function cantDue(last: Reported | null | undefined, now: number): boolean {
-  return !last || now < last.at || now - last.at >= EVERY_MS;
+export function cantDue(last: Reported | null | undefined, now: number, hidden: (id: string) => boolean | undefined): boolean {
+  return !last || now < last.at || now - last.at >= EVERY_MS || namesHidden(last, hidden);
+}
+
+/** Whether what was last said names a thread that may be private now: another word is due at once. */
+export function namesHidden(last: Reported, hidden: (id: string) => boolean | undefined): boolean {
+  return !('cant' in last) && last.threads.some((t) => t.why !== 'record' && hidden(t.id) !== false);
+}
+
+/** What was last said, without the threads that may be private now. */
+export function without(last: Found, hidden: (id: string) => boolean | undefined): Found {
+  return { ...last, threads: last.threads.flatMap((t) => ((h) => (h ? [] : [h === undefined ? { ...t, why: 'record' as const } : t]))(hidden(t.id))) };
 }
 
 /** Whether what's found now is to be sent. */
@@ -51,7 +62,7 @@ export function reportDue(last: Reported | undefined, found: Found, now: number,
   if (!last || now < last.at) return true;
   const since = now - last.at;
   if ('cant' in last) return true;
-  return since >= EVERY_MS || (since >= LEAST_MS && (!holds(last, found) || last.threads.some((t) => hidden(t.id))));
+  return since >= EVERY_MS || namesHidden(last, hidden) || (since >= LEAST_MS && !holds(last, found));
 }
 
 // Whether all that was said could be found then still can be.

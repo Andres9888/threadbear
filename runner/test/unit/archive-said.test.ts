@@ -3,7 +3,7 @@
 // missing, old or short of the dates asked for.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { computerOf, saidLines, type Computer, type SaidRow, type Searched } from '../../src/archive-said.ts';
+import { asOf, computerOf, saidLines, type Computer, type SaidRow, type Searched } from '../../src/archive-said.ts';
 
 const at = (h: number, m = 0, d = 23) => new Date(2026, 11, d, h, m).getTime();
 const NOW = at(14, 10);
@@ -87,5 +87,38 @@ test('words not searched for, places not checked, and that there may be more', (
   const c = [computerOf(MAC, fine(at(14, 5)), WHOLE, none)];
   assert.deepEqual(say(c, { leftOut: ['the', 'file'] }).slice(1), ['Not searched for, as too common, single letters or too many: the, file.']);
   assert.deepEqual(say(c, { more: true }).slice(1), ['There may be more: use more words, or dates.']);
-  assert.deepEqual(say(c, { more: true, unsure: 4, capped: 'time' }).slice(1), ["4 more that may match couldn't be checked in time."]);
+  assert.deepEqual(say(c, { more: true, unsure: 4, capped: 'time' }).slice(1), ["4 more that may match couldn't be checked in time.", 'There may be more: use more words, or dates.']);
+});
+
+test('all that a search did not look at is said, each on its own', () => {
+  const mac = computerOf(MAC, fine(at(14, 5)), WHOLE, none);
+  const lines = (more: Partial<Searched>) => say([mac], more).slice(1);
+  assert.deepEqual(lines({ unsure: 3 }), ["3 more that may match couldn't be checked."]);
+  assert.deepEqual(lines({ unsure: 3, capped: 'text' }), ["3 more that may match couldn't be checked, as one search reads only so much text."]);
+  assert.deepEqual(lines({ unsure: 3, capped: 'time', more: true }), ["3 more that may match couldn't be checked in time.", 'There may be more: use more words, or dates.']);
+  assert.deepEqual(lines({ more: true, others: true }), ['Not every computer was searched, as there are too many: name some with `runners`.', 'There may be more: use more words, or dates.']);
+  const some = Array.from({ length: 7 }, (_, i) => ({ id: `t${i}`, title: `T${i}`, at: 1 }));
+  assert.deepEqual(say([{ ...mac, over: true, moved: { n: 7, some } }]).slice(1), ["Mike's Mac's index is in more pieces than one search looks in: anything there may be missing.", "May be missing: what was said before the move in 7 threads moved to Mike's Mac from another computer (T0, T1, T2, T3, T4, 2 more)."]);
+  assert.match(say([{ ...mac, moved: { n: 1, more: true, some: some.slice(0, 1) } }])[1]!, /in over 1 threads? moved to .* \(T0, and more\)/);
+  // The ones it looked at may not be named; or are all it has places for.
+  assert.equal(say([{ ...mac, moved: { n: 0, more: true, some: [] } }])[1], "May be missing: what was said before the move in some threads moved to Mike's Mac from another computer.");
+  assert.match(say([computerOf(MAC, fine(at(14, 5), { gaps: [{ from: 0, to: 0 }, { from: 0, to: 5 }] }), WHOLE, none)])[1]!, /May be missing/);
+});
+
+test("what a row said as a search began, by what it says at its end", () => {
+  const row = fine(100, { at: 1, gaps: [{ from: 1, to: 2 }], threads: [{ why: 'tool', n: 3, from: 5, some: [{ id: 'a', from: 5 }, { id: 'b', from: 200 }] }], again: { threads: [{ id: 'c', n: 1 }], spans: [{ from: 3, to: 4, n: 2 }] } });
+  assert.deepEqual(asOf(row, row), row);
+  for (const now of [{ at: 2, off: true as const }, null]) assert.equal(asOf(row, now)?.off, true);
+  assert.equal(asOf(null, { at: 2, off: true })?.off, true);
+  assert.deepEqual([asOf(null, row), asOf(null, null), asOf({ at: 1, off: true }, row)], [null, null, null]);
+  assert.deepEqual(asOf({ at: 1, cant: 'reading' }, fine(9)), { at: 1, cant: 'reading' });
+  // The same word: whoever's gone from it is private.
+  const less = { ...row, threads: [], again: { threads: [], spans: row.again!.spans } };
+  assert.deepEqual(asOf(row, less), { ...row, threads: [{ ...row.threads![0]!, n: 1, some: [] }], again: less.again });
+  // Another: the time of theirs that was missing.
+  const anew = asOf(row, fine(300, { at: 9 }), { threads: [{ id: 'd', n: 7 }], spans: [] })!;
+  assert.deepEqual([anew.to, anew.gaps, anew.threads![0]!.n, anew.again!.threads, anew.again!.spans, anew.again!.many !== undefined], [100, [{ from: 1, to: 2 }, { from: 5, to: 100 }], 1, [{ id: 'd', n: 7 }], row.again!.spans, true]);
+  assert.deepEqual(asOf(row, row, { threads: [], spans: [{ from: 8, to: 9, n: 8 }] })!.again!.spans, [{ from: 3, to: 4, n: 2 }, { from: 8, to: 9, n: 8 }]);
+  assert.equal(asOf(fine(1), fine(1), { threads: [], spans: [], many: 4 })!.again!.many, 4);
+  assert.equal(asOf(fine(1, { again: { threads: [], spans: [], many: 2 } }), fine(1))!.again!.many, 2);
 });

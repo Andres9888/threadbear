@@ -4,6 +4,7 @@
 // started it gone half way.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { claimMove as claim } from '../helpers/move-claim.ts';
 import { call, claimAndFinish, load, memoryBackend, THREAD_BASICS } from '../helpers/convex-memory.ts';
 import { ARCHIVE_FORMAT } from '../../src/archive-format.ts';
 
@@ -15,14 +16,13 @@ const MINI = 'cb921b2447ea';
 const T = '11111111-aaaa-4000-8000-000000000001';
 const U = '22222222-bbbb-4000-8000-000000000002';
 const MIN = 4096;
-const SEAL = 'A'.repeat(43) + '=';
 const SHA = 'a'.repeat(64);
 
 const { sha256 } = load('lib') as { sha256: (s: string) => Promise<string> };
 const sync = load('sync');
 const moves = load('moves');
 const archive = load('archive');
-const { noteTaken } = load('archiveFiles') as unknown as { noteTaken: (ctx: unknown, runnerId: string, what: { from: number; to: number }) => Promise<number> };
+const { noteTaken } = load('archiveFiles') as unknown as { noteTaken: (ctx: unknown, runnerId: string, what: { from: number; to: number } | { id: string }) => Promise<number> };
 const guard = load('archiveGuard') as { placesShown: (ctx: unknown, places: unknown[], now: number) => Promise<({ threadId: string; files: { part: number }[] } | null)[]> };
 
 async function setup() {
@@ -129,7 +129,13 @@ test("a runner whose search is off shares nothing, and one that has said nothing
 });
 
 const FINE = { to: 5, gaps: [], threads: [] };
-const report = (b: B, runnerId: string, r: unknown, key = OWNER) => call(b.ctx, archive.indexReport, { key, runnerId, report: r });
+// What a runner says, after what it said last (`after`: another word it takes for that one).
+const lastAt = (b: B, runnerId: string) => b.rows('archiveReports').find((r) => r.runnerId === runnerId)?.at as number | undefined;
+const word = (b: B, runnerId: string, r: unknown, o: { key?: string; taken?: number; after?: number } = {}): Promise<{ at: number } | { stale: number | null } | null> => call(b.ctx, archive.indexReport, { key: OWNER, runnerId, report: r, ...o });
+const report = async (b: B, runnerId: string, r: unknown, key = OWNER, taken?: number) => {
+  const got = await word(b, runnerId, r, { key, ...(lastAt(b, runnerId) === undefined ? {} : { after: lastAt(b, runnerId) }), ...(taken === undefined ? {} : { taken }) });
+  assert.ok(!got || 'at' in got);
+};
 const reports = (b: B) => b.rows('archiveReports').map(({ _id, _creationTime, at, ...r }) => r);
 
 test('a runner says what its index holds in one row of its own, bounded; off, only if it has anything here', async () => {
@@ -221,7 +227,7 @@ test('a private thread whose runner dies half way: all of it goes, and its mark 
   assert.deepEqual(await shown(b, seg, 7, [0, 299]), []);
   while (await step(b, { finishDrop: archive }));
   assert.deepEqual([text(b, T).length, mark(b, T)!.throughSeq, usage(b, LAPTOP)], [0, -1, 0]);
-  assert.deepEqual(await drop(b, T, 0), { throughSeq: -1, more: false });
+  assert.deepEqual(await drop(b, T, 0), { throughSeq: -1, more: false, taken: 2 });
   assert.equal(mark(b, T), undefined);
 });
 
@@ -324,23 +330,6 @@ test('a thread moved to a runner on its own key that has not said it shares: hid
   assert.deepEqual(await shown(b, seg, 7, [0]), []);
 });
 
-// A move up to its claim, by the owner's runners or the mini.
-async function claim(b: B, threadId: string, to: string, o: { fromKey?: string; toKey?: string; private?: true } = {}): Promise<string> {
-  const fn = (f: unknown, args: Record<string, unknown>) => call(b.ctx, f as never, args);
-  const fromKey = o.fromKey ?? OWNER;
-  const toKey = o.toKey ?? OWNER;
-  const { moveId } = await fn(moves.startMove, { key: OWNER, threadId, to });
-  await fn(moves.moveInfo, { key: fromKey, moveId, info: { cwd: '/x' } });
-  await fn(moves.moveReady, { key: toKey, moveId, plan: { cwd: '/x' }, sealKey: SEAL });
-  await fn(moves.moveFrozen, { key: fromKey, moveId });
-  const ticket = new URL(await fn(moves.moveChunkUrl, { key: fromKey, moveId })).searchParams.get('ticket');
-  const id = b.file(`chunk-${moveId}`);
-  if (ticket) assert.equal(await claimAndFinish(b.ctx, sync.claimUpload, sync.finishUpload, { ticket, storageId: id, bytes: 1000 }), true);
-  await fn(moves.movePacked, { key: fromKey, moveId, chunks: [id], sha256: SHA, bytes: 1000 });
-  await fn(moves.moveClaim, { key: toKey, moveId, ...(o.private ? { private: true } : {}) });
-  return moveId;
-}
-
 test("a thread moved between the owner's Macs is found all the way over by the segment of the one it left", async () => {
   const b = await setup();
   await threadOf(b, T, LAPTOP, 7, 300);
@@ -419,7 +408,7 @@ test("what a runner said can be found, taken out to be sent again: its row says 
   const b = await setup();
   await threadOf(b, T, LAPTOP, 7, 300);
   await threadOf(b, U, LAPTOP, 8, 3);
-  const tell = (r: unknown, known: number) => call(b.ctx, archive.indexReport, { key: OWNER, runnerId: LAPTOP, report: r, taken: known });
+  const tell = (r: unknown, known: number) => report(b, LAPTOP, r, OWNER, known);
   await tell(FINE, await taken(b));
   assert.deepEqual([await taken(b), again(b)], [0, undefined]);
   // Its first page counts, not the rest.
@@ -454,12 +443,12 @@ test('more taken out than a row lists: anything may be missing, till a report ma
     await drop(b, id, 0, true);
   }
   assert.deepEqual([again(b).threads.length, again(b).many], [20, 23]);
-  await call(b.ctx, archive.indexReport, { key: OWNER, runnerId: LAPTOP, report: FINE, taken: 22 });
+  await report(b, LAPTOP, FINE, OWNER, 22);
   assert.deepEqual(again(b), { threads: [], spans: [], many: 23 });
   await threadOf(b, T, LAPTOP, 7, 2);
   await drop(b, T, 0, true);
   assert.deepEqual(again(b), { threads: [{ id: T, n: 24 }], spans: [], many: 23 }, 'one listed since says nothing of the rest');
-  await call(b.ctx, archive.indexReport, { key: OWNER, runnerId: LAPTOP, report: FINE, taken: 24 });
+  await report(b, LAPTOP, FINE, OWNER, 24);
   assert.equal(again(b), undefined);
 });
 
@@ -468,18 +457,18 @@ test('a report leaves standing the spans built again since the last it knows of,
   await b.ctx.db.insert('archiveUsage', { runnerId: LAPTOP, bytes: 0, files: 0 });
   await report(b, LAPTOP, FINE);
   for (const from of [100, 200, 300]) await noteTaken(b.ctx, LAPTOP, { from, to: from + 50 });
-  await call(b.ctx, archive.indexReport, { key: OWNER, runnerId: LAPTOP, report: FINE, taken: 2 });
+  await report(b, LAPTOP, FINE, OWNER, 2);
   assert.deepEqual(again(b), { threads: [], spans: [{ from: 300, to: 350, n: 3 }] });
 });
 
-test('a put that lacks something says so of its span, but only when it replaces something', async () => {
+test('a put that lacks something says so of its span, whether it replaces something or the next one does', async () => {
   const b = await setup();
   await report(b, LAPTOP, FINE);
   const put = (name: string, replaces: string[], more = {}) => call(b.ctx, archive.putCommit, { key: OWNER, runnerId: LAPTOP, put: name, span: { t0: 0, t1: null }, replaces, raw: 0, ...more }) as Promise<{ ok: boolean; taken?: number }>;
-  assert.deepEqual([await put('p1', [], { lacks: true }), again(b)], [{ ok: true }, undefined]);
   assert.deepEqual([await put('p2', [await segment(b, LAPTOP)]), again(b)], [{ ok: true }, undefined], 'it lacks nothing');
   assert.deepEqual(await put('p3', [await segment(b, LAPTOP)], { lacks: true }), { ok: true, taken: 1 });
   assert.deepEqual([again(b).spans.length, again(b).spans[0].from, again(b).spans[0].n], [1, 0, 1]);
+  assert.deepEqual([(await put('p4', [], { lacks: true })).taken, again(b).spans.length], [2, 2]);
 });
 
 test("a thread made private goes from what its runner said, and is never said to be taken out", async () => {
@@ -494,6 +483,88 @@ test("a thread made private goes from what its runner said, and is never said to
   assert.deepEqual(reports(b), [{ runnerId: LAPTOP, ...FINE, threads: [{ why: 'sending', n: 3, from: 3, some: [some(U)] }], again: { threads: [{ id: U, n: 2 }], spans: [] } }]);
 });
 
+test("a thread made private isn't named by a report made before that, however it comes; nor does its number say that anything is missing", async () => {
+  const b = await setup();
+  await threadOf(b, T, LAPTOP, 7, 3);
+  await threadOf(b, U, LAPTOP, 8, 3);
+  const both = { ...FINE, threads: [{ why: 'sending', n: 3, from: 3, some: [T, U].map((id) => ({ id, from: 3 })) }] };
+  const names = () => reports(b)[0]!.threads.map((t: { n: number; some: { id: string }[] }) => [t.n, t.some.map((x) => x.id)]);
+  // The first word of all on its way, the row not there yet.
+  assert.equal((await drop(b, T, 0)).taken, 1);
+  await report(b, LAPTOP, both, OWNER, 0);
+  assert.deepEqual([names(), again(b)], [[[2, [U]]], undefined]);
+  // Private, back, and private again, with a word made in between, when it was back, still on its way.
+  assert.equal((await drop(b, T, 0)).taken, 2);
+  await report(b, LAPTOP, both, OWNER, 1);
+  assert.deepEqual([names(), again(b)], [[[2, [U]]], undefined]);
+  // That it can't say doesn't end it; one made since does, and it's named if it says so.
+  await report(b, LAPTOP, { cant: 'unsure' }, OWNER, 2);
+  await report(b, LAPTOP, both, OWNER, 1);
+  assert.deepEqual(names(), [[2, [U]]]);
+  await report(b, LAPTOP, both, OWNER, 2);
+  assert.deepEqual([names(), b.rows('archiveUsage')[0]!.unnamed], [[[3, [T, U]]], undefined]);
+  // One taken out to be sent again, and one private: the first is all that's missing.
+  const known = await taken(b);
+  await noteTaken(b.ctx, LAPTOP, { id: U });
+  await drop(b, T, 0);
+  await report(b, LAPTOP, FINE, OWNER, known);
+  assert.deepEqual(again(b), { threads: [{ id: U, n: known + 1 }], spans: [] });
+  await report(b, LAPTOP, both, OWNER, known + 2);
+  // More than are kept by name: none is named till a report made after them.
+  const usage = b.rows('archiveUsage')[0]!;
+  await b.ctx.db.patch(usage._id, { unnamed: { ids: Array.from({ length: 200 }, (_, i) => ({ id: `x${i}`, n: 1 })) } });
+  await drop(b, T, 0);
+  await report(b, LAPTOP, both, OWNER, known + 2);
+  assert.deepEqual(names(), [[3, []]]);
+  await report(b, LAPTOP, both, OWNER, known + 3);
+  assert.deepEqual(names(), [[3, [T, U]]]);
+});
+
+test("a runner's words are taken in the order it said them: one come late changes nothing", async () => {
+  const b = await setup();
+  await threadOf(b, T, LAPTOP, 7, 3);
+  const at = async (r: unknown, after?: number) => ((x) => (x && 'at' in x ? x.at : assert.fail('not taken')))(await word(b, LAPTOP, r, after === undefined ? {} : { after }));
+  const first = await at(FINE);
+  const second = await at({ ...FINE, to: 7 }, first);
+  assert.ok(second > first);
+  // The first's answer lost, and it comes again; one from before the first; and one that thinks nothing was said yet.
+  for (const after of [first, 5, undefined]) assert.deepEqual(await word(b, LAPTOP, { ...FINE, to: 3 }, after === undefined ? {} : { after }), { stale: second });
+  assert.equal(reports(b)[0]!.to, 7);
+  // Its search off, a report from before that doesn't turn it on; off again changes nothing.
+  const off = await at(null, second);
+  assert.deepEqual(await word(b, LAPTOP, FINE, { after: second }), { stale: off });
+  assert.deepEqual([await at(null, off), reports(b)], [off, [{ runnerId: LAPTOP, off: true }]]);
+  // Nothing of it here to have come after, and nothing to say.
+  assert.deepEqual(await word(b, STUDIO, FINE, { after: 5 }), { stale: null });
+  assert.equal(await word(b, STUDIO, null), null);
+});
+
+test("a thread's mark says it was moved here, from the switch on or by the runner's own word, till it's private", async () => {
+  const b = await setup();
+  await threadOf(b, T, LAPTOP, 7, 3);
+  const says = async (runnerId: string) => (await call(b.ctx, archive.textMarks, { key: OWNER, runnerId })).marks.map((m: { moved?: true }) => m.moved);
+  const tell = (runnerId: string, at: number, key = OWNER) => call(b.ctx, archive.movedIn, { key, runnerId, threads: [{ threadId: T, at }, { threadId: U, at }] });
+  assert.deepEqual(await says(LAPTOP), [undefined]);
+  await tell(STUDIO, 5);
+  assert.equal(mark(b, T)!.movedTo, undefined, "not that one's");
+  await assert.rejects(tell(LAPTOP, 5, MINI_KEY));
+  await tell(LAPTOP, 5);
+  assert.deepEqual([await says(LAPTOP), mark(b, T)!.movedAt], [[true], 5]);
+  await tell(LAPTOP, 9);
+  assert.equal(mark(b, T)!.movedAt, 5, 'said once');
+  // By a clock that's ahead: a search from tomorrow on isn't told of it.
+  await b.ctx.db.patch(mark(b, T)!._id, { movedTo: undefined });
+  await tell(LAPTOP, Date.now() + 1e9);
+  assert.ok(mark(b, T)!.movedAt! <= Date.now());
+  // Private, with pages of it still to go.
+  await drop(b, T, 2, true);
+  assert.equal(mark(b, T)!.movedTo, LAPTOP);
+  await b.ctx.db.patch(mark(b, T)!._id, { high: 2 });
+  for (let i = 0; i < 250; i++) await b.ctx.db.insert('archiveText', { threadId: T, runnerId: LAPTOP, rev: 1, fromSeq: 10 + i, toSeq: 10 + i, part: 0, parts: 1, storageId: b.file(`more${i}`, 100), bytes: 100, events: 1, sha256: SHA, rules: 1, format: ARCHIVE_FORMAT, at: 1 });
+  assert.equal((await drop(b, T, 0)).more, true);
+  assert.deepEqual([mark(b, T)!.movedTo, mark(b, T)!.movedAt], [undefined, undefined]);
+});
+
 for (const order of ['finishDrop first', 'rehomeRows first'] as const) {
   test(`a thread moved into a private folder: hidden by the switch itself, its text gone by Convex's own runs, the Mac it went to asleep or its search off (${order})`, async () => {
     const b = await setup();
@@ -502,6 +573,7 @@ for (const order of ['finishDrop first', 'rehomeRows first'] as const) {
     const seg = await segment(b, LAPTOP);
     await report(b, STUDIO, FINE);
     await claim(b, T, STUDIO, { private: true });
+    assert.equal(mark(b, T)!.movedTo, undefined, 'nobody is told that it came');
     const turns: Record<string, { [fn: string]: unknown }>[] = order === 'finishDrop first' ? [{ finishDrop: archive }, { rehomeRows: moves }] : [{ rehomeRows: moves }, { finishDrop: archive }];
     for (let i = 0, idle = 0; idle < 2; i++) {
       assert.deepEqual(await shown(b, seg, 7, [0, 200, 449]), []);

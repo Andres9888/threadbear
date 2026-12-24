@@ -735,7 +735,8 @@ experiment. The runner uploads each thread's scrubbed text as files in
 - `archiveReports` (API 178): what each runner says of its own part of the
   index, a row a runner (`archive:indexReport`): from when its text may be
   missing, and which threads. Amended by whatever takes its text out of
-  reach (`archiveFiles.ts` `noteTaken`). Read by a search and by the guard
+  reach (`archiveFiles.ts` `noteTaken`) or makes a thread private
+  (`neverName`). Read by a search and by the guard
   of what may be shown.
 - `archiveSettings` (API 152, 19 Dec 2026): the owner's text limit `L`
   (`archive:setLimits`, `archive:textLimits`, `tb archive limits`), 450 MiB

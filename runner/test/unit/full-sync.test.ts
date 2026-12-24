@@ -686,10 +686,13 @@ test('what a runner says of its index goes only to a backend of 178 or later, wh
     assert.ok(t && t !== 'tooOld');
     assert.equal(t.report !== undefined, says, `${api} ${key}`);
     await t.report?.(null);
-    await t.report?.({ cant: 'unsure' }, 4);
+    await t.report?.({ cant: 'unsure' }, 4, 9);
+    assert.equal(t.movedIn !== undefined, says);
+    await t.movedIn?.([{ threadId: 'a', at: 1 }]);
+    assert.deepEqual(calls.filter((c) => c.fn === 'archive:movedIn').map((c) => c.args), says ? [{ key, runnerId: 'r1', threads: [{ threadId: 'a', at: 1 }] }] : []);
     assert.deepEqual(
       calls.filter((c) => c.fn === 'archive:indexReport').map((c) => c.args),
-      says ? [{ key, runnerId: 'r1', report: null }, { key, runnerId: 'r1', report: { cant: 'unsure' }, taken: 4 }] : [],
+      says ? [{ key, runnerId: 'r1', report: null }, { key, runnerId: 'r1', report: { cant: 'unsure' }, taken: 4, after: 9 }] : [],
     );
     await t.segments?.putSegment({ put: 'p', span: { t0: 0, t1: null }, replaces: [], lacks: true });
     assert.deepEqual(calls.filter((c) => c.fn === 'archive:putSegment').map((c) => c.args.lacks), key === 'k' ? [says ? true : undefined] : []);

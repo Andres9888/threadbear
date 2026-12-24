@@ -2729,7 +2729,8 @@ stops offering Agent Archive's thread search.
      text before the move-in note is in no segment: the new runner never
      builds from it, and the old one has given the thread up. Until
      stage 4 handles it, it isn't findable through segments, and the
-     completeness line must say so.
+     completeness line says so (C2, below; the design is "Still to decide",
+     7).
    - C3, the first half: what a search in Convex may miss of this
      computer's threads (`archive-proof.ts`), worked out in the index's
      worker from what's stored, and one line of it in `tb status`.
@@ -2887,21 +2888,28 @@ stops offering Agent Archive's thread search.
        | What makes the row untrue | What takes its word back | Until |
        |---|---|---|
        | Text dropped to go up again: a rewind, a tool withheld, a secret learned, new masking rules, a file written anew | `dropText` with `keep`, in its first call: the thread, in `again` | a report made after it |
-       | A segment put without some text those it replaces have: a thread held or not read to its end, or changed since and its drop still to come | `putCommit`, by `lacks`: the segment's span, in `again` | a report made after it |
+       | A segment put without some text: a thread held or not read to its end, or changed since and its drop still to come. Whether it replaces anything or not, as one put in two steps retires in the second what had it | `putCommit`, by `lacks`: the segment's span, in `again` | a report made after it |
        | More than 20 of those since the last report | the same: `many`, anything may be missing | a report made after the last |
-       | A thread made private | `dropText` without `keep`: its name and count go; the rest is still true | |
+       | A thread made private | `dropText` without `keep`: its name and count go; the rest is still true. It takes a number too (`archiveUsage.unnamed`), so a report made before it, still on its way, can't name it again; and the runner sends its last report again without it at once, for a thread Convex has no text of | a report made after it |
        | A move into a private folder | nothing: a thread is named only while it's with the runner that says so (`searchStart`) | |
        | A thread moved away, deleted or being cleared | the same, as it's read | |
-       | Search switched off | `indexReport(null)`: `off`, nothing of its is searched or shown | any later word; the first waits for a full look at private threads |
+       | Search switched off | `indexReport(null)`: `off`, nothing of its is searched or shown. Words are taken in the order they're said: each names the one before it (`after`), and one that isn't next changes nothing (`stale`), so a report come late can't turn it on again | any later word; the first waits for a full look at private threads |
        | A purge | `purgeRunnerRows`, first call: `off` | the row goes last |
        | A key revoked, or the owner's leave taken back | nothing: worked out from both as it's read (`sharingOf`), said as `off` | the owner allows it again |
        | The index made again, a restart, too many marks to read, a proof not done in time | nothing: Convex holds what it held, so the row is still true. The runner says it can't say (`cant`), within 10 minutes, or at once over `off` or nothing | a report |
        | New text, or text with an old time in it | nothing: it was never sent when the row was written. `at` and `to` say so; the runner sends a new row a minute after it sees it | the next report |
 
-       Said by nobody, as no row covers it: of a thread that moved, text
-       from before the move that the old computer had not sent, or that is
-       taken out after it (the new one's proof starts at the move), and a
-       purged runner's part of a thread that is elsewhere by now. A runner
+       Covered by no row: a moved thread's text from before its move. The
+       old computer's next build leaves it out, and the new one's never has
+       it. So a search says it apart, by what Convex knows: the switch
+       writes on the thread's mark that it came from another computer and
+       when (`movedTo`, `movedAt`), and a runner says it of the threads that
+       came to it before that (`archive:movedIn`). It's said of all of them
+       that moved after `since`, up to 20 a computer by name, though some of
+       that text may be found still: a line too many, never one too few.
+       Said by nobody: when only the old computer is asked for (`runners`),
+       that threads have left it. The line isn't cut by `until` either, as
+       when a thread began isn't known there. A runner
        whose key was revoked and that is back on the owner's key stays
        hidden until it's allowed (`archive:allowTextUploads`).
      - The search (`archive:search`, `convex/archiveSearch.ts`; its core,
@@ -2909,19 +2917,46 @@ stops offering Agent Archive's thread search.
        for: a runner's own reads past 20 s stop, since a segment that's
        replaced is readable for 30 s only; and what a search may read is
        counted at the most it could be before it starts, then put right, so
-       many at once can't pass the limit together. More than 512 live
-       segments needs no word of its own: a search has reads to look one word
-       up in 400, so it says how far back it got before that. An event's
+       many at once can't pass the limit together. At most 512 live segments
+       a computer are looked at, newest first, and 2,000 of all together;
+       one with more is said to have (an older, wider one may reach as far
+       as any). So is there being more than 50 computers. An event's
        piece that no longer holds the words is looked for in the 4 nearest
        others in its file.
+     - All that an answer says is asked once more in one query just before
+       it's given (`searchLast`): every hit, every title, each computer's
+       row, and what was taken out since the search began. So it was all
+       true at one moment, and nobody made private meanwhile is in it.
+     - Counting what searches read is a write of its own, and a small one;
+       the big read (`searchStart`) is a query, which can't conflict. Every
+       search writes the same two rows, its key's and `all`, at its start
+       and its end. Convex runs a mutation again when two meet, and gives up
+       after several tries: one that can't count at its start fails, with
+       nothing read; one that can't at its end stays counted at the most it
+       could have read, and its answer is given. Not measured with eight at
+       once (test 3 had no counting). If `all` proves hot, split it into
+       eight rows, each with an eighth of the limit, a search taking one by
+       chance.
+     - Test 3, in a throwaway project, three computers with a year each:
+
+       | Words | Alone, middle and slowest | Eight at once | Reads | Read |
+       |---|---|---|---|---|
+       | the usual | 0.43 and 0.49 s | 0.49 s | 211 | 2.3 MB |
+       | in 1 of 20 events | 0.74 and 0.85 s | 1.1 s | 454 | 3.6 MB |
+       | the worst case | 1.35 and 1.47 s | 1.7 s | 833 | 6.7 MB |
+
+       Nothing failed, and the first call took 0.95 s. Each search has
+       memory of its own, however many run: 62 MiB to spare beside the
+       second row, 30 beside the biggest file. The weak spot left: with four
+       of the biggest text files among the best places it may run out of
+       text to read, and says so.
      - `tb archive search` (`runner/src/archive-compare.ts`): Convex's answer
        beside this computer's own. One of the local top ten that Convex
        didn't give is asked for once more by its event's moment alone. That
        tells "there, but lower down" from "not there", which the first answer
        can't, and only then does the local proof say why it isn't. What
        neither explains is printed as NOT EXPLAINED: a fault, a word Convex
-       weighs differently, or a thread that moved here with text its old
-       computer never sent. It costs up to 11 searches, one after another.
+       weighs differently, or a moved thread when more came than are named. It costs up to 11 searches, one after another.
    - For piece C, from S8's reviews: what of a thread other computers can't
      find yet. A first go (`notFindable`) said "nothing missing" in the
      cases below, so it was taken out (C3, above, says them). Its tests, one each:
@@ -2985,10 +3020,35 @@ Archive on Bruce, as do sessions run outside Threadbear.
 5. **The two open points under "A secret found later".**
 6. **When Convex ships its analytics features** (Mike, 16 Dec: "next few
    months"), whether they can replace the index files.
-7. **History from before a move** (stage 4, not piece B). Once the old
+7. **History from before a move: stage 4's first piece.** Once the old
    runner gives a moved thread up and builds its periods again, the text
    before the move-in note is in no segment: the new runner never builds
-   from it. The old runner could keep a moved-away thread's own rows
-   (marked away: no more reading, its `through` frozen); its segment
-   would stay valid under Show, as the re-homed text keeps `uploadedBy`
-   and `rev`.
+   from it. Till then a search says so (C2, above). The text itself is
+   still in Convex, and under Show it stays valid for the old runner's
+   segments, as the moved text keeps `uploadedBy` and `rev`. So the old
+   runner keeps the thread's rows for its builds:
+   - They go into tables of their own (`away`, and its rows), out of the
+     words this computer's own search reads, so that never shows a thread it
+     no longer has. Only a build reads them. Making the index again leaves
+     them be, as the file they came from is gone.
+   - Its `through` and `rev` are kept as they were at the switch: the old
+     runner's marks don't list the thread any more, and without them a build
+     takes nothing from it.
+   - They go when the new runner takes that text out: a delete, a clear, a
+     move or a change to private, a rewind, a tool withheld, a secret
+     learned. The old one must hear of each from Convex, by asking for the
+     threads it holds as away before every build, or a word taken out stays
+     in its next segment (never shown, but there). New masking rules, and a
+     secret value it learns itself later, must reach these rows too.
+   - A thread that comes back: its rows go, once the text it was away with
+     is read in and up. A thread moved on, A to B to C: A and B each keep
+     their own part, by seq.
+   - A switch and a delete look alike from the old side; `moves` tells them
+     apart. When it can't, nothing is kept.
+   - The line stays for threads that moved before this, a runner that was
+     purged or is off, and boxes. For those kept, it goes once a segment
+     with them is in.
+
+   Not done with C2: it's a change to the index's own tables, the build, the
+   secrets sweep and Convex's answers, each of which can leave a private
+   word in a segment if it's wrong, and the line is needed whichever way.

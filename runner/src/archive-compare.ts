@@ -45,6 +45,7 @@ async function whyNotThere(o: Compare, id: string, h: { seq: number; ts: number 
   }
   // By thread and event: a thread that moved has text of another computer's.
   if (at.hits.some((x) => x.threadId === id && x.seq === h.seq)) return me?.none || (me?.from !== undefined && h.ts < me.from) ? 'there, but older than one search got to' : 'there, but lower down than it shows';
+  if (me?.moved?.some.some((m) => m.id === id && h.ts < m.at)) return 'not in Convex: said before it moved here from another computer';
   const p = o.proof;
   const known = p?.threads.find((t) => t.id === id && t.from <= h.ts);
   if (known) return `not in Convex: ${WHY[known.why]?.[0] ?? WHY.sending![0]}`;
@@ -54,7 +55,8 @@ async function whyNotThere(o: Compare, id: string, h: { seq: number; ts: number 
   // This index gives a common word little weight; Convex leaves it out.
   if (at.leftOut.length) return `not found there: Convex didn't look up ${at.leftOut.join(', ')}`;
   if (!p) return "not in Convex, and this computer can't say now what's missing there";
-  return `${UNEXPLAINED}: not in Convex, and it should be, unless it moved here from another computer`;
+  if (me?.moved?.more) return `${UNEXPLAINED}: not in Convex, and it should be, unless it moved here from another computer`;
+  return `${UNEXPLAINED}: not in Convex, and it should be`;
 }
 
 // Why this computer's top threads haven't one Convex found.
@@ -63,6 +65,15 @@ function whyNotHere(id: string, more: Local): string {
   if (more.behind?.includes(id)) return "not all read into this computer's index yet";
   if (more.lost?.some((l) => l.threadId === id)) return "in this computer's index only in part";
   return `${UNEXPLAINED}: not found in this computer's index`;
+}
+
+// What Convex says of its answer, without the names of this computer's
+// private threads, or their number; one whose record can't be read may be one.
+function told(o: Compare): CloudAnswer {
+  const named = <T extends { id: string }>(some: readonly T[]) => some.filter((t) => typeof o.thread(t.id) !== 'string');
+  const hidden = (some: readonly { id: string }[]) => some.filter((t) => o.thread(t.id) === 'private').length;
+  const of = <T extends { n: number; some: { id: string }[] }>(m: T): T[] => (m.n > hidden(m.some) ? [{ ...m, n: m.n - hidden(m.some), some: named(m.some) }] : []);
+  return { ...o.cloud, computers: o.cloud.computers.map(({ moved, ...c }) => ({ ...c, missing: c.missing.flatMap(of), ...(moved ? { moved: of(moved)[0] } : {}) })) };
 }
 
 export async function compare(o: Compare): Promise<string> {
@@ -108,7 +119,7 @@ export async function compare(o: Compare): Promise<string> {
     `It took ${(ms / 1000).toFixed(1)} s, ${reads} reads and ${(bytes / 1024 ** 2).toFixed(1)} MB.`,
     '',
     'What Convex says of its answer:',
-    ...saidLines(cloud, o.now).map((l) => `  ${o.brief(l, 2000)}`),
+    ...saidLines(told(o), o.now).map((l) => `  ${o.brief(l, 2000)}`),
   );
   return lines.join('\n');
 }

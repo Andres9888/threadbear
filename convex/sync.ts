@@ -5780,7 +5780,7 @@ export async function purgeRunnerRows(ctx: MutationCtx, runnerId: string): Promi
   // key again says its own over it.
   const report = await archiveReport(ctx, runnerId);
   if (!report?.off) {
-    if (report) await ctx.db.replace('archiveReports', report._id, { runnerId, at: now, off: true });
+    if (report) await ctx.db.replace('archiveReports', report._id, { runnerId, at: Math.max(now, report.at + 1), off: true });
     else if (ending.length) await ctx.db.insert('archiveReports', { runnerId, at: now, off: true });
   }
   if (ending.length) return false;

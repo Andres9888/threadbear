@@ -64,6 +64,8 @@ export class FakeBackend {
   // Text of its that could be found, taken out to be sent again (178): each is counted, and what counts it may say so elsewhere.
   taken = 0;
   noted: (threadId: string) => number | Promise<number> = () => ++this.taken;
+  // One made private (archiveFiles.ts neverName): its number, a new one each time.
+  neverName: (threadId: string) => number | Promise<number> = () => ++this.taken;
   async uploadUrl(resend?: { threadId: string; toSeq: number }, bytes?: number): Promise<string> {
     this.calls.push(resend ? 'uploadUrl resend' : 'uploadUrl');
     this.sizes.push(bytes);
@@ -138,15 +140,16 @@ export class FakeBackend {
       last = r.fromSeq;
     }
     this.rows = this.rows.filter((r) => !gone.has(r));
+    const quiet = keep ? undefined : { taken: await this.neverName(threadId) };
     const m = this.stored.get(threadId);
-    if (!m) return { throughSeq: -1, more };
+    if (!m) return { throughSeq: -1, more, ...quiet };
     // Down to where the drop starts from its first page (178).
     const through = Math.max(-1, Math.min(m.throughSeq, low - 1, fromSeq - 1));
     const top2 = Math.max(m.high ?? -1, top);
-    const taken = keep && through < m.throughSeq ? { taken: (this.taken = await this.noted(threadId)) } : {};
+    const taken = keep && through < m.throughSeq ? { taken: (this.taken = await this.noted(threadId)) } : quiet;
     if (through < 0 && !(keep && this.v152 && top2 >= 0)) {
       this.stored.delete(threadId);
-      return { throughSeq: -1, more };
+      return { throughSeq: -1, more, ...taken };
     }
     const high = this.v152 && top2 >= 0 ? { high: top2 } : {};
     this.stored.set(threadId, { ...m, throughSeq: through, ...high });

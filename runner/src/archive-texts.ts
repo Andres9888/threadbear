@@ -30,6 +30,8 @@ export const TEXT_LIMITS: TextLimits = { shown: 30, reads: 200, bytes: 16 * 1024
 export type Hit = { runnerId: string; threadId: string; seq: number; piece: number; ts: number; kind: string; tool?: string; snippet: string; score: number; old?: true };
 export type SearchedText = {
   hits: Hit[];
+  // Where each was, for the caller to ask once more, of all of them at once, before it shows any.
+  places: Place[];
   // Places left when enough were shown.
   more: boolean;
   // Places that couldn't be read or weren't reached: any of them may have been a match.
@@ -68,7 +70,7 @@ export async function searchText<F extends TextFile>(
   const found = await findInSegments(segments.map((s) => ({ ...s, readPart: inTime(s.readPart) })), o);
   const any = (o.mode ?? 'ranked') === 'ranked';
   const want = [...new Set(found.need.flat())];
-  const text: SearchedText = { hits: [], more: false, unsure: 0, reads: 0, bytes: 0 };
+  const text: SearchedText = { hits: [], places: [], more: false, unsure: 0, reads: 0, bytes: 0 };
   const reads = new Gate(limits.atOnce);
   const memory = new Gate(limits.held);
 
@@ -113,7 +115,7 @@ export async function searchText<F extends TextFile>(
     const others = at.blocks.filter((b) => b.piece !== p.piece).sort((a, b) => Math.abs(a.piece - p.piece) - Math.abs(b.piece - p.piece));
     for (const b of [...at.blocks.filter((x) => x.piece === p.piece), ...others.slice(0, OTHERS)]) {
       // Postings say whole minutes; here is the time itself.
-      if (b.end === b.start || b.ts < (o.since ?? 0) || b.ts >= (o.until ?? Infinity)) continue;
+      if (b.end === b.start || b.ts < (o.since ?? -Infinity) || b.ts >= (o.until ?? Infinity)) continue;
       const hit = await memory.run(b.end - b.start + TEXT_WEIGHT * b.len, async () => {
         const t = blockText(await range(at.file)(b.start, b.end), b.len);
         return textHolds(t, found.need, any) ? { runnerId: p.runnerId, threadId: s.threadId, seq: p.seq, piece: b.piece, ts: b.ts, kind: b.kind, ...(b.tool === undefined ? {} : { tool: b.tool }), snippet: snippet(t, want), score: p.score, ...(p.old ? { old: p.old } : {}) } : undefined;
@@ -165,13 +167,16 @@ export async function searchText<F extends TextFile>(
     // One that may not be shown any more is no more said to be unread than shown.
     for (const [i, { hit }] of read.entries()) if (still[i] && hit === 'unread') text.unsure++;
     for (const [i, { p, hit }] of read.entries()) {
-      if (still[i] && hit !== 'unread') text.hits.push(hit);
-      else if (!still[i]) failed.push(p);
+      if (still[i] && hit !== 'unread') {
+        text.hits.push(hit);
+        text.places.push(p);
+      } else if (!still[i]) failed.push(p);
     }
     for (const [i, p] of batch.entries()) if (!got[i]) failed.push(p);
   }
-  if (text.capped) text.unsure += queue.length;
-  text.more = queue.length > 0 || found.unkept > 0 || (text.hits.length >= limits.shown && found.more(failed).length > 0);
+  // Those kept in place of ones that failed weren't looked at either.
+  if (text.capped) text.unsure += queue.splice(0).length + found.more(failed).length;
+  text.more = queue.length > 0 || found.unkept > 0 || found.left() > 0;
   return { found, text };
 }
 

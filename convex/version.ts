@@ -911,8 +911,10 @@
 //    a folder that isn't shared: its archive text goes in the switch.
 //    archive:indexReport, what a runner's part of the index may lack (or
 //    that it can't say), in a small row of its own, by any runner for
-//    itself. dropText and putSegment (`lacks`) amend that row as they take
-//    text out of reach, and answer `taken`, as textMarks does. addText's
+//    itself, in the order it says them (`after`). dropText and putSegment
+//    (`lacks`) amend that row as they take text out of reach, and answer
+//    `taken`, as textMarks does. archive:movedIn, threads that came in a
+//    move before this (a switch now writes it on the mark). addText's
 //    `stale` says `going` while a drop isn't done. A runner sends any of
 //    these only to 178 or later.
 //    archive:search, an action, the owner's alone: the events that match, as

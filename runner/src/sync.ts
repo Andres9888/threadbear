@@ -3734,8 +3734,9 @@ export class ConvexSync {
         : {}),
       ...(v178
         ? {
-            report: async (report, taken) => {
-              await post('mutation', 'archive:indexReport', { report, ...(taken !== undefined ? { taken } : {}) });
+            report: async (report, taken, after) => (await post('mutation', 'archive:indexReport', { report, ...(taken !== undefined ? { taken } : {}), ...(after !== undefined ? { after } : {}) })) as Awaited<ReturnType<NonNullable<ArchiveTextBackend['report']>>>,
+            movedIn: async (threads) => {
+              await post('mutation', 'archive:movedIn', { threads });
             },
           }
         : {}),

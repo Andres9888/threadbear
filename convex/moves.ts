@@ -498,7 +498,7 @@ export const moveClaim = mutation({
 async function dropAllText(ctx: MutationCtx, threadId: string): Promise<void> {
   const mark = await ctx.db.query('archiveMarks').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).first();
   if (!mark) return;
-  await ctx.db.patch('archiveMarks', mark._id, { throughSeq: -1, high: undefined, holes: undefined, updatedAt: Date.now() });
+  await ctx.db.patch('archiveMarks', mark._id, { throughSeq: -1, high: undefined, holes: undefined, movedTo: undefined, movedAt: undefined, updatedAt: Date.now() });
   await finishFrom(ctx, threadId, mark, Date.now());
 }
 
@@ -518,6 +518,9 @@ async function switchThread(ctx: MutationCtx, m: Move): Promise<void> {
   // didn't write the row again (Daybreak 141, cross-lab review).
   await ctx.db.patch(t._id, { runnerId: m.to, pendingApproval: undefined, projects: undefined, updatedMs: now });
   for (const l of await ctx.db.query('projectThreads').withIndex('by_threadId', (q) => q.eq('threadId', m.threadId)).collect()) await ctx.db.delete(l._id);
+  // From here on S's index lets go of its text, and T's never has it.
+  const mark = await ctx.db.query('archiveMarks').withIndex('by_threadId', (q) => q.eq('threadId', m.threadId)).first();
+  if (mark) await ctx.db.patch('archiveMarks', mark._id, { movedTo: m.to, movedAt: now });
   await moveView(ctx, m.from, t.view, undefined);
   await moveView(ctx, m.to, undefined, t.view);
   await buryIndexRows(ctx, m.threadId, m.to);

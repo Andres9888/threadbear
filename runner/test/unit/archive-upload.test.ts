@@ -3537,6 +3537,153 @@ test('what was taken out of Convex is known of up to the first the index has not
   assert.deepEqual([u.taken(), be.marksCalls], [8, 3]);
 });
 
+test('what was taken out while the marks are read, or with no answer that says which: known of, or asked about a minute on', async () => {
+  const clock = { t: T0 };
+  const { index, threadsDir } = setup();
+  const t = new Thread(threadsDir, A);
+  t.add(user('one'), user('two'));
+  index.catchUp(A);
+  const be = new FakeBackend();
+  be.taken = 5;
+  let during: (() => void) | undefined;
+  let fail = false;
+  const api = () => ({
+    ...be.api,
+    marks: async () => {
+      const page = await be.marksPage();
+      during?.();
+      during = undefined;
+      if (fail) throw new Error('fetch failed');
+      return page;
+    },
+    dropText: async (id: string, from: number, keep?: boolean) => {
+      const r = await be.dropText(id, from, keep);
+      if (fail) throw new Error('fetch failed');
+      return r;
+    },
+  });
+  const u = uploader({ index, clock, backend: api });
+  await u.run();
+  assert.equal(u.taken(), 5);
+  // A put took some out just after the first page was read.
+  const reread = async (f: () => void) => {
+    during = f;
+    clock.t += 61 * 60_000;
+    await u.run();
+  };
+  await reread(() => u.tookOut(6));
+  assert.equal(u.taken(), 6);
+  await reread(() => (u.tookOut(6), u.tookOut(8)));
+  assert.equal(u.taken(), 6, 'not the one it has not heard of');
+  be.taken = 8;
+  let calls = be.marksCalls;
+  clock.t += 60_000;
+  await u.run();
+  assert.deepEqual([u.taken(), be.marksCalls], [8, calls + 1]);
+  // One they have already asks for nothing.
+  await reread(() => u.tookOut(8));
+  calls = be.marksCalls;
+  clock.t += 60_000;
+  await u.run();
+  assert.deepEqual([u.taken(), be.marksCalls], [8, calls]);
+  // No answer to one, as they're read: once more a minute on.
+  await reread(() => u.tookOut(undefined));
+  calls = be.marksCalls;
+  clock.t += 60_000;
+  await u.run();
+  assert.equal(be.marksCalls, calls + 1);
+  // A drop whose answer is lost was counted all the same.
+  index.catchUp(A, [{ from: 2, to: 2 }]);
+  fail = true;
+  await u.run();
+  assert.deepEqual([be.taken, u.taken()], [9, 8]);
+  fail = false;
+  clock.t += 60 * 60_000 - 1;
+  calls = be.marksCalls;
+  await u.run();
+  assert.deepEqual([be.marksCalls, u.taken()], [calls + 1, be.taken]);
+  // Asked about, and Convex too busy to say: once more after the wait, not an hour on.
+  u.tookOut(undefined);
+  during = () => {
+    throw Object.assign(new Error('busy'), { data: { kind: 'retryLater' } });
+  };
+  clock.t += 60_000;
+  await u.run();
+  calls = be.marksCalls;
+  clock.t += 20 * 60_000;
+  await u.run();
+  assert.equal(be.marksCalls, calls + 1);
+});
+
+test("a drop's first page out, and Convex too busy for the next: which taking out that was is asked for", async () => {
+  const clock = { t: T0 };
+  const { index, threadsDir } = setup();
+  new Thread(threadsDir, A).add(user('one'), user('two'));
+  index.catchUp(A);
+  const be = new FakeBackend();
+  let busy = false;
+  let pages = 0;
+  const dropText = async (id: string, from: number, keep?: boolean) => {
+    if (busy && pages++) {
+      busy = false;
+      throw Object.assign(new Error('busy'), { data: { kind: 'retryLater' } });
+    }
+    return { ...(await be.dropText(id, from, keep)), ...(busy ? { more: true } : {}) };
+  };
+  const u = uploader({ index, clock, backend: () => ({ ...be.api, dropText }) });
+  await u.run();
+  index.catchUp(A, [{ from: 2, to: 2 }]);
+  busy = true;
+  await u.run();
+  assert.deepEqual([pages, be.taken, u.taken()], [2, 1, 0]);
+  const calls = be.marksCalls;
+  clock.t += 20 * 60_000;
+  await u.run();
+  assert.deepEqual([be.marksCalls, u.taken()], [calls + 1, be.taken]);
+});
+
+test("a thread made private takes a number too, known of once its text is dropped", async () => {
+  const { index, threadsDir } = setup();
+  new Thread(threadsDir, A).add(user('one'));
+  index.catchUp(A);
+  const be = new FakeBackend();
+  const u = uploader({ index, backend: () => be.api });
+  await u.run();
+  index.exclude(A);
+  await u.run();
+  assert.deepEqual([be.stored.size, be.taken, u.taken()], [0, 1, 1]);
+});
+
+test("Convex is told once of a thread that came here in a move when its mark doesn't say so, with when; a failure holds nothing up", async () => {
+  const clock = { t: T0 };
+  const { index, threadsDir } = setup();
+  new Thread(threadsDir, A).add(user('theirs'), { type: 'system.note', text: 'Moved from Laptop to Mini, in /x.' }, user('here now'));
+  new Thread(threadsDir, B).add(user('always here'));
+  for (const id of [A, B]) index.catchUp(id);
+  const be = new FakeBackend();
+  const told: { threadId: string; at: number }[][] = [];
+  let fail = true;
+  const u = uploader({ index, clock, backend: () => ({ ...be.api, movedIn: async (list) => (told.push(list), fail ? Promise.reject(new Error('no')) : undefined) }) });
+  await u.run();
+  assert.equal(told.length, 0, 'no mark yet');
+  await u.run();
+  await u.run();
+  assert.equal(told.length, 1);
+  assert.deepEqual(told[0]!.map((t) => t.threadId), [A]);
+  assert.equal(told[0]![0]!.at, T0 + 2 * 60_000, "the move's own note");
+  assert.equal(stateOf(index, B)!.movedAt, undefined);
+  fail = false;
+  clock.t += 61 * 60_000;
+  await u.run();
+  assert.equal(told.length, 2, 'not taken: after the next read of the marks');
+  be.stored.set(A, { ...be.stored.get(A)!, moved: true });
+  const { api } = be;
+  const said = uploader({ index, clock, backend: () => ({ ...api, marks: async () => ({ ...(await be.marksPage()), marks: [...be.stored.values()] }), movedIn: async (list) => void told.push(list) }) });
+  await said.run();
+  await said.run();
+  assert.equal(told.length, 2, 'it says so');
+});
+
 test("a stale answer: what Convex holds is vouched for by none of it, even below what the index had recorded sending", async () => {
   const { index, threadsDir } = setup([SECRET]);
   const t = new Thread(threadsDir, A);

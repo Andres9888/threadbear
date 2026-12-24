@@ -43,7 +43,7 @@ import { roomLeft } from './archive-schedule.ts';
 import { SEG_MAX_BYTES } from './archive-segment.ts';
 import { MAX_WORDS } from './archive-docs.ts';
 import type { Proof, Why } from './archive-proof.ts';
-import { cantDue, foundIn, reportDue, reportOf, type Cant, type Reported } from './archive-report.ts';
+import { cantDue, foundIn, namesHidden, reportDue, reportOf, without, type Cant, type Reported } from './archive-report.ts';
 import { formatIndex, NAMES, type Behind, type IndexStatus, type LeftOut, type NoIndex } from './archive-progress.ts';
 
 export const ARCHIVE_SEARCH_EXPERIMENT = 'archiveSearch';
@@ -438,6 +438,8 @@ class Side {
   }
 }
 
+type Report = NonNullable<ArchiveTextBackend['report']>;
+
 export class ArchiveSearch implements ArchiveToolControl {
   private deps: {
     home: string;
@@ -497,7 +499,10 @@ export class ArchiveSearch implements ArchiveToolControl {
   private reported?: Reported | null;
   // The last report Convex wouldn't take (without its `to`): not sent again as it is.
   private reportRefused?: string;
-  private reporting = false;
+  // The word on its way, and when Convex had the last (its `at`).
+  private reporting?: Promise<void>;
+  private saidAt?: number;
+  private unnaming = false;
   private sent = { since: 0, puts: 0, bytes: 0 };
   // The period being built and put now, and why the last try at all of it failed, until a put goes or the wait after it is over.
   private going?: Period;
@@ -786,9 +791,12 @@ export class ArchiveSearch implements ArchiveToolControl {
               ...to.seg,
               upload: (url, bytes) => (this.noteSent(0, bytes.length), to.seg.upload(url, bytes)),
               putSegment: async (a) => {
-                const r = await to.seg.putSegment(a);
+                const r = await to.seg.putSegment(a).catch((e: unknown) => {
+                  if (a.lacks) this.uploader?.tookOut(undefined);
+                  throw e;
+                });
                 // The index knew what it lacks before it was put (left_out).
-                if (a.lacks && a.replaces.length && 'ok' in r) this.uploader?.tookOut(r.taken);
+                if (a.lacks && 'ok' in r) this.uploader?.tookOut(r.taken);
                 return r;
               },
             };
@@ -897,7 +905,7 @@ export class ArchiveSearch implements ArchiveToolControl {
     // Any word but off says it shares its threads: not before those made private meanwhile are out of Convex.
     if (say && !this.uploader?.privateGone()) return;
     // A thread whose record can't be read may be private.
-    const hidden = (id: string) => this.excluded.has(id) || (this.deps.isPrivate ? this.deps.isPrivate(id) : false);
+    const hidden = this.hiddenNow;
     const now = this.now();
     const last = this.reported;
     let send: { said: Parameters<NonNullable<typeof b.report>>[0]; taken?: number; as: Reported | null };
@@ -905,26 +913,67 @@ export class ArchiveSearch implements ArchiveToolControl {
       if (last === null) return;
       send = { said: null, as: null };
     } else if ('cant' in say) {
-      if (!cantDue(last, now)) return;
+      if (!cantDue(last, now, hidden)) return;
       send = { said: { cant: say.cant }, as: { cant: say.cant, at: now } };
     } else {
       const found = foundIn(say.proof, hidden, (id) => this.held.has(id));
       if (!reportDue(last || undefined, found, now, hidden)) return;
-      send = { said: reportOf(found), taken: say.taken, as: { ...found, at: now } };
+      send = { said: reportOf(found), taken: say.taken, as: { ...found, at: now, taken: say.taken } };
     }
+    await this.send(b.report, send);
+  }
+
+  private hiddenNow = (id: string): boolean | undefined => this.excluded.has(id) || (this.deps.isPrivate ? this.deps.isPrivate(id) : false);
+
+  // A thread is private now: if what was last said names it, that's said
+  // again without it, at once. All else in it stands as it did (Convex adds
+  // what was taken out since).
+  private async unname(): Promise<void> {
+    if (this.unnaming) return;
+    this.unnaming = true;
+    try {
+      // The rest of a sweep's first; one on its way may name it too.
+      await new Promise((r) => setImmediate(r));
+      await this.reporting;
+      const b = this.deps.text?.backend();
+      const last = this.reported;
+      if (!b || b === 'tooOld' || !b.report || this.reporting || !last || 'cant' in last || this.deps.handingOver?.() || !namesHidden(last, this.hiddenNow)) return;
+      const { at: _, taken, ...found } = last;
+      const left = without(found, this.hiddenNow);
+      await this.send(b.report, { said: reportOf(left), taken, as: { ...left, at: this.now(), taken } });
+    } finally {
+      this.unnaming = false;
+    }
+  }
+
+  private send(report: Report, send: { said: Parameters<Report>[0]; taken?: number; as: Reported | null }): Promise<void> {
+    this.reporting = this.sendWord(report, send).finally(() => (this.reporting = undefined));
+    return this.reporting;
+  }
+
+  private async sendWord(report: Report, send: { said: Parameters<Report>[0]; taken?: number; as: Reported | null }): Promise<void> {
     const shape = JSON.stringify({ ...send.said, to: undefined });
     if (shape === this.reportRefused) return;
-    this.reporting = true;
     try {
-      await b.report(send.said, send.taken);
+      // Words come in order: one after another than Convex's last is said again after that.
+      for (let tries = 1; ; tries++) {
+        const r = await report(send.said, send.taken, this.saidAt);
+        if (r && 'stale' in r) {
+          this.saidAt = r.stale ?? undefined;
+          if (tries < 3) continue;
+          throw new Error('another word of this runner came between, three times');
+        }
+        this.saidAt = r?.at;
+        break;
+      }
       this.reported = send.as;
       this.reportRefused = undefined;
     } catch (e) {
       // Tried again at the next look; one it won't take, once it's another.
       if (errorKind(e) === 'badArgs') this.reportRefused = shape;
+      // It may have been taken all the same: what was last said isn't known, so the next look says it.
+      else this.reported = undefined;
       this.deps.log.info("thread index: couldn't say what it holds in Convex", { error: this.brief((e as Error).message, 200) });
-    } finally {
-      this.reporting = false;
     }
   }
 
@@ -1552,6 +1601,7 @@ export class ArchiveSearch implements ArchiveToolControl {
     this.dirty.delete(id);
     this.unhold(id);
     this.index.post({ kind: 'exclude', threadId: id });
+    void this.unname();
   }
 
   status(): ArchiveStatus | undefined {

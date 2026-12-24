@@ -103,13 +103,15 @@ const DROP_MARKS_MS = 10 * 60_000;
 const TAKEN_MARKS_MS = 60_000;
 // A thread being cleared (`closed`): not asked about again for this long.
 const CLOSED_MS = 10 * 60_000;
+// Threads moved here told of in one call (archive:movedIn takes 200).
+const MOVED_A_LOOK = 200;
 
 // `high` (API 152): the most the thread has had in Convex; a stretch up to
 // it is text Convex held before (a re-send), which may go 64 MiB past the limit.
 // `rev`, `holes` and `num` (stage 3): its newest stretch's place in the
 // deployment's revisions, what it doesn't hold, and the thread's number,
-// all only for this runner's own mark. The index records them (confirm).
-type MarkExtra = { high?: number; rev?: number; holes?: Hole[]; num?: number };
+// all only for this runner's own mark; `moved` (178), that it knows it came here in a move. The index records them (confirm).
+type MarkExtra = { high?: number; rev?: number; holes?: Hole[]; num?: number; moved?: true };
 export type TextMark = { threadId: string; throughSeq: number; rules?: number } & MarkExtra;
 // The archive's bytes in Convex: this runner's, and (once it may upload)
 // the deployment's against its limit (`cap`; 152 says `textTotal` and `limit`
@@ -158,7 +160,10 @@ export type ArchiveTextBackend = {
   segments?: SegmentBackend;
   // What this computer says of its part of the index (178; archive-report.ts), null once its search is off.
   // `taken`: the last taking out the index knew of as it was made (ArchiveUploader.taken).
-  report?(r: Report | { cant: Cant } | null, taken?: number): Promise<void>;
+  // `after`: when Convex had its last word, as it said (`at`). `stale`: that isn't its last (null: it has none), so this one wasn't taken.
+  report?(r: Report | { cant: Cant } | null, taken?: number, after?: number): Promise<{ at: number } | { stale: number | null } | null>;
+  // Threads that came to this runner in a move, and when, for marks that don't say so (178).
+  movedIn?(threads: { threadId: string; at: number }[]): Promise<void>;
   // At 169 on a runner key of its own: none, as Convex takes them only from the owner key yet.
   segmentsOwnerOnly?: true;
 };
@@ -273,6 +278,10 @@ export class ArchiveUploader {
   // index knows of, with all before it, and any heard of past a gap.
   private known?: number;
   private heard = new Set<number>();
+  // Those heard of while the marks are read, which may have them or not.
+  private since: number[] = [];
+  // Threads Convex was told came here, since the marks were read.
+  private toldMoved = new Set<string>();
   // Which sweep for private threads the index has had since it started (0:
   // none yet), and the one after which every drop it called for was made.
   private sweeps = 0;
@@ -350,6 +359,7 @@ export class ArchiveUploader {
   tookOut(n: number | undefined): void {
     // Not read yet, or a backend that counts none.
     if (this.known === undefined) return;
+    if (n !== undefined) this.since.push(n);
     if (n !== undefined && n > this.known) this.heard.add(n);
     while (this.heard.delete(this.known + 1)) this.known++;
     if (n === undefined || this.heard.size) this.marksSoon = Math.min(this.marksSoon || Infinity, this.now() + TAKEN_MARKS_MS);
@@ -472,6 +482,7 @@ export class ArchiveUploader {
         this.skip(t.id, (e as Error)?.message ?? String(e));
       }
     }
+    await this.tellMoved(b, threads, marks);
     this.failures = 0;
     const behind = () => threads.filter((t) => !this.isSkipped(t.id, now) && !refused(t, now) && t.settled >= this.firstToSend(t, marks)).length;
     // Paused (the cap, the allowance, not allowed): nothing sent, as it said.
@@ -568,7 +579,11 @@ export class ArchiveUploader {
       if ((later?.until ?? 0) > now && !woken) continue;
       if (drops-- <= 0) return false;
       const r = await this.drop(b, id, 0);
-      if (r !== 'refused') await this.confirm(id, r);
+      if (r !== 'refused') {
+        await this.confirm(id, r);
+        // Nothing this computer says names it from here on.
+        if (r.taken !== undefined) this.tookOut(r.taken);
+      }
       // Refused: tried again later, less and less often, and at the next
       // marks read that shows its mark; cleared above once one shows none.
       if (r === 'refused') {
@@ -818,8 +833,28 @@ export class ArchiveUploader {
     return true;
   }
 
+  // Those whose mark doesn't say they came here in a move: from before Convex noted it, or with no text of theirs there then.
+  private async tellMoved(b: ArchiveTextBackend, threads: UploadState[], marks: Map<string, TextMark>): Promise<void> {
+    if (!b.movedIn) return;
+    const list = threads.filter((t) => t.movedAt !== undefined && marks.has(t.id) && !marks.get(t.id)!.moved && !this.toldMoved.has(t.id) && !this.isPrivate(t.id)).slice(0, MOVED_A_LOOK);
+    if (!list.length) return;
+    // Not taken: once more after the marks are next read. Nothing else waits for it.
+    for (const t of list) this.toldMoved.add(t.id);
+    await b.movedIn(list.map((t) => ({ threadId: t.id, at: t.movedAt! }))).catch((e: unknown) => this.deps.log.info("the archive couldn't say which threads moved here", { error: (e as Error)?.message ?? String(e) }));
+  }
+
   // Takes out a thread's text from `from` on, every page of it, before anything forgets it should.
   private async drop(b: ArchiveTextBackend, id: string, from: number, keep = false): Promise<{ throughSeq: number; high?: number; taken?: number } | 'refused'> {
+    try {
+      return await this.dropAll(b, id, from, keep);
+    } catch (e) {
+      // It may have been taken out all the same, and not said which that was: Convex is asked.
+      this.tookOut(undefined);
+      throw e;
+    }
+  }
+
+  private async dropAll(b: ArchiveTextBackend, id: string, from: number, keep: boolean): Promise<{ throughSeq: number; high?: number; taken?: number } | 'refused'> {
     let taken: number | undefined;
     for (let i = 0; i < DROP_CALLS; i++) {
       const r = await b.dropText(id, from, keep || undefined);
@@ -892,6 +927,19 @@ export class ArchiveUploader {
   }
 
   private async loadMarks(b: ArchiveTextBackend): Promise<void> {
+    // An answer lost while they're read has them read again.
+    const soon = this.marksSoon;
+    this.marksSoon = 0;
+    this.since = [];
+    try {
+      await this.readMarks(b);
+    } catch (e) {
+      this.marksSoon ||= soon;
+      throw e;
+    }
+  }
+
+  private async readMarks(b: ArchiveTextBackend): Promise<void> {
     const marks = new Map<string, TextMark>();
     let cursor: string | undefined;
     let complete = false;
@@ -911,7 +959,6 @@ export class ArchiveUploader {
     this.marksComplete = complete;
     if (!complete && !this.stat.tooManyMarks) this.deps.log.warn('archive upload: Convex holds text of more threads than are read at once, so the search index there may miss some, or not start', { read: marks.size });
     this.stat.tooManyMarks = complete ? undefined : marks.size;
-    this.marksSoon = 0;
     this.usageAt = this.now();
     // The index looks for a value learned later in what Convex holds.
     if (marks.size) await this.deps.source.sent([...marks.values()].map((m) => [m.threadId, m.throughSeq]));
@@ -921,8 +968,9 @@ export class ArchiveUploader {
     );
     if (complete) {
       this.known = taken;
-      for (const n of this.heard) if (n <= (taken ?? 0)) this.heard.delete(n);
+      this.heard = new Set([...this.heard, ...this.since].filter((n) => n > (taken ?? 0)));
       if (this.heard.size) this.tookOut(Math.min(...this.heard));
+      this.toldMoved.clear();
     }
     this.marks = marks;
     this.marksAt = this.now();

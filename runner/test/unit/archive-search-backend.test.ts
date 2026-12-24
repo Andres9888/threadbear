@@ -5,6 +5,7 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import zlib from 'node:zlib';
+import { claimMove } from '../helpers/move-claim.ts';
 import { call, load, memoryBackend, THREAD_BASICS } from '../helpers/convex-memory.ts';
 import { ARCHIVE_FORMAT, packFiles, seqsIn, type ArchiveBlock } from '../../src/archive-format.ts';
 import { SegmentWriter } from '../../src/archive-segment-build.ts';
@@ -23,15 +24,18 @@ const T0 = Date.UTC(2026, 11, 1);
 
 const { sha256 } = load('lib') as { sha256: (s: string) => Promise<string> };
 const sync = load('sync');
+const moves = load('moves');
 const archive = load('archive');
 const archiveSearch = load('archiveSearch');
+const { noteTaken } = load('archiveFiles') as unknown as { noteTaken: (ctx: unknown, runnerId: string, what: { from: number; to: number }) => Promise<number> };
 const { SEARCH_BUDGET } = archiveSearch as { SEARCH_BUDGET: Record<'key' | 'all', Record<'hour' | 'day', { reads: number; bytes: number }>> };
 
-type Answer = { hits: { threadId: string; title: string; runnerId: string; seq: number; snippet: string }[]; words: string[]; computers: Computer[]; unread: string[]; leftOut: string[]; more: boolean; unsure: number; capped?: 'time' | 'text'; cost: { reads: number; bytes: number; ms: number } };
+type Answer = { hits: { threadId: string; title: string; runnerId: string; seq: number; snippet: string }[]; words: string[]; computers: Computer[]; unread: string[]; leftOut: string[]; others?: true; more: boolean; unsure: number; capped?: 'time' | 'text'; cost: { reads: number; bytes: number; ms: number } };
 
 async function setup(t: TestContext) {
   process.env.RUNNER_KEY = OWNER;
   delete process.env.RUNNER_KEY_NEXT;
+  process.env.CONVEX_SITE_URL = 'https://site.example';
   const b = memoryBackend();
   await b.ctx.db.insert('runnerKeys', { runnerId: MINI, keyHash: await sha256(MINI_KEY), name: 'mac-mini', createdAt: 1 });
   await b.ctx.db.insert('backendMarks', { name: 'limits-2026-11-07' });
@@ -42,7 +46,7 @@ async function setup(t: TestContext) {
   const fetched: string[] = [];
   const logs: string[] = [];
   // What a test does as a file is read, or answers in its place.
-  const on: { read?: (id: string) => Promise<Response | void> | Response | void } = {};
+  const on: { read?: (id: string) => Promise<Response | void> | Response | void; call?: (name: string) => void } = {};
   t.mock.method(console, 'log', (s: string) => void logs.push(s));
   t.mock.method(globalThis, 'fetch', async (input: string | URL, init?: RequestInit) => {
     const id = String(input).split('/').at(-1)!;
@@ -63,7 +67,7 @@ async function setup(t: TestContext) {
   };
   const run = (ref: unknown, args: Record<string, unknown>) => {
     const [, mod, name] = String(ref).split('.');
-    return alone(() => (calls.push(name!), call(b.ctx, load(mod!)[name!], args)));
+    return alone(() => (calls.push(name!), on.call?.(name!), call(b.ctx, load(mod!)[name!], args)));
   };
   const search = (query: string, more: Record<string, unknown> = {}) => call({ runQuery: run, runMutation: run }, archive.search, { key: OWNER, runnerId: LAPTOP, query, ...more }) as Promise<Answer>;
   return { b, blobs, fetched, logs, on, calls, alone, search };
@@ -114,7 +118,10 @@ async function thread(s: S, threadId: string, runnerId: string, num: number, str
   await b.ctx.db.insert('archiveUsage', { runnerId, bytes, files, allowed: true });
 }
 const fine = (to = Date.now()) => ({ to, gaps: [], threads: [] });
-const report = (s: S, runnerId: string, r: unknown) => call(s.b.ctx, archive.indexReport, { key: OWNER, runnerId, report: r });
+const report = async (s: S, runnerId: string, r: unknown, taken?: number) => {
+  const after = s.b.rows('archiveReports').find((x) => x.runnerId === runnerId)?.at;
+  assert.ok('at' in (await call(s.b.ctx, archive.indexReport, { key: OWNER, runnerId, report: r, ...(after === undefined ? {} : { after }), ...(taken === undefined ? {} : { taken }) })));
+};
 const where = (a: Answer) => a.hits.map((h) => `${h.threadId[0]}${h.seq}`).sort();
 // A thread of single-event stretches, one word in all of them, and its segment.
 const events = (num: number, n: number, word = 'apple'): Doc[] => Array.from({ length: n }, (_, seq) => ({ num, seq, text: `${word} e${seq}x` }));
@@ -402,6 +409,328 @@ test('more segments than a search has reads for: the newest are searched, and ho
     await s.b.ctx.db.insert('archiveSegmentFiles', { segmentId, part: 0, storageId: file!.storageId, bytes: 1 });
   }
   const c = (await s.search('apple')).computers[0]!;
-  assert.deepEqual([c.segments, c.searched, c.from], [512, 400, T0 + (520 - 400) * HOUR]);
+  assert.deepEqual([c.segments, c.searched, c.over, c.from], [512, 400, true, T0 + (520 - 400) * HOUR]);
   assert.ok(!('from' in (await s.search('apple', { since: T0 + 300 * HOUR })).computers[0]!), 'nor said of dates it did reach');
 });
+
+// U's best 30 places come first but for T's; the last of U's are gone, so a second batch makes up for them.
+async function twoBatches(s: S): Promise<{ during: (f: () => Promise<unknown>) => void }> {
+  // T's are the newest.
+  const docs = events(7, 4).map((d) => ({ ...d, ts: T0 + 90 * 60_000 }));
+  await thread(s, T, LAPTOP, 7, docs.map((d) => [[d]]));
+  await segment(s, LAPTOP, docs);
+  await simple(s, U, STUDIO, 8, 60);
+  await call(s.b.ctx, archive.dropText, { key: OWNER, runnerId: STUDIO, threadId: U, fromSeq: 50 });
+  let run: (() => Promise<unknown>) | undefined;
+  s.on.read = async (id) => {
+    if (!run || !id.startsWith('text') || s.calls.filter((c) => c === 'searchCheck').length < 3) return;
+    const f = run;
+    run = undefined;
+    await s.alone(f);
+  };
+  return { during: (f) => void ((run = f), (s.calls.length = 0)) };
+}
+
+test('text taken out while a later batch is read is not shown either: every hit is asked for once more, all at one moment', async (t) => {
+  const s = await setup(t);
+  const { during } = await twoBatches(s);
+  const ask = () => s.search('apple', { mode: 'exact' });
+  assert.equal((await ask()).hits.filter((h) => h.threadId === T).length, 4);
+  let went = false;
+  during(async () => {
+    went = true;
+    await call(s.b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 0 });
+  });
+  const a = await ask();
+  assert.ok(went, 'between two batches');
+  assert.deepEqual([a.hits.filter((h) => h.threadId === T), a.hits.length], [[], 26]);
+});
+
+test("what a computer said is as it stands when the answer is given: a thread made private meanwhile isn't named, nor one it has said anew without", async (t) => {
+  const missing = { ...fine(), threads: [{ why: 'sending', n: 2, from: T0, some: [{ id: T, from: T0 }, { id: U, from: T0 + HOUR }] }] };
+  const at = async (way: (s: S) => Promise<unknown>, said: unknown = missing) => {
+    t.mock.restoreAll();
+    const s = await setup(t);
+    await simple(s);
+    await simple(s, U, STUDIO, 8, 2);
+    await s.b.ctx.db.patch(s.b.rows('threads').find((x) => x.threadId === U)!._id, { runnerId: LAPTOP });
+    await report(s, LAPTOP, said);
+    let once: Promise<unknown> | undefined;
+    s.on.read = async (id) => void (id.startsWith('text') && (await (once ??= s.alone(() => way(s)))));
+    const a = await s.search('apple');
+    assert.ok(once);
+    return { c: a.computers.find((c) => c.name === 'Laptop')!, a };
+  };
+  const names = (c: Computer) => c.missing.map((m) => [m.why, m.n, m.some.map((x) => x.id)]);
+  assert.deepEqual(names((await at(async () => undefined)).c), [['sending', 2, [T, U]]]);
+  const drop = (s: S, id: string, keep?: true) => call(s.b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: id, fromSeq: 0, ...(keep ? { keep } : {}) });
+  const gone = await at((s) => drop(s, T));
+  assert.deepEqual([names(gone.c), gone.c.gaps, gone.c.again, JSON.stringify(gone.a).includes('Thread 7')], [[['sending', 1, [U]]], [], undefined, false]);
+  // Taken out to be sent again: said, though it wasn't so as the search began.
+  assert.deepEqual(names((await at((s) => drop(s, T, true), fine())).c), [['again', 1, [T]]]);
+  // Another word of it, which no longer names T: the time it may be missing from is said, not whose it is.
+  const anew = await at((s) => report(s, LAPTOP, { ...fine(), threads: [{ ...missing.threads[0]!, n: 1, some: [missing.threads[0]!.some[1]] }] }));
+  assert.deepEqual([names(anew.c), anew.c.gaps], [[['sending', 1, [U]]], [{ from: T0, to: anew.c.to! }]]);
+  // Off, or purged, meanwhile.
+  assert.equal((await at((s) => report(s, LAPTOP, null))).c.off, true);
+});
+
+test("a thread moved here: what was said in it before may be missing, and that's said from the switch on, by its computer and to when it's asked for", async (t) => {
+  const s = await setup(t);
+  const start = Date.now();
+  await simple(s);
+  await report(s, LAPTOP, fine());
+  await report(s, STUDIO, fine());
+  const moved = async (more = {}) => (await s.search('apple', more)).computers.map((c) => [c.name, c.moved?.n, c.moved?.more, c.moved?.some.map((x) => [x.id, x.title])]);
+  assert.deepEqual(await moved(), [['Laptop', undefined, undefined, undefined], ['Studio', undefined, undefined, undefined]]);
+  // The switch alone, its rows still the Laptop's.
+  await s.b.ctx.db.patch(s.b.rows('threads')[0]!._id, { runnerId: STUDIO });
+  await s.b.ctx.db.patch(s.b.rows('archiveMarks')[0]!._id, { movedTo: STUDIO, movedAt: start });
+  assert.deepEqual(await moved(), [['Laptop', undefined, undefined, undefined], ['Studio', 1, undefined, [[T, 'Thread 7']]]]);
+  assert.match(saidLines(await s.search('apple'), Date.now()).join('\n'), /May be missing: what was said before the move in 1 thread moved to Studio from another computer \(Thread 7\)\./);
+  assert.deepEqual((await moved({ since: start }))[1]![1], undefined, 'asked only for since');
+  assert.equal((await moved({ since: start - 1 }))[1]![1], 1);
+  // Being cleared, or its computer sharing nothing, or not having said: never named.
+  const { _id } = await s.b.ctx.db.insert('threadClears', { threadId: T, at: 1 }).then((_id: string) => ({ _id }));
+  assert.deepEqual((await moved())[1]![1], undefined);
+  await s.b.ctx.db.delete(_id);
+  await report(s, STUDIO, null);
+  assert.deepEqual((await moved())[1]![1], undefined);
+  await s.b.ctx.db.delete(s.b.rows('archiveReports').find((r) => r.runnerId === STUDIO)!._id);
+  assert.deepEqual((await moved({ runners: [STUDIO] }))[0]![1], undefined);
+  await report(s, STUDIO, fine());
+  // More of them than are listed.
+  for (let i = 0; i < 21; i++) await s.b.ctx.db.insert('archiveMarks', { threadId: `x${i}`, runnerId: STUDIO, throughSeq: 1, movedTo: STUDIO, movedAt: start - 1 - i, updatedAt: 1 });
+  assert.deepEqual((await moved())[1], ['Studio', 1, true, [[T, 'Thread 7']]]);
+});
+
+test("a computer in more pieces than one search takes, and more computers than it asks: said, whatever dates are asked for", async (t) => {
+  const s = await setup(t);
+  await simple(s);
+  const [seg] = s.b.rows('archiveSegments');
+  const more = (runnerId: string, i: number) => s.b.ctx.db.insert('archiveSegments', { runnerId, put: 'x', replaces: [], t0: T0 + i * HOUR, t1: T0 + (i + 1) * HOUR, builtRev: 1, buildSeq: 1, parts: 1, bytes: 1, at: 1, front: seg!.front });
+  for (let i = 0; i < 511; i++) await more(LAPTOP, i);
+  const of = async (o = {}) => (await s.search('apple', o)).computers.map((c) => c.over);
+  assert.deepEqual(await of(), [undefined], '512 of them');
+  await more(LAPTOP, 511);
+  // The first, with its text to now, starts before all of them: dropped, and it would have been searched.
+  const late = await s.search('apple', { since: T0 + 500 * HOUR });
+  assert.deepEqual([late.computers[0]!.over, late.computers[0]!.from], [true, undefined]);
+  assert.match(saidLines(late, Date.now()).join('\n'), /Laptop's index is in more pieces than one search looks in/);
+  // All together: a share each, what one doesn't need left to the rest.
+  for (const id of ['aaaaaaaaaaa1', 'aaaaaaaaaaa2', 'aaaaaaaaaaa3']) for (let i = 0; i < 520; i++) await more(id, i);
+  const all = (await s.search('apple')).computers;
+  assert.deepEqual(all.map((c) => [c.over, c.segments]), Array.from({ length: 4 }, () => [true, 500]));
+  assert.equal((await s.search('apple')).others, undefined);
+  for (let i = 0; i < 48; i++) await s.b.ctx.db.insert('archiveMarks', { threadId: `m${i}`, runnerId: `b${String(i).padStart(11, '0')}`, throughSeq: 1, updatedAt: 1 });
+  const many = await s.search('apple');
+  assert.deepEqual([many.computers.length, many.others], [50, true]);
+  assert.match(saidLines(many, Date.now()).join('\n'), /Not every computer was searched/);
+});
+
+test('an answer is given though what it read could not be counted', async (t) => {
+  const s = await setup(t);
+  await simple(s);
+  const was = archiveSearch.searchEnd.handler;
+  t.after(() => (archiveSearch.searchEnd.handler = was));
+  archiveSearch.searchEnd.handler = () => Promise.reject(new Error('changed by another'));
+  assert.equal((await s.search('apple')).hits.length, 3);
+  assert.equal(used(s, 'owner').reads, MOST.reads, 'as the most it might have');
+  assert.match(s.logs.join(), /archiveSearchUncounted/);
+});
+
+test('text dated before 1970 is found when no date is asked for', async (t) => {
+  const s = await setup(t);
+  const docs = [{ num: 7, seq: 0, text: 'apple', ts: -5 * 60_000 }];
+  await thread(s, T, LAPTOP, 7, [[docs]]);
+  await segment(s, LAPTOP, docs);
+  assert.deepEqual(where(await s.search('apple')), ['10']);
+  assert.deepEqual(where(await s.search('apple', { since: 1 })), []);
+});
+
+// Two computers and their threads at random, by Convex's own functions: text
+// sent, taken out to be sent again, or for good as its thread turns private or
+// is removed; threads moved from one to the other and back, their rows
+// following later; segments built again; and what each computer says of its
+// index, at times come late. Searches go on between, with any of that
+// happening between any two of their reads. What each answers is held to what
+// Convex has as it's given: nothing is shown or named that may not be, and
+// whatever isn't found, the answer says may be missing.
+async function searchesAtRandom(t: TestContext, seed: number): Promise<{ hits: number; covered: number; during: number }> {
+  t.mock.restoreAll();
+  const s = await setup(t);
+  const { ctx } = s.b;
+  let x = seed * 2654435761;
+  const rnd = () => ((x = (Math.imul(x ^ (x >>> 15), 2246822519) + 0x9e3779b9) | 0), ((x ^ (x >>> 13)) >>> 0) / 2 ** 32);
+  const pick = <V>(xs: readonly V[]) => xs[Math.floor(rnd() * xs.length)]!;
+  const log: string[] = [];
+  const both = [LAPTOP, STUDIO];
+  type Event = { seq: number; ts: number; by: string; rev: number; stored: boolean };
+  type Thread = { id: string; num: number; on: string; events: Event[]; movedAt: number; hidden: boolean };
+  const threads: Thread[] = [];
+  let clock = Date.now() - 30 * 24 * HOUR;
+  const segs: Record<string, { id: string; has: Set<Event> } | undefined> = {};
+  const late: { runnerId: string; args: Record<string, unknown> }[] = [];
+  const lastAt = (runnerId: string) => s.b.rows('archiveReports').find((r) => r.runnerId === runnerId)?.at as number | undefined;
+  const markOf = (th: Thread) => s.b.rows('archiveMarks').find((m) => m.threadId === th.id);
+  const row = async (th: Thread, e: Event) => {
+    const { value } = s.b.rows('archiveCounters').find((c) => c.name === 'rev')!;
+    e.rev = value + 1;
+    e.stored = true;
+    await ctx.db.patch(s.b.rows('archiveCounters').find((c) => c.name === 'rev')!._id, { value: e.rev });
+    const text = `apple e${e.seq}x`;
+    const data = packFiles({ rules: 1, threadId: th.id, fromSeq: e.seq, toSeq: e.seq }, [{ seq: e.seq, piece: 0, ts: e.ts, kind: 'user', z: new Uint8Array(zlib.deflateRawSync(text)), len: text.length }], MIB)[0]!;
+    const storageId = s.b.file(`text${th.num}-${e.seq}-${e.rev}`, data.length);
+    s.blobs.set(storageId, data);
+    await ctx.db.insert('archiveText', { threadId: th.id, runnerId: th.on, uploadedBy: th.on, rev: e.rev, fromSeq: e.seq, toSeq: e.seq, part: 0, parts: 1, storageId, bytes: data.length, events: 1, sha256: 'a'.repeat(64), rules: 1, format: ARCHIVE_FORMAT, at: 1, first: e.seq, last: e.seq });
+    const mark = markOf(th);
+    if (mark) await ctx.db.patch(mark._id, { throughSeq: e.seq, rev: e.rev, runnerId: th.on });
+    else await ctx.db.insert('archiveMarks', { threadId: th.id, runnerId: th.on, throughSeq: e.seq, rules: 1, rev: e.rev, updatedAt: 1 });
+  };
+  // Its own events: from its last move on.
+  const own = (th: Thread) => th.events.filter((e) => e.by === th.on && e.ts > th.movedAt);
+  const has = (th: Thread, e: Event) => e.stored && Boolean(segs[th.on]?.has.has(e)) && s.b.rows('archiveSegments').find((g) => g._id === segs[th.on]!.id)!.builtRev >= e.rev;
+  const saying = (runnerId: string) => {
+    const missing = threads.filter((th) => th.on === runnerId && !th.hidden).flatMap((th) => {
+      const from = own(th).filter((e) => !has(th, e)).map((e) => e.ts);
+      return from.length ? [{ id: th.id, from: Math.min(...from) }] : [];
+    });
+    const some = missing.filter(() => rnd() < 0.9);
+    const usage = s.b.rows('archiveUsage').find((u) => u.runnerId === runnerId);
+    return { key: OWNER, runnerId, report: { to: clock + 1, gaps: [], threads: missing.length ? [{ why: 'sending', n: missing.length, from: Math.min(...missing.map((m) => m.from)), some }] : [] }, taken: usage?.taken ?? 0, ...(lastAt(runnerId) === undefined ? {} : { after: lastAt(runnerId) }) };
+  };
+  const open = () => threads.filter((th) => !th.hidden);
+  const drop = (th: Thread, fromSeq: number, keep: boolean) => call(ctx, archive.dropText, { key: OWNER, runnerId: th.on, threadId: th.id, fromSeq, ...(keep ? { keep } : {}) });
+  const settled = (th: Thread) => markOf(th)?.runnerId === th.on || !markOf(th);
+  const ops: Record<string, () => Promise<unknown>> = {
+    say: async () => {
+      const th = pick(open());
+      // Nothing goes up over text of its that is still out.
+      if (!settled(th) || own(th).some((e) => !e.stored)) return;
+      const e = { seq: th.events.length, ts: (clock += 60_000), by: th.on, rev: 0, stored: true };
+      th.events.push(e);
+      await row(th, e);
+    },
+    out: async () => {
+      const th = pick(open());
+      const mine = own(th).filter((e) => e.stored);
+      if (!settled(th) || !mine.length) return;
+      const from = pick(mine).seq;
+      await drop(th, from, true);
+      for (const e of th.events) if (e.seq >= from) e.stored = false;
+    },
+    back: async () => {
+      const th = pick(open());
+      if (settled(th)) for (const e of own(th)) if (!e.stored) await row(th, e);
+    },
+    private: async () => {
+      const th = pick(open());
+      if (rnd() < 0.6 || !settled(th)) return;
+      th.hidden = true;
+      await drop(th, 0, false);
+    },
+    clear: async () => {
+      const th = pick(open());
+      if (rnd() < 0.6) return;
+      th.hidden = true;
+      await ctx.db.insert('threadClears', { threadId: th.id, at: 1 });
+    },
+    move: async () => {
+      const th = pick(open());
+      if (!settled(th) || (s.b.scheduled as { fn: string }[]).some((j) => j.fn.endsWith('rehomeRows'))) return;
+      for (const m of s.b.rows('threadMoves')) await ctx.db.delete(m._id);
+      const to = both.find((r) => r !== th.on)!;
+      await claimMove(s.b, th.id, to);
+      th.on = to;
+      th.movedAt = clock;
+    },
+    rows: async () => {
+      const jobs = s.b.scheduled as { fn: string; args: Record<string, unknown> }[];
+      const i = jobs.findIndex((j) => j.fn.endsWith('rehomeRows'));
+      if (i >= 0) await call(ctx, moves.rehomeRows, jobs.splice(i, 1)[0]!.args);
+    },
+    build: async () => {
+      const runnerId = pick(both);
+      const list = threads.filter((th) => th.on === runnerId && !th.hidden).flatMap((th) => own(th).filter((e) => e.stored).map((e) => ({ th, e })));
+      if (!list.length) return;
+      // Some left out at times, and said in the same moment (putCommit).
+      const lacks = rnd() < 0.3 ? new Set([pick(list).e]) : new Set<Event>();
+      const was = s.b.rows('archiveSegments').filter((g) => g.runnerId === runnerId && g.retireAt === undefined);
+      const { value } = s.b.rows('archiveCounters').find((c) => c.name === 'rev')!;
+      const put = list.filter(({ e }) => !lacks.has(e));
+      if (!put.length) return;
+      const id = await segment(s, runnerId, put.map(({ th, e }) => ({ num: th.num, seq: e.seq, ts: e.ts, text: `apple e${e.seq}x` })), { builtRev: value });
+      for (const g of was) await ctx.db.patch(g._id, { retireAt: Date.now() + 30_000 });
+      segs[runnerId] = { id, has: new Set(put.map(({ e }) => e)) };
+      for (const e of lacks) await call(ctx, { handler: (c: unknown) => noteTaken(c, runnerId, { from: e.ts, to: e.ts + 1 }) }, {});
+    },
+    report: async () => {
+      const runnerId = pick(both);
+      const args = saying(runnerId);
+      if (rnd() < 0.4) late.push({ runnerId, args });
+      else await call(ctx, archive.indexReport, args);
+    },
+    late: async () => {
+      if (late.length) await call(ctx, archive.indexReport, late.splice(Math.floor(rnd() * late.length), 1)[0]!.args);
+    },
+  };
+  const some = ['say', 'say', 'say', 'out', 'back', 'back', 'move', 'rows', 'rows', 'build', 'build', 'build', 'report', 'report', 'report', 'late', 'private', 'clear'];
+  let made_ = 0;
+  const thread = async () => {
+    const id = `${String(++made_).padStart(8, '0')}-aaaa-4000-8000-000000000001`;
+    const on = pick(both);
+    await call(ctx, sync.upsertThreads, { key: OWNER, threads: [{ threadId: id, runnerId: on, ...THREAD_BASICS, title: `Name${made_}.`, view: 'inbox', needsYou: false }] });
+    await ctx.db.insert('archiveNums', { threadId: id, num: made_ });
+    threads.push({ id, num: made_, on, events: [], movedAt: 0, hidden: false });
+  };
+  const act = async (during = '') => {
+    if (open().length < 3) await thread();
+    const name = pick(some);
+    log.push(`${during}${name}`);
+    await ops[name]!();
+  };
+  for (const r of both) await ctx.db.insert('archiveUsage', { runnerId: r, bytes: 0, files: 0, allowed: true });
+  const count = { hits: 0, covered: 0, during: 0 };
+  for (let i = 0; i < 6; i++) await thread();
+  for (let i = 0; i < 60; i++) {
+    for (let k = Math.floor(rnd() * 6); k >= 0; k--) await act();
+    // As it was when the answer was made up.
+    let then: Thread[] = [];
+    s.on.call = (name) => {
+      if (name === 'searchLast') then = structuredClone(threads);
+    };
+    s.on.read = async () => {
+      if (rnd() > 0.15) return;
+      count.during++;
+      await s.alone(() => act('during: '));
+    };
+    const a = await s.search('apple', { mode: 'exact' });
+    s.on.read = s.on.call = undefined;
+    log.push('searched');
+    const told = JSON.stringify(a);
+    const why = (what: string) => `seed ${seed}: ${what}\n${log.slice(-40).join('\n')}\n${saidLines(a, Date.now()).join('\n')}\n${JSON.stringify(a.computers)}`;
+    for (const th of then) {
+      if (th.hidden) assert.ok(!told.includes(`Name${th.num}.`), why(`Name${th.num} is private or gone, and named`));
+      for (const h of a.hits.filter((y) => y.threadId === th.id)) assert.ok(th.events[h.seq]!.stored, why(`Name${th.num} ${h.seq} is out, and shown`));
+      if (th.hidden || a.more || a.unsure) continue;
+      const c = a.computers.find((y) => y.runnerId === th.on);
+      for (const e of th.events) {
+        if (a.hits.some((h) => h.threadId === th.id && h.seq === e.seq)) {
+          count.hits++;
+          continue;
+        }
+        const said =
+          !c || c.heard === undefined || c.cant || c.again || (c.to !== undefined && e.ts >= c.to) || c.gaps.some((g) => e.ts >= g.from && e.ts < g.to) || c.missing.some((m) => m.n > m.some.length || m.some.some((y) => y.id === th.id)) || Boolean(c.moved?.more || c.moved?.some.some((y) => y.id === th.id && e.ts < y.at));
+        assert.ok(said, why(`Name${th.num} ${e.seq} isn't found, nor said to be missing`));
+        count.covered++;
+      }
+    }
+  }
+  return count;
+}
+
+for (const seed of process.env.SEEDS?.split(',').map(Number) ?? [1, 2, 3, 4])
+  test(`searches at random over what goes on meanwhile: nothing shown that may not be, and all that may be missing is said (${seed})`, async (t) => {
+    const n = await searchesAtRandom(t, seed);
+    assert.ok(n.hits > 40 && n.covered > 40 && n.during > 10, JSON.stringify(n));
+  });

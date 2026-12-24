@@ -12,7 +12,7 @@ import { convexUploader } from '../../src/sync.ts';
 const OWNER = 'owner-key';
 const archive = load('archive');
 const { takeUpload } = load('uploads');
-const { archiveRoom, noteTaken } = load('archiveFiles');
+const { archiveRoom, neverName, noteTaken } = load('archiveFiles');
 
 type PutArgs = Parameters<SegmentBackend['putSegment']>[0];
 // What a hook may do instead of the call going as asked: `lose` runs it and
@@ -129,10 +129,13 @@ export async function convexSegments(runnerId = 'laptop000001') {
   // Whether a text file of `bytes` would be given a ticket now.
   const textRoom = async (bytes: number): Promise<boolean> => call(b.ctx, { handler: (ctx) => archiveRoom(ctx, runnerId, bytes, false) }, {});
   // What the runner says of its index, the row as it stands, and text taken out by the text backend (a fake one) noted in it.
-  const report = (said: unknown, taken?: number) => call(b.ctx, archive.indexReport, { key: OWNER, runnerId, report: said, ...(taken === undefined ? {} : { taken }) });
+  // `after`: as the runner has it; `report`, in order.
+  const word = (said: unknown, taken?: number, after?: number): Promise<{ at: number } | { stale: number | null } | null> => call(b.ctx, archive.indexReport, { key: OWNER, runnerId, report: said, ...(taken === undefined ? {} : { taken }), ...(after === undefined ? {} : { after }) });
   const row = () => b.rows('archiveReports')[0] as unknown as SaidRow | undefined;
+  const report = (said: unknown, taken?: number) => word(said, taken, row()?.at);
   const took = (id: string): Promise<number> => call(b.ctx, { handler: (ctx) => noteTaken(ctx, runnerId, { id }) }, {});
+  const unname = (id: string): Promise<number> => call(b.ctx, { handler: (ctx) => neverName(ctx, runnerId, id) }, {});
   const taken = (): number => b.rows('archiveUsage').find((u) => u.runnerId === runnerId)?.taken ?? 0;
-  return { b, report, row, took, taken, api, usage, textRoom, calls, hooks, blobs, live, retired: () => b.rows('archiveSegments').filter((s) => s.retireAt) };
+  return { b, report, word, row, took, unname, taken, api, usage, textRoom, calls, hooks, blobs, live, retired: () => b.rows('archiveSegments').filter((s) => s.retireAt) };
 }
 export type ConvexSegments = Awaited<ReturnType<typeof convexSegments>>;

@@ -217,6 +217,7 @@ export const ACCESS: Record<string, Access> = {
   putSegment: 'owner',
   // Whether a runner shares is its own to say: nothing of a thread moved to one that hasn't is shown (archiveGuard.ts).
   indexReport: 'own',
+  movedIn: 'own',
   // The archive's search (API 178): every runner's text, so the owner's alone until stage 4.
   search: 'owner',
   // The archive's limits (API 152): the owner's alone to see and set.

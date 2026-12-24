@@ -1201,9 +1201,16 @@ export const appSchema = defineSchema({
     // Kept through a drop to -1, as `high` is, and through a move (its
     // rows keep their stamps).
     rev: v.optional(v.number()),
+    // The runner a move last gave the thread to, and when (API 178, set in
+    // the switch, or by that runner for a move from before): its text from
+    // before then is in no segment for long, so a search says so
+    // (archiveSearch.ts). Gone once the thread is private.
+    movedTo: v.optional(v.string()),
+    movedAt: v.optional(v.number()),
     updatedAt: v.number(),
   })
     .index('by_threadId', ['threadId'])
+    .index('by_moved', ['movedTo', 'movedAt'])
     .index('by_runner_thread', ['runnerId', 'threadId']),
   // The archive's deployment-wide counters (stage 3): `rev`, the newest
   // revision an addText took, and `num`, the last thread number given.
@@ -1278,8 +1285,13 @@ export const appSchema = defineSchema({
     indexFiles: v.optional(v.number()),
     allowed: v.optional(v.boolean()),
     // How many times text of its that could be found was taken out of reach
-    // (API 178, archiveFiles.ts noteTaken): what its report is told apart by.
+    // (API 178, archiveFiles.ts noteTaken), or a thread of its was made
+    // private: what its report is told apart by.
     taken: v.optional(v.number()),
+    // Threads made private since its last report, each with its number of
+    // `taken`: one made before that number, still on its way, doesn't get to
+    // name them (archiveFiles.ts neverName). `all`: more than are listed, so up to that one no thread is named.
+    unnamed: v.optional(v.object({ ids: v.array(v.object({ id: v.string(), n: v.number() })), all: v.optional(v.number()) })),
   }).index('by_runnerId', ['runnerId']),
 
   // A phone's photo uploads (phone:imageUploadUrl, convex/http.ts

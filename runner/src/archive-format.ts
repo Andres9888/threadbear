@@ -87,7 +87,8 @@ function header(meta: ArchiveMeta, part: number, parts: number, blocks: ArchiveB
     if (i < 0) i = list.push(s) - 1;
     return i;
   };
-  const rows = blocks.map((b): Row => [b.seq, b.piece, b.ts, at(kinds, b.kind), b.tool === undefined ? -1 : at(tools, b.tool), b.z?.length ?? 0, b.len]);
+  // A time before 1970 is 0, as the index has it: a reader refuses any other.
+  const rows = blocks.map((b): Row => [b.seq, b.piece, Math.max(0, b.ts), at(kinds, b.kind), b.tool === undefined ? -1 : at(tools, b.tool), b.z?.length ?? 0, b.len]);
   const h: ArchiveHeader = { format: ARCHIVE_FORMAT, rules: meta.rules, threadId: meta.threadId, fromSeq: meta.fromSeq, toSeq: meta.toSeq, part, parts, kinds, tools, rows, ...(meta.cut?.length ? { cut: meta.cut } : {}) };
   return enc.encode(JSON.stringify(h));
 }

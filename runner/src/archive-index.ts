@@ -240,7 +240,7 @@ type State = { n: number; builder: DocBuilder; pos: number; rewound: Cut[]; move
 // `settled`: the last seq whose documents are as they'll stay (nothing
 // before it still waits on a tool), or -1. `redo`: the lowest seq whose
 // documents changed after they were in (a tool withheld at last, a rewind,
-// other cuts, the file rewritten), until the upload has seen it. `movedIn`:
+// other cuts, the file rewritten), until the upload has seen it. `movedAt`: when it came here in a move, near enough (its first row since). `movedIn`:
 // the seq of the last "Moved from" note, so the events before it are
 // another runner's and never uploaded from here, or -1.
 // `redo`: what changed from that seq on since it was uploaded. `again`: its
@@ -260,7 +260,7 @@ export type Refusal = { seq: number; tries: number; at: number; until: number; d
 function wholeFile(size: number): boolean {
   return size >= 0;
 }
-export type UploadState = { id: string; settled: number; redo?: number; again?: number; movedIn: number; lastTs: number; whole: boolean; seq: number; sent: number; refusal?: Refusal };
+export type UploadState = { id: string; settled: number; redo?: number; again?: number; movedIn: number; movedAt?: number; lastTs: number; whole: boolean; seq: number; sent: number; refusal?: Refusal };
 // Where a scan is (scanStep): the thread, the next row, the `cov` it started
 // from and the epoch it looks up to, the piece before (for a value across
 // two), and whether it's done with this thread.
@@ -2198,11 +2198,12 @@ export class ArchiveIndex {
 
   /** Every thread in the index, newest first, as the upload needs it. */
   uploadState(): UploadState[] {
-    const rows = this.read('SELECT t.id, t.settled, t.redo, t.again, t.moved_in, t.size, t.seq, t.sent, coalesce(t.last_ts, 0) AS last, f.seq AS fseq, f.tries, f.at, f.until, f.fordrop FROM threads t LEFT JOIN refusals f ON f.id = t.id ORDER BY last DESC').all() as { id: string; settled: number; redo: number | null; again: number; moved_in: number; size: number; seq: number; sent: number; last: number; fseq: number | null; tries: number | null; at: number | null; until: number | null; fordrop: number | null }[];
+    const rows = this.read(`SELECT t.id, t.settled, t.redo, t.again, t.moved_in, CASE WHEN t.moved_in > 0 THEN coalesce((SELECT r.ts FROM rows r WHERE r.id >= t.n * ${THREAD} + t.moved_in * ${PIECES} AND r.id < (t.n + 1) * ${THREAD} ORDER BY r.id LIMIT 1), t.last_ts) END AS moved_ts, t.size, t.seq, t.sent, coalesce(t.last_ts, 0) AS last, f.seq AS fseq, f.tries, f.at, f.until, f.fordrop FROM threads t LEFT JOIN refusals f ON f.id = t.id ORDER BY last DESC`).all() as { id: string; moved_ts: number | null; settled: number; redo: number | null; again: number; moved_in: number; size: number; seq: number; sent: number; last: number; fseq: number | null; tries: number | null; at: number | null; until: number | null; fordrop: number | null }[];
     return rows.map((r) => ({
       id: r.id,
       settled: r.settled,
       movedIn: r.moved_in,
+      ...(r.moved_ts !== null ? { movedAt: r.moved_ts } : {}),
       lastTs: r.last,
       whole: wholeFile(r.size),
       seq: r.seq,

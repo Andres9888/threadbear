@@ -2,7 +2,7 @@
 // what goes in it, and when it's sent.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cantDue, foundIn, reportDue, reportOf, type Reported } from '../../src/archive-report.ts';
+import { cantDue, foundIn, reportDue, reportOf, without, type Reported } from '../../src/archive-report.ts';
 import { REPORT_MOST as MOST } from '../../src/archive-limits.ts';
 import type { Proof } from '../../src/archive-proof.ts';
 
@@ -46,7 +46,7 @@ test('times from before 1970 and ids Convex would refuse are never sent; events 
 
 test("that it can't say: at once when nothing it said stands, else as often as a report; and a report at once after it", () => {
   const cant: Reported = { cant: 'reading', at: 0 };
-  assert.deepEqual([cantDue(undefined, 0), cantDue(null, 0), cantDue(last(), MIN), cantDue(last(), 10 * MIN), cantDue(cant, MIN), cantDue(cant, 10 * MIN), cantDue(cant, -1)], [true, true, false, true, false, true, true]);
+  assert.deepEqual([cantDue(undefined, 0, NO), cantDue(null, 0, NO), cantDue(last(), MIN, NO), cantDue(last(), 10 * MIN, NO), cantDue(cant, MIN, NO), cantDue(cant, 10 * MIN, NO), cantDue(cant, -1, NO)], [true, true, false, true, false, true, true]);
   assert.equal(reportDue(cant, found(), 1, NO), true);
 });
 
@@ -81,7 +81,14 @@ test('sent about every 10 minutes, and a minute on once what was said no longer 
     [{ threads: [{ id: 'a', why: 'sending', from: 5 }] }, { threads: [{ id: 'b', why: 'sending', from: 5 }] }],
   ];
   for (const [was, now] of worse) assert.deepEqual([due(was, now, 30_000), due(was, now)], [false, true], JSON.stringify([was, now]));
-  // One named in it private since: gone from it at the next look.
+  // One named in it that's private since, or may be: at once, whether there's a report or not.
   const named = last({ threads: [{ id: 'a', why: 'sending', from: 5 }] });
-  assert.equal(reportDue(named, found(), MIN, (id) => id === 'a'), true);
+  for (const now of [true, undefined]) {
+    const hidden = (id: string) => (id === 'a' ? now : false);
+    assert.deepEqual([reportDue(named, found(), 1, hidden), cantDue(named, 1, hidden)], [true, true]);
+    const left = without(named as ReturnType<typeof found>, hidden);
+    assert.deepEqual(reportOf(left).threads, now ? [] : [{ why: 'record', n: 1, from: 5, some: [] }]);
+    assert.equal(cantDue({ ...left, at: 0 }, 1, hidden), false, 'said');
+  }
+  assert.equal(cantDue(named, 1, NO), false);
 });

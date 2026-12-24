@@ -212,6 +212,18 @@ test('it stops at the reads, the bytes and the time it may take, and says so', a
   assert.deepEqual([never.read, never.found.reach.map((r) => r.none), never.found.failed.map((f) => f.why)], [[], [true], ['out of time']]);
 });
 
+test('what it had in reserve when it could read no more is counted, and more of a thread than it shows is said', async () => {
+  const docs = Array.from({ length: 45 }, (_, i) => ({ num: i + 1, seq: 1, ts: T0 + i * MIN, text: 'apple' }));
+  // Newest first, the 30 answered: 20 are read, 9 are gone, and the last is one read too many; 15 more were kept.
+  const gone = (p: Place) => p.num <= 25 && p.num > 16;
+  const stored = (p: Place) => (gone(p) ? null : { threadId: `t${p.num}`, files: [file(`f${p.num}`, [docs[p.num - 1]!])] });
+  const { text } = await run(docs, stored, { mode: 'exact', limits: { places: 30 }, text: { reads: 41 } });
+  assert.deepEqual([text.capped, text.hits.length, text.unsure, text.more], ['text', 20, 10, true], 'the one, 9 of those kept in place of those gone, and the rest not even asked for');
+  const one = Array.from({ length: 6 }, (_, seq) => ({ num: 1, seq, text: 'apple' }));
+  const of = async (n: number) => (await run(one.slice(0, n), () => ({ threadId: 'T', files: [file('f', one)] }))).text;
+  assert.deepEqual([(await of(4)).more, (await of(6)).hits.length, (await of(6)).more], [false, 4, true]);
+});
+
 test('the biggest texts are read one at a time, and small ones together', async () => {
   const docs = [1, 2, 3].map((num) => ({ num, seq: 1, text: 'apple' }));
   // The most blocks being read at once: a file's first read is its header's.

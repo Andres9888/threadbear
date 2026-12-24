@@ -242,15 +242,15 @@ test('dropText takes out every file reaching a seq, gives their bytes back and l
     await add(b, OWNER, LAPTOP, T, from!, to!, [{ storageId: `t${i}`, sha256: SHA(String(i)) }]);
   }
   // A rewind from seq 7: the file holding 5-9 and the one after go.
-  assert.deepEqual(await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 7 }), { throughSeq: 4, more: false, high: 14, holes: [], rev: 3, num: 1 });
+  assert.deepEqual(await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 7 }), { throughSeq: 4, more: false, taken: 1, high: 14, holes: [], rev: 3, num: 1 });
   assert.deepEqual([b.hasFile('t0'), b.hasFile('t1'), b.hasFile('t2')], [true, false, false]);
   assert.equal(usage(b, LAPTOP).bytes, MIN);
   assert.equal(mark(b, T)!.throughSeq, 4);
   // A rewind to the start (`keep`): everything, the mark kept at -1 with how far it had been (API 152).
-  assert.deepEqual(await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 0, keep: true }), { throughSeq: -1, more: false, taken: 1, high: 14, holes: [], rev: 3, num: 1 });
+  assert.deepEqual(await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 0, keep: true }), { throughSeq: -1, more: false, taken: 2, high: 14, holes: [], rev: 3, num: 1 });
   assert.deepEqual([mark(b, T)!.throughSeq, mark(b, T)!.high, mark(b, T)!.holes], [-1, 14, undefined]);
   // Private now (no `keep`, as an older runner's drop too): the mark goes.
-  assert.deepEqual(await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 0 }), { throughSeq: -1, more: false });
+  assert.deepEqual(await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 0 }), { throughSeq: -1, more: false, taken: 3 });
   assert.equal(mark(b, T), undefined);
   assert.equal(b.rows('archiveText').length, 0);
   assert.deepEqual([usage(b, LAPTOP).bytes, usage(b, LAPTOP).files], [0, 0]);
@@ -394,7 +394,7 @@ test("a moved thread's files go with it, charged to the new runner, the mark too
   assert.deepEqual([mark(b, M)!.runnerId, mark(b, M)!.throughSeq], [LAPTOP, 7]);
   // The new runner goes on past the mark, and finds it in its marks; not
   // the other's `high`: none of the other's text is a re-send of its own.
-  assert.deepEqual((await call(b.ctx, archive.textMarks, { key: OWNER, runnerId: LAPTOP })).marks, [{ threadId: M, throughSeq: 7, rules: 1, holes: [], rev: 1, num: 1 }], 'the num and rev stay with the thread');
+  assert.deepEqual((await call(b.ctx, archive.textMarks, { key: OWNER, runnerId: LAPTOP })).marks, [{ threadId: M, throughSeq: 7, rules: 1, moved: true, holes: [], rev: 1, num: 1 }], 'the num and rev stay with the thread');
   // On to a runner key the owner hasn't allowed: no room, so the file goes,
   // and the mark stays (nothing re-uploads it) saying that stretch is a hole.
   await move(b, M, CLOUD, OWNER, CLOUD_KEY);
@@ -427,13 +427,13 @@ test("dropText takes out a page a call, a stretch's parts never split, and says 
   await b.ctx.db.insert('archiveUsage', { runnerId: LAPTOP, bytes: rows.length * MIN, files: rows.length });
   await b.ctx.db.insert('archiveMarks', { threadId: T, runnerId: LAPTOP, throughSeq: 208, rules: 1, updatedAt: now });
   const first = await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 0 });
-  assert.deepEqual(first, { throughSeq: -1, more: true, high: 208, holes: [], rev: 0 }, 'the mark down to where the drop starts, at once');
+  assert.deepEqual(first, { throughSeq: -1, more: true, taken: 1, high: 208, holes: [], rev: 0 }, 'the mark down to where the drop starts, at once');
   // Never half a stretch: seq 9 went whole, past the page's 200.
   const left = b.rows('archiveText');
   assert.equal(left.length, 18);
   assert.ok(left.every((r) => r.fromSeq <= 8));
   const second = await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 0 });
-  assert.deepEqual(second, { throughSeq: -1, more: false });
+  assert.deepEqual(second, { throughSeq: -1, more: false, taken: 2 });
   assert.equal(b.rows('archiveText').length, 0);
   assert.equal(mark(b, T), undefined, 'without keep (a private thread, an older runner) the mark goes, as in 151');
   assert.deepEqual([usage(b, LAPTOP).bytes, usage(b, LAPTOP).files], [0, 0]);
@@ -450,7 +450,7 @@ test("mid-move, the new runner's drop takes out the files and mark still the old
   await b.ctx.db.patch(row._id, { runnerId: LAPTOP });
   assert.deepEqual(await call(b.ctx, archive.dropText, { key: MINI_KEY, runnerId: MINI, threadId: M, fromSeq: 0 }), { refused: "not this runner's thread" });
   assert.equal(b.hasFile('mm'), true);
-  assert.deepEqual(await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: M, fromSeq: 0 }), { throughSeq: -1, more: false });
+  assert.deepEqual(await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: M, fromSeq: 0 }), { throughSeq: -1, more: false, taken: 1 });
   assert.equal(b.hasFile('mm'), false);
   assert.equal(mark(b, M), undefined);
   assert.equal(usage(b, MINI).bytes, 0, 'given back to the runner it was charged to');
@@ -678,7 +678,7 @@ test('at the limit new text is refused while a drop and its re-send up to the ma
   await b.ctx.db.insert('archiveUsage', { runnerId: CLOUD, bytes: MIN_TEXT_LIMIT, files: 1 });
   assert.equal(await outcome(upload(b, OWNER, LAPTOP, 'new', 1000)), 'retryLater', 'new text waits');
   // A redo: the drop is never checked against the limit...
-  assert.deepEqual(await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 5 }), { throughSeq: 4, more: false, high: 9, holes: [], rev: 2, num: 1 });
+  assert.deepEqual(await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 5 }), { throughSeq: 4, more: false, taken: 1, high: 9, holes: [], rev: 2, num: 1 });
   // ...and its re-send up to `high` goes, by Convex's own mark.
   assert.equal(await uploadAgain(b, OWNER, LAPTOP, 'again', 1000, T, 9), true);
   assert.equal(await uploadAgain(b, OWNER, LAPTOP, 'sneak', 1000, T, 9), true);
@@ -722,7 +722,7 @@ test('the re-send margin is minted by nothing but stored text: no empty stretch,
   // An empty stretch reaching far: the mark moves, `high` doesn't, and a drop to 0 keeps no mark.
   assert.equal((await call(b.ctx, archive.addText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 0, toSeq: 2 ** 40, rules: 1, format: ARCHIVE_FORMAT, events: 1, files: [] })).ok, true);
   assert.equal(mark(b, T)!.high, undefined);
-  assert.deepEqual(await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 0, keep: true }), { throughSeq: -1, more: false });
+  assert.deepEqual(await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 0, keep: true }), { throughSeq: -1, more: false, taken: 1 });
   assert.equal(mark(b, T), undefined);
   // So at the limit nothing of it is a re-send.
   await setLimit(b, OWNER, MIN_TEXT_LIMIT);
@@ -749,7 +749,7 @@ test('a limit lowered under what is stored deletes nothing and holds back no dro
   await setLimit(b, OWNER, MIN_TEXT_LIMIT);
   assert.equal(b.rows('archiveText').length, 3, 'nothing deleted');
   assert.equal(await outcome(upload(b, OWNER, LAPTOP, 'new', 1000)), 'retryLater');
-  assert.deepEqual(await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 20 }), { throughSeq: 19, more: false, high: 29, holes: [], rev: 3, num: 1 });
+  assert.deepEqual(await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 20 }), { throughSeq: 19, more: false, taken: 1, high: 29, holes: [], rev: 3, num: 1 });
   await setLimit(b, OWNER, 1024 * MiB);
   assert.equal(await upload(b, OWNER, LAPTOP, 'new2', 1000), true);
   assert.equal((await add(b, OWNER, LAPTOP, T, 20, 35, [{ storageId: 'new2', sha256: SHA('e') }])).high, 35);

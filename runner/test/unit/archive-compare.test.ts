@@ -115,6 +115,25 @@ test("a thread that's private here, or may be, is told of with no name and no wo
   assert.deepEqual(a.among, []);
 });
 
+test("nor in what Convex says of its answer: a private thread isn't counted, one that may be is", async () => {
+  const some = [1, 2, 3].map((n) => ({ id: id(n), title: `Plan ${n}`, at: at(1) }));
+  const thread = (x: string) => (x === id(2) ? 'private' : x === id(3) ? 'unreadable' : { title: 'One' });
+  const said = async (list: typeof some) => (await ask({ local: { threads: [] }, thread, cloud: answer([], { computers: [computer(ME, { missing: [{ why: 'sending', n: list.length + 1, some: list }], moved: { n: list.length, some: list } })] }) }).run()).split('of its answer:')[1]!;
+  const text = await said(some);
+  assert.ok(text.includes('Plan 1') && !/Plan [23]/.test(text), text);
+  assert.match(text, /3 threads on Laptop still being sent \(Plan 1, 2 more\)/);
+  assert.match(text, /in 2 threads moved to Laptop from another computer \(Plan 1, 1 more\)/);
+  assert.doesNotMatch(await said([some[1]!]), /moved to/);
+});
+
+test('one said before its thread moved here is explained', async () => {
+  const why = async (when: number, more = false, n = 1) => line(await ask({ cloud: answer([], { computers: [computer(ME, { moved: { n: 1, ...(more ? { more } : {}), some: [{ id: id(n), at: when }] } })] }) }).run(), 1);
+  assert.match(await why(at(4)), /said before it moved here/);
+  assert.match(await why(at(5)), /NOT EXPLAINED: not in Convex, and it should be$/);
+  assert.match(await why(at(4), false, 2), /it should be$/);
+  assert.match(await why(at(4), true, 2), /unless it moved here/);
+});
+
 test('nothing found on either side is said', async () => {
   const text = await ask({ local: { threads: [] } }).run();
   assert.match(text, /^This computer found nothing\./);

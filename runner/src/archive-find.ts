@@ -96,6 +96,8 @@ export type FindAnswer = {
   // many as make up what's left of them to `places` (and a thread's to
   // `perThread`). None failed: none. Fewer: that's all that was kept (`unkept`).
   more: (failed: readonly Place[]) => Place[];
+  // Events kept and never answered: more of a thread than `perThread`, or past `places`.
+  left: () => number;
   // Matches past what's kept for `more`: with any, one of them could still have been good.
   unkept: number;
   // Events that matched, each once however many of its pieces do (one that
@@ -421,6 +423,7 @@ export async function findInSegments(segments: readonly FindSegment[], o: FindOp
   return {
     places,
     more: (gone) => found.more(gone),
+    left: () => found.left(),
     unkept: found.unkept,
     matched: found.matched,
     old: found.old,
@@ -630,6 +633,12 @@ class Found {
     else if (top.length > RESERVE * this.perThread) top.pop();
     else return void this.threaded++;
     this.unkept++;
+  }
+
+  left(): number {
+    const event = (p: Place) => `${p.num}:${p.seq}`;
+    const seen = new Set([...this.answered.values()].map(event));
+    return new Set([...this.list, ...[...this.threads.values()].flat()].map(event).filter((e) => !seen.has(e))).size;
   }
 
   more(failed: readonly Place[]): Place[] {
