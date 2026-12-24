@@ -20,6 +20,9 @@ function harness() {
   return makeHarness(undefined, {}, { accounts: new FakeAccounts(withCodex()) });
 }
 
+// Mode 000 shuts a folder to its owner on a Mac or Linux only.
+const unreadable = { skip: (process.platform === 'win32' && 'file modes are POSIX only') || (process.getuid?.() === 0 && 'root reads a folder of mode 000') };
+
 const notes = (h: { events(id: string): PersistedEvent[] }, id: string): string[] => h.events(id).filter((e) => e.type === 'system.note').map((e) => e.text);
 
 // A Codex turn that has run a command and said something, still going.
@@ -784,7 +787,7 @@ test('nothing more is waited for once the time is up', async () => {
   go();
 });
 
-test("a folder that's there but can't be read isn't vouched for: not waited for, and the note says the work is left out", async () => {
+test("a folder that's there but can't be read isn't vouched for: not waited for, and the note says the work is left out", unreadable, async () => {
   const { h, thread, cwd, scrubber } = await ranInFolder();
   fs.chmodSync(cwd, 0o000);
   try {
@@ -986,7 +989,7 @@ test('a folder that never answers is waited for once, not at each move', async (
   assert.match(h.codex.last.sent[0].text, LEFT_OUT);
 });
 
-test("a secrets folder that's there but can't be read isn't vouched for, and what was known from it stays masked", async () => {
+test("a secrets folder that's there but can't be read isn't vouched for, and what was known from it stays masked", unreadable, async () => {
   const secretsDir = path.join(tmpDir('tb-unread-'), 'secrets');
   const { known } = new Scrubber({ secretsDir, env: {}, folders: false });
   await known.settled();
