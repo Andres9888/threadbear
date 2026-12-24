@@ -765,7 +765,8 @@ export function dumpText(d: Record<string, any>): string {
 async function main(argv: string[]): Promise<void> {
   const [command, ...rest] = argv;
   if (command === 'supervise') return supervise(rest[0]);
-  if (!command || command === '--help' || command === '-h' || command === 'help') {
+  // `start --help` too, which used to go off and build.
+  if (!command || command === 'help' || argv.some((x) => x === '--help' || x === '-h')) {
     const text = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n');
     console.log(text.slice(1, text.findIndex((l) => l.startsWith('import'))).map((l) => l.replace(/^\/\/ ?/, '')).join('\n'));
     return;
