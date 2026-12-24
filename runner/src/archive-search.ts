@@ -40,7 +40,7 @@ import { errorKind, putOrder, putPeriod, PutForbidden, waitsOn, type Live, type 
 import { keepFolder } from './archive-keep.ts';
 import { compare, type CloudAnswer } from './archive-compare.ts';
 import { indexFree, INDEX_SHARE, OLDER_SHARE, type Free } from './archive-limits.ts';
-import { roomLeft } from './archive-schedule.ts';
+import { roomLeft, SHARED } from './archive-schedule.ts';
 import { SEG_MAX_BYTES } from './archive-segment.ts';
 import { MAX_WORDS } from './archive-docs.ts';
 import type { Proof, Why } from './archive-proof.ts';
@@ -493,7 +493,8 @@ export class ArchiveSearch implements ArchiveToolControl {
   private buildingNow = false;
   private scheduled?: Promise<boolean>;
   // What Convex last said it holds and has room for; undefined: to be asked (after any put).
-  private look?: Look & { at: number };
+  // `off`: the main Mac doesn't allow this runner to upload.
+  private look?: Look & { at: number; off?: true };
   // What the schedule last said of each period not put (say), and why if it failed.
   private unputSaid = new Map<string, { said: string; why?: string }>();
   // For tb status: what Convex held and had room for when last heard (the
@@ -1127,7 +1128,7 @@ export class ArchiveSearch implements ArchiveToolControl {
     // What Convex held before a join that got no answer still goes: asked again, it might not answer that either, and everything would wait.
     let before: (() => void) | undefined;
     try {
-      if (this.look && (this.now() < this.look.at || this.now() - this.look.at >= LOOK_MS)) this.look = undefined;
+      if (this.look && (this.now() < this.look.at || this.now() - this.look.at >= (this.look.off ? SHARED[0] : LOOK_MS))) this.look = undefined;
       const ask = () => this.index.call<BuildDue>({ kind: 'buildDue', ...(this.look ? { look: this.look } : {}) }, 60_000);
       let { due, look } = await ask();
       if (look) {
@@ -1135,12 +1136,12 @@ export class ArchiveSearch implements ArchiveToolControl {
         const [live, usage] = await Promise.all([seg.segments.liveSegments(), seg.usage?.()]);
         // A limit set meanwhile: asked again at the next tick, as this may have the old one.
         if (limits !== this.limits) return false;
-        this.look = { live, free: indexFree(usage), at: this.now() };
+        this.look = { live, free: indexFree(usage), at: this.now(), ...(usage?.allowance === 0 ? { off: true as const } : {}) };
         this.lastLook = this.look;
         void this.lookAtIndex();
         ({ due, look } = await ask());
       }
-      if (!due || !this.look) return false;
+      if (!due || !this.look || this.look.off) return false;
       const { live, free } = this.look;
       if (due.join) {
         const { look: was, limits } = this;

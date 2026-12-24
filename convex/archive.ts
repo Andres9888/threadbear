@@ -169,7 +169,6 @@ export const indexUploadUrl = mutation({
     const ids = [...new Set(replaces)].sort();
     const charged = await chargedFor(ctx, caller, runnerId);
     if (charged && (await archiveUsageRow(ctx, runnerId))?.allowed !== true) throw forbidden('upload archive index parts until the main Mac allows it for this runner');
-    if (charged && !ids.length && (await atMostLive(ctx, runnerId))) throw later(MANY_LIVE);
     const gate = await ticketGate(ctx, runnerId);
     const staging = await stagingOf(ctx, runnerId);
     // A record whose tickets have all lapsed, with no part stored, binds
@@ -400,20 +399,8 @@ export const RETIRE_MS = 30_000;
 // and a few, so decades. Past it `more` says so, never a short list.
 export const MAX_LIVE = 512;
 
-// The most a runner on a key of its own may have live, as every search looks in
-// each: a search has 400 lookups (archive-find.ts), so one runner's 64 and
-// the main one's 24 (Dec 2026) still leave room for four words in all of them.
-// A runner's own are a dozen a year, up to 15 of this month and today, and a
-// few more where a month is too big for one: some three years of them. One
-// that takes another's place always may.
-export const MAX_LIVE_KEYED = 64;
-const MANY_LIVE = `This runner has ${MAX_LIVE_KEYED} index segments, as many as one on a key of its own may; one that replaces another always goes.`;
-async function atMostLive(ctx: QueryCtx | MutationCtx, runnerId: string): Promise<boolean> {
-  return (await liveIn(ctx, runnerId, 0, null).take(MAX_LIVE_KEYED)).length === MAX_LIVE_KEYED;
-}
 // How far past now a keyed runner's period may start or end: its clock may be
-// a little ahead. The newest is searched first, so one dated years on would
-// come before every other computer's.
+// a little ahead.
 const AHEAD_MS = 60 * 60_000;
 
 // A runner's live segments whose t0 lies in [t0, t1) (t1 null: no end), in t0 order.
@@ -530,7 +517,6 @@ async function checkPut(ctx: QueryCtx | MutationCtx, a: PutArgs): Promise<Checke
   if (await chargedFor(ctx, caller, runnerId)) {
     if ((await archiveUsageRow(ctx, runnerId))?.allowed !== true) return refuse('forbidden', 'put archive index segments until the main Mac allows it for this runner');
     if (Math.max(span.t0, span.t1 ?? 0) > Date.now() + AHEAD_MS) return refuse('badArgs', 'the span is in the future');
-    if (segment && !ids.length && (await atMostLive(ctx, runnerId))) return refuse('tooMany', MANY_LIVE);
   }
   if (segment) {
     const rev = await ctx.db.query('archiveCounters').withIndex('by_name', (q) => q.eq('name', 'rev')).unique();

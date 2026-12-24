@@ -29,11 +29,14 @@ export function backfillFull(u: Usage | undefined): boolean {
 }
 /** The bytes of new index segments there's room for, by the archive's usage (one that doesn't say its limit: any). */
 export function indexFree(u: Usage | undefined): Free {
+  // It may hold nothing: not allowed to upload, or not any more.
+  if (u?.allowance === 0) return { recent: 0, older: 0 };
   if (u?.total === undefined || u.limit === undefined) return { recent: Infinity, older: Infinity };
   // What's on its way out of Convex already (retired, or staged by a put given up) counts for nothing.
   const total = u.total - (u.leaving ?? 0);
   const own = ownAllowance(u);
-  const held = (u.bytes ?? 0) + (u.indexBytes ?? 0) - (u.leaving ?? 0);
+  // Not `leaving`, which is every computer's: Convex holds its own to its allowance till they've gone (archiveFiles.ts indexRoom).
+  const held = (u.bytes ?? 0) + (u.indexBytes ?? 0);
   const free = (share: number) => Math.min(share * u.limit! - total, own === undefined ? Infinity : share * own - held);
   return { recent: free(INDEX_SHARE), older: free(OLDER_SHARE) };
 }

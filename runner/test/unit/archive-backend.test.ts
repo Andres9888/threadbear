@@ -2675,7 +2675,6 @@ test("S4b: a segment's caps are one set: Convex's put takes what the runner's SE
 // ---- stage 4, piece 1: a runner on a key of its own puts its own segments (API 179)
 
 const HOUR = 60 * 60_000;
-const { MAX_LIVE_KEYED } = archive as { MAX_LIVE_KEYED: number };
 async function keyed() {
   const b = await setup4();
   await call(b.ctx, archive.allowTextUploads, { key: OWNER, runnerId: MINI, allowed: true });
@@ -2764,24 +2763,10 @@ test("S4-1: a runner key's span isn't in the future, but for a clock a little ah
   assert.ok((await putWhole(b, LAPTOP, 'mine', { t0: now + 2 * HOUR, t1: null }, padded(LAPTOP, { t0: now + 2 * HOUR, t1: null }, 9000))).answer.ok);
 });
 
-test('S4-1: a runner key has at most so many live segments: no ticket for one more, but one that takes the place of another goes; the main Mac has no such limit', async () => {
+test('S4-1: however many live segments a runner key has, its newest hour goes in', async () => {
   const { b, put } = await keyed();
-  const ids: string[] = [];
-  for (let i = 0; i < MAX_LIVE_KEYED; i++) {
-    ids.push(await segment(b, MINI, 9000, 1, { t0: i * 10, t1: (i + 1) * 10 }));
-    await segment(b, LAPTOP, 9000, 1, { t0: i * 10, t1: (i + 1) * 10 });
-  }
-  const next = { t0: MAX_LIVE_KEYED * 10, t1: null };
-  assert.equal(await outcome(put('more', next)), 'retryLater');
-  assert.equal(b.rows('archiveUploads').length, 0);
-  assert.ok((await put('same', { t0: 0, t1: 10 }, [ids[0]!])).ok);
-  assert.ok((await putWhole(b, LAPTOP, 'mine', next, padded(LAPTOP, next, 9000))).answer.ok);
-  // One fewer, and there is room.
-  assert.ok((await putSeg(b, { key: MINI_KEY, runnerId: MINI, put: 'gone', span: { t0: 10, t1: 20 }, replaces: [ids[1]!] })).ok);
-  assert.ok((await put('more2', next)).ok);
-  // Filled again between its ticket and its commit.
-  const url = await indexUrl(b, MINI_KEY, MINI, 9000, [], 'x').catch(kindOf);
-  assert.equal(url, 'retryLater');
+  for (let i = 0; i < 100; i++) await segment(b, MINI, 9000, 1, { t0: i * 10, t1: (i + 1) * 10 });
+  assert.ok((await put('newest', { t0: 1000, t1: null })).ok);
 });
 
 test('S4-1: a front that says more events than its bytes can hold is refused', async () => {

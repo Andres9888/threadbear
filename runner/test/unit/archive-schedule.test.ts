@@ -210,6 +210,10 @@ test("S4-1: a runner on a key of its own is held to the same shares of what it m
   const u = (bytes: number, indexBytes = 0, allowance = 100) => ({ bytes, indexBytes, allowance, limit: 1000, total: 500, textTotal: 300 });
   assert.deepEqual(freeOf(u(45, 40)), { recent: 7, older: 0 });
   assert.deepEqual(freeOf(u(45, 40, 1000)), { recent: 420, older: 350 });
+  // What's leaving Convex may be another computer's: room in the archive, not in what this one may hold.
+  assert.deepEqual(freeOf({ ...u(45, 40), leaving: 30 }), { recent: 7, older: 0 });
+  // Not allowed: Convex says no total then.
+  assert.deepEqual(freeOf({ allowance: 0 }), { recent: 0, older: 0 });
   // Never more than the archive has left.
   assert.deepEqual(freeOf({ ...u(0), total: 900 }), { recent: 20, older: -50 });
   assert.deepEqual([u(44), u(45), u(400, 0, 1000), { ...u(0), textTotal: 450 }].map(backfillFull), [false, true, false, true]);
@@ -228,6 +232,28 @@ test("S4-1: a computer the main Mac hasn't allowed to upload builds nothing for 
     uploader.status = status;
     await c.pass(30 * MIN);
     assert.ok(c.builds() > 0);
+  }));
+
+test("S4-1: allowed no more, before the upload has heard so: nothing is built for Convex to refuse, asked again every 10 minutes, and it goes on once allowed", () =>
+  using({}, async (c) => {
+    c.threads[A]!.add(Date.UTC(2026, 10, 5), user('novsecret'), user('november'));
+    await c.uploaded(A);
+    await c.pass(30 * MIN);
+    const built = c.builds();
+    assert.ok(built > 0);
+    const { usage } = c.cs;
+    let asked = 0;
+    c.cs.usage = async () => (asked++, { bytes: 0, files: 0, cap: 1, allowance: 0 });
+    c.s.limitSet();
+    // One that takes no more room than what it replaces wouldn't go either.
+    await cutFirst(c);
+    await c.uploaded(A);
+    await c.pass(2 * HOUR);
+    assert.equal(c.builds(), built);
+    assert.ok(asked >= 10 && asked <= 14, String(asked));
+    c.cs.usage = usage;
+    await c.pass(30 * MIN);
+    assert.ok(c.builds() > built);
   }));
 
 test('S7: text and an index as big as it, whichever goes first: neither waits for the other, and text already at 65% from before leaves room for the newest weeks', () => {
