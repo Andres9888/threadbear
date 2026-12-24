@@ -890,7 +890,12 @@ mod tests {
             falling.turned_at(1.),
             &falling.turned[TURNS - 1]
         ));
-        assert_eq!(sprites.all().count(), 2 + SQUARES + TURNS + 2);
+        // Only the ones still to earn have a picture in colour for the tag.
+        let colours = sprites.colours.iter().map(Option::is_some);
+        assert!(colours.eq(earned.iter().map(|earned| !earned)));
+        // The backing, the squares, those in colour, and the falling one's.
+        let pictures = 1 + SQUARES + (SQUARES - 1) + TURNS + 2;
+        assert_eq!(sprites.all().count(), pictures);
         assert!(Sprites::draw(&sheet, &earned, None).falling.is_none());
     }
 
