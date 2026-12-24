@@ -827,7 +827,7 @@ parentPort.postMessage({ ready: true });
 `,
   );
   const warned: string[] = [];
-  const h = runnerSide(hung, new Map([[A, meta(A)]]), undefined, { script: new URL(`file://${script}`), limits: { searchMs: 100, stuckMs: 100 }, log: { ...nullLogger, warn: (m: string) => void warned.push(m) } });
+  const h = runnerSide(hung, new Map([[A, meta(A)]]), undefined, { script: new URL(`file://${script}`), limits: { searchMs: 100, stuckMs: 100, endMs: 100 }, log: { ...nullLogger, warn: (m: string) => void warned.push(m) } });
   const starts = () => fs.readFileSync(path.join(hung, 'archive-search', 'query.starts'), 'utf8').length;
   try {
     h.start();

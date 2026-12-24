@@ -30,6 +30,7 @@ import { inPeriod, type LiveSegment } from './archive-put.ts';
 import { progressOf } from './archive-progress.ts';
 import type { ArchiveReply, ArchiveRequest, BuildDue, IndexState, Pieces } from './archive-search.ts';
 import { failWords, maskFailWords } from './archive-fail-words.ts';
+import { asked } from './worker-end.ts';
 
 const SLICE_MS = 50;
 // How long one look at the index may read rows for its proof (archive-proof.ts).
@@ -778,7 +779,21 @@ function stopBuild(why: string): void {
   building = undefined;
 }
 
+// Between two messages or slices, never inside one (worker-end.ts): what
+// was posted and not begun is dropped, as it is when a worker's stopped.
+function leave(): never {
+  for (const end of [() => building?.build.stop(), () => index?.close()]) {
+    try {
+      end();
+    } catch {
+      // It goes all the same.
+    }
+  }
+  process.exit(0);
+}
+
 parentPort?.on('message', (req: ArchiveRequest) => {
+  if (asked()) leave();
   let reply: ArchiveReply | undefined;
   try {
     const value = answer(req);

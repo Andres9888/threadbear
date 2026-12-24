@@ -20,7 +20,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { SHARE_ENV, Worker } from 'node:worker_threads';
+import { SHARE_ENV, type Worker } from 'node:worker_threads';
 import type { Logger } from './log.ts';
 import type { KnownValues } from './secret-values.ts';
 import type { Cut, Known, LostIn, RangeAnswer, SearchAnswer, SearchOptions } from './archive-index.ts';
@@ -28,6 +28,7 @@ import type { PersistedEvent } from './protocol.ts';
 import { spawnGateInstalled } from './spawn-gate.ts';
 import { isFolderPrivate } from './cross-thread.ts';
 import { withholdPath, withholdReason } from './withhold.ts';
+import { END_MS, endWorker, startWorker } from './worker-end.ts';
 import { isPrivate } from './models/index.ts';
 import type { StartedByLink } from './memory-vault.ts';
 import { ArchiveUploader, IndexStopped, formatArchiveUpload, type ArchiveTextBackend, type BuiltChunk, type UploadStatus } from './archive-upload.ts';
@@ -176,6 +177,10 @@ const RANGE_FOLDER_TRIES = 3;
 // in the same time, and catching up threads and searching took the same
 // time at 40-150 MiB less (A4; docs/archive-search-plan.md).
 const YOUNG_MB = 12;
+// How long a worker that stopped answering has to end by itself, and how much
+// longer than it takes to stop one a handover or a stop waits for it to go.
+const STUCK_END_MS = 60_000;
+const GOING_MS = 1000;
 
 // Starting a worker again after it failed: 1 s, doubling, up to 5 minutes.
 const RETRY_MS = 1000;
@@ -225,12 +230,30 @@ class Side {
   private script: URL;
   private onMessage: (m: ArchiveReply) => void;
   private onLost: (why: string) => void;
+  // Asked to end and not gone yet, each with its database still open, and what's done as the last of them goes.
+  private ending = new Set<Worker>();
+  private onEnded: () => void;
+  private endMs: number;
 
-  constructor(role: 'index' | 'query', script: URL, onMessage: (m: ArchiveReply) => void, onLost: (why: string) => void) {
+  constructor(role: 'index' | 'query', script: URL, onMessage: (m: ArchiveReply) => void, onLost: (why: string) => void, onEnded: () => void, endMs: number) {
     this.role = role;
     this.script = script;
     this.onMessage = onMessage;
     this.onLost = onLost;
+    this.onEnded = onEnded;
+    this.endMs = endMs;
+  }
+
+  /** One it ended has still to go. */
+  get leaving(): boolean {
+    return this.ending.size > 0;
+  }
+
+  // Never stopped where it is while it answers (worker-end.ts).
+  private async end(worker: Worker, ms: number): Promise<void> {
+    this.ending.add(worker);
+    await endWorker(worker, ms);
+    if (this.ending.delete(worker) && !this.ending.size) this.onEnded();
   }
 
   /** Starts it: loaded, `first` posted (its secret values), then `init` answered (its answer returned). Throws when it didn't, or was stopped meanwhile. */
@@ -238,7 +261,7 @@ class Side {
     // Box mode's gate (spawn-gate.ts) holds the main thread's processes
     // only: main.ts makes no index there, and no worker starts past it.
     if (spawnGateInstalled()) throw new Error(BOX_REFUSED);
-    const worker = new Worker(this.script, { env: SHARE_ENV, execArgv: [], workerData: { role: this.role }, resourceLimits: { maxYoungGenerationSizeMb: YOUNG_MB } });
+    const worker = startWorker(this.script, { env: SHARE_ENV, execArgv: [], workerData: { role: this.role }, resourceLimits: { maxYoungGenerationSizeMb: YOUNG_MB } });
     worker.unref();
     this.worker = worker;
     this.stoppedWhy = undefined;
@@ -304,7 +327,7 @@ class Side {
         this.early.length = 0;
         this.worker = undefined;
       }
-      await worker.terminate().catch(() => undefined);
+      if (!this.ending.has(worker)) void this.end(worker, this.endMs);
       throw e;
     }
   }
@@ -359,9 +382,9 @@ class Side {
       const timer = setTimeout(() => {
         if (!this.calls.delete(id)) return;
         reject(new Error('The thread index took too long to answer, so it was started again.'));
-        // Stuck: ended, and started again by the next look.
+        // Stuck, most likely in one long call: it has longer to end, and the next look starts another.
         this.lost(w, 'it stopped answering');
-        void w.terminate().catch(() => undefined);
+        void this.end(w, STUCK_END_MS);
       }, timeoutMs);
       timer.unref();
       this.calls.set(id, { resolve: resolve as (v: unknown) => void, reject, timer });
@@ -379,21 +402,23 @@ class Side {
     return this.stoppedWhy !== undefined && !this.worker ? new IndexStopped(`The thread index stopped (${this.stoppedWhy}).`) : new Error('not running');
   }
 
+  /** Ends it, and any given up on before: resolves once they've gone. */
   async stop(why: string): Promise<void> {
     const w = this.worker;
     this.ready = false;
     this.stoppedWhy = why;
-    if (!w) return;
-    this.stopped.add(w);
-    this.worker = undefined;
-    this.early.length = 0;
-    this.valuesKey = '';
-    for (const c of this.calls.values()) {
-      clearTimeout(c.timer);
-      c.reject(new IndexStopped(`The thread index stopped (${why}).`));
+    if (w) {
+      this.stopped.add(w);
+      this.worker = undefined;
+      this.early.length = 0;
+      this.valuesKey = '';
+      for (const c of this.calls.values()) {
+        clearTimeout(c.timer);
+        c.reject(new IndexStopped(`The thread index stopped (${why}).`));
+      }
+      this.calls.clear();
     }
-    this.calls.clear();
-    await w.terminate().catch(() => undefined);
+    await Promise.all([...(w ? [w] : []), ...this.ending].map((x) => this.end(x, this.endMs)));
   }
 }
 
@@ -434,7 +459,7 @@ export class ArchiveSearch implements ArchiveToolControl {
     script?: URL;
     now?: () => number;
     // Tests' shorter waits.
-    limits?: { searchMs?: number; stuckMs?: number; tickMs?: number; excludeMs?: number; spansAskMs?: number; buildAnswerMs?: number; buildSliceMs?: number; buildCallMs?: number; buildMaxSegment?: number; putRetryMs?: number };
+    limits?: { searchMs?: number; stuckMs?: number; tickMs?: number; excludeMs?: number; spansAskMs?: number; buildAnswerMs?: number; buildSliceMs?: number; buildCallMs?: number; buildMaxSegment?: number; putRetryMs?: number; endMs?: number };
     // The archive's text to Convex (archive-upload.ts, stage 2): the backend
     // as sync has it, and a file's sha256. None: nothing uploads.
     text?: { backend: () => ArchiveTextBackend | 'tooOld' | undefined; sha256: (bytes: Uint8Array) => string; limits?: ConstructorParameters<typeof ArchiveUploader>[0]['limits'] };
@@ -458,6 +483,8 @@ export class ArchiveSearch implements ArchiveToolControl {
   private failing?: { why: string };
   // Limits set (limitSet).
   private limits = 0;
+  // How long a worker asked to end has.
+  private endMs: number;
   private index: Side;
   private query: Side;
   private writing = true;
@@ -516,11 +543,12 @@ export class ArchiveSearch implements ArchiveToolControl {
       if (role === 'index') this.stats = undefined;
       this.retrySoon();
     };
-    this.index = new Side('index', script, (m) => this.fromIndex(m), lost('index'));
+    this.endMs = deps.limits?.endMs ?? END_MS;
+    this.index = new Side('index', script, (m) => this.fromIndex(m), lost('index'), () => this.unlock(), this.endMs);
     // The query side only ever says something for the log.
     this.query = new Side('query', script, (m) => {
       if ('log' in m) this.deps.log.warn(m.log);
-    }, lost('query'));
+    }, lost('query'), () => undefined, this.endMs);
     const text = deps.text;
     if (text) {
       // Only the index's writer uploads, from what it holds, while it's on.
@@ -1322,7 +1350,7 @@ export class ArchiveSearch implements ArchiveToolControl {
     this.flushTimer = undefined;
     this.dirty.clear();
     await this.settlePosts();
-    await this.index.stop('handed over');
+    await this.gone(this.index.stop('handed over'));
     this.unlock();
   }
 
@@ -1342,9 +1370,16 @@ export class ArchiveSearch implements ArchiveToolControl {
   }
 
   private async stopAll(why: string): Promise<void> {
-    await Promise.all([this.index.stop(why), this.query.stop(why)]);
+    await this.gone(Promise.all([this.index.stop(why), this.query.stop(why)]));
     this.stats = undefined;
     this.unlock();
+  }
+
+  // One in a call that nothing ends (a hung disk) holds no handover up: the lock goes when it does.
+  private async gone(stopped: Promise<unknown>): Promise<void> {
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([stopped, new Promise((r) => (timer = setTimeout(r, this.endMs + GOING_MS)))]);
+    clearTimeout(timer);
   }
 
   // A thread as the tools see it: the runner's, or what a draining runner had; never one that was private.
@@ -1804,7 +1839,12 @@ export class ArchiveSearch implements ArchiveToolControl {
     const values = (): Ask => ({ kind: 'values', values: this.deps.known.values() });
     const init: Ask = { kind: 'init', dbFile: this.dbFile, threadsDir: path.join(this.deps.home, 'threads') };
     if (this.writing && !this.index.ready && Date.now() >= this.index.retryAt) {
-      // One writer: a draining runner hands it over as it stops.
+      // One writer: not beside the last one here, asked to end and still going...
+      if (this.index.leaving) {
+        this.index.retryAt = Date.now() + 500;
+        return;
+      }
+      // ...nor another runner's: a draining one hands it over as it stops.
       if (!this.lock()) {
         this.waiting = true;
         this.index.retryAt = Date.now() + 5000;
@@ -1908,8 +1948,9 @@ export class ArchiveSearch implements ArchiveToolControl {
     return false;
   }
 
+  // Never while a writer of this runner's still has the database open: as the last one goes (Side.onEnded).
   private unlock(): void {
-    if (!this.locked) return;
+    if (!this.locked || this.index.worker || this.index.leaving) return;
     this.locked = false;
     try {
       if (Number.parseInt(fs.readFileSync(this.lockFile, 'utf8'), 10) === process.pid) fs.rmSync(this.lockFile, { force: true });
