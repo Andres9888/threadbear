@@ -3160,8 +3160,7 @@ computer is switched on by this; the app's card comes after.
 `search_threads` on the main Mac asks Convex for the other computers beside its
 own index, and `read_thread` with `fromSeq` opens what it found there
 (`runner/src/archive-elsewhere.ts`, `convex/archiveRead.ts`). The main key only;
-other computers' agents come with piece 5, and are told only their own computer
-was searched. Nobody is switched on by this.
+other computers' agents came with piece 5, below. Nobody is switched on by this.
 
 - **Two lists, this computer's first.** The others get 5 threads or 10 events
   and 8,000 of the 30,000 characters, and more when this computer's leaves
@@ -3214,3 +3213,51 @@ take 12 s, and so may the first after it stops answering searches alone.
 Open: whether a computer has gone quiet goes by this Mac's clock against the
 time in Convex, here as in `tb archive search`. More than 15 minutes slow, and
 one that's gone quiet isn't said to have; as much fast, and all of them are.
+
+## Stage 4, piece 5 (24 Dec, API 182): other computers' agents search too
+
+An agent on another computer can search and read what every other computer
+shares, the main Mac included, once you say so for that computer on the main
+Mac: `tb runner archive <runnerId> search on`, which says "Agents on <name> can
+read full tool output from every other computer that shares, without asking
+you." and needs `--yes`. Off for every computer until then. There is nothing in
+the app yet. No thread may set it, Full access or not.
+
+- **A switch of its own**, a field on `archiveUsage` beside the one for
+  sharing. Neither changes the other, and a computer that shares nothing may
+  search. Sharing says where that computer's text goes, searching what its
+  agents may read, and tying them would make somebody who wants only the
+  second send a computer's threads to Convex for it. `tb runner archive` shows
+  both.
+- **It's the key's.** A key replaced, revoked, removed by the audit or purged
+  takes it along, and the next key starts off.
+- **Asked at the start and in the last query before the answer**: the key, the
+  switch, and whether outside content started the thread that asks. Any of them
+  gone meanwhile gives a refusal and none of what was found. The main Mac's
+  own searches go through the same check.
+- **The same rules as the main Mac's agents**, by the same code: other
+  computers' threads in a list of their own, what's private on that computer
+  never shown there, and a thread held back by outside content refused before
+  any call and in Convex. A key can't name another computer's thread as the one that asks.
+- **The main Mac is searched as any computer is.** Its private threads were
+  never sent; with its thread search off nothing of it is shown. One table of
+  cases runs a search and a read on both kinds of key.
+- **A quarter of the main Mac's budget for each**, about 60 usual searches an
+  hour, and all of them together as much as the main Mac has. Its own is apart,
+  in a row they never write, so however many loop, its searches go on.
+  `tb status` says how many searches and reads each made today, how much they
+  read, and when one has stopped at its limit.
+- **While the switch is off no word of a search leaves that computer.** Its
+  runner asks Convex who shares first, is told it may not, and the agent reads
+  that only its own computer was searched, and that you can change that. After
+  that only an agent's own search asks again, so turned on, it works at once.
+- **Older versions.** An older runner on this backend never asks. A runner of
+  this version asks nothing with its own key of a backend before 182, and says
+  the backend is to be updated. `tb runner archive` there is as it was.
+
+What it doesn't do: limit which projects or folders another computer's agents
+may read, or show which threads one read. An agent there that's misled by a web
+page isn't held back, as only threads started or reached from outside are: it
+could search everything that's shared, up to its budget. Six searches at once
+from one computer are one more than its budget has room for, and the sixth is
+told to try again in a minute.

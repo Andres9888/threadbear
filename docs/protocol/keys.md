@@ -451,11 +451,12 @@ anyone's); "any runner" is any good key. Anything not sorted is owner only.
 | `putSegment` | its own | `runnerId`, `put`, `span` (`t0`, `t1` or null), `replaces`, and `segment` (`builtRev`, `buildSeq`, `parts`: every part the put stored, in order) or none to retire only; an action. `replaces` must be exactly the runner's live segments whose `t0` lies in the span. Part 0's front is read and must be this runner's, span, `builtRev`, `buildSeq` and size; `builtRev` no higher than the archive's revision. Then the segment goes in and what it replaces is retired, gone from `liveSegments` at once and purged 30 s on. What each answer asks of the runner: **done:** `{ ok, id }`, also when the same put is already in, its answer lost: the same `runnerId`, `put`, `span`, `replaces` (as a set), `builtRev`, `buildSeq` and every part in order. **Call `putSegment` again with the same put:** `retryLater` thrown (part 0's front couldn't be read: a network failure, 5xx, 429, another status, or fewer than 2,048 bytes), or the call failing or timing out with no answer; nothing of the put was discarded, its parts stay staged for their hour (which runs from the put's newest part). That hour bounds the retries: once the parts expire the same put answers `gone`, and the runner replans; the runner bounds those cycles itself (backoff, then a status saying the deployment can't read its own storage). **Replan from `liveSegments` and put under a new name, uploading again:** `stale` (the live segments starting in the span aren't `replaces` any more), `gone` (a part is no longer the put's: dropped by another put, expired, gone from storage since the check, or the put already in and since purged; or, in a put with a `segment`, a part the put stored isn't named, as after an upload whose answer was lost). Both discard the put. **A part upload with no answer** (the request failed or timed out): the part may be stored or not, and nothing tells which, so the runner abandons the put and starts a fresh one under a new name (its first ticket drops the old put, giving its room back); it never asks a second ticket for the same part. After a lost answer, `gone` or `stale` means the same: replan, never re-upload blindly. **The build or the plan is wrong (don't retry; say so in status):** `front` (part 0 under 2,048 bytes, or a front that isn't a segment's, isn't this put's, or says more events than a quarter of its bytes), `badArgs` (the call's shape, the record's `replaces` not the call's, a put with no `segment` that stored parts, sizes out of order, `builtRev` past the revision, or this put's name already in with other parts, span, `replaces` or build; from a runner key, a span that starts or ends over an hour from now), `tooMany` (more than 64 live segments start in the span). Each discards the put. `forbidden` thrown: a runner on an allowance the owner hasn't allowed (the put discarded). The runner (from API 169, on its own schedule, runner/src/archive-schedule.ts, and for `tb archive build --upload`) puts periods newest first, never retiring a segment whose later part no newer live segment or period put this run holds, gives each period at most 6 tries in a run across every `retryLater`, `gone`, `stale` and lost answer together, replans on a ticket's `badArgs` when listing again shows a segment it replaces went, gives up a period on another refusal or no room (its dirt kept, said in the command's output or once in the runner's log; the schedule tries a refused one again later, and one with no room once the archive's usage, asked at most hourly, says there is enough, or something is dropped from it), and stops the whole run on `forbidden` (stage 3, piece B) |
 | `indexReport` | its own | `runnerId`, `report`: from when text of its may be missing from the index, that it can't say now, or null once its search is off; `taken`, up to which taking out it knew of; and `after`, its last word's `at` (API 178) |
 | `movedIn` | its own | `runnerId`, `threads` (up to 200, each `{ threadId, at }`): those that came to it in a move, and when (API 178) |
-| `search` | owner only | `runnerId` (who asks), `query`, and `mode`, `since`, `until`, `runners`, `exclude` and, from API 181, `elsewhere`, `withinMs`, `asker`; an action: the events of any computer's archive text that match best, as they are now, and what it may have missed (API 178, "Searching the archive") |
-| `readText` | owner only | `runnerId` (who asks), `asker`, `threadId`, `fromSeq`, and `toSeq`, `charOffset`, `maxChars`; an action: a thread of another computer's from the archive, event by event (API 181, "Reading a hit") |
-| `others` | owner only | `runnerId`: the other active computers and whether each has anything to search, `{ computers: { name, shares }[], more? }` (API 181) |
+| `search` | its own | `runnerId` (who asks), `query`, and `mode`, `since`, `until`, `runners`, `exclude` and, from API 181, `elsewhere`, `withinMs`, `asker`; an action: the events of any computer's archive text that match best, as they are now, and what it may have missed (API 178, "Searching the archive"). A runner key's only from API 182, once the owner lets it (`allowSearch`), and only with `elsewhere`; never a box's |
+| `readText` | its own | `runnerId` (who asks), `asker`, `threadId`, `fromSeq`, and `toSeq`, `charOffset`, `maxChars`; an action: a thread of another computer's from the archive, event by event (API 181, "Reading a hit"); a runner key's as `search` is |
+| `others` | its own | `runnerId`: the other active computers and whether each has anything to search, `{ computers: { name, shares }[], more? }` (API 181); a runner key's as `search` is |
 | `allowTextUploads` | owner only | lets a runner on a key of its own upload archive text, or stops it (API 151) |
-| `listRunnerArchives` | owner only | each other runner's archive (API 180): `{ runnerId, name, live, shares, textBytes, indexBytes, files, allowance, said }`. `shares` is `allowTextUploads`' switch; `said` its last report in a word (`all`, `some`, `reading`, `unsure`, `off`) with counts and when (`more`: something is lacking that isn't in the counts), or null, and never a thread's id. `movedIn`: how many threads came to it in a move, up to 21; what those had before may not be found. It counts those Convex has a mark of, so not one the runner has sent nothing of since the move, or since a clear. Not the main Mac's own nor a box; one whose key is revoked (`live: false`) only while it still holds something |
+| `allowSearch` | owner only | `runnerId`, `allowed`: lets the agents of a runner on a key of its own search and read what every other computer shares, or stops them (API 182). `badArgs` for the main Mac's own runner, a box, one that never had a key, and `allowed: true` for one whose key is revoked |
+| `listRunnerArchives` | owner only | each other runner's archive (API 180): `{ runnerId, name, live, shares, textBytes, indexBytes, files, allowance, said }`. `shares` is `allowTextUploads`' switch; `said` its last report in a word (`all`, `some`, `reading`, `unsure`, `off`) with counts and when (`more`: something is lacking that isn't in the counts), or null, and never a thread's id. `movedIn`: how many threads came to it in a move, up to 21; what those had before may not be found. It counts those Convex has a mark of, so not one the runner has sent nothing of since the move, or since a clear. Not the main Mac's own nor a box; one whose key is revoked (`live: false`) only while it still holds something. From API 182 `searches`, `allowSearch`'s switch, and `used`, `{ searches, texts, bytes, full? }`: how many searches and reads its key began since midnight UTC and what they read, and `full` (`hour` or `day`) when it has no room for another search |
 | `clearRunnerArchive` | owner only | takes out one runner's archive and nothing else, a batch a call, `{ done }` (API 180; "Archive text" below). `badArgs` for the main Mac's own runner, a box and one that never had a key |
 | `textLimits` | owner only | the archive's text limit, how much text it holds and how much search index (API 152) |
 | `setLimits` | owner only | sets the archive's text limit, or with null puts back the default (API 152) |
@@ -863,7 +864,7 @@ runner, the phone and the website never do, and see no change.
   the 600 an hour. `archive:discardText({ key, runnerId, storageIds })`
   deletes the runner's own uploads no row names at once (a stretch whose
   other files didn't go up), and leaves any other. Replacing, revoking or auditing away a runner key clears
-  its `allowTextUploads`, as it does its memory switch. With the switch off,
+  its `allowTextUploads` and `allowSearch`, as it does its memory switch. With the switch off,
   however it came to be, its last `indexReport` goes too (180).
 - **Clearing one runner's (API 180).** `archive:clearRunnerArchive({ key,
   runnerId })`, called till it says `done`, deletes the runner's text, index
@@ -1118,7 +1119,8 @@ runner, the phone and the website never do, and see no change.
   one of a stretch's files that has an event; files from before, or from an
   older runner, are told apart by their headers.
 - **Searching the archive (178).** `archive:search({ key, runnerId, query,
-  mode?, since?, until?, runners?, exclude? })`, owner only until stage 4. An
+  mode?, since?, until?, runners?, exclude? })`, the owner's, and from 182 a
+  runner key's for its agents (below). An
   action in Convex's default runtime (convex/archiveSearch.ts): it looks the
   words up in the live segments (48 reads at once, 800 at most, 8 MiB; each
   computer by itself within an even share, what one doesn't use going to the
@@ -1163,13 +1165,29 @@ runner, the phone and the website never do, and see no change.
     anything, as `off`, after the rest. Active is a runner key that works, or
     a runner on the owner's; never a box. `archive:others` names the same ones
     and says which `shares`, so a runner that knows none does makes no search.
-  - Thrown, with no word of the query in any: `rateLimited` (`per`: `hour` or
+  - Another computer's agents (182): a runner key may call `search` (with
+    `elsewhere`, so with `asker`), `readText` and `others`, for its own runner
+    alone, once the owner has called `archive:allowSearch({ key, runnerId,
+    allowed: true })` for it. The switch is a field of its own beside
+    `allowTextUploads`: whether that computer shares has no part in it, and a
+    heartbeat, an upload or a clear leaves it as it is. Without it all three
+    throw `searchOff`, with nothing counted or read. `asker` mustn't be
+    another runner's thread (`forbidden`). The key, the switch and `asker`
+    are asked once more in the query that decides what may be shown, just
+    before the answer: any of them gone by then gives the refusal and nothing
+    else. The main Mac's threads are one of "the others" there, shown and
+    hidden as any computer's: never a private one, which has no text in
+    Convex, and none while its thread search is off.
+  - Thrown, with no word of the query in any: `searchOff` (182), `rateLimited` (`per`: `hour` or
     `day`; `again`: when, in ms), `tooManyWords` (over 32 words and phrases in
     `exact`), `outside`, `badArgs`, and `failed` for anything that broke.
   - What searches may read is counted by the hour and the day (UTC): 60,000
-    reads and 512 MiB an hour, 240,000 and 2 GiB a day for a key, and twice
-    that for all together (`archiveSearchUse`; convex/archiveSearch.ts says
-    how the numbers came about). Each counts the most it may read (1,000
+    reads and 512 MiB an hour, 240,000 and 2 GiB a day for the main key. A
+    runner key has a quarter of each (182), about 60 usual searches an hour,
+    and all the runner keys together as much as the main one, which nothing
+    they do can take from (`archiveSearchUse`; convex/archiveSearch.ts says
+    how the numbers came about). A runner key has room for five searches at
+    once, as each counts the most it may read till it's done. Each counts the most it may read (1,000
     reads and 24 MiB) before it reads anything, and what it did read once
     it's done, at least 50 reads. Past either: `rateLimited`, with when to
     try again.
@@ -1177,7 +1195,7 @@ runner, the phone and the website never do, and see no change.
     reads, bytes, time, and what capped it. Never a word of the query, a
     title or a snippet.
 - **Reading a hit (181).** `archive:readText({ key, runnerId, asker,
-  threadId, fromSeq, toSeq?, charOffset?, maxChars? })`, owner only, an action
+  threadId, fromSeq, toSeq?, charOffset?, maxChars? })`, whose it is as `search`, an action
   (convex/archiveRead.ts): a thread's events as the archive holds them, up to
   24,000 characters, for an agent that opens a hit on another computer. The
   other computer needn't be awake. Null when nothing of the thread may be read,

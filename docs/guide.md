@@ -160,7 +160,9 @@ every word of this computer's threads, tool output included, with
 scrubbed of secrets first, and threads in a folder marked private are left
 out. On the main Mac they also search your other computers that share their
 threads (`tb runner archive`), asleep or not, and the answer names each one
-that wasn't searched. None shares until you say so.
+that wasn't searched. None shares until you say so. Agents on your other
+computers search only their own, until you let that computer's search the rest
+(`tb runner archive <runnerId> search on`).
 
 ### What a row tells you
 

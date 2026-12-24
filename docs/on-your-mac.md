@@ -1263,8 +1263,12 @@ output cannot renew image work. Rejected oversized output imports no images.
   text and index out of Convex and leaves its threads, messages, schedules and
   key alone. Text of threads that moved to another computer stays, as that
   computer's; what a thread moved to the cleared one had before the move goes,
-  and isn't sent again if it shares later. No
-  thread may do any of the three (`runner/src/archive-access.ts`).
+  and isn't sent again if it shares later.
+  `tb runner archive <runnerId> search on --yes` is apart from that: it lets
+  agents on that computer search and read, full tool output included, what
+  every other computer shares, this Mac too, without asking you. `search off`
+  stops it at once, and `tb status` says how much each did today. No
+  thread may do any of these (`runner/src/archive-access.ts`).
   `tb status` and `tb archive limits` say when that index last took today's
   text, which older parts wait and why (no room, a day too big, a failure),
   which threads are left out of it (by title, never a private one's), how

@@ -715,7 +715,10 @@ experiment. The runner uploads each thread's scrubbed text as files in
   key loses that. None of it counts against the picture allowance.
   `archive:clearRunnerArchive` (owner only, API 180) takes out all one
   runner has and leaves its row at nothing; `archive:listRunnerArchives`
-  reads every other runner's for `tb runner archive`.
+  reads every other runner's for `tb runner archive`. `searches` on the same
+  row (`archive:allowSearch`, owner only, API 182) lets that runner's agents
+  search and read what the others share, and goes with the key too; what each
+  key's searches read is in `archiveSearchUse`.
   Stage 3: `indexBytes` and `indexFiles`, the runner's index uploads,
   counted apart (`countArchive` with its kind) but summed with the text
   against the limit. An index part's ticket (`archive:indexUploadUrl`,
