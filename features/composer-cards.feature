@@ -173,35 +173,17 @@ Feature: The open card in the composer
     And I press Return
     Then the transcript shows my message "Run the upload end-to-end test"
 
-  # Mike picked A of three mockups (21 Dec 2026): a third button per row
-  # would clutter it, so the row's Save as task and ? icons, and the new
-  # Start it in a new thread, are under one faint ⋯. Its click never ticks
-  # the row; a click on the row still does.
+  # Andres picked B of three mockups (24 Dec 2026): the row's actions are
+  # icons at its right, in place of the ⋯ menu that held them. A click on
+  # one never ticks the row; a click on the row still does.
   @card.done
-  Scenario: A follow-up's ⋯ opens its menu without ticking the row
+  Scenario: A follow-up's buttons are on its row, and a click on one doesn't tick it
     When I open the thread "Tidy the imports in the uploader"
-    And I open the menu of follow-up 2 on the card
-    Then the follow-up's menu offers "Add to my next message | Start it in a new thread | Ask what this means"
-    And no follow-up on the card is ticked
-
-  @card.done @card.answers
-  Scenario: Add to my next message in a follow-up's menu ticks it
-    When I open the thread "Tidy the imports in the uploader"
-    And I open the menu of follow-up 2 on the card
-    And I choose "Add to my next message" in the follow-up's menu
-    Then the follow-up "Run the upload end-to-end test" is ticked
-    When I press Return
-    Then the transcript shows my message "Run the upload end-to-end test"
-
-  @card.done
-  Scenario: Ask what this means in a follow-up's menu asks about it, and again takes it back
-    When I open the thread "Tidy the imports in the uploader"
-    And I open the menu of follow-up 1 on the card
-    And I choose "Ask what this means" in the follow-up's menu
+    Then follow-up 2 on the card has the buttons "Start it in a new thread | Ask what this means"
+    When I click "Ask what this means" on follow-up 1 of the card
     Then the follow-up "Turn on the lint rule that sorts imports" asks what it means
     And no follow-up on the card is ticked
-    When I open the menu of follow-up 1 on the card
-    And I choose "Ask what this means" in the follow-up's menu
+    When I click "Ask what this means" on follow-up 1 of the card
     Then the follow-up "Turn on the lint rule that sorts imports" doesn't ask what it means
 
   # The runner makes the thread (protocol `threads.carryOn`) so every app
@@ -218,12 +200,9 @@ Feature: The open card in the composer
     When I open the thread "Tidy the imports in the uploader"
     And I tick follow-up 1 on the card
     And I tick follow-up 2 on the card
-    And I open the menu of follow-up 2 on the card
-    And I choose "Ask what this means" in the follow-up's menu
-    And I open the menu of follow-up 3 on the card
-    And I choose "Ask what this means" in the follow-up's menu
-    And I open the menu of follow-up 2 on the card
-    And I choose "Start it in a new thread" in the follow-up's menu
+    And I click "Ask what this means" on follow-up 2 of the card
+    And I click "Ask what this means" on follow-up 3 of the card
+    And I click "Start it in a new thread" on follow-up 2 of the card
     Then the follow-up "Run the upload end-to-end test" is starting in a new thread
     And the follow-up "Run the upload end-to-end test" isn't ticked
     And the follow-up "Run the upload end-to-end test" doesn't ask what it means
@@ -240,24 +219,21 @@ Feature: The open card in the composer
     And the follow-up "Run the upload end-to-end test" doesn't ask what it means
     And the follow-up "Turn on the lint rule that sorts imports" is ticked
     And the follow-up "Drop lodash and moment" asks what it means
-    When I open the menu of follow-up 2 on the card
-    Then the follow-up's menu offers "Add to my next message | Open the new thread | Ask what this means"
-    When I choose "Open the new thread" in the follow-up's menu
+    And follow-up 2 on the card has the buttons "Open the new thread | Ask what this means"
+    When I click "Open the new thread" on follow-up 2 of the card
     Then the open thread is "Run the upload end-to-end test"
 
   @card.done
   Scenario: The note a started follow-up leaves opens its thread, after a restart too
     When I open the thread "Tidy the imports in the uploader"
-    And I open the menu of follow-up 2 on the card
-    And I choose "Start it in a new thread" in the follow-up's menu
+    And I click "Start it in a new thread" on follow-up 2 of the card
     Then the transcript shows the line "Started a new thread from a follow-up"
     When I click the pill of the note starting "Started a new thread from a follow-up"
     Then the open thread is "Run the upload end-to-end test"
     When I open the thread "Tidy the imports in the uploader"
     And the app comes back from restarting onto its next version with "Tidy the imports in the uploader" open
     Then the follow-up "Run the upload end-to-end test" links to the thread it started
-    When I open the menu of follow-up 2 on the card
-    Then the follow-up's menu offers "Add to my next message | Open the new thread | Ask what this means"
+    And follow-up 2 on the card has the buttons "Open the new thread | Ask what this means"
     When I click the pill of the note starting "Started a new thread from a follow-up"
     Then the open thread is "Run the upload end-to-end test"
 
@@ -266,10 +242,8 @@ Feature: The open card in the composer
     Given the runner refuses the next follow-up started in a new thread with "That follow-up isn't on the card any more."
     When I open the thread "Tidy the imports in the uploader"
     And I tick follow-up 2 on the card
-    And I open the menu of follow-up 2 on the card
-    And I choose "Ask what this means" in the follow-up's menu
-    And I open the menu of follow-up 2 on the card
-    And I choose "Start it in a new thread" in the follow-up's menu
+    And I click "Ask what this means" on follow-up 2 of the card
+    And I click "Start it in a new thread" on follow-up 2 of the card
     Then the error bar says "That follow-up isn't on the card any more."
     And the follow-up "Run the upload end-to-end test" links to no new thread
     And the follow-up "Run the upload end-to-end test" is ticked

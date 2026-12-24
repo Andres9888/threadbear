@@ -1441,16 +1441,25 @@ fn step(
                     .ok_or_else(|| format!("answer {at} isn't on screen"))?;
                 return Ok(json!(format!("ok {x} {y}")));
             }
-            // `morePoint`: where follow-up n's (1-based) ⋯ is, the same way.
-            if let Some(n) = cmd["morePoint"].as_u64() {
+            // `followUpPoint`: where follow-up n's (1-based) `button` is
+            // ("thread", "task" or "explain"), the same way.
+            if let Some(n) = cmd["followUpPoint"].as_u64() {
                 window.render_frame(cx);
-                let id = format!("follow-up-more-{}", (n as usize).wrapping_sub(1));
-                let (x, y) = window
+                let button = text(cmd, "button");
+                let id = format!("follow-up-{button}-{}", (n as usize).wrapping_sub(1));
+                let found = window
                     .find_all(SharedString::from(id))
                     .into_iter()
-                    .find(|e| e.visible())
+                    .find(|e| e.visible());
+                // `tip`: what the button's called, not where it is.
+                if cmd["tip"].as_bool() == Some(true) {
+                    return found
+                        .and_then(|e| Some(json!(format!("ok {}", e.label()?))))
+                        .ok_or_else(|| format!("follow-up {n} has no {button} button on screen"));
+                }
+                let (x, y) = found
                     .and_then(|e| whole_point(e.visible_bounds()))
-                    .ok_or_else(|| format!("follow-up {n} has no ⋯ on screen"))?;
+                    .ok_or_else(|| format!("follow-up {n} has no {button} button on screen"))?;
                 return Ok(json!(format!("ok {x} {y}")));
             }
             // `notePoint`: where a note's pill (its row id) is, the same way.

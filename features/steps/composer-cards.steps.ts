@@ -404,14 +404,23 @@ When('I click the chip {string} on the done card', async function (this: Threadb
   await this.app.do({ cmd: 'click', title: label });
 });
 
-// A follow-up's ⋯ (A of Mike's mockups, 21 Dec 2026), clicked where it's
-// drawn, through the window's hit testing, so the row under it has its say.
-When('I open the menu of follow-up {int} on the card', async function (this: ThreadbearWorld, number: number) {
+// A follow-up's own buttons, by their tips, and what the app calls each.
+const FOLLOW_UP_BUTTONS: Record<string, string> = {
+  'Start it in a new thread': 'thread',
+  'Open the new thread': 'thread',
+  'Save as a task': 'task',
+  'Ask what this means': 'explain',
+};
+
+// Clicked where it's drawn, so a click that also reached the row would tick it.
+When('I click {string} on follow-up {int} of the card', async function (this: ThreadbearWorld, title: string, number: number) {
+  const button = FOLLOW_UP_BUTTONS[title];
+  assert.ok(button, `no follow-up button is called ${title}`);
   let point = '';
-  await this.until(`follow-up ${number}'s ⋯ on screen`, async () => {
+  await this.until(`"${title}" of follow-up ${number} on screen`, async () => {
     try {
-      point = await this.app.do({ cmd: 'decide', morePoint: number });
-      return true;
+      point = await this.app.do({ cmd: 'decide', followUpPoint: number, button });
+      return okValue(await this.app.do({ cmd: 'decide', followUpPoint: number, button, tip: true })) === title;
     } catch {
       return false;
     }
@@ -439,22 +448,19 @@ When('I click the pill of the note starting {string}', async function (this: Thr
   await this.app.do({ cmd: 'click-at', x, y });
 });
 
-// The menu's items, in order, as drawn (a separator has no title).
-Then("the follow-up's menu offers {string}", async function (this: ThreadbearWorld, list: string) {
-  const wanted = list.split(' | ');
-  let menus: string[][] = [];
-  await this.until(`a menu offering ${wanted.join(', ')}`, async () => {
-    menus = JSON.parse(okValue(await this.app.do({ cmd: 'context-menus' }))) as string[][];
-    return menus.some((items) => JSON.stringify(items) === JSON.stringify(wanted));
+// The buttons drawn on the row, in order, by their tips.
+Then('follow-up {int} on the card has the buttons {string}', async function (this: ThreadbearWorld, number: number, list: string) {
+  await this.until(`follow-up ${number} with ${list}`, async () => {
+    const drawn: string[] = [];
+    for (const button of ['thread', 'task', 'explain']) {
+      try {
+        drawn.push(okValue(await this.app.do({ cmd: 'decide', followUpPoint: number, button, tip: true })));
+      } catch {
+        // Not on this row.
+      }
+    }
+    return drawn.join(' | ') === list;
   });
-});
-
-When("I choose {string} in the follow-up's menu", async function (this: ThreadbearWorld, title: string) {
-  await this.until(`"${title}" in the open menu`, async () => {
-    const menus = JSON.parse(okValue(await this.app.do({ cmd: 'context-menus' }))) as string[][];
-    return menus.some((items) => items.includes(title));
-  });
-  await this.app.do({ cmd: 'click', title });
 });
 
 // Ask what this means is on for the row: the dump marks it " (?)".
