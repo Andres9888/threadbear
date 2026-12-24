@@ -23,7 +23,7 @@ import { dayStart, layout, periodOf, periodSpan, plan, UNDATED_END, type Period 
 import { formatIndex, formatRecheck, progressOf, type Behind, type IndexStatus } from '../../src/archive-progress.ts';
 import { nextDue, roomLeft, SHARED, waits, type Last, type PeriodState } from '../../src/archive-schedule.ts';
 import type { Live, LiveSegment } from '../../src/archive-put.ts';
-import { BACKFILL_SHARE, indexFree as freeOf, OLDER_SHARE, type Free } from '../../src/archive-limits.ts';
+import { BACKFILL_SHARE, backfillFull, indexFree as freeOf, OLDER_SHARE, type Free } from '../../src/archive-limits.ts';
 import { partsReader, SegmentReader } from '../../src/archive-segment.ts';
 import type { Cant, Report } from '../../src/archive-report.ts';
 import type { SaidRow } from '../../src/archive-said.ts';
@@ -205,6 +205,30 @@ test('S7: what is free by the archive\'s usage: text and index together to 92% o
   assert.deepEqual([freeOf(undefined), freeOf({ total: 5 })], [ANY, ANY]);
   assert.deepEqual(roomLeft({ t0: NOW, t1: null }, 30, [{ id: 'a', t0: NOW, t1: null, bytes: 50 }], { recent: 5, older: 1 }, NOW), { recent: 25, older: 21 });
 });
+
+test("S4-1: a runner on a key of its own is held to the same shares of what it may hold, so its text leaves room for its index; one with all of the limit isn't", () => {
+  const u = (bytes: number, indexBytes = 0, allowance = 100) => ({ bytes, indexBytes, allowance, limit: 1000, total: 500, textTotal: 300 });
+  assert.deepEqual(freeOf(u(45, 40)), { recent: 7, older: 0 });
+  assert.deepEqual(freeOf(u(45, 40, 1000)), { recent: 420, older: 350 });
+  // Never more than the archive has left.
+  assert.deepEqual(freeOf({ ...u(0), total: 900 }), { recent: 20, older: -50 });
+  assert.deepEqual([u(44), u(45), u(400, 0, 1000), { ...u(0), textTotal: 450 }].map(backfillFull), [false, true, false, true]);
+  assert.equal(backfillFull(undefined), false);
+});
+
+test("S4-1: a computer the main Mac hasn't allowed to upload builds nothing for Convex to refuse, and does once it has", () =>
+  using({}, async (c) => {
+    c.threads[A]!.add(Date.UTC(2026, 9, 5), user('october'));
+    await c.uploaded(A);
+    const { uploader } = c.s as unknown as { uploader: { status: () => object } };
+    const status = uploader.status.bind(uploader);
+    uploader.status = () => ({ ...status(), state: 'notAllowed' });
+    await c.pass(30 * MIN);
+    assert.deepEqual([c.builds(), c.cs.calls.filter((x) => x === 'indexUploadUrl').length], [0, 0]);
+    uploader.status = status;
+    await c.pass(30 * MIN);
+    assert.ok(c.builds() > 0);
+  }));
 
 test('S7: text and an index as big as it, whichever goes first: neither waits for the other, and text already at 65% from before leaves room for the newest weeks', () => {
   for (const had of [0, 650])

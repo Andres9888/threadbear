@@ -1188,6 +1188,8 @@ export class ArchiveSearch implements ArchiveToolControl {
   // backend or another key), or as a build asked for may not (mayPut).
   private scheduleGuard(): string | undefined {
     if (!this.on() || !this.segmentsNow()) return 'putting index segments into Convex is off';
+    // Convex would refuse it once it's built.
+    if (this.uploader?.status().state === 'notAllowed') return "the main Mac hasn't allowed this computer to upload";
     return this.mayPut();
   }
 

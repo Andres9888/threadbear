@@ -34,7 +34,7 @@ import type { Logger } from './log.ts';
 import type { Confirm, Hole, Refusal, UploadState } from './archive-index.ts';
 import { ARCHIVE_FORMAT, firstOwnSeq, seqsIn } from './archive-format.ts';
 import { SCRUB_RULES_VERSION } from './redaction.ts';
-import { BACKFILL_SHARE, MAX_BLOCK, MAX_EVENT } from './archive-limits.ts';
+import { backfillFull, BACKFILL_SHARE, MAX_BLOCK, MAX_EVENT } from './archive-limits.ts';
 
 // About this much text a file (a turn is about 90 KB of events; a file holds many).
 const CHUNK_CHARS = 1024 * 1024;
@@ -119,7 +119,7 @@ export type TextMark = { threadId: string; throughSeq: number; rules?: number } 
 // The archive's bytes in Convex: this runner's, and (once it may upload)
 // the deployment's against its limit (`cap`; 152 says `textTotal` and `limit`
 // too). `leaving`: index bytes in `total` that are about to go (S7).
-export type ArchiveUsage = { bytes: number; files: number; total?: number; textTotal?: number; limit?: number; leaving?: number; cap: number; allowance: number };
+export type ArchiveUsage = { bytes: number; files: number; indexBytes?: number; total?: number; textTotal?: number; limit?: number; leaving?: number; cap: number; allowance: number };
 // `first` and `last`: the seqs of its first and last block (none in a file with none).
 type TextFile = { storageId: string; sha256: string; first?: number; last?: number };
 // `gap`: it starts past the mark on purpose (a thread moved here: the
@@ -562,8 +562,7 @@ export class ArchiveUploader {
   // its limit or more, by the last usage heard (none heard, or a backend
   // older than 152, which has no such stop: not stopped).
   private backfillStopped(): boolean {
-    const u = this.stat.usage;
-    return u?.textTotal !== undefined && u.limit !== undefined && u.textTotal >= BACKFILL_SHARE * u.limit;
+    return backfillFull(this.stat.usage);
   }
 
   // Private now: nothing of it stays in Convex. Only one that may still
@@ -1116,7 +1115,7 @@ export function formatArchiveUpload(s: UploadStatus): string {
       if (s.all) return `  archive upload: paused until ${s.retryAt ?? 'later'} (${s.error ?? "at the archive's limit"}), re-sends too, drops go on (tb archive limits raises the limit); ${sent}${usage}`;
       return `  archive upload: new text paused at the archive's limit (or this runner's allowance) until ${s.retryAt ?? 'later'}, re-sends and drops go on (tb archive limits raises it); ${sent}${usage}`;
     case 'stopped':
-      return `  archive upload: backfill stopped, text is at ${Math.round(BACKFILL_SHARE * 100)}% of the archive's limit or more, live threads and re-sends go on (tb archive limits raises it); ${sent}${usage}`;
+      return `  archive upload: backfill stopped, text is at ${Math.round(BACKFILL_SHARE * 100)}% of the archive's limit or more (or of this runner's allowance), live threads and re-sends go on (tb archive limits raises it); ${sent}${usage}`;
     case 'error':
       return `  archive upload: failing (${s.error ?? 'unknown'}), trying again at ${s.retryAt ?? 'soon'}; ${sent}${usage}`;
     default:

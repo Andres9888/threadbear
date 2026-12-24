@@ -16,12 +16,26 @@ export const BACKFILL_SHARE = 0.45;
 export const OLDER_SHARE = 0.85;
 export const INDEX_SHARE = 0.92;
 export type Free = { recent: number; older: number };
+type Usage = { bytes?: number; indexBytes?: number; total?: number; textTotal?: number; limit?: number; leaving?: number; allowance?: number };
+// What a runner on a key of its own may hold, text and index together: held to
+// the same shares, so its text leaves room for the index it's found by. None:
+// it has all of the limit (the main Mac's).
+const ownAllowance = (u: Usage): number | undefined => (u.limit !== undefined && u.allowance !== undefined && u.allowance < u.limit ? u.allowance : undefined);
+/** Whether text from before is at its share of the limit, or of what this runner may hold. */
+export function backfillFull(u: Usage | undefined): boolean {
+  if (u?.textTotal === undefined || u.limit === undefined) return false;
+  const own = ownAllowance(u);
+  return u.textTotal >= BACKFILL_SHARE * u.limit || (own !== undefined && (u.bytes ?? 0) >= BACKFILL_SHARE * own);
+}
 /** The bytes of new index segments there's room for, by the archive's usage (one that doesn't say its limit: any). */
-export function indexFree(u: { total?: number; limit?: number; leaving?: number } | undefined): Free {
+export function indexFree(u: Usage | undefined): Free {
   if (u?.total === undefined || u.limit === undefined) return { recent: Infinity, older: Infinity };
   // What's on its way out of Convex already (retired, or staged by a put given up) counts for nothing.
   const total = u.total - (u.leaving ?? 0);
-  return { recent: INDEX_SHARE * u.limit - total, older: OLDER_SHARE * u.limit - total };
+  const own = ownAllowance(u);
+  const held = (u.bytes ?? 0) + (u.indexBytes ?? 0) - (u.leaving ?? 0);
+  const free = (share: number) => Math.min(share * u.limit! - total, own === undefined ? Infinity : share * own - held);
+  return { recent: free(INDEX_SHARE), older: free(OLDER_SHARE) };
 }
 
 // A piece compressed bigger than this goes up as a note, and isn't in a

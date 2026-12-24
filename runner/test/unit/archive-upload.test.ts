@@ -2285,10 +2285,10 @@ test('S6b: --upload with a period (`at`) puts that period alone, and it goes cle
   }
 });
 
-test("S6b: a runner on a key of its own (Convex at 169) is told only the main Mac's runner puts segments yet, not that the backend is old", async () => {
+test("S6b: a runner on a key of its own (Convex at 169 to 178) is told the backend takes segments from the main Mac's runner alone till 179", async () => {
   const c = await twoUploaded({ segmentsOwnerOnly: true });
   try {
-    await assert.rejects(c.s.build({ upload: true }), /only the main Mac's runner \(on the owner key\) puts index segments/);
+    await assert.rejects(c.s.build({ upload: true }), /older than API 179, so it takes index segments from the main Mac's runner alone/);
   } finally {
     await c.s.close();
   }
