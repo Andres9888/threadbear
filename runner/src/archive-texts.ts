@@ -7,7 +7,7 @@
 //
 // Whether a place may be shown is asked before its text is read and again
 // after, as a file stays readable for a moment once its thread is cleared.
-import { blockText, readHeader, type BlockAt } from './archive-format.ts';
+import { blockText, readHeader, TextFault, toolName, type BlockAt } from './archive-format.ts';
 import { findInSegments, Gate, textHolds, type FindAnswer, type FindOptions, type FindSegment, type Place } from './archive-find.ts';
 import { snippet } from './archive-snippet.ts';
 
@@ -36,6 +36,8 @@ export type SearchedText = {
   more: boolean;
   // Places that couldn't be read or weren't reached: any of them may have been a match.
   unsure: number;
+  // How many of those couldn't be read, by why (faultOf): for the log.
+  faults: Record<string, number>;
   // It ran out of time, or of what it may read of text.
   capped?: 'time' | 'text';
   reads: number;
@@ -70,7 +72,7 @@ export async function searchText<F extends TextFile>(
   const found = await findInSegments(segments.map((s) => ({ ...s, readPart: inTime(s.readPart) })), o);
   const any = (o.mode ?? 'ranked') === 'ranked';
   const want = [...new Set(found.need.flat())];
-  const text: SearchedText = { hits: [], places: [], more: false, unsure: 0, reads: 0, bytes: 0 };
+  const text: SearchedText = { hits: [], places: [], more: false, unsure: 0, faults: {}, reads: 0, bytes: 0 };
   const reads = new Gate(limits.atOnce);
   const memory = new Gate(limits.held);
 
@@ -78,7 +80,7 @@ export async function searchText<F extends TextFile>(
     reads.run(1, () => {
       if (io.late()) text.capped = 'time';
       else if (text.reads >= limits.reads || text.bytes + end - start > limits.bytes) text.capped ??= 'text';
-      if (text.capped) throw new Error('no more may be read');
+      if (text.capped) throw new TextFault('no more may be read');
       text.reads++;
       text.bytes += end - start;
       return io.read(file, start, end);
@@ -96,7 +98,7 @@ export async function searchText<F extends TextFile>(
         all.set(await read(front.length, need), front.length);
       }
       const h = readHeader(all, file.bytes);
-      if ('need' in h) throw new Error('an archive text file ends early');
+      if ('need' in h) throw new TextFault('an archive text file ends early');
       const of = new Map<number, BlockAt[]>();
       for (const b of h.blocks) {
         if (!seqs.has(b.seq)) continue;
@@ -116,9 +118,10 @@ export async function searchText<F extends TextFile>(
     for (const b of [...at.blocks.filter((x) => x.piece === p.piece), ...others.slice(0, OTHERS)]) {
       // Postings say whole minutes; here is the time itself.
       if (b.end === b.start || b.ts < (o.since ?? -Infinity) || b.ts >= (o.until ?? Infinity)) continue;
+      const tool = toolName(b.tool);
       const hit = await memory.run(b.end - b.start + TEXT_WEIGHT * b.len, async () => {
         const t = blockText(await range(at.file)(b.start, b.end), b.len);
-        return textHolds(t, found.need, any) ? { runnerId: p.runnerId, threadId: s.threadId, seq: p.seq, piece: b.piece, ts: b.ts, kind: b.kind, ...(b.tool === undefined ? {} : { tool: b.tool }), snippet: snippet(t, want), score: p.score, ...(p.old ? { old: p.old } : {}) } : undefined;
+        return textHolds(t, found.need, any) ? { runnerId: p.runnerId, threadId: s.threadId, seq: p.seq, piece: b.piece, ts: b.ts, kind: b.kind, ...(tool === undefined ? {} : { tool }), snippet: snippet(t, want), score: p.score, ...(p.old ? { old: p.old } : {}) } : undefined;
       });
       if (hit) return hit;
     }
@@ -157,17 +160,21 @@ export async function searchText<F extends TextFile>(
         if (!s) return undefined;
         try {
           return await hitOf(p, s, header);
-        } catch {
-          return 'unread' as const;
+        } catch (e) {
+          return faultOf(e);
         }
       }),
     );
     const read = batch.flatMap((p, i) => (got[i] ? [{ p, hit: got[i]! }] : []));
     const still = read.length ? await io.check(read.map((x) => x.p)) : [];
     // One that may not be shown any more is no more said to be unread than shown.
-    for (const [i, { hit }] of read.entries()) if (still[i] && hit === 'unread') text.unsure++;
+    for (const [i, { hit }] of read.entries()) {
+      if (!still[i] || typeof hit !== 'string') continue;
+      text.unsure++;
+      text.faults[hit] = (text.faults[hit] ?? 0) + 1;
+    }
     for (const [i, { p, hit }] of read.entries()) {
-      if (still[i] && hit !== 'unread') {
+      if (still[i] && typeof hit !== 'string') {
         text.hits.push(hit);
         text.places.push(p);
       } else if (!still[i]) failed.push(p);
@@ -179,6 +186,11 @@ export async function searchText<F extends TextFile>(
   text.more = queue.length > 0 || found.unkept > 0 || found.left() > 0;
   return { found, text };
 }
+
+// Why a place couldn't be read, for the log: fixed words, their numbers out so
+// the same ones count together, or an error's class; never its message,
+// which may quote the text.
+const faultOf = (e: unknown): string => (e instanceof TextFault ? e.message.replace(/\d+/g, 'N') : e instanceof Error ? e.name : 'failed');
 
 // How long a file's header is, front and all, by its first bytes.
 function needOf(front: Uint8Array, size: number): number {

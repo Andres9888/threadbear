@@ -253,6 +253,41 @@ test("a file's header is read once for all its places", async () => {
   assert.deepEqual([seqs, read.length], [[3, 2, 1], 4]);
 });
 
+// As stored before the upload left such names out (archive-format.ts toolName).
+function named(f: File, tool: string): File {
+  const n = new DataView(f.data.buffer, f.data.byteOffset).getUint32(8);
+  const h = Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(f.data.subarray(12, 12 + n)).toString()), tools: [tool] }));
+  const front = Buffer.from(f.data.subarray(0, 12));
+  front.writeUInt32BE(h.length, 8);
+  const data = new Uint8Array(Buffer.concat([front, h, f.data.subarray(12 + n)]));
+  return { ...f, bytes: data.length, data };
+}
+
+test("a file with a command's whole text as a tool's name is read, and no such name is shown", async () => {
+  const d = { num: 1, seq: 3, text: 'an apple' };
+  const of = async (tool: string) => (await run([d], () => ({ threadId: 'T', files: [named(file('f', [d]), tool)] }))).text;
+  for (const tool of [`cat <<'X' ${'some words '.repeat(5000)}`, 'x'.repeat(2000), 'cat secrets.txt', 'A=b']) {
+    const { hits, unsure } = await of(tool);
+    assert.deepEqual([hits.length, unsure, hits[0]?.tool], [1, 0, undefined], tool.slice(0, 20));
+  }
+  for (const tool of ['Bash', 'mcp__some-server__do_it', 'functions.exec:1']) assert.equal((await of(tool)).hits[0]!.tool, tool);
+});
+
+test("why a place couldn't be read is counted in fixed words, or by the error's class, never its message", async () => {
+  const docs = [1, 2, 3, 4].map((num) => ({ num, seq: 1, text: 'apple' }));
+  const { text } = await run(
+    docs,
+    (p) => {
+      const f = file(`f${p.num}`, [docs[p.num - 1]!]);
+      // The header's length says more than there may be.
+      if (p.num < 3) f.data.set([0xff, 0xff, 0xff, p.num], 8);
+      return { threadId: `t${p.num}`, files: [f] };
+    },
+    { read: (f) => (f.id === 'f3' ? Promise.reject(new TypeError('about an apple')) : undefined) },
+  );
+  assert.deepEqual([text.hits.length, text.unsure, text.faults], [1, 3, { 'not an archive text file: a header of N bytes': 2, TypeError: 1 }]);
+});
+
 test('a long header is read to its end', async () => {
   const docs = Array.from({ length: 5000 }, (_, seq) => ({ num: 1, seq, text: seq === 4000 ? 'apple' : 'pear' }));
   const { text, read } = await run([docs[4000]!], () => ({ threadId: 'T', files: [file('f', docs)] }));

@@ -139,11 +139,14 @@ test('what a reader in Convex takes on trust is bounded: an inflate past its siz
     { ...doc, rows: [[10, 0, 1, 0, -1, -3, 5]] },
     { ...doc, rows: [[10, 0, 1, 0, -1, 1e12, 5]] },
     { ...doc, kinds: [1] },
+    { ...doc, tools: Array.from({ length: 10_001 }, () => 'x') },
     { ...doc, part: 3, parts: 2 },
     { ...doc, fromSeq: 9, toSeq: 2 },
   ]) {
     assert.throws(() => readHeader(withHeader(bad)), /not an archive text file/, JSON.stringify(bad).slice(0, 120));
   }
+  // A name may be as long as the header it's in: files have a command's whole text as one.
+  assert.ok('header' in readHeader(withHeader({ ...doc, tools: ['x'.repeat(60_000)] })));
   // Blocks that end anywhere but at the stored file's end.
   assert.ok('header' in readHeader(f!, f!.length));
   assert.throws(() => readHeader(f!, f!.length + 1), /blocks end at/);

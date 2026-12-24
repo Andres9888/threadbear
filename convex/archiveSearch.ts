@@ -7,8 +7,9 @@
 // that everything in an answer was true at one moment.
 //
 // What a search may read is counted before it reads anything, and what it did
-// read after (searchCount, searchEnd). Its log line has who, when, how much
-// and how long: never a word of the query, a title or a snippet.
+// read after (searchCount, searchEnd). Its log line has who, when, how much,
+// how long and why any text couldn't be read (archive-texts.ts faultOf): never
+// a word of the query, a title or a snippet.
 import { ConvexError, v, type Infer, type ObjectType } from 'convex/values';
 import { internalMutation, internalQuery, type ActionCtx, type MutationCtx, type QueryCtx } from './_generated/server';
 import { internal } from './_generated/api';
@@ -20,6 +21,7 @@ import { placesShown, sharingOf, type Sharing } from './archiveGuard';
 import { FIND_LIMITS, type FindSegment } from '../runner/src/archive-find';
 import { asOf, computerOf, type Computer } from '../runner/src/archive-said';
 import { SEG_MAX_PARTS, SLOT_BYTES } from '../runner/src/archive-segment';
+import { TextFault } from '../runner/src/archive-format';
 import { searchText, TEXT_LIMITS } from '../runner/src/archive-texts';
 
 const HOUR_MS = 3_600_000;
@@ -355,7 +357,7 @@ async function readRange(url: string, start: number, end: number, late: () => bo
     } catch (e) {
       why = e instanceof Error ? e.name : 'failed';
     }
-    if (tries >= 2 || late()) throw new Error(`a stored file's read ${why}`);
+    if (tries >= 2 || late()) throw new TextFault(`a stored file's read ${why}`);
   }
 }
 
@@ -368,6 +370,7 @@ export async function runSearch(ctx: ActionCtx, a: Args): Promise<Answer> {
   const late = () => Date.now() - began > SEARCH_MS;
   let answer: Answer | undefined;
   let segments = 0;
+  let faults: Record<string, number> = {};
   try {
     const start: Start = await ctx.runQuery(internal.archiveSearch.searchStart, { since: a.since, until: a.until, runners: a.runners, exclude: a.exclude });
     segments = start.segments.length;
@@ -397,6 +400,7 @@ export async function runSearch(ctx: ActionCtx, a: Args): Promise<Answer> {
         late,
       },
     );
+    faults = text.faults;
     const reach = new Map(found.reach.map((r) => [r.runnerId, r]));
     // However late it is: nothing is shown on an older word than this.
     const last: Last = await ctx.runQuery(internal.archiveSearch.searchLast, { places: text.places.map(placeOf), computers: start.computers.map((c) => ({ runnerId: c.runnerId, taken: c.taken })), since: a.since });
@@ -421,7 +425,7 @@ export async function runSearch(ctx: ActionCtx, a: Args): Promise<Answer> {
     return answer;
   } finally {
     const cut = answer && (answer.capped ?? (answer.computers.some((c) => c.from !== undefined || (c.none && c.segments)) ? 'reads' : undefined));
-    console.log(JSON.stringify({ archiveSearch: { who, runnerId: a.runnerId, at, ...cost, ms: Date.now() - began, segments, capped: answer ? (cut ?? 'no') : 'failed' } }));
+    console.log(JSON.stringify({ archiveSearch: { who, runnerId: a.runnerId, at, ...cost, ms: Date.now() - began, segments, capped: answer ? (cut ?? 'no') : 'failed', ...(Object.keys(faults).length ? { unread: faults } : {}) } }));
     // Not put right, it's counted at the most it might have read till the window is over; the answer stands.
     await ctx.runMutation(internal.archiveSearch.searchEnd, { who, at, ...cost }).catch((e) => console.log(JSON.stringify({ archiveSearchUncounted: { who, at, why: e instanceof Error ? e.name : 'failed' } })));
   }

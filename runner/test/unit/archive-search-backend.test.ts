@@ -312,6 +312,7 @@ test("a read that fails is tried once more, but not one that's gone", async (t) 
   seen.clear();
   answer = () => new Response(null, { status: 404 });
   assert.equal((await s.search('apple')).unsure, 3);
+  assert.deepEqual((JSON.parse(s.logs.at(-1)!) as { archiveSearch: { unread?: unknown } }).archiveSearch.unread, { "a stored file's read answered N": 3 });
   assert.deepEqual([...seen].filter(([id]) => id.startsWith('text')).map(([, n]) => n), [1, 1, 1]);
 });
 
