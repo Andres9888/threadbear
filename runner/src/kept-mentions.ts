@@ -122,6 +122,8 @@ async function realPath(p: string): Promise<string> {
     try {
       return path.resolve(await fsp.realpath(head), rest);
     } catch {
+      // The top of a drive or a network share that isn't there.
+      if (head === path.parse(head).root) return path.resolve(p);
       const above = head.replace(/[\\/]+[^\\/]*[\\/]*$/, '') || path.parse(p).root;
       const up = /^[A-Za-z]:$/.test(above) ? above + path.sep : above;
       if (up === head) return path.resolve(p);
@@ -134,7 +136,7 @@ async function realPath(p: string): Promise<string> {
 // The places a path written with `..` could be. Windows takes `link\..` out of
 // a path before it looks, so there it is beside the link; Git Bash, which
 // models run there, follows the link first, as other systems do. So on
-// Windows it is both.
+// Windows it is both, but Git Bash can't go up from a folder that isn't there.
 async function realPaths(p: string): Promise<string[]> {
   const found = await realPath(p);
   if (process.platform !== 'win32') return [found];
@@ -142,8 +144,13 @@ async function realPaths(p: string): Promise<string[]> {
   const parts = p.slice(followed.length).split(/[\\/]+/);
   if (!parts.includes('..')) return [found];
   for (const part of parts) {
-    if (part === '..') followed = path.dirname(await realPath(followed));
-    else followed = path.join(followed, part);
+    if (part !== '..') {
+      followed = path.join(followed, part);
+      continue;
+    }
+    const real = await fsp.realpath(followed).catch(() => undefined);
+    if (real === undefined) return [found];
+    followed = path.dirname(real);
   }
   return [...new Set([found, await realPath(followed)])];
 }
@@ -559,7 +566,11 @@ async function find(o: KeptMentionsOptions, stopped: () => boolean): Promise<Kep
   }
 
   const text = decoded(o.text).replace(/\\\//g, '/');
-  const named = pathsIn(text, roots, home);
+  // Windows takes either slash, so there paths are read as if all were `/`.
+  // `\ ` is a space in a name, or the end of a folder's: read both ways. A
+  // repo's address is read from the text as it is.
+  const readings = process.platform === 'win32' ? [text.replace(/\\(?! )/g, '/'), text.replaceAll('\\', '/')] : [text];
+  const named = [...new Set(readings.flatMap((t) => pathsIn(t, roots, home)))];
   if (named.length > MAX_PATHS) throw new Incomplete(`it names more than ${MAX_PATHS} paths`);
   for (const said of named) {
     if (stopped()) return mentions;
@@ -573,7 +584,7 @@ async function find(o: KeptMentionsOptions, stopped: () => boolean): Promise<Kep
   // Most start with nothing that is in the folder, so that is looked up once
   // for each first word.
   const starts = new Map<string, boolean>();
-  for (const said of relativeIn(text, roots, cwd)) {
+  for (const said of new Set(readings.flatMap((t) => relativeIn(t, roots, cwd)))) {
     if (stopped()) return mentions;
     const first = said.split('/')[0]!;
     if (!starts.has(first)) starts.set(first, await isThere(path.join(cwd, first)));

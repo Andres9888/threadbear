@@ -8,6 +8,8 @@ import { execFileSync } from 'node:child_process';
 import { tmpDir } from '../helpers/fakes.ts';
 import { addressesIn, findKeptMentions, namesRepo, remoteUrls, repoOf, type KeptMentionsOptions } from '../../src/kept-mentions.ts';
 
+const WINDOWS = process.platform === 'win32';
+
 // A home with ~/work kept for a pool, and a checkout two folders down.
 function setup() {
   const home = fs.realpathSync(tmpDir('tb-kept-'));
@@ -53,7 +55,31 @@ test('kept mentions: links and names with spaces lead to the same folder', async
   assert.deepEqual(await s.said('About acme/app', { folders: [{ poolId: 'work', folder: '~/w' }] }), ['acme/app']);
   fs.mkdirSync(path.join(s.home, 'Big Client'));
   const folders = [{ poolId: 'work', folder: '~/Big Client' }];
-  for (const text of ['Read ~/Big Client/notes.md now', 'Read ~/Big\\ Client/notes.md', '"~/Big Client/notes.md"', `Read ${s.home}/Big Client.`]) assert.ok((await s.said(text, { folders })).length > 0, text);
+  for (const text of ['Read ~/Big Client/notes.md now', 'Read ~/Big\\ Client/notes.md', '"~/Big Client/notes.md"', `Read ${s.home}/Big Client.`, `Read ${s.home.replaceAll('\\', '/')}/Big Client/notes.md`]) assert.ok((await s.said(text, { folders })).length > 0, text);
+});
+
+test('kept mentions: a path written with backslashes, as Windows does', { skip: !WINDOWS && 'Windows paths' }, async () => {
+  const s = setup();
+  fs.mkdirSync(path.join(s.home, 'Big Client', 'Old Notes'), { recursive: true });
+  const folders = [{ poolId: 'work', folder: '~/work' }, { poolId: 'work', folder: '~/Big Client' }];
+  for (const text of [
+    `Look at ${s.app}\\src\\a.ts:12, please.`,
+    `"${s.app.replaceAll('\\', '\\\\')}\\\\a.ts"`,
+    'Look at ~\\work\\pr12\\app\\src.',
+    '..\\work\\pr12\\app',
+    'Check ..\\work\\ for details',
+    '"..\\Big Client\\notes.md"',
+  ]) assert.ok((await s.said(text, { folders })).length > 0, text);
+  for (const text of ['Read work\\pr12\\app\\a.ts', 'Read .\\work\\pr12', 'Check work\\ now', '"work\\pr12\\app\\a.ts"', 'Read Big Client\\Old Notes\\new.md', '"Big Client\\Old Notes\\new.md"']) assert.ok((await s.said(text, { folders, cwd: s.home })).length > 0, text);
+  for (const text of ['~\\workshop\\a.ts', 'Q:\\archive\\Big Client\\Old Notes', 'Archive\\Big Client\\Old Notes', '\\\\server\\share\\work\\x']) assert.deepEqual(await s.said(text, { folders, cwd: s.home }), [], text);
+});
+
+test("kept mentions: on Windows, .. after a folder that isn't there, and a drive that isn't", { skip: !WINDOWS && 'Windows paths' }, async () => {
+  const s = setup();
+  fs.symlinkSync(s.app, path.join(s.home, 'other', 'link'));
+  assert.deepEqual(await s.said('Read ~/other/link/../../b'), ['~/other/link/../../b']);
+  assert.deepEqual(await s.said('Read ~/other/link/missing/../../b'), []);
+  for (const folder of ['\\\\?\\Q:\\work', 'Q:\\work']) assert.deepEqual(await s.ask('Read ~/other/a.ts', { folders: [{ poolId: 'work', folder }] }), { mentions: [] }, folder);
 });
 
 test('kept mentions: a repo checked out under one, by owner and name together', async () => {
