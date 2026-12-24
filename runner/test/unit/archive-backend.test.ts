@@ -6,6 +6,7 @@
 // only; marks; clearing, rewinding and moving; and nothing left behind.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { call, claimAndFinish, load, memoryBackend, outcome, THREAD_BASICS } from '../helpers/convex-memory.ts';
 import { ARCHIVE_FORMAT, MAX_PARTS } from '../../src/archive-format.ts';
 import { frontBytes, MAX_SEGMENT_BYTES, PART_BYTES, readFront, SegmentReader, SEG_MAX_BYTES, SEG_MAX_PARTS, SLOT_BYTES, type SegmentHeader } from '../../src/archive-segment.ts';
@@ -2774,4 +2775,143 @@ test('S4-1: a front that says more events than its bytes can hold is refused', a
   const span = { t0: 0, t1: null };
   assert.equal((await put('many', span, [], { docs: 9000 / 4 + 1 })).refused, 'front');
   assert.ok((await put('most', span, [], { docs: 9000 / 4 })).ok);
+});
+
+// ---- stage 4, piece 2: the owner's switches, and one computer's archive cleared (API 180)
+
+const tableNames = [...fs.readFileSync(new URL('../../../convex/schema.ts', import.meta.url), 'utf8').matchAll(/^ {2}(\w+): defineTable/gm)].map((m) => m[1]!);
+assert.ok(tableNames.length > 40);
+const everything = (b: B, but: string[] = []) => new Map(tableNames.filter((t) => !but.includes(t)).map((t) => [t, JSON.stringify(b.rows(t))]));
+const ARCHIVE_TABLES = ['archiveText', 'archiveMarks', 'archiveNums', 'archiveUploads', 'archiveUsage', 'archiveSegments', 'archiveSegmentFiles', 'archiveStaging', 'archiveReports'];
+const clear = async (b: B, runnerId: string, key = OWNER) => (await call(b.ctx, archive.clearRunnerArchive, { key, runnerId })).done as boolean;
+const FINE4 = { to: 5, gaps: [], threads: [] };
+
+// The mini and the cloud runner with an archive each: `n` threads of text and an index, a ticket and a report.
+async function twoShared(n = 2) {
+  const { b, put } = await keyed();
+  await call(b.ctx, archive.allowTextUploads, { key: OWNER, runnerId: CLOUD, allowed: true });
+  const threads: Record<string, string[]> = { [MINI]: [], [CLOUD]: [] };
+  for (const [runnerId, key, tag] of [[MINI, MINI_KEY, 'a'], [CLOUD, CLOUD_KEY, 'c']] as const) {
+    for (let i = 0; i < n; i++) {
+      const id = `${tag.repeat(8)}-0000-4000-8000-${String(i).padStart(12, '0')}`;
+      await upsert(b, key, id, runnerId);
+      for (const seq of [0, 1]) {
+        assert.equal(await upload(b, key, runnerId, `${id}/${seq}`, 5000), true);
+        assert.ok((await add(b, key, runnerId, id, seq, seq, [{ storageId: `${id}/${seq}`, sha256: SHA('a') }])).ok);
+      }
+      threads[runnerId]!.push(id);
+    }
+    assert.ok((await put(`${tag}-1`, { t0: 0, t1: null }, [], {}, runnerId, key)).ok);
+    await upload(b, key, runnerId, `${tag}-left`, 5000);
+    await indexUrl(b, key, runnerId, 9000, [], `${tag}-2`);
+    assert.ok('at' in (await call(b.ctx, archive.indexReport, { key, runnerId, report: FINE4 })));
+  }
+  return { b, put, threads };
+}
+
+test("S4-2: the main Mac lists each other runner's switch, what it holds and what it last said, with no thread named", async () => {
+  const { b, threads } = await twoShared();
+  await b.ctx.db.insert('runnerKeys', { runnerId: 'boxrun000009', keyHash: 'x', name: 'box', createdAt: 1 });
+  await b.ctx.db.insert('runners', { runnerId: 'boxrun000009', name: 'box', version: '1', lastSeenAt: 1, startedAt: new Date().toISOString(), draining: false, threadCount: 0, box: { serviceId: 's' } });
+  const list = (key = OWNER) => call(b.ctx, archive.listRunnerArchives, { key });
+  const [mini, cloud, ...more] = await list();
+  assert.deepEqual(more, [], 'not this Mac, nor a box');
+  assert.deepEqual({ ...mini, said: undefined }, { runnerId: MINI, name: MINI, live: true, shares: true, textBytes: 25_000, indexBytes: 9000, files: 6, allowance: RUNNER_ARCHIVE_BYTES, said: undefined });
+  assert.deepEqual([mini.said.says, mini.said.threads, mini.said.gaps], ['all', 0, 0]);
+  assert.equal(cloud.shares, true);
+  // Text of its taken out since: some may be missing, by how many alone.
+  await call(b.ctx, archive.dropText, { key: MINI_KEY, runnerId: MINI, threadId: threads[MINI]![0], fromSeq: 1, keep: true });
+  const after = await list();
+  assert.deepEqual([after[0].said.says, after[0].said.threads], ['some', 1]);
+  assert.ok(!JSON.stringify(after).includes(threads[MINI]![0]!));
+  // Switched off, and its key gone: listed while it holds anything.
+  await call(b.ctx, archive.allowTextUploads, { key: OWNER, runnerId: MINI, allowed: false });
+  assert.equal((await list())[0].shares, false);
+  await call(b.ctx, sync.revokeRunnerKey, { key: OWNER, runnerId: MINI });
+  assert.deepEqual((await list()).map((r: { runnerId: string; live: boolean }) => [r.runnerId, r.live]), [[MINI, false], [CLOUD, true]]);
+  while (!(await clear(b, MINI)));
+  assert.deepEqual((await list()).map((r: { runnerId: string }) => r.runnerId), [CLOUD]);
+  assert.equal(await outcome(list(CLOUD_KEY)), 'forbidden');
+});
+
+test("S4-2: clearing one runner's archive leaves no text, index, mark or ticket of it, and everything else as it was", async () => {
+  const { b, threads } = await twoShared();
+  const others = everything(b, ARCHIVE_TABLES);
+  const cloudRows = () => Object.fromEntries(ARCHIVE_TABLES.map((t) => [t, b.rows(t).filter((r) => r.runnerId === CLOUD || threads[CLOUD]!.includes(r.threadId as string) || b.rows('archiveSegments').some((s) => s.runnerId === CLOUD && s._id === r.segmentId))]));
+  const was = structuredClone(cloudRows());
+  const files = threads[MINI]!.flatMap((id) => [`${id}/0`, `${id}/1`]);
+  assert.ok(files.every((f) => b.hasFile(f)) && b.hasFile('a-left'));
+  assert.equal(await outcome(clear(b, MINI, MINI_KEY)), 'forbidden');
+  let calls = 1;
+  while (!(await clear(b, MINI))) calls++;
+  assert.ok(calls < 10, `${calls} calls`);
+  for (const t of ARCHIVE_TABLES.filter((x) => x !== 'archiveUsage')) assert.deepEqual(b.rows(t).filter((r) => r.runnerId === MINI || threads[MINI]!.includes(r.threadId as string)), [], t);
+  assert.equal(b.rows('archiveSegmentFiles').length, was.archiveSegmentFiles!.length);
+  assert.ok(![...files, 'a-left'].some((f) => b.hasFile(f)), 'the files too');
+  const u = usage(b, MINI);
+  assert.deepEqual([u.bytes, u.files, ...indexUsage(b, MINI), u.allowed], [0, 0, 0, 0, false]);
+  assert.ok(!threads[MINI]!.some((id) => JSON.stringify(b.rows('archiveUsage')).includes(id)));
+  assert.deepEqual(cloudRows(), was, "another computer's as it was");
+  assert.deepEqual(everything(b, ARCHIVE_TABLES), others, 'its threads, messages, key and all else as they were');
+  assert.equal(await clear(b, MINI), true, 'nothing left to do, said so');
+  // Shared again: everything goes up from the start, and a report from before the clear says something may be missing.
+  await call(b.ctx, archive.allowTextUploads, { key: OWNER, runnerId: MINI, allowed: true });
+  assert.deepEqual((await call(b.ctx, archive.textMarks, { key: MINI_KEY, runnerId: MINI })).marks, []);
+  await call(b.ctx, archive.indexReport, { key: MINI_KEY, runnerId: MINI, report: { ...FINE4, threads: [{ why: 'new', n: 1, from: 1, some: [{ id: threads[MINI]![0]!, from: 1 }] }] } });
+  const row = b.rows('archiveReports').find((r) => r.runnerId === MINI)! as unknown as { again?: { many?: number }; threads: { some: unknown[] }[] };
+  assert.ok(row.again?.many, 'said to be lacking');
+  assert.deepEqual(row.threads[0]!.some, []);
+  assert.equal(await upload(b, MINI_KEY, MINI, 'again', 5000), true);
+  assert.ok((await add(b, MINI_KEY, MINI, threads[MINI]![0]!, 0, 1, [{ storageId: 'again', sha256: SHA('a') }])).ok);
+});
+
+test('S4-2: a clear cut off half way hides and refuses everything meanwhile, never says it holds text that has gone, and carries on', async () => {
+  const { b, threads } = await twoShared(130);
+  assert.equal(await clear(b, MINI), false, 'its index ended, nothing taken yet');
+  let halves = 0;
+  let done = false;
+  for (let i = 0; i < 40 && !done; i++) {
+    done = await clear(b, MINI);
+    if (done) break;
+    halves++;
+    // The owner's switch turned on in between, by another window: what's marked as held is all there still.
+    await call(b.ctx, archive.allowTextUploads, { key: OWNER, runnerId: MINI, allowed: true });
+    for (const m of b.rows('archiveMarks').filter((r) => r.runnerId === MINI)) assert.equal(b.rows('archiveText').filter((r) => r.threadId === m.threadId).length, 2, 'whole while it has a mark');
+  }
+  assert.ok(done && halves >= 2, `${halves} halves`);
+  assert.equal(usage(b, MINI).allowed, false, 'off again with each call');
+  for (const t of ['archiveText', 'archiveMarks', 'archiveSegments', 'archiveUploads']) assert.equal(b.rows(t).filter((r) => r.runnerId === MINI).length, 0, t);
+  assert.equal(b.rows('archiveText').length, threads[CLOUD]!.length * 2);
+});
+
+test('S4-2: a thread that has moved on from the cleared computer keeps its text and its number there', async () => {
+  const { b, threads } = await twoShared();
+  const [moved, half] = threads[MINI]! as [string, string];
+  const nums = () => b.rows('archiveNums').filter((r) => r.threadId === moved || r.threadId === half).map((r) => [r.threadId, r.num]);
+  const numbered = nums();
+  // One whose rows have all gone to the cloud runner, one whose move hasn't got to its text.
+  for (const id of [moved, half]) await b.ctx.db.patch(b.rows('threads').find((t) => t.threadId === id)!._id, { runnerId: CLOUD });
+  for (const r of b.rows('archiveText').filter((x) => x.threadId === moved)) await b.ctx.db.patch(r._id, { runnerId: CLOUD });
+  await b.ctx.db.patch(mark(b, moved)!._id, { runnerId: CLOUD });
+  await b.ctx.db.patch(usage(b, MINI)._id, { bytes: usage(b, MINI).bytes - 10_000, files: usage(b, MINI).files - 2 });
+  await b.ctx.db.patch(usage(b, CLOUD)._id, { bytes: usage(b, CLOUD).bytes + 10_000, files: usage(b, CLOUD).files + 2 });
+  const cloud = usage(b, CLOUD).bytes;
+  while (!(await clear(b, MINI)));
+  for (const id of [moved, half]) {
+    assert.deepEqual(b.rows('archiveText').filter((r) => r.threadId === id).map((r) => [r.runnerId, b.hasFile(r.storageId as string)]), [[CLOUD, true], [CLOUD, true]]);
+    assert.deepEqual([mark(b, id)!.runnerId, mark(b, id)!.throughSeq], [CLOUD, 1]);
+  }
+  assert.deepEqual(nums(), numbered);
+  assert.equal(usage(b, CLOUD).bytes, cloud + 10_000, 'counted against the one it is with');
+  assert.deepEqual([usage(b, MINI).bytes, usage(b, MINI).files], [0, 0]);
+});
+
+test("S4-2: only another runner with a key of its own can be cleared: not the main Mac, a box, or one Convex doesn't know", async () => {
+  const { b } = await twoShared();
+  await b.ctx.db.insert('ownerRunnerIds', { runnerId: CLOUD, at: 1 });
+  await b.ctx.db.insert('runnerKeys', { runnerId: 'boxrun000009', keyHash: 'x', name: 'box', createdAt: 1 });
+  await b.ctx.db.insert('runners', { runnerId: 'boxrun000009', name: 'box', version: '1', lastSeenAt: 1, startedAt: new Date().toISOString(), draining: false, threadCount: 0, box: { serviceId: 's' } });
+  const was = everything(b);
+  for (const id of [LAPTOP, CLOUD, 'boxrun000009', 'nobody000001', 'any']) assert.equal(await outcome(clear(b, id)), 'badArgs', id);
+  assert.deepEqual(everything(b), was);
 });

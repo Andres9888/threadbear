@@ -269,6 +269,28 @@ test("a runner purged: its segments end in the first call, before any of its row
   assert.deepEqual([b.rows('archiveText').length, b.rows('archiveMarks').length, b.rows('archiveSegments').map((s) => s._id), reports(b)], [0, 0, [other], []]);
 });
 
+test("switched off, cleared or its key revoked, a runner's threads are hidden in the same call, and a new key starts off", async () => {
+  for (const how of ['off', 'cleared', 'revoked'] as const) {
+    const b = await setup();
+    await threadOf(b, U, MINI, 9, 2, MINI_KEY);
+    const seg = await segment(b, MINI);
+    await report(b, MINI, FINE, MINI_KEY);
+    assert.deepEqual(await shown(b, seg, 9, [0]), [0]);
+    if (how === 'off') await call(b.ctx, archive.allowTextUploads, { key: OWNER, runnerId: MINI, allowed: false });
+    else if (how === 'cleared') assert.equal((await call(b.ctx, archive.clearRunnerArchive, { key: OWNER, runnerId: MINI })).done, false);
+    else await call(b.ctx, sync.revokeRunnerKey, { key: OWNER, runnerId: MINI });
+    assert.deepEqual(await shown(b, seg, 9, [0]), [], how);
+    // As if its report and its index were live again: the owner's word is still no.
+    await b.ctx.db.patch(b.rows('archiveSegments').find((s) => s._id === seg)!._id, { retireAt: undefined });
+    const key = how === 'revoked' ? (await call(b.ctx, sync.addRunnerKey, { key: OWNER, runnerId: MINI, name: 'mini', ownerRunnerId: LAPTOP, replace: true })).key : MINI_KEY;
+    await report(b, MINI, FINE, key);
+    assert.deepEqual(await shown(b, seg, 9, [0]), [], `${how}, and nobody has said yes since`);
+    if (how === 'cleared') continue;
+    await call(b.ctx, archive.allowTextUploads, { key: OWNER, runnerId: MINI, allowed: true });
+    assert.deepEqual(await shown(b, seg, 9, [0]), [0], how);
+  }
+});
+
 test('a runner purged with more segments than a call ends: none is shown between two of them, whatever it had said', async () => {
   for (const said of [undefined, null, FINE]) {
     const b = await setup();

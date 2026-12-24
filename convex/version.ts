@@ -926,4 +926,10 @@
 //    future. A runner key's runner asks them only of 179 or later.
 //    archive:search goes through each computer's segments by itself, within an
 //    even share, and says what it left out of each one's text (`leftOutOn`).
-export const API_VERSION = 179;
+// 180: which other computers share their archive, for the main Mac.
+//    archive:listRunnerArchives, each one's switch, bytes and last report in
+//    a word, and archive:clearRunnerArchive, which takes out one computer's
+//    archive and nothing else, a batch a call. Both the owner's alone. A
+//    purge (sync:purgeRunner) now gives text of a thread that has moved to
+//    the runner it's with, as a clear does.
+export const API_VERSION = 180;

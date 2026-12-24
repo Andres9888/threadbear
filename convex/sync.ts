@@ -30,7 +30,7 @@ import { pushFailing, pushOff } from './pushHealth';
 import { archiveSoon } from './boxHooks';
 import { UPLOAD_CLAIM_MS, newClaim } from './uploads';
 import { cleanReply, shownWords } from '../runner/src/mail-reply';
-import { archiveReport, clearArchiveAllowed, discardTextUpload, dropNum, dropTextFile, expireIndexParts, pruneTextUploads, PURGE_SEGMENTS, purgeRetiredSegments, purgeSegment, PUT_MAX_PARTS } from './archiveFiles';
+import { clearArchive, clearArchiveAllowed, type ClearBudget, dropNum, dropTextFile, endArchive, expireIndexParts, pruneTextUploads, PURGE_SEGMENTS, purgeRetiredSegments, PUT_MAX_PARTS } from './archiveFiles';
 import { issueToken as makeToken, issuePairingCode as makePairingCode, listTokens as allTokens, revokeToken as revokeOne, tokenInfo, tokenKind, MAX_DAYS } from './tokens';
 import {
   ACCESS_REQUEST_LIMITS,
@@ -5743,7 +5743,7 @@ export const auditRemove = mutation({
 // messages and pictures, sidebar rows, schedules, projects
 // with their pictures and tasks, accounts, its runner row. A batch a call, so a big
 // runner takes a few; `done` says when there's nothing left.
-const PURGE_BATCH = 50;
+export const PURGE_BATCH = 50;
 const PURGE_BYTES = 2 * 1024 * 1024;
 export const purgeRunner = mutation({
   args: { key: v.string(), runnerId: v.string() },
@@ -5762,40 +5762,36 @@ export const purgeRunner = mutation({
   },
 });
 
+/**
+ * What a call reads, counted as it goes (rows from before the caps can be
+ * a MiB each), so none goes past Convex's limits: the rest in the next. A
+ * file's check (storageInUse) is charged as clearRows charges it: more
+ * before limitsMigration, when the rows it reads can be big (checkCost).
+ */
+export async function purgeBudget(ctx: MutationCtx): Promise<ClearBudget & { rows: () => number }> {
+  let rows = 0;
+  let bytes = 0;
+  const check = await checkCost(ctx, clearBudget(ctx));
+  return {
+    read: (doc, checks = 0) => {
+      rows++;
+      bytes += docBytes(doc) + checks * check;
+    },
+    spent: () => rows >= PURGE_BATCH * 4 || bytes >= PURGE_BYTES,
+    rows: () => rows,
+  };
+}
+
 // A runner's rows, a batch a call: true once they're all gone, the
 // `runners` row last. Its storage and memory-offer counts stay, as the rows
 // they count may (a runner key made again for the id goes on from them). purgeRunner's, and an expired box's after its days
 // (boxService.ts purgeExpiredBoxes). Its threads go a thread at a time.
 export async function purgeRunnerRows(ctx: MutationCtx, runnerId: string): Promise<boolean> {
-  // Its index segments end first, all of them, before anything they find
-  // goes: from here on no search reads one, and one that was reading asks
-  // again (archiveGuard.ts). Due now, so pruneFiles takes them if this is
-  // never called again; the rest of this takes them otherwise.
-  const now = Date.now();
-  const live = (retired: boolean) => ctx.db.query('archiveSegments').withIndex('by_runner_retire_t0', (q) => (retired ? q.eq('runnerId', runnerId).gt('retireAt', now) : q.eq('runnerId', runnerId).eq('retireAt', undefined))).take(PURGE_BATCH);
-  const ending = [...(await live(false)), ...(await live(true))];
-  for (const seg of ending) await ctx.db.patch('archiveSegments', seg._id, { retireAt: now });
-  // It shares nothing from the first call, however many the segments take:
+  // Its index segments end first, and it shares nothing from the first call:
   // said in its report, the last of its archive rows to go. A runner given a
   // key again says its own over it.
-  const report = await archiveReport(ctx, runnerId);
-  if (!report?.off) {
-    if (report) await ctx.db.replace('archiveReports', report._id, { runnerId, at: Math.max(now, report.at + 1), off: true });
-    else if (ending.length) await ctx.db.insert('archiveReports', { runnerId, at: now, off: true });
-  }
-  if (ending.length) return false;
-  // What a call reads, counted as it goes (rows from before the caps can be
-  // a MiB each), so none goes past Convex's limits: the rest in the next.
-  let rows = 0;
-  let bytes = 0;
-  const spent = () => rows >= PURGE_BATCH * 4 || bytes >= PURGE_BYTES;
-  // A file's check (storageInUse) is charged as clearRows charges it: more
-  // before limitsMigration, when the rows it reads can be big (checkCost).
-  const check = await checkCost(ctx, clearBudget(ctx));
-  const read = (doc: unknown, checks = 0) => {
-    rows++;
-    bytes += docBytes(doc) + checks * check;
-  };
+  if (!(await endArchive(ctx, runnerId, Date.now(), PURGE_BATCH))) return false;
+  const { read, spent, rows } = await purgeBudget(ctx);
   // A thread at a time: its messages and pictures, then (in a call of its
   // own, as it has its own allowance, CLEAR_BYTES) dropThread for the rest.
   const t = await ctx.db.query('threads').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).first();
@@ -5818,7 +5814,7 @@ export async function purgeRunnerRows(ctx: MutationCtx, runnerId: string): Promi
         if (spent()) break;
       }
     }
-    if (rows === 0) await dropThread(ctx, t.threadId, t);
+    if (rows() === 0) await dropThread(ctx, t.threadId, t);
     return false;
   }
   for (const table of ['threadIndex', 'runnerRequests', 'schedules', 'projects', 'projectHeads', 'projectNotes', 'accounts', 'runnerLogins', 'taskWorkspaces'] as const) {
@@ -5836,38 +5832,9 @@ export async function purgeRunnerRows(ctx: MutationCtx, runnerId: string): Promi
       if (spent()) return false;
     }
   }
-  // Its archive text (convex/archive.ts): files left of threads already
-  // gone, marks, upload tickets (their files too), then its counts, its
-  // upload switch with them.
-  for await (const r of ctx.db.query('archiveText').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId))) {
-    read(r, 1);
-    await dropTextFile(ctx, r);
-    if (spent()) return false;
-  }
-  for await (const r of ctx.db.query('archiveMarks').withIndex('by_runner_thread', (q) => q.eq('runnerId', runnerId))) {
-    read(r, 1);
-    await ctx.db.delete('archiveMarks', r._id);
-    // The number is the thread's: kept for one now another runner's (a move
-    // stuck before its text reached the mark), gone with one that isn't.
-    const t = await threadRow(ctx, r.threadId);
-    if (!t || t.runnerId === runnerId) await dropNum(ctx, r.threadId);
-    if (spent()) return false;
-  }
-  // Its index segments, live or retired, each whole (files, rows, count):
-  // before its uploads and its counts, so none is left orphaned.
-  for await (const seg of ctx.db.query('archiveSegments').withIndex('by_runner_retire_t0', (q) => q.eq('runnerId', runnerId))) {
-    read(seg, await purgeSegment(ctx, seg));
-    if (spent()) return false;
-  }
-  for await (const u of ctx.db.query('archiveUploads').withIndex('by_runner_issued', (q) => q.eq('runnerId', runnerId))) {
-    read(u, 1);
-    await discardTextUpload(ctx, u);
-    await ctx.db.delete('archiveUploads', u._id);
-    if (spent()) return false;
-  }
-  // Its index put in flight, if any (archiveFiles.ts archiveStaging): its parts went with its uploads.
-  const staging = await ctx.db.query('archiveStaging').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();
-  if (staging) await ctx.db.delete('archiveStaging', staging._id);
+  // Its archive (convex/archive.ts): what's left of threads already gone,
+  // its index, its upload tickets; then its counts, its upload switch with them.
+  if (!(await clearArchive(ctx, runnerId, { read, spent }))) return false;
   const archiveUsage = await ctx.db.query('archiveUsage').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();
   if (archiveUsage) await ctx.db.delete('archiveUsage', archiveUsage._id);
   for await (const r of ctx.db.query('usageReadings').withIndex('by_runner_account', (q) => q.eq('runnerId', runnerId))) {

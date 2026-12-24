@@ -209,6 +209,8 @@ export const ACCESS: Record<string, Access> = {
   textThread: 'own',
   discardText: 'own',
   allowTextUploads: 'owner',
+  listRunnerArchives: 'owner',
+  clearRunnerArchive: 'owner',
   // An index segment's part, the runner's live segments and its put (stage
   // 3, piece B): a runner's own, a runner key's (API 179) only once the owner
   // allows it, as its text. Never a box's.

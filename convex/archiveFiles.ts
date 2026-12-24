@@ -9,6 +9,7 @@
 // size but never less than MIN_TEXT_CHARGE a file (so rows can't pile up
 // without bytes counted); never in runnerStorage, the pictures' allowance.
 import type { Doc, Id } from './_generated/dataModel';
+import { hasAllowance } from './lib';
 import type { MutationCtx, QueryCtx } from './_generated/server';
 import { INDEX_SHARE, REPORT_MOST } from '../runner/src/archive-limits';
 import { SEG_MAX_BYTES, SEG_MAX_PARTS } from '../runner/src/archive-segment';
@@ -661,4 +662,103 @@ export async function addHole(ctx: MutationCtx, threadId: string, from: number, 
 export async function clearArchiveAllowed(ctx: MutationCtx, runnerId: string): Promise<void> {
   const row = await archiveUsageRow(ctx, runnerId);
   if (row?.allowed !== undefined) await ctx.db.patch('archiveUsage', row._id, { allowed: undefined });
+}
+
+// An archive text file of S's to T (archive.ts), counted in T's archive
+// allowance instead of S's, at the size it's stored. Carried, never uploaded
+// again by T: T lacks S's secret values (runner/src/scrub.ts), so its scrub
+// of S's events could let out what S's took out; T uploads only what comes
+// after its "Moved from" note (runner/src/archive-upload.ts). One T has no
+// room for goes, file and all, and the thread's mark says that stretch is a
+// hole (addHole), never as if it had nothing in it.
+export async function rehomeText(ctx: MutationCtx, row: Doc<'archiveText'>, from: string, to: string): Promise<void> {
+  if (row.runnerId !== from) return;
+  const charge = textCharge(row.bytes);
+  if (await hasAllowance(ctx, to)) {
+    const usage = await archiveUsageRow(ctx, to);
+    if (usage?.allowed !== true || usageBytes(usage) + charge > RUNNER_ARCHIVE_BYTES || usageFiles(usage) + 1 > RUNNER_ARCHIVE_FILES) {
+      await dropTextFile(ctx, row);
+      await addHole(ctx, row.threadId, row.fromSeq, row.toSeq);
+      return;
+    }
+  }
+  // Whose text it is stays said: a segment is only held to have its own
+  // runner's (archiveGuard.ts), and rows from before API 154 don't say.
+  await ctx.db.patch('archiveText', row._id, { runnerId: to, uploadedBy: row.uploadedBy ?? row.runnerId });
+  await countArchive(ctx, from, 'text', -charge, -1);
+  await countArchive(ctx, to, 'text', charge, 1);
+}
+
+/** What one call that clears a runner's rows may still do (sync.ts purgeBudget). */
+export type ClearBudget = { read: (doc: unknown, checks?: number) => void; spent: () => boolean };
+
+/**
+ * A runner's index segments end, all of them, before anything they find
+ * goes: from here on no search reads one, and one that was reading asks
+ * again (archiveGuard.ts). Due now, so pruneFiles takes them if this is
+ * never called again; clearArchive takes them otherwise. It shares nothing
+ * from the first call, however many they take: said in its report. False
+ * while there may be more to end.
+ */
+export async function endArchive(ctx: MutationCtx, runnerId: string, now: number, most: number): Promise<boolean> {
+  const live = (retired: boolean) => ctx.db.query('archiveSegments').withIndex('by_runner_retire_t0', (q) => (retired ? q.eq('runnerId', runnerId).gt('retireAt', now) : q.eq('runnerId', runnerId).eq('retireAt', undefined))).take(most);
+  const ending = [...(await live(false)), ...(await live(true))];
+  for (const seg of ending) await ctx.db.patch('archiveSegments', seg._id, { retireAt: now });
+  const report = await archiveReport(ctx, runnerId);
+  if (!report?.off) {
+    if (report) await ctx.db.replace('archiveReports', report._id, { runnerId, at: Math.max(now, report.at + 1), off: true });
+    else if (ending.length) await ctx.db.insert('archiveReports', { runnerId, at: now, off: true });
+  }
+  return !ending.length;
+}
+
+/**
+ * A runner's archive, once endArchive is done: marks, text, index segments
+ * and upload tickets (their files too), as much as the call has room for.
+ * True once there's none; its counts and its report are the caller's. Marks
+ * first: text past its mark is hidden, and dropped before anything is added
+ * after it (archive.ts addText), so one cut off half way never says it holds
+ * text that's gone. A thread that's another runner's by now (a move whose
+ * rows haven't all gone over) keeps its text and its number: they go to that
+ * runner here, as the move would have had it.
+ */
+export async function clearArchive(ctx: MutationCtx, runnerId: string, { read, spent }: ClearBudget): Promise<boolean> {
+  // The runner a thread is with now, if it's another.
+  const other = async (threadId: string): Promise<string | null | undefined> => {
+    const t = await ctx.db.query('threads').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).unique();
+    return t?.runnerId === runnerId ? null : t?.runnerId;
+  };
+  for await (const m of ctx.db.query('archiveMarks').withIndex('by_runner_thread', (q) => q.eq('runnerId', runnerId))) {
+    read(m, 1);
+    const to = await other(m.threadId);
+    if (to) await ctx.db.patch('archiveMarks', m._id, { runnerId: to, high: undefined });
+    else {
+      await ctx.db.delete('archiveMarks', m._id);
+      await dropNum(ctx, m.threadId);
+    }
+    if (spent()) return false;
+  }
+  for await (const r of ctx.db.query('archiveText').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId))) {
+    read(r, 1);
+    const to = await other(r.threadId);
+    if (to) await rehomeText(ctx, r, runnerId, to);
+    else await dropTextFile(ctx, r);
+    if (spent()) return false;
+  }
+  // Each segment whole (files, rows, count), before the uploads and the
+  // counts, so none is left orphaned.
+  for await (const seg of ctx.db.query('archiveSegments').withIndex('by_runner_retire_t0', (q) => q.eq('runnerId', runnerId))) {
+    read(seg, await purgeSegment(ctx, seg));
+    if (spent()) return false;
+  }
+  for await (const u of ctx.db.query('archiveUploads').withIndex('by_runner_issued', (q) => q.eq('runnerId', runnerId))) {
+    read(u, 1);
+    await discardTextUpload(ctx, u);
+    await ctx.db.delete('archiveUploads', u._id);
+    if (spent()) return false;
+  }
+  // Its index put in flight, if any: its parts went with its uploads.
+  const staging = await ctx.db.query('archiveStaging').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();
+  if (staging) await ctx.db.delete('archiveStaging', staging._id);
+  return true;
 }

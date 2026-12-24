@@ -19,12 +19,12 @@ import { ConvexError, v, type Infer } from 'convex/values';
 import { action, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx, type QueryCtx } from './_generated/server';
 import { components, internal } from './_generated/api';
 import type { Doc, Id } from './_generated/dataModel';
-import { actAs, actionAuth, checkRunnerId, forbidden, hasAllowance, isSeq, runnerAuth, sha256 } from './lib';
-import { closedId, MAX_RUNNER_UPLOAD_BYTES, ownThread } from './sync';
+import { actAs, actionAuth, checkRunnerId, forbidden, hasAllowance, hasLiveKey, isSeq, runnerAuth, sha256 } from './lib';
+import { closedId, MAX_RUNNER_UPLOAD_BYTES, ownThread, PURGE_BATCH, purgeBudget } from './sync';
 import { isThreadId, type Caller } from './runnerAccess';
 import { runSearch, searchAnswer, searchArgs } from './archiveSearch';
 import { newClaim, UPLOAD_CLAIM_MS } from './uploads';
-import { archiveReport, nameable, neverName, noteTaken, takenSince, archiveRoom, archiveTotal, archiveUsageRow, attachIndexParts, bindingStaging, PURGE_SEGMENTS, purgeRetiredSegments, countArchive, DEFAULT_TEXT_LIMIT, dropStaging, expireIndexPart, INDEX_PART_MS, indexRoom, leavingBytes, liveTickets, MAX_REPLACES, PUT_MAX_BYTES, PUT_MAX_PARTS, type Staging, stagingOf, writeStaging, nextCounter, numFor, numOf, discardTextUpload, dropPage, holesThrough, newestText, isResendOf, MAX_TEXT_LIMIT, MIN_TEXT_LIMIT, RUNNER_ARCHIVE_BYTES, TEXT_TICKET_MS, textCharge, textLimit, withHole } from './archiveFiles';
+import { archiveReport, nameable, neverName, noteTaken, takenSince, archiveRoom, archiveTotal, archiveUsageRow, attachIndexParts, bindingStaging, clearArchive, PURGE_SEGMENTS, purgeRetiredSegments, countArchive, DEFAULT_TEXT_LIMIT, dropStaging, endArchive, expireIndexPart, INDEX_PART_MS, indexRoom, leavingBytes, liveTickets, MAX_REPLACES, PUT_MAX_BYTES, PUT_MAX_PARTS, type Staging, stagingOf, writeStaging, nextCounter, numFor, numOf, discardTextUpload, dropPage, holesThrough, newestText, isResendOf, MAX_TEXT_LIMIT, MIN_TEXT_LIMIT, RUNNER_ARCHIVE_BYTES, TEXT_TICKET_MS, textCharge, textLimit, withHole } from './archiveFiles';
 import { ARCHIVE_FORMAT, MAX_PARTS } from '../runner/src/archive-format';
 import { REPORT_MOST } from '../runner/src/archive-limits';
 import { PART_BYTES, readFront, SLOT_BYTES } from '../runner/src/archive-segment';
@@ -1162,6 +1162,84 @@ export const allowTextUploads = mutation({
     if (row) await ctx.db.patch('archiveUsage', row._id, { allowed });
     else await ctx.db.insert('archiveUsage', { runnerId, bytes: 0, files: 0, allowed });
     return null;
+  },
+});
+
+const archiveSaid = v.object({ at: v.number(), says: v.union(v.literal('off'), v.literal('reading'), v.literal('unsure'), v.literal('all'), v.literal('some')), threads: v.number(), gaps: v.number() });
+
+// What a runner last said of its part of the index, in a word and counts: never a thread's id or name.
+function saidOf(r: Doc<'archiveReports'> | null): Infer<typeof archiveSaid> | null {
+  if (!r) return null;
+  if (r.off || r.cant) return { at: r.at, says: r.off ? 'off' : r.cant!, threads: 0, gaps: 0 };
+  const threads = (r.threads ?? []).reduce((n, t) => n + t.n, 0) + (r.again?.threads.length ?? 0);
+  const gaps = (r.gaps?.length ?? 0) + (r.again?.spans.length ?? 0);
+  return { at: r.at, says: threads || gaps || r.lost || r.again?.many ? 'some' : 'all', threads, gaps };
+}
+
+// The runners the owner's switch is for: on a key of their own, or on one
+// once and still holding something. Not the main Mac's own, nor a box.
+async function sharesByLeave(ctx: QueryCtx | MutationCtx, runnerId: string): Promise<'live' | 'revoked' | null> {
+  if (await ctx.db.query('ownerRunnerIds').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).first()) return null;
+  if ((await ctx.db.query('runners').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique())?.box) return null;
+  if (await hasLiveKey(ctx, runnerId)) return 'live';
+  return (await ctx.db.query('runnerKeys').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).first()) ? 'revoked' : null;
+}
+
+/**
+ * Each other runner's switch to share its archive (allowTextUploads), what
+ * it holds here of its allowance, and what it last said of it (API 180). One
+ * whose key is revoked is listed while it still holds something, to be cleared.
+ */
+export const listRunnerArchives = query({
+  args: { key: v.string() },
+  returns: v.array(v.object({ runnerId: v.string(), name: v.string(), live: v.boolean(), shares: v.boolean(), textBytes: v.number(), indexBytes: v.number(), files: v.number(), allowance: v.number(), said: v.union(v.null(), archiveSaid) })),
+  handler: async (ctx, { key }) => {
+    await runnerAuth(ctx, key, 'listRunnerArchives');
+    const names = new Map<string, string>();
+    for await (const k of ctx.db.query('runnerKeys')) names.set(k.runnerId, k.name);
+    const out = [];
+    for (const [runnerId, given] of names) {
+      const state = await sharesByLeave(ctx, runnerId);
+      if (!state) continue;
+      const usage = await archiveUsageRow(ctx, runnerId);
+      const held = { textBytes: usage?.bytes ?? 0, indexBytes: usage?.indexBytes ?? 0, files: (usage?.files ?? 0) + (usage?.indexFiles ?? 0) };
+      if (state === 'revoked' && !held.files) continue;
+      const row = await ctx.db.query('runners').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();
+      out.push({ runnerId, name: row?.name ?? given, live: state === 'live', shares: state === 'live' && usage?.allowed === true, ...held, allowance: RUNNER_ARCHIVE_BYTES, said: saidOf(await archiveReport(ctx, runnerId)) });
+    }
+    return out;
+  },
+});
+
+/**
+ * Takes out one runner's archive and nothing else (API 180): its text, index,
+ * marks, upload tickets and report. Its threads, messages, schedules and key
+ * stay. A batch a call, till `done`; each switches its sharing off first, so
+ * nothing of it is shown or added meanwhile, however long until the next.
+ * Shared again, its runner sends everything from the start.
+ */
+export const clearRunnerArchive = mutation({
+  args: { key: v.string(), runnerId: v.string() },
+  returns: v.object({ done: v.boolean() }),
+  handler: async (ctx, { key, runnerId }) => {
+    await runnerAuth(ctx, key, 'clearRunnerArchive');
+    checkRunnerId(runnerId);
+    if (!(await sharesByLeave(ctx, runnerId))) throw new ConvexError({ kind: 'badArgs', message: `Runner ${runnerId} isn't another runner with a key of its own (tb runner list shows them), so its archive isn't cleared on its own.` });
+    const was = await archiveUsageRow(ctx, runnerId);
+    if (was && was.allowed !== false) await ctx.db.patch('archiveUsage', was._id, { allowed: false });
+    if (!(await endArchive(ctx, runnerId, Date.now(), PURGE_BATCH))) return { done: false };
+    if (!(await clearArchive(ctx, runnerId, await purgeBudget(ctx)))) return { done: false };
+    const report = await archiveReport(ctx, runnerId);
+    if (report) await ctx.db.delete('archiveReports', report._id);
+    // Its row stays, with nothing counted: what it knows of its text is from
+    // before this, so a report made on it says so (`taken`), and names no
+    // thread made private (`all`), without this keeping any thread's id.
+    const usage = await archiveUsageRow(ctx, runnerId);
+    if (usage) {
+      const taken = (usage.taken ?? 0) + 1;
+      await ctx.db.patch('archiveUsage', usage._id, { bytes: 0, files: 0, indexBytes: undefined, indexFiles: undefined, taken, unnamed: { ids: [], all: taken } });
+    }
+    return { done: true };
   },
 });
 

@@ -273,7 +273,7 @@ const SPEND_LIMIT_API_VERSION = 139;
 // API 178: the archive searched in Convex (ARCHIVE_FIND_API_VERSION).
 // API 179: a runner key's runner puts its own index segments
 // (ARCHIVE_KEYED_SEGMENTS_API_VERSION).
-export const BACKEND_API_VERSION = 179;
+export const BACKEND_API_VERSION = 180;
 // An index segment's part (up to 8 MiB) is given the time it takes at a
 // slow uplink (1 Mbit/s: a phone hotspot, hotel wifi), never less than any
 // other POST: at 15 s a part needs 4.5 Mbit/s, so a slower link could never

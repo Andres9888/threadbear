@@ -29,7 +29,7 @@ import { moveStateFrom } from './moveStates';
 import { steppingFor } from './stepping';
 import { wakeIfAsleep } from './boxHooks';
 import { finishFrom } from './archive';
-import { addHole, archiveUsageRow, countArchive, dropTextFile, RUNNER_ARCHIVE_BYTES, RUNNER_ARCHIVE_FILES, textCharge, usageBytes, usageFiles } from './archiveFiles';
+import { rehomeText } from './archiveFiles';
 
 // A runner heard from this recently is online (as phone.ts has it).
 const ONLINE_MS = 3 * 60_000;
@@ -592,31 +592,6 @@ async function asBefore(ctx: MutationCtx, m: Move, what: 'done' | 'failed', note
 }
 
 const REHOME_TABLES = ['messages', 'eventBodies', 'shareImages', 'replyImages', 'heldPictures', 'archiveText'] as const;
-
-// An archive text file of S's to T (archive.ts), counted in T's archive
-// allowance instead of S's, at the size it's stored. Carried, never uploaded
-// again by T: T lacks S's secret values (runner/src/scrub.ts), so its scrub
-// of S's events could let out what S's took out; T uploads only what comes
-// after its "Moved from" note (runner/src/archive-upload.ts). One T has no
-// room for goes, file and all, and the thread's mark says that stretch is a
-// hole (archiveFiles.ts addHole), never as if it had nothing in it.
-async function rehomeText(ctx: MutationCtx, row: Doc<'archiveText'>, from: string, to: string): Promise<void> {
-  if (row.runnerId !== from) return;
-  const charge = textCharge(row.bytes);
-  if (await hasAllowance(ctx, to)) {
-    const usage = await archiveUsageRow(ctx, to);
-    if (usage?.allowed !== true || usageBytes(usage) + charge > RUNNER_ARCHIVE_BYTES || usageFiles(usage) + 1 > RUNNER_ARCHIVE_FILES) {
-      await dropTextFile(ctx, row);
-      await addHole(ctx, row.threadId, row.fromSeq, row.toSeq);
-      return;
-    }
-  }
-  // Whose text it is stays said: a segment is only held to have its own
-  // runner's (archiveGuard.ts), and rows from before API 154 don't say.
-  await ctx.db.patch('archiveText', row._id, { runnerId: to, uploadedBy: row.uploadedBy ?? row.runnerId });
-  await countArchive(ctx, from, 'text', -charge, -1);
-  await countArchive(ctx, to, 'text', charge, 1);
-}
 
 async function countStoredBytes(ctx: MutationCtx, runnerId: string, delta: number): Promise<void> {
   const usage = await ctx.db.query('runnerStorage').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();

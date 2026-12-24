@@ -453,6 +453,8 @@ anyone's); "any runner" is any good key. Anything not sorted is owner only.
 | `movedIn` | its own | `runnerId`, `threads` (up to 200, each `{ threadId, at }`): those that came to it in a move, and when (API 178) |
 | `search` | owner only | `runnerId` (who asks), `query`, and `mode`, `since`, `until`, `runners`, `exclude`; an action: the events of any computer's archive text that match best, as they are now, and what it may have missed (API 178, "Searching the archive") |
 | `allowTextUploads` | owner only | lets a runner on a key of its own upload archive text, or stops it (API 151) |
+| `listRunnerArchives` | owner only | each other runner's archive (API 180): `{ runnerId, name, live, shares, textBytes, indexBytes, files, allowance, said }`. `shares` is `allowTextUploads`' switch; `said` its last report in a word (`all`, `some`, `reading`, `unsure`, `off`) with counts and when, or null, and never a thread's id. Not the main Mac's own nor a box; one whose key is revoked (`live: false`) only while it still holds something |
+| `clearRunnerArchive` | owner only | takes out one runner's archive and nothing else, a batch a call, `{ done }` (API 180; "Archive text" below). `badArgs` for the main Mac's own runner, a box and one that never had a key |
 | `textLimits` | owner only | the archive's text limit, how much text it holds and how much search index (API 152) |
 | `setLimits` | owner only | sets the archive's text limit, or with null puts back the default (API 152) |
 | `setAccounts` | its own | `runnerId`; each reading read no later than now, resets no further off than their window allows |
@@ -860,6 +862,18 @@ runner, the phone and the website never do, and see no change.
   deletes the runner's own uploads no row names at once (a stretch whose
   other files didn't go up), and leaves any other. Replacing, revoking or auditing away a runner key clears
   its `allowTextUploads`, as it does its memory switch.
+- **Clearing one runner's (API 180).** `archive:clearRunnerArchive({ key,
+  runnerId })`, called till it says `done`, deletes the runner's text, index
+  segments, marks, numbers, upload tickets and report. Its threads, messages,
+  schedules and key stay. Every call first sets its `allowTextUploads` to
+  false, so nothing is shown or added from the first one, and stopping half
+  way leaves that as it is. Marks go before the text they are of, so none
+  ever says it holds text that has gone. A thread that is with another runner
+  by now keeps its text and its number, counted against that runner (a purge
+  does the same). Its `archiveUsage` row stays, at nothing, with `taken` one
+  higher: a report its runner made before the clear then says something may
+  be missing. Allowed again, the runner finds no marks and sends everything
+  from the start.
 - **Recording.** `archive:addText({ key, runnerId, threadId, fromSeq,
   toSeq, rules, format, events, files: [{ storageId, sha256 }], gap? })`:
   the thread must exist and be the runner's (`ownThread`, so the owner key
