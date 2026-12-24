@@ -206,6 +206,56 @@ export class Gate {
   }
 }
 
+/**
+ * So much at once, shared evenly between the computers with anything to read
+ * (`todo`). As one of a computer's runs ends, its next may also take what the
+ * others have no use for, or none any more. So one whose reads never end
+ * keeps its share, and no more.
+ */
+class Lane {
+  private used = 0;
+  private waiting: { weight: number; go: () => void }[] = [];
+  private most: number;
+  private all: readonly Lane[];
+  private share: number;
+  private todo: number;
+  static between(most: number, todos: readonly number[]): Lane[] {
+    const lanes: Lane[] = [];
+    for (const todo of todos) lanes.push(new Lane(most, Math.floor(most / todos.filter((n) => n > 0).length), todo, lanes));
+    return lanes;
+  }
+  private constructor(most: number, share: number, todo: number, all: readonly Lane[]) {
+    this.most = most;
+    this.share = share;
+    this.todo = todo;
+    this.all = all;
+  }
+  async run<T>(weight: number, f: () => Promise<T>): Promise<T> {
+    if (this.waiting.length || !this.fits(weight, this.share)) await new Promise<void>((go) => this.waiting.push({ weight, go }));
+    else this.used += weight;
+    try {
+      return await f();
+    } finally {
+      this.used -= weight;
+      this.todo -= weight;
+      const room = this.most - this.all.reduce((n, l) => n + (l === this ? 0 : Math.max(l.used, Math.min(l.share, l.todo))), 0);
+      while (this.waiting.length && this.fits(this.waiting[0]!.weight, Math.max(room, this.share))) {
+        const next = this.waiting.shift()!;
+        this.used += next.weight;
+        next.go();
+      }
+    }
+  }
+  /** Nothing of its is still to come: a read that failed may have left some never asked for. */
+  end(): void {
+    this.todo = 0;
+  }
+  // One bigger than all of it runs alone.
+  private fits(weight: number, most: number): boolean {
+    return this.used === 0 || this.used + weight <= most;
+  }
+}
+
 // One computer's part of a search.
 type Own = {
   runnerId: string;
@@ -221,8 +271,7 @@ type Own = {
   // How many ms of the search are to be left when its reads are given up.
   until: number;
   // What its reads, and what they hold, wait on.
-  gate: Gate;
-  memory: Gate;
+  gate: Pick<Gate, 'run'>;
 };
 type Room = { reads: number; bytes: number };
 
@@ -284,7 +333,7 @@ export async function findInSegments(segments: readonly FindSegment[], o: FindOp
   const cost: FindCost = { segments: 0, searched: 0, reads: 0, bytes: 0, whole: 0, entries: 0, postings: 0, scored: 0, kept: 0 };
   const failed: FindAnswer['failed'] = [];
   const leftOut = new Set(over);
-  const [gate, memory] = [new Gate(limits.atOnce), new Gate(limits.held)];
+  const gate = new Gate(limits.atOnce);
 
   // 1. What the dates and computers asked for, before any read. A header is
   // checked before its dates are trusted: one that's wrong may cover any.
@@ -300,7 +349,7 @@ export async function findInSegments(segments: readonly FindSegment[], o: FindOp
   for (const s of segments) {
     if (o.runners && !o.runners.has(s.header.runnerId)) continue;
     const { runnerId } = s.header;
-    const own = owns.get(runnerId) ?? { runnerId, segs: [], use: words, big: new Set(), reads: 0, bytes: 0, used: { reads: 0, bytes: 0 }, until: -Infinity, gate, memory };
+    const own = owns.get(runnerId) ?? { runnerId, segs: [], use: words, big: new Set(), reads: 0, bytes: 0, used: { reads: 0, bytes: 0 }, until: -Infinity, gate };
     owns.set(runnerId, own);
     const part = (p: number, start: number, end: number) =>
       own.gate.run(1, () => {
@@ -467,15 +516,21 @@ export async function findInSegments(segments: readonly FindSegment[], o: FindOp
   const to = o.until === undefined ? Infinity : minuteOf(o.until);
   const now = o.now / MIN;
   const found = new Found(mode, limits.places, limits.perThread);
-  // All computers' at once, so each has a share: none waits behind reads of another's that never end.
-  if (here.size > 1)
-    for (const own of here) {
-      own.gate = new Gate(Math.max(1, Math.floor(limits.atOnce / here.size)));
-      own.memory = new Gate(limits.held / here.size);
-    }
+  // All computers' at once, each with a share: none waits behind reads of another's that never end.
+  const groups = together(read);
+  const todo = [...here].map((own) => {
+    const its = groups.filter((x) => x[0]!.own === own);
+    const costs = its.flat().map((g) => costOf(g));
+    return { own, groups: its.length, reads: costs.reduce((n, c) => n + c.reads, 0), bytes: costs.reduce((n, c) => n + c.bytes, 0) };
+  });
+  const gates = Lane.between(limits.atOnce, todo.map((x) => x.reads));
+  const memories = Lane.between(limits.held, todo.map((x) => x.bytes));
+  const lanes = new Map(todo.map((x, i) => [x.own, { groups: x.groups, gate: gates[i]!, memory: memories[i]! }]));
+  for (const [own, lane] of lanes) own.gate = lane.gate;
   await Promise.all(
-    together(read).map((group) =>
-      group[0]!.own.memory.run(group.reduce((n, g) => n + costOf(g).bytes, 0), async () => {
+    groups.map((group) => {
+      const lane = lanes.get(group[0]!.own)!;
+      return lane.memory.run(group.reduce((n, g) => n + costOf(g).bytes, 0), async () => {
         const lists = (
           await Promise.all(
             group.map(async (g) => {
@@ -488,6 +543,7 @@ export async function findInSegments(segments: readonly FindSegment[], o: FindOp
             }),
           )
         ).flat();
+        if (!--lane.groups) lane.gate.end();
         // Each one's newer ones of the same time, all of them searched: an
         // exact search needn't read one that hasn't every word to know so.
         const searched = group.filter((g) => !bad.has(g.s));
@@ -508,8 +564,8 @@ export async function findInSegments(segments: readonly FindSegment[], o: FindOp
           const old = after.get(g)!(minute * MIN, (minute + 1) * MIN);
           found.add({ runnerId: g.s.header.runnerId, segment: g.s.id, num: on.num, seq: Math.floor(lo / 256), piece: lo % 256, minute, score, ...(old ? { old } : {}) });
         });
-      }),
-    ),
+      });
+    }),
   );
   cost.postings = cost.reads - cost.whole - cost.entries;
 

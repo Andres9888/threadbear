@@ -841,6 +841,72 @@ test("a computer whose postings never come takes no other's reads, room or time 
   }
 });
 
+// Each read of these takes `ms` of the search's clock; how many of each computer's are on at once.
+function slowly(segs: Made[], ms: number): { segs: FindSegment[]; most: Map<string, number>; all: () => number } {
+  const on = new Map<string, number>();
+  const most = new Map<string, number>();
+  let all = 0;
+  const readPart = (s: Made): Made['readPart'] => async (...a) => {
+    const id = s.header.runnerId;
+    on.set(id, (on.get(id) ?? 0) + 1);
+    most.set(id, Math.max(most.get(id) ?? 0, on.get(id)!));
+    all = Math.max(all, [...on.values()].reduce((x, y) => x + y, 0));
+    await new Promise((r) => setTimeout(r, ms));
+    on.set(id, on.get(id)! - 1);
+    return s.readPart(...a);
+  };
+  return { segs: segs.map((s) => ({ ...s, readPart: readPart(s) })), most, all: () => all };
+}
+
+test("computers with little to read, or none, leave the rest of what's read at once to the one with most", async (t) => {
+  const texts = [...many('needle', 700), ...many('rare', 700), ...many('other', 1400)];
+  const main = days('main', 90, texts);
+  // Four with a few segments of postings, and four whose segments are read whole, so with none to read by then.
+  const few = [1, 2, 3, 4].flatMap((k) => days(`few${k}`, 4, texts, 100 * k));
+  const whole = [5, 6, 7, 8].flatMap((k) => days(`whole${k}`, 2, ['needle', 'rare', 'other'], 100 * k));
+  const small = Math.max(...whole.map((s) => s.header.bytes));
+  assert.ok(small < Math.min(...main.map((s) => s.header.bytes)));
+  const limits = { ...FREE, whole: small, held: 1e9 };
+  const { cost } = await find([...main, ...few], 'needle rare', { limits });
+  const ideal = Math.ceil(cost.postings / FIND_LIMITS.atOnce);
+  assert.ok(ideal >= 4, String(ideal));
+  // From when its last lookup is answered: how many turns the postings take, against all of them in one queue.
+  const s = slowly([...main, ...few, ...whole], 50);
+  let looked = 0;
+  let from = 0;
+  let clock = () => 0;
+  const segs = s.segs.map((x) => ({ ...x, readPart: async (...a: Parameters<FindSegment['readPart']>) => {
+    const got = await x.readPart(...a);
+    if (x.header.runnerId === 'main' && ++looked === 180) from = clock();
+    return got;
+  } }));
+  const { got, at } = await onClock(t, 20_000, (left) => ((clock = () => 20_000 - left()), find(segs, 'needle rare', { limits, left })));
+  assert.deepEqual(got.failed, []);
+  assert.equal(s.all(), FIND_LIMITS.atOnce);
+  assert.ok((at - from) / 50 <= ideal + 1.5, `${(at - from) / 50} turns, ${ideal} at best`);
+});
+
+test("what computers that are done leave goes to one still reading, and never to one whose reads don't end", async (t) => {
+  const texts = [...many('needle', 700), ...many('rare', 700), ...many('other', 1400)];
+  const main = days('main', 60, texts);
+  const few = [1, 2].flatMap((k) => days(`few${k}`, 12, texts, 100 * k));
+  const others = days('hung', 40, texts, 400);
+  // One with none of its postings to read has no share.
+  const none = days('none', 2, ['needle', 'rare', 'other'], 500);
+  const limits = { ...FREE, ...RANGED, held: 1e9 };
+  const { cost } = await find(others, 'needle rare', { limits });
+  const s = slowly([...main, ...few], 50);
+  let n = 0;
+  let hanging = 0;
+  const hung = others.map((x) => ({ ...x, readPart: (...a: Parameters<FindSegment['readPart']>) => (n++ < cost.entries ? x.readPart(...a) : (hanging++ || s.most.clear(), new Promise<Uint8Array>(() => undefined))) }));
+  const { got } = await onClock(t, 20_000, (left) => find([...s.segs, ...none, ...hung], 'needle rare', { limits, left }));
+  assert.deepEqual([...new Set(got.failed.map((f) => f.runnerId))], ['hung']);
+  assert.equal(got.reach.find((x) => x.runnerId === 'main')!.searched, 60);
+  // Of the postings alone. An even share of the 48, though the others were done long before it was given up; theirs went to the main one.
+  assert.equal(hanging, FIND_LIMITS.atOnce / 4);
+  assert.equal(s.most.get('main'), FIND_LIMITS.atOnce * 3 / 4);
+});
+
 test("words left out are named of a computer that was searched, not of one that wasn't", async () => {
   const main = days('main', 2, [...many('the', 5), ...many('rare', 5), ...many('more', 300)]);
   // Its words are looked up, but there's no room for their postings.
