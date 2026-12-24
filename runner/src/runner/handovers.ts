@@ -326,6 +326,8 @@ export const handoversPart = {
     if (rt.deleted || this.drainLost()) return;
     rt.deltaTimer?.cancel();
     rt.wakeTimer?.cancel();
+    // Whoever has the thread next reads its log from disk.
+    if (this.store.hasLog(rec.id)) this.store.log(rec.id).saveHeld();
     this.cli(st, { kind: 'drop', forget: false });
     if (this.dirty.has(rec.id) || !rec.archivedAt || hadSession || hadCleanup || this.store.hasLog(rec.id)) {
       this.store.saveIfChanged(rec);

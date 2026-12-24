@@ -523,6 +523,13 @@ type Event = {
 }
 ```
 
+While the disk is full, what the agent says and does and how its turn ended
+are kept in memory (up to 16 MB a thread), sent and returned with their `seq` as
+usual, and written in order once there's room; one `runner.notice` per outage
+says so. Anything acted on only once it's saved, such as a `user.message`,
+still fails instead. A runner that stops first loses what it kept, and the
+thread's next events take those `seq`s.
+
 Persisted event types (stored in `events.ndjson`, returned by `threads.events`):
 
 | type | fields |

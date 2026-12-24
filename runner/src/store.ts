@@ -738,6 +738,14 @@ const TAIL_BYTES = 64 * 1024;
 // Reused across synchronous openTail() calls so startup doesn't allocate 64 KB per thread.
 const TAIL_BUF = Buffer.allocUnsafe(TAIL_BYTES);
 
+// How much of one thread's log is kept in memory while the disk is full
+// (EventLog.append's `hold`). Past it an append fails, as without `hold`.
+export const HELD_MAX_BYTES = 16 * 1024 * 1024;
+
+function diskIsFull(e: unknown): boolean {
+  return ['ENOSPC', 'EDQUOT'].includes((e as NodeJS.ErrnoException).code ?? '');
+}
+
 // Append-only events.ndjson with a byte-offset index, so a page of a
 // 4,000-event thread is one read of the bytes it needs. seq N is line N.
 //
@@ -752,6 +760,12 @@ export class EventLog {
   private base = 0;
   private count = 0;
   private size = 0;
+  // Events the disk had no room for, oldest first: they come after the
+  // file's own, and go into it before anything else does.
+  private held: { event: PersistedEvent; line: Buffer }[] = [];
+  private heldBytes = 0;
+  // A failed write's half line couldn't be cut off.
+  private torn = false;
 
   constructor(file: string) {
     this.file = file;
@@ -854,7 +868,12 @@ export class EventLog {
   }
 
   get lastSeq(): number {
-    return this.count;
+    return this.count + this.held.length;
+  }
+
+  // How many events are only in memory.
+  get holding(): number {
+    return this.held.length;
   }
 
   // Starts a fresh, empty log past seqs already mirrored on the backend
@@ -866,12 +885,40 @@ export class EventLog {
     this.offsets = [];
   }
 
-  append(event: PersistedEvent): void {
-    if (event.seq !== this.count + 1) {
-      throw new Error(`event seq ${event.seq} out of order (last ${this.count})`);
+  // With `hold`, an event a full disk has no room for is kept in memory for
+  // saveHeld. Without it, returning means the event is on disk.
+  append(event: PersistedEvent, opts: { hold?: boolean } = {}): void {
+    if (event.seq !== this.lastSeq + 1) {
+      throw new Error(`event seq ${event.seq} out of order (last ${this.lastSeq})`);
     }
     const line = Buffer.from(JSON.stringify(event) + '\n', 'utf8');
+    try {
+      this.saveHeld();
+      this.write(line);
+    } catch (e) {
+      if (!opts.hold || !diskIsFull(e) || this.heldBytes + line.length > HELD_MAX_BYTES) throw e;
+      this.held.push({ event, line });
+      this.heldBytes += line.length;
+    }
+  }
+
+  // Writes what's held, oldest first. Throws at the first that still
+  // doesn't fit, keeping it and the rest.
+  saveHeld(): void {
+    while (this.held.length) {
+      const { line } = this.held[0]!;
+      this.write(line);
+      this.held.shift();
+      this.heldBytes -= line.length;
+    }
+  }
+
+  private write(line: Buffer): void {
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
+    if (this.torn) {
+      fs.truncateSync(this.file, this.size);
+      this.torn = false;
+    }
     try {
       fs.appendFileSync(this.file, line);
     } catch (e) {
@@ -880,7 +927,8 @@ export class EventLog {
       try {
         if (fs.statSync(this.file).size > this.size) fs.truncateSync(this.file, this.size);
       } catch {
-        // can't fix it now; the next open drops a half line
+        // can't fix it now; the next write or open drops a half line
+        this.torn = true;
       }
       throw e;
     }
@@ -897,7 +945,8 @@ export class EventLog {
     const offsets = this.index();
     const from = Math.max(this.base + 1, fromSeq);
     const to = Math.min(this.count, toSeq);
-    if (to < from) return [];
+    const held = this.held.filter(({ event }) => event.seq >= from && event.seq <= toSeq).map(({ event }) => event);
+    if (to < from) return held;
     const startIdx = from - this.base - 1;
     const endIdx = to - this.base;
     const startByte = offsets[startIdx];
@@ -918,6 +967,7 @@ export class EventLog {
         // Skip a corrupt line rather than failing the whole page.
       }
     }
+    out.push(...held);
     return out;
   }
 }

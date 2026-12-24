@@ -1086,6 +1086,10 @@ class MissingLoginError extends Error {}
 
 // Parts of the Runner that live in runner/ (see each file's top).
 export interface Runner extends LooseEndsPart, QuietInboxPart, InboxGuessPart, NestedPart, CeilingPart, MailPart, OutsidePart, ColdCompactPart, LabReviewPart, NewThreadsPart, HibernationPart, TitlesPart, HighlightsPart, CiRunsPart, PrWatchPart, PatchesPart, EditingPart, ClisPart, ReviewsPart, ButtonsPart, ApprovalsPart, ProjectsHostPart, StoppedWorkPart, HandoversPart, PoolsPart, NetworkPart, WorktreesPart, CommandsPart, ContextUsagePart, MovesPart, WarmStartPart, CouncilPart {}
+// What a CLI says and how its turn ended: kept in memory while the disk is
+// full (Runner.emit).
+const HELD_WHEN_FULL: ReadonlySet<string> = new Set(['assistant.text', 'reasoning', 'tool.call', 'tool.result', 'edit.diff', 'image', 'usage.banner', 'error', 'turn.completed'] satisfies EventBody['type'][]);
+
 export class Runner {
   // While main.ts is still starting up: waking a thread for its waits
   // (reconcileWaits) would start a CLI whose tools aren't ready, so they
@@ -1203,6 +1207,8 @@ export class Runner {
   summaryDirty = new Set<string>();
   flushScheduled = false;
   saveRetryTimer?: TimerHandle;
+  // Said that the disk is full, until everything is saved again.
+  private fullDiskTold = false;
   snoozeTimer?: TimerHandle;
   // "Or if inbox empties" (inbox-empty.ts): the watch, its settle timer, and
   // how many of the other runners' threads are in the Inbox (main.ts, from
@@ -4403,7 +4409,7 @@ export class Runner {
         else if (ev.type === 'tool.result') mailPins()?.fullResult(`${rec.id}:${ev.itemId}`);
         const part = rt.turn?.part ? { part: rt.turn.part } : {};
         if (ev.type === 'assistant.text' && rt.turn?.part) ev = { ...ev, part: rt.turn.part };
-        this.emit(st, ev, rt.turn?.turnId);
+        this.emit(st, ev, rt.turn?.turnId, true);
         // The reply a reopened turn wrote, again under the card it was sent
         // back for: the apps take a turn's reply from after its last card.
         if (ev.type === 'tool.result' && ended?.restate !== undefined) {
@@ -7402,12 +7408,20 @@ export class Runner {
 
   // ---------------------------------------------------------------- events
 
-  emit(st: ThreadState, body: EventBody, turnId?: string): PersistedEvent {
+  // `hold`: kept in memory if the disk is full, as what a CLI says can't be
+  // asked for again. The rest throws, since whoever wrote it (a message about
+  // to be sent, a receipt) acts only on what's saved.
+  emit(st: ThreadState, body: EventBody, turnId?: string, hold = HELD_WHEN_FULL.has(body.type)): PersistedEvent {
     if (st.rt.deleted || this.drainLost()) throw new Error('The thread was deleted.');
     this.flushDeltas(st);
     const log = this.store.log(st.rec.id);
     const event = { seq: log.lastSeq + 1, ts: this.isoNow(), threadId: st.rec.id, ...(turnId ? { turnId } : {}), ...body } as PersistedEvent;
-    log.append(event);
+    log.append(event, { hold });
+    if (log.holding && !this.fullDiskTold) {
+      this.fullDiskTold = true;
+      this.log.error('the disk is full; keeping what threads say in memory', { threadId: st.rec.id });
+      this.notice('warning', "This computer's disk is full. Threads carry on, and what they say is kept in memory until there's room. Free up some space soon: it's lost if the runner stops before then.");
+    }
     st.rec.lastSeq = event.seq;
     st.rec.updatedAt = event.ts;
     if (body.type === 'user.message') {
@@ -7576,7 +7590,12 @@ export class Runner {
       if (saveIds.has(id)) {
         const retry = st.rt.saveRetry;
         try {
-          this.store.save(st.rec);
+          // Both are tried: thread.json may fit where the log doesn't.
+          try {
+            this.store.save(st.rec);
+          } finally {
+            if (this.store.hasLog(id)) this.store.log(id).saveHeld();
+          }
           st.rt.saveFailed = false;
           st.rt.saveRetry = false;
         } catch (e) {
@@ -7601,7 +7620,8 @@ export class Runner {
       }
       this.notify({ method: 'thread.updated', params: { thread } });
     }
-    if (failed && !this.stopping) this.saveRetryTimer = this.clock.setTimeout(() => this.flush(), SAVE_RETRY_MS);
+    if (!failed) this.fullDiskTold = false;
+    else if (!this.stopping) this.saveRetryTimer = this.clock.setTimeout(() => this.flush(), SAVE_RETRY_MS);
     // Summaries just changed, so the Inbox may have emptied (inbox-empty.ts).
     this.checkInboxEmpty();
   }

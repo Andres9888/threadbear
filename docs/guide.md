@@ -4672,6 +4672,12 @@ never cleared. Anything with an active build lock, a live
 process inside it or a write in the last 30 minutes is skipped, and main
 checkouts, borrowed worktrees and your own files are never touched.
 
+If the disk fills up anyway, running threads carry on. What they say is kept
+in memory, up to 16 MB a thread, and saved by itself once there's room; a
+message at the top of the app says so. Free up some space soon, as anything
+not saved yet is lost if the runner stops or the computer restarts. A message
+you send meanwhile waits in the queue and goes once it can be saved.
+
 ### Mike's updates
 
 Your copy is a fork of Mike's, and it doesn't change unless you say so.
