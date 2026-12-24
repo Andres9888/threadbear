@@ -441,14 +441,16 @@ function fencedBlocks(text: string): Fenced[] {
   return out;
 }
 
-// The headings the briefs ask for. `alone`: with nothing else on their line
-// but marks. `marked`: that, or as a heading of two `#` or more: one `#` with
-// words after it is as likely a comment in a script.
-const REPLY_HEADING = (() => {
-  const names = '(?:Design|Rival|Killable claim|Measurement|Pass mark|Script|Script by|Run by|Nothing to measure|Attack|Weakest assumption|Position|New check|Ran|Result|Check|Decision|What decided it|Worth taking from the others|Dissent|Open questions)';
-  const alone = `^[ \\t]{0,3}(?:#{1,6}[ \\t]*|\\*\\*|__)?${names}[ \\t:*_]*\\r?$`;
-  return { alone: new RegExp(alone, 'im'), marked: new RegExp(`${alone}|^[ \\t]{0,3}(?:#{2,6}[ \\t]*|\\*\\*|__)${names}\\b`, 'im') };
-})();
+// The headings the briefs ask for that are in `text`, in small letters: each
+// alone on its line, or (`loose`) with words after it when it has two `#` or
+// more. One `#` with words after it is as likely a comment in a script.
+const REPLY_HEADINGS = 'Design|Rival|Killable claim|Measurement|Pass mark|Script by|Script|Run by|Nothing to measure|Attack|Weakest assumption|Position|New check|Ran|Result|Check|Decision|What decided it|Worth taking from the others|Dissent|Open questions';
+const HEADING_ALONE = new RegExp(`^[ \\t]{0,3}(?:#{1,6}[ \\t]*|\\*\\*|__)?(${REPLY_HEADINGS})[ \\t:*_]*\\r?$`, 'gim');
+const HEADING_LOOSE = new RegExp(`^[ \\t]{0,3}(?:#{2,6}[ \\t]*|\\*\\*|__)(${REPLY_HEADINGS})\\b`, 'gim');
+
+function headingsIn(text: string, loose = false): Set<string> {
+  return new Set([...text.matchAll(HEADING_ALONE), ...(loose ? text.matchAll(HEADING_LOOSE) : [])].map((m) => m[1]!.toLowerCase()));
+}
 
 // A whole reply put in one Markdown block, without the block: the headings
 // and scripts in it are the reply's. One whose marks are no longer than those
@@ -462,10 +464,14 @@ function unwrapped(reply: string): string {
   const inner = text.slice(m[0].length, last);
   if (fencedBlocks(text)[0]?.to === text.length) return inner.trim();
   // Bare marks first in it either close the block the reply begins with, or
-  // open one inside it. They close it when the headings only come after.
+  // open one inside it. They close it when there are other headings after it,
+  // unless it has the script's.
   const first = /^[ \t]*(?:`{3,}|~{3,})[^\n]*/m.exec(inner);
   const marked = first?.[0].trim() ?? '';
-  if (first && marked.startsWith(m[1]!) && !/[^`~]/.test(marked) && !REPLY_HEADING.alone.test(inner.slice(0, first.index)) && REPLY_HEADING.marked.test(outsideFences(text))) return reply;
+  if (first && marked.startsWith(m[1]!) && !/[^`~]/.test(marked)) {
+    const before = headingsIn(inner.slice(0, first.index));
+    if (!before.has('script') && [...headingsIn(outsideFences(text), true)].some((h) => !before.has(h))) return reply;
+  }
   const marks = inner.split('\n').filter((l) => /^[ \t]*(?:`{3,}(?!.*`)|~{3,})/.test(l)).length;
   return marks === fencedBlocks(inner).length * 2 ? inner.trim() : reply;
 }

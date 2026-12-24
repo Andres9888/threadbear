@@ -4129,6 +4129,9 @@ test('a folder kept by the pools in force is kept too when the only saved pool h
   // One with the id of a pool in force doesn't hide its folders.
   h.runner.cfg.pools = [{ id: 'client', title: 'Client', accountIds: ['cursor-main'] }];
   assert.ok(h.runner.pools().some((p) => p.id === 'client' && p.folders?.length));
+  assert.equal(reviewPicker(h.runner, { ...rec, cwd: tmpDir(), poolId: 'client' })('claude')?.id, 'claude-3', 'nor from a worktree beside the repo');
+  h.runner.cfg.pools = [{ id: 'client', title: 'Client', accountIds: ['cursor-main'], folders: [tmpDir()] }];
+  assert.equal(reviewPicker(h.runner, { ...rec, cwd: tmpDir(), poolId: 'client' })('claude')?.id, 'claude-3');
   assert.deepEqual([reviewPicker(h.runner, rec)('codex'), reviewPicker(h.runner, rec)('claude')?.id], [undefined, 'claude-3']);
 });
 

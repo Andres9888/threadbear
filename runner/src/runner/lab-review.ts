@@ -552,7 +552,7 @@ export function keptForPool(runner: Runner, rec: ThreadRecord): boolean {
 
 // Every pool that has folders of its own: the ones listed, some with no login
 // on this machine, and the ones in force (Runner.pools), which are others when
-// nothing listed has one. Two may share an id, so none is to be looked up by it.
+// nothing listed has one. Two may share an id.
 export function poolsWithFolders(runner: Runner): Pool[] {
   return [...runner.poolsWithLoginless(), ...runner.pools()].filter((p) => p.folders?.length);
 }
@@ -565,7 +565,9 @@ export function poolsWithFolders(runner: Runner): Pool[] {
 // here can review them.
 export function poolKeeping(runner: Runner, rec: ThreadRecord): Pool | undefined {
   const pools = poolsWithFolders(runner);
-  return runner.keptPool(rec) ?? poolForFolder(pools, rec.cwd) ?? (rec.poolId ? pools.find((p) => p.id === rec.poolId) : undefined);
+  const named = (list: Pool[]) => (rec.poolId ? list.find((p) => p.id === rec.poolId && p.folders?.length) : undefined);
+  // The thread's own pool is one in force, before a listed one of that id.
+  return runner.keptPool(rec) ?? poolForFolder(pools, rec.cwd) ?? named(runner.pools()) ?? named(pools);
 }
 
 // A reviewer billed for every token it reads (OpenCode: Mike's Zen balance,
