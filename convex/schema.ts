@@ -628,7 +628,10 @@ export const appSchema = defineSchema({
     // runner's. Absent: never chosen, which gets nothing. A heartbeat keeps
     // it; a new or revoked key of its own clears it.
     memoryAccess: v.optional(v.union(v.literal('on'), v.literal('off'))),
-  }).index('by_runnerId', ['runnerId']),
+  })
+    .index('by_runnerId', ['runnerId'])
+    // The computers alone: those with no `box` (archiveSearch.ts runnersHere).
+    .index('by_box', ['box']),
 
   // The box image main's workflow last promoted for a Fly app, by digest:
   // what a virtual runner that follows main boots (boxImage.ts). One row an app.

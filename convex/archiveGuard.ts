@@ -35,8 +35,8 @@ export type Place = { segment: Id<'archiveSegments'>; num: number; seq: number }
 // Whose text it is, the computer it's on now, and the stretch's files in order: the event is in one of them.
 export type Shown = { threadId: string; title: string; runnerId: string; fromSeq: number; files: Doc<'archiveText'>[] };
 
-/** For each place, what may be read and shown of it now, or null. `but`: none of a thread that's with this computer now, which has it itself. */
-export async function placesShown(ctx: QueryCtx | MutationCtx, places: Place[], now: number, but?: string): Promise<(Shown | null)[]> {
+/** For each place, what may be read and shown of it now, or null. `but`: none of a thread that's with this computer now, which has it itself. `only`: of those with one of these now. */
+export async function placesShown(ctx: QueryCtx | MutationCtx, places: Place[], now: number, on: { but?: string; only?: string[] } = {}): Promise<(Shown | null)[]> {
   const segments = new Map<string, Doc<'archiveSegments'> | null>();
   const threads = new Map<number, OpenThread | null>();
   const sharing = new Map<string, Sharing>();
@@ -50,7 +50,7 @@ export async function placesShown(ctx: QueryCtx | MutationCtx, places: Place[], 
     }
     const t = seg ? threads.get(p.num) : null;
     // Past the mark: dropped, or being dropped (a drop lowers it first).
-    if (!seg || !t || t.runnerId === but || p.seq > t.throughSeq || !shares(t, seg)) {
+    if (!seg || !t || t.runnerId === on.but || (on.only && !on.only.includes(t.runnerId)) || p.seq > t.throughSeq || !shares(t, seg)) {
       out.push(null);
       continue;
     }

@@ -738,6 +738,11 @@ test("a thread that has moved is found by the computer it's on, and not at all b
   const a = await agents(s, 'apple');
   assert.deepEqual([...new Set(a.hits.map((h) => `${h.threadId[0]} ${h.runnerId}`))], [`2 ${MINI}`]);
   assert.ok(s.fetched.length && !s.fetched.some((f) => its.has(f)), s.fetched.join());
+  // By the computers asked for, it's the one it's on that counts, though another's index had it.
+  assert.deepEqual((await s.search('apple', { runnerId: STUDIO, runners: [LAPTOP] })).hits, []);
+  assert.ok(!s.fetched.some((f) => its.has(f)));
+  const both = (await s.search('apple', { runnerId: STUDIO, runners: [LAPTOP, MINI] })).hits;
+  assert.deepEqual([...new Set(both.map((h) => `${h.threadId[0]} ${h.runnerId}`))], [`2 ${MINI}`]);
   // A search that's not an agent's finds it still.
   assert.ok((await s.search('apple', { runnerId: STUDIO })).hits.some((h) => h.threadId === T && h.runnerId === STUDIO));
 });
@@ -753,7 +758,16 @@ test("however many boxes there have been, a computer after them is named; more r
   assert.ok(got.computers.some((c) => c.name === 'newmac') && !got.more);
   const a = await agents(s, 'apple');
   assert.ok(a.computers.some((c) => c.name === 'newmac') && !a.others);
-  for (let i = 0; i < 3500; i++) await add(`more${i}`, { box: { serviceId: 'x' } });
+  // Boxes are never read; one from before their rows said so isn't named.
+  for (let i = 0; i < 4500; i++) await add(`more${i}`, { box: { serviceId: 'x' } });
+  await add('oldbox');
+  await s.b.ctx.db.insert('boxes', { runnerId: 'oldbox', threadId: 'b', boxState: { kind: 'gone' } });
+  assert.deepEqual(await others(), got);
+  // So many of those that the computers after them aren't got to.
+  for (let i = 0; i < 500; i++) {
+    await add(`older${i}`);
+    await s.b.ctx.db.insert('boxes', { runnerId: `older${i}`, threadId: 'b', boxState: { kind: 'gone' } });
+  }
   assert.equal((await others()).more, true);
   assert.equal((await agents(s, 'apple')).others, true);
 });
