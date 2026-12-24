@@ -204,6 +204,15 @@ test('--fail-fast stops at the first failing file and writes which failed, which
   assert.deepEqual(JSON.parse(fs.readFileSync(report, 'utf8')), {
     failed: ['test/b.test.mjs'], tests: ['b'], unfinished: ['test/c.test.mjs', 'test/d.test.mjs'],
   });
+  // A file that fails with no test of its own failing is named itself, with
+  // how its process ended.
+  // Windows has no signals: a killed process there just exits 1.
+  for (const [name, body, how] of [['exits', 'process.exit(3)', 'exit 3'], ['dies', "process.kill(process.pid, 'SIGKILL')", process.platform === 'win32' ? 'exit 1' : 'killed by SIGKILL']] as const) {
+    fs.writeFileSync(path.join(f.dir, 'test', `${name}.test.mjs`), `import { test } from 'node:test';\ntest('fine', () => {});\nprocess.on('beforeExit', () => ${body});\n`);
+    const gone = f.run(`--fail-fast=${report}`, `test/${name}.test.mjs`);
+    assert.equal(gone.status, 1, gone.out);
+    assert.deepEqual(JSON.parse(fs.readFileSync(report, 'utf8')).tests, [`test/${name}.test.mjs (the file, naming no test: ${how})`]);
+  }
   // Nothing failed: no report, and every file ran. A todo that fails isn't
   // a failure, as node --test has it.
   fs.rmSync(report);

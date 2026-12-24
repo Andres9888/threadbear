@@ -269,6 +269,19 @@ const fileItself = (d) => d.nesting === 0 && d.entryFile === undefined && (d.lin
 const passedFiles = new Set();
 const failedFiles = new Set();
 const failedTests = [];
+// A file can fail with every test in it passing or none run: its process
+// crashed, was killed or froze. Of the 24 landing checks that needed a second
+// run from 8 to 24 Dec 2026, 12 said nothing of what failed. So the file is
+// named in the tests' place, with how its process ended.
+const namedIn = new Set();
+// Before Node 24.22, a helper's failing test doesn't say which file it was
+// in, so no file can be said to name none.
+let namedNowhere = false;
+const endedHow = new Map();
+const noteEnd = (file, error) => {
+  const how = error?.signal ? `killed by ${error.signal}` : error?.exitCode ? `exit ${error.exitCode}` : undefined;
+  if (how) endedHow.set(file, how);
+};
 const runFiles = new Set(order.map(([f]) => key(f)));
 const recordFail = (file) => {
   failedFiles.add(file);
@@ -283,7 +296,10 @@ const recordFail = (file) => {
 stream.on('test:complete', (d) => {
   if (!fileItself(d) || stopped.signal.aborted) return;
   if (d.details?.passed) passedFiles.add(key(d.file));
-  else if (d.details?.passed === false) recordFail(key(d.file));
+  else if (d.details?.passed === false) {
+    noteEnd(key(d.file), d.details.error);
+    recordFail(key(d.file));
+  }
 });
 stream.on('test:fail', (d) => {
   if (typeof d.file !== 'string' || d.todo !== undefined || stopped.signal.aborted) return;
@@ -293,14 +309,20 @@ stream.on('test:fail', (d) => {
   // Before Node 24.22 there's no entryFile: the helper isn't a file this
   // run was given, and the test file's own test:complete says it failed.
   const file = key(d.entryFile ?? d.file);
-  if (d.entryFile === undefined && !runFiles.has(file)) return;
+  if (d.entryFile === undefined && !runFiles.has(file)) {
+    namedNowhere = true;
+    return;
+  }
+  if (fileItself(d)) noteEnd(file, d.details?.error);
+  else namedIn.add(file);
   recordFail(file);
 });
 process.on('exit', () => {
   if (failFast && failedFiles.size > 0) {
     const unfinished = order.map(([f]) => key(f)).filter((f) => !passedFiles.has(f) && !failedFiles.has(f));
     try {
-      fs.writeFileSync(failFast, `${JSON.stringify({ failed: [...failedFiles], tests: failedTests, unfinished })}\n`);
+      const unnamed = [...failedFiles].filter((f) => !namedNowhere && !namedIn.has(f)).map((f) => `${f} (the file, naming no test${endedHow.has(f) ? `: ${endedHow.get(f)}` : ''})`);
+      fs.writeFileSync(failFast, `${JSON.stringify({ failed: [...failedFiles], tests: [...failedTests, ...unnamed], unfinished })}\n`);
     } catch (e) {
       console.error(`run-test-files.mjs: could not write ${failFast}: ${e.message}`);
       process.exitCode = 1;

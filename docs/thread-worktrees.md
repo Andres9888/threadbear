@@ -389,7 +389,8 @@ steps and their times, `together` (the other branches in the check), and
 `intact` (the worktree was unchanged when it ended). A failure has `exit`,
 and `failedClean` when it was the commit's own (same worktree, no trouble on
 the host), with the main it was on as `base`, a dry run `dryRun: true`, a step that passed on a second run of its failing
-files `secondRun`, and a run looking for who broke a group `alone: true`.
+files `secondRun` (the tests, or the file and how its process ended when no
+test in it failed), and a run looking for who broke a group `alone: true`.
 A branch the quick tests turned away has only `quickGuards` (the files) and
 `tookSeconds`: it was never checked. Rows with the same `landingId`, in
 `attempt` order, show what held a group up. Past 1 MiB it's cut to the newest 1000 lines. It stays on this machine,
