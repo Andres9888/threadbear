@@ -9,6 +9,8 @@ import { claimMove } from '../helpers/move-claim.ts';
 import { call, THREAD_BASICS } from '../helpers/convex-memory.ts';
 import { ARCHIVE_FORMAT, packFiles } from '../../src/archive-format.ts';
 import { saidLines, type Computer } from '../../src/archive-said.ts';
+import { ElsewhereSearch, writeElsewhere, type FarBackend } from '../../src/archive-elsewhere.ts';
+import { nullLogger } from '../../src/log.ts';
 import { OWNER, MINI_KEY, LAPTOP, STUDIO, MINI, T, U, HOUR, MIB, ASKER, T0, sync, moves, archive, archiveSearch, noteTaken, SEARCH_BUDGET, type Answer, setup, type S, segment, thread, fine, report, where, events, simple } from '../helpers/archive-memory.ts';
 
 test('it finds the text of every computer that has any, says which, and never the thread that asks', async (t) => {
@@ -809,4 +811,36 @@ test('a read and a search counted together, whichever ends first, leave the budg
     for (const key of ['owner', 'all']) assert.deepEqual([used(s, key).reads, used(s, key).bytes], [reads, bytes], `${first} ${key}`);
     t.mock.restoreAll();
   }
+});
+
+test("the runner's side of it on what Convex really answers: a hit, its thread opened, each refusal by its name", async (t) => {
+  const s = await setup(t);
+  await simple(s);
+  await report(s, LAPTOP, fine());
+  const asker = { threadId: ASKER };
+  const backend = {
+    search: ({ query, ...a }: { query: string }) => s.search(query, { runnerId: STUDIO, ...a }),
+    read: ({ threadId, fromSeq, ...a }: { threadId: string; fromSeq: number }) => s.read(threadId, fromSeq, a),
+    others: () => call(s.b.ctx, archive.others, { key: OWNER, runnerId: STUDIO }),
+  } as unknown as FarBackend;
+  const far = new ElsewhereSearch({ backend: () => backend, log: nullLogger, now: () => Date.now() });
+  const say = async (query = 'apple', mode: 'ranked' | 'exact' = 'ranked') => {
+    const w = writeElsewhere(await far.search(asker.threadId, { query, mode }), { mode, now: Date.now(), here: () => false, brief: (x) => x, label: (k) => k });
+    return [w.list(10, 8000).text, ...w.lines].join('\n');
+  };
+  assert.match(await say(), new RegExp(`^${T}  Thread 7  \\[on Laptop; 2026-12-01\\]\\n   #\\d user, 2026-12-01 .*: apple e\\dx\\n[^]*\\nSearched: Laptop to .*Z\\.\\nNot searched, as thread search is off or not allowed there: Mini\\.$`));
+  assert.deepEqual((await far.read(ASKER, { threadId: T, fromSeq: 1 }))!.events.map((e) => e.text), ['apple e1x', 'apple e2x']);
+  assert.equal(await far.read(ASKER, { threadId: U, fromSeq: 1 }), null);
+  assert.match(await say(Array.from({ length: 33 }, (_, i) => `w${i}`).join(' '), 'exact'), /the query has too many words for them/);
+  await s.b.ctx.db.patch(s.b.rows('archiveSearchUse').find((r) => r.key === 'owner')!._id, { hour: { from: Date.now() - (Date.now() % HOUR), reads: 1e9, bytes: 0 } });
+  assert.match(await say(), /searches there have read all they may this hour; again from (\d{4}-\d\d-\d\d )?\d\d:00Z\./);
+  await assert.rejects(far.read(ASKER, { threadId: T, fromSeq: 1 }), /read all they may this hour; again from/);
+  // Switched off there: known, and nothing asked for the next.
+  await s.b.ctx.db.patch(s.b.rows('archiveSearchUse').find((r) => r.key === 'owner')!._id, { hour: { from: 0, reads: 0, bytes: 0 } });
+  await report(s, LAPTOP, null);
+  far.forget();
+  await far.look();
+  s.calls.length = 0;
+  assert.match(await say(), /No other computer shares its threads for search \(as of .*Z\), so these weren't searched: Laptop, Mini\./);
+  assert.deepEqual(s.calls, []);
 });

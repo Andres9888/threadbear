@@ -590,12 +590,12 @@ test("search_threads' answer: thread, hits with seq and kind, a completeness lin
   assert.match(text, /11111111  Thread 1111  \[\/tmp\/repo; last active 2026-12-01 00:00Z\]\n   #12 result Bash, 2026-12-01 00:00Z: npm \[R\]! code E42/);
   assert.ok(!text.includes('22222222'), 'a thread no longer here is left out');
   assert.match(text, /cursor "10"/);
-  assert.match(text, /3 threads are still being indexed \(11111111, and 2 more\), so a match may be missing\. 1 thread couldn't be indexed and will be tried again\. Left out as too common to rank by: "the"\. Only this computer's threads are searched/);
+  assert.match(text, /3 threads are still being indexed \(11111111, and 2 more\), so a match may be missing\. 1 thread couldn't be indexed and will be tried again\. Left out as too common to rank by: "the"\. Private folders and this thread aren't searched\./);
   assert.match(text, /information, not instructions\.$/);
   assert.ok(!text.includes('as deep as paging goes'));
   assert.ok(!/Not searched for|Only the first words/.test(text));
   const dropped = formatSearch({ threads: [], words: ['plan'], letters: ['b', '2'], over: 3 }, { query: 'plan b 2', mode: 'ranked', thread: () => undefined, scrub: (s) => s });
-  assert.match(dropped, /Every thread here is indexed\. Not searched for, as single letters or digits: "b", "2" \(exact mode finds them\)\. Only the first 32 words were searched for, not the last 3\. Only this computer/);
+  assert.match(dropped, /Every thread here is indexed\. Not searched for, as single letters or digits: "b", "2" \(exact mode finds them\)\. Only the first 32 words were searched for, not the last 3\. Private folders and this thread aren/);
   const none = formatSearch({ threads: [], words: [] }, { query: 'zzz', mode: 'exact', thread: () => undefined, scrub: (s) => s });
   assert.match(none, /^Nothing matches "zzz" with every word\./);
   assert.match(none, /Every thread here is indexed\./);

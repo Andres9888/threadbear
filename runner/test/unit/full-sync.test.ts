@@ -637,6 +637,38 @@ test('tb archive search asks Convex only from API 178 and on the owner key, as t
   }
 });
 
+test('the other computers are asked of only from API 181, once it has said so since the start, on the owner key, its refusals as they come', async () => {
+  for (const [api, key, cant] of [[181, undefined, undefined], [180, undefined, 'tooOld'], [181, `tbr_${'a'.repeat(64)}`, 'notOwner'], [181, `tbb_${'a'.repeat(64)}`, 'notOwner']] as const) {
+    const { sync, calls } = setup({ apiVersion: api });
+    // A version kept from before the start: words sent to an older one would be in its log.
+    (sync as unknown as { backendApiVersion?: number }).backendApiVersion = 181;
+    assert.equal(sync.archiveElsewhere(), 'away');
+    sync.start();
+    await sync.flushNow();
+    const deps = (sync as unknown as { deps: { key?: string } }).deps;
+    if (key) deps.key = key;
+    const b = sync.archiveElsewhere();
+    if (cant) assert.equal(b, cant);
+    else {
+      assert.ok(typeof b !== 'string');
+      await b.search({ query: 'words', mode: 'exact', asker: { threadId: T }, elsewhere: true, withinMs: 8000 });
+      await b.read({ threadId: T, fromSeq: 5, asker: { threadId: T } });
+      await b.others();
+      const runnerId = sync.archiveFind().runnerId;
+      assert.deepEqual(calls.filter((c) => c.fn.startsWith('archive:')).map((c) => [c.kind, c.fn, { ...c.args, key: 'k' }]), [
+        ['action', 'archive:search', { key: 'k', runnerId, query: 'words', mode: 'exact', asker: { threadId: T }, elsewhere: true, withinMs: 8000 }],
+        ['action', 'archive:readText', { key: 'k', runnerId, threadId: T, fromSeq: 5, asker: { threadId: T } }],
+        ['query', 'archive:others', { key: 'k', runnerId }],
+      ]);
+      (sync as unknown as { post: () => Promise<never> }).post = () => Promise.reject(Object.assign(new Error('x'), { data: { kind: 'forbidden', message: 'x' } }));
+      await assert.rejects(b.others(), (e: { data?: { kind?: string } }) => e.data?.kind === 'forbidden');
+      deps.key = undefined;
+      assert.equal(sync.archiveElsewhere(), 'off');
+    }
+    await sync.stop();
+  }
+});
+
 test("the archive's index segments (archive-put.ts) only from API 169 and the owner key: none of their calls before", async () => {
   for (const api of [168, 169]) {
     const { sync, calls } = setup({ apiVersion: api });

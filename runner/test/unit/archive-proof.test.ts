@@ -431,7 +431,7 @@ function ends(o: SetUp, query: string, more: object = {}): string {
   const all = [...o.seqs.keys()].map((id) => ({ id, cuts: o.cuts.get(id) ?? [] }));
   const a = o.index.search({ query, mode: 'exact', all, ...more });
   const said = formatSearch(a, { query, mode: 'exact', thread: (id) => (o.seqs.has(id) ? meta(id) : undefined), scrub: (s) => s });
-  return said.split('\n').at(-1)!.replace(/ Only this computer's.*/, '');
+  return said.split('\n').at(-1)!.replace(/ Private folders and.*/, '');
 }
 
 test("search_threads says only that there are some of the events not indexed whole, when other threads answer it", () => {
@@ -671,7 +671,7 @@ test("search_threads names every kind of loss there is, however many threads hav
   assert.doesNotMatch(say({}, (t) => t < id(300)), /left out|wasn't time/);
   // Too many to ask about: that's said, and nothing of what they have.
   const many = Array.from({ length: 1500 }, (_, k) => ({ threadId: id(k), why: 'secret' as const, n: 1 }));
-  assert.match(say({ lost: many }, () => true), /\nThere wasn't time to check every thread for text that isn't in the index, so a match may be missing\. Only/);
+  assert.match(say({ lost: many }, () => true), /\nThere wasn't time to check every thread for text that isn't in the index, so a match may be missing\. Private folders/);
 });
 
 test("search_threads says at least when more threads failed than it asked about, apart from those still being read", () => {
@@ -893,7 +893,7 @@ test("a search says which of the threads it was to look in aren't indexed as the
   // No time left to look.
   const late = o.index.search({ query: 'mid', all: [{ id: A, cuts: [] }], deadline: Date.now() - 1000 });
   assert.equal(late.unlooked, true);
-  assert.match(formatSearch({ threads: [], words: [], unlooked: true }, { query: 'x', mode: 'ranked', thread: () => undefined, scrub: (t) => t }), /There wasn't time to check that every thread is indexed, so a match may be missing\. Only this/);
+  assert.match(formatSearch({ threads: [], words: [], unlooked: true }, { query: 'x', mode: 'ranked', thread: () => undefined, scrub: (t) => t }), /There wasn't time to check that every thread is indexed, so a match may be missing\. Private folders/);
   o.index.close();
 });
 
@@ -946,7 +946,7 @@ test("whether a search found anything is what it may show: what's missing is sai
   }
   const behind = (hidden: (id: string) => boolean) => formatSearch({ threads: [], words: [], behind: [A, B] }, { query: 'x', mode: 'exact', failing: new Set([B]), hidden, thread: (id) => (id === A ? meta(A) : undefined), scrub: (t) => t });
   assert.match(behind(() => false), /1 thread is still being indexed \(11111111\), so a match may be missing\. 1 thread couldn't be indexed and will be tried again\./);
-  assert.match(behind((id) => id === B), /\(11111111\), so a match may be missing\. Only/);
+  assert.match(behind((id) => id === B), /\(11111111\), so a match may be missing\. Private folders/);
   assert.match(behind(() => true), /Every thread here is indexed\./);
 });
 
@@ -987,7 +987,7 @@ const heard = (s: ArchiveSearch, id: string) => {
 async function endOf(s: ArchiveSearch, query: string, more: object = {}): Promise<string> {
   const said = await s.search('another', { query, mode: 'exact', ...more });
   assert.match(said, /^Nothing matches/);
-  return said.split('\n').at(-1)!.replace(/ Only this computer's.*/, '');
+  return said.split('\n').at(-1)!.replace(/ Private folders and.*/, '');
 }
 async function until(f: () => Promise<boolean>, what: string): Promise<void> {
   for (let i = 0; i < 400; i++) {
@@ -1034,7 +1034,7 @@ test("search_threads says a thread that's in the index has newer text on disk, w
     m.recs.delete(B);
     m.stuck.add(B);
     // Indexed or not, what's in it can't be shown.
-    for (const [w, more] of [['mid', { folder: '/tmp/1' }], ['nowhere', {}]] as const) assert.match(await s.search('another', { query: w, mode: 'exact', ...more }), /\n1 thread's record can't be read now, so nothing in it is shown\. Only this/);
+    for (const [w, more] of [['mid', { folder: '/tmp/1' }], ['nowhere', {}]] as const) assert.match(await s.search('another', { query: w, mode: 'exact', ...more }), /\n1 thread's record can't be read now, so nothing in it is shown\. Private folders/);
     m.stuck.delete(B);
     m.recs.set(B, { ...meta(B), cwd: '/tmp/2' });
     heard(s, B);

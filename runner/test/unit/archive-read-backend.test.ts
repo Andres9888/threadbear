@@ -24,6 +24,7 @@ const CASES: [what: string, does: (s: S) => Promise<unknown>, left: number[]][] 
   ['a drop from the middle', (s) => drop(s, 1), [0]],
   ['a drop to send it again', (s) => drop(s, 1, { keep: true }), [0]],
   ['all of it dropped to send again', (s) => drop(s, 0, { keep: true }), []],
+  ['the same, of a computer that shares', async (s) => { await report(s, LAPTOP, fine()); await drop(s, 0, { keep: true }); }, []],
   ['made private: all of it dropped', (s) => drop(s, 0), []],
   ['its mark lowered, its files still there', (s) => s.b.ctx.db.patch(s.b.rows('archiveMarks')[0]!._id, { throughSeq: 1 }), [0, 1]],
   ['no mark', (s) => s.b.ctx.db.delete(s.b.rows('archiveMarks')[0]!._id), []],
