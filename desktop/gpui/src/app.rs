@@ -74,6 +74,8 @@ pub struct Threadbear {
     /// Holds the keyboard when nothing in the window has it (no thread open,
     /// say), so the app's keys and menus still reach the shell's actions.
     pub(crate) root_focus: FocusHandle,
+    /// When ⌘W last closed a panel (`close_panel_or_window`).
+    pub(crate) panel_closed_at: Option<std::time::Instant>,
     pub(crate) settings: Settings,
     pub(crate) settings_dirty: bool,
     pub(crate) settings_last_save_ms: i64,
@@ -674,6 +676,7 @@ impl Threadbear {
             logins: RunnerLogins::default(),
             sidebar,
             root_focus: cx.focus_handle(),
+            panel_closed_at: None,
             settings,
             settings_dirty: false,
             settings_last_save_ms: 0,

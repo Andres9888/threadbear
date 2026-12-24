@@ -12,7 +12,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use threadbear_core::inbox::{self, ThreadSummary};
 use threadbear_core::shortcuts::{ShortcutBindings, ShortcutCommand};
 use threadbear_core::zoom;
@@ -49,6 +49,10 @@ const UNDER_THREADS: [&str; 3] = [USAGE, UPDATES, SETUP];
 
 /// How often the settings file is written during a burst of changes.
 const SAVE_THROTTLE_MS: i64 = 300;
+
+/// How long after ⌘W closes a panel before it can close the window: one press
+/// too many, or holding it down, would quit the app.
+const CLOSE_WINDOW_AFTER: Duration = Duration::from_secs(1);
 
 /// `SidebarMode`: which view the sidebar shows, from the activity bar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -1434,9 +1438,64 @@ impl Threadbear {
             Command::Minimize => window.minimize_window(),
             Command::Zoom => threadbear_dock::platform::toggle_zoom(window, cx),
             Command::BringAllToFront => crate::window_menu::bring_all_to_front(cx),
-            Command::Close => crate::window_menu::close_window(window, cx),
+            Command::Close => self.close_panel_or_window(window, cx),
         }
         self.sync_menus(cx);
+    }
+
+    /// ⌘W: closes the panel he's in, or the window from the main thread and
+    /// the Threads list. The idea is David Clark's (24 Dec 2026).
+    fn close_panel_or_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((group, panel)) = self.current_panel(window, cx) {
+            self.dock.update(cx, |m, cx| m.close(&panel, cx));
+            // What had the keyboard went with the panel, so it goes back to
+            // the open thread's box. The composer reads this app.
+            window.focus(&self.root_focus, cx);
+            crate::web_panels::keyboard_to_app(window);
+            let (composer, dock_view) = (self.composer(cx), self.dock_view.clone());
+            window.defer(cx, move |window, cx| {
+                if let Some(composer) = composer {
+                    composer.update(cx, |c, cx| c.focus(window, cx));
+                    crate::web_panels::keyboard_to_app(window);
+                }
+                dock_view.update(cx, |d, cx| d.set_pressed_group(group, window, cx));
+            });
+            self.panel_closed_at = Some(Instant::now());
+        } else if self
+            .panel_closed_at
+            .is_some_and(|at| at.elapsed() < CLOSE_WINDOW_AFTER)
+        {
+            // Held down, or one press too many: closing the window quits.
+            self.panel_closed_at = Some(Instant::now());
+            crate::composer_answers::beep();
+        } else {
+            crate::window_menu::close_window(window, cx);
+        }
+    }
+
+    /// The side panel he's in, and its group: the one whose page has the
+    /// keyboard, else the one last pressed in, else the one whose message box
+    /// or shell has the focus. None in the main thread and the Threads list.
+    fn current_panel(&self, window: &Window, cx: &App) -> Option<(String, String)> {
+        let dock = self.dock_view.read(cx);
+        let layout = self.dock.read(cx).layout();
+        let group = crate::web_panels::page_with_keyboard_at(cx)
+            .and_then(|at| dock.group_at(at, cx))
+            .or_else(|| {
+                dock.pressed_group(window, cx)
+                    .filter(|group| layout.group(group).is_some())
+                    .map(str::to_owned)
+            })
+            .or_else(|| {
+                let panel = match self.focused_panel_pane(window, cx) {
+                    Some(pane) => crate::thread_panels::thread_panel(&pane.read(cx).summary.id),
+                    None => crate::terminal::has_focus(window, cx).then(|| TERMINAL.to_owned())?,
+                };
+                layout.group_containing(&panel).map(|g| g.id)
+            })?;
+        let available = |p: &str| self.panel_available(p, cx);
+        let front = threadbear_dock::visible_group(&layout.group(&group)?, &available).selected;
+        (front != MAIN && front != THREADS && available(&front)).then_some((group, front))
     }
 
     /// ⌘E (`toggleArchive`) and the done card's Archive: archives the

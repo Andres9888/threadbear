@@ -110,6 +110,8 @@ pub struct DockView {
     suppress_click: bool,
     /// The last press moved the window or picked up a panel: see `press_moved`.
     press_moved: bool,
+    /// The group last pressed in and what had the focus after: `pressed_group`.
+    pressed: Option<(String, Option<WeakFocusHandle>)>,
     /// Escape while dragging, whatever has focus. Only while dragging, so the
     /// key reaches the app the rest of the time.
     escape_watch: Option<Subscription>,
@@ -186,6 +188,7 @@ impl DockView {
             divider: None,
             suppress_click: false,
             press_moved: false,
+            pressed: None,
             escape_watch: None,
             split_lengths: Rc::new(RefCell::new(HashMap::new())),
             tab_scrolls: HashMap::new(),
@@ -233,6 +236,37 @@ impl DockView {
             }
         }
         walk(&self.model.read(cx).layout().root, panel, &is_available)
+    }
+
+    /// The group last pressed in, for as long as the focus stays where that
+    /// press left it. Once something else has moved it (a shortcut to the
+    /// message box, say), the press doesn't say where he is any more.
+    pub fn pressed_group(&self, window: &Window, cx: &App) -> Option<&str> {
+        let (group, focus) = self.pressed.as_ref()?;
+        let now = window.focused(cx).map(|f| f.downgrade());
+        (*focus == now).then_some(group.as_str())
+    }
+
+    /// Counts `group` as the one just pressed in: when a tab closes, he's on
+    /// the one that takes its place.
+    pub fn set_pressed_group(&mut self, group: String, window: &Window, cx: &App) {
+        self.pressed = Some((group, window.focused(cx).map(|f| f.downgrade())));
+    }
+
+    /// The group drawn at a point in the window, of those `layout` still has.
+    pub fn group_at(&self, at: Point<Pixels>, cx: &App) -> Option<String> {
+        let origin = self.root_bounds.get().origin;
+        let at = dl::Point::new(
+            f64::from(f32::from(at.x - origin.x)),
+            f64::from(f32::from(at.y - origin.y)),
+        );
+        let model = self.model.read(cx);
+        model
+            .controller
+            .frames
+            .iter()
+            .find(|(id, frame)| frame.contains(at) && model.layout().group(id).is_some())
+            .map(|(id, _)| id.clone())
     }
 
     /// Makes the group `panel` is in at least `width` points wide, leaving
@@ -998,6 +1032,7 @@ impl DockView {
 
         let frames_model = self.model.clone();
         let frame_group = group.id.clone();
+        let pressed_group = group.id.clone();
         let root_bounds = self.root_bounds.clone();
         let hidden_strip = !header && !corner;
 
@@ -1049,6 +1084,14 @@ impl DockView {
             .overflow_hidden()
             .bg(theme.panel)
             .when(landing, |d| d.opacity(0.))
+            // On the way down, as what's in the panel may stop the press; the
+            // focus is read after, once the press has moved it.
+            .capture_any_mouse_down(cx.listener(move |_, _: &MouseDownEvent, window, cx| {
+                let group = pressed_group.clone();
+                cx.defer_in(window, move |this, window, cx| {
+                    this.set_pressed_group(group, window, cx);
+                });
+            }))
             .child(measure(move |bounds, _, cx| {
                 let origin = root_bounds.get().origin;
                 let rect = bounds_to_rect(bounds, origin);

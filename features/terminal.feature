@@ -65,6 +65,16 @@ Feature: The Terminal
     Then the Terminal is put away
     And the thread's shell is still running
 
+  @terminal.panel @dock.closepanel @windows-pending @linux-pending
+  Scenario: ⌘W in the Terminal puts it away, and the shell keeps running
+    Given the thread "Rename the Settings tabs" works in a folder of its own
+    When I open the thread "Rename the Settings tabs"
+    And I press ⌘J
+    Then the Terminal has the keyboard
+    When I press "w" with "cmd"
+    Then the Terminal is put away
+    And the thread's shell is still running
+
   # #112: putting it away left the keyboard on the hidden shell, where ⌘J
   # never reached the app, so a third press did nothing.
   @terminal.panel @windows-pending

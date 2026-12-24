@@ -124,6 +124,13 @@ Then('the main panel says {string} is open in its own panel', async function (th
   assert.equal(d.selection?.id, id, 'the main panel has it selected');
 });
 
+// By place, as its bar has nothing to name: in a window this wide the pane
+// beside the thread runs from about 900 to 1190 across.
+When('I click in the bar of the pane beside the thread', async function (this: ThreadbearWorld) {
+  await this.app.do({ cmd: 'resize', w: 1240, h: 800 });
+  await this.app.do({ cmd: 'click-at', x: 1100, y: 14 });
+});
+
 When('the agent asks to show the {string} panel as a tab', async function (this: ThreadbearWorld, panel: string) {
   const d = await this.app.dump();
   const threadId = d.selection?.id;
