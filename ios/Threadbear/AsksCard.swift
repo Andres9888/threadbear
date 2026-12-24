@@ -529,19 +529,25 @@ private extension ISO8601DateFormatter {
 }
 
 /// A finished turn's work, folded into one line that opens to it, as the
-/// Mac shows it. The reply sits under it, outside the fold.
+/// Mac shows it. The reply sits under it, outside the fold. Only its own
+/// line is grey: what the agent said inside keeps its colours, links too.
 struct WorkedView: View {
     let worked: WorkedTurn
+    @State private var open = Self.startOpen
+    @Environment(AppModel.self) private var model
+
+    /// For screenshots of what's inside (scripts/sim-shots.sh).
+    private static let startOpen = ProcessInfo.processInfo.arguments.contains("-ThreadbearWorkedOpen")
 
     var body: some View {
-        DisclosureGroup {
+        DisclosureGroup(isExpanded: $open) {
             WorkedItems(worked: worked)
                 .padding(.top, 6)
+                .tint(model.accentColor)
         } label: {
-            Text(worked.title)
+            Text(worked.title).foregroundStyle(.secondary)
         }
         .font(.footnote)
-        .foregroundStyle(.secondary)
         .tint(.secondary)
     }
 }
@@ -558,7 +564,6 @@ struct WorkedItems: View {
                     if message.role == .assistant {
                         MarkdownText(message.text, seq: message.seq)
                             .font(.subheadline)
-                            .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .step(message.seq)
                     } else {

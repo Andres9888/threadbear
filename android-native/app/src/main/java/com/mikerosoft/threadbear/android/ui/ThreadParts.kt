@@ -108,8 +108,7 @@ fun ItemView(item: ThreadItem, pinned: Map<Int, List<MessageImage>> = emptyMap()
         is ThreadItem.Message -> when {
             item.message.plan -> PlanCard(item.message)
             nested && item.message.role == Role.ASSISTANT -> StepLine(item.message.seq) {
-                MarkdownText(item.message.text, Modifier.fillMaxWidth(), MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurfaceVariant),
-                    seq = item.message.seq)
+                MarkdownText(item.message.text, Modifier.fillMaxWidth(), MaterialTheme.typography.bodyMedium, seq = item.message.seq)
             }
             else -> MessageView(item.message, pinned[item.message.seq].orEmpty())
         }

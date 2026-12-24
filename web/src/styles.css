@@ -240,6 +240,8 @@ code, pre { font-family: var(--mono); font-size: 13px; }
 .worked > summary .chev, .tool-line .chev { flex: none; width: 11px; height: 11px; margin-left: 4px; color: var(--faint-icon); transition: transform 0.14s ease; }
 .worked[open] > summary .chev, .tool-line .chev.open { transform: rotate(90deg); }
 .worked-body { margin: 2px 0 6px 18px; display: flex; flex-direction: column; gap: 4px; font-size: 14px; color: var(--muted); }
+/* What the agent said on the way keeps its colour, as on the desktop: only the tool lines are grey. */
+.worked-body .md { color: var(--text); }
 .tool-run { color: var(--muted); font-size: 14px; line-height: 20px; }
 .tools { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .tools li.tool-static {

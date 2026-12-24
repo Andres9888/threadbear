@@ -47,6 +47,7 @@ shot search -ThreadbearSearch settings
 shot approval -ThreadbearOpen a1
 shot question -ThreadbearOpen a2
 shot reply -ThreadbearOpen a3
+shot worked-open -ThreadbearOpen a3 -ThreadbearWorkedOpen
 shot running -ThreadbearOpen a5
 shot folded -ThreadbearOpen a8
 shot notes -ThreadbearNotes -ThreadbearOpen notes
