@@ -136,6 +136,23 @@ Feature: Other runners' threads
     And the pictures of my message say "Couldn't get it from mac-mini"
     Then pressing the picture chip in my message says it couldn't show picture 1 of 1 "backblaze.png"
 
+  # One its agent shows in a reply came as its words alone, a link that
+  # opened nothing.
+  @transcript.images @remote-threads
+  Scenario: A picture in another Mac's reply shows, and opens in the viewer
+    When I open the thread "Tidy the media drive"
+    And I click the picture "backblaze.png" in the reply
+    Then the viewer shows picture 1 of 1 "backblaze.png"
+
+  @transcript.images @remote-threads
+  Scenario: A picture in another Mac's reply that couldn't be got is asked for again by a click
+    Given mac-mini's pasted pictures were never put up
+    When I open the thread "Tidy the media drive"
+    And mac-mini's pictures are put up
+    And I click the reply's picture that couldn't be got
+    And I click the picture "backblaze.png" in the reply
+    Then the viewer shows picture 1 of 1 "backblaze.png"
+
   @sidebar.row.remote @remote-threads
   Scenario: It takes a message like any other thread
     When I open the thread "Tidy the media drive"

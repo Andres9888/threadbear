@@ -1835,6 +1835,12 @@ async function dispatch(client, method, p) {
       // put up; anything else is refused as the real runner refuses it
       // (runner/src/rpc.ts), never this Mac's file at the same path.
       if (!client.as && typeof p.runnerId === 'string') {
+        // One in a reply there is asked for by its reply (remote_pictures.rs).
+        const inReply = /^threadbear-relay:mini_media\/\d+\/Reply (.+)$/.exec(p.path)?.[1];
+        if (remotePicturesUp && p.runnerId === BRUCE && inReply === BRUCE_FILES.picture) {
+          await sleep(400);
+          return { ...readFile({ as: BRUCE }, { ...p, path: inReply }), path: p.path };
+        }
         if (remotePicturesUp && p.runnerId === BRUCE && pastedOn(BRUCE, p.path)) {
           await sleep(400);
           return readFile({ as: BRUCE }, p);
@@ -5139,7 +5145,7 @@ function addRemoteDemo() {
         push({ type: 'tool.result', itemId, ok: true, text: tool.text, truncated: Boolean(tool.blobPath), ...(tool.blobPath ? { blobPath: tool.blobPath } : {}), images: [] }, turnId);
       }
       if (turn.answer) {
-        push({ type: 'assistant.text', itemId: `${id}_m${i}`, text: turn.answer }, turnId);
+        push({ type: 'assistant.text', itemId: turn.answerId ?? `${id}_m${i}`, text: turn.answer }, turnId);
         push({ type: 'turn.completed', outcome: 'completed', durationMs: 42_000, ...(turn.needs ? { needs: turn.needs } : {}) }, turnId);
         summary.preview = safeSlice(turn.answer.replace(/\s+/g, ' '), 0, 140);
       }
@@ -5160,7 +5166,9 @@ function addRemoteDemo() {
     origin: 'phone',
     // Output past the runner's cut, kept whole in a blob on mac-mini.
     tools: [{ command: 'fdupes -r /Volumes/Media/Footage', text: bruceFile(BRUCE_FILES.blob).slice(0, 600), blobPath: BRUCE_FILES.blob }],
-    answer: `Found 14 duplicates, 61 GB in all. I listed them in \`duplicates.txt\` and left the files alone.\n\nThe [full scan](<${BRUCE_FILES.blob}>) has every match.`,
+    answer: `Found 14 duplicates, 61 GB in all. I listed them in \`duplicates.txt\` and left the files alone.\n\nThe [full scan](<${BRUCE_FILES.blob}>) has every match.\n\n![Footage by folder](<${BRUCE_FILES.picture}>)`,
+    // As the relay names a reply, which its picture is asked for by.
+    answerId: 'relay-5',
     needs: 'nothing',
   }]);
   // Its Highlights: the list it wrote, a path on mac-mini.

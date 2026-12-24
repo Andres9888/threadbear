@@ -231,6 +231,25 @@ test('at most fifty messages are read in one call, and thirty pictures of each',
   assert.equal(many.length, 30);
 });
 
+// A picture an agent shows in its reply there (24 Dec 2026): it's put up for
+// the phone, but the Mac app drew only its words.
+test("the owner key reads one reply's picture by its seq and address, and nothing else", async () => {
+  const s = await setup();
+  const src = '/Users/b/x/chart.png';
+  const put = (seq: number, at: string, storageId: string, mediaType = 'image/png') => s.ctx.db.insert('replyImages', { threadId: 'B', seq, path: at, src: at, storageId, mediaType });
+  await put(8, src, s.file('chart-8'));
+  await put(9, src, s.file('chart-9'));
+  await put(9, '/Users/b/x/clip.mp4', s.file('clip'), 'video/mp4');
+  await put(9, '/Users/b/x/gone.png', 'file-never-stored');
+  const read = (more: Record<string, unknown> = {}) => call(s.ctx, relay.replyPicture, { key: OWNER, threadId: 'B', seq: 8, src, ...more });
+  // The file as that reply had it, though a later one shows it again.
+  assert.deepEqual(await read(), { url: 'https://files.example/chart-8', mediaType: 'image/png' });
+  assert.deepEqual(await read({ seq: 9 }), { url: 'https://files.example/chart-9', mediaType: 'image/png' });
+  for (const none of [{ seq: 7 }, { seq: 1.5 }, { threadId: 'other' }, { src: '/Users/b/x/other.png' }, { seq: 9, src: '/Users/b/x/clip.mp4' }, { seq: 9, src: '/Users/b/x/gone.png' }]) assert.equal(await read(none), null, JSON.stringify(none));
+  assert.equal(await outcome(read({ key: MINI_KEY })), 'forbidden');
+  assert.equal(await outcome(read({ key: 'wrong' })), 'auth');
+});
+
 // The row says how many pictures its message came with (API 87), so the
 // relay doesn't guess from the words, and the relay's reads carry it.
 test("a message row's picture count is kept and read back by the relay, and a bad one is left off", async () => {

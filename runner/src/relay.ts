@@ -198,6 +198,11 @@ const FILE_MOST_BYTES = 48 * 1024 * 1024;
 // The path of a picture a message came with that isn't up, in the place of
 // that Mac's own: its thread, its row's seq and which picture.
 const NOT_UP = /^threadbear-relay:([^/]+)\/(\d{1,16})\/Picture (\d{1,3})$/;
+// A picture an agent shows in its reply there, as the app asks for it: the
+// thread, the reply's row and the address as written (remote_pictures.rs).
+const IN_REPLY = /^threadbear-relay:([^/]+)\/(\d{1,16})\/Reply (.{1,4096})$/;
+// How often one still going up is asked about, for PICTURE_WAIT_MS.
+const REPLY_PICTURE_EVERY_MS = 2_000;
 const notUpPath = (threadId: string, seq: number, n: number) => `threadbear-relay:${threadId}/${seq}/Picture ${n}`;
 const KEPT_THERE = 'Files on another runner are kept there for now.';
 // A send or a new thread with pictures answers within this, as the app gives
@@ -1891,9 +1896,12 @@ export class Relay {
    * that wasn't up (notUpPath) waits while it's going up, and is otherwise
    * asked of the backend again. And a picture in this runner's own inbox:
    * the app draws a message it has just sent there with the paths it sent,
-   * until that runner shows it. Any other file stays there.
+   * until that runner shows it. One in a reply there comes by its reply
+   * (IN_REPLY). Any other file stays there.
    */
   async readFile(runnerId: string, path: string, maxBytes?: number): Promise<RelayFile> {
+    const inReply = IN_REPLY.exec(path);
+    if (inReply) return this.readReplyPicture(runnerId, path, { threadId: inReply[1]!, seq: Number(inReply[2]), src: inReply[3]! }, maxBytes);
     let found: { picture: RelayPicture; at: string } | undefined;
     // By the runner the index lists each thread on now: a watch follows a move only at its next call.
     const watches = [...this.watches.values()].filter((w) => (this.find(w.threadId)?.runnerId ?? w.runnerId) === runnerId).sort((a, b) => b.usedAt - a.usedAt);
@@ -1938,15 +1946,39 @@ export class Relay {
       if (!picture) throw new RpcError(ErrorCode.other, `That picture didn't reach Convex from ${this.runnerName(runnerId)}, so it's only there.`);
       found = { picture, at: row.at };
     }
+    return this.downloadPicture(path, found.picture, found.at, maxBytes);
+  }
+
+  // That runner sends a reply's words and then uploads its pictures, so one
+  // in a reply that has just come is asked about until it's up.
+  private async readReplyPicture(runnerId: string, path: string, which: { threadId: string; seq: number; src: string }, maxBytes?: number): Promise<RelayFile> {
+    if (this.find(which.threadId)?.runnerId !== runnerId) throw new RpcError(ErrorCode.other, KEPT_THERE);
+    const { clock } = this.deps;
+    const at = Date.parse(this.watches.get(which.threadId)?.rows.get(which.seq)?.at ?? '');
+    const giveUpAt = Math.abs(clock.now() - at) < FRESH_MS ? clock.now() + PICTURE_WAIT_MS : 0;
+    for (;;) {
+      let picture: { url: string; mediaType: string } | null;
+      try {
+        picture = (await this.read('relay:replyPicture', which)) as typeof picture;
+      } catch (e) {
+        throw new RpcError(ErrorCode.other, `Couldn't get that picture from Convex: ${sayWhy(e)}`);
+      }
+      if (picture) return this.downloadPicture(path, picture, new Date(Number.isFinite(at) ? at : clock.now()).toISOString(), maxBytes);
+      if (clock.now() >= giveUpAt) throw new RpcError(ErrorCode.other, `That picture didn't reach Convex from ${this.runnerName(runnerId)}, so it's only there.`);
+      await new Promise<void>((resolve) => void clock.setTimeout(resolve, REPLY_PICTURE_EVERY_MS));
+    }
+  }
+
+  private async downloadPicture(path: string, picture: { url: string; mediaType: string }, at: string, maxBytes?: number): Promise<RelayFile> {
     const download = this.deps.source()?.download;
     if (!download) throw new RpcError(ErrorCode.other, KEPT_THERE);
     let bytes: Uint8Array;
     try {
-      bytes = await download(found.picture.url);
+      bytes = await download(picture.url);
     } catch (e) {
       throw new RpcError(ErrorCode.other, `Couldn't get that picture from Convex: ${(e as Error)?.message ?? e}`);
     }
-    return fileOf(path, bytes, found.picture.mediaType, found.at, maxBytes);
+    return fileOf(path, bytes, picture.mediaType, at, maxBytes);
   }
 
   // ---------------------------------------------------------------- actions

@@ -190,6 +190,10 @@ When('I click picture {int} of my message', async function (this: ThreadbearWorl
   await this.app.do({ cmd: 'click-at', x: Number(x), y: Number(y) });
 });
 
+When("mac-mini's pictures are put up", async function (this: ThreadbearWorld) {
+  await this.app.do({ cmd: 'mock', method: 'remotePictures', params: { up: true } });
+});
+
 Given("mac-mini's pasted pictures were never put up", async function (this: ThreadbearWorld) {
   await this.app.do({ cmd: 'mock', method: 'remotePictures', params: { up: false } });
 });

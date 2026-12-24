@@ -227,6 +227,70 @@ pub(crate) fn retry(runner: &str, path: &str, cx: &mut App) {
     }
 }
 
+/// The pictures in one reply on another Mac (`![chart](/a/chart.png)`), and
+/// how to ask for them: that Mac puts each up for the phone, kept by the
+/// reply's row and the address as written. Ben Whitney's idea (24 Dec 2026:
+/// only its words showed here).
+#[derive(Clone)]
+pub(crate) struct ReplyPictures {
+    pub(crate) runner: String,
+    pub(crate) runner_name: String,
+    pub(crate) client: Arc<Client>,
+    /// `threadbear-relay:<thread>/<seq>/Reply `, which the address follows.
+    place: String,
+}
+
+impl ReplyPictures {
+    /// For the reply `item_id`, which the relay names by its row there,
+    /// `relay-<seq>`; None for any other.
+    pub(crate) fn new(
+        runner: &str,
+        runner_name: String,
+        client: Arc<Client>,
+        thread: &str,
+        item_id: &str,
+    ) -> Option<Self> {
+        Some(ReplyPictures {
+            runner: runner.to_owned(),
+            runner_name,
+            client,
+            place: reply_place(thread, item_id)?,
+        })
+    }
+
+    /// The path that asks for the picture at `url`, if that Mac puts it up.
+    /// It ends as the file does, so the viewer names it as the file.
+    pub(crate) fn path(&self, url: &str) -> Option<String> {
+        put_up(url).then(|| format!("{}{url}", self.place))
+    }
+
+    pub(crate) fn picture(&self, path: &str, cx: &mut App) -> Picture {
+        asked(&self.runner, path, &self.client, None, cx)
+    }
+}
+
+fn reply_place(thread: &str, item_id: &str) -> Option<String> {
+    let seq: u64 = item_id.strip_prefix("relay-")?.parse().ok()?;
+    Some(format!("threadbear-relay:{thread}/{seq}/Reply "))
+}
+
+/// Whether a reply's picture is one its Mac puts up: a file there, of a kind
+/// the phone shows (`localImagePath`, runner/src/share-images.ts). Never a web
+/// address, which stays a link nothing loads.
+pub(crate) fn put_up(url: &str) -> bool {
+    let is_file = (url.starts_with('/') && !url.starts_with("//"))
+        || url.starts_with("~/")
+        || url.starts_with("file:///")
+        || threadbear_core::reducer::text::is_windows_path(url);
+    let name = url.to_ascii_lowercase();
+    is_file
+        && url.len() <= 4096
+        && !url.contains(char::is_control)
+        && [".png", ".jpg", ".jpeg", ".gif", ".webp"]
+            .iter()
+            .any(|kind| name.ends_with(kind))
+}
+
 /// What a tile with no picture says (`remoteWords`).
 pub(crate) fn words(picture: &Picture, runner_name: &str) -> Option<String> {
     match picture {
@@ -310,4 +374,43 @@ pub(crate) fn tile_point_command(
     let (x, y) = crate::automation::whole_point(tile.visible_bounds())
         .ok_or("that picture isn't on screen")?;
     Ok(json!(format!("ok {x} {y} {name}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{not_up_yet, put_up, reply_place};
+
+    #[test]
+    fn a_replys_picture_is_asked_for_by_its_row_there() {
+        let place = reply_place("t1", "relay-12").unwrap();
+        assert_eq!(place, "threadbear-relay:t1/12/Reply ");
+        let path = format!("{place}/Users/b/my shots/map.png");
+        assert!(not_up_yet(&path), "never read as a file here");
+        assert_eq!(
+            threadbear_core::highlights::last_component(&path),
+            "map.png"
+        );
+        assert_eq!(reply_place("t1", "msg_12"), None);
+    }
+
+    #[test]
+    fn only_a_picture_file_there_is_asked_for() {
+        for url in ["/a/b.png", "~/b.JPG", "file:///a/b%20c.webp", r"C:\a\b.gif"] {
+            assert!(put_up(url), "{url}");
+        }
+        for url in [
+            "https://x.y/c.png",
+            "//host/share/c.png",
+            "file://host/c.png",
+            "shot.png",
+            "/a/clip.mp4",
+            "/etc/passwd",
+            "data:image/png;base64,AAAA",
+            "threadbear-relay:t/1/Reply /a/b.png",
+            "/a/b\n.png",
+            "",
+        ] {
+            assert!(!put_up(url), "{url}");
+        }
+    }
 }

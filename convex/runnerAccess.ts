@@ -328,6 +328,8 @@ export const ACCESS: Record<string, Access> = {
   remoteBody: 'owner',
   // The pictures pasted into another runner's messages, with their URLs (API 87).
   picturesAtSeqs: 'owner',
+  // One picture another runner's agent shows in its reply, with its URL.
+  replyPicture: 'owner',
   // Another runner's design review stills, clips, sounds and HTML files (API 131).
   reviewImages: 'owner',
   // Asking another runner (relay.ts): a runner key files and reads back its
