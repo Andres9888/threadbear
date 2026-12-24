@@ -1,10 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { makeHarness, tick } from '../helpers/fakes.ts';
 import { Scheduler } from '../../src/schedules.ts';
 import { nullLogger } from '../../src/log.ts';
 import { scheduledMessageId, SAVE_RETRY_MS } from '../../src/runner.ts';
 import { checkOutcome } from '../../src/schedule-check.ts';
+import { EventLog } from '../../src/store.ts';
 
 function running() {
   const h = makeHarness();
@@ -850,4 +853,71 @@ test('outside content whose hold note fails to write still detaches the live Ful
   await tick(8);
   // Outside message must NOT be sent to the original Full-access session.
   assert.equal(fullSession.sent.some((m) => m.text.includes('External email body')), false);
+});
+
+// 24 Dec 2026: 25 seconds of a thread's messages and tool calls were gone for
+// good after the disk filled up mid-turn.
+test('what a thread says while the disk is full is kept, and saved once there is room', async () => {
+  const { h, thread, turnId, s } = running();
+  await tick(4);
+  const file = path.join(h.store.threadDir(thread.id), 'events.ndjson');
+  const onDisk = () => new EventLog(file).read(1, 999) as any[];
+  const before = onDisk().length;
+  const notices = () => (h.notes.filter((n) => n.method === 'runner.notice') as Array<{ params: { message: string } }>).map((n) => n.params.message);
+  const real = fs.appendFileSync;
+  (fs as any).appendFileSync = (f: string, data: Buffer) => {
+    if (f === file) throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+    return real(f, data);
+  };
+  try {
+    s.text('m1', 'Reading the code.');
+    s.out({ kind: 'event', event: { type: 'tool.call', itemId: 't1', name: 'Bash', kind: 'command', input: { command: 'ls' } } } as any);
+    s.out({ kind: 'event', event: { type: 'tool.result', itemId: 't1', ok: true, text: 'a.ts' } } as any);
+    s.out({ kind: 'event', event: { type: 'system.note', text: 'A note from the CLI' } } as any);
+    s.text('m2', 'Done.');
+    s.result();
+    await tick(8);
+    assert.equal(onDisk().length, before);
+    assert.ok(h.events(thread.id).some((e) => e.type === 'assistant.text' && e.text === 'Done.'), 'the app still sees it');
+    assert.equal(h.runner.mustGet(thread.id).rec.status, 'idle', 'the turn ends');
+    assert.equal(notices().length, 1, notices().join(' | '));
+    assert.match(notices()[0], /disk is full.*kept in memory/);
+    // A message must be on disk before it is sent: it waits in the queue.
+    h.runner.send(thread.id, 'Next job');
+    await tick(8);
+    assert.equal(s.sent.length, 1);
+    h.clock.advance(SAVE_RETRY_MS);
+    await tick(8);
+    assert.equal(notices().filter((n) => /kept in memory/.test(n)).length, 1, 'said once');
+  } finally {
+    (fs as any).appendFileSync = real;
+  }
+  h.clock.advance(SAVE_RETRY_MS);
+  await tick(8);
+  const saved = onDisk();
+  assert.deepEqual(saved.map((e) => e.seq), saved.map((_, i) => i + 1));
+  assert.deepEqual(saved.slice(before).filter((e) => e.turnId === turnId && !['turn.completed'].includes(e.type)).map((e) => e.text ?? e.name), ['Reading the code.', 'Bash', 'a.ts', 'A note from the CLI', 'Done.']);
+  assert.ok(saved.some((e) => e.type === 'turn.completed' && e.turnId === turnId));
+  assert.equal(s.sent.filter((m) => m.text.includes('Next job')).length, 1, 'the waiting message goes once');
+});
+
+test('a thread is not handed over while some of it is only in memory', async () => {
+  const { h, thread, s } = running();
+  const file = path.join(h.store.threadDir(thread.id), 'events.ndjson');
+  const real = fs.appendFileSync;
+  (fs as any).appendFileSync = (f: string, data: Buffer) => {
+    if (f === file) throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+    return real(f, data);
+  };
+  try {
+    s.text('m1', 'Only in memory');
+    s.result();
+    await tick(4);
+    await assert.rejects(h.runner.letGo(h.runner.mustGet(thread.id)), /ENOSPC/);
+    assert.ok(h.events(thread.id).some((e) => e.text === 'Only in memory'));
+  } finally {
+    (fs as any).appendFileSync = real;
+  }
+  await h.runner.letGo(h.runner.mustGet(thread.id));
+  assert.ok((new EventLog(file).read(1, 999) as any[]).some((e) => e.text === 'Only in memory'));
 });

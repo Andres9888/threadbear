@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { EventLog, ThreadStore, type ThreadRecord } from '../../src/store.ts';
+import { EventLog, HELD_MAX_BYTES, ThreadStore, type ThreadRecord } from '../../src/store.ts';
 import { ensureHome, readToken, paths } from '../../src/config.ts';
 import type { PersistedEvent } from '../../src/protocol.ts';
 import { tmpDir } from '../helpers/tmp.ts';
@@ -183,6 +183,63 @@ test('data dir layout and a 0600 token', () => {
   assert.ok(token.length >= 40);
   ensureHome(home);
   assert.equal(readToken(home), token, 'token is kept across starts');
+});
+
+// Fails every write to an events.ndjson while `full()`, part way through as a full disk does.
+function diskFull(full: () => boolean, code = 'ENOSPC'): () => void {
+  const real = fs.appendFileSync;
+  (fs as any).appendFileSync = (f: string, data: Buffer) => {
+    if (!full()) return real(f, data);
+    real(f, data.subarray(0, 10));
+    throw Object.assign(new Error(`${code}: write`), { code });
+  };
+  return () => { (fs as any).appendFileSync = real; };
+}
+
+test('events held while the disk is full are read back in order, then saved in order', () => {
+  const file = path.join(tmpDir(), 'events.ndjson');
+  const log = new EventLog(file);
+  log.append(ev(1));
+  let full = true;
+  const restore = diskFull(() => full);
+  try {
+    log.append(ev(2), { hold: true });
+    log.append(ev(3), { hold: true });
+    assert.equal(log.lastSeq, 3);
+    assert.equal(log.holding, 2);
+    assert.deepEqual(log.read(1, 3), [ev(1), ev(2), ev(3)]);
+    assert.deepEqual(log.read(3, 3), [ev(3)]);
+    assert.deepEqual(new EventLog(file).read(1, 9), [ev(1)], 'nothing half written');
+    // What must be on disk before anything acts on it still says it isn't.
+    assert.throws(() => log.append(ev(4)), /ENOSPC/);
+    assert.throws(() => log.saveHeld(), /ENOSPC/);
+    assert.equal(log.lastSeq, 3);
+    full = false;
+    log.append(ev(4));
+    assert.equal(log.holding, 0);
+  } finally {
+    restore();
+  }
+  assert.deepEqual(log.read(1, 4), [1, 2, 3, 4].map((n) => ev(n)));
+  assert.deepEqual(new EventLog(file).read(1, 4), [1, 2, 3, 4].map((n) => ev(n)));
+});
+
+test('only a full disk holds events, and only up to a limit', () => {
+  const log = new EventLog(path.join(tmpDir(), 'events.ndjson'));
+  let restore = diskFull(() => true, 'EACCES');
+  try {
+    assert.throws(() => log.append(ev(1), { hold: true }), /EACCES/);
+  } finally {
+    restore();
+  }
+  restore = diskFull(() => true);
+  try {
+    log.append(ev(1, 'x'.repeat(HELD_MAX_BYTES - 1000)), { hold: true });
+    assert.throws(() => log.append(ev(2, 'y'.repeat(2000)), { hold: true }), /ENOSPC/);
+    assert.equal(log.lastSeq, 1);
+  } finally {
+    restore();
+  }
 });
 
 test('an append that fails leaves no half line behind for the next one', () => {
