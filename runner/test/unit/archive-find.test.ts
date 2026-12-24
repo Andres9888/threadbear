@@ -803,14 +803,23 @@ test("a computer whose reads never end is given up in its share of the time, and
 });
 
 // The search's clock and its timers, moved on only once nothing's left to do but wait.
+let at = 0;
+let due: { at: number; go: () => void }[] = [];
+const after = (ms: number) => new Promise<void>((go) => due.push({ at: at + ms, go }));
 async function onClock<T>(t: TestContext, ms: number, search: (left: () => number) => Promise<T>): Promise<{ got: T; at: number }> {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  let at = 0;
+  at = 0;
+  due = [];
   let got: { got: T; at: number } | undefined;
   const run = search(() => ms - at).then((x) => void (got = { got: x, at }));
-  for (; !got && at < ms * 2; at += 10) {
+  while (!got && at < ms * 2) {
     await new Promise((r) => setImmediate(r));
-    if (!got) t.mock.timers.tick(10);
+    if (got) break;
+    at += 10;
+    t.mock.timers.tick(10);
+    const now = due.filter((x) => x.at <= at);
+    due = due.filter((x) => x.at > at);
+    for (const x of now) x.go();
   }
   t.mock.timers.reset();
   assert.ok(got, 'it never ended');
@@ -851,7 +860,7 @@ function slowly(segs: Made[], ms: number): { segs: FindSegment[]; most: Map<stri
     on.set(id, (on.get(id) ?? 0) + 1);
     most.set(id, Math.max(most.get(id) ?? 0, on.get(id)!));
     all = Math.max(all, [...on.values()].reduce((x, y) => x + y, 0));
-    await new Promise((r) => setTimeout(r, ms));
+    await after(ms);
     on.set(id, on.get(id)! - 1);
     return s.readPart(...a);
   };
