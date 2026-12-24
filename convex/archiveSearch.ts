@@ -108,7 +108,7 @@ export const searchAnswer = v.object({
   others: v.optional(v.literal(true)),
   unread: v.array(v.string()),
   leftOut: v.array(v.string()),
-  leftOutOn: v.optional(v.array(v.object({ runnerId: v.string(), words: v.array(v.string()) }))),
+  leftOutOn: v.optional(v.array(v.object({ runnerId: v.string(), words: v.array(v.string()), big: v.optional(v.literal(true)) }))),
   more: v.boolean(),
   unsure: v.number(),
   capped: v.optional(v.union(v.literal('time'), v.literal('text'))),

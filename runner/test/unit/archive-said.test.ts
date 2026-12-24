@@ -87,6 +87,7 @@ test('words not searched for, places not checked, and that there may be more', (
   const c = [computerOf(MAC, fine(at(14, 5)), WHOLE, none)];
   assert.deepEqual(say(c, { leftOut: ['the', 'file'] }).slice(1), ['Not searched for, as too common, single letters or too many: the, file.']);
   assert.deepEqual(say(c, { leftOutOn: [{ runnerId: c[0]!.runnerId, words: ['the'] }] }).slice(1), [`Not searched for on ${c[0]!.name}, as too common there: the.`]);
+  assert.deepEqual(say(c, { leftOutOn: [{ runnerId: c[0]!.runnerId, words: ['port'], big: true }] }).slice(1), [`Not searched for on ${c[0]!.name}, as there's more of it there than one search may read: port.`]);
   assert.deepEqual(say(c, { more: true }).slice(1), ['There may be more: use more words, or dates.']);
   assert.deepEqual(say(c, { more: true, unsure: 4, capped: 'time' }).slice(1), ["4 more that may match couldn't be checked in time.", 'There may be more: use more words, or dates.']);
 });

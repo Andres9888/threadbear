@@ -4,7 +4,7 @@
 // leaves out to keep to its limits, and that it says so.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { findInSegments, FIND_LIMITS, readsOf, textHolds, type FindLimits, type FindOptions, type FindSegment, type Place } from '../../src/archive-find.ts';
+import { findInSegments, FIND_LIMITS, readsOf, textHolds, type FindAnswer, type FindLimits, type FindOptions, type FindSegment, type Place } from '../../src/archive-find.ts';
 import { recencyFactor } from '../../src/archive-docs.ts';
 import { ftsTokens, minuteOf, PART_BYTES, SegmentReader } from '../../src/archive-segment.ts';
 import { SegmentWriter } from '../../src/archive-segment-build.ts';
@@ -250,10 +250,10 @@ test('a ranked search leaves out words too common to tell events apart, before t
 const months = (runnerId: string, n: number, texts: string[], more: { broken?: number } = {}) =>
   Array.from({ length: n }, (_, i) => segment(events(T0 + i * DAY, texts), { runnerId, t0: T0 + i * DAY, t1: i === n - 1 ? null : T0 + (i + 1) * DAY, broken: more.broken === i }));
 
-test("reads run out: the newest segments are searched, each computer's newest few before anyone's older ones, and how far back is said for each", async () => {
+test("reads run out: the newest segments are searched, each computer's up to its share, and how far back is said for each", async () => {
   const texts = [...many('apple', 60), ...many('other', 700)];
   const segs = [...months('busy', 40, texts), ...months('quiet', 5, texts).map((s) => ({ ...s, header: { ...s.header, t0: s.header.t0 - 100 * DAY, t1: s.header.t1 === null ? T0 - 90 * DAY : s.header.t1 - 100 * DAY } }))];
-  const got = await find(segs, 'apple', { limits: { ...RANGED, reads: 40, floor: 5 } });
+  const got = await find(segs, 'apple', { limits: { ...RANGED, reads: 40 } });
   assert.ok(got.cost.reads <= 40, String(got.cost.reads));
   assert.equal(got.cost.searched, 20);
   assert.deepEqual(got.reach, [
@@ -261,9 +261,6 @@ test("reads run out: the newest segments are searched, each computer's newest fe
     { runnerId: 'quiet', segments: 5, searched: 5 },
   ]);
   assert.equal(got.matched, 20 * 60);
-  // Without the floor the quiet one's, all older, would have none.
-  const none = await find(segs, 'apple', { limits: { ...RANGED, reads: 40, floor: 0 } });
-  assert.deepEqual(none.reach[1], { runnerId: 'quiet', segments: 5, searched: 0, none: true });
 });
 
 test('bytes run out: the commonest words go first, then the oldest segments; both are said, and no more is read than the limit', async () => {
@@ -279,10 +276,11 @@ test('bytes run out: the commonest words go first, then the oldest segments; bot
     assert.ok(bytes > 2 * entries && bytes < all.cost.bytes, 'only the postings are too much');
     const got = await find(segs, 'apple pear', { limits: { ...RANGED, bytes } });
     assert.ok(got.cost.bytes <= bytes);
-    return [got.words, got.leftOut, got.cost.searched, got.reach[0]!.from];
+    assert.deepEqual([got.leftOut, got.leftOutOn], [[], [{ runnerId: 'a', words: ['pear'], big: true }]], 'not said to be common');
+    return [got.words, got.cost.searched, got.reach[0]!.from];
   };
-  assert.deepEqual(await search(entries + apple), [['apple'], ['pear'], 5, undefined]);
-  assert.deepEqual(await search(entries + 0.7 * apple), [['apple'], ['pear'], 3, T0 + 3 * DAY]);
+  assert.deepEqual(await search(entries + apple), [['apple'], 5, undefined]);
+  assert.deepEqual(await search(entries + 0.7 * apple), [['apple'], 3, T0 + 3 * DAY]);
 });
 
 test('reads run out on the postings: no more than the limit, and the oldest looked up go unsearched', async () => {
@@ -651,7 +649,7 @@ test('when bytes run out the word with most to read goes, not the one most segme
   const segs = [seg(0, [...many('apple pear', 100), ...many('apple', 9000)]), seg(1, many('pear', 20_000))];
   const bytes = 4 * 4096 + 5000;
   const got = await find(segs, 'apple pear', { mode: 'exact', limits: { ...RANGED, bytes: Math.max(bytes, 2 * 4 * 4096) } });
-  assert.deepEqual([got.leftOut, got.cost.searched], [['apple'], 2]);
+  assert.deepEqual([got.leftOut, got.leftOutOn, got.cost.searched], [[], [{ runnerId: 'a', words: ['apple'], big: true }], 2]);
   assert.ok(got.places.length > 0);
 });
 
@@ -689,42 +687,100 @@ test('a word common over all the segments, though not in the biggest, is left ou
   assert.deepEqual([got.words, got.leftOut, got.matched], [['rare'], ['often'], 8]);
 });
 
-test("one computer's index doesn't say which words are looked for in another's: not by what it says it holds, nor by how much of a word it has", async () => {
-  const mine = [0, 1, 2].map((i) => segment(events(T0 + i * DAY, [...many('needle', 3), ...many('rare', 2), ...many('other', 200)], i + 1), { runnerId: 'main', t0: T0 + i * DAY, t1: T0 + (i + 1) * DAY }));
-  const own = await find(mine, 'needle rare', { limits: FREE });
-  // It has as many events as fit, each with the word: common there, and over both together.
-  const full = [0, 1].map((i) => segment(events(T0 + (10 + i) * DAY, many('needle', 4000), i + 9), { runnerId: 'loud', t0: T0 + (10 + i) * DAY, t1: T0 + (11 + i) * DAY }));
-  const got = await find([...mine, ...full], 'needle rare', { limits: FREE });
-  const of = (p: { places: Place[] }) => p.places.filter((x) => x.runnerId === 'main').map(where).sort();
-  assert.equal(of(own).length, 15);
-  assert.deepEqual(of(got), of(own), 'all the main one has');
-  assert.deepEqual([got.words, got.leftOut, got.leftOutOn], [['needle', 'rare'], [], [{ runnerId: 'loud', words: ['needle'] }]]);
-  // More of a word than all a search may read: it goes from that computer's text alone.
-  const big = [...many('needle', 4000), ...many('rare', 5000), ...many('other', 1000)];
-  const heavy = [0, 1].map((i) => segment(events(T0 + (10 + i) * DAY, big, i + 9), { runnerId: 'loud', t0: T0 + (10 + i) * DAY, t1: T0 + (11 + i) * DAY }));
-  const some = await find([...mine, ...heavy], 'needle rare', { limits: { ...FREE, bytes: 90_000, whole: 0 } });
-  assert.deepEqual(of(some), of(own));
-  assert.ok(some.cost.bytes <= 90_000);
-  assert.deepEqual(some.leftOut, []);
+// Each computer's part of an answer, and what a search says of it: which events, how far back, what couldn't be read, what wasn't looked for.
+const partOf = (got: FindAnswer, runnerId: string) => ({
+  places: got.places.filter((p) => p.runnerId === runnerId).map((p) => `${p.num}:${p.seq}`).sort(),
+  reach: got.reach.find((x) => x.runnerId === runnerId),
+  failed: got.failed.filter((f) => f.runnerId === runnerId).map((f) => f.segment).sort(),
+  common: [...got.leftOut, ...got.leftOutOn.flatMap((x) => (x.runnerId === runnerId && !x.big ? x.words : []))].sort(),
+  big: got.leftOutOn.flatMap((x) => (x.runnerId === runnerId && x.big ? x.words : [])).sort(),
 });
 
-test("a word common in one small computer's text, not over all: looked for there too", async () => {
-  const mine = [0, 1].map((i) => segment(events(T0 + i * DAY, [...many('project', 2), ...many('rare', 1), ...many('other', 900)], i + 1), { runnerId: 'main', t0: T0 + i * DAY, t1: T0 + (i + 1) * DAY }));
-  const theirs = [0, 1].map((i) => segment(events(T0 + i * DAY, [...many('project', 20), ...many('other', 20)], i + 5), { runnerId: 'small', t0: T0 + i * DAY, t1: T0 + (i + 1) * DAY }));
-  const got = await find([...mine, ...theirs], 'project rare', { limits: FREE });
-  assert.equal(got.places.filter((p) => p.runnerId === 'small').length, 40);
-  assert.deepEqual([got.leftOut, got.leftOutOn], [[], []]);
+const SOME = ['alpha', 'beta', 'gamma', 'delta', 'zeta'];
+// A computer with a few segments of its own mix of words: some never there, some in a few events, some in most.
+// `base`: its threads' numbers start there (no two computers have a thread at once).
+function computer(r: () => number, runnerId: string, base: number): Made[] {
+  const share = SOME.map(() => (r() < 0.25 ? 0 : r() < 0.5 ? r() * 0.05 : r()));
+  return Array.from({ length: 1 + Math.floor(r() * 7) }, () => {
+    const t0 = T0 + Math.floor(r() * 40) * DAY;
+    const docs = Array.from({ length: 1 + Math.floor(r() ** 3 * 1200) }, (_, k): Doc => ({ num: base + Math.floor(k / 40), seq: k % 40, piece: 0, ts: t0 + Math.floor(r() * DAY), text: `${SOME.filter((_, i) => r() < share[i]!).join(' ')} f${k}x` }));
+    return segment(docs, { runnerId, t0, t1: r() < 0.2 ? null : t0 + DAY * (1 + Math.floor(r() * 3)), builtRev: 1 + Math.floor(r() * 5), broken: r() < 0.04 });
+  });
+}
+
+test("each computer's part of an answer is what a search of it alone finds with an even share of the reads and bytes, and what others left", async () => {
+  let cut = 0;
+  for (let seed = 0; seed < 120; seed++) {
+    const r = rng(seed);
+    const all = new Map(Array.from({ length: 2 + (seed % 3) }, (_, i) => `c${i}`).map((id, i) => [id, computer(r, id, 1000 * (i + 1))]));
+    // The one with least text first: what it doesn't use goes to the others.
+    const size = (id: string) => all.get(id)!.reduce((n, s) => n + s.header.bytes, 0);
+    const order = [...all.keys()].sort((a, b) => size(a) - size(b) || (a < b ? -1 : 1));
+    for (let q = 0; q < 4; q++) {
+      const query = SOME.filter(() => r() < 0.6).join(' ') || 'alpha';
+      const limits = { ...FREE, reads: 6 + Math.floor(r() * 150), bytes: Math.floor(20_000 + r() ** 2 * 600_000), ...(r() < 0.5 ? RANGED : {}) };
+      const mode = r() < 0.3 ? ('exact' as const) : ('ranked' as const);
+      const say = JSON.stringify([seed, query, mode, limits]);
+      const got = await find([...all.values()].flat(), query, { mode, limits });
+      assert.ok(got.cost.reads <= limits.reads && got.cost.bytes <= limits.bytes, say);
+      let { reads, bytes } = limits;
+      for (const [i, id] of order.entries()) {
+        const share = { reads: Math.floor(reads / (order.length - i)), bytes: Math.floor(bytes / (order.length - i)) };
+        // Never less than an even share, whatever the others hold.
+        assert.ok(share.reads >= Math.floor(limits.reads / order.length) && share.bytes >= Math.floor(limits.bytes / order.length), say);
+        const own = await find(all.get(id)!, query, { mode, limits: { ...limits, ...share } });
+        const [part, alone] = [partOf(got, id), partOf(own, id)];
+        assert.deepEqual([part.places, part.reach, part.failed], [alone.places, alone.reach, alone.failed], `${id} ${say}`);
+        // What wasn't looked for in it is said, if it was searched at all, and why.
+        if (own.cost.searched) assert.deepEqual([part.common, part.big], [alone.common, alone.big], `${id} ${say}`);
+        if (own.cost.searched < own.cost.segments || alone.big.length) cut++;
+        reads -= own.cost.reads;
+        bytes -= own.cost.bytes;
+      }
+    }
+  }
+  assert.ok(cut > 300, String(cut));
 });
 
-test("one computer's newest text takes no more than its share of the room while another has some to read", async () => {
-  const wide = segment(events(T0 + 20 * DAY, many('foo', 6000)), { runnerId: 'loud', t0: T0 + 20 * DAY, t1: null });
-  const mine = months('main', 5, [...many('foo', 200), ...many('other', 800)]);
-  const size = (await find([wide], 'foo', { limits: { ...RANGED, ...FREE } })).cost.bytes;
-  const got = await find([wide, ...mine], 'foo', { limits: { ...RANGED, bytes: size + 5 * 4096 + 2000 } });
-  assert.equal(got.reach.find((x) => x.runnerId === 'main')!.searched, 5);
-  // The rest of the room is anyone's.
-  const all = await find([wide, ...mine], 'foo', { limits: { ...RANGED, bytes: 2 * size } });
-  assert.deepEqual(all.reach.map((x) => x.searched), [1, 5]);
+const days = (runnerId: string, n: number, texts: string[], from = 0) => Array.from({ length: n }, (_, i) => segment(events(T0 + (from + i) * DAY, texts, from + i + 1), { runnerId, t0: T0 + (from + i) * DAY, t1: T0 + (from + i + 1) * DAY }));
+
+test("the main computer's part with a second one beside it: no word goes from it for what the other holds, or has more of than may be read", async () => {
+  const main = days('main', 3, [...many('needle', 3), ...many('rare', 2), ...many('other', 200)]);
+  const alone = partOf(await find(main, 'needle rare', { limits: FREE }), 'main');
+  assert.equal(alone.places.length, 15);
+  // More of a word than a search may read: alone there, or beside another word as big.
+  for (const texts of [many('needle', 9000), [...many('needle', 9000), ...many('rare', 9000)], [...many('needle', 900), ...many('other', 9000)]]) {
+    const got = await find([...main, ...days('loud', 2, texts, 10)], 'needle rare', { limits: { ...FREE, bytes: 100_000, whole: 0 } });
+    assert.deepEqual(partOf(got, 'main'), alone);
+    assert.ok(got.cost.bytes <= 100_000);
+  }
+});
+
+test("a word's left out of a computer's text only for a rarer one that's there, not for one another computer has", async () => {
+  const main = days('main', 2, [...many('project', 90), ...many('other', 210)]);
+  const mini = days('mini', 2, [...many('project', 30), 'fusebox', ...many('other', 69)], 10);
+  const got = await find([...main, ...mini], 'project fusebox', { limits: FREE });
+  assert.equal(got.places.filter((p) => p.runnerId === 'main').length, 180);
+  assert.deepEqual([got.words, got.leftOut, got.leftOutOn], [['project', 'fusebox'], [], [{ runnerId: 'mini', words: ['project'] }]]);
+});
+
+test("many segments of another computer's take no lookups from the main one's older text", async () => {
+  const words = Array.from({ length: 8 }, (_, i) => `usual${i}`);
+  const main = days('main', 24, [...Array.from({ length: 200 }, () => words.join(' ')), 'scarce', 'seldom', ...many('other', 200)]);
+  const query = [...words, 'scarce', 'seldom'].join(' ');
+  for (const n of [24, 36, 64]) {
+    const got = await find([...main, ...days('mini', n, many('unlike', 300), 100)], query, { limits: RANGED });
+    assert.equal(got.reach.find((x) => x.runnerId === 'main')!.searched, 24, String(n));
+  }
+});
+
+test("words left out are named of a computer that was searched, not of one that wasn't", async () => {
+  const main = days('main', 2, [...many('the', 5), ...many('rare', 5), ...many('more', 300)]);
+  // Its words are looked up, but there's no room for their postings.
+  const other = days('other', 2, [...many('the', 9000), ...many('rare', 9000)], 10);
+  const got = await find([...main, ...other], 'the rare', { limits: { ...RANGED, bytes: 66_000 } });
+  assert.deepEqual(got.reach.map((x) => x.searched), [2, 0]);
+  assert.deepEqual([got.words, got.leftOut, got.leftOutOn], [['the', 'rare'], [], []]);
 });
 
 test('an event in the minute a newer segment ends in may be past its end: not `old`', async () => {
@@ -750,10 +806,10 @@ test('a stretch of postings is a read for each part it touches', () => {
 });
 
 test("a segment whose postings don't fit takes no room from those after it, and of two with the same span the newer comes first", async () => {
-  const huge = segment(events(T0 + 10 * DAY, many('foo', 9000)), { runnerId: 'a', t0: T0 + 10 * DAY, t1: null });
+  const huge = segment(events(T0 + 10 * DAY, many('foo', 9000)), { runnerId: 'b', t0: T0 + 10 * DAY, t1: null });
   const others = months('b', 5, [...many('foo', 60), ...many('other', 800)]);
   const got = await find([huge, ...others], 'foo', { limits: { ...RANGED, bytes: 50_000 } });
-  assert.deepEqual(got.reach, [{ runnerId: 'a', segments: 1, searched: 0, none: true }, { runnerId: 'b', segments: 5, searched: 5 }]);
+  assert.deepEqual(got.reach, [{ runnerId: 'b', segments: 6, searched: 5, none: true }]);
   assert.ok(got.cost.bytes <= 50_000);
   const [old, now] = [1, 2].map((builtRev) => segment(events(T0, many('foo', 60)), { t1: null, builtRev }));
   for (const list of [[old!, now!], [now!, old!]]) {

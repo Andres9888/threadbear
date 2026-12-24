@@ -53,7 +53,7 @@ async function whyNotThere(o: Compare, id: string, h: { seq: number; ts: number 
   if (p && h.ts >= p.to) return 'not in Convex: newer than its index';
   if (at.unread.length || at.unsure || at.capped || at.computers.some((c) => c.none && c.segments)) return "not told: Convex couldn't check all of that moment";
   // This index gives a common word little weight; Convex leaves it out.
-  const common = [...at.leftOut, ...(at.leftOutOn?.find((x) => x.runnerId === o.runnerId)?.words ?? [])];
+  const common = [...at.leftOut, ...(at.leftOutOn ?? []).flatMap((x) => (x.runnerId === o.runnerId ? x.words : []))];
   if (common.length) return `not found there: Convex didn't look up ${common.join(', ')}`;
   if (!p) return "not in Convex, and this computer can't say now what's missing there";
   if (me?.moved?.more) return `${UNEXPLAINED}: not in Convex, and it should be, unless it moved here from another computer`;

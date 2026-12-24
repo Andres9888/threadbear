@@ -922,8 +922,8 @@
 //    take `first` and `last`, their own seqs, sent only to 178 or later.
 // 179: other computers' index segments. archive:indexUploadUrl, liveSegments
 //    and putSegment take a runner key for its own runner, once the owner
-//    allows it (allowTextUploads), as its text: at most 64 live segments, none
-//    in the future. A runner key's runner asks them only of 179 or later.
-//    archive:search's `leftOutOn`: words left out of some computers' text
-//    alone, as common there.
+//    allows it (allowTextUploads), as its text, no period in the
+//    future. A runner key's runner asks them only of 179 or later.
+//    archive:search goes through each computer's segments by itself, within an
+//    even share, and says what it left out of each one's text (`leftOutOn`).
 export const API_VERSION = 179;

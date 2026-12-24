@@ -3085,25 +3085,25 @@ A runner on a key of its own puts its own index segments, once the owner
 allows it (`allowTextUploads`; none is allowed yet). Nothing changes for the
 main Mac's own puts: every new limit is for a runner key only, but the last.
 
-- **At most 64 live segments.** A search has 400 lookups to share out, so one
-  runner's 64 and the main one's 24 (Dec 2026) leave room for four words in
-  every segment. The periods make about a dozen a year and up to 15 for the
-  month under way, so 64 is some three years. Past it, a put that takes the
-  place of another still goes, and a new one gets no ticket, before anything
-  is uploaded.
-- **No period more than an hour in the future.** A search looks in the newest
-  first, so segments dated years on would come before everyone else's.
+- **No period more than an hour in the future.**
 - **Its text stops at 45% of its own allowance**, and its index at the shares
   the whole limit has, so that text never fills the room its index needs.
-- **Common words are decided per computer.** A word is left out of a
-  computer's text only when it's common there as well as over all, so a
-  segment with made-up counts can't have a word left out of another
-  computer's. The answer names the computer (`leftOutOn`). Each computer's
-  newest text also gets an even share of what may be read, first.
+- **A search goes through one computer at a time**, each by its own text alone,
+  within an even share of the reads and bytes left. The one with least text goes
+  first, and what it doesn't use is there for the others. So a computer's part
+  of the answer is what a search of it alone with that share would find: no
+  other's segments, however many or whatever they claim, take a word or more
+  than its share from it. The words left out are named for each computer
+  (`leftOutOn`), as too common there or with more of it than may be read.
+- **No limit of its own on live segments.** One was built (64) and taken out
+  again: it was there so one computer's couldn't take the others' lookups, which
+  the shares see to, and at the limit a new hour could never go in. Past the 512
+  newest a search says it didn't look further back.
 - **A front that claims more events than its bytes can hold is refused**, for
   every runner: an event has at least a word, which is 4 bytes.
 - **A revoked key's index ticket** leaves the staging record as it's refused.
 
-What a tampered computer can still do: sway the order of results a little (word
-counts and lengths within the bound above), and waste reads on places the
-guard then hides.
+What a tampered computer can still do: the places found are put in one order,
+so its own can come before others' among the 100 kept and the 30 shown, and its
+word counts and lengths (within the bound above) sway the scores. Places the
+guard then hides cost reads of text, which aren't shared out by computer.

@@ -5,6 +5,8 @@
 // Convex's search works out `computers` (computerOf), the runner that asked
 // writes the lines.
 
+import type { LeftOutOn } from './archive-find.ts';
+
 type Span = { from: number; to: number };
 type Named = { id: string; title?: string };
 type Again = { threads: { id: string; n: number }[]; spans: (Span & { n: number })[]; many?: number };
@@ -87,8 +89,8 @@ export type Searched = {
   // Computers some of whose index couldn't be read.
   unread: string[];
   leftOut: string[];
-  // Words left out of some computers' text alone, as common there (API 179).
-  leftOutOn?: { runnerId: string; words: string[] }[];
+  // Those left out of one computer's text, as common there or (`big`) with too much of them to read (API 179).
+  leftOutOn?: LeftOutOn[];
   more: boolean;
   unsure: number;
   capped?: 'time' | 'text';
@@ -155,7 +157,7 @@ export function saidLines(s: Searched, now: number): string[] {
   if (s.leftOut.length) lines.push(`Not searched for, as too common, single letters or too many: ${s.leftOut.join(', ')}.`);
   for (const x of s.leftOutOn ?? []) {
     const c = on.find((c) => c.runnerId === x.runnerId);
-    if (c) lines.push(`Not searched for on ${c.name}, as too common there: ${x.words.join(', ')}.`);
+    if (c) lines.push(`Not searched for on ${c.name}, as ${x.big ? "there's more of it there than one search may read" : 'too common there'}: ${x.words.join(', ')}.`);
   }
   return lines;
 }

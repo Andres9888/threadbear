@@ -9,18 +9,20 @@
 // holds the words (textHolds), and shows only that.
 //
 // In order, so nothing is read before it's known to be worth it:
-//   1. The segments the dates and computers asked for, newest first, each
-//      computer's newest few before anyone's older ones.
-//   2. A ranked search of several words looks them all up in each computer's
-//      biggest segment, and goes on without the ones too common to tell events
-//      apart. A word is left out of a computer's text only if it's common in
-//      its own, so what one computer says it holds takes no word from another.
+//   1. The segments the dates and computers asked for, by computer. Steps 2 to
+//      4 are for one computer at a time, by its own text alone, within an even
+//      share of what's left of `reads` and `bytes`: the one with least text
+//      first, so what it doesn't use goes to the others. So a computer's part
+//      of the answer is what a search of it alone, with that share, would find,
+//      whatever the others hold or say they do.
+//   2. A ranked search of several words looks them all up in its biggest
+//      segment, and goes on without the ones too common there to tell events
+//      apart.
 //   3. Each word's dictionary entry in each segment: one small read, which
 //      says how big its postings are. A small segment is read whole instead.
-//      Half of `reads` and of `bytes` at most, newest first.
-//   4. Within what's left of `bytes`: the words with most to read go, each from
-//      the computer that has that much of it, then the oldest segments, each
-//      computer's newest up to an even share of the room before anyone's rest.
+//      Half of its reads and bytes at most, newest first.
+//   4. Within what's left of its bytes: the words with most to read go, then
+//      the oldest segments.
 //   5. The postings, scored as they come and dropped.
 // What it left out (words, older text, a segment it couldn't read) is
 // always in the answer.
@@ -39,15 +41,13 @@ export type FindLimits = {
   held: number;
   // A segment this small is read whole, in one read, while `bytes` has room for it and for looking the words up in the older ones.
   whole: number;
-  // How many of each computer's newest segments come before anyone's older ones.
-  floor: number;
   // The most words a ranked search looks up in a computer's segments: the rarest, by its biggest one.
   words: number;
   // The most places answered at once, and of one thread (ranked).
   places: number;
   perThread: number;
 };
-export const FIND_LIMITS: FindLimits = { reads: 800, bytes: 8 * 1024 * 1024, atOnce: 48, held: 2 * 1024 * 1024, whole: 128 * 1024, floor: 8, words: 32, places: 100, perThread: 4 };
+export const FIND_LIMITS: FindLimits = { reads: 800, bytes: 8 * 1024 * 1024, atOnce: 48, held: 2 * 1024 * 1024, whole: 128 * 1024, words: 32, places: 100, perThread: 4 };
 
 export type FindOptions = {
   query: string;
@@ -79,6 +79,7 @@ export type Place = { runnerId: string; segment: string; num: number; seq: numbe
  * telling what it covers). It says nothing of text in no segment.
  */
 type Reach = { runnerId: string; segments: number; searched: number; from?: number; none?: true };
+export type LeftOutOn = { runnerId: string; words: string[]; big?: true };
 type FindCost = {
   // Segments the dates and computers asked for; of those, how many were searched.
   segments: number;
@@ -109,11 +110,13 @@ export type FindAnswer = {
   matched: number;
   old: number;
   words: string[];
-  // Words not searched for: too common, one letter beside longer words, or
-  // past MAX_WORDS. An exact search's are still in `need`, so its text check has them.
+  // Words not searched for: too common in every computer's text that was
+  // searched, one letter beside longer words, or past MAX_WORDS. An exact
+  // search's are still in `need`, so its text check has them.
   leftOut: string[];
-  // Words left out of some computers' text alone, as common there.
-  leftOutOn: { runnerId: string; words: string[] }[];
+  // The others left out of a computer's text that was searched: too common
+  // there, or (`big`) more of them than its share of `bytes` could read.
+  leftOutOn: LeftOutOn[];
   // What the text must hold: a phrase is several words in a row. Ranked: any of them. Exact: all.
   need: string[][];
   reach: Reach[];
@@ -200,8 +203,24 @@ export class Gate {
   }
 }
 
+// One computer's part of a search.
+type Own = {
+  runnerId: string;
+  // Newest first.
+  segs: Seg[];
+  // The words looked for in its text, and those left out as there was too much of them to read.
+  use: readonly string[];
+  big: Set<string>;
+  // What was read of it, and what it read or will: its postings too.
+  reads: number;
+  bytes: number;
+  used: Room;
+};
+type Room = { reads: number; bytes: number };
+
 type Seg = {
   s: FindSegment;
+  own: Own;
   t1: number;
   // Reads one of its parts, counted.
   part: (p: number, start: number, end: number) => Promise<Uint8Array>;
@@ -245,7 +264,7 @@ export async function findInSegments(segments: readonly FindSegment[], o: FindOp
 
   // 1. What the dates and computers asked for, before any read. A header is
   // checked before its dates are trusted: one that's wrong may cover any.
-  const asked: Seg[] = [];
+  const owns = new Map<string, Own>();
   const bad = new Set<FindSegment>();
   const lost = new Set<string>();
   const fail = (s: FindSegment, e: unknown, period: { t0?: number; t1?: number | null } = { t0: s.header.t0, t1: s.header.t1 }) => {
@@ -256,10 +275,15 @@ export async function findInSegments(segments: readonly FindSegment[], o: FindOp
   const wanted: FindSegment[] = [];
   for (const s of segments) {
     if (o.runners && !o.runners.has(s.header.runnerId)) continue;
+    const { runnerId } = s.header;
+    const own = owns.get(runnerId) ?? { runnerId, segs: [], use: words, big: new Set(), reads: 0, bytes: 0, used: { reads: 0, bytes: 0 } };
+    owns.set(runnerId, own);
     const part = (p: number, start: number, end: number) =>
       reads.run(1, () => {
         cost.reads++;
         cost.bytes += end - start;
+        own.reads++;
+        own.bytes += end - start;
         return s.readPart(p, start, end);
       });
     let reader: SegmentReader;
@@ -273,15 +297,8 @@ export async function findInSegments(segments: readonly FindSegment[], o: FindOp
     }
     if ((o.until !== undefined && s.header.t0 >= o.until) || (o.since !== undefined && s.header.t1 !== null && s.header.t1 <= o.since)) continue;
     wanted.push(s);
-    if (words.length) asked.push({ s, t1: s.header.t1 ?? Infinity, part, whole: false, reader, entries: new Map() });
+    if (words.length) own.segs.push({ s, own, t1: s.header.t1 ?? Infinity, part, whole: false, reader, entries: new Map() });
   }
-  const order = inOrder(asked, limits.floor);
-
-  // 2. The words worth looking up of each computer, by its biggest segment.
-  const byRunner = new Map<string, Seg[]>();
-  for (const g of order) byRunner.set(g.s.header.runnerId, [...(byRunner.get(g.s.header.runnerId) ?? []), g]);
-  const uses = new Map([...byRunner.keys()].map((id) => [id, words]));
-  const useOf = (g: Seg) => uses.get(g.s.header.runnerId)!;
   const small = (g: Seg) => g.s.header.bytes <= Math.min(limits.whole, PART_BYTES);
   const lookUp = async (g: Seg, list: readonly string[]) => {
     try {
@@ -300,55 +317,8 @@ export async function findInSegments(segments: readonly FindSegment[], o: FindOp
       fail(g.s, e);
     }
   };
-  // The newest of each one's biggest, when the caps have room for them as well as others.
-  const first = words.length * LOOKUP_BYTES;
-  let probes = mode === 'ranked' && words.length > 1 ? [...byRunner.values()].filter((its) => its.length > 1).map((its) => its.reduce((a, b) => (b.s.header.docs > a.s.header.docs ? b : a))) : [];
-  if (probes.length * words.length > limits.reads / 4 || probes.length * first > limits.bytes / 4) probes = [];
-  if (probes.length) {
-    for (const g of probes) g.whole = small(g) && g.s.header.bytes <= Math.max(first, limits.bytes / 4 / probes.length);
-    await Promise.all(probes.map((g) => lookUp(g, words)));
-    const read = probes.filter((g) => !bad.has(g.s));
-    leaveCommon(uses, words, read);
-    // Rarest first; one not there at all may be the rarest of them.
-    for (const g of read) {
-      const use = useOf(g);
-      if (use.length <= limits.words) continue;
-      const df = (w: string) => g.entries.get(w)?.df ?? 0;
-      const rarest = new Set([...use].sort((a, b) => df(a) - df(b)).slice(0, limits.words));
-      uses.set(g.s.header.runnerId, use.filter((w) => rarest.has(w)));
-    }
-  }
-
-  // 3. Their entries, as far back as `reads` and `bytes` go with as much again
-  // for the postings. One read whole has its postings too, and none to come.
-  const looked: Seg[] = [];
-  let room = Math.floor((limits.reads - cost.reads) / 2);
-  let left = limits.bytes / 2 - cost.bytes;
-  let older = order.length - probes.length;
-  for (const g of order) {
-    if (!probes.includes(g)) {
-      older--;
-      const use = useOf(g);
-      const lookups = use.length * LOOKUP_BYTES;
-      const size = g.s.header.bytes;
-      // Reading it whole mustn't take the bytes that the reads left could look older ones up with.
-      const spare = left - lookups * Math.min(older, Math.floor((room - 1) / use.length));
-      g.whole = small(g) && (size <= lookups || size <= spare);
-      const [n, bytes] = g.whole ? [1, size] : [use.length, lookups];
-      if (n > room || bytes > left) break;
-      room -= n;
-      left -= bytes;
-    }
-    looked.push(g);
-  }
-  await Promise.all(looked.filter((g) => !probes.includes(g)).map((g) => lookUp(g, useOf(g))));
-  cost.entries = cost.reads - cost.whole;
-  let read = looked.filter((g) => !bad.has(g.s));
-
-  // 4. Common words over all of them, then what `bytes` and `reads` allow.
-  if (mode === 'ranked') leaveCommon(uses, words, read);
   // An exact search reads nothing of a segment without every word.
-  const reading = (g: Seg) => (mode === 'exact' && !words.every((w) => g.entries.has(w)) ? [] : useOf(g).filter((w) => g.entries.has(w)));
+  const reading = (g: Seg) => (mode === 'exact' && !words.every((w) => g.entries.has(w)) ? [] : g.own.use.filter((w) => g.entries.has(w)));
   const costOf = (g: Seg, list = reading(g)) => {
     const c = { bytes: 0, reads: 0 };
     for (const w of list) {
@@ -359,52 +329,92 @@ export async function findInSegments(segments: readonly FindSegment[], o: FindOp
     }
     return c;
   };
-  while (read.reduce((n, g) => n + costOf(g).bytes, cost.bytes) > limits.bytes) {
-    // The most to read of one word of one computer that has others to go by.
-    let most: { runnerId: string; word: string; size: number } | undefined;
-    for (const [runnerId, use] of uses) {
-      const its = read.filter((g) => g.s.header.runnerId === runnerId);
-      const there = use.filter((w) => its.some((g) => g.entries.has(w)));
-      if (there.length < 2) continue;
-      for (const word of there) {
-        const size = its.reduce((n, g) => n + (reading(g).includes(word) ? costOf(g, [word]).bytes : 0), 0);
-        if (!most || size > most.size) most = { runnerId, word, size };
+  // Steps 2 to 4 for one computer: the segments whose postings are to be read.
+  const plan = async (own: Own, most: Room): Promise<Seg[]> => {
+    const { segs } = own;
+    segs.sort((a, b) => (a.t1 === b.t1 ? b.s.header.t0 - a.s.header.t0 || newer(a.s, b.s) : b.t1 - a.t1));
+    // 2. By its biggest segment, when there's room for that as well as the others.
+    const first = words.length * LOOKUP_BYTES;
+    const probe = mode === 'ranked' && words.length > 1 && segs.length > 1 && words.length <= most.reads / 4 && first <= most.bytes / 4 ? segs.reduce((a, b) => (b.s.header.docs > a.s.header.docs ? b : a)) : undefined;
+    if (probe) {
+      probe.whole = small(probe) && probe.s.header.bytes <= Math.max(first, most.bytes / 4);
+      await lookUp(probe, words);
+      if (!bad.has(probe.s)) {
+        own.use = leaveCommon(words, [probe]);
+        // Rarest first; one not there at all may be the rarest of them.
+        const df = (w: string) => probe.entries.get(w)?.df ?? 0;
+        const rarest = new Set([...own.use].sort((a, b) => df(a) - df(b)).slice(0, limits.words));
+        own.use = own.use.filter((w) => rarest.has(w));
       }
     }
-    if (!most) break;
-    const { runnerId, word } = most;
-    uses.set(runnerId, uses.get(runnerId)!.filter((w) => w !== word));
-  }
-  // Newest first; one that doesn't fit takes no room from those after it.
-  // Each computer's up to an even share first, so none has all the room.
-  let { bytes, reads: count } = cost;
-  const here = new Set(read.map((g) => g.s.header.runnerId));
-  const even = { bytes: (limits.bytes - bytes) / here.size, reads: (limits.reads - count) / here.size };
-  const fits = new Set<Seg>();
-  const take = (g: Seg, c: { bytes: number; reads: number }) => {
-    if (c.reads && (bytes + c.bytes > limits.bytes || count + c.reads > limits.reads)) return false;
-    bytes += c.bytes;
-    count += c.reads;
-    fits.add(g);
-    return true;
-  };
-  for (const id of here) {
-    const own = { bytes: 0, reads: 0 };
-    for (const g of read) {
-      if (g.s.header.runnerId !== id) continue;
-      const c = costOf(g);
-      own.bytes += c.bytes;
-      own.reads += c.reads;
-      if (own.bytes > even.bytes || own.reads > even.reads || !take(g, c)) break;
+
+    // 3. Their entries, as far back as `most` goes with as much again for the
+    // postings. One read whole has its postings too, and none to come.
+    const looked: Seg[] = [];
+    let room = Math.floor((most.reads - own.reads) / 2);
+    let left = most.bytes / 2 - own.bytes;
+    let older = segs.length - Number(probe !== undefined);
+    const lookups = own.use.length * LOOKUP_BYTES;
+    for (const g of segs) {
+      if (g !== probe) {
+        older--;
+        const size = g.s.header.bytes;
+        // Reading it whole mustn't take the bytes that the reads left could look older ones up with.
+        const spare = left - lookups * Math.min(older, Math.floor((room - 1) / own.use.length));
+        g.whole = small(g) && (size <= lookups || size <= spare);
+        const [n, bytes] = g.whole ? [1, size] : [own.use.length, lookups];
+        if (n > room || bytes > left) break;
+        room -= n;
+        left -= bytes;
+      }
+      looked.push(g);
     }
+    await Promise.all(looked.filter((g) => g !== probe).map((g) => lookUp(g, own.use)));
+    const read = looked.filter((g) => !bad.has(g.s));
+
+    // 4. Common words over all of them, then what `most` allows.
+    if (mode === 'ranked') own.use = leaveCommon(own.use, read);
+    while (read.reduce((n, g) => n + costOf(g).bytes, own.bytes) > most.bytes) {
+      const there = own.use.filter((w) => read.some((g) => g.entries.has(w)));
+      if (there.length < 2) break;
+      const sizes = there.map((w) => read.reduce((n, g) => n + (reading(g).includes(w) ? costOf(g, [w]).bytes : 0), 0));
+      const word = there[sizes.indexOf(Math.max(...sizes))]!;
+      own.use = own.use.filter((w) => w !== word);
+      own.big.add(word);
+    }
+    // Newest first; one that doesn't fit takes no room from those after it.
+    own.used = { reads: own.reads, bytes: own.bytes };
+    return read.filter((g) => {
+      const c = costOf(g);
+      if (c.reads && (own.used.bytes + c.bytes > most.bytes || own.used.reads + c.reads > most.reads)) return false;
+      own.used.bytes += c.bytes;
+      own.used.reads += c.reads;
+      return true;
+    });
+  };
+  // One after another, as what one leaves is known only once its words are looked up.
+  const size = (own: Own) => own.segs.reduce((n, g) => n + g.s.header.bytes, 0);
+  const turns = [...owns.values()].filter((x) => x.segs.length).sort((a, b) => size(a) - size(b) || (a.runnerId < b.runnerId ? -1 : 1));
+  const room = { reads: limits.reads, bytes: limits.bytes };
+  const read: Seg[] = [];
+  for (const [i, own] of turns.entries()) {
+    const n = turns.length - i;
+    read.push(...(await plan(own, { reads: Math.floor(room.reads / n), bytes: Math.floor(room.bytes / n) })));
+    room.reads -= own.used.reads;
+    room.bytes -= own.used.bytes;
   }
-  for (const g of read) if (!fits.has(g)) take(g, costOf(g));
-  read = read.filter((g) => fits.has(g));
-  // Left out of every computer's text that was looked in, or of some.
-  const using = [...here].map((runnerId) => ({ runnerId, use: uses.get(runnerId)! }));
-  const use = here.size ? words.filter((w) => using.some((x) => x.use.includes(w))) : words;
-  for (const w of words) if (!use.includes(w)) leftOut.add(w);
-  const leftOutOn = using.flatMap(({ runnerId, use: own }) => ((gone) => (gone.length ? [{ runnerId, words: gone }] : []))(use.filter((w) => !own.includes(w))));
+  cost.entries = cost.reads - cost.whole;
+  // What was looked for in the text that's searched, and what wasn't and why.
+  const here = new Set(read.map((g) => g.own));
+  const looked = here.size ? [...here] : turns;
+  const use = words.filter((w) => !looked.length || looked.some((x) => x.use.includes(w)));
+  for (const w of words) if (looked.length && looked.every((x) => !x.use.includes(w) && !x.big.has(w))) leftOut.add(w);
+  const leftOutOn = looked.flatMap(({ runnerId, use, big }): LeftOutOn[] => {
+    const gone = words.filter((w) => !use.includes(w) && !leftOut.has(w));
+    const common = gone.filter((w) => !big.has(w));
+    const more = gone.filter((w) => big.has(w));
+    return [...(common.length ? [{ runnerId, words: common }] : []), ...(more.length ? [{ runnerId, words: more, big: true as const }] : [])];
+  });
 
   // 5. The postings, those of segments that may hold the same event together.
   const docs = read.reduce((n, g) => n + g.s.header.docs, 0);
@@ -412,7 +422,7 @@ export async function findInSegments(segments: readonly FindSegment[], o: FindOp
   // Of the computers whose text it's looked for in alone.
   const idf = new Map(
     use.map((w) => {
-      const its = read.filter((g) => useOf(g).includes(w));
+      const its = read.filter((g) => g.own.use.includes(w));
       const [all, df] = its.reduce(([n, k], g) => [n + g.s.header.docs, k + (g.entries.get(w)?.df ?? 0)], [0, 0]);
       return [w, Math.max(1e-6, Math.log((all! - df! + 0.5) / (df! + 0.5)))];
     }),
@@ -447,7 +457,7 @@ export async function findInSegments(segments: readonly FindSegment[], o: FindOp
           const { p: on } = at;
           const minute = on.ts[on.i]!;
           cost.scored += hits.length;
-          if (minute < from || minute > to || (mode === 'exact' && hits.length < useOf(g).length) || o.exclude?.has(on.num)) return;
+          if (minute < from || minute > to || (mode === 'exact' && hits.length < g.own.use.length) || o.exclude?.has(on.num)) return;
           let score = 0;
           for (const { p, idf } of hits) {
             const tf = p.tf[p.i]!;
@@ -499,39 +509,12 @@ async function readWhole(g: Seg, words: readonly string[]): Promise<Map<string, 
   return out;
 }
 
-/** Newest first, but each computer's newest `floor` before anyone's older ones, so a busy one doesn't take all the room. */
-function inOrder(segs: readonly Seg[], floor: number): Seg[] {
-  const sorted = [...segs].sort((a, b) => (a.t1 === b.t1 ? b.s.header.t0 - a.s.header.t0 || newer(a.s, b.s) : b.t1 - a.t1));
-  const nth = new Map<string, number>();
-  const rank = new Map<Seg, number>();
-  for (const g of sorted) {
-    const n = nth.get(g.s.header.runnerId) ?? 0;
-    nth.set(g.s.header.runnerId, n + 1);
-    rank.set(g, Math.min(n, floor));
-  }
-  return sorted.sort((a, b) => rank.get(a)! - rank.get(b)!);
-}
-
-/**
- * Takes the words that don't tell events apart out of each computer's `uses`:
- * those in over COMMON of all the events of `segs` and of that computer's own
- * too, when a rarer one is there to go by. All of them alone would let one
- * computer's say which of another's words are looked up; its own alone would
- * lose the word that one small computer's threads are all about.
- */
-function leaveCommon(uses: Map<string, readonly string[]>, words: readonly string[], segs: readonly Seg[]): void {
-  const over = (its: readonly Seg[]) => {
-    const docs = its.reduce((n, g) => n + g.s.header.docs, 0);
-    const df = new Map(words.map((w) => [w, its.reduce((n, g) => n + (g.entries.get(w)?.df ?? 0), 0)]));
-    return { there: (w: string) => df.get(w)! > 0, common: (w: string) => df.get(w)! > COMMON * docs };
-  };
-  const all = over(segs);
-  for (const [id, use] of uses) {
-    const its = segs.filter((g) => g.s.header.runnerId === id);
-    if (!its.length || !use.some((w) => all.there(w) && !all.common(w))) continue;
-    const own = over(its);
-    uses.set(id, use.filter((w) => !(all.common(w) && own.common(w))));
-  }
+/** `use` without the words in over COMMON of the events of `segs`, which don't tell them apart, when a rarer one is there to go by. */
+function leaveCommon(use: readonly string[], segs: readonly Seg[]): readonly string[] {
+  const docs = segs.reduce((n, g) => n + g.s.header.docs, 0);
+  const df = new Map(use.map((w) => [w, segs.reduce((n, g) => n + (g.entries.get(w)?.df ?? 0), 0)]));
+  const common = (w: string) => df.get(w)! > COMMON * docs;
+  return use.some((w) => df.get(w)! > 0 && !common(w)) ? use.filter((w) => !common(w)) : use;
 }
 
 /** Segments of one computer whose periods overlap, however far that reaches, as one group: only they can hold the same event. */
