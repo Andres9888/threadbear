@@ -60,7 +60,7 @@ import { prDraftMethods, saidIn } from './pr-draft.ts';
 import { AgentPluginsStore, agentPluginMethods, wrapStdioWithCwd, type RunnerMcpServer } from './agent-plugins.ts';
 import { MemorySync } from './memory-sync.ts';
 import { listMemoryAccess, setMemoryAccess, type MemoryAccessDeps } from './memory-access.ts';
-import { clearArchiveOf, listArchiveAccess, setArchiveAccess } from './archive-access.ts';
+import { clearArchiveOf, listArchiveAccess, setArchiveAccess, setArchiveSearch } from './archive-access.ts';
 import { MemoryVault, mainCheckoutPath, memoryToolControl, memoryVaultMethods, runnerVaultHooks } from './memory-vault.ts';
 import { RULES_PATH, rulesForThread, VaultRules, writesGlobalRules } from './vault-rules.ts';
 import { ruleProposalHost } from './rule-cards.ts';
@@ -2697,11 +2697,14 @@ async function main(): Promise<void> {
       throw new RpcError(ErrorCode.badParams, (e as Error).message);
     }
   };
-  methods['runners.setArchiveAccess'] = (p) =>
+  const archiveSwitch = (set: typeof setArchiveAccess) => (p: unknown) =>
     archiveOf(p, (runnerId, on) => {
       if (typeof on !== 'boolean') throw new Error('runnerId and on, please');
-      return setArchiveAccess(memoryAccessDeps, runnerId, on).finally(() => farThreads.forget());
+      return set(memoryAccessDeps, runnerId, on).finally(() => farThreads.forget());
     });
+  methods['runners.setArchiveAccess'] = archiveSwitch(setArchiveAccess);
+  // Whether that computer's agents may search the others' (API 182).
+  methods['runners.setArchiveSearch'] = archiveSwitch(setArchiveSearch);
   methods['runners.clearArchive'] = (p) => archiveOf(p, (runnerId) => clearArchiveOf(memoryAccessDeps, runnerId).finally(() => farThreads.forget()));
   // Virtual runners from the Mac (virtual-runners.ts): a thread started on
   // one, and a login's cloud token for its boxes, on the main Mac's key.

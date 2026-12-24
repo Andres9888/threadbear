@@ -120,6 +120,19 @@ test('an upload never named is deleted after a day and given back, the main Mac\
   assert.equal(b.rows('archiveUploads').length, 0, 'their tickets a day old go too');
 });
 
+test("the switch to search the others stands through that computer's heartbeats, and the text it sends", async () => {
+  const b = await setup();
+  await call(b.ctx, archive.allowSearch, { key: OWNER, runnerId: MINI, allowed: true });
+  await call(b.ctx, archive.allowTextUploads, { key: OWNER, runnerId: MINI, allowed: true });
+  const beat = () => call(b.ctx, sync.heartbeat, { key: MINI_KEY, runner: { runnerId: MINI, name: 'mini', version: 'v', startedAt: '2026-12-16T00:00:00.000Z', draining: false, threadCount: 1 } });
+  await beat();
+  await upsert(b, MINI_KEY, M, MINI);
+  assert.equal(await upload(b, MINI_KEY, MINI, 'f1', 1000), true);
+  assert.equal((await add(b, MINI_KEY, MINI, M, 0, 9, [{ storageId: 'f1', sha256: SHA('a') }])).ok, true);
+  await beat();
+  assert.deepEqual([(usage(b, MINI) as { searches?: boolean }).searches, usage(b, MINI).files], [true, 1]);
+});
+
 test("a runner key uploads only once the owner allows it, a box key never, and each only its own runner's threads", async () => {
   const b = await setup();
   await upsert(b, MINI_KEY, M, MINI);

@@ -1261,13 +1261,15 @@ export const appSchema = defineSchema({
   }).index('by_runnerId', ['runnerId']),
   // What searches of the archive have read this hour and this day (API 178,
   // archiveSearch.ts), against what they may: one row for each key that
-  // searches (`owner`) and one for the whole deployment (`all`). A search
+  // searches (`owner`, `key:<its row>`) and one for the runner keys together
+  // (`keys`; `all`, from before API 182, is read by nothing). A search
   // counts the most it may read before it reads any, and what it did read
   // once it's done. `from`: when the hour or day began.
   archiveSearchUse: defineTable({
     key: v.string(),
     hour: v.object({ from: v.number(), reads: v.number(), bytes: v.number() }),
-    day: v.object({ from: v.number(), reads: v.number(), bytes: v.number() }),
+    // `searches` and `texts`: how many searches and reads of a thread's text it began (API 182), to be shown.
+    day: v.object({ from: v.number(), reads: v.number(), bytes: v.number(), searches: v.optional(v.number()), texts: v.optional(v.number()) }),
   }).index('by_key', ['key']),
   // The owner's limits for the archive (archive:setLimits, API 152): one row,
   // or none for the defaults (archiveFiles.ts DEFAULT_TEXT_LIMIT).
@@ -1287,6 +1289,9 @@ export const appSchema = defineSchema({
     indexBytes: v.optional(v.number()),
     indexFiles: v.optional(v.number()),
     allowed: v.optional(v.boolean()),
+    // Whether its agents may search and read the others' (API 182,
+    // archive:allowSearch), sharing or not. Its key's, as `allowed` is: gone with it.
+    searches: v.optional(v.boolean()),
     // How many times text of its that could be found was taken out of reach
     // (API 178, archiveFiles.ts noteTaken), or a thread of its was made
     // private: what its report is told apart by.

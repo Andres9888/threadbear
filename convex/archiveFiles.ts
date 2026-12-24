@@ -669,11 +669,11 @@ export async function forgetReport(ctx: MutationCtx, runnerId: string): Promise<
   if (row && !row.off) await ctx.db.delete('archiveReports', row._id);
 }
 
-/** A key replaced or revoked: a later key for the runner id uploads nothing until the owner allows it again. */
+/** A key replaced or revoked: a later key for the runner id uploads nothing, and searches nothing, until the owner allows it again. */
 export async function clearArchiveAllowed(ctx: MutationCtx, runnerId: string): Promise<void> {
   await forgetReport(ctx, runnerId);
   const row = await archiveUsageRow(ctx, runnerId);
-  if (row?.allowed !== undefined) await ctx.db.patch('archiveUsage', row._id, { allowed: undefined });
+  if (row?.allowed !== undefined || row?.searches !== undefined) await ctx.db.patch('archiveUsage', row._id, { allowed: undefined, searches: undefined });
 }
 
 // An archive text file of S's to T (archive.ts), counted in T's archive

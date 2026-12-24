@@ -29,7 +29,7 @@ export const moves = load('moves');
 export const archive = load('archive');
 export const archiveSearch = load('archiveSearch');
 export const { noteTaken } = load('archiveFiles') as unknown as { noteTaken: (ctx: unknown, runnerId: string, what: { from: number; to: number }) => Promise<number> };
-export const { SEARCH_BUDGET } = archiveSearch as { SEARCH_BUDGET: Record<'key' | 'all', Record<'hour' | 'day', { reads: number; bytes: number }>> };
+export const { SEARCH_BUDGET } = archiveSearch as { SEARCH_BUDGET: Record<'owner' | 'key' | 'keys', Record<'hour' | 'day', { reads: number; bytes: number }>> };
 
 export type Read = { computer: string; title: string; events: { seq: number; ts: number; kind: string; tool?: string; text: string; from?: number; big?: true }[]; next?: number; nextOffset?: number; holes: { from: number; to: number; some?: true }[]; through: number; stopped?: string } | null;
 export type Answer = { hits: { threadId: string; title: string; runnerId: string; seq: number; snippet: string }[]; words: string[]; computers: Computer[]; unread: string[]; leftOut: string[]; others?: true; more: boolean; unsure: number; capped?: 'time' | 'text'; cost: { reads: number; bytes: number; ms: number } };
@@ -75,6 +75,15 @@ export async function setup(t: TestContext) {
   // As the Studio's agent, by default: another computer's thread.
   const read = (threadId: string, fromSeq: number, more: Record<string, unknown> = {}) => call({ runQuery: run, runMutation: run }, archive.readText, { key: OWNER, runnerId: STUDIO, asker: { threadId: ASKER }, threadId, fromSeq, ...more }) as Promise<Read>;
   return { b, blobs, fetched, logs, on, calls, alone, search, read };
+}
+/** Another computer on a key of its own, which shares nothing, its agents let search the others by the user's switch (or not). `as`: what it passes to ask as itself. */
+export async function bruce(s: S, on = true) {
+  const [key, runnerId] = ['tbr_bruce', 'bruce0000001'];
+  await s.b.ctx.db.insert('runnerKeys', { runnerId, keyHash: await sha256(key), name: 'bruce', createdAt: 1 });
+  await s.b.ctx.db.insert('runners', { runnerId, name: 'Bruce', version: '1', lastSeenAt: Date.now(), startedAt: new Date().toISOString(), draining: false, threadCount: 0 });
+  const allow = (allowed: boolean) => call(s.b.ctx, archive.allowSearch, { key: OWNER, runnerId, allowed });
+  if (on) await allow(true);
+  return { key, runnerId, allow, as: { key, runnerId, elsewhere: true, asker: { threadId: ASKER } }, reads: { key, runnerId } };
 }
 export type S = Awaited<ReturnType<typeof setup>>;
 export type Doc = { num: number; seq: number; text: string; ts?: number; piece?: number; kind?: string; tool?: string };

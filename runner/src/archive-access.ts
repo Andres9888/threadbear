@@ -2,19 +2,23 @@
 // "Archive text"; docs/archive-search-plan.md, stage 4): the main Mac's word,
 // kept in the backend (archive:allowTextUploads), which takes and shows
 // nothing of a computer it hasn't been said of. And taking one computer's
-// archive out again (archive:clearRunnerArchive, API 180).
+// archive out again (archive:clearRunnerArchive, API 180). And, apart from
+// that, which computers' agents may search what all the others share
+// (archive:allowSearch, API 182).
 //
 // The rules and words are here; main.ts wires them to
-// `runners.archiveAccess`, `runners.setArchiveAccess` and
-// `runners.clearArchive`, which `tb runner archive` calls. The user's alone:
-// rpc-gate.ts refuses the last two to every thread.
+// `runners.archiveAccess`, `runners.setArchiveAccess`,
+// `runners.setArchiveSearch` and `runners.clearArchive`, which `tb runner
+// archive` calls. The user's alone: rpc-gate.ts refuses all but the first to
+// every thread.
 import type { ArchiveLimits } from './archive-limits.ts';
 
 const ARCHIVE_ACCESS_API_VERSION = 180;
+const ARCHIVE_SEARCH_ACCESS_API_VERSION = 182;
 
 type Said = { at: number; says: 'all' | 'some' | 'reading' | 'unsure' | 'off'; threads: number; gaps: number; more?: true };
-/** One computer's switch, what it holds in Convex and what it last said of it. `live`: its key works. `movedIn`: threads that came to it in a move, up to 21, but for any it has sent nothing of since. */
-export type ArchiveAccessRow = { runnerId: string; name: string; live: boolean; shares: boolean; textBytes: number; indexBytes: number; files: number; allowance: number; movedIn: number; said: Said | null };
+/** One computer's switches, what it holds in Convex and what it last said of it. `searches`: whether its agents may search the others, and `used`, what they have today, in UTC (none of either from a backend before API 182). `live`: its key works. `movedIn`: threads that came to it in a move, up to 21, but for any it has sent nothing of since. */
+export type ArchiveAccessRow = { runnerId: string; name: string; live: boolean; shares: boolean; textBytes: number; indexBytes: number; files: number; allowance: number; movedIn: number; said: Said | null; searches?: boolean; used?: { searches: number; texts: number; bytes: number; full?: 'hour' | 'day' } };
 export type ArchiveAccess = { runners: ArchiveAccessRow[]; blocked?: string };
 
 export type ArchiveAccessDeps = {
@@ -62,6 +66,16 @@ export async function setArchiveAccess(deps: ArchiveAccessDeps, runnerId: string
   return rowOf(deps, runnerId);
 }
 
+/** `runners.setArchiveSearch`: whether one computer's agents may search the others, and its row as it is then. Throws with why it couldn't. */
+export async function setArchiveSearch(deps: ArchiveAccessDeps, runnerId: string, on: boolean): Promise<ArchiveAccessRow> {
+  const row = await rowOf(deps, runnerId);
+  const api = deps.apiVersion() ?? 0;
+  if (api < ARCHIVE_SEARCH_ACCESS_API_VERSION) throw new Error(`Letting another computer's agents search needs backend API ${ARCHIVE_SEARCH_ACCESS_API_VERSION}; it's on ${api}. Deploy it from the main Mac.`);
+  if (on && !row.live) throw new Error(`${runnerId}'s key is revoked, so its agents can't ask: give it a new one first (tb runner add).`);
+  await deps.call('mutation', 'archive:allowSearch', { runnerId, allowed: on });
+  return rowOf(deps, runnerId);
+}
+
 // A call takes out 200 rows, so this is far past what one computer may hold.
 const MOST_CALLS = 2000;
 
@@ -83,21 +97,36 @@ export async function clearArchiveOf(deps: ArchiveAccessDeps, runnerId: string):
 }
 
 /**
- * `tb runner archive`: the list, or one computer's switch or clearing,
- * asked of the runner, which refuses both to a thread. Letting one share and
- * clearing one say what they'll do and stop there without `--yes`.
+ * `tb runner archive`: the list, or one computer's switches or clearing,
+ * asked of the runner, which refuses them to a thread. Letting one share or
+ * search and clearing one say what they'll do and stop there without `--yes`.
  */
 export async function runnerArchive(client: { call: (method: string, params?: Record<string, unknown>) => Promise<unknown> }, args: string[], f: { yes: boolean; json: boolean }, print: (s: string) => void, fail: (s: string) => number): Promise<number> {
   const [id, verb, word, ...more] = args;
-  const usage = 'tb runner archive [<runnerId> share on|off | <runnerId> clear] (tb runner archive lists them)';
-  const share = verb === 'share' && (word === 'on' || word === 'off') ? word : undefined;
-  if (more.length || (id !== undefined && !share && !(verb === 'clear' && word === undefined))) return fail(`usage: ${usage}`);
+  const usage = 'tb runner archive [<runnerId> share on|off | <runnerId> search on|off | <runnerId> clear] (tb runner archive lists them)';
+  const to = word === 'on' || word === 'off' ? word : undefined;
+  const share = verb === 'share' ? to : undefined;
+  const search = verb === 'search' ? to : undefined;
+  if (more.length || (id !== undefined && !share && !search && !(verb === 'clear' && word === undefined))) return fail(`usage: ${usage}`);
   const all = (await client.call('runners.archiveAccess', {})) as ArchiveAccess;
   if (id === undefined) return print(f.json ? JSON.stringify(all, null, 2) : formatArchiveAccess(all, Date.now())), 0;
   if (all.blocked) return fail(all.blocked);
   const row = all.runners.find((r) => r.runnerId === id);
   if (!row) return fail(`${JSON.stringify(plain(id, 80))} isn't another computer with a key of its own: tb runner archive lists them.`);
-  const again = `Nothing has changed yet. To go on: tb runner archive ${id} ${share ? `share ${share}` : 'clear'} --yes`;
+  const again = `Nothing has changed yet. To go on: tb runner archive ${id} ${to ? `${verb} ${to}` : 'clear'} --yes`;
+  if (search && row.searches === undefined) return fail(`Letting another computer's agents search needs backend API ${ARCHIVE_SEARCH_ACCESS_API_VERSION}. Deploy it from the main Mac.`);
+  if (search === 'on') {
+    print(beforeSearching(row));
+    if (!f.yes) return fail(again);
+    await client.call('runners.setArchiveSearch', { runnerId: id, on: true });
+    print(`On. Agents on ${nameOf(row)} can search and read the others from now; tb runner archive shows how much they do.`);
+    return 0;
+  }
+  if (search === 'off') {
+    await client.call('runners.setArchiveSearch', { runnerId: id, on: false });
+    print(`Off. Agents on ${nameOf(row)} can't search or read any other computer's threads from now. What they have read already is in their threads.${row.shares ? ' Its own threads are still shared.' : ''}`);
+    return 0;
+  }
   if (share === 'on') {
     print(beforeSharing(row, await limitsOf(client)));
     if (!f.yes) return fail(again);
@@ -168,25 +197,34 @@ function saidLine(r: ArchiveAccessRow, now: number): string {
   }
 }
 
+// What its agents may search, and have today.
+function searchesLine(r: ArchiveAccessRow): string {
+  if (!r.searches) return '';
+  const u = r.used;
+  const n = (k: number, one: string, many: string) => `${k} ${k === 1 ? one : many}`;
+  const used = u && (u.searches || u.texts) ? `${n(u.searches, 'search', 'searches')} and ${n(u.texts, 'read', 'reads')} today (UTC), ${mib(u.bytes)} read` : 'none yet today (UTC)';
+  return `; its agents search the others: ${used}${u?.full ? `, and stopped at its limit for this ${u.full}` : ''}${r.said?.says === 'off' ? '; thread search is off there, so they have no search till it is on' : ''}`;
+}
+
 const held = (r: ArchiveAccessRow) => `${mib(r.textBytes)} of text and ${mib(r.indexBytes)} of search index, of the ${mib(r.allowance)} it may hold`;
 
 /** One computer's line, in `tb runner archive`. */
 function rowLine(r: ArchiveAccessRow, now: number): string {
-  if (r.shares) return `${nameOf(r)}: shares its threads; ${held(r)}; ${saidLine(r, now)}`;
+  if (r.shares) return `${nameOf(r)}: shares its threads; ${held(r)}; ${saidLine(r, now)}${searchesLine(r)}`;
   const left = r.files ? `; ${mib(r.textBytes + r.indexBytes)} from before is still in Convex, and hidden (tb runner archive ${plain(r.runnerId, 64)} clear removes it)` : '';
-  return `${nameOf(r)}: ${r.live ? "doesn't share its threads" : 'its key is revoked, so it shares nothing'}${left}`;
+  return `${nameOf(r)}: ${r.live ? "doesn't share its threads" : 'its key is revoked, so it shares nothing'}${left}${searchesLine(r)}`;
 }
 
 /** `tb runner archive`. */
 export function formatArchiveAccess(a: ArchiveAccess, now: number): string {
   if (a.blocked) return a.blocked;
   if (!a.runners.length) return 'No other computer has a key of its own, so there is none to share its threads.';
-  return [...a.runners.map((r) => rowLine(r, now)), 'tb runner archive <runnerId> share on|off chooses whether a computer sends its threads for search; clear takes out what it sent.'].join('\n');
+  return [...a.runners.map((r) => rowLine(r, now)), 'tb runner archive <runnerId> share on|off chooses whether a computer sends its threads for search; clear takes out what it sent.', ...(a.runners.some((r) => r.searches !== undefined) ? ['tb runner archive <runnerId> search on|off chooses whether its agents may search and read the others that share.'] : [])].join('\n');
 }
 
-/** `tb status`' lines on the main Mac: the computers that share, or have something there still. None: no line. */
+/** `tb status`' lines on the main Mac: the computers that share, have something there still, or whose agents may search the others. None: no line. */
 export function archiveAccessLines(a: ArchiveAccess | undefined, now: number): string[] {
-  const rows = (a?.runners ?? []).filter((r) => r.shares || r.files);
+  const rows = (a?.runners ?? []).filter((r) => r.shares || r.files || r.searches);
   return rows.length ? ['Other computers\' threads in search:', ...rows.map((r) => `  ${rowLine(r, now)}`)] : [];
 }
 
@@ -197,6 +235,16 @@ function beforeSharing(r: ArchiveAccessRow, limits: ArchiveLimits | undefined): 
     'Private folders are set on each computer: a folder that is private on this Mac may not be there. Check them on that computer first (Settings > Models > Private folders).',
     'Thread search has to be on there too.',
     `It uses the archive's storage in your Convex, up to ${mib(r.allowance)} for this computer, out of the one limit all your computers share${limits ? `: ${mib(limits.textTotal + (limits.indexTotal ?? 0))} of ${mib(limits.text)} is in use now` : ''} (tb archive limits shows it and raises it).`,
+  ].join('\n');
+}
+
+/** What's said before a computer's agents are let search the others. */
+function beforeSearching(r: ArchiveAccessRow): string {
+  return [
+    `Agents on ${nameOf(r)} can read full tool output from every other computer that shares, without asking you.`,
+    "That includes this Mac's own threads, all but those in a private folder here.",
+    'An agent there misled by a web page or a file it reads could search all of that. Threads held back because an email or the like started or reached them cannot.',
+    `It doesn't make that computer share: ${r.shares ? 'its own threads are shared already' : `tb runner archive ${plain(r.runnerId, 64)} share on does`}. Agents there have search only while Thread search is on there.`,
   ].join('\n');
 }
 

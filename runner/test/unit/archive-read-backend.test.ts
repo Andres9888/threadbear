@@ -7,7 +7,7 @@ import zlib from 'node:zlib';
 import { packFiles } from '../../src/archive-format.ts';
 import { readEvents } from '../../src/archive-texts.ts';
 import { call } from '../helpers/convex-memory.ts';
-import { archive, events, fine, LAPTOP, MIB, MINI, MINI_KEY, OWNER, report, segment, setup, simple, STUDIO, sync, T, T0, thread, U, type Doc, type Read, type S } from '../helpers/archive-memory.ts';
+import { archive, bruce, events, fine, LAPTOP, MIB, MINI, MINI_KEY, OWNER, report, segment, setup, simple, STUDIO, sync, T, T0, thread, U, type Doc, type Read, type S } from '../helpers/archive-memory.ts';
 
 const seqs = (r: Read) => r && r.events.map((e) => e.seq);
 const drop = (s: S, fromSeq: number, more: Record<string, unknown> = {}) => call(s.b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq, ...more });
@@ -44,18 +44,21 @@ const CASES: [what: string, does: (s: S) => Promise<unknown>, left: number[]][] 
 ];
 
 for (const [what, does, left] of CASES) {
-  test(`what a search shows of a thread is what can be read of it: ${what}`, async (t) => {
+  // By an agent on the main computer's key, and by one on a computer with a key of its own: the main computer's threads are hidden from that one alike.
+  for (const who of ['owner', 'key'] as const) test(`what a search shows of a thread is what can be read of it, on the ${who}'s: ${what}`, async (t) => {
     const s = await setup(t);
+    const its = who === 'key' ? await bruce(s) : undefined;
+    const read = (id: string, from: number) => s.read(id, from, its?.reads);
     await simple(s);
     await does(s);
-    const found = (await s.search('apple', { runnerId: STUDIO })).hits.filter((h) => h.threadId === T).map((h) => h.seq).sort();
+    const found = (await s.search('apple', its?.as ?? { runnerId: STUDIO })).hits.filter((h) => h.threadId === T).map((h) => h.seq).sort();
     assert.deepEqual(found, left, 'found');
-    const r = await s.read(T, 0);
+    const r = await read(T, 0);
     assert.deepEqual(seqs(r) ?? [], left, 'read');
     // Nothing of it: as if there were no such thread.
     if (!left.length) assert.equal(r, null);
     // Asked for by a later event, no more is said.
-    for (const seq of [1, 2]) assert.deepEqual(seqs(await s.read(T, seq)) ?? [], left.filter((x) => x >= seq));
+    for (const seq of [1, 2]) assert.deepEqual(seqs(await read(T, seq)) ?? [], left.filter((x) => x >= seq));
     assert.ok(!JSON.stringify(r).includes('https://'), 'never a link');
   });
   test(`the same, done while its text is being read: ${what}`, async (t) => {
@@ -83,11 +86,11 @@ test("a thread there isn't, and one of the computer that asks: the same nothing"
   assert.equal(await s.read(T, 0, { runnerId: LAPTOP }), null);
 });
 
-test("the owner's alone, with its bounds", async (t) => {
+test("the owner's, or a runner key's the owner lets, with its bounds", async (t) => {
   const s = await setup(t);
   await simple(s);
   const kind = (p: Promise<unknown>) => p.then(() => 'ok', (e: { data?: { kind?: string } }) => e.data?.kind);
-  assert.equal(await kind(s.read(T, 0, { key: MINI_KEY, runnerId: MINI })), 'forbidden');
+  assert.equal(await kind(s.read(T, 0, { key: MINI_KEY, runnerId: MINI })), 'searchOff');
   assert.equal(await kind(s.read(T, 0, { key: 'wrong' })), 'auth');
   for (const [id, seq, more] of [['x y', 0, {}], [T, -1, {}], [T, 1.5, {}], [T, 0, { toSeq: Infinity }], [T, 0, { charOffset: -1 }], [T, 0, { asker: { threadId: 'x y' } }]] as const) assert.equal(await kind(s.read(id, seq, more)), 'badArgs', JSON.stringify([id, seq, more]));
   assert.deepEqual([s.b.rows('archiveSearchUse'), s.fetched], [[], []]);

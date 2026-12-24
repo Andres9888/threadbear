@@ -220,11 +220,14 @@ export const ACCESS: Record<string, Access> = {
   // Whether a runner shares is its own to say: nothing of a thread moved to one that hasn't is shown (archiveGuard.ts).
   indexReport: 'own',
   movedIn: 'own',
-  // The archive's search (API 178): every runner's text, so the owner's alone until stage 4.
-  search: 'owner',
+  // The archive's search (API 178): every runner's text, so a runner key's
+  // only once the owner lets its agents search (API 182, allowSearch;
+  // archiveSearch.ts searchGate). Never a box's.
+  search: 'own',
   // A thread's text there, and which other computers have any (API 181): the same.
-  readText: 'owner',
-  others: 'owner',
+  readText: 'own',
+  others: 'own',
+  allowSearch: 'owner',
   // The archive's limits (API 152): the owner's alone to see and set.
   textLimits: 'owner',
   setLimits: 'owner',

@@ -9,7 +9,7 @@ import { ConvexError, v, type Infer, type ObjectType } from 'convex/values';
 import { internalMutation, internalQuery, type ActionCtx, type QueryCtx } from './_generated/server';
 import { internal } from './_generated/api';
 import type { Doc, Id } from './_generated/dataModel';
-import { askerArg, countAnswer, countFor, failure, isSeqArg, READ_COST, readRange, type Count } from './archiveSearch';
+import { askerArg, byArg, countAnswer, countFor, failure, isSeqArg, READ_COST, readRange, searchGate, type Count } from './archiveSearch';
 import { fileShown, threadShown } from './archiveGuard';
 import { isThreadId } from './runnerAccess';
 import { MAX_PARTS } from '../runner/src/archive-format';
@@ -130,11 +130,13 @@ type Last = { computer: string; title: string; through: number; holes: Open['hol
 
 /** All that the answer is to say, asked at one moment just before it's given: which of the files read may still be shown, and how far. */
 export const readLast = internalQuery({
-  args: { threadId: v.string(), but: v.string(), files: v.array(v.id('_storage')), fromSeq: v.number(), toSeq: v.number() },
+  // `by`: who asks, who must still be let.
+  args: { by: byArg, threadId: v.string(), files: v.array(v.id('_storage')), fromSeq: v.number(), toSeq: v.number() },
   // For the action below alone (Last).
   returns: v.any(),
-  handler: async (ctx, { threadId, but, files, fromSeq, toSeq }): Promise<Last> => {
-    const t = await open(ctx, threadId, but);
+  handler: async (ctx, { by, threadId, files, fromSeq, toSeq }): Promise<Last> => {
+    await searchGate(ctx, by, 'readText');
+    const t = await open(ctx, threadId, by.runnerId);
     if (!t) return null;
     const there = [];
     for (const id of files) {
@@ -174,7 +176,7 @@ export async function runRead(ctx: ActionCtx, a: Args): Promise<Answer> {
     });
     fault = got.fault;
     // However late it is: nothing is shown on an older word than this.
-    const last: Last = await ctx.runQuery(internal.archiveRead.readLast, { threadId: a.threadId, but: a.runnerId, files: start.files.map((f) => f.id), fromSeq: a.fromSeq, toSeq });
+    const last: Last = await ctx.runQuery(internal.archiveRead.readLast, { by: { key: a.key, runnerId: a.runnerId, asker: a.asker }, threadId: a.threadId, files: start.files.map((f) => f.id), fromSeq: a.fromSeq, toSeq });
     if (!last) {
       how = 'none';
       return null;

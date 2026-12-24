@@ -637,8 +637,8 @@ test('tb archive search asks Convex only from API 178 and on the owner key, as t
   }
 });
 
-test('the other computers are asked of only from API 181, once it has said so since the start, on the owner key, its refusals as they come', async () => {
-  for (const [api, key, cant] of [[181, undefined, undefined], [180, undefined, 'tooOld'], [181, `tbr_${'a'.repeat(64)}`, 'notOwner'], [181, `tbb_${'a'.repeat(64)}`, 'notOwner']] as const) {
+test('the other computers are asked of only from API 181, or 182 on a runner key, once it has said so since the start, and never on a box key, its refusals as they come', async () => {
+  for (const [api, key, cant] of [[181, undefined, undefined], [180, undefined, 'tooOld'], [182, `tbr_${'a'.repeat(64)}`, undefined], [181, `tbr_${'a'.repeat(64)}`, 'tooOld'], [182, `tbb_${'a'.repeat(64)}`, 'off']] as const) {
     const { sync, calls } = setup({ apiVersion: api });
     let heard = 0;
     (sync as unknown as { deps: { backendHeard?: () => void } }).deps.backendHeard = () => void (heard += typeof sync.archiveElsewhere() === 'string' ? 100 : 1);
@@ -658,7 +658,7 @@ test('the other computers are asked of only from API 181, once it has said so si
       await b.search({ query: 'words', mode: 'exact', asker: { threadId: T }, elsewhere: true, withinMs: 8000 });
       await b.read({ threadId: T, fromSeq: 5, asker: { threadId: T } });
       await b.others();
-      const runnerId = sync.archiveFind().runnerId;
+      const { runnerId } = sync as unknown as { runnerId: string };
       assert.deepEqual(calls.filter((c) => c.fn.startsWith('archive:')).map((c) => [c.kind, c.fn, { ...c.args, key: 'k' }]), [
         ['action', 'archive:search', { key: 'k', runnerId, query: 'words', mode: 'exact', asker: { threadId: T }, elsewhere: true, withinMs: 8000 }],
         ['action', 'archive:readText', { key: 'k', runnerId, threadId: T, fromSeq: 5, asker: { threadId: T } }],

@@ -11,7 +11,7 @@ import { ARCHIVE_FORMAT, packFiles } from '../../src/archive-format.ts';
 import { saidLines, type Computer } from '../../src/archive-said.ts';
 import { ElsewhereSearch, writeElsewhere, type FarBackend } from '../../src/archive-elsewhere.ts';
 import { nullLogger } from '../../src/log.ts';
-import { OWNER, MINI_KEY, LAPTOP, STUDIO, MINI, T, U, HOUR, MIB, ASKER, T0, sync, moves, archive, archiveSearch, noteTaken, SEARCH_BUDGET, type Answer, setup, type S, segment, thread, fine, report, where, events, simple } from '../helpers/archive-memory.ts';
+import { OWNER, MINI_KEY, LAPTOP, STUDIO, MINI, T, U, HOUR, MIB, ASKER, T0, sync, moves, archive, archiveSearch, noteTaken, SEARCH_BUDGET, type Answer, setup, type S, segment, thread, fine, report, where, events, simple, bruce } from '../helpers/archive-memory.ts';
 
 test('it finds the text of every computer that has any, says which, and never the thread that asks', async (t) => {
   const s = await setup(t);
@@ -35,10 +35,10 @@ test('it finds the text of every computer that has any, says which, and never th
   assert.deepEqual((await s.search('...')).hits, []);
 });
 
-test("it's the owner's alone, with its bounds", async (t) => {
+test("it's the owner's, or a runner key's the owner lets, with its bounds", async (t) => {
   const s = await setup(t);
   const kind = (p: Promise<unknown>) => p.then(() => 'ok', (e: { data?: { kind?: string } }) => e.data?.kind);
-  assert.equal(await kind(s.search('apple', { key: MINI_KEY, runnerId: MINI })), 'forbidden');
+  assert.equal(await kind(s.search('apple', { key: MINI_KEY, runnerId: MINI })), 'searchOff');
   assert.equal(await kind(s.search('apple', { runnerId: MINI })), 'forbidden', 'one with a key of its own never asks on the main one');
   assert.equal(await kind(s.search('apple', { key: 'wrong' })), 'auth');
   for (const more of [{ since: Infinity }, { runners: ['no such id!'] }, { exclude: ['x y'] }, { runners: Array.from({ length: 51 }, (_, i) => `r${i}`) }, { exclude: Array.from({ length: 101 }, () => T) }]) assert.equal(await kind(s.search('apple', more)), 'badArgs', JSON.stringify(more).slice(0, 40));
@@ -248,7 +248,7 @@ test('what a search may read is counted before it reads, and what it did read af
   assert.deepEqual(during[0], { from: T0 + 30 * 24 * HOUR, ...MOST });
   const least = { from: T0 + 30 * 24 * HOUR, reads: 50, bytes: a.cost.bytes };
   assert.ok(a.cost.reads < 50 && a.cost.bytes > 0);
-  for (const key of ['owner', 'all']) for (const w of ['hour', 'day'] as const) assert.deepEqual(used(s, key, w), least, `${key} ${w}`);
+  assert.deepEqual([used(s, 'owner'), used(s, 'owner', 'day')], [least, { ...least, searches: 1 }]);
   // The next hour starts afresh; the day goes on.
   t.mock.timers.tick(HOUR);
   await s.search('apple');
@@ -276,15 +276,18 @@ test('past what they may read, searches are refused with nothing read or counted
     for (const r of [...s.b.rows('archiveSearchUse')]) await s.b.ctx.db.delete(r._id);
     await s.b.ctx.db.insert('archiveSearchUse', { key, hour: { from: hour, reads: 0, bytes: 0, ...h }, day: { from: day, reads: 0, bytes: 0, ...d } });
   };
-  const why = () => s.search('apple').then(() => 'ok', (e: { data: { kind: string; message: string } }) => `${e.data.kind}: ${e.data.message}`);
-  for (const [key, most] of [['owner', SEARCH_BUDGET.key], ['all', SEARCH_BUDGET.all]] as const) {
+  let as: Record<string, unknown> = {};
+  const why = () => s.search('apple', as).then(() => 'ok', (e: { data: { kind: string; message: string } }) => `${e.data.kind}: ${e.data.message}`);
+  const its = await bruce(s);
+  for (const [key, most] of [['owner', SEARCH_BUDGET.owner], [`key:${s.b.rows('runnerKeys').at(-1)!._id}`, SEARCH_BUDGET.key], ['keys', SEARCH_BUDGET.keys]] as const) {
+    as = key === 'owner' ? {} : its.as;
     for (const w of ['hour', 'day'] as const) {
       for (const what of ['reads', 'bytes'] as const) {
         const over = { [what]: most[w][what] - MOST[what] + 1 };
         await seed(key, w === 'hour' ? over : {}, w === 'day' ? over : {});
         s.fetched.length = 0;
         const said = await why();
-        assert.match(said, new RegExp(`^rateLimited: .* this ${w}${key === 'all' ? ', all together' : ''}; again from 2026-12-3\\d|^rateLimited: .* this ${w}`), said);
+        assert.match(said, new RegExp(`^rateLimited: .* this ${w}${key === 'keys' ? ", all the other computers' together" : ''}; again from 202\\d-`), said);
         assert.deepEqual([s.fetched, s.b.rows('archiveSearchUse').length], [[], 1]);
         // Just room for one.
         await seed(key, w === 'hour' ? { [what]: over[what]! - 1 } : {}, w === 'day' ? { [what]: over[what]! - 1 } : {});
@@ -292,6 +295,7 @@ test('past what they may read, searches are refused with nothing read or counted
       }
     }
   }
+  as = {};
   await seed('owner', { reads: 1e9 }, {});
   t.mock.timers.tick(HOUR);
   assert.equal(await why(), 'ok');
@@ -712,7 +716,7 @@ test("every active computer is named, one that never sent anything too; not a bo
   // The same ones, for the runner to know whether any shares.
   const others = async () => ((await call(s.b.ctx, archive.others, { key: OWNER, runnerId: STUDIO })) as { computers: { name: string; shares: boolean }[] }).computers;
   assert.deepEqual((await others()).map((c) => [c.name, c.shares]), a.computers.map((c) => [c.name, !c.off]));
-  assert.equal(await kindOf(call(s.b.ctx, archive.others, { key: MINI_KEY, runnerId: MINI })), 'forbidden');
+  assert.equal(await kindOf(call(s.b.ctx, archive.others, { key: MINI_KEY, runnerId: MINI })), 'searchOff');
   // None shares: one that says so, and one with nothing but marks.
   await report(s, LAPTOP, null);
   assert.ok((await others()).every((c) => !c.shares));
@@ -838,9 +842,10 @@ test('no word of a query in any log or error, for a good answer and each way it 
 
 test('a read and a search counted together, whichever ends first, leave the budget at what was really read', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: T0 + 30 * 24 * HOUR + 5 * 60_000 });
-  for (const first of ['text', 'seg']) {
+  for (const [first, whose] of [['text', 'owner'], ['seg', 'owner'], ['text', 'key'], ['seg', 'key']] as const) {
     const s = await setup(t);
     await simple(s);
+    const its = whose === 'key' ? await bruce(s) : undefined;
     // One starts and is held at its first file till the other is done.
     let release = () => {};
     const held = new Promise<void>((done) => (release = done));
@@ -851,8 +856,9 @@ test('a read and a search counted together, whichever ends first, leave the budg
         await held;
       }
     };
-    const search = () => agents(s, 'apple');
-    const [slow, fast] = first === 'text' ? [() => s.read(T, 0), search] : [search, () => s.read(T, 0)];
+    const search = () => (its ? s.search('apple', its.as) : agents(s, 'apple'));
+    const read = () => s.read(T, 0, its?.reads);
+    const [slow, fast] = first === 'text' ? [read, search] : [search, read];
     const p = slow();
     while (holding) await new Promise((r) => setImmediate(r));
     await fast();
@@ -862,7 +868,8 @@ test('a read and a search counted together, whichever ends first, leave the budg
     assert.deepEqual(lines.map(([k]) => k).sort(), ['archiveRead', 'archiveSearch']);
     const bytes = lines.reduce((n, [, l]) => n + l.bytes, 0);
     const reads = lines.reduce((n, [k, l]) => n + Math.max(k === 'archiveRead' ? 5 : 50, l.reads), 0);
-    for (const key of ['owner', 'all']) assert.deepEqual([used(s, key).reads, used(s, key).bytes], [reads, bytes], `${first} ${key}`);
+    for (const key of its ? [`key:${s.b.rows('runnerKeys').at(-1)!._id}`, 'keys'] : ['owner']) assert.deepEqual([used(s, key).reads, used(s, key).bytes], [reads, bytes], `${first} ${key}`);
+    assert.equal(s.b.rows('archiveSearchUse').length, its ? 2 : 1, 'the main computer and the others never write one row');
     t.mock.restoreAll();
   }
 });

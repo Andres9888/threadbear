@@ -14,10 +14,10 @@ import { ConvexError, v, type Infer, type ObjectType } from 'convex/values';
 import { internalMutation, internalQuery, type ActionCtx, type MutationCtx, type QueryCtx } from './_generated/server';
 import { internal } from './_generated/api';
 import type { Doc, Id } from './_generated/dataModel';
-import { actAs, runnerAuth } from './lib';
-import { isThreadId, validRunnerId } from './runnerAccess';
+import { actAs, forbidden, runnerAuth } from './lib';
+import { isThreadId, validRunnerId, type Caller } from './runnerAccess';
 import { archiveReport, archiveUsageRow, takenSince, type Again } from './archiveFiles';
-import { askerMay, placesShown, sharingOf, type Asker, type Sharing } from './archiveGuard';
+import { askerMay, placesShown, sharingOf, type Sharing } from './archiveGuard';
 import { FIND_LIMITS, fitsWords, type FindSegment } from '../runner/src/archive-find';
 import { asOf, computerOf, type Computer } from '../runner/src/archive-said';
 import { SEG_MAX_PARTS, SLOT_BYTES } from '../runner/src/archive-segment';
@@ -40,14 +40,20 @@ export const READ_COST: Counted = { reads: 40, bytes: 8 * MIB, least: 5 };
  * busiest day and 24 in the busiest hour, each 235 reads and 1 MB in the
  * middle; and three computers with a year of history, 1,000 reads and 5 MB.
  * So the busiest hour ever, with all that history, is 24,000 reads and 120
- * MB, and the busiest day 103,000 and 500 MB: a key may do over twice that
+ * MB, and the busiest day 103,000 and 500 MB: the main computer may do over twice that
  * (four times, in bytes, as some 20 searches at once each count the most
  * they may read till they're done). All together, twice one key. An agent
  * searching in a loop is stopped after some 250 usual searches in an hour.
+ *
+ * Another computer's key (`key`, API 182) has a quarter of the main one's
+ * (`owner`): some 60 usual searches an hour. All of those together (`keys`)
+ * have what's left of the whole, so however many of them loop, the main
+ * computer never goes short, nor waits on a row they write.
  */
 export const SEARCH_BUDGET = {
-  key: { hour: { reads: 60_000, bytes: 512 * MIB }, day: { reads: 240_000, bytes: 2048 * MIB } },
-  all: { hour: { reads: 120_000, bytes: 1024 * MIB }, day: { reads: 480_000, bytes: 4096 * MIB } },
+  owner: { hour: { reads: 60_000, bytes: 512 * MIB }, day: { reads: 240_000, bytes: 2048 * MIB } },
+  key: { hour: { reads: 15_000, bytes: 128 * MIB }, day: { reads: 60_000, bytes: 512 * MIB } },
+  keys: { hour: { reads: 60_000, bytes: 512 * MIB }, day: { reads: 240_000, bytes: 2048 * MIB } },
 };
 
 // One that runs longer reads no more: what it lists stays readable for 30 s
@@ -139,23 +145,30 @@ export const failure = (e: unknown) => (e instanceof ConvexError ? e : new Conve
 
 type Use = { reads: number; bytes: number };
 const windowsAt = (now: number) => ({ hour: now - (now % HOUR_MS), day: now - (now % DAY_MS) });
-const useRow = (ctx: MutationCtx, key: string) => ctx.db.query('archiveSearchUse').withIndex('by_key', (q) => q.eq('key', key)).unique();
+const useRow = (ctx: QueryCtx | MutationCtx, key: string) => ctx.db.query('archiveSearchUse').withIndex('by_key', (q) => q.eq('key', key)).unique();
 
-/** Counts the most a search or a read may read against its key and the deployment, or refuses it with nothing counted. */
-async function count(ctx: MutationCtx, who: string, now: number, most: Counted): Promise<void> {
+const OWNER_WHO = 'owner';
+const whoOf = (keyId: string) => `key:${keyId}`;
+// The rows a search or a read is counted in, and what each may have.
+const rowsOf = (who: string) => (who === OWNER_WHO ? ([[who, SEARCH_BUDGET.owner]] as const) : ([[who, SEARCH_BUDGET.key], ['keys', SEARCH_BUDGET.keys]] as const));
+
+/** Counts the most a search or a read may read against its key, or refuses it with nothing counted. */
+async function count(ctx: MutationCtx, who: string, fn: 'search' | 'readText', now: number, most: Counted): Promise<void> {
   const at = windowsAt(now);
   const rows = [];
-  for (const [key, may] of [[who, SEARCH_BUDGET.key], ['all', SEARCH_BUDGET.all]] as const) {
+  for (const [key, may] of rowsOf(who)) {
     const row = await useRow(ctx, key);
-    const next = { key, hour: { from: at.hour, reads: 0, bytes: 0 }, day: { from: at.day, reads: 0, bytes: 0 } };
+    const next: Omit<Doc<'archiveSearchUse'>, '_id' | '_creationTime'> = { key, hour: { from: at.hour, reads: 0, bytes: 0 }, day: { from: at.day, reads: 0, bytes: 0 } };
     for (const w of ['hour', 'day'] as const) {
       if (row?.[w].from === at[w]) next[w] = { ...row[w] };
       next[w].reads += most.reads;
       next[w].bytes += most.bytes;
       if (next[w].reads <= may[w].reads && next[w].bytes <= may[w].bytes) continue;
       const again = at[w] + (w === 'hour' ? HOUR_MS : DAY_MS);
-      throw new ConvexError({ kind: 'rateLimited', per: w, again, message: `Searches of the archive have read all they may this ${w}${key === 'all' ? ', all together' : ''}; again from ${new Date(again).toISOString().slice(0, 16).replace('T', ' ')}Z.` });
+      throw new ConvexError({ kind: 'rateLimited', per: w, again, message: `Searches of the archive have read all they may this ${w}${key === 'keys' ? ", all the other computers' together" : ''}; again from ${new Date(again).toISOString().slice(0, 16).replace('T', ' ')}Z.` });
     }
+    const n = fn === 'search' ? 'searches' : 'texts';
+    next.day[n] = (next.day[n] ?? 0) + 1;
     rows.push({ row, next });
   }
   for (const { row, next } of rows) {
@@ -164,20 +177,50 @@ async function count(ctx: MutationCtx, who: string, now: number, most: Counted):
   }
 }
 
+export const usedToday = v.object({ searches: v.number(), texts: v.number(), bytes: v.number(), full: v.optional(v.union(v.literal('hour'), v.literal('day'))) });
+/** What a runner's key has searched and read since the day began (UTC), and whether it has no room for another search this hour or day. */
+export async function usedBy(ctx: QueryCtx, keyId: string, now: number): Promise<Infer<typeof usedToday>> {
+  const at = windowsAt(now);
+  const row = await useRow(ctx, whoOf(keyId));
+  const day = row?.day.from === at.day ? row.day : undefined;
+  const full = (['day', 'hour'] as const).find((w) => row?.[w].from === at[w] && (row[w].reads + SEARCH_COST.reads > SEARCH_BUDGET.key[w].reads || row[w].bytes + SEARCH_COST.bytes > SEARCH_BUDGET.key[w].bytes));
+  return { searches: day?.searches ?? 0, texts: day?.texts ?? 0, bytes: day?.bytes ?? 0, ...(full ? { full } : {}) };
+}
+
 const countedV = v.object({ reads: v.number(), bytes: v.number(), least: v.number() });
 export const countAnswer = v.object({ who: v.string(), at: v.number(), most: countedV });
 export type Count = Infer<typeof countAnswer>;
 
-/** The key's gate and an agent's, and the most a call may read counted. */
-export async function countFor(ctx: MutationCtx, a: { key: string; runnerId: string; asker?: Asker }, fn: 'search' | 'readText', most: Counted, check: () => void): Promise<Count> {
+export const byArg = v.object({ key: v.string(), runnerId: v.string(), asker: v.optional(askerArg) });
+/**
+ * Who asks, and whether they may: the owner; or another computer's runner on
+ * its own key, for an agent of its own, while the owner lets that computer
+ * search (archive:allowSearch). Whether it shares its own threads is no part
+ * of it. Asked before anything is read, and again with the last word on what
+ * may be shown (searchLast, readLast): a key revoked, a switch turned off or
+ * outside content reaching the thread meanwhile gives nothing.
+ */
+export async function searchGate(ctx: QueryCtx | MutationCtx, a: Infer<typeof byArg>, fn: 'search' | 'readText' | 'others'): Promise<Caller> {
   const caller = await runnerAuth(ctx, a.key, fn);
   await actAs(ctx, caller, a.runnerId);
-  if (a.asker && !isThreadId(a.asker.threadId)) throw bad('asker must name its thread');
-  if (a.asker && !(await askerMay(ctx, a.asker))) throw new ConvexError({ kind: 'outside', message: "a thread that outside content holds back can't read other threads' tool calls" });
-  check();
+  if (!caller.owner && (await archiveUsageRow(ctx, a.runnerId))?.searches !== true) throw new ConvexError({ kind: 'searchOff', message: "This computer isn't allowed to search the others: the user allows it on the main computer." });
+  if (!a.asker) return caller;
+  if (!isThreadId(a.asker.threadId)) throw bad('asker must name its thread');
+  if (!caller.owner) {
+    const its = await ctx.db.query('threads').withIndex('by_threadId', (q) => q.eq('threadId', a.asker!.threadId)).unique();
+    if (its && its.runnerId !== a.runnerId) throw forbidden("ask for another runner's thread");
+  }
+  if (!(await askerMay(ctx, a.asker))) throw new ConvexError({ kind: 'outside', message: "a thread that outside content holds back can't read other threads' tool calls" });
+  return caller;
+}
+
+/** The gate, and the most a call may read counted. */
+export async function countFor(ctx: MutationCtx, a: Infer<typeof byArg>, fn: 'search' | 'readText', most: Counted, check: (caller: Caller) => void): Promise<Count> {
+  const caller = await searchGate(ctx, a, fn);
+  check(caller);
   const at = Date.now();
-  const who = caller.owner ? 'owner' : `key:${caller.keyId ?? caller.runnerId}`;
-  await count(ctx, who, at, most);
+  const who = caller.owner ? OWNER_WHO : whoOf(caller.keyId ?? caller.runnerId);
+  await count(ctx, who, fn, at, most);
   return { who, at, most };
 }
 
@@ -188,10 +231,10 @@ export const searchEnd = internalMutation({
   handler: async (ctx, { who, at, most, reads, bytes }) => {
     const was = windowsAt(at);
     const less = (u: Use) => ({ reads: Math.max(0, u.reads - most.reads + Math.max(most.least, reads)), bytes: Math.max(0, u.bytes - most.bytes + bytes) });
-    for (const key of [who, 'all']) {
+    for (const [key] of rowsOf(who)) {
       const row = await useRow(ctx, key);
       if (!row) continue;
-      const patch = Object.fromEntries((['hour', 'day'] as const).flatMap((w) => (row[w].from === was[w] ? [[w, { from: was[w], ...less(row[w]) }]] : [])));
+      const patch = Object.fromEntries((['hour', 'day'] as const).flatMap((w) => (row[w].from === was[w] ? [[w, { ...row[w], ...less(row[w]) }]] : [])));
       if (Object.keys(patch).length) await ctx.db.patch('archiveSearchUse', row._id, patch);
     }
     return null;
@@ -285,7 +328,8 @@ export const searchCount = internalMutation({
   args: searchArgs,
   returns: countAnswer,
   handler: (ctx, a) =>
-    countFor(ctx, a, 'search', SEARCH_COST, () => {
+    countFor(ctx, a, 'search', SEARCH_COST, (caller) => {
+      if (!caller.owner && !a.elsewhere) throw forbidden("search but for an agent, over the other computers' threads");
       if (a.query.length > MAX_QUERY) throw bad(`a query is at most ${MAX_QUERY} characters`);
       if (!fitsWords(a.query, a.mode ?? 'ranked')) throw new ConvexError({ kind: 'tooManyWords', message: 'the query has too many words for one search' });
       if (![a.since, a.until, a.withinMs].every((t) => t === undefined || Number.isFinite(t))) throw bad('since and until are times in ms');
@@ -353,10 +397,12 @@ type Named = { id: string; title: string; at: number };
 
 /** All that an answer is to say, asked in one query just before it's given: what was so as the search began may not be now. */
 export const searchLast = internalQuery({
-  args: { places: v.array(placeArg), computers: v.array(v.object({ runnerId: v.string(), taken: v.number() })), since: v.optional(v.number()), but: v.optional(v.string()), runners: searchArgs.runners },
+  // `by`: who asks, who must still be let.
+  args: { by: byArg, places: v.array(placeArg), computers: v.array(v.object({ runnerId: v.string(), taken: v.number() })), since: v.optional(v.number()), but: v.optional(v.string()), runners: searchArgs.runners },
   // For the action below alone (Last).
   returns: v.any(),
-  handler: async (ctx, { places, computers, since, but, runners }): Promise<Last> => {
+  handler: async (ctx, { by, places, computers, since, but, runners }): Promise<Last> => {
+    await searchGate(ctx, by, 'search');
     const out: Last = { shown: (await placesShown(ctx, places, Date.now(), { but, only: runners })).map((s) => s && { title: s.title, runnerId: s.runnerId }), computers: [] };
     for (const { runnerId, taken } of computers) {
       const { sharing, report } = await reportOf(ctx, runnerId);
@@ -488,7 +534,7 @@ export async function runSearch(ctx: ActionCtx, a: Args): Promise<Answer> {
     faults = text.faults;
     const reach = new Map(found.reach.map((r) => [r.runnerId, r]));
     // However late it is: nothing is shown on an older word than this.
-    const last: Last = await ctx.runQuery(internal.archiveSearch.searchLast, { places: text.places.map(placeOf), computers: start.computers.map((c) => ({ runnerId: c.runnerId, taken: c.taken })), since: a.since, runners: a.runners, ...but });
+    const last: Last = await ctx.runQuery(internal.archiveSearch.searchLast, { by: { key: a.key, runnerId: a.runnerId, ...(a.asker ? { asker: a.asker } : {}) }, places: text.places.map(placeOf), computers: start.computers.map((c) => ({ runnerId: c.runnerId, taken: c.taken })), since: a.since, runners: a.runners, ...but });
     const computers = start.computers.map((c, i): Computer => {
       const now = last.computers[i]!;
       const said = computerOf(c, asOf(c.report, now.report, now.since), reach.get(c.runnerId)!, new Map(now.named.map((t) => [t.id, t.title])), a.since, a.until);

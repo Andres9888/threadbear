@@ -241,6 +241,9 @@ const HELP = `tb: talk to the Threadbear runner
                                   every thread there outside its private folders goes to your
                                   Convex, secrets masked (on says so first, and needs --yes);
                                   off hides what it sent at once
+  tb runner archive <runnerId> search on|off [--yes]
+                                  whether agents there may search and read every other computer
+                                  that shares, this Mac too (on says so first, and needs --yes)
   tb runner archive <runnerId> clear [--yes]
                                   takes what it sent out of Convex, and nothing else: says what
                                   first, and needs --yes

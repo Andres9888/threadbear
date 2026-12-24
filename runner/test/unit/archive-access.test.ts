@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { call, load, memoryBackend } from '../helpers/convex-memory.ts';
-import { accessInTime, archiveAccessLines, clearArchiveOf, formatArchiveAccess, listArchiveAccess, runnerArchive, setArchiveAccess, type ArchiveAccess, type ArchiveAccessRow, type ArchiveAccessDeps } from '../../src/archive-access.ts';
+import { accessInTime, archiveAccessLines, clearArchiveOf, formatArchiveAccess, listArchiveAccess, runnerArchive, setArchiveAccess, setArchiveSearch, type ArchiveAccess, type ArchiveAccessRow, type ArchiveAccessDeps } from '../../src/archive-access.ts';
 
 const archive = load('archive');
 const sync = load('sync');
@@ -24,7 +24,7 @@ async function world(over: Partial<ArchiveAccessDeps> = {}) {
   }
   const calls: string[] = [];
   const deps: ArchiveAccessDeps = {
-    apiVersion: () => 180,
+    apiVersion: () => 182,
     ownerKey: () => true,
     selfId: () => SELF,
     call: (_kind, fn, args) => {
@@ -40,6 +40,7 @@ async function world(over: Partial<ArchiveAccessDeps> = {}) {
   const methods: Record<string, (p: { runnerId: string; on: boolean }) => Promise<unknown>> = {
     'runners.archiveAccess': () => listArchiveAccess(deps),
     'runners.setArchiveAccess': (p) => setArchiveAccess(deps, p.runnerId, p.on),
+    'runners.setArchiveSearch': (p) => setArchiveSearch(deps, p.runnerId, p.on),
     'runners.clearArchive': (p) => clearArchiveOf(deps, p.runnerId),
     'archive.limits': async () => ({ limits: await call(b.ctx, archive.textLimits, { key: OWNER }) }),
   };
@@ -58,7 +59,8 @@ async function world(over: Partial<ArchiveAccessDeps> = {}) {
     else await b.ctx.db.insert('archiveUsage', { runnerId, bytes: 3 * MIB, files: 40, indexBytes: 2 * MIB, indexFiles: 2 });
     for (let i = 0; i < 450; i++) await b.ctx.db.insert('archiveMarks', { threadId: `${String(i).padStart(8, '0')}-0000-4000-8000-000000000001`, runnerId, throughSeq: 1, rules: 1, updatedAt: 1 });
   };
-  return { b, deps, calls, asked, tb, allowed, hold };
+  const searches = (runnerId: string) => b.rows('archiveUsage').find((u) => u.runnerId === runnerId)?.searches;
+  return { b, deps, calls, asked, tb, allowed, searches, hold };
 }
 
 test('letting a computer share says what goes where and stops there, until --yes', async () => {
@@ -81,6 +83,52 @@ test('letting a computer share says what goes where and stops there, until --yes
   assert.equal(off.code, 0);
   assert.match(off.out, /nothing it sent is found any more\. The 5\.0 MiB it sent is still in your Convex/);
   assert.equal(w.allowed(BRUCE), false);
+});
+
+test("letting a computer's agents search the others says what they can read and stops there, until --yes; it's apart from sharing", async () => {
+  const w = await world();
+  const said = await w.tb(`${BRUCE} search on`);
+  assert.equal(said.code, 2);
+  assert.match(said.out, /^Agents on bruce \(bruce0000001\) can read full tool output from every other computer that shares, without asking you\.\nThat includes this Mac's own threads, all but those in a private folder here\./);
+  assert.match(said.out, /It doesn't make that computer share: tb runner archive bruce0000001 share on does\./);
+  assert.match(said.err, new RegExp(`Nothing has changed yet.*tb runner archive ${BRUCE} search on --yes`));
+  assert.deepEqual([w.searches(BRUCE), w.asked], [undefined, ['runners.archiveAccess']]);
+  const on = await w.tb(`${BRUCE} search on --yes`);
+  assert.deepEqual([on.code, w.searches(BRUCE), w.allowed(BRUCE), w.searches(CLOUD)], [0, true, undefined, undefined]);
+  // tb status has it, though it shares nothing, with what its agents did today.
+  const now = Date.now();
+  const lines = async () => archiveAccessLines(await listArchiveAccess(w.deps), now);
+  assert.equal((await lines())[1], "  bruce (bruce0000001): doesn't share its threads; its agents search the others: none yet today (UTC)");
+  const key = w.b.rows('runnerKeys').find((k) => k.runnerId === BRUCE)!._id;
+  const use = (over: Record<string, unknown>) => ({ from: now - (now % 3_600_000), reads: 0, bytes: 0, ...over });
+  await w.b.ctx.db.insert('archiveSearchUse', { key: `key:${key}`, hour: use({ reads: 14_500 }), day: use({ from: now - (now % 86_400_000), bytes: 3 * MIB, searches: 280, texts: 1 }) });
+  assert.match((await lines())[1]!, /; its agents search the others: 280 searches and 1 read today \(UTC\), 3\.0 MiB read, and stopped at its limit for this hour$/);
+  assert.match((await w.tb('')).out, /280 searches[^]*\ntb runner archive <runnerId> search on\|off chooses whether its agents may search/);
+  await w.tb(`${BRUCE} share on --yes`);
+  const off = await w.tb(`${BRUCE} search off`);
+  assert.equal(off.code, 0);
+  assert.match(off.out, /can't search or read any other computer's threads from now\. What they have read already is in their threads\. Its own threads are still shared\.$/);
+  assert.deepEqual([w.searches(BRUCE), w.allowed(BRUCE)], [false, true]);
+  assert.doesNotMatch((await lines())[1]!, /agents/);
+  // Not one whose key is revoked.
+  await w.hold(BRUCE);
+  await call(w.b.ctx, sync.revokeRunnerKey, { key: OWNER, runnerId: BRUCE });
+  assert.match(String(await w.tb(`${BRUCE} search on --yes`).catch((e: Error) => e.message)), /key is revoked, so its agents can't ask/);
+  assert.equal(w.searches(BRUCE), undefined);
+});
+
+test('a backend from before that switch, or a runner that never heard of it: the list as it was, and the command says why not', async () => {
+  const w = await world({ apiVersion: () => 181 });
+  const { call: real } = w.deps;
+  w.deps.call = async (kind, fn, args) => {
+    const r = await real(kind, fn, args);
+    return fn === 'archive:listRunnerArchives' ? (r as ArchiveAccessRow[]).map(({ searches: _s, used: _u, ...old }) => old) : r;
+  };
+  assert.doesNotMatch((await w.tb('')).out, /agents/);
+  assert.equal((await w.tb(`${BRUCE} share on --yes`)).code, 0, 'sharing is as before');
+  assert.match((await w.tb(`${BRUCE} search on --yes`)).err, /needs backend API 182/);
+  await assert.rejects(setArchiveSearch(w.deps, BRUCE, true), /needs backend API 182; it's on 181/);
+  assert.equal(w.searches(BRUCE), undefined);
 });
 
 test('clearing a computer says what it removes, and does nothing until --yes; then it goes on to the end', async () => {
@@ -175,9 +223,10 @@ test('there is no switch for this Mac, a computer with no key, sync off, a runne
   for (const id of [SELF, 'nobody000001']) {
     assert.match((await w.tb(`${id} share on --yes`)).err, /isn't another computer/);
     await assert.rejects(setArchiveAccess(w.deps, id, true), /main Mac|isn't another computer/);
+    await assert.rejects(setArchiveSearch(w.deps, id, true), /main Mac|isn't another computer/);
     await assert.rejects(clearArchiveOf(w.deps, id), /main Mac|isn't another computer/);
   }
-  for (const line of [`${BRUCE}`, `${BRUCE} share`, `${BRUCE} share yes`, `${BRUCE} clear all`, `${BRUCE} on`, `${BRUCE} share on now`]) assert.match((await w.tb(`${line} --yes`)).err, /^usage: tb runner archive/);
+  for (const line of [`${BRUCE}`, `${BRUCE} share`, `${BRUCE} share yes`, `${BRUCE} search`, `${BRUCE} search yes`, `${BRUCE} search on now`, `${BRUCE} clear all`, `${BRUCE} on`, `${BRUCE} share on now`]) assert.match((await w.tb(`${line} --yes`)).err, /^usage: tb runner archive/);
   assert.deepEqual([w.allowed(BRUCE), w.allowed(SELF)], [undefined, undefined]);
   const cases: [Partial<ArchiveAccessDeps>, RegExp][] = [
     [{ apiVersion: () => undefined }, /needs sync on/],

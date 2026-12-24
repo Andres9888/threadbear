@@ -120,7 +120,7 @@ const FAILS: [what: string, on: On | Cant, said: RegExp][] = [
   ['too old', 'tooOld', /Other computers can't be searched until the backend is updated\./],
   ['sync off', 'off', /Only this computer was searched: sync is off on this computer\./],
   ['not heard from yet', 'away', /Only this computer was searched: Convex can't be reached\./],
-  ["another computer's agent", 'notOwner', /Only this computer was searched: agents on this computer can't search the others yet\./],
+  ['not let, by the switch on the main computer', { search: throws(refusal('searchOff')) }, /Only this computer was searched: it isn't allowed to search the others, which the user can change on the main computer \(tb runner archive\)\. Anything/],
   ['no computer shares', { search: () => answer({ computers: [computer({ off: true }), MINI_OFF] }) }, /No other computer shares its threads for search \(as of (\d{4}-\d\d-\d\d )?\d\d:\d\dZ\), so these weren't searched: Laptop, Mini\./],
   ['one is off', { search: () => answer({ computers: [computer(), MINI_OFF] }) }, /Searched: Laptop to .*\nNot searched, as thread search is off or not allowed there: Mini\./],
   ['half: part of the time', { search: () => answer({ computers: [computer({ from: T0 })], capped: 'time' }) }, /Searched only back to 2026-12-01 on Laptop \(it ran out of time\)/],
@@ -841,8 +841,9 @@ test('Convex is told what the tools go by, a parent thread and what once reached
 });
 
 test("a computer that can't read the others' tool calls is told how their messages still show, of a thread it lists", async () => {
-  for (const why of ['notOwner', 'off', 'tooOld'] as const) {
-    backend = why;
+  for (const why of ['notLet', 'off', 'tooOld'] as const) {
+    if (why === 'notLet') convex({ read: throws(refusal('searchOff')) });
+    else backend = why;
     const { run } = tools(() => ({ id: SELF }), [FAR]);
     for (const threadId of [FAR, FAR.slice(0, 10)]) assert.match(await run('read_thread', { threadId, fromSeq: 1 }), /other computers' can't be read: .*\. Leave fromSeq out to read its messages\./, why);
     // Not of one nobody lists: that would find nothing.

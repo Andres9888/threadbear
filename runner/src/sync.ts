@@ -278,7 +278,9 @@ const SPEND_LIMIT_API_VERSION = 139;
 // (ARCHIVE_KEYED_SEGMENTS_API_VERSION).
 // API 181: agents search and read the other computers' archive
 // (ARCHIVE_ELSEWHERE_API_VERSION).
-export const BACKEND_API_VERSION = 181;
+// API 182: other computers' agents do too, once the user lets each
+// (ARCHIVE_KEYED_SEARCH_API_VERSION).
+export const BACKEND_API_VERSION = 182;
 // An index segment's part (up to 8 MiB) is given the time it takes at a
 // slow uplink (1 Mbit/s: a phone hotspot, hotel wifi), never less than any
 // other POST: at 15 s a part needs 4.5 Mbit/s, so a slower link could never
@@ -320,6 +322,9 @@ const ARCHIVE_FIND_API_VERSION = 178;
 // (archive:search `elsewhere`), a hit's thread read there (archive:readText),
 // and which computers share (archive:others).
 const ARCHIVE_ELSEWHERE_API_VERSION = 181;
+// API 182: the same from a runner on a key of its own, once the owner lets it
+// (archive:allowSearch). Before it only the owner key may.
+const ARCHIVE_KEYED_SEARCH_API_VERSION = 182;
 const TASK_BADGE_API_VERSION = 148;
 // The heartbeat's taskBadges (docs/protocol/task-workspace.md, "The Tasks badge").
 export const TASK_BADGES_API_VERSION = 164;
@@ -3775,7 +3780,7 @@ export class ConvexSync {
     return (await this.post('mutation', 'archive:setLimits', { key, text })) as ArchiveLimits;
   }
 
-  /** The archive searched in Convex (API 178; `tb archive search`): the owner key's alone until stage 4 lets others. */
+  /** The archive searched in Convex (API 178; `tb archive search`): the owner key's alone. */
   archiveFind(): { runnerId: string; search: (args: Record<string, unknown>) => Promise<CloudAnswer> } {
     if (this.off || !this.deps.key || this.deps.box) throw new Error('sync is off here, so there is no archive in Convex to search');
     if (!this.ownerKey()) throw new Error('only the main Mac (the owner key) can search the archive in Convex');
@@ -3786,16 +3791,16 @@ export class ConvexSync {
 
   /**
    * The other computers' archive for this one's agents (API 181,
-   * archive-elsewhere.ts), or why it can't be asked: the owner key's alone
-   * until other computers' agents may. Nothing is sent to a backend that
-   * hasn't said its version since the start: an older one refuses what it
-   * doesn't know, and its log then has the words asked for.
+   * archive-elsewhere.ts), or why it can't be asked. On a key of its own
+   * (API 182) whether its agents may is Convex's to say, each time. Nothing
+   * is sent to a backend that hasn't said its version since the start: an
+   * older one refuses what it doesn't know, and its log then has the words
+   * asked for.
    */
   archiveElsewhere(): FarBackend | Cant {
-    if (this.off || !this.deps.key || this.deps.box) return 'off';
-    if (!this.ownerKey()) return 'notOwner';
+    if (this.off || !this.deps.key || this.deps.box || this.deps.key.startsWith('tbb_')) return 'off';
     if (!this.backendHeard || this.backendApiVersion === undefined) return 'away';
-    if (this.backendApiVersion < ARCHIVE_ELSEWHERE_API_VERSION) return 'tooOld';
+    if (this.backendApiVersion < (this.ownerKey() ? ARCHIVE_ELSEWHERE_API_VERSION : ARCHIVE_KEYED_SEARCH_API_VERSION)) return 'tooOld';
     // Its errors as they come: archive-elsewhere.ts goes by their kind.
     const call = (kind: 'action' | 'query', fn: string, a: Record<string, unknown>) => (this.post as (k: string, f: string, x: Record<string, unknown>) => Promise<unknown>)(kind, fn, { key: this.deps.key, runnerId: this.runnerId, ...a });
     return {
