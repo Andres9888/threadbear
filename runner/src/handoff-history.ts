@@ -14,10 +14,11 @@
 // The note goes to another login or provider, so what it quotes of the work,
 // the agent's own words and any message the user didn't type is masked first
 // (scrub.ts). The user's own stay as typed: a key they pasted to be used still
-// has to work. A tool whose output the thread index and full sync withhold
-// (withhold.ts: `env list`, a read of a .env) is only named, with why.
+// has to work. Of the tools' work it has only what the thread index would
+// (workShown): one whose output that withholds (withhold.ts: `env list`, a
+// read of a .env) is only named, with why.
 import { sentByAgent, type ImageRef, type PersistedEvent } from './protocol.ts';
-import { DocBuilder, withheldLabel } from './archive-docs.ts';
+import { DocBuilder, withheldLabel, type RawDoc } from './archive-docs.ts';
 import { scrubText, type Scrub } from './redaction.ts';
 import { fromMike } from './runner/messages.ts';
 
@@ -53,15 +54,46 @@ export type HistoryMask = {
   // The work (commands, output, errors, edited files) is left out: what's
   // secret in it can't all be known yet.
   leaveOutWork?: boolean;
+  // Messages the user didn't type, though nothing on them says so.
+  notTyped?: ReadonlySet<number>;
 };
 
 const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n) + '…' : s);
 
+// What the thread index makes of each call, edit and result, by seq: the one
+// say on which result is whose, what's withheld and what's shown at all. One
+// it drops (a result of a call it doesn't know, or has let go of) isn't here.
+// Started again where events are missing (between a long thread's start and its
+// recent end), as an id can be used again there by a call that isn't here.
+function workShown(events: PersistedEvent[]): Map<number, RawDoc> {
+  const shown = new Map<number, RawDoc>();
+  const give = (docs: RawDoc[]) => { for (const d of docs) shown.set(d.seq, d); };
+  let index = new DocBuilder();
+  const finish = () => {
+    give(index.unanswered());
+    give(index.retract.map((d) => ({ ...d, kind: 'withheld' as const, text: '' })));
+  };
+  let last: number | undefined;
+  for (const e of events) {
+    if (last !== undefined && e.seq !== last + 1) {
+      finish();
+      index = new DocBuilder();
+    }
+    last = e.seq;
+    // Without its changed lines, which can be long and aren't in the note.
+    if (e.type === 'edit.diff') give(index.see({ ...e, hunks: [] }));
+    else if (e.type === 'tool.call' || e.type === 'tool.result' || e.type === 'turn.completed') give(index.see(e));
+  }
+  finish();
+  return shown;
+}
+
 // One item per message, tool call (with its result folded in) and edited
 // file, oldest first. `skipTurnId`'s own user message is left out: it
-// follows the note. `skipSeqs` leaves out messages already recovered into
-// the new prompt (withInterruptedMessages) so they aren't sent twice.
-export function historyItems(events: PersistedEvent[], skipTurnId?: string, skipSeqs?: ReadonlySet<number>, { mask, leaveOutWork }: HistoryMask = { mask: scrubText }): Item[] {
+// follows the note. `skipSeqs` leaves out what isn't to be told: turns the user
+// took back, and messages already recovered into the new prompt
+// (withInterruptedMessages), so they aren't sent twice.
+export function historyItems(events: PersistedEvent[], skipTurnId?: string, skipSeqs?: ReadonlySet<number>, { mask, leaveOutWork, notTyped }: HistoryMask = { mask: scrubText }): Item[] {
   const items: Item[] = [];
   const calls = new Map<string, (() => string)[]>();
   // Masked whole, then cut: half a secret no longer looks like one. And only
@@ -72,27 +104,26 @@ export function historyItems(events: PersistedEvent[], skipTurnId?: string, skip
     items.push({ seq, role, get text() { return (text ??= parts.map((part) => part()).join('')); } });
     return parts;
   };
-  // The calls and edits the thread index would withhold, by its own say-so,
-  // and what it shows for them. All of them first, as an edit of a secret
-  // file withholds the call before it.
-  const withheld = new Map<number, string>();
-  const index = new DocBuilder();
-  if (!leaveOutWork) for (const e of events) for (const d of index.see(e)) if (d.kind === 'withheld') withheld.set(d.seq, withheldLabel(d.tool, d.reason));
-  for (const d of index.retract) withheld.set(d.seq, withheldLabel(d.tool, d.reason));
+  // All of it first, as an edit of a secret file withholds the call before it.
+  const work = leaveOutWork ? new Map<number, RawDoc>() : workShown(events);
   const edited = new Set<string>();
   // A summary's replacement comes later with its itemId (protocol.md,
   // Transient events): only the last text of an itemId is kept.
   const lastText = new Map<string, number>();
-  for (const e of events) if (e.type === 'assistant.text') lastText.set(e.itemId, e.seq);
+  for (const e of events) if (e.type === 'assistant.text' && !skipSeqs?.has(e.seq)) lastText.set(e.itemId, e.seq);
   for (const e of events) {
+    if (skipSeqs?.has(e.seq)) {
+      // Nor what comes of a call in them.
+      if (e.type === 'tool.call') calls.delete(e.itemId);
+      continue;
+    }
     if (e.type === 'user.message') {
       if (skipTurnId && e.turnId === skipTurnId) continue;
-      if (skipSeqs?.has(e.seq)) continue;
       // An agent's message (another thread's, or a move's `then`) isn't
       // Mike's, though it came in as one.
       const who = !e.origin && (e.notOwner || sentByAgent(e.text)) ? 'Agent message' : 'User';
       const prefix = `${who}: `;
-      const body = fromMike(e.text, e) ? clip(e.text, MESSAGE_CHARS) : quote(e.text, MESSAGE_CHARS);
+      const body = fromMike(e.text, e) && !notTyped?.has(e.seq) ? clip(e.text, MESSAGE_CHARS) : quote(e.text, MESSAGE_CHARS);
       const images = e.images?.length ? e.images : undefined;
       items.push({ seq: e.seq, role: 'user', text: `${prefix}${body}`, prefix, body, ...(images ? { images } : {}) });
     } else if (e.type === 'assistant.text') {
@@ -100,23 +131,21 @@ export function historyItems(events: PersistedEvent[], skipTurnId?: string, skip
     } else if (leaveOutWork) {
       continue;
     } else if (e.type === 'tool.call') {
+      // An id used again is this call's from here on, shown or not.
+      calls.delete(e.itemId);
       // Threadbear's own end_turn says nothing about the work.
       if (e.name.endsWith('end_turn')) continue;
-      const label = withheld.get(e.seq);
-      if (label !== undefined) {
-        // Nor its result: a call's own id is what a result is added by.
-        calls.delete(e.itemId);
-        add(e.seq, 'work', () => `Tool: ${label}`);
-        continue;
-      }
-      calls.set(e.itemId, add(e.seq, 'work', () => `Tool: ${quote(e.title, 200)}`));
+      const doc = work.get(e.seq);
+      if (doc?.kind === 'withheld') add(e.seq, 'work', () => `Tool: ${withheldLabel(doc.tool, doc.reason)}`);
+      else if (doc) calls.set(e.itemId, add(e.seq, 'work', () => `Tool: ${quote(e.title, 200)}`));
     } else if (e.type === 'tool.result') {
+      if (work.get(e.seq)?.kind !== 'result') continue;
       const call = calls.get(e.itemId);
       const out = e.text.trim();
       if (call && (out || !e.ok)) call.push(() => `\n  ${e.ok ? '→' : 'failed:'} ${quote(out, OUTPUT_CHARS).replace(/\n/g, '\n    ')}`);
     } else if (e.type === 'edit.diff') {
-      // Its call says it's withheld.
-      if (withheld.has(e.seq)) continue;
+      // One withheld, its call says so.
+      if (work.get(e.seq)?.kind !== 'diff') continue;
       // Once per file per edit: the same file edited again later shows again.
       const key = `${e.itemId}:${e.path}`;
       if (edited.has(key)) continue;

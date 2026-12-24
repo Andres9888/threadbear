@@ -554,7 +554,8 @@ through the deploy script (Releases and deploys, above).
   fresh native session instead, whose first message carries a short handoff
   note with recent messages. What it quotes of commands, their output, errors
   and the agent's replies has secrets taken out (`src/scrub.ts`); the user's own
-  messages go as typed. A tool whose output full sync would withhold
+  messages go as typed (not the opening one of a thread an email or another
+  thread started). A tool whose output full sync would withhold
   (`src/withhold.ts`) is only named, with why. If the folders' secrets can't be read in time, the
   commands and output are left out and the note says so. Either way the
   transcript shows only what was typed, plus a system note.

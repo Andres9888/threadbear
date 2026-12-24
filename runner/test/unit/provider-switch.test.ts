@@ -10,6 +10,7 @@ import { FakeAccounts, makeHarness, tick, withCodex } from '../helpers/fakes.ts'
 import { combineHandoff, historyItems, selectHistory } from '../../src/handoff-history.ts';
 import { placePictures } from '../../src/pictures.ts';
 import type { ImageRef, PersistedEvent } from '../../src/protocol.ts';
+import { SessionNotFoundError } from '../../src/adapters/types.ts';
 import { DocBuilder, withheldLabel } from '../../src/archive-docs.ts';
 import { Scrubber } from '../../src/scrub.ts';
 import { tmpDir } from '../helpers/tmp.ts';
@@ -114,15 +115,17 @@ test('history folds results into their tool calls and lists edited files once pe
   const events = [
     ev({ type: 'tool.call', itemId: 'c', name: 'shell', kind: 'command', title: 'npm test', input: {} }),
     ev({ type: 'tool.result', itemId: 'c', ok: true, text: 'x'.repeat(1000), truncated: false, images: [] }),
+    ev({ type: 'tool.call', itemId: 'e', name: 'Edit', kind: 'write', title: 'Edit a.ts', input: {} }),
     ev({ type: 'edit.diff', itemId: 'e', path: 'a.ts', hunks: [] }),
     ev({ type: 'edit.diff', itemId: 'e', path: 'a.ts', hunks: [] }),
     ev({ type: 'error', message: 'boom' }),
   ];
   const { lines } = selectHistory(historyItems(events));
-  assert.equal(lines.length, 3);
+  assert.equal(lines.length, 4);
   assert.match(lines[0], /^Tool: npm test\n  → x{300}…$/);
-  assert.equal(lines[1], 'Edited: a.ts');
-  assert.equal(lines[2], 'Error: boom');
+  assert.equal(lines[1], 'Tool: Edit a.ts');
+  assert.equal(lines[2], 'Edited: a.ts');
+  assert.equal(lines[3], 'Error: boom');
 });
 
 test('history includes attached pictures, renumbers with new-message pictures, and guards stray markers', () => {
@@ -326,12 +329,13 @@ test('a secret in a command, its output, a failure, an error, an edited path or 
     call('second', 'd'),
     result(`refused ${KNOWN} there`, false, 'd'),
     ev({ type: 'error', message: `could not reach ${URL} today` }),
+    ev({ type: 'tool.call', itemId: 'e', name: 'Edit', kind: 'write', title: 'Edit a.ts', input: {} }),
     ev({ type: 'edit.diff', itemId: 'e', path: `out/${KNOWN}/a.ts`, hunks: [] }),
     ev({ type: 'assistant.text', itemId: 'a', text: `I used ${KNOWN} for it` }),
   );
   noPart(text, KNOWN);
   noPart(text, PASSWORD);
-  assert.match(text, /^Tool: login --with \[REDACTED\] --now\n  → url .*ready\n\nTool: second\n  failed: refused \[REDACTED\] there\n\nError: could not reach .* today\n\nEdited: out\/\[REDACTED\]\/a\.ts\n\nAssistant: I used \[REDACTED\] for it$/);
+  assert.match(text, /^Tool: login --with \[REDACTED\] --now\n  → url .*ready\n\nTool: second\n  failed: refused \[REDACTED\] there\n\nError: could not reach .* today\n\nTool: Edit a\.ts\n\nEdited: out\/\[REDACTED\]\/a\.ts\n\nAssistant: I used \[REDACTED\] for it$/);
 });
 
 test('a secret across the place a quote is cut shows no part of itself, wherever the cut lands in it', () => {
@@ -533,4 +537,343 @@ test('ordinary commands, a job they started and edits are in the note as before,
     'Tool: npm test\n  failed: 1 failed\n    see log\n\nTool: npm run dev\n  → Command running in background with ID: job1.\n\nTool: Read npm run dev\n  → listening on 3000\n\n' +
       'Tool: Read .env.example\n  → PORT=\n\nTool: Edit a.ts\n\nEdited: /w/a.ts',
   );
+});
+
+// What a thread that opened with KNOWN, was then sent it by the user, and
+// moved to the other provider was told of the two.
+async function openedWith(params: object, change: (h: ReturnType<typeof harness>, id: string) => Promise<void> | void = () => {}) {
+  const h = harness();
+  h.runner.scrubber.known.add(KNOWN);
+  const { thread } = h.runner.create({ text: `it opened with ${KNOWN} in it`, accountId: 'claude-3', ...params });
+  const s = h.adapter.last;
+  s.init();
+  s.text('m1', 'Looked');
+  s.result();
+  await tick();
+  await change(h, thread.id);
+  h.runner.send(thread.id, `the user typed ${KNOWN} here`);
+  await tick();
+  h.adapter.last.text('m2', 'Used');
+  h.adapter.last.result();
+  await tick();
+  h.runner.update({ threadId: thread.id, accountId: 'codex-main' });
+  h.runner.send(thread.id, 'next');
+  await until(() => Boolean(h.codex.sessions.length && h.codex.last.sent.length), 'the message to reach Codex');
+  const note = h.codex.last.sent[0].text;
+  assert.ok(note.includes(`User: the user typed ${KNOWN} here`), "the user's own stays as typed");
+  return note;
+}
+
+test("the message that opened a thread is masked in the note unless the user started it, by the thread's record", async () => {
+  assert.match(await openedWith({}), new RegExp(`User: it opened with ${KNOWN} in it`));
+  const others = {
+    email: { outside: 'email', startedBy: { kind: 'runner', label: 'Email' } },
+    'the runner': { startedBy: { kind: 'runner', label: 'Recipes' } },
+    'another thread': { startedBy: { kind: 'thread', label: 'Agent', threadId: 'other' } },
+    'a thread on another Mac': { fromThread: true },
+    'something outside, with no starter named': { outside: 'email' },
+  };
+  for (const [who, params] of Object.entries(others)) assert.match(await openedWith(params), /User: it opened with \[REDACTED\] in it/, who);
+});
+
+test("an edit of an opening message the user didn't write is masked in the note too", async () => {
+  const note = await openedWith({ startedBy: { kind: 'runner', label: 'Recipes' } }, async (h, id) => {
+    h.adapter.rewind = async () => ({ resumeAt: 'entry-1' });
+    const seq = h.events(id).find((e) => e.type === 'user.message')!.seq;
+    await h.runner.editMessage(id, seq, `it still has ${KNOWN} in it`);
+    await tick();
+    h.adapter.last.result();
+    await tick();
+  });
+  assert.match(note, /User: it still has \[REDACTED\] in it/);
+  assert.doesNotMatch(note, /it opened with/);
+});
+
+test('a result goes in the note only with the call it answers: not with one of the same id before a gap in the log', () => {
+  const start = [run('shell', { command: 'ls' }, 'ls', 'item_1'), result('a.ts', true, 'item_1')];
+  // Left out between them: `security find-generic-password` as item_1.
+  seq += 100;
+  const end = [result(UNKNOWN, true, 'item_1'), run('shell', { command: 'pwd' }, 'pwd', 'item_2')];
+  assert.equal(masked(...start, ...end), 'Tool: ls\n  → a.ts\n\nTool: pwd');
+  // Nor with one still waiting for its own when the gap came.
+  const open = [run('shell', { command: 'sleep 9' }, 'sleep 9', 'item_3')];
+  seq += 100;
+  assert.equal(masked(...open, result(UNKNOWN, true, 'item_3')), 'Tool: sleep 9');
+});
+
+test('an id used again belongs to the call that used it last, and a second result to none', () => {
+  assert.equal(
+    masked(
+      run('shell', { command: 'ls' }, 'ls', 'item_1'),
+      result('a.ts', true, 'item_1'),
+      result(UNKNOWN, true, 'item_1'),
+      run('shell', { command: 'env' }, 'env', 'item_1'),
+      result(UNKNOWN, true, 'item_1'),
+      run('mcp__threadbear__end_turn', {}, 'End', 'item_1'),
+      result(UNKNOWN, true, 'item_1'),
+    ),
+    'Tool: ls\n  → a.ts\n\nTool: shell withheld (environment)',
+  );
+});
+
+test('a call the thread index let go of, with too many open at once, brings nothing into the note', () => {
+  const text = masked(
+    run('apply_patch', {}, 'Edit 1 file', 'p1'),
+    ...Array.from({ length: 200 }, (_, i) => run('shell', { command: `step ${i}` }, `step ${i}`, `s${i}`)),
+    diff('/w/.env', 'p1'),
+    result(UNKNOWN, true, 'p1'),
+    result('fine', true, 's199'),
+  );
+  assert.ok(!text.includes(UNKNOWN) && !text.includes('.env') && !text.includes('Edit 1 file'));
+  assert.match(text, /Tool: step 199\n  → fine$/);
+});
+
+test("a turn the user took back is out of the note, and so is what comes of its calls", () => {
+  const cut = [run('shell', { command: 'ls' }, 'ls', 'a'), result('kept', true, 'a'), run('shell', { command: 'cat b' }, 'cat b', 'a')];
+  const events = [...cut, result('late', true, 'a'), run('shell', { command: 'pwd' }, 'pwd', 'b')];
+  const { lines } = selectHistory(historyItems(events, undefined, new Set([cut[2]!.seq])));
+  assert.deepEqual(lines, ['Tool: ls\n  → kept', 'Tool: pwd']);
+});
+
+test("an edit's changed lines aren't gone through for the note", () => {
+  let read = 0;
+  const hunk = { get lines() { read++; return ['+x']; } };
+  const text = masked(
+    run('Edit', { file_path: '/w/package-lock.json' }, 'Edit package-lock.json', 'e'),
+    ev({ type: 'edit.diff', itemId: 'e', path: '/w/package-lock.json', hunks: [hunk] }),
+    result('', true, 'e'),
+  );
+  assert.match(text, /Edited: \/w\/package-lock\.json$/);
+  assert.equal(read, 0);
+});
+
+// ------------------------------------------ waiting for the folders to be read
+
+// A thread that has run a command printing its folder's secret, with the
+// runner's own kind of scrubber (made after, as if the runner had just
+// started), whose looks at a folder can be held.
+async function ranInFolder(accountId = 'codex-main') {
+  const h = harness();
+  const cwd = tmpDir('tb-handoff-');
+  fs.writeFileSync(path.join(cwd, '.env'), `APP_PASSWORD=${KNOWN}\n`);
+  const { thread } = h.runner.create({ text: 'look at the settings', accountId, cwd });
+  const c = accountId === 'codex-main' ? h.codex.last : h.adapter.last;
+  c.init();
+  c.out({ kind: 'event', event: { type: 'tool.call', itemId: 't1', name: 'shell', kind: 'command', title: 'check it', input: {} } });
+  c.out({ kind: 'event', event: { type: 'tool.result', itemId: 't1', ok: true, text: `it is ${KNOWN} today`, truncated: false, images: [] } });
+  c.result();
+  await tick();
+  const st = h.runner.threads.get(thread.id)!;
+  const looks = freshScrubber(h, cwd);
+  return { h, thread, st, cwd, ...looks };
+}
+
+function freshScrubber(h: ReturnType<typeof harness>, cwd: string) {
+  const scrubber = new Scrubber({ env: {}, home: path.join(cwd, 'home') });
+  h.runner.scrubber = scrubber;
+  const inner = scrubber.known as unknown as { lookInFolder(dir: string): Promise<boolean>; folderMs: number };
+  const real = inner.lookInFolder.bind(scrubber.known);
+  let go = () => {};
+  const held = new Promise<void>((r) => (go = r));
+  const looked: string[] = [];
+  const hold = (only: string) => {
+    inner.lookInFolder = async (dir) => {
+      looked.push(dir);
+      if (dir === only) await held;
+      return real(dir);
+    };
+  };
+  return { scrubber, inner, hold, go: () => go(), looked };
+}
+
+const WORK = /Tool: check it\n  → it is \[REDACTED\] today/;
+const LEFT_OUT = /Any commands run, files edited and errors are left out/;
+
+test("a thread whose worktree was removed waits for the folder it goes on in to be read, then its note has its work", async () => {
+  const { h, thread, st, cwd, hold, go, looked } = await ranInFolder('claude-3');
+  const main = tmpDir('tb-main-');
+  // Between turns, its CLI gone.
+  h.adapter.last.sink.exited();
+  st.rec.worktree = { repo: 'x', mainCheckout: main, path: cwd, branch: 'thread/x', base: 'x', removedAt: new Date().toISOString() };
+  const was = h.adapter.sessions.length;
+  hold(main);
+  h.runner.send(thread.id, 'next');
+  await until(() => looked.includes(main), 'the new folder to be looked at');
+  await tick();
+  assert.equal(h.adapter.sessions.length, was, 'nothing goes before it has answered');
+  go();
+  await until(() => h.adapter.sessions.length > was && h.adapter.last.sent.length > 0, 'the message to go');
+  assert.equal(st.rec.cwd, main);
+  const note = h.adapter.last.sent[0].text;
+  assert.match(note, WORK);
+  assert.doesNotMatch(note, LEFT_OUT);
+});
+
+test("Stop while a moved thread's folder is being read ends the turn, and nothing goes once it has answered", async () => {
+  const { h, thread, st, cwd, hold, go, looked } = await ranInFolder();
+  hold(cwd);
+  h.runner.update({ threadId: thread.id, accountId: 'claude-3' });
+  h.runner.send(thread.id, 'next');
+  await until(() => looked.includes(cwd), 'the folder to be looked at');
+  h.runner.interrupt(thread.id, { byMike: true });
+  assert.equal(st.rt.turn, undefined);
+  go();
+  await h.runner.scrubber.known.settled();
+  await tick();
+  assert.equal(h.adapter.sessions.length, 0);
+  assert.equal(st.rec.interruptedMessages?.length, 1, 'kept for the next one');
+});
+
+// The runner restarted, and the first message after finds its session gone.
+async function lostSession() {
+  const t = await ranInFolder();
+  t.h.codex.last.sink.exited();
+  t.hold(t.cwd);
+  t.h.runner.send(t.thread.id, 'next');
+  await until(() => Boolean(t.h.codex.last.sent.length && t.st.rt.session), 'the resume');
+  const resumed = t.h.codex.last;
+  assert.equal(resumed.opts.resume, true);
+  resumed.sink.exited(new SessionNotFoundError('gone'));
+  await tick();
+  assert.equal(t.h.codex.last, resumed, 'no fresh session before the folder has answered');
+  assert.ok(t.st.rt.turn, 'the turn goes on meanwhile');
+  return { ...t, resumed, after: () => t.h.codex.sessions.slice(t.h.codex.sessions.indexOf(resumed) + 1) };
+}
+
+test("a session that couldn't be found waits for the folder to be read too, and the message goes once, with one sent meanwhile after it", async () => {
+  const { h, thread, go, after } = await lostSession();
+  h.runner.send(thread.id, 'and this');
+  await tick();
+  assert.equal(after().length, 0);
+  go();
+  await until(() => Boolean(after()[0]?.sent.length), 'the fresh session');
+  const [fresh] = after();
+  assert.match(fresh.sent[0].text, WORK);
+  assert.match(fresh.sent[0].text, /follows\.\]\n\nnext$/);
+  fresh.init('019a-2', 'gpt-6.1-sol');
+  fresh.result();
+  await tick();
+  const said = after().flatMap((s) => s.sent.map((m) => m.text));
+  assert.equal(said.filter((t) => t.endsWith('next')).length, 1);
+  assert.equal(said.filter((t) => t.endsWith('and this')).length, 1);
+});
+
+test("a thread moved during that wait still has the folder its commands ran in read first", async () => {
+  const { h, thread, cwd, inner, hold, go, after } = await lostSession();
+  inner.folderMs = 300;
+  const next = tmpDir('tb-next-');
+  h.runner.update({ threadId: thread.id, cwd: next });
+  await until(() => Boolean(after()[0]?.sent.length), 'the fresh session');
+  assert.equal(after()[0]!.opts.cwd, next);
+  assert.match(after()[0]!.sent[0].text, LEFT_OUT, `${cwd} never answered`);
+  noPart(after()[0]!.sent[0].text, KNOWN);
+  hold('');
+  go();
+});
+
+test("Stop during that wait ends the turn: its message doesn't go by itself, and is kept for the next one", async () => {
+  const { h, thread, st, go, after } = await lostSession();
+  h.runner.interrupt(thread.id, { byMike: true });
+  assert.equal(st.rt.turn, undefined);
+  go();
+  await h.runner.scrubber.known.settled();
+  await tick();
+  assert.equal(after().length, 0);
+  assert.equal(st.rec.interruptedMessages?.length, 1);
+  assert.equal(h.events(thread.id).filter((e) => e.type === 'turn.completed').length, 2);
+});
+
+test('a message after Stop during that wait goes once, and still gets its fresh session and note', async () => {
+  const { h, thread, go, after } = await lostSession();
+  h.runner.interrupt(thread.id, { byMike: true });
+  h.runner.send(thread.id, 'do this instead');
+  await until(() => Boolean(after()[0]?.sent.length), 'the resume');
+  go();
+  await h.runner.scrubber.known.settled();
+  await tick();
+  assert.equal(after().length, 1, 'the stopped turn starts nothing');
+  after()[0]!.sink.exited(new SessionNotFoundError('gone'));
+  await until(() => Boolean(after()[1]?.sent.length), 'the fresh session');
+  assert.equal(after()[1]!.sent.length, 1);
+  assert.match(after()[1]!.sent[0].text, WORK);
+  assert.match(after()[1]!.sent[0].text, /do this instead$/);
+});
+
+test('the runner stopping during that wait ends the turn as any it stops, to be carried on after', async () => {
+  const { h, st, go, after } = await lostSession();
+  await h.runner.shutdown();
+  assert.equal(st.rt.turn, undefined);
+  assert.ok(st.rec.stoppedMidTurn);
+  assert.equal(st.rec.sessionUsed, true, 'the next runner finds the session gone itself, and writes the note');
+  go();
+  await tick(10);
+  assert.equal(after().length, 0);
+});
+
+test('an error after that wait ends the turn with it, rather than leaving it hanging', async () => {
+  const { h, thread, st, go } = await lostSession();
+  h.runner.handoffNote = () => {
+    throw new Error('no note');
+  };
+  go();
+  await until(() => !st.rt.turn, 'the turn to end');
+  assert.ok(h.events(thread.id).some((e) => e.type === 'error' && e.message === 'no note'));
+});
+
+test("a folder that's gone answers at once, so the note has the work, masked by what was known of it", async () => {
+  const { h, thread, cwd, scrubber } = await ranInFolder();
+  scrubber.known.noteFolder(cwd);
+  await scrubber.known.settled();
+  fs.rmSync(cwd, { recursive: true });
+  scrubber.known.lookSoon(cwd);
+  await scrubber.known.settled();
+  assert.equal(scrubber.known.vouchesFor([cwd]), true);
+  h.runner.update({ threadId: thread.id, accountId: 'claude-3', cwd: tmpDir('tb-next-') });
+  const started = Date.now();
+  h.runner.send(thread.id, 'next');
+  await until(() => Boolean(h.adapter.sessions.length && h.adapter.last.sent.length), 'the message to go');
+  assert.ok(Date.now() - started < 4000);
+  assert.match(h.adapter.last.sent[0].text, WORK);
+});
+
+test('a folder that never answers is waited for once, not at each move', async () => {
+  const { h, thread, cwd, hold, inner } = await ranInFolder();
+  inner.folderMs = 300;
+  hold(cwd);
+  h.runner.update({ threadId: thread.id, accountId: 'claude-3' });
+  h.runner.send(thread.id, 'next');
+  await until(() => Boolean(h.adapter.sessions.length && h.adapter.last.sent.length), 'the message to go');
+  assert.match(h.adapter.last.sent[0].text, LEFT_OUT);
+  noPart(h.adapter.last.sent[0].text, KNOWN);
+  h.adapter.last.init();
+  h.adapter.last.result();
+  await tick();
+  const was = h.codex.sessions.length;
+  inner.folderMs = 60_000;
+  h.runner.update({ threadId: thread.id, accountId: 'codex-main' });
+  h.runner.send(thread.id, 'again');
+  await tick(10);
+  assert.ok(h.codex.sessions.length > was && h.codex.last.sent.length, 'it went without waiting again');
+  assert.match(h.codex.last.sent[0].text, LEFT_OUT);
+});
+
+test("a secrets folder that's there but can't be read isn't vouched for, and what was known from it stays masked", async () => {
+  const secretsDir = path.join(tmpDir('tb-unread-'), 'secrets');
+  const { known } = new Scrubber({ secretsDir, env: {}, folders: false });
+  await known.settled();
+  assert.equal(known.vouchesFor([]), true, 'one that does not exist has nothing in it');
+  fs.mkdirSync(secretsDir);
+  fs.writeFileSync(path.join(secretsDir, 'key'), KNOWN);
+  await known.refresh();
+  assert.ok(!known.mask(KNOWN).includes(KNOWN));
+  fs.chmodSync(secretsDir, 0o000);
+  try {
+    await known.refresh();
+    assert.equal(known.vouchesFor([]), false);
+    assert.ok(!known.mask(KNOWN).includes(KNOWN));
+  } finally {
+    fs.chmodSync(secretsDir, 0o700);
+  }
+  await known.refresh();
+  assert.equal(known.vouchesFor([]), true);
 });

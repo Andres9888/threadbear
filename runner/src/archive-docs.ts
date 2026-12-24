@@ -160,17 +160,21 @@ export class DocBuilder {
         out.push({ seq: e.seq, ts, kind: 'result', tool: o.name, text: e.text ?? '', ...(blob ? { blob } : e.truncated ? { short: true } : {}) });
         return out;
       }
-      case 'turn.completed': {
-        // Tools with no answer yet (stopped, or still going in the
-        // background): what's known of them, and they stay open in case an
-        // answer comes after all.
-        const out: RawDoc[] = [];
-        for (const o of this.open.values()) if (!o.withheld && !o.sent) out.push(...this.finish(o));
-        return out;
-      }
+      case 'turn.completed':
+        return this.unanswered();
       default:
         return [];
     }
+  }
+
+  /**
+   * Tools with no answer yet (stopped, or still going in the background):
+   * what's known of them, and they stay open in case an answer comes after all.
+   */
+  unanswered(): RawDoc[] {
+    const out: RawDoc[] = [];
+    for (const o of this.open.values()) if (!o.withheld && !o.sent) out.push(...this.finish(o));
+    return out;
   }
 
   /**

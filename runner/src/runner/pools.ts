@@ -20,8 +20,14 @@ import type { ThreadState } from '../runner.ts';
 import type { ThreadRecord } from '../store.ts';
 import { CARRY_ON_BACK, CARRY_ON_MOVED, CARRY_ON_SIGNED_OUT, isCarryOn } from './carry-on.ts';
 import { antigravityBestGroupRoom, antigravityGroupWindows, antigravityModelGroup, antigravityRunsBothGroups, exhaustedModelWindow, explicitModelKind, isExhaustedModelWindow, modelAccounts, modelLoginOk, modelRow, modelTitle, ModelListsPending, nativeModelProvider, pickerModelRow, viewForModel, type AntigravityModelGroup } from './models.ts';
+import { fromMike } from './messages.ts';
+import { holdOfNote } from './outside.ts';
 import { providerName } from '../providers.ts';
 import { refusalHoldMs } from '../sign-in-state.ts';
+
+// How long a turn waits for a handoff note's folders to be read for secrets
+// (handoffSecretsRead) before going without the thread's work in the note.
+const HANDOFF_SECRETS_MS = 10_000;
 
 // A Claude 5-hour rejection ("You've hit your 5-hour limit") should wait on
 // the 5-hour window's reset instead of letting blockedUntil pick a tighter
@@ -1574,12 +1580,49 @@ export const poolsPart = {
   // Whether what's secret in the folders a handoff note's commands ran in
   // (where the thread was, and where it is) has been read, so masking the
   // note can be trusted. Has them looked at if they weren't yet, as sync does.
-  handoffSecretsKnown(this: Runner, rec: ThreadRecord): boolean {
+  handoffSecretsKnown(this: Runner, rec: ThreadRecord, from = rec.handoff): boolean {
     const { known } = this.scrubber;
     known.noteFolder(rec.cwd);
-    if (!rec.handoff) return known.vouchesFor([rec.cwd]);
-    known.noteFolder(rec.handoff.fromCwd, true);
-    return known.vouchesFor([rec.cwd, rec.handoff.fromCwd]);
+    if (!from) return known.vouchesFor([rec.cwd]);
+    known.noteFolder(from.fromCwd, true);
+    return known.vouchesFor([rec.cwd, from.fromCwd]);
+  },
+
+  // What a note for a session that couldn't be found goes by: the move whose
+  // transcript wouldn't resume, else that it's lost, from the folder its
+  // commands ran in should the thread have moved since.
+  lostHandoff(this: Runner, { rec, rt }: ThreadState): NonNullable<ThreadRecord['handoff']> {
+    return rt.carried ?? { fromCwd: (rec.handoff ?? rec.moved)?.fromCwd ?? rec.cwd, fromAccountId: rec.accountId, lost: true };
+  },
+
+  // Waits for those to be read, just before a note is written. Again if the
+  // thread moved while it waited. A folder that's gone answers at once, and
+  // one that never answers is given up on (secret-values.ts), then not waited
+  // for the next time. The caller asks after it whether the turn still stands.
+  async handoffSecretsRead(this: Runner, rec: ThreadRecord, from = () => rec.handoff): Promise<void> {
+    const end = Date.now() + HANDOFF_SECRETS_MS;
+    for (let i = 0; i < 3 && !this.handoffSecretsKnown(rec, from()); i++) await this.scrubber.known.settled(Math.max(0, end - Date.now()));
+  },
+
+  // Those of these messages the user didn't type though nothing on them says
+  // so: the one that opened a thread something else started (an email, another
+  // thread, the runner), and an edit of any that isn't theirs. By the record,
+  // as ownerSaid (projects-host.ts), so threads from before are covered.
+  notTypedByUser(this: Runner, rec: ThreadRecord, events: PersistedEvent[]): Set<number> {
+    const not = new Set<number>();
+    const opening = events.find((e) => e.type === 'user.message');
+    if (!opening) return not;
+    // Started for a thread on another Mac, it can have only a ceiling to say
+    // so (new-threads.ts, startCeiling), and outside content only its note.
+    const held = (e: PersistedEvent) => e.type === 'system.note' && e.turnId === opening.turnId && typeof holdOfNote(e.text) === 'string';
+    if (rec.startedBy || rec.scheduleStartCeiling || events.some(held)) not.add(opening.seq);
+    const log = this.store.log(rec.id);
+    for (const e of events) {
+      let was: PersistedEvent | undefined = e;
+      while (was?.type === 'user.message' && was.editOf !== undefined && was.editOf < was.seq) was = log.read(was.editOf, was.editOf)[0];
+      if (was !== e && was?.type === 'user.message' && (not.has(was.seq) || !fromMike(was.text, was))) not.add(e.seq);
+    }
+    return not;
   },
 
   // A short note that gives a new native session the gist of the thread so
@@ -1603,13 +1646,14 @@ export const poolsPart = {
     const tailStart = Math.max(headEnd + 1, log.lastSeq - 600);
     const tail = log.read(tailStart, log.lastSeq);
     const windowGapAfterSeq = tailStart > headEnd + 1 ? headEnd : undefined;
-    const kept = [...head, ...tail].filter((e) => !cutOut(rec, e.seq));
+    const events = [...head, ...tail];
     const skipSeqs = new Set(rt.turn?.recoveredMessages);
+    for (const e of events) if (cutOut(rec, e.seq)) skipSeqs.add(e.seq);
     // Nor a message the user said wasn't what the thread waited for ("Not it,
     // keep waiting"): this session never had it. That's said before the next
     // message (the runner carrying a turn on isn't one, dropKeptWait), which
     // for the last one in the start can be in what's left out.
-    const marks = [...head, ...tail];
+    const marks = [...events];
     const isNext = (e: PersistedEvent) => e.type === 'user.message' && !isCarryOn(e);
     const last = head.findLast(isNext);
     if (last?.type === 'user.message' && last.reply) {
@@ -1620,11 +1664,11 @@ export const poolsPart = {
       }
     }
     const away = new Set(marks.map((e) => (e.type === 'turn.completed' || e.type === 'system.note' ? e.turnedAway : undefined)));
-    for (const e of kept) if (e.type === 'user.message' && e.turnId && away.has(e.turnId)) skipSeqs.add(e.seq);
+    for (const e of events) if (e.type === 'user.message' && e.turnId && away.has(e.turnId)) skipSeqs.add(e.seq);
     const maxImages = Math.min(HANDOFF_IMAGE_LIMIT, Math.max(0, MAX_IMAGES_PER_SEND - bodyImages.length));
     const known = this.handoffSecretsKnown(rec);
     const { lines: history, images: handoffImages, omitted, lastUser, afterGap } = selectHistory(
-      historyItems(kept, rec.turnId, skipSeqs, { mask: this.scrubber.safeText, leaveOutWork: !known }),
+      historyItems(events, rec.turnId, skipSeqs, { mask: this.scrubber.safeText, leaveOutWork: !known, notTyped: this.notTypedByUser(rec, events) }),
       HANDOFF_BUDGET,
       {
         maxImages,
