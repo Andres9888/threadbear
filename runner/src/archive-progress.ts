@@ -130,7 +130,7 @@ function textLine(s: UploadStatus, now: number): string | undefined {
     starting: 'waiting for sync',
     tooOld: 'waiting for a newer Convex backend (it deploys with the next update)',
     held: `waiting${until ? ` until ${until}` : ''} for secret values still being read since the start`,
-    notAllowed: "waiting, the main Mac hasn't allowed this computer to upload",
+    notAllowed: "waiting, the main Mac hasn't said this computer shares its threads",
     over: `new text paused${until ? ` until ${until}` : ''} (${s.error ?? "at the archive storage limit or this computer's allowance"})`,
     stopped: 'threads from before paused, near the archive storage limit',
     error: `failing, will try again${until ? ` at ${until}` : ''}${s.error ? ` (${s.error})` : ''}`,

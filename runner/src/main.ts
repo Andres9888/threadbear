@@ -59,6 +59,7 @@ import { prDraftMethods, saidIn } from './pr-draft.ts';
 import { AgentPluginsStore, agentPluginMethods, wrapStdioWithCwd, type RunnerMcpServer } from './agent-plugins.ts';
 import { MemorySync } from './memory-sync.ts';
 import { listMemoryAccess, setMemoryAccess, type MemoryAccessDeps } from './memory-access.ts';
+import { clearArchiveOf, listArchiveAccess, setArchiveAccess } from './archive-access.ts';
 import { MemoryVault, mainCheckoutPath, memoryToolControl, memoryVaultMethods, runnerVaultHooks } from './memory-vault.ts';
 import { RULES_PATH, rulesForThread, VaultRules, writesGlobalRules } from './vault-rules.ts';
 import { ruleProposalHost } from './rule-cards.ts';
@@ -2680,6 +2681,24 @@ async function main(): Promise<void> {
       throw new RpcError(ErrorCode.badParams, (e as Error).message);
     }
   };
+  // Which computers share their threads for search, and one's archive taken
+  // out again (archive-access.ts), for `tb runner archive`.
+  methods['runners.archiveAccess'] = () => listArchiveAccess(memoryAccessDeps);
+  const archiveOf = async <T>(p: unknown, does: (runnerId: string, on: unknown) => Promise<T>): Promise<T> => {
+    const { runnerId, on } = (p ?? {}) as { runnerId?: unknown; on?: unknown };
+    if (typeof runnerId !== 'string' || !runnerId) throw new RpcError(ErrorCode.badParams, 'runnerId, please');
+    try {
+      return await does(runnerId, on);
+    } catch (e) {
+      throw new RpcError(ErrorCode.badParams, (e as Error).message);
+    }
+  };
+  methods['runners.setArchiveAccess'] = (p) =>
+    archiveOf(p, (runnerId, on) => {
+      if (typeof on !== 'boolean') throw new Error('runnerId and on, please');
+      return setArchiveAccess(memoryAccessDeps, runnerId, on);
+    });
+  methods['runners.clearArchive'] = (p) => archiveOf(p, (runnerId) => clearArchiveOf(memoryAccessDeps, runnerId));
   // Virtual runners from the Mac (virtual-runners.ts): a thread started on
   // one, and a login's cloud token for its boxes, on the main Mac's key.
   const virtualRunners = new VirtualRunners({

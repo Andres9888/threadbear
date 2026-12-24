@@ -2784,6 +2784,7 @@ assert.ok(tableNames.length > 40);
 const everything = (b: B, but: string[] = []) => new Map(tableNames.filter((t) => !but.includes(t)).map((t) => [t, JSON.stringify(b.rows(t))]));
 const ARCHIVE_TABLES = ['archiveText', 'archiveMarks', 'archiveNums', 'archiveUploads', 'archiveUsage', 'archiveSegments', 'archiveSegmentFiles', 'archiveStaging', 'archiveReports'];
 const clear = async (b: B, runnerId: string, key = OWNER) => (await call(b.ctx, archive.clearRunnerArchive, { key, runnerId })).done as boolean;
+const usageRow = (b: B, runnerId: string) => b.rows('archiveUsage').find((u) => u.runnerId === runnerId)!;
 const FINE4 = { to: 5, gaps: [], threads: [] };
 
 // The mini and the cloud runner with an archive each: `n` threads of text and an index, a ticket and a report.
@@ -2848,7 +2849,7 @@ test("S4-2: clearing one runner's archive leaves no text, index, mark or ticket 
   for (const t of ARCHIVE_TABLES.filter((x) => x !== 'archiveUsage')) assert.deepEqual(b.rows(t).filter((r) => r.runnerId === MINI || threads[MINI]!.includes(r.threadId as string)), [], t);
   assert.equal(b.rows('archiveSegmentFiles').length, was.archiveSegmentFiles!.length);
   assert.ok(![...files, 'a-left'].some((f) => b.hasFile(f)), 'the files too');
-  const u = usage(b, MINI);
+  const u = usageRow(b, MINI);
   assert.deepEqual([u.bytes, u.files, ...indexUsage(b, MINI), u.allowed], [0, 0, 0, 0, false]);
   assert.ok(!threads[MINI]!.some((id) => JSON.stringify(b.rows('archiveUsage')).includes(id)));
   assert.deepEqual(cloudRows(), was, "another computer's as it was");
@@ -2879,7 +2880,7 @@ test('S4-2: a clear cut off half way hides and refuses everything meanwhile, nev
     for (const m of b.rows('archiveMarks').filter((r) => r.runnerId === MINI)) assert.equal(b.rows('archiveText').filter((r) => r.threadId === m.threadId).length, 2, 'whole while it has a mark');
   }
   assert.ok(done && halves >= 2, `${halves} halves`);
-  assert.equal(usage(b, MINI).allowed, false, 'off again with each call');
+  assert.equal(usageRow(b, MINI).allowed, false, 'off again with each call');
   for (const t of ['archiveText', 'archiveMarks', 'archiveSegments', 'archiveUploads']) assert.equal(b.rows(t).filter((r) => r.runnerId === MINI).length, 0, t);
   assert.equal(b.rows('archiveText').length, threads[CLOUD]!.length * 2);
 });
@@ -2893,8 +2894,8 @@ test('S4-2: a thread that has moved on from the cleared computer keeps its text 
   for (const id of [moved, half]) await b.ctx.db.patch(b.rows('threads').find((t) => t.threadId === id)!._id, { runnerId: CLOUD });
   for (const r of b.rows('archiveText').filter((x) => x.threadId === moved)) await b.ctx.db.patch(r._id, { runnerId: CLOUD });
   await b.ctx.db.patch(mark(b, moved)!._id, { runnerId: CLOUD });
-  await b.ctx.db.patch(usage(b, MINI)._id, { bytes: usage(b, MINI).bytes - 10_000, files: usage(b, MINI).files - 2 });
-  await b.ctx.db.patch(usage(b, CLOUD)._id, { bytes: usage(b, CLOUD).bytes + 10_000, files: usage(b, CLOUD).files + 2 });
+  await b.ctx.db.patch(usageRow(b, MINI)._id, { bytes: usage(b, MINI).bytes - 10_000, files: usage(b, MINI).files - 2 });
+  await b.ctx.db.patch(usageRow(b, CLOUD)._id, { bytes: usage(b, CLOUD).bytes + 10_000, files: usage(b, CLOUD).files + 2 });
   const cloud = usage(b, CLOUD).bytes;
   while (!(await clear(b, MINI)));
   for (const id of [moved, half]) {

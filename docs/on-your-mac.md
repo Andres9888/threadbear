@@ -1236,7 +1236,7 @@ output cannot renew image work. Rejected oversized output imports no images.
   status` says with the numbers. Text sent again (a secret found in it, a
   tool withheld, a rewind) goes on up to 64 MiB past the limit, and
   anything taken out never waits. A runner key uploads nothing until the owner allows
-  it. With the experiment off, nothing is uploaded.
+  it (`tb runner archive`, below). With the experiment off, nothing is uploaded.
   For the next stage (search from other computers) the index also keeps,
   in the same file, what Convex says it holds of each thread, each
   thread's number in Convex, and which UTC days have changed since
@@ -1253,6 +1253,15 @@ output cannot renew image work. Rejected oversized output imports no images.
   `tb archive search <words>` (the main Mac's, backend API 178) looks words
   up in Convex and in this Mac's own index, and prints what either has that
   the other hasn't, with why. It prints threads' names and snippets.
+  Your other computers send nothing until you say so on the main Mac:
+  `tb runner archive` lists each one's switch, how much it has sent and what
+  it says may be missing (`tb status` there has the same lines). `tb runner
+  archive <runnerId> share on` says what goes where, and with `--yes` that
+  computer sends the text of every thread that isn't in one of its own
+  private folders. Private folders are set on each computer, so check them
+  there first. `share off` hides what it sent at once; `clear --yes` takes it
+  out of Convex and leaves its threads, messages, schedules and key alone. No
+  thread may do any of the three (`runner/src/archive-access.ts`).
   `tb status` and `tb archive limits` say when that index last took today's
   text, which older parts wait and why (no room, a day too big, a failure),
   which threads are left out of it (by title, never a private one's), how

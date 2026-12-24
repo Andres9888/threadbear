@@ -3110,3 +3110,29 @@ so its own can come before others' among the 100 kept and the 30 shown, and its
 word counts (within the bound above) sway the scores. Lengths are measured
 against each computer's own average, so what it says of those doesn't. Places the
 guard then hides cost reads of text, which aren't shared out by computer.
+
+## Stage 4, piece 2 (24 Dec, API 180): the switch, and clearing one computer
+
+`tb runner archive` on the main Mac (`runner/src/archive-access.ts`). No
+computer is switched on by this; the app's card comes after.
+
+- **The list**: each other computer's switch, what it holds of its 300 MiB,
+  and what it last said may be missing. `tb status` on the main Mac has the
+  same lines for those that share or still have something in Convex.
+- **`share on`** says first that every thread there outside its private folders
+  goes to the user's own Convex with secrets masked, and that private folders
+  are set on each computer. It does nothing without `--yes`. `share off` is at
+  once: nothing it sent is found from then on, and its files stay.
+- **`clear`** says what it will remove, with sizes, and does nothing without
+  `--yes`. It takes out that computer's text, index, marks, numbers, tickets
+  and report, and nothing else, a batch a call. Each call switches sharing off
+  first. Marks go before text, so one cut off half way never says it holds
+  text that has gone. A thread that has moved to another computer keeps its
+  text there, though only the cleared computer's index had it, so a search in
+  Convex no longer finds that part.
+- **Refused to every thread, on Full access too.** Unlike the other `tb runner`
+  commands it asks the runner, which refuses a thread's key.
+- **A computer allowed again** asks Convex what it still holds before it sends,
+  so one that was cleared sends everything from the start.
+- **At its own allowance** `tb status` says it's that, not the archive's limit.
+

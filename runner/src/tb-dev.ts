@@ -5,6 +5,7 @@
 // formatting and export functions are pure enough to test on their own.
 import { formatArchive } from './agent-archive.ts';
 import { formatArchiveSearch } from './archive-search.ts';
+import { archiveAccessLines, type ArchiveAccess } from './archive-access.ts';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -111,7 +112,10 @@ export async function runDev(client: RunnerClient, cmd: string, args: string[], 
         return 0;
       }
       if (f.json) return printJson(s);
-      process.stdout.write(formatStatus(s, await listAll(client), Date.now(), env.THREADBEAR_THREAD_ID));
+      // The main Mac's line for each other computer that shares its threads; an older runner, or a thread that may not ask, has none.
+      const access = s.archiveSearch ? await client.call<ArchiveAccess>('runners.archiveAccess', {}).catch(() => undefined) : undefined;
+      const now = Date.now();
+      process.stdout.write(formatStatus(s, await listAll(client), now, env.THREADBEAR_THREAD_ID, archiveAccessLines(access, now)));
       return 0;
     }
     case 'updates': {
@@ -476,7 +480,7 @@ function threadLine(id: string, threads: ThreadSummary[], self?: string): string
   return t ? `${id.slice(0, 8)}  ${t.title}  [${t.status}]${mine}` : `${id.slice(0, 8)}${mine}`;
 }
 
-export function formatStatus(s: RunnerStatus, threads: ThreadSummary[], now: number, self?: string): string {
+export function formatStatus(s: RunnerStatus, threads: ThreadSummary[], now: number, self?: string, others: string[] = []): string {
   const lines = [`Runner ${s.version}${s.branch ? ` (branch ${s.branch})` : ''}, pid ${s.pid}, up ${duration(now - Date.parse(s.startedAt))}`];
   // A deploy can report success just before its release dies; this is how
   // anyone checking afterwards finds out the change isn't live.
@@ -521,7 +525,7 @@ export function formatStatus(s: RunnerStatus, threads: ThreadSummary[], now: num
   if (s.sync) lines.push(formatSync(s.sync, now));
   if (s.sync?.scrub) lines.push(...formatSecrets(s.sync.scrub, s.secretCheck, now, s.sync.full));
   if (s.archive) lines.push(formatArchive(s.archive, now, duration));
-  if (s.archiveSearch) lines.push(formatArchiveSearch(s.archiveSearch));
+  if (s.archiveSearch) lines.push(formatArchiveSearch(s.archiveSearch), ...others);
   // Releases never touch the LaunchAgent (launch.mjs, the plist, Threadbear
   // Runner.app); only Mike's install-runner.sh does.
   if (u?.launcherChanged) lines.push(`${u.launcherReason ?? 'launch.mjs on main differs from the installed one.'} The runner stages it by itself for the next login; Update it in the app's Updates panel tries again after a failure.`);

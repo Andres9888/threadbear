@@ -213,6 +213,9 @@ test('tb status text', () => {
     ].join('\n'),
   );
   assert.equal(duration(3 * 86_400_000 + 3_600_000), '3d 1h');
+  // The other computers' lines (archive-access.ts) go under thread search's.
+  const base = { version: '1', pid: 1, startedAt: '2026-10-26T09:55:00.000Z', home: '/h', logFile: '/l', liveClis: 0, running: [], background: [], archiveSearch: { state: 'starting' as const } };
+  assert.match(formatStatus(base as unknown as RunnerStatus, [], now, undefined, ["Other computers' threads in search:", '  bruce']), /Thread search: starting\.\nOther computers' threads in search:\n {2}bruce\n/);
 });
 
 test('tb export writes the mock runner fixture format, with images copied next to it', () => {

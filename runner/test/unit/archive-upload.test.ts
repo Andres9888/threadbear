@@ -22,6 +22,7 @@ import { buildExit, formatBuild, type BuildResult } from '../../src/archive-buil
 import { periodOf, periodSpan, plan } from '../../src/archive-periods.ts';
 import { partsReader, SegmentReader } from '../../src/archive-segment.ts';
 import { ArchiveUploader, IndexStopped, formatArchiveUpload, type ArchiveTextBackend, type BuiltChunk, type TextSource } from '../../src/archive-upload.ts';
+import { foundIn, reportOf } from '../../src/archive-report.ts';
 import { applySpans, clipSpans, KnownValues, unionSpans } from '../../src/secret-values.ts';
 import { redactSecrets, SCRUB_RULES_VERSION } from '../../src/redaction.ts';
 import { nullLogger, type Logger } from '../../src/log.ts';
@@ -648,7 +649,8 @@ test('the runner side uploads what its index holds, read back the same: never a 
 test('a computer newly allowed to share: a thread in one of its private folders never goes up, nor its id or title', async () => {
   const home = tmpDir();
   const threadsDir = path.join(home, 'threads');
-  const kept = fs.mkdirSync(path.join(home, 'code', 'secret-plans', 'deep'), { recursive: true }) && path.join(home, 'code', 'secret-plans');
+  const kept = path.join(home, 'code', 'secret-plans');
+  fs.mkdirSync(path.join(kept, 'deep'), { recursive: true });
   const PLAIN = '33333333-cccc-4000-8000-000000000003';
   const MOVED = '44444444-dddd-4000-8000-000000000004';
   new Thread(threadsDir, A).add(user('shared words here'), agent('noted'), turnEnd);
@@ -2813,7 +2815,7 @@ test('a runner key not allowed yet waits, plainly, with nothing tried; refused a
   assert.equal(u.status().state, 'notAllowed');
   assert.equal(u.status().error, undefined);
   assert.equal(be.calls.filter((c) => c === 'uploadUrl').length, 0);
-  assert.match(formatArchiveUpload(u.status()), /hasn't allowed this runner/);
+  assert.match(formatArchiveUpload(u.status()), /hasn't said this computer shares its threads/);
   // Allowed: on after its pause.
   be.allowed = true;
   clock.t += 16 * 60_000;
@@ -2926,6 +2928,69 @@ test('every drop due goes before anything is sent: at the cap a redo still goes,
   index.exclude(A);
   await u.run();
   assert.equal(be.stored.get(A), undefined, 'a private thread, while paused');
+});
+
+test("a computer sharing at its own allowance: no new text, drops still go, and tb status and what it tells the others say so", async () => {
+  const { index, threadsDir } = setup();
+  const [a, b] = [new Thread(threadsDir, A), new Thread(threadsDir, B)];
+  a.add(user('one'), user('two'), turnEnd);
+  index.catchUp(A);
+  const be = new FakeBackend();
+  const MiB = 1024 ** 2;
+  // The deployment has room for more; this computer hasn't (convex/archive.ts usageOf).
+  const held = { bytes: 100 * MiB, indexBytes: 100 * MiB };
+  be.usage = () => ({ ...held, files: 9, total: 900 * MiB, textTotal: 500 * MiB, limit: 10_240 * MiB, cap: 10_240 * MiB, allowance: 300 * MiB }) as ReturnType<FakeBackend['usage']>;
+  be.usageAlone = be.usage;
+  const clock = { t: T0 };
+  const u = uploader({ index, backend: () => be.api, clock });
+  await u.run();
+  assert.equal(be.stored.get(A)!.throughSeq, 3);
+  assert.match(formatArchiveUpload(u.status()), /100\.0 MiB of text and 100\.0 MiB of search index in use, of the 300\.0 MiB this computer may hold$/);
+  // Full: another thread's text waits, while a rewind takes its text out.
+  Object.assign(held, { indexBytes: 200 * MiB });
+  be.full = true;
+  b.add(user('not sent words'), turnEnd);
+  a.add({ type: 'thread.rewound', fromSeq: 2, toSeq: 3 });
+  for (const id of [A, B]) index.catchUp(id);
+  await u.run();
+  assert.ok(be.calls.includes('dropText 2'), be.calls.join());
+  assert.ok(![...be.texts(A).values()].includes('two'));
+  assert.equal(be.stored.has(B), false);
+  assert.equal(u.status().state, 'over');
+  assert.match(formatArchiveUpload(u.status()), /new text paused, as this computer's archive has reached what it may hold, .*re-sends and drops go on; .*300\.0 MiB this computer may hold$/);
+  // Its report says that thread can't all be found.
+  const report = reportOf(foundIn(index.proof([{ id: A, cuts: [] }, { id: B, cuts: [] }], [])!, () => false, () => false));
+  assert.ok(report.threads.some((t) => t.why === 'sending' && t.some.some((x) => x.id === B)), JSON.stringify(report));
+});
+
+test('a computer allowed again asks what Convex still holds, so one cleared meanwhile sends everything from the start', async () => {
+  const { index, threadsDir } = setup();
+  new Thread(threadsDir, A).add(user('one'), user('two'), turnEnd);
+  index.catchUp(A);
+  const be = new FakeBackend();
+  const clock = { t: T0 };
+  const u = uploader({ index, backend: () => be.api, clock });
+  await u.run();
+  assert.equal(be.stored.get(A)!.throughSeq, 3);
+  // Switched off and cleared (archive.ts clearRunnerArchive), as it finds out from new text of its.
+  be.allowed = false;
+  be.stored.clear();
+  be.rows = [];
+  be.files.clear();
+  new Thread(threadsDir, B).add(user('b one'), turnEnd);
+  index.catchUp(B);
+  await u.run();
+  assert.equal(u.status().state, 'notAllowed');
+  assert.match(formatArchiveUpload(u.status()), /hasn't said this computer shares its threads \(tb runner archive on that Mac\)/);
+  // Each look while it's off asks for its usage alone.
+  clock.t += 16 * 60_000;
+  await u.run();
+  assert.equal(be.stored.size, 0);
+  be.allowed = true;
+  clock.t += 16 * 60_000;
+  await u.run();
+  assert.deepEqual([...be.texts(A)], [[1, 'one'], [2, 'two']]);
+  assert.ok(be.stored.has(B));
 });
 
 test('an index made again, with a value learned since the text went up: once Convex says what it holds, that text is looked at for it and redone', async () => {

@@ -34,7 +34,7 @@ import type { Logger } from './log.ts';
 import type { Confirm, Hole, Refusal, UploadState } from './archive-index.ts';
 import { ARCHIVE_FORMAT, firstOwnSeq, seqsIn } from './archive-format.ts';
 import { SCRUB_RULES_VERSION } from './redaction.ts';
-import { backfillFull, BACKFILL_SHARE, MAX_BLOCK, MAX_EVENT } from './archive-limits.ts';
+import { backfillFull, BACKFILL_SHARE, MAX_BLOCK, MAX_EVENT, ownUse } from './archive-limits.ts';
 
 // About this much text a file (a turn is about 90 KB of events; a file holds many).
 const CHUNK_CHARS = 1024 * 1024;
@@ -1030,7 +1030,11 @@ export class ArchiveUploader {
   // the backfill's stop waits on, without reading every mark again.
   private async loadUsage(b: ArchiveTextBackend): Promise<void> {
     if (!b.usage) return this.loadMarks(b);
-    this.stat.usage = await b.usage();
+    const usage = await b.usage();
+    // Allowed (again): while it wasn't, all it had there may have been
+    // cleared (tb runner archive), so what Convex holds is asked for too.
+    if (this.stat.usage?.allowance === 0 && usage.allowance !== 0) return this.loadMarks(b);
+    this.stat.usage = usage;
     this.usageAt = this.now();
     this.marksDue = false;
   }
@@ -1093,10 +1097,12 @@ function isThreadFault(e: unknown): boolean {
 /** tb status's line. */
 export function formatArchiveUpload(s: UploadStatus): string {
   const mb = (n: number) => `${(n / 1024 / 1024).toFixed(1)} MiB`;
-  const total = s.usage?.textTotal ?? s.usage?.total;
-  const limit = s.usage ? (s.usage.limit ?? s.usage.cap) : undefined;
-  const index = s.usage?.total !== undefined && s.usage.textTotal !== undefined ? s.usage.total - s.usage.textTotal : 0;
-  const usage = total === undefined || limit === undefined ? '' : index ? `; ${mb(total)} of text and ${mb(index)} of search index in use, of the archive's ${mb(limit)} storage limit` : `; ${mb(total)} of the archive's ${mb(limit)} storage limit in use`;
+  const own = s.usage && ownUse(s.usage);
+  const total = own ? s.usage!.bytes : (s.usage?.textTotal ?? s.usage?.total);
+  const limit = own ? own.allowance : s.usage ? (s.usage.limit ?? s.usage.cap) : undefined;
+  const index = own ? own.held - s.usage!.bytes : s.usage?.total !== undefined && s.usage.textTotal !== undefined ? s.usage.total - s.usage.textTotal : 0;
+  const of = own ? `the ${mb(own.allowance)} this computer may hold` : limit === undefined ? '' : `the archive's ${mb(limit)} storage limit`;
+  const usage = total === undefined || limit === undefined ? '' : index ? `; ${mb(total)} of text and ${mb(index)} of search index in use, of ${of}` : `; ${mb(total)} of ${of} in use`;
   const skipped = s.skipped ? `, ${s.skipped} left for an hour (${s.skipReason ?? 'refused'})` : '';
   const named = s.named === 'unlisted' ? ', text sent before not yet looked through for commands some tools had as names' : s.named ? `, ${s.named} threads' text still to go again without the commands some tools had as names` : '';
   const sent = `${s.sent} files (${mb(s.bytes)}) sent since start, ${s.behind} threads behind${skipped}${named}`;
@@ -1110,12 +1116,14 @@ export function formatArchiveUpload(s: UploadStatus): string {
     case 'held':
       return `  archive upload: waiting until ${s.retryAt ?? 'soon'} for secret values still being read since the start (drops still go); ${sent}`;
     case 'notAllowed':
-      return `  archive upload: waiting, the main Mac hasn't allowed this runner to upload archive text (archive:allowTextUploads)${named}`;
+      return `  archive upload: waiting, the main Mac hasn't said this computer shares its threads (tb runner archive on that Mac)${named}`;
     case 'over':
       if (s.all) return `  archive upload: paused until ${s.retryAt ?? 'later'} (${s.error ?? "at the archive's limit"}), re-sends too, drops go on (tb archive limits raises the limit); ${sent}${usage}`;
-      return `  archive upload: new text paused at the archive's limit (or this runner's allowance) until ${s.retryAt ?? 'later'}, re-sends and drops go on (tb archive limits raises it); ${sent}${usage}`;
+      if (own?.first) return `  archive upload: new text paused, as this computer's archive has reached what it may hold, looked at again at ${s.retryAt ?? 'a later time'}; re-sends and drops go on; ${sent}${usage}`;
+      return `  archive upload: new text paused at the archive's limit until ${s.retryAt ?? 'later'}, re-sends and drops go on (tb archive limits raises it); ${sent}${usage}`;
     case 'stopped':
-      return `  archive upload: backfill stopped, text is at ${Math.round(BACKFILL_SHARE * 100)}% of the archive's limit or more (or of this runner's allowance), live threads and re-sends go on (tb archive limits raises it); ${sent}${usage}`;
+      if (own?.first) return `  archive upload: threads from before paused, as this computer's text is at ${Math.round(BACKFILL_SHARE * 100)}% or more of what its archive may hold (the rest is for its search index), live threads and re-sends go on; ${sent}${usage}`;
+      return `  archive upload: backfill stopped, text is at ${Math.round(BACKFILL_SHARE * 100)}% of the archive's limit or more, live threads and re-sends go on (tb archive limits raises it); ${sent}${usage}`;
     case 'error':
       return `  archive upload: failing (${s.error ?? 'unknown'}), trying again at ${s.retryAt ?? 'soon'}; ${sent}${usage}`;
     default:

@@ -713,6 +713,9 @@ experiment. The runner uploads each thread's scrubbed text as files in
   files. A runner key uploads only once `archive:allowTextUploads` (owner only)
   allows it, up to 300 MiB and 20,000 files; a new, revoked or audited
   key loses that. None of it counts against the picture allowance.
+  `archive:clearRunnerArchive` (owner only, API 180) takes out all one
+  runner has and leaves its row at nothing; `archive:listRunnerArchives`
+  reads every other runner's for `tb runner archive`.
   Stage 3: `indexBytes` and `indexFiles`, the runner's index uploads,
   counted apart (`countArchive` with its kind) but summed with the text
   against the limit. An index part's ticket (`archive:indexUploadUrl`,
