@@ -43,7 +43,7 @@ import { farNotes, farRange, writeElsewhere, type Elsewhere, type ElsewhereSearc
 import { indexFree, INDEX_SHARE, OLDER_SHARE, type Free } from './archive-limits.ts';
 import { roomLeft, SHARED } from './archive-schedule.ts';
 import { SEG_MAX_BYTES } from './archive-segment.ts';
-import { MAX_WORDS } from './archive-docs.ts';
+import { MAX_WORDS, withheldLabel } from './archive-docs.ts';
 import type { Proof, Why } from './archive-proof.ts';
 import { cantDue, foundIn, namesHidden, reportDue, reportOf, without, type Cant, type Reported } from './archive-report.ts';
 import { formatIndex, NAMES, type Behind, type IndexStatus, type LeftOut, type NoIndex } from './archive-progress.ts';
@@ -2485,8 +2485,8 @@ function when(ts: number): string {
 
 // The tool only if it's a name (toolName): a command given as one hasn't been scrubbed.
 function kindLabel(kind: string, named?: string): string {
+  if (kind.startsWith('withheld')) return withheldLabel(named, kind.slice('withheld:'.length));
   const tool = toolName(named);
-  if (kind.startsWith('withheld')) return `${tool ?? 'tool'} withheld (${kind.slice('withheld:'.length) || 'kept on this runner'})`;
   return tool && ['call', 'result', 'diff'].includes(kind) ? `${kind} ${tool}` : kind;
 }
 

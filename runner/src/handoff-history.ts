@@ -14,8 +14,10 @@
 // The note goes to another login or provider, so what it quotes of the work,
 // the agent's own words and any message the user didn't type is masked first
 // (scrub.ts). The user's own stay as typed: a key they pasted to be used still
-// has to work.
+// has to work. A tool whose output the thread index and full sync withhold
+// (withhold.ts: `env list`, a read of a .env) is only named, with why.
 import { sentByAgent, type ImageRef, type PersistedEvent } from './protocol.ts';
+import { DocBuilder, withheldLabel } from './archive-docs.ts';
 import { scrubText, type Scrub } from './redaction.ts';
 import { fromMike } from './runner/messages.ts';
 
@@ -70,6 +72,13 @@ export function historyItems(events: PersistedEvent[], skipTurnId?: string, skip
     items.push({ seq, role, get text() { return (text ??= parts.map((part) => part()).join('')); } });
     return parts;
   };
+  // The calls and edits the thread index would withhold, by its own say-so,
+  // and what it shows for them. All of them first, as an edit of a secret
+  // file withholds the call before it.
+  const withheld = new Map<number, string>();
+  const index = new DocBuilder();
+  if (!leaveOutWork) for (const e of events) for (const d of index.see(e)) if (d.kind === 'withheld') withheld.set(d.seq, withheldLabel(d.tool, d.reason));
+  for (const d of index.retract) withheld.set(d.seq, withheldLabel(d.tool, d.reason));
   const edited = new Set<string>();
   // A summary's replacement comes later with its itemId (protocol.md,
   // Transient events): only the last text of an itemId is kept.
@@ -93,12 +102,21 @@ export function historyItems(events: PersistedEvent[], skipTurnId?: string, skip
     } else if (e.type === 'tool.call') {
       // Threadbear's own end_turn says nothing about the work.
       if (e.name.endsWith('end_turn')) continue;
+      const label = withheld.get(e.seq);
+      if (label !== undefined) {
+        // Nor its result: a call's own id is what a result is added by.
+        calls.delete(e.itemId);
+        add(e.seq, 'work', () => `Tool: ${label}`);
+        continue;
+      }
       calls.set(e.itemId, add(e.seq, 'work', () => `Tool: ${quote(e.title, 200)}`));
     } else if (e.type === 'tool.result') {
       const call = calls.get(e.itemId);
       const out = e.text.trim();
       if (call && (out || !e.ok)) call.push(() => `\n  ${e.ok ? '→' : 'failed:'} ${quote(out, OUTPUT_CHARS).replace(/\n/g, '\n    ')}`);
     } else if (e.type === 'edit.diff') {
+      // Its call says it's withheld.
+      if (withheld.has(e.seq)) continue;
       // Once per file per edit: the same file edited again later shows again.
       const key = `${e.itemId}:${e.path}`;
       if (edited.has(key)) continue;

@@ -9,6 +9,7 @@
 // rules as full sync's BodyCollector (full-sync.ts), kept per event here,
 // as that one joins a tool's call, result and diffs into one body.
 import type { PersistedEvent } from './protocol.ts';
+import { toolName } from './archive-format.ts';
 import { isLetter } from './archive-segment.ts';
 import { fold, WORD } from './archive-snippet.ts';
 import { wroteInstead } from './runner/carry-on.ts';
@@ -206,6 +207,11 @@ function cutShort(v: unknown): boolean {
 
 function withheldDoc(seq: number, ts: number, tool: string, reason: string): RawDoc {
   return { seq, ts, kind: 'withheld', tool, text: '', reason };
+}
+
+/** What's shown in a withheld tool's place, here and in a handoff note. The tool only if it's a name (toolName): a command given as one hasn't been scrubbed. */
+export function withheldLabel(tool: string | undefined, reason: string | undefined): string {
+  return `${toolName(tool) ?? 'tool'} withheld (${reason || 'kept on this runner'})`;
 }
 
 /** An event's words as the index has them, before scrubbing (a call's input is apart: inputText). */

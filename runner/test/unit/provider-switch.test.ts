@@ -10,6 +10,7 @@ import { FakeAccounts, makeHarness, tick, withCodex } from '../helpers/fakes.ts'
 import { combineHandoff, historyItems, selectHistory } from '../../src/handoff-history.ts';
 import { placePictures } from '../../src/pictures.ts';
 import type { ImageRef, PersistedEvent } from '../../src/protocol.ts';
+import { DocBuilder, withheldLabel } from '../../src/archive-docs.ts';
 import { Scrubber } from '../../src/scrub.ts';
 import { tmpDir } from '../helpers/tmp.ts';
 import { until } from '../helpers/worktrees-git.ts';
@@ -468,4 +469,68 @@ test('nothing is vouched for until the secrets folder has been read once, and a 
   assert.equal(known.vouchesFor([cwd]), false);
   await known.settled();
   assert.equal(known.vouchesFor([cwd]), true);
+});
+
+// Made up, with no shape and in no file: only where it came from says it's secret.
+const UNKNOWN = 'quiet marmalade orchard seven';
+const run = (name: string, input: object, title: string, itemId: string) => ev({ type: 'tool.call', itemId, name, kind: 'command', title, input });
+const diff = (file: string, itemId: string) => ev({ type: 'edit.diff', itemId, path: file, hunks: [] });
+
+test('a tool the thread index and full sync withhold is only named in the note, with why, as they say it', () => {
+  const events = [
+    run('shell', { command: 'security find-generic-password -w -s demo' }, `find ${UNKNOWN}`, 'a'),
+    result(UNKNOWN, true, 'a'),
+    run('Bash', { command: 'env | sort' }, 'env | sort', 'b'),
+    result(UNKNOWN, false, 'b'),
+    run('Read', { file_path: '/w/.env' }, 'Read .env', 'c'),
+    result(UNKNOWN, true, 'c'),
+    // Only its edits say which files it changed.
+    run('apply_patch', {}, 'Edit 2 files', 'd'),
+    diff('/w/a.ts', 'd'),
+    diff('/w/.env', 'd'),
+    result(UNKNOWN, true, 'd'),
+    // A job from before what was read, so nothing says what it ran.
+    run('BashOutput', { bash_id: 'job9' }, 'Read a job', 'e'),
+    result(UNKNOWN, true, 'e'),
+    // A command given as the tool's name isn't one to show.
+    run(`cat ${UNKNOWN}`, { command: 'cat .env' }, 'cat .env', 'f'),
+    result(UNKNOWN, true, 'f'),
+  ];
+  assert.equal(
+    masked(...events),
+    [
+      'Tool: shell withheld (secret command)',
+      'Tool: Bash withheld (environment)',
+      'Tool: Read withheld (secret file)',
+      'Tool: apply_patch withheld (secret file)',
+      'Tool: BashOutput withheld (output of an earlier command)',
+      'Tool: tool withheld (secret file)',
+    ].join('\n\n'),
+  );
+  // Each call the index withholds, and no other, is in the note as it has it.
+  const index = new DocBuilder();
+  const calls = new Set(events.filter((e) => e.type === 'tool.call').map((e) => e.seq));
+  const docs = events.flatMap((e) => index.see(e)).filter((d) => d.kind === 'withheld' && calls.has(d.seq));
+  assert.deepEqual(masked(...events).split('\n\n'), docs.map((d) => `Tool: ${withheldLabel(d.tool, d.reason)}`));
+});
+
+test('ordinary commands, a job they started and edits are in the note as before, to the letter', () => {
+  const text = masked(
+    run('Bash', { command: 'npm test' }, 'npm test', 'a'),
+    result('1 failed\nsee log', false, 'a'),
+    run('Bash', { command: 'npm run dev', run_in_background: true }, 'npm run dev', 'b'),
+    result('Command running in background with ID: job1.', true, 'b'),
+    run('BashOutput', { bash_id: 'job1' }, 'Read npm run dev', 'c'),
+    result('listening on 3000', true, 'c'),
+    run('Read', { file_path: '/w/.env.example' }, 'Read .env.example', 'd'),
+    result('PORT=', true, 'd'),
+    run('Edit', { file_path: '/w/a.ts' }, 'Edit a.ts', 'e'),
+    diff('/w/a.ts', 'e'),
+    result('', true, 'e'),
+  );
+  assert.equal(
+    text,
+    'Tool: npm test\n  failed: 1 failed\n    see log\n\nTool: npm run dev\n  → Command running in background with ID: job1.\n\nTool: Read npm run dev\n  → listening on 3000\n\n' +
+      'Tool: Read .env.example\n  → PORT=\n\nTool: Edit a.ts\n\nEdited: /w/a.ts',
+  );
 });
