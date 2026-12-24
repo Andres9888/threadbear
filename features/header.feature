@@ -20,6 +20,14 @@ Feature: The thread's bar, banners and notes
     Then the panel bar's title says "Evening brief"
     And the sidebar lists "Evening brief"
 
+  @header.title
+  Scenario: Right-clicking the title offers a new name, and picking it renames the thread
+    When I open the thread "Morning brief"
+    And I right-click the panel bar's title and leave its menu open
+    And I choose "Regenerate title" in the menu
+    Then the panel bar's title says "A clearer name for it"
+    And the sidebar lists "A clearer name for it"
+
   # The demo's "Draft the release notes" is on the Weekends pool, whose only
   # login is at its limit, so the runner is holding it until there's room.
   # Since 10 Nov this is a box at the top of the message field, which says

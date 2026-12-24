@@ -252,7 +252,7 @@ impl Threadbear {
             } else {
                 thread.title.clone().into()
             };
-            let id = thread.id.clone();
+            let (id, menu_id) = (thread.id.clone(), thread.id.clone());
             tipped!(
                 div()
                     .id("header-title")
@@ -264,7 +264,7 @@ impl Threadbear {
                     .mx(px(-4.))
                     .rounded(px(5.))
                     .hover(move |s| s.bg(hover)),
-                "Click to rename",
+                "Click to rename, right-click for more",
             )
             // The press goes on to the bar under it, so a drag from the title
             // moves the window, as dragging a title bar does (and Swift's
@@ -274,6 +274,14 @@ impl Threadbear {
                     this.start_renaming(id.clone(), window, cx);
                 }
             }))
+            // The thread's own menu, as on its row; not the panel's under it.
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.open_row_menu(menu_id.clone(), ev.position, window, cx)
+                }),
+            )
             // Fades over to a new name, as the agent names a new thread (open_motion.rs).
             .child(crate::open_motion::title(
                 &thread.id,
@@ -302,6 +310,7 @@ impl Threadbear {
             .text_size(header_size)
             .child(projects)
             .child(title_el)
+            .children(self.render_title_busy("header", &thread.id, cx))
             .children(self.render_thread_tasks(&thread.id, cx))
             .when(thread.is_archived(), |s| s.child(div().flex_none().text_color(faint).child("·  Archived")))
             .when(thread.on_old_runner == Some(true), |s| {
@@ -644,6 +653,63 @@ impl Threadbear {
         }
         let local = title.clone();
         self.update_thread(id, move |t| t.title = local, json!({ "title": title }), cx);
+    }
+
+    /// Regenerate title: a small model names the thread again from what's in
+    /// it (`threads.regenerateTitle`). It takes a few seconds, so the title
+    /// turns a spinner till then; if it can't, the old name stays and the
+    /// app says why.
+    pub(crate) fn regenerate_title(&mut self, id: String, cx: &mut Context<Self>) {
+        if !self.title_busy.insert(id.clone()) {
+            return;
+        }
+        let going = crate::call_for_thread(
+            self.client.clone(),
+            false,
+            "threads.regenerateTitle",
+            json!({ "threadId": id }),
+        );
+        cx.spawn(async move |this, cx| {
+            let res = going.await;
+            this.update(cx, |this, cx| {
+                this.title_busy.remove(&id);
+                match res {
+                    Ok(value) => {
+                        if let Some(title) = value["thread"]["title"].as_str() {
+                            if let Some(t) = this.threads.get_mut(&id).map(std::sync::Arc::make_mut)
+                            {
+                                t.title = title.to_owned();
+                            }
+                            this.notify_panes_summary(&id, cx);
+                        }
+                    }
+                    Err(e) if e.code == -32601 => this.show_error(
+                        "The runner can't regenerate titles yet. It will once it updates.".into(),
+                        cx,
+                    ),
+                    Err(e) => this.show_error(e.message, cx),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The spinner beside a title while a new one is written.
+    pub(crate) fn render_title_busy(&self, place: &str, id: &str, cx: &App) -> Option<AnyElement> {
+        self.title_busy.contains(id).then(|| {
+            let arc = crate::spinner::TurningArc::new(10., style::faint_text(cx));
+            div()
+                .id(ElementId::Name(format!("title-busy-{place}-{id}").into()))
+                .flex_none()
+                .ml(px(4.))
+                .tip("Writing a new title")
+                // Only the sidebar's list has the layer that turns one (spinner.rs).
+                .child(if place == "row" { arc.layered() } else { arc })
+                .into_any_element()
+        })
     }
 
     // The bar's buttons: back, forward, share, the ... menu.

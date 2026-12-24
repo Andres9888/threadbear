@@ -13,6 +13,10 @@ When('I start renaming the open thread', async function (this: ThreadbearWorld) 
   await this.app.do({ cmd: 'rename' });
 });
 
+When("I right-click the panel bar's title and leave its menu open", async function (this: ThreadbearWorld) {
+  await this.app.do({ cmd: 'realMenu', tipPrefix: 'Click to rename', right: true, keep: true });
+});
+
 Then("the panel bar's title is a field", async function (this: ThreadbearWorld) {
   await this.until('the title being edited', (d) => d.header?.renaming === true);
 });

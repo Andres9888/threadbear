@@ -189,6 +189,9 @@ pub struct Threadbear {
     /// so the composer's chips that show them spin until the runner answers
     /// (`BusyKey.moving`, `BusyKey.movingFolder`).
     pub(crate) chip_busy: std::collections::HashSet<String>,
+    /// Threads a small model is writing a new title for (`regenerate_title`):
+    /// their title turns a spinner and the menu's line waits.
+    pub(crate) title_busy: HashSet<String>,
     /// Moves picked from the menu that the runner hasn't shown yet: their
     /// "Moving to …" is put back on every summary that comes in meanwhile
     /// (threadbear_core::starting_moves).
@@ -740,6 +743,7 @@ impl Threadbear {
             anything_ask_off: false,
             share_busy: HashSet::new(),
             chip_busy: Default::default(),
+            title_busy: Default::default(),
             starting_moves: Default::default(),
             pending_updates: Default::default(),
             continuing_refusal: HashSet::new(),

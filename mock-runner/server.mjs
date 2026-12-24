@@ -2830,6 +2830,14 @@ async function dispatch(client, method, p) {
       broadcastSummary(t.summary.id);
       return { thread: t.summary };
     }
+    case 'threads.regenerateTitle': {
+      // A canned name after a moment, like the small model's few seconds.
+      const t = need(p.threadId);
+      await new Promise((r) => setTimeout(r, 1500));
+      t.summary.title = 'A clearer name for it';
+      broadcastSummary(t.summary.id);
+      return { thread: t.summary };
+    }
     case 'threads.explain': {
       // A canned answer after a moment, like the small model's few seconds.
       need(p.threadId);

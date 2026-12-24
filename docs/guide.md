@@ -1400,7 +1400,13 @@ names the Mac.
 To rename a thread, click its title in the panel's bar, or choose Rename
 from its ... menu or by right-clicking its row: that asks for the new name
 in a small box and leaves you on whatever you were reading. Return saves
-and Escape cancels; the new name shows straight away.
+and Escape cancels; the new name shows straight away. Right-clicking the
+title opens the same menu as the thread's row.
+
+**Regenerate title**, under Rename in those menus, has a small model write
+a new name from the thread's first and latest messages. It takes a few
+seconds and replaces a name you typed too. After that the name counts as
+yours, so nothing else renames the thread.
 
 A thread another thread's agent started archives itself when it finishes
 with nothing left for you: nothing asked, no follow-ups suggested, nothing

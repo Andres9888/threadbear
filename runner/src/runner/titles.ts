@@ -8,7 +8,8 @@ import { ErrorCode, RpcError } from '../protocol.ts';
 import { EXPLAIN_SYSTEM, RECENT_CHARS, RECENT_MESSAGES, explainPrompt } from '../explain.ts';
 import type { ExplainTurn } from '../explain.ts';
 import type { ThreadState } from '../runner.ts';
-import { TITLE_PROMPT, cleanTitle, titleFrom } from './messages.ts';
+import type { ThreadSummary } from '../protocol.ts';
+import { NEW_TITLE_PROMPT, TITLE_PROMPT, cleanTitle, newTitleInput, titleFrom } from './messages.ts';
 import { cutSafely } from '../safe-cut.ts';
 import { cleanKeywords } from '../keywords.ts';
 
@@ -71,6 +72,31 @@ export const titlesPart = {
     );
     this.log.info('retitle', { dryRun: Boolean(params.dryRun), found: threads.length, named: threads.filter((t) => t.to).length });
     return { threads };
+  },
+
+  // Regenerate Title in a thread's menu: a new name from how the thread
+  // started and its latest messages. Asked for by hand, so it replaces a name
+  // set by hand too, and counts as Mike's own afterwards (`update`). A rename
+  // while the model thinks wins.
+  async regenerateTitle(this: Runner, threadId: string): Promise<{ thread: ThreadSummary }> {
+    const st = this.mustGet(threadId);
+    if (!this.models) throw new RpcError(ErrorCode.other, 'Model calls are off in this runner.');
+    const before = st.rec.title;
+    const { first, recent } = this.threadGist(threadId, { recent: RECENT_MESSAGES, chars: 900 });
+    if (!first && !recent.length) throw new RpcError(ErrorCode.other, 'There are no messages to name it from yet.');
+    const res = await this.models.generate({
+      feature: 'titles',
+      cwd: st.rec.cwd,
+      system: NEW_TITLE_PROMPT,
+      prompt: newTitleInput({ title: before, first, recent }),
+      maxTokens: 300,
+    });
+    if (!res.ok) throw new RpcError(ErrorCode.other, res.message || `No new title (${res.reason}).`);
+    if (st.rt.deleted) throw new RpcError(ErrorCode.threadNotFound, 'The thread was deleted meanwhile.');
+    if (st.rec.title !== before) throw new RpcError(ErrorCode.other, 'The thread was renamed meanwhile, so it keeps that name.');
+    const title = cleanTitle(res.value);
+    if (!title) throw new RpcError(ErrorCode.other, "The model didn't give a title. Try again.");
+    return this.update({ threadId, title });
   },
 
   // Explains words Mike selected in a thread (explain.ts), on the small
