@@ -119,7 +119,7 @@ export async function runnerArchive(client: { call: (method: string, params?: Re
     print(beforeSearching(row));
     if (!f.yes) return fail(again);
     await client.call('runners.setArchiveSearch', { runnerId: id, on: true });
-    print(`On. Agents on ${nameOf(row)} can search and read the others within about a minute; tb runner archive shows how much they do.`);
+    print(`On. Agents on ${nameOf(row)} can search and read the others within five minutes, or sooner once one of them tries: its first try may still be refused, so have it try again half a minute later. tb runner archive shows how much they do.`);
     return 0;
   }
   if (search === 'off') {

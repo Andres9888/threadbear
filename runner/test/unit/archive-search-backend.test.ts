@@ -716,7 +716,7 @@ test("every active computer is named, one that never sent anything too; not a bo
   // The same ones, for the runner to know whether any shares.
   const others = async () => ((await call(s.b.ctx, archive.others, { key: OWNER, runnerId: STUDIO })) as { computers: { name: string; shares: boolean }[] }).computers;
   assert.deepEqual((await others()).map((c) => [c.name, c.shares]), a.computers.map((c) => [c.name, !c.off]));
-  assert.equal(await kindOf(call(s.b.ctx, archive.others, { key: MINI_KEY, runnerId: MINI })), 'searchOff');
+  assert.deepEqual(await call(s.b.ctx, archive.others, { key: MINI_KEY, runnerId: MINI }), { computers: [], notLet: true });
   // None shares: one that says so, and one with nothing but marks.
   await report(s, LAPTOP, null);
   assert.ok((await others()).every((c) => !c.shares));

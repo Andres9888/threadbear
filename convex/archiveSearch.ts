@@ -191,6 +191,9 @@ const countedV = v.object({ reads: v.number(), bytes: v.number(), least: v.numbe
 export const countAnswer = v.object({ who: v.string(), at: v.number(), most: countedV });
 export type Count = Infer<typeof countAnswer>;
 
+/** The owner, or a runner whose agents the owner lets search (archive:allowSearch). */
+export const maySearch = async (ctx: QueryCtx | MutationCtx, caller: Caller, runnerId: string) => caller.owner || (await archiveUsageRow(ctx, runnerId))?.searches === true;
+
 export const byArg = v.object({ key: v.string(), runnerId: v.string(), asker: v.optional(askerArg) });
 /**
  * Who asks, and whether they may: the owner; or another computer's runner on
@@ -200,10 +203,10 @@ export const byArg = v.object({ key: v.string(), runnerId: v.string(), asker: v.
  * may be shown (searchLast, readLast): a key revoked, a switch turned off or
  * outside content reaching the thread meanwhile gives nothing.
  */
-export async function searchGate(ctx: QueryCtx | MutationCtx, a: Infer<typeof byArg>, fn: 'search' | 'readText' | 'others'): Promise<Caller> {
+export async function searchGate(ctx: QueryCtx | MutationCtx, a: Infer<typeof byArg>, fn: 'search' | 'readText'): Promise<Caller> {
   const caller = await runnerAuth(ctx, a.key, fn);
   await actAs(ctx, caller, a.runnerId);
-  if (!caller.owner && (await archiveUsageRow(ctx, a.runnerId))?.searches !== true) throw new ConvexError({ kind: 'searchOff', message: "This computer isn't allowed to search the others: the user allows it on the main computer." });
+  if (!(await maySearch(ctx, caller, a.runnerId))) throw new ConvexError({ kind: 'searchOff', message: "This computer isn't allowed to search the others: the user allows it on the main computer." });
   if (!a.asker) return caller;
   if (!isThreadId(a.asker.threadId)) throw bad('asker must name its thread');
   if (!caller.owner) {
@@ -293,7 +296,7 @@ async function searchable(ctx: QueryCtx, runnerId: string): Promise<boolean> {
   return (await ctx.db.query('archiveSegments').withIndex('by_runner_retire_t0', (q) => q.eq('runnerId', runnerId).eq('retireAt', undefined)).first()) !== null;
 }
 
-export const othersAnswer = v.object({ computers: v.array(v.object({ name: v.string(), shares: v.boolean() })), more: v.optional(v.literal(true)) });
+export const othersAnswer = v.object({ computers: v.array(v.object({ name: v.string(), shares: v.boolean() })), more: v.optional(v.literal(true)), notLet: v.optional(v.literal(true)) });
 /** The other active computers, and which of them a search could find anything of: those a search with `elsewhere` names (archive:others). */
 export async function othersOf(ctx: QueryCtx, runnerId: string): Promise<Infer<typeof othersAnswer>> {
   const { ids, nothing, names, others } = await runnersHere(ctx, runnerId);

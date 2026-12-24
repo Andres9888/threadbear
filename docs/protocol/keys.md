@@ -453,7 +453,7 @@ anyone's); "any runner" is any good key. Anything not sorted is owner only.
 | `movedIn` | its own | `runnerId`, `threads` (up to 200, each `{ threadId, at }`): those that came to it in a move, and when (API 178) |
 | `search` | its own | `runnerId` (who asks), `query`, and `mode`, `since`, `until`, `runners`, `exclude` and, from API 181, `elsewhere`, `withinMs`, `asker`; an action: the events of any computer's archive text that match best, as they are now, and what it may have missed (API 178, "Searching the archive"). A runner key's only from API 182, once the owner lets it (`allowSearch`), and only with `elsewhere`; never a box's |
 | `readText` | its own | `runnerId` (who asks), `asker`, `threadId`, `fromSeq`, and `toSeq`, `charOffset`, `maxChars`; an action: a thread of another computer's from the archive, event by event (API 181, "Reading a hit"); a runner key's as `search` is |
-| `others` | its own | `runnerId`: the other active computers and whether each has anything to search, `{ computers: { name, shares }[], more? }` (API 181); a runner key's as `search` is |
+| `others` | its own | `runnerId`: the other active computers and whether each has anything to search, `{ computers: { name, shares }[], more? }` (API 181); a runner key's from API 182, only `notLet: true` till the owner lets it (`allowSearch`) |
 | `allowTextUploads` | owner only | lets a runner on a key of its own upload archive text, or stops it (API 151) |
 | `allowSearch` | owner only | `runnerId`, `allowed`: lets the agents of a runner on a key of its own search and read what every other computer shares, or stops them (API 182). `badArgs` for the main Mac's own runner, a box, one that never had a key, and `allowed: true` for one whose key is revoked |
 | `listRunnerArchives` | owner only | each other runner's archive (API 180): `{ runnerId, name, live, shares, textBytes, indexBytes, files, allowance, said }`. `shares` is `allowTextUploads`' switch; `said` its last report in a word (`all`, `some`, `reading`, `unsure`, `off`) with counts and when (`more`: something is lacking that isn't in the counts), or null, and never a thread's id. `movedIn`: how many threads came to it in a move, up to 21; what those had before may not be found. It counts those Convex has a mark of, so not one the runner has sent nothing of since the move, or since a clear. Not the main Mac's own nor a box; one whose key is revoked (`live: false`) only while it still holds something. From API 182 `searches`, `allowSearch`'s switch, and `used`, `{ searches, texts, bytes, full? }`: how many searches and reads its key began since midnight UTC and what they read, and `full` (`hour` or `day`) when it has no room for another search |
@@ -1170,8 +1170,9 @@ runner, the phone and the website never do, and see no change.
     alone, once the owner has called `archive:allowSearch({ key, runnerId,
     allowed: true })` for it. The switch is a field of its own beside
     `allowTextUploads`: whether that computer shares has no part in it, and a
-    heartbeat, an upload or a clear leaves it as it is. Without it all three
-    throw `searchOff`, with nothing counted or read. `asker` mustn't be
+    heartbeat, an upload or a clear leaves it as it is. Without it the
+    first two throw `searchOff`, with nothing counted or read, and `others`
+    answers `{ computers: [], notLet: true }`. `asker` mustn't be
     another runner's thread (`forbidden`). The key, the switch and `asker`
     are asked once more in the query that decides what may be shown, just
     before the answer: any of them gone by then gives the refusal and nothing

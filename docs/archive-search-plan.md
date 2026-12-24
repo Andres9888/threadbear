@@ -3252,8 +3252,8 @@ the app yet. No thread may set it, Full access or not.
   runner asks Convex who shares first, is told it may not, and the agent reads
   that only its own computer was searched, and that you can change that. From
   then on agents there are told so at once, whether Convex answers or not, and
-  the runner asks again each minute, so a switch turned on works within about a
-  minute. One that has heard nothing since its start waits 2 s at most.
+  the runner asks again every five minutes, and within half a minute of an agent
+  trying, so a switch turned on is known by then. One that has heard nothing since its start waits 2 s at most.
 - **Older versions.** An older runner on this backend never asks. A runner of
   this version asks nothing with its own key of a backend before 182, and says
   the backend is to be updated. `tb runner archive` there is as it was.

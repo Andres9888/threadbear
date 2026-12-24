@@ -23,7 +23,7 @@ import { actAs, actionAuth, checkRunnerId, forbidden, hasAllowance, hasLiveKey, 
 import { closedId, MAX_RUNNER_UPLOAD_BYTES, ownThread, PURGE_BATCH, purgeBudget } from './sync';
 import { isThreadId, type Caller } from './runnerAccess';
 import { readAnswer, readArgs, runRead } from './archiveRead';
-import { othersAnswer, othersOf, runSearch, searchAnswer, searchArgs, searchGate, usedBy, usedToday } from './archiveSearch';
+import { othersAnswer, othersOf, runSearch, searchAnswer, searchArgs, maySearch, usedBy, usedToday } from './archiveSearch';
 import { newClaim, UPLOAD_CLAIM_MS } from './uploads';
 import { archiveReport, nameable, neverName, noteTaken, takenSince, archiveRoom, archiveTotal, archiveUsageRow, attachIndexParts, bindingStaging, clearArchive, PURGE_SEGMENTS, purgeRetiredSegments, countArchive, DEFAULT_TEXT_LIMIT, dropStaging, endArchive, expireIndexPart, forgetReport, INDEX_PART_MS, indexRoom, leavingBytes, liveTickets, MAX_REPLACES, PUT_MAX_BYTES, PUT_MAX_PARTS, type Staging, stagingOf, writeStaging, nextCounter, numFor, numOf, discardTextUpload, dropPage, holesThrough, newestText, isResendOf, MAX_TEXT_LIMIT, MIN_TEXT_LIMIT, RUNNER_ARCHIVE_BYTES, TEXT_TICKET_MS, textCharge, textLimit, withHole } from './archiveFiles';
 import { ARCHIVE_FORMAT, MAX_PARTS } from '../runner/src/archive-format';
@@ -806,13 +806,17 @@ export const readText = action({
 /**
  * The other active computers, and which of them share anything to search
  * (API 181): what a runner whose agents may search asks now and then, so a
- * search made while none does makes no call. Names and that, and no more.
+ * search made while none does makes no call. Names and that, and no more;
+ * `notLet` alone to one the owner hasn't let search.
  */
 export const others = query({
   args: { key: v.string(), runnerId: v.string() },
   returns: othersAnswer,
   handler: async (ctx, { key, runnerId }) => {
-    await searchGate(ctx, { key, runnerId }, 'others');
+    const caller = await runnerAuth(ctx, key, 'others');
+    await actAs(ctx, caller, runnerId);
+    // Said, not thrown: a runner asks this every few minutes while it's so.
+    if (!(await maySearch(ctx, caller, runnerId))) return { computers: [], notLet: true as const };
     return othersOf(ctx, runnerId);
   },
 });

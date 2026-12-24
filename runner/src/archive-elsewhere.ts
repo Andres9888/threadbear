@@ -32,7 +32,7 @@ export type FarBackend = {
   keyed?: true;
   search: (a: FarQuery & { asker: Asker; elsewhere: true; withinMs: number }) => Promise<FarAnswer>;
   read: (a: FarRead & { asker: Asker }) => Promise<FarText | null>;
-  others: () => Promise<{ computers: Other[]; more?: true }>;
+  others: () => Promise<{ computers: Other[]; more?: true; notLet?: true }>;
 };
 export type Cant = 'off' | 'away' | 'tooOld';
 
@@ -45,6 +45,8 @@ const KNOWN_MS = 15 * 60_000;
 const LOOK_MS = 10 * 60_000;
 // While Convex isn't answering it's asked again no sooner than this, and nobody waits for it.
 const PROBE_MS = 30_000;
+// While this computer isn't let search, the tick asks about this often: within five minutes, whichever tick that falls on.
+const NOT_LET_MS = 4.5 * 60_000;
 // A call that took longer than this and wasn't answered is a hang, whatever its error: a connection given up on after 10 s, say. Offline fails at once.
 const SLOW_MS = 2_000;
 
@@ -117,7 +119,7 @@ export class ElsewhereSearch {
   async look(): Promise<void> {
     const b = this.deps.backend();
     if (typeof b === 'string') return;
-    // Not let: at each tick, so that a switch turned on is known within about a minute.
+    if (this.notLet && this.within(this.probedAt, NOT_LET_MS)) return;
     if (this.away === 'query' || this.notLet) return this.probe(b);
     if (!this.within(this.known?.at, LOOK_MS)) await this.lookNow(b);
   }
@@ -143,7 +145,11 @@ export class ElsewhereSearch {
   private learn(b: FarBackend): Promise<void> {
     if (this.learning) return this.learning;
     const [turn, at] = [this.turn, this.deps.now()];
-    const learning = this.ask('query', b.others())
+    const said = b.others().then((r) => {
+      if (r.notLet) throw Object.assign(new Error('not let search'), { data: { kind: 'searchOff' } });
+      return r;
+    });
+    const learning = this.ask('query', said)
       .then(({ computers, more }) => {
         this.heard = true;
         if (this.turn === turn) this.known = { at, computers, ...(more ? { more } : {}) };

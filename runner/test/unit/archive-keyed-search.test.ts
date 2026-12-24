@@ -11,9 +11,9 @@ import { archive, ASKER, bruce, events, fine, LAPTOP, MIB, MINI, MINI_KEY, OWNER
 const BRUCE = 'bruce0000001';
 const kind = (p: Promise<unknown>) => p.then(() => 'ok', (e: { data?: { kind?: string } }) => e.data?.kind);
 type Ask = { key: string; runnerId: string };
-const others = (s: S, by: Ask) => call(s.b.ctx, archive.others, { key: by.key, runnerId: by.runnerId }) as Promise<{ computers: { name: string; shares: boolean }[]; more?: true }>;
+const others = (s: S, by: Ask) => call(s.b.ctx, archive.others, { key: by.key, runnerId: by.runnerId }) as Promise<{ computers: { name: string; shares: boolean }[]; more?: true; notLet?: true }>;
 // What each of the three says to one that asks.
-const all = async (s: S, by: Ask, asker = ASKER) => [await kind(s.search('apple', { ...by, elsewhere: true, asker: { threadId: asker } })), await kind(s.read(T, 0, { ...by, asker: { threadId: asker } })), await kind(others(s, by))];
+const all = async (s: S, by: Ask, asker = ASKER) => [await kind(s.search('apple', { ...by, elsewhere: true, asker: { threadId: asker } })), await kind(s.read(T, 0, { ...by, asker: { threadId: asker } })), await others(s, by).then((r) => (r.notLet ? (assert.deepEqual(r, { computers: [], notLet: true }), 'searchOff') : 'ok'), (e: { data?: { kind?: string } }) => e.data?.kind)];
 const each = (k: string) => [k, k, k];
 const addKey = async (s: S) => (await call(s.b.ctx, sync.addRunnerKey, { key: OWNER, runnerId: BRUCE, name: 'bruce', ownerRunnerId: LAPTOP, replace: true })).key as string;
 const row = (s: S) => s.b.rows('archiveUsage').find((u) => u.runnerId === BRUCE);
@@ -206,10 +206,9 @@ test("the runner's side of it: told why while the switch is off, no word of a se
   } as unknown as FarBackend;
   const say = (m: string) => void logs.push(m);
   const far = new ElsewhereSearch({ backend: () => backend, log: { info: say, warn: say, error: say, debug: () => {} } as never, now: () => now });
-  // The runner's next tick, a minute on.
+  // Its ticks over the next five minutes.
   const tick = async () => {
-    now += 60_000;
-    await far.look();
+    for (let i = 0; i < 5; i++, now += 60_000) await far.look();
     for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
   };
   const search = async (held?: Held) => {
@@ -220,7 +219,7 @@ test("the runner's side of it: told why while the switch is off, no word of a se
   for (let i = 0; i < 5; i++) assert.match(await search(), OFF);
   assert.ok(asked.length <= 2 && asked.every((x) => x === 'others'), 'asked who shares, and never the search itself');
   await assert.rejects(far.read(ASKER, { threadId: T, fromSeq: 1 }), (e: Error & { cant?: true }) => /isn't on this computer, and other computers' can't be read: it isn't allowed to search the others/.test(e.message) && e.cant === true);
-  // Turned on: known by the next tick.
+  // Turned on: known within five minutes.
   await its.allow(true);
   await tick();
   assert.match(await search(), /Thread 7 {2}\[on Laptop; /);
@@ -229,10 +228,12 @@ test("the runner's side of it: told why while the switch is off, no word of a se
   assert.match(await search(async () => 'email'), /this thread is held back by something from outside/);
   await its.allow(false);
   assert.match(await search(), OFF, 'though it knew who shares a moment ago');
+  await tick();
   asked.length = 0;
   await tick();
+  assert.deepEqual(asked, ['others'], 'once in five minutes of ticks');
   assert.match(await search(), OFF);
-  assert.deepEqual(asked, ['others'], 'which it has forgotten since');
+  assert.deepEqual(asked, ['others', 'others'], "and an agent's try sets off a look, never a search");
   assert.deepEqual(logs.length, 1, 'a switch that is off is no fault to log');
 });
 
@@ -242,7 +243,7 @@ test('Convex hanging holds up nobody on a computer that is not let: at once when
     for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
   };
   const hang = () => new Promise<never>(() => {});
-  const off = () => Promise.reject(Object.assign(new Error('x'), { data: { kind: 'searchOff' } }));
+  const off = async () => ({ computers: [], notLet: true });
   const sent: string[] = [];
   const make = (others: () => Promise<unknown>) => {
     const backend = { keyed: true, others, search: () => (sent.push('search'), hang()), read: () => (sent.push('read'), hang()) } as unknown as FarBackend;

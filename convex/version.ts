@@ -944,7 +944,8 @@
 //    the owner says so of that computer: archive:allowSearch, a switch of its
 //    own, off for every one until then and gone with the key.
 //    archive:search (with `elsewhere`), readText and others take that
-//    runner's key; without the switch they throw `searchOff`. What a key may
+//    runner's key; without the switch the first two throw `searchOff`, and others says
+//    `notLet`. What a key may
 //    read is a quarter of the main one's. archive:listRunnerArchives says
 //    `searches` and `used`, what each has searched and read today. A runner
 //    asks with a runner key only of 182 or later.
