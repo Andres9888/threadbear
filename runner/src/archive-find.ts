@@ -61,6 +61,8 @@ export type FindOptions = {
   runners?: ReadonlySet<string>;
   exclude?: ReadonlySet<number>;
   now: number;
+  // How many ms there are left for the search. With several computers, one whose reads don't end is given up after its share of them.
+  left?: () => number;
   limits?: Partial<FindLimits>;
 };
 
@@ -215,6 +217,8 @@ type Own = {
   reads: number;
   bytes: number;
   used: Room;
+  // How many ms of the search are to be left when its reads are given up.
+  until: number;
 };
 type Room = { reads: number; bytes: number };
 
@@ -244,6 +248,15 @@ function newer(a: FindSegment, b: FindSegment): number {
 const best = (a: Place, b: Place) => oldLast(a, b) || b.score - a.score || newest(a, b);
 const newest = (a: Place, b: Place) => oldLast(a, b) || b.minute - a.minute || b.num - a.num || b.seq - a.seq || b.piece - a.piece || (a.runnerId < b.runnerId ? -1 : a.runnerId > b.runnerId ? 1 : 0);
 const oldLast = (a: Place, b: Place) => Number(a.old ?? false) - Number(b.old ?? false);
+
+const SLOW = "its computer's reads took too long";
+/** What `p` comes to, or an error once `ms` are up (it's let go of then). */
+function within<T>(ms: number, p: Promise<T>): Promise<T> {
+  if (ms === Infinity) return p;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, no) => (timer = setTimeout(() => no(new Error(SLOW)), ms)));
+  return Promise.race([p, late]).finally(() => clearTimeout(timer));
+}
 
 /** All of them, or the first error once none is still running (so nothing's read or held after it). */
 async function every<T>(list: Promise<T>[]): Promise<T[]> {
@@ -276,15 +289,17 @@ export async function findInSegments(segments: readonly FindSegment[], o: FindOp
   for (const s of segments) {
     if (o.runners && !o.runners.has(s.header.runnerId)) continue;
     const { runnerId } = s.header;
-    const own = owns.get(runnerId) ?? { runnerId, segs: [], use: words, big: new Set(), reads: 0, bytes: 0, used: { reads: 0, bytes: 0 } };
+    const own = owns.get(runnerId) ?? { runnerId, segs: [], use: words, big: new Set(), reads: 0, bytes: 0, used: { reads: 0, bytes: 0 }, until: -Infinity };
     owns.set(runnerId, own);
     const part = (p: number, start: number, end: number) =>
       reads.run(1, () => {
+        const ms = (o.left?.() ?? Infinity) - own.until;
+        if (ms <= 0) throw new Error(SLOW);
         cost.reads++;
         cost.bytes += end - start;
         own.reads++;
         own.bytes += end - start;
-        return s.readPart(p, start, end);
+        return within(ms, s.readPart(p, start, end));
       });
     let reader: SegmentReader;
     try {
@@ -399,10 +414,13 @@ export async function findInSegments(segments: readonly FindSegment[], o: FindOp
   const read: Seg[] = [];
   for (const [i, own] of turns.entries()) {
     const n = turns.length - i;
+    // As much time as each of those to come, and as is kept for reading what's found.
+    if (o.left && turns.length > 1) own.until = o.left() * (n / (n + 1));
     read.push(...(await plan(own, { reads: Math.floor(room.reads / n), bytes: Math.floor(room.bytes / n) })));
     room.reads -= own.used.reads;
     room.bytes -= own.used.bytes;
   }
+  if (o.left && turns.length > 1) for (const own of turns) own.until = o.left() / 2;
   cost.entries = cost.reads - cost.whole;
   // What was looked for in the text that's searched, and what wasn't and why.
   const here = new Set(read.map((g) => g.own));
@@ -417,8 +435,6 @@ export async function findInSegments(segments: readonly FindSegment[], o: FindOp
   });
 
   // 5. The postings, those of segments that may hold the same event together.
-  const docs = read.reduce((n, g) => n + g.s.header.docs, 0);
-  const tokens = read.reduce((n, g) => n + g.s.header.tokens, 0);
   // Of the computers whose text it's looked for in alone.
   const idf = new Map(
     use.map((w) => {
@@ -427,8 +443,15 @@ export async function findInSegments(segments: readonly FindSegment[], o: FindOp
       return [w, Math.max(1e-6, Math.log((all! - df! + 0.5) / (df! + 0.5)))];
     }),
   );
-  const average = Math.max(1, tokens) / Math.max(1, docs);
-  const lengths = Float64Array.from({ length: 256 }, (_, n) => K1 * (1 - B + (B * (2 ** (n / 8) - 1)) / average));
+  // By each computer's own average length: what one says of its text weighs nothing in another's.
+  const lengths = new Map(
+    [...here].map((own) => {
+      const its = read.filter((g) => g.own === own);
+      const [docs, tokens] = its.reduce(([n, k], g) => [n + g.s.header.docs, k + g.s.header.tokens], [0, 0]);
+      const average = Math.max(1, tokens!) / Math.max(1, docs!);
+      return [own, Float64Array.from({ length: 256 }, (_, n) => K1 * (1 - B + (B * (2 ** (n / 8) - 1)) / average))];
+    }),
+  );
   const from = o.since === undefined ? 0 : minuteOf(o.since);
   const to = o.until === undefined ? Infinity : minuteOf(o.until);
   const now = o.now / MIN;
@@ -455,13 +478,14 @@ export async function findInSegments(segments: readonly FindSegment[], o: FindOp
         const after = new Map(searched.map((g) => [g, covers(searched.filter((x) => newer(x.s, g.s) < 0 && x.s.header.t0 < g.t1 && x.t1 > g.s.header.t0))]));
         merge(lists, (g, at, hits) => {
           const { p: on } = at;
+          const length = lengths.get(g.own)!;
           const minute = on.ts[on.i]!;
           cost.scored += hits.length;
           if (minute < from || minute > to || (mode === 'exact' && hits.length < g.own.use.length) || o.exclude?.has(on.num)) return;
           let score = 0;
           for (const { p, idf } of hits) {
             const tf = p.tf[p.i]!;
-            score += (idf * tf * (K1 + 1)) / (tf + lengths[p.norm[p.i]!]!);
+            score += (idf * tf * (K1 + 1)) / (tf + length[p.norm[p.i]!]!);
           }
           score *= 1 + RECENCY_BOOST * 0.5 ** (Math.max(0, now - minute) / RECENCY_HALF_LIFE_MIN);
           const lo = on.lo[on.i]!;

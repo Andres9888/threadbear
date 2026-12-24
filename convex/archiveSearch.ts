@@ -391,7 +391,7 @@ export async function runSearch(ctx: ActionCtx, a: Args): Promise<Answer> {
     };
     const { found, text } = await searchText<{ id: string; url: string; bytes: number; first?: number; last?: number }>(
       start.segments.map((s) => ({ ...s, readPart: (part, from, to) => read(links.get(s.id)?.[part], from, to) })),
-      { query: a.query, mode: a.mode ?? 'ranked', now: at, exclude: new Set(start.exclude), runners: new Set(start.computers.map((c) => c.runnerId)), ...(a.since === undefined ? {} : { since: a.since }), ...(a.until === undefined ? {} : { until: a.until }) },
+      { query: a.query, mode: a.mode ?? 'ranked', now: at, left: () => SEARCH_MS - (Date.now() - began), exclude: new Set(start.exclude), runners: new Set(start.computers.map((c) => c.runnerId)), ...(a.since === undefined ? {} : { since: a.since }), ...(a.until === undefined ? {} : { until: a.until }) },
       {
         check: async (places) => {
           const got: ({ threadId: string; files: { id: string; url: string; bytes: number; first?: number; last?: number }[] } | null)[] = await ctx.runQuery(internal.archiveSearch.searchCheck, { places: places.map(placeOf) });

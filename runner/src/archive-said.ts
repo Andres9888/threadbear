@@ -123,9 +123,12 @@ export function saidLines(s: Searched, now: number): string[] {
   const whole = on.filter((c) => c.heard !== undefined && !c.cant && !cut.includes(c) && !none.includes(c));
   if (whole.length) lines.push(`Searched: ${all(whole, (c) => (c.to === undefined ? c.name : `${c.name} to ${clock(c.to, now)}`))}.`);
   const read = (c: Computer) => !s.unread.includes(c.runnerId);
-  const why = s.capped === 'time' ? 'it ran out of time' : "that's as many reads as one search may make";
-  if (cut.some(read)) lines.push(`Searched back to ${all(cut.filter(read), (c) => `${day(c.from!, now)} on ${c.name}`)} (${why}). Ask with \`until\` for older.`);
-  if (none.some(read)) lines.push(`Not searched: ${all(none.filter(read), (c) => c.name)} (${why}). Ask with narrower dates.`);
+  // Of several searched at once, each has its share of the reads and bytes; of one asked for, all of them.
+  const shared = on.filter((c) => c.segments).length > 1;
+  const why = s.capped === 'time' ? 'it ran out of time' : shared ? "that's each computer's share of what one search may read" : "that's as many reads as one search may make";
+  const alone = shared && s.capped !== 'time' ? ', or name one computer in `runners` to give it all of that' : '';
+  if (cut.some(read)) lines.push(`Searched back to ${all(cut.filter(read), (c) => `${day(c.from!, now)} on ${c.name}`)} (${why}). Ask with \`until\` for older${alone}.`);
+  if (none.some(read)) lines.push(`Not searched: ${all(none.filter(read), (c) => c.name)} (${why}). Ask with narrower dates${alone}.`);
   for (const c of [...cut, ...none].filter((x) => !read(x))) lines.push(`Part of ${c.name}'s index couldn't be read: anything there${c.none ? '' : ` before ${day(c.from!, now)}`} may be missing.`);
   for (const c of on.filter(quiet)) lines.push(`${c.name} was last heard from ${ago(now - c.heard!)} ago: anything there since ${clock(c.to!, now)} may be missing.`);
   for (const c of on.filter((x) => x.cant)) lines.push(`${c.name} ${c.cant === 'reading' ? 'is reading its threads in again' : "can't say now what of its is here"}${now - c.heard! > QUIET_MS ? ` (last heard from ${ago(now - c.heard!)} ago)` : ''}: anything there may be missing.`);
@@ -157,7 +160,7 @@ export function saidLines(s: Searched, now: number): string[] {
   if (s.leftOut.length) lines.push(`Not searched for, as too common, single letters or too many: ${s.leftOut.join(', ')}.`);
   for (const x of s.leftOutOn ?? []) {
     const c = on.find((c) => c.runnerId === x.runnerId);
-    if (c) lines.push(`Not searched for on ${c.name}, as ${x.big ? "there's more of it there than one search may read" : 'too common there'}: ${x.words.join(', ')}.`);
+    if (c) lines.push(`Not searched for on ${c.name}, as ${x.big ? shared ? "there's more of it there than its share of one search may read (named alone in `runners`, it has all of it)" : "there's more of it there than one search may read" : 'too common there'}: ${x.words.join(', ')}.`);
   }
   return lines;
 }

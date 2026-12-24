@@ -69,7 +69,9 @@ const count = (list: readonly string[], w: string) => list.filter((x) => x === w
 // somewhere (it's not read otherwise, so an older copy may be answered, `old`).
 type Hit = { segment: string; score: number; minute: number; old: boolean };
 function scan(segs: readonly Made[], words: string[], o: { exact?: boolean; since?: number; until?: number; gone?: { runnerId: string; words: string[] }[] } = {}): Map<string, Hit> {
-  const average = segs.reduce((n, s) => n + s.header.tokens, 0) / segs.reduce((n, s) => n + s.header.docs, 0);
+  // Each computer's own.
+  const averageOf = (id: string) => ((its) => its.reduce((n, s) => n + s.header.tokens, 0) / its.reduce((n, s) => n + s.header.docs, 0))(segs.filter((s) => s.header.runnerId === id));
+  const averages = new Map(segs.map((s) => [s.header.runnerId, averageOf(s.header.runnerId)]));
   // A word left out of one computer's text counts nothing of that computer's.
   const wordsOf = (id: string) => words.filter((w) => !o.gone?.some((x) => x.runnerId === id && x.words.includes(w)));
   const using = (w: string) => segs.filter((s) => wordsOf(s.header.runnerId).includes(w));
@@ -106,7 +108,7 @@ function scan(segs: readonly Made[], words: string[], o: { exact?: boolean; sinc
     let score = 0;
     for (const w of words) {
       const tf = Math.min(31, count(list, w));
-      if (tf) score += (Math.max(1e-6, Math.log((docs.get(w)! - df.get(w)! + 0.5) / (df.get(w)! + 0.5))) * tf * 2.2) / (tf + 1.2 * (0.25 + (0.75 * length) / average));
+      if (tf) score += (Math.max(1e-6, Math.log((docs.get(w)! - df.get(w)! + 0.5) / (df.get(w)! + 0.5))) * tf * 2.2) / (tf + 1.2 * (0.25 + (0.75 * length) / averages.get(s.header.runnerId)!));
     }
     out.set(k, { segment: s.id, score: score * recencyFactor(NOW - minute * MIN), minute, old });
   }
@@ -771,6 +773,32 @@ test("many segments of another computer's take no lookups from the main one's ol
   for (const n of [24, 36, 64]) {
     const got = await find([...main, ...days('mini', n, many('unlike', 300), 100)], query, { limits: RANGED });
     assert.equal(got.reach.find((x) => x.runnerId === 'main')!.searched, 24, String(n));
+  }
+});
+
+test("one computer's word lengths, true or not, weigh nothing in another's scores", async () => {
+  const main = days('main', 2, [...Array.from({ length: 20 }, (_, i) => `needle ${'x '.repeat(i * 5)}`), ...many('other', 100)]);
+  const loud = (tokens?: number) => days('loud', 1, ['needle', 'other'], 10).map((s) => (tokens === undefined ? s : { ...s, header: { ...s.header, tokens } }));
+  const order = async (...more: Made[]) => (await find([...main, ...more], 'needle', { limits: { ...FREE, whole: 0 } })).places.filter((p) => p.runnerId === 'main').map((p) => `${p.num}:${p.seq}`);
+  const alone = await order();
+  assert.equal(alone.length, 40);
+  for (const tokens of [undefined, 1, Number.MAX_SAFE_INTEGER]) assert.deepEqual(await order(...loud(tokens)), alone, String(tokens));
+});
+
+test("a computer whose reads never end is given up in its share of the time, and the others are searched; it's said to be unread", async () => {
+  const main = days('main', 3, [...many('needle', 3), ...many('rare', 2), ...many('other', 200)]);
+  // The smallest, so it goes first; more reads of it than run at once. Hung from its first, or only at its postings.
+  const hung = (after: number) => {
+    let n = 0;
+    return days('hung', 60, ['needle', 'rare', 'other'], 10).map((s) => ({ ...s, readPart: (...a: [number, number, number]) => (n++ < after ? s.readPart(...a) : new Promise<Uint8Array>(() => undefined)) }));
+  };
+  const alone = partOf(await find(main, 'needle rare', { limits: { ...FREE, ...RANGED } }), 'main');
+  for (const after of [0, 100]) {
+    const began = Date.now();
+    const got = await find([...main, ...hung(after)], 'needle rare', { limits: { ...FREE, ...RANGED }, left: () => 1200 - (Date.now() - began) });
+    assert.ok(Date.now() - began < 1100, `${Date.now() - began} ms`);
+    assert.deepEqual(partOf(got, 'main'), alone);
+    assert.ok(got.failed.length > 0 && got.failed.every((f) => f.runnerId === 'hung' && /took too long/.test(f.why)));
   }
 });
 

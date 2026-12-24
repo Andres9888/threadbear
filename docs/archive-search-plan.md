@@ -3094,7 +3094,9 @@ main Mac's own puts: every new limit is for a runner key only, but the last.
   of the answer is what a search of it alone with that share would find: no
   other's segments, however many or whatever they claim, take a word or more
   than its share from it. The words left out are named for each computer
-  (`leftOutOn`), as too common there or with more of it than may be read.
+  (`leftOutOn`), as too common there or with more of it than may be read. One
+  whose reads don't end is given up after its share of the 20 s, and named as
+  one that couldn't be read.
 - **No limit of its own on live segments.** One was built (64) and taken out
   again: it was there so one computer's couldn't take the others' lookups, which
   the shares see to, and at the limit a new hour could never go in. Past the 512
@@ -3105,5 +3107,6 @@ main Mac's own puts: every new limit is for a runner key only, but the last.
 
 What a tampered computer can still do: the places found are put in one order,
 so its own can come before others' among the 100 kept and the 30 shown, and its
-word counts and lengths (within the bound above) sway the scores. Places the
+word counts (within the bound above) sway the scores. Lengths are measured
+against each computer's own average, so what it says of those doesn't. Places the
 guard then hides cost reads of text, which aren't shared out by computer.

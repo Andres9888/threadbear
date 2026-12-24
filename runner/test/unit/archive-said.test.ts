@@ -25,9 +25,9 @@ test('all well is one line', () => {
 
 test("how far back it got, and what couldn't be read", () => {
   const cut = [computerOf(MAC, fine(at(14, 5)), { segments: 9, searched: 4, from: new Date(2026, 7, 3).getTime() }, none), computerOf(STUDIO, fine(at(14)), { segments: 9, searched: 4, from: new Date(2025, 9, 9).getTime() }, none)];
-  assert.deepEqual(say(cut), ["Searched back to 3 August on Mike's Mac, 9 October 2025 on Studio Mac (that's as many reads as one search may make). Ask with `until` for older."]);
+  assert.deepEqual(say(cut), ["Searched back to 3 August on Mike's Mac, 9 October 2025 on Studio Mac (that's each computer's share of what one search may read). Ask with `until` for older, or name one computer in `runners` to give it all of that."]);
   assert.match(say(cut, { capped: 'time' })[0]!, /\(it ran out of time\)/);
-  assert.deepEqual(say(cut, { unread: ['studio'] }), ["Searched back to 3 August on Mike's Mac (that's as many reads as one search may make). Ask with `until` for older.", "Part of Studio Mac's index couldn't be read: anything there before 9 October 2025 may be missing."]);
+  assert.deepEqual(say(cut, { unread: ['studio'] }), ["Searched back to 3 August on Mike's Mac (that's each computer's share of what one search may read). Ask with `until` for older, or name one computer in `runners` to give it all of that.", "Part of Studio Mac's index couldn't be read: anything there before 9 October 2025 may be missing."]);
   const nothing = computerOf(MAC, fine(at(14, 5)), { segments: 9, searched: 0, none: true }, none);
   assert.match(say([nothing])[0]!, /^Not searched: Mike's Mac/);
   assert.deepEqual(say([nothing], { unread: ['mac'] }), ["Part of Mike's Mac's index couldn't be read: anything there may be missing."]);
@@ -88,6 +88,8 @@ test('words not searched for, places not checked, and that there may be more', (
   assert.deepEqual(say(c, { leftOut: ['the', 'file'] }).slice(1), ['Not searched for, as too common, single letters or too many: the, file.']);
   assert.deepEqual(say(c, { leftOutOn: [{ runnerId: c[0]!.runnerId, words: ['the'] }] }).slice(1), [`Not searched for on ${c[0]!.name}, as too common there: the.`]);
   assert.deepEqual(say(c, { leftOutOn: [{ runnerId: c[0]!.runnerId, words: ['port'], big: true }] }).slice(1), [`Not searched for on ${c[0]!.name}, as there's more of it there than one search may read: port.`]);
+  const two = [c[0]!, computerOf({ runnerId: 'studio', name: 'Studio Mac' }, fine(at(14, 5)), WHOLE, none)];
+  assert.deepEqual(say(two, { leftOutOn: [{ runnerId: 'studio', words: ['port'], big: true }] }).slice(1), ["Not searched for on Studio Mac, as there's more of it there than its share of one search may read (named alone in `runners`, it has all of it): port."]);
   assert.deepEqual(say(c, { more: true }).slice(1), ['There may be more: use more words, or dates.']);
   assert.deepEqual(say(c, { more: true, unsure: 4, capped: 'time' }).slice(1), ["4 more that may match couldn't be checked in time.", 'There may be more: use more words, or dates.']);
 });
