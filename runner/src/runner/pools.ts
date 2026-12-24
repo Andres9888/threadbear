@@ -338,12 +338,10 @@ export const poolsPart = {
     return id === undefined ? undefined : this.pools().find((p) => p.id === id);
   },
 
-  // Every pool, with those none of whose logins are on this runner. When that
-  // is all the list has, others are in force (pools()), and those count too.
+  // Every pool, with those none of whose logins are on this runner.
   poolsWithLoginless(this: Runner): Pool[] {
     const all = this.safeAccounts();
-    const listed = this.sharedPools?.poolsWithLoginless(all) ?? readPools({ pools: this.cfg.pools, accountNotes: this.cfg.accountNotes }, all, this.cfg.poolFolders ?? DEFAULT_POOL_FOLDERS, true);
-    return [...listed, ...this.pools(all).filter((p) => !listed.some((x) => x.id === p.id))];
+    return this.sharedPools?.poolsWithLoginless(all) ?? readPools({ pools: this.cfg.pools, accountNotes: this.cfg.accountNotes }, all, this.cfg.poolFolders ?? DEFAULT_POOL_FOLDERS, true);
   },
 
   // The pool a folder keeps its threads on (Pool.keepThreads), if one does:

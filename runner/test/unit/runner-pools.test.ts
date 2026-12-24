@@ -4121,7 +4121,15 @@ test('a folder kept by the pools in force is kept too when the only saved pool h
   assert.equal(keptForPool(h.runner, rec), true);
   const pick = reviewPicker(h.runner, rec);
   assert.deepEqual([pick('codex'), pick('claude')?.id], [undefined, 'claude-3']);
-  assert.deepEqual(h.runner.poolsWithLoginless().map((p) => p.id), ['cursor', ...h.runner.pools().map((p) => p.id)]);
+  // A pool with no login here that keeps the folder above still keeps it, and
+  // nobody here reviews it.
+  h.runner.cfg.pools = [{ id: 'cursor', title: 'Cursor', accountIds: ['cursor-main'], folders: [path.dirname(clients)], keepThreads: true }];
+  assert.equal(h.runner.keptPool(rec)?.id, 'cursor');
+  assert.deepEqual([reviewPicker(h.runner, rec)('codex'), reviewPicker(h.runner, rec)('claude')], [undefined, undefined]);
+  // One with the id of a pool in force doesn't hide its folders.
+  h.runner.cfg.pools = [{ id: 'client', title: 'Client', accountIds: ['cursor-main'] }];
+  assert.ok(h.runner.pools().some((p) => p.id === 'client' && p.folders?.length));
+  assert.deepEqual([reviewPicker(h.runner, rec)('codex'), reviewPicker(h.runner, rec)('claude')?.id], [undefined, 'claude-3']);
 });
 
 test('a message held for a compaction stays off the old login when the switch goes on meanwhile', async () => {

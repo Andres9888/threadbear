@@ -441,9 +441,14 @@ function fencedBlocks(text: string): Fenced[] {
   return out;
 }
 
-// A heading any of the briefs asks for, marked as one. Not one `#`, which
-// begins a comment in a script.
-const REPLY_HEADING = /^[ \t]{0,3}(?:#{2,6}[ \t]*|\*\*|__)(?:Design|Rival|Killable claim|Measurement|Pass mark|Script|Run by|Nothing to measure|Attack|Weakest assumption|Position|New check|Ran|Result|Check|Decision|What decided it|Worth taking|Dissent|Open questions)\b/im;
+// The headings the briefs ask for. `alone`: with nothing else on their line
+// but marks. `marked`: that, or as a heading of two `#` or more: one `#` with
+// words after it is as likely a comment in a script.
+const REPLY_HEADING = (() => {
+  const names = '(?:Design|Rival|Killable claim|Measurement|Pass mark|Script|Script by|Run by|Nothing to measure|Attack|Weakest assumption|Position|New check|Ran|Result|Check|Decision|What decided it|Worth taking from the others|Dissent|Open questions)';
+  const alone = `^[ \\t]{0,3}(?:#{1,6}[ \\t]*|\\*\\*|__)?${names}[ \\t:*_]*\\r?$`;
+  return { alone: new RegExp(alone, 'im'), marked: new RegExp(`${alone}|^[ \\t]{0,3}(?:#{2,6}[ \\t]*|\\*\\*|__)${names}\\b`, 'im') };
+})();
 
 // A whole reply put in one Markdown block, without the block: the headings
 // and scripts in it are the reply's. One whose marks are no longer than those
@@ -460,7 +465,7 @@ function unwrapped(reply: string): string {
   // open one inside it. They close it when the headings only come after.
   const first = /^[ \t]*(?:`{3,}|~{3,})[^\n]*/m.exec(inner);
   const marked = first?.[0].trim() ?? '';
-  if (first && marked.startsWith(m[1]!) && !/[^`~]/.test(marked) && !REPLY_HEADING.test(inner.slice(0, first.index)) && REPLY_HEADING.test(outsideFences(text))) return reply;
+  if (first && marked.startsWith(m[1]!) && !/[^`~]/.test(marked) && !REPLY_HEADING.alone.test(inner.slice(0, first.index)) && REPLY_HEADING.marked.test(outsideFences(text))) return reply;
   const marks = inner.split('\n').filter((l) => /^[ \t]*(?:`{3,}(?!.*`)|~{3,})/.test(l)).length;
   return marks === fencedBlocks(inner).length * 2 ? inner.trim() : reply;
 }

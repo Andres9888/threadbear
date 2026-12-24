@@ -550,6 +550,13 @@ export function keptForPool(runner: Runner, rec: ThreadRecord): boolean {
   return Boolean(poolKeeping(runner, rec));
 }
 
+// Every pool that has folders of its own: the ones listed, some with no login
+// on this machine, and the ones in force (Runner.pools), which are others when
+// nothing listed has one. Two may share an id, so none is to be looked up by it.
+export function poolsWithFolders(runner: Runner): Pool[] {
+  return [...runner.poolsWithLoginless(), ...runner.pools()].filter((p) => p.folders?.length);
+}
+
 // That pool: the one its folder is kept for, or the folder it came from. A
 // thread's worktree sits beside the repo (<repo>-threads/slot-n), outside
 // the kept folder, but it's still that pool's work (Grok's review, 15 Nov
@@ -557,8 +564,8 @@ export function keptForPool(runner: Runner, rec: ThreadRecord): boolean {
 // with no login on this machine still keeps its folders, and then nobody
 // here can review them.
 export function poolKeeping(runner: Runner, rec: ThreadRecord): Pool | undefined {
-  const pools = runner.poolsWithLoginless();
-  return runner.keptPool(rec) ?? poolForFolder(pools, rec.cwd) ?? (rec.poolId ? pools.find((p) => p.id === rec.poolId && p.folders?.length) : undefined);
+  const pools = poolsWithFolders(runner);
+  return runner.keptPool(rec) ?? poolForFolder(pools, rec.cwd) ?? (rec.poolId ? pools.find((p) => p.id === rec.poolId) : undefined);
 }
 
 // A reviewer billed for every token it reads (OpenCode: Mike's Zen balance,

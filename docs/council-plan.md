@@ -47,7 +47,7 @@ later that day.
   agent is told to move the thread there and ask again. On 21 and 22 Dec
   2026 councils were asked about such work from folders nobody kept, so
   it went to other logins. The check reads git's config files itself
-  (`runner/src/kept-mentions.ts`), stops at four folders down, 20,000
+  (`runner/src/kept-mentions.ts`), stops at four folders down, 60,000
   folders or 8 seconds, and refuses if it couldn't finish. The four
   folders are the one limit it doesn't refuse on: a repo further down
   isn't found by its name, as otherwise any deep folder would stop every

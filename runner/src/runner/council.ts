@@ -51,7 +51,7 @@ import { fromMike, oneLine } from './messages.ts';
 import { heldMode } from './outside.ts';
 import { keptFrom } from './pools.ts';
 import { ceilingMode } from './ceiling.ts';
-import { keptForPool, labOfModel, paidPerToken, poolKeeping, reviewMode, reviewPicker } from './lab-review.ts';
+import { keptForPool, labOfModel, paidPerToken, poolKeeping, poolsWithFolders, reviewMode, reviewPicker } from './lab-review.ts';
 import {
   ASKED_QUEUED, COUNCIL_NOT_STARTED_REASON, COUNCIL_QUEUED, COUNCIL_QUEUE_MS, COUNCIL_START_REASON, SCRIPT_INLINE_CHARS, notStartedNotice, COUNCIL_ANSWER_REASON, COUNCIL_WORK_REASON, COUNCIL_ATTACK_MS, COUNCIL_CAP_MS, COUNCIL_CHAIR_MS, COUNCIL_EXPERIMENT, COUNCIL_FACTS, COUNCIL_LABEL, COUNCIL_MEASURE_MS, COUNCIL_PICK_MS,
   COUNCIL_REPLACE_MS, COUNCIL_ROUND_MS, COUNCIL_SCRIPT_MS, COUNCIL_SEATS, COUNCIL_USAGE, FRESH_EYES_SYSTEM, COUNCIL_ASKED_REASON, COUNCIL_OWN_LIMIT,
@@ -188,7 +188,7 @@ export const councilPart = {
   // nothing to check, so a runner whose pools keep no folders starts one at
   // once, as ever.
   lookOffPool(this: Runner, rec: ThreadRecord, text: string, keptTo: string | null): Promise<OffPool | undefined> | undefined {
-    const pools = this.poolsWithLoginless();
+    const pools = poolsWithFolders(this);
     const folders = pools.flatMap((p) => (p.folders ?? []).map((folder) => ({ poolId: p.id, folder })));
     if (!folders.some((f) => f.poolId !== keptTo)) return undefined;
     const own = [rec.cwd, ...(rec.worktree?.mainCheckout ? [rec.worktree.mainCheckout] : [])];
@@ -231,7 +231,7 @@ export const councilPart = {
   // when the thread moved, or a pool's folders changed, while it was being
   // checked: the answer was for somewhere else.
   lookBeforeStart(this: Runner, rec: ThreadRecord, text: string): Promise<OffPool | undefined> | undefined {
-    const place = () => JSON.stringify([rec.cwd, rec.worktree?.mainCheckout, poolKeeping(this, rec)?.id, this.poolsWithLoginless().map((p) => [p.id, p.folders])]);
+    const place = () => JSON.stringify([rec.cwd, rec.worktree?.mainCheckout, poolKeeping(this, rec)?.id, poolsWithFolders(this).map((p) => [p.id, p.folders])]);
     const at = place();
     return this.lookOffPool(rec, text, poolKeeping(this, rec)?.id ?? null)?.then((off) => (place() === at ? off : this.lookBeforeStart(rec, text)));
   },
