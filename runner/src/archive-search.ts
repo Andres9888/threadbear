@@ -31,6 +31,7 @@ import { withholdPath, withholdReason } from './withhold.ts';
 import { END_MS, endWorker, startWorker } from './worker-end.ts';
 import { isPrivate } from './models/index.ts';
 import type { StartedByLink } from './memory-vault.ts';
+import { toolName } from './archive-format.ts';
 import { ArchiveUploader, IndexStopped, formatArchiveUpload, type ArchiveTextBackend, type BuiltChunk, type UploadStatus } from './archive-upload.ts';
 import type { Confirm, Refusal, UploadState } from './archive-index.ts';
 import type { BuildResult, BuildStep, GaveUp, PeriodBuilt } from './archive-build.ts';
@@ -2412,7 +2413,9 @@ function when(ts: number): string {
   return ts ? new Date(ts).toISOString().slice(0, 16).replace('T', ' ') + 'Z' : '?';
 }
 
-function kindLabel(kind: string, tool?: string): string {
+// The tool only if it's a name (toolName): a command given as one hasn't been scrubbed.
+function kindLabel(kind: string, named?: string): string {
+  const tool = toolName(named);
   if (kind.startsWith('withheld')) return `${tool ?? 'tool'} withheld (${kind.slice('withheld:'.length) || 'kept on this runner'})`;
   return tool && ['call', 'result', 'diff'].includes(kind) ? `${kind} ${tool}` : kind;
 }

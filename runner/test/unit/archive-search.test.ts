@@ -609,6 +609,16 @@ test("search_threads' answer: thread, hits with seq and kind, a completeness lin
   assert.match(formatRange(meta(A), 5, 9, { events: [] }, (s) => s, true), /still being indexed/);
 });
 
+test("a command given as a tool's name is never shown for one, in a search or a read, a withheld event's either", () => {
+  const command = "curl -H 'x-key: hunter2' https://example.com";
+  const found = (tool: string) => formatSearch({ threads: [{ threadId: A, cursor: '1', hits: [{ seq: 12, ts: T0, kind: 'result', tool, snippet: 'ok' }] }], words: ['ok'] }, { query: 'ok', mode: 'ranked', thread: (id) => meta(id), scrub: (s) => s });
+  const read = (tool: string) => formatRange(meta(A), 5, 6, { events: [{ seq: 5, ts: T0, kind: 'result', tool, text: 'ok' }, { seq: 6, ts: T0, kind: 'withheld:secret file', tool, text: '' }] }, (s) => s);
+  assert.doesNotMatch(found(command) + read(command), /curl|hunter2/);
+  assert.match(found(command), /#12 result, /);
+  assert.match(read(command), /#5 result \(.*\):\nok\n#6 tool withheld \(secret file\)/);
+  assert.match(found('mcp__some-server__do'), /#12 result mcp__some-server__do, /);
+});
+
 test("an answer never passes 40,000 characters, and paging goes on from the last result shown, not the page's end", () => {
   // 50 threads of long snippets: only some fit.
   const big = 'y'.repeat(400);
