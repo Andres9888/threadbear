@@ -39,7 +39,9 @@ later that day.
   name, as scratch copies of the user's own public repos sit in kept
   folders. That needs the other checkout to be outside every kept folder
   and not a worktree of one inside, and a path in a kept folder always
-  counts. It guards against an accident by an honest user or agent, not
+  counts. A path or a checkout in two pools' folders is refused for both,
+  while a repo checked out under two may go to either's logins. It guards
+  against an accident by an honest user or agent, not
   someone set on getting round it. If the thread
   isn't kept to that pool, nothing starts and nothing is sent, and the
   agent is told to move the thread there and ask again. On 21 and 22 Dec
@@ -53,8 +55,9 @@ later that day.
   it ran, when a queued council really starts, and on each fact the user
   adds. The folder and pool are written on the record at the start, and
   every later seat, chair and copy uses those, wherever the thread moves.
-  Each later message to a seat, and the answer to the agent that asked,
-  goes only if its login is still in that pool.
+  Each seat, each later message to one, and the answer to the agent that
+  asked, goes only if its login is still in that pool. A seat's login is
+  looked at once its copy is made.
 - **Asked while the runner restarts.** It is kept on the thread's record
   (`councilNext`) and started by the next runner, once. It used to be
   refused with "try again in a minute", which could not work: the restart
@@ -404,6 +407,18 @@ Codex thread asking, Codex and Grok seated and Gemini in the chair:
   in on the dev runner, so only the tests cover the deferred tool and
   the line in its instructions), and the palette change in a built app
   (the Rust cases cover it).
+
+Known limits, left as they are:
+
+- Switching a thread to another login replays its history there, a
+  council's answer and refused facts included. That is how every thread
+  works, not only one with a council.
+- A council already running when this release arrives goes on, with no
+  pool written down for it to be held to.
+- A crash while the seats are starting starts the council over, so the
+  first seats can be asked the same question twice.
+- After going back to an older release, Stop there doesn't clear a queued
+  council. If the newer release is back within the hour, it still starts.
 
 Not built yet, in the order the plan has them: the `council: true`
 choice inside a decision card, keeping what a seat built, and the group

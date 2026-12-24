@@ -27,7 +27,8 @@ export type KeptFolder = { poolId: string; folder: string };
 // path: a path in a kept folder, or in a worktree of a repo kept in one.
 // repo: one checked out under a kept folder. holds: the thread's own
 // checkout has a kept folder inside it, so a copy of it would too.
-// poolIds: whose folders it is under (a repo may be checked out under two).
+// poolIds: whose folders it is under. Two only for a repo checked out under
+// both: a path or a folder in two pools' folders is a mention for each.
 // folder: the kept folder, and `at` where the thing is, a folder a thread
 // could work in. worktree: the path isn't in the kept folder itself.
 export type KeptMention = { kind: 'path' | 'repo' | 'holds'; said: string; poolIds: string[]; folder: string; at: string; worktree?: true };
@@ -59,9 +60,6 @@ const MAX_PATHS = 500;
 const MAX_CONFIG_BYTES = 2 * 1024 * 1024;
 // How far under a kept folder a checkout is looked for: <kept>/pr1/app is 2.
 const DEPTH = 4;
-// Under a kept folder that is itself a checkout, whose folders are mostly
-// its own code.
-const DEPTH_IN_CHECKOUT = 2;
 const AT_ONCE = 32;
 // Installed packages and build output: thousands of folders, and some a
 // tool made that can't be read. One that is itself a checkout still counts.
@@ -72,6 +70,8 @@ const FOLDS_CASE = process.platform === 'darwin' || process.platform === 'win32'
 type Root = KeptFolder & { lexical: string; real: string };
 
 class Incomplete extends Error {}
+// A folder that can't be looked in at all.
+class Shut extends Incomplete {}
 
 function codeOf(e: unknown): string {
   return (e as NodeJS.ErrnoException)?.code ?? String(e);
@@ -84,6 +84,11 @@ function isGone(e: unknown): boolean {
 
 function same(p: string): string {
   return FOLDS_CASE ? p.toLowerCase() : p;
+}
+
+function undefinedIfShut(e: unknown): undefined {
+  if (e instanceof Shut) return undefined;
+  throw e;
 }
 
 function isInside(file: string, dir: string): boolean {
@@ -162,8 +167,22 @@ function pathsIn(text: string, roots: readonly Root[], home: string): string[] {
 // real counts (leadsSomewhere).
 const RELATIVE = /(?<![\p{L}\p{N}_.~/@:}-])[\p{L}\p{N}_][\p{L}\p{N}_.-]*\/[^\s"'`<>|*?()[\],;]*/gu;
 
-function relativeIn(text: string): string[] {
-  return [...new Set([...text.matchAll(RELATIVE)].map((m) => m[0].replace(/(?::\d+){1,2}$|#.*$/, '').replace(/[.:!}]+$/, '')))];
+// The same in quotes, which may have spaces.
+const RELATIVE_QUOTED = /(["'`])([\p{L}\p{N}_][^\n"'`/]{0,200}\/[^\n"'`]{0,800})\1/gu;
+
+function relativeIn(text: string, roots: readonly Root[], cwd: string): string[] {
+  const plain = text.replace(/\\ /g, ' ');
+  const found = [...plain.matchAll(RELATIVE)].map((m) => m[0]);
+  for (const m of plain.matchAll(RELATIVE_QUOTED)) found.push(m[2]!);
+  // A kept folder with a space in its name, with no quotes.
+  for (const root of roots) {
+    for (const dir of new Set([root.lexical, root.real])) {
+      const rel = isInside(dir, cwd) ? path.relative(cwd, dir) : '';
+      if (!rel.includes(' ')) continue;
+      for (const m of plain.matchAll(new RegExp(`(?<![\\p{L}\\p{N}_.~/-])${escapeForRegex(rel)}[\\\\/][^\\s"'\`<>|*?]{0,1000}`, FOLDS_CASE ? 'giu' : 'gu'))) found.push(m[0]);
+    }
+  }
+  return [...new Set(found.map((x) => x.replace(/(?::\d+){1,2}$|#.*$/, '').replace(/[.:!}]+$/, '')))];
 }
 
 async function isThere(file: string): Promise<boolean> {
@@ -172,11 +191,13 @@ async function isThere(file: string): Promise<boolean> {
 
 // Whether `file`, in a kept folder, is more than two words that happen to
 // spell its name ("work/life" from the folder above ~/work): it is the kept
-// folder itself, or the first thing under it is there.
+// folder itself, or the first thing under it is there. Or starts a name with
+// a space in it that is, as what follows a space was left off.
 async function leadsSomewhere(file: string, root: Root): Promise<boolean> {
   const top = isInside(file, root.real) ? root.real : root.lexical;
   const first = path.relative(top, file).split(path.sep)[0];
-  return !first || isThere(path.join(top, first));
+  if (!first || (await isThere(path.join(top, first)))) return true;
+  return (await fsp.readdir(top).catch(() => [])).some((name) => same(name).startsWith(same(`${first} `)));
 }
 
 // The folder a thread could work in for `file`: the checkout it is in, else
@@ -225,14 +246,23 @@ export function remoteUrls(config: string): string[] {
 type Address = { host?: string; rest: string };
 
 const GITHUB = /(?:^|\.)github(?:usercontent)?\.com$/;
+// `github.com-work`: a second login's name for the host, in ~/.ssh/config.
+const HOST_ALIAS = /^((?:[a-z][a-z0-9+.-]*:\/\/)?(?:[^/@:]*@)?(?:github\.com|gitlab\.com|bitbucket\.org))[-_][\w.-]*(?=[:/])/;
+// `github.work`: another, or a company's own GitHub. Which isn't known.
+const SOME_GITHUB = /(?:^|\.)github\./;
 
-function readAddress(word: string): Address | undefined {
-  const w = word.toLowerCase();
+function readAddress(word: string, labelled = false): Address | undefined {
+  // `pr:https://...`: from the link on.
+  const link = /(?:https?|ssh|git(?:\+ssh)?):\/\//i.exec(word)?.index ?? 0;
+  const w = word.slice(link).toLowerCase().replace(HOST_ALIAS, '$1');
   const named = (host: string, rest: string): Address => {
     const gh = GITHUB.test(host);
     const at = rest.replace(/^\/+/, '');
+    if (!gh && SOME_GITHUB.test(host)) return { rest: at };
     return { host: gh ? 'github.com' : host.replace(/^www\./, ''), rest: gh ? at.replace(/^repos\//, '') : at };
   };
+  // A path of GitHub's API, as `gh api` takes it.
+  if (/^\/repos\/[^/]+\/[^/]/.test(w)) return { rest: w.slice('/repos/'.length) };
   const url = /^([a-z][a-z0-9+.-]*):\/\/(?:[^/@]*@)?([^/:@]+)(?::\d*)?\/(.+)$/.exec(w);
   if (url) return url[1] === 'file' ? undefined : named(url[2]!, url[3]!);
   if (/^[/\\.~$@]|^[a-z]:[\\/]/.test(w)) return undefined;
@@ -240,8 +270,10 @@ function readAddress(word: string): Address | undefined {
   if (hosted) return named(hosted[1]!, hosted[2]!);
   // `repo:acme/app`, or a name of the user's own for a host in ~/.ssh/config:
   // which host isn't said.
-  const labelled = /^(?:[\w.-]+@)?[\w-]{2,}:(?!\/\/)(.+)$/.exec(w);
-  return { rest: (labelled ? labelled[1]! : w).replace(/^repos\//, '') };
+  const label = /^([\w.-]+@)?[\w.-]{2,}:(?!\/\/)(.+)$/.exec(w);
+  // `pr:github.com/acme/app` still says which.
+  if (label && !label[1] && !labelled) return readAddress(label[2]!, true);
+  return { rest: (label ? label[2]! : w).replace(/^repos\//, '') };
 }
 
 export type Repo = { host?: string; name: string };
@@ -262,11 +294,20 @@ const PROSE = /^(?:and\/or|either\/or|he\/she|she\/he|his\/her|s\/he|yes\/no|on\
 // package (`@owner/repo`), nor a path that says it is one.
 export function addressesIn(text: string): Address[] {
   const out: Address[] = [];
-  for (const m of text.matchAll(/[\p{L}\p{N}_.~$@:/\\+#-]+/gu)) {
-    const word = m[0].replace(/^-R(?=[\w.-]+\/)/, '').replace(/^[_:+#-]+/, '').replace(/[.:_#-]+$/, '');
-    if (!word.includes('/') || PROSE.test(word.toLowerCase())) continue;
+  const add = (word: string) => {
     const a = readAddress(word);
     if (a && /^[\w.-]+\/[\w.-]/.test(a.rest)) out.push(a);
+  };
+  // What `gh` is told is a repo is one, whatever it spells.
+  for (const m of text.matchAll(/(?<![\w-])(?:-R[\s=]*|--repo[\s=]+)["'`]?([\w.:/@-]+\/[\w.-]+)/g)) add(m[1]!.replace(/\.+$/, ''));
+  for (const m of text.matchAll(/[\p{L}\p{N}_.~$@:/\\+#-]+/gu)) {
+    const bare = m[0].replace(/^-R(?=[\w.-]+\/)/, '').replace(/^[:+#-]+/, '');
+    const ends = bare.replace(/[.:#-]+$/, '');
+    // `_acme/app_` is in italics, and so may the end of a longer run be. Else
+    // the `_` is the name's own: no owner starts with one, but a repo can end so.
+    const italics = bare.startsWith('_') || (ends.endsWith('_') && /(?:^|[\s(*])_[^\s_][^\n]*$/.test(text.slice(Math.max(0, m.index - 300), m.index)));
+    const word = italics ? ends.replace(/^_+/, '').replace(/[_.:#-]+$/, '') : ends;
+    if (word.includes('/') && !PROSE.test(word.toLowerCase())) add(word);
   }
   return out;
 }
@@ -311,23 +352,26 @@ async function checkoutAt(dir: string): Promise<Checkout | undefined> {
     stat = await fsp.stat(dotGit);
   } catch (e) {
     if (isGone(e)) return undefined;
-    throw new Incomplete(`${dotGit} couldn't be read (${codeOf(e)})`);
+    throw new Shut(`${dotGit} couldn't be read (${codeOf(e)})`);
   }
-  if (stat.isDirectory()) return { top: dir, common: dotGit };
+  // Really where it is: git writes the path a worktree was made by, which may
+  // go through a link.
+  if (stat.isDirectory()) return { top: dir, common: await realPath(dotGit) };
   const line = (await readIfThere(dotGit))?.split('\n').find((l) => l.startsWith('gitdir:'));
   const to = line?.slice('gitdir:'.length).trim();
   if (!to) return undefined;
   const gitDir = path.resolve(dir, to);
   const common = (await readIfThere(path.join(gitDir, 'commondir')))?.trim();
-  return { top: dir, common: common ? path.resolve(gitDir, common) : gitDir };
+  return { top: dir, common: await realPath(common ? path.resolve(gitDir, common) : gitDir) };
 }
 
-// The checkout `file` is in, looking up from it.
-async function checkoutAround(file: string, seen: Map<string, Promise<Checkout | undefined>>): Promise<Checkout | undefined> {
+// The checkout `file` is in, looking up from it. `pastShut`: a folder that
+// can't be looked in is passed over.
+async function checkoutAround(file: string, seen: Map<string, Promise<Checkout | undefined>>, pastShut = false): Promise<Checkout | undefined> {
   for (let dir = file; ; dir = path.dirname(dir)) {
     let at = seen.get(dir);
     if (!at) seen.set(dir, (at = checkoutAt(dir)));
-    const found = await at;
+    const found = await (pastShut ? at.catch(undefinedIfShut) : at);
     if (found || dir === path.dirname(dir)) return found;
   }
 }
@@ -367,40 +411,44 @@ async function list(dir: string) {
   }
 }
 
-// Every repo checked out under a kept folder, with where. A checkout isn't
-// looked inside, but for a kept folder that is one itself.
+// Every repo checked out under a kept folder, with where: one inside another
+// too, as an ordinary clone in its vendor/ is no submodule.
 async function reposUnder(root: Root, visit: () => void): Promise<{ repo: Repo; dir: string }[]> {
   const out: { repo: Repo; dir: string }[] = [];
   const take = async (dir: string, checkout: Checkout | undefined) => {
     if (!checkout) return;
     for (const repo of [...(await reposOf(checkout.common)), ...(await submodulesIn(path.join(checkout.common, 'modules'), visit))]) out.push({ repo, dir });
   };
-  type Next = { dir: string; depth: number; deepest: number };
-  const look = async (dir: string, depth: number, deepest: number): Promise<Next[]> => {
+  type Next = { dir: string; depth: number; within?: boolean };
+  // within: in a checkout, whose folders are mostly its own code. The deepest
+  // are only asked whether they are one, not read.
+  const look = async ({ dir, depth, within }: Next): Promise<Next[]> => {
     visit();
+    if (within && depth === DEPTH) {
+      await take(dir, await checkoutAt(dir));
+      return [];
+    }
     const entries = await list(dir);
     const checkout = entries.some((e) => e.name === '.git');
     if (checkout) await take(dir, await checkoutAt(dir));
-    if (checkout && depth > 0) return [];
-    if (checkout) deepest = DEPTH_IN_CHECKOUT;
     const next: Next[] = [];
     for (const e of entries) {
       if (e.name === '.git') continue;
       const at = path.join(dir, e.name);
-      if (NOT_LOOKED_IN.has(e.name)) await take(at, await checkoutAt(at).catch(() => undefined));
+      if (NOT_LOOKED_IN.has(e.name)) await take(at, await checkoutAt(at).catch(undefinedIfShut));
       // A link to a checkout counts as one here. Any other isn't followed:
       // it could lead anywhere.
       else if (e.isSymbolicLink()) await take(at, await checkoutAt(at));
       // A bare clone (app.git).
       else if (e.isDirectory() && e.name.toLowerCase().endsWith('.git')) await take(at, { top: at, common: at });
-      else if (e.isDirectory() && depth < deepest) next.push({ dir: at, depth: depth + 1, deepest });
+      else if (e.isDirectory() && depth < DEPTH) next.push({ dir: at, depth: depth + 1, within: within || checkout });
     }
     return next;
   };
-  let left: Next[] = [{ dir: root.real, depth: 0, deepest: DEPTH }];
+  let left: Next[] = [{ dir: root.real, depth: 0 }];
   while (left.length) {
     const now = left.splice(0, AT_ONCE);
-    left = left.concat((await Promise.all(now.map((x) => look(x.dir, x.depth, x.deepest)))).flat());
+    left = left.concat((await Promise.all(now.map((x) => look(x)))).flat());
   }
   return out;
 }
@@ -432,7 +480,9 @@ async function find(o: KeptMentionsOptions, stopped: () => boolean): Promise<Kep
   }
   const mentions: KeptMention[] = [];
   const add = (m: KeptMention) => {
-    const had = mentions.find((x) => x.kind === m.kind && x.said === m.said);
+    // A repo in two pools' folders may go to either's logins. A place in both
+    // may not: what is read or copied there is each one's.
+    const had = mentions.find((x) => x.kind === m.kind && x.said === m.said && (m.kind === 'repo' || x.poolIds[0] === m.poolIds[0]));
     if (!had) mentions.push(m);
     else had.poolIds = [...new Set([...had.poolIds, ...m.poolIds])];
   };
@@ -441,11 +491,12 @@ async function find(o: KeptMentionsOptions, stopped: () => boolean): Promise<Kep
     const root = rootOf(file, roots);
     if (root) add({ kind: 'path', said, poolIds: [root.poolId], folder: root.folder, at: await workFolder(file, root), ...(worktree ? { worktree: true as const } : {}) });
   };
-  // `file`, and the repo it is a worktree of. One in a folder that can't be
-  // read is no use to a model run here either.
+  // `file`, and the repo it is a worktree of. A folder that can't be looked
+  // in is no use to a model run here either, but one whose git files can't be
+  // read may be anyone's.
   const addWithMain = async (said: string, file: string) => {
     await addPath(said, file);
-    const around = await checkoutAround(file, seen).catch(() => undefined);
+    const around = await checkoutAround(file, seen, true);
     if (around) await addPath(said, mainOf(around), true);
   };
 
@@ -489,7 +540,7 @@ async function find(o: KeptMentionsOptions, stopped: () => boolean): Promise<Kep
   // Most start with nothing that is in the folder, so that is looked up once
   // for each first word.
   const starts = new Map<string, boolean>();
-  for (const said of relativeIn(text)) {
+  for (const said of relativeIn(text, roots, cwd)) {
     if (stopped()) return mentions;
     const first = said.split('/')[0]!;
     if (!starts.has(first)) starts.set(first, await isThere(path.join(cwd, first)));

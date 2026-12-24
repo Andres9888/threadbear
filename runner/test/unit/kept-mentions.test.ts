@@ -243,3 +243,81 @@ test('kept mentions: what it cannot read stops it, but not in a build folder, no
     for (const d of [shut, locked]) fs.chmodSync(d, 0o700);
   }
 });
+
+test("kept mentions: a place in two pools' folders is each one's, and a repo in both is either's", async () => {
+  const s = setup();
+  s.checkout('mono', 'https://github.com/acme/mono');
+  for (const d of ['a', 'b']) fs.mkdirSync(path.join(s.home, 'mono', d));
+  const folders = [{ poolId: 'a', folder: '~/mono/a' }, { poolId: 'b', folder: '~/mono/b' }];
+  const pools = async (text: string, own: string[] = []) => (await s.ask(text, { folders, own })).mentions.map((m) => [m.kind, m.poolIds]);
+  assert.deepEqual(await pools('Which is better?', [path.join(s.home, 'mono', 'a')]), [['path', ['a']], ['holds', ['a']], ['holds', ['b']]]);
+  // A link in one that leads into the other.
+  fs.symlinkSync(path.join(s.home, 'mono', 'b'), path.join(s.home, 'mono', 'a', 'link'));
+  assert.deepEqual(await pools('See ~/mono/a/link/x.ts'), [['path', ['a']], ['path', ['b']]]);
+  for (const d of ['a', 'b']) s.checkout(`mono/${d}/tool`, 'https://github.com/acme/tool');
+  assert.deepEqual(await pools('acme/tool'), [['repo', ['a', 'b']]]);
+});
+
+test('kept mentions: a clone inside another checkout counts, and git files that cannot be read stop the check', async () => {
+  const s = setup();
+  s.checkout('work/main', 'https://github.com/acme/main');
+  const vendored = s.checkout('work/main/vendor/private', 'https://github.com/acme/private');
+  assert.deepEqual((await s.ask('acme/private')).mentions.map((m) => [m.said, m.at]), [['acme/private', vendored]]);
+  assert.deepEqual(await s.said('acme/main'), ['acme/main']);
+  if (process.platform === 'win32' || process.getuid?.() === 0) return;
+  const slot = worktreeOf(s.app, path.join(s.home, 'app-threads', 'slot-1'));
+  const built = worktreeOf(s.checkout('dev/site', 'https://github.com/acme/site'), path.join(s.kept, 'build'));
+  for (const [dir, text] of [[slot, 'Read ~/app-threads/slot-1/src/auth.ts'], [built, 'someone/thing']] as const) {
+    const git = fs.readFileSync(path.join(dir, '.git'), 'utf8').slice('gitdir: '.length).trim();
+    assert.equal((await s.ask(text)).incomplete, undefined);
+    fs.chmodSync(path.join(git, 'commondir'), 0o000);
+    try {
+      assert.match((await s.ask(text)).incomplete ?? '', /commondir couldn't be read \(EACCES\)/, text);
+    } finally {
+      fs.chmodSync(path.join(git, 'commondir'), 0o600);
+    }
+  }
+  // A folder nobody here can look in says nothing.
+  const shut = path.join(s.home, 'shut');
+  fs.mkdirSync(shut, { mode: 0o000 });
+  try {
+    assert.equal((await s.ask('Read ~/shut/x.ts')).incomplete, undefined);
+  } finally {
+    fs.chmodSync(shut, 0o700);
+  }
+});
+
+test('kept mentions: gh arguments and API paths, names ending in _, ssh names for a host, and a word before a link', async () => {
+  const s = setup();
+  for (const text of ['gh api /repos/acme/app/pulls/7', 'GET /repos/acme/app', 'pr:https://github.com/acme/app/pull/7', 'url:github.com/acme/app', '_see acme/app_', '__acme/app__']) assert.deepEqual(await s.said(text), ['acme/app'], text);
+  for (const text of ['https://github.com/acme/app_', 'acme/app_ is another', 'pr:https://gitlab.com/acme/app/pull/7', 'git@gitlab.com-work:acme/app.git', '/repos/acme']) assert.deepEqual(await s.said(text), [], text);
+  s.checkout('work/rw', 'https://github.com/read/write');
+  s.checkout('work/under', 'https://github.com/acme/tail_');
+  for (const text of ['gh pr diff 7 -R read/write', 'gh pr diff 7 --repo read/write', 'gh pr diff --repo=read/write 7', 'gh pr diff -R "read/write"']) assert.deepEqual(await s.said(text), ['read/write'], text);
+  assert.deepEqual(await s.said('it can read/write'), []);
+  assert.deepEqual(await s.said('https://github.com/acme/tail_/pull/7 and acme/tail_'), ['acme/tail_']);
+  // The kept checkout's own remote may go by the user's name for the host.
+  for (const [name, url] of [['one', 'git@github.com-work:acme/one.git'], ['two', 'ssh://git@github.com-work/acme/two.git'], ['three', 'git@github.work:acme/three.git'], ['four', 'git@github-work:acme/four.git']] as const) {
+    s.checkout(`work/${name}`, url);
+    assert.deepEqual(await s.said(`https://github.com/acme/${name}/pull/7`), [`acme/${name}`], url);
+  }
+  assert.deepEqual(await s.said('https://gitlab.com/acme/one and https://gitlab.com/acme/two'), [], 'still another host');
+});
+
+test('kept mentions: a worktree made by a path through a link is still of the kept repo', async () => {
+  const s = setup();
+  fs.symlinkSync(s.kept, path.join(s.home, 'w'));
+  const slot = worktreeOf(path.join(s.home, 'w', 'pr12', 'app'), path.join(s.home, 'app-threads', 'slot-1'));
+  assert.equal((await s.ask('Read ~/app-threads/slot-1/src/auth.ts')).mentions[0]?.worktree, true);
+  assert.equal((await s.ask('Which is better?', { own: [slot] })).mentions[0]?.worktree, true);
+  // Nor is its repo the user's own.
+  assert.deepEqual(await s.said('acme/app', { projects: [slot] }), ['acme/app']);
+});
+
+test('kept mentions: plain relative paths with spaces in them', async () => {
+  const s = setup();
+  fs.mkdirSync(path.join(s.home, 'Big Client', 'Old Notes'), { recursive: true });
+  const over = { cwd: s.home, folders: [{ poolId: 'work', folder: '~/Big Client' }] };
+  for (const text of ['Read Big Client/Old Notes/a.md now', '"Big Client/Old Notes/a.md"', 'Read Big\\ Client/Old\\ Notes/a.md']) assert.ok((await s.said(text, over)).length > 0, text);
+  for (const text of ['Big Client is a name', 'Big Client/server split', '"either Big/small"']) assert.deepEqual(await s.said(text, over), [], text);
+});

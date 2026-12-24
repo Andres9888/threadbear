@@ -58,7 +58,7 @@ import {
   askedNotice, askedQuestion, askedStarted, COUNCIL_STARTING, councilAskAction, ownCouncilRefusal,
   addCouncilFact, attackBrief, beginAttack, beginEvidence, chairBrief, closeCouncilWork, councilAnswer, councilCard, councilDetails, councilNotice, councilRunning, councilStatus, councilTakesFacts,
   councilThreads, councilTookMs, councilWorked, cutOffWhy, finishCouncilEarly,
-  bestReply, councilWants, councilWorkers, evidenceFiles, freshEyesPrompt, joinNames, measureBrief, moveCouncil, nextCouncilStep, noteAsked, parseCouncilCommand, pickBrief, pickSeats, scriptBrief,
+  bestReply, councilWants, councilWorkers, evidenceFiles, freshEyesPrompt, joinNames, measureBrief, moveCouncil, SCRIPT_CHARS, nextCouncilStep, noteAsked, parseCouncilCommand, pickBrief, pickSeats, scriptBrief,
   seatBrief, seatLetter, seatName, settleGone, settleReply,
   type CouncilChair, type CouncilCost, type CouncilEvidence, type CouncilFreshEyes, type CouncilRecord, type CouncilSeat, type CouncilSeatPick, type CouncilStep, type CouncilWorker, type QueuedCouncil,
 } from '../council.ts';
@@ -128,6 +128,13 @@ function asBegun(rec: ThreadRecord): ThreadRecord {
   return c?.folder ? { ...rec, cwd: c.folder, worktree: undefined, poolId: c.poolId, keptPoolId: c.poolId } : rec;
 }
 
+// Whose logins its later seats and chair are picked from: its pool's, or null
+// for the open ones. Undefined for one begun on a release that wrote down
+// neither its folder nor its pool: by the thread's own folder, as then.
+function poolBegunOn(c: CouncilRecord): string | null | undefined {
+  return c.poolId ?? (c.folder ? null : undefined);
+}
+
 // The folder the council is about, or the repo it was a worktree of when that
 // has been given back: both were checked before it began.
 function councilFolder(rec: ThreadRecord): string {
@@ -158,8 +165,9 @@ export const councilPart = {
   // every other lab. Each on a login with room that the thread's folder
   // allows (reviewPicker), so a folder kept for a pool stays on that pool's
   // logins. A login billed per token sits only when `councilSeats` names it.
-  // `only`: that pool's logins alone, wherever the thread is.
-  councilCandidates(this: Runner, rec: ThreadRecord, only?: string): CouncilSeatPick[] {
+  // `only`: that pool's logins alone, wherever the thread is, or null for the
+  // open ones'.
+  councilCandidates(this: Runner, rec: ThreadRecord, only?: string | null): CouncilSeatPick[] {
     const named = listFrom(this.cfg.home, 'councilSeats');
     const list = named ?? [...(this.cfg.labPanel ?? []), ...DEFAULT_SEATS];
     const pick = reviewPicker(this, rec, [], only);
@@ -465,7 +473,7 @@ export const councilPart = {
     try {
       this.store.save(st.rec);
     } catch (e) {
-      this.log.warn("couldn't save a council that is starting", { threadId: st.rec.id, error: e instanceof Error ? e.message : String(e) });
+      this.log.warn("couldn't save a queued council's change", { threadId: st.rec.id, error: e instanceof Error ? e.message : String(e) });
     }
   },
 
@@ -480,6 +488,8 @@ export const councilPart = {
     this.forgetQueued(st);
     rec.queue = rec.queue.filter((q) => !this.isCouncilStart(q));
     this.markDirty(st);
+    // On disk before it is said to be gone, so no crash brings it back.
+    if (!rt.deleted) this.saveQueued(st);
     if (!next.starting && !rt.deleted && !rec.archivedAt) this.emit(st, { type: 'system.note', text: `The queued council was dropped: ${why}.` }, rt.turn?.turnId);
   },
 
@@ -648,6 +658,7 @@ export const councilPart = {
       if (mine) this.forgetQueued(st);
       return false;
     };
+    const queuedAgain = `${COUNCIL_QUEUED}: the runner began restarting before its seats were going, so it starts over by itself once the new one has this thread. /council stop drops it.`;
     let spare: FolderCopyResult | undefined;
     let none: FolderCopyResult | undefined;
     try {
@@ -671,8 +682,9 @@ export const councilPart = {
         }
       }
     } catch (e) {
-      giveUp('it could not start');
-      throw e;
+      if (!giveUp('it could not start')) throw e;
+      this.log.warn('a council failed to start as the runner restarted', { threadId: rec.id, error: e instanceof Error ? e.message : String(e) });
+      return queuedAgain;
     } finally {
       delete run.starting;
       if (spare?.kind === 'copy') void deleteFolderCopy(root, spare.copy.id).catch(() => undefined);
@@ -683,7 +695,7 @@ export const councilPart = {
     }
     if (c.seats.length < 2) {
       const seats = c.seats.length;
-      if (giveUp('fewer than two labs could start')) return `${COUNCIL_QUEUED}: the runner began restarting before its seats were going, so it starts over by itself once the new one has this thread. /council stop drops it.`;
+      if (giveUp('fewer than two labs could start')) return queuedAgain;
       return `The council didn't start: ${seats ? 'only one lab' : 'no lab'} could start a seat. Usage shows each login's limits.`;
     }
     delete rec.councilNext;
@@ -705,6 +717,11 @@ export const councilPart = {
   startCouncilSeat(this: Runner, st: ThreadState, pick: CouncilSeatPick, letter: string, made: FolderCopyResult, minutes = Math.round(COUNCIL_ROUND_MS / 60_000)): CouncilSeat {
     const { rec } = st;
     const copy = made.kind === 'copy' ? made.copy : undefined;
+    // The pools may have changed while the copy was made. One that keeps its
+    // threads would also put the seat on another login than the one picked
+    // (new-threads.ts), which isn't the lab this seat is for.
+    const kept = this.keptPool({ cwd: copy?.folder ?? councilFolder(rec), ...keptFrom(this, asBegun(rec)) });
+    if (!this.councilMayTell(rec.council!, pick.accountId) || (kept && !kept.accountIds.includes(pick.accountId))) throw new Error(OFF_POOL);
     const { thread } = this.create({
       text: seatBrief({ question: rec.council!.question, copy: Boolean(copy), folder: copy?.folder ?? councilFolder(rec), minutes, seats: COUNCIL_SEATS, lean: paidPerToken({ account: { provider: pick.provider } }), byAgent: Boolean(rec.council!.by) }),
       cwd: copy?.folder ?? councilFolder(rec),
@@ -735,7 +752,7 @@ export const councilPart = {
   startCouncilChair(this: Runner, st: ThreadState, kind: 'picker' | 'chair'): CouncilChair | undefined {
     const { rec } = st;
     const c = rec.council!;
-    const pick = reviewPicker(this, asBegun(rec), [], c.poolId);
+    const pick = reviewPicker(this, asBegun(rec), [], poolBegunOn(c));
     const minutes = Math.round((kind === 'picker' ? COUNCIL_PICK_MS : COUNCIL_CHAIR_MS) / 60_000);
     for (const r of [...(listFrom(this.cfg.home, 'councilChair') ?? []), ...DEFAULT_CHAIRS]) {
       const account = pick(r.provider);
@@ -784,7 +801,9 @@ export const councilPart = {
     const { rec, rt } = st;
     const c = rec.council;
     if (!c || !councilRunning(c) || rt.deleted || rec.archivedAt || rt.turn || rec.queue.length) return;
-    const on = councilWorkers(c);
+    let on: { threadId: string; who: string }[] = councilWorkers(c);
+    // None while a measurement's copy is made: whoever answered stands in.
+    if (!on.length && this.councilRuns.get(rec.id)?.starting) on = c.seats.filter((s) => s.state === 'answered');
     if (!on.length) return;
     const waits = on.map((x) => ({ threadId: x.threadId, title: this.threads.get(x.threadId)?.rec.title ?? x.who, council: true as const }));
     const until = new Date(Math.max(this.clock.now(), Date.parse(c.deadline)) + PARK_SLACK_MS).toISOString();
@@ -1239,7 +1258,7 @@ export const councilPart = {
     const seat = c.seats.find((s) => s.threadId === w.threadId);
     const left = Date.parse(c.deadline) - this.clock.now();
     if (!run || run.starting || !seat || c.phase !== 'round1' || left < COUNCIL_REPLACE_MS) return false;
-    const next = this.councilCandidates(asBegun(rec), c.poolId).find((p) => !c.seats.some((s) => s.lab === p.lab) && !c.seats.some((s) => this.threads.get(s.threadId)?.rec.accountId === p.accountId));
+    const next = this.councilCandidates(asBegun(rec), poolBegunOn(c)).find((p) => !c.seats.some((s) => s.lab === p.lab) && !c.seats.some((s) => this.threads.get(s.threadId)?.rec.accountId === p.accountId));
     if (!next) return false;
     run.starting = true;
     Object.assign(seat, { state: 'gone', why: `its login ran out of room, and ${next.lab} took its place` });
@@ -1299,11 +1318,20 @@ export const councilPart = {
 
   councilScript(this: Runner, threadId: string, e: Pick<CouncilEvidence, 'script' | 'scriptFile'>): string | undefined {
     if (e.script !== undefined || !e.scriptFile) return e.script;
+    let fd: number | undefined;
     try {
-      return fs.readFileSync(path.join(this.councilScriptsDir(threadId), path.basename(e.scriptFile)), 'utf8');
+      // Only what keepLongScripts wrote: not through a link, nor waiting on a
+      // pipe, nor more than a script may be (4 bytes a character at most).
+      const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
+      fd = fs.openSync(path.join(this.councilScriptsDir(threadId), path.basename(e.scriptFile)), O_RDONLY | (O_NOFOLLOW ?? 0) | (O_NONBLOCK ?? 0));
+      const stat = fs.fstatSync(fd);
+      if (!stat.isFile() || stat.size > SCRIPT_CHARS * 4) throw new Error('not a script the runner kept');
+      return fs.readFileSync(fd, 'utf8');
     } catch (err) {
       this.log.warn("couldn't read a council's script", { threadId, error: err instanceof Error ? err.message : String(err) });
       return undefined;
+    } finally {
+      if (fd !== undefined) fs.closeSync(fd);
     }
   },
 
@@ -1565,10 +1593,13 @@ export const councilPart = {
 
   // Whether a message in the asking thread is a fact for its council: the
   // user's own words (not a command, not another thread's or a schedule's),
-  // while the seats or the chair have yet to read what there is.
+  // while the seats or the chair have yet to read what there is. Not as its
+  // first seats are started, which is a turn of its own. While a
+  // measurement's copy is made, or a seat replaced, it is.
   councilTakesMessage(this: Runner, st: ThreadState, msg: QueuedSend): boolean {
-    const c = st.rec.council;
-    return Boolean(c && councilTakesFacts(c) && !this.councilRuns.get(st.rec.id)?.starting && fromMike(msg.text, msg) && !this.commandPlan(st, msg.text));
+    const { council: c, councilNext, id } = st.rec;
+    const first = councilNext?.starting && this.councilRuns.get(id)?.starting;
+    return Boolean(c && councilTakesFacts(c) && !first && fromMike(msg.text, msg) && !this.commandPlan(st, msg.text));
   },
 
   // The turn such a message starts: the runner keeps it for the seats'

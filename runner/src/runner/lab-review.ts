@@ -518,12 +518,13 @@ export const labReviewPart = {
 // pool its folder is kept for, if it is, else in the open pools or outside
 // any.
 // `only`: that pool's logins and no others, wherever the thread is now (a
-// council that began on one, runner/council.ts); nobody if it's gone.
-export function reviewPicker(runner: Runner, rec: ThreadRecord, exclude: string[] = [], only?: string): (provider: Provider) => Account | undefined {
+// council that began on one, runner/council.ts); nobody if it's gone. Null:
+// the open pools' (one that began on none).
+export function reviewPicker(runner: Runner, rec: ThreadRecord, exclude: string[] = [], only?: string | null): (provider: Provider) => Account | undefined {
   const accounts = runner.usableAccounts().filter((a) => !exclude.includes(a.id));
   const pools = runner.pools();
   const kept = only === undefined ? poolKeeping(runner, rec) : runner.poolsWithLoginless().find((p) => p.id === only);
-  if (only !== undefined && !kept) return () => undefined;
+  if (typeof only === 'string' && !kept) return () => undefined;
   // Logins kept for certain folders never review anything else.
   const keptIds = new Set(pools.filter((p) => p.folders?.length).flatMap((p) => p.accountIds));
   const others = kept ? [kept] : pools.filter((p) => !p.folders?.length);

@@ -783,12 +783,15 @@ describe('real-copy', () => {
     assert.ok(sessionId);
     fs.writeFileSync(path.join(real, 'schedules.json'), '[]');
     fs.writeFileSync(path.join(real, 'backend.json'), '{}');
+    fs.mkdirSync(path.join(real, 'threads', thread.id, 'council'));
+    fs.writeFileSync(path.join(real, 'threads', thread.id, 'council', 'a.sh'), 'echo 1');
     // The real runner dies mid-turn; its data dir is cloned.
     const copy = tmpDir();
     const work = path.join(copy, 'work');
     assert.equal(cloneRealHome(real, copy, work).threads, 1);
     assert.ok(fs.existsSync(path.join(copy, REAL_COPY_FILE)));
     assert.ok(!fs.existsSync(path.join(copy, 'schedules.json')), 'schedules stay behind');
+    assert.ok(!fs.existsSync(path.join(copy, 'threads', thread.id, 'council')), "a council's scripts too");
     assert.ok(!fs.existsSync(path.join(copy, 'backend.json')), "the backend's keys stay behind");
 
     const d = makeHarness(copy);

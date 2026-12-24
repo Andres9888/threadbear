@@ -441,6 +441,21 @@ function fencedBlocks(text: string): Fenced[] {
   return out;
 }
 
+// A whole reply put in one Markdown block, without the block: the headings
+// and scripts in it are the reply's. One whose marks are no longer than those
+// of a block inside it is taken off too, if what is left closes every block
+// it opens.
+function unwrapped(reply: string): string {
+  const text = reply.trim();
+  const m = /^(`{3,}|~{3,})[ \t]*(?:markdown|md)[ \t]*\r?\n/i.exec(text);
+  const last = text.lastIndexOf('\n') + 1;
+  if (!m || last < m[0].length || !text.slice(last).trim().startsWith(m[1]!) || /[^`~\s]/.test(text.slice(last))) return reply;
+  const inner = text.slice(m[0].length, last);
+  if (fencedBlocks(text)[0]?.to === text.length) return inner.trim();
+  const marks = inner.split('\n').filter((l) => /^[ \t]*(?:`{3,}(?!.*`)|~{3,})/.test(l)).length;
+  return marks === fencedBlocks(inner).length * 2 ? inner.trim() : reply;
+}
+
 // A reply with what is inside its fenced blocks blanked out, every character
 // still in its place, for finding headings: a script that writes a file with
 // "## Rival" in it has no such heading. A reply that is one fenced block
@@ -677,7 +692,7 @@ export function scriptBrief(e: CouncilEvidence, minutes: number): string {
 // The script in a reply: the first fenced block under its heading, else the
 // first one anywhere.
 export function readScript(reply: string | undefined): string | undefined {
-  const text = reply ?? '';
+  const text = unwrapped(reply ?? '');
   const at = headingPattern('Script', 'im').exec(outsideFences(text))?.index ?? 0;
   const blocks = fencedBlocks(text).filter((f) => f.text.trim());
   return (blocks.find((f) => f.from >= at) ?? blocks[0])?.text;
@@ -976,7 +991,8 @@ export function councilWants(c: CouncilRecord, threadId: string): boolean {
 }
 
 // Whether a reply is what its worker was asked for.
-function isWhole(kind: CouncilWorker['kind'], text: string): boolean {
+function isWhole(kind: CouncilWorker['kind'], reply: string): boolean {
+  const text = unwrapped(reply);
   switch (kind) {
     case 'seat':
       return !missingHeadings(text).length;
@@ -1017,7 +1033,7 @@ export function noteAsked(c: CouncilRecord, w: CouncilWorker, since: number): vo
 // Dec 2026 it came cut to 16,000 characters, so a longer script had lost
 // its closing fence and its seat was told, twice, that it had sent none.
 export function settleReply(c: CouncilRecord, w: CouncilWorker, reply: string | undefined, output?: string): { remind?: string } {
-  const text = reply?.trim() ?? '';
+  const text = unwrapped(reply ?? '').trim();
   const e = currentEvidence(c);
   if (w.kind === 'seat') {
     const seat = c.seats.find((s) => s.threadId === w.threadId);
@@ -1080,10 +1096,11 @@ export function settleReply(c: CouncilRecord, w: CouncilWorker, reply: string | 
 // could be taken for one.
 export function settleGone(c: CouncilRecord, w: CouncilWorker, why: string, partial?: { reply?: string; output?: string }): void {
   const e = currentEvidence(c);
+  const reply = unwrapped(partial?.reply ?? '');
   if (w.kind === 'seat') {
     const seat = c.seats.find((s) => s.threadId === w.threadId);
     if (!seat) return;
-    const kept = partial?.reply ? seatAfterReply({ ...seat, reminded: true }, partial.reply) : undefined;
+    const kept = reply ? seatAfterReply({ ...seat, reminded: true }, reply) : undefined;
     Object.assign(seat, kept?.state === 'answered' ? { state: 'answered', ...keepAnswer(kept.answer ?? '') } : { state: 'gone', why });
   } else if (w.kind === 'picker' || w.kind === 'chair') {
     Object.assign((w.kind === 'picker' ? c.picker : c.chair) ?? {}, { state: 'gone', why });
@@ -1095,7 +1112,7 @@ export function settleGone(c: CouncilRecord, w: CouncilWorker, why: string, part
   } else if (w.kind === 'attack') {
     const a = c.seats.map((s) => (s.threadId === w.threadId ? lastAttack(s, c.round) : undefined)).find(Boolean);
     if (!a) return;
-    const whole = partial?.reply && !missingAttackHeadings(partial.reply).length ? partial.reply.trim() : undefined;
+    const whole = reply && !missingAttackHeadings(reply).length ? reply.trim() : undefined;
     Object.assign(a, whole ? keepAttack(whole) : { state: 'gone', why });
   }
 }
@@ -1520,12 +1537,15 @@ export const COUNCIL_ASK_FACTS = 8;
 // council"), and their latest word on it is the one that counts.
 export function userAskedForCouncil(said: readonly string[]): boolean {
   const last = said.findLast((s) => /\bcouncil\b/i.test(s));
-  return last !== undefined && /\bcouncil\b/i.test(last.replace(NOT_WANTED, ' '));
+  return last !== undefined && /\bcouncil\b/i.test(last.replace(NOT_WANTED, ' ').replace(NO_COUNCIL, ' '));
 }
 
 // "Why don't we ask the council?" and "don't forget to ask the council" do
 // ask for one.
-const NOT_WANTED = /(?<!\bwhy )\b(?:don['’]?t|do not|never|not to|no need to|needn['’]?t|shouldn['’]?t|without)\s+(?!forget|hesitate|be afraid)(?:\w+\s+){0,2}?(?:ask|asking|run|running|use|using|start|starting|call|calling|consult|consulting|involve|involving|bother|want|need|get|have|put|send|the|a)\b(?:(?!\b(?:but|and|until|till|before|unless)\b)[^.,;:!?\n]){0,40}?\bcouncil\b/gi;
+const NOT_WANTED = /(?<!\bwhy )\b(?:don['’]?t|do not|never|not to|no need to|needn['’]?t|shouldn['’]?t|rather not|let['’]?s not|without)\s+(?!forget|hesitate|be afraid|skip|hold off|leave out)(?:\w+\s+){0,2}?(?:ask|asking|run|running|use|using|start|starting|call|calling|consult|consulting|involve|involving|bother|want|need|get|have|put|send|the|a)\b(?:(?!\b(?:but|and|until|till|before|unless)\b)[^.,;:!?\n]){0,40}?\bcouncil\b/gi;
+// "No council needed", "skip the council", "no need for a council", "hold off
+// on the council", "the council isn't needed". "Don't skip the council" asks.
+const NO_COUNCIL = /(?<!\b(?:don['’]?t|do not|never) )\b(?:no need (?:for|of)|skip(?:ping)?|hold(?:ing)? off(?: on)?|leave out|forget(?: about)?|instead of|rather than)\s+(?:(?:a|an|the|this|that|any|another|running|asking|using|starting)\s+){0,2}council\b|(?<!\b(?:is|was|been|had|got) )\bno council\b(?!\s+(?:has|have|had|was|yet))|\bcouncil\s+(?:is(?: not|n['’]?t)|not)\s+(?:needed|necessary|required|wanted)\b/gi;
 
 // The question the seats get: the agent's wording, then what it says it
 // has checked, marked as its claims. Its own preferred answer is never
