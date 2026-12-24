@@ -49,6 +49,7 @@ import { FrozenClis } from './frozen-cli.ts';
 import { KeepAwake } from './keep-awake.ts';
 import { experimentOn } from './experiments.ts';
 import { AgentArchive, ARCHIVE_EXPERIMENT, ARCHIVE_MCP_NAME, archiveMcpServer, archiveMethods } from './agent-archive.ts';
+import { ElsewhereSearch } from './archive-elsewhere.ts';
 import { ARCHIVE_SEARCH_EXPERIMENT, ArchiveSearch, FolderPrivacy, keptThreadIds, lockHolderAlive, type IndexedThread } from './archive-search.ts';
 import { askMethods, ThreadAsk } from './thread-ask.ts';
 import { PluginEngine } from './plugin-engine.ts';
@@ -1925,6 +1926,8 @@ async function main(): Promise<void> {
     const rec = keptRecord(id);
     return rec && searchable(rec) ? asIndexed(rec) : undefined;
   };
+  // The other computers' threads, asked of Convex (archive-elsewhere.ts).
+  const farThreads = new ElsewhereSearch({ backend: () => sync.archiveElsewhere(), log, now: () => realClock.now() });
   archiveSearch =
     box || copyOfReal
       ? undefined
@@ -1960,6 +1963,7 @@ async function main(): Promise<void> {
             const p = await projectControl().find(q);
             return p ? [p.id] : [];
           },
+          elsewhere: farThreads,
           // Its text to the user's own Convex too (archive-upload.ts, stage 2).
           text: { backend: () => sync.archiveText(), sha256: (bytes) => crypto.createHash('sha256').update(bytes).digest('hex') },
         });
@@ -2696,9 +2700,9 @@ async function main(): Promise<void> {
   methods['runners.setArchiveAccess'] = (p) =>
     archiveOf(p, (runnerId, on) => {
       if (typeof on !== 'boolean') throw new Error('runnerId and on, please');
-      return setArchiveAccess(memoryAccessDeps, runnerId, on);
+      return setArchiveAccess(memoryAccessDeps, runnerId, on).finally(() => farThreads.forget());
     });
-  methods['runners.clearArchive'] = (p) => archiveOf(p, (runnerId) => clearArchiveOf(memoryAccessDeps, runnerId));
+  methods['runners.clearArchive'] = (p) => archiveOf(p, (runnerId) => clearArchiveOf(memoryAccessDeps, runnerId).finally(() => farThreads.forget()));
   // Virtual runners from the Mac (virtual-runners.ts): a thread started on
   // one, and a login's cloud token for its boxes, on the main Mac's key.
   const virtualRunners = new VirtualRunners({

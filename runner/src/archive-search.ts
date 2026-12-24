@@ -39,6 +39,7 @@ import { periodSpan, samePeriod, type Period } from './archive-periods.ts';
 import { errorKind, putOrder, putPeriod, PutForbidden, waitsOn, type Live, type LiveSegment, type PutOutcome, type SegmentBackend } from './archive-put.ts';
 import { keepFolder } from './archive-keep.ts';
 import { compare, type CloudAnswer } from './archive-compare.ts';
+import { farNotes, farRange, writeElsewhere, type Elsewhere, type ElsewhereSearch, type Written } from './archive-elsewhere.ts';
 import { indexFree, INDEX_SHARE, OLDER_SHARE, type Free } from './archive-limits.ts';
 import { roomLeft, SHARED } from './archive-schedule.ts';
 import { SEG_MAX_BYTES } from './archive-segment.ts';
@@ -124,12 +125,15 @@ export type IndexedThread = { id: string; title: string; cwd: string; lastActivi
 
 export type ArchiveToolControl = {
   search(selfId: string, args: SearchArgs): Promise<string>;
-  range(threadId: string, args: { fromSeq: number; toSeq?: number; charOffset?: number }): Promise<string>;
+  range(threadId: string, args: RangeArgs): Promise<string>;
+  // A thread that isn't this computer's, as Convex has it; undefined: none that may be read there. `selfId`: whose agent asks.
+  far?(selfId: string, threadId: string, args: RangeArgs): Promise<string | undefined>;
   // Who started a thread, for threadTaint, when the runner no longer has it
   // (a draining runner lets go of the threads it doesn't keep).
   starter?(threadId: string): { startedBy?: StartedByLink; outsideAt?: unknown } | undefined;
 };
-export type SearchArgs = { query: string; mode?: 'ranked' | 'exact'; folder?: string; project?: string; since?: string; until?: string; limit?: number; cursor?: string };
+type RangeArgs = { fromSeq: number; toSeq?: number; charOffset?: number };
+export type SearchArgs = { query: string; mode?: 'ranked' | 'exact'; here?: boolean; folder?: string; project?: string; since?: string; until?: string; limit?: number; cursor?: string };
 
 type Ranges = { since?: number; until?: number };
 function ranges(args: Pick<SearchArgs, 'since' | 'until'>): Ranges {
@@ -211,6 +215,11 @@ const RETRY_MAX_MS = 5 * 60_000;
 const MAX_ANSWER = 30_000;
 const HARD_MAX = 39_000;
 const RANGE_CHARS = 24_000;
+// What the other computers' threads get of a search's answer however much is
+// found here: so many threads (ranked) or events (exact), in so many characters.
+const OTHER_THREADS = 5;
+const OTHER_EVENTS = 10;
+const OTHER_CHARS = 8000;
 // Threads looked at for privacy per event-loop turn.
 const SWEEP_CHUNK = 250;
 
@@ -482,6 +491,8 @@ export class ArchiveSearch implements ArchiveToolControl {
     projectIds?: (q: string) => string[] | Promise<string[]>;
     script?: URL;
     now?: () => number;
+    // The other computers' threads, by way of Convex (archive-elsewhere.ts). None: nothing's said of them.
+    elsewhere?: ElsewhereSearch;
     // Tests' shorter waits.
     limits?: { searchMs?: number; stuckMs?: number; tickMs?: number; excludeMs?: number; spansAskMs?: number; buildAnswerMs?: number; buildSliceMs?: number; buildCallMs?: number; buildMaxSegment?: number; putRetryMs?: number; endMs?: number };
     // The archive's text to Convex (archive-upload.ts, stage 2): the backend
@@ -1471,6 +1482,7 @@ export class ArchiveSearch implements ArchiveToolControl {
       this.switchedOn = this.on();
       if (this.switchedOn) {
         void this.ensure();
+        void this.deps.elsewhere?.look();
         if (this.writing && this.index.ready) {
           void this.sweepPrivate();
           this.keptMarked();
@@ -2144,6 +2156,9 @@ export class ArchiveSearch implements ArchiveToolControl {
     const query = args.query.trim();
     if (!query) throw new Error('query is required.');
     const dates = ranges(args);
+    const why = args.here ? 'here' : args.folder ? 'folder' : args.project ? 'project' : args.cursor ? 'page' : undefined;
+    // At once, beside this computer's own; it never throws.
+    const asked: Promise<Elsewhere | undefined> = why ? Promise.resolve({ kind: 'here', why }) : Promise.resolve(this.deps.elsewhere?.search(selfId, { query, mode: args.mode ?? 'ranked', ...dates }));
     const projects = args.project ? new Set((await this.deps.projectIds?.(args.project)) ?? [args.project]) : undefined;
     if (projects && !projects.size) throw new Error(`No one project is called ${args.project}. list_projects shows them, and an id always works.`);
     await this.ready();
@@ -2160,16 +2175,17 @@ export class ArchiveSearch implements ArchiveToolControl {
         .map((t) => t.id);
     }
     const mode = args.mode ?? 'ranked';
+    const limit = Math.min(50, Math.max(1, args.limit ?? (mode === 'exact' ? 20 : 10)));
     const known = this.known().filter((t) => t.id !== selfId);
-    const asked = only && new Set(only);
-    const all = known.filter((t) => t.cuts && (!asked || asked.has(t.id)));
+    const those = only && new Set(only);
+    const all = known.filter((t) => t.cuts && (!those || those.has(t.id)));
     const answer = await this.query.call<SearchAnswer>(
       {
         kind: 'search',
         options: {
           query,
           mode,
-          limit: Math.min(50, Math.max(1, args.limit ?? (mode === 'exact' ? 20 : 10))),
+          limit,
           ...(args.cursor ? { cursor: args.cursor } : {}),
           ...dates,
           ...(only ? { only } : {}),
@@ -2181,6 +2197,7 @@ export class ArchiveSearch implements ArchiveToolControl {
       },
       this.searchMs + this.stuckMs,
     );
+    const elsewhere = this.deps.elsewhere && (await asked);
     // What only the writer knows: that it's down, and which threads failed.
     const failing = new Set(this.writing ? this.stats?.failing : []);
     // New text that isn't being read in isn't only late.
@@ -2200,8 +2217,40 @@ export class ArchiveSearch implements ArchiveToolControl {
         thread: (id) => this.meta(id),
         hidden: (id) => this.hidden(id),
         scrub: this.deps.scrub,
+        limit,
+        // Asked now, after Convex's answer: a thread made private meanwhile isn't told of.
+        ...(elsewhere ? { elsewhere: writeElsewhere(elsewhere, { mode, now: this.now(), here: (id) => id === selfId || this.isHere(id), brief: (text, n) => this.brief(text, n), label: kindLabel }) } : {}),
       },
     );
+  }
+
+  // Whether this runner has a thread, or may not say anything of it: private, or its record not to be read.
+  private isHere(id: string): boolean {
+    return this.hidden(id) || this.meta(id) !== undefined || this.unreadable(id);
+  }
+
+  async far(selfId: string, threadId: string, args: RangeArgs): Promise<string | undefined> {
+    const { elsewhere } = this.deps;
+    if (!elsewhere) return undefined;
+    // Never asked for one that's here: that's read here, or not at all.
+    if (!this.on()) throw new Error(ARCHIVE_OFF);
+    if (this.isHere(threadId)) return undefined;
+    const fromSeq = Math.max(0, Math.floor(args.fromSeq));
+    const toSeq = args.toSeq === undefined ? undefined : Math.max(fromSeq, Math.floor(args.toSeq));
+    const charOffset = Math.max(0, Math.floor(args.charOffset ?? 0));
+    let maxChars = RANGE_CHARS;
+    for (;;) {
+      const t = await elsewhere.read(selfId, { threadId, fromSeq, ...(toSeq === undefined ? {} : { toSeq }), ...(charOffset ? { charOffset } : {}), ...(maxChars < RANGE_CHARS ? { maxChars } : {}) });
+      // Moved here, or made private, while it was asked for.
+      if (!t || this.isHere(threadId)) return undefined;
+      // As range() does: a first event the scrub makes too long is asked for again shorter.
+      const first = t.events[0]?.text;
+      if (first && maxChars >= 1000 && this.deps.scrub(first).length > MAX_ANSWER - 1000) {
+        maxChars = Math.floor(maxChars / 2);
+        continue;
+      }
+      return formatRange({ id: threadId, title: t.title }, fromSeq, toSeq ?? fromSeq + 10_000, farRange(t), this.deps.scrub, false, { computer: this.brief(t.computer, 60), notes: (to) => farNotes(t, to, toSeq ?? Infinity) });
+    }
   }
 
   /**
@@ -2240,7 +2289,7 @@ export class ArchiveSearch implements ArchiveToolControl {
     return this.deps.starter?.(threadId);
   }
 
-  async range(threadId: string, args: { fromSeq: number; toSeq?: number; charOffset?: number }): Promise<string> {
+  async range(threadId: string, args: RangeArgs): Promise<string> {
     // Ready first: the list of threads left out for good comes with it.
     await this.ready();
     // Started, or let go of, since this runner handed over.
@@ -2537,8 +2586,15 @@ export function formatSearch(
     hidden?: (id: string) => boolean;
     thread: (id: string) => Pick<IndexedThread, 'title' | 'cwd' | 'lastActivityAt'> | undefined;
     scrub: (text: string) => string;
+    // What came of the other computers (archive-elsewhere.ts), and the threads or events asked for.
+    elsewhere?: Written;
+    limit?: number;
   },
 ): string {
+  const other = o.elsewhere;
+  const base = Math.min(o.limit ?? Infinity, o.mode === 'exact' ? OTHER_EVENTS : OTHER_THREADS);
+  // Theirs have so much of the answer, if they need it; this computer's, the rest.
+  const mine = MAX_ANSWER - Math.min(OTHER_CHARS, other?.list(base, OTHER_CHARS).text.length ?? 0);
   const blocks: string[] = [];
   let size = 0;
   let shown = 0;
@@ -2562,7 +2618,7 @@ export function formatSearch(
       const kept = [head];
       let at = size + head.length + 2;
       for (const [i, line] of lines.entries()) {
-        if (at + line.length + 1 > MAX_ANSWER) {
+        if (at + line.length + 1 > mine) {
           dropped = true;
           break;
         }
@@ -2579,7 +2635,7 @@ export function formatSearch(
       if (dropped) break;
     } else {
       const block = [head, ...lines].join('\n');
-      if (size + block.length + 2 > MAX_ANSWER) {
+      if (size + block.length + 2 > mine) {
         dropped = true;
         break;
       }
@@ -2603,6 +2659,8 @@ export function formatSearch(
   // is all but what's left out on purpose. Of the rest, only that there is some.
   const { some: partly, least, unsure } = siftLost(a.lost ?? [], showing, (id) => Boolean(o.thread(id)) || (unreadable(id), false));
   const any = !shown && !o.further;
+  // More of theirs than that when this computer's leave room for it.
+  const theirs = other?.list(Math.max(base, (o.limit ?? 0) - shown), Math.max(OTHER_CHARS, MAX_ANSWER - size));
   const none = (shown && a.none) || [];
   const lost = partly.filter((x) => any || (!USUAL.includes(x.why) && (none.length > 0 || (o.mode === 'exact' && x.why !== 'open' && showing.has(x.threadId)))));
   const quiet = partly.filter((x) => !lost.includes(x));
@@ -2632,22 +2690,26 @@ export function formatSearch(
   ].filter(Boolean);
   const tail = [
     ...(dropped ? ['(More than fits here.)'] : []),
-    ...(next ? [`More: search_threads again with cursor "${next}".`] : []),
+    ...(next ? [`More${theirs?.shown ? ' on this computer' : ''}: search_threads again with cursor "${next}".`] : []),
+    ...(theirs?.cut ? [theirs.cut] : []),
     ...(a.pagedOut && !dropped ? ["That's as deep as paging goes (the first 500 threads): narrow the query (more words, folder, project, since) to see the rest."] : []),
     'Open a hit with read_thread (threadId, fromSeq).',
-    `${missing.join(' ')} Only this computer's threads are searched, not other runners', private folders' or this thread. ${QUOTED}`,
+    `${missing.join(' ')} Private folders and this thread aren't searched. ${QUOTED}`,
+    ...(other ? [...other.lines, ...(shown || theirs!.shown || !other.hint ? [] : [other.hint])] : []),
   ].join('\n');
-  const headLine = shown
+  const headLine = shown || theirs?.shown
     ? `${o.mode === 'exact' ? (a.cut ? 'Events holding every word that the search got to before it ran out of time (not the newest of all), newest of these first' : 'Events holding every word, newest first') : 'Threads that best match, best first'}, for "${short(o.query, 200)}":`
     : a.pagedOut && !a.threads.length
       ? `Nothing more for "${short(o.query, 200)}" this deep.`
-      : `Nothing matches "${short(o.query, 200)}"${o.mode === 'exact' ? ' with every word' : ''}${next ? ' on this page' : ''}.`;
-  return capped(shown ? `${headLine}\n\n${blocks.join('\n\n')}` : headLine, tail);
+      : `${other && !other.whole && !other.hereOnly ? 'Nothing found in what could be searched for' : 'Nothing matches'} "${short(o.query, 200)}"${o.mode === 'exact' ? ' with every word' : ''}${other?.hereOnly ? ' on this computer' : ''}${next ? ' on this page' : ''}.`;
+  const here = shown ? blocks.join('\n\n') : 'Nothing found.';
+  const list = theirs?.shown ? `On this computer\n${here}\n\nOn other computers\n${theirs.text}` : here;
+  return capped(shown || theirs?.shown ? `${headLine}\n\n${list}` : headLine, tail);
 }
 
 /** read_thread's range: each event scrubbed, a withheld tool named, and where to go on. */
-export function formatRange(t: Pick<IndexedThread, 'id' | 'title'>, fromSeq: number, toSeq: number, a: RangeAnswer, scrub: (text: string) => string, indexing = false): string {
-  const out = [`Events ${fromSeq} to ${toSeq} of ${t.id.slice(0, 8)} "${short(scrub(t.title || '(untitled)'), 200)}", scrubbed of secrets. ${QUOTED}`, ''];
+export function formatRange(t: Pick<IndexedThread, 'id' | 'title'>, fromSeq: number, toSeq: number, a: RangeAnswer, scrub: (text: string) => string, indexing = false, far?: { computer: string; notes: (to: number) => string[] }): string {
+  const out = [`Events ${fromSeq} to ${toSeq} of ${t.id.slice(0, 8)} "${short(scrub(t.title || '(untitled)'), 200)}"${far ? ` on ${far.computer}, as Convex has them` : ''}, scrubbed of secrets. ${QUOTED}`, ''];
   let size = out[0].length + 2;
   let next = a.next;
   let nextOffset = a.nextOffset;
@@ -2667,6 +2729,7 @@ export function formatRange(t: Pick<IndexedThread, 'id' | 'title'>, fromSeq: num
   const tail = [
     ...(next !== undefined ? [`More: read_thread with fromSeq=${next}${nextOffset ? ` and charOffset=${nextOffset}` : ''}.`] : []),
     ...(indexing ? ['This thread is still being indexed, so later events may be missing: read again in a minute.'] : []),
+    ...(far?.notes(next === undefined ? toSeq : nextOffset ? next : next - 1) ?? []),
   ].join('\n');
   return capped(out.join('\n'), tail);
 }

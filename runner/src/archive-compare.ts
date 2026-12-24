@@ -5,7 +5,7 @@
 // use it, so what nothing explains is said as that. Only text for the
 // terminal of this computer: it has threads' names and snippets.
 import type { Span } from './archive-proof.ts';
-import { saidLines, WHY, type Searched } from './archive-said.ts';
+import { saidLines, toldOf, WHY, type Searched } from './archive-said.ts';
 
 type Local = { threads: readonly { threadId: string; hits: readonly { seq: number; ts: number }[] }[]; behind?: readonly string[]; lost?: readonly { threadId: string }[] };
 type CloudHit = { runnerId: string; threadId: string; title: string; seq: number; ts: number; kind: string; tool?: string; snippet: string };
@@ -71,10 +71,7 @@ function whyNotHere(id: string, more: Local): string {
 // What Convex says of its answer, without the names of this computer's
 // private threads, or their number; one whose record can't be read may be one.
 function told(o: Compare): CloudAnswer {
-  const named = <T extends { id: string }>(some: readonly T[]) => some.filter((t) => typeof o.thread(t.id) !== 'string');
-  const hidden = (some: readonly { id: string }[]) => some.filter((t) => o.thread(t.id) === 'private').length;
-  const of = <T extends { n: number; some: { id: string }[] }>(m: T): T[] => (m.n > hidden(m.some) ? [{ ...m, n: m.n - hidden(m.some), some: named(m.some) }] : []);
-  return { ...o.cloud, computers: o.cloud.computers.map(({ moved, ...c }) => ({ ...c, missing: c.missing.flatMap(of), ...(moved ? { moved: of(moved)[0] } : {}) })) };
+  return { ...o.cloud, computers: toldOf(o.cloud.computers, (id) => o.thread(id) === 'private', (id) => typeof o.thread(id) !== 'string') };
 }
 
 export async function compare(o: Compare): Promise<string> {

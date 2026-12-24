@@ -16,7 +16,7 @@ import { MAX_PARTS } from '../runner/src/archive-format';
 import { readEvents } from '../runner/src/archive-texts';
 
 /** The most characters a read answers. */
-export const READ_CHARS = 24_000;
+const READ_CHARS = 24_000;
 const LEAST_CHARS = 100;
 // It ends with what it has by then.
 const READ_WITHIN_MS = 8_000;
