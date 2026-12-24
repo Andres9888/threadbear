@@ -85,7 +85,11 @@ someone whose work keeps them on its own tailnet: no phone and no second Mac the
 
 ### 2.2 Setup: one command
 
-`./threadbear setup` from a clone, written so an agent could also run it:
+`./threadbear setup` from a clone, written so an agent could also run it. Since 24 Dec
+2026 it also sets up a Windows PC (as `node scripts\setup.mjs`) or a Linux one from
+nothing, with no Mac: the same steps, with `install-windows.mjs` or a systemd user service
+for the runner, and the app built by `scripts/desktop-app.mjs` when the tools for it are
+there. Self-hosting isn't offered on Windows. On a Mac:
 
 1. Checks the basics: Xcode command line tools, Tailscale installed and logged in,
    Claude Code or Codex logged in. Downloads its own Node into the data folder rather

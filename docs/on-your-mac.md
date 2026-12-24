@@ -170,6 +170,17 @@ output cannot renew image work. Rejected oversized output imports no images.
   checks there's room for all that before it starts. Its
   output is in setup's terminal. Deleting
   `~/Library/Caches/Threadbear/rust` takes that Rust off again.
+- **The app on Windows and Linux** (`scripts/desktop-app.mjs`): setup looks for
+  Rust and a C++ compiler (`vswhere.exe` on Windows, `pkg-config` on Linux) and
+  only says what to install if they're missing: it never installs them. With
+  them it builds the app in your clone (`desktop/target`) with
+  `cargo build --release --locked`, which downloads the packages in
+  `Cargo.lock` from crates.io and GitHub, and, through rustup, the Rust that
+  `rust-toolchain.toml` pins. It copies the app and its
+  `threadbear-web-helper` to `%LOCALAPPDATA%\Programs\Threadbear` with a
+  shortcut in your Start menu, or to `~/.local/share/threadbear` with an entry
+  at `~/.local/share/applications/threadbear.desktop`, and opens it. Nothing is
+  signed, and it doesn't update itself there: setup run again replaces it.
 - **The GPUI app's web runtime, only if you install it** (its Install web
   runtime button, or Settings > Advanced > Web runtime; nothing is fetched
   until you press one): Chromium, as CEF's official minimal build 158.0.7,

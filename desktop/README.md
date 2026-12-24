@@ -107,6 +107,10 @@ agent calls `wait_for_app_restart` and hears when it's back on the new build
 (docs/protocol/updates.md, "App restarts"), then checks it with `tb export` of the
 thread and the scripted app (below) rather than asking Mike.
 
+On Windows and Linux, setup builds it and puts it in the Start menu or the apps
+menu (`../scripts/desktop-app.mjs`). It doesn't follow main there: setup run
+again builds the newest.
+
 ## Hangs and crashes
 
 The app freezing: read `~/Library/Logs/Threadbear/hangs/desktop` first
@@ -335,6 +339,4 @@ scp 'cloud:/tmp/out/*' .
 
 ## Known gaps
 
-- On Windows, path handling (`folderName` splits on `/`) and the runner's
-  data dir are still Mac-shaped. The runner itself doesn't run on Windows
-  yet.
+- On Windows and Linux an installed app doesn't update itself.
