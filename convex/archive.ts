@@ -760,7 +760,11 @@ export const indexReport = mutation({
 export const search = action({
   args: searchArgs,
   returns: searchAnswer,
-  handler: (ctx, a): Promise<Infer<typeof searchAnswer>> => runSearch(ctx, a),
+  handler: async (ctx, a): Promise<Infer<typeof searchAnswer>> => {
+    const { key } = a;
+    await actionAuth(ctx, key, 'search');
+    return runSearch(ctx, a);
+  },
 });
 
 // `first` and `last` (178): the first and last seq the file has anything of,
