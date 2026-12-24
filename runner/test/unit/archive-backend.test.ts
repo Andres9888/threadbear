@@ -2830,7 +2830,7 @@ test("S4-2: the main Mac lists each other runner's switch, what it holds and wha
   const list = (key = OWNER) => call(b.ctx, archive.listRunnerArchives, { key });
   const [mini, cloud, ...more] = await list();
   assert.deepEqual(more, [], 'not this Mac, nor a box');
-  assert.deepEqual({ ...mini, said: undefined }, { runnerId: MINI, name: MINI, live: true, shares: true, textBytes: 25_000, indexBytes: 9000, files: 6, allowance: RUNNER_ARCHIVE_BYTES, movedIn: 0, said: undefined });
+  assert.deepEqual({ ...mini, said: undefined }, { runnerId: MINI, name: MINI, live: true, shares: true, searches: false, used: { searches: 0, texts: 0, bytes: 0 }, textBytes: 25_000, indexBytes: 9000, files: 6, allowance: RUNNER_ARCHIVE_BYTES, movedIn: 0, said: undefined });
   assert.deepEqual([mini.said.says, mini.said.threads, mini.said.gaps], ['all', 0, 0]);
   assert.equal(cloud.shares, true);
   // Text of its taken out since: some may be missing, by how many alone.

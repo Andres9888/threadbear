@@ -232,7 +232,7 @@ test("the runner's side of it: told why while the switch is off, no word of a se
 test('over what it may read with others still on their way says to try again soon', async () => {
   let give = (_: unknown) => {};
   let n = 0;
-  const over = () => Promise.reject(Object.assign(new Error('x'), { data: { kind: 'rateLimited', per: 'hour' } }));
+  const over = () => Promise.reject(Object.assign(new Error('x'), { data: { kind: 'rateLimited', per: 'hour', again: Date.now() } }));
   const backend = { others: async () => ({ computers: [{ name: 'Laptop', shares: true }] }), search: () => (n++ ? over() : new Promise((r) => (give = r))) } as unknown as FarBackend;
   const far = new ElsewhereSearch({ backend: () => backend, log: { warn: () => {}, debug: () => {} } as never, now: () => Date.now() });
   const lines = async () => writeElsewhere(await far.search(ASKER, { query: 'x', mode: 'ranked' }), { mode: 'ranked', now: Date.now(), here: () => false, brief: (x) => x, label: (k) => k }).lines.join('\n');
@@ -243,5 +243,5 @@ test('over what it may read with others still on their way says to try again soo
   await first;
   far.forget();
   (backend as unknown as { search: unknown }).search = over;
-  assert.match(await lines(), /read all they may this hour\. /);
+  assert.match(await lines(), /read all they may this hour; again from /);
 });

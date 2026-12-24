@@ -345,7 +345,7 @@ function because(f: Failed, now: number): string {
     case 'words':
       return 'the query has too many words for them';
     case 'budget':
-      return `searches there have read all they may this ${f.per ?? 'hour'}${f.busy ? ', or too many are running at once: try again in a minute' : ''}${f.again ? `; again from ${stamp(f.again, now)}` : ''}`;
+      return `searches there have read all they may this ${f.per ?? 'hour'}${f.busy ? ', or too many are running at once: try again in a minute' : f.again ? `; again from ${stamp(f.again, now)}` : ''}`;
     case 'old':
       return 'the backend is to be updated first';
     case 'outside':
