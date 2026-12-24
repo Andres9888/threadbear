@@ -7,7 +7,8 @@
 // The runner only holds its own threads, so it's told how many there are
 // across every runner, once they've all been heard from. A thousand threads
 // and up takes the window over; everything else is a note at the top. Neither
-// comes while Mike's away, typing, or anything else is up.
+// comes while Mike's away, typing, or anything else is up. Opening the quilt
+// gives each square waiting the same party, and it's new until it's had it.
 mod art;
 mod paint;
 mod video_file;
@@ -25,7 +26,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use threadbear_core::quilt::{self as rules, Moment, Quilt};
+use threadbear_core::quilt::{self as rules, Moment, Quilt, ALL};
 use view::{Page, QuiltView};
 
 /// A celebration waits for a pause this long, so it doesn't land on someone
@@ -73,7 +74,7 @@ impl Threadbear {
         self.quilt.quilt.is_some()
     }
 
-    /// A square nobody's looked at yet: the left-bar button's dot.
+    /// A square that hasn't been seen going on: the left-bar button's dot.
     pub(crate) fn has_new_square(&self) -> bool {
         self.quilt
             .quilt
@@ -122,16 +123,9 @@ impl Threadbear {
         cx.notify();
     }
 
-    pub(crate) fn mark_quilt_seen(&mut self, celebrating: bool, cx: &mut Context<Self>) {
-        let seen = if celebrating {
-            Quilt::seen_celebrating
-        } else {
-            Quilt::unseen
-        };
-        let unseen = self.quilt.quilt.as_ref().map(seen);
-        if let Some(unseen) = unseen.filter(|u| !u.is_empty()) {
-            self.mark_quilt("quilt.seen", &unseen, cx);
-        }
+    /// The new square's been seen going on.
+    pub(crate) fn mark_quilt_seen(&mut self, square: usize, cx: &mut Context<Self>) {
+        self.mark_quilt("quilt.seen", &[square], cx);
     }
 
     fn take_quilt(
@@ -287,7 +281,8 @@ impl Threadbear {
         }
     }
 
-    /// The quilt as it hangs, from the left bar, ⌘K or the note.
+    /// The quilt, from the left bar, ⌘K or the note: a party for each square
+    /// waiting, then as it hangs.
     pub(crate) fn show_quilt(&mut self, cx: &mut Context<Self>) {
         if !self.quilt_on() || self.quilt.is_open() {
             return;
@@ -295,8 +290,12 @@ impl Threadbear {
         self.clear_quilt_note(cx);
         // Its progress may have moved on: that alone sends no update.
         self.load_quilt(cx);
-        self.open_quilt(Page::Hanging, cx);
-        self.mark_quilt_seen(false, cx);
+        let waiting = self.quilt.quilt.as_ref().map(|q| q.waiting(&[false; ALL]));
+        let first = waiting.and_then(|w| w.first().copied());
+        self.open_quilt(first.map_or(Page::Hanging, Page::Celebration), cx);
+        if let Some(view) = &self.quilt.view {
+            view.update(cx, |view, _| view.play_the_rest());
+        }
     }
 
     fn open_quilt(&mut self, page: Page, cx: &mut Context<Self>) {
@@ -386,7 +385,6 @@ impl Threadbear {
         json!({
             "on": self.quilt_on(),
             "loaded": self.quilt.loaded,
-            "earned": self.quilt.quilt.as_ref().map(Quilt::earned_count),
             "new": self.quilt.quilt.as_ref().map(|q| q.unseen().len()),
             "open": self.quilt.view.as_ref().map(|v| v.read(cx).dump()),
             "note": self.quilt.note.as_ref().map(|(i, _)| rules::DESIGNS[*i].name),
@@ -535,7 +533,7 @@ fn save_beside(dir: &Path, film: &Path) -> std::io::Result<PathBuf> {
 }
 
 /// `{"cmd":"quilt"}`: opens a page (`hanging`, `share`, or a square's id to
-/// celebrate), holds its motion at `at` seconds for a picture, points at a
+/// celebrate), turns to the other (`turn`), holds its motion at `at` seconds for a picture, points at a
 /// square, or turns the moments on as the installed app has them.
 #[cfg(feature = "automation")]
 pub(crate) fn automation(app: &Entity<Threadbear>, cmd: &Value, cx: &mut App) -> Value {
@@ -565,8 +563,11 @@ pub(crate) fn automation(app: &Entity<Threadbear>, cmd: &Value, cx: &mut App) ->
             if !cmd["at"].is_null() {
                 view.held_at = cmd["at"].as_f64().map(|t| t as f32);
             }
+            if let Some(quilt) = cmd["turn"].as_u64() {
+                view.turn_to(quilt as usize, cx);
+            }
             if let Some(id) = cmd["pointAt"].as_str() {
-                view.point_at(place(id), cx);
+                view.point_at(place(id).map(rules::on_quilt), cx);
             }
             cx.notify();
         });

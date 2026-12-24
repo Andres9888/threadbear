@@ -764,28 +764,33 @@ file.
 
 #### The quilt
 
-An experiment (Settings > Advanced > Experiments), in the desktop app. You have a quilt
-with 16 felt squares to earn: your 100th, 1,000th, 5,000th and 10,000th thread, a
-thread every day for 30 or 100 days, one started at 3 am, and so on. Ones you
-managed before it was switched on are already there.
+An experiment (Settings > Advanced > Experiments), in the desktop app. You have
+two quilts of 16 felt squares to earn. On the first: your 100th, 1,000th,
+5,000th and 10,000th thread, a thread every day for 30 or 100 days, one started
+at 3 am, and so on. Ones you managed before it was switched on are already
+there. The second starts empty and counts from the day you get it: ask the
+council, finish 100 tasks, take a whole day off. The two small quilts under the
+words switch between them.
 
-1,000 threads and up takes the window over: the new square drops in and is sewn
-on, with confetti. Click to skip to the end, and Esc or a click beside it closes
-it. It waits until you're at the app and have stopped typing. Any other square is
-a small note at the top.
+A new square is a small note at the top, and **Quilt** shows in the left bar
+with a blue dot. Open it and the square drops in and is sewn on, with confetti.
+With more than one waiting they go on one after another. Click to skip along,
+and Esc closes it: any you didn't get to are still there next time. 1,000
+threads and up doesn't wait for you to open it, and takes the window over once
+you're at the app and have stopped typing.
 
-**Quilt** shows in the left bar, with a blue dot, only while there's a square you
-haven't looked at. Right-click it and pick **Always Show** to keep it there. The
-rest of the time it's in ⌘K as **Quilt and achievements**. Point at a square for
-what it is and how far along you are.
+**Quilt** goes from the left bar once every new square is sewn on. Right-click
+it and pick **Always Show** to keep it there. The rest of the time it's in ⌘K as
+**Quilt and achievements**. Point at a square for what it is and how far along
+you are.
 
-**Share** plays your squares going on one by one, with the ones you haven't earned
-greyed out. **Copy video** copies it as a video to paste into X, Slack or a
-message. **Copy picture** copies the finished picture, **Save video** puts the
-video in Downloads, and **Post on X** copies the video and opens a post for you to
-paste it into. On Linux, copying the video puts it in Downloads too, as a browser
-there often can't read it anywhere else. Nothing leaves your computer until you
-paste it somewhere.
+**Share** plays that quilt's squares going on one by one, with the ones you
+haven't earned greyed out. **Copy video** copies it as a video to paste into X,
+Slack or a message. **Copy picture** copies the finished picture, **Save video**
+puts the video in Downloads, and **Post on X** copies the video and opens a post
+for you to paste it into. On Linux, copying the video puts it in Downloads too,
+as a browser there often can't read it anywhere else. Nothing leaves your
+computer until you paste it somewhere.
 
 Deleting threads or missing a day never takes a square away. The iPhone app, the
 Android app and the website don't have the quilt.

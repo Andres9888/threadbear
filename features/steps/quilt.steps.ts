@@ -1,6 +1,7 @@
 // The quilt of earned squares (features/quilt.feature). The dump's `quilt`
-// has whether it's on, how many are earned and new, the note, and what's
-// open: its page, the square being celebrated and whether it's sewn on yet.
+// has whether it's on, how many are new, the note, and what's open: its page,
+// the square being celebrated and whether it's sewn on yet, which quilt is up
+// and how many of its squares are earned.
 import { Given, Then, When } from '@cucumber/cucumber';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -8,8 +9,8 @@ import path from 'node:path';
 import { pastedFile, pastedPicture } from '../support/other-app.ts';
 import type { ThreadbearWorld } from '../support/world.ts';
 
-type Open = { page: 'celebration' | 'hanging' | 'share'; celebrating: string | null; drawn: boolean; sewn: boolean; pointedAt: string | null; shareFrame: boolean; saved: string | null };
-type Quilt = { on: boolean; loaded: boolean; earned: number | null; new: number | null; note: string | null; open: Open | null };
+type Open = { page: 'celebration' | 'hanging' | 'share'; celebrating: string | null; drawn: boolean; sewn: boolean; quilt: number; earned: number; waiting: number; pointedAt: string | null; shareFrame: boolean; saved: string | null };
+type Quilt = { on: boolean; loaded: boolean; new: number | null; note: string | null; open: Open | null };
 const quilt = (d: unknown): Quilt | undefined => (d as { quilt?: Quilt }).quilt;
 const hasButton = (d: { rails?: { activity: { title: string }[] } | null }): boolean => Boolean(d.rails?.activity.some((b) => b.title === 'Quilt'));
 
@@ -45,6 +46,23 @@ Then('the quilt is celebrating {string}', async function (this: ThreadbearWorld,
     const open = quilt(d)?.open;
     return open?.page === 'celebration' && open.celebrating === id && open.drawn;
   });
+});
+
+Then('the quilt is sewing on {string}', async function (this: ThreadbearWorld, id: string) {
+  await this.until(`${id} being sewn on`, (d) => {
+    const open = quilt(d)?.open;
+    return open?.page === 'celebration' && open.celebrating === id && open.drawn;
+  });
+});
+
+When("I click the activity bar's Quilt button", async function (this: ThreadbearWorld) {
+  await this.until('the Quilt button', hasButton);
+  await this.app.do({ cmd: 'click', title: 'Quilt: a new square' });
+});
+
+When('I turn to my second quilt', async function (this: ThreadbearWorld) {
+  await this.app.do({ cmd: 'click', title: 'Your second quilt' });
+  await this.until('my second quilt', (d) => quilt(d)?.open?.quilt === 2);
 });
 
 Then('the new square is sewn on', async function (this: ThreadbearWorld) {
@@ -100,7 +118,7 @@ When("I click the quilt's note", async function (this: ThreadbearWorld) {
 });
 
 Then('my quilt shows {int} of 16', async function (this: ThreadbearWorld, earned: number) {
-  await this.until(`${earned} squares on my quilt`, (d) => quilt(d)?.open?.page === 'hanging' && Boolean(quilt(d)?.open?.drawn) && quilt(d)?.earned === earned);
+  await this.until(`${earned} squares on my quilt`, (d) => quilt(d)?.open?.page === 'hanging' && Boolean(quilt(d)?.open?.drawn) && quilt(d)?.open?.earned === earned);
 });
 
 When('I open the quilt from Open Anything', async function (this: ThreadbearWorld) {

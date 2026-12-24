@@ -255,7 +255,7 @@ mod tests {
 
     #[test]
     fn it_plays_the_whole_thing_in_a_few_megabytes() {
-        let sheet = Arc::new(Sheet::read().unwrap());
+        let sheet = Arc::new(Sheet::read(0).unwrap());
         let share = Share::new(&[0, 6, 7, 1, 8, 11, 9, 4, 13, 10, 2], 5000);
         let bytes = encode(sheet, &share).unwrap();
         assert!(bytes.len() < 8_000_000, "{}", bytes.len());

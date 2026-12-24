@@ -119,7 +119,7 @@ fn one(stage: &Stage, sprites: &Sprites, patch: &Patch, t: f32, window: &mut Win
         window.paint_quad(fill(bounds, hsl(0xfff4cd, patch.glow)).corner_radii(px(0.035 * u)));
     }
     if sewing.is_some() && patch.sewn > 0. {
-        let shades = art::thread_colours(patch.square);
+        let shades = art::thread_colours(sprites.quilt * rules::SQUARES + patch.square);
         window.paint_layer(everywhere(window), |window| {
             stitches(
                 bounds,

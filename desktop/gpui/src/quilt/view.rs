@@ -1,8 +1,12 @@
-// The quilt over the window: the celebration as a square is sewn on, the
-// quilt as it hangs, and the share animation with its buttons. A view of its
+// The quilt over the window: the celebration as a square is sewn on, or one
+// after another as the ones waiting are, the quilts as they hang, and the
+// share animation with its buttons. A view of its
 // own, so its frames redraw it and the window's root, never the sidebar or
 // the transcript (as confetti.rs).
-use super::art::{ShareArtist, Sheet, Sprites};
+mod pictures;
+mod words;
+
+use super::art::{ShareArtist, Sheet};
 use super::paint::{self, Stage};
 use crate::app::Threadbear;
 use crate::highlights::tipped;
@@ -10,10 +14,14 @@ use crate::icons;
 use gpui_kit::component::{h_flex, v_flex, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use pictures::Pictures;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use threadbear_core::quilt::{self as rules, beat, Camera, Quilt, Share, SQUARES};
+use threadbear_core::quilt::{
+    self as rules, beat, Camera, Fluff, Patch, Played, Quilt, Share, Spot, ALL, QUILTS, SQUARES,
+};
+use words::button;
 
 /// The quilt's own colours, the same in the light look: it's always on a
 /// dark page.
@@ -83,14 +91,35 @@ pub(crate) struct QuiltView {
     app: WeakEntity<Threadbear>,
     quilt: Quilt,
     pub(crate) page: Page,
+    /// The quilt that's up.
+    which: usize,
     /// The square being celebrated, the last to go on when it's shared.
     celebrated: Option<usize>,
-    sheet: Option<Arc<Sheet>>,
-    sprites: Option<Sprites>,
+    /// The squares that have had their party here.
+    played: Played,
+    /// The rest of the squares waiting go on after this one: the quilt was
+    /// opened to see them, not just to celebrate a big one.
+    going_on: bool,
+    sheets: [Option<Arc<Sheet>>; QUILTS],
+    /// The quilt that's up, the next square's, and the other quilt's.
+    up: Option<Pictures>,
+    next: Option<Pictures>,
+    other: Option<Pictures>,
+    /// The square `next` was asked to be drawn for.
+    asked_next: Option<usize>,
     /// When the page's motion started: once its pictures are ready.
     started: Option<Instant>,
     /// The thread's pulled tight: the words are up and the square's seen.
     pulled: bool,
+    /// A click asked for the next square now.
+    hurried: bool,
+    /// Parties gone by with paper still in the air: when each pulled tight,
+    /// and its place.
+    bursts: Vec<(Instant, usize)>,
+    /// When it last turned to the other quilt.
+    turned: Option<Instant>,
+    /// Turning to the other as soon as it's drawn.
+    turning_to: Option<usize>,
     hovered: Option<usize>,
     lifted: [f32; SQUARES],
     last_frame: Instant,
@@ -107,19 +136,29 @@ impl QuiltView {
         page: Page,
         cx: &mut Context<Self>,
     ) -> Self {
-        let celebrated = match page {
-            Page::Celebration(square) => Some(square),
-            _ => None,
+        let (which, celebrated) = match page {
+            Page::Celebration(square) => (rules::quilt_of(square), Some(square)),
+            _ => (quilt.working_on(), None),
         };
         let mut view = QuiltView {
             app,
             quilt,
             page,
+            which,
             celebrated,
-            sheet: None,
-            sprites: None,
+            played: [false; ALL],
+            going_on: false,
+            sheets: Default::default(),
+            up: None,
+            next: None,
+            other: None,
+            asked_next: None,
             started: None,
             pulled: false,
+            hurried: false,
+            bursts: Vec::new(),
+            turned: None,
+            turning_to: None,
             hovered: None,
             lifted: [0.; SQUARES],
             last_frame: Instant::now(),
@@ -127,7 +166,8 @@ impl QuiltView {
             focus: cx.focus_handle(),
             held_at: None,
         };
-        view.draw_sprites(cx);
+        view.draw_pictures(which, celebrated, cx);
+        view.draw_other(cx);
         view
     }
 
@@ -135,84 +175,150 @@ impl QuiltView {
         &self.focus
     }
 
-    /// The runner's newest: a square earned meanwhile goes on.
+    /// The ones waiting go on one after another: it was opened to see them.
+    pub(crate) fn play_the_rest(&mut self) {
+        self.going_on = true;
+    }
+
+    /// The runner's newest: a square earned while the quilt hangs there has
+    /// its party now.
     pub(crate) fn update_quilt(&mut self, quilt: Quilt, cx: &mut Context<Self>) {
-        let earned = self.quilt.earned() != quilt.earned();
+        let sewn = |quilt: &Quilt, played| [0, 1].map(|q| quilt.sewn_on(q, played));
+        let was = sewn(&self.quilt, &self.played);
+        let had = self.quilt.quilts();
         self.quilt = quilt;
-        if earned && self.page == Page::Hanging {
-            self.draw_sprites(cx);
+        if self.page == Page::Hanging {
+            let now = sewn(&self.quilt, &self.played);
+            let waiting = self.quilt.waiting(&self.played);
+            if let Some(new) = waiting.first().filter(|_| self.going_on) {
+                self.celebrate(*new, cx);
+            } else if was != now {
+                self.draw_pictures(self.which, None, cx);
+                self.draw_other(cx);
+            } else if had != self.quilt.quilts() {
+                self.draw_other(cx);
+            }
         }
         cx.notify();
     }
 
-    fn draw_sprites(&mut self, cx: &mut Context<Self>) {
-        let (earned, new) = (self.quilt.earned(), self.celebrated);
-        let sheet = self.sheet.clone();
-        let drawn = cx.background_executor().spawn(async move {
-            let sheet = match sheet {
-                Some(sheet) => sheet,
-                None => Arc::new(Sheet::read()?),
-            };
-            let sprites = Sprites::draw(&sheet, &earned, new);
-            Ok::<_, image::ImageError>((sheet, sprites))
-        });
-        cx.spawn(async move |this, cx| {
-            let drawn = drawn.await;
-            this.update(cx, |this, cx| match drawn {
-                Ok((sheet, sprites)) => {
-                    this.sheet = Some(sheet);
-                    if let Some(old) = this.sprites.replace(sprites) {
-                        old.all().for_each(|image| cx.drop_image(image, None));
-                    }
-                    if this.started.is_none() {
-                        this.started = Some(Instant::now());
-                        this.last_frame = Instant::now();
-                    }
-                    if this.page == Page::Share {
-                        this.draw_share(cx);
-                    }
-                    cx.notify();
-                }
-                Err(e) => super::log(&format!("can't read its pictures: {e}")),
-            })
-            .ok();
-        })
-        .detach();
+    /// The squares still to go on after this one.
+    fn still_waiting(&self) -> Vec<usize> {
+        if self.going_on {
+            self.quilt.waiting(&self.played)
+        } else {
+            Vec::new()
+        }
     }
 
-    pub(crate) fn go(&mut self, page: Page, cx: &mut Context<Self>) {
+    /// A party for a square, from the start.
+    fn celebrate(&mut self, new: usize, cx: &mut Context<Self>) {
+        self.which = rules::quilt_of(new);
+        self.celebrated = Some(new);
+        self.pulled = false;
+        self.hurried = false;
+        self.up_with(Page::Celebration(new));
+        self.started = None;
+        self.draw_pictures(self.which, Some(new), cx);
+        cx.notify();
+    }
+
+    /// The next square drops in, once it's drawn. The quilt's already up, so
+    /// it's only opened again for the other one.
+    fn celebrate_next(&mut self, new: usize, now: Instant, cx: &mut Context<Self>) {
+        let Some(drawn) = self.next.take_if(|p| p.new == Some(new)) else {
+            return;
+        };
+        if let (Some(started), Some(last)) = (self.started, self.celebrated) {
+            let tight = started + Duration::from_secs_f32(beat::TIGHT);
+            self.bursts.push((tight, rules::on_quilt(last)));
+        }
+        let opened = if drawn.quilt == self.which {
+            beat::OPEN
+        } else {
+            0.
+        };
+        self.which = drawn.quilt;
+        self.celebrated = Some(new);
+        self.pulled = false;
+        self.hurried = false;
+        self.up_with(Page::Celebration(new));
+        self.started = now
+            .checked_sub(Duration::from_secs_f32(opened))
+            .or(Some(now));
+        pictures::drop_later(self.up.replace(drawn), cx);
+    }
+
+    fn up_with(&mut self, page: Page) {
         self.page = page;
         self.hovered = None;
         self.lifted = [0.; SQUARES];
-        self.started = self.sprites.is_some().then(Instant::now);
+        self.turned = None;
+        self.turning_to = None;
         self.last_frame = Instant::now();
-        if page == Page::Share {
-            self.draw_share(cx);
-        }
-        if page == Page::Hanging {
-            self.tell_seen(false, cx);
-        }
+    }
+
+    pub(super) fn share(&mut self, cx: &mut Context<Self>) {
+        self.up_with(Page::Share);
+        self.started = self.up.is_some().then(Instant::now);
+        self.draw_share(cx);
         cx.notify();
     }
 
-    /// Everything on it's been looked at, or what a celebration was for.
-    fn tell_seen(&self, celebrating: bool, cx: &mut Context<Self>) {
+    /// The quilt as it hangs, once any square still waiting has gone on.
+    pub(super) fn hang(&mut self, cx: &mut Context<Self>) {
+        self.going_on = true;
+        if let Some(new) = self.still_waiting().first() {
+            return self.celebrate(*new, cx);
+        }
+        self.celebrated = None;
+        self.up_with(Page::Hanging);
+        self.started = self.up.is_some().then(Instant::now);
+        // Sewn on now, so it's lifted off the quilt as the rest are.
+        if let Some(falling) = self.up.as_mut().and_then(|up| up.sprites.falling.take()) {
+            falling.all().for_each(|image| cx.drop_image(image, None));
+        }
+        self.draw_other(cx);
+        cx.notify();
+    }
+
+    /// Slides across to the other quilt.
+    pub(crate) fn turn_to(&mut self, quilt: usize, cx: &mut Context<Self>) {
+        if quilt == self.which || quilt >= self.quilt.quilts() || self.page != Page::Hanging {
+            return;
+        }
+        if self.other.as_ref().is_none_or(|p| p.quilt != quilt) {
+            self.turning_to = Some(quilt);
+            return self.draw_other(cx);
+        }
+        std::mem::swap(&mut self.up, &mut self.other);
+        self.which = quilt;
+        self.up_with(Page::Hanging);
+        self.turned = Some(Instant::now());
+        self.started = self.turned;
+        cx.notify();
+    }
+
+    fn tell_seen(&self, square: usize, cx: &mut Context<Self>) {
         let app = self.app.clone();
         cx.defer(move |cx| {
-            app.update(cx, |app, cx| app.mark_quilt_seen(celebrating, cx))
+            app.update(cx, |app, cx| app.mark_quilt_seen(square, cx))
                 .ok();
         });
     }
 
     fn draw_share(&mut self, cx: &mut Context<Self>) {
-        let Some(sheet) = self.sheet.clone() else {
+        let Some(sheet) = self.sheets[self.which].clone() else {
             return;
         };
         let threads = self
             .celebrated
             .and_then(rules::count_of)
             .unwrap_or(self.quilt.stats.threads);
-        let share = Share::new(&Share::order(&self.quilt, self.celebrated), threads);
+        let share = Share::new(
+            &Share::order(&self.quilt, self.which, self.celebrated),
+            threads,
+        );
         self.sharing.share = Some(share.clone());
         self.sharing.video = Video::No;
         self.sharing.saved = None;
@@ -245,8 +351,9 @@ impl QuiltView {
     pub(crate) fn drop_pictures(&mut self, cx: &mut Context<Self>) {
         let sharing = std::mem::take(&mut self.sharing);
         let shares = [sharing.front, sharing.before].into_iter().flatten();
-        let sprites = self.sprites.take().into_iter().flat_map(Sprites::all);
-        for image in shares.chain(sprites) {
+        let drawn = [self.up.take(), self.next.take(), self.other.take()];
+        let drawn = drawn.into_iter().flatten().flat_map(|p| p.sprites.all());
+        for image in shares.chain(drawn) {
             cx.drop_image(image, None);
         }
     }
@@ -258,12 +365,17 @@ impl QuiltView {
         })
     }
 
-    /// A click on the page: hurries the sewing along, or closes.
+    /// A click on the page: hurries the sewing along, then the next square,
+    /// or closes.
     fn click_behind(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.page, Page::Celebration(_)) && !self.pulled {
+        let celebrating = matches!(self.page, Page::Celebration(_));
+        if celebrating && !self.pulled {
             if let Some(tight) = Instant::now().checked_sub(Duration::from_secs_f32(beat::TIGHT)) {
                 self.started = Some(tight);
             }
+            cx.notify();
+        } else if celebrating && !self.still_waiting().is_empty() {
+            self.hurried = true;
             cx.notify();
         } else {
             self.close(cx);
@@ -335,7 +447,9 @@ impl QuiltView {
             Video::Making => return cx.notify(),
             Video::No | Video::Made(_) | Video::Failed => {}
         }
-        let (Some(sheet), Some(share)) = (self.sheet.clone(), self.sharing.share.clone()) else {
+        let (Some(sheet), Some(share)) =
+            (self.sheets[self.which].clone(), self.sharing.share.clone())
+        else {
             return;
         };
         self.sharing.video = Video::Making;
@@ -565,138 +679,75 @@ impl QuiltView {
             .into_any_element()
     }
 
-    /// The words and buttons beside the quilt, once the thread's tight.
-    fn celebration_words(&self, square: usize, t: f32, k: f32, cx: &mut Context<Self>) -> Div {
-        let since = if cx.reduce_motion() {
-            9.
-        } else {
-            t - beat::TIGHT
+    /// Moves a party on: marks its square seen as the thread pulls tight, has
+    /// the next one waiting drawn, and drops that in when it's time.
+    fn move_on(&mut self, now: Instant, still: bool, cx: &mut Context<Self>) {
+        let Page::Celebration(new) = self.page else {
+            return;
         };
-        let threads = rules::count_of(square).unwrap_or(self.quilt.stats.threads);
-        let stats = self.quilt.stats;
-        let stat = |n: u64, what: &'static str| {
-            (n > 1).then(|| {
-                v_flex()
-                    .child(
-                        div()
-                            .text_size(px(24. * k))
-                            .line_height(px(30. * k))
-                            .font_weight(FontWeight::BOLD)
-                            .child(rules::with_commas(n)),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13. * k))
-                            .text_color(rgb(MUTED))
-                            .child(what),
-                    )
-            })
+        let t = self.seconds(now);
+        if self.up.is_none() || (!still && t < beat::TIGHT) {
+            return;
+        }
+        if !self.pulled {
+            self.pulled = true;
+            self.played[new] = true;
+            self.tell_seen(new, cx);
+        }
+        let Some(next) = self.still_waiting().first().copied() else {
+            return;
         };
-        let buttons = h_flex()
-            .gap(px(10.))
-            .child(
-                button("quilt-to-share", "Share", "Share your quilt", true)
-                    .on_click(cx.listener(|this, _, _, cx| this.go(Page::Share, cx))),
-            )
-            .child(
-                button("quilt-to-hanging", "My quilt", "See every square", false).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.celebrated = None;
-                        this.go(Page::Hanging, cx)
-                    }),
-                ),
-            );
-        v_flex()
-            .child(line(since, 0, 0., k).child(heading(
-                format!("{} threads", rules::with_commas(threads)),
-                44. * rules::heading_scale(since),
-                k,
-            )))
-            .child(
-                line(since, 1, 10., k)
-                    .text_size(px(16. * k))
-                    .text_color(rgb(MUTED))
-                    .child(rules::line_for(threads)),
-            )
-            .child(
-                line(since, 2, 26., k).child(
-                    h_flex()
-                        .gap(px(30. * k))
-                        .children(stat(stats.days_in_a_row, "days in a row"))
-                        .children(stat(stats.most_in_a_day, "in one day"))
-                        .children(stat(stats.agents, "different agents")),
-                ),
-            )
-            .child(line(since, 3, 28., k).child(buttons))
+        if self.asked_next != Some(next) {
+            self.asked_next = Some(next);
+            self.draw_pictures(rules::quilt_of(next), Some(next), cx);
+        }
+        let due = if still { beat::NEXT_STILL } else { beat::NEXT };
+        if (t >= due || self.hurried) && self.held_at.is_none() {
+            self.celebrate_next(next, now, cx);
+        }
     }
 
-    fn hanging_words(&self, t: f32, k: f32, cx: &mut Context<Self>) -> Div {
-        if let Some(square) = self.hovered {
-            let design = rules::DESIGNS[square];
-            let progress = self.quilt.squares[square].progress;
-            return v_flex()
-                .child(heading(design.name.to_owned(), 34., k))
-                .child(
-                    div()
-                        .mt(px(8. * k))
-                        .text_size(px(16. * k))
-                        .text_color(rgb(MUTED))
-                        .child(design.how),
-                )
-                .children(progress.filter(|p| p.of > 0).map(|p| {
-                    let part = (p.have as f32 / p.of as f32).clamp(0., 1.);
-                    div()
-                        .mt(px(16. * k))
-                        .w(px(240. * k))
-                        .h(px(4. * k))
-                        .rounded_full()
-                        .bg(rgb(0x444444))
-                        .child(
-                            div()
-                                .h_full()
-                                .w(relative(part))
-                                .rounded_full()
-                                .bg(rgb(GREEN)),
-                        )
-                }));
+    /// The paper in the air: this party's, and any before it still falling.
+    fn paper(&mut self, now: Instant, t: f32, place: &Place, window: Spot) -> Vec<rules::Paper> {
+        let gone = rules::PAPER + 0.3;
+        let since = |at: &Instant| now.saturating_duration_since(*at).as_secs_f32();
+        self.bursts.retain(|(tight, _)| since(tight) < gone);
+        let mut going: Vec<(f32, usize)> = self
+            .bursts
+            .iter()
+            .map(|(tight, square)| (since(tight), *square))
+            .collect();
+        if let Page::Celebration(new) = self.page {
+            going.push((t - beat::TIGHT, rules::on_quilt(new)));
         }
-        let since = if cx.reduce_motion() { 9. } else { t };
-        let left: Vec<usize> = (0..SQUARES).filter(|i| !self.quilt.is_earned(*i)).collect();
-        let gap = if left.len() > 8 { 6. } else { 13. };
-        let rows = left.iter().map(|i| {
-            let so_far = self.quilt.squares[*i].progress;
-            h_flex()
-                .justify_between()
-                .text_size(px(14. * k))
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(rules::DESIGNS[*i].how),
-                )
-                .children(so_far.map(|p| {
-                    div()
-                        .text_color(rgb(MUTED))
-                        .child(format!("{} so far", rules::with_commas(p.have)))
-                }))
-        });
-        let count = self.quilt.earned_count();
-        v_flex()
-            .child(line(since, 0, 0., k).child(heading(format!("{count} of {SQUARES}"), 38., k)))
-            .child(
-                line(since, 1, 20., k)
-                    .w(px(340. * k))
-                    .child(v_flex().gap(px(gap * k)).children(rows)),
-            )
-            .when(count > 0, |s| {
-                s.child(
-                    line(since, 2, 28., k).child(
-                        h_flex().child(
-                            button("quilt-to-share", "Share", "Share your quilt", true)
-                                .on_click(cx.listener(|this, _, _, cx| this.go(Page::Share, cx))),
-                        ),
-                    ),
-                )
+        going
+            .into_iter()
+            .flat_map(|(since, square)| {
+                let cannons = rules::cannons(place.middle_of(square), window);
+                (0u64..).zip(cannons).flat_map(move |(i, cannon)| {
+                    let seed = 40 + i + square as u64 * 3;
+                    rules::paper(&cannon, seed, since - cannon.delay)
+                })
             })
+            .collect()
+    }
+
+    /// Lifts the square pointed at and lets the last one down. Whether any
+    /// is still moving.
+    fn lift(&mut self, now: Instant, still: bool) -> bool {
+        let since = now.duration_since(self.last_frame).as_secs_f32().min(0.1);
+        let mut moving = false;
+        for (i, up) in self.lifted.iter_mut().enumerate() {
+            let to = if self.hovered == Some(i) { 1. } else { 0. };
+            let left = to - *up;
+            if left.abs() < 0.004 || still {
+                *up = to;
+            } else {
+                *up += left * (1. - (-since * 16.).exp());
+                moving = true;
+            }
+        }
+        moving
     }
 
     /// The quilt with its words beside it.
@@ -706,61 +757,45 @@ impl QuiltView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let still = cx.reduce_motion();
+        self.move_on(now, still, cx);
         let viewport = window.viewport_size();
         let (w, h) = (f32::from(viewport.width), f32::from(viewport.height));
-        let across = QUILT + GAP + SIDE;
-        let k = ((w - 90.) / across)
-            .min((h - 120.) / QUILT)
-            .clamp(0.3, 1.35);
-        let (left, top) = ((w - across * k) / 2., (h - QUILT * k) / 2.);
-        let square = QUILT * k / rules::SIDE as f32;
-        let middle = point(px(left + QUILT * k / 2.), px(top + QUILT * k / 2.));
-        let still = cx.reduce_motion();
+        let place = Place::within(w, h);
+        let k = place.k;
         let mut t = self.seconds(now);
-        let mut moving = false;
-        let (words, patches, camera, paper) = match self.page {
+        let paper = if still {
+            Vec::new()
+        } else {
+            self.paper(now, t, &place, (w, h))
+        };
+        let mut moving = !paper.is_empty();
+        let sewn = self.quilt.sewn_on(self.which, &self.played);
+        let (words, patches, camera, fluff) = match self.page {
             Page::Celebration(new) => {
                 if still {
                     t = t.max(beat::END);
                 }
-                moving = !still && t < beat::TIGHT + 0.3 + rules::PAPER;
-                if t >= beat::TIGHT && !self.pulled && self.sprites.is_some() {
-                    self.pulled = true;
-                    self.tell_seen(true, cx);
-                }
-                let (col, row) = rules::place(new);
-                let at = (left + (col + 0.5) * square, top + (row + 0.5) * square);
-                let paper: Vec<rules::Paper> = rules::cannons(at, (w, h))
-                    .iter()
-                    .enumerate()
-                    .filter(|_| !still)
-                    .flat_map(|(i, cannon)| {
-                        rules::paper(cannon, 40 + i as u64, t - beat::TIGHT - cannon.delay)
-                    })
-                    .collect();
+                let last = self.still_waiting().is_empty();
+                moving |= (!still && t < beat::TIGHT + 0.3 + rules::PAPER) || !last;
+                let at = rules::on_quilt(new);
                 (
-                    (t >= beat::TIGHT).then(|| self.celebration_words(new, t, k, cx)),
-                    rules::celebration(t, new, &self.quilt.earned()),
-                    rules::camera(t, new),
-                    paper,
+                    (t >= beat::TIGHT).then(|| self.celebration_words(new, t, k, last, cx)),
+                    rules::celebration(t, at, &sewn),
+                    rules::camera(t, at),
+                    if still {
+                        Vec::new()
+                    } else {
+                        rules::fluff(t, at)
+                    },
                 )
             }
             _ => {
-                let since = now.duration_since(self.last_frame).as_secs_f32().min(0.1);
-                for (i, up) in self.lifted.iter_mut().enumerate() {
-                    let to = if self.hovered == Some(i) { 1. } else { 0. };
-                    let left = to - *up;
-                    if left.abs() < 0.004 || still {
-                        *up = to;
-                    } else {
-                        *up += left * (1. - (-since * 16.).exp());
-                        moving = true;
-                    }
-                }
+                moving |= self.lift(now, still);
                 moving |= !still && t < 1.2;
                 (
                     Some(self.hanging_words(t, k, cx)),
-                    rules::hanging(&self.quilt.earned(), &self.lifted),
+                    rules::hanging(&sewn, &self.lifted),
                     Camera::STILL,
                     Vec::new(),
                 )
@@ -770,24 +805,42 @@ impl QuiltView {
         if moving && self.held_at.is_none() {
             window.request_animation_frame();
         }
-        let Some(sprites) = self.sprites.clone() else {
+        let Some(up) = &self.up else {
             return div().into_any_element();
         };
-        let stage = Stage {
-            middle,
-            square,
+        // The other quilt goes out to one side as this one comes in from the
+        // other: the second from the right.
+        let turning = self
+            .turned
+            .filter(|_| !still)
+            .map(|at| rules::turning(now.duration_since(at).as_secs_f32()));
+        let (on, off) = turning.unwrap_or((1., 0.));
+        let side = if self.which > 0 { k } else { -k };
+        let stage = |across: f32, camera: Camera| Stage {
+            middle: point(place.middle.x + px(across), place.middle.y),
+            square: place.square,
             camera,
         };
-        let fluff = match self.page {
-            Page::Celebration(new) if !still => rules::fluff(t, new),
-            _ => Vec::new(),
-        };
-        let drawn = canvas(
-            |_, _, _| {},
-            move |_, _, window, _| {
-                paint::quilt(&stage, &sprites, &patches, t, window);
-                paint::fluff(&stage, &fluff, window);
-            },
+        let going = self.other.as_ref().filter(|_| on < 1.).map(|other| {
+            let sewn = self.quilt.sewn_on(other.quilt, &self.played);
+            let patches = rules::hanging(&sewn, &[0.; SQUARES]);
+            let across = (off - 70.) * side;
+            drawing(
+                stage(across, Camera::STILL),
+                other,
+                patches,
+                Vec::new(),
+                t,
+                1. - on,
+            )
+        });
+        let quilt = drawing(
+            stage(off * side, camera),
+            up,
+            patches,
+            fluff,
+            t,
+            camera.opacity * on,
         );
         let hanging = self.page == Page::Hanging;
         div()
@@ -795,46 +848,16 @@ impl QuiltView {
             .top_0()
             .left_0()
             .size_full()
+            .children(going)
             // Comes up out of the dark as it opens.
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .opacity(camera.opacity)
-                    .child(drawn.size_full()),
-            )
-            .when(hanging, |s| {
-                s.child(
-                    div()
-                        .id("quilt-squares")
-                        .absolute()
-                        .left(px(left))
-                        .top(px(top))
-                        .size(px(QUILT * k))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
-                            let col = (f32::from(e.position.x) - left) / square;
-                            let row = (f32::from(e.position.y) - top) / square;
-                            let side = 0. ..rules::SIDE as f32;
-                            let on = (side.contains(&col) && side.contains(&row))
-                                .then(|| row as usize * rules::SIDE + col as usize);
-                            this.point_at(on, cx);
-                        }))
-                        .on_hover(cx.listener(|this, over: &bool, _, cx| {
-                            if !over {
-                                this.point_at(None, cx);
-                            }
-                        })),
-                )
-            })
+            .child(quilt)
+            .when(hanging, |s| s.child(self.pointing(&place, cx)))
             .children(words.map(|words| {
                 // Held in the middle of the quilt's height.
                 div()
                     .absolute()
-                    .left(px(left + (QUILT + GAP) * k))
-                    .top(px(top))
+                    .left(px(place.left + (QUILT + GAP) * k))
+                    .top(px(place.top))
                     .w(px(SIDE * k))
                     .h(px(QUILT * k))
                     .flex()
@@ -856,12 +879,43 @@ impl QuiltView {
             .into_any_element()
     }
 
+    /// Takes the pointer over the quilt, for the square it's on.
+    fn pointing(&self, place: &Place, cx: &mut Context<Self>) -> impl IntoElement {
+        let (left, top, square) = (place.left, place.top, place.square);
+        div()
+            .id("quilt-squares")
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .size(px(square * rules::SIDE as f32))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
+                let col = (f32::from(e.position.x) - left) / square;
+                let row = (f32::from(e.position.y) - top) / square;
+                let side = 0. ..rules::SIDE as f32;
+                let on = (side.contains(&col) && side.contains(&row))
+                    .then(|| row as usize * rules::SIDE + col as usize);
+                this.point_at(on, cx);
+            }))
+            .on_hover(cx.listener(|this, over: &bool, _, cx| {
+                if !over {
+                    this.point_at(None, cx);
+                }
+            }))
+    }
+
+    /// Which place on the quilt that's up is pointed at.
     pub(crate) fn point_at(&mut self, square: Option<usize>, cx: &mut Context<Self>) {
         if self.hovered != square {
             self.hovered = square;
             self.last_frame = Instant::now();
             cx.notify();
         }
+    }
+
+    /// The square pointed at.
+    fn pointed(&self) -> Option<usize> {
+        self.hovered.map(|place| self.which * SQUARES + place)
     }
 
     #[cfg(feature = "automation")]
@@ -874,9 +928,12 @@ impl QuiltView {
         serde_json::json!({
             "page": page,
             "celebrating": self.celebrated.map(|i| rules::DESIGNS[i].id),
-            "drawn": self.sprites.is_some(),
+            "drawn": self.up.is_some(),
             "sewn": self.pulled,
-            "pointedAt": self.hovered.map(|i| rules::DESIGNS[i].name),
+            "quilt": self.which + 1,
+            "earned": self.quilt.earned_on(self.which),
+            "waiting": self.still_waiting().len(),
+            "pointedAt": self.pointed().map(|i| rules::DESIGNS[i].name),
             "shareFrame": self.sharing.front.is_some(),
             "saved": self.sharing.saved.as_ref().map(|p| p.to_string_lossy().into_owned()),
         })
@@ -946,55 +1003,66 @@ impl Render for QuiltView {
     }
 }
 
-fn heading(text: String, size: f32, k: f32) -> Div {
-    div()
-        .text_size(px(size * k))
-        .line_height(px(size * 1.1 * k))
-        .font_weight(FontWeight::BOLD)
-        .whitespace_nowrap()
-        .child(text)
+/// Where the quilt is in the window.
+struct Place {
+    left: f32,
+    top: f32,
+    /// How many points a square is.
+    square: f32,
+    middle: Point<Pixels>,
+    /// The mockup's window's points, in this one's.
+    k: f32,
 }
 
-/// A line of the words, on its way up into place: the `nth` of them, `above`
-/// points under the last.
-fn line(since: f32, nth: usize, above: f32, k: f32) -> Div {
-    let on = rules::line_in(since, nth);
-    div()
-        .mt(px(above * k))
-        .relative()
-        .top(px((1. - on) * 14. * k))
-        .opacity(rules::along(since - nth as f32 * 0.08, 0., 0.3))
+impl Place {
+    fn within(w: f32, h: f32) -> Self {
+        let across = QUILT + GAP + SIDE;
+        let k = ((w - 90.) / across)
+            .min((h - 120.) / QUILT)
+            .clamp(0.3, 1.35);
+        let (left, top) = ((w - across * k) / 2., (h - QUILT * k) / 2.);
+        Place {
+            left,
+            top,
+            square: QUILT * k / rules::SIDE as f32,
+            middle: point(px(left + QUILT * k / 2.), px(top + QUILT * k / 2.)),
+            k,
+        }
+    }
+
+    fn middle_of(&self, square: usize) -> Spot {
+        let (col, row) = rules::place(square);
+        (
+            self.left + (col + 0.5) * self.square,
+            self.top + (row + 0.5) * self.square,
+        )
+    }
 }
 
-fn button(
-    id: &'static str,
-    label: &'static str,
-    tip: &'static str,
-    main: bool,
-) -> gpui_kit::base::ObservedElement<Stateful<Div>> {
-    let fill: Hsla = if main { rgb(BLUE) } else { rgb(0x3a3a3d) }.into();
-    let lit = Hsla {
-        l: (fill.l * 1.15).min(1.),
-        ..fill
-    };
-    tipped(
-        div()
-            .id(id)
-            .h(px(36.))
-            .px(px(18.))
-            .flex()
-            .items_center()
-            .rounded(px(9.))
-            .bg(fill)
-            .hover(move |s| s.bg(lit))
-            .active(|s| s.opacity(0.8))
-            .cursor_pointer()
-            .text_size(px(14.))
-            .text_color(white())
-            .font_weight(FontWeight::SEMIBOLD)
-            .whitespace_nowrap()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(label),
-        tip,
-    )
+/// One quilt, over the whole page.
+fn drawing(
+    stage: Stage,
+    drawn: &Pictures,
+    patches: Vec<Patch>,
+    fluff: Vec<Fluff>,
+    t: f32,
+    opacity: f32,
+) -> Div {
+    let sprites = drawn.sprites.clone();
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .opacity(opacity)
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |_, _, window, _| {
+                    paint::quilt(&stage, &sprites, &patches, t, window);
+                    paint::fluff(&stage, &fluff, window);
+                },
+            )
+            .size_full(),
+        )
 }

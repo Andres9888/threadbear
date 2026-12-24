@@ -9,7 +9,7 @@ reminder: 514bceb9
 
 ## What it does
 
-Threadbear keeps a quilt for you, with 16 squares to earn: your 100th thread, a thread every day for a month, one started at 3 am, and so on. A big thread count gets a party in the window, with the square sewn on, confetti and a video or picture you can share. The rest get a quiet note. A quilt button shows on the left bar when there's a new square and goes once you've looked. Find it any time in ⌘K. Squares are yours for good, even if you delete threads. Mac, Windows and Linux app only.
+Threadbear keeps two quilts for you, with 16 squares each to earn: your 100th thread, a thread every day for a month, one started at 3 am, and so on. The second starts empty and counts from the day you get it. A new square gets a quiet note and a quilt button on the left bar. Open it and the square is sewn on with confetti, and there's a video or picture you can share. A big thread count takes the window over by itself. Find it any time in ⌘K. Squares are yours for good, even if you delete threads. Mac, Windows and Linux app only.
 
 ## Lives in
 
