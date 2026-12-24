@@ -318,7 +318,7 @@ impl QuiltView {
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
-        if let Some(path) = &self.sharing.saved {
+        if let Some(path) = self.sharing.saved.as_ref().filter(|p| p.exists()) {
             let path = path.to_string_lossy().into_owned();
             crate::open_gate::reveal(&path, crate::open_gate::Origin::ThisMac, cx);
         } else {
@@ -331,9 +331,9 @@ impl QuiltView {
     fn with_video(&mut self, wanted: For, cx: &mut Context<Self>) {
         self.sharing.wanted = Some(wanted);
         match &self.sharing.video {
-            Video::Made(path) => return self.use_video(&path.clone(), cx),
+            Video::Made(path) if path.exists() => return self.use_video(&path.clone(), cx),
             Video::Making => return cx.notify(),
-            Video::No | Video::Failed => {}
+            Video::No | Video::Made(_) | Video::Failed => {}
         }
         let (Some(sheet), Some(share)) = (self.sheet.clone(), self.sharing.share.clone()) else {
             return;
@@ -345,6 +345,14 @@ impl QuiltView {
         });
         cx.spawn(async move |this, cx| {
             let made = made.await;
+            // Wayland takes a copy only from the app being used, so one made
+            // while another was waits for this one again.
+            while cx.update(|cx| cx.compositor_name() == "Wayland" && cx.active_window().is_none())
+            {
+                cx.background_executor()
+                    .timer(Duration::from_millis(300))
+                    .await;
+            }
             this.update(cx, |this, cx| {
                 match made {
                     Ok(path) => {

@@ -41,7 +41,9 @@ pub(crate) fn pictures_and_files(item: &ClipboardItem) -> Vec<(&'static str, Vec
 /// The words of a copy. None for one that's only a picture or files, so an app
 /// that takes words first isn't handed an empty line or a path instead.
 pub(crate) fn words(item: &ClipboardItem) -> Option<String> {
-    let mut entries = item.entries().iter();
-    let any = entries.any(|entry| matches!(entry, ClipboardEntry::String(_)));
-    (any || pictures_and_files(item).is_empty()).then(|| item.text().unwrap_or_default())
+    let entries = item.entries();
+    let any = entries
+        .iter()
+        .any(|entry| matches!(entry, ClipboardEntry::String(_)));
+    (any || entries.is_empty()).then(|| item.text().unwrap_or_default())
 }

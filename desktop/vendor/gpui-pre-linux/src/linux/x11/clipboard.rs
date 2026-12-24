@@ -721,6 +721,10 @@ impl Inner {
             if let Some(data_list) = &*data {
                 success = match data_list.iter().find(|d| d.format == event.target) {
                     Some(data) => {
+                        // Ours: in pieces, as a picture can be bigger than one
+                        // request, and an error here ends every later copy.
+                        const PIECE: usize = 128 * 1024;
+                        let first = data.bytes.len().min(PIECE);
                         self.server
                             .conn
                             .change_property8(
@@ -728,9 +732,21 @@ impl Inner {
                                 event.requestor,
                                 event.property,
                                 event.target,
-                                &data.bytes,
+                                &data.bytes[..first],
                             )
                             .map_err(into_unknown)?;
+                        for piece in data.bytes[first..].chunks(PIECE) {
+                            self.server
+                                .conn
+                                .change_property8(
+                                    PropMode::APPEND,
+                                    event.requestor,
+                                    event.property,
+                                    event.target,
+                                    piece,
+                                )
+                                .map_err(into_unknown)?;
+                        }
                         self.server.conn.flush().map_err(into_unknown)?;
                         true
                     }

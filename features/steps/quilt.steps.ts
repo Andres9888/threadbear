@@ -4,6 +4,7 @@
 import { Given, Then, When } from '@cucumber/cucumber';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import path from 'node:path';
 import { pastedFile, pastedPicture } from '../support/other-app.ts';
 import type { ThreadbearWorld } from '../support/world.ts';
 
@@ -165,7 +166,10 @@ Then('the video is on the clipboard', { timeout: 120_000 }, async function (this
   assert.match(file, /threadbear-5000-threads(-\d+)?\.mp4$/);
   const video = fs.readFileSync(file);
   // Linux copies the one in Downloads, which is this computer's own.
-  if (process.platform === 'linux') fs.rmSync(file);
+  if (process.platform === 'linux') {
+    fs.rmSync(file);
+    assert.equal(path.basename(path.dirname(file)), 'Downloads');
+  }
   assert.equal(video.toString('latin1', 4, 8), 'ftyp');
   assert.ok(video.length > 500_000, `the video is ${video.length} bytes`);
 });

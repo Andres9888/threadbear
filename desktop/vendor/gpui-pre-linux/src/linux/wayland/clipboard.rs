@@ -249,6 +249,15 @@ impl Clipboard {
     }
 
     pub fn send_bytes(&self, fd: OwnedFd, bytes: Vec<u8>) {
+        // Ours: a picture is bigger than a pipe holds, and writing one to an app
+        // slow to read it held up this whole app. The flag is the pipe's, so
+        // setting it on a copy of the handle does.
+        let unblocked = filedescriptor::FileDescriptor::dup(&fd)
+            .and_then(|mut pipe| pipe.set_non_blocking(true));
+        if let Err(err) = unblocked {
+            log::error!("couldn't send the clipboard: {err}");
+            return;
+        }
         let mut written = 0;
         self.loop_handle
             .insert_source(

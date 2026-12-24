@@ -35,8 +35,9 @@ export async function pastedFile(world: ThreadbearWorld): Promise<string> {
     return first ? fileURLToPath(first) : '';
   }
   if (process.platform === 'win32') {
-    const { stdout } = await run('powershell.exe', ['-NoProfile', '-STA', '-Command', '(Get-Clipboard -Format FileDropList).FullName'], { timeout: 30_000 });
-    return stdout.trim();
+    // It fails while another program has the clipboard open, so the caller asks again.
+    const got = await run('powershell.exe', ['-NoProfile', '-STA', '-Command', '(Get-Clipboard -Format FileDropList).FullName'], { timeout: 30_000 }).catch(() => ({ stdout: '' }));
+    return got.stdout.trim();
   }
   return okValue(await world.app.do({ cmd: 'clipboard', type: 'file' }));
 }
