@@ -3791,6 +3791,9 @@ export class Runner {
 
   async deliver(st: ThreadState, msg: QueuedSend, live?: LiveLook): Promise<void> {
     const { rec, rt } = st;
+    // The runner's own message, which starts a queued council and reaches no
+    // CLI: the council's own checks say whether it may (runner/council.ts).
+    if (this.isCouncilStart(msg)) return void (await this.queuedCouncilTurn(st));
     const off = this.offKeptPool(rec);
     if (off) throw new Error(keptElsewhere(off));
     // Deleted (which leaves rt.turn as it was) or interrupted meanwhile.

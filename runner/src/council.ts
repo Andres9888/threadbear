@@ -452,6 +452,9 @@ function unwrapped(reply: string): string {
   if (!m || last < m[0].length || !text.slice(last).trim().startsWith(m[1]!) || /[^`~\s]/.test(text.slice(last))) return reply;
   const inner = text.slice(m[0].length, last);
   if (fencedBlocks(text)[0]?.to === text.length) return inner.trim();
+  // The first marks in it are bare: they close the block the reply begins with.
+  const first = /^[ \t]*(?:`{3,}|~{3,})[^\n]*/m.exec(inner)?.[0].trim();
+  if (first?.startsWith(m[1]!) && !/[^`~]/.test(first)) return reply;
   const marks = inner.split('\n').filter((l) => /^[ \t]*(?:`{3,}(?!.*`)|~{3,})/.test(l)).length;
   return marks === fencedBlocks(inner).length * 2 ? inner.trim() : reply;
 }

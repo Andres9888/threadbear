@@ -243,6 +243,14 @@ export const councilPart = {
     return c.poolId === undefined || Boolean(this.poolsWithLoginless().find((p) => p.id === c.poolId)?.accountIds.includes(accountId));
   },
 
+  // The same for a thread about to be made for one in `cwd`: a pool that keeps
+  // that folder's threads would put it on another login than the one picked
+  // (new-threads.ts).
+  councilMaySit(this: Runner, rec: ThreadRecord, accountId: string, cwd: string): boolean {
+    const kept = this.keptPool({ cwd, ...keptFrom(this, asBegun(rec)) });
+    return this.councilMayTell(rec.council!, accountId) && (!kept || kept.accountIds.includes(accountId));
+  },
+
   // The runner is on its way out: whatever starts now would be cut off, and
   // a draining one makes no threads.
   councilRestarting(this: Runner, st: ThreadState): boolean {
@@ -486,6 +494,12 @@ export const councilPart = {
     const next = rec.councilNext;
     if (!next) return;
     this.forgetQueued(st);
+    // The seats it has so far go too, as startCouncil sees next. Marked now, so
+    // a runner that starts before then doesn't carry them on.
+    if (next.starting && councilRunning(rec.council)) {
+      moveCouncil(rec.council!, 'stopped', this.isoNow(), why);
+      rec.council!.delivered = true;
+    }
     rec.queue = rec.queue.filter((q) => !this.isCouncilStart(q));
     this.markDirty(st);
     // On disk before it is said to be gone, so no crash brings it back.
@@ -703,6 +717,8 @@ export const councilPart = {
     // the copies were made.
     c.capAt = new Date(this.clock.now() + COUNCIL_CAP_MS).toISOString();
     this.setCouncilDeadline(st, COUNCIL_ROUND_MS);
+    // On disk before it is said to have started, so no crash starts it again.
+    this.saveQueued(st);
     const where = none ? `reading this folder where it is, as no copy could be made (${none.kind === 'none' ? none.detail : ''})` : 'each in its own copy of this folder';
     this.log.info('council started', { threadId: rec.id, council: c.id, seats: c.seats.map((s) => s.threadId) });
     // A seat may have ended while the others were being started.
@@ -717,11 +733,8 @@ export const councilPart = {
   startCouncilSeat(this: Runner, st: ThreadState, pick: CouncilSeatPick, letter: string, made: FolderCopyResult, minutes = Math.round(COUNCIL_ROUND_MS / 60_000)): CouncilSeat {
     const { rec } = st;
     const copy = made.kind === 'copy' ? made.copy : undefined;
-    // The pools may have changed while the copy was made. One that keeps its
-    // threads would also put the seat on another login than the one picked
-    // (new-threads.ts), which isn't the lab this seat is for.
-    const kept = this.keptPool({ cwd: copy?.folder ?? councilFolder(rec), ...keptFrom(this, asBegun(rec)) });
-    if (!this.councilMayTell(rec.council!, pick.accountId) || (kept && !kept.accountIds.includes(pick.accountId))) throw new Error(OFF_POOL);
+    // The pools may have changed while the copy was made.
+    if (!this.councilMaySit(rec, pick.accountId, copy?.folder ?? councilFolder(rec))) throw new Error(OFF_POOL);
     const { thread } = this.create({
       text: seatBrief({ question: rec.council!.question, copy: Boolean(copy), folder: copy?.folder ?? councilFolder(rec), minutes, seats: COUNCIL_SEATS, lean: paidPerToken({ account: { provider: pick.provider } }), byAgent: Boolean(rec.council!.by) }),
       cwd: copy?.folder ?? councilFolder(rec),
@@ -756,7 +769,7 @@ export const councilPart = {
     const minutes = Math.round((kind === 'picker' ? COUNCIL_PICK_MS : COUNCIL_CHAIR_MS) / 60_000);
     for (const r of [...(listFrom(this.cfg.home, 'councilChair') ?? []), ...DEFAULT_CHAIRS]) {
       const account = pick(r.provider);
-      if (!account) continue;
+      if (!account || !this.councilMaySit(rec, account.id, councilFolder(rec))) continue;
       try {
         const { thread } = this.create({
           text: kind === 'picker' ? pickBrief(c, minutes) : chairBrief(c, minutes),
@@ -1046,7 +1059,8 @@ export const councilPart = {
   askCouncilThread(this: Runner, st: ThreadState, w: CouncilWorker, text: string, wakeReason: string): string | undefined {
     const t = this.threads.get(w.threadId);
     if (!t || t.rt.deleted) return CANT_ASK;
-    if (!this.councilMayTell(st.rec.council!, t.rec.accountId)) return OFF_POOL;
+    // Nor one its folder's pool would move to another login first (beforeTurn).
+    if (!this.councilMayTell(st.rec.council!, t.rec.accountId) || this.offKeptPool(t.rec)) return OFF_POOL;
     try {
       const since = this.store.log(t.rec.id).lastSeq;
       // A seat put away since its last turn comes back out for this, as
@@ -1093,7 +1107,7 @@ export const councilPart = {
       for (const letter of order) {
         const seat = c.seats.find((s) => s.letter === letter);
         const from = seat ? this.threads.get(seat.threadId)?.rec : undefined;
-        if (!seat || !from || !this.councilMayTell(c, from.accountId)) continue;
+        if (!seat || !from || !this.councilMaySit(rec, from.accountId, copy.folder)) continue;
         try {
           const { thread } = this.create({
             text: measureBrief({ question: c.question, evidence: { ...e, runBy: letter }, folder: copy.folder, minutes: Math.round(COUNCIL_MEASURE_MS / 60_000), by: c.by }),

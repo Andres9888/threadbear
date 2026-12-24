@@ -419,6 +419,10 @@ Known limits, left as they are:
   first seats can be asked the same question twice.
 - After going back to an older release, Stop there doesn't clear a queued
   council. If the newer release is back within the hour, it still starts.
+- A message sent to the asking agent while its own turn is still running
+  goes to that agent, as any message does, not to the council as a fact.
+- A long script is read from its own file only, but the folder that file
+  is in isn't checked for being a link to somewhere else.
 
 Not built yet, in the order the plan has them: the `council: true`
 choice inside a decision card, keeping what a seat built, and the group
