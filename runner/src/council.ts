@@ -780,14 +780,15 @@ export const FRESH_EYES_SYSTEM = 'You are a fresh pair of eyes on a design quest
 // that agree may share one untested assumption.
 export function freshEyesPrompt(c: CouncilRecord): string {
   const seats = answeredSeats(c);
-  const each = Math.floor(9000 / Math.max(1, seats.length));
   return tidy([
     `${seats.length} models from different labs each answered this design question alone, with the code in front of them. You have not seen the code, which is the point.`,
     '',
     'The question:',
-    fence(clip(c.question, 3000)),
+    fence(clip(c.question, 6000)),
     '',
-    seats.map((a) => `Answer ${a.letter}:\n${fence(clip(a.answer ?? '', each))}`).join('\n\n'),
+    // Whole, as the chair gets them: from the first 3,000 characters of each
+    // it can't say what all of them missed (24 Dec 2026).
+    answersBlock(seats),
     '',
     "Don't pick between them. In under 200 words, say:",
     '1. The one thing they all take for granted that none of them tested, if there is one.',

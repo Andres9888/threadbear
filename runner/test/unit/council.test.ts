@@ -412,6 +412,9 @@ test('council: the later briefs carry the evidence, fresh eyes and what the user
   assert.match(round2, /Evidence 1\. Script by seat B, run by seat A[\s\S]*phone_ms=41[\s\S]*They all assume one device\.[\s\S]*It must work offline\./);
   assert.match(round2, /Start with the word Hold or Changed\. If Changed, the next line starts with "Moved by:"/);
   assert.match(freshEyesPrompt(c), /You have not seen the code[\s\S]*Don't pick between them/);
+  // It says what every answer missed, so it is given each whole, as the chair is.
+  const long = { ...c, question: `Which?${' x'.repeat(2_400)} END-Q`, seats: c.seats.map((s) => ({ ...s, answer: `${'Some reasoning. '.repeat(900)}END-${s.letter}` })) };
+  for (const end of ['END-Q', ...long.seats.map((s) => `END-${s.letter}`)]) assert.ok(freshEyesPrompt(long).includes(end), end);
   Object.assign(c.seats[1].attacks![0], { state: 'answered', answer: ATTACK('Changed.\nMoved by: Evidence 9.'), changed: true, movedBy: 'Evidence 9', cites: [9] });
   const chair = chairBrief(c, 10);
   assert.match(chair, /seat A gave no second answer; seat B changed its position, moved by: Evidence 9 \(no evidence cited\)/, 'evidence that was never run is not evidence');
