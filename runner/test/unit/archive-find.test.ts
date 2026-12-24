@@ -68,15 +68,19 @@ const count = (list: readonly string[], w: string) => list.filter((x) => x === w
 // only some of them as the event's text now, if that segment has every word
 // somewhere (it's not read otherwise, so an older copy may be answered, `old`).
 type Hit = { segment: string; score: number; minute: number; old: boolean };
-function scan(segs: readonly Made[], words: string[], o: { exact?: boolean; since?: number; until?: number } = {}): Map<string, Hit> {
-  const docs = segs.reduce((n, s) => n + s.header.docs, 0);
-  const average = segs.reduce((n, s) => n + s.header.tokens, 0) / docs;
-  const df = new Map(words.map((w) => [w, segs.reduce((n, s) => n + s.docs.filter((d) => ftsTokens(d.text).includes(w)).length, 0)]));
+function scan(segs: readonly Made[], words: string[], o: { exact?: boolean; since?: number; until?: number; gone?: { runnerId: string; words: string[] }[] } = {}): Map<string, Hit> {
+  const average = segs.reduce((n, s) => n + s.header.tokens, 0) / segs.reduce((n, s) => n + s.header.docs, 0);
+  // A word left out of one computer's text counts nothing of that computer's.
+  const wordsOf = (id: string) => words.filter((w) => !o.gone?.some((x) => x.runnerId === id && x.words.includes(w)));
+  const using = (w: string) => segs.filter((s) => wordsOf(s.header.runnerId).includes(w));
+  const docs = new Map(words.map((w) => [w, using(w).reduce((n, s) => n + s.header.docs, 0)]));
+  const df = new Map(words.map((w) => [w, using(w).reduce((n, s) => n + s.docs.filter((d) => ftsTokens(d.text).includes(w)).length, 0)]));
   const newestFirst = [...segs].sort((a, b) => b.header.builtRev - a.header.builtRev || b.at - a.at || b.header.buildSeq - a.header.buildSeq);
   const everyWord = new Map(segs.map((s) => [s, words.every((w) => s.docs.some((d) => ftsTokens(d.text).includes(w)))]));
-  const best = new Map<string, { s: Made; d: Doc; old: boolean }>();
+  const best = new Map<string, { s: Made; d: Doc; old: boolean; words: string[] }>();
   for (const runnerId of new Set(segs.map((s) => s.header.runnerId))) {
     const its = newestFirst.filter((s) => s.header.runnerId === runnerId);
+    const words = wordsOf(runnerId);
     const times = new Map(its.flatMap((s) => s.docs.map((d) => [where({ runnerId, ...d }), d.ts])));
     for (const [k, ts] of times) {
       let old = false;
@@ -84,7 +88,7 @@ function scan(segs: readonly Made[], words: string[], o: { exact?: boolean; sinc
         const d = s.docs.find((x) => where({ runnerId, ...x }) === k);
         const has = words.filter((w) => d && ftsTokens(d.text).includes(w)).length;
         if (d && (o.exact ? has === words.length : has)) {
-          best.set(k, { s, d, old });
+          best.set(k, { s, d, old, words });
           break;
         }
         if (o.exact && has && everyWord.get(s)) break;
@@ -93,7 +97,7 @@ function scan(segs: readonly Made[], words: string[], o: { exact?: boolean; sinc
     }
   }
   const out = new Map<string, Hit>();
-  for (const [k, { s, d, old }] of best) {
+  for (const [k, { s, d, old, words }] of best) {
     const list = ftsTokens(d.text);
     const minute = minuteOf(d.ts);
     if (minute < (o.since === undefined ? 0 : minuteOf(o.since)) || minute > (o.until === undefined ? Infinity : minuteOf(o.until))) continue;
@@ -102,7 +106,7 @@ function scan(segs: readonly Made[], words: string[], o: { exact?: boolean; sinc
     let score = 0;
     for (const w of words) {
       const tf = Math.min(31, count(list, w));
-      if (tf) score += (Math.max(1e-6, Math.log((docs - df.get(w)! + 0.5) / (df.get(w)! + 0.5))) * tf * 2.2) / (tf + 1.2 * (0.25 + (0.75 * length) / average));
+      if (tf) score += (Math.max(1e-6, Math.log((docs.get(w)! - df.get(w)! + 0.5) / (df.get(w)! + 0.5))) * tf * 2.2) / (tf + 1.2 * (0.25 + (0.75 * length) / average));
     }
     out.set(k, { segment: s.id, score: score * recencyFactor(NOW - minute * MIN), minute, old });
   }
@@ -152,7 +156,7 @@ for (const seed of [1, 2, 3, 4])
       const small = r() < 0.5;
       const got = await find(segs, words.join(' '), { mode: exact ? 'exact' : 'ranked', ...(since ? { since } : {}), ...(until ? { until } : {}), ...(runners ? { runners } : {}), limits: { ...FREE, whole: small ? FIND_LIMITS.whole : 0, held: r() < 0.5 ? 1 : FIND_LIMITS.held } });
       const asked = segs.filter((s) => (!runners || runners.has(s.header.runnerId)) && (until === undefined || s.header.t0 < until) && (since === undefined || s.header.t1 === null || s.header.t1 > since));
-      const want = scan(asked, got.words, { exact, ...(since ? { since } : {}), ...(until ? { until } : {}) });
+      const want = scan(asked, got.words, { exact, gone: got.leftOutOn, ...(since ? { since } : {}), ...(until ? { until } : {}) });
       const say = `${words.join(' ')}${exact ? ' exact' : ''}`;
       // Answered once each: an event's best piece, or an exact search's newest, whichever computer has it.
       const event = (k: string) => k.replace(/^\S+ |\.\d+$/g, '');
@@ -683,6 +687,44 @@ test('a word common over all the segments, though not in the biggest, is left ou
   const others = [1, 2, 3].map((i) => segment(events(T0 + 30 * DAY * i, [...many('often', 400), 'rare'], i + 1), { t0: T0 + 30 * DAY * i, t1: T0 + 30 * DAY * (i + 1) }));
   const got = await find([big, ...others], 'often rare');
   assert.deepEqual([got.words, got.leftOut, got.matched], [['rare'], ['often'], 8]);
+});
+
+test("one computer's index doesn't say which words are looked for in another's: not by what it says it holds, nor by how much of a word it has", async () => {
+  const mine = [0, 1, 2].map((i) => segment(events(T0 + i * DAY, [...many('needle', 3), ...many('rare', 2), ...many('other', 200)], i + 1), { runnerId: 'main', t0: T0 + i * DAY, t1: T0 + (i + 1) * DAY }));
+  const own = await find(mine, 'needle rare', { limits: FREE });
+  // It has as many events as fit, each with the word: common there, and over both together.
+  const full = [0, 1].map((i) => segment(events(T0 + (10 + i) * DAY, many('needle', 4000), i + 9), { runnerId: 'loud', t0: T0 + (10 + i) * DAY, t1: T0 + (11 + i) * DAY }));
+  const got = await find([...mine, ...full], 'needle rare', { limits: FREE });
+  const of = (p: { places: Place[] }) => p.places.filter((x) => x.runnerId === 'main').map(where).sort();
+  assert.equal(of(own).length, 15);
+  assert.deepEqual(of(got), of(own), 'all the main one has');
+  assert.deepEqual([got.words, got.leftOut, got.leftOutOn], [['needle', 'rare'], [], [{ runnerId: 'loud', words: ['needle'] }]]);
+  // More of a word than all a search may read: it goes from that computer's text alone.
+  const big = [...many('needle', 4000), ...many('rare', 5000), ...many('other', 1000)];
+  const heavy = [0, 1].map((i) => segment(events(T0 + (10 + i) * DAY, big, i + 9), { runnerId: 'loud', t0: T0 + (10 + i) * DAY, t1: T0 + (11 + i) * DAY }));
+  const some = await find([...mine, ...heavy], 'needle rare', { limits: { ...FREE, bytes: 90_000, whole: 0 } });
+  assert.deepEqual(of(some), of(own));
+  assert.ok(some.cost.bytes <= 90_000);
+  assert.deepEqual(some.leftOut, []);
+});
+
+test("a word common in one small computer's text, not over all: looked for there too", async () => {
+  const mine = [0, 1].map((i) => segment(events(T0 + i * DAY, [...many('project', 2), ...many('rare', 1), ...many('other', 900)], i + 1), { runnerId: 'main', t0: T0 + i * DAY, t1: T0 + (i + 1) * DAY }));
+  const theirs = [0, 1].map((i) => segment(events(T0 + i * DAY, [...many('project', 20), ...many('other', 20)], i + 5), { runnerId: 'small', t0: T0 + i * DAY, t1: T0 + (i + 1) * DAY }));
+  const got = await find([...mine, ...theirs], 'project rare', { limits: FREE });
+  assert.equal(got.places.filter((p) => p.runnerId === 'small').length, 40);
+  assert.deepEqual([got.leftOut, got.leftOutOn], [[], []]);
+});
+
+test("one computer's newest text takes no more than its share of the room while another has some to read", async () => {
+  const wide = segment(events(T0 + 20 * DAY, many('foo', 6000)), { runnerId: 'loud', t0: T0 + 20 * DAY, t1: null });
+  const mine = months('main', 5, [...many('foo', 200), ...many('other', 800)]);
+  const size = (await find([wide], 'foo', { limits: { ...RANGED, ...FREE } })).cost.bytes;
+  const got = await find([wide, ...mine], 'foo', { limits: { ...RANGED, bytes: size + 5 * 4096 + 2000 } });
+  assert.equal(got.reach.find((x) => x.runnerId === 'main')!.searched, 5);
+  // The rest of the room is anyone's.
+  const all = await find([wide, ...mine], 'foo', { limits: { ...RANGED, bytes: 2 * size } });
+  assert.deepEqual(all.reach.map((x) => x.searched), [1, 5]);
 });
 
 test('an event in the minute a newer segment ends in may be past its end: not `old`', async () => {

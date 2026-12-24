@@ -75,6 +75,7 @@ test("why Convex hasn't one: what this computer's index says of that thread at t
   assert.match(await why({ proof: undefined }), /can't say now/);
   for (const o of [{ unread: [ME] }, { unsure: 1 }, { capped: 'text' as const }, { computers: [computer(ME, { none: true })] }]) assert.match(await why({ moment: async () => answer([], o) }), /couldn't check all/);
   assert.match(await why({ moment: async () => answer([], { leftOut: ['the', 'a'] }) }), /didn't look up the, a$/);
+  assert.match(await why({ moment: async () => answer([], { leftOutOn: [{ runnerId: ME, words: ['the'] }] }) }), /didn't look up the$/);
   assert.match(await why({ moment: async () => Promise.reject(new Error('read all they may this hour hunter2')) }), /couldn't be asked for it alone \(read all they may this hour •••\)/);
   assert.match(await why({ moment: async () => answer([hit(1, at(5), { seq: 4 })]) }), /^NOT EXPLAINED/, 'another event of it, not the one');
   assert.match(await why({ moment: async () => answer([hit(2)]) }), /^NOT EXPLAINED/, "another thread's event of that moment and number");

@@ -87,6 +87,8 @@ export type Searched = {
   // Computers some of whose index couldn't be read.
   unread: string[];
   leftOut: string[];
+  // Words left out of some computers' text alone, as common there (API 179).
+  leftOutOn?: { runnerId: string; words: string[] }[];
   more: boolean;
   unsure: number;
   capped?: 'time' | 'text';
@@ -151,6 +153,10 @@ export function saidLines(s: Searched, now: number): string[] {
   if (s.unsure) lines.push(`${s.unsure} more that may match couldn't be checked${s.capped === 'time' ? ' in time' : s.capped ? ', as one search reads only so much text' : ''}.`);
   if (s.more) lines.push('There may be more: use more words, or dates.');
   if (s.leftOut.length) lines.push(`Not searched for, as too common, single letters or too many: ${s.leftOut.join(', ')}.`);
+  for (const x of s.leftOutOn ?? []) {
+    const c = on.find((c) => c.runnerId === x.runnerId);
+    if (c) lines.push(`Not searched for on ${c.name}, as too common there: ${x.words.join(', ')}.`);
+  }
   return lines;
 }
 
