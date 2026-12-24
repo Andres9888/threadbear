@@ -3172,12 +3172,20 @@ was searched. Nobody is switched on by this.
   `tb archive search` lists them as well.
 - **"Nothing matches" is said alone only when every one was searched**, with
   nothing missing. Otherwise it's "Nothing found in what could be searched
-  for", and why. Convex gets 8 s, and the runner gives up after 12. For half a
-  minute after one that hung, the next searches don't wait, and say so.
+  for", and why. Convex gets 8 s, and the runner gives up after 12.
+- **Once a call got no answer in time, no search waits for one** until Convex
+  has answered something, however long that takes, and those waiting stop then
+  too. One call at a time, every 30 s at most, goes out to see, with nobody
+  waiting: `archive:others`, and where it was a search that had no answer, the
+  search now asked for. So the first search after Convex is back may still say
+  it isn't answering. A `read_thread` always tries, as it has nothing else to
+  give.
 - **While no other computer shares, no search is made in Convex.** The runner
   asks `archive:others` who shares every 10 minutes, and goes by that for 15 at
   most; with nothing that new, a search asks that first. The answer says as of
-  when. A switch changed on this Mac is known at once.
+  when. A switch changed on this Mac is known at once. When it's too old and
+  can't be asked again, it's still given, as of then, and never as if every
+  computer had been searched.
 - **Never sent to a backend that may be older than 181**, which would put the
   query in its log as it refused it. So right after a start, until the backend
   has said its version, the others aren't searched, and that's said.
@@ -3198,4 +3206,8 @@ was searched. Nobody is switched on by this.
 What it doesn't do: page through the other computers' hits, or take `folder` or
 `project` there. A computer on the main key that turns its own search on or off is
 known here within 15 minutes. The first search after Convex stops answering may
-take 12 s.
+take 12 s, and so may the first after it stops answering searches alone.
+
+Open: whether a computer has gone quiet goes by this Mac's clock against the
+time in Convex, here as in `tb archive search`. More than 15 minutes slow, and
+one that's gone quiet isn't said to have; as much fast, and all of them are.
