@@ -12,7 +12,7 @@ import { tmpDir } from '../helpers/tmp.ts';
 
 const root = path.join(import.meta.dirname, '..', '..', '..');
 const load = (...parts: string[]) => import(pathToFileURL(path.join(root, ...parts)).href);
-const { archiveFor, checkingGh, downloadApp, manifestMatches, missingLibraries, releasesFor, releasesIn } = await load('scripts', 'app-download.mjs');
+const { archiveFor, checkingGh, downloadApp, envWith, manifestMatches, missingLibraries, releasesFor, releasesIn } = await load('scripts', 'app-download.mjs');
 const { checked, pinsFor } = await load('desktop', 'scripts', 'pinned-cargo.mjs');
 const { smartAppControl } = await load('scripts', 'desktop-app.mjs');
 const id = (c: string) => c.repeat(40);
@@ -54,7 +54,7 @@ const file = archiveFor() ?? '';
 const here = { skip: !file && 'no ready-made app for this computer' };
 const release = { tag: 'release/2026-12-24', tagOid: id('a'), commit: id('b') };
 
-function world(o: { manifest?: object; ghSays?: number; extra?: string } = {}) {
+function world(o: { manifest?: object; text?: string; ghSays?: number; extra?: string } = {}) {
   const dir = tmpDir();
   const exe = process.platform === 'win32' ? '.exe' : '';
   const programs = [`threadbear-gpui${exe}`, `threadbear-web-helper${exe}`];
@@ -64,7 +64,7 @@ function world(o: { manifest?: object; ghSays?: number; extra?: string } = {}) {
   assert.equal(spawnSync(tar, [...(process.platform === 'win32' ? ['-a', '-c', '-f'] : ['-czf']), path.join(dir, file), '-C', dir, ...inside]).status, 0);
   const archive = fs.readFileSync(path.join(dir, file));
   const sha256 = createHash('sha256').update(archive).digest('hex');
-  const files: Record<string, Buffer> = { [file]: archive, [`${file}.provenance.json`]: Buffer.from(JSON.stringify({ file, sha256, ...release, ...o.manifest })), [`${file}.sigstore.jsonl`]: Buffer.from('{}') };
+  const files: Record<string, Buffer> = { [file]: archive, [`${file}.provenance.json`]: Buffer.from(o.text ?? JSON.stringify({ file, sha256, ...release, ...o.manifest })), [`${file}.sigstore.jsonl`]: Buffer.from('{}') };
   const asked: string[][] = [];
   return {
     into: path.join(dir, 'in'), name: programs[0], asked,
@@ -90,7 +90,7 @@ test('the newest release that has the app is checked, then unpacked, and cleared
 });
 
 test('a download that fails its check is never unpacked or kept', here, async () => {
-  for (const [bad, why] of [[{ ghSays: 1 }, /couldn't be checked as Mike's.*no attestation/], [{ manifest: { commit: id('c') } }, /for another release/], [{ manifest: { sha256: 'f'.repeat(64) } }, /for another release/], [{ extra: 'more.txt' }, /doesn't hold just the app/]] as const) {
+  for (const [bad, why] of [[{ ghSays: 1 }, /couldn't be checked as Mike's.*no attestation/], [{ manifest: { commit: id('c') } }, /for another release/], [{ manifest: { sha256: 'f'.repeat(64) } }, /for another release/], [{ text: 'PK not json' }, /for another release/], [{ extra: 'more.txt' }, /doesn't hold just the app/]] as const) {
     const w = world(bad);
     const got = await downloadApp('/x', w.opts);
     assert.match(got.why, why);
@@ -119,6 +119,7 @@ test('the manifest has to name this very file and release', () => {
   assert.equal(manifestMatches(at, at), true);
   for (const k of Object.keys(at)) assert.equal(manifestMatches({ ...at, [k]: 'other' }, at), false, k);
   assert.equal(manifestMatches(null, at), false);
+  assert.deepEqual(envWith({ GH_HOST: 'github.com' }, { gh_host: 'evil.dev', Path: 'x' }), { Path: 'x', GH_HOST: 'github.com' });
 });
 
 test('what a Linux program is missing is read from ldd', () => {

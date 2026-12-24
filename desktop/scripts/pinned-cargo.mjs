@@ -66,7 +66,7 @@ async function toolchain(root, target) {
     const top = path.join(work, name.replace(/\.tar\.xz$/, ''));
     for (const component of fs.readFileSync(path.join(top, 'components'), 'utf8').split(/\r?\n/).filter(Boolean)) {
       if (!/^[A-Za-z0-9._-]+$/.test(component)) throw new Error(`${name} lists a part with an odd name.`);
-      fs.cpSync(path.join(top, component), path.join(work, 'prefix'), { recursive: true });
+      fs.cpSync(path.join(top, component), path.join(work, 'prefix'), { recursive: true, verbatimSymlinks: true });
     }
   }
   fs.renameSync(path.join(work, 'prefix'), prefix);
@@ -79,8 +79,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   if (!target) throw new Error(`No pinned Rust for ${process.platform} on ${process.arch}.`);
   const prefix = await toolchain(path.resolve(import.meta.dirname, '..', '..'), target);
   const exe = process.platform === 'win32' ? '.exe' : '';
-  const env = { ...process.env, RUSTC: path.join(prefix, 'bin', `rustc${exe}`), RUSTC_WRAPPER: '', RUSTC_WORKSPACE_WRAPPER: '' };
-  for (const k of Object.keys(env)) if (/^(RUSTUP_TOOLCHAIN|RUSTDOC|CARGO_BUILD_RUSTC.*)$/i.test(k)) delete env[k];
+  const env = { ...process.env };
+  for (const k of Object.keys(env)) if (/^(RUSTUP_TOOLCHAIN|RUSTDOC|RUSTC(_.*)?|CARGO_BUILD_RUSTC.*)$/i.test(k)) delete env[k];
+  Object.assign(env, { RUSTC: path.join(prefix, 'bin', `rustc${exe}`), RUSTC_WRAPPER: '', RUSTC_WORKSPACE_WRAPPER: '' });
   const pathKey = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
   env[pathKey] = path.join(prefix, 'bin') + path.delimiter + (env[pathKey] ?? '');
   const r = spawnSync(path.join(prefix, 'bin', `cargo${exe}`), process.argv.slice(2), { stdio: 'inherit', env });

@@ -23,10 +23,19 @@ const APP_PATHS = ['desktop', 'shared', 'rust-toolchain.toml'];
 
 export const archiveFor = (platform = process.platform, arch = process.arch) => ARCHIVES[`${platform}-${arch}`];
 
+// This environment with these in it, and none of the same names in another case
+// (Windows would take whichever came first).
+export function envWith(set, from = process.env) {
+  const names = Object.keys(set);
+  return { ...Object.fromEntries(Object.entries(from).filter(([k]) => !names.includes(k.toUpperCase()))), ...set };
+}
+
 // Never a git.exe lying in this folder, a program the clone's config names, or a
 // question nobody sees.
 const gitIn = (repo) => (...args) => {
-  const r = spawnSync(onPath('git', process.env.PATH ?? '') ?? 'git', ['-C', repo, '-c', 'core.fsmonitor=false', ...args], { encoding: 'utf8', windowsHide: true, timeout: 180_000, stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+  const git = onPath('git', process.env.PATH ?? '');
+  if (!git) return { ok: false, out: '' };
+  const r = spawnSync(git, ['-C', repo, '-c', 'core.fsmonitor=false', ...args], { encoding: 'utf8', windowsHide: true, timeout: 180_000, stdio: ['ignore', 'pipe', 'ignore'], env: envWith({ GIT_TERMINAL_PROMPT: '0' }) });
   return { ok: r.status === 0, out: (r.stdout ?? '').trim() };
 };
 
@@ -82,6 +91,14 @@ export function manifestMatches(manifest, { file, sha256, tag, tagOid, commit })
   return manifest?.file === file && manifest.sha256 === sha256 && manifest.tag === tag && manifest.tagOid === tagOid && manifest.commit === commit;
 }
 
+function parsed(bytes) {
+  try {
+    return JSON.parse(bytes.toString('utf8'));
+  } catch {
+    return undefined;
+  }
+}
+
 async function get(tag, name) {
   const r = await fetch(`https://github.com/${REPO}/releases/download/${tag}/${name}`, { signal: AbortSignal.timeout(10 * 60_000) });
   if (r.status === 404) return undefined;
@@ -95,11 +112,13 @@ async function get(tag, name) {
 // { why } there isn't one: a download that fails its check is never unpacked.
 // With `newestOnly` (an app is already in), an older release's isn't taken
 // while the newest one's is still being made.
-export async function downloadApp(repo, { into, programs, newestOnly = false, note = () => {}, fetchFile = get, gh = checkingGh(), run = spawnSync, suits = releasesFor(repo) }) {
+export async function downloadApp(repo, { into, programs, newestOnly = false, note = () => {}, fetchFile = get, run = spawnSync, ...given }) {
   const file = archiveFor();
   if (!file) return { why: `there's none for ${process.arch} yet` };
-  if (suits.why) return suits;
+  const gh = given.gh ?? checkingGh();
   if (gh.why) return gh;
+  const suits = given.suits ?? releasesFor(repo);
+  if (suits.why) return suits;
   fs.mkdirSync(into, { recursive: true });
   const work = fs.mkdtempSync(path.join(into, '.threadbear-app-'));
   const done = () => fs.rmSync(work, { recursive: true, force: true });
@@ -119,13 +138,13 @@ export async function downloadApp(repo, { into, programs, newestOnly = false, no
       if (!files.manifest || !files.archive) continue;
       const at = { archive: path.join(work, file), manifest: path.join(work, 'manifest.json'), bundle: path.join(work, 'bundle.jsonl') };
       for (const k of Object.keys(at)) fs.writeFileSync(at[k], files[k]);
-      const env = { ...process.env, GH_HOST: 'github.com', GH_PROMPT_DISABLED: '1' };
+      const env = envWith({ GH_HOST: 'github.com', GH_PROMPT_DISABLED: '1' });
       for (const subject of [at.archive, at.manifest]) {
         const checked = run(gh.gh, ['attestation', 'verify', subject, '--bundle', at.bundle, ...CHECKS], { encoding: 'utf8', windowsHide: true, env, timeout: 180_000 });
         if (checked.status !== 0) return { why: `the one from ${release.tag} couldn't be checked as Mike's, so it wasn't used: ${(checked.stderr || checked.error?.message || 'gh gave no reason').trim().slice(0, 300)}` };
       }
       const sha256 = createHash('sha256').update(files.archive).digest('hex');
-      if (!manifestMatches(JSON.parse(files.manifest.toString('utf8')), { ...release, file, sha256 })) return { why: `the one from ${release.tag} is for another release, so it wasn't used` };
+      if (!manifestMatches(parsed(files.manifest), { ...release, file, sha256 })) return { why: `the one from ${release.tag} is for another release, so it wasn't used` };
       const dir = path.join(work, 'app');
       fs.mkdirSync(dir);
       // Windows' own tar reads a .zip; Git Bash's doesn't.
