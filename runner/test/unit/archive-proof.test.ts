@@ -1109,6 +1109,10 @@ test("search_threads reads in what was just said first, and names a thread that'
     assert.equal(await endOf(s, 'unheard'), ALL);
     heard(s, A);
     await flush(s);
+    // That read over, and the writer done with it (it answers nothing
+    // meanwhile): one still under way would take the next word in too.
+    await until(async () => /^Events holding/.test(await s.search('another', { query: 'unheard', mode: 'exact' })), 'unheard read in');
+    await (s as unknown as { index: { call: (ask: object, ms: number) => Promise<unknown> } }).index.call({ kind: 'status' }, 30_000);
     shut = '/tmp/1';
     o.add(A, Date.now(), user('shutword'));
     heard(s, A);

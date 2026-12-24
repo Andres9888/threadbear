@@ -624,7 +624,8 @@ test('Stop cancels the turn and answers an open card as cancelled', async () => 
   s.send({ id: 'a', text: `write ${file} hi`, images: [] });
   await until(() => r.cards.length === 1);
   await s.interrupt();
-  await until(() => r.log().some((l) => l.cancelled));
+  // The card's answer goes after the cancel, so it's waited for too.
+  await until(() => r.log().some((l) => l.cancelled) && r.log().some((l) => l.answered));
   assert.equal(seen.signal?.aborted, true);
   assert.equal(fs.existsSync(file), false);
   assert.deepEqual((r.log().find((l) => l.answered) as { answered: unknown }).answered, { outcome: { outcome: 'cancelled' } });
