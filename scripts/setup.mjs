@@ -87,7 +87,7 @@ import { checkedUpstream, repoKey } from './checked-upstream.mjs';
 import { gitResult } from '../runner/scripts/deploy-git.mjs';
 import { npmCommand, toolCommand } from '../runner/scripts/node-tools.mjs';
 import { archiveFor, checkingGh, releasesFor } from './app-download.mjs';
-import { appPlaces, hasDesktop, installDesktopApp, installReadyMade, missingBuildTools, openDesktopApp, smartAppControl } from './desktop-app.mjs';
+import { APP_LIBRARIES, appPlaces, hasDesktop, installDesktopApp, installReadyMade, missingBuildTools, openDesktopApp, smartAppControl } from './desktop-app.mjs';
 import { hasCommand, joinStepsElsewhere, missingLinuxPackages, wordsFor } from './setup-platform.mjs';
 import { isJoining, joinSteps, runnerKeyPlan } from './runner-key-plan.mjs';
 import { ADMIN_URL, BACKEND_IMAGE, backendContainer, DASHBOARD_IMAGE, DATA_VOLUME, mustSeeTailnetOff, offTailnetStep, oldAddressStep, origins, OWN_ADDRESSES_FILE, ownAddresses, pinnedImage, PORTS, reachOf, selfHostedPlan, servedOn, tailnetPendingFiles } from './self-hosted-plan.mjs';
@@ -1090,7 +1090,7 @@ async function installElsewhere() {
     todo(WINDOWS ? 'node runner/scripts/install-windows.mjs (the runner, as a Scheduled Task)' : 'runner/scripts/install-runner.sh (the runner, as a systemd user service)');
     if (app.skip) note(`no desktop app (${app.skip})`);
     else {
-      const { releases, why = checkingGh().why } = archiveFor() ? releasesFor(repo) : { why: `there's none for ${process.arch} yet` };
+      const { releases, why = checkingGh().why } = archiveFor() ? releasesFor(repo, { look: true }) : { why: `there's none for ${process.arch} yet` };
       if (releases && !why) todo(`download the desktop app, check it's Mike's, and put it in ${appPlaces().dir}`);
       else {
         note(`no ready-made desktop app: ${why}`);
@@ -1124,12 +1124,18 @@ async function installElsewhere() {
 async function desktopApp(app) {
   const had = fs.existsSync(appPlaces().exe);
   let places;
+  let libraries = [];
   try {
     const ready = await installReadyMade(repo, { note });
     places = ready.places;
+    libraries = ready.libraries ?? [];
     if (places) ok(`desktop app from ${ready.tag} installed in ${places.dir}`);
     else {
       note(`No ready-made desktop app: ${ready.why}.`);
+      if (ready.later) {
+        note('The one that was here stays.');
+        return true;
+      }
       if (app.missing.length) {
         sayMissing(app.missing);
         return false;
@@ -1143,6 +1149,10 @@ async function desktopApp(app) {
   }
   note(`It doesn't update itself yet, as it does on a Mac. For the newest, run ${WINDOWS ? 'node scripts\\setup.mjs' : './threadbear setup'} --app-only.`);
   if (smartAppControl()) note("Smart App Control is on here, and it stops apps that aren't signed, this one included. It's in Windows Security, under App & browser control.");
+  if (libraries.length) {
+    note(`The app needs libraries this computer doesn't have yet (${libraries.join(', ')}). On Ubuntu or Debian: sudo apt-get install -y ${APP_LIBRARIES} mesa-vulkan-drivers. Then open it from the apps menu.`);
+    return true;
+  }
   // Two open at once would write over each other's settings.
   if (had) note('If Threadbear is open, close it and open it again to get the new one.');
   else if (hasDesktop()) openDesktopApp(places.exe);
@@ -1252,17 +1262,17 @@ function finish(url, sh) {
 
 try {
   say(dry ? 'Threadbear setup (dry run: nothing changes)\n' : 'Threadbear setup\n');
-  // Before anything else, so flags that can't go together stop it straight away.
-  plan = selfHostedPlan({ flags: selfHostedFlags, joining, adminKeyFile: fs.existsSync(selfHostedFile), syncUrl: readRunnerJson().sync?.url, syncSite: readRunnerJson().sync?.site });
-  if (plan.fail) throw new Fail(plan.fail);
-  if (!MAC && home !== path.resolve(DEFAULT_HOME) && joining) throw new Fail(`Joining a setup you already have only works with the usual data folder (${DEFAULT_HOME}) here. Leave out --home (and THREADBEAR_HOME).`);
-  if (!MAC && home !== path.resolve(DEFAULT_HOME) && !v['skip-install']) throw new Fail(`Setup only installs the runner for the usual data folder (${DEFAULT_HOME}) here. Leave out --home (and THREADBEAR_HOME), or add --skip-install.`);
   if (v['app-only']) {
     if (MAC) throw new Fail('--app-only is for Windows and Linux: on a Mac the app updates itself.');
     if (dry) throw new Fail("--app-only has no dry run: it only replaces the app.");
     const got = await desktopApp({ missing: missingBuildTools() });
     process.exit(got ? 0 : 1);
   }
+  // Before anything else, so flags that can't go together stop it straight away.
+  plan = selfHostedPlan({ flags: selfHostedFlags, joining, adminKeyFile: fs.existsSync(selfHostedFile), syncUrl: readRunnerJson().sync?.url, syncSite: readRunnerJson().sync?.site });
+  if (plan.fail) throw new Fail(plan.fail);
+  if (!MAC && home !== path.resolve(DEFAULT_HOME) && joining) throw new Fail(`Joining a setup you already have only works with the usual data folder (${DEFAULT_HOME}) here. Leave out --home (and THREADBEAR_HOME).`);
+  if (!MAC && home !== path.resolve(DEFAULT_HOME) && !v['skip-install']) throw new Fail(`Setup only installs the runner for the usual data folder (${DEFAULT_HOME}) here. Leave out --home (and THREADBEAR_HOME), or add --skip-install.`);
   checkComputer();
   say();
   yourCopy();

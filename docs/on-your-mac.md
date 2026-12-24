@@ -172,11 +172,12 @@ output cannot renew image work. Rejected oversized output imports no images.
   `~/Library/Caches/Threadbear/rust` takes that Rust off again.
 - **The app on Windows and Linux** (`scripts/desktop-app.mjs`,
   `scripts/app-download.mjs`): setup asks GitHub for the list of Mike's releases
-  (`git ls-remote`, and `git fetch` of his `main` if your clone hasn't got it)
-  and downloads the newest one's app from
-  `github.com/mikecann/threadbear/releases` into a temporary folder. Your `gh`
+  (`git ls-remote`, and `git fetch` of his `main`'s commits if your clone hasn't
+  got them, which writes no branch or tag) and downloads the newest one's app from
+  `github.com/mikecann/threadbear/releases` into a temporary folder beside where
+  the app goes. Your `gh`
   checks its attestation, which fetches Sigstore's public keys, before anything
-  is unpacked; a file that fails stops setup. On Windows it reads whether Smart
+  is unpacked; one that fails isn't used. On Windows it reads whether Smart
   App Control is on from the registry. If your copy has its own changes to the
   app, or there's no `gh` that can check, no release yet or no app for your
   chip, it's built here instead: setup looks for

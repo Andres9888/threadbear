@@ -12,17 +12,10 @@ import { tmpDir } from '../helpers/tmp.ts';
 
 const root = path.join(import.meta.dirname, '..', '..', '..');
 const load = (...parts: string[]) => import(pathToFileURL(path.join(root, ...parts)).href);
-const { archiveFor, checkingGh, downloadApp, manifestMatches, mikesRemote, missingLibraries, releasesFor, releasesIn } = await load('scripts', 'app-download.mjs');
+const { archiveFor, checkingGh, downloadApp, manifestMatches, missingLibraries, releasesFor, releasesIn } = await load('scripts', 'app-download.mjs');
 const { checked, pinsFor } = await load('desktop', 'scripts', 'pinned-cargo.mjs');
 const { smartAppControl } = await load('scripts', 'desktop-app.mjs');
 const id = (c: string) => c.repeat(40);
-
-test("Mike's repo is told from a fork and from a lookalike", () => {
-  const line = (name: string, url: string) => `${name}\t${url} (fetch)`;
-  assert.equal(mikesRemote([line('origin', 'https://github.com/sam/threadbear.git'), line('upstream', 'https://github.com/mikecann/threadbear.git')].join('\n')), 'upstream');
-  assert.equal(mikesRemote(line('origin', 'git@github.com:mikecann/threadbear.git')), 'origin');
-  for (const url of ['https://github.com/mikecann/threadbear-x', 'https://github.com.evil.dev/mikecann/threadbear', 'https://evil.dev/github.com/mikecann/threadbear', '/tmp/mikecann/threadbear']) assert.equal(mikesRemote(line('origin', url)), undefined, url);
-});
 
 test('releases are read newest first, and only signed-style tags by their day', () => {
   const list = [`${id('a')}\trefs/tags/release/2026-12-22`, `${id('b')}\trefs/tags/release/2026-12-22^{}`, `${id('c')}\trefs/tags/release/2026-12-24`, `${id('d')}\trefs/tags/release/2026-12-24^{}`, `${id('e')}\trefs/tags/release/2026-12-25`, `${id('f')}\trefs/tags/release/next^{}`].join('\n');
@@ -33,38 +26,50 @@ test('releases are read newest first, and only signed-style tags by their day', 
 });
 
 test("a copy with its own changes to the app, committed or not, doesn't take Mike's", () => {
-  const git = (own: { dirty?: boolean; committed?: boolean; newer?: boolean }) => (...args: string[]) => {
+  const fetched: string[] = [];
+  const git = (own: { dirty?: boolean; committed?: boolean; newer?: boolean; shallow?: boolean; behind?: boolean }) => (...args: string[]) => {
     const said = (ok: boolean, out = '') => ({ ok, out });
-    if (args[0] === 'remote') return said(true, 'origin\thttps://github.com/mikecann/threadbear.git (fetch)');
+    if (args.includes('--is-shallow-repository')) return said(true, String(Boolean(own.shallow)));
     if (args[0] === 'status') return said(true, own.dirty ? ' M desktop/gpui/src/app.rs' : '');
     if (args[0] === 'diff') return said(!own.committed);
-    if (args[0] === 'ls-remote') return said(true, `${id('a')}\trefs/tags/release/2026-12-24\n${id('b')}\trefs/tags/release/2026-12-24^{}`);
+    if (args[0] === 'ls-remote') return said(true, `${id('9')}\trefs/heads/main\n${id('a')}\trefs/tags/release/2026-12-24\n${id('b')}\trefs/tags/release/2026-12-24^{}`);
+    if (args[0] === 'cat-file') return said(!own.behind);
+    if (args[0] === 'fetch') return fetched.push(args.join(' ')), said(true);
     if (args.includes('--is-ancestor')) return said(!own.newer);
     return said(true, id('9'));
   };
-  assert.deepEqual(releasesFor('/x', git({})), { releases: [{ tag: 'release/2026-12-24', tagOid: id('a'), commit: id('b') }] });
-  assert.match(releasesFor('/x', git({ dirty: true })).why, /its own changes/);
-  assert.match(releasesFor('/x', git({ committed: true })).why, /its own changes/);
-  assert.match(releasesFor('/x', git({ newer: true })).why, /older than/);
+  const suits = { releases: [{ tag: 'release/2026-12-24', tagOid: id('a'), commit: id('b') }] };
+  assert.deepEqual(releasesFor('/x', { git: git({}) }), suits);
+  assert.match(releasesFor('/x', { git: git({ dirty: true }) }).why, /its own changes/);
+  assert.match(releasesFor('/x', { git: git({ committed: true }) }).why, /its own changes/);
+  assert.match(releasesFor('/x', { git: git({ newer: true }) }).why, /older than/);
+  assert.match(releasesFor('/x', { git: git({ shallow: true }) }).why, /only part of its history/);
+  assert.match(releasesFor('/x', { git: git({ behind: true }), look: true }).why, /dry run/);
+  assert.deepEqual(fetched, [], 'nothing fetched so far');
+  assert.deepEqual(releasesFor('/x', { git: git({ behind: true }) }), suits);
+  assert.deepEqual(fetched, ['fetch --quiet --no-tags --no-write-fetch-head https://github.com/mikecann/threadbear.git refs/heads/main'], 'no branch or tag written');
 });
 
 const file = archiveFor() ?? '';
 const here = { skip: !file && 'no ready-made app for this computer' };
 const release = { tag: 'release/2026-12-24', tagOid: id('a'), commit: id('b') };
 
-function world(o: { manifest?: object; ghSays?: number } = {}) {
+function world(o: { manifest?: object; ghSays?: number; extra?: string } = {}) {
   const dir = tmpDir();
-  const name = process.platform === 'win32' ? 'threadbear-gpui.exe' : 'threadbear-gpui';
-  fs.writeFileSync(path.join(dir, name), 'the app');
+  const exe = process.platform === 'win32' ? '.exe' : '';
+  const programs = [`threadbear-gpui${exe}`, `threadbear-web-helper${exe}`];
+  const inside = [...programs, ...(o.extra ? [o.extra] : [])];
+  for (const f of inside) fs.writeFileSync(path.join(dir, f), 'the app');
   const tar = process.platform === 'win32' ? path.join(process.env.SystemRoot!, 'System32', 'tar.exe') : 'tar';
-  assert.equal(spawnSync(tar, [...(process.platform === 'win32' ? ['-a', '-c', '-f'] : ['-czf']), path.join(dir, file), '-C', dir, name]).status, 0);
+  assert.equal(spawnSync(tar, [...(process.platform === 'win32' ? ['-a', '-c', '-f'] : ['-czf']), path.join(dir, file), '-C', dir, ...inside]).status, 0);
   const archive = fs.readFileSync(path.join(dir, file));
   const sha256 = createHash('sha256').update(archive).digest('hex');
   const files: Record<string, Buffer> = { [file]: archive, [`${file}.provenance.json`]: Buffer.from(JSON.stringify({ file, sha256, ...release, ...o.manifest })), [`${file}.sigstore.jsonl`]: Buffer.from('{}') };
   const asked: string[][] = [];
   return {
-    name, asked,
+    into: path.join(dir, 'in'), name: programs[0], asked,
     opts: {
+      into: path.join(dir, 'in'), programs,
       suits: { releases: [{ ...release, tag: 'release/2026-12-25' }, release] },
       gh: { gh: 'gh' },
       fetchFile: async (tag: string, f: string) => (tag === release.tag ? files[f] : undefined),
@@ -81,19 +86,30 @@ test('the newest release that has the app is checked, then unpacked, and cleared
   assert.equal(w.asked.length, 2, 'the archive and its manifest');
   for (const args of w.asked) assert.match(args.join(' '), /^attestation verify .* --repo mikecann\/threadbear --signer-workflow mikecann\/threadbear\/\.github\/workflows\/desktop-release\.yml --source-ref refs\/heads\/main --deny-self-hosted-runners$/);
   got.done();
-  assert.equal(fs.existsSync(got.dir), false);
+  assert.deepEqual(fs.readdirSync(w.into), []);
 });
 
-test('a download that fails its check stops setup, and is never installed', here, async () => {
-  await assert.rejects(downloadApp('/x', world({ ghSays: 1 }).opts), /couldn't be checked as Mike's/);
-  await assert.rejects(downloadApp('/x', world({ manifest: { commit: id('c') } }).opts), /for another release/);
-  await assert.rejects(downloadApp('/x', world({ manifest: { sha256: 'f'.repeat(64) } }).opts), /for another release/);
+test('a download that fails its check is never unpacked or kept', here, async () => {
+  for (const [bad, why] of [[{ ghSays: 1 }, /couldn't be checked as Mike's.*no attestation/], [{ manifest: { commit: id('c') } }, /for another release/], [{ manifest: { sha256: 'f'.repeat(64) } }, /for another release/], [{ extra: 'more.txt' }, /doesn't hold just the app/]] as const) {
+    const w = world(bad);
+    const got = await downloadApp('/x', w.opts);
+    assert.match(got.why, why);
+    assert.equal(got.dir, undefined);
+    assert.deepEqual(fs.readdirSync(w.into), []);
+  }
+});
+
+test("an app that's in isn't swapped for an older release's while the newest is being made", here, async () => {
+  const got = await downloadApp('/x', { ...world().opts, newestOnly: true });
+  assert.equal(got.later, true);
+  assert.match(got.why, /2026-12-25's isn't up yet/);
 });
 
 test("with no gh, an old one, no release or no network, it says why instead", here, async () => {
   const { opts } = world();
   assert.match((await downloadApp('/x', { ...opts, gh: checkingGh(undefined, '') })).why, /needs the GitHub CLI/);
   assert.match(checkingGh(() => ({ status: 1 }), '/usr/bin/gh').why, /too old/);
+  assert.match(checkingGh(() => ({ status: 0, stdout: '--bundle --repo --signer-workflow' }), '/usr/bin/gh').why, /too old/, 'one without every check');
   assert.match((await downloadApp('/x', { ...opts, fetchFile: async () => undefined })).why, /no release/);
   assert.match((await downloadApp('/x', { ...opts, fetchFile: async () => { throw new Error('offline'); } })).why, /failed \(offline\)/);
 });
@@ -107,6 +123,7 @@ test('the manifest has to name this very file and release', () => {
 
 test('what a Linux program is missing is read from ldd', () => {
   assert.deepEqual(missingLibraries('\tlibasound.so.2 => not found\n\tlibc.so.6 => /lib/libc.so.6 (0x1)\n'), { libraries: ['libasound.so.2'], tooOld: false });
+  assert.equal(missingLibraries('\tlibc.so.6 => not found\n').tooOld, true);
   assert.equal(missingLibraries("./app: /lib/libc.so.6: version `GLIBC_2.35' not found (required by ./app)").tooOld, true);
 });
 

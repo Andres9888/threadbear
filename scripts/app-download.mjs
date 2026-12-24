@@ -5,8 +5,8 @@
 // Nothing downloaded is unpacked, let alone run, until GitHub's CLI has
 // checked its attestation: that this exact file was built on GitHub's own
 // machines by that workflow on Mike's main. Then its manifest has to name the
-// same release this checkout has. Without a gh that can check, there's no
-// download, and setup builds the app here instead.
+// same release this checkout has. If any of that can't be done, or fails, the
+// download isn't used, and setup builds the app here instead.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -15,6 +15,7 @@ import path from 'node:path';
 import { onPath } from '../runner/src/platform.ts';
 
 const REPO = 'mikecann/threadbear';
+const MIKES_REPO = `https://github.com/${REPO}.git`;
 const WORKFLOW = `${REPO}/.github/workflows/desktop-release.yml`;
 const ARCHIVES = { 'win32-x64': 'threadbear-windows-x64.zip', 'linux-x64': 'threadbear-linux-x64.tar.gz' };
 // What the app is built from: an edit of someone's own here means building it.
@@ -22,15 +23,12 @@ const APP_PATHS = ['desktop', 'shared', 'rust-toolchain.toml'];
 
 export const archiveFor = (platform = process.platform, arch = process.arch) => ARCHIVES[`${platform}-${arch}`];
 
+// Never a git.exe lying in this folder, a program the clone's config names, or a
+// question nobody sees.
 const gitIn = (repo) => (...args) => {
-  const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+  const r = spawnSync(onPath('git', process.env.PATH ?? '') ?? 'git', ['-C', repo, '-c', 'core.fsmonitor=false', ...args], { encoding: 'utf8', windowsHide: true, timeout: 180_000, stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
   return { ok: r.status === 0, out: (r.stdout ?? '').trim() };
 };
-
-// Which remote here is Mike's repo, from `git remote -v`.
-export function mikesRemote(remotes) {
-  return remotes.split('\n').map((l) => l.split(/\s+/)).find(([, url]) => /^(https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)mikecann\/threadbear(\.git)?\/?$/i.test(url ?? ''))?.[0];
-}
 
 // `git ls-remote --tags`' releases, newest first. A line ending ^{} is the
 // commit its tag names.
@@ -44,29 +42,36 @@ export function releasesIn(lsRemote) {
 }
 
 // The releases this checkout has all of, newest first, or why a ready-made
-// app won't do: { releases } or { why }. Asks GitHub for the list, as a fork
-// has only the tags it was made with, and writes no tags here.
-export function releasesFor(repo, git = gitIn(repo)) {
-  const remote = mikesRemote(git('remote', '-v').out);
-  const main = `refs/remotes/${remote}/main`;
-  if (!remote || (!git('rev-parse', '--verify', '--quiet', main).ok && !git('fetch', '--quiet', '--no-tags', remote, `+refs/heads/main:${main}`).ok)) return { why: "this copy can't be compared with Mike's" };
+// app won't do: { releases } or { why }. Asks Mike's repo itself, by address,
+// so neither a fork's remotes nor how lately they were fetched matters, and
+// writes no branch or tag here. `look` (a dry run) doesn't fetch either.
+export function releasesFor(repo, { git = gitIn(repo), look = false } = {}) {
+  if (git('rev-parse', '--is-shallow-repository').out === 'true') return { why: "this copy has only part of its history (git fetch --unshallow gets the rest)" };
+  const listed = git('ls-remote', MIKES_REPO, 'refs/heads/main', 'refs/tags/release/*');
+  const main = listed.out.match(/^([0-9a-f]{40})\s+refs\/heads\/main$/m)?.[1];
+  if (!listed.ok || !main) return { why: "GitHub's list of releases couldn't be read" };
+  if (!git('cat-file', '-e', `${main}^{commit}`).ok) {
+    if (look) return { why: "Mike's newest commits aren't here to compare with, and a dry run doesn't fetch them" };
+    if (!git('fetch', '--quiet', '--no-tags', '--no-write-fetch-head', MIKES_REPO, 'refs/heads/main').ok) return { why: "Mike's newest commits couldn't be fetched to compare with" };
+  }
   const base = git('merge-base', 'HEAD', main);
   if (!base.ok) return { why: "this copy can't be compared with Mike's" };
   const status = git('status', '--porcelain', '--', ...APP_PATHS);
   if (!status.ok || status.out || !git('diff', '--quiet', base.out, 'HEAD', '--', ...APP_PATHS).ok) return { why: 'this copy has its own changes to the app' };
-  const listed = git('ls-remote', '--tags', remote, 'refs/tags/release/*');
-  if (!listed.ok) return { why: "GitHub's list of releases couldn't be read" };
   const releases = [];
   for (const r of releasesIn(listed.out)) {
     if (git('merge-base', '--is-ancestor', r.commit, 'HEAD').ok) releases.push(r);
-    if (releases.length === 5) break;
+    if (releases.length === 3) break;
   }
   return releases.length ? { releases } : { why: "this copy is older than Mike's releases" };
 }
 
-// A gh that can check a download (2.49 and later), or how to get one.
+const CHECKS = ['--repo', REPO, '--signer-workflow', WORKFLOW, '--source-ref', 'refs/heads/main', '--deny-self-hosted-runners'];
+
+// A gh that can check a download (older ones lack some of the checks), or how to get one.
 export function checkingGh(run = spawnSync, gh = onPath('gh', process.env.PATH ?? '')) {
-  if (gh && run(gh, ['attestation', 'verify', '--help'], { stdio: 'ignore', windowsHide: true }).status === 0) return { gh };
+  const help = gh ? run(gh, ['attestation', 'verify', '--help'], { encoding: 'utf8', windowsHide: true }) : undefined;
+  if (help?.status === 0 && ['--bundle', ...CHECKS].filter((f) => f.startsWith('--')).every((f) => help.stdout.includes(f))) return { gh };
   const how = process.platform === 'win32' ? 'winget install GitHub.cli' : 'https://github.com/cli/cli/blob/trunk/docs/install_linux.md';
   return { why: `${gh ? 'the GitHub CLI here is too old to check a download' : 'checking a download needs the GitHub CLI'} (${how})` };
 }
@@ -84,19 +89,23 @@ async function get(tag, name) {
   return Buffer.from(await r.arrayBuffer());
 }
 
-// Fetches, checks and unpacks the newest app there is for this checkout.
-// { dir, tag, done } (done() clears it up), or { why } there isn't one.
-// Throws only when a download fails its check.
-export async function downloadApp(repo, { note = () => {}, fetchFile = get, gh = checkingGh(), run = spawnSync, suits = releasesFor(repo) } = {}) {
+// Fetches, checks and unpacks the newest app there is for this checkout, in a
+// new folder inside `into` (one only this person can write to; the system's
+// temporary folder can be shared). { dir, tag, done } (done() clears it up), or
+// { why } there isn't one: a download that fails its check is never unpacked.
+// With `newestOnly` (an app is already in), an older release's isn't taken
+// while the newest one's is still being made.
+export async function downloadApp(repo, { into, programs, newestOnly = false, note = () => {}, fetchFile = get, gh = checkingGh(), run = spawnSync, suits = releasesFor(repo) }) {
   const file = archiveFor();
   if (!file) return { why: `there's none for ${process.arch} yet` };
   if (suits.why) return suits;
   if (gh.why) return gh;
-  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'threadbear-app-'));
+  fs.mkdirSync(into, { recursive: true });
+  const work = fs.mkdtempSync(path.join(into, '.threadbear-app-'));
   const done = () => fs.rmSync(work, { recursive: true, force: true });
   let ready = false;
   try {
-    for (const release of suits.releases) {
+    for (const release of newestOnly ? suits.releases.slice(0, 1) : suits.releases) {
       let files;
       try {
         // A release still being made has none, or only some, of the three.
@@ -110,22 +119,25 @@ export async function downloadApp(repo, { note = () => {}, fetchFile = get, gh =
       if (!files.manifest || !files.archive) continue;
       const at = { archive: path.join(work, file), manifest: path.join(work, 'manifest.json'), bundle: path.join(work, 'bundle.jsonl') };
       for (const k of Object.keys(at)) fs.writeFileSync(at[k], files[k]);
+      const env = { ...process.env, GH_HOST: 'github.com', GH_PROMPT_DISABLED: '1' };
       for (const subject of [at.archive, at.manifest]) {
-        const checked = run(gh.gh, ['attestation', 'verify', subject, '--bundle', at.bundle, '--repo', REPO, '--signer-workflow', WORKFLOW, '--source-ref', 'refs/heads/main', '--deny-self-hosted-runners'], { encoding: 'utf8', windowsHide: true });
-        if (checked.status !== 0) throw new Error(`The app downloaded from ${release.tag} couldn't be checked as Mike's, so it wasn't installed: ${(checked.stderr || checked.error?.message || '').trim().slice(0, 300)}`);
+        const checked = run(gh.gh, ['attestation', 'verify', subject, '--bundle', at.bundle, ...CHECKS], { encoding: 'utf8', windowsHide: true, env, timeout: 180_000 });
+        if (checked.status !== 0) return { why: `the one from ${release.tag} couldn't be checked as Mike's, so it wasn't used: ${(checked.stderr || checked.error?.message || 'gh gave no reason').trim().slice(0, 300)}` };
       }
       const sha256 = createHash('sha256').update(files.archive).digest('hex');
-      if (!manifestMatches(JSON.parse(files.manifest.toString('utf8')), { ...release, file, sha256 })) throw new Error(`The app downloaded from ${release.tag} is for another release, so it wasn't installed.`);
+      if (!manifestMatches(JSON.parse(files.manifest.toString('utf8')), { ...release, file, sha256 })) return { why: `the one from ${release.tag} is for another release, so it wasn't used` };
       const dir = path.join(work, 'app');
       fs.mkdirSync(dir);
       // Windows' own tar reads a .zip; Git Bash's doesn't.
       const tar = process.platform === 'win32' ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe') : 'tar';
       const unpacked = spawnSync(tar, ['-xf', at.archive, '-C', dir], { encoding: 'utf8', windowsHide: true });
       if (unpacked.status !== 0) return { why: `it couldn't be unpacked (${(unpacked.stderr || unpacked.error?.message || '').trim().slice(0, 200)})` };
+      const inside = fs.readdirSync(dir, { withFileTypes: true });
+      if (inside.map((f) => f.name).sort().join() !== [...programs].sort().join() || !inside.every((f) => f.isFile())) return { why: `the one from ${release.tag} doesn't hold just the app` };
       ready = true;
       return { dir, tag: release.tag, done };
     }
-    return { why: 'no release this copy has comes with one yet' };
+    return newestOnly ? { why: `${suits.releases[0].tag}'s isn't up yet, so try again in an hour`, later: true } : { why: 'no release this copy has comes with one yet' };
   } finally {
     if (!ready) done();
   }
@@ -135,7 +147,8 @@ export async function downloadApp(repo, { note = () => {}, fetchFile = get, gh =
 // system too old for it.
 export function missingLibraries(lddOutput) {
   return {
-    libraries: [...lddOutput.matchAll(/^\s*(\S+) => not found/gm)].map((m) => m[1]),
-    tooOld: /version [`']GLIBC\S*' not found/.test(lddOutput),
+    libraries: [...new Set([...lddOutput.matchAll(/^\s*(\S+) => not found/gm)].map((m) => m[1]))],
+    // No GNU libc at all (Alpine) counts too.
+    tooOld: /version [`']GLIBC\S*' not found|^\s*libc\.so\.6 => not found/m.test(lddOutput),
   };
 }

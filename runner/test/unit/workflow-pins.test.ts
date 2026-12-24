@@ -213,6 +213,7 @@ test('the Windows and Linux release builds, attests and publishes in separate jo
   const [build, attest, publish] = ['app', 'attest', 'publish'].map((j) => jobs.get(j)!);
   assert.match(workflow, /group: desktop-release-\$\{\{ inputs\.tag \|\| github\.ref \}\}/);
   assert.doesNotMatch(build, /contents: write|id-token|rustup|cargo build|Swatinem/);
+  assert.match(build, /key: desktop-release-.*-\$\{\{ needs\.target\.outputs\.commit \}\}/, 'no build cache shared between releases');
   assert.match(build, /release-tools\/desktop\/scripts\/pack-release\.sh/, "main's own script packs it, not the release's");
   assert.doesNotMatch(attest, /contents: write|checkout|cargo/);
   assert.deepEqual(usesOf(publish), [], 'the publish job runs no actions at all');
@@ -223,4 +224,11 @@ test('the Windows and Linux release builds, attests and publishes in separate jo
   }
   assert.match(publish, /gh attestation verify[\s\S]*desktop-release\.yml" \\\r?\n\s+--source-ref refs\/heads\/main --source-digest "\$GITHUB_SHA" --deny-self-hosted-runners/);
   assert.match(publish, /\.file == \$file and \.tag == \$tag and \.tagOid == \$tagOid and \.commit == \$commit and \.sha256 == \$sha256/);
+});
+
+test('whichever release workflow makes the release first, the others carry on', () => {
+  for (const name of ['android.yml', 'mac-release.yml', 'desktop-release.yml']) {
+    const text = fs.readFileSync(path.join(workflowsDir, name), 'utf8');
+    assert.match(text, /gh release create "\$TAG"[^\n]*\\\r?\n\s+\|\| gh release view "\$TAG" >\/dev\/null/, name);
+  }
 });

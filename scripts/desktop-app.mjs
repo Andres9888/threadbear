@@ -21,7 +21,8 @@ import { downloadApp, missingLibraries } from './app-download.mjs';
 
 const PROGRAMS = ['threadbear-gpui', 'threadbear-web-helper'];
 // Ubuntu's and Debian's names, as desktop/README.md and desktop.yml have them.
-const LINUX_PACKAGES = 'build-essential pkg-config libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev libzstd-dev libvulkan-dev';
+export const APP_LIBRARIES = 'libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev libzstd-dev libvulkan-dev';
+const LINUX_PACKAGES = `build-essential pkg-config ${APP_LIBRARIES}`;
 const LINUX_LIBRARIES = ['alsa', 'fontconfig', 'wayland-client', 'x11-xcb', 'xkbcommon-x11', 'libzstd', 'vulkan'];
 
 const quiet = (cmd, args) => spawnSync(cmd, args, { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
@@ -95,7 +96,7 @@ export function putInPlace(from, to) {
   };
   clearOld();
   const aside = `${to}.old-${Date.now()}`;
-  const next = `${to}.new`;
+  const next = `${to}.new-${process.pid}`;
   fs.copyFileSync(from, next);
   if (process.platform !== 'win32') fs.chmodSync(next, 0o755);
   const had = fs.existsSync(to);
@@ -117,19 +118,23 @@ function startMenuShortcut({ exe, dir, menu }) {
   return spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', script], { env: { ...process.env, TB_MENU: menu, TB_EXE: exe, TB_DIR: dir }, windowsHide: true, stdio: ['ignore', 'ignore', 'inherit'] }).status === 0;
 }
 
-// The ready-made app, installed: { places, tag }, or { why } not. Throws if a
-// download fails its check.
+// The ready-made app, installed: { places, tag, libraries } (what this Linux
+// still has to install for it), or { why } not.
 export async function installReadyMade(repo, { note = () => {}, download = downloadApp } = {}) {
-  const app = await download(repo, { note });
+  const { dir, exe } = appPlaces();
+  const suffix = process.platform === 'win32' ? '.exe' : '';
+  const programs = PROGRAMS.map((name) => name + suffix);
+  const app = await download(repo, { into: path.dirname(dir), programs, newestOnly: fs.existsSync(exe), note });
   if (app.why) return app;
   try {
+    let libraries = [];
     if (process.platform === 'linux') {
-      const ldd = spawnSync('ldd', [path.join(app.dir, PROGRAMS[0])], { encoding: 'utf8' });
-      const { libraries, tooOld } = missingLibraries(`${ldd.stdout ?? ''}${ldd.stderr ?? ''}`);
-      if (tooOld) return { why: 'it needs a newer Linux than this one' };
-      if (libraries.length) note(`The app needs libraries this computer doesn't have yet (${libraries.join(', ')}). On Ubuntu or Debian: sudo apt-get install -y ${LINUX_PACKAGES} mesa-vulkan-drivers`);
+      const said = programs.map((name) => spawnSync('ldd', [path.join(app.dir, name)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } })).map((r) => `${r.stdout ?? ''}${r.stderr ?? ''}`).join('\n');
+      const missing = missingLibraries(said);
+      if (missing.tooOld) return { why: 'it needs a newer Linux than this one' };
+      libraries = missing.libraries;
     }
-    return { places: install(repo, app.dir, note), tag: app.tag };
+    return { places: install(repo, app.dir, note), tag: app.tag, libraries };
   } finally {
     app.done();
   }

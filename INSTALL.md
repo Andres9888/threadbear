@@ -48,8 +48,8 @@ off.
   nodejs.org unpacked somewhere of theirs.
 - **Claude Code** (`irm https://claude.ai/install.ps1 | iex`, then
   `claude auth login`) or Codex, logged in.
-- **For the desktop app:** GitHub's CLI (`winget install GitHub.cli`), 2.49 or
-  newer. Setup downloads the ready-made app from Mike's releases and uses it to
+- **For the desktop app:** GitHub's CLI (`winget install GitHub.cli`), a
+  current one. Setup downloads the ready-made app from Mike's releases and uses it to
   check the file really came from there. It doesn't need a GitHub login for that.
 
   Only a copy with its own changes to the app, or a PC with an ARM chip, has to
@@ -81,7 +81,7 @@ a systemd user service).
 - **Claude Code** (`curl -fsSL https://claude.ai/install.sh | bash`, then
   `claude auth login`) or Codex (`npm i -g @openai/codex`, then
   `codex login --device-auth`), logged in.
-- **For the desktop app:** GitHub's CLI, 2.49 or newer
+- **For the desktop app:** GitHub's CLI, a current one
   ([its own packages](https://github.com/cli/cli/blob/trunk/docs/install_linux.md),
   as Ubuntu's can be older), to check the ready-made app setup downloads, and
   the app's libraries: `sudo apt-get install -y libasound2-dev
@@ -209,7 +209,8 @@ On Windows and Linux, `--no-app` leaves the desktop app out. If setup finishes
 with "apart from the desktop app", install what step 8 listed, open a new
 terminal and run the same command again. The app is in the Start menu or the
 apps menu afterwards. **It doesn't update itself there yet**: the runner does,
-and `./threadbear setup --app-only` gets the newest app. The rest of this section is
+and `./threadbear setup --app-only` (`node scripts\setup.mjs --app-only`) gets
+the newest app. The rest of this section is
 about a Mac.
 
 The first run takes 30 to 45 minutes, most of it building the Mac app
