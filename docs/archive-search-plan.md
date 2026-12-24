@@ -3155,3 +3155,47 @@ computer is switched on by this; the app's card comes after.
   come in, so a search takes about as long as with one queue for all. A read
   given up on isn't tried again.
 
+## Stage 4, pieces 3 and 4 (24 Dec, API 181): agents search and read the other computers
+
+`search_threads` on the main Mac asks Convex for the other computers beside its
+own index, and `read_thread` with `fromSeq` opens what it found there
+(`runner/src/archive-elsewhere.ts`, `convex/archiveRead.ts`). The main key only;
+other computers' agents come with piece 5, and are told only their own computer
+was searched. Nobody is switched on by this.
+
+- **Two lists, this computer's first.** The others get 5 threads or 10 events
+  and 8,000 of the 30,000 characters, and more when this computer's leaves
+  room. What that cuts is said ("Showing 5 of 12 threads found on other
+  computers"). Their hits show the whole thread id.
+- **Every active computer is named**, one that never sent anything too: one
+  with a runner key that works, or that runs on the main key, and isn't a box.
+  `tb archive search` lists them as well.
+- **"Nothing matches" is said alone only when every one was searched**, with
+  nothing missing. Otherwise it's "Nothing found in what could be searched
+  for", and why. Convex gets 8 s, and the runner gives up after 12. For half a
+  minute after one that hung, the next searches don't wait, and say so.
+- **While no other computer shares, no search is made in Convex.** The runner
+  asks `archive:others` who shares every 10 minutes, and goes by that for 15 at
+  most; with nothing that new, a search asks that first. The answer says as of
+  when. A switch changed on this Mac is known at once.
+- **Never sent to a backend that may be older than 181**, which would put the
+  query in its log as it refused it. So right after a start, until the backend
+  has said its version, the others aren't searched, and that's said.
+- **A thread held back by outside content is refused** before any call, once
+  more when the answer comes, and in Convex by the runner's word or the
+  thread's own row. A thread too new to have a row goes by the runner's word.
+- **What's private here is never shown or counted**, whatever Convex has. A
+  line about some that "couldn't be checked" has no number for that reason.
+- **A read keeps to the search's rules**, by one function
+  (`archiveGuard.ts` `threadShown`), before and after it reads. One table of
+  cases runs both. What may not be read is answered as if there were none.
+- **One budget for both**: a search counts 1,000 reads and 24 MiB before it
+  starts, a read 40 and 8 MiB, and what wasn't used is given back.
+- **Errors carry a kind and no words**: `rateLimited`, `tooManyWords`,
+  `outside`, `badArgs`, `failed`. Anything else that breaks in Convex is thrown
+  again as `failed` with the error's class alone, so no query is in a log.
+
+What it doesn't do: page through the other computers' hits, or take `folder` or
+`project` there. A computer on the main key that turns its own search on or off is
+known here within 15 minutes. The first search after Convex stops answering may
+take 12 s.
