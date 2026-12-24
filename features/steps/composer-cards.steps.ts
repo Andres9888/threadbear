@@ -307,6 +307,29 @@ When('I press answer {int} of ask {int} on the card', async function (this: Thre
   await this.app.do({ cmd: 'ask', row: await openCardRow(this), action: `pick:${ask - 1}:${choice - 1}` });
 });
 
+// Real clicks on an answer's row, through the window's hit testing.
+async function answerPoint(world: ThreadbearWorld, choice: number, ask: number): Promise<{ x: number; y: number }> {
+  const point = await world.app.do({ cmd: 'decide', answerPoint: `${ask}:${choice}` });
+  const [, x, y] = point.trim().split(/\s+/);
+  assert.ok(x && y, point);
+  return { x: Number(x), y: Number(y) };
+}
+
+When('I click answer {int} of ask {int} on the card', async function (this: ThreadbearWorld, choice: number, ask: number) {
+  await this.app.do({ cmd: 'click-at', ...(await answerPoint(this, choice, ask)) });
+});
+
+When('I double-click answer {int} of ask {int} on the card', async function (this: ThreadbearWorld, choice: number, ask: number) {
+  await this.app.do({ cmd: 'click-at', ...(await answerPoint(this, choice, ask)), count: 2 });
+});
+
+When('I double-click answer {int} of ask {int} on the card, slowly enough for the card to move on', async function (this: ThreadbearWorld, choice: number, ask: number) {
+  const at = await answerPoint(this, choice, ask);
+  await this.app.do({ cmd: 'click-at', ...at });
+  await new Promise((done) => setTimeout(done, 900));
+  await this.app.do({ cmd: 'click-at', ...at, count: 2, half: true });
+});
+
 // Long enough for a paged card to move on to the next unanswered ask, which
 // it does a beat after a pick (300 ms) so the tick shows first.
 When('the card has had a moment to move on', async function () {

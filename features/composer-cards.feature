@@ -75,6 +75,55 @@ Feature: The open card in the composer
     When I press answer 2 of ask 1 on the card
     Then ask 1 on the card is answered "Keep testing"
 
+  # Andres, 24 Dec 2026: a double-click picks the answer and sends it.
+  @card.doubleclick
+  Scenario: A double-click on an answer sends it
+    When I open the thread "Morning brief"
+    And the agent there finishes a long reply that asks for a decision
+    And I double-click answer 2 of ask 1 on the card
+    Then the transcript shows my message "Ship the depth cutout prototype? Keep testing"
+
+  @card.doubleclick
+  Scenario: A double-click on an answer already picked still sends it
+    When I open the thread "Morning brief"
+    And the agent there finishes a long reply that asks for a decision
+    And I press answer 2 of ask 1 on the card
+    And I double-click answer 2 of ask 1 on the card
+    Then the transcript shows my message "Ship the depth cutout prototype? Keep testing"
+
+  @card.doubleclick
+  Scenario: A single click only picks
+    When I open the thread "Morning brief"
+    And the agent there finishes a long reply that asks for a decision
+    And I click answer 2 of ask 1 on the card
+    Then ask 1 on the card is answered "Keep testing"
+    And the transcript doesn't show my message "Ship the depth cutout prototype?"
+
+  @card.doubleclick
+  Scenario: A double-click with another ask still open sends nothing yet
+    When I open the thread "Ship the beta to TestFlight"
+    And I double-click answer 1 of ask 1 on the card
+    Then ask 1 on the card is answered "done"
+    And the card in the composer asks "2. Check who gets the beta"
+    And the transcript doesn't show my message "1. Accept the new agreement in App Store Connect"
+
+  @card.doubleclick
+  Scenario: A slow double-click leaves the next ask alone
+    When I open the thread "Ship the beta to TestFlight"
+    And I double-click answer 1 of ask 1 on the card, slowly enough for the card to move on
+    Then ask 1 on the card is answered "done"
+    And ask 2 on the card is answered "no answer"
+    And the transcript doesn't show my message "1. Accept the new agreement in App Store Connect"
+
+  @card.doubleclick
+  Scenario: A double-click never runs a command waiting in the message box
+    When I open the thread "Morning brief"
+    And the agent there finishes a long reply that asks for a decision
+    And I type "!ls" in the composer
+    And I double-click answer 2 of ask 1 on the card
+    Then ask 1 on the card is answered "Keep testing"
+    And the composer says "!ls"
+
   @card.collapse
   Scenario: Scrolling past the open card shows a sticky bar that jumps back to it
     When I open the thread "Morning brief"

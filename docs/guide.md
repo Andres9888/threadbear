@@ -430,7 +430,11 @@ unseen). Once you reply, the card goes.
 
 Each answer on a Needs you card has its own row. The line underneath
 explains what happens if you pick it. Older cards may have only the answer.
-Click a row to tick it. Your picks go with your next message. To answer an ask in your own
+Click a row to tick it. Your picks go with your next message. Double-click a
+row to pick that answer and send it at once, as Return would: with other asks
+still open it goes on to the next one instead, and the last one's double-click
+sends them all. Anything in the message box goes too, unless it's a ! command
+or you're editing an earlier message; then it only picks. To answer an ask in your own
 words, click Something else under it and write in the box that opens
 there. You can paste or drop screenshots in that box too, or use its
 picture button, and each goes in where the cursor is as a chip, as in

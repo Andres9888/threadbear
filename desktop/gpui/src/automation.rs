@@ -1420,6 +1420,24 @@ fn step(
                     .ok_or_else(|| format!("ask {n} has no Something else box on screen"))?;
                 return Ok(json!(format!("ok {x} {y}")));
             }
+            // `answerPoint`: where an answer's row is ("ask:answer", 1-based), the same way.
+            if let Some(at) = cmd["answerPoint"].as_str() {
+                window.render_frame(cx);
+                let row = at
+                    .split_once(':')
+                    .and_then(|(ask, n)| Some((ask.parse().ok()?, n.parse().ok()?)))
+                    .and_then(|(ask, n): (usize, usize)| {
+                        Some(ask.checked_sub(1)? * 100 + n.checked_sub(1)?)
+                    })
+                    .ok_or_else(|| format!("no answer {at}"))?;
+                let (x, y) = window
+                    .find_all(("answer-row", row))
+                    .into_iter()
+                    .find(|e| e.visible())
+                    .and_then(|e| whole_point(e.visible_bounds()))
+                    .ok_or_else(|| format!("answer {at} isn't on screen"))?;
+                return Ok(json!(format!("ok {x} {y}")));
+            }
             // `morePoint`: where follow-up n's (1-based) ⋯ is, the same way.
             if let Some(n) = cmd["morePoint"].as_u64() {
                 window.render_frame(cx);
@@ -1626,7 +1644,13 @@ fn step(
                 }
             }
             let before = dialogs_up(window);
-            click_at(window, at, button, count, cx);
+            // `half`: only the last click of `count`, for a slow double-click.
+            let first = if cmd["half"].as_bool() == Some(true) {
+                count
+            } else {
+                1
+            };
+            click_at(window, at, button, first..=count, cx);
             Ok(json!(clicked("click-at ok", &before, window, cx)))
         }
         // The pointer moves to (x, y) with no click, as a person's would
@@ -2172,7 +2196,7 @@ fn shell_step(
                 (Some(x), Some(y)) => point(px(x as f32), px(y as f32)),
                 _ => point(size.width * 0.65, size.height * 0.5),
             };
-            click_at(window, at, MouseButton::Navigate(direction), 1, cx);
+            click_at(window, at, MouseButton::Navigate(direction), 1..=1, cx);
             let t = app.read(cx);
             Ok(json!(format!(
                 "ok {} {} back={} forward={}",
@@ -2520,11 +2544,11 @@ fn click_at(
     window: &mut Window,
     at: Point<Pixels>,
     button: MouseButton,
-    count: usize,
+    clicks: std::ops::RangeInclusive<usize>,
     cx: &mut App,
 ) {
     window.pointer_move(at, None, cx);
-    for click_count in 1..=count {
+    for click_count in clicks {
         let modifiers = window.modifiers();
         window.dispatch_event(
             MouseDownEvent {
@@ -2963,7 +2987,7 @@ mod click_at_tests {
                 window,
                 gpui_kit::point(px(x), px(y)),
                 MouseButton::Left,
-                1,
+                1..=1,
                 cx,
             );
         })
@@ -3072,7 +3096,7 @@ mod clicked_tests {
                 window,
                 gpui_kit::point(px(x), px(y)),
                 MouseButton::Left,
-                1,
+                1..=1,
                 cx,
             );
             clicked("click-at ok", &before, window, cx)

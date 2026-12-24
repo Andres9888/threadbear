@@ -326,9 +326,44 @@ pub fn review_key(pickable: &[bool], showing: usize, key: CardKey) -> Option<Lis
     }
 }
 
+/// What a click on an answer row does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowClick {
+    /// Picks the answer, or takes it back.
+    Pick,
+    /// Picks it if it isn't picked, then sends as Return does.
+    Send,
+    Nothing,
+}
+
+/// The mouse's part (Andres's pick, 24 Dec 2026): a double-click on an answer
+/// sends it. `clicks` is the system's count, which goes by time and place
+/// only, so `same_row` says whether the first click landed on this answer
+/// too: a paged card moves on 300 ms after a pick, and a slow double-click's
+/// second half then lands on the next ask, which nobody's read yet.
+pub fn row_click(clicks: usize, same_row: bool, answer: i64) -> RowClick {
+    match clicks {
+        0 | 1 => RowClick::Pick,
+        2 if same_row && answer != OWN_ANSWER => RowClick::Send,
+        _ => RowClick::Nothing,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_double_click_sends_the_answer_it_started_on() {
+        assert_eq!(row_click(1, false, 0), RowClick::Pick);
+        assert_eq!(row_click(1, true, 0), RowClick::Pick);
+        assert_eq!(row_click(2, true, 0), RowClick::Send);
+        // The card moved on between the two.
+        assert_eq!(row_click(2, false, 0), RowClick::Nothing);
+        // Something else has no answer yet: its box stays open.
+        assert_eq!(row_click(2, true, OWN_ANSWER), RowClick::Nothing);
+        assert_eq!(row_click(3, true, 0), RowClick::Nothing);
+    }
 
     fn picks(pairs: &[(i64, i64)]) -> BTreeMap<i64, i64> {
         pairs.iter().copied().collect()

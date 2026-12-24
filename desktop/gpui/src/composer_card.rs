@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 use threadbear_core::composer::{self, OWN_ANSWER};
+use threadbear_core::decision_keys::{row_click, RowClick};
 use threadbear_core::reducer::{Ask, AskNote, AskRule, AsksCard, RowContent};
 
 /// What Mike has picked on the open card, kept with the composer so it
@@ -54,6 +55,9 @@ pub(crate) struct CardState {
     tick_started: std::cell::Cell<Option<Instant>>,
     /// The last answer tick animation, for scripts (`dump`'s `juice`).
     pub(crate) last_fill: Option<(usize, i64)>,
+    /// The card (its seq), ask and answer the last single click landed on, so
+    /// a double-click's second half on anything else is left alone.
+    last_click: Option<(i64, usize, i64)>,
     /// The ask a paged card is showing.
     pub(crate) page: usize,
     /// The answer row ↑ and ↓ have moved to (composer_keys.rs).
@@ -600,6 +604,47 @@ impl Composer {
         } else if !picked {
             self.focus(window, cx);
             crate::web_panels::keyboard_to_app(window);
+        }
+    }
+
+    /// A click on an answer row: one picks it, two send it
+    /// (`decision_keys::row_click`).
+    fn click_answer(
+        &mut self,
+        ask: usize,
+        option: i64,
+        clicks: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(card) = self.open_card(cx) else {
+            return;
+        };
+        if !card.can_answer(ask) {
+            return;
+        }
+        let here = (card.seq, ask, option);
+        let same_row = self.card.last_click == Some(here);
+        match row_click(clicks, same_row, option) {
+            RowClick::Pick => {
+                self.pick_answer(ask, option, window, cx);
+                self.card.last_click = Some(here);
+            }
+            RowClick::Send => {
+                // The first click took it back if it was picked already.
+                if self.card.picks.get(&(ask as i64)) != Some(&option) {
+                    self.pick_answer(ask, option, window, cx);
+                }
+                // Send would save the edit, or run the command, instead.
+                let (words, _) = self.draft(cx);
+                if self.editing.is_some()
+                    || threadbear_core::terminal::bang_command(&words).is_some()
+                {
+                    return;
+                }
+                self.return_with_picks(crate::composer_send::SendIntent::Normal, window, cx);
+            }
+            RowClick::Nothing => {}
         }
     }
 
@@ -2562,10 +2607,12 @@ pub(crate) trait AskHost: Sized + 'static {
     /// a relative file is in.
     fn ask_place(&self, cx: &App) -> (crate::open_gate::Origin, String);
     fn ask_reading_style(&mut self, cx: &App) -> gpui_kit::base::TextViewStyle;
-    fn ask_pick_answer(
+    /// `clicks`: 2 for the second half of a double-click.
+    fn ask_click_answer(
         &mut self,
         ask: usize,
         option: i64,
+        clicks: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     );
@@ -2955,6 +3002,7 @@ pub(crate) trait AskHost: Sized + 'static {
             rows = rows.child(
                 h_flex()
                     .id(("answer-row", index * 100 + n))
+                    .test_support()
                     .role(Role::Button)
                     .w_full()
                     .items_start()
@@ -2990,12 +3038,13 @@ pub(crate) trait AskHost: Sized + 'static {
                     .tip(if own {
                         "Answer in your own words"
                     } else {
-                        "Pick this answer"
+                        "Pick this answer, or double-click to send it"
                     })
-                    .on_click(move |_, window, cx| {
+                    .on_click(move |event: &ClickEvent, window, cx| {
+                        let clicks = event.click_count();
                         if let Some(this) = this.upgrade() {
                             this.update(cx, |this, cx| {
-                                this.ask_pick_answer(index, value, window, cx)
+                                this.ask_click_answer(index, value, clicks, window, cx)
                             });
                         }
                     })
@@ -3086,14 +3135,15 @@ impl AskHost for Composer {
         self.card_reading_style(cx)
     }
 
-    fn ask_pick_answer(
+    fn ask_click_answer(
         &mut self,
         ask: usize,
         option: i64,
+        clicks: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.pick_answer(ask, option, window, cx);
+        self.click_answer(ask, option, clicks, window, cx);
     }
 
     fn ask_row_key(&self, ask: usize, row: usize, own: bool) -> Option<SharedString> {
