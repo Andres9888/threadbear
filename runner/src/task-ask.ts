@@ -229,6 +229,8 @@ function realDay(v: unknown): v is string {
 // all: private ones too, for a merge or a drop that takes one along unseen.
 type SetContext = { task: ProjectTask; projects: ReadonlySet<string>; tasks: ReadonlyMap<string, ProjectTask>; all: ReadonlyMap<string, ProjectTask> };
 
+const SET_FIELDS: ReadonlySet<string> = new Set(['due', 'list', 'state', 'title', 'priority', 'kind', 'tags', 'addTags', 'removeTags', 'projects', 'parent', 'addDetails']);
+
 // The model's `set`, as the fields it changes on this task. `bad` are the
 // ones it got wrong, in the words the box uses: with any, none of it is made
 // (moving a task to Backlog without the title that says when to bring it
@@ -239,6 +241,8 @@ function readSet(v: unknown, ctx: SetContext): { set: TaskFields; bad: string[] 
   if (!isObject(v)) return { set, bad };
   const { task } = ctx;
   const has = (k: string) => v[k] !== undefined;
+  // One it made up would be a change it says it made and didn't.
+  bad.push(...Object.keys(v).filter((k) => has(k) && !SET_FIELDS.has(k)));
   if (has('due')) {
     if (v.due === null || realDay(v.due)) set.due = v.due;
     else bad.push('due date');
@@ -264,11 +268,12 @@ function readSet(v: unknown, ctx: SetContext): { set: TaskFields; bad: string[] 
     if (v.kind === null || (TASK_KINDS as readonly unknown[]).includes(v.kind)) set.kind = v.kind as TaskFields['kind'];
     else bad.push('type');
   }
-  if (has('addTags') || has('removeTags')) {
-    const [add, remove] = [readTags(v.addTags), readTags(v.removeTags)];
+  // tags, the whole list, isn't in its instructions but is a likely slip.
+  if (has('tags') || has('addTags') || has('removeTags')) {
+    const [whole, add, remove] = [has('tags') ? readTags(v.tags) : (task.tags ?? []), readTags(v.addTags), readTags(v.removeTags)];
     const off = new Set(remove?.map((t) => t.toLowerCase()));
-    const tags = unique([...(task.tags ?? []).filter((t) => !off.has(t.toLowerCase())), ...(add ?? [])]);
-    if (add && remove && tags.length <= TAGS_MAX) set.tags = tags;
+    const tags = unique([...(whole ?? []).filter((t) => !off.has(t.toLowerCase())), ...(add ?? [])]);
+    if (whole && add && remove && tags.length <= TAGS_MAX) set.tags = tags;
     else bad.push('tags');
   }
   if (has('projects')) {
@@ -329,7 +334,18 @@ const change = (task: ProjectTask, set: TaskFields, comment?: string): TaskChang
 // can't be (one is under the other, or open subtasks can't follow).
 export function mergeChanges(keep: ProjectTask, drop: ProjectTask, tasks: ReadonlyMap<string, ProjectTask>): TaskChange[] | undefined {
   if (keep.id === drop.id || isClosed(keep) || isClosed(drop) || isUnder(keep, drop.id, tasks)) return undefined;
-  const children = [...tasks.values()].filter((t) => t.parentId === drop.id && !isClosed(t));
+  // Those under a finished subtask too: its drop would take them along.
+  const isNext = (t: ProjectTask): boolean => {
+    const seen = new Set<string>();
+    for (let at = t.parentId; at && !seen.has(at); at = tasks.get(at)?.parentId) {
+      if (at === drop.id) return true;
+      const between = tasks.get(at);
+      if (!between || !isClosed(between)) return false;
+      seen.add(at);
+    }
+    return false;
+  };
+  const children = [...tasks.values()].filter((t) => !isClosed(t) && isNext(t));
   if (children.length && keep.projectId !== drop.projectId) return undefined;
   const set: TaskFields = {};
   if (drop.details?.trim() && !keep.details?.includes(drop.details.trim())) {
@@ -366,7 +382,9 @@ function mergeAll(keep: ProjectTask, drops: readonly ProjectTask[], tasks: Reado
   let set: TaskFields = {};
   const rest: TaskChange[] = [];
   const left = new Map(tasks);
-  for (const drop of drops) {
+  // A subtask before the one it's under, so it isn't moved and then dropped.
+  const depth = (t: ProjectTask) => drops.filter((o) => o.id !== t.id && isUnder(t, o.id, tasks)).length;
+  for (const drop of [...drops].sort((a, b) => depth(b) - depth(a))) {
     const changes = mergeChanges({ ...keep, ...set } as ProjectTask, drop, left);
     if (!changes) return undefined;
     for (const c of changes) {
@@ -379,15 +397,17 @@ function mergeAll(keep: ProjectTask, drops: readonly ProjectTask[], tasks: Reado
 }
 
 // More than an app can send back to undo it (phone:applyTaskChanges), what a
-// drop takes along included.
-function isTooMuch(changes: readonly TaskChange[], all: ReadonlyMap<string, ProjectTask>): boolean {
+// drop takes along and what it adds included.
+function isTooMuch(changes: readonly TaskChange[], all: ReadonlyMap<string, ProjectTask>, adding = 0): boolean {
   const named = new Set(changes.map((c) => c.taskId));
   const drops = changes.filter((c) => c.set.state === 'dropped');
   const along = drops.length ? [...all.values()].filter((t) => !isClosed(t) && !named.has(t.id) && drops.some((c) => isUnder(t, c.taskId, all))) : [];
-  const undone = [...changes, ...along.map((t) => change(t, { state: 'dropped' }))];
+  const undone = [...changes, ...along.map((t) => change(t, { state: 'dropped' })), ...Array.from({ length: adding }, () => ({ taskId: 't_0000000000', set: { state: 'dropped' }, was: { state: 'waiting' } }))];
   return undone.length > 0 && findTaskChangesProblem(undone) !== undefined;
 }
 
+// One on its own, not in a list, still counts.
+const listGiven = (v: unknown): unknown[] => (Array.isArray(v) ? v : isObject(v) && Object.keys(v).length ? [v] : []);
 const listIds = (v: unknown): unknown[] => (Array.isArray(v) ? [...new Set(v)] : [v]);
 
 // Entries of {tasks: [ids], set} as one change per task, a task in two of
@@ -397,7 +417,9 @@ function readGroups(entries: readonly { tasks: unknown; set: unknown }[], ctx: O
   const bad = new Set<string>();
   for (const e of entries) {
     if (!isObject(e.set) || !Object.keys(e.set).length) continue;
-    for (const id of listIds(e.tasks)) {
+    const ids = listIds(e.tasks);
+    if (!ids.length) bad.add('tasks to change');
+    for (const id of ids) {
       const task = typeof id === 'string' ? ctx.tasks.get(id) : undefined;
       if (!task) {
         bad.add('tasks to change');
@@ -405,7 +427,8 @@ function readGroups(entries: readonly { tasks: unknown; set: unknown }[], ctx: O
       }
       const had = asked.get(task);
       const both = (k: string) => (Array.isArray(had?.[k]) && isObject(e.set) && Array.isArray(e.set[k]) ? { [k]: [...(had[k] as unknown[]), ...(e.set[k] as unknown[])] } : {});
-      asked.set(task, { ...had, ...e.set, ...both('addTags'), ...both('removeTags') });
+      const notes = [had?.addDetails, e.set.addDetails].filter((n) => typeof n === 'string');
+      asked.set(task, { ...had, ...e.set, ...both('addTags'), ...both('removeTags'), ...(notes.length > 1 ? { addDetails: notes.join('\n\n') } : {}) });
     }
   }
   const changes: { task: ProjectTask; set: TaskFields }[] = [];
@@ -455,7 +478,7 @@ const nameDropped = (tasks: readonly ProjectTask[], open: ProjectTask): string =
 function readAdds(v: unknown, open: ProjectTask, ctx: Omit<SetContext, 'task'>): { adds: NewTask[]; bad: string[] } {
   const adds: NewTask[] = [];
   const bad = new Set<string>();
-  const given = Array.isArray(v) ? v : [];
+  const given = listGiven(v);
   if (given.length > ADDS_MAX) bad.add('number of new tasks');
   for (const a of given) {
     const parent = isObject(a) && typeof a.parent === 'string' ? ctx.tasks.get(a.parent) : undefined;
@@ -475,7 +498,7 @@ function readAdds(v: unknown, open: ProjectTask, ctx: Omit<SetContext, 'task'>):
       title,
       by: 'you',
       ...(state ? { state } : {}),
-      ...(parentId && parent ? { parentId, projectId: parent.projectId, ...(named.length ? { projectIds: [...new Set([...listMemberships(parent), ...named])] } : {}) } : { projectId: projects[0] ?? 'unfiled', projectIds: projects, ...(rest.list === undefined && !state ? { list: 'Backlog' } : {}) }),
+      ...(parentId && parent ? { parentId, projectId: parent.projectId, ...(named.length ? { projectIds: [...new Set([...listMemberships(parent), ...named])] } : {}) } : { projectId: projects[0] ?? 'unfiled', projectIds: projects, ...(rest.list === undefined && !state && !(isObject(a) && a.list === null) ? { list: 'Backlog' } : {}) }),
     });
   }
   return { adds, bad: [...bad] };
@@ -535,7 +558,7 @@ async function readAnswer(d: TaskAskDeps, asked: ProjectTask, prompt: string, ti
   const task = tasks.get(taskId);
   if (!task) return { reason: "That task isn't here any more." };
   const ctx = { projects: new Set(d.projects().map((p) => p.id).filter((id) => !d.isPrivate(id))), tasks, all: new Map(all.map((t) => [t.id, t])) };
-  const others = (Array.isArray(got.others) ? got.others : []).filter(isObject).map((o) => ({ tasks: o.tasks, set: o.set }));
+  const others = listGiven(got.others).filter(isObject).map((o) => ({ tasks: o.tasks, set: o.set }));
   const { changes, bad, gave } = readGroups([{ tasks: taskId, set: got.set }, ...others], ctx);
   const { adds, bad: badAdds } = readAdds(got.add, task, ctx);
   return { raw: res.value.trim(), said, changes, adds, bad: [...new Set([...bad, ...badAdds])], gave, offers: readOffers(got.offers, task, ctx), task, tasks, all: ctx.all };
@@ -569,7 +592,7 @@ export async function askAboutTask(d: TaskAskDeps, taskId: string, text: string,
   }
   const made = changes.map((c) => change(c.task, c.set));
   // No more than an Undo from a phone can put back (phone:applyTaskChanges).
-  if (made.length && isTooMuch(made, read.all)) return { reason: TOO_MANY };
+  if (made.length && isTooMuch(made, read.all, adds.length)) return { reason: TOO_MANY };
   const dropped = changes.filter((c) => c.set.state === 'dropped').map((c) => c.task);
   if (dropped.length && adds.length) return { say: "I can't drop tasks and add others in one go, so nothing changed. Ask for one, then the other." };
   // Dropping is a button, whatever the model made of it, and what came with

@@ -954,6 +954,8 @@ export class ProjectTaskStore {
       for (const a of adds) added.push(this.create(a));
     } catch (e) {
       for (const c of undoing()) write(c);
+      // Dropping one it had reopened takes along what was open under it.
+      for (const c of undoing()) write(c);
       // Last, as an old backend refuses deletes.
       for (const t of added) this.remove(t.id);
       throw e;

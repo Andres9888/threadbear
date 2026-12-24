@@ -2917,6 +2917,28 @@ test('what a big change leaves is put back whole, and a button does what it says
   assert.doesNotMatch(prompts.at(-1)!, new RegExp(secret.id));
 });
 
+test("a reply that isn't quite the shape asked for is still done, or says it wasn't", async () => {
+  const { store, rpc, say } = askBox();
+  const [t, a] = ['Open', 'A'].map((title) => store.create({ projectId: 'p1', title, tags: ['old'], by: 'you' })) as [ProjectTask, ProjectTask];
+  const ask = async (x: unknown) => (say(x), await rpc['tasks.ask']!({ taskId: t.id, text: 'do it' }) as Asked);
+  await ask({ say: 'Done.', others: { tasks: a.id, set: { tags: ['garden'], addDetails: 'One.' } }, add: { title: 'Weed beds', tags: ['garden'], list: null } });
+  const weed = store.list().at(-1)!;
+  assert.deepEqual([store.get(a.id)?.tags, weed.title, weed.tags, weed.list], [['garden'], 'Weed beds', ['garden'], undefined]);
+  await ask({ say: 'Done.', others: [{ tasks: [a.id], set: { addDetails: 'Two.' } }, { tasks: [a.id], set: { addDetails: 'Three.' } }] });
+  assert.equal(store.get(a.id)?.details, 'One.\n\nTwo.\n\nThree.');
+  for (const x of [{ others: [{ tasks: [], set: { priority: 'low' } }] }, { set: { status: 'done' } }, { add: [{ title: 'New', details: 'Lost' }] }]) assert.match((await ask({ say: 'Done.', ...x })).say ?? '', /nothing changed/, JSON.stringify(x));
+  // Open work under a finished subtask goes along with a merge, and a
+  // subtask merged with its parent isn't moved first.
+  const done = store.create({ projectId: 'p1', title: 'Finished', parentId: a.id, by: 'you' });
+  const under = store.create({ projectId: 'p1', title: 'Still open', parentId: done.id, by: 'you' });
+  store.update(done.id, { state: 'done' });
+  store.update(under.id, { state: 'todo' });
+  const sub = store.create({ projectId: 'p1', title: 'Sub', parentId: a.id, by: 'you' });
+  const merge = await ask({ say: 'Same.', offers: [{ label: 'Merge both', merge: { keep: t.id, drop: [a.id, sub.id] } }] });
+  await rpc['tasks.apply']!({ changes: merge.offers![0]!.changes });
+  assert.deepEqual([store.get(under.id)?.state, store.get(under.id)?.parentId, store.get(sub.id)?.state, store.get(sub.id)?.parentId], ['todo', t.id, 'dropped', a.id]);
+});
+
 test('private projects never reach the librarian box, and it follows the date setting for undated conditions', async () => {
   const { store, rpc, deps, prompts, say } = askBox({ private: 'p2', alwaysDue: true });
   const t = store.create({ projectId: 'p1', title: 'Look at the salary video', by: 'you' });
