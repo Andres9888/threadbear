@@ -121,6 +121,43 @@ async function stretchOf(ctx: QueryCtx | MutationCtx, threadId: string, seq: num
 }
 
 /**
+ * Of older text of threads that moved, found in the files themselves
+ * (archiveSearch.ts), what may be shown now: the thread's title and the
+ * computer it's on, or null. By the rules of a hit from an index, but for
+ * that: there's no segment to say what a computer that has yet to say what it
+ * shares put there, so nothing of one is; and it's that very file, still the
+ * thread's. `on`: as placesShown's.
+ */
+export async function olderShown(ctx: QueryCtx, hits: { threadId: string; seq: number; file: Id<'_storage'> }[], on: { but?: string; only?: string[] }): Promise<({ title: string; runnerId: string } | null)[]> {
+  const threads = new Map<string, OpenThread | null>();
+  const sharing = new Map<string, Sharing>();
+  const out = [];
+  for (const h of hits) {
+    if (!threads.has(h.threadId)) threads.set(h.threadId, await threadShown(ctx, h.threadId, sharing));
+    const t = threads.get(h.threadId);
+    if (!t || t.sharing !== 'yes' || t.runnerId === on.but || (on.only && !on.only.includes(t.runnerId)) || h.seq > t.throughSeq) {
+      out.push(null);
+      continue;
+    }
+    const f = await ctx.db.query('archiveText').withIndex('by_storageId', (q) => q.eq('storageId', h.file)).first();
+    out.push(f?.threadId === h.threadId ? { title: t.title, runnerId: t.runnerId } : null);
+  }
+  return out;
+}
+
+/**
+ * Whether Convex holds all of what a thread that moved had before: how far
+ * its text went is known, the computer it's on has since sent some of its
+ * own, and no hole starts at or before the first event not sent by then. A
+ * hole just past it is the end the other computer never sent, and it's only
+ * known once the next stretch goes in (archive.ts addText): so not before.
+ */
+export function wholeBefore(mark: Pick<Doc<'archiveMarks'>, 'movedSeq' | 'throughSeq' | 'holes'>): boolean {
+  const { movedSeq } = mark;
+  return movedSeq !== undefined && mark.throughSeq > movedSeq && !mark.holes?.some((h) => h.from <= movedSeq + 1);
+}
+
+/**
  * Whether a read of a thread may show a stored file of it: any, of one whose
  * computer shares. Of one that hasn't said, what a hit could be in: its own
  * upload, from no later than the last of its segments was built (`builtRev`,

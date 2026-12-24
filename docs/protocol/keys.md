@@ -1111,7 +1111,10 @@ runner, the phone and the website never do, and see no change.
   - `archive:movedIn({ key, runnerId, threads })`: threads of the runner's
     own that came to it in a move, and when, for those `textMarks` gives
     without `moved` (a move from before 178). The switch says it itself
-    otherwise. A search says that what was in them before then may be missing.
+    otherwise, with how far the thread's text went by then: the mark's
+    `movedRev` and `movedSeq`, its `rev` and `throughSeq` at the switch. A
+    search says that what was in them before then may be missing, unless it
+    read all of it itself ("Older text", below).
 - **Reading.** Nothing hands out a file's link. Stage 2 reads nothing back;
   stage 3's search reads byte ranges inside Convex. Each file's row has the
   first and last seq the file has anything of (`first`, `last` in `addText`'s
@@ -1139,8 +1142,8 @@ runner, the phone and the website never do, and see no change.
   `again: true` from the row's `again`; `cant`; `lost`; `off`: it shares
   nothing, so its segments aren't read; `over`: it has more segments than the
   512 a search looks at, or its share of 2,000; `moved`: `{ n, more?, some }`,
-  the threads that came to it from another computer since `since`, whose text
-  from before then may be missing), and how far back it was searched; `others`:
+  the threads that came to it from another computer since `since`, some of whose
+  text from before then may be missing), and how far back it was searched; `others`:
   there are more than 50 computers, and not all were asked; `unread`,
   those some of whose index couldn't be read; `leftOut`, words not looked up;
   `leftOutOn` (179), `{ runnerId, words, big? }`, words not looked up in one
@@ -1152,6 +1155,22 @@ runner, the phone and the website never do, and see no change.
   puts those into sentences. The snippets are the text as its own computer
   masked it: whoever asks masks them again with its own values. Hits, titles and
   what may be missing are all asked for once more in one query at the end.
+  - Older text. What a thread had before it moved is in no segment for long,
+    as its computer indexes only its own text of it. So the search reads
+    those files itself, after the segments: of the 20 threads a computer got
+    last, moved after `since`, the files up to the mark's `movedSeq` and
+    `movedRev`, each whole, out of what's left of the 200 reads and 16 MiB
+    and at most 60 reads, 3 MiB, 4 s and half the time left. They're matched
+    and scored as the index search does, and joined with its hits: an event
+    once, four of a thread at most when `ranked`. Shown only of a computer
+    that has said it shares, and only while that very file is the thread's. A
+    thread leaves `moved` when none of it can be missing: all its older files
+    read, some text of its present computer's stored since, no hole that
+    starts at or before `movedSeq + 1` (the end its old computer never sent
+    is one, known only once the next stretch is in), and the same move on its
+    mark at the end. One with no `movedSeq` (a move from before these were
+    kept) isn't read and stays. The log line has `older`: `{ threads, whole,
+    reads, bytes, ms }`, only when there was any.
   - An agent's search (181) is of the other computers alone, as its own has
     an index that's fresher: `elsewhere: true` leaves the asking runner out,
     its segments unread and itself unlisted. `asker`, `{ threadId, outside? }`,

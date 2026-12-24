@@ -2911,7 +2911,8 @@ stops offering Agent Archive's thread search.
        when (`movedTo`, `movedAt`), and a runner says it of the threads that
        came to it before that (`archive:movedIn`). It's said of all of them
        that moved after `since`, up to 20 a computer by name, though some of
-       that text may be found still: a line too many, never one too few.
+       that text may be found still: a line too many, never one too few
+       (from stage 4's piece 6, not of one all of whose older text was read).
        Said by nobody: when only the old computer is asked for (`runners`),
        that threads have left it. The line isn't cut by `until` either, as
        when a thread began isn't known there. A runner
@@ -3044,9 +3045,10 @@ Archive on Bruce, as do sessions run outside Threadbear.
 5. **The two open points under "A secret found later".**
 6. **When Convex ships its analytics features** (Mike, 16 Dec: "next few
    months"), whether they can replace the index files.
-7. **History from before a move: stage 4's last piece** (changed 24 Dec:
-   the thread's current computer reads the masked text back from Convex and
-   indexes it, not the old one as below). Once the old
+7. **History from before a move: done, another way** (24 Dec, "Stage 4,
+   piece 6" at the end: a search in Convex reads those files itself, and
+   neither computer indexes them again). What follows is what was thought of
+   first. Once the old
    runner gives a moved thread up and builds its periods again, the text
    before the move-in note is in no segment: the new runner never builds
    from it. Till then a search says so (C2, above). The text itself is
@@ -3129,8 +3131,8 @@ computer is switched on by this; the app's card comes after.
   and report, and nothing else, a batch a call. Each call switches sharing off
   first. Marks go before text, so one cut off half way never says it holds
   text that has gone. A thread that has moved to another computer keeps its
-  text there, though only the cleared computer's index had it, so a search in
-  Convex no longer finds that part. What a thread moved onto the cleared
+  text there, though only the cleared computer's index had it (from piece 6 a
+  search reads that part itself). What a thread moved onto the cleared
   computer had before the move goes, and isn't sent again. It says both first,
   and one cut off says that sharing is off and that running it again carries on.
 - **Refused to every thread, on Full access too.** Unlike the other `tb runner`
@@ -3264,3 +3266,42 @@ page isn't held back, as only threads started or reached from outside are: it
 could search everything that's shared, up to its budget. Six searches at once
 from one computer are one more than its budget has room for, and the sixth is
 told to try again in a minute.
+
+## Stage 4, piece 6 (24 Dec): what a thread had before it moved
+
+That text is in no index once the old computer has built its own again, and
+the new one never sends or indexes it, as it lacks the old one's secret values.
+Now a search in Convex reads it itself, from the files the old computer sent.
+No new API, no new table, and no thread is read that didn't move.
+
+- **Why not an index of it.** The design's first pick was for the new computer
+  to read the masked text back and index it. That touches the index file, the
+  builds, the proof, the reports and the re-sends, for four threads moved so
+  far, none with any older text in Convex. It stays open if moves become common.
+- **The boundary is on the mark**, written in the switch: `movedRev` and
+  `movedSeq`, the revision and the last seq the thread's text had by then. No
+  clock, and not who sent a file: a thread that comes back to a computer has
+  old text of that computer's that is in no index either.
+- **It comes last, out of what's left** of a search's text allowance: 60 files,
+  3 MiB, 4 s and half the time left at most, the last moved first, each file
+  whole in one read (`searchOlder` in `runner/src/archive-texts.ts`). The words
+  the index search left out as too common on that computer are left out here;
+  with no index of that computer's read, those common in the text itself. Scores
+  are the index's. Both lists are joined by score: one hit an event, four a
+  thread, 30 in all, so an older hit may take a weaker one's place, and `more`
+  says so.
+- **What may be shown** is asked of the thread and the very file, in the last
+  query with all the rest (`olderShown` in `convex/archiveGuard.ts`), and only of a
+  computer that has said it shares.
+- **"May be missing" goes only when proven** (`wholeBefore`): every older file
+  read to its end, some of the present computer's own text stored, no hole that
+  starts at or before `movedSeq + 1`, and the same move on the mark at the end.
+  The end the old computer never sent is a hole Convex learns of only with the
+  new one's first stretch, so the line stays till then. A move from before this
+  has no `movedSeq`: not read, and the line stays.
+
+Not measured on a real deployment: the limits are guesses on the low side. A
+search that read any has `older` in its log line (`threads`, `whole`, `reads`,
+`bytes`, `ms`). `whole` below `threads` means some of it wasn't read: the
+limit, the time, or a file that couldn't be. A secret found later in the older
+part takes out all of it from there on, for good, and the line says so.

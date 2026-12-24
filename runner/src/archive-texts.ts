@@ -8,7 +8,8 @@
 // Whether a place may be shown is asked before its text is read and again
 // after, as a file stays readable for a moment once its thread is cleared.
 import { blockText, readHeader, TextFault, toolName, type BlockAt } from './archive-format.ts';
-import { findInSegments, Gate, textHolds, type FindAnswer, type FindOptions, type FindSegment, type Place } from './archive-find.ts';
+import { COMMON, FIND_LIMITS, findInSegments, Gate, scoreText, textHolds, type FindAnswer, type FindOptions, type FindSegment, type Place } from './archive-find.ts';
+import { cutToken, ftsTokens } from './archive-segment.ts';
 import { snippet } from './archive-snippet.ts';
 
 /** A file of a stored stretch: its size, and the first and last seq it has something of (none: not known, from before the upload said). */
@@ -177,6 +178,135 @@ export async function searchText<F extends TextFile>(
   if (text.capped) text.unsure += queue.splice(0).length + found.more(failed).length;
   text.more = queue.length > 0 || found.unkept > 0 || found.left() > 0;
   return { found, text };
+}
+
+/** A thread that moved to `runnerId` and files of it from before, which are in no index of that computer's. `all`: every one there is. */
+export type OlderThread<F extends TextFile = TextFile> = { runnerId: string; threadId: string; files: F[]; all: boolean };
+/** A hit in one of those, and the file it's from. */
+export type OlderHit = Hit & { file: string };
+/** `whole`: the threads every older file of which was read to its end. */
+type Older = { hits: OlderHit[]; whole: Set<string>; more: boolean; reads: number; bytes: number };
+// What one search reads of it at most, out of TEXT_LIMITS: never measured on
+// a real deployment, so well under what a search may (archiveSearch.ts logs
+// what it takes). A thread is 0.2 MB in the middle, so some fifteen.
+export const OLDER_LIMITS = { threads: 20, reads: 60, bytes: 3 * 1024 * 1024, ms: 4000 };
+
+/**
+ * What a search finds in the older text of threads that moved, read from
+ * its files themselves once the index has been searched: each file whole, in
+ * one read, all of them held till the end (OLDER_LIMITS), unpacked a piece at
+ * a time. By the same words as the index search and scored as it scores, but
+ * for a computer none of whose segments were read: there the words too common
+ * in this text itself are left out.
+ */
+export async function searchOlder<F extends TextFile>(
+  threads: readonly OlderThread<F>[],
+  found: Pick<FindAnswer, 'need' | 'leftOutOn' | 'weights'>,
+  o: Pick<FindOptions, 'mode' | 'since' | 'until' | 'now'> & { reads: number; bytes: number },
+  io: { read: (file: F) => Promise<Uint8Array>; late: () => boolean },
+): Promise<Older> {
+  const any = (o.mode ?? 'ranked') === 'ranked';
+  const out: Older = { hits: [], whole: new Set(), more: false, reads: 0, bytes: 0 };
+  const reads = new Gate(TEXT_LIMITS.atOnce);
+  const { idf, average } = found.weights;
+  for (const runnerId of new Set(threads.map((t) => t.runnerId))) {
+    const common = new Set(any ? found.leftOutOn.flatMap((x) => (x.runnerId === runnerId && !x.big ? x.words : [])) : []);
+    const need = found.need.filter((n) => !common.has(cutToken(n[0]!)));
+    if (!need.length) continue;
+    const its = await Promise.all(
+      threads.filter((t) => t.runnerId === runnerId).map(async (t) => ({
+        t,
+        files: await Promise.all(
+          t.files.map((f) =>
+            reads.run(1, async () => {
+              if (io.late() || out.reads >= o.reads || out.bytes + f.bytes > o.bytes) return undefined;
+              out.reads++;
+              out.bytes += f.bytes;
+              return io.read(f).then((bytes) => ({ id: f.id, bytes }), () => undefined);
+            }),
+          ),
+        ),
+      })),
+    );
+    // What matched, without its text, till it's known which are answered.
+    const matches: { threadId: string; file: string; z: Uint8Array; b: BlockAt; tf: Map<string, number>; tokens: number }[] = [];
+    const words = new Set(need.flat().map(cutToken));
+    let pieces = 0;
+    for (const { t, files } of its) {
+      let whole = t.all;
+      for (const f of files) {
+        try {
+          if (!f || io.late()) throw new TextFault('no more may be read');
+          const h = readHeader(f.bytes, f.bytes.length);
+          if ('need' in h) throw new TextFault('an archive text file ends early');
+          for (const b of h.blocks) {
+            if (b.end === b.start || b.ts < (o.since ?? -Infinity) || b.ts >= (o.until ?? Infinity)) continue;
+            if (io.late()) throw new TextFault('no more may be read');
+            const z = f.bytes.subarray(b.start, b.end);
+            const text = blockText(z, b.len);
+            pieces++;
+            if (!textHolds(text, need, any)) continue;
+            const tf = new Map<string, number>();
+            const all = ftsTokens(text);
+            for (const w of all.map(cutToken)) if (words.has(w)) tf.set(w, (tf.get(w) ?? 0) + 1);
+            matches.push({ threadId: t.threadId, file: f.id, z, b, tf, tokens: all.length });
+          }
+        } catch {
+          whole = false;
+        }
+      }
+      if (whole) out.whole.add(t.threadId);
+    }
+    const mean = average.get(runnerId);
+    if (any && mean === undefined) {
+      const often = (w: string) => matches.filter((m) => m.tf.has(w)).length > COMMON * pieces;
+      const rare = [...words].filter((w) => !often(w));
+      if (matches.some((m) => rare.some((w) => m.tf.has(w)))) for (const w of words) if (!rare.includes(w)) for (const m of matches) m.tf.delete(w);
+    }
+    const others = [...average.values(), ...(average.size ? [] : matches.map((m) => m.tokens))];
+    const by = { idf: (w: string) => idf.get(w) ?? 1, average: mean ?? Math.max(1, others.reduce((n, x) => n + x, 0) / Math.max(1, others.length)), now: o.now };
+    // No more of them than could be answered: an event's best piece, a thread's best few.
+    const scored = matches.filter((m) => m.tf.size).map((m) => ({ ...m, seq: m.b.seq, ts: m.b.ts, score: any ? scoreText(m.tf, m.tokens, m.b.ts, by) : 0 }));
+    const want = [...new Set(need.flat())];
+    const { kept, more } = pick(scored, any);
+    out.more ||= more;
+    for (const { z, b, file, threadId, score } of kept) {
+      const tool = toolName(b.tool);
+      out.hits.push({ runnerId, threadId, seq: b.seq, piece: b.piece, ts: b.ts, kind: b.kind, ...(tool === undefined ? {} : { tool }), snippet: snippet(blockText(z, b.len), want), score, file });
+    }
+  }
+  return out;
+}
+
+/** An index search's hits and those in older text as one answer: `from`, the place or the file each is from. None in older text: the index's, as they are. */
+export function withOlder(text: Pick<SearchedText, 'hits' | 'places' | 'more'>, older: Pick<Older, 'hits' | 'more'>, mode: FindOptions['mode']): { hits: (Hit & { from: Place | string })[]; more: boolean } {
+  const its = text.hits.map((h, i) => ({ ...h, from: text.places[i]! }));
+  if (!older.hits.length) return { hits: its, more: text.more || older.more };
+  const { kept, more } = pick([...its, ...older.hits.map(({ file, ...h }) => ({ ...h, from: file }))], (mode ?? 'ranked') === 'ranked');
+  return { hits: kept, more: text.more || older.more || more };
+}
+
+// The most answered, in the index search's order (archive-find.ts best, newest), those given first before others as good: an event once, and so many of a thread when it's by score.
+function pick<H extends Pick<Hit, 'threadId' | 'seq' | 'ts' | 'score' | 'old'>>(hits: readonly H[], ranked: boolean): { kept: H[]; more: boolean } {
+  const minute = (h: H) => Math.floor(h.ts / 60_000);
+  const sorted = [...hits].sort((a, b) => Number(a.old ?? false) - Number(b.old ?? false) || (ranked ? b.score - a.score : 0) || minute(b) - minute(a));
+  const events = new Set<string>();
+  const of = new Map<string, number>();
+  const kept: H[] = [];
+  let more = false;
+  for (const h of sorted) {
+    const event = `${h.threadId}:${h.seq}`;
+    if (events.has(event)) continue;
+    events.add(event);
+    const n = of.get(h.threadId) ?? 0;
+    if (kept.length >= TEXT_LIMITS.shown || (ranked && n >= FIND_LIMITS.perThread)) {
+      more = true;
+      continue;
+    }
+    of.set(h.threadId, n + 1);
+    kept.push(h);
+  }
+  return { kept, more };
 }
 
 // Why a place couldn't be read, for the log: fixed words, their numbers out so

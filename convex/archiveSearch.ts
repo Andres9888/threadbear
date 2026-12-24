@@ -4,7 +4,8 @@
 // rows in one query, the search over their files (runner/src/archive-find.ts),
 // and each place shown only by what Convex's text of it holds now
 // (runner/src/archive-texts.ts, archiveGuard.ts). Last, one query more over all it's to say (searchLast), so
-// that everything in an answer was true at one moment.
+// that everything in an answer was true at one moment. What a thread had before
+// it moved is in no segment, so it's read from its files, last (olderOf).
 //
 // What a search may read is counted before it reads anything, and what it did
 // read after (searchCount, searchEnd). Its log line has who, when, how much,
@@ -17,12 +18,12 @@ import type { Doc, Id } from './_generated/dataModel';
 import { actAs, forbidden, runnerAuth } from './lib';
 import { isThreadId, validRunnerId, type Caller } from './runnerAccess';
 import { archiveReport, archiveUsageRow, takenSince, type Again } from './archiveFiles';
-import { askerMay, placesShown, sharingOf, type Sharing } from './archiveGuard';
+import { askerMay, olderShown, placesShown, sharingOf, threadShown, wholeBefore, type Sharing } from './archiveGuard';
 import { FIND_LIMITS, fitsWords, type FindSegment } from '../runner/src/archive-find';
 import { asOf, computerOf, type Computer } from '../runner/src/archive-said';
 import { SEG_MAX_PARTS, SLOT_BYTES } from '../runner/src/archive-segment';
 import { TextFault } from '../runner/src/archive-format';
-import { searchText, TEXT_LIMITS } from '../runner/src/archive-texts';
+import { OLDER_LIMITS, searchOlder, searchText, TEXT_LIMITS, withOlder } from '../runner/src/archive-texts';
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
@@ -71,7 +72,7 @@ const MOST_LIVE = 512;
 // And of all the computers' together, shared between them.
 const MOST_LIVE_ALL = 2000;
 // Threads that came from another computer named of each.
-const MOST_MOVED = 20;
+const MOST_MOVED = OLDER_LIMITS.threads;
 // More computers than anyone has.
 const MOST_RUNNERS = 50;
 // Rows of keys, and of runners that aren't boxes, looked at, revoked ones too: a few dozen at the very most. More of either is said.
@@ -317,7 +318,43 @@ type Start = {
   // `taken`: the last text of its taken out by now (archiveFiles.ts noteTaken). `over`: it has more segments than are here.
   computers: { runnerId: string; name: string; report: Report; taken: number; over: boolean }[];
   others: boolean;
+  // Threads that came to one of those from another computer, newest move first, and their files from before (olderOf).
+  older: { runnerId: string; mark: Moved; files: { id: Id<'_storage'>; url: string; bytes: number }[]; all: boolean }[];
 };
+// A thread's move, as its mark has it: another since, and it isn't the same.
+const movedV = v.object({ threadId: v.string(), movedAt: v.number(), movedRev: v.number(), movedSeq: v.number() });
+type Moved = Infer<typeof movedV>;
+
+const movedTo = (ctx: QueryCtx, runnerId: string, since: number | undefined) => ctx.db.query('archiveMarks').withIndex('by_moved', (q) => q.eq('movedTo', runnerId).gt('movedAt', since ?? -Infinity)).order('desc').take(MOST_MOVED + 1);
+
+/**
+ * The files of those threads from before they moved: in no segment, as their
+ * computer indexes only its own text of them. By the revision and seq each had
+ * at the switch, never by a clock, nor by who sent them, as one that has come
+ * back has its own. As many as one search reads (OLDER_LIMITS), a thread's
+ * newest first; `all`: that's every one. One from before those were kept has none here.
+ */
+async function olderOf(ctx: QueryCtx, marks: Doc<'archiveMarks'>[], exclude: ReadonlySet<string>): Promise<Start['older']> {
+  const out: Start['older'] = [];
+  const left = { files: OLDER_LIMITS.reads, bytes: OLDER_LIMITS.bytes };
+  for (const m of marks.sort((a, b) => b.movedAt! - a.movedAt!)) {
+    if (m.movedRev === undefined || m.movedSeq === undefined || exclude.has(m.threadId)) continue;
+    const t = await threadShown(ctx, m.threadId);
+    if (!t || t.runnerId !== m.movedTo) continue;
+    const to = Math.min(m.movedSeq, m.throughSeq);
+    const rows = await ctx.db.query('archiveText').withIndex('by_thread_seq', (q) => q.eq('threadId', m.threadId).lte('fromSeq', to)).order('desc').take(OLDER_LIMITS.reads + 1);
+    const its = rows.filter((f) => f.toSeq <= to && (f.rev ?? 0) <= m.movedRev!);
+    const files = [];
+    for (const f of its) {
+      if (left.files < 1 || f.bytes > left.bytes) continue;
+      left.files--;
+      left.bytes -= f.bytes;
+      files.push({ id: f.storageId, bytes: f.bytes, url: (await ctx.storage.getUrl(f.storageId)) ?? '' });
+    }
+    out.push({ runnerId: t.runnerId, mark: { threadId: m.threadId, movedAt: m.movedAt!, movedRev: m.movedRev, movedSeq: m.movedSeq }, files, all: files.length === rows.length && rows.length <= OLDER_LIMITS.reads });
+  }
+  return out;
+}
 
 // By a computer's own word, or for want of its owner's leave (archiveGuard.ts).
 async function reportOf(ctx: QueryCtx, runnerId: string): Promise<{ sharing: Sharing; report: Report }> {
@@ -350,7 +387,8 @@ export const searchStart = internalQuery({
   returns: v.any(),
   handler: async (ctx, a): Promise<Start> => {
     const { ids, nothing, names, others } = a.runners ? { ids: [...new Set(a.runners)].filter((id) => id !== a.but), nothing: new Set<string>(), names: new Map<string, string>(), others: false } : await runnersHere(ctx, a.but);
-    const out: Start = { exclude: [], segments: [], computers: [], others };
+    const out: Start = { exclude: [], segments: [], computers: [], others, older: [] };
+    const moved: Doc<'archiveMarks'>[] = [];
     for (const id of a.exclude ?? []) {
       const row = await ctx.db.query('archiveNums').withIndex('by_threadId', (q) => q.eq('threadId', id)).unique();
       if (row) out.exclude.push(row.num);
@@ -379,7 +417,9 @@ export const searchStart = internalQuery({
       left -= Math.min(live.length, most);
       for (const s of live.slice(0, most)) if (s.t1 === null || s.t1 > (a.since ?? -Infinity)) out.segments.push({ id: s._id, at: s.at, header: headerOf(s) });
       out.computers.push({ runnerId, name, report, taken: (await archiveUsageRow(ctx, runnerId))?.taken ?? 0, over });
+      if (sharing === 'yes') moved.push(...(await movedTo(ctx, runnerId, a.since)).slice(0, MOST_MOVED));
     }
+    if (moved.length) out.older = await olderOf(ctx, moved, new Set(a.exclude));
     return out;
   },
 });
@@ -393,20 +433,23 @@ async function titleOf(ctx: QueryCtx, threadId: string, runnerId: string): Promi
 type Last = {
   // Each place's thread's title and the computer it's on, or null when it may not be shown.
   shown: ({ title: string; runnerId: string } | null)[];
-  // As its row stands: `since`, what was taken out after `taken`; `named`: the threads it names that are still there and its, with their titles; `moved`: those that came from another computer.
+  // The same of each hit in older text of a thread that moved.
+  older: Last['shown'];
+  // As its row stands: `since`, what was taken out after `taken`; `named`: the threads it names that are still there and its, with their titles; `moved`: those that came from another computer and may have had more before than was searched.
   computers: { report: Report; since?: Again; named: { id: string; title: string }[]; moved: Named[]; moreMoved: boolean }[];
 };
 type Named = { id: string; title: string; at: number };
 
 /** All that an answer is to say, asked in one query just before it's given: what was so as the search began may not be now. */
 export const searchLast = internalQuery({
-  // `by`: who asks, who must still be let.
-  args: { by: byArg, places: v.array(placeArg), computers: v.array(v.object({ runnerId: v.string(), taken: v.number() })), since: v.optional(v.number()), but: v.optional(v.string()), runners: searchArgs.runners },
+  // `by`: who asks, who must still be let. `older`: hits in older text. `whole`: the threads that came from another computer all of whose older files were searched.
+  args: { by: byArg, places: v.array(placeArg), computers: v.array(v.object({ runnerId: v.string(), taken: v.number() })), since: v.optional(v.number()), but: v.optional(v.string()), runners: searchArgs.runners, older: v.array(v.object({ threadId: v.string(), seq: v.number(), file: v.id('_storage') })), whole: v.array(movedV) },
   // For the action below alone (Last).
   returns: v.any(),
-  handler: async (ctx, { by, places, computers, since, but, runners }): Promise<Last> => {
+  handler: async (ctx, { by, places, computers, since, but, runners, older, whole }): Promise<Last> => {
     await searchGate(ctx, by, 'search');
-    const out: Last = { shown: (await placesShown(ctx, places, Date.now(), { but, only: runners })).map((s) => s && { title: s.title, runnerId: s.runnerId }), computers: [] };
+    const out: Last = { shown: (await placesShown(ctx, places, Date.now(), { but, only: runners })).map((s) => s && { title: s.title, runnerId: s.runnerId }), older: await olderShown(ctx, older, { but, only: runners }), computers: [] };
+    const was = new Map(whole.map((w) => [w.threadId, w]));
     for (const { runnerId, taken } of computers) {
       const { sharing, report } = await reportOf(ctx, runnerId);
       const c: Last['computers'][number] = { report, named: [], moved: [], moreMoved: false };
@@ -419,9 +462,12 @@ export const searchLast = internalQuery({
         const title = await titleOf(ctx, id, runnerId);
         if (title !== undefined) c.named.push({ id, title });
       }
-      const moved = await ctx.db.query('archiveMarks').withIndex('by_moved', (q) => q.eq('movedTo', runnerId).gt('movedAt', since ?? -Infinity)).order('desc').take(MOST_MOVED + 1);
+      const moved = await movedTo(ctx, runnerId, since);
       c.moreMoved = moved.length > MOST_MOVED;
       for (const m of moved.slice(0, MOST_MOVED)) {
+        // All of it searched, and nothing gone from it, nor moved again, since.
+        const w = was.get(m.threadId);
+        if (w && w.movedAt === m.movedAt && w.movedRev === m.movedRev && w.movedSeq === m.movedSeq && wholeBefore(m)) continue;
         const title = await titleOf(ctx, m.threadId, runnerId);
         if (title !== undefined) c.moved.push({ id: m.threadId, title, at: m.movedAt! });
       }
@@ -504,6 +550,8 @@ export async function runSearch(ctx: ActionCtx, a: Args): Promise<Answer> {
   let answer: Answer | undefined;
   let segments = 0;
   let faults: Record<string, number> = {};
+  // Of older text of threads that moved (searchOlder), when there was any to look in.
+  let olderCost: { threads: number; whole: number; reads: number; bytes: number; ms: number } | undefined;
   const but = a.elsewhere ? { but: a.runnerId } : {};
   try {
     const start: Start = await ctx.runQuery(internal.archiveSearch.searchStart, { since: a.since, until: a.until, runners: a.runners, exclude: [...(a.exclude ?? []), ...(a.asker ? [a.asker.threadId] : [])], ...but });
@@ -516,11 +564,11 @@ export async function runSearch(ctx: ActionCtx, a: Args): Promise<Answer> {
         for (const [i, id] of segments.entries()) links.set(id, got[i]!);
       }),
     );
-    const read = (url: string | null | undefined, from: number, to: number, gone?: () => boolean) => {
+    const read = (url: string | null | undefined, from: number, to: number, gone?: () => boolean, ms = left) => {
       if (!url) return Promise.reject(new Error("a segment's file is gone"));
       cost.reads++;
       cost.bytes += to - from;
-      return readRange(url, from, to, () => late() || gone?.() === true, left);
+      return readRange(url, from, to, () => late() || gone?.() === true, ms);
     };
     const { found, text } = await searchText<{ id: string; url: string; bytes: number; first?: number; last?: number }>(
       start.segments.map((s) => ({ ...s, readPart: (part, from, to, gone) => read(links.get(s.id)?.[part], from, to, gone) })),
@@ -535,9 +583,21 @@ export async function runSearch(ctx: ActionCtx, a: Args): Promise<Answer> {
       },
     );
     faults = text.faults;
+    // The threads that moved, their older text: with what the index's hits left of what text may be read, and half the time.
+    let older: Awaited<ReturnType<typeof searchOlder>> = { hits: [], whole: new Set(), more: false, reads: 0, bytes: 0 };
+    if (start.older.length) {
+      const from = Date.now();
+      const until = from + Math.min(OLDER_LIMITS.ms, left() / 2);
+      const its = () => until - Date.now();
+      const room = { reads: TEXT_LIMITS.reads - text.reads, bytes: TEXT_LIMITS.bytes - text.bytes };
+      older = await searchOlder(start.older.map((x) => ({ ...x, threadId: x.mark.threadId })), found, { mode: a.mode ?? 'ranked', now: at, ...room, ...(a.since === undefined ? {} : { since: a.since }), ...(a.until === undefined ? {} : { until: a.until }) }, { read: (f) => read(f.url, 0, f.bytes, () => its() <= 0, its), late: () => its() <= 0 });
+      olderCost = { threads: start.older.length, whole: older.whole.size, reads: older.reads, bytes: older.bytes, ms: Date.now() - from };
+    }
+    const all = withOlder(text, older, a.mode);
+    const [places, files] = [all.hits.flatMap((h) => (typeof h.from === 'string' ? [] : [h.from])), all.hits.flatMap((h) => (typeof h.from === 'string' ? [{ threadId: h.threadId, seq: h.seq, file: h.from as Id<'_storage'> }] : []))];
     const reach = new Map(found.reach.map((r) => [r.runnerId, r]));
     // However late it is: nothing is shown on an older word than this.
-    const last: Last = await ctx.runQuery(internal.archiveSearch.searchLast, { by: { key: a.key, runnerId: a.runnerId, ...(a.asker ? { asker: a.asker } : {}) }, places: text.places.map(placeOf), computers: start.computers.map((c) => ({ runnerId: c.runnerId, taken: c.taken })), since: a.since, runners: a.runners, ...but });
+    const last: Last = await ctx.runQuery(internal.archiveSearch.searchLast, { by: { key: a.key, runnerId: a.runnerId, ...(a.asker ? { asker: a.asker } : {}) }, places: places.map(placeOf), older: files, whole: start.older.flatMap((x) => (older.whole.has(x.mark.threadId) ? [x.mark] : [])), computers: start.computers.map((c) => ({ runnerId: c.runnerId, taken: c.taken })), since: a.since, runners: a.runners, ...but });
     const computers = start.computers.map((c, i): Computer => {
       const now = last.computers[i]!;
       const said = computerOf(c, asOf(c.report, now.report, now.since), reach.get(c.runnerId)!, new Map(now.named.map((t) => [t.id, t.title])), a.since, a.until);
@@ -546,14 +606,14 @@ export async function runSearch(ctx: ActionCtx, a: Args): Promise<Answer> {
     });
     answer = {
       // By the computer the thread is on, not the one whose index had it from before a move.
-      hits: text.hits.flatMap((h, i) => ((s) => (s == null ? [] : [{ ...h, title: s.title, runnerId: s.runnerId }]))(last.shown[i])),
+      hits: all.hits.flatMap(({ from, ...h }) => ((s) => (s == null ? [] : [{ ...h, title: s.title, runnerId: s.runnerId }]))((typeof from === 'string' ? last.older : last.shown).shift())),
       words: found.words,
       computers,
       ...(start.others ? { others: true } : {}),
       unread: [...new Set(found.failed.map((f) => f.runnerId))],
       leftOut: found.leftOut,
       ...(found.leftOutOn.length ? { leftOutOn: found.leftOutOn } : {}),
-      more: text.more,
+      more: all.more,
       unsure: text.unsure,
       ...(text.capped ? { capped: text.capped } : {}),
       cost: { ...cost, ms: Date.now() - began },
@@ -563,7 +623,7 @@ export async function runSearch(ctx: ActionCtx, a: Args): Promise<Answer> {
     throw failure(e);
   } finally {
     const cut = answer && (answer.capped ?? (answer.computers.some((c) => c.from !== undefined || (c.none && c.segments)) ? 'reads' : undefined));
-    console.log(JSON.stringify({ archiveSearch: { who, runnerId: a.runnerId, at, ...cost, ms: Date.now() - began, segments, capped: answer ? (cut ?? 'no') : 'failed', ...(Object.keys(faults).length ? { unread: faults } : {}) } }));
+    console.log(JSON.stringify({ archiveSearch: { who, runnerId: a.runnerId, at, ...cost, ms: Date.now() - began, segments, capped: answer ? (cut ?? 'no') : 'failed', ...(Object.keys(faults).length ? { unread: faults } : {}), ...(olderCost ? { older: olderCost } : {}) } }));
     // Not put right, it's counted at the most it might have read till the window is over; the answer stands.
     await ctx.runMutation(internal.archiveSearch.searchEnd, { ...counted, ...cost }).catch((e) => console.log(JSON.stringify({ archiveSearchUncounted: { who, at, why: e instanceof Error ? e.name : 'failed' } })));
   }

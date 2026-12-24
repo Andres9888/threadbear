@@ -1206,10 +1206,15 @@ export const appSchema = defineSchema({
     rev: v.optional(v.number()),
     // The runner a move last gave the thread to, and when (API 178, set in
     // the switch, or by that runner for a move from before): its text from
-    // before then is in no segment for long, so a search says so
-    // (archiveSearch.ts). Gone once the thread is private.
+    // before then is in no segment for long, so a search reads it itself, or
+    // says it may be missing (archiveSearch.ts). Gone once the thread is private.
     movedTo: v.optional(v.string()),
     movedAt: v.optional(v.number()),
+    // How far its text went at that switch, by revision and by seq: what a
+    // search reads of it itself (archiveGuard.ts wholeBefore). None for a
+    // move from before these were kept.
+    movedRev: v.optional(v.number()),
+    movedSeq: v.optional(v.number()),
     updatedAt: v.number(),
   })
     .index('by_threadId', ['threadId'])

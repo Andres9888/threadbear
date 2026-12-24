@@ -509,7 +509,9 @@ async function searchesAtRandom(t: TestContext, seed: number): Promise<{ hits: n
     s.blobs.set(storageId, data);
     await ctx.db.insert('archiveText', { threadId: th.id, runnerId: th.on, uploadedBy: th.on, rev: e.rev, fromSeq: e.seq, toSeq: e.seq, part: 0, parts: 1, storageId, bytes: data.length, events: 1, sha256: 'a'.repeat(64), rules: 1, format: ARCHIVE_FORMAT, at: 1, first: e.seq, last: e.seq });
     const mark = markOf(th);
-    if (mark) await ctx.db.patch(mark._id, { throughSeq: e.seq, rev: e.rev, runnerId: th.on });
+    // What was out as it moved is never sent: past the mark, a hole (addText).
+    const next = (mark?.throughSeq ?? -1) + 1;
+    if (mark) await ctx.db.patch(mark._id, { throughSeq: e.seq, rev: e.rev, runnerId: th.on, ...(e.seq > next ? { holes: [...(mark.holes ?? []), { from: next, to: e.seq - 1 }] } : {}) });
     else await ctx.db.insert('archiveMarks', { threadId: th.id, runnerId: th.on, throughSeq: e.seq, rules: 1, rev: e.rev, updatedAt: 1 });
   };
   // Its own events: from its last move on.

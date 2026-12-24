@@ -1006,7 +1006,7 @@ export const dropText = mutation({
       return { throughSeq: -1, more, ...(taken === undefined ? {} : { taken }) };
     }
     // `rev` stays (inv 3: the drop is seen by what goes up again, which takes a new one).
-    await ctx.db.patch('archiveMarks', mark._id, { throughSeq: through, holes: holesThrough(mark.holes, through), ...(high >= 0 ? { high } : {}), ...(keep ? {} : { movedTo: undefined, movedAt: undefined }), updatedAt: Date.now() });
+    await ctx.db.patch('archiveMarks', mark._id, { throughSeq: through, holes: holesThrough(mark.holes, through), ...(high >= 0 ? { high } : {}), ...(keep ? {} : { movedTo: undefined, movedAt: undefined, movedRev: undefined, movedSeq: undefined }), updatedAt: Date.now() });
     return { throughSeq: through, more, ...(taken === undefined ? {} : { taken }), ...(await markOut(ctx, await ctx.db.get('archiveMarks', mark._id), runnerId)) };
   },
 });
@@ -1170,7 +1170,7 @@ export const movedIn = mutation({
     for (const { threadId, at } of threads) {
       if (!isThreadId(threadId) || (await ownThread(ctx, caller, threadId)) !== 'yes') continue;
       const mark = await ctx.db.query('archiveMarks').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).first();
-      if (mark?.runnerId === runnerId && mark.movedTo !== runnerId) await ctx.db.patch('archiveMarks', mark._id, { movedTo: runnerId, movedAt: Math.min(Math.max(0, at), Date.now()) });
+      if (mark?.runnerId === runnerId && mark.movedTo !== runnerId) await ctx.db.patch('archiveMarks', mark._id, { movedTo: runnerId, movedAt: Math.min(Math.max(0, at), Date.now()), movedRev: undefined, movedSeq: undefined });
     }
     return null;
   },

@@ -123,6 +123,10 @@ export type FindAnswer = {
   // What the text must hold: a phrase is several words in a row. Ranked: any of them. Exact: all.
   need: string[][];
   reach: Reach[];
+  // What its scores went by, for text in no segment to be scored alike
+  // (archive-texts.ts searchOlder): how telling each of `words` is, and the
+  // average length of each computer's text that was read.
+  weights: { idf: ReadonlyMap<string, number>; average: ReadonlyMap<string, number> };
   // Its period too, unless its header is what couldn't be read.
   failed: { segment: string; runnerId: string; t0?: number; t1?: number | null; why: string }[];
   cost: FindCost;
@@ -136,13 +140,23 @@ const PIECES_KEPT = 3;
 // What a word's lookup reads (SegmentReader.entry).
 const LOOKUP_BYTES = 2 * SLOT_BYTES;
 // A word in more than this share of the events is common (as the thread index's search has it).
-const COMMON = 0.1;
+export const COMMON = 0.1;
 // FTS5's BM25, as the thread index ranks.
 const K1 = 1.2;
 const B = 0.75;
 // The lean to newer events (archive-docs.ts recencyFactor; a test holds them together).
 const RECENCY_BOOST = 0.3;
 const RECENCY_HALF_LIFE_MIN = 14 * 24 * 60;
+
+/** What a word found `tf` times adds to a score; `length`, lengthOf the text it's in. */
+const scoreOf = (idf: number, tf: number, length: number) => (idf * tf * (K1 + 1)) / (tf + length);
+const lengthOf = (tokens: number, average: number) => K1 * (1 - B + (B * tokens) / average);
+const recency = (now: number, minute: number) => 1 + RECENCY_BOOST * 0.5 ** (Math.max(0, now - minute) / RECENCY_HALF_LIFE_MIN);
+/** A text's score as the index would give it: by how often it has each word. */
+export function scoreText(tf: ReadonlyMap<string, number>, tokens: number, ts: number, o: { idf: (word: string) => number; average: number; now: number }): number {
+  const length = lengthOf(tokens, o.average);
+  return [...tf].reduce((n, [w, f]) => n + scoreOf(o.idf(w), f, length), 0) * recency(o.now / MIN, minuteOf(ts));
+}
 
 /** A query's words as segments key them, and what the text must hold. */
 function parse(query: string, mode: 'ranked' | 'exact'): { words: string[]; need: string[][]; over: string[] } {
@@ -514,14 +528,14 @@ export async function findInSegments(segments: readonly FindSegment[], o: FindOp
     }),
   );
   // By each computer's own average length: what one says of its text weighs nothing in another's.
-  const lengths = new Map(
+  const average = new Map(
     [...here].map((own) => {
       const its = read.filter((g) => g.own === own);
       const [docs, tokens] = its.reduce(([n, k], g) => [n + g.s.header.docs, k + g.s.header.tokens], [0, 0]);
-      const average = Math.max(1, tokens!) / Math.max(1, docs!);
-      return [own, Float64Array.from({ length: 256 }, (_, n) => K1 * (1 - B + (B * (2 ** (n / 8) - 1)) / average))];
+      return [own.runnerId, Math.max(1, tokens!) / Math.max(1, docs!)];
     }),
   );
+  const lengths = new Map([...here].map((own) => [own, Float64Array.from({ length: 256 }, (_, n) => lengthOf(2 ** (n / 8) - 1, average.get(own.runnerId)!))]));
   const from = o.since === undefined ? 0 : minuteOf(o.since);
   const to = o.until === undefined ? Infinity : minuteOf(o.until);
   const now = o.now / MIN;
@@ -567,9 +581,9 @@ export async function findInSegments(segments: readonly FindSegment[], o: FindOp
           let score = 0;
           for (const { p, idf } of hits) {
             const tf = p.tf[p.i]!;
-            score += (idf * tf * (K1 + 1)) / (tf + length[p.norm[p.i]!]!);
+            score += scoreOf(idf, tf, length[p.norm[p.i]!]!);
           }
-          score *= 1 + RECENCY_BOOST * 0.5 ** (Math.max(0, now - minute) / RECENCY_HALF_LIFE_MIN);
+          score *= recency(now, minute);
           const lo = on.lo[on.i]!;
           const old = after.get(g)!(minute * MIN, (minute + 1) * MIN);
           found.add({ runnerId: g.s.header.runnerId, segment: g.s.id, num: on.num, seq: Math.floor(lo / 256), piece: lo % 256, minute, score, ...(old ? { old } : {}) });
@@ -596,6 +610,7 @@ export async function findInSegments(segments: readonly FindSegment[], o: FindOp
     leftOut: [...leftOut],
     leftOutOn,
     need: mode === 'ranked' ? need.filter((n) => use.includes(cutToken(n[0]!))) : need,
+    weights: { idf: here.size ? idf : new Map(), average },
     reach: reachOf(o.runners ?? new Set(segments.map((x) => x.header.runnerId)), wanted, done, lost, o.until),
     failed,
     cost,

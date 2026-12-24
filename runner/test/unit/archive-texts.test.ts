@@ -5,10 +5,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import zlib from 'node:zlib';
 import { MAX_BLOCK_TEXT, packFiles, seqsIn, type ArchiveBlock } from '../../src/archive-format.ts';
-import type { FindLimits, FindSegment, Place } from '../../src/archive-find.ts';
+import { findInSegments, type FindLimits, type FindSegment, type Place } from '../../src/archive-find.ts';
 import { PART_BYTES } from '../../src/archive-segment.ts';
 import { SegmentWriter } from '../../src/archive-segment-build.ts';
-import { searchText, type Stretch, type TextFile, type TextLimits } from '../../src/archive-texts.ts';
+import { searchOlder, searchText, withOlder, type OlderThread, type Stretch, type TextFile, type TextLimits } from '../../src/archive-texts.ts';
 
 const MIN = 60_000;
 const T0 = Date.UTC(2026, 11, 1);
@@ -292,4 +292,87 @@ test('a long header is read to its end', async () => {
   const docs = Array.from({ length: 5000 }, (_, seq) => ({ num: 1, seq, text: seq === 4000 ? 'apple' : 'pear' }));
   const { text, read } = await run([docs[4000]!], () => ({ threadId: 'T', files: [file('f', docs)] }));
   assert.deepEqual([text.hits.map((h) => h.seq), read.length], [[4000], 3]);
+});
+
+// ---- Older text of threads that moved, in no index (searchOlder)
+
+const docs = (n: number, text: (i: number) => string, num = 1): Doc[] => Array.from({ length: n }, (_, seq) => ({ num, seq, text: text(seq) }));
+const older = (threadId: string, ...files: File[]): OlderThread<File> => ({ runnerId: 'a', threadId, files, all: true });
+type Room = { mode?: 'exact'; reads?: number; bytes?: number; late?: () => boolean; since?: number };
+async function look(index: Doc[], threads: OlderThread<File>[], query: string, { late = () => false, ...o }: Room = {}) {
+  const found = await findInSegments(index.length ? [segment(index)] : [], { query, now: NOW, mode: o.mode ?? 'ranked' });
+  const got = await searchOlder(threads, found, { now: NOW, reads: 100, bytes: 1e9, ...o }, { read: async (f) => f.data, late });
+  return { ...got, found, at: got.hits.map((h) => `${h.threadId}${h.seq}`) };
+}
+const plain = (i: number) => `the word number${i} and ${i === 4 ? 'zebra' : 'other'} things`;
+
+test('older text is searched without the words too common there to tell events apart, by the index or, with none, by the text itself', async () => {
+  const its = [older('x', file('f', docs(30, plain)))];
+  for (const index of [docs(30, plain), []]) {
+    const got = await look(index, its, 'the zebra');
+    assert.deepEqual([got.at, [...got.whole], got.more], [['x4'], ['x'], false], index.length ? 'by the index' : 'by itself');
+  }
+  // Nothing but such words: they're what there is, a thread's best few.
+  const all = await look([], its, 'the');
+  assert.deepEqual([all.hits.length, all.more], [4, true]);
+  // An exact search has every word, and every phrase, in the event.
+  assert.deepEqual((await look(docs(30, plain), its, 'the "number4 and" zebra', { mode: 'exact' })).at, ['x4']);
+  assert.deepEqual((await look(docs(30, plain), its, '"and number4"', { mode: 'exact' })).at, []);
+  assert.equal((await look([], its, 'the', { mode: 'exact' })).hits.length, 30);
+  assert.deepEqual((await look([], its, '...', { mode: 'exact' })).at, [], 'no word at all');
+  assert.deepEqual((await look([], its, '...', { mode: 'exact' })).reads, 0);
+});
+
+test('a word left out on one computer alone, as too common there, is left out of the older text of its threads and of no others', async () => {
+  const f = file('f', docs(5, () => 'the thing'));
+  const found = { need: [['the'], ['zebra']], leftOutOn: [{ runnerId: 'a', words: ['the'] }], weights: { idf: new Map([['the', 1], ['zebra', 5]]), average: new Map([['a', 2], ['b', 2]]) } };
+  const on = async (runnerId: string, big?: true) => (await searchOlder([{ ...older('x', f), runnerId }], { ...found, leftOutOn: [{ ...found.leftOutOn[0]!, ...(big ? { big } : {}) }] }, { now: NOW, reads: 9, bytes: 1e9 }, { read: async (x) => x.data, late: () => false })).hits.length;
+  assert.deepEqual([await on('a'), await on('b'), await on('a', true)], [0, 4, 4], 'one only left out as too big to look up is looked for here');
+});
+
+test('an event of several pieces is one hit, its best; and older text scores as it would in the index', async () => {
+  const pieces = file('f', [
+    { num: 1, seq: 0, piece: 0, text: 'zebra with a good many other words after it here' },
+    { num: 1, seq: 0, piece: 1, text: 'zebra zebra' },
+  ]);
+  const got = await look(docs(30, plain), [older('x', pieces)], 'zebra');
+  assert.deepEqual([got.at, got.hits[0]!.piece], [['x0'], 1]);
+  // The same events in both: the same order, and scores but for how an index rounds a length.
+  const index = docs(40, (i) => (i % 9 ? `other${i} words` : `zebra ${'filler '.repeat(i)}`));
+  const both = await look(index, [older('x', file('g', index))], 'zebra');
+  const byIndex = both.found.places.map((p) => [p.seq, p.score] as const);
+  assert.deepEqual(both.hits.map((h) => h.seq), byIndex.map(([seq]) => seq));
+  for (const [i, h] of both.hits.entries()) assert.ok(Math.abs(h.score / byIndex[i]![1] - 1) < 0.05, `${h.score} for ${byIndex[i]![1]}`);
+});
+
+test('older text is read within what it may, whole files or none, and what was read to its end is said', async () => {
+  const [f, g] = [file('f', docs(3, () => 'apple')), file('g', docs(3, () => 'apple'))];
+  const two = [older('x', f), older('y', g)];
+  assert.deepEqual([...(await look([], two, 'apple', { reads: 1 })).whole], ['x']);
+  assert.deepEqual([...(await look([], two, 'apple', { bytes: f.bytes + g.bytes - 1 })).whole], ['x']);
+  const none = await look([], two, 'apple', { reads: 0, bytes: 0 });
+  assert.deepEqual([none.at, none.whole.size, none.reads], [[], 0, 0]);
+  assert.deepEqual([...(await look([], [{ ...older('x', f), all: false }], 'apple')).whole], [], 'not all its files');
+  // Time up part of the way: what it had, and none said to be whole that wasn't.
+  let left = 5;
+  const late = await look([], two, 'apple', { late: () => left-- <= 0 });
+  assert.deepEqual([late.hits.every((h) => h.threadId === 'x'), late.hits.length > 0, late.whole.size], [true, true, 0]);
+  // A file that isn't one.
+  const bad = await look([], [older('x', { ...f, data: f.data.slice(0, 20) }), older('y', g)], 'apple');
+  assert.deepEqual([[...bad.whole], bad.hits.every((h) => h.threadId === 'y')], [['y'], true]);
+});
+
+test("the index's hits and older ones as one answer: an event once, four of a thread when it's by score, thirty at most", () => {
+  const hit = (threadId: string, seq: number, score: number, more = {}) => ({ runnerId: 'a', threadId, seq, piece: 0, ts: T0 + seq * MIN, kind: 'user', snippet: '', score, ...more });
+  const text = (hits: ReturnType<typeof hit>[], more = false) => ({ hits, places: hits.map((h) => ({ runnerId: 'a', segment: 's', num: 1, seq: h.seq, piece: 0, minute: 0, score: h.score })), more });
+  const said = (x: ReturnType<typeof withOlder>) => [x.hits.map((h) => `${h.threadId}${h.seq}${typeof h.from === 'string' ? h.from : ''}`).join(' '), x.more];
+  const file = (h: ReturnType<typeof hit>) => ({ ...h, file: 'f' });
+  const its = text([hit('x', 1, 9), hit('x', 2, 5), hit('y', 1, 4), hit('x', 9, 8, { old: true })]);
+  assert.deepEqual(said(withOlder(its, { hits: [], more: false }, 'ranked')), ['x1 x2 y1 x9', false], 'as they are');
+  assert.deepEqual(said(withOlder(its, { hits: [], more: true }, 'ranked')), ['x1 x2 y1 x9', true]);
+  assert.deepEqual(said(withOlder(its, { hits: [file(hit('x', 2, 5)), file(hit('z', 3, 6)), file(hit('x', 9, 1))], more: false }, 'ranked')), ['x1 z3f x2 y1 x9f', false]);
+  assert.deepEqual(said(withOlder(its, { hits: [3, 4, 5].map((n) => file(hit('x', n, n))), more: false }, undefined)), ['x1 x5f x2 x4f y1', true]);
+  assert.deepEqual(said(withOlder(its, { hits: [3, 4, 5].map((n) => file(hit('x', n, 0))), more: false }, 'exact')), ['x5f x4f x3f x2 x1 y1 x9', false]);
+  const many = withOlder(text(Array.from({ length: 30 }, (_, i) => hit(`t${i}-`, 1, 5))), { hits: [file(hit('z', 1, 6)), file(hit('w', 1, 5))], more: false }, 'ranked');
+  assert.deepEqual([many.hits.length, many.hits[0]!.threadId, many.hits.some((h) => h.threadId === 'w'), many.more], [30, 'z', false, true]);
 });
