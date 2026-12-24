@@ -424,6 +424,13 @@ Known limits, left as they are:
 - A fact is checked before the council takes it, about a tenth of a second.
   If the chair starts in that moment the fact goes to nobody, and the
   thread says so and to send it again.
+- A login taken out of a council's pool while it runs, by another machine,
+  can still be used by it when this machine's built-in pool has the same id.
+  It was one of the council's logins when it began.
+- A chair that begins a sentence with "Nothing to measure" and then gives a
+  measurement in a block is taken at its first words.
+- "Don't do X yourself, ask the council" can be read as the user not asking
+  for one, so it counts against the agent's own limit.
 - A long script is read from its own file only, but the folder that file
   is in isn't checked for being a link to somewhere else.
 
