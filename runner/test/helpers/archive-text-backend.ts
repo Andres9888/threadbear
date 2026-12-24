@@ -113,7 +113,7 @@ export class FakeBackend {
     // The deployment's revision, one more a stretch (stage 3).
     const rev = ++this.rev;
     this.stored.set(a.threadId, { threadId: a.threadId, throughSeq: a.toSeq, rules: a.rules, rev, ...(holes ? { holes } : {}), ...h });
-    return { ok: true, throughSeq: a.toSeq, rev, holes: holes ?? [], ...h, usage: this.usage() };
+    return { ok: true, throughSeq: a.toSeq, rev, holes: holes ?? [], ...h, usage: { ...this.usage(), taken: this.taken } };
   }
   usage() {
     return { bytes: 0, files: this.rows.length, total: this.total + this.index, ...(this.v152 ? { textTotal: this.total, limit: this.limit } : {}), cap: this.limit, allowance: this.limit };
@@ -165,7 +165,7 @@ export class FakeBackend {
   }
   usageCalls = 0;
   usageAlone() {
-    return { ...this.usage(), files: 0, allowance: this.allowed ? this.limit : 0 };
+    return { ...this.usage(), files: 0, allowance: this.allowed ? this.limit : 0, taken: this.taken };
   }
   // Every thread closed (being cleared): asked about, and never uploaded.
   closedAll = false;

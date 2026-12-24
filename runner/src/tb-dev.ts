@@ -5,7 +5,7 @@
 // formatting and export functions are pure enough to test on their own.
 import { formatArchive } from './agent-archive.ts';
 import { formatArchiveSearch } from './archive-search.ts';
-import { archiveAccessLines, type ArchiveAccess } from './archive-access.ts';
+import { accessInTime, archiveAccessLines } from './archive-access.ts';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -112,8 +112,8 @@ export async function runDev(client: RunnerClient, cmd: string, args: string[], 
         return 0;
       }
       if (f.json) return printJson(s);
-      // The main Mac's line for each other computer that shares its threads; an older runner, or a thread that may not ask, has none.
-      const access = s.archiveSearch ? await client.call<ArchiveAccess>('runners.archiveAccess', {}).catch(() => undefined) : undefined;
+      // The main Mac's line for each other computer that shares its threads.
+      const access = s.archiveSearch ? await accessInTime(client) : undefined;
       const now = Date.now();
       process.stdout.write(formatStatus(s, await listAll(client), now, env.THREADBEAR_THREAD_ID, archiveAccessLines(access, now)));
       return 0;

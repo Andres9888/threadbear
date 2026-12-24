@@ -21,18 +21,21 @@ type Usage = { bytes?: number; indexBytes?: number; total?: number; textTotal?: 
 // the same shares, so its text leaves room for the index it's found by. None:
 // it has all of the limit (the main Mac's).
 const ownAllowance = (u: Usage): number | undefined => (u.limit !== undefined && u.allowance !== undefined && u.allowance < u.limit ? u.allowance : undefined);
-/** What it holds of an allowance of its own, and whether that's reached before the archive's limit; undefined: it has none, or may hold nothing. */
-export function ownUse(u: Usage): { allowance: number; held: number; first: boolean } | undefined {
+/**
+ * What it holds of an allowance of its own; undefined: it has none, or may
+ * hold nothing. `first`: that's reached before the archive's limit. `full`:
+ * its text is at its share of it (backfillFull).
+ */
+export function ownUse(u: Usage): { allowance: number; held: number; first: boolean; full: boolean } | undefined {
   const allowance = ownAllowance(u);
   if (!allowance) return undefined;
   const held = (u.bytes ?? 0) + (u.indexBytes ?? 0);
-  return { allowance, held, first: held / allowance >= (u.total ?? 0) / u.limit! };
+  return { allowance, held, first: held / allowance >= (u.total ?? 0) / u.limit!, full: (u.bytes ?? 0) >= BACKFILL_SHARE * allowance };
 }
 /** Whether text from before is at its share of the limit, or of what this runner may hold. */
 export function backfillFull(u: Usage | undefined): boolean {
   if (u?.textTotal === undefined || u.limit === undefined) return false;
-  const own = ownAllowance(u);
-  return u.textTotal >= BACKFILL_SHARE * u.limit || (own !== undefined && (u.bytes ?? 0) >= BACKFILL_SHARE * own);
+  return u.textTotal >= BACKFILL_SHARE * u.limit || Boolean(ownUse(u)?.full);
 }
 /** The bytes of new index segments there's room for, by the archive's usage (one that doesn't say its limit: any). */
 export function indexFree(u: Usage | undefined): Free {

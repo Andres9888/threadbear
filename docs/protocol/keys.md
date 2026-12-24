@@ -442,7 +442,7 @@ anyone's); "any runner" is any good key. Anything not sorted is owner only.
 | `addText` | its own | `runnerId`; one stretch of the thread's text: the thread its runner's, the files its own unnamed archive uploads, starting past the thread's mark (API 151) |
 | `dropText` | its own | `runnerId`; the thread's text from a seq on, on the thread it has now only, a page a call (API 151) |
 | `textMarks` | its own | `runnerId`; its threads' marks, in pages with `cursor`, and its archive usage (API 151) |
-| `textUsage` | its own | `runnerId`; its archive usage alone, as `textMarks` gives it (API 152); to one that may upload, also `leaving`: bytes of `total` on their way out, segments retired and not purged yet and this runner's staged parts (none from a backend before stage 3's S7) |
+| `textUsage` | its own | `runnerId`; its archive usage alone, as `textMarks` gives it (API 152); to one that may upload, also `leaving`: bytes of `total` on their way out, segments retired and not purged yet and this runner's staged parts (none from a backend before stage 3's S7). `usage` wherever it's given also has `taken` (180), the count `indexReport` goes by: a runner that hasn't heard of the last one reads its marks again before it sends |
 | `nums` | its own | `runnerId`; the numbers of up to 200 of its threads with a mark of its own, each given once and never again (stage 3; API 154, a runner's segment build) |
 | `textThread` | its own | `runnerId`; one thread's archive mark, or why it won't take the thread's text (API 151) |
 | `discardText` | its own | `runnerId`; deletes its own archive uploads no stretch names (API 151) |
@@ -453,7 +453,7 @@ anyone's); "any runner" is any good key. Anything not sorted is owner only.
 | `movedIn` | its own | `runnerId`, `threads` (up to 200, each `{ threadId, at }`): those that came to it in a move, and when (API 178) |
 | `search` | owner only | `runnerId` (who asks), `query`, and `mode`, `since`, `until`, `runners`, `exclude`; an action: the events of any computer's archive text that match best, as they are now, and what it may have missed (API 178, "Searching the archive") |
 | `allowTextUploads` | owner only | lets a runner on a key of its own upload archive text, or stops it (API 151) |
-| `listRunnerArchives` | owner only | each other runner's archive (API 180): `{ runnerId, name, live, shares, textBytes, indexBytes, files, allowance, said }`. `shares` is `allowTextUploads`' switch; `said` its last report in a word (`all`, `some`, `reading`, `unsure`, `off`) with counts and when, or null, and never a thread's id. Not the main Mac's own nor a box; one whose key is revoked (`live: false`) only while it still holds something |
+| `listRunnerArchives` | owner only | each other runner's archive (API 180): `{ runnerId, name, live, shares, textBytes, indexBytes, files, allowance, said }`. `shares` is `allowTextUploads`' switch; `said` its last report in a word (`all`, `some`, `reading`, `unsure`, `off`) with counts and when (`more`: something is lacking that isn't in the counts), or null, and never a thread's id. `movedIn`: how many threads came to it in a move, up to 21; what those had before may not be found. Not the main Mac's own nor a box; one whose key is revoked (`live: false`) only while it still holds something |
 | `clearRunnerArchive` | owner only | takes out one runner's archive and nothing else, a batch a call, `{ done }` (API 180; "Archive text" below). `badArgs` for the main Mac's own runner, a box and one that never had a key |
 | `textLimits` | owner only | the archive's text limit, how much text it holds and how much search index (API 152) |
 | `setLimits` | owner only | sets the archive's text limit, or with null puts back the default (API 152) |
@@ -870,10 +870,14 @@ runner, the phone and the website never do, and see no change.
   way leaves that as it is. Marks go before the text they are of, so none
   ever says it holds text that has gone. A thread that is with another runner
   by now keeps its text and its number, counted against that runner (a purge
-  does the same). Its `archiveUsage` row stays, at nothing, with `taken` one
-  higher: a report its runner made before the clear then says something may
-  be missing. Allowed again, the runner finds no marks and sends everything
-  from the start.
+  does the same). Text of a thread that moved to the cleared runner goes, the
+  part from before the move too, and that part isn't sent again: a runner
+  only uploads what comes after its move-in note. Its `archiveUsage` row
+  stays, at nothing, with `taken` one higher from each call: a report its
+  runner made before then says something may be missing, and the runner, let
+  share again, reads its marks before it sends, though the clear was cut off
+  or it never saw that it was off. It finds none, and sends its threads from
+  the start but for that part.
 - **Recording.** `archive:addText({ key, runnerId, threadId, fromSeq,
   toSeq, rules, format, events, files: [{ storageId, sha256 }], gap? })`:
   the thread must exist and be the runner's (`ownThread`, so the owner key
@@ -1073,7 +1077,10 @@ runner, the phone and the website never do, and see no change.
   or `{ cant: 'unsure' }` in place of a report: it's up and shares its
   threads, but can't say (its threads are being read in, or for a reason of
   its own; and a runner on a key of its own before API 179, which has no
-  segments). Null: its search is switched off. No row: not known. Any word
+  segments). Null: its search is switched off. No row: not known. A runner the
+  owner hasn't let share says nothing, and none is taken from it where there's
+  no row (180), so a cleared one has none; a row there from before is still
+  put right, as when a thread it names is made private. Any word
   but null waits until the threads made private while search was off are out
   of Convex.
   - The row is true at every moment. What makes it untrue (a `keep` drop

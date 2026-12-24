@@ -69,7 +69,8 @@ const later = (message: string) => new ConvexError({ kind: 'retryLater', message
 // `bytes`/`files` are the runner's text; `indexBytes`/`indexFiles` its index.
 // `leaving` (textUsage only): what of `total` is on its way out, retired
 // segments and this runner's staged parts, which its next put drops.
-const usageOut = v.object({ bytes: v.number(), files: v.number(), indexBytes: v.optional(v.number()), indexFiles: v.optional(v.number()), total: v.optional(v.number()), textTotal: v.optional(v.number()), limit: v.optional(v.number()), leaving: v.optional(v.number()), cap: v.number(), allowance: v.number() });
+// `taken` (180): its last taking out, so a runner that hasn't heard of it asks for its marks.
+const usageOut = v.object({ bytes: v.number(), files: v.number(), indexBytes: v.optional(v.number()), indexFiles: v.optional(v.number()), total: v.optional(v.number()), textTotal: v.optional(v.number()), limit: v.optional(v.number()), leaving: v.optional(v.number()), cap: v.number(), allowance: v.number(), taken: v.optional(v.number()) });
 
 // Whether the runner pays from an allowance of its own (a runner key's, or
 // a runner the owner key acts for that has one), and whether it may.
@@ -84,7 +85,7 @@ async function usageOf(ctx: QueryCtx | MutationCtx, runnerId: string, charged: b
   const limit = await textLimit(ctx);
   const t = allowed ? await archiveTotal(ctx) : undefined;
   const index = row?.indexBytes || row?.indexFiles ? { indexBytes: row.indexBytes ?? 0, indexFiles: row.indexFiles ?? 0 } : {};
-  return { bytes: row?.bytes ?? 0, files: row?.files ?? 0, ...index, ...(t ? { total: t.bytes, textTotal: t.textBytes, limit } : {}), cap: allowed ? limit : DEFAULT_TEXT_LIMIT, allowance: !charged ? limit : allowed ? RUNNER_ARCHIVE_BYTES : 0 };
+  return { bytes: row?.bytes ?? 0, files: row?.files ?? 0, ...index, ...(t ? { total: t.bytes, textTotal: t.textBytes, limit } : {}), cap: allowed ? limit : DEFAULT_TEXT_LIMIT, allowance: !charged ? limit : allowed ? RUNNER_ARCHIVE_BYTES : 0, ...(row?.taken ? { taken: row.taken } : {}) };
 }
 
 // Whether a stretch of the thread up to `toSeq` is text Convex held before:
@@ -733,7 +734,7 @@ const cantArg = v.object({ cant: v.union(v.literal('reading'), v.literal('unsure
  * still stand. `after`: the `at` of what it said last, so words come in the
  * order they were said: one that isn't next (its answer was lost, or it came
  * late) changes nothing and is answered `stale`, with the `at` to say it
- * after. Null: nothing to say. A runner key says its own runner's alone.
+ * after. Null: nothing to say, or it isn't let share. A runner key says its own runner's alone.
  */
 export const indexReport = mutation({
   args: { key: v.string(), runnerId: v.string(), report: v.union(reportArg, cantArg, v.null()), taken: v.optional(v.number()), after: v.optional(v.number()) },
@@ -743,6 +744,8 @@ export const indexReport = mutation({
     await actAs(ctx, caller, runnerId);
     const row = await archiveReport(ctx, runnerId);
     if (row?.at !== after) return { stale: row?.at ?? null };
+    // One the owner hasn't let share says nothing (cleared, it stays so). What it said before is still put right: a thread made private is out of it.
+    if (!row && (await chargedFor(ctx, caller, runnerId)) && (await archiveUsageRow(ctx, runnerId))?.allowed !== true) return null;
     if (!report || 'cant' in report) {
       // Nothing to say of a runner with nothing here.
       const any = row ?? (await ctx.db.query('archiveSegments').withIndex('by_runner_retire_t0', (q) => q.eq('runnerId', runnerId)).first()) ?? (await ctx.db.query('archiveMarks').withIndex('by_runner_thread', (q) => q.eq('runnerId', runnerId)).first());
@@ -1165,7 +1168,7 @@ export const allowTextUploads = mutation({
   },
 });
 
-const archiveSaid = v.object({ at: v.number(), says: v.union(v.literal('off'), v.literal('reading'), v.literal('unsure'), v.literal('all'), v.literal('some')), threads: v.number(), gaps: v.number() });
+const archiveSaid = v.object({ at: v.number(), says: v.union(v.literal('off'), v.literal('reading'), v.literal('unsure'), v.literal('all'), v.literal('some')), threads: v.number(), gaps: v.number(), more: v.optional(v.literal(true)) });
 
 // What a runner last said of its part of the index, in a word and counts: never a thread's id or name.
 function saidOf(r: Doc<'archiveReports'> | null): Infer<typeof archiveSaid> | null {
@@ -1173,7 +1176,9 @@ function saidOf(r: Doc<'archiveReports'> | null): Infer<typeof archiveSaid> | nu
   if (r.off || r.cant) return { at: r.at, says: r.off ? 'off' : r.cant!, threads: 0, gaps: 0 };
   const threads = (r.threads ?? []).reduce((n, t) => n + t.n, 0) + (r.again?.threads.length ?? 0);
   const gaps = (r.gaps?.length ?? 0) + (r.again?.spans.length ?? 0);
-  return { at: r.at, says: threads || gaps || r.lost || r.again?.many ? 'some' : 'all', threads, gaps };
+  // Something it lacks that isn't in the counts.
+  const more = r.lost || r.again?.many ? { more: true as const } : {};
+  return { at: r.at, says: threads || gaps || more.more ? 'some' : 'all', threads, gaps, ...more };
 }
 
 // The runners the owner's switch is for: on a key of their own, or on one
@@ -1187,12 +1192,14 @@ async function sharesByLeave(ctx: QueryCtx | MutationCtx, runnerId: string): Pro
 
 /**
  * Each other runner's switch to share its archive (allowTextUploads), what
- * it holds here of its allowance, and what it last said of it (API 180). One
- * whose key is revoked is listed while it still holds something, to be cleared.
+ * it holds here of its allowance, what it last said of it, and how many
+ * threads came to it in a move (`movedIn`, up to 21), as what those had before
+ * may not be found (API 180). One whose key is revoked is listed while it
+ * still holds something, to be cleared.
  */
 export const listRunnerArchives = query({
   args: { key: v.string() },
-  returns: v.array(v.object({ runnerId: v.string(), name: v.string(), live: v.boolean(), shares: v.boolean(), textBytes: v.number(), indexBytes: v.number(), files: v.number(), allowance: v.number(), said: v.union(v.null(), archiveSaid) })),
+  returns: v.array(v.object({ runnerId: v.string(), name: v.string(), live: v.boolean(), shares: v.boolean(), textBytes: v.number(), indexBytes: v.number(), files: v.number(), allowance: v.number(), movedIn: v.number(), said: v.union(v.null(), archiveSaid) })),
   handler: async (ctx, { key }) => {
     await runnerAuth(ctx, key, 'listRunnerArchives');
     const names = new Map<string, string>();
@@ -1205,7 +1212,8 @@ export const listRunnerArchives = query({
       const held = { textBytes: usage?.bytes ?? 0, indexBytes: usage?.indexBytes ?? 0, files: (usage?.files ?? 0) + (usage?.indexFiles ?? 0) };
       if (state === 'revoked' && !held.files) continue;
       const row = await ctx.db.query('runners').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();
-      out.push({ runnerId, name: row?.name ?? given, live: state === 'live', shares: state === 'live' && usage?.allowed === true, ...held, allowance: RUNNER_ARCHIVE_BYTES, said: saidOf(await archiveReport(ctx, runnerId)) });
+      const movedIn = (await ctx.db.query('archiveMarks').withIndex('by_moved', (q) => q.eq('movedTo', runnerId)).take(21)).length;
+      out.push({ runnerId, name: row?.name ?? given, live: state === 'live', shares: state === 'live' && usage?.allowed === true, ...held, allowance: RUNNER_ARCHIVE_BYTES, movedIn, said: saidOf(await archiveReport(ctx, runnerId)) });
     }
     return out;
   },
@@ -1216,7 +1224,9 @@ export const listRunnerArchives = query({
  * marks, upload tickets and report. Its threads, messages, schedules and key
  * stay. A batch a call, till `done`; each switches its sharing off first, so
  * nothing of it is shown or added meanwhile, however long until the next.
- * Shared again, its runner sends everything from the start.
+ * Text of threads that are another runner's by now stays, that runner's.
+ * Shared again, its runner sends its threads from the start, but for what one
+ * moved to it had before: that's never its to send (archiveFiles.ts rehomeText).
  */
 export const clearRunnerArchive = mutation({
   args: { key: v.string(), runnerId: v.string() },
@@ -1226,19 +1236,22 @@ export const clearRunnerArchive = mutation({
     checkRunnerId(runnerId);
     if (!(await sharesByLeave(ctx, runnerId))) throw new ConvexError({ kind: 'badArgs', message: `Runner ${runnerId} isn't another runner with a key of its own (tb runner list shows them), so its archive isn't cleared on its own.` });
     const was = await archiveUsageRow(ctx, runnerId);
-    if (was && was.allowed !== false) await ctx.db.patch('archiveUsage', was._id, { allowed: false });
+    // Each call takes something its runner may think is here still: said each
+    // time (`taken`), so one cut off half way and shared again is asked about
+    // before anything goes, and a report made on what it knew before says so
+    // and names no thread made private (`all`), without this keeping any
+    // thread's id.
+    if (was) {
+      const taken = (was.taken ?? 0) + 1;
+      await ctx.db.patch('archiveUsage', was._id, { allowed: false, taken, unnamed: { ids: [], all: taken } });
+    }
     if (!(await endArchive(ctx, runnerId, Date.now(), PURGE_BATCH))) return { done: false };
     if (!(await clearArchive(ctx, runnerId, await purgeBudget(ctx)))) return { done: false };
     const report = await archiveReport(ctx, runnerId);
     if (report) await ctx.db.delete('archiveReports', report._id);
-    // Its row stays, with nothing counted: what it knows of its text is from
-    // before this, so a report made on it says so (`taken`), and names no
-    // thread made private (`all`), without this keeping any thread's id.
+    // Its row stays, with nothing counted.
     const usage = await archiveUsageRow(ctx, runnerId);
-    if (usage) {
-      const taken = (usage.taken ?? 0) + 1;
-      await ctx.db.patch('archiveUsage', usage._id, { bytes: 0, files: 0, indexBytes: undefined, indexFiles: undefined, taken, unnamed: { ids: [], all: taken } });
-    }
+    if (usage) await ctx.db.patch('archiveUsage', usage._id, { bytes: 0, files: 0, indexBytes: undefined, indexFiles: undefined });
     return { done: true };
   },
 });

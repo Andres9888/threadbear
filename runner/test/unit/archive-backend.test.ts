@@ -2817,7 +2817,7 @@ test("S4-2: the main Mac lists each other runner's switch, what it holds and wha
   const list = (key = OWNER) => call(b.ctx, archive.listRunnerArchives, { key });
   const [mini, cloud, ...more] = await list();
   assert.deepEqual(more, [], 'not this Mac, nor a box');
-  assert.deepEqual({ ...mini, said: undefined }, { runnerId: MINI, name: MINI, live: true, shares: true, textBytes: 25_000, indexBytes: 9000, files: 6, allowance: RUNNER_ARCHIVE_BYTES, said: undefined });
+  assert.deepEqual({ ...mini, said: undefined }, { runnerId: MINI, name: MINI, live: true, shares: true, textBytes: 25_000, indexBytes: 9000, files: 6, allowance: RUNNER_ARCHIVE_BYTES, movedIn: 0, said: undefined });
   assert.deepEqual([mini.said.says, mini.said.threads, mini.said.gaps], ['all', 0, 0]);
   assert.equal(cloud.shares, true);
   // Text of its taken out since: some may be missing, by how many alone.
@@ -2825,6 +2825,12 @@ test("S4-2: the main Mac lists each other runner's switch, what it holds and wha
   const after = await list();
   assert.deepEqual([after[0].said.says, after[0].said.threads], ['some', 1]);
   assert.ok(!JSON.stringify(after).includes(threads[MINI]![0]!));
+  // More was taken out than is listed: not only those counted. And one that came from another computer.
+  const report = b.rows('archiveReports').find((r) => r.runnerId === MINI)!;
+  await b.ctx.db.patch(report._id, { again: { ...(report.again as object), many: 9 } });
+  await call(b.ctx, archive.movedIn, { key: MINI_KEY, runnerId: MINI, threads: [{ threadId: threads[MINI]![1]!, at: 5 }] });
+  const lacking = (await list())[0];
+  assert.deepEqual([lacking.said.threads, lacking.said.more, lacking.movedIn, after[0].said.more], [1, true, 1, undefined]);
   // Switched off, and its key gone: listed while it holds anything.
   await call(b.ctx, archive.allowTextUploads, { key: OWNER, runnerId: MINI, allowed: false });
   assert.equal((await list())[0].shares, false);
@@ -2868,13 +2874,19 @@ test("S4-2: clearing one runner's archive leaves no text, index, mark or ticket 
 
 test('S4-2: a clear cut off half way hides and refuses everything meanwhile, never says it holds text that has gone, and carries on', async () => {
   const { b, threads } = await twoShared(130);
+  const { taken: before = 0 } = usageRow(b, MINI) as { taken?: number };
   assert.equal(await clear(b, MINI), false, 'its index ended, nothing taken yet');
+  let heard = before;
   let halves = 0;
   let done = false;
   for (let i = 0; i < 40 && !done; i++) {
     done = await clear(b, MINI);
     if (done) break;
     halves++;
+    // Shared again now, its runner hears that something went, whichever call was the last.
+    const { taken } = (await call(b.ctx, archive.textUsage, { key: MINI_KEY, runnerId: MINI })) as { taken: number };
+    assert.ok(taken > heard, `${taken}`);
+    heard = taken;
     // The owner's switch turned on in between, by another window: what's marked as held is all there still.
     await call(b.ctx, archive.allowTextUploads, { key: OWNER, runnerId: MINI, allowed: true });
     for (const m of b.rows('archiveMarks').filter((r) => r.runnerId === MINI)) assert.equal(b.rows('archiveText').filter((r) => r.threadId === m.threadId).length, 2, 'whole while it has a mark');
@@ -2883,6 +2895,21 @@ test('S4-2: a clear cut off half way hides and refuses everything meanwhile, nev
   assert.equal(usageRow(b, MINI).allowed, false, 'off again with each call');
   for (const t of ['archiveText', 'archiveMarks', 'archiveSegments', 'archiveUploads']) assert.equal(b.rows(t).filter((r) => r.runnerId === MINI).length, 0, t);
   assert.equal(b.rows('archiveText').length, threads[CLOUD]!.length * 2);
+});
+
+test("S4-2: a computer that isn't let share says nothing of its index, so one cleared has no report; a thread made private is still taken out of its last", async () => {
+  const { b, threads } = await twoShared();
+  const say = (report: unknown, after?: number) => call(b.ctx, archive.indexReport, { key: MINI_KEY, runnerId: MINI, report, ...(after === undefined ? {} : { after }) });
+  const row = () => b.rows('archiveReports').find((r) => r.runnerId === MINI) as unknown as { at: number; threads: unknown[] } | undefined;
+  const named = await say({ ...FINE4, threads: [{ why: 'sending', n: 1, from: 0, some: [{ id: threads[MINI]![0]!, from: 0 }] }] }, row()!.at);
+  await call(b.ctx, archive.allowTextUploads, { key: OWNER, runnerId: MINI, allowed: false });
+  assert.ok('at' in (await say(FINE4, named.at)));
+  assert.deepEqual(row()!.threads, []);
+  while (!(await clear(b, MINI)));
+  for (const report of [FINE4, { cant: 'unsure' }, null]) assert.equal(await say(report), null);
+  assert.equal(row(), undefined);
+  await call(b.ctx, archive.allowTextUploads, { key: OWNER, runnerId: MINI, allowed: true });
+  assert.ok('at' in (await say(FINE4)));
 });
 
 test('S4-2: a thread that has moved on from the cleared computer keeps its text and its number there', async () => {

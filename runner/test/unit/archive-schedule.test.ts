@@ -4707,6 +4707,37 @@ test("a report Convex won't take isn't sent again till it says something else", 
     assert.equal(tries, 4, 'another, and any other failure is tried again');
   }));
 
+test("a computer the main Mac hasn't let share says nothing of its index, and says it as soon as it's let", () =>
+  using({}, async (c) => {
+    await c.say(A, 'morning');
+    await c.pass(20 * MIN);
+    const { deps, uploader } = c.s as unknown as { deps: { text: { backend: () => ArchiveTextBackend } }; uploader: { stat: UploadStatus } };
+    const { backend } = deps.text;
+    let tries = 0;
+    let taken = false;
+    deps.text.backend = () => ({ ...backend(), report: async (...a) => (tries++, taken ? backend().report!(...a) : null) });
+    const usage = uploader.stat.usage!;
+    const looks = async () => {
+      for (let i = 0; i < 3; i++) {
+        c.advance(10 * MIN);
+        await lookOf(c);
+      }
+    };
+    uploader.stat.usage = { ...usage, allowance: 0 };
+    await looks();
+    assert.equal(tries, 0);
+    // Not heard yet that it's off: Convex takes none (archive.ts indexReport), and that isn't held to have been said.
+    uploader.stat.usage = usage;
+    await looks();
+    const asked = tries;
+    taken = true;
+    await lookOf(c);
+    const said = tries;
+    assert.ok(asked > 0 && said > asked, `${asked}, then ${said}`);
+    await lookOf(c);
+    assert.equal(tries, said, 'said now');
+  }));
+
 for (const how of ['handing over', 'its search switched off'] as const)
   test(`a word on its way as another comes between isn't said again as it was (${how})`, () => {
     let going = false;

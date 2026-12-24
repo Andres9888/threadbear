@@ -8,11 +8,13 @@
 // `runners.archiveAccess`, `runners.setArchiveAccess` and
 // `runners.clearArchive`, which `tb runner archive` calls. The user's alone:
 // rpc-gate.ts refuses the last two to every thread.
+import type { ArchiveLimits } from './archive-limits.ts';
+
 const ARCHIVE_ACCESS_API_VERSION = 180;
 
-type Said = { at: number; says: 'all' | 'some' | 'reading' | 'unsure' | 'off'; threads: number; gaps: number };
-/** One computer's switch, what it holds in Convex and what it last said of it. `live`: its key works. */
-export type ArchiveAccessRow = { runnerId: string; name: string; live: boolean; shares: boolean; textBytes: number; indexBytes: number; files: number; allowance: number; said: Said | null };
+type Said = { at: number; says: 'all' | 'some' | 'reading' | 'unsure' | 'off'; threads: number; gaps: number; more?: true };
+/** One computer's switch, what it holds in Convex and what it last said of it. `live`: its key works. `movedIn`: threads that came to it in a move, up to 21. */
+export type ArchiveAccessRow = { runnerId: string; name: string; live: boolean; shares: boolean; textBytes: number; indexBytes: number; files: number; allowance: number; movedIn: number; said: Said | null };
 export type ArchiveAccess = { runners: ArchiveAccessRow[]; blocked?: string };
 
 export type ArchiveAccessDeps = {
@@ -66,8 +68,18 @@ const MOST_CALLS = 2000;
 /** `runners.clearArchive`: takes out one computer's archive and nothing else; what it held. Throws with why it couldn't, or if it was cut off: asked again, it goes on. */
 export async function clearArchiveOf(deps: ArchiveAccessDeps, runnerId: string): Promise<ArchiveAccessRow> {
   const row = await rowOf(deps, runnerId);
-  for (let i = 0; i < MOST_CALLS; i++) if (((await deps.call('mutation', 'archive:clearRunnerArchive', { runnerId })) as { done?: boolean }).done) return row;
-  throw new Error("There's still some of it left: run it again to go on.");
+  let why = "there's more than one go takes out";
+  for (let i = 0; i < MOST_CALLS; i++) {
+    try {
+      if (((await deps.call('mutation', 'archive:clearRunnerArchive', { runnerId })) as { done?: boolean }).done) return row;
+    } catch (e) {
+      why = e instanceof Error ? e.message : String(e);
+      // Whether the first got there isn't known.
+      if (!i) throw new Error(`Clearing ${nameOf(row)} didn't get an answer, so it may not have begun (${why}). tb runner archive shows whether it still shares; run the clear again to go on.`);
+      break;
+    }
+  }
+  throw new Error(`Clearing ${nameOf(row)} was cut off part way (${why}). Its sharing is off now, and some of what it sent is still in your Convex: run it again and it carries on.`);
 }
 
 /**
@@ -87,7 +99,7 @@ export async function runnerArchive(client: { call: (method: string, params?: Re
   if (!row) return fail(`${JSON.stringify(plain(id, 80))} isn't another computer with a key of its own: tb runner archive lists them.`);
   const again = `Nothing has changed yet. To go on: tb runner archive ${id} ${share ? `share ${share}` : 'clear'} --yes`;
   if (share === 'on') {
-    print(beforeSharing(row));
+    print(beforeSharing(row, await limitsOf(client)));
     if (!f.yes) return fail(again);
     await client.call('runners.setArchiveAccess', { runnerId: id, on: true });
     print(`On. ${nameOf(row)} starts sending within about 15 minutes, if thread search is on there; tb runner archive shows how far it is.`);
@@ -101,8 +113,25 @@ export async function runnerArchive(client: { call: (method: string, params?: Re
   print(beforeClearing(row));
   if (!f.yes) return fail(again);
   await client.call('runners.clearArchive', { runnerId: id });
-  print(`Done: nothing ${nameOf(row)} sent for search is left in your Convex, and it no longer shares.`);
+  print(`Done: what ${nameOf(row)} had for search is out of your Convex, and it no longer shares. Text of threads that moved off it is their new computer's, and stays.`);
   return 0;
+}
+
+// The archive's storage limit and how much is in use; undefined when it can't be had now.
+async function limitsOf(client: { call: (method: string, params?: Record<string, unknown>) => Promise<unknown> }): Promise<ArchiveLimits | undefined> {
+  return client.call('archive.limits', {}).then(
+    (r) => (r as { limits?: ArchiveLimits }).limits,
+    () => undefined,
+  );
+}
+
+/** The list for `tb status`, which doesn't wait for it past `ms`: without it, it has no line for them. */
+export async function accessInTime(client: { call: (method: string, params?: Record<string, unknown>) => Promise<unknown> }, ms = 2000): Promise<ArchiveAccess | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<undefined>((r) => (timer = setTimeout(() => r(undefined), ms)));
+  // An older runner, or a thread that may not ask, has none.
+  const asked = client.call('runners.archiveAccess', {}).then((r) => r as ArchiveAccess, () => undefined);
+  return Promise.race([asked, late]).finally(() => clearTimeout(timer));
 }
 
 // ---- words
@@ -120,13 +149,15 @@ function ago(at: number, now: number): string {
 function saidLine(r: ArchiveAccessRow, now: number): string {
   if (!r.said) return "it hasn't said yet what can be found";
   const when = ago(r.said.at, now);
+  // What those had before they came isn't its to send, nor always in its index.
+  const moved = r.movedIn ? `; what ${r.movedIn > 20 ? 'more than 20 threads' : r.movedIn === 1 ? '1 thread' : `${r.movedIn} threads`} had before moving to it may not be found` : '';
   switch (r.said.says) {
     case 'all':
-      return `all of it can be found (said ${when})`;
+      return `${moved ? 'all it sent' : 'all of it'} can be found (said ${when})${moved}`;
     case 'some': {
-      const { threads, gaps } = r.said;
+      const { threads, gaps, more } = r.said;
       const what = [threads ? `${threads} thread${threads === 1 ? '' : 's'}` : '', gaps ? `${gaps} stretch${gaps === 1 ? '' : 'es'} of time` : ''].filter(Boolean).join(' and ');
-      return `some may be missing${what ? `, of ${what}` : ''} (said ${when})`;
+      return `some may be missing${what ? `, of ${what}${more ? ' and maybe more' : ''}` : ''} (said ${when})${moved}`;
     }
     case 'reading':
       return `it's still reading its threads (said ${when})`;
@@ -160,18 +191,21 @@ export function archiveAccessLines(a: ArchiveAccess | undefined, now: number): s
 }
 
 /** What's said before a computer is let share: what goes where, and what to check there first. */
-function beforeSharing(r: ArchiveAccessRow): string {
+function beforeSharing(r: ArchiveAccessRow, limits: ArchiveLimits | undefined): string {
   return [
     `Sharing ${nameOf(r)} sends the text of every thread on it that isn't in a private folder to your own Convex, with the secrets it knows of masked. It starts with everything it has now, and goes on with what's new.`,
     'Private folders are set on each computer: a folder that is private on this Mac may not be there. Check them on that computer first (Settings > Models > Private folders).',
     'Thread search has to be on there too.',
+    `It uses the archive's storage in your Convex, up to ${mib(r.allowance)} for this computer, out of the one limit all your computers share${limits ? `: ${mib(limits.textTotal + (limits.indexTotal ?? 0))} of ${mib(limits.text)} is in use now` : ''} (tb archive limits shows it and raises it).`,
   ].join('\n');
 }
 
 /** What's said before a computer's archive is cleared. */
 function beforeClearing(r: ArchiveAccessRow): string {
   return [
-    `Clearing ${nameOf(r)} removes what it sent for search from your Convex: ${mib(r.textBytes)} of text and ${mib(r.indexBytes)} of search index, in ${r.files} files, with the record of what it had sent. ${r.shares ? 'It also stops it sharing.' : 'It stays off.'}`,
-    "Nothing else goes: its threads, messages, schedules and key stay, and so does everything on that computer. If it shares again, it sends everything from the start.",
+    `Clearing ${nameOf(r)} removes the text and search index it has in your Convex: ${mib(r.textBytes)} of text and ${mib(r.indexBytes)} of search index, in ${r.files} files, with the record of what it had sent. ${r.shares ? 'It also stops it sharing.' : 'It stays off.'}`,
+    "Its threads, messages, schedules and key stay, and so does everything on that computer.",
+    "Text of threads that have moved off it to another computer stays: it's that computer's now.",
+    `If it shares again, it sends its threads anew, but not what a thread moved to it had before the move. That part goes now and isn't sent again${r.movedIn ? ` (${r.movedIn > 20 ? 'more than 20' : r.movedIn} of its threads came in a move)` : ''}.`,
   ].join('\n');
 }

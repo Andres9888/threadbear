@@ -1259,8 +1259,11 @@ output cannot renew image work. Rejected oversized output imports no images.
   archive <runnerId> share on` says what goes where, and with `--yes` that
   computer sends the text of every thread that isn't in one of its own
   private folders. Private folders are set on each computer, so check them
-  there first. `share off` hides what it sent at once; `clear --yes` takes it
-  out of Convex and leaves its threads, messages, schedules and key alone. No
+  there first. `share off` hides what it sent at once; `clear --yes` takes its
+  text and index out of Convex and leaves its threads, messages, schedules and
+  key alone. Text of threads that moved to another computer stays, as that
+  computer's; what a thread moved to the cleared one had before the move goes,
+  and isn't sent again if it shares later. No
   thread may do any of the three (`runner/src/archive-access.ts`).
   `tb status` and `tb archive limits` say when that index last took today's
   text, which older parts wait and why (no room, a day too big, a failure),

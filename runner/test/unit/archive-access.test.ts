@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { call, load, memoryBackend } from '../helpers/convex-memory.ts';
-import { archiveAccessLines, clearArchiveOf, formatArchiveAccess, listArchiveAccess, runnerArchive, setArchiveAccess, type ArchiveAccess, type ArchiveAccessDeps } from '../../src/archive-access.ts';
+import { accessInTime, archiveAccessLines, clearArchiveOf, formatArchiveAccess, listArchiveAccess, runnerArchive, setArchiveAccess, type ArchiveAccess, type ArchiveAccessRow, type ArchiveAccessDeps } from '../../src/archive-access.ts';
 
 const archive = load('archive');
 const sync = load('sync');
@@ -41,6 +41,7 @@ async function world(over: Partial<ArchiveAccessDeps> = {}) {
     'runners.archiveAccess': () => listArchiveAccess(deps),
     'runners.setArchiveAccess': (p) => setArchiveAccess(deps, p.runnerId, p.on),
     'runners.clearArchive': (p) => clearArchiveOf(deps, p.runnerId),
+    'archive.limits': async () => ({ limits: await call(b.ctx, archive.textLimits, { key: OWNER }) }),
   };
   const tb = async (line: string) => {
     out.length = err.length = 0;
@@ -68,7 +69,10 @@ test('letting a computer share says what goes where and stops there, until --yes
   assert.match(said.out, /Private folders are set on each computer/);
   assert.match(said.err, new RegExp(`Nothing has changed yet.*tb runner archive ${BRUCE} share on --yes`));
   assert.equal(w.allowed(BRUCE), undefined);
-  assert.deepEqual(w.asked, ['runners.archiveAccess'], 'nothing asked for but the list');
+  assert.deepEqual(w.asked, ['runners.archiveAccess', 'archive.limits'], 'nothing asked for but the list and the limit');
+  assert.match(said.out, /up to 300\.0 MiB for this computer, out of the one limit all your computers share: 0\.0 MiB of 450\.0 MiB is in use now \(tb archive limits/);
+  await w.hold(CLOUD);
+  assert.match((await w.tb(`${BRUCE} share on`)).out, /share: 5\.0 MiB of 450\.0 MiB is in use now/);
   assert.equal((await w.tb(`${BRUCE} share on --yes`)).code, 0);
   assert.deepEqual([w.allowed(BRUCE), w.allowed(CLOUD)], [true, undefined], 'that one alone');
   // Off is at once.
@@ -87,12 +91,17 @@ test('clearing a computer says what it removes, and does nothing until --yes; th
   const said = await w.tb(`${BRUCE} clear`);
   assert.equal(said.code, 2);
   assert.match(said.out, /3\.0 MiB of text and 2\.0 MiB of search index, in 42 files.*It also stops it sharing\./);
-  assert.match(said.out, /Nothing else goes: its threads, messages, schedules and key stay/);
+  assert.match(said.out, /Its threads, messages, schedules and key stay/);
+  // What it leaves, and what doesn't come back.
+  assert.match(said.out, /Text of threads that have moved off it to another computer stays/);
+  assert.match(said.out, /not what a thread moved to it had before the move\. That part goes now and isn't sent again\./);
+  assert.ok(!/everything from the start|nothing/i.test(said.out), said.out);
   assert.equal(w.allowed(BRUCE), true);
   assert.equal(w.b.rows('archiveMarks').length, 900);
   assert.ok(!w.calls.includes('archive:clearRunnerArchive'));
   const done = await w.tb(`${BRUCE} clear --yes`);
   assert.equal(done.code, 0);
+  assert.match(done.out, /Text of threads that moved off it is their new computer's, and stays\.$/);
   assert.ok(w.calls.filter((c) => c === 'archive:clearRunnerArchive').length >= 3, 'a batch a call');
   assert.deepEqual([...new Set(w.b.rows('archiveMarks').map((m) => m.runnerId))], [CLOUD]);
   assert.equal(w.allowed(BRUCE), false);
@@ -108,10 +117,24 @@ test('a clear Convex stops part way is an error, and run again it goes on', asyn
     if (fn === 'archive:clearRunnerArchive' && !left--) throw new Error('fetch failed');
     return real(kind, fn, args);
   };
-  await assert.rejects(w.tb(`${BRUCE} clear --yes`), /fetch failed/);
+  await w.tb(`${BRUCE} share on --yes`);
+  await assert.rejects(w.tb(`${BRUCE} clear --yes`), /cut off part way \(fetch failed\)\. Its sharing is off now, .*run it again and it carries on\./);
+  assert.equal(w.allowed(BRUCE), false);
   assert.ok(w.b.rows('archiveMarks').length > 0);
+  // One that never got there says no more than that.
+  left = 0;
+  await assert.rejects(w.tb(`${BRUCE} clear --yes`), /didn't get an answer, so it may not have begun \(fetch failed\)/);
   assert.equal((await w.tb(`${BRUCE} clear --yes`)).code, 0);
   assert.equal(w.b.rows('archiveMarks').length, 0);
+});
+
+test("tb status doesn't wait for a list that never comes, nor fail with one refused", async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const never = accessInTime({ call: () => new Promise(() => undefined) });
+  t.mock.timers.tick(2000);
+  assert.equal(await Promise.race([never, new Promise((r) => setImmediate(r, 'still waiting'))]), undefined);
+  assert.equal(await accessInTime({ call: () => Promise.reject(new Error('refused')) }), undefined);
+  assert.deepEqual(await accessInTime({ call: async () => ({ runners: [] }) }), { runners: [] });
 });
 
 test('each computer in a line: whether it shares, what it holds, what may be missing; tb status has those with something there', async () => {
@@ -129,9 +152,14 @@ test('each computer in a line: whether it shares, what it holds, what may be mis
     // Its name, which that computer gives itself, can't move the cursor.
     "  cloud [2J (cloud0000001): doesn't share its threads; 5.0 MiB from before is still in Convex, and hidden (tb runner archive cloud0000001 clear removes it)",
   ]);
-  const saying = (says: string) => formatArchiveAccess({ runners: [{ runnerId: BRUCE, name: 'bruce', live: true, shares: true, textBytes: 0, indexBytes: 0, files: 0, allowance: MIB, said: says === 'none' ? null : { at: now, says: says as 'all', threads: 0, gaps: 0 } }] }, now).split('\n')[0]!;
+  const saying = (says: string, over: Partial<ArchiveAccessRow> = {}) => formatArchiveAccess({ runners: [{ runnerId: BRUCE, name: 'bruce', live: true, shares: true, textBytes: 0, indexBytes: 0, files: 0, allowance: MIB, movedIn: 0, said: says === 'none' ? null : { at: now, says: says as 'all', threads: 0, gaps: 0 }, ...over }] }, now).split('\n')[0]!;
   assert.match(saying('none'), /hasn't said yet/);
   assert.match(saying('all'), /all of it can be found/);
+  // What moved in had text before it came, which this can't answer for.
+  assert.match(saying('all', { movedIn: 1 }), /all it sent can be found \(said 0 min ago\); what 1 thread had before moving to it may not be found$/);
+  assert.match(saying('all', { movedIn: 21 }), /what more than 20 threads had before/);
+  // More is lacking than is counted.
+  assert.match(saying('some', { said: { at: now, says: 'some', threads: 1, gaps: 0, more: true } }), /some may be missing, of 1 thread and maybe more \(said/);
   assert.match(saying('off'), /thread search is off there/);
   assert.match(saying('reading'), /still reading/);
   assert.match(saying('unsure'), /can't say/);

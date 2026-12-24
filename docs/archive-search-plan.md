@@ -3120,8 +3120,9 @@ computer is switched on by this; the app's card comes after.
   and what it last said may be missing. `tb status` on the main Mac has the
   same lines for those that share or still have something in Convex.
 - **`share on`** says first that every thread there outside its private folders
-  goes to the user's own Convex with secrets masked, and that private folders
-  are set on each computer. It does nothing without `--yes`. `share off` is at
+  goes to the user's own Convex with secrets masked, that private folders
+  are set on each computer, and how much of the archive's storage is in use of
+  the limit all computers share. It does nothing without `--yes`. `share off` is at
   once: nothing it sent is found from then on, and its files stay.
 - **`clear`** says what it will remove, with sizes, and does nothing without
   `--yes`. It takes out that computer's text, index, marks, numbers, tickets
@@ -3129,10 +3130,24 @@ computer is switched on by this; the app's card comes after.
   first. Marks go before text, so one cut off half way never says it holds
   text that has gone. A thread that has moved to another computer keeps its
   text there, though only the cleared computer's index had it, so a search in
-  Convex no longer finds that part.
+  Convex no longer finds that part. What a thread moved onto the cleared
+  computer had before the move goes, and isn't sent again. It says both first,
+  and one cut off says that sharing is off and that running it again carries on.
 - **Refused to every thread, on Full access too.** Unlike the other `tb runner`
   commands it asks the runner, which refuses a thread's key.
 - **A computer allowed again** asks Convex what it still holds before it sends,
-  so one that was cleared sends everything from the start.
-- **At its own allowance** `tb status` says it's that, not the archive's limit.
+  whether or not it saw that it was off: each call of a clear counts one
+  taking out (`taken`), which its usage tells it. So one that was cleared
+  sends its threads from the start, but for that part.
+- **One that isn't allowed says nothing** of its index, so a cleared one has no
+  report.
+- **What it lacks is said in full**: "maybe more" where something isn't in the
+  counts, and what threads had before they moved there, which it can't answer
+  for.
+- **At a limit** `tb status` names the one it's at, its own or the archive's,
+  and what is in use of that one. It waits 2 s at most for the other computers'
+  lines.
+- **A computer whose reads never end holds up no other's**, in the last step
+  too: each has its share of the reads at once and of what they hold. A read
+  given up on isn't tried again.
 

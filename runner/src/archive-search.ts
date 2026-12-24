@@ -920,6 +920,8 @@ export class ArchiveSearch implements ArchiveToolControl {
     if (!b || this.reporting) return;
     // Any word but off says it shares its threads: not before those made private meanwhile are out of Convex.
     if (say && (!this.on() || !this.uploader?.privateGone())) return;
+    // Nor from one the main Mac hasn't let share.
+    if (this.uploader?.status().usage?.allowance === 0) return;
     // A thread whose record can't be read may be private.
     const hidden = this.hiddenNow;
     const now = this.now();
@@ -994,7 +996,8 @@ export class ArchiveSearch implements ArchiveToolControl {
         return true;
       }
       this.saidAt = r?.at;
-      this.reported = send.as;
+      // A report answered with nothing isn't kept: it isn't let share, as the uploader will find.
+      this.reported = !r && send.said && !('cant' in send.said) ? undefined : send.as;
       this.reportRefused = undefined;
     } catch (e) {
       // Tried again at the next look; one it won't take, once it's another.

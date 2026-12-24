@@ -21,7 +21,7 @@ import { ArchiveSearch, FolderPrivacy, formatArchiveSearch, type IndexedThread }
 import { buildExit, formatBuild, type BuildResult } from '../../src/archive-build.ts';
 import { periodOf, periodSpan, plan } from '../../src/archive-periods.ts';
 import { partsReader, SegmentReader } from '../../src/archive-segment.ts';
-import { ArchiveUploader, IndexStopped, formatArchiveUpload, type ArchiveTextBackend, type BuiltChunk, type TextSource } from '../../src/archive-upload.ts';
+import { ArchiveUploader, IndexStopped, formatArchiveUpload, type ArchiveTextBackend, type ArchiveUsage, type BuiltChunk, type TextSource, type UploadStatus } from '../../src/archive-upload.ts';
 import { foundIn, reportOf } from '../../src/archive-report.ts';
 import { applySpans, clipSpans, KnownValues, unionSpans } from '../../src/secret-values.ts';
 import { redactSecrets, SCRUB_RULES_VERSION } from '../../src/redaction.ts';
@@ -2940,7 +2940,7 @@ test("a computer sharing at its own allowance: no new text, drops still go, and 
   // The deployment has room for more; this computer hasn't (convex/archive.ts usageOf).
   const held = { bytes: 100 * MiB, indexBytes: 100 * MiB };
   be.usage = () => ({ ...held, files: 9, total: 900 * MiB, textTotal: 500 * MiB, limit: 10_240 * MiB, cap: 10_240 * MiB, allowance: 300 * MiB }) as ReturnType<FakeBackend['usage']>;
-  be.usageAlone = be.usage;
+  be.usageAlone = () => ({ ...be.usage(), taken: 0 }) as ReturnType<FakeBackend['usageAlone']>;
   const clock = { t: T0 };
   const u = uploader({ index, backend: () => be.api, clock });
   await u.run();
@@ -2963,34 +2963,72 @@ test("a computer sharing at its own allowance: no new text, drops still go, and 
   assert.ok(report.threads.some((t) => t.why === 'sending' && t.some.some((x) => x.id === B)), JSON.stringify(report));
 });
 
-test('a computer allowed again asks what Convex still holds, so one cleared meanwhile sends everything from the start', async () => {
-  const { index, threadsDir } = setup();
-  new Thread(threadsDir, A).add(user('one'), user('two'), turnEnd);
-  index.catchUp(A);
-  const be = new FakeBackend();
-  const clock = { t: T0 };
-  const u = uploader({ index, backend: () => be.api, clock });
-  await u.run();
-  assert.equal(be.stored.get(A)!.throughSeq, 3);
-  // Switched off and cleared (archive.ts clearRunnerArchive), as it finds out from new text of its.
-  be.allowed = false;
-  be.stored.clear();
-  be.rows = [];
-  be.files.clear();
-  new Thread(threadsDir, B).add(user('b one'), turnEnd);
-  index.catchUp(B);
-  await u.run();
-  assert.equal(u.status().state, 'notAllowed');
-  assert.match(formatArchiveUpload(u.status()), /hasn't said this computer shares its threads \(tb runner archive on that Mac\)/);
-  // Each look while it's off asks for its usage alone.
-  clock.t += 16 * 60_000;
-  await u.run();
-  assert.equal(be.stored.size, 0);
-  be.allowed = true;
-  clock.t += 16 * 60_000;
-  await u.run();
-  assert.deepEqual([...be.texts(A)], [[1, 'one'], [2, 'two']]);
-  assert.ok(be.stored.has(B));
+test('tb status names the limit it is paused at, and what is in use of that one', () => {
+  const MiB = 1024 ** 2;
+  const line = (state: UploadStatus['state'], usage: Partial<ArchiveUsage>) => formatArchiveUpload({ state, sent: 0, bytes: 0, behind: 1, skipped: 0, retryAt: 'later', usage: { bytes: 0, files: 1, indexBytes: 0, total: 0, textTotal: 0, limit: 1000 * MiB, cap: 1000 * MiB, allowance: 300 * MiB, ...usage } } as UploadStatus);
+  const [mine, all] = [/of the 300\.0 MiB this computer may hold$/, /of the archive's 1000\.0 MiB storage limit$/];
+  // The archive's text at its share, though more of this one's allowance is used, index and all.
+  const theirs = { bytes: 100 * MiB, indexBytes: 150 * MiB, textTotal: 450 * MiB, total: 600 * MiB };
+  assert.match(line('stopped', theirs), /backfill stopped, text is at 45% of the archive's limit or more/);
+  assert.match(line('stopped', theirs), all);
+  // This one's own text at its share, though more of the archive is used.
+  const own = { bytes: 135 * MiB, indexBytes: 5 * MiB, textTotal: 440 * MiB, total: 900 * MiB };
+  assert.match(line('stopped', own), /this computer's text is at 45% or more of what its archive may hold/);
+  assert.match(line('stopped', own), mine);
+  assert.match(line('over', { ...own, total: 1000 * MiB }), /paused at the archive's limit/);
+  assert.match(line('over', { ...own, total: 1000 * MiB }), all);
+  assert.match(line('up', own), mine);
+});
+
+test('a computer allowed again asks what Convex still holds before it sends, whether or not it saw that it was off', async () => {
+  for (const saw of ['refused', 'twice', 'no']) {
+    const { index, threadsDir } = setup();
+    new Thread(threadsDir, A).add(user('one'), user('two'), turnEnd);
+    index.catchUp(A);
+    const be = new FakeBackend();
+    const clock = { t: T0 };
+    const u = uploader({ index, backend: () => be.api, clock });
+    await u.run();
+    assert.equal(be.stored.get(A)!.throughSeq, 3);
+    const more = () => {
+      new Thread(threadsDir, B).add(user('b one'), turnEnd);
+      index.catchUp(B);
+    };
+    // Switched off and cleared (archive.ts clearRunnerArchive).
+    be.allowed = false;
+    be.stored.clear();
+    be.rows = [];
+    be.files.clear();
+    be.taken++;
+    if (saw === 'refused' || saw === 'twice') {
+      // As it finds out from new text of its.
+      more();
+      await u.run();
+      assert.equal(u.status().state, 'notAllowed');
+      assert.match(formatArchiveUpload(u.status()), /hasn't said this computer shares its threads \(tb runner archive on that Mac\)/);
+      clock.t += 16 * 60_000;
+      // Each look while it's off asks for its usage alone.
+      if (saw === 'twice') await u.run();
+      if (saw === 'twice') clock.t += 16 * 60_000;
+      assert.equal(be.stored.size, 0);
+      be.allowed = true;
+      await u.run();
+    } else {
+      // Off and on again between two looks: the next answer with its usage tells.
+      be.allowed = true;
+      more();
+      await u.run();
+      assert.ok(be.stored.has(B), saw);
+      clock.t += 1000;
+      await u.run();
+    }
+    assert.deepEqual([...be.texts(A)], [[1, 'one'], [2, 'two']], saw);
+    assert.ok(be.stored.has(B), saw);
+    const calls = be.marksCalls;
+    clock.t += 1000;
+    await u.run();
+    assert.equal(be.marksCalls, calls, 'heard of now');
+  }
 });
 
 test('an index made again, with a value learned since the text went up: once Convex says what it holds, that text is looked at for it and redone', async () => {
