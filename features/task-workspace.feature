@@ -119,7 +119,9 @@ Feature: Tasks across projects
 
   @projects.tasks @task-workspace
   Scenario: Click a heading of the tasks table to sort by it, and again to turn it round
-    When I click "Tasks" in the activity bar
+    # As narrow as CI's window.
+    When the window is 1024 by 640 points
+    And I click "Tasks" in the activity bar
     # Newest first to begin with, so its heading offers the other way.
     Then the thread has 1 task control named "Sort by when it was added, oldest first"
     And the thread has 0 task controls named "Sort tasks"
@@ -136,6 +138,9 @@ Feature: Tasks across projects
     When I press the control "Show as a table"
     And I press the control "Choose which tasks show"
     And I choose "Changed column" in the menu
+    # No room for it beside the threads list. With the list gone there is.
+    Then the thread has 0 task controls named "Sort by when it last changed, newest first"
+    When I choose "Collapse Threads" from the menu bar
     Then the thread has 1 task control named "Sort by when it last changed, newest first"
 
   @projects.tasks @task-workspace
