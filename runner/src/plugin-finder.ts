@@ -150,7 +150,7 @@ export class PluginFinder {
       text: [
         `Make me a Threadbear plugin: ${wish}`,
         '',
-        `It's for ${every ? 'every project' : cwd}, and just for me, so keep it out of any repo: put it in ${path.join(own, 'plugins', '<name>')}, with a line in the "suggests" list of ${path.join(own, 'plugins.json')}: \`${line}\`.${every ? " One that runs commands by itself can't be on everywhere, so if it has to, ask me which projects." : ''}`,
+        `It's for ${every ? 'every project' : cwd}, and just for me, so keep it out of any repo: put it in ${path.join(own, 'plugins', '<name>')}, with a line in the "suggests" list of ${path.join(own, 'plugins.json')}: \`${line}\`.${every ? " One that runs commands by itself can't be on everywhere: if it has to, ask me which projects, and put their folders in `for` instead." : ''}`,
         '',
         `${guide ? `${guide} says how to make one.` : '`tb plugin new <folder>` starts one from a working example.'} Look at what \`tb plugin preview\` draws and show me. Then tell me what it adds and what it can do, so I can turn it on in Plugins.`,
       ].join('\n'),

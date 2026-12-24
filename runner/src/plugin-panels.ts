@@ -564,15 +564,17 @@ export async function readAnswer(value: unknown, links: string[], cwd: string): 
     if (icon && /^[a-z0-9][a-z0-9.]{0,79}$/i.test(icon)) item.icon = icon;
     const page = url && allowedLink(url, links);
     if (page) item.url = page;
+    // One that isn't whole is from the folder its commands run in, as they print them.
+    const at = file ? path.resolve(cwd, file) : undefined;
     // On Windows only looking at a network path sends that computer your login.
-    if (file && path.isAbsolute(file) && isLocalPath(file)) {
+    if (at && isLocalPath(at)) {
       if (!folders) {
         const listed = await untrustedGit(cwd, ['worktree', 'list', '--porcelain'], { timeoutMs: 10_000 });
         folders = [repoTop(realpath(cwd)), ...repoCheckouts(cwd, listed.stdout).map((c) => c.path)].flatMap((f) => trueName(f) ?? []);
       }
       // One that's there: a link to nothing yet, or to what can't be read,
       // can't be told to stay inside.
-      const real = trueName(file);
+      const real = trueName(at);
       if (real && shownLine(real, 4096) === real && folders.some((f) => isInside(real, f))) item.path = real;
     }
     items.push(item);

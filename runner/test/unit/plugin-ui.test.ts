@@ -1125,6 +1125,9 @@ test('rows are held to text, allowed hosts and the project', async () => {
     const paths = ['out/gone.txt', 'out/out.txt', 'later', 'gone.txt', 'a\u202eb.txt'].map((p) => ({ title: p, path: path.join(project, p) }));
     assert.deepEqual((await readAnswer({ items: paths }, [], project)).items.map((i) => i.path), [undefined, undefined, undefined, undefined, undefined]);
   }
+  // As a command run there prints it, which is all a script has to go on.
+  const short = ['a.txt', './a.txt', '../out.txt', '../project/a.txt', '.', ''].map((p) => ({ title: 'row', path: p }));
+  assert.deepEqual((await readAnswer({ items: short }, [], project)).items.map((i) => i.path), [path.join(project, 'a.txt'), path.join(project, 'a.txt'), undefined, path.join(project, 'a.txt'), project, undefined]);
   // However the thread's folder is written, where the disk doesn't mind.
   const upper = path.join(path.dirname(project), path.basename(project).toUpperCase());
   if (fs.existsSync(upper)) assert.equal((await readAnswer({ items: [{ title: 'a', path: path.join(upper, 'a.txt') }] }, [], upper)).items[0]!.path, path.join(project, 'a.txt'));

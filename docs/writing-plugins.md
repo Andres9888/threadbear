@@ -14,7 +14,9 @@ tb plugin preview .threadbear/plugins/build-times  # runs the panel's script her
 ```
 
 `preview` prints the rows, the page's path and anything the script passed to `console.log`.
-Look at the page before you call it done.
+It reads the folder you're in, or the one `--in` names, so try it on a real project.
+`--out` says where the page goes and `--panel` which one to draw. Look at the page before
+you call it done, and put it in your reply so the user can too: `![Build times](/the/page.html)`.
 
 ## Where to put it
 
@@ -39,7 +41,8 @@ Look at the page before you call it done.
   `for` can also be a list of folders, or `"*"` for every project.
 
 One yes can cover every project, unless it runs commands by itself (`reach.run`, or an
-`afterTurn` without `edited`): then it's turned on for the projects picked. So read git with
+`afterTurn` without `edited`): then it's turned on for the projects picked, and `"*"` only
+says to name them. So read git with
 `git` rather than a command, say which files a check is about, and give it `where` if it only
 makes sense in some projects (`{ "files": [".git"] }`).
 
@@ -75,16 +78,23 @@ export async function read({ run }) {
 - A command is a list of words, run as they are with no shell: no pipes, `$VARS` or `~`. Put
   anything longer in a script in the repo and run that. `sh -c`, `node -e` and the like are
   refused: the user can't judge code in a list of commands.
+- A command that exits with anything but 0 makes `run` throw `times failed (1): <the last line
+  of its errors>`. `git grep` and `grep` do that when they find nothing, so catch it:
+  `run("todos").catch((e) => { if (/failed \(1\)$/.test(e.message)) return ""; throw e; })`.
+  Over 2 MB of output is refused too.
 - A command can't run a file in the plugin's own folder yet. The user approves the command's
   words, and those don't say what's in the file.
 - There's no `Intl`: times are this computer's, but `toLocaleString("en-AU")` leaves out the
   commas and takes no options. Write the few lines, or have the command print it ready.
 - A row has `title` and any of `detail`, `trailing`, `section`, `icon`, `url`, `path` and
   `tone` (`attention`, `working`, `done`, `failed`, `warning`).
+- A row's `path` opens that file. It can be as the command printed it, from the project's
+  folder, and has to be there and in the project.
 - A row's `url` needs its host in `reach.links` (`["github.com"]`). That's for https: one at
   home with only http is listed whole (`"http://nas.example"`).
-- `"live": true` keeps the badge and summary fresh while the panel is closed, for every
-  thread in the inbox. Leave it out unless the badge matters.
+- `"live": true` on the `read` keeps the badge and summary fresh while the panel is closed,
+  for every thread in the inbox. Without it they're from the last time it was open. Leave
+  it out unless the badge matters.
 - A read gets 25 seconds in all, and each command 20.
 - Scripts run only where the runner is on Node 25 or newer. Elsewhere the panel says so.
 

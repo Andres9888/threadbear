@@ -75,7 +75,7 @@ export async function read({ git }) {
     }),
   );
   fs.writeFileSync(path.join(dir, 'README.md'), `# ${name}\n\nWhat it's for, how to set it up, and what it reads.\n`);
-  console.log(`Made ${dir}. Try it: tb plugin preview ${JSON.stringify(dir)}\nThen add the folder on Threadbear's Plugins page.`);
+  console.log(`Made ${dir}. Try it: tb plugin preview ${JSON.stringify(dir)}\nThen list it in the .threadbear/plugins.json beside it, or add the folder on Threadbear's Plugins page.`);
   return 0;
 }
 

@@ -195,7 +195,8 @@ process, checks each call against what you allowed:
 - A row's `url` is dropped unless its host is in `reach.links` and it's https (or
   http to this computer, or to one listed whole, like `http://nas.example` or
   `http://nas.example:8080`), and its `path` unless it exists, links followed, inside
-  the thread's folder or its repo's worktrees.
+  the thread's folder or its repo's worktrees. A `path` that isn't whole is from the
+  folder the plugin's commands run in (24 Dec 2026; before that it was dropped).
 
 ### Limited and Full access
 
