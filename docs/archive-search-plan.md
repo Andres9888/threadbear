@@ -3247,7 +3247,8 @@ the app yet. No thread may set it, Full access or not.
   in a row they never write, so however many loop, its searches go on.
   `tb status` says how many searches and reads each made today, how much they
   read, and when one has stopped at its limit.
-- **While the switch is off no word of a search leaves that computer.** Its
+- **While the switch is off no word of a search leaves that computer**, but for
+  the first after it's turned off, which Convex refuses. Its
   runner asks Convex who shares first, is told it may not, and the agent reads
   that only its own computer was searched, and that you can change that. After
   that only an agent's own search asks again, so turned on, it works at once.
