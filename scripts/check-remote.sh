@@ -560,13 +560,23 @@ timed() {
 # stopped answering and it was killed, or 125 past MAX_SECS. A command that
 # finishes before the first ping never sees one.
 watched() {
-  local host="$1" pid watcher why
+  local host="$1" pid watcher why begun
   shift
+  # Read before the command starts, not once the watcher has: a sleep in
+  # between (a watcher slow to start on a busy computer) went uncredited.
+  begun="$(date +%s)"
   "$@" &
   pid=$!
   (
+    # The command's over: a sleep since the last look at the clock is
+    # credited first, as it may have ended with it (the connection dead).
+    over() {
+      now="$(date +%s)"
+      [ $((now - prev)) -le 15 ] || credit_sleep "$prev" "$now"
+      exit 0
+    }
     misses=0
-    prev="$(date +%s)"
+    prev="$begun"
     while :; do
       for _ in $(seq 1 $((PING_SECS * 5))); do
         now="$(date +%s)"
@@ -580,7 +590,7 @@ watched() {
           misses=0
         fi
         prev="$now"
-        kill -0 "$pid" 2>/dev/null || exit 0
+        kill -0 "$pid" 2>/dev/null || over
         [ "$now" -lt "$(read_deadline)" ] || { kill_tree "$pid"; exit 2; }
         sleep 0.2
       done
@@ -590,7 +600,7 @@ watched() {
         misses=0
       fi
       prev="$ping_start"
-      kill -0 "$pid" 2>/dev/null || exit 0
+      kill -0 "$pid" 2>/dev/null || over
       [ "$ping_start" -lt "$(read_deadline)" ] || { kill_tree "$pid"; exit 2; }
       if timed $((PING_SECS + 20)) "${PING[@]}" "$host" true </dev/null >/dev/null 2>&1; then
         ping_ok=1
