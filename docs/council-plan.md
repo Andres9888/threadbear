@@ -421,6 +421,9 @@ Known limits, left as they are:
   council. If the newer release is back within the hour, it still starts.
 - A message sent to the asking agent while its own turn is still running
   goes to that agent, as any message does, not to the council as a fact.
+- A fact is checked before the council takes it, about a tenth of a second.
+  If the chair starts in that moment the fact goes to nobody, and the
+  thread says so and to send it again.
 - A council's pool is known by its id. If the pools are reset while one
   runs and a built-in pool has that same id, its logins count as the
   council's.

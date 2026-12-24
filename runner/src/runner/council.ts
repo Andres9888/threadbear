@@ -167,7 +167,7 @@ export const councilPart = {
   // logins. A login billed per token sits only when `councilSeats` names it.
   // `only`: that pool's logins alone, wherever the thread is, or null for the
   // open ones'.
-  councilCandidates(this: Runner, rec: ThreadRecord, only?: string | null): CouncilSeatPick[] {
+  councilCandidates(this: Runner, rec: ThreadRecord, only: string | null = poolKeeping(this, rec)?.id ?? null): CouncilSeatPick[] {
     const named = listFrom(this.cfg.home, 'councilSeats');
     const list = named ?? [...(this.cfg.labPanel ?? []), ...DEFAULT_SEATS];
     const pick = reviewPicker(this, rec, [], only);

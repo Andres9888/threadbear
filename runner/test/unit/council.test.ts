@@ -2266,13 +2266,13 @@ test('council: Stop has taken a queued one off the disk before it says so', asyn
   assert.equal(then, undefined);
 });
 
-test("council: a pool with no login here still keeps its folders, from a council and a review alike", async () => {
+test("council: a pool with no login here still keeps its folders from a council, though a thread there runs and is reviewed here", async () => {
   const missing = ACP_AGENTS.cursor.accountId;
   const { h, app, start, nothingSent } = keptSetup({ workLogins: [missing] });
   const id = await start(app);
   assert.ok(!h.runner.pools().some((p) => p.id === 'work'), 'its pool is not offered here');
   assert.equal(poolKeeping(h.runner, h.rec(id))?.id, 'work');
-  for (const p of ['claude', 'codex', 'grok'] as const) assert.equal(reviewPicker(h.runner, h.rec(id))(p), undefined, p);
+  assert.equal(reviewPicker(h.runner, h.rec(id))('codex')?.id, 'codex-main');
   h.runner.send(id, '/council is it the right way?');
   await until('the refusal', () => h.said(id).some((n) => /^A council needs logins with room on at least two labs, and this folder has none/.test(n)));
   nothingSent(id);

@@ -523,7 +523,10 @@ export const labReviewPart = {
 export function reviewPicker(runner: Runner, rec: ThreadRecord, exclude: string[] = [], only?: string | null): (provider: Provider) => Account | undefined {
   const accounts = runner.usableAccounts().filter((a) => !exclude.includes(a.id));
   const pools = runner.pools();
-  const kept = only === undefined ? poolKeeping(runner, rec) : runner.poolsWithLoginless().find((p) => p.id === only);
+  // A pool with no login on this machine has a say only when it keeps its
+  // folders' threads: with that off they run here, and are reviewed here.
+  const own = () => runner.keptPool(rec) ?? poolForFolder(pools, rec.cwd) ?? (rec.poolId ? pools.find((p) => p.id === rec.poolId && p.folders?.length) : undefined);
+  const kept = only === undefined ? own() : runner.poolsWithLoginless().find((p) => p.id === only);
   if (typeof only === 'string' && !kept) return () => undefined;
   // Logins kept for certain folders never review anything else.
   const keptIds = new Set(pools.filter((p) => p.folders?.length).flatMap((p) => p.accountIds));
@@ -560,14 +563,15 @@ export function poolsWithFolders(runner: Runner): Pool[] {
 // That pool: the one its folder is kept for, or the folder it came from. A
 // thread's worktree sits beside the repo (<repo>-threads/slot-n), outside
 // the kept folder, but it's still that pool's work (Grok's review, 15 Nov
-// 2026: a Convex thread in a worktree was reviewed off the Convex pool). One
-// with no login on this machine still keeps its folders, and then nobody
-// here can review them.
+// 2026: a Convex thread in a worktree was reviewed off the Convex pool). For a
+// council, one with no login on this machine still keeps its folders, and then
+// nobody here can sit: a review of a thread that runs here is looser
+// (reviewPicker).
 export function poolKeeping(runner: Runner, rec: ThreadRecord): Pool | undefined {
   const pools = poolsWithFolders(runner);
-  const named = (list: Pool[]) => (rec.poolId ? list.find((p) => p.id === rec.poolId && p.folders?.length) : undefined);
   // The thread's own pool is one in force, before a listed one of that id.
-  return runner.keptPool(rec) ?? poolForFolder(pools, rec.cwd) ?? named(runner.pools()) ?? named(pools);
+  const own = runner.poolById(rec.poolId) ?? pools.find((p) => p.id === rec.poolId);
+  return runner.keptPool(rec) ?? poolForFolder(pools, rec.cwd) ?? (own?.folders?.length ? own : undefined);
 }
 
 // A reviewer billed for every token it reads (OpenCode: Mike's Zen balance,
