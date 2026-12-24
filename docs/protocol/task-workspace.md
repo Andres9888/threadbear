@@ -132,7 +132,8 @@ a reason when:
   (ignoring case, spacing and punctuation, at least 8 characters) something
   the user said in the current turn. A message from a schedule or another
   thread never counts, nor anything in a thread that outside text started
-  or reached, nor the brief of a thread the user didn't start. Otherwise
+  or reached (the refusal says so, as trying again can't work there), nor
+  the brief of a thread the user didn't start. Otherwise
   the agent offers the task in `next`, where Save as task adds it with one
   click. The quote slows an agent down, it doesn't prove what the user
   meant. Said aloud counts too: see below.

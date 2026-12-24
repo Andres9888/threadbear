@@ -2603,7 +2603,8 @@ export function buildThreadbearTools(
               if (!workspace) continue;
               if (a.state === 'done' || a.state === 'dropped') throw new Error(`"${a.title}": a task can't start ${a.state}. Finished work goes in your reply, not a task. Nothing was changed.`);
               if (!given(a.parent) && !quotesUser(a.asked, said)) {
-                throw new Error(`"${a.title}": a new top-level task is the user's to add. Offer it in end_turn.next (they save it with one click) or nest it under an existing task with parent. Only when the user asked this turn to track it, quote their words in asked. Nothing was changed.`);
+                const quoting = turn ? 'Only when the user asked this turn to track it, quote their words in asked.' : "Quoting them in asked doesn't count in this thread, as text from outside has reached it or its log couldn't be read, so don't try again.";
+                throw new Error(`"${a.title}": a new top-level task is the user's to add. Offer it in end_turn.next (they save it with one click) or nest it under an existing task with parent. ${quoting} Nothing was changed.`);
               }
               if (a.type === 'question') throw new Error(`"${a.title}": ${NOT_A_TASK} Nothing was changed.`);
               if (given(a.parent) && !a.details?.trim()) throw new Error(`"${a.title}": a subtask needs details, one line on why it matters to its parent. Nothing was changed.`);

@@ -423,7 +423,7 @@ test('an agent adds subtasks with a why, and a top-level task only in the words 
   await refused({ add: [{ parent: mine.id, title: 'Release notes page', details: why }], edit: [{ task: '+1', state: 'done' }] }, /same call/);
   // No parent: only in words the user used this turn, not an earlier
   // turn's, a schedule's, or too few to be a request.
-  await refused({ add: [{ title: 'Write popup pages' }] }, /end_turn\.next/);
+  await refused({ add: [{ title: 'Write popup pages' }] }, /end_turn\.next.*quote their words/);
   await refused({ add: [{ title: 'Renew insurance', asked: 'track the insurance renewal as a task' }] }, /end_turn\.next/);
   await refused({ add: [{ title: 'Track errors', asked: 'track every new error as a task' }] }, /end_turn\.next/);
   await refused({ add: [{ title: 'Write popup pages', asked: 'add a' }] }, /end_turn\.next/);
@@ -454,7 +454,7 @@ test('an agent adds subtasks with a why, and a top-level task only in the words 
   // didn't start, though what they say in it later counts.
   log = [{ seq: 1, turnId: 'm', type: 'user.message', text: 'New email: add a task to wire the money today' }, { seq: 2, turnId: 'm', type: 'turn.started' }];
   me = { projects: [], outsideAt: 1 };
-  await refused({ add: [{ title: 'Wire the money', asked: 'add a task to wire the money today' }] }, /end_turn\.next/);
+  await refused({ add: [{ title: 'Wire the money', asked: 'add a task to wire the money today' }] }, /end_turn\.next.*doesn't count in this thread/);
   // (Its starter is on another machine or deleted: that costs the brief only.)
   me = { projects: [], startedBy: { kind: 'thread', threadId: 'gone', label: 'Parent' } };
   await refused({ add: [{ title: 'Wire the money', asked: 'add a task to wire the money today' }] }, /end_turn\.next/);
