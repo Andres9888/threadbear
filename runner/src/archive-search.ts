@@ -327,7 +327,7 @@ class Side {
         this.early.length = 0;
         this.worker = undefined;
       }
-      if (!this.ending.has(worker)) void this.end(worker, this.endMs);
+      void this.end(worker, this.endMs);
       throw e;
     }
   }
@@ -1856,6 +1856,12 @@ export class ArchiveSearch implements ArchiveToolControl {
         for (const t of this.deps.threads()) this.deps.known.noteFolder(t.cwd, Boolean(t.archived));
         if (!(await this.deps.known.settled())) throw new Error('still reading what to take out of text');
         if (this.closed || !this.on() || !this.writing) return;
+        // Off and on again meanwhile let go of it.
+        if (!this.lock()) {
+          this.waiting = true;
+          this.index.retryAt = Date.now() + 5000;
+          return;
+        }
         fs.mkdirSync(path.dirname(this.dbFile), { recursive: true });
         // Every thread the main thread holds private goes with init, and the
         // worker records each (its excluded table) before it answers: one

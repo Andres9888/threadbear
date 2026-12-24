@@ -8,12 +8,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import crypto from 'node:crypto';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ArchiveSearch } from '../../src/archive-search.ts';
 import { KnownValues } from '../../src/secret-values.ts';
 import { nullLogger } from '../../src/log.ts';
 import { tmpDir } from '../helpers/tmp.ts';
 import { endWorker, startWorker } from '../../src/worker-end.ts';
+import { digestArchive, lookAtCopy } from '../../src/updates/codex-integrity.ts';
 
 const SRC = new URL('../../src/', import.meta.url);
 const BUSY = `import zlib from 'node:zlib';
@@ -50,7 +51,7 @@ test('a worker busy with zlib is ended a few hundred times, at any moment, and t
     await run(`import { once } from 'node:events';
 const one = async () => {
   for (let i = 0; i < 75; i++) {
-    const w = startWorker(new URL('file://${worker}'));
+    const w = startWorker(new URL(${JSON.stringify(pathToFileURL(worker).href)}));
     await once(w, 'message');
     await new Promise((r) => setTimeout(r, Math.random() * 4));
     await endWorker(w);
@@ -64,7 +65,7 @@ await Promise.all([one(), one(), one(), one()]);
 test('a process that exits with workers busy in zlib exits as it meant to', async () => {
   const worker = write('busy.mjs', BUSY);
   const code = `import { once } from 'node:events';
-const all = Array.from({ length: 6 }, () => startWorker(new URL('file://${worker}')));
+const all = Array.from({ length: 6 }, () => startWorker(new URL(${JSON.stringify(pathToFileURL(worker).href)})));
 await Promise.all(all.map((w) => once(w, 'message')));
 setTimeout(() => process.exit(0), Math.random() * 5);
 `;
@@ -99,7 +100,7 @@ for (let i = 0; i < 25; i++) {
 });
 
 test('one that never looks, or is stuck in one call, is stopped once its time is over; asked again, the sooner counts', async () => {
-  const worker = startWorker(new URL(`file://${write('deaf.mjs', "import { parentPort } from 'node:worker_threads'; parentPort.postMessage('up'); for (;;);")}`), { execArgv: [] });
+  const worker = startWorker(pathToFileURL(write('deaf.mjs', "import { parentPort } from 'node:worker_threads'; parentPort.postMessage('up'); for (;;);")), { execArgv: [] });
   await new Promise((r) => worker.once('message', r));
   const from = Date.now();
   const long = endWorker(worker, 60_000);
@@ -134,7 +135,7 @@ type Inside = { index: { ready: boolean; send: (ask: { kind: string }, ms: numbe
 async function hanging(f: (s: ArchiveSearch, inside: Inside, dir: string, starts: () => number) => Promise<void>): Promise<void> {
   const home = tmpDir();
   const dir = path.join(home, 'archive-search');
-  const s = new ArchiveSearch({ home, log: nullLogger, on: () => true, known: new KnownValues({ env: {}, folders: false }), scrub: (t) => t, threads: () => [], thread: () => undefined, script: new URL(`file://${write('hangs.mjs', HANGS)}`), limits: { endMs: 200 } });
+  const s = new ArchiveSearch({ home, log: nullLogger, on: () => true, known: new KnownValues({ env: {}, folders: false }), scrub: (t) => t, threads: () => [], thread: () => undefined, script: pathToFileURL(write('hangs.mjs', HANGS)), limits: { endMs: 200 } });
   const inside = s as unknown as Inside;
   try {
     s.start();
@@ -173,6 +174,29 @@ test('one given up on that would go on for a minute is ended sooner by a handove
     await until(() => !fs.existsSync(path.join(dir, 'writer.lock')), 'let go of');
   }));
 
+test('one that never answers as it starts is ended soon, so another can start', async () => {
+  const home = tmpDir();
+  const lock = path.join(home, 'archive-search', 'writer.lock');
+  const s = new ArchiveSearch({ home, log: nullLogger, on: () => true, known: new KnownValues({ env: {}, folders: false }), scrub: (t) => t, threads: () => [], thread: () => undefined, script: pathToFileURL(write('hangs.mjs', HANGS)), limits: { endMs: 200 } });
+  const { index } = s as unknown as { index: Inside['index'] & { leaving: boolean; failures: number } };
+  const send = index.send.bind(index);
+  let hung = false;
+  index.send = async (ask, ms) => {
+    if (hung) return send(ask, ms);
+    hung = true;
+    void send(ask, ms);
+    return send({ kind: 'hang' }, 50);
+  };
+  try {
+    s.start();
+    await until(() => index.failures > 0, 'failed');
+    await until(() => !index.leaving && !fs.existsSync(lock), 'ended');
+  } finally {
+    fs.writeFileSync(path.join(home, 'archive-search', 'go'), '');
+    await s.close();
+  }
+});
+
 for (const when of ['as it is handed over', 'before it'] as const)
   test(`a handover isn't held up by a writer in a call nothing ends, which keeps the lock till it has gone (stuck ${when})`, () =>
     hanging(async (s, { index }, dir) => {
@@ -200,7 +224,8 @@ test('one with nothing to do goes at once', async () => {
   assert.ok(!fs.existsSync(path.join(home, 'archive-search', 'writer.lock')));
 });
 
-test('a look at a Codex copy is ended while it unpacks, and the process lives', async () => {
+// A copy of Codex whose two archives match their pins, each of one long file.
+function codexCopy(): { folder: string; pins: Record<string, string> } {
   const folder = tmpDir();
   fs.mkdirSync(path.join(folder, 'node_modules'));
   fs.mkdirSync(path.join(folder, 'archives'));
@@ -219,6 +244,25 @@ test('a look at a Codex copy is ended while it unpacks, and the process lives', 
     fs.writeFileSync(path.join(folder, 'archives', `${target}.tgz`), gz);
     pins[target] = crypto.createHash('sha256').update(gz).digest('hex');
   }
+  return { folder, pins };
+}
+
+test('a look at a Codex copy asked to stop reads no more of an archive, nor the next', async () => {
+  const { folder, pins } = codexCopy();
+  const [first] = Object.entries(pins)[0]!;
+  let looks = 0;
+  await assert.rejects(digestArchive(path.join(folder, 'archives', `${first}.tgz`), 'sha256', () => ++looks >= 3), /stopped/);
+  assert.equal(looks, 3);
+  looks = 0;
+  assert.deepEqual(await lookAtCopy(folder, pins, () => ++looks >= 3), { archives: [], files: [] });
+  // Nor opens one, once asked.
+  looks = 0;
+  await lookAtCopy(folder, pins, () => ++looks > 0);
+  assert.equal(looks, 1);
+});
+
+test('a look at a Codex copy is ended while it unpacks, and the process lives', async () => {
+  const { folder, pins } = codexCopy();
   fine(
     await run(`import { startJob } from '${new URL('updates/codex-integrity.ts', SRC).href}';
 import { once } from 'node:events';
@@ -227,13 +271,12 @@ const one = async () => {
     const job = startJob(${JSON.stringify(folder)}, ${JSON.stringify(pins)});
     await once(job.worker, 'online');
     await new Promise((r) => setTimeout(r, 20 + Math.random() * 60));
-    const from = Date.now();
-    if (job.result) throw new Error('it was over already');
+    // Over already, on a fast one: nothing to stop.
+    if (job.result) continue;
     const gone = once(job.worker, 'exit');
     job.end(new Error('stopped'));
     await job.done.catch(() => undefined);
     await gone;
-    if (Date.now() - from > 4000) throw new Error('stopped where it was');
   }
 };
 await Promise.all([one(), one(), one(), one()]);
@@ -241,8 +284,43 @@ await Promise.all([one(), one(), one(), one()]);
   );
 });
 
-test('every worker is started by worker-end.ts, but the one that never reads anything compressed', () => {
-  const src = fileURLToPath(SRC);
-  const raw = fs.readdirSync(src, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.ts') && /new Worker\(/.test(fs.readFileSync(path.join(src, f), 'utf8')));
-  assert.deepEqual(raw.sort(), ['trust-off-thread.ts', 'worker-end.ts']);
+test('one switched off and on again while it waits for the secret values takes the lock again before it starts, or leaves it to the runner that has it', async () => {
+  const home = tmpDir();
+  const lock = path.join(home, 'archive-search', 'writer.lock');
+  const known = new KnownValues({ env: {}, folders: false });
+  let read = () => {};
+  let waiting = false;
+  known.settled = () => new Promise((r) => ((waiting = true), (read = () => r(true))));
+  let on = true;
+  const s = new ArchiveSearch({ home, log: nullLogger, on: () => on, known, scrub: (t) => t, threads: () => [], thread: () => undefined, alive: () => true });
+  const inside = s as unknown as Inside & { stopAll: (why: string) => Promise<void>; starting?: Promise<void> };
+  const other = String(process.pid + 1);
+  try {
+    s.start();
+    await until(() => waiting, 'waits');
+    on = false;
+    await inside.stopAll('switched off');
+    assert.ok(!fs.existsSync(lock), 'let go of');
+    fs.writeFileSync(lock, other);
+    on = true;
+    const starting = inside.starting;
+    known.settled = async () => true;
+    read();
+    await starting;
+    assert.equal(inside.index.ready, false);
+    assert.equal(fs.readFileSync(lock, 'utf8'), other);
+    // It goes, and this one takes it.
+    fs.rmSync(lock);
+    await until(() => inside.index.ready, 'started');
+    assert.equal(fs.readFileSync(lock, 'utf8'), String(process.pid));
+  } finally {
+    await s.close();
+  }
+});
+
+test('every worker is started by worker-end.ts, but the ones that never read anything compressed', () => {
+  // One whose code is given as words, in a test, isn't this app's.
+  const raw = (dir: string) => fs.readdirSync(dir, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.ts') && /node:worker_threads/.test(fs.readFileSync(path.join(dir, f), 'utf8')) && /new Worker\((?!\s*['"`])/.test(fs.readFileSync(path.join(dir, f), 'utf8')));
+  assert.deepEqual(raw(fileURLToPath(SRC)).sort(), ['trust-off-thread.ts', 'worker-end.ts']);
+  assert.deepEqual(raw(fileURLToPath(new URL('../', import.meta.url))), []);
 });

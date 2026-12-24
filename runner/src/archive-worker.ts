@@ -245,6 +245,8 @@ function stats() {
 }
 
 function fail(id: string, e: unknown): void {
+  // Not the thread's own: its read stopped as this worker is to go.
+  if (asked()) leave();
   const was = failed.get(id);
   const tries = (was?.tries ?? 0) + 1;
   const error = e instanceof Error ? e.message : String(e);
@@ -308,6 +310,7 @@ function applyWaiting(): string[] {
   const not: string[] = [];
   const done: string[] = [];
   for (const id of unapplied) {
+    if (asked()) leave();
     try {
       index!.applyCuts(id, cutsOf(id));
       done.push(id);
@@ -387,7 +390,7 @@ function open(req: Extract<ArchiveRequest, { kind: 'init' }>): void {
   threadsDir = req.threadsDir;
   // A rebuild carries its old rows' masked text a slice at a time, one a
   // message (excludeSome's openMore): until it's open, nothing else touches it.
-  index = new ArchiveIndex({ dbFile: req.dbFile, threadsDir: req.threadsDir, scrub, maskSpans, maskedBy, readOnly: role === 'query', sliced: true, warn: (log) => post({ log }) });
+  index = new ArchiveIndex({ dbFile: req.dbFile, threadsDir: req.threadsDir, scrub, maskSpans, maskedBy, readOnly: role === 'query', sliced: true, warn: (log) => post({ log }), asked });
   if (index.open) opened();
 }
 
@@ -432,13 +435,16 @@ function excludeSome(): unknown {
       longSaid = true;
       return { more: true, long: true };
     }
-    if (!index!.openMore(excludeMs)) return { more: true };
+    const open = index!.openMore(excludeMs);
+    if (asked()) leave();
+    if (!open) return { more: true };
     opened();
     if (excluding.length) return { more: true };
   }
   const end = Date.now() + excludeMs;
   // At least one a call, so each makes progress.
   for (let id = excluding.shift(); id !== undefined; id = Date.now() < end ? excluding.shift() : undefined) {
+    if (asked()) leave();
     try {
       index!.exclude(id);
     } catch (e) {
@@ -480,6 +486,7 @@ function answer(req: ArchiveRequest): unknown {
       for (const t of req.threads) setCuts(t.id, t.cuts, !hold.has(t.id));
       for (const id of index.ids()) {
         if (keep.has(id)) continue;
+        if (asked()) leave();
         index.drop(id);
         index.noteRefusal(id, undefined);
         looks.stop(id);

@@ -11,12 +11,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { setEnvironmentData, Worker } from 'node:worker_threads';
+import { setEnvironmentData } from 'node:worker_threads';
 import { tmpDir } from '../helpers/tmp.ts';
 import { FakeBackend } from '../helpers/archive-text-backend.ts';
 import { convexSegments } from '../helpers/segment-backend.ts';
 import { ArchiveIndex } from '../../src/archive-index.ts';
 import { Peers, writeDrainInfo, type PeerClient } from '../../src/handover.ts';
+import { endWorker, startWorker } from '../../src/worker-end.ts';
 import { ArchiveSearch, formatArchiveSearch, keptThreadIds, type IndexedThread, type IndexState } from '../../src/archive-search.ts';
 import { dayStart, layout, periodOf, periodSpan, plan, UNDATED_END, type Period } from '../../src/archive-periods.ts';
 import { formatIndex, formatRecheck, progressOf, type Behind, type IndexStatus } from '../../src/archive-progress.ts';
@@ -3497,12 +3498,12 @@ function worker(late = false) {
   const src = new URL('../../src/archive-worker.ts', import.meta.url);
   const slow = path.join(tmpDir(), 'worker.mjs');
   if (late) fs.writeFileSync(slow, `const real = Date.now;\nlet n = 0;\nlet on = 0;\nDate.now = () => real() + (++n % 25 ? on : (on += 60));\nawait import('${src.href}');\n`);
-  const w = new Worker(late ? pathToFileURL(slow) : src, { workerData: { role: 'index' }, execArgv: [] });
+  const w = startWorker(late ? pathToFileURL(slow) : src, { workerData: { role: 'index' }, execArgv: [] });
   const waits = new Map<number, (v: unknown) => void>();
   let id = 0;
   w.on('message', (m: { id?: number; value?: unknown }) => (m.id && waits.get(m.id)?.(m.value), waits.delete(m.id ?? 0)));
   const call = (ask: object) => new Promise<unknown>((res) => (waits.set(++id, res), w.postMessage({ ...ask, id })));
-  return { call, close: () => w.terminate() };
+  return { call, close: () => endWorker(w) };
 }
 
 test('S7: a trial build with an older period too big for a segment builds that one cut, and every newer one too, newest first', () =>

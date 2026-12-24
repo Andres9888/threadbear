@@ -16,6 +16,7 @@ import { Looks, MAX_WAITS } from '../../src/archive-looks.ts';
 import { formatArchiveLimits, parseSize } from '../../src/archive-limits.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { inflateRaw, packFiles, readHeader } from '../../src/archive-format.ts';
+import { endWorker, startWorker } from '../../src/worker-end.ts';
 import { ArchiveSearch, formatArchiveSearch, type IndexedThread } from '../../src/archive-search.ts';
 import { buildExit, formatBuild, type BuildResult } from '../../src/archive-build.ts';
 import { periodOf, periodSpan, plan } from '../../src/archive-periods.ts';
@@ -7655,10 +7656,12 @@ test("S1b: a rebuild's format is one no runner takes, so an older one builds afr
 
 // The index worker on its own, asked as ArchiveSearch asks it: each call's answer.
 function bareWorker(script: URL = new URL('../../src/archive-worker.ts', import.meta.url)) {
-  const w = new Worker(script, { workerData: { role: 'index' }, execArgv: [] });
+  const w = startWorker(script, { workerData: { role: 'index' }, execArgv: [] });
   let next = 1;
   const waits = new Map<number, { res: (v: unknown) => void; rej: (e: Error) => void }>();
-  w.on('message', (m: { id?: number; ok?: boolean; value?: unknown; error?: string }) => {
+  const logs: string[] = [];
+  w.on('message', (m: { id?: number; ok?: boolean; value?: unknown; error?: string; log?: string }) => {
+    if (m.log) logs.push(m.log);
     const r = m.id ? waits.get(m.id) : undefined;
     if (!r) return;
     waits.delete(m.id!);
@@ -7673,7 +7676,13 @@ function bareWorker(script: URL = new URL('../../src/archive-worker.ts', import.
         w.postMessage({ ...ask, id });
       }),
     post: (ask: Record<string, unknown>) => w.postMessage({ ...ask, id: 0 }),
-    close: () => w.terminate(),
+    logs,
+    // Its exit code: 0 when it left by itself.
+    close: async (ms?: number) => {
+      const code = new Promise<number>((r) => w.once('exit', r));
+      await endWorker(w, ms);
+      return code;
+    },
   };
 }
 
@@ -7694,6 +7703,94 @@ test("S1b: a rebuild's last slice (the old tables dropped, the index opened) is 
   } finally {
     await w.close();
   }
+});
+
+// Each deflate, or exclude, takes a while, and the third says so.
+const slowly = (mark: string) => `import zlib from 'node:zlib';
+import { workerData } from 'node:worker_threads';
+let n = 0;
+for (const [on, name] of [[zlib, 'deflateRawSync'], [ArchiveIndex.prototype, 'exclude']]) {
+  const f = on[name];
+  on[name] = function (...a) {
+    if (++n === 3) fs.writeFileSync(${JSON.stringify(mark)}, '');
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    return f.apply(this, a);
+  };
+}`;
+const N = 400;
+for (const what of ['a rebuild carries its old rows', 'private threads are taken out', "a thread's one event is read in"] as const) {
+  test(`an index worker asked to go while ${what} leaves part way, by itself, and the next goes on from there`, async () => {
+    const home = tmpDir();
+    const threadsDir = path.join(home, 'threads');
+    const dbFile = path.join(home, 'archive-search', 'index.db');
+    const mark = path.join(home, 'mark');
+    if (what.startsWith('a rebuild')) olderIndex(home, N, false);
+    if (what.startsWith('a thread')) {
+      // Pieces of 1 MiB each.
+      const t = new Thread(threadsDir, A);
+      fs.writeFileSync(path.join(threadsDir, A, 'blobs', 'b.txt'), 'some words of it '.repeat((40 * 1024 * 1024) / 17));
+      t.add(call('r', 'Bash', { command: 'cat b' }), result('r', 'x', { truncated: true, blobPath: '/x/b.txt' }), turnEnd);
+    }
+    const exclude = what.startsWith('private') ? Array.from({ length: N }, (_, i) => `44444444-dddd-4000-8000-${String(i).padStart(12, '0')}`) : [];
+    const w = bareWorker(patchedWorker(slowly(mark)));
+    w.post({ kind: 'values', values: [] });
+    // Each call with all the time it wants.
+    let answered = false;
+    const init = (async () => {
+      let got = await w.call<{ more?: true }>({ kind: 'init', dbFile, threadsDir, exclude, excludeMs: 600_000 });
+      while (got.more) got = await w.call({ kind: 'initMore' });
+      answered = true;
+    })();
+    if (what.startsWith('a thread')) {
+      await init;
+      w.post({ kind: 'threads', threads: [{ id: A, cuts: [] }] });
+    }
+    await until(() => fs.existsSync(mark), 'at it');
+    assert.equal(await w.close(600_000), 0, 'left by itself');
+    assert.deepEqual(w.logs, [], 'no thread of its own at fault');
+    assert.equal(answered, what.startsWith('a thread'), 'never told it was done');
+    const db = new DatabaseSync(dbFile, { readOnly: true });
+    const count = (from: string) => (db.prepare(`SELECT count(*) AS c FROM ${from}`).get() as { c: number }).c;
+    if (what.startsWith('a rebuild')) {
+      const kept = count('kept_text');
+      assert.ok(kept >= 2 && kept < N, `${kept} carried`);
+      assert.notEqual(count("meta WHERE key = 'carryAt'"), 0, 'how far, kept with them');
+    } else if (exclude.length) assert.ok(count('excluded') >= 2 && count('excluded') < N, `${count('excluded')} out`);
+    else assert.equal(count('rows'), 0, 'no half of an event');
+    db.close();
+    const next = openIndex(dbFile, threadsDir, new KnownValues({ env: {}, folders: false }));
+    if (what.startsWith('a rebuild')) assert.equal(carriedFor(next, A).length, N);
+    while (!next.catchUp(A).done);
+    if (what.startsWith('a thread')) assert.ok(rowsOf(next, A).filter((r) => r.raw.length > 100_000).length >= 40);
+    next.close();
+  });
+}
+
+test('an index asked to go answers a search with what it has, and stops an event kept through a rebuild between two pieces', () => {
+  const { home, index, threadsDir, dbFile } = setup();
+  const t = new Thread(threadsDir, A);
+  t.add(...Array.from({ length: 30 }, (_, i) => user(`marmot ${i}`)));
+  fs.writeFileSync(path.join(threadsDir, A, 'blobs', 'b.txt'), `${SECRET} some words of it `.repeat(100_000));
+  t.add(call('r', 'Bash', { command: 'cat b' }), result('r', 'x', { truncated: true, blobPath: '/x/b.txt' }), turnEnd);
+  while (!index.catchUp(A).done);
+  index.db.exec("UPDATE rows SET frozen = 1; UPDATE meta SET value = 'old' WHERE key = 'format'");
+  const all = rowsOf(index, A).length;
+  index.close();
+  let left = Infinity;
+  const x = new ArchiveIndex({ dbFile, threadsDir, scrub: (s) => s, asked: () => left-- <= 0 });
+  // A few looks, then asked.
+  left = 40;
+  assert.throws(() => x.catchUp(A, [], 600_000), /asked to go/);
+  assert.equal(rowsOf(x, A).length, 0);
+  left = Infinity;
+  while (!x.catchUp(A).done);
+  assert.equal(rowsOf(x, A).length, all);
+  const search = () => x.search({ query: 'marmot', mode: 'ranked' });
+  assert.equal(search().cut, undefined);
+  left = 5;
+  assert.equal(search().cut, true);
+  x.close();
+  assert.ok(home);
 });
 
 test("S1b: what a rebuild keeps of a blob's piece masks a value learned since that runs across its cut, read with the piece next to it (a note of ours left as it is)", () => {

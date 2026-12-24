@@ -334,8 +334,12 @@ export class ArchiveIndex {
   // Said once an index (the worker's log): a row whose spans can't be read.
   private warn: (message: string) => void;
   private warned = false;
+  // Whether its worker is to go (worker-end.ts): looked at in everything
+  // here that may go on for more than a second or so and isn't one
+  // statement of SQLite's.
+  private asked: () => boolean;
 
-  constructor(o: { dbFile: string; threadsDir: string; scrub: (text: string) => string; maskSpans?: MaskSpans; maskedBy?: () => number; readOnly?: boolean; sliced?: boolean; holdMs?: number; now?: () => number; clock?: () => number; warn?: (message: string) => void }) {
+  constructor(o: { dbFile: string; threadsDir: string; scrub: (text: string) => string; maskSpans?: MaskSpans; maskedBy?: () => number; readOnly?: boolean; sliced?: boolean; holdMs?: number; now?: () => number; clock?: () => number; warn?: (message: string) => void; asked?: () => boolean }) {
     this.threadsDir = o.threadsDir;
     // The wall clock periods are laid out by (archive-periods.ts).
     this.clock = o.clock ?? Date.now;
@@ -350,6 +354,7 @@ export class ArchiveIndex {
     this.maskSpans = o.maskSpans ?? (() => []);
     this.maskedBy = o.maskedBy ?? (() => 0);
     this.warn = o.warn ?? (() => {});
+    this.asked = o.asked ?? (() => false);
     const want = `${FORMAT}/${SCRUB_RULES_VERSION}`;
     if (o.readOnly) {
       this.db = openSqlite(o.dbFile, { readOnly: true });
@@ -439,7 +444,7 @@ export class ArchiveIndex {
    * A rebuild's next slice, for about `maxMs`: true once the index is open
    * (its old rows' masked text kept, the old tables dropped, the new ones
    * made). Each slice is kept as it ends, so a start stopped in one loses
-   * only it.
+   * only it. One asked to go ends it early.
    */
   openMore(maxMs: number): boolean {
     const want = this.rebuilding;
@@ -686,7 +691,7 @@ export class ArchiveIndex {
   private stopwatch(): void {
     this.db.function('tb_live', { deterministic: false, varargs: false }, () => {
       if (this.late) return 0;
-      if (Date.now() <= this.deadline) return 1;
+      if (Date.now() <= this.deadline && !this.asked()) return 1;
       this.late = true;
       return 0;
     });
@@ -885,7 +890,7 @@ export class ArchiveIndex {
       return undefined;
     };
     const started = Date.now();
-    const over = () => maxMs !== Infinity && Date.now() - started >= maxMs;
+    const over = () => this.asked() || (maxMs !== Infinity && Date.now() - started >= maxMs);
     // How far the scan got, and the next piece of an event part carried.
     const [scanned, partAt] = (at ?? '-1').split(':');
     let from = Number(scanned);
@@ -1553,6 +1558,13 @@ export class ArchiveIndex {
     this.write('INSERT OR REPLACE INTO lost(id, ts) VALUES (?, ?)', base + Math.max(0, Math.min(MAX_SEQ, seq)) * PIECES + LOST.indexOf(kind), ts);
   }
 
+  // Between two pieces of one event, which may have a file of any size to
+  // read: asked to go, the read of its thread is thrown away (catchUp's
+  // ROLLBACK), as half an event can't be kept.
+  private goOn(): void {
+    if (this.asked()) throw new Error('its worker was asked to go');
+  }
+
   private put(id: string, base: number, doc: RawDoc): void {
     const at = base + doc.seq * PIECES;
     // In already (a tool given out at its turn's end, now withheld): out first, every piece.
@@ -1597,6 +1609,7 @@ export class ArchiveIndex {
       let i = 0;
       // Each piece is scrubbed as it's given out, so what was masked since it last asked is that piece's.
       for (const p of pieces) {
+        this.goOn();
         const vm = this.maskedBy();
         if (typeof p === 'string') this.insert(at + i++, p, doc.ts, doc.kind, doc.tool, p, vm);
         else {
@@ -1604,7 +1617,9 @@ export class ArchiveIndex {
           this.insert(at + i++, p.note, doc.ts, doc.kind, doc.tool, '');
         }
       }
-    } catch {
+    } catch (e) {
+      // Asked to go (goOn).
+      if (this.asked()) throw e;
       // The check itself failed: nothing of it goes in.
       this.dropSeqs(base, doc.seq, doc.seq);
       this.insert(at, '', doc.ts, 'withheld:the secret check failed', doc.tool);
@@ -1634,7 +1649,10 @@ export class ArchiveIndex {
   private putKept(at: number, doc: RawDoc, kept: KeptPiece[]): void {
     const count = kept[0]!.count;
     if (kept.length !== count || kept.some((k, i) => k.bad || k.piece !== i)) throw new Error('a kept piece is missing or would not inflate');
-    const pieces = kept.map((k) => ({ text: k.text ? zlib.inflateRawSync(k.text).toString('utf8') : '', note: k.note === 1, vm: k.vm === -1 ? this.gen : k.vm }));
+    const pieces = kept.map((k) => {
+      this.goOn();
+      return { text: k.text ? zlib.inflateRawSync(k.text).toString('utf8') : '', note: k.note === 1, vm: k.vm === -1 ? this.gen : k.vm };
+    });
     const out: typeof pieces = [];
     for (let i = 0; i < pieces.length; ) {
       if (pieces[i]!.note) {
@@ -1648,6 +1666,7 @@ export class ArchiveIndex {
     }
     this.maskedBy();
     out.forEach((p, i) => {
+      this.goOn();
       if (p.note) {
         this.noteLost(at - (at % THREAD), doc.seq, doc.ts, 'cut');
         this.insert(at + i, p.text, doc.ts, doc.kind, doc.tool, '', 0, true);
