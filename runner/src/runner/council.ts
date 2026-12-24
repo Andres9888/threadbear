@@ -51,7 +51,7 @@ import { fromMike, oneLine } from './messages.ts';
 import { heldMode } from './outside.ts';
 import { keptFrom } from './pools.ts';
 import { ceilingMode } from './ceiling.ts';
-import { keptForPool, labOfModel, paidPerToken, poolKeeping, poolsWithFolders, reviewMode, reviewPicker } from './lab-review.ts';
+import { councilPool, keptForPool, labOfModel, paidPerToken, poolKeeping, poolsWithFolders, reviewMode, reviewPicker } from './lab-review.ts';
 import {
   ASKED_QUEUED, COUNCIL_NOT_STARTED_REASON, COUNCIL_QUEUED, COUNCIL_QUEUE_MS, COUNCIL_START_REASON, SCRIPT_INLINE_CHARS, notStartedNotice, COUNCIL_ANSWER_REASON, COUNCIL_WORK_REASON, COUNCIL_ATTACK_MS, COUNCIL_CAP_MS, COUNCIL_CHAIR_MS, COUNCIL_EXPERIMENT, COUNCIL_FACTS, COUNCIL_LABEL, COUNCIL_MEASURE_MS, COUNCIL_PICK_MS,
   COUNCIL_REPLACE_MS, COUNCIL_ROUND_MS, COUNCIL_SCRIPT_MS, COUNCIL_SEATS, COUNCIL_USAGE, FRESH_EYES_SYSTEM, COUNCIL_ASKED_REASON, COUNCIL_OWN_LIMIT,
@@ -240,7 +240,7 @@ export const councilPart = {
   // for one kept to a pool, only that pool's. Asked each time something is
   // sent, as a thread can change logins while its council runs.
   councilMayTell(this: Runner, c: CouncilRecord, accountId: string): boolean {
-    return c.poolId === undefined || Boolean(this.poolsWithLoginless().find((p) => p.id === c.poolId)?.accountIds.includes(accountId));
+    return c.poolId === undefined || Boolean(councilPool(this, c.poolId)?.accountIds.includes(accountId));
   },
 
   // The same for a thread about to be made for one in `cwd`: a pool that keeps

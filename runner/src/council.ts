@@ -445,8 +445,8 @@ function fencedBlocks(text: string): Fenced[] {
 // alone on its line, or (`loose`) with words after it when it has two `#` or
 // more. One `#` with words after it is as likely a comment in a script.
 const REPLY_HEADINGS = 'Design|Rival|Killable claim|Measurement|Pass mark|Script by|Script|Run by|Nothing to measure|Attack|Weakest assumption|Position|New check|Ran|Result|Check|Decision|What decided it|Worth taking from the others|Dissent|Open questions';
-const HEADING_ALONE = new RegExp(`^[ \\t]{0,3}(?:#{1,6}[ \\t]*|\\*\\*|__)?(${REPLY_HEADINGS})[ \\t:*_]*\\r?$`, 'gim');
-const HEADING_LOOSE = new RegExp(`^[ \\t]{0,3}(?:#{2,6}[ \\t]*|\\*\\*|__)(${REPLY_HEADINGS})\\b`, 'gim');
+const HEADING_ALONE = new RegExp(`^[ \\t]{0,3}(?:#{1,6}[ \\t]*|\\*\\*|__)?(?:\\d+[.)][ \\t]*)?(${REPLY_HEADINGS})[ \\t:*_]*\\r?$`, 'gim');
+const HEADING_LOOSE = new RegExp(`^[ \\t]{0,3}(?:#{2,6}[ \\t]*|\\*\\*|__)(?:\\d+[.)][ \\t]*)?(${REPLY_HEADINGS})\\b`, 'gim');
 
 function headingsIn(text: string, loose = false): Set<string> {
   return new Set([...text.matchAll(HEADING_ALONE), ...(loose ? text.matchAll(HEADING_LOOSE) : [])].map((m) => m[1]!.toLowerCase()));

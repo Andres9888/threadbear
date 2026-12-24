@@ -2278,6 +2278,23 @@ test("council: a pool with no login here still keeps its folders from a council,
   nothingSent(id);
 });
 
+test("council: in a folder kept by a built-in pool, when nothing listed has a login here, it sits on that pool", async () => {
+  const { h, top, app, start } = keptSetup();
+  h.runner.cfg.accountNotes = { 'claude-3': 'Work only', 'codex-work': 'Work only' };
+  h.runner.cfg.poolFolders = { 'claude-3': [path.join(top, 'kept')] };
+  h.runner.cfg.pools = [{ id: 'cursor', title: 'Cursor', accountIds: [ACP_AGENTS.cursor.accountId] }];
+  const id = await start(app, 'claude-3');
+  const kept = poolKeeping(h.runner, h.rec(id))!;
+  assert.deepEqual(kept.accountIds, ['claude-3']);
+  assert.deepEqual(h.runner.councilCandidates(h.rec(id)).map((p) => p.accountId), ['claude-3']);
+  const c = { poolId: kept.id } as CouncilRecord;
+  assert.deepEqual(['claude-3', 'claude-main', 'codex-main'].map((a) => h.runner.councilMayTell(c, a)), [true, false, false]);
+  // One in force of that id that keeps no folder isn't the council's.
+  h.runner.cfg.poolFolders = {};
+  assert.ok(h.runner.pools().some((p) => p.id === kept.id));
+  assert.equal(h.runner.councilMayTell(c, 'claude-3'), false);
+});
+
 test("council: a question about the thread's own repo starts, though a copy of it sits in a kept folder", async () => {
   const { h, other, start } = keptSetup();
   execFileSync('git', ['init', '-q'], { cwd: other });
@@ -2373,7 +2390,7 @@ test('council: a script is cut out of a long answer where it is, not where its w
   }
   assert.equal(readScript(`\`\`\`markdown\nnotes\n\`\`\`\n## Script\n\`\`\`\n${script}\n\`\`\``), script, 'nor its last block one with no language');
   assert.equal(readScript(`\`\`\`markdown\nnotes\n\`\`\`\n## Script\n${fenced(script)}`), script, 'one that only begins with such a block');
-  for (const head of ['Script:', '# Script', '**Script**', '### Script (seat B)']) assert.equal(readScript(`\`\`\`markdown\n## Design notes\nnotes\n\`\`\`\n${head}\n\`\`\`\n${script}\n\`\`\``), script, head);
+  for (const head of ['Script:', '# Script', '**Script**', '### Script (seat B)', '## 1. Script']) assert.equal(readScript(`\`\`\`markdown\n## Design notes\nnotes\n\`\`\`\n${head}\n\`\`\`\n${script}\n\`\`\``), script, head);
   assert.equal(readScript(`\`\`\`markdown\n## Measurement\nnotes\n\`\`\`\n## Script\n\`\`\`\n${script}\n\`\`\``), script, "one with another of the briefs' headings in it");
   // The marks alone can't tell these from the ones above: where the headings are does.
   const bare = `\`\`\`\n${script}\n\`\`\``;
