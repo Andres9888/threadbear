@@ -2837,25 +2837,29 @@ export function buildThreadbearTools(
           // Refused before anything's asked for.
           const a = await archiveNow();
           const range = { fromSeq: more.fromSeq, ...(more.toSeq !== undefined ? { toSeq: more.toSeq } : {}), ...(more.charOffset !== undefined ? { charOffset: more.charOffset } : {}) };
-          const elsewhere = async (id: string): Promise<string | undefined> => {
-            const text = await a.far?.(selfId, id, range);
-            if (text !== undefined) await archiveNow();
+          // Asked again of each answer just before it's given: marked by outside content while it waited, it gets none.
+          const give = async (text: string): Promise<string> => {
+            await archiveNow();
             return text;
           };
           // A whole id that isn't here goes straight there (a hit's, as a
           // search gives it), whatever this runner knows of the others'.
           const straight = asked !== undefined && isWhole(asked) && !(await hasHere(asked));
+          // No thread's id is anything else (convex/runnerAccess.ts THREAD_ID).
+          if (straight && !/^[\w-]{1,64}$/.test(asked)) throw new Error(`No thread with id ${asked}. list_threads shows them.`);
           let failed: unknown;
-          const text = straight ? await elsewhere(asked).catch((e: unknown) => void (failed = e)) : undefined;
-          if (text !== undefined) return text;
+          const text = straight ? await a.far?.(selfId, asked, range).catch((e: unknown) => void (failed = e)) : undefined;
+          if (text !== undefined) return give(text);
+          // Refused is refused, wherever the thread is by now. Any other failure too, unless it's here now or may be on its way (a handover).
+          if (failed && ((failed as { refused?: true }).refused || !(control.listEverywhere || (await hasHere(asked!))))) throw failed;
           // None there: it may be on its way between two runners here.
           const hit = await (asked ? find(asked) : Promise.resolve({ id: selfId, other: undefined })).catch((e: unknown) => {
             throw failed ?? e;
           });
-          if (!hit.other) return a.range(hit.id, range);
+          if (!hit.other) return give(await a.range(hit.id, range));
           if (failed) throw failed;
-          const other = straight ? undefined : await elsewhere(hit.id);
-          if (other !== undefined) return other;
+          const other = straight ? undefined : await a.far?.(selfId, hit.id, range);
+          if (other !== undefined) return give(other);
           throw new Error(`"${hit.other.t.title}" runs on ${hit.other.runner}, and none of its tool calls can be read from here: that computer doesn't share its threads for search, or hasn't sent this one yet. Leave fromSeq out to read its messages.`);
         }
         const hit = asked ? await find(asked) : { id: selfId };
