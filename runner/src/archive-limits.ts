@@ -23,14 +23,14 @@ type Usage = { bytes?: number; indexBytes?: number; total?: number; textTotal?: 
 const ownAllowance = (u: Usage): number | undefined => (u.limit !== undefined && u.allowance !== undefined && u.allowance < u.limit ? u.allowance : undefined);
 /**
  * What it holds of an allowance of its own; undefined: it has none, or may
- * hold nothing. `first`: that's reached before the archive's limit. `full`:
+ * hold nothing. `first`: less is left of it than of the archive's limit, so it's the one that refuses. `full`:
  * its text is at its share of it (backfillFull).
  */
 export function ownUse(u: Usage): { allowance: number; held: number; first: boolean; full: boolean } | undefined {
   const allowance = ownAllowance(u);
   if (!allowance) return undefined;
   const held = (u.bytes ?? 0) + (u.indexBytes ?? 0);
-  return { allowance, held, first: held / allowance >= (u.total ?? 0) / u.limit!, full: (u.bytes ?? 0) >= BACKFILL_SHARE * allowance };
+  return { allowance, held, first: allowance - held <= u.limit! - (u.total ?? 0), full: (u.bytes ?? 0) >= BACKFILL_SHARE * allowance };
 }
 /** Whether text from before is at its share of the limit, or of what this runner may hold. */
 export function backfillFull(u: Usage | undefined): boolean {

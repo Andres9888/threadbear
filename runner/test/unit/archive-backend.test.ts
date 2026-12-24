@@ -2897,19 +2897,48 @@ test('S4-2: a clear cut off half way hides and refuses everything meanwhile, nev
   assert.equal(b.rows('archiveText').length, threads[CLOUD]!.length * 2);
 });
 
-test("S4-2: a computer that isn't let share says nothing of its index, so one cleared has no report; a thread made private is still taken out of its last", async () => {
+test("S4-2: what a computer said of its index goes, threads' ids and all, as it's no longer let share, and none is taken till it is", async () => {
   const { b, threads } = await twoShared();
   const say = (report: unknown, after?: number) => call(b.ctx, archive.indexReport, { key: MINI_KEY, runnerId: MINI, report, ...(after === undefined ? {} : { after }) });
-  const row = () => b.rows('archiveReports').find((r) => r.runnerId === MINI) as unknown as { at: number; threads: unknown[] } | undefined;
-  const named = await say({ ...FINE4, threads: [{ why: 'sending', n: 1, from: 0, some: [{ id: threads[MINI]![0]!, from: 0 }] }] }, row()!.at);
-  await call(b.ctx, archive.allowTextUploads, { key: OWNER, runnerId: MINI, allowed: false });
-  assert.ok('at' in (await say(FINE4, named.at)));
-  assert.deepEqual(row()!.threads, []);
+  const row = () => b.rows('archiveReports').find((r) => r.runnerId === MINI) as unknown as { at: number; off?: true } | undefined;
+  const share = (allowed: boolean) => call(b.ctx, archive.allowTextUploads, { key: OWNER, runnerId: MINI, allowed });
+  const named = { ...FINE4, threads: [{ why: 'sending', n: 1, from: 0, some: [{ id: threads[MINI]![0]!, from: 0 }] }] };
+  const ways: Record<string, () => Promise<unknown>> = {
+    off: () => share(false),
+    'one call of a clear': () => clear(b, MINI),
+    revoked: () => call(b.ctx, sync.revokeRunnerKey, { key: OWNER, runnerId: MINI }),
+  };
+  for (const [how, way] of Object.entries(ways)) {
+    const { at } = await say(named, row()?.at);
+    await way();
+    assert.equal(row(), undefined, how);
+    if (how === 'revoked') break;
+    // Neither a new word nor one after the last is taken.
+    for (const after of [undefined, at]) for (const report of [named, { cant: 'unsure' }]) assert.equal(await say(report, after), null, how);
+    assert.equal(row(), undefined, how);
+    // Let share again, it may say it: after nothing, as it's told.
+    await share(true);
+    assert.deepEqual(await say(FINE4, at), { stale: null });
+    assert.ok('at' in (await say(FINE4)));
+  }
+});
+
+test("S4-2: a computer's word that its search is off stands whatever the owner's switch says, and is taken while it isn't let share", async () => {
+  const { b } = await twoShared();
+  const say = (report: unknown, after?: number) => call(b.ctx, archive.indexReport, { key: MINI_KEY, runnerId: MINI, report, ...(after === undefined ? {} : { after }) });
+  const row = () => b.rows('archiveReports').find((r) => r.runnerId === MINI) as unknown as { at: number; off?: true } | undefined;
+  const share = (allowed: boolean) => call(b.ctx, archive.allowTextUploads, { key: OWNER, runnerId: MINI, allowed });
+  await share(false);
+  // It isn't told when it's let share again, as it asks nothing while its search is off.
+  assert.ok('at' in (await say(null)));
+  await share(true);
+  assert.equal(row()!.off, true);
+  await share(false);
+  assert.equal(row()!.off, true);
   while (!(await clear(b, MINI)));
-  for (const report of [FINE4, { cant: 'unsure' }, null]) assert.equal(await say(report), null);
-  assert.equal(row(), undefined);
-  await call(b.ctx, archive.allowTextUploads, { key: OWNER, runnerId: MINI, allowed: true });
-  assert.ok('at' in (await say(FINE4)));
+  await share(true);
+  assert.equal(row()!.off, true);
+  assert.ok('at' in (await say(FINE4, row()!.at)), 'on again');
 });
 
 test('S4-2: a thread that has moved on from the cleared computer keeps its text and its number there', async () => {

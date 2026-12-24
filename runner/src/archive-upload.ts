@@ -457,9 +457,11 @@ export class ArchiveUploader {
     // Marks read again hourly. The usage alone (all of it, before 152) after
     // a pause, and while the backfill is stopped every PAUSE_MS, so a limit
     // raised (or room made, or the upload allowed) is seen without a restart.
+    // As often by one that shares by the main Mac's leave, with nothing to
+    // send too: it may have been cleared and shared again meanwhile.
     const stale = this.now() - this.marksAt;
     if (!this.marks || stale > MARKS_MS || (this.marksSoon && this.now() >= this.marksSoon)) await this.loadMarks(b);
-    else if ((this.marksDue && this.now() >= Math.max(this.pausedUntil, this.overUntil)) || (this.backfillStopped() && this.now() - this.usageAt > PAUSE_MS)) await this.loadUsage(b);
+    else if ((this.marksDue && this.now() >= Math.max(this.pausedUntil, this.overUntil)) || ((this.backfillStopped() || this.byLeave()) && this.now() - this.usageAt > PAUSE_MS)) await this.loadUsage(b);
     // Something was taken out there that this hasn't heard of (tb runner archive clear, say): what's left is asked for before anything goes.
     if (this.marksComplete && this.known !== undefined && (this.stat.usage?.taken ?? 0) > Math.max(this.known, ...this.heard)) await this.loadMarks(b);
     const marks = this.marks!;
@@ -565,6 +567,12 @@ export class ArchiveUploader {
   // older than 152, which has no such stop: not stopped).
   private backfillStopped(): boolean {
     return backfillFull(this.stat.usage);
+  }
+
+  // On an allowance of its own, by the last usage heard: the main Mac's has all of the limit.
+  private byLeave(): boolean {
+    const u = this.stat.usage;
+    return u?.limit !== undefined && u.allowance !== u.limit;
   }
 
   // Private now: nothing of it stays in Convex. Only one that may still
@@ -812,7 +820,7 @@ export class ArchiveUploader {
         return;
       }
       if ('notAllowed' in answer) throw new NotAllowed('not allowed');
-      if ('over' in answer) throw Object.assign(new AtLimit(resend ? "past the archive's re-send margin" : "at the archive's storage limit or this runner's allowance", resend), { data: { kind: 'retryLater' } });
+      if ('over' in answer) throw Object.assign(new AtLimit(resend ? 'past the margin for re-sends' : "at the archive's storage limit or this runner's allowance", resend), { data: { kind: 'retryLater' } });
       if ('refused' in answer) throw new ThreadFault(`the archive refused it: ${answer.refused}`);
       if ('stale' in answer) {
         // Convex's mark isn't what was cached (an answer lost, another
@@ -1101,7 +1109,7 @@ export function formatArchiveUpload(s: UploadStatus): string {
   const mb = (n: number) => `${(n / 1024 / 1024).toFixed(1)} MiB`;
   // The limit it's paused at, where it's at one: its own, or the archive's, with what's in use of that.
   const mine = s.usage && ownUse(s.usage);
-  const own = mine && (s.state === 'stopped' ? mine.full : s.state !== 'over' || s.all || mine.first) ? mine : undefined;
+  const own = mine && (s.state === 'stopped' ? mine.full : s.state !== 'over' || mine.first) ? mine : undefined;
   const total = own ? s.usage!.bytes : (s.usage?.textTotal ?? s.usage?.total);
   const limit = own ? own.allowance : s.usage ? (s.usage.limit ?? s.usage.cap) : undefined;
   const index = own ? own.held - s.usage!.bytes : s.usage?.total !== undefined && s.usage.textTotal !== undefined ? s.usage.total - s.usage.textTotal : 0;
@@ -1122,7 +1130,7 @@ export function formatArchiveUpload(s: UploadStatus): string {
     case 'notAllowed':
       return `  archive upload: waiting, the main Mac hasn't said this computer shares its threads (tb runner archive on that Mac)${named}`;
     case 'over':
-      if (s.all) return `  archive upload: paused until ${s.retryAt ?? 'later'} (${s.error ?? "at the archive's limit"}), re-sends too, drops go on (tb archive limits raises the limit); ${sent}${usage}`;
+      if (s.all) return `  archive upload: paused until ${s.retryAt ?? 'later'} (${s.error ?? "at the archive's limit"}), re-sends too, drops go on${own ? '' : ' (tb archive limits raises the limit)'}; ${sent}${usage}`;
       if (own) return `  archive upload: new text paused, as this computer's archive has reached what it may hold, looked at again at ${s.retryAt ?? 'a later time'}; re-sends and drops go on; ${sent}${usage}`;
       return `  archive upload: new text paused at the archive's limit until ${s.retryAt ?? 'later'}, re-sends and drops go on (tb archive limits raises it); ${sent}${usage}`;
     case 'stopped':

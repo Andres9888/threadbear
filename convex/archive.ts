@@ -24,7 +24,7 @@ import { closedId, MAX_RUNNER_UPLOAD_BYTES, ownThread, PURGE_BATCH, purgeBudget 
 import { isThreadId, type Caller } from './runnerAccess';
 import { runSearch, searchAnswer, searchArgs } from './archiveSearch';
 import { newClaim, UPLOAD_CLAIM_MS } from './uploads';
-import { archiveReport, nameable, neverName, noteTaken, takenSince, archiveRoom, archiveTotal, archiveUsageRow, attachIndexParts, bindingStaging, clearArchive, PURGE_SEGMENTS, purgeRetiredSegments, countArchive, DEFAULT_TEXT_LIMIT, dropStaging, endArchive, expireIndexPart, INDEX_PART_MS, indexRoom, leavingBytes, liveTickets, MAX_REPLACES, PUT_MAX_BYTES, PUT_MAX_PARTS, type Staging, stagingOf, writeStaging, nextCounter, numFor, numOf, discardTextUpload, dropPage, holesThrough, newestText, isResendOf, MAX_TEXT_LIMIT, MIN_TEXT_LIMIT, RUNNER_ARCHIVE_BYTES, TEXT_TICKET_MS, textCharge, textLimit, withHole } from './archiveFiles';
+import { archiveReport, nameable, neverName, noteTaken, takenSince, archiveRoom, archiveTotal, archiveUsageRow, attachIndexParts, bindingStaging, clearArchive, PURGE_SEGMENTS, purgeRetiredSegments, countArchive, DEFAULT_TEXT_LIMIT, dropStaging, endArchive, expireIndexPart, forgetReport, INDEX_PART_MS, indexRoom, leavingBytes, liveTickets, MAX_REPLACES, PUT_MAX_BYTES, PUT_MAX_PARTS, type Staging, stagingOf, writeStaging, nextCounter, numFor, numOf, discardTextUpload, dropPage, holesThrough, newestText, isResendOf, MAX_TEXT_LIMIT, MIN_TEXT_LIMIT, RUNNER_ARCHIVE_BYTES, TEXT_TICKET_MS, textCharge, textLimit, withHole } from './archiveFiles';
 import { ARCHIVE_FORMAT, MAX_PARTS } from '../runner/src/archive-format';
 import { REPORT_MOST } from '../runner/src/archive-limits';
 import { PART_BYTES, readFront, SLOT_BYTES } from '../runner/src/archive-segment';
@@ -742,10 +742,10 @@ export const indexReport = mutation({
   handler: async (ctx, { key, runnerId, report, taken, after }) => {
     const caller = await runnerAuth(ctx, key, 'indexReport');
     await actAs(ctx, caller, runnerId);
+    // One the owner hasn't let share says nothing (forgetReport), but that its search is off, which it couldn't know to say later.
+    if (report && (await chargedFor(ctx, caller, runnerId)) && (await archiveUsageRow(ctx, runnerId))?.allowed !== true) return null;
     const row = await archiveReport(ctx, runnerId);
     if (row?.at !== after) return { stale: row?.at ?? null };
-    // One the owner hasn't let share says nothing (cleared, it stays so). What it said before is still put right: a thread made private is out of it.
-    if (!row && (await chargedFor(ctx, caller, runnerId)) && (await archiveUsageRow(ctx, runnerId))?.allowed !== true) return null;
     if (!report || 'cant' in report) {
       // Nothing to say of a runner with nothing here.
       const any = row ?? (await ctx.db.query('archiveSegments').withIndex('by_runner_retire_t0', (q) => q.eq('runnerId', runnerId)).first()) ?? (await ctx.db.query('archiveMarks').withIndex('by_runner_thread', (q) => q.eq('runnerId', runnerId)).first());
@@ -1164,6 +1164,7 @@ export const allowTextUploads = mutation({
     const row = await archiveUsageRow(ctx, runnerId);
     if (row) await ctx.db.patch('archiveUsage', row._id, { allowed });
     else await ctx.db.insert('archiveUsage', { runnerId, bytes: 0, files: 0, allowed });
+    if (!allowed) await forgetReport(ctx, runnerId);
     return null;
   },
 });
@@ -1194,7 +1195,8 @@ async function sharesByLeave(ctx: QueryCtx | MutationCtx, runnerId: string): Pro
  * Each other runner's switch to share its archive (allowTextUploads), what
  * it holds here of its allowance, what it last said of it, and how many
  * threads came to it in a move (`movedIn`, up to 21), as what those had before
- * may not be found (API 180). One whose key is revoked is listed while it
+ * may not be found (API 180): of those Convex has a mark of, so not one it has
+ * sent nothing of since. One whose key is revoked is listed while it
  * still holds something, to be cleared.
  */
 export const listRunnerArchives = query({
@@ -1245,10 +1247,9 @@ export const clearRunnerArchive = mutation({
       const taken = (was.taken ?? 0) + 1;
       await ctx.db.patch('archiveUsage', was._id, { allowed: false, taken, unnamed: { ids: [], all: taken } });
     }
-    if (!(await endArchive(ctx, runnerId, Date.now(), PURGE_BATCH))) return { done: false };
+    await forgetReport(ctx, runnerId);
+    if (!(await endArchive(ctx, runnerId, Date.now(), PURGE_BATCH, true))) return { done: false };
     if (!(await clearArchive(ctx, runnerId, await purgeBudget(ctx)))) return { done: false };
-    const report = await archiveReport(ctx, runnerId);
-    if (report) await ctx.db.delete('archiveReports', report._id);
     // Its row stays, with nothing counted.
     const usage = await archiveUsageRow(ctx, runnerId);
     if (usage) await ctx.db.patch('archiveUsage', usage._id, { bytes: 0, files: 0, indexBytes: undefined, indexFiles: undefined });

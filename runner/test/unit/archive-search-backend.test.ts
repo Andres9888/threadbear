@@ -274,6 +274,13 @@ test("a computer that isn't allowed to share is said to be off, and none of its 
   assert.deepEqual(await off(), [['10', '11', '12', '20', '21'], [], true]);
   await s.b.ctx.db.patch(s.b.rows('archiveUsage').find((u) => u.runnerId === MINI)!._id, { allowed: undefined });
   assert.deepEqual(await off(), [['10', '11', '12'], ['Mini'], false]);
+  // Switched off after it had said what it holds, which goes then.
+  await call(s.b.ctx, archive.allowTextUploads, { key: OWNER, runnerId: MINI, allowed: true });
+  assert.ok('at' in (await call(s.b.ctx, archive.indexReport, { key: MINI_KEY, runnerId: MINI, report: fine() })));
+  assert.deepEqual(await off(), [['10', '11', '12', '20', '21'], [], true]);
+  await call(s.b.ctx, archive.allowTextUploads, { key: OWNER, runnerId: MINI, allowed: false });
+  assert.deepEqual(s.b.rows('archiveReports').filter((r) => r.runnerId === MINI), []);
+  assert.deepEqual(await off(), [['10', '11', '12'], ['Mini'], false]);
 });
 
 test('text being sent again is named in the answer, by its thread', async (t) => {

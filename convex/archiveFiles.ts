@@ -658,8 +658,20 @@ export async function addHole(ctx: MutationCtx, threadId: string, from: number, 
   await ctx.db.patch('archiveMarks', mark._id, { holes: withHole(mark.holes, from, Math.min(to, mark.throughSeq)), updatedAt: Date.now() });
 }
 
+/**
+ * It isn't let share (any more): what it said of its index goes, with the
+ * threads it names, as it can't put that right meanwhile; let share again, it
+ * says it anew. That its search is off stays: that names none, and holds
+ * whatever the owner's switch says next.
+ */
+export async function forgetReport(ctx: MutationCtx, runnerId: string): Promise<void> {
+  const row = await archiveReport(ctx, runnerId);
+  if (row && !row.off) await ctx.db.delete('archiveReports', row._id);
+}
+
 /** A key replaced or revoked: a later key for the runner id uploads nothing until the owner allows it again. */
 export async function clearArchiveAllowed(ctx: MutationCtx, runnerId: string): Promise<void> {
+  await forgetReport(ctx, runnerId);
   const row = await archiveUsageRow(ctx, runnerId);
   if (row?.allowed !== undefined) await ctx.db.patch('archiveUsage', row._id, { allowed: undefined });
 }
@@ -697,15 +709,16 @@ export type ClearBudget = { read: (doc: unknown, checks?: number) => void; spent
  * goes: from here on no search reads one, and one that was reading asks
  * again (archiveGuard.ts). Due now, so pruneFiles takes them if this is
  * never called again; clearArchive takes them otherwise. It shares nothing
- * from the first call, however many they take: said in its report. False
- * while there may be more to end.
+ * from the first call, however many they take: said in its report, unless
+ * the caller has switched its sharing off (`off`). False while there may be
+ * more to end.
  */
-export async function endArchive(ctx: MutationCtx, runnerId: string, now: number, most: number): Promise<boolean> {
+export async function endArchive(ctx: MutationCtx, runnerId: string, now: number, most: number, off = false): Promise<boolean> {
   const live = (retired: boolean) => ctx.db.query('archiveSegments').withIndex('by_runner_retire_t0', (q) => (retired ? q.eq('runnerId', runnerId).gt('retireAt', now) : q.eq('runnerId', runnerId).eq('retireAt', undefined))).take(most);
   const ending = [...(await live(false)), ...(await live(true))];
   for (const seg of ending) await ctx.db.patch('archiveSegments', seg._id, { retireAt: now });
-  const report = await archiveReport(ctx, runnerId);
-  if (!report?.off) {
+  const report = off ? null : await archiveReport(ctx, runnerId);
+  if (!off && !report?.off) {
     if (report) await ctx.db.replace('archiveReports', report._id, { runnerId, at: Math.max(now, report.at + 1), off: true });
     else if (ending.length) await ctx.db.insert('archiveReports', { runnerId, at: now, off: true });
   }

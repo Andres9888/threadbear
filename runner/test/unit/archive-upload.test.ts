@@ -2965,7 +2965,7 @@ test("a computer sharing at its own allowance: no new text, drops still go, and 
 
 test('tb status names the limit it is paused at, and what is in use of that one', () => {
   const MiB = 1024 ** 2;
-  const line = (state: UploadStatus['state'], usage: Partial<ArchiveUsage>) => formatArchiveUpload({ state, sent: 0, bytes: 0, behind: 1, skipped: 0, retryAt: 'later', usage: { bytes: 0, files: 1, indexBytes: 0, total: 0, textTotal: 0, limit: 1000 * MiB, cap: 1000 * MiB, allowance: 300 * MiB, ...usage } } as UploadStatus);
+  const line = (state: UploadStatus['state'], usage: Partial<ArchiveUsage>, more = false) => formatArchiveUpload({ state, ...(more ? { all: true } : {}), sent: 0, bytes: 0, behind: 1, skipped: 0, retryAt: 'later', usage: { bytes: 0, files: 1, indexBytes: 0, total: 0, textTotal: 0, limit: 1000 * MiB, cap: 1000 * MiB, allowance: 300 * MiB, ...usage } } as UploadStatus);
   const [mine, all] = [/of the 300\.0 MiB this computer may hold$/, /of the archive's 1000\.0 MiB storage limit$/];
   // The archive's text at its share, though more of this one's allowance is used, index and all.
   const theirs = { bytes: 100 * MiB, indexBytes: 150 * MiB, textTotal: 450 * MiB, total: 600 * MiB };
@@ -2978,6 +2978,16 @@ test('tb status names the limit it is paused at, and what is in use of that one'
   assert.match(line('over', { ...own, total: 1000 * MiB }), /paused at the archive's limit/);
   assert.match(line('over', { ...own, total: 1000 * MiB }), all);
   assert.match(line('up', own), mine);
+  // Past the margin for re-sends too: of the one there's less left of, which only the archive's limit can be raised of.
+  const past = { bytes: 10 * MiB, indexBytes: 0, total: 1065 * MiB, textTotal: 900 * MiB };
+  assert.match(line('over', past, true), /\(tb archive limits raises the limit\)/);
+  assert.match(line('over', past, true), all);
+  const mineToo = { bytes: 200 * MiB, indexBytes: 165 * MiB, total: 500 * MiB, textTotal: 300 * MiB };
+  assert.doesNotMatch(line('over', mineToo, true), /tb archive limits/);
+  assert.match(line('over', mineToo, true), mine);
+  // By what's left, as Convex refuses by it, not by how full each is: 1.5 MiB of its own, 2 MiB of the archive's.
+  const near = { bytes: 298.5 * MiB, limit: 450 * MiB, total: 448 * MiB, textTotal: 440 * MiB };
+  assert.match(line('over', near), /as this computer's archive has reached what it may hold/);
 });
 
 test('a computer allowed again asks what Convex still holds before it sends, whether or not it saw that it was off', async () => {
@@ -3028,6 +3038,43 @@ test('a computer allowed again asks what Convex still holds before it sends, whe
     clock.t += 1000;
     await u.run();
     assert.equal(be.marksCalls, calls, 'heard of now');
+  }
+});
+
+test('a computer with nothing new to send, cleared and shared again meanwhile, sends it all again within a quarter of an hour of that', async () => {
+  for (const off of [2, 30]) {
+    const { index, threadsDir } = setup();
+    new Thread(threadsDir, A).add(user('one'), user('two'), turnEnd);
+    index.catchUp(A);
+    const be = new FakeBackend();
+    // On an allowance of its own (convex/archive.ts usageOf).
+    const { usage } = be;
+    be.usage = () => ({ ...usage.call(be), limit: 10 * be.limit });
+    const clock = { t: T0 };
+    const u = uploader({ index, backend: () => be.api, clock });
+    const minutes = async (n: number) => {
+      for (let i = 0; i < 2 * n; i++) {
+        clock.t += 30_000;
+        await u.run();
+      }
+    };
+    await u.run();
+    await minutes(5);
+    be.allowed = false;
+    be.stored.clear();
+    be.rows = [];
+    be.files.clear();
+    be.taken++;
+    await minutes(off);
+    assert.equal(be.stored.size, 0);
+    be.allowed = true;
+    await minutes(16);
+    assert.deepEqual([...be.texts(A)], [[1, 'one'], [2, 'two']], `off for ${off} minutes`);
+    // It asks for its usage alone, a few times an hour.
+    const [marks, asks] = [be.marksCalls, be.usageCalls];
+    await minutes(30);
+    assert.equal(be.marksCalls, marks);
+    assert.ok(be.usageCalls - asks <= 2, `${be.usageCalls - asks}`);
   }
 });
 

@@ -4711,7 +4711,8 @@ test("a computer the main Mac hasn't let share says nothing of its index, and sa
   using({}, async (c) => {
     await c.say(A, 'morning');
     await c.pass(20 * MIN);
-    const { deps, uploader } = c.s as unknown as { deps: { text: { backend: () => ArchiveTextBackend } }; uploader: { stat: UploadStatus } };
+    const search = c.s as unknown as { deps: { text: { backend: () => ArchiveTextBackend } }; uploader: { stat: UploadStatus }; report: () => Promise<void> };
+    const { deps, uploader } = search;
     const { backend } = deps.text;
     let tries = 0;
     let taken = false;
@@ -4726,6 +4727,14 @@ test("a computer the main Mac hasn't let share says nothing of its index, and sa
     uploader.stat.usage = { ...usage, allowance: 0 };
     await looks();
     assert.equal(tries, 0);
+    // That its search is off is said all the same: it wouldn't hear of being let share.
+    c.sw.on = false;
+    taken = true;
+    await search.report();
+    assert.equal(c.cs.row()?.off, true);
+    c.sw.on = true;
+    taken = false;
+    tries = 0;
     // Not heard yet that it's off: Convex takes none (archive.ts indexReport), and that isn't held to have been said.
     uploader.stat.usage = usage;
     await looks();
@@ -4736,6 +4745,13 @@ test("a computer the main Mac hasn't let share says nothing of its index, and sa
     assert.ok(asked > 0 && said > asked, `${asked}, then ${said}`);
     await lookOf(c);
     assert.equal(tries, said, 'said now');
+    // Off for a moment: Convex has forgotten what was said, so it's said again at once.
+    uploader.stat.usage = { ...usage, allowance: 0 };
+    await lookOf(c);
+    assert.equal(tries, said);
+    uploader.stat.usage = usage;
+    await lookOf(c);
+    assert.ok(tries > said);
   }));
 
 for (const how of ['handing over', 'its search switched off'] as const)

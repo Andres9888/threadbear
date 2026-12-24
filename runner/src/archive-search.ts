@@ -920,8 +920,8 @@ export class ArchiveSearch implements ArchiveToolControl {
     if (!b || this.reporting) return;
     // Any word but off says it shares its threads: not before those made private meanwhile are out of Convex.
     if (say && (!this.on() || !this.uploader?.privateGone())) return;
-    // Nor from one the main Mac hasn't let share.
-    if (this.uploader?.status().usage?.allowance === 0) return;
+    // Nor from one the main Mac hasn't let share: Convex has forgotten what it said, so it's said anew once it's let.
+    if (say && this.uploader?.status().usage?.allowance === 0) return void (this.reported = undefined);
     // A thread whose record can't be read may be private.
     const hidden = this.hiddenNow;
     const now = this.now();

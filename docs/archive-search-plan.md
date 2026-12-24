@@ -3137,17 +3137,21 @@ computer is switched on by this; the app's card comes after.
   commands it asks the runner, which refuses a thread's key.
 - **A computer allowed again** asks Convex what it still holds before it sends,
   whether or not it saw that it was off: each call of a clear counts one
-  taking out (`taken`), which its usage tells it. So one that was cleared
-  sends its threads from the start, but for that part.
-- **One that isn't allowed says nothing** of its index, so a cleared one has no
-  report.
+  taking out (`taken`), which its usage tells it, asked for every 15 minutes.
+  So one that was cleared sends its threads from the start, but for that part.
+  One that didn't see it was off may send one look's new text first.
+- **One that isn't allowed says nothing** of its index. What it said last goes
+  as its switch goes off, so no thread made private meanwhile stays named
+  there. Only that its search is off is still taken, and stays.
 - **What it lacks is said in full**: "maybe more" where something isn't in the
   counts, and what threads had before they moved there, which it can't answer
-  for.
+  for. A moved thread it has sent nothing of since isn't counted there.
 - **At a limit** `tb status` names the one it's at, its own or the archive's,
-  and what is in use of that one. It waits 2 s at most for the other computers'
+  and what is in use of that one: the one with less left. It waits 2 s at most for the other computers'
   lines.
 - **A computer whose reads never end holds up no other's**, in the last step
-  too: each has its share of the reads at once and of what they hold. A read
+  too: each with postings to read has an even share of the reads at once and of
+  what they hold. What the others have no use for goes to those whose reads
+  come in, so a search takes about as long as with one queue for all. A read
   given up on isn't tried again.
 

@@ -13,7 +13,7 @@ import type { ArchiveLimits } from './archive-limits.ts';
 const ARCHIVE_ACCESS_API_VERSION = 180;
 
 type Said = { at: number; says: 'all' | 'some' | 'reading' | 'unsure' | 'off'; threads: number; gaps: number; more?: true };
-/** One computer's switch, what it holds in Convex and what it last said of it. `live`: its key works. `movedIn`: threads that came to it in a move, up to 21. */
+/** One computer's switch, what it holds in Convex and what it last said of it. `live`: its key works. `movedIn`: threads that came to it in a move, up to 21, but for any it has sent nothing of since. */
 export type ArchiveAccessRow = { runnerId: string; name: string; live: boolean; shares: boolean; textBytes: number; indexBytes: number; files: number; allowance: number; movedIn: number; said: Said | null };
 export type ArchiveAccess = { runners: ArchiveAccessRow[]; blocked?: string };
 
