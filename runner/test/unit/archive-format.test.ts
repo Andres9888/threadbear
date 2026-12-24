@@ -109,6 +109,15 @@ test("the plain-JavaScript inflate reads what zlib writes: every level, stored b
   assert.throws(() => inflateRaw(new Uint8Array(zlib.deflateRawSync(text)).subarray(0, 40)), /ends early|bad/);
 });
 
+test("a command given as a tool's name never goes up, a withheld event's either", () => {
+  const long = `curl -H 'x: y' ${'z'.repeat(60_000)}`;
+  const [f] = packFiles(META, [block(10, 'one', 0, 'result', long), block(11, '', 0, 'withheld:secret file', 'cat .env'), block(12, 'two', 0, 'call', 'Bash')], 1 << 20);
+  const h = readHeader(f!, f!.length);
+  assert.ok('header' in h);
+  assert.deepEqual([h.header.tools, h.blocks.map((b) => b.tool)], [['Bash'], [undefined, undefined, 'Bash']]);
+  assert.ok(!Buffer.from(f!).includes('curl') && !Buffer.from(f!).includes('.env'));
+});
+
 test('what a reader in Convex takes on trust is bounded: an inflate past its size stops, a header out of bounds is refused', () => {
   // A block of zeros that would inflate to 100 MB: stopped at the cap, or at what its row's length allows.
   const bomb = new Uint8Array(zlib.deflateRawSync(Buffer.alloc(100 * 1024 * 1024)));

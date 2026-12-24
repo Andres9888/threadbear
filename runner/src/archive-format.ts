@@ -28,7 +28,7 @@ const FRONT = MAGIC.length + 4;
 export type ArchiveBlock = { seq: number; piece: number; ts: number; kind: string; tool?: string; z: Uint8Array | null; len: number };
 
 // A block's row in the header: [seq, piece, ts, kind (index into kinds),
-// tool (index into tools, -1 for none), compressed bytes, characters].
+// tool (index into tools, -1 for none, or for one that isn't a name: toolName), compressed bytes, characters].
 type Row = [number, number, number, number, number, number, number];
 export type ArchiveHeader = {
   format: number;
@@ -90,7 +90,11 @@ function header(meta: ArchiveMeta, part: number, parts: number, blocks: ArchiveB
     return i;
   };
   // A time before 1970 is 0, as the index has it: a reader refuses any other.
-  const rows = blocks.map((b): Row => [b.seq, b.piece, Math.max(0, b.ts), at(kinds, b.kind), b.tool === undefined ? -1 : at(tools, b.tool), b.z?.length ?? 0, b.len]);
+  // A tool's name goes only if it's one: a command given as one isn't masked, and a withheld event's is there too.
+  const rows = blocks.map((b): Row => {
+    const tool = toolName(b.tool);
+    return [b.seq, b.piece, Math.max(0, b.ts), at(kinds, b.kind), tool === undefined ? -1 : at(tools, tool), b.z?.length ?? 0, b.len];
+  });
   const h: ArchiveHeader = { format: ARCHIVE_FORMAT, rules: meta.rules, threadId: meta.threadId, fromSeq: meta.fromSeq, toSeq: meta.toSeq, part, parts, kinds, tools, rows, ...(meta.cut?.length ? { cut: meta.cut } : {}) };
   return enc.encode(JSON.stringify(h));
 }
