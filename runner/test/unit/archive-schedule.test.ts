@@ -4260,7 +4260,7 @@ test("search_threads says a thread that isn't indexed as its folder can't be rea
     heard(c, C);
     await flushed(c);
     const ends = async (folder?: string) => (await c.s.search('another', { query: 'evening', mode: 'exact', ...(folder ? { folder } : {}) })).split('\n').filter((l) => /ndexed/.test(l)).join();
-    const waits = /^1 thread is still being indexed \(33333333\), so a match may be missing\. Only/;
+    const waits = /^1 thread is still being indexed \(33333333\), so a match may be missing\. Private folders/;
     assert.match(await ends(), waits);
     assert.match(await ends('/tmp/away'), waits);
     assert.match(await ends('/tmp/repo'), /^Every thread here is indexed\./);
@@ -4271,7 +4271,7 @@ test("search_threads says a thread that isn't indexed as its folder can't be rea
     heard(c, D);
     await flushed(c);
     await until(async () => (await ends()).includes("couldn't be indexed"), 'not to be read');
-    assert.match(await ends('/tmp/broken'), /^1 thread couldn't be indexed \(44444444\) and will be tried again\. Only/);
+    assert.match(await ends('/tmp/broken'), /^1 thread couldn't be indexed \(44444444\) and will be tried again\. Private folders/);
     assert.match(await ends('/tmp/repo'), /^Every thread here is indexed\./);
     // One that's private now counts nowhere, though nothing has been told so.
     const missing = async () => ((await status(c)).proof?.threads ?? []).reduce((n, x) => n + x.n, 0);
