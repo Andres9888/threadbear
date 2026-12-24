@@ -295,7 +295,7 @@ export function TranscriptRows({
         {m.seq === reviewAt && review ? <ReviewRow review={review} threadPath={threadPath ?? ((id) => `/t/${id}`)} /> : null}
         <div id={anchorId} className="msg assistant" data-seq={m.seq}>
           {m.plan ? (
-            <PlanCard m={m} pictures={inText} rows={messages} threadPath={threadPath} button={buttonFor?.(m)} />
+            <PlanCard m={m} shared={!toolSource} pictures={inText} rows={messages} threadPath={threadPath} button={buttonFor?.(m)} />
           ) : (
             <MessageText text={m.text} pictures={inText} seq={m.seq} rows={messages} threadPath={threadPath} button={buttonFor?.(m)} />
           )}

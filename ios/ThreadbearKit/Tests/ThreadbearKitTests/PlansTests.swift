@@ -23,11 +23,18 @@ import Testing
         #expect(Plans.preview(of: "## Context\nWhy\n\n- one\n* two\n```\ncode") == "Context\nWhy\n• one\n• two")
     }
 
-    // What became of a plan (planDecision, backend API 76), as the Mac marks it.
-    @Test func decisionIsApprovedOrSentBack() throws {
-        #expect(Plans.decisionLabel("go") == "Approved")
-        #expect(Plans.decisionLabel("revise") == "Sent back")
-        #expect(Plans.decisionLabel(nil) == nil)
+    // Where a plan is (planDecision, backend API 76), as the Mac's card says
+    // it (parity run, 24 Dec: a waiting one said nothing).
+    @Test func statusIsWaitingApprovedOrSentBack() throws {
+        let a = m(3, .assistant, "# A", at: 0, plan: true), b = m(9, .assistant, "# B", at: 5, plan: true)
+        let said = m(12, .user, "Use Postgres", at: 9)
+        let decided = { (decision: String) in PhoneMessage(seq: 3, role: .assistant, text: "# A", plan: true, planDecision: decision, at: t0) }
+        #expect(Plans.status(of: a, in: [a, said]) == "Waiting for you", "a message after it decides nothing")
+        #expect(Plans.status(of: a, in: [a, b]) == "Sent back", "a newer plan sends it back")
+        #expect(Plans.status(of: b, in: [a, b]) == "Waiting for you")
+        #expect(Plans.status(of: decided("go"), in: [a, b]) == "Approved")
+        #expect(Plans.status(of: decided("revise"), in: [a]) == "Sent back")
+        #expect(Plans.status(of: decided("later"), in: [a]) == nil, "a decision this app doesn't know")
         let row = try JSONDecoder().decode(PhoneMessage.self, from: Data(##"{"seq":3.0,"role":"assistant","text":"# P","plan":true,"planDecision":"go","at":"2026-10-26T12:00:00.000Z"}"##.utf8))
         #expect(row.planDecision == "go")
     }

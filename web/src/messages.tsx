@@ -22,7 +22,7 @@ import { api } from '../../convex/_generated/api';
 import { useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { OpenReview } from './review-open';
 import { bareLinks, draftFrom, fenceClosed, draftHTML, draftLabel, draftLines, draftPlainText, editedLabel, type Draft, type Span } from './draft';
-import { planBody, planDecisionLabel, planTitle } from './plan';
+import { planBody, planStatus, planTitle } from './plan';
 
 // A message or tool line, from phone:messages or share:view.
 export type PageMessage = TurnMessage;
@@ -587,18 +587,19 @@ function EditedDraft({ draft }: { draft: Draft }) {
 }
 
 // A Plan first plan (API 72) as a card, as the iPhone's PlanCard and the
-// Mac's draw it: its title, its steps, and Approved or Sent back once its
-// card is answered (planDecision, API 76). Going ahead isn't on the web yet.
-export function PlanCard({ m, rows, pictures, threadPath, button }: { m: PageMessage; rows?: PageMessage[]; pictures?: Map<string, string>; threadPath?: (id: string) => string; button?: Parameters<typeof MessageText>[0]['button'] }) {
+// Mac's draw it: its title, its steps, and whether it's waiting, approved
+// or sent back. `shared`: on a public page, where it isn't the reader it
+// waits for. Going ahead isn't on the web yet.
+export function PlanCard({ m, rows, shared, pictures, threadPath, button }: { m: PageMessage; rows: PageMessage[]; shared: boolean; pictures?: Map<string, string>; threadPath?: (id: string) => string; button?: Parameters<typeof MessageText>[0]['button'] }) {
   const body = planBody(m.text);
-  const decided = planDecisionLabel(m.planDecision);
+  const status = planStatus(m, rows);
   return (
     <section className="plan-card" aria-label={`Plan: ${planTitle(m.text)}`}>
       <div className="plan-card-head">
         <span className="plan-card-kind">
           <Icon.Clipboard /> Plan
         </span>
-        {decided ? <span className="plan-card-decided">{decided}</span> : null}
+        {status ? <span>{status === 'waiting' ? (shared ? 'Waiting' : 'Waiting for you') : status}</span> : null}
       </div>
       <h3 className="plan-card-title">{planTitle(m.text)}</h3>
       {body ? <MessageText text={body} pictures={pictures} seq={m.seq} rows={rows} threadPath={threadPath} button={button} /> : null}

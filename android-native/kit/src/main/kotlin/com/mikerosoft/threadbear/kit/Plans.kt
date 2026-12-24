@@ -76,10 +76,16 @@ object Plans {
         return out.joinToString("\n")
     }
 
-    /** What became of a plan (`planDecision`, backend API 76), as its card marks it on the Mac: null while it waits. */
-    fun decisionLabel(decision: String?): String? = when (decision) {
+    /**
+     * Where a plan is, as its card says it on the Mac: what its row says
+     * became of it (`planDecision`, backend API 76), or sent back by a newer
+     * plan, else still waiting (Plans.swift). Null for a decision this app
+     * doesn't know.
+     */
+    fun status(plan: PhoneMessage, messages: List<PhoneMessage>): String? = when (plan.planDecision) {
         "go" -> "Approved"
         "revise" -> "Sent back"
+        null -> if ((latest(messages)?.seq ?: plan.seq) > plan.seq) "Sent back" else "Waiting for you"
         else -> null
     }
 

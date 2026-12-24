@@ -583,6 +583,7 @@ private fun Transcript(
                             row.item, pins.under,
                             review = thread.review.takeIf { (row.item as? ThreadItem.Message)?.message?.seq == reviewAt },
                             unread = (row.item as? ThreadItem.Reply)?.let { Turns.replyUnread(it.message, messages) } == true,
+                            planStatus = (row.item as? ThreadItem.Message)?.message?.takeIf { it.plan }?.let { Plans.status(it, messages) },
                         )
                         Row_.Earlier -> {
                             EarlierButton(loadingMore, waitingForMac = !paged && macAsleep, load = loadMore)

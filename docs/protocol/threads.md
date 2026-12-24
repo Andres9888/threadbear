@@ -190,7 +190,9 @@ Ayush's "Plan View UI".
   up to 24,000 characters, and from API 76 `planDecision` (`go` or
   `revise`) once it's resolved, which `phone:messages` and `share:view`
   pass on. The iPhone app draws it as a plan card that
-  opens the plan in a sheet (Copy, and Share as a `.md` file), and Claude's
+  opens the plan in a sheet (Copy, and Share as a `.md` file) and says
+  whether it's waiting, approved or sent back by the relay's rule above, as
+  Android's and the website's do (a shared page says only "Waiting"), and Claude's
   `ExitPlanMode` card as "The plan is ready" with Read plan. That card's
   `planSeq` is the seq of the plan row it waits on, as the card can reach
   the phone before the row: the phone pairs the card with that row only,

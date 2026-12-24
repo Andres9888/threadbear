@@ -28,7 +28,13 @@ export function planBody(text: string): string {
   return lines.join('\n').trim();
 }
 
-// What a decided plan's card says, from its row's planDecision (API 76).
-export function planDecisionLabel(decision: 'go' | 'revise' | undefined): string | undefined {
-  return decision === 'go' ? 'Approved' : decision === 'revise' ? 'Sent back' : undefined;
+// Where a plan is, as the Mac's card has it (Plans.status in ThreadbearKit):
+// what its row says became of it (planDecision, API 76), or sent back by a
+// newer plan, else 'waiting', which the card words for whoever's reading.
+// Undefined for a decision this page doesn't know.
+export function planStatus(plan: { seq: number; planDecision?: string }, rows: readonly { seq: number; plan?: boolean }[]): 'Approved' | 'Sent back' | 'waiting' | undefined {
+  if (plan.planDecision === 'go') return 'Approved';
+  if (plan.planDecision === 'revise') return 'Sent back';
+  if (plan.planDecision !== undefined) return undefined;
+  return rows.some((r) => r.plan && r.seq > plan.seq) ? 'Sent back' : 'waiting';
 }
