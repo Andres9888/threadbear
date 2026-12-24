@@ -135,6 +135,18 @@ enum class TaskStatusGroup(val word: String, val title: String) {
 /** What a task's thread is doing, for its status. */
 enum class TaskThreadLive { NEEDS_YOU, RUNNING }
 
+/**
+ * What a thread is doing, for the status of a task it's on, as the Mac's
+ * thread_live: stuck on a card or a review, or asking, needs the user; still
+ * at its own work runs. Null for neither.
+ */
+val PhoneThread.taskLive: TaskThreadLive?
+    get() = when (waitState) {
+        null -> if (needsYou) TaskThreadLive.NEEDS_YOU else if (isBusy) TaskThreadLive.RUNNING else null
+        WaitState.CARD, WaitState.REVIEW, WaitState.NEEDS_YOU -> TaskThreadLive.NEEDS_YOU
+        else -> if (waitState.section == PhoneSection.RUNNING) TaskThreadLive.RUNNING else null
+    }
+
 object ProjectTasks {
     fun status(t: PhoneTask, thread: (String) -> TaskThreadLive?): TaskStatus = when (t.state) {
         PhoneTask.State.DONE -> TaskStatus.DONE

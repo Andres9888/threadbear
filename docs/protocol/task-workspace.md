@@ -730,18 +730,17 @@ Cancel or Delete.
 ### Tasks in the Inbox
 
 A view with `inbox: true` puts its open tasks in the Inbox, over the threads,
-in the desktop app, the iPhone app and the website (Android keeps the field and
-doesn't show them yet). Any number of views can have it, and it's left out
-rather than `false`. Only the desktop app sets it; the other two follow the
-synced list. A task that several of them show is listed once, and one that's
+in the desktop app, both phone apps and the website. Any number of views can
+have it, and it's left out rather than `false`. Only the desktop app sets it;
+the others follow the synced list. A task that several of them show is listed once, and one that's
 the most pressing open task of a thread in the Inbox isn't listed, as that
-thread's row stands for it, unless an agent says it finished it there. The most
+thread's row stands for it (and says its number and due date), unless an agent says it finished it there. The most
 pressing come first: urgent, overdue or due today, then high, then due within
 three days, then medium, then the rest, and within each the sooner due, the
-higher priority and the lower number. A copy of a view has none. The three
-copies of these rules (`desktop/core/src/inbox_tasks.rs`, the kit's
-`InboxTasks.swift`, `web/src/inbox-tasks.ts`) run `shared/cases/inbox-tasks.json`.
-The phone and the website show the tasks of the runner their Tasks page opens
+higher priority and the lower number. A copy of a view has none. The four
+copies of these rules (`desktop/core/src/inbox_tasks.rs`, the phone kits'
+`InboxTasks.swift` and `InboxTasks.kt`, `web/src/inbox-tasks.ts`) run
+`shared/cases/inbox-tasks.json`. The phones and the website show the tasks of the runner their Tasks page opens
 on, and read none until a view is on.
 
 Until the user changes them the views are the starters, made once the first

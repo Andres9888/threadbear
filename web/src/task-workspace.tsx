@@ -93,13 +93,19 @@ const makeSeed = () => Date.now() * 31 + (seeds += 1);
 // place of No project and the tags, and a picked one gets the Mac's compact
 // top (view-top.tsx) to change it from.
 export function TasksPage({ token, runnerId, live, names, threads, saved: source, finished, open, librarian }: Runner & { live: ProjectTask[]; names: Projects; threads: ThreadRow[]; saved?: SavedViews; finished?: Finished; open?: string; librarian?: LibrarianAsker }) {
-  const [selected, select] = useState(open);
+  const [selected, setSelected] = useState(open);
   // Back and Forward change the address under an open page.
   const [opened, setOpened] = useState(open);
   if (opened !== open) {
     setOpened(open);
-    select(open);
+    setSelected(open);
   }
+  // With a task in the address, another picked goes there too, so a reload or
+  // a copied link has the one that's open.
+  const select = (id: string | undefined) => {
+    setSelected(id);
+    if (open && id !== open) go(viewPath('tasks', id));
+  };
   const [filter, setFilter] = useState('');
   const [search, setSearch] = useState('');
   const [view, keepView] = useState(loadView);
@@ -311,7 +317,7 @@ export function TasksPage({ token, runnerId, live, names, threads, saved: source
           <WorkspaceList token={token} runnerId={runnerId} now={now} all={live} shown={shown} show={show} view={applied} showClosed={() => setView({ ...view, show: { ...view.show, closed: true } })} projects={names} selected={selected} select={select} finished={new Set(finished?.map((f) => f.taskId))} />
         ) : <p className="muted">{live.length ? 'No matching tasks.' : 'Add a task to come back to later.'}</p>}
       </section>
-      {task ? <TaskHistory key={task.id} token={token} runnerId={runnerId} task={task} projects={names} librarian={librarian} tasks={{ list: live, show, open: select }} close={() => { select(undefined); if (open) go(viewPath('tasks')); }} /> : null}
+      {task ? <TaskHistory key={task.id} token={token} runnerId={runnerId} task={task} projects={names} librarian={librarian} tasks={{ list: live, show, open: select }} close={() => select(undefined)} /> : null}
       {deleting ? (
         <DeleteBadgeView
           name={deleting.name}

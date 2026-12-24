@@ -16,12 +16,13 @@ public struct TaskDay: Hashable, Comparable, Sendable, CustomStringConvertible {
         self.day = day
     }
 
-    /// "YYYY-MM-DD" exactly, nil for anything else.
+    /// "YYYY-MM-DD" exactly, nil for anything else or a day there isn't (30 February).
     public init?(text: String) {
         let parts = text.split(separator: "-", omittingEmptySubsequences: false)
         guard text.count == 10, parts.count == 3, parts[0].count == 4, parts[1].count == 2, parts[2].count == 2,
               let y = Int(parts[0]), let m = Int(parts[1]), let d = Int(parts[2]), (1...12).contains(m), (1...31).contains(d) else { return nil }
         self.init(year: y, month: m, day: d)
+        guard addingDays(0) == self else { return nil }
     }
 
     /// The day `date` falls on in `timeZone`.

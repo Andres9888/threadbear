@@ -51,7 +51,7 @@ struct TasksFeed: ViewModifier {
     private var threadLive: [String: TaskThreadLive] {
         var out: [String: TaskThreadLive] = [:]
         for t in model.inbox + model.hibernating + model.den {
-            if t.needsYou { out[t.threadId] = .needsYou } else if t.isBusy { out[t.threadId] = .running }
+            if let live = t.taskLive { out[t.threadId] = live }
         }
         return out
     }

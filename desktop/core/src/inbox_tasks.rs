@@ -1,8 +1,9 @@
 //! Tasks in the Inbox (docs/guide.md, "The list"): the open tasks of every
 //! view with Show in Inbox on, over its threads. Each is listed once however
 //! many of those views show it, and not at all while the row of a thread
-//! that's in the Inbox already stands for it. The iPhone and the website have
-//! copies (InboxTasks.swift, web/src/inbox-tasks.ts), all held to
+//! that's in the Inbox already stands for it, which says so instead. The phones
+//! and the website have copies (InboxTasks.swift, InboxTasks.kt,
+//! web/src/inbox-tasks.ts), all held to
 //! shared/cases/inbox-tasks.json.
 use crate::inbox_priority::{due_day, rank, tier, ThreadTask};
 use crate::project_tasks::{ProjectTask, Standing};
@@ -14,6 +15,19 @@ use std::collections::{HashMap, HashSet};
 /// threads out of sight.
 pub const TASKS_SHOWN: usize = 5;
 
+/// Whether a view with Show in Inbox on shows this task.
+pub fn feeds_inbox(
+    views: &[TaskView],
+    task: &ProjectTask,
+    standing: Standing,
+    clock: &Clock,
+) -> bool {
+    !task.state.closed()
+        && views
+            .iter()
+            .any(|v| v.in_inbox() && v.matches(task, standing, clock))
+}
+
 /// The tasks to list, most pressing first. `row_tasks` is each thread's own
 /// task (`inbox_priority::thread_tasks`) and `inbox` the threads in the
 /// Inbox.
@@ -24,8 +38,7 @@ pub fn inbox_tasks<'a, 'b>(
     inbox: impl IntoIterator<Item = &'b str>,
     clock: &Clock,
 ) -> Vec<&'a ProjectTask> {
-    let feeding: Vec<&TaskView> = views.iter().filter(|v| v.in_inbox()).collect();
-    if feeding.is_empty() {
+    if !views.iter().any(TaskView::in_inbox) {
         return Vec::new();
     }
     let mut taken: HashSet<&str> = inbox
@@ -35,10 +48,7 @@ pub fn inbox_tasks<'a, 'b>(
         .collect();
     let mut out: Vec<&ProjectTask> = Vec::new();
     for (task, standing) in tasks {
-        if !task.state.closed()
-            && feeding.iter().any(|v| v.matches(task, standing, clock))
-            && taken.insert(&task.id)
-        {
+        if feeds_inbox(views, task, standing, clock) && taken.insert(&task.id) {
             out.push(task);
         }
     }
@@ -116,6 +126,20 @@ mod tests {
             .map(|t| t.id.as_str())
             .collect();
             assert_eq!(json!(got), case["expect"], "{}", case["name"]);
+            // What each thread's row says it stands for.
+            if let Some(held) = case.get("held") {
+                let got: HashMap<&str, &str> = inbox
+                    .iter()
+                    .filter_map(|id| {
+                        let id = id.as_str().unwrap();
+                        let own = row_tasks.get(id)?;
+                        let task = tasks.iter().find(|t| t.id == own.task_id)?;
+                        feeds_inbox(&views, task, task.standing(|_| None), &clock)
+                            .then_some((id, task.id.as_str()))
+                    })
+                    .collect();
+                assert_eq!(&json!(got), held, "{}", case["name"]);
+            }
         }
     }
 

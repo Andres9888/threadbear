@@ -19,15 +19,17 @@ import { getViewClock, readTaskViews } from './task-views';
 
 type InboxTasks = {
   tasks: ProjectTask[];
+  held: ReadonlyMap<string, ProjectTask>;
   show: (t: ProjectTask) => Shown;
   projects: ReadonlyMap<string, string>;
   now: number;
   tick: (t: ProjectTask) => void;
+  sending: ReadonlySet<string>;
   problem?: string;
   dismiss: () => void;
 };
 
-const NONE: ProjectTask[] = [];
+const NONE: { tasks: ProjectTask[]; held: ReadonlyMap<string, ProjectTask> } = { tasks: [], held: new Map() };
 const Tasks = createContext<InboxTasks | undefined>(undefined);
 
 export const useInboxTaskCount = () => useContext(Tasks)?.tasks.length ?? 0;
@@ -44,7 +46,7 @@ export function InboxTasksProvider({ token, children }: { token: string; childre
   const live = useLiveQuery(api.phone.allTasks, runnerId && feeding ? { token, runnerId } : 'skip');
   const projects = useLiveQuery(api.phone.projects, feeding ? { token } : 'skip');
   const wakes = useLiveQuery(api.phone.wakes, feeding ? { token } : 'skip');
-  const { ticks, problem, setProblem, tick } = useTicks(token, runnerId ?? '');
+  const { ticks, sending, problem, setProblem, tick } = useTicks(token, runnerId ?? '');
   const finished = runner?.agentFinished;
 
   const listed = useMemo(() => {
@@ -54,13 +56,13 @@ export function InboxTasksProvider({ token, children }: { token: string; childre
         const row = byId.get(id);
         return row ? threadLive(row) : undefined;
       });
-    if (!feeding || !live || !inbox) return { tasks: NONE, show };
+    if (!feeding || !live || !inbox) return { ...NONE, show };
     const waiting = build(inbox, now, wakesOf(wakes ?? []), 'needsYou').inbox.map((r) => r.threadId);
-    return { tasks: listInboxTasks(views, withTicks(live, ticks), show, finished ?? [], waiting, getViewClock(now)), show };
+    return { ...listInboxTasks(views, withTicks(live, ticks), show, finished ?? [], waiting, getViewClock(now)), show };
   }, [inbox, now, feeding, live, wakes, views, ticks, finished]);
   const names = useMemo(() => new Map((projects ?? []).filter((p) => p.runnerId === runnerId).map((p) => [p.id, p.title])), [projects, runnerId]);
 
-  return <Tasks value={{ ...listed, projects: names, now, tick, problem, dismiss: () => setProblem(undefined) }}>{children}</Tasks>;
+  return <Tasks value={{ ...listed, projects: names, now, tick, sending, problem, dismiss: () => setProblem(undefined) }}>{children}</Tasks>;
 }
 
 // The rows over the Inbox's threads.
@@ -102,16 +104,17 @@ function InboxTaskRow({ task: t, inbox }: { task: ProjectTask; inbox: InboxTasks
   const due = describeDue(t.due, inbox.now);
   const settles = t.type === 'question' ? `Mark #${t.number} settled` : `Mark #${t.number} done`;
   const path = viewPath('tasks', t.id);
+  const place = projectLabel(t, inbox.projects);
   return (
     <li>
-      <button className="task-tick" title={settles} aria-label={settles} onClick={() => inbox.tick(t)}>
+      <button className="task-tick" title={settles} aria-label={settles} disabled={inbox.sending.has(t.id)} onClick={() => inbox.tick(t)}>
         <Mark status={inbox.show(t).status} question={t.type === 'question'} />
       </button>
       <a
         href={path}
         className="row"
         title={t.title}
-        aria-label={`Open task #${t.number} ${t.title}`}
+        aria-label={[`Open task #${t.number} ${t.title}`, due && sayDue(due), place].filter(Boolean).join(', ')}
         onClick={(e) => {
           if (e.metaKey || e.ctrlKey) return;
           e.preventDefault();
@@ -123,9 +126,25 @@ function InboxTaskRow({ task: t, inbox }: { task: ProjectTask; inbox: InboxTasks
           {due ? <span className={`when ${due.tone}`}>{due.text}</span> : null}
         </span>
         <span className="sub">
-          #{t.number} · {projectLabel(t, inbox.projects)}
+          #{t.number} · {place}
         </span>
       </a>
     </li>
+  );
+}
+
+const sayDue = (due: NonNullable<ReturnType<typeof describeDue>>) => (due.tone === 'late' ? `overdue, ${due.text}` : `due ${due.text}`);
+
+// On a thread's row, the task it stands for: "#26 Yesterday", before its place.
+export function ThreadTaskTag({ threadId }: { threadId: string }) {
+  const inbox = useContext(Tasks);
+  const task = inbox?.held.get(threadId);
+  if (!inbox || !task) return null;
+  const due = describeDue(task.due, inbox.now);
+  return (
+    <span className="task-tag" title={[`Task #${task.number} ${task.title}`, due && sayDue(due)].filter(Boolean).join(', ')}>
+      #{task.number}
+      {due ? <span className={due.tone}>{due.text}</span> : null}
+    </span>
   );
 }

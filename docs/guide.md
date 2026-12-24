@@ -135,15 +135,16 @@ On desktop, right-click the list, open **Tasks in the Inbox** and tick the views
 open tasks you want there, or right-click a view in Tasks and choose **Show in
 Inbox**. None are ticked to begin with. A task in several of those views is
 listed once, and one that a thread in the Inbox is already working on isn't
-listed again when it's that thread's most pressing task. The most pressing
+listed again when it's that thread's most pressing task: that thread's row
+shows the task's number and due date instead. The most pressing
 come first, past the first few there's a line to show the rest, and they
 count in the Inbox's number. Click a task to open it beside the thread, click
 its circle to mark it done, or right-click it for its menu.
 
-The iPhone app and the website list the same tasks in their Inboxes, from the
-views you ticked on desktop. On the iPhone, tap one to open it, tap its circle or
-swipe it left to mark it done, or hold it for its menu. On the website, click one
-to open it on the Tasks page, or its circle to mark it done.
+The iPhone and Android apps and the website list the same tasks in their
+Inboxes, from the views you ticked on desktop. On a phone, tap one to open it, tap
+its circle or swipe it left to mark it done, or hold it for its menu. On the
+website, click one to open it on the Tasks page, or its circle to mark it done.
 
 The search box at the top, beside the New thread button, looks through
 every thread, the put-away ones too. Type part of a title, or of a thread's

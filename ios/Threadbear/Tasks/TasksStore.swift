@@ -123,6 +123,8 @@ final class TasksStore {
     private(set) var monthLayout: TaskMonthLayout?
     /// The Inbox's tasks, most pressing first (InboxTasks).
     private(set) var inboxTasks: [TaskView.Pair] = []
+    /// The task each thread in the Inbox stands for there, by thread.
+    private(set) var inboxHeld: [String: TaskView.Pair] = [:]
 
     struct ProjectName: Equatable, Identifiable {
         var id: String
@@ -146,19 +148,21 @@ final class TasksStore {
         chip.findView(in: savedViews)?.name ?? chip.title
     }
 
-    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let defaults: UserDefaults?
     @ObservationIgnored private var ready = false
     @ObservationIgnored private var everyLines: [TaskLine] = []
 
-    init(defaults: UserDefaults = .standard, now: Date = .now) {
+    /// The page's choices are remembered in `defaults`; nil has none to read or
+    /// save (the Inbox, which would otherwise save over the page's).
+    init(defaults: UserDefaults? = .standard, now: Date = .now) {
         self.defaults = defaults
-        filter = TaskFilter(storageKey: defaults.string(forKey: "taskFilter") ?? "all")
-        layout = TasksLayout(rawValue: defaults.string(forKey: "taskLayout") ?? "") ?? .list
-        sort = TaskSort(rawValue: defaults.string(forKey: "taskSort") ?? "") ?? .added
-        group = TaskGroup(rawValue: defaults.string(forKey: "taskGroup") ?? "") ?? TaskGroup.none
-        showClosed = defaults.bool(forKey: "taskShowClosed")
-        subtaskRows = defaults.bool(forKey: "taskSubtaskRows")
-        agentAdded = defaults.object(forKey: "taskAgentAdded") as? Bool ?? true
+        filter = TaskFilter(storageKey: defaults?.string(forKey: "taskFilter") ?? "all")
+        layout = TasksLayout(rawValue: defaults?.string(forKey: "taskLayout") ?? "") ?? .list
+        sort = TaskSort(rawValue: defaults?.string(forKey: "taskSort") ?? "") ?? .added
+        group = TaskGroup(rawValue: defaults?.string(forKey: "taskGroup") ?? "") ?? TaskGroup.none
+        showClosed = defaults?.bool(forKey: "taskShowClosed") ?? false
+        subtaskRows = defaults?.bool(forKey: "taskSubtaskRows") ?? false
+        agentAdded = defaults?.object(forKey: "taskAgentAdded") as? Bool ?? true
         let day = TaskDay(date: now)
         today = day
         month = TaskMonth.getMonthStart(day)
@@ -166,7 +170,7 @@ final class TasksStore {
         ready = true
     }
 
-    private func save(_ value: Any, _ key: String) { defaults.set(value, forKey: key) }
+    private func save(_ value: Any, _ key: String) { defaults?.set(value, forKey: key) }
 
     /// A new list of views: a choice it no longer has falls back (to All, or
     /// Pressing to its view) and is remembered so. With no list yet, the
@@ -214,18 +218,25 @@ final class TasksStore {
             recompute()
         }
         loadNote = nil
-        do {
-            for try await list in backend.allTasks(runnerId: runnerId) {
+        while !Task.isCancelled {
+            do {
+                for try await list in backend.allTasks(runnerId: runnerId) {
+                    guard !Task.isCancelled else { return }
+                    loadNote = nil
+                    serverTasks = list
+                    prune()
+                    recompute()
+                }
+                return
+            } catch {
                 guard !Task.isCancelled else { return }
-                serverTasks = list
-                prune()
+                loadNote = error.localizedDescription
+                if serverTasks == nil { serverTasks = [] }
                 recompute()
+                // Signed out: only a new connection helps, which starts this again.
+                if case TransportError.unauthorized = error { return }
+                try? await Task.sleep(for: .seconds(2))
             }
-        } catch {
-            guard !Task.isCancelled else { return }
-            loadNote = error.localizedDescription
-            if serverTasks == nil { serverTasks = [] }
-            recompute()
         }
     }
 
@@ -405,9 +416,12 @@ final class TasksStore {
         guard ready else { return }
         guard let inboxThreads else {
             if !inboxTasks.isEmpty { inboxTasks = [] }
+            if !inboxHeld.isEmpty { inboxHeld = [:] }
             return
         }
-        inboxTasks = InboxTasks.list(views: savedViews ?? [], tasks: all, finished: agentFinished, inbox: inboxThreads, now: .now)
+        let listing = InboxTasks.list(views: savedViews ?? [], tasks: all, finished: agentFinished, inbox: inboxThreads, now: .now)
+        inboxTasks = listing.tasks
+        inboxHeld = listing.held
     }
 
     private func recomputeRows() {

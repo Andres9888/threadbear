@@ -1,9 +1,10 @@
 // Tasks in the Inbox (docs/protocol/task-workspace.md, "Tasks in the Inbox"):
 // the open tasks of every saved view with `inbox: true`, over its threads.
 // Each is listed once however many of those views show it, and not at all
-// while the row of a thread that's in the Inbox already stands for it. A copy
+// while the row of a thread that's in the Inbox already stands for it, which
+// says so instead. A copy
 // of desktop/core/src/inbox_tasks.rs and inbox_priority.rs, held to the same
-// cases (shared/cases/inbox-tasks.json) as the iPhone's. No React here, so
+// cases (shared/cases/inbox-tasks.json) as the phones'. No React here, so
 // the tests run it bare.
 import { dayNumber, findPlainDay, getToday } from './days.ts';
 import { isClosed, type ProjectTask, type Shown } from './project-tasks.ts';
@@ -75,22 +76,36 @@ function threadTasks(tasks: readonly ProjectTask[], finished: Finished, today: n
 
 export const showsInInbox = (view: TaskView) => view.inbox === true;
 
-// The tasks to list, most pressing first. `inbox` is the threads in the Inbox.
-export function listInboxTasks(views: readonly TaskView[], tasks: readonly ProjectTask[], shown: (t: ProjectTask) => Shown, finished: Finished, inbox: Iterable<string>, clock: ViewClock): ProjectTask[] {
+// `tasks` go over the threads, most pressing first; `held` are left out, each
+// by the thread in the Inbox that stands for it.
+export type Listing = { tasks: ProjectTask[]; held: ReadonlyMap<string, ProjectTask> };
+
+// The tasks to list. `inbox` is the threads in the Inbox.
+export function listInboxTasks(views: readonly TaskView[], tasks: readonly ProjectTask[], shown: (t: ProjectTask) => Shown, finished: Finished, inbox: Iterable<string>, clock: ViewClock): Listing {
   const feeding = views.filter(showsInInbox);
-  if (!feeding.length) return [];
+  if (!feeding.length) return { tasks: [], held: new Map() };
   const today = Math.floor((clock.nowMs + clock.offsetMinutes * 60_000) / 86_400_000);
   const stands = threadTasks(tasks, finished, today);
-  const taken = new Set([...inbox].map((thread) => stands.get(thread)));
+  const fed = new Map(tasks.filter((t) => !isClosed(t.state) && feeding.some((v) => matchesView(v, t, shown(t), clock))).map((t) => [t.id, t]));
+  const taken = new Set<string>();
+  const held = new Map<string, ProjectTask>();
+  for (const thread of inbox) {
+    const id = stands.get(thread);
+    if (id === undefined) continue;
+    taken.add(id);
+    const task = fed.get(id);
+    if (task) held.set(thread, task);
+  }
   const key = (t: ProjectTask) => {
     const due = dueDay(t.due);
     return [tier(t.priority, due, today), due ?? Infinity, rank(t.priority), t.number];
   };
-  return tasks
-    .filter((t) => !isClosed(t.state) && !taken.has(t.id) && feeding.some((v) => matchesView(v, t, shown(t), clock)))
+  const listed = [...fed.values()]
+    .filter((t) => !taken.has(t.id))
     .map((task) => ({ task, key: key(task) }))
     .sort((a, b) => compare(a.key, b.key))
     .map(({ task }) => task);
+  return { tasks: listed, held };
 }
 
 // How many of `total` are drawn, and how many the line under them offers.

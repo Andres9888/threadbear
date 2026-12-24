@@ -15,9 +15,11 @@ use std::rc::Rc;
 use threadbear_core::inbox::ThreadSummary;
 pub(crate) use threadbear_core::inbox_priority::next_midnight_ms;
 use threadbear_core::inbox_priority::{fingerprint, pill_label, thread_tasks, tiers, ThreadTask};
+use threadbear_core::inbox_tasks::feeds_inbox;
 use threadbear_core::project_tasks::{Priority, ProjectTask};
 use threadbear_core::task_capture::{due_label, today, NaiveDate};
 use threadbear_core::task_mentions::short_title;
+use threadbear_core::task_views::{Clock, TaskView};
 
 /// What the index was built from: the tasks' fingerprint and the day.
 pub(crate) type IndexKey = (u64, NaiveDate);
@@ -61,14 +63,35 @@ impl Threadbear {
 
     /// The pill at the start of a row's second line: the priority, the
     /// task's number and its due date. Only for a task with a priority or
-    /// a due date; a click opens the task.
+    /// a due date, or one the Inbox leaves out because this row stands for
+    /// it; a click opens the task.
     pub(crate) fn render_row_task_pill(&self, thread_id: &str, cx: &App) -> Option<AnyElement> {
         let index = self.thread_task_index()?;
         let task = index.tasks.get(thread_id)?.clone();
-        if !task.shows() {
+        if !task.shows() && !self.feeds_inbox(&task.task_id) {
             return None;
         }
         Some(row_pill(thread_id, &task, cx))
+    }
+
+    /// Whether a view shown in the Inbox has the task.
+    fn feeds_inbox(&self, task_id: &str) -> bool {
+        let views = self.list_task_views();
+        views.iter().any(TaskView::in_inbox)
+            && self
+                .tasks
+                .by_project
+                .values()
+                .flatten()
+                .find(|t| t.id == task_id)
+                .is_some_and(|t| {
+                    feeds_inbox(
+                        views,
+                        t,
+                        self.task_standing(t),
+                        &Clock::local(crate::now_ms()),
+                    )
+                })
     }
 
     /// The open tasks on this Mac linked to a thread, lowest number first.

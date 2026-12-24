@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import com.mikerosoft.threadbear.android.LocalModel
 import com.mikerosoft.threadbear.kit.BackendApi
 import com.mikerosoft.threadbear.kit.Hibernate
+import com.mikerosoft.threadbear.kit.PhoneTask
 import com.mikerosoft.threadbear.kit.PhoneThread
 import com.mikerosoft.threadbear.kit.ThreadChange
 import java.time.Instant
@@ -89,7 +90,11 @@ fun RenameDialog(thread: PhoneThread, dismiss: () -> Unit) {
  * Wake), Archive, Rename, Mark as read while it's unread, Copy Thread ID.
  */
 @Composable
-fun RowMenu(thread: PhoneThread, asleep: Boolean, expanded: Boolean, dismiss: () -> Unit, hibernate: () -> Unit) {
+fun RowMenu(
+    thread: PhoneThread, asleep: Boolean, expanded: Boolean, dismiss: () -> Unit, hibernate: () -> Unit,
+    /** The task it stands for in the Inbox. */
+    task: PhoneTask? = null, openTask: (PhoneTask) -> Unit = {},
+) {
     val model = LocalModel.current
     val context = LocalContext.current
     var renaming by remember { mutableStateOf(false) }
@@ -108,6 +113,7 @@ fun RowMenu(thread: PhoneThread, asleep: Boolean, expanded: Boolean, dismiss: ()
         }
         ActionItem("Archive", Line.Archive) { dismiss(); model.change(thread.threadId, ThreadChange.Archive) }
         ActionItem("Rename…", Line.Pencil) { dismiss(); renaming = true }
+        task?.let { ActionItem("Open Task #${it.number}", Line.ListChecks) { dismiss(); openTask(it) } }
         if (thread.unread || thread.needsYou) {
             ActionItem("Mark as read", Line.MailOpen) { dismiss(); model.change(thread.threadId, ThreadChange.MarkSeen) }
         }

@@ -7,7 +7,7 @@ import { countShown, describeDue, findTasksRunner, listInboxTasks, type Finished
 import { shownOf, type ProjectTask } from './project-tasks.ts';
 import { readTaskViews } from './task-views.ts';
 
-type Case = { name: string; views: unknown[]; tasks: ProjectTask[]; inbox?: string[]; finished?: Finished; expect: string[] };
+type Case = { name: string; views: unknown[]; tasks: ProjectTask[]; inbox?: string[]; finished?: Finished; expect: string[]; held?: Record<string, string> };
 const file = JSON.parse(fs.readFileSync(new URL('../../shared/cases/inbox-tasks.json', import.meta.url), 'utf8')) as { now: string; cases: Case[] };
 
 test('the shared cases', () => {
@@ -15,7 +15,8 @@ test('the shared cases', () => {
   const clock = { nowMs: Date.parse(file.now), offsetMinutes: 0 };
   for (const c of file.cases) {
     const got = listInboxTasks(readTaskViews(c.views), c.tasks, (t) => shownOf(t, () => undefined), c.finished ?? [], c.inbox ?? [], clock);
-    assert.deepEqual(got.map((t) => t.id), c.expect, c.name);
+    assert.deepEqual(got.tasks.map((t) => t.id), c.expect, c.name);
+    if (c.held) assert.deepEqual(Object.fromEntries([...got.held].map(([thread, t]) => [thread, t.id])), c.held, c.name);
   }
 });
 

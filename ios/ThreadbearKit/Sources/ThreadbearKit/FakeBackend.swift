@@ -678,7 +678,11 @@ public final class FakeBackend: Backend, @unchecked Sendable {
             view("v_garden", "Garden", [clause("project", ["p_garden"]), clause("status", ["todo", "doing", "waiting"])], ["group": .string("status")].merging(ticked) { a, _ in a }),
             view("v_done", "Done lately", [clause("status", ["done"])], ["sort": .string("changed")]),
         ]))
-        mutate { s in s.userPrefsSnapshot = UserPrefsSnapshot(taskViews: views, revs: ["taskViews": 1]) }
+        mutate { s in
+            s.userPrefsSnapshot = UserPrefsSnapshot(taskViews: views, revs: ["taskViews": 1])
+            // One a thread in the Inbox is on, so its row says so instead.
+            if inInbox, let i = s.taskList.firstIndex(where: { $0.id == "t_work2" }) { s.taskList[i].threadIds = ["a4"] }
+        }
     }
 
     /// The running sample thread's turn ends by itself after a while, to watch

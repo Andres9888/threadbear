@@ -13,7 +13,7 @@ import { go, threadPath } from './route';
 import { ago } from './format';
 import { MenuChoice, Pop } from './menu';
 import { wakeLine, ARCHIVE_FIRST, ARCHIVE_STEP, archived, archiveShown, build, clampWidth, hibernating, isFiltering, neighbour, NO_FILTER, passes, placeChoices, placesOf, readFolded, readOrder, readWidth, shows, showsWorking, SIDEBAR_DEFAULT, wakesOf, type Filter, type InboxOrder, type SectionKey } from './sections';
-import { InboxTaskRows, useInboxTaskCount } from './inbox-tasks-view';
+import { InboxTaskRows, ThreadTaskTag, useInboxTaskCount } from './inbox-tasks-view';
 import * as Icon from './icons';
 
 export type Row = NonNullable<ReturnType<typeof useQuery<typeof api.phone.threads>>>[number];
@@ -125,7 +125,7 @@ export function Lists({ token, selected, isNew }: { token: string; selected?: st
       {isOpen(key) ? (
         <>
           {before}
-          {rows[key].length ? <Rows rows={rows[key]} selected={selected} focusList={() => nav.current?.focus({ preventScroll: true })} /> : null}
+          {rows[key].length ? <Rows rows={rows[key]} selected={selected} inInbox={key === 'inbox'} focusList={() => nav.current?.focus({ preventScroll: true })} /> : null}
           {after}
         </>
       ) : null}
@@ -305,7 +305,7 @@ function OrderMenu({ order, pick }: { order: InboxOrder; pick: (o: InboxOrder) =
   );
 }
 
-function Rows({ rows, selected, focusList }: { rows: Row[]; selected?: string; focusList: () => void }) {
+function Rows({ rows, selected, inInbox, focusList }: { rows: Row[]; selected?: string; inInbox: boolean; focusList: () => void }) {
   return (
     <ul className="list">
       {rows.map((r) => (
@@ -334,6 +334,7 @@ function Rows({ rows, selected, focusList }: { rows: Row[]; selected?: string; f
             {/* Its place, as on the Mac and the phone, with the last thing
                 Mike said to it on hover. While it works, what it's doing. */}
             <span className="sub" title={r.asked ? `You: ${r.asked}` : undefined}>
+              {inInbox ? <ThreadTaskTag threadId={r.threadId} /> : null}
               {r.working && showsWorking(r) ? r.working : (wakeLine(r, placesOf(r), Date.now()) ?? placesOf(r).join(', '))}
             </span>
           </a>
