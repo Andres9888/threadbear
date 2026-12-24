@@ -166,6 +166,8 @@ const BACKOFF_MAX_MS = 5 * 60_000;
 const POST_TIMEOUT_MS = 15_000;
 // It reads for 20 s at most (convex/archiveSearch.ts SEARCH_MS), then ends what's on its way.
 const ARCHIVE_SEARCH_TIMEOUT_MS = 40_000;
+// What an agent waits on (archive-elsewhere.ts): let go of as the agent is.
+const ARCHIVE_AGENT_TIMEOUT_MS = 12_000;
 // How long pictures wait after a runner key's upload allowance said "later".
 const PICTURES_PAUSE_MS = 10 * 60_000;
 const ALL: ('inbox' | 'snoozed' | 'archived')[] = ['inbox', 'snoozed', 'archived'];
@@ -1214,6 +1216,8 @@ export type SyncDeps = {
   pools?: { attach(backend: PoolBackend): void };
   // Shares the main Mac's memory with the others (API 84, memory-sync.ts).
   memory?: { attach(backend: MemoryBackend): void };
+  // The backend has said its version: the first time since the start, and as it changes.
+  backendHeard?: () => void;
   // Takes the other runners' readings of the same logins (API 39).
   sharedUsage?: { setShared(rows: SharedReading[]): void };
   // This machine's figures (runner-stats.ts). Absent in tests, which report none.
@@ -1332,7 +1336,7 @@ export function convexPoster(url: string, fetchFn: typeof fetch = fetch): Post {
       // the phone and the website read these back strictly too (well-formed-json.ts).
       body: wellFormedJson(JSON.stringify({ path: fn, args, format: 'json' })),
       redirect: 'error',
-      signal: AbortSignal.timeout(fn === 'archive:search' && args.withinMs === undefined ? ARCHIVE_SEARCH_TIMEOUT_MS : POST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(fn === 'archive:readText' || fn === 'archive:others' ? ARCHIVE_AGENT_TIMEOUT_MS : fn === 'archive:search' ? (args.withinMs === undefined ? ARCHIVE_SEARCH_TIMEOUT_MS : ARCHIVE_AGENT_TIMEOUT_MS) : POST_TIMEOUT_MS),
     }).catch((e: unknown) => { throw withNetworkCause(e); });
     // A gateway's 5xx, or a good answer cut short, may come after the write
     // was made. Not a 4xx, which turned it down, or Convex's own 560, which
@@ -2848,6 +2852,7 @@ export class ConvexSync {
     if (v === this.backendApiVersion && this.backendHeard) return;
     this.backendHeard = true;
     this.backendApiVersion = v;
+    this.deps.backendHeard?.();
     if (v < BACKEND_API_VERSION) {
       this.deps.log.warn('the convex backend is older than this runner', { backend: v, expected: BACKEND_API_VERSION, url: this.deps.config.url });
     }

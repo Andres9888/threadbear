@@ -1435,6 +1435,7 @@ async function main(): Promise<void> {
   }) : undefined;
   const sync = new ConvexSync({
     cloudMachineId,
+    backendHeard: () => archiveSearch?.lookElsewhere(),
     config: { ...cfg.sync, runnerId: syncRunnerId, icon: runnerIcon },
     use: new ConvexUseTally({ home: cfg.home }),
     key: syncKey,
@@ -1927,7 +1928,12 @@ async function main(): Promise<void> {
     return rec && searchable(rec) ? asIndexed(rec) : undefined;
   };
   // The other computers' threads, asked of Convex (archive-elsewhere.ts).
-  const farThreads = new ElsewhereSearch({ backend: () => sync.archiveElsewhere(), log, now: () => realClock.now() });
+  const farThreads = new ElsewhereSearch({
+    backend: () => sync.archiveElsewhere(),
+    log,
+    now: () => realClock.now(),
+    outside: (id) => (runner.has(id) ? runner.get(id).outside?.source : outsideElsewhere(peers, store, id)),
+  });
   archiveSearch =
     box || copyOfReal
       ? undefined

@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { makeHarness, tick, tmpDir } from '../helpers/fakes.ts';
 import { BodyCollector, BODY_DIFFS_BYTES, BODY_INPUT_BYTES, BODY_TEXT_BYTES, cutUtf8, prepareBody, type BodyDoc } from '../../src/full-sync.ts';
-import { BACKEND_API_VERSION, BODIES_API_VERSION, ConvexSync, indexPartTimeoutMs } from '../../src/sync.ts';
+import { BACKEND_API_VERSION, BODIES_API_VERSION, ConvexSync, convexPoster, indexPartTimeoutMs } from '../../src/sync.ts';
 import { Scrubber } from '../../src/scrub.ts';
 import { nullLogger } from '../../src/log.ts';
 import type { PersistedEvent } from '../../src/protocol.ts';
@@ -640,12 +640,16 @@ test('tb archive search asks Convex only from API 178 and on the owner key, as t
 test('the other computers are asked of only from API 181, once it has said so since the start, on the owner key, its refusals as they come', async () => {
   for (const [api, key, cant] of [[181, undefined, undefined], [180, undefined, 'tooOld'], [181, `tbr_${'a'.repeat(64)}`, 'notOwner'], [181, `tbb_${'a'.repeat(64)}`, 'notOwner']] as const) {
     const { sync, calls } = setup({ apiVersion: api });
+    let heard = 0;
+    (sync as unknown as { deps: { backendHeard?: () => void } }).deps.backendHeard = () => void (heard += typeof sync.archiveElsewhere() === 'string' ? 100 : 1);
     // A version kept from before the start: words sent to an older one would be in its log.
     (sync as unknown as { backendApiVersion?: number }).backendApiVersion = 181;
     assert.equal(sync.archiveElsewhere(), 'away');
     sync.start();
     await sync.flushNow();
     const deps = (sync as unknown as { deps: { key?: string } }).deps;
+    // Told as it's first heard from, and by then it can be asked.
+    assert.equal(heard, api >= 181 ? 1 : 100);
     if (key) deps.key = key;
     const b = sync.archiveElsewhere();
     if (cant) assert.equal(b, cant);
@@ -667,6 +671,15 @@ test('the other computers are asked of only from API 181, once it has said so si
     }
     await sync.stop();
   }
+});
+
+test("a call an agent waits on is let go of after 12 s, a search by hand after 40", async (t) => {
+  const limits: number[] = [];
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => (limits.push(ms), timeout(ms)));
+  const post = convexPoster('https://x.convex.cloud', (async () => Response.json({ status: 'success', value: null })) as unknown as typeof fetch);
+  for (const [fn, args] of [['archive:search', { withinMs: 8000 }], ['archive:search', {}], ['archive:readText', {}], ['archive:others', {}], ['sync:heartbeat', {}]] as const) await post('action' as 'query', fn, args);
+  assert.deepEqual(limits, [12_000, 40_000, 12_000, 12_000, 15_000]);
 });
 
 test("the archive's index segments (archive-put.ts) only from API 169 and the owner key: none of their calls before", async () => {
