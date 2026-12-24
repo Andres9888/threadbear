@@ -22,7 +22,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-export type KeptFolder = { poolId: string; folder: string };
+type KeptFolder = { poolId: string; folder: string };
 
 // path: a path in a kept folder, or in a worktree of a repo kept in one.
 // repo: one checked out under a kept folder. holds: the thread's own
