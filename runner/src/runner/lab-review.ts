@@ -522,7 +522,7 @@ export const labReviewPart = {
 export function reviewPicker(runner: Runner, rec: ThreadRecord, exclude: string[] = [], only?: string): (provider: Provider) => Account | undefined {
   const accounts = runner.usableAccounts().filter((a) => !exclude.includes(a.id));
   const pools = runner.pools();
-  const kept = only === undefined ? poolKeeping(runner, rec) : pools.find((p) => p.id === only);
+  const kept = only === undefined ? poolKeeping(runner, rec) : runner.poolsWithLoginless().find((p) => p.id === only);
   if (only !== undefined && !kept) return () => undefined;
   // Logins kept for certain folders never review anything else.
   const keptIds = new Set(pools.filter((p) => p.folders?.length).flatMap((p) => p.accountIds));
@@ -552,9 +552,11 @@ export function keptForPool(runner: Runner, rec: ThreadRecord): boolean {
 // That pool: the one its folder is kept for, or the folder it came from. A
 // thread's worktree sits beside the repo (<repo>-threads/slot-n), outside
 // the kept folder, but it's still that pool's work (Grok's review, 15 Nov
-// 2026: a Convex thread in a worktree was reviewed off the Convex pool).
+// 2026: a Convex thread in a worktree was reviewed off the Convex pool). One
+// with no login on this machine still keeps its folders, and then nobody
+// here can review them.
 export function poolKeeping(runner: Runner, rec: ThreadRecord): Pool | undefined {
-  const pools = runner.pools();
+  const pools = runner.poolsWithLoginless();
   return runner.keptPool(rec) ?? poolForFolder(pools, rec.cwd) ?? (rec.poolId ? pools.find((p) => p.id === rec.poolId && p.folders?.length) : undefined);
 }
 

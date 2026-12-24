@@ -238,12 +238,23 @@ export type CouncilRecord = {
   // from it and the chairs read it, so a thread that moves meanwhile
   // doesn't put its next folder in front of the seats.
   folder?: string;
+  // The repo that folder was a worktree of, for when the worktree is given
+  // back while the council runs.
+  mainFolder?: string;
 };
 
 // A question accepted while the runner was restarting, on the asking
 // thread's record till the runner that takes the thread over starts it
-// (runner/council.ts, kickQueuedCouncil).
-export type QueuedCouncil = Pick<CouncilRecord, 'question' | 'by'> & { askedAt: string };
+// (runner/council.ts, kickQueuedCouncil). `starting`: a council is being
+// started on it now. The question stays until the seats are going, so a
+// runner that stops while the first copy is made leaves it for the next one
+// to start over, and that council's record is thrown away.
+export type QueuedCouncil = Pick<CouncilRecord, 'question' | 'by'> & { askedAt: string; starting?: true };
+
+// One that has waited longer than this isn't started: whoever asked has
+// moved on, and a release that didn't know of it may have been told Stop
+// meanwhile.
+export const COUNCIL_QUEUE_MS = 60 * 60_000;
 
 type Move = { from: CouncilPhase[]; to: CouncilPhase; on: string };
 
@@ -406,11 +417,45 @@ export function seatBrief(p: { question: string; copy: boolean; folder: string; 
   ].filter((l, i, all) => l !== '' || all[i - 1] !== '').join('\n');
 }
 
+// A fenced block in a reply: all of it, and the text inside. One that never
+// closes isn't one.
+type Fenced = { from: number; to: number; text: string; textFrom: number; textTo: number };
+
+function fencedBlocks(text: string): Fenced[] {
+  const out: Fenced[] = [];
+  let open: { mark: string; from: number; textFrom: number } | undefined;
+  for (let at = 0; at <= text.length; ) {
+    const nl = text.indexOf('\n', at);
+    const end = nl < 0 ? text.length : nl;
+    const m = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(text.slice(at, end).replace(/\r$/, ''));
+    // "```x```" on one line is code in a sentence, not the start of a block.
+    if (m && !open && !(m[1]!.startsWith('`') && m[2]!.includes('`'))) open = { mark: m[1]!, from: at, textFrom: end + 1 };
+    else if (m && open && m[1]!.startsWith(open.mark) && !m[2]!.trim()) {
+      const textTo = Math.max(open.textFrom, at - 1);
+      out.push({ from: open.from, to: end, text: text.slice(open.textFrom, textTo), textFrom: open.textFrom, textTo });
+      open = undefined;
+    }
+    if (nl < 0) break;
+    at = nl + 1;
+  }
+  return out;
+}
+
+// A reply with what is inside its fenced blocks blanked out, every character
+// still in its place, for finding headings: a script that writes a file with
+// "## Rival" in it has no such heading. A reply that is one fenced block
+// from end to end is read as it is.
+function outsideFences(text: string): string {
+  let out = text;
+  for (const f of fencedBlocks(text)) out = out.slice(0, f.from) + text.slice(f.from, f.to).replace(/[^\n]/g, ' ') + out.slice(f.to);
+  return out.trim() ? out : text;
+}
+
 // A reply's headings, wherever a model put them: "## Design", "**Design**",
 // "Design:" at the start of a line.
 function hasHeading(text: string, heading: string): boolean {
   const words = heading.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
-  return new RegExp(`^\\s{0,3}(?:#{1,6}\\s*|\\*\\*|__)?(?:\\d+[.)]\\s*)?${words}\\b`, 'im').test(text);
+  return new RegExp(`^\\s{0,3}(?:#{1,6}\\s*|\\*\\*|__)?(?:\\d+[.)]\\s*)?${words}\\b`, 'im').test(outsideFences(text));
 }
 
 // Whether a seat's reply is an answer: the headings it lacks, none for a
@@ -432,21 +477,28 @@ function headingPattern(heading: string, flags: string): RegExp {
   return new RegExp(`^\\s{0,3}(?:#{1,6}\\s*|\\*\\*|__)?(?:\\d+[.)]\\s*)?${words}\\b([^\\n]*)$`, flags);
 }
 
-function sectionOf(text: string, heading: string, all: readonly string[]): string {
-  const at = headingPattern(heading, 'im').exec(text);
-  if (!at) return '';
+type Section = { from: number; to: number; sameLine: string };
+
+function sectionAt(text: string, heading: string, all: readonly string[]): Section | undefined {
+  const plain = outsideFences(text);
+  const at = headingPattern(heading, 'im').exec(plain);
+  if (!at) return undefined;
   const from = at.index + at[0].length;
   let to = text.length;
   for (const h of all) {
     if (h === heading) continue;
     const re = headingPattern(h, 'img');
     re.lastIndex = from;
-    const next = re.exec(text);
+    const next = re.exec(plain);
     if (next && next.index < to) to = next.index;
   }
   // "## Pass mark: under 50 ms" keeps what follows the name on its line.
-  const sameLine = at[1].replace(/^[\s:*_#-]+/, '').replace(/[*_]+\s*$/, '');
-  return `${sameLine}\n${text.slice(from, to)}`.trim();
+  return { from, to, sameLine: at[1]!.replace(/^[\s:*_#-]+/, '').replace(/[*_]+\s*$/, '') };
+}
+
+function sectionOf(text: string, heading: string, all: readonly string[]): string {
+  const s = sectionAt(text, heading, all);
+  return s ? `${s.sameLine}\n${text.slice(s.from, s.to)}`.trim() : '';
 }
 
 // The script a seat gave with its round-1 answer, under `### Script` in
@@ -454,18 +506,20 @@ function sectionOf(text: string, heading: string, all: readonly string[]): strin
 // block of what a command printed is not a script. Writing it then saves
 // the wait for it later (2 minutes 20 of a 9 minute run, 19 Dec 2026).
 export function readSeatScript(answer: string | undefined): string | undefined {
-  const script = findSeatScript(answer);
+  const script = findSeatScript(answer ?? '')?.text;
   return script !== undefined && script.length <= SCRIPT_CHARS ? script : undefined;
 }
 
-// The same, however long it is.
-function findSeatScript(answer: string | undefined): string | undefined {
-  const section = sectionOf(answer ?? '', 'Measurement', SEAT_HEADINGS);
-  const at = /^\s{0,3}(?:#{1,6}\s*|\*\*|__)?Script\b[^\n]*$/im.exec(section);
-  if (!at) return undefined;
-  const m = /(^|\n)[ \t]*(`{3,}|~{3,})[^\n]*\n([\s\S]*?)\n[ \t]*\2[ \t]*(?=\n|$)/.exec(section.slice(at.index + at[0].length));
-  const script = m?.[3];
-  return script?.trim() ? script : undefined;
+// The same, however long it is, and where it is in the answer.
+function findSeatScript(answer: string): Fenced | undefined {
+  const section = sectionAt(answer, 'Measurement', SEAT_HEADINGS);
+  if (!section) return undefined;
+  const re = /^\s{0,3}(?:#{1,6}\s*|\*\*|__)?Script\b[^\n]*$/gim;
+  re.lastIndex = section.from;
+  const at = re.exec(outsideFences(answer));
+  if (!at || at.index >= section.to) return undefined;
+  const block = fencedBlocks(answer).find((f) => f.from >= at.index && f.to <= section.to);
+  return block?.text.trim() ? block : undefined;
 }
 
 // What is kept of a seat's round-1 answer. One too long to keep whole gives
@@ -473,12 +527,12 @@ function findSeatScript(answer: string | undefined): string | undefined {
 // still reach the others, and the script is kept apart from it.
 function keepAnswer(text: string): Pick<CouncilSeat, 'answer' | 'script' | 'overlongScript'> {
   const whole = text.trim();
-  const script = whole.length > COUNCIL_ANSWER_CHARS ? findSeatScript(whole) : undefined;
-  if (script === undefined) return { answer: cutAnswer(whole) };
+  const found = whole.length > COUNCIL_ANSWER_CHARS ? findSeatScript(whole) : undefined;
+  if (!found) return { answer: cutAnswer(whole) };
+  const script = found.text;
   const note = `\n(${script.length.toLocaleString('en-US')} characters in all: the rest of this script is left out here, not missing.)`;
   const room = COUNCIL_ANSWER_CHARS - (whole.length - script.length) - note.length;
-  const at = whole.indexOf(script);
-  const answer = cutAnswer(`${whole.slice(0, at)}${room > 0 ? cutSafely(script, room, '…') : ''}${note}${whole.slice(at + script.length)}`);
+  const answer = cutAnswer(`${whole.slice(0, found.textFrom)}${room > 0 ? cutSafely(script, room, '…') : ''}${note}${whole.slice(found.textTo)}`);
   return { answer, ...(script.length <= SCRIPT_CHARS ? { script } : { overlongScript: script.length }) };
 }
 
@@ -624,12 +678,9 @@ export function scriptBrief(e: CouncilEvidence, minutes: number): string {
 // first one anywhere.
 export function readScript(reply: string | undefined): string | undefined {
   const text = reply ?? '';
-  const at = headingPattern('Script', 'im').exec(text);
-  for (const from of [at ? at.index : 0, 0]) {
-    const m = /(^|\n)[ \t]*(`{3,}|~{3,})[^\n]*\n([\s\S]*?)\n[ \t]*\2[ \t]*(?=\n|$)/.exec(text.slice(from));
-    if (m?.[3].trim()) return m[3];
-  }
-  return undefined;
+  const at = headingPattern('Script', 'im').exec(outsideFences(text))?.index ?? 0;
+  const blocks = fencedBlocks(text).filter((f) => f.text.trim());
+  return (blocks.find((f) => f.from >= at) ?? blocks[0])?.text;
 }
 
 const SCRIPT_REMINDER = 'Your reply had no script in it: no fenced code block that opens and closes. Reply once more with the heading `## Script` and the whole shell script in one fenced code block. Don\'t do more work first.';
@@ -639,12 +690,14 @@ function overlongReminder(chars: number): string {
   return `Your script arrived whole, but it is ${chars.toLocaleString('en-US')} characters and the most that can be passed on is ${most}, so it can't be run yet. Reply once more with the heading \`## Script\` and a script under ${most} characters in one fenced code block that measures the same thing: generate test data and repeated code in the script rather than writing them out. Don't do more work first.`;
 }
 
-// Whose council it is, for a seat asked to run something: said as it is,
-// never that the user asked when the agent did it by itself.
+// Whose council it is, for a seat asked to run something: only what the
+// runner knows. The user typed /council, or the thread's agent started it
+// with ask_council, where all that is known of the user is whether their
+// last message there spoke of a council (userAskedForCouncil).
 function askedBy(by: CouncilRecord['by']): string {
   if (!by) return 'The user asked for this council themselves, with /council.';
-  if (!by.own) return "The user asked for this council in the thread that started it, and that thread's agent put the question.";
-  return "The agent of the thread that started this council did so on its own: the user did not ask for it. They have the council feature switched on, which lets an agent do that.";
+  const agent = 'An agent started this council from a thread whose user has the council feature switched on';
+  return by.own ? `${agent}. It did so on its own: as far as Threadbear can tell, that user had not asked for one.` : `${agent}, after a message from that user that spoke of a council.`;
 }
 
 // What the seat that runs a measurement starts with, in a fresh copy with
@@ -1463,9 +1516,16 @@ export const COUNCIL_ASK_FACTS = 8;
 // council", "/council" partway through a message, the chip's own message).
 // Read from the thread's events by the runner, never from what the agent
 // passes.
+// Not where all they said of it is that they don't want one ("don't ask the
+// council"), and their latest word on it is the one that counts.
 export function userAskedForCouncil(said: readonly string[]): boolean {
-  return said.some((s) => /\bcouncil\b/i.test(s));
+  const last = said.findLast((s) => /\bcouncil\b/i.test(s));
+  return last !== undefined && /\bcouncil\b/i.test(last.replace(NOT_WANTED, ' '));
 }
+
+// "Why don't we ask the council?" and "don't forget to ask the council" do
+// ask for one.
+const NOT_WANTED = /(?<!\bwhy )\b(?:don['’]?t|do not|never|not to|no need to|needn['’]?t|shouldn['’]?t|without)\s+(?!forget|hesitate|be afraid)(?:\w+\s+){0,2}?(?:ask|asking|run|running|use|using|start|starting|call|calling|consult|consulting|involve|involving|bother|want|need|get|have|put|send|the|a)\b(?:(?!\b(?:but|and|until|till|before|unless)\b)[^.,;:!?\n]){0,40}?\bcouncil\b/gi;
 
 // The question the seats get: the agent's wording, then what it says it
 // has checked, marked as its claims. Its own preferred answer is never
@@ -1500,13 +1560,11 @@ export const COUNCIL_QUEUED = 'Council · queued';
 export const COUNCIL_START_REASON = 'The queued council starts';
 export const COUNCIL_NOT_STARTED_REASON = "The council it queued didn't start";
 
-export function notStartedNotice(question: string, why: string): string {
-  return [
-    `[Threadbear] The council you queued (ask_council) while the runner was restarting didn't start: ${why}`,
-    '',
-    'The question you put:',
-    fence(clip(question, 2000)),
-  ].join('\n');
+// Says nothing of the question or the reason: that can be that the question
+// is about work kept to another pool's logins, and the agent may be on one
+// outside it by now. The user has it all in a note.
+export function notStartedNotice(): string {
+  return "[Threadbear] The council you queued (ask_council) while the runner was restarting didn't start. A note in this thread, which the user can see, says why. Don't ask for it again by yourself: tell the user it didn't start and that the note has the reason, then end your turn.";
 }
 
 // What wakes the agent that asked, with the answer the user can already

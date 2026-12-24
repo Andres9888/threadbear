@@ -29,21 +29,40 @@ eyes, the measurement, the attack rounds, the card and Finish now on
 later that day.
 
 - **Before it starts.** The question and facts are read for work kept in
-  a pool's folder: a path inside one (`~`, `..` and links followed), or
-  `owner/repo` of a GitHub remote of a checkout in one. If the thread
+  a pool's folder: a path inside one or in a worktree of a repo in one
+  (`~`, `..` and links followed), or the address of a repo checked out in
+  one, submodules included (the host counts, so the same name on GitLab
+  isn't the one on GitHub). The thread's own folder is read the same way,
+  and a checkout with a kept folder inside it is refused, as the copies
+  would hold it. A repo that is also the thread's own checkout, or is
+  checked out at a folder of one of the user's projects, doesn't count by
+  name, as scratch copies of the user's own public repos sit in kept
+  folders. That needs the other checkout to be outside every kept folder
+  and not a worktree of one inside, and a path in a kept folder always
+  counts. It guards against an accident by an honest user or agent, not
+  someone set on getting round it. If the thread
   isn't kept to that pool, nothing starts and nothing is sent, and the
   agent is told to move the thread there and ask again. On 21 and 22 Dec
   2026 councils were asked about such work from folders nobody kept, so
   it went to other logins. The check reads git's config files itself
   (`runner/src/kept-mentions.ts`), stops at four folders down, 20,000
-  folders or 8 seconds, and refuses if it couldn't finish. It is made
-  again when a queued council really starts, and on each fact the user
+  folders or 8 seconds, and refuses if it couldn't finish. The four
+  folders are the one limit it doesn't refuse on: a repo further down
+  isn't found by its name, as otherwise any deep folder would stop every
+  council. It is made again if the thread's folder or pool changed while
+  it ran, when a queued council really starts, and on each fact the user
   adds. The folder and pool are written on the record at the start, and
   every later seat, chair and copy uses those, wherever the thread moves.
+  Each later message to a seat, and the answer to the agent that asked,
+  goes only if its login is still in that pool.
 - **Asked while the runner restarts.** It is kept on the thread's record
   (`councilNext`) and started by the next runner, once. It used to be
   refused with "try again in a minute", which could not work: the restart
-  was waiting for the very turn that was trying again.
+  was waiting for the very turn that was trying again. Every council is
+  kept there from before its first copy until its seats are going, so a
+  crash or restart in between starts it over. After an hour it is dropped
+  and the user told, so an old release put back for a day, which ignores
+  the field, doesn't leave one to start out of nowhere.
 - **Round 1.** Up to three seats on three labs, each a thread of its
   own in its own copy of the folder, with no more access than the asking
   thread has. Each must answer under four headings (Design, Rival,
@@ -66,14 +85,19 @@ later that day.
   script may be 60,000 characters. A longer one is sent back once with
   that reason. (Until 24 Dec 2026 every reply was cut to 16,000 before
   its script was looked for, so four scripts of 19,000 to 26,000 were
-  called missing.) The brief says truthfully who asked for the council,
+  called missing.) The brief says who asked for the council as far as
+  Threadbear knows (the user typed `/council`, an agent started it after
+  the user's message spoke of one, or an agent did so unasked),
   that running this script is what the thread is for, and that installing
   packages the usual way and removing the script's own files are fine.
   Anything else is still a reason to refuse, no permission is loosened,
   and a refused script is reported, never run by the runner or passed to
   another seat. The
   script and what it printed are kept on the council's record as
-  Evidence 1, so they outlive the copy. Only what the runner read from
+  Evidence 1, so they outlive the copy (a script over 20,000 characters
+  only until the council ends, as it is in a file of its own). The script
+  is written into the copy in place of any file of that name, and an
+  output file already there is deleted first. Only what the runner read from
   the output file counts: a seat that reports without one leaves the
   evidence "not run", with why. If the chair finds nothing worth
   measuring, or the folder can't be copied, the answer says nothing was

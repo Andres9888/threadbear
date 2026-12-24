@@ -433,24 +433,43 @@ Claude, Codex and Gemini are working on it alone, ..."), then
   With one answer in, it ends as "The council ran short". Once the chair
   is deciding the command changes nothing and a note says so.
 - **Not started, for work kept to a pool.** When the question or a fact
-  names a path in a folder a pool is kept for, or a GitHub repo checked
-  out in one, and the thread isn't kept to that pool, `/council` gets a
-  `system.note` "The council didn't start: ..." and `ask_council` fails
-  with "Not started: ...", each saying what was found and where to move the
-  thread. No seat thread, copy or model call is made. A message meant as
-  a fact is checked too: its note says it went to nobody.
-- **Asked while the runner restarts.** Nothing is refused. `/council` gets
-  a `system.note` "Council · queued: ..." and `ask_council` a result that
-  starts "Queued:" and tells the agent to end its turn. The question is on
-  the thread's record (`councilNext`), and the next runner starts it once,
-  in a turn that opens with a `user.message` of `origin: 'runner'` and
-  `wakeReason: 'The queued council starts'`. Every check is made again
-  then. If one says no, a `system.note` "The queued council didn't start:
-  ..." says why, and the agent that asked is woken with it (`wakeReason:
-  "The council it queued didn't start"`), or, after `/council`, the turn
-  ends in Needs you with that as its ask. The summary
-  has no `council` until it starts. Stop, `/council stop`, archiving,
-  deleting the thread or going back to an earlier message drops it.
+  names a path in a folder a pool is kept for (or in a worktree of a repo
+  there), or a repo checked out in one, or the thread's own checkout has
+  such a folder inside it, and the thread isn't kept to that pool,
+  `/council` gets a `system.note` "The council didn't start: ..." and
+  `ask_council` fails with "Not started: ...", each saying what was found
+  and where to move the thread. No seat thread, copy or model call is
+  made. A repo that is also the thread's own checkout, or checked out at a
+  folder of one of the user's projects, doesn't count by name. A message
+  meant as a fact is checked too: its note says it went to nobody.
+- **Kept to a pool.** The pool is written down at the start and looked at
+  again each time something is sent. A seat whose thread is on a login
+  outside it by then is sent no attack round, script or reminder, and the
+  answer says so. An asking agent on one isn't woken with the answer,
+  which says why and ends on the user's card.
+- **Asked while the runner restarts.** `threads.send` is refused as busy
+  for a thread the old runner isn't keeping, `/council` or not, and the
+  app sends it again. Behind a turn under way, `/council` waits in the
+  thread's queue and crosses with it, as any message does. `ask_council`
+  gets a result that starts "Queued:" and tells the agent to end its turn,
+  and so does `/council`, with a `system.note` "Council · queued: ...",
+  when its turn does run on the old runner (background work holds the
+  thread there). The question is on the thread's record (`councilNext`),
+  and the next runner starts it once, in a turn that opens with a
+  `user.message` of `origin: 'runner'` and `wakeReason: 'The queued
+  council starts'`. It is there from before the first copy is made until
+  the seats are going, so a runner that stops in between has the next one
+  start it over. Every check is made again then. If one says no, a
+  `system.note` "The queued council didn't start: ..." says why. After
+  `/council` the turn ends in Needs you with that as its ask. An agent that
+  asked is woken (`wakeReason: "The council it queued didn't start"`) and
+  told only that it didn't start and that the thread's note says why: not
+  the question, nor what was found. Until it starts the summary has no
+  `council`, and `waitState` is `working`. Stop, `/council stop`,
+  archiving, deleting the thread, going back to an earlier message, a turn
+  cut short or a card that lapsed in the handover drops it, and one the
+  agent asked for on its own is given back to its count. One over an hour
+  old isn't started: a `system.note` says so and the thread is unread.
 - **Stopping.** `/council stop`, `threads.interrupt` on the asking thread
   while it has no turn, archiving it or deleting it all end the council
   at any stage: a `system.note` "The council stopped: ..." and the

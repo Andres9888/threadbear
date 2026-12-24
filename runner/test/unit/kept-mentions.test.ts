@@ -4,8 +4,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { tmpDir } from '../helpers/fakes.ts';
-import { findKeptMentions, namesRepo, remoteUrls, repoName, type KeptMentionsOptions } from '../../src/kept-mentions.ts';
+import { addressesIn, findKeptMentions, namesRepo, remoteUrls, repoOf, type KeptMentionsOptions } from '../../src/kept-mentions.ts';
 
 // A home with ~/work kept for a pool, and a checkout two folders down.
 function setup() {
@@ -70,9 +71,18 @@ test('kept mentions: a repo checked out under one, by owner and name together', 
     'acme/app#7 is the one.',
     'It is acme/app.',
     'https://example.com/?u=github.com%2Facme%2Fapp',
+    'https://github.com/acme/%61pp/pull/7',
+    'git%40github.com%3Aacme%2Fapp',
+    'gh pr diff 7 --repo=github.com/acme/app',
+    'repo:acme/app is:open',
+    'ssh://git@ssh.github.com:443/acme/app.git',
+    'https://github.com:443/acme/app',
+    'https://raw.githubusercontent.com/acme/app/main/a.ts',
+    '**acme/app**, and _acme/app_',
+    'git clone https://github.com/acme/app.GIT',
   ]) assert.deepEqual(await s.said(text), ['acme/app'], text);
   // The owner alone never counts, nor a package or a folder of that name.
-  for (const text of ['https://github.com/acme/site', 'acme/app-two', 'acme/app.js', 'my-acme/app', '@acme/app on npm', '/srv/acme/app/x', 'src/acme/app', 'acme and app']) assert.deepEqual(await s.said(text), [], text);
+  for (const text of ['https://github.com/acme/site', 'acme/app-two', 'acme/app.js', 'my-acme/app', '@acme/app on npm', '/srv/acme/app/x', 'src/acme/app', 'acme and app', 'https://gitlab.com/acme/app', 'git@gitlab.com:acme/app.git']) assert.deepEqual(await s.said(text), [], text);
   assert.equal((await s.ask('acme/app')).mentions[0]!.at, s.app);
 });
 
@@ -96,9 +106,9 @@ test('kept mentions: worktrees, submodules, bare clones and folders kept inside 
   const both = await s.ask('acme/app and ~/work/pr12/app/a', { folders: [{ poolId: 'work', folder: '~/work' }, { poolId: 'inner', folder: '~/work/pr12' }] });
   assert.deepEqual(both.mentions.map((m) => m.poolIds), [['inner'], ['inner']]);
   assert.deepEqual(remoteUrls('[remote "a"]\nurl = x:o/r\npushurl = "y:o/r"\n[lfs]\nurl = z\n[submodule "s"]\n url = q:o/s'), ['x:o/r', 'y:o/r', 'q:o/s']);
-  assert.equal(repoName('/Users/someone/dev/app'), undefined, 'a folder on this disk has no owner');
-  assert.equal(repoName('https://token@github.com/Acme/App.git'), 'acme/app');
-  assert.ok(!namesRepo('/home/acme/app', 'acme/app'));
+  assert.equal(repoOf('/Users/someone/dev/app'), undefined, 'a folder on this disk has no owner');
+  assert.deepEqual(repoOf('https://token@github.com/Acme/App.git'), { host: 'github.com', name: 'acme/app' });
+  assert.ok(!namesRepo(addressesIn('/home/acme/app'), { name: 'acme/app' }));
 });
 
 test('kept mentions: a check that cannot finish says so, never "nothing"', async () => {
@@ -115,5 +125,121 @@ test('kept mentions: a check that cannot finish says so, never "nothing"', async
     } finally {
       fs.chmodSync(path.join(s.kept, 'd0'), 0o700);
     }
+  }
+});
+
+// 24 Dec 2026: scratch clones of the user's own public repos sat under a kept
+// folder, so every question with this app's own address in it was refused.
+test("kept mentions: a repo that is also the user's own checkout outside is not kept by a copy of it inside", async () => {
+  const s = setup();
+  const url = 'https://github.com/acme/app/pull/7';
+  const mine = s.checkout('dev/app', 'https://github.com/acme/app.git');
+  fs.mkdirSync(path.join(mine, 'src'));
+  assert.deepEqual(await s.said(url), ['acme/app'], 'a checkout nobody said is theirs changes nothing');
+  assert.deepEqual(await s.said(url, { own: [path.join(mine, 'src')] }), [], "the thread's own checkout, from a folder in it");
+  assert.deepEqual(await s.said(url, { projects: [mine] }), [], "one of the user's projects");
+  assert.deepEqual(await s.said(url, { projects: [path.join(s.home, 'dev')] }), ['acme/app'], 'a folder that only has it inside');
+  // A path in the kept folder always counts.
+  assert.deepEqual(await s.said(`${url} at ~/work/pr12/app/a.ts`, { own: [mine], projects: [mine] }), ['~/work/pr12/app/a.ts']);
+  // Their other repo says nothing about this one.
+  assert.deepEqual(await s.said(url, { own: [s.checkout('dev/site', 'https://github.com/acme/site')] }), ['acme/app']);
+  // One inside a kept folder, or a worktree of one there, isn't their own.
+  assert.deepEqual(await s.said(url, { projects: [s.app] }), ['acme/app']);
+  assert.deepEqual(await s.said(url, { projects: [worktreeOf(s.app, path.join(s.home, 'app-threads', 'slot-1'))] }), ['acme/app']);
+});
+
+// As git writes one: a .git file in it, and its own folder in the main one's.
+function worktreeOf(main: string, dir: string): string {
+  const own = path.join(main, '.git', 'worktrees', path.basename(dir));
+  fs.mkdirSync(own, { recursive: true });
+  fs.writeFileSync(path.join(own, 'commondir'), '../..\n');
+  fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(dir, '.git'), `gitdir: ${own}\n`);
+  return dir;
+}
+
+test('kept mentions: a worktree of a repo in a kept folder is kept too, wherever it sits', async () => {
+  const s = setup();
+  const slot = worktreeOf(s.app, path.join(s.home, 'app-threads', 'slot-1'));
+  const named = (await s.ask('Compare a and b in ~/app-threads/slot-1/src/auth.ts')).mentions[0]!;
+  assert.deepEqual([named.said, named.worktree, named.at], ['~/app-threads/slot-1/src/auth.ts', true, s.app]);
+  const own = (await s.ask('Which is better?', { own: [path.join(slot, 'src')], cwd: slot })).mentions[0]!;
+  assert.deepEqual([own.kind, own.worktree, own.at], ['path', true, s.app]);
+  // From beside it, by its name alone.
+  assert.deepEqual(await s.said('See slot-1/src/auth.ts', { cwd: path.join(s.home, 'app-threads') }), ['slot-1/src/auth.ts']);
+  // A worktree of a repo nobody keeps.
+  const free = worktreeOf(s.checkout('dev/site', 'https://github.com/acme/site'), path.join(s.home, 'site-threads', 'slot-1'));
+  assert.deepEqual(await s.said('Which is better?', { own: [free] }), []);
+});
+
+test("kept mentions: a checkout with a kept folder inside it, and plain relative paths from above one", async () => {
+  const s = setup();
+  const mono = s.checkout('mono', 'https://github.com/acme/mono');
+  const inner = path.join(mono, 'private');
+  fs.mkdirSync(inner);
+  fs.mkdirSync(path.join(mono, 'public'));
+  const folders = [{ poolId: 'work', folder: '~/mono/private' }];
+  const m = (await s.ask('Which is better?', { folders, own: [path.join(mono, 'public')] })).mentions;
+  assert.deepEqual(m.map((x) => [x.kind, x.at]), [['holds', inner]]);
+  // In a worktree of it the same folder is there to copy.
+  const slot = worktreeOf(mono, path.join(s.home, 'mono-threads', 'slot-1'));
+  assert.deepEqual(await s.said('Which is better?', { folders, own: [slot] }), [], 'not one without it');
+  fs.mkdirSync(path.join(slot, 'private'));
+  assert.equal((await s.ask('Which is better?', { folders, own: [slot] })).mentions[0]!.kind, 'holds');
+  // A plain folder above one isn't copied, but its paths are read.
+  const above = { cwd: s.home, own: [s.home] };
+  assert.deepEqual(await s.said('Which is better?', above), []);
+  assert.deepEqual(await s.said('Compare work/pr12/app/src/a.ts:12 with other/b.ts.', above), ['work/pr12/app/src/a.ts']);
+  assert.deepEqual(await s.said('A better work/life balance, and/or other/thing', above), [], 'words that lead nowhere');
+});
+
+test("kept mentions: an initialised submodule's own repo, and its submodules'", async () => {
+  const s = setup();
+  // Real git, for where it really keeps them.
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'protocol.file.allow=always', ...args], { cwd, stdio: 'pipe', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' } });
+  const repo = (name: string) => {
+    const dir = path.join(s.home, 'src', name);
+    fs.mkdirSync(dir, { recursive: true });
+    git(dir, 'init', '-q');
+    git(dir, 'commit', '-q', '--allow-empty', '-m', 'first');
+    return dir;
+  };
+  const [leaf, lib, top] = [repo('leaf'), repo('lib'), repo('top')];
+  git(lib, 'submodule', '--quiet', 'add', leaf, 'deep/leaf');
+  git(lib, 'commit', '-q', '-m', 'leaf');
+  git(top, 'submodule', '--quiet', 'add', lib, 'libs/lib');
+  git(top, 'commit', '-q', '-m', 'lib');
+  const at = path.join(s.kept, 'pr13', 'top');
+  git(s.home, 'clone', '-q', '--recurse-submodules', top, at);
+  git(path.join(at, 'libs/lib'), 'remote', 'set-url', 'origin', 'https://github.com/acme/lib');
+  git(path.join(at, 'libs/lib/deep/leaf'), 'remote', 'set-url', 'origin', 'https://github.com/acme/leaf');
+  assert.deepEqual(await s.said('acme/lib'), ['acme/lib']);
+  assert.deepEqual(await s.said('acme/leaf'), ['acme/leaf']);
+});
+
+test('kept mentions: a config is read a line at a time, whatever is in it', async () => {
+  const s = setup();
+  assert.deepEqual(remoteUrls('[remote "a"] ; first\n  URL = git@github.com:acme/app.git # work\n\turl="https://github.com/acme/two" ; x\r\n[Remote "b"] url = q:o/s'), ['git@github.com:acme/app.git', 'https://github.com/acme/two', 'q:o/s']);
+  const from = Date.now();
+  remoteUrls(`[remote "a"]\nurl = x${' '.repeat(300_000)}y\n${' '.repeat(300_000)}[`);
+  assert.ok(Date.now() - from < 1_000, 'a long run of spaces takes no time');
+  fs.writeFileSync(path.join(s.app, '.git', 'config'), ' '.repeat(2 * 1024 * 1024 + 1));
+  assert.match((await s.ask('someone/thing')).incomplete ?? '', /config is too big to check/);
+});
+
+test('kept mentions: what it cannot read stops it, but not in a build folder, nor for words that are no repo', async () => {
+  const s = setup();
+  for (const text of ['and/or', 'A/B', 'read/write, client/server', '24/7 and 1/2', 'no slash']) assert.equal((await s.ask(text, { maxFolders: 0 })).incomplete, undefined, text);
+  if (process.platform === 'win32' || process.getuid?.() === 0) return;
+  const shut = path.join(s.home, 'shut');
+  const locked = path.join(s.kept, 'pr12', 'target');
+  for (const d of [shut, locked]) fs.mkdirSync(d);
+  for (const d of [shut, locked]) fs.chmodSync(d, 0o000);
+  try {
+    assert.equal((await s.ask('someone/thing')).incomplete, undefined, 'build output is not looked in');
+    fs.symlinkSync(shut, path.join(s.kept, 'link'));
+    assert.match((await s.ask('someone/thing')).incomplete ?? '', /link\/\.git couldn't be read \(EACCES\)/);
+  } finally {
+    for (const d of [shut, locked]) fs.chmodSync(d, 0o700);
   }
 });

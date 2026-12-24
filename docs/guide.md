@@ -3384,15 +3384,23 @@ Or write your own question or instruction on the card, as on any other.
   folder and nothing else, so move the thread to the repo the question is
   about before you ask (an agent is told to do the same).
 - **Work kept for one pool.** If the question names a path in a folder a
-  [pool](#accounts) is kept for, or a GitHub repo checked out in one, and the
+  [pool](#accounts) is kept for, or a repo checked out in one, and the
   thread isn't in that folder, the council doesn't start: its seats would
   be on your other logins. Nothing is sent to anyone, and the thread says
-  what it found and which folder to move to. Only that exact repo counts,
-  not everything by the same owner. A message you write while a council
-  runs is checked the same way, and one that names such work goes to
-  nobody. If the check can't finish (a folder it can't read), it says so
-  and doesn't start. It reads names only, so work you describe without a
-  path or repo name isn't caught.
+  what it found and which folder to move to. A worktree of a repo in such
+  a folder counts too, and so does a thread whose own checkout has such a
+  folder inside it, as each seat's copy would include it. Only that exact
+  repo counts, not everything by the same owner. A repo you also work on
+  elsewhere, as this thread's own folder or one of your projects' folders,
+  is yours to ask about by name even with a spare copy in a kept folder,
+  but a path to the spare copy still counts. A message you write while a
+  council runs is checked the same way, and one that names such work goes
+  to nobody. A seat moved to a login outside the pool is sent nothing
+  more, and an agent moved to one isn't told the answer, though you can
+  still read it in the thread. If the check can't finish (a folder it
+  can't read), it says so and doesn't start. It reads names only, so work
+  you describe without a path or repo name isn't caught, and neither is
+  the name of a repo more than four folders down in a kept folder.
 - **If nothing can be measured.** The chair may find nothing worth
   measuring, the script may not arrive in time, or the model running it
   may fail to. The council carries on without it and the answer says
@@ -3424,11 +3432,17 @@ Or write your own question or instruction on the card, as on any other.
 
 The copies are kept while the thread is open, so a seat's thread still
 opens on what it built, and deleted when you archive the thread or ask it
-another question. The scripts and their output are kept with the answer
-whatever happens to the copies. A council carries on when the runner
-restarts for an update. One asked for while it is restarting is queued,
-and starts by itself once the runner is back. Stop, `/council stop`,
-archiving or deleting the thread drops it.
+another question. What a script printed stays with the answer whatever
+happens to the copies, and the script itself is in the thread of the
+model that wrote it.
+
+A council carries on when the runner restarts for an update. One an agent
+asks for while it is restarting is queued, and starts by itself once the
+runner is back. A `/council` you type then waits like any other message.
+The thread shows under Running until it starts. One that has waited over
+an hour isn't started, and the thread says so. Stop, `/council stop`,
+going back to an earlier message, and archiving or deleting the thread
+all drop it.
 
 ## Standing instructions
 <!-- slug: instructions -->

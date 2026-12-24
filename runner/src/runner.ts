@@ -2498,6 +2498,9 @@ export class Runner {
   // runner's own input doesn't count.
   private queueStarts(st: ThreadState): boolean {
     const { rec, rt } = st;
+    // A council the user or its agent asked for starts by itself once the
+    // runner has restarted (runner/council.ts, kickQueuedCouncil).
+    if (rec.councilNext) return true;
     if (!rec.queue.some((q) => !isAutomaticInput(q) && !q.waitForRoom)) return false;
     // Being started on Cloud (cloud-starts.ts).
     if (rec.cloudStart?.step === 'starting') return true;
@@ -5835,8 +5838,9 @@ export class Runner {
     const closing = { stopped: opts.byMike === true };
     // Stop ends a council the thread is waiting on, as it would a turn.
     if (opts.byMike === true && !turn) this.stopCouncil(st, 'you stopped it');
-    // And one still queued for after a restart, whatever the thread is doing.
-    if (opts.byMike === true) this.dropQueuedCouncil(st, 'you stopped it');
+    // And one still queued for after a restart, whoever cut short the turn
+    // that asked for it.
+    if (opts.byMike === true || turn) this.dropQueuedCouncil(st, opts.byMike === true ? 'you stopped it' : 'the turn that asked for it was stopped');
     if (opts.byMike === true && rec.reviewOf && !rec.reviewHeldForMike) {
       rec.reviewHeldForMike = true;
       rec.queue = rec.queue.filter(q => !isReviewReminder(q));

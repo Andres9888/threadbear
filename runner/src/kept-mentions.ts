@@ -6,30 +6,45 @@
 // repo's pull request, put that repo's diff in front of logins outside the
 // pool its folder is kept for.
 //
+// It guards against an accident by an honest user or agent, not someone set
+// on getting round it: ordinary ways to write a path or a repo's address.
+//
 // It only ever reads: folder listings and each checkout's git config, never
 // git itself, so nothing a repo's config names is run. All of it is
-// asynchronous, with limits on how deep, how many folders and how long. When
-// a limit is hit it says so (`incomplete`) rather than answering "none".
+// asynchronous, with limits on how many folders, how big a file and how
+// long. When one is hit, or something can't be read, it says so
+// (`incomplete`) rather than answering "none". One limit is not said: a
+// checkout more than DEPTH folders under a kept folder isn't found by its
+// repo's name (its path still is), as every deep folder would otherwise
+// stop every council.
+import { constants } from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { repoKey } from './move-git.ts';
 
 export type KeptFolder = { poolId: string; folder: string };
 
+// path: a path in a kept folder, or in a worktree of a repo kept in one.
+// repo: one checked out under a kept folder. holds: the thread's own
+// checkout has a kept folder inside it, so a copy of it would too.
 // poolIds: whose folders it is under (a repo may be checked out under two).
 // folder: the kept folder, and `at` where the thing is, a folder a thread
-// could work in.
-export type KeptMention = { kind: 'path' | 'repo'; said: string; poolIds: string[]; folder: string; at: string };
+// could work in. worktree: the path isn't in the kept folder itself.
+export type KeptMention = { kind: 'path' | 'repo' | 'holds'; said: string; poolIds: string[]; folder: string; at: string; worktree?: true };
 
 export type KeptMentions = { mentions: KeptMention[]; incomplete?: string };
 
 export type KeptMentionsOptions = {
   text: string;
   folders: readonly KeptFolder[];
-  // Paths to check besides the ones in the text (the thread's own folder).
-  paths?: readonly string[];
-  // What `../x` in the text is relative to.
+  // The thread's own folders: checked like a path in the text, and so is the
+  // whole checkout around each. Its repo is the user's own when that isn't
+  // kept, so its name in the text says nothing about a kept copy of it.
+  own?: readonly string[];
+  // Folders of the user's projects: a repo checked out at one is their own in
+  // the same way.
+  projects?: readonly string[];
+  // What `../x` and `work/x` in the text are relative to.
   cwd?: string;
   home?: string;
   timeoutMs?: number;
@@ -40,12 +55,17 @@ const TIMEOUT_MS = 8_000;
 const MAX_FOLDERS = 20_000;
 const MAX_TEXT_CHARS = 100_000;
 const MAX_PATHS = 500;
+// A real config is a few KB; one of a repo with thousands of branches, more.
+const MAX_CONFIG_BYTES = 2 * 1024 * 1024;
 // How far under a kept folder a checkout is looked for: <kept>/pr1/app is 2.
 const DEPTH = 4;
 // Under a kept folder that is itself a checkout, whose folders are mostly
 // its own code.
 const DEPTH_IN_CHECKOUT = 2;
 const AT_ONCE = 32;
+// Installed packages and build output: thousands of folders, and some a
+// tool made that can't be read. One that is itself a checkout still counts.
+const NOT_LOOKED_IN = new Set(['node_modules', '.venv', 'venv', '__pycache__', 'target', 'build', 'dist', 'out', 'DerivedData', 'Pods', '.next', '.cache', '.gradle', '.turbo']);
 // Case doesn't tell two folders apart on a Mac's or Windows' usual disk.
 const FOLDS_CASE = process.platform === 'darwin' || process.platform === 'win32';
 
@@ -58,7 +78,8 @@ function codeOf(e: unknown): string {
 }
 
 function isGone(e: unknown): boolean {
-  return ['ENOENT', 'ENOTDIR'].includes(codeOf(e));
+  // ELOOP: a link that only leads to itself, so there is nothing there.
+  return ['ENOENT', 'ENOTDIR', 'ELOOP'].includes(codeOf(e));
 }
 
 function same(p: string): string {
@@ -136,6 +157,28 @@ function pathsIn(text: string, roots: readonly Root[], home: string): string[] {
   return [...out];
 }
 
+// Words with a slash in them and nothing that says they are a path:
+// `work/app/x.ts`, and just as well `and/or`. Only one that leads somewhere
+// real counts (leadsSomewhere).
+const RELATIVE = /(?<![\p{L}\p{N}_.~/@:}-])[\p{L}\p{N}_][\p{L}\p{N}_.-]*\/[^\s"'`<>|*?()[\],;]*/gu;
+
+function relativeIn(text: string): string[] {
+  return [...new Set([...text.matchAll(RELATIVE)].map((m) => m[0].replace(/(?::\d+){1,2}$|#.*$/, '').replace(/[.:!}]+$/, '')))];
+}
+
+async function isThere(file: string): Promise<boolean> {
+  return fsp.lstat(file).then(() => true, () => false);
+}
+
+// Whether `file`, in a kept folder, is more than two words that happen to
+// spell its name ("work/life" from the folder above ~/work): it is the kept
+// folder itself, or the first thing under it is there.
+async function leadsSomewhere(file: string, root: Root): Promise<boolean> {
+  const top = isInside(file, root.real) ? root.real : root.lexical;
+  const first = path.relative(top, file).split(path.sep)[0];
+  return !first || isThere(path.join(top, first));
+}
+
 // The folder a thread could work in for `file`: the checkout it is in, else
 // the kept folder itself.
 async function workFolder(file: string, root: Root): Promise<string> {
@@ -154,106 +197,207 @@ async function workFolder(file: string, root: Root): Promise<string> {
 
 // ------------------------------------------------------------------ repos
 
-// Every remote's address in a git config, and each submodule's. Files it
-// includes aren't followed.
+// Every remote's address in a git config, and each initialised submodule's.
+// Files it includes aren't followed. Read a line at a time with no pattern
+// that can go back over it: a config is somebody else's file.
 export function remoteUrls(config: string): string[] {
   const out: string[] = [];
   let section = '';
-  for (const line of config.split(/\r?\n/)) {
-    const head = /^\s*\[\s*([A-Za-z0-9.-]+)/.exec(line);
-    if (head) section = head[1]!.toLowerCase();
+  for (const raw of config.split('\n')) {
+    let line = raw.trim();
+    if (line.startsWith('[')) {
+      const end = line.indexOf(']');
+      section = line.slice(1, end < 0 ? undefined : end).trim().split(/[\s"]/, 1)[0]!.toLowerCase();
+      line = end < 0 ? '' : line.slice(end + 1).trim();
+    }
     if (section !== 'remote' && section !== 'submodule') continue;
-    const m = /(?:^|\])\s*(?:push)?url\s*=\s*(.+?)\s*$/i.exec(line);
-    if (m) out.push(m[1]!.replace(/^"(.*)"$/, '$1'));
+    const eq = line.indexOf('=');
+    if (eq < 0 || !['url', 'pushurl'].includes(line.slice(0, eq).trim().toLowerCase())) continue;
+    const value = line.slice(eq + 1).trim();
+    const url = value.startsWith('"') ? value.slice(1).split('"', 1)[0]! : value.split(/[#;]/, 1)[0]!.trim();
+    if (url) out.push(url);
   }
   return out;
 }
 
-// "owner/repo", small letters, from a remote's address in any of git's
-// forms; undefined for a folder on this disk or an address with no owner.
-export function repoName(url: string): string | undefined {
-  if (/^(?:[/\\.~]|file:|[A-Za-z]:[\\/])/i.test(url)) return undefined;
-  const key = repoKey(url);
-  const name = key.slice(key.indexOf('/') + 1).replace(/^\/+/, '');
-  return key.includes('/') && /^[^\s/]+(?:\/[^\s/]+)+$/.test(name) ? name : undefined;
+// A repo's address read out of a word: `host` when it says one, and what
+// comes after it, small letters ("acme/app/pull/7").
+type Address = { host?: string; rest: string };
+
+const GITHUB = /(?:^|\.)github(?:usercontent)?\.com$/;
+
+function readAddress(word: string): Address | undefined {
+  const w = word.toLowerCase();
+  const named = (host: string, rest: string): Address => {
+    const gh = GITHUB.test(host);
+    const at = rest.replace(/^\/+/, '');
+    return { host: gh ? 'github.com' : host.replace(/^www\./, ''), rest: gh ? at.replace(/^repos\//, '') : at };
+  };
+  const url = /^([a-z][a-z0-9+.-]*):\/\/(?:[^/@]*@)?([^/:@]+)(?::\d*)?\/(.+)$/.exec(w);
+  if (url) return url[1] === 'file' ? undefined : named(url[2]!, url[3]!);
+  if (/^[/\\.~$@]|^[a-z]:[\\/]/.test(w)) return undefined;
+  const hosted = /^(?:[\w.-]+@)?([\w-]+(?:\.[\w-]+)*\.[a-z]{2,})(?::\d+(?=\/))?[:/](.+)$/.exec(w);
+  if (hosted) return named(hosted[1]!, hosted[2]!);
+  // `repo:acme/app`, or a name of the user's own for a host in ~/.ssh/config:
+  // which host isn't said.
+  const labelled = /^(?:[\w.-]+@)?[\w-]{2,}:(?!\/\/)(.+)$/.exec(w);
+  return { rest: (labelled ? labelled[1]! : w).replace(/^repos\//, '') };
 }
 
-// Whether a text names a repo, by its owner and name together: in an
-// address (https, ssh, git@), `-R owner/repo`, `owner/repo#12`, or bare. Not
-// a package (`@owner/repo`), nor a folder of that name on the way through a
-// local path.
-export function namesRepo(text: string, repo: string): boolean {
-  const re = new RegExp(`(?:(?<![\\w.@-])|(?<=(?:^|\\s)-R))${escapeForRegex(repo)}(?:\\.git)?(?![\\w-]|\\.\\w)`, 'gi');
-  for (const m of text.matchAll(re)) {
-    if (m.index === 0 || text[m.index - 1] !== '/') return true;
-    const before = /[^\s"'`<>()[\]]*$/.exec(text.slice(Math.max(0, m.index - 300), m.index - 1))![0];
-    if (/^file:/i.test(before)) continue;
-    if (before.includes('://') || /(?:^|\/)repos$/i.test(before) || /(?:^|[/@])(?:[\w-]+\.)+[a-z]{2,}$/i.test(before)) return true;
+export type Repo = { host?: string; name: string };
+
+// The repo a remote's address is of; undefined for a folder on this disk or
+// an address with no owner.
+export function repoOf(url: string): Repo | undefined {
+  const a = readAddress(url.trim());
+  const name = a?.rest.replace(/\/+$/, '').replace(/\.git$/, '');
+  return a && name && /^[^\s/]+(?:\/[^\s/]+)+$/.test(name) ? { ...(a.host ? { host: a.host } : {}), name } : undefined;
+}
+
+// Two words with a slash that are only ever prose.
+const PROSE = /^(?:and\/or|either\/or|he\/she|she\/he|his\/her|s\/he|yes\/no|on\/off|true\/false|pass\/fail|read\/write|input\/output|client\/server|before\/after|win\/loss|ci\/cd|tcp\/ip|w\/o|n\/a|\w\/\w|\d+\/\d+)$/;
+
+// The addresses in a text that could name a repo: links, ssh and git@ forms,
+// `-R owner/repo`, `--repo=host/owner/repo`, `owner/repo#12`, or bare. Not a
+// package (`@owner/repo`), nor a path that says it is one.
+export function addressesIn(text: string): Address[] {
+  const out: Address[] = [];
+  for (const m of text.matchAll(/[\p{L}\p{N}_.~$@:/\\+#-]+/gu)) {
+    const word = m[0].replace(/^-R(?=[\w.-]+\/)/, '').replace(/^[_:+#-]+/, '').replace(/[.:_#-]+$/, '');
+    if (!word.includes('/') || PROSE.test(word.toLowerCase())) continue;
+    const a = readAddress(word);
+    if (a && /^[\w.-]+\/[\w.-]/.test(a.rest)) out.push(a);
   }
-  return false;
+  return out;
+}
+
+export function namesRepo(addresses: readonly Address[], repo: Repo): boolean {
+  return addresses.some((a) => {
+    if (a.host && repo.host && a.host !== repo.host) return false;
+    if (!a.rest.startsWith(repo.name)) return false;
+    // `.git`, `/pull/7`, `#12`, `@main`, or the end: not `app-two` or `app.js`.
+    return /^(?:\.git)?\.*(?![\w.-])/.test(a.rest.slice(repo.name.length));
+  });
 }
 
 async function readIfThere(file: string): Promise<string | undefined> {
+  let handle;
   try {
-    return await fsp.readFile(file, 'utf8');
+    // Not waiting on a pipe somebody left there.
+    handle = await fsp.open(file, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+    const stat = await handle.stat();
+    if (!stat.isFile()) return undefined;
+    if (stat.size > MAX_CONFIG_BYTES) throw new Incomplete(`${file} is too big to check`);
+    return await handle.readFile('utf8');
   } catch (e) {
+    if (e instanceof Incomplete) throw e;
     if (isGone(e)) return undefined;
     throw new Incomplete(`${file} couldn't be read (${codeOf(e)})`);
+  } finally {
+    await handle?.close().catch(() => undefined);
   }
 }
 
-// The git config of the checkout whose top is `dir`, following a
-// worktree's or submodule's `.git` file. Undefined when there is none.
-async function configOf(dir: string): Promise<string | undefined> {
+// A checkout: its top, and the git folder that has its config, which for a
+// worktree is its main checkout's.
+type Checkout = { top: string; common: string };
+
+// The checkout whose top is `dir`, following a worktree's or submodule's
+// `.git` file. Undefined when there is none.
+async function checkoutAt(dir: string): Promise<Checkout | undefined> {
   const dotGit = path.join(dir, '.git');
-  const kind = await fsp.stat(dotGit).catch(() => undefined);
-  if (!kind) return undefined;
-  if (kind.isDirectory()) return readIfThere(path.join(dotGit, 'config'));
-  const link = await readIfThere(dotGit);
-  const to = /^gitdir:\s*(.+?)\s*$/m.exec(link ?? '')?.[1];
+  let stat;
+  try {
+    stat = await fsp.stat(dotGit);
+  } catch (e) {
+    if (isGone(e)) return undefined;
+    throw new Incomplete(`${dotGit} couldn't be read (${codeOf(e)})`);
+  }
+  if (stat.isDirectory()) return { top: dir, common: dotGit };
+  const line = (await readIfThere(dotGit))?.split('\n').find((l) => l.startsWith('gitdir:'));
+  const to = line?.slice('gitdir:'.length).trim();
   if (!to) return undefined;
   const gitDir = path.resolve(dir, to);
   const common = (await readIfThere(path.join(gitDir, 'commondir')))?.trim();
-  return readIfThere(path.join(common ? path.resolve(gitDir, common) : gitDir, 'config'));
+  return { top: dir, common: common ? path.resolve(gitDir, common) : gitDir };
+}
+
+// The checkout `file` is in, looking up from it.
+async function checkoutAround(file: string, seen: Map<string, Promise<Checkout | undefined>>): Promise<Checkout | undefined> {
+  for (let dir = file; ; dir = path.dirname(dir)) {
+    let at = seen.get(dir);
+    if (!at) seen.set(dir, (at = checkoutAt(dir)));
+    const found = await at;
+    if (found || dir === path.dirname(dir)) return found;
+  }
+}
+
+// A checkout's main one: itself, unless it is a worktree. A bare repo's
+// worktrees have only its git folder.
+function mainOf(c: Checkout): string {
+  return path.basename(c.common) === '.git' ? path.dirname(c.common) : c.common;
+}
+
+async function reposOf(gitDir: string): Promise<Repo[]> {
+  return remoteUrls((await readIfThere(path.join(gitDir, 'config'))) ?? '').flatMap((url) => repoOf(url) ?? []);
+}
+
+// The repos of a checkout's initialised submodules, and of theirs: git keeps
+// each one's config in a folder of its name (`libs/thing` is two) under
+// `modules` in its parent's git folder.
+async function submodulesIn(modules: string, visit: () => void, deeper = 6): Promise<Repo[]> {
+  const out: Repo[] = [];
+  for (const e of await list(modules)) {
+    if (!e.isDirectory()) continue;
+    visit();
+    const at = path.join(modules, e.name);
+    const isGit = (await list(at)).some((x) => x.name === 'config');
+    if (isGit) out.push(...(await reposOf(at)));
+    if (deeper > 0) out.push(...(await submodulesIn(isGit ? path.join(at, 'modules') : at, visit, deeper - 1)));
+  }
+  return out;
+}
+
+async function list(dir: string) {
+  try {
+    return await fsp.readdir(dir, { withFileTypes: true });
+  } catch (e) {
+    if (isGone(e)) return [];
+    throw new Incomplete(`${dir} couldn't be read (${codeOf(e)})`);
+  }
 }
 
 // Every repo checked out under a kept folder, with where. A checkout isn't
 // looked inside, but for a kept folder that is one itself.
-async function reposUnder(root: Root, o: { visit: () => void }): Promise<{ repo: string; dir: string }[]> {
-  const out: { repo: string; dir: string }[] = [];
-  const take = async (dir: string, config: Promise<string | undefined>) => {
-    for (const url of remoteUrls((await config) ?? '')) {
-      const repo = repoName(url);
-      if (repo) out.push({ repo, dir });
-    }
+async function reposUnder(root: Root, visit: () => void): Promise<{ repo: Repo; dir: string }[]> {
+  const out: { repo: Repo; dir: string }[] = [];
+  const take = async (dir: string, checkout: Checkout | undefined) => {
+    if (!checkout) return;
+    for (const repo of [...(await reposOf(checkout.common)), ...(await submodulesIn(path.join(checkout.common, 'modules'), visit))]) out.push({ repo, dir });
   };
-  const look = async (dir: string, depth: number, deepest: number): Promise<{ dir: string; depth: number; deepest: number }[]> => {
-    o.visit();
-    let entries;
-    try {
-      entries = await fsp.readdir(dir, { withFileTypes: true });
-    } catch (e) {
-      if (isGone(e)) return [];
-      throw new Incomplete(`${dir} couldn't be read (${codeOf(e)})`);
-    }
+  type Next = { dir: string; depth: number; deepest: number };
+  const look = async (dir: string, depth: number, deepest: number): Promise<Next[]> => {
+    visit();
+    const entries = await list(dir);
     const checkout = entries.some((e) => e.name === '.git');
-    if (checkout) await take(dir, configOf(dir));
+    if (checkout) await take(dir, await checkoutAt(dir));
     if (checkout && depth > 0) return [];
     if (checkout) deepest = DEPTH_IN_CHECKOUT;
-    const next = [];
+    const next: Next[] = [];
     for (const e of entries) {
-      if (e.name === '.git' || e.name === 'node_modules') continue;
+      if (e.name === '.git') continue;
       const at = path.join(dir, e.name);
+      if (NOT_LOOKED_IN.has(e.name)) await take(at, await checkoutAt(at).catch(() => undefined));
       // A link to a checkout counts as one here. Any other isn't followed:
       // it could lead anywhere.
-      if (e.isSymbolicLink()) await take(at, configOf(at));
+      else if (e.isSymbolicLink()) await take(at, await checkoutAt(at));
       // A bare clone (app.git).
-      else if (e.isDirectory() && e.name.endsWith('.git')) await take(at, readIfThere(path.join(at, 'config')));
+      else if (e.isDirectory() && e.name.toLowerCase().endsWith('.git')) await take(at, { top: at, common: at });
       else if (e.isDirectory() && depth < deepest) next.push({ dir: at, depth: depth + 1, deepest });
     }
     return next;
   };
-  let left = [{ dir: root.real, depth: 0, deepest: DEPTH }];
+  let left: Next[] = [{ dir: root.real, depth: 0, deepest: DEPTH }];
   while (left.length) {
     const now = left.splice(0, AT_ONCE);
     left = left.concat((await Promise.all(now.map((x) => look(x.dir, x.depth, x.deepest)))).flat());
@@ -263,9 +407,22 @@ async function reposUnder(root: Root, o: { visit: () => void }): Promise<{ repo:
 
 // ---------------------------------------------------------------- the check
 
+// `%2F` and the like as what they stand for, a run at a time, so one that
+// isn't text doesn't cost the rest.
+function decoded(text: string): string {
+  return text.replace(/(?:%[0-9a-f]{2})+/gi, (run) => {
+    try {
+      return decodeURIComponent(run);
+    } catch {
+      return run;
+    }
+  });
+}
+
 async function find(o: KeptMentionsOptions, stopped: () => boolean): Promise<KeptMention[]> {
   const home = o.home ?? os.homedir();
-  const at = (p: string) => path.resolve(o.cwd ?? home, expandHome(p, home));
+  const cwd = o.cwd ?? home;
+  const at = (p: string) => path.resolve(cwd, expandHome(p, home));
   if (o.text.length > MAX_TEXT_CHARS) throw new Incomplete('it is too long to check');
   const roots: Root[] = [];
   for (const f of o.folders) {
@@ -279,36 +436,86 @@ async function find(o: KeptMentionsOptions, stopped: () => boolean): Promise<Kep
     if (!had) mentions.push(m);
     else had.poolIds = [...new Set([...had.poolIds, ...m.poolIds])];
   };
+  const seen = new Map<string, Promise<Checkout | undefined>>();
+  const addPath = async (said: string, file: string, worktree = false) => {
+    const root = rootOf(file, roots);
+    if (root) add({ kind: 'path', said, poolIds: [root.poolId], folder: root.folder, at: await workFolder(file, root), ...(worktree ? { worktree: true as const } : {}) });
+  };
+  // `file`, and the repo it is a worktree of. One in a folder that can't be
+  // read is no use to a model run here either.
+  const addWithMain = async (said: string, file: string) => {
+    await addPath(said, file);
+    const around = await checkoutAround(file, seen).catch(() => undefined);
+    if (around) await addPath(said, mainOf(around), true);
+  };
 
-  const named = [...new Set([...(o.paths ?? []), ...pathsIn(o.text, roots, home)])];
+  // The thread's own folder. A copy of it is of the whole checkout around it.
+  const theirs: Repo[] = [];
+  const ownRepos = async (checkout: Checkout) => {
+    if (rootOf(checkout.top, roots) || rootOf(mainOf(checkout), roots)) return;
+    theirs.push(...(await reposOf(checkout.common)));
+  };
+  for (const said of o.own ?? []) {
+    const file = await realPath(at(said));
+    await addPath(said, at(said));
+    await addPath(said, file);
+    const around = await checkoutAround(file, seen);
+    if (!around) continue;
+    const { top } = around;
+    await addPath(said, top);
+    await addPath(said, mainOf(around), true);
+    for (const root of roots) {
+      // In a worktree it is at the same place as in the main checkout.
+      const main = mainOf(around);
+      const inMain = isInside(root.real, main) && root.real !== main;
+      const here = isInside(root.real, top) ? root.real : inMain ? path.join(top, path.relative(main, root.real)) : undefined;
+      if (here && !isInside(top, root.real) && (await isThere(here))) add({ kind: 'holds', said, poolIds: [root.poolId], folder: root.folder, at: root.real });
+    }
+    await ownRepos(around);
+  }
+
+  const text = decoded(o.text).replace(/\\\//g, '/');
+  const named = pathsIn(text, roots, home);
   if (named.length > MAX_PATHS) throw new Incomplete(`it names more than ${MAX_PATHS} paths`);
   for (const said of named) {
     if (stopped()) return mentions;
     // A network share on Windows, which only looking at would connect to.
     if (process.platform === 'win32' && /^[\\/]{2}/.test(said)) continue;
     const raw = expandHome(said, home);
-    const lexical = at(said);
+    await addPath(said, at(said));
     // Not resolved first: `link/..` is wherever the link goes.
-    const real = await realPath(path.isAbsolute(raw) ? raw : `${o.cwd ?? home}${path.sep}${raw}`);
-    for (const file of new Set([lexical, real])) {
-      const root = rootOf(file, roots);
-      if (root) add({ kind: 'path', said, poolIds: [root.poolId], folder: root.folder, at: await workFolder(file, root) });
-    }
+    await addWithMain(said, await realPath(path.isAbsolute(raw) ? raw : `${cwd}${path.sep}${raw}`));
+  }
+  // Most start with nothing that is in the folder, so that is looked up once
+  // for each first word.
+  const starts = new Map<string, boolean>();
+  for (const said of relativeIn(text)) {
+    if (stopped()) return mentions;
+    const first = said.split('/')[0]!;
+    if (!starts.has(first)) starts.set(first, await isThere(path.join(cwd, first)));
+    if (!starts.get(first)) continue;
+    const file = await realPath(path.join(cwd, said));
+    const root = rootOf(file, roots);
+    if (!root || (await leadsSomewhere(file, root))) await addWithMain(said, file);
   }
 
-  const text = o.text.replace(/%2f/gi, '/').replace(/\\\//g, '/');
-  if (!/[\w-]\/[\w.-]/.test(text)) return mentions;
+  const addresses = addressesIn(text);
+  if (!addresses.length) return mentions;
+  for (const dir of o.projects ?? []) {
+    // One that can't be read only leaves its repo counted as kept.
+    const checkout = await checkoutAt(await realPath(at(dir))).catch(() => undefined);
+    if (checkout) await ownRepos(checkout).catch(() => undefined);
+  }
+  const isTheirs = (r: Repo) => theirs.some((x) => x.name === r.name && (!x.host || !r.host || x.host === r.host));
   let visited = 0;
   const visit = () => {
     if (stopped()) throw new Incomplete('it took too long');
     if (++visited > (o.maxFolders ?? MAX_FOLDERS)) throw new Incomplete(`there are more than ${o.maxFolders ?? MAX_FOLDERS} folders to look through`);
   };
   for (const root of roots) {
-    const names = new Map<string, boolean>();
-    for (const { repo, dir } of await reposUnder(root, { visit })) {
-      if (!names.has(repo)) names.set(repo, namesRepo(text, repo));
+    for (const { repo, dir } of await reposUnder(root, visit)) {
       // One in a kept folder inside this one is that folder's.
-      if (names.get(repo) && rootOf(dir, roots) === root) add({ kind: 'repo', said: repo, poolIds: [root.poolId], folder: root.folder, at: dir });
+      if (namesRepo(addresses, repo) && !isTheirs(repo) && rootOf(dir, roots) === root) add({ kind: 'repo', said: repo.name, poolIds: [root.poolId], folder: root.folder, at: dir });
     }
   }
   return mentions;

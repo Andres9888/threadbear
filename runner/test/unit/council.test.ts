@@ -19,6 +19,8 @@ import { folderCopiesRoot, listFolderCopies } from '../../src/folder-copy.ts';
 import { Runner, type Notification } from '../../src/runner.ts';
 import { ThreadStore } from '../../src/store.ts';
 import { nullLogger } from '../../src/log.ts';
+import { ACP_AGENTS } from '../../src/adapters/acp/agents.ts';
+import { poolKeeping, reviewPicker } from '../../src/runner/lab-review.ts';
 
 const END_TURN = 'mcp__threadbear__end_turn';
 const ANSWER = (what: string) => `## Design\nBuild ${what}.\n## Rival\nThe other way.\n## Killable claim\nIt is fast enough.\n## Measurement\nTime both on a real index.`;
@@ -458,8 +460,8 @@ function setup(o: { on?: boolean; grok?: boolean; cfg?: Record<string, unknown>;
 type H = ReturnType<typeof setup>;
 
 // A thread whose first turn is over, as one would be before /council.
-async function asker(h: H): Promise<string> {
-  const { thread } = h.runner.create({ text: 'Plan the archive search.', accountId: 'claude-main' });
+async function asker(h: H, cwd?: string): Promise<string> {
+  const { thread } = h.runner.create({ text: 'Plan the archive search.', accountId: 'claude-main', ...(cwd ? { cwd, worktree: false } : {}) });
   await tick();
   reply(h, thread.id, 'Here are two options.');
   return thread.id;
@@ -1639,10 +1641,10 @@ test('council: a long pick or attack is read before it is cut', () => {
 test('council: the seat that runs a script is told truthfully who asked, and which ordinary things are fine', () => {
   const brief = (by?: CouncilRecord['by']) => measureBrief({ question: 'q', evidence: evidence(), folder: '/c', minutes: 10, by });
   assert.match(brief(), /The user asked for this council themselves, with \/council\. Running council-evidence-1\.sh is the job this thread was started for/);
-  assert.match(brief({ why: 'x' }), /The user asked for this council in the thread that started it, and that thread's agent put the question\./);
+  assert.match(brief({ why: 'x' }), /An agent started this council from a thread whose user has the council feature switched on, after a message from that user that spoke of a council\./);
   const own = brief({ why: 'x', own: true });
-  assert.match(own, /did so on its own: the user did not ask for it\./);
-  assert.ok(!/The user asked/.test(own), 'never that the user asked when they did not');
+  assert.match(own, /It did so on its own: as far as Threadbear can tell, that user had not asked for one\./);
+  for (const b of [own, brief({ why: 'x' })]) assert.ok(!/The user asked/.test(b), 'never that the user asked when only an agent is known to have');
   for (const b of [brief(), own]) {
     assert.match(b, /installing packages with a package manager the usual way/);
     assert.match(b, /removing files or folders the script itself made inside this copy/);
@@ -1787,7 +1789,7 @@ test('council: moving is not offered where it would not help, and a check that c
 
 // The runner of the next release on the same data: every thread but `skip`,
 // which the old one still has.
-function nextRunner(h: H, skip: string[], cfg: Record<string, unknown> = {}) {
+function nextRunner(h: Pick<H, 'home' | 'logins' | 'clock'>, skip: string[], cfg: Record<string, unknown> = {}) {
   const claude = new FakeAdapter();
   const codex = new FakeAdapter('codex');
   const runner = new Runner({ config: testConfig(h.home, { labReview: false, ...cfg }), store: new ThreadStore(h.home), adapters: { claude, codex, grok: new FakeAdapter('grok') }, accounts: h.logins, clock: h.clock, log: nullLogger, defer: (fn) => fn(), copyTranscript: () => false });
@@ -1800,9 +1802,9 @@ function nextRunner(h: H, skip: string[], cfg: Record<string, unknown> = {}) {
 }
 
 // A thread mid-turn on a runner that has begun handing over.
-async function draining(cfg: Record<string, unknown> = {}) {
+async function draining(cfg: Record<string, unknown> = {}, cwd?: string) {
   const h = setup({ grok: true, cfg });
-  const id = await asker(h);
+  const id = await asker(h, cwd);
   h.runner.send(id, 'Run a council on where the index lives.');
   await tick();
   const handed: string[] = [];
@@ -1898,20 +1900,42 @@ test('council: a queued one is checked again as it really starts, and its agent 
   assert.equal(rec.councilNext, undefined);
   assert.match(next.said(id).at(-1)!, /^The queued council didn't start: it names .*index, which is inside .*, a folder kept for Work's logins/);
   assert.ok([...next.runner.threads.values()].every((t) => !t.rec.councilOf));
+  // The agent may be on a login outside that pool: what it gets says only
+  // that it didn't start.
+  const woken = next.claude.sessions.flatMap((x) => x.sent).map((m) => m.text).join('\n');
+  assert.match(woken, /The council you queued \(ask_council\) while the runner was restarting didn't start\. A note in this thread, which the user can see, says why\./);
+  for (const secret of [kept, 'index in', 'Work', 'kept for']) assert.ok(!woken.includes(secret), secret);
 });
 
-test('council: /council typed while the runner hands over is queued the same way', async () => {
-  const { h, id, handed } = await draining();
-  reply(h, id, 'Done.');
-  await until('the handover', () => handed.length === 1);
-  const next = nextRunner(h, []);
-  next.runner.refuseNewTurns('The runner is restarting; send again in a moment.');
-  const st = next.runner.threads.get(id)!;
-  next.runner.sendTo(st, '/council phone or runner?', []);
+test('council: /council typed during a restart goes as any message does: refused, carried across, or queued', async () => {
+  // Behind a turn, it crosses in the thread's queue.
+  const a = await draining();
+  a.h.runner.send(a.id, '/council phone or runner?');
   await tick();
-  assert.deepEqual([st.rec.councilNext?.question, st.rec.council], ['phone or runner?', undefined]);
-  assert.match(next.said(id).at(-1)!, /^Council · queued: the runner is restarting, so it starts by itself/);
-  next.runner.flush();
+  assert.equal(a.h.rec(a.id).councilNext, undefined);
+  reply(a.h, a.id, 'Done.');
+  await until('the handover', () => a.handed.length === 1);
+  const b = nextRunner(a.h, [a.id]);
+  b.runner.adopt(a.id);
+  b.runner.reconcileWaits();
+  const crossed = b.runner.threads.get(a.id)!;
+  await until('the seats', () => (crossed.rec.council?.seats.length ?? 0) >= 2);
+  // To a runner taking no more messages, it is turned away with them, and
+  // the app sends it again.
+  b.runner.refuseNewTurns('The runner is restarting; send again in a moment.');
+  assert.throws(() => b.runner.send(a.id, '/council another?'), /restarting; send again/);
+
+  // Where a background job holds the thread on the old runner, a message is
+  // answered there: the question is kept for the next one.
+  const h = setup({ grok: true });
+  const id = await asker(h);
+  h.session(id).out({ kind: 'tasks', tasks: [{ id: 'b1', type: 'local_bash', kind: 'shell', description: 'npm test' }] });
+  await h.runner.beginDrain([id], { onHandedOver: () => {}, backgroundMs: 30 * 60_000 });
+  h.runner.send(id, '/council phone or runner?');
+  await tick();
+  assert.deepEqual([h.rec(id).councilNext?.question, h.rec(id).council], ['phone or runner?', undefined]);
+  assert.match(h.said(id).at(-1)!, /^Council · queued: the runner is restarting, so it starts by itself/);
+  h.runner.flush();
   const third = nextRunner(h, []);
   third.runner.reconcileWaits();
   const rec = third.runner.threads.get(id)!.rec;
@@ -1926,4 +1950,321 @@ test('council: the tool tells the agent to move to the repo the question is abou
   const { buildThreadbearTools } = await import('../../src/threadbear-mcp.ts');
   const tool = buildThreadbearTools(h.runner, id, Date.now, undefined, undefined, undefined, { council: true }).find((t) => t.name === 'ask_council')!;
   assert.match(tool.description, /code in another repo\? move_thread there first, then ask/);
+});
+
+test('council: a queued one shows as working, hides the chip, and goes with the turn that asked or after an hour', async () => {
+  const { h, id, handed } = await draining();
+  // The agent's own, so there is a count to give back.
+  h.rec(id).councilOwn = 0;
+  const own = (runner: Runner) => runner.askCouncil(id, { question: 'Which cache is better, a or b?', why: 'Costly.', userAsked: false });
+  await own(h.runner);
+  assert.equal(h.rec(id).councilOwn, 1);
+  // Cut short by something that isn't the user (its cards lapsing, say).
+  h.runner.interrupt(id);
+  assert.deepEqual([h.rec(id).councilNext, h.rec(id).councilOwn], [undefined, 0]);
+  assert.ok(h.said(id).includes('The queued council was dropped: the turn that asked for it was stopped.'));
+  h.session(id).result('interrupted');
+  await until('the handover', () => handed.length === 1);
+
+  const g = await draining();
+  assert.ok(!(await g.ask()).failed);
+  const s = g.h.session(g.id);
+  s.out({ kind: 'tasks', tasks: [{ id: 'b1', type: 'local_bash', kind: 'shell', description: 'npm test' }] });
+  reply(g.h, g.id, 'Queued.', { needs: 'you', asks: [{ question: 'Which?', options: [{ label: 'a', does: 'a' }, { label: 'b', does: 'b' }] }] });
+  await tick();
+  s.out({ kind: 'tasks', tasks: [] });
+  assert.equal(g.h.runner.threads.get(g.id)!.rt.turn, undefined);
+  assert.equal(g.h.runner.get(g.id).waitState, 'working');
+  assert.ok(!(g.h.runner.get(g.id).actions ?? []).some((x) => x.id === 'council.ask'));
+  g.h.runner.dropQueuedCouncil(g.h.runner.threads.get(g.id)!, 'test');
+  assert.equal(g.h.runner.get(g.id).waitState, 'needsYou');
+  assert.ok((g.h.runner.get(g.id).actions ?? []).some((x) => x.id === 'council.ask'), 'and is back with the card');
+
+  // A release that knows nothing of it ran in between, for longer than an hour.
+  const late = await draining();
+  assert.ok(!(await late.ask()).failed);
+  reply(late.h, late.id, 'Queued.');
+  await until('the handover', () => late.handed.length === 1);
+  late.h.clock.advance(61 * 60_000);
+  const next = nextRunner(late.h, []);
+  next.runner.reconcileWaits();
+  await tick();
+  assert.equal(next.starts(late.id), 0);
+  assert.equal(next.runner.threads.get(late.id)!.rec.councilNext, undefined);
+  assert.ok(next.said(late.id).some((n) => /^The queued council was dropped: it waited over an hour for the runner/.test(n)));
+  assert.equal(next.runner.get(late.id).waitState, 'needsYou');
+});
+
+test('council: a card lapsing during a handover drops the queued council, and the agent is told to ask again', async () => {
+  const { h, id, handed } = await draining();
+  await h.runner.askCouncil(id, { question: 'Which cache is better, a or b?', why: 'Asked.', userAsked: true });
+  void h.session(id).sink.requestApproval({ toolUseId: 'tu1', name: 'Bash', title: 'ls -la logs', input: { command: 'ls -la logs' }, canAlwaysAllow: true, signal: new AbortController().signal });
+  await tick();
+  // Checked as main.ts's timer does, before the card's limit and after it.
+  for (let i = 0; i < 40 && !handed.length; i++) { h.clock.advance(60_000); await tick(); }
+  await until('the handover', () => handed.length === 1);
+  const rec = JSON.parse(fs.readFileSync(path.join(h.home, 'threads', id, 'thread.json'), 'utf8'));
+  assert.equal(rec.councilNext, undefined);
+  assert.match(rec.queue.at(-1).text, /lapsed unanswered[\s\S]*- the council you had queued/);
+});
+
+test("council: a runner that stops while the first copy is made leaves the question, and the next starts it once", async () => {
+  // A drain that begins during the copy: no thread can be made any more.
+  const h = setup({ grok: true });
+  const id = await asker(h, repo());
+  h.runner.send(id, '/council phone or runner?');
+  await until('the copy to begin', () => Boolean(h.rec(id).councilNext?.starting));
+  // What a crash at this moment leaves on disk.
+  const crashed = tmpDir();
+  fs.cpSync(h.home, crashed, { recursive: true });
+  const handed: string[] = [];
+  await h.runner.beginDrain([id], { onHandedOver: (x) => handed.push(x) });
+  await until('the handover', () => handed.length === 1);
+  assert.ok(h.said(id).some((n) => /^Council · queued: the runner began restarting before its seats were going/.test(n)));
+  for (const [what, home] of [['drained', h.home], ['crashed', crashed]] as const) {
+    const saved = JSON.parse(fs.readFileSync(path.join(home, 'threads', id, 'thread.json'), 'utf8'));
+    assert.equal(saved.councilNext.question, 'phone or runner?', what);
+    const next = nextRunner({ home, logins: h.logins, clock: h.clock }, []);
+    next.runner.reconcileWaits();
+    next.runner.reconcileWaits();
+    const st = next.runner.threads.get(id)!;
+    await until(`the seats (${what})`, () => !st.rec.councilNext && (st.rec.council?.seats.length ?? 0) >= 2);
+    next.runner.reconcileWaits();
+    await tick();
+    assert.equal(next.starts(id), 1, what);
+    const seats = [...next.runner.threads.values()].filter((t) => t.rec.councilOf === id).map((t) => t.rec.id).sort();
+    assert.deepEqual(seats, st.rec.council!.seats.map((x) => x.threadId).sort(), `${what}: one council's seats and no more`);
+    next.runner.stopCouncil(st, 'test');
+  }
+});
+
+test("council: a queued /council that can't start asks the user, on a card", async () => {
+  const h = setup({ grok: true });
+  const id = await asker(h, repo());
+  h.runner.queueCouncil(h.runner.threads.get(id)!, { question: 'phone or runner?' });
+  h.runner.flush();
+  const next = nextRunner(h, []);
+  const st = next.runner.threads.get(id)!;
+  next.runner.startCouncilSeat = () => { throw new Error('its model list is loading'); };
+  next.runner.reconcileWaits();
+  await until('the end', () => next.starts(id) === 1 && !st.rt.turn);
+  assert.equal(st.rec.councilNext, undefined);
+  assert.equal(next.runner.get(id).waitState, 'needsYou');
+  assert.match(st.rec.needs!.asks![0]!.action, /^The council you asked for didn't start: no lab could start a seat/);
+});
+
+test('council: going back to an earlier message, a copy and a move each leave a queued one behind', async () => {
+  const h = setup({ grok: true });
+  h.claude.rewind = async () => ({ resumeAt: 'entry-1' });
+  const id = await asker(h);
+  const rec = h.rec(id);
+  rec.councilNext = { question: 'phone or runner?', askedAt: h.runner.isoNow() };
+  const { neutraliseCopied } = await import('../../src/real-copy.ts');
+  assert.equal(neutraliseCopied(structuredClone(rec), tmpDir()).councilNext, undefined);
+  const seq = h.events(id).find((e) => e.type === 'user.message').seq as number;
+  await h.runner.editMessage(id, seq, 'Plan it another way.');
+  assert.equal(h.rec(id).councilNext, undefined);
+  assert.ok(h.said(id).some((n) => /dropped: you went back to an earlier message/.test(n)));
+});
+
+// ---------------------------------- which logins hear it, each time it is sent
+
+test("council: a seat or an asking agent put on a login outside the council's pool is sent nothing more", async () => {
+  const { h, app, start } = keptSetup();
+  const id = await start(app, 'claude-3');
+  h.runner.send(id, 'Run a council on it.');
+  await tick();
+  assert.ok(!(await (await tools(h, id)).call('ask_council', { question: 'Is acme/app#7 the right way?', why: 'Asked.' })).failed);
+  reply(h, id, 'A council is on it.');
+  await tick();
+  const c = h.rec(id).council!;
+  assert.equal(c.poolId, 'work');
+  for (const s of c.seats) reply(h, s.threadId, ANSWER(s.letter));
+  await tick();
+  // Before the attack round, one seat's thread is on another login.
+  const [stays, moved] = c.seats;
+  h.rec(moved!.threadId).accountId = 'codex-main';
+  const before = h.session(moved!.threadId).sent.length;
+  reply(h, c.picker!.threadId, '### Nothing to measure\nIt is a matter of taste.');
+  await until('the attack round', () => c.phase === 'attack');
+  await tick();
+  assert.equal(h.session(moved!.threadId).sent.length, before);
+  assert.deepEqual([moved!.attacks!.at(-1)!.state, moved!.attacks!.at(-1)!.why], ['gone', 'its login is outside the pool this council is kept to']);
+  reply(h, stays!.threadId, ATTACK());
+  await until('the chair', () => c.phase === 'chair');
+  // And so is the agent that asked, by the time there is an answer.
+  h.rec(id).accountId = 'claude-main';
+  const sent = h.session(id).sent.length;
+  reply(h, c.chair!.threadId, VERDICT);
+  await until('the answer', () => Boolean(c.delivered) && !h.runner.threads.get(id)!.rt.turn && !h.rec(id).queue.length);
+  await tick();
+  assert.equal(h.session(id).sent.length, sent, 'its agent is not woken');
+  assert.equal(h.rec(id).agentNotice, undefined);
+  const answer = h.events(id).filter((e) => e.type === 'assistant.text').at(-1).text as string;
+  assert.match(answer, /^## Council's answer[\s\S]*hasn't been told: it is on a login outside the pool the council was kept to/, 'the user can still read it');
+});
+
+test('council: the check is of the folder and pools as they are when it starts, and an open council stays an open one', async () => {
+  const { h, top, app, other, start } = keptSetup();
+  // Asked in the kept folder about its own work, and moved out while a
+  // second pool's folder is being looked through.
+  fs.mkdirSync(path.join(top, 'second'));
+  h.cfg.pools = [...(h.cfg.pools as object[]), { id: 'second', title: 'Second', accountIds: ['claude-3'], folders: [path.join(top, 'second')] }] as never;
+  const id = await start(app, 'claude-3');
+  h.runner.send(id, 'Which is better?');
+  await tick();
+  const asking = (await tools(h, id)).call('ask_council', { question: `Is ${app}/a.txt right?`, why: 'Costly.' });
+  await Promise.resolve();
+  h.rec(id).cwd = other;
+  const r = await asking;
+  assert.ok(r.failed);
+  assert.match(r.text, /it names .*a\.txt, which is inside .*kept/);
+  assert.equal(h.rec(id).council, undefined);
+
+  // Begun with no pool, in a folder that becomes the Work pool's meanwhile:
+  // its seats are still the open ones.
+  const open = await start(other);
+  const c = await council(h, open, 'phone or runner?');
+  assert.ok(councilRunning(c), h.said(open).at(-1) ?? '');
+  h.cfg.pools = (h.cfg.pools as { id: string; folders?: string[] }[]).map((p) => (p.id === 'work' ? { ...p, folders: [...p.folders!, other] } : p)) as never;
+  h.runner.send(open, `Look at ${other}/plan.md too.`);
+  await until('the note', () => h.said(open).some((n) => /your message went to nobody/.test(n)));
+  assert.equal(c.facts, undefined);
+  h.runner.stopCouncil(h.runner.threads.get(open)!, 'test');
+});
+
+test("council: a pool with no login here still keeps its folders, from a council and a review alike", async () => {
+  const missing = ACP_AGENTS.cursor.accountId;
+  const { h, app, start, nothingSent } = keptSetup({ workLogins: [missing] });
+  const id = await start(app);
+  assert.ok(!h.runner.pools().some((p) => p.id === 'work'), 'its pool is not offered here');
+  assert.equal(poolKeeping(h.runner, h.rec(id))?.id, 'work');
+  for (const p of ['claude', 'codex', 'grok'] as const) assert.equal(reviewPicker(h.runner, h.rec(id))(p), undefined, p);
+  h.runner.send(id, '/council is it the right way?');
+  await until('the refusal', () => h.said(id).some((n) => /^A council needs logins with room on at least two labs, and this folder has none/.test(n)));
+  nothingSent(id);
+});
+
+test("council: a question about the thread's own repo starts, though a copy of it sits in a kept folder", async () => {
+  const { h, other, start } = keptSetup();
+  execFileSync('git', ['init', '-q'], { cwd: other });
+  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/acme/app.git'], { cwd: other });
+  const id = await start(other);
+  const c = await council(h, id, 'Is https://github.com/acme/app/pull/7 the right way?');
+  assert.ok(councilRunning(c), h.said(id).at(-1) ?? '');
+  h.runner.stopCouncil(h.runner.threads.get(id)!, 'test');
+});
+
+// ------------------------------------------------- what is put in the copy
+
+test("council: the runner's script never goes through a link, and a file the repo has is no evidence", async () => {
+  const h = setup();
+  const dir = repo();
+  const outside = path.join(tmpDir(), 'outside.txt');
+  fs.writeFileSync(outside, 'mine\n');
+  fs.symlinkSync(outside, path.join(dir, evidenceFiles(1).script));
+  fs.writeFileSync(path.join(dir, evidenceFiles(1).output), 'phone_ms=1\n');
+  const { thread } = h.runner.create({ text: 'Plan it.', accountId: 'claude-main', cwd: dir, worktree: false });
+  await tick();
+  reply(h, thread.id, 'Two options.');
+  const c = await council(h, thread.id);
+  // A script with a heading of its own in a file it writes, in the answer.
+  const script = `cat > notes.md <<'EOF'\n## Rival\nnot one\n## Design\nEOF\necho "phone_ms=41"`;
+  reply(h, c.seats[0].threadId, ANSWER('one'));
+  reply(h, c.seats[1].threadId, `${ANSWER('two')}\n### Script\n${fenced(script)}`);
+  await tick();
+  reply(h, c.picker!.threadId, PICK);
+  await until('the measurement to start', () => c.phase === 'measure');
+  await tick();
+  const e = c.evidence![0];
+  const copy = h.rec(e.threadId!).cwd;
+  assert.equal(fs.readFileSync(outside, 'utf8'), 'mine\n');
+  assert.ok(fs.lstatSync(path.join(copy, evidenceFiles(1).script)).isFile());
+  assert.equal(fs.readFileSync(path.join(copy, evidenceFiles(1).script), 'utf8'), `${script}\n`);
+  assert.ok(!fs.existsSync(path.join(copy, evidenceFiles(1).output)));
+  reply(h, e.threadId!, '## Ran\nNo, I declined.\n## Result\nNone.\n## Check\nFine.');
+  await tick();
+  assert.equal(e.state, 'unrun');
+  h.runner.stopCouncil(h.runner.threads.get(thread.id)!, 'test');
+});
+
+test("council: a long script's file that has gone is said so, and the files go when the council ends", async () => {
+  const h = setup();
+  const { id, c } = await inRepo(h);
+  const dir = path.join(h.home, 'threads', id, 'council');
+  reply(h, c.seats[0].threadId, ANSWER('one'));
+  reply(h, c.seats[1].threadId, `${ANSWER('two')}\n### Script\n${fenced(bigScript(25_500))}`);
+  await tick();
+  assert.equal(fs.readdirSync(dir).length, 1);
+  fs.rmSync(path.join(dir, fs.readdirSync(dir)[0]!));
+  reply(h, c.picker!.threadId, PICK);
+  await until('the attack round', () => c.phase === 'attack');
+  assert.deepEqual([c.evidence![0].state, c.evidence![0].why], ['unrun', "the file its script was kept in couldn't be read"]);
+  fs.writeFileSync(path.join(dir, 'x.sh'), 'x');
+  h.runner.stopCouncil(h.runner.threads.get(id)!, 'test');
+  assert.ok(!fs.existsSync(dir));
+});
+
+test('council: a script is cut out of a long answer where it is, not where its words first appear', () => {
+  const c = answered({ phase: 'round1', round: 1, seats: [seat(), seat({ letter: 'B', threadId: 't2' })] });
+  const script = 'echo "phone_ms=41"';
+  const long = `## Design\nI ran ${script} first.\n${'Some reasoning. '.repeat(1_100)}\n## Rival\nThe other.\n## Killable claim\nFast.\n## Measurement\nTime both.\n### Script\n${fenced(script)}`;
+  settleReply(c, { kind: 'seat', threadId: 't2', who: 'B' }, long);
+  assert.ok(c.seats[1].answer!.startsWith(`## Design\nI ran ${script} first.\n`));
+  assert.equal(c.seats[1].script, script);
+  // Headings in a block are the block's, unless the whole reply is one.
+  assert.deepEqual(missingHeadings(`${fenced(ANSWER('x'))}\nThat is all.`), ['Design', 'Rival', 'Killable claim', 'Measurement']);
+  assert.deepEqual(missingHeadings(fenced(ANSWER('x'))), []);
+  assert.equal(readScript(`Use \`\`\`sh\`\`\` like so.\n## Script\n${fenced(script)}`), script);
+});
+
+test("council: a long pick and a long attack go through the runner whole", async () => {
+  const h = setup();
+  const { id, c } = await inRepo(h);
+  const filler = 'Some long reasoning about it. '.repeat(700);
+  reply(h, c.seats[0].threadId, ANSWER('one'));
+  reply(h, c.seats[1].threadId, ANSWER('two'));
+  await tick();
+  reply(h, c.picker!.threadId, PICK.replace('### Pass mark', `${filler}\n### Pass mark`));
+  await until('the script', () => c.phase === 'script');
+  assert.equal(c.evidence![0].by, 'B');
+  for (let i = 0; i < 2; i++) {
+    reply(h, c.seats[1].threadId, 'No script.');
+    await tick();
+  }
+  await until('the attack round', () => c.phase === 'attack');
+  await attack(h, c, ATTACK('Changed. B is simpler.').replace('## Weakest', `${filler}\n## Weakest`));
+  assert.ok(c.seats.every((s) => s.attacks!.at(-1)!.changed && s.attacks!.at(-1)!.changedSaying === 'B is simpler'));
+  h.runner.stopCouncil(h.runner.threads.get(id)!, 'test');
+});
+
+// 24 Dec 2026: only measureBrief itself was tested, so the runner could have
+// handed it nothing and had every seat told the user typed /council.
+test('council: from ask_council to the seat that runs the script, who asked is what is known', async () => {
+  for (const [said, own] of [['Run a council on it.', false], ["Which is better? Don't ask the council.", true]] as const) {
+    const h = setup({ grok: true });
+    const id = await asker(h, repo());
+    h.runner.send(id, said);
+    await tick();
+    assert.ok(!(await (await tools(h, id)).call('ask_council', { question: 'Which cache is better, a or b?', why: 'Costly.' })).failed);
+    reply(h, id, 'On it.');
+    await tick();
+    const c = h.rec(id).council!;
+    assert.equal(c.by!.own, own || undefined, said);
+    for (const s of c.seats) reply(h, s.threadId, `${ANSWER(s.letter)}\n### Script\n${fenced('echo "phone_ms=41"')}`);
+    await tick();
+    reply(h, c.picker!.threadId, PICK);
+    await until('the measurement to start', () => c.phase === 'measure');
+    await tick();
+    const text = h.session(c.evidence![0].threadId!).sent[0]!.text;
+    assert.match(text, own ? /It did so on its own: as far as Threadbear can tell, that user had not asked for one\./ : /after a message from that user that spoke of a council\./);
+    assert.ok(!/The user asked/.test(text));
+    h.runner.stopCouncil(h.runner.threads.get(id)!, 'test');
+  }
+});
+
+test("council: saying not to ask the council isn't asking it", () => {
+  for (const yes of ['ask the council', "Why don't we ask the council?", "don't forget to ask the council", "Don't start building, run a council first", "don't guess, ask the council", 'Run a council. Do not stop the council early.', '/council partway']) assert.ok(userAskedForCouncil([yes]), yes);
+  for (const no of ["Don't ask the council", 'don’t bother asking the council, just pick', 'do it without a council', "I don't want the council on this", 'dont run a council', 'which is better?']) assert.ok(!userAskedForCouncil([no]), no);
+  assert.ok(!userAskedForCouncil(['ask the council', "actually, don't ask the council"]), 'the latest word on it counts');
 });

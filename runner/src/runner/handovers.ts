@@ -252,7 +252,10 @@ export const handoversPart = {
     this.expireApprovals(st, 'It lapsed while Threadbear updated.');
     // Stopped only when it was the turn's own card the turn waited on: a
     // subagent's card lapsing leaves a working turn alone.
+    const council = rec.councilNext;
     if (rt.turn && pending.some((p) => p.main)) this.interrupt(rec.id);
+    // A council it had queued goes with the turn, so it is told to ask again.
+    if (council && !rec.councilNext) titles.push('the council you had queued');
     // Sent as it goes across (checkHandovers), so it starts on the new
     // runner: sent now, background work holding the thread would start it
     // here (kickQueue), where it could ask and lapse again.
