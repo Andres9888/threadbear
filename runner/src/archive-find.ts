@@ -29,7 +29,8 @@
 import { cutToken, ftsTokens, minuteOf, isLetter, PART_BYTES, partsReader, SegmentError, SegmentReader, SLOT_BYTES, type PostingsWalk, type SegmentHeader, type TermEntry } from './archive-segment.ts';
 
 /** A live segment: its header (the row's), Convex's time it was committed, and a read of one of its parts. */
-export type FindSegment = { id: string; header: SegmentHeader; at: number; readPart: (part: number, start: number, end: number) => Promise<Uint8Array> };
+// `gone`: the read has been given up, so it isn't to be tried again.
+export type FindSegment = { id: string; header: SegmentHeader; at: number; readPart: (part: number, start: number, end: number, gone?: () => boolean) => Promise<Uint8Array> };
 
 export type FindLimits = {
   // The most reads and bytes of segments, and reads running at once.
@@ -219,6 +220,9 @@ type Own = {
   used: Room;
   // How many ms of the search are to be left when its reads are given up.
   until: number;
+  // What its reads, and what they hold, wait on.
+  gate: Gate;
+  memory: Gate;
 };
 type Room = { reads: number; bytes: number };
 
@@ -250,11 +254,18 @@ const newest = (a: Place, b: Place) => oldLast(a, b) || b.minute - a.minute || b
 const oldLast = (a: Place, b: Place) => Number(a.old ?? false) - Number(b.old ?? false);
 
 const SLOW = "its computer's reads took too long";
-/** What `p` comes to, or an error once `ms` are up (it's let go of then). */
-function within<T>(ms: number, p: Promise<T>): Promise<T> {
+/** What `f` comes to, or an error once `ms` are up (it's let go of then, and `gone` to it). */
+function within<T>(ms: number, f: (gone: () => boolean) => Promise<T>): Promise<T> {
+  let gone = false;
+  const p = f(() => gone);
   if (ms === Infinity) return p;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<never>((_, no) => (timer = setTimeout(() => no(new Error(SLOW)), ms)));
+  const late = new Promise<never>((_, no) => {
+    timer = setTimeout(() => {
+      gone = true;
+      no(new Error(SLOW));
+    }, ms);
+  });
   return Promise.race([p, late]).finally(() => clearTimeout(timer));
 }
 
@@ -273,7 +284,7 @@ export async function findInSegments(segments: readonly FindSegment[], o: FindOp
   const cost: FindCost = { segments: 0, searched: 0, reads: 0, bytes: 0, whole: 0, entries: 0, postings: 0, scored: 0, kept: 0 };
   const failed: FindAnswer['failed'] = [];
   const leftOut = new Set(over);
-  const reads = new Gate(limits.atOnce);
+  const [gate, memory] = [new Gate(limits.atOnce), new Gate(limits.held)];
 
   // 1. What the dates and computers asked for, before any read. A header is
   // checked before its dates are trusted: one that's wrong may cover any.
@@ -289,17 +300,17 @@ export async function findInSegments(segments: readonly FindSegment[], o: FindOp
   for (const s of segments) {
     if (o.runners && !o.runners.has(s.header.runnerId)) continue;
     const { runnerId } = s.header;
-    const own = owns.get(runnerId) ?? { runnerId, segs: [], use: words, big: new Set(), reads: 0, bytes: 0, used: { reads: 0, bytes: 0 }, until: -Infinity };
+    const own = owns.get(runnerId) ?? { runnerId, segs: [], use: words, big: new Set(), reads: 0, bytes: 0, used: { reads: 0, bytes: 0 }, until: -Infinity, gate, memory };
     owns.set(runnerId, own);
     const part = (p: number, start: number, end: number) =>
-      reads.run(1, () => {
+      own.gate.run(1, () => {
         const ms = (o.left?.() ?? Infinity) - own.until;
         if (ms <= 0) throw new Error(SLOW);
         cost.reads++;
         cost.bytes += end - start;
         own.reads++;
         own.bytes += end - start;
-        return within(ms, s.readPart(p, start, end));
+        return within(ms, (gone) => s.readPart(p, start, end, gone));
       });
     let reader: SegmentReader;
     try {
@@ -456,10 +467,15 @@ export async function findInSegments(segments: readonly FindSegment[], o: FindOp
   const to = o.until === undefined ? Infinity : minuteOf(o.until);
   const now = o.now / MIN;
   const found = new Found(mode, limits.places, limits.perThread);
-  const memory = new Gate(limits.held);
+  // All computers' at once, so each has a share: none waits behind reads of another's that never end.
+  if (here.size > 1)
+    for (const own of here) {
+      own.gate = new Gate(Math.max(1, Math.floor(limits.atOnce / here.size)));
+      own.memory = new Gate(limits.held / here.size);
+    }
   await Promise.all(
     together(read).map((group) =>
-      memory.run(group.reduce((n, g) => n + costOf(g).bytes, 0), async () => {
+      group[0]!.own.memory.run(group.reduce((n, g) => n + costOf(g).bytes, 0), async () => {
         const lists = (
           await Promise.all(
             group.map(async (g) => {

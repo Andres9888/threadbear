@@ -2,7 +2,7 @@
 // the same events, at random, over layouts as a runner leaves them (parts,
 // overlaps, leftovers, two at the same revision); what it reads, what it
 // leaves out to keep to its limits, and that it says so.
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { findInSegments, FIND_LIMITS, readsOf, textHolds, type FindAnswer, type FindLimits, type FindOptions, type FindSegment, type Place } from '../../src/archive-find.ts';
 import { recencyFactor } from '../../src/archive-docs.ts';
@@ -799,6 +799,45 @@ test("a computer whose reads never end is given up in its share of the time, and
     assert.ok(Date.now() - began < 1100, `${Date.now() - began} ms`);
     assert.deepEqual(partOf(got, 'main'), alone);
     assert.ok(got.failed.length > 0 && got.failed.every((f) => f.runnerId === 'hung' && /took too long/.test(f.why)));
+  }
+});
+
+// The search's clock and its timers, moved on only once nothing's left to do but wait.
+async function onClock<T>(t: TestContext, ms: number, search: (left: () => number) => Promise<T>): Promise<{ got: T; at: number }> {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let at = 0;
+  let got: { got: T; at: number } | undefined;
+  const run = search(() => ms - at).then((x) => void (got = { got: x, at }));
+  for (; !got && at < ms * 2; at += 10) {
+    await new Promise((r) => setImmediate(r));
+    if (!got) t.mock.timers.tick(10);
+  }
+  t.mock.timers.reset();
+  assert.ok(got, 'it never ended');
+  await run;
+  return got;
+}
+
+test("a computer whose postings never come takes no other's reads, room or time with it, and isn't asked again", async (t) => {
+  const texts = [...many('needle', 700), ...many('rare', 700), ...many('other', 1400)];
+  const main = days('main', 4, texts);
+  // First by its id and with most to read: more of its postings than are read at once.
+  const others = days('first', 24, texts, 10);
+  const limits = { ...FREE, ...RANGED };
+  const alone = partOf(await find(main, 'needle rare', { limits }), 'main');
+  assert.ok(alone.places.length > 5000);
+  const { cost } = await find(others, 'needle rare', { limits });
+  assert.ok(cost.postings >= FIND_LIMITS.atOnce, String(cost.postings));
+  for (const held of [FIND_LIMITS.held, 1]) {
+    const gone: (() => boolean)[] = [];
+    let n = 0;
+    // Its lookups are answered, and not one of its postings.
+    const hung = others.map((s) => ({ ...s, readPart: (p: number, from: number, to: number, given?: () => boolean) => (n++ < cost.entries ? s.readPart(p, from, to) : new Promise<Uint8Array>(() => gone.push(given!))) }));
+    const { got, at } = await onClock(t, 1200, (left) => find([...main, ...hung], 'needle rare', { limits: { ...limits, held }, left }));
+    assert.deepEqual(partOf(got, 'main'), alone);
+    assert.deepEqual([got.failed.length, got.reach.map((x) => x.searched)], [24, [0, 4]]);
+    assert.ok(at <= 620, `${at} ms`);
+    assert.ok(gone.length > 0 && gone.every((f) => f()));
   }
 });
 

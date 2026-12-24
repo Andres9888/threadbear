@@ -340,7 +340,7 @@ export const searchCheck = internalQuery({
 // ---- The search
 
 // A range of a stored file. Tried once more when the network or the storage
-// failed; a file that isn't there any more isn't.
+// failed, unless it's `late` by then; a file that isn't there any more isn't.
 async function readRange(url: string, start: number, end: number, late: () => boolean): Promise<Uint8Array> {
   for (let tries = 1; ; tries++) {
     let why: string;
@@ -383,14 +383,14 @@ export async function runSearch(ctx: ActionCtx, a: Args): Promise<Answer> {
         for (const [i, id] of segments.entries()) links.set(id, got[i]!);
       }),
     );
-    const read = (url: string | null | undefined, from: number, to: number) => {
+    const read = (url: string | null | undefined, from: number, to: number, gone?: () => boolean) => {
       if (!url) return Promise.reject(new Error("a segment's file is gone"));
       cost.reads++;
       cost.bytes += to - from;
-      return readRange(url, from, to, late);
+      return readRange(url, from, to, () => late() || gone?.() === true);
     };
     const { found, text } = await searchText<{ id: string; url: string; bytes: number; first?: number; last?: number }>(
-      start.segments.map((s) => ({ ...s, readPart: (part, from, to) => read(links.get(s.id)?.[part], from, to) })),
+      start.segments.map((s) => ({ ...s, readPart: (part, from, to, gone) => read(links.get(s.id)?.[part], from, to, gone) })),
       { query: a.query, mode: a.mode ?? 'ranked', now: at, left: () => SEARCH_MS - (Date.now() - began), exclude: new Set(start.exclude), runners: new Set(start.computers.map((c) => c.runnerId)), ...(a.since === undefined ? {} : { since: a.since }), ...(a.until === undefined ? {} : { until: a.until }) },
       {
         check: async (places) => {

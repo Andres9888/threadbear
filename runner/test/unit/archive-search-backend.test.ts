@@ -316,6 +316,25 @@ test("a read that fails is tried once more, but not one that's gone", async (t) 
   assert.deepEqual([...seen].filter(([id]) => id.startsWith('text')).map(([, n]) => n), [1, 1, 1]);
 });
 
+test("a read given up on isn't tried again once it fails", async (t) => {
+  const s = await setup(t);
+  await simple(s);
+  const slow = await simple(s, U, STUDIO, 8, 2);
+  const its = s.b.rows('archiveSegmentFiles').find((f) => f.segmentId === slow)!.storageId;
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: T0 + 30 * 24 * HOUR });
+  let fail: (() => void) | undefined;
+  s.on.read = (id) => (id === its ? new Promise((r) => (fail = () => r(new Response(null, { status: 503 })))) : undefined);
+  const answer = s.search('apple');
+  while (!fail) await new Promise((r) => setImmediate(r));
+  // Past its share of the search's time, and well within all of it.
+  t.mock.timers.tick(12_000);
+  const a = await answer;
+  assert.deepEqual([where(a), a.unread], [['10', '11', '12'], [STUDIO]]);
+  fail();
+  for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+  assert.equal(s.fetched.filter((id) => id === its).length, 1);
+});
+
 test('files from before their own seqs were stored, and rows from before anything said whose they were', async (t) => {
   const s = await setup(t);
   const docs = events(7, 40);

@@ -68,7 +68,7 @@ export async function searchText<F extends TextFile>(
   },
 ): Promise<{ found: FindAnswer; text: SearchedText }> {
   const limits = { ...TEXT_LIMITS, ...o.text };
-  const inTime = (read: FindSegment['readPart']): FindSegment['readPart'] => (part, start, end) => (io.late() ? Promise.reject(new Error('out of time')) : read(part, start, end));
+  const inTime = (read: FindSegment['readPart']): FindSegment['readPart'] => (part, start, end, gone) => (io.late() ? Promise.reject(new Error('out of time')) : read(part, start, end, gone));
   const found = await findInSegments(segments.map((s) => ({ ...s, readPart: inTime(s.readPart) })), o);
   const any = (o.mode ?? 'ranked') === 'ranked';
   const want = [...new Set(found.need.flat())];
