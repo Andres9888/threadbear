@@ -42,7 +42,7 @@ export const box = defineMachine(
       runner: "Only the runner in the thread's own box, on its boot token or key, says it's up or saved.",
     },
     events: {
-      owner: { START: {}, ARCHIVE: {} },
+      owner: { START: {}, ARCHIVE: {}, START_CANCELLED: {} },
       runner: { READY: {}, SAVED: { storageId: v.id('_storage'), bytes: v.number() } },
       // `attempt`: which box the event is about (boxes.ts mintBootToken numbers
       // each), on every event about one box. Without one, it's taken to be
@@ -141,6 +141,7 @@ export const box = defineMachine(
           SAVED: { effect: 'saved', description: 'The box saved the thread unasked: the save replaces the last one, and it stays awake.' },
           PAUSED: { to: 'asleep', guard: 'notStale', effect: 'pausedByGuard', description: "The billing guard paused the box (past its day's hours, or silent past its lease): the thread sleeps as it was." },
           CREATED: { guard: 'notStale', effect: 'noteBox', description: "The provider's id for the box that's up, arriving late: kept, for pausing and deleting it." },
+          START_CANCELLED: { to: 'shelved', effect: 'shelve', description: "The key that asked for the thread retired before its first command ran. There is no thread to save. Pause the box and keep any work on it." },
           ARCHIVE: { to: 'archiving', effect: 'askArchiveSave', description: 'Mike archives the thread: the box is asked to save it first, so unarchiving comes back to where it was.' },
         },
       },
@@ -441,9 +442,9 @@ export const box = defineMachine(
       // Archived with no save to show for it: its box is kept (sleepBox
       // pauses it, or deletes it and says LOST if it can't pause).
       shelve: async (ctx, { id, row, state }) => {
-        if (state.kind === 'archiving') await patch(ctx, id, awakeAdded(row, state.since));
+        if (state.kind === 'archiving' || state.kind === 'awake') await patch(ctx, id, awakeAdded(row, state.since));
         await provide(ctx, 'sleepBox', id);
-        if (['creating', 'starting', 'waking', 'archiving'].includes(state.kind)) await freed(ctx, row);
+        if (['creating', 'starting', 'waking', 'archiving', 'awake'].includes(state.kind)) await freed(ctx, row);
         if (row.deletedAt !== undefined) await ctx.scheduler.runAfter(0, internal.boxService.deleteNow, { boxId: id });
         else await wakeIfPending(ctx as never, row.runnerId, 'shelved');
         return { kind: 'shelved' as const, at: Date.now() };

@@ -80,6 +80,10 @@ dashboard panel.
   that token is good (`commandSender.ts senderGone`, Daybreak 242); revoking a token
   fails what it left waiting (`sync:dropSenderCommands`), as an hourly cron
   does for tokens that ran out (`sync:dropExpiredSenders`).
+  The same checks apply to commands from the main Mac, including a new
+  thread in a box. Each keeps the full SHA-256 digest of the issuing owner
+  key (`issuerOwnerHash`). The hourly job also clears pending commands
+  whose key is gone or unknown (`sync:dropLegacyCommands`).
 - `runner/src/sync.ts`: the mirror, documented in docs/protocol/moves.md
   ("Sync"): on with `sync.url` in `runner.json` and `secrets/convex-key`;
   threads, messages (all of them, backfilled once), the pending

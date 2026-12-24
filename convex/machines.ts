@@ -27,7 +27,7 @@ import { boxTokenGrant as boxTokenGrantMachine } from './boxTokenGrantMachine';
 import { artifactAccessRequest as artifactAccessRequestMachine } from './artifactAccessRequestMachine';
 import { steppingFor } from './stepping';
 import { wakeIfAsleep, wakeLevelOf } from './boxHooks';
-import { queuedByBackend } from './commandSender';
+import { isActiveOwnerHash, queuedByBackend } from './commandSender';
 import { cloudPlace, requestsCompute } from './cloudControl';
 
 // A machine whose backfill's stepping stone is being deployed is left out (stepping.ts).
@@ -61,6 +61,11 @@ export async function queued(ctx: MutationCtx, fields: Omit<WithoutSystemFields<
   // Every command has a token behind it or is the backend's own: one with
   // neither would be taken for a phone's from before issuerTokenId, and never run.
   if (fields.issuerTokenId === undefined && !queuedByBackend(fields)) throw new Error(`a ${fields.kind} command with no token behind it must be marked from: 'mac'`);
+  // A box start crosses from an action to this mutation. Rotation might
+  // have finished since the action checked the caller.
+  if (fields.issuerTokenId === undefined && fields.kind !== 'save' && (!fields.issuerOwnerHash || !(await isActiveOwnerHash(fields.issuerOwnerHash)))) {
+    throw new ConvexError({ kind: 'forbidden', message: 'This command needs an active owner key.' });
+  }
   const wakeLevel = wakeLevelOf(fields.kind, fields.args);
   const r = await command.create(ctx, { ...fields, state: 'pending', ...(wakeLevel ? { wakeLevel } : {}) } as never, { type: 'QUEUE' });
   if (r.status !== 'done') throw new ConvexError({ kind: 'conflict', message: `the command couldn't be queued: ${r.reasons.join(' ')}` });

@@ -691,7 +691,7 @@ export const queueCommand = mutation({
         throw new ConvexError({ kind: 'badArgs', message: 'invalid review reply images' });
       }
     }
-    const commandId = await queued(ctx, { runnerId, ...(threadId !== undefined ? { threadId } : {}), kind, args: { ...checkedArgs, ...(images.length ? { images } : {}), from: 'mac' }, createdAt: Date.now() });
+    const commandId = await queued(ctx, { issuerOwnerHash: await sha256(key), runnerId, ...(threadId !== undefined ? { threadId } : {}), kind, args: { ...checkedArgs, ...(images.length ? { images } : {}), from: 'mac' }, createdAt: Date.now() });
     // On their way, so nothing deletes them before that runner has fetched
     // them; sync:finishCommand deletes them once it has (as a phone's photos).
     for (const image of images) await ctx.db.insert('commandFiles', { storageId: image.storageId, commandId });

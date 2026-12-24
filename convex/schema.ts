@@ -1495,6 +1495,9 @@ export const appSchema = defineSchema({
     // every token's hash.
     // eslint-disable-next-line machines/no-optional-on-machine-tables -- app data set once at insert and the same in every state; absent on rows no token queued
     issuerTokenId: v.optional(v.string()),
+    // Full digest of the owner key that queued it. Never sent to a runner.
+    // eslint-disable-next-line machines/no-optional-on-machine-tables -- Immutable sender on owner commands only, absent on older rows.
+    issuerOwnerHash: v.optional(v.string()),
     state: v.union(v.literal('pending'), v.literal('taken'), v.literal('done'), v.literal('failed')),
     // The same, as its state machine has it (commandMachine.ts), which writes
     // `state` from it on every move. Required, once the backfill has given

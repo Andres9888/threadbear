@@ -22,8 +22,15 @@ schedule on it, and mint phone tokens. Now there are two kinds of key, and
   rotate-owner` on the main Mac sets a new key as `RUNNER_KEY_NEXT` (with
   its deploy key) and writes it into its `secrets/convex-key`; once its
   runner has restarted onto it, `--finish` makes it `RUNNER_KEY` and
-  removes `RUNNER_KEY_NEXT`, and every copy of the old key is dead. While
-  `RUNNER_KEY_NEXT` is set the owner's heartbeat answers
+  removes `RUNNER_KEY_NEXT`, and every copy of the old key is dead.
+  A runner only sees and takes an owner command while the key that sent
+  it still works. This includes starting a thread in a box. During
+  rotation both keys work. Once the old key goes, send any work still
+  waiting on that key again. The same goes for owner commands queued before
+  the backend recorded which key sent them. A runner can finish work it
+  already took. If a box loses its first command this way, Threadbear
+  archives the waiting thread. A box's own request to save needs no owner key.
+  While `RUNNER_KEY_NEXT` is set the owner's heartbeat answers
   `ownerKeyRotating: true`, and `tb status` and `tb runner list` say so.
   The owner's heartbeat also answers `pushFailing: { failure, since,
   failed, via: "apple" | "relay" }` while pushes to phones haven't got
@@ -361,7 +368,9 @@ schedule on it, and mint phone tokens. Now there are two kinds of key, and
   and another runner's schedule is as good as missing.
 - **After a migration.** Rotating the owner key stops the old key working
   wherever a copy is, but not a deploy key or Convex login that can read
-  env vars, nor what the old key made. `rotate-owner` asks Convex for the
+  env vars. Pending commands from that key stop immediately. Work already
+  taken and credentials the old key issued need separate attention.
+  `rotate-owner` asks Convex for the
   deployment's deploy keys (the management API, with a team access token
   given for that run only as `CONVEX_TEAM_TOKEN`, never kept; an answer in
   an unexpected shape is an error) and won't start while it lists one this

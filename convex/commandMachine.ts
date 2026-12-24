@@ -59,7 +59,7 @@ export const command = unlessStepping('commandState', () => defineMachine(
           CANCEL: { to: 'failed', effect: 'cancel', description: 'The phone takes the message back before its runner has it.' },
           WAKE_FAILED: { to: 'failed', effect: 'failed', description: 'The personal cloud runner could not be reached before it took this command.' },
           THREAD_ELSEWHERE: { to: 'failed', effect: 'elsewhere', description: 'Its thread moved to another runner or was deleted before it was taken, so this runner never runs it.' },
-          SENDER_GONE: { to: 'failed', effect: 'senderGone', description: 'The phone or browser that asked was signed out, or its sign-in ran out, before its runner took it: nothing it asked for runs after that.' },
+          SENDER_GONE: { to: 'failed', effect: 'senderGone', description: 'The sending device lost access or the owner key changed before the runner took the command.' },
           EXPIRED: { to: 'failed', effect: 'expire', description: 'Nobody took it in two weeks.' },
           EXPIRE: { to: 'failed', effect: 'expire', description: 'The sweep finds it waiting past two weeks (rows from before timers).' },
         },

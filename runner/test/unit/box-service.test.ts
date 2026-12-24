@@ -122,6 +122,44 @@ async function setup(memoryMb = 2048) {
   return { ...s, fly, run, skip, start, rowOf, stateOf, bootOf, boot, beat, takeAll, save, send, sleepIdle, reap, sleepWith, archive };
 }
 
+test('a new box only sees its first command while the sending owner key is active', async () => {
+  const s = await setup();
+  const { runnerId, commandId } = await s.start('T2');
+  assert.equal(s.rows('commands').find((c) => c._id === commandId)!.issuerOwnerHash, await sha256(OWNER));
+  await s.run();
+  assert.equal(s.stateOf('T2'), 'starting');
+  process.env.RUNNER_KEY = 'replacement';
+  try {
+    assert.deepEqual(await call(s.ctx, sync.pendingCommands, { key: 'replacement', runnerId }), []);
+    await call(s.ctx, sync.dropLegacyCommands, {});
+    await s.run();
+    assert.ok(s.rows('threadIndex').find((r) => r.threadId === 'T2')!.archivedAt);
+    assert.equal(s.fly.live().length, 0);
+  } finally {
+    process.env.RUNNER_KEY = OWNER;
+  }
+});
+
+test('a box already awake when its first command is cancelled pauses without waiting for a save', async () => {
+  const s = await setup();
+  const { runnerId, commandId } = await s.start('T2');
+  await s.run();
+  const machine = s.fly.live()[0]!;
+  const { boxKey } = await s.exchange(s.bootOf(machine.id));
+  await s.beat(boxKey, runnerId);
+  process.env.RUNNER_KEY = 'replacement';
+  try {
+    assert.equal(await call(s.ctx, sync.takeCommand, { key: boxKey, commandId }), false);
+    await s.run();
+    assert.equal(s.stateOf('T2'), 'shelved');
+    assert.equal(s.fly.byId(machine.id)!.state, 'suspended');
+    assert.ok(s.rows('threadIndex').find((r) => r.threadId === 'T2')!.archivedAt);
+    assert.ok(!s.rows('commands').some((c) => c.runnerId === runnerId && c.kind === 'save'));
+  } finally {
+    process.env.RUNNER_KEY = OWNER;
+  }
+});
+
 test('a thread starts on a virtual runner: its runner, its box and its create, then the service makes one box', async () => {
   const s = await setup();
   const { runnerId, commandId } = await s.start('T2');
@@ -590,6 +628,27 @@ const otherToken = `sk-ant-oat01-${'O'.repeat(60)}`;
 const setFor = (s: Awaited<ReturnType<typeof setup>>, login: string, token = otherToken) => call(s.a, boxes.setCloudToken, { key: OWNER, login, token });
 const startAs = (s: Awaited<ReturnType<typeof setup>>, threadId: string, login: string, extra: Record<string, unknown> = {}) =>
   call(s.a, boxes.startThread, { key: OWNER, serviceId: s.serviceId, threadId, repo: REPO, login, text: 'first line\nsecond', permissionMode: 'ask', ...extra });
+
+for (const sweepFirst of [true, false]) test(`an owner key retires before the first box command, token arrives ${sweepFirst ? 'after' : 'before'} cleanup`, async () => {
+  const s = await setup();
+  const { commandId } = await startAs(s, 'T2', OTHER_LOGIN);
+  assert.equal(s.stateOf('T2'), 'needsToken');
+  process.env.RUNNER_KEY = 'replacement';
+  try {
+    if (sweepFirst) {
+      await call(s.ctx, sync.dropLegacyCommands, {});
+      assert.equal(s.stateOf('T2'), 'expired');
+    }
+    await call(s.a, boxes.setCloudToken, { key: 'replacement', login: OTHER_LOGIN, token: otherToken });
+    await s.run();
+    assert.equal(s.fly.live().length, 0);
+    assert.equal(s.stateOf('T2'), 'expired');
+    assert.equal(s.rows('commands').find((c) => c._id === commandId)!.state, 'failed');
+    assert.ok(s.rows('threadIndex').find((r) => r.threadId === 'T2')!.archivedAt);
+  } finally {
+    process.env.RUNNER_KEY = OWNER;
+  }
+});
 
 test('a thread whose login has no cloud token waits for one: no box, its create pending; setting one starts it', async () => {
   const s = await setup();
@@ -1345,7 +1404,7 @@ test("every command waiting for an expired thread fails, the one that asked firs
   const got = await s.boot('T2', s.fly.live()[0]!.id);
   await s.archive('T2', runnerId, got.boxKey);
   // 60 waiting already (queued while it was being deleted, say).
-  for (let i = 0; i < 60; i++) await load('machines').queued(s.ctx, { runnerId, threadId: 'T2', kind: 'update', args: { markSeen: true, from: 'mac' }, createdAt: Date.now() });
+  for (let i = 0; i < 60; i++) await load('machines').queued(s.ctx, { issuerOwnerHash: await sha256(OWNER), runnerId, threadId: 'T2', kind: 'update', args: { markSeen: true, from: 'mac' }, createdAt: Date.now() });
   await later(15 * 24 * 60 * MINUTE, () => call(s.ctx, service.pruneSaves, {}));
   s.skip();
   const cmd = await s.send(runnerId, 'T2');
@@ -1518,7 +1577,7 @@ test('a waking command behind fifty that wake nothing still brings an archived b
   await s.run();
   await s.save(got.boxKey, 'final');
   assert.equal(s.stateOf('T2'), 'destroying');
-  for (let i = 0; i < 60; i++) await load('machines').queued(s.ctx, { runnerId, threadId: 'T2', kind: 'update', args: { markSeen: true, from: 'mac' }, createdAt: Date.now() });
+  for (let i = 0; i < 60; i++) await load('machines').queued(s.ctx, { issuerOwnerHash: await sha256(OWNER), runnerId, threadId: 'T2', kind: 'update', args: { markSeen: true, from: 'mac' }, createdAt: Date.now() });
   await call(s.ctx, relay.queueCommand, { key: OWNER, runnerId, threadId: 'T2', kind: 'update', args: { unarchive: true } });
   await s.run();
   assert.equal(s.stateOf('T2'), 'starting');

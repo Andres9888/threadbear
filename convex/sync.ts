@@ -14,7 +14,7 @@ import { mailReply, messageButton, NOTE_CARD_KINDS, noteCardSent, type NoteCardK
 import { API_VERSION } from './version';
 import { badProjectTask, MAX_TASK_BYTES_PER_RUNNER, MAX_TASKS_PER_CALL, MAX_TASKS_PER_RUNNER, TASK_DOC_MAX, taskBytes } from '../runner/src/project-task-limits';
 import { endpointProblem } from './webPushEndpoint';
-import { artifactAccessRequest, clear, cloudHost, command, machines } from './machines';
+import { artifactAccessRequest, box as boxMachine, clear, cloudHost, command, machines } from './machines';
 import { senderGone } from './commandSender';
 import { CLEAR_RETRY_MS, clearStateFrom } from './clearStates';
 import { steppingFor } from './stepping';
@@ -27,7 +27,7 @@ import { badRunnerStats, cutBytes, docBytes, fitUsage, holdReviewNumbers, holdTh
 import { dropWake, seedWakes, syncWake } from './wakes';
 import { badMemoryFile, batchBytes, bumpOfferCount, clearMemoryAccess, findMemoryAccess, MAX_BATCH_BYTES, MAX_MEMORY_BATCH, MAX_OFFERS_PER_RUNNER, memoryAfter, offerCount, OFFER_PAGE, putMemoryFiles } from './memorySync';
 import { pushFailing, pushOff } from './pushHealth';
-import { archiveSoon } from './boxHooks';
+import { archiveSoon, UNSTARTED } from './boxHooks';
 import { UPLOAD_CLAIM_MS, newClaim } from './uploads';
 import { cleanReply, shownWords } from '../runner/src/mail-reply';
 import { clearArchive, clearArchiveAllowed, type ClearBudget, dropNum, dropTextFile, endArchive, expireIndexParts, pruneTextUploads, PURGE_SEGMENTS, purgeRetiredSegments, PUT_MAX_PARTS } from './archiveFiles';
@@ -4184,7 +4184,29 @@ const ATTEMPT = /^[A-Za-z0-9_-]{8,64}$/;
 export async function failUntaken(ctx: MutationCtx, c: Doc<'commands'>, type: 'THREAD_ELSEWHERE' | 'SENDER_GONE', note: string): Promise<boolean> {
   if ((await command.send(ctx, c._id, { type })).status !== 'done') return false;
   await cleanUntaken(ctx, c, note);
+  if (type === 'SENDER_GONE' && c.kind === 'create' && c.threadId && c.issuerTokenId === undefined) {
+    await retireBoxStart(ctx, c.runnerId, c.threadId);
+  }
   return true;
+}
+
+// The box and its sidebar placeholder are created with the first command.
+// Only retire that start, never a follow-up on a machine or a moved thread.
+async function retireBoxStart(ctx: MutationCtx, runnerId: string, threadId: string): Promise<void> {
+  const box = await ctx.db.query('boxes').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();
+  if (!box || box.threadId !== threadId) return;
+  if (await ctx.db.query('threads').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).first()) return;
+  const index = await ctx.db.query('threadIndex').withIndex('by_runner_thread', (q) => q.eq('runnerId', runnerId).eq('threadId', threadId)).unique();
+  if (index && !index.deleted && !index.archivedAt) {
+    await ctx.db.patch('threadIndex', index._id, { archivedAt: new Date().toISOString(), status: 'idle', updatedMs: Date.now() });
+  }
+  // Stop a waiting or booting box now, before a token or a free slot
+  // can start it. If already awake it may hold work, but has no thread
+  // to take a save command, so pause it directly.
+  const state = box.boxState.kind;
+  if (state === 'awake') await boxMachine.send(ctx, box._id, { type: 'START_CANCELLED' });
+  else if (UNSTARTED.includes(state) || state === 'creating' || state === 'starting') await boxMachine.send(ctx, box._id, { type: 'ARCHIVE' });
+  else await archiveSoon(ctx, threadId);
 }
 
 export async function cleanUntaken(ctx: MutationCtx, c: Doc<'commands'>, note: string): Promise<void> {
@@ -4213,8 +4235,7 @@ export const pendingCommands = query({
       for await (const c of ctx.db.query('commands').withIndex('by_runner_state', (q) => q.eq('runnerId', target).eq('state', 'pending'))) {
         // A box hears of its own thread's only (runnerAccess.ts mayTake).
         if (caller.box && !mayTake(caller, c)) continue;
-        // One whose phone was signed out is never handed out: takeCommand
-        // fails it if asked, and the revoke's sweep does (dropSenderCommands).
+        // Only while the issuing phone token or owner key is still good.
         if (await senderGone(ctx, c)) continue;
         out.push({ commandId: c._id, kind: c.kind, ...(c.threadId ? { threadId: c.threadId } : {}), args: c.args, createdAt: c.createdAt });
       }
@@ -4346,21 +4367,15 @@ export const dropExpiredSenders = internalMutation({
       await ctx.scheduler.runAfter(0, internal.artifacts.dropSignInViews, { tokenId: t._id });
     }
     if (!page.isDone) await ctx.scheduler.runAfter(0, internal.sync.dropExpiredSenders, { from, until, cursor: page.continueCursor });
-    if (args.cursor === undefined && until < LEGACY_SWEEP_UNTIL) await ctx.scheduler.runAfter(0, internal.sync.dropLegacyCommands, {});
+    if (args.cursor === undefined) await ctx.scheduler.runAfter(0, internal.sync.dropLegacyCommands, {});
     return null;
   },
 });
 
-// A phone's commands from before issuerTokenId: their runner never takes
-// them (senderGone fails them closed), and this lets them go sooner than
-// their two weeks, by the same hourly cron. Only rows from before Mike's
-// backend kept the token (deployed by 03:00 UTC on 7 Dec 2026), read
-// through by_state_created: past their two weeks there are none, and the
-// cron stops asking. A copy deployed later still fails its own closed at
-// take time; they just wait out their two weeks. A page at a time, small,
-// as each may carry 30 files to let go.
-const LEGACY_BEFORE = Date.UTC(2026, 11, 7, 3);
-const LEGACY_SWEEP_UNTIL = LEGACY_BEFORE + KEEP_MS + 24 * 60 * 60_000;
+// Once an hour settle work left by retired owner keys and older rows
+// without a known sender. The existing issuer index skips all token-backed
+// work. Each row can have 30 files, so keep the pages small. Listing and
+// taking check the sender immediately, independent of this cleanup.
 const LEGACY_PAGE = 5;
 export const dropLegacyCommands = internalMutation({
   args: { cursor: v.optional(v.string()) },
@@ -4368,7 +4383,7 @@ export const dropLegacyCommands = internalMutation({
   handler: async (ctx, { cursor }) => {
     const page = await ctx.db
       .query('commands')
-      .withIndex('by_state_created', (q) => q.eq('state', 'pending').lt('createdAt', LEGACY_BEFORE))
+      .withIndex('by_issuer_state', (q) => q.eq('issuerTokenId', undefined).eq('state', 'pending'))
       .paginate({ numItems: LEGACY_PAGE, cursor: cursor ?? null });
     for (const c of page.page) {
       if (c.issuerTokenId !== undefined) continue;

@@ -431,12 +431,12 @@ export const startThread = action({
     const sealedThreadKey = await seal(await sealKey(), crypto.getRandomValues(new Uint8Array(32)), threadKeyPurpose(a.threadId));
     // Shaped as a runner's own (runner.json's sync.runnerId): 12 hex.
     const runnerId = randomHex(6);
-    return await ctx.runMutation(internal.boxes.beginThread, { ...a, runnerId, sealedThreadKey });
+    return await ctx.runMutation(internal.boxes.beginThread, { ...a, runnerId, sealedThreadKey, issuerOwnerHash: await sha256(key) });
   },
 });
 
 export const beginThread = internalMutation({
-  args: { ...startArgs, runnerId: v.string(), sealedThreadKey: v.string() },
+  args: { ...startArgs, runnerId: v.string(), sealedThreadKey: v.string(), issuerOwnerHash: v.string() },
   returns: v.object({ runnerId: v.string(), commandId: v.id('commands') }),
   handler: async (ctx, a) => {
     const service = await ctx.db.get("runnerServices", a.serviceId);
@@ -453,7 +453,7 @@ export const beginThread = internalMutation({
     await ctx.db.insert('runners', { runnerId: a.runnerId, name: service.name, version: '', startedAt: '', draining: false, threadCount: 0, lastSeenAt: 0, box: { serviceId: a.serviceId } });
     await addBox(ctx, { serviceId: a.serviceId, threadId: a.threadId, runnerId: a.runnerId, login: a.login, repo: a.repo, sealedThreadKey: a.sealedThreadKey });
     // For its own thread (the box takes only that), from the main Mac.
-    const commandId = await queued(ctx, { runnerId: a.runnerId, threadId: a.threadId, kind: 'create', args: { ...create, from: 'mac' }, createdAt: Date.now() });
+    const commandId = await queued(ctx, { issuerOwnerHash: a.issuerOwnerHash, runnerId: a.runnerId, threadId: a.threadId, kind: 'create', args: { ...create, from: 'mac' }, createdAt: Date.now() });
     // Listed at once, everywhere, before its box has written anything (it may wait a while for a token).
     await ctx.db.insert('threadIndex', firstIndexRow(a));
     return { runnerId: a.runnerId, commandId };
@@ -1008,6 +1008,16 @@ export const wakeWaiting = machines.internalMutation({
     // waiting for a token (ROOM's other step) and uses none of the room.
     for (const row of await ctx.db.query('boxes').withIndex('by_service_state', (q) => q.eq('serviceId', serviceId).eq('boxState.kind', 'waitingForRoom')).take(WAKE_BATCH)) {
       if ((await countRunning(ctx, serviceId, max)) >= max) break;
+      // Rotation may have finished before the hourly cleanup. A box
+      // started here has its create first, queued when its runner was made.
+      const first = await ctx.db.query('commands').withIndex('by_runner_state', (q) => q.eq('runnerId', row.runnerId).eq('state', 'pending')).first();
+      if (first?.kind === 'create' && first.threadId === row.threadId) {
+        const gone = await senderGone(ctx, first);
+        if (gone) {
+          await failUntaken(ctx, first, 'SENDER_GONE', gone);
+          continue;
+        }
+      }
       const r = await boxMachine.send(machineCtx, row._id, { type: 'ROOM' });
       if (r.status === 'done' && r.to === 'creating') woken++;
     }

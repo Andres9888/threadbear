@@ -275,7 +275,9 @@ export function memoryBackend(root = CONVEX, keep?: (undo: (() => void)[]) => vo
         async paginate({ numItems, cursor, maximumBytesRead }: { numItems: number; cursor: string | null; maximumBytesRead?: number }) {
           const keyOf = (r: Row) => [...order.map((f) => get(r, f)), r._creationTime];
           const after = (k: unknown[], c: unknown[]) => k.reduce<number>((acc, x, i) => acc || cmp(x, c[i]), 0) > 0;
-          const last = cursor ? (JSON.parse(cursor) as unknown[]) : undefined;
+          // JSON turns undefined array entries into null. A missing index
+          // field sorts before null, so keep each part in an object instead.
+          const last = cursor ? (JSON.parse(cursor) as { value?: unknown }[]).map((part) => part.value) : undefined;
           const all = rows().filter((r) => !last || after(keyOf(r), last));
           // Convex runs one paginated query a function, no more.
           if (inCall.depth && ++inCall.paginated > 1) throw new Error('convex-memory: a function ran more than one paginated query, which Convex refuses');
@@ -287,7 +289,7 @@ export function memoryBackend(root = CONVEX, keep?: (undo: (() => void)[]) => vo
           }
           page.forEach(read);
           const end = page.at(-1);
-          return { page, isDone: page.length >= all.length, continueCursor: end ? JSON.stringify(keyOf(end)) : (cursor ?? '') };
+          return { page, isDone: page.length >= all.length, continueCursor: end ? JSON.stringify(keyOf(end).map((value) => ({ value }))) : (cursor ?? '') };
         },
         async *[Symbol.asyncIterator]() {
           for (const r of rows()) {
