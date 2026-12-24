@@ -989,23 +989,29 @@ function livePagesRequest(method, p) {
 // The quilt (docs/protocol/quilt.md): off unless TB_MOCK_QUILT is set or
 // `mock.quilt { on: true }` asks. It has someone's 11 squares, all looked at but
 // the 5,000 threads one, which the app hasn't celebrated yet (`celebrated: true`
-// for one that has nothing waiting). `mock.quiltEarn { id }` earns another now.
+// for one that has nothing waiting). The second quilt is empty, and left out
+// with `second: false`, as a runner from before it. `mock.quiltEarn { id }`
+// earns another now.
 const QUILT_AT = '2026-12-01T02:00:00.000Z';
 const QUILT_SQUARES = [
   ['threads-100'], ['threads-1000'], ['threads-5000'], ['threads-10000', { have: 5000, of: 10000 }],
   ['days-30'], ['days-100', { have: 58, of: 100 }], ['day-100'], ['agents-5'],
   ['night'], ['away'], ['month'], ['max'], ['allowance'], ['plugin'], ['asleep'], ['inbox'],
 ].map(([name, progress]) => ({ id: `threadbear.${name}`, progress }));
+const QUILT_SECOND = [
+  ['council'], ['schedules-100', { have: 12, of: 100 }], ['two-computers'], ['moved'], ['shared'], ['tasks-100', { have: 31, of: 100 }], ['long-turn'], ['at-once-10'],
+  ['messages-100', { have: 22, of: 100 }], ['merged'], ['dawn'], ['day-off'], ['revived'], ['year'], ['lab-review'], ['threads-25000', { have: 5000, of: 25000 }],
+].map(([name, progress]) => ({ id: `threadbear.${name}`, progress }));
 const QUILT_UNEARNED = ['threads-10000', 'days-100', 'allowance', 'asleep', 'inbox'].map((name) => `threadbear.${name}`);
 let mockQuilt = makeQuilt({ on: Boolean(process.env.TB_MOCK_QUILT) });
-function makeQuilt({ on, celebrated = false }) {
+function makeQuilt({ on, celebrated = false, second = true }) {
   const earned = new Map(QUILT_SQUARES.filter((s) => !QUILT_UNEARNED.includes(s.id)).map((s) => [s.id, { at: QUILT_AT, shownAt: QUILT_AT, seenAt: QUILT_AT }]));
   if (!celebrated) earned.set('threadbear.threads-5000', { at: iso() });
-  return { on, earned, threads: 5000 };
+  return { on, earned, threads: 5000, known: second ? [...QUILT_SQUARES, ...QUILT_SECOND] : QUILT_SQUARES };
 }
 function quiltNow() {
   if (!mockQuilt.on) return { on: false };
-  const squares = QUILT_SQUARES.map(({ id, progress }) => {
+  const squares = mockQuilt.known.map(({ id, progress }) => {
     const square = mockQuilt.earned.get(id);
     return { id, ...(square ?? (progress ? { progress } : {})) };
   });
@@ -1693,11 +1699,11 @@ async function dispatch(client, method, p) {
       mockQuilt.threads = Math.max(mockQuilt.threads, p.threads ?? 0);
       return quiltNow();
     case 'mock.quilt':
-      mockQuilt = makeQuilt({ on: p.on !== false, celebrated: p.celebrated === true });
+      mockQuilt = makeQuilt({ on: p.on !== false, celebrated: p.celebrated === true, second: p.second !== false });
       broadcast('quilt.updated', quiltNow());
       return quiltNow();
     case 'mock.quiltEarn':
-      if (!QUILT_SQUARES.some((square) => square.id === p.id)) throw rpcError(-32602, 'No such square.');
+      if (!mockQuilt.known.some((square) => square.id === p.id)) throw rpcError(-32602, 'No such square.');
       if (!mockQuilt.earned.has(p.id)) mockQuilt.earned.set(p.id, { at: iso() });
       broadcast('quilt.updated', quiltNow());
       return quiltNow();

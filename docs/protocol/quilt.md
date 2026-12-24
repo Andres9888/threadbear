@@ -4,8 +4,12 @@ Part of the [protocol](../protocol.md). Experiment `quilt`
 (`runner/src/experiments/quilt.md`). The runner works out which squares are
 earned and keeps them for good; the desktop app draws them
 (`desktop/core/src/quilt.rs`, `desktop/gpui/src/quilt.rs`). Mike picked the
-quilt from three designs on 22 Dec 2026. The iPhone, Android and website
-don't have it.
+quilt from three designs on 22 Dec 2026, and a second quilt, starting empty, on
+24 Dec. The iPhone, Android and website don't have it.
+
+There are two quilts of 16 squares. The second is there from the start, not
+once the first is full, and counts from the day the runner first works it out:
+what the user managed before that earns nothing on it.
 
 ## `quilt.get`
 
@@ -26,9 +30,11 @@ Answers `{ on: false }` while the experiment is off, otherwise a **Quilt**:
 }
 ```
 
-- `squares`: every square this runner knows, in the quilt's order. `at` is
-  when it was earned, and is absent until then. `progress` only on one that
-  counts towards a number and isn't earned.
+- `squares`: every square this runner knows, the first quilt's 16 in its order,
+  then the second's (a runner from before it sends 16, and an app shows only
+  the quilts it's sent squares of). `at` is when it was earned, and is absent
+  until then. `progress` only on one that counts towards a number and isn't
+  earned.
 - An app skips an id it doesn't know, and shows one it knows but isn't sent as
   not earned. Ids are namespaced (`threadbear.`), so a plugin's own could join
   later.
@@ -57,8 +63,12 @@ changes.
 
 - **`quilt.shown`** `{ ids }`: the app has played the celebration or the
   note. Answers the Quilt.
-- **`quilt.seen`** `{ ids }`: the user has looked at them on the quilt, so its
-  left-bar button can go. Answers the Quilt.
+- **`quilt.seen`** `{ ids }`: the user has watched them being sewn on, so the
+  quilt's left-bar button can go. An app that opens the quilt with squares
+  waiting plays each one's celebration and sends each as its thread pulls
+  tight, so closing it early leaves the rest waiting (Mike picked the full
+  party for every square on 24 Dec 2026: a quilt that opened with nothing new
+  pointed out read as broken). Answers the Quilt.
 
 Unknown and unearned ids are ignored by both.
 
@@ -86,6 +96,30 @@ three requests are refused to agents.
 | `threadbear.plugin` | A thread writing a plugin, or one of the patches plugins replace | Yes, once, from the events |
 | `threadbear.asleep` | A turn finishing between midnight and 6 am with the computer untouched for two hours | No |
 | `threadbear.inbox` | The Inbox going from something to empty and staying so for 10 seconds | No |
+
+The second quilt's, from the day it opened (`second.since` in `quilt.json`):
+
+| Id | Earned by |
+| --- | --- |
+| `threadbear.council` | Putting a question to the council |
+| `threadbear.schedules-100` | Schedules running 100 times on this runner |
+| `threadbear.two-computers` | Starting a thread here and one on another runner on the same day. A cloud box isn't another computer |
+| `threadbear.moved` | A thread moving here from another runner, or from here to one |
+| `threadbear.shared` | Making a live page public |
+| `threadbear.tasks-100` | Finishing 100 project tasks (dropped ones don't count) |
+| `threadbear.long-turn` | A turn completing after three hours or more |
+| `threadbear.at-once-10` | Ten threads running at once on this runner |
+| `threadbear.messages-100` | Sending 100 messages in one thread |
+| `threadbear.merged` | Merging a pull request with the app's button, or an agent's `gh pr merge` working (not `--auto`) |
+| `threadbear.dawn` | Starting a thread between 5 and 6 am |
+| `threadbear.day-off` | Coming back after a whole day without sending a message here or starting a thread anywhere. Days the experiment was off don't count |
+| `threadbear.revived` | The user bringing back a thread archived for an hour or more, by unarchiving or messaging it |
+| `threadbear.year` | A year since the first thread still here |
+| `threadbear.lab-review` | A review thread from another provider giving its verdict |
+| `threadbear.threads-25000` | 25,000 threads |
+
+The year and 25,000 threads are totals, so they arrive earned if they're
+already past.
 
 Days and hours are the computer's own time zone. "Starting" counts threads the
 user started, not a schedule, a tool or another thread (`startedBy`), and so do

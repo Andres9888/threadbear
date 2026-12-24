@@ -1343,7 +1343,9 @@ export class RpcServer {
         const action = { action: reqString(p, 'action'), method: optString(p, 'method'), body: optString(p, 'body'), images: p.images, id: optString(p, 'id'), content: optString(p, 'content'), thread: optString(p, 'thread'), on: p.on !== false } as PrAction;
         return ghCall(async () => {
           try {
-            return await prAct(ref, action, undefined, paths.inbox(r.cfg.home));
+            const done = await prAct(ref, action, undefined, paths.inbox(r.cfg.home));
+            if (action.action === 'merge') r.quiltMoment?.('merged');
+            return done;
           } finally {
             forgetStates(ref);
           }

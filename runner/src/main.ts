@@ -1629,10 +1629,12 @@ async function main(): Promise<void> {
     eventsFile: (id) => path.join(store.threadDir(id), 'events.ndjson'),
     inboxCount: () => runner.inboxCount(),
     idleMs: hidIdleMs,
+    tasksDone: () => taskStore.list({ all: true }).flatMap((t) => (t.state === 'done' && t.closedAt ? [t.closedAt] : [])),
     publish: (n) => runner.publish(n),
   });
   runner.onNotification((n) => quilt.hear(n));
-  runner.onThreadActivity((a) => quilt.turnEnded(a));
+  runner.onThreadActivity((a) => quilt.hearActivity(a));
+  runner.quiltMoment = (what) => quilt.happened(what);
   quilt.start();
   // Counts only, and off unless runner.json asks (src/secret-check.ts).
   const secretCheck = new SecretCheck({ home: cfg.home, enabled: cfg.secretCheck === true, log });
@@ -2391,8 +2393,9 @@ async function main(): Promise<void> {
     throw new RpcError(ErrorCode.badParams, 'Choose a UTF-8 HTML file up to 10 MB.');
   };
   // What a change to a page's web copy answered goes on the Live pages list too.
-  const listed = async (source: string, file: string | undefined, result: unknown): Promise<unknown> => {
+  const listed = async (source: string, file: string | undefined, result: unknown, sharing = false): Promise<unknown> => {
     const r = await result;
+    if (sharing && (r as { visibility?: unknown } | undefined)?.visibility === 'public') quilt.happened('shared');
     if (livePagesOn()) livePages.managed(source, { ...(file !== undefined ? { path: file } : {}), result: r });
     return r;
   };
@@ -2409,13 +2412,13 @@ async function main(): Promise<void> {
       const expected = typeof p.expected === 'string' ? p.expected : undefined;
       if (p.action === 'status') return sync.manageArtifact(p.source, { action: 'status' });
       if (p.action === 'unpublish' && expected) return listed(p.source, undefined, sync.manageArtifact(p.source, { action: 'unpublish', expected }));
-      if (p.action === 'setVisibility' && visibility) return listed(p.source, undefined, sync.manageArtifact(p.source, { action: 'setVisibility', visibility, ...(expected ? { expected } : {}) }));
+      if (p.action === 'setVisibility' && visibility) return listed(p.source, undefined, sync.manageArtifact(p.source, { action: 'setVisibility', visibility, ...(expected ? { expected } : {}) }), visibility === 'public');
       throw new RpcError(ErrorCode.badParams, 'Open the HTML file to change its web copy.');
     }
     if (typeof p.path !== 'string' || !path.isAbsolute(p.path) || !/\.html?$/i.test(p.path) || p.path.length > 4096) {
       throw new RpcError(ErrorCode.badParams, 'Choose a local HTML file.');
     }
-    return listed(crypto.createHash('sha256').update(p.path).digest('hex'), p.path, manageFile(p as Record<string, unknown> & { path: string }));
+    return listed(crypto.createHash('sha256').update(p.path).digest('hex'), p.path, manageFile(p as Record<string, unknown> & { path: string }), p.action === 'publish' || p.visibility === 'public');
   };
   // runner.status carries the CLI statuses too (protocol, "runner.status").
   const restartStatus = methods['runner.status'];
@@ -2890,6 +2893,7 @@ async function main(): Promise<void> {
         await scheduler.dropMoved(id, packedSchedules.get(id));
         packedSchedules.delete(id);
         await runner.putAwayMoved(id);
+        quilt.happened('moved');
       },
       plan: (row) => runner.planMove(row),
       place: (row, entries) => runner.placeMove(row, entries),
@@ -2899,6 +2903,7 @@ async function main(): Promise<void> {
         // its own synced updates never echo back to local apps as remote events.
         relay.forget(row.threadId);
         const r = await runner.adoptMoved(row);
+        quilt.happened('moved');
         // When and what each sends, nothing more (moves.ts movedSchedules).
         // Each held to the lower of the ceiling it had there and the
         // thread's saved mode as it arrives (schedules.ts, "Ceilings"): the

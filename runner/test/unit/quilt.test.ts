@@ -10,6 +10,7 @@ import { moveSquare, Quilt, quiltMethods, workOut, type QuiltDeps, type QuiltAns
 import type { Notification, ThreadActivity } from '../../src/runner.ts';
 import type { Account, PersistedEvent } from '../../src/protocol.ts';
 import { tmpDir } from '../helpers/tmp.ts';
+import { makeHarness } from '../helpers/fakes.ts';
 
 const DAY = 86_400_000;
 const T = (n: string) => `threadbear.${n}`;
@@ -120,6 +121,7 @@ function setup(o: { threads?: QuiltThread[]; dir?: string; on?: boolean; now?: n
     idle: o.idle as number | undefined,
     idleAsked: 0,
     inbox: undefined as number | undefined,
+    tasksDone: [] as string[],
     sent: [] as QuiltAnswer[],
   };
   for (const [id, events] of Object.entries(o.events ?? {})) {
@@ -135,6 +137,7 @@ function setup(o: { threads?: QuiltThread[]; dir?: string; on?: boolean; now?: n
       s.idleAsked++;
       return Promise.resolve(s.idle);
     },
+    tasksDone: () => s.tasksDone,
     publish: (n) => {
       if (n.method === 'quilt.updated') s.sent.push(n.params);
     },
@@ -146,7 +149,7 @@ function setup(o: { threads?: QuiltThread[]; dir?: string; on?: boolean; now?: n
   const square = (n: string) => get().squares.find((x) => x.id === T(n))!;
   const tell = (n: object) => quilt.hear(n as Notification);
   const event = (e: object, threadId = 't') => tell({ method: 'thread.event', params: { threadId, event: { seq: 1, ts: new Date(clock.now()).toISOString(), ...e } as PersistedEvent } });
-  const turnEnd = (more: object = {}) => quilt.turnEnded({ kind: 'turn.end', threadId: 't', outcome: 'completed', edited: [], ...more } as ThreadActivity);
+  const turnEnd = (more: object = {}) => quilt.hearActivity({ kind: 'turn.end', threadId: 't', outcome: 'completed', edited: [], ...more } as ThreadActivity);
   return Object.assign(s, { quilt, make, m, get, square, tell, event, turnEnd, saved: () => JSON.parse(fs.readFileSync(file, 'utf8')) });
 }
 const settle = () => new Promise((r) => setImmediate(r));
@@ -168,7 +171,7 @@ test('quilt: off, it answers only that and records nothing', async () => {
 test('quilt: the first time, past squares arrive seen but the highest thread count, which the app celebrates', () => {
   const s = setup({ threads: many(100, local(3)) });
   const q = s.get(5000);
-  assert.equal(q.squares.length, 16);
+  assert.equal(q.squares.length, 32);
   assert.deepEqual(q.squares.slice(0, 4).map((x) => x.id), ['threads-100', 'threads-1000', 'threads-5000', 'threads-10000'].map(T));
   assert.ok(s.square('threads-100').seenAt);
   assert.ok(s.square('threads-1000').seenAt);
@@ -341,7 +344,7 @@ test("quilt: a look through old events that was cut short isn't recorded as done
 test("quilt: a newer runner's ledger keeps what this one doesn't know", () => {
   const theirs = { version: 9, sewnBy: 'bear', threads: 100, days: { '2026-12-01': 4 }, squares: { 'acme.walkies': { at: '2026-12-01T00:00:00.000Z', colour: 'red' }, [T('threads-100')]: { at: '2026-12-01T00:00:00.000Z', shownAt: '2026-12-01T00:00:00.000Z', note: 1 }, [T('inbox')]: 'yes' } };
   const s = setup({ file: JSON.stringify(theirs) });
-  assert.equal(s.get().squares.length, 16, "a square this runner can't describe isn't sent");
+  assert.equal(s.get().squares.length, 32, "a square this runner can't describe isn't sent");
   s.m['quilt.seen']!({ ids: [T('threads-100'), 'acme.walkies'] });
   const now = s.saved();
   assert.equal(now.version, 9);
@@ -402,4 +405,219 @@ test('quilt: something going wrong in it never reaches the runner', async () => 
   s.quilt.stop();
   s.event({ type: 'user.message', text: 'x', images: [], origin: 'phone' });
   assert.equal(s.saved().squares[T('away')], undefined, 'and once stopped it does nothing');
+});
+
+// ---- the second quilt --------------------------------------------------------
+
+const SECOND = ['council', 'schedules-100', 'two-computers', 'moved', 'shared', 'tasks-100', 'long-turn', 'at-once-10', 'messages-100', 'merged', 'dawn', 'day-off', 'revived', 'year', 'lab-review', 'threads-25000'];
+const said = (text = 'x', more: object = {}) => ({ type: 'user.message', text, images: [], ...more });
+const elsewhere = (createdAt: number, more: object = {}, box?: object) => ({
+  method: 'remoteThreads.updated',
+  params: { runners: [{ id: 'r', name: 'Bruce', online: true, lastSeenAt: '', ...(box ? { box } : {}) }], threads: [{ threadId: 'far', runnerId: 'r', createdAt: new Date(createdAt).toISOString(), ...more }] },
+});
+
+test('quilt: the second one starts empty, whatever the history already covers', () => {
+  const old = new Date(local(70)).toISOString();
+  const s = setup({
+    threads: [
+      thread(local(70, 5)), thread(local(70), { council: { startedAt: old } as QuiltThread['council'] }),
+      thread(local(70), { id: 'work' }), thread(local(70), { provider: 'codex', reviewOf: 'work', reviewVerdict: { pass: true } as unknown as QuiltThread['reviewVerdict'] }),
+    ],
+  });
+  s.tasksDone = Array.from({ length: 300 }, () => old);
+  const q = s.get(5126);
+  assert.deepEqual(q.squares.slice(16).map((x) => x.id), SECOND.map(T));
+  assert.deepEqual(q.squares.slice(16).filter((x) => x.at), []);
+  assert.deepEqual(s.square('tasks-100').progress, { have: 0, of: 100 });
+  assert.deepEqual(s.square('threads-25000').progress, { have: 5126, of: 25000 });
+});
+
+test("quilt: a ledger from before the second one opens it now, and what's earned next is for celebrating", () => {
+  const seen = { at: '2026-12-01T00:00:00.000Z', shownAt: '2026-12-01T00:00:00.000Z', seenAt: '2026-12-01T00:00:00.000Z' };
+  const s = setup({ file: JSON.stringify({ version: 1, threads: 5126, days: {}, scanned: true, squares: { [T('threads-5000')]: seen } }), threads: [thread(local(70, 5))] });
+  s.get();
+  assert.equal(s.square('dawn').at, undefined);
+  assert.equal(s.saved().second.since, new Date(NOW).toISOString());
+  s.clock.advance(17 * 3_600_000 + 60_000); // 5:01 the next morning
+  s.threads = [...s.threads, thread(s.clock.now()), thread(s.clock.now(), { council: { startedAt: new Date(s.clock.now()).toISOString() } as QuiltThread['council'] })];
+  s.turnEnd();
+  s.clock.advance(5_000);
+  for (const name of ['dawn', 'council']) assert.ok(s.square(name).at && !s.square(name).shownAt, name);
+});
+
+test('quilt: another lab\'s verdict counts, not the same lab\'s', () => {
+  const s = setup({ threads: [thread(NOW - DAY, { id: 'work' })] });
+  s.get();
+  const review = (provider: QuiltThread['provider']) => thread(NOW + 1000, { provider, reviewOf: 'work', reviewVerdict: { pass: true } as unknown as QuiltThread['reviewVerdict'], startedBy: { kind: 'tool' } as QuiltThread['startedBy'] });
+  s.threads = [...s.threads, review('claude')];
+  assert.equal(s.square('lab-review').at, undefined);
+  s.threads = [...s.threads, review('codex')];
+  assert.ok(s.square('lab-review').at);
+});
+
+test('quilt: a hundred scheduled runs, tasks and messages in one thread, counted from the start and over a restart', () => {
+  const s = setup();
+  s.get();
+  s.tasksDone = Array.from({ length: 40 }, () => new Date(NOW + 1000).toISOString());
+  for (let i = 0; i < 40; i++) {
+    s.event(said('run', { origin: 'schedule', scheduleId: 'sc' }));
+    s.event(said(), 'a');
+    s.event(said('x', { origin: 'phone' }), 'b');
+  }
+  // None of these is the user's.
+  s.event(said('x', { notOwner: true }), 'a');
+  s.event(said('x', { origin: 'runner' }), 'a');
+  s.clock.advance(5_000);
+  for (const name of ['schedules-100', 'tasks-100', 'messages-100']) assert.deepEqual(s.square(name).progress, { have: 40, of: 100 }, name);
+  const again = s.make();
+  for (let i = 0; i < 60; i++) {
+    again.hear({ method: 'thread.event', params: { threadId: 'a', event: said() } } as unknown as Notification);
+    again.hear({ method: 'thread.event', params: { threadId: 'n', event: said('run', { origin: 'schedule', scheduleId: 'sc' }) } } as unknown as Notification);
+  }
+  s.tasksDone = Array.from({ length: 100 }, () => new Date(NOW + 1000).toISOString());
+  const q = again.answer() as Extract<QuiltAnswer, { on: true }>;
+  for (const name of ['schedules-100', 'tasks-100', 'messages-100']) assert.ok(q.squares.find((x) => x.id === T(name))!.at, name);
+  assert.deepEqual(s.saved().second.messages, {}, 'nothing left to count');
+});
+
+test('quilt: a three-hour turn, and ten threads running at once', () => {
+  const s = setup();
+  s.get();
+  const turn = (durationMs: number, outcome = 'completed') => s.event({ type: 'turn.completed', turnId: 'x', outcome, durationMs });
+  turn(3 * 3_600_000 - 1);
+  turn(4 * 3_600_000, 'interrupted');
+  assert.equal(s.square('long-turn').at, undefined);
+  turn(3 * 3_600_000);
+  assert.ok(s.square('long-turn').at);
+  const start = () => s.quilt.hearActivity({ kind: 'turn.start', threadId: 't' });
+  s.threads = [...many(9, NOW, { status: 'running' }), ...many(5, NOW, { status: 'idle' })];
+  start();
+  assert.equal(s.square('at-once-10').at, undefined);
+  s.threads = [...s.threads, thread(NOW, { status: 'starting' })];
+  start();
+  assert.ok(s.square('at-once-10').at);
+});
+
+test("quilt: an agent's gh pr merge counts once it has worked, and one it only quotes doesn't", () => {
+  const s = setup();
+  s.get();
+  const run = (command: string, ok = true) => {
+    s.event({ type: 'tool.call', itemId: 'i', name: 'Bash', kind: 'command', title: '', input: { command } });
+    s.event({ type: 'tool.result', itemId: 'i', ok, text: '', truncated: false, images: [] });
+    return Boolean(s.square('merged').at);
+  };
+  assert.equal(run('gh pr merge 12 --squash', false), false);
+  assert.equal(run('grep -rn "gh pr merge" docs'), false);
+  assert.equal(run('gh pr merge 12 --auto --squash'), false);
+  assert.equal(run('gh pr view 12'), false);
+  assert.equal(run('cd ~/dev/x && GH_PAGER= gh pr merge 12 --squash'), true);
+});
+
+test('quilt: a whole day off, on coming back from it', () => {
+  const s = setup();
+  s.get();
+  const next = (hours: number) => s.clock.advance(hours * 3_600_000);
+  s.event(said());
+  next(24);
+  s.event(said());
+  assert.equal(s.square('day-off').at, undefined, 'the very next day');
+  next(24);
+  s.event(said('x', { origin: 'schedule', scheduleId: 'sc' }));
+  assert.equal(s.square('day-off').at, undefined, "a schedule's isn't the user back");
+  next(24);
+  s.event(said('back', { origin: 'phone' }));
+  assert.ok(s.square('day-off').at);
+});
+
+test("quilt: days the quilt was switched off, or spent on another computer, aren't days off", () => {
+  const s = setup();
+  s.get();
+  const flip = (on: boolean) => {
+    s.on = on;
+    s.tell({ method: 'settings.updated', params: {} });
+  };
+  flip(false);
+  s.clock.advance(5 * DAY);
+  flip(true);
+  s.event(said());
+  assert.equal(s.square('day-off').at, undefined);
+  s.clock.advance(DAY);
+  s.tell(elsewhere(s.clock.now()));
+  s.clock.advance(DAY);
+  s.event(said());
+  assert.equal(s.square('day-off').at, undefined);
+});
+
+test('quilt: threads started on two computers in a day', () => {
+  const s = setup({ threads: [thread(NOW - 3_600_000)] });
+  s.get();
+  const look = (n: object) => {
+    s.tell(n);
+    s.clock.advance(5_000);
+    return Boolean(s.square('two-computers').at);
+  };
+  assert.equal(look(elsewhere(NOW - 1000)), false, 'before it opened');
+  assert.equal(look(elsewhere(NOW + 1000, { startedBy: { kind: 'schedule', label: 'x' } })), false);
+  assert.equal(look(elsewhere(NOW + 1000, {}, { state: 'started' })), false, 'a cloud box');
+  assert.equal(look(elsewhere(NOW + 1000)), true);
+  const away = setup();
+  away.get();
+  away.tell(elsewhere(NOW + 1000));
+  away.clock.advance(5_000);
+  assert.equal(away.square('two-computers').at, undefined, 'nothing started here today');
+  away.threads = [thread(NOW + 9000)];
+  assert.ok(away.square('two-computers').at);
+});
+
+test('quilt: a year since the first thread', () => {
+  const s = setup({ threads: [thread(NOW - 364 * DAY)] });
+  s.get();
+  assert.equal(s.square('year').at, undefined);
+  s.clock.advance(DAY);
+  assert.equal(s.square('year').at, new Date(NOW + DAY).toISOString());
+});
+
+test('quilt: what only the runner knows as it happens, and a page made public anywhere', () => {
+  const s = setup();
+  s.quilt.happened('moved');
+  s.get();
+  assert.equal(s.square('moved').at, undefined, 'before the app has asked for the quilt');
+  for (const what of ['moved', 'merged', 'revived'] as const) {
+    s.quilt.happened(what);
+    assert.ok(s.square(what).at, what);
+  }
+  s.tell({ method: 'artifacts.visibilityChanged', params: { slug: 'x', visibility: 'private' } });
+  assert.equal(s.square('shared').at, undefined);
+  s.tell({ method: 'artifacts.visibilityChanged', params: { slug: 'x', visibility: 'public' } });
+  assert.ok(s.square('shared').at);
+});
+
+test("quilt: a second quilt's counts that can't be read open it again", () => {
+  const s = setup({ file: JSON.stringify({ version: 1, threads: 0, days: {}, squares: {}, second: { since: 'soon' } }) });
+  s.get();
+  assert.equal(s.saved().second.since, new Date(NOW).toISOString());
+});
+
+test('quilt: the user bringing a thread back from the archive, but not undoing one or an agent doing it', () => {
+  const h = makeHarness();
+  const told: string[] = [];
+  h.runner.quiltMoment = (what) => void told.push(what);
+  const { thread } = h.runner.create({ text: 'Old work', accountId: 'claude-3' });
+  h.adapter.last.init();
+  h.adapter.last.result('completed');
+  const archive = (hours: number) => {
+    h.runner.update({ threadId: thread.id, archived: true });
+    h.clock.advance(hours * 3_600_000);
+  };
+  archive(0);
+  h.runner.update({ threadId: thread.id, archived: false });
+  archive(2);
+  h.runner.update({ threadId: thread.id, archived: false, byAgent: true });
+  assert.deepEqual(told, []);
+  archive(2);
+  h.runner.update({ threadId: thread.id, archived: false });
+  assert.deepEqual(told, ['revived']);
+  archive(2);
+  h.runner.send(thread.id, 'One more thing');
+  assert.deepEqual(told, ['revived', 'revived']);
 });

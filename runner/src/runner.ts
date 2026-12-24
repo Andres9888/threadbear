@@ -1277,6 +1277,8 @@ export class Runner {
   probing = false;
   reachable: Reachable;
   lastNetworkDisruptionAt?: number;
+  // For the quilt's squares (quilt.ts).
+  quiltMoment?: (what: import('./quilt.ts').QuiltMoment) => void;
   checkClockJump?: () => void;
   onPinnedPage?: (threadId: string, page: { path: string; title?: string }) => void;
   appRestartAsked?: (threadId: string) => void;
@@ -2515,6 +2517,12 @@ export class Runner {
     return () => this.activity.delete(fn);
   }
 
+  // The user is bringing it back out of the archive. Not one just put there:
+  // that's an undo.
+  private tellQuiltRevived(rec: ThreadRecord): void {
+    if (rec.archivedAt && this.clock.now() - Date.parse(rec.archivedAt) >= 3_600_000) this.quiltMoment?.('revived');
+  }
+
   tellActivity(a: ThreadActivity): void {
     for (const fn of this.activity) {
       try {
@@ -3188,7 +3196,10 @@ export class Runner {
       }
     }
     const mikeWrote = fromMike(text, opts);
-    if (mikeWrote) this.dropKeptWait(st);
+    if (mikeWrote) {
+      this.dropKeptWait(st);
+      this.tellQuiltRevived(rec);
+    }
     const localSlash = mikeWrote && Boolean(this.commandPlan(st, text));
     if (mikeWrote && !localSlash) {
       delete rec.labReviews;
@@ -6333,6 +6344,7 @@ export class Runner {
         if (params.verdict === 'shouldHaveShown' && rec.archivedAt) this.noteWrongHide(st);
         // Brought back out by hand: it stays out, however its next turn ends
         // (runner/quiet-inbox.ts).
+        if (who === 'mike') this.tellQuiltRevived(rec);
         this.park(st, { kind: 'unarchive' });
         // A wait on workflow runs goes on, and its looks stopped while archived.
         if (rec.waitingOnRuns) queueMicrotask(() => this.kickCiRuns(st));

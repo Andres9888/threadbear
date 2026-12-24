@@ -62,7 +62,9 @@ The viewer keeps the HTML in memory and runs it as a single file without
 network access.
 
 The quilt's squares (an experiment) are in `quilt.json` in the same folder: which
-you've earned, when, and the most threads you've had. To find two of them it looks
+you've earned, when, and the most threads you've had. For the second quilt it also
+counts your schedules' runs and your messages in each thread, and keeps the last day
+you used Threadbear. To find two of them it looks
 once through your past threads' events for a message sent from the phone or the
 website, and for a patch an agent wrote, and keeps only yes or no. None of it is
 uploaded. A picture you share has the squares and your number of threads.
