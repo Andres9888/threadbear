@@ -9,7 +9,7 @@ reminder: c86fb8d5
 
 ## What it does
 
-Adds Cloud to Runs on. Pick it and send your message as usual: the thread waits on your Mac while you sign in to Fly in the browser and say which organization pays, then starts there by itself, with its repo. Threadbear makes one Linux machine with a 10 GB disk in your Fly account, for all the threads you send there. It can use your Mac's Claude logins if you say so. A private repo asks you once to sign in to GitHub, with a code. It sleeps when nothing is running and wakes for your next message, even with your Mac off. Fly charges about 2 cents an hour while it's awake and about US$1.50 a month for the disk. Deleting it removes the machine and everything on its disk. You do that in Settings > Runners.
+Adds Cloud to Runs on. Pick it and a card on the message box sets it up: you sign in to Fly in the browser and say which organization pays. Send your message whenever you like: the thread waits on your Mac until Cloud is ready, then starts there by itself, with its repo. Threadbear makes one Linux machine with a 10 GB disk in your Fly account, for all the threads you send there. It can use your Mac's Claude logins if you say so. A private repo asks you once to sign in to GitHub, with a code. It sleeps when nothing is running and wakes for your next message, even with your Mac off. Fly charges about 2 cents an hour while it's awake and about US$1.50 a month for the disk. Deleting it removes the machine and everything on its disk. You do that in Settings > Runners.
 
 ## Lives in
 

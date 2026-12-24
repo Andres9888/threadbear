@@ -1,6 +1,6 @@
 Feature: Starting a thread on Cloud
   As someone who wants a thread to go on with my Mac off
-  I want to pick Cloud and send, and set it up right there the first time
+  I want to pick Cloud and set it up right there the first time, before or after I send
   So I never have to go and find a setup page before I can ask for something
 
   # The mock's Cloud isn't set up at first, and nothing moves on until a step
@@ -14,11 +14,46 @@ Feature: Starting a thread on Cloud
     Then Runs on lists "[ ] Cloud - Set up…"
     When I pick "Cloud" in Runs on
     Then Runs on lists "[x] Cloud - Set up…"
-    And the note under the box says "Starts in misc on Cloud. You'll set Cloud up after you send."
+    And the note under the box says "Starts in misc on Cloud once it's set up."
     When Cloud is "booting"
     Then Runs on lists "[x] Cloud - Setting up…"
     When Cloud is "ready"
     Then Runs on lists "[x] Cloud"
+    And the note under the box says "Starts in misc on Cloud."
+
+  @cloud.runs-on @cloud.card @cloud-start
+  Scenario: Picking Cloud before it's set up opens its setup, and sending part-way carries on in the thread
+    When I start a new thread
+    Then Runs on lists "[ ] Cloud - Set up…"
+    And there's no cloud card
+    When I pick "Cloud" in Runs on
+    Then the cloud card says "Set up Cloud in your own Fly account" with "Connect Fly, Run on this Mac"
+    When I press "Run on this Mac" on the cloud card
+    Then there's no cloud card
+    And Runs on lists "[x] This Mac *"
+    When I pick "Cloud" in Runs on
+    And I press "Connect Fly" on the cloud card
+    Then the browser is sent to "https://fly.io/app/auth/cli/mock"
+    And the cloud card says "Waiting for fly.io" with "Open the page again, Cancel"
+    When Fly says who can pay
+    And I press "Use Personal" on the cloud card
+    And I send "Fix the flaky move test" from the new-thread box
+    Then the thread is waiting with "Fix the flaky move test"
+    And the cloud card says "Let Cloud use this Mac's Claude logins?" with "Allow and create Cloud, Create without them, Back"
+
+  @cloud.runs-on @cloud.card @cloud-start
+  Scenario: Cloud can be made without sending anything
+    When I start a new thread
+    Then Runs on lists "[ ] Cloud - Set up…"
+    When I pick "Cloud" in Runs on
+    And Fly says who can pay
+    And I press "Use Personal" on the cloud card
+    And I press "Allow and create Cloud" on the cloud card
+    Then the cloud card says "Creating Cloud" with "Cancel and delete it"
+    And the cloud card mentions "You can send your message now"
+    When Cloud is "ready"
+    Then there's no cloud card
+    And I'm still on the new-thread page
     And the note under the box says "Starts in misc on Cloud."
 
   @cloud.runs-on @cloud-start

@@ -2572,9 +2572,8 @@ It stops when the last thread finishes and the runner has been idle for
 five minutes. An active schedule can keep it running. Fly charges about
 2 cents an hour while it works and about US$1.50 a month for its disk.
 
-To set it up, start a new thread, pick Cloud under Runs on (it says "Set
-up…" until it's ready) and send. The thread waits, with a card on its
-message box that takes you through it:
+To set it up, start a new thread and pick Cloud under Runs on (it says "Set
+up…" until it's ready). A card on the message box takes you through it:
 
 1. Connect Fly opens fly.io in your browser, to sign in or make an account.
 2. Pick which of your Fly organizations pays. One with no card on file
@@ -2582,8 +2581,9 @@ message box that takes you through it:
 3. Say whether Cloud may use this Mac's Claude logins. Without them, add a
    login for it in Settings > Runners.
 
-Making the machine takes a few minutes. You can leave the thread, and your
-message goes by itself when Cloud's ready. After that a thread for Cloud
+Making the machine takes a few minutes. You can send your message at any
+point: the thread waits, with the same card, and starts by itself when
+Cloud's ready. After that a thread for Cloud
 says "Starting on Cloud" for a moment, then opens there. Cloud works on its
 own copy of the folder's repo, so work you haven't pushed stays on your Mac.
 The first time it needs a private repo, the card shows a code: Copy code and

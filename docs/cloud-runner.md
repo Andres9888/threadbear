@@ -38,7 +38,8 @@ installs that.
 
 ### The first thread
 
-Cloud is in Runs on before it exists. A thread sent to it waits on the Mac while
+Cloud is in Runs on before it exists, and picking it opens its setup on the
+new-thread box. A thread sent to it waits on the Mac while
 it's set up, then starts there ([cloud-start.md](protocol/cloud-start.md)).
 Later threads go the same way, in seconds when it's awake.
 

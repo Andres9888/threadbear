@@ -39,13 +39,21 @@ When('I make {string} the default in Runs on', async function (this: ThreadbearW
   await this.app.do({ cmd: 'composer-menu', menu: 'runner', setDefault: name });
 });
 
+async function sendWithCard(world: ThreadbearWorld, text: string) {
+  await world.app.do({ cmd: 'send', text });
+  await world.until(`"${text}" open`, (d) => d.selection?.title === text && card(d) !== null, 20_000);
+}
+
 When('I send {string} on Cloud', async function (this: ThreadbearWorld, text: string) {
   await this.app.do({ cmd: 'new' });
   await this.until('the new-thread page', (d) => !d.selection && d.composer.draft === 'new');
   await runsOnUntil(this, 'no Cloud', (lines) => lines.some((l) => l.includes('Cloud')));
   await this.app.do({ cmd: 'composer-menu', menu: 'runner', click: 'Cloud' });
-  await this.app.do({ cmd: 'send', text });
-  await this.until(`"${text}" open`, (d) => d.selection?.title === text && card(d) !== null, 20_000);
+  await sendWithCard(this, text);
+});
+
+When('I send {string} from the new-thread box', async function (this: ThreadbearWorld, text: string) {
+  await sendWithCard(this, text);
 });
 
 Given('Cloud is {string}', async function (this: ThreadbearWorld, state: string) {

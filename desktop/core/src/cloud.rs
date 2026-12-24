@@ -190,12 +190,12 @@ impl CloudState {
 
 /// The line under the new-thread box with Cloud picked.
 pub fn hint(folder: &str, state: Option<&CloudState>) -> String {
+    // How the setup goes is the card's to say (new_card).
     let after = match state.and_then(CloudState::menu_note) {
         None => "",
-        Some("Setting up…") => " It's being set up, and your message goes once it's ready.",
-        Some(_) => " You'll set Cloud up after you send.",
+        Some(_) => " once it's set up",
     };
-    format!("Starts in {folder} on Cloud.{after}")
+    format!("Starts in {folder} on Cloud{after}.")
 }
 
 /// What the app knows of `cloudRunner.state`.
@@ -321,7 +321,7 @@ fn lead(label: impl Into<String>, tip: impl Into<String>, press: Press) -> CardB
 fn here() -> CardButton {
     button(
         "Run on this Mac",
-        "Start this thread here now, and leave Cloud for later",
+        "Start this thread on this Mac, and leave Cloud for later",
         Press::Here,
     )
 }
@@ -362,10 +362,17 @@ fn listed(names: &[String]) -> String {
     }
 }
 
+/// The card on the new-thread box with Cloud picked, until it's set up: the
+/// one a waiting thread has, there before anything is sent.
+pub fn new_card(answer: &Answer, picks: &Picks) -> Option<Card> {
+    answer.state()?.menu_note()?;
+    Some(setup_card(answer, picks, false))
+}
+
 /// The card for a thread waiting on Cloud.
 pub fn start_card(start: &CloudStart, answer: &Answer, picks: &Picks) -> Card {
     match start.step.as_str() {
-        "setup" => setup_card(answer, picks),
+        "setup" => setup_card(answer, picks, true),
         "starting" => starting(),
         "github" => github_card(start, answer.state().and_then(|s| s.github.as_ref())),
         "failed" => card(
@@ -432,7 +439,8 @@ fn github_card(start: &CloudStart, code: Option<&GitHubCode>) -> Card {
     }
 }
 
-fn setup_card(answer: &Answer, picks: &Picks) -> Card {
+/// `sent`: a thread's waiting on it, or it's still the new-thread box.
+fn setup_card(answer: &Answer, picks: &Picks, sent: bool) -> Card {
     let state = match answer {
         Answer::Asking => {
             return card(Mark::Spinner, "Checking on Cloud", "").with([here()]);
@@ -450,7 +458,7 @@ fn setup_card(answer: &Answer, picks: &Picks) -> Card {
     if let Some(runner) = &state.runner {
         match runner.state.as_str() {
             "ready" => return starting(),
-            "creating" | "booting" => return making_card(runner, picks),
+            "creating" | "booting" => return making_card(runner, picks, sent),
             // Once they've asked for another sign-in, the card is about that.
             _ if state.fly == Fly::Idle => return trouble_card(runner),
             _ => {}
@@ -459,8 +467,16 @@ fn setup_card(answer: &Answer, picks: &Picks) -> Card {
     match &state.fly {
         Fly::Idle => card(
             Mark::Cloud,
-            "Cloud runs in your own Fly account",
-            format!("{COST} Your message goes once it's ready."),
+            if sent {
+                "Cloud runs in your own Fly account"
+            } else {
+                "Set up Cloud in your own Fly account"
+            },
+            if sent {
+                format!("{COST} Your message goes once it's ready.")
+            } else {
+                format!("{COST} You can send your message before it's ready.")
+            },
         )
         .with([
             lead(
@@ -610,14 +626,17 @@ fn logins_card(org: &Org, logins: &[String]) -> Card {
     ])
 }
 
-fn making_card(runner: &CloudRunner, picks: &Picks) -> Card {
+fn making_card(runner: &CloudRunner, picks: &Picks, sent: bool) -> Card {
     let now = if runner.state == "creating" {
         "Making its machine and disk on Fly."
     } else {
         "Installing Claude Code."
     };
-    let mut text =
-        format!("{now} You can leave this thread, and your message goes when it's ready.");
+    let mut text = if sent {
+        format!("{now} You can leave this thread, and your message goes when it's ready.")
+    } else {
+        format!("{now} You can send your message now, and it goes when Cloud's ready.")
+    };
     if picks.fly_signed_in {
         text += " ";
         text += STILL_SIGNED_IN;
@@ -1038,17 +1057,47 @@ mod tests {
     }
 
     #[test]
-    fn the_hint_says_what_comes_after_sending() {
+    fn the_hint_says_when_it_starts() {
         let of = |a: &Answer| hint("website", a.state());
         assert_eq!(
             of(&known(json!({ "fly": { "step": "idle" } }))),
-            "Starts in website on Cloud. You'll set Cloud up after you send."
+            "Starts in website on Cloud once it's set up."
         );
         assert_eq!(
             of(&runner(json!({ "state": "ready" }))),
             "Starts in website on Cloud."
         );
-        assert!(of(&runner(json!({ "state": "booting" }))).contains("being set up"));
+        assert_eq!(
+            of(&runner(json!({ "state": "booting" }))),
+            "Starts in website on Cloud once it's set up."
+        );
+    }
+
+    #[test]
+    fn the_new_thread_box_has_the_setup_until_cloud_is_ready() {
+        let new = |a: &Answer| new_card(a, &Picks::default());
+        let idle = known(json!({ "fly": { "step": "idle" } }));
+        let c = new(&idle).expect("a card");
+        assert_eq!(c.title, "Set up Cloud in your own Fly account");
+        assert_eq!(labels(&c), ["Connect Fly", "Run on this Mac"]);
+        assert!(c
+            .text
+            .ends_with("You can send your message before it's ready."));
+        for state in ["creating", "booting"] {
+            let c = new(&runner(json!({ "state": state }))).expect("a card");
+            assert_eq!(c.title, "Creating Cloud");
+            assert!(
+                c.text.contains("You can send your message now"),
+                "{}",
+                c.text
+            );
+        }
+        for state in ["removing", "failed"] {
+            assert!(new(&runner(json!({ "state": state }))).is_some());
+        }
+        assert_eq!(new(&runner(json!({ "state": "ready" }))), None);
+        assert_eq!(new(&Answer::Asking), None);
+        assert_eq!(new(&Answer::Off("Off.".to_owned())), None);
     }
 
     #[test]

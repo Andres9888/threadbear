@@ -613,7 +613,7 @@ impl Threadbear {
             .map_or_else(|| "the cloud".to_owned(), |s| s.name.clone())
     }
 
-    /// The note under the box with Cloud picked: what's left to set up.
+    /// The note under the box with Cloud picked.
     fn cloud_hint(&self, d: &Draft<'_>) -> Option<String> {
         (self.new_thread.picks.service.as_deref() == Some(cloud::CLOUD)).then(|| {
             cloud::hint(
