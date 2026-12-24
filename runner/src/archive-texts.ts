@@ -88,25 +88,17 @@ export async function searchText<F extends TextFile>(
 
   const headerOf = async (file: F, seqs: ReadonlySet<number>): Promise<Header> => {
     const read = range(file);
-    const front = await read(0, Math.min(FRONT, file.bytes));
-    const need = needOf(front, file.bytes);
-    return memory.run(HEADER_WEIGHT * need, async () => {
-      let all = front;
-      if (need > front.length) {
-        all = new Uint8Array(need);
-        all.set(front);
-        all.set(await read(front.length, need), front.length);
-      }
-      const h = readHeader(all, file.bytes);
-      if ('need' in h) throw new TextFault('an archive text file ends early');
+    const front = await frontOf(file.bytes, read);
+    return memory.run(HEADER_WEIGHT * needOf(front, file.bytes), async () => {
+      const { blocks } = await blocksOf(front, file.bytes, read);
       const of = new Map<number, BlockAt[]>();
-      for (const b of h.blocks) {
+      for (const b of blocks) {
         if (!seqs.has(b.seq)) continue;
         const list = of.get(b.seq);
         if (list) list.push(b);
         else of.set(b.seq, [b]);
       }
-      return { ...(h.blocks.length ? { first: h.blocks[0]!, last: h.blocks.at(-1)! } : {}), of };
+      return { ...(blocks.length ? { first: blocks[0]!, last: blocks.at(-1)! } : {}), of };
     });
   };
 
@@ -192,6 +184,21 @@ export async function searchText<F extends TextFile>(
 // which may quote the text.
 const faultOf = (e: unknown): string => (e instanceof TextFault ? e.message.replace(/\d+/g, 'N') : (e instanceof Error && e.name) || 'failed');
 
+const frontOf = (size: number, read: Range) => read(0, Math.min(FRONT, size));
+// A file's blocks, and the bytes read for them (`front`, and the rest of the header if it's longer).
+async function blocksOf(front: Uint8Array, size: number, read: Range): Promise<{ all: Uint8Array; blocks: BlockAt[] }> {
+  const need = needOf(front, size);
+  let all = front;
+  if (need > front.length) {
+    all = new Uint8Array(need);
+    all.set(front);
+    all.set(await read(front.length, need), front.length);
+  }
+  const h = readHeader(all, size);
+  if ('need' in h) throw new TextFault('an archive text file ends early');
+  return { all, blocks: h.blocks };
+}
+
 // How long a file's header is, front and all, by its first bytes.
 function needOf(front: Uint8Array, size: number): number {
   const h = readHeader(front.subarray(0, 12), undefined);
@@ -223,3 +230,85 @@ async function fileOf<F extends TextFile>(p: Place, files: readonly F[], header:
 }
 
 const isBefore = (a: { seq: number; piece: number }, b: { seq: number; piece: number }) => a.seq < b.seq || (a.seq === b.seq && a.piece < b.piece);
+
+/** A file of a thread, for readEvents. */
+export type ReadFile = { id: string; bytes: number };
+/** An event as read: `from`, the characters of it passed over; `big`: too much text for one read; `files`: which of those given it's from. */
+export type ReadEvent = { seq: number; ts: number; kind: string; tool?: string; text: string; from?: number; big?: true; files: number[] };
+export type ReadEvents = { events: ReadEvent[]; next?: number; nextOffset?: number; stopped?: 'time' | 'text' | 'fault'; fault?: string };
+
+/**
+ * A thread's events from its files, in order, as the thread index's own range
+ * gives them (archive-index.ts): at most `maxChars` of text, `charOffset`
+ * characters of the first passed over, and where to go on. `past`: where the
+ * first file that isn't given starts.
+ */
+export async function readEvents<F extends ReadFile>(
+  files: readonly F[],
+  o: { fromSeq: number; toSeq: number; charOffset: number; maxChars: number; reads: number; bytes: number; past?: number },
+  io: { read: (file: F, start: number, end: number) => Promise<Uint8Array>; late: () => boolean },
+): Promise<ReadEvents> {
+  const events: ReadEvent[] = [];
+  const cost = { reads: 0, bytes: 0 };
+  let used = 0;
+  let stopped: 'time' | 'text' | undefined;
+  const range = (file: F): Range => async (start, end) => {
+    if (io.late()) stopped = 'time';
+    else if (cost.reads >= o.reads || cost.bytes + end - start > o.bytes) stopped = 'text';
+    if (stopped) throw new TextFault('no more may be read');
+    cost.reads++;
+    cost.bytes += end - start;
+    return io.read(file, start, end);
+  };
+  // Where it is: the event being read, and the characters of it gone by.
+  let cur: ReadEvent | undefined;
+  let pos = 0;
+  let at = o.fromSeq;
+  try {
+    for (const [i, file] of files.entries()) {
+      const read = range(file);
+      const { all, blocks } = await blocksOf(await frontOf(file.bytes, read), file.bytes, read);
+      for (const b of blocks) {
+        if (b.seq < o.fromSeq || b.seq > o.toSeq) continue;
+        if (b.seq !== cur?.seq) {
+          if (cur) used += cur.text.length + 80;
+          at = b.seq;
+          if (used >= o.maxChars) return { events, next: at };
+          const tool = toolName(b.tool);
+          const skip = events.length ? 0 : o.charOffset;
+          cur = { seq: b.seq, ts: b.ts, kind: b.kind, ...(tool === undefined ? {} : { tool }), text: '', ...(skip ? { from: skip } : {}), files: [] };
+          events.push(cur);
+          pos = 0;
+        }
+        if (cur.files.at(-1) !== i) cur.files.push(i);
+        const from = Math.max(0, (cur.from ?? 0) - pos);
+        if (b.kind.startsWith('withheld') || b.len <= from) {
+          pos += b.len;
+          continue;
+        }
+        const room = o.maxChars - used - cur.text.length;
+        if (room <= 0) return { events, next: b.seq, nextOffset: pos };
+        const text = blockText(b.end <= all.length ? all.subarray(b.start, b.end) : await read(b.start, b.end), b.len);
+        let end = Math.min(text.length, from + room);
+        // Never half a surrogate pair.
+        if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1] ?? '')) end--;
+        cur.text += text.slice(from, end);
+        if (end < text.length) return { events, next: b.seq, nextOffset: pos + end };
+        pos += text.length;
+      }
+    }
+  } catch (e) {
+    // What was read stands, and it goes on from where this one stopped.
+    const why = stopped ?? 'fault';
+    const fault = why === 'fault' ? { fault: faultOf(e) } : {};
+    const got = cur?.text ? cur.text.length : 0;
+    if (cur && !got) events.pop();
+    if (events.length) return { events, next: at, ...(got ? { nextOffset: pos } : {}), stopped: why, ...fault };
+    // It never would be read: the next one is.
+    if (cur && why === 'text') return { events: [{ ...cur, big: true }], next: at + 1, stopped: why };
+    return { events, next: at, ...(o.charOffset ? { nextOffset: o.charOffset } : {}), stopped: why, ...fault };
+  }
+  if (o.past === undefined || o.past > o.toSeq) return { events };
+  // The rest of the event it ended in may be in that file.
+  return { events, stopped: 'text', ...(cur && o.past <= at ? { next: at, nextOffset: pos } : { next: o.past }) };
+}

@@ -932,4 +932,12 @@
 //    archive and nothing else, a batch a call. Both the owner's alone. A
 //    purge (sync:purgeRunner) now gives text of a thread that has moved to
 //    the runner it's with, as a clear does.
-export const API_VERSION = 180;
+// 181: agents on the main Mac search and read other computers' threads.
+//    archive:search takes `elsewhere` (every computer but the asking one),
+//    `withinMs` and `asker` (the agent's thread, refused when outside content
+//    holds it back), lists every active computer, one that never sent
+//    anything as `off`, and throws `tooManyWords`, `outside` and `failed`.
+//    archive:readText, an action: a thread's text as the archive holds it.
+//    archive:others: which other computers there are, and which share. All
+//    the owner's alone, and sent only to 181 or later.
+export const API_VERSION = 181;

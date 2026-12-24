@@ -6,130 +6,10 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import zlib from 'node:zlib';
 import { claimMove } from '../helpers/move-claim.ts';
-import { call, load, memoryBackend, THREAD_BASICS } from '../helpers/convex-memory.ts';
-import { ARCHIVE_FORMAT, packFiles, seqsIn, type ArchiveBlock } from '../../src/archive-format.ts';
-import { SegmentWriter } from '../../src/archive-segment-build.ts';
+import { call, THREAD_BASICS } from '../helpers/convex-memory.ts';
+import { ARCHIVE_FORMAT, packFiles } from '../../src/archive-format.ts';
 import { saidLines, type Computer } from '../../src/archive-said.ts';
-
-const OWNER = 'owner-key';
-const MINI_KEY = 'tbr_mac-mini';
-const LAPTOP = 'laptop000001';
-const STUDIO = 'studio000001';
-const MINI = 'cb921b2447ea';
-const T = '11111111-aaaa-4000-8000-000000000001';
-const U = '22222222-bbbb-4000-8000-000000000002';
-const HOUR = 3_600_000;
-const MIB = 1024 * 1024;
-const T0 = Date.UTC(2026, 11, 1);
-
-const { sha256 } = load('lib') as { sha256: (s: string) => Promise<string> };
-const sync = load('sync');
-const moves = load('moves');
-const archive = load('archive');
-const archiveSearch = load('archiveSearch');
-const { noteTaken } = load('archiveFiles') as unknown as { noteTaken: (ctx: unknown, runnerId: string, what: { from: number; to: number }) => Promise<number> };
-const { SEARCH_BUDGET } = archiveSearch as { SEARCH_BUDGET: Record<'key' | 'all', Record<'hour' | 'day', { reads: number; bytes: number }>> };
-
-type Answer = { hits: { threadId: string; title: string; runnerId: string; seq: number; snippet: string }[]; words: string[]; computers: Computer[]; unread: string[]; leftOut: string[]; others?: true; more: boolean; unsure: number; capped?: 'time' | 'text'; cost: { reads: number; bytes: number; ms: number } };
-
-async function setup(t: TestContext) {
-  process.env.RUNNER_KEY = OWNER;
-  delete process.env.RUNNER_KEY_NEXT;
-  process.env.CONVEX_SITE_URL = 'https://site.example';
-  const b = memoryBackend();
-  await b.ctx.db.insert('runnerKeys', { runnerId: MINI, keyHash: await sha256(MINI_KEY), name: 'mac-mini', createdAt: 1 });
-  await b.ctx.db.insert('backendMarks', { name: 'limits-2026-11-07' });
-  await b.ctx.db.insert('backendMarks', { name: 'limits-2026-11-07-done' });
-  for (const [runnerId, name] of [[LAPTOP, 'Laptop'], [STUDIO, 'Studio'], [MINI, 'Mini']] as const) await b.ctx.db.insert('runners', { runnerId, name, version: '1', lastSeenAt: Date.now(), startedAt: new Date().toISOString(), draining: false, threadCount: 0 });
-  await b.ctx.db.insert('archiveCounters', { name: 'rev', value: 5 });
-  const blobs = new Map<string, Uint8Array>();
-  const fetched: string[] = [];
-  const logs: string[] = [];
-  // What a test does as a file is read, or answers in its place.
-  const on: { read?: (id: string) => Promise<Response | void> | Response | void; call?: (name: string) => void } = {};
-  t.mock.method(console, 'log', (s: string) => void logs.push(s));
-  t.mock.method(globalThis, 'fetch', async (input: string | URL, init?: RequestInit) => {
-    const id = String(input).split('/').at(-1)!;
-    fetched.push(id);
-    const own = await on.read?.(id);
-    if (own) return own;
-    const m = /^bytes=(\d+)-(\d+)$/.exec(new Headers(init?.headers).get('Range') ?? '');
-    const bytes = blobs.get(id);
-    return bytes && m && b.hasFile(id) ? new Response(bytes.slice(Number(m[1]), Number(m[2]) + 1), { status: 206 }) : new Response(null, { status: 404 });
-  });
-  // The functions an action calls, one at a time, as each is a transaction of its own.
-  let chain: Promise<unknown> = Promise.resolve();
-  const calls: string[] = [];
-  const alone = <R>(f: () => Promise<R>): Promise<R> => {
-    const p = chain.then(f, f);
-    chain = p.catch(() => undefined);
-    return p;
-  };
-  const run = (ref: unknown, args: Record<string, unknown>) => {
-    const [, mod, name] = String(ref).split('.');
-    return alone(() => (calls.push(name!), on.call?.(name!), call(b.ctx, load(mod!)[name!], args)));
-  };
-  const search = (query: string, more: Record<string, unknown> = {}) => call({ runQuery: run, runMutation: run }, archive.search, { key: OWNER, runnerId: LAPTOP, query, ...more }) as Promise<Answer>;
-  return { b, blobs, fetched, logs, on, calls, alone, search };
-}
-type S = Awaited<ReturnType<typeof setup>>;
-type Doc = { num: number; seq: number; text: string; ts?: number };
-const tsOf = (d: Doc) => d.ts ?? T0 + d.seq * 60_000;
-
-let made = 0;
-// A segment of these, stored, its row as putSegment leaves it.
-async function segment(s: S, runnerId: string, docs: Doc[], o: { builtRev?: number; t0?: number; t1?: number | null } = {}): Promise<string> {
-  const [t0, t1] = [o.t0 ?? 0, o.t1 ?? null];
-  const w = new SegmentWriter({ runnerId, rules: 1, t0, t1, builtRev: o.builtRev ?? 3, buildSeq: ++made });
-  let num = -1;
-  for (const d of [...docs].sort((x, y) => x.num - y.num || x.seq - y.seq)) {
-    if (d.num !== num) w.thread((num = d.num));
-    w.add(d.seq, 0, tsOf(d), d.text);
-  }
-  const chunks: Buffer[] = [];
-  const { runnerId: _r, t0: _0, t1: _1, builtRev, buildSeq, dictStart: _d, ...front } = w.finish((x) => void chunks.push(Buffer.from(x))).header;
-  const bytes = new Uint8Array(Buffer.concat(chunks));
-  const id = (await s.b.ctx.db.insert('archiveSegments', { runnerId, put: 'seeded', replaces: [], t0, t1, builtRev, buildSeq, parts: 1, bytes: bytes.length, at: made, front })) as string;
-  const file = s.b.file(`seg${made}`, bytes.length);
-  s.blobs.set(file, bytes);
-  await s.b.ctx.db.insert('archiveSegmentFiles', { segmentId: id, part: 0, storageId: file, bytes: bytes.length });
-  return id;
-}
-// A thread with a stored stretch for each of these, its files as an upload records them (`known`: with their own seqs).
-async function thread(s: S, threadId: string, runnerId: string, num: number, stretches: Doc[][][], o: { known?: boolean; key?: string } = {}): Promise<void> {
-  const { b } = s;
-  await call(b.ctx, sync.upsertThreads, { key: o.key ?? OWNER, threads: [{ threadId, runnerId, ...THREAD_BASICS, title: `Thread ${num}`, view: 'inbox', needsYou: false }] });
-  let [files, bytes] = [0, 0];
-  for (const parts of stretches) {
-    const seqs = parts.flat().map((d) => d.seq);
-    const [fromSeq, toSeq] = [Math.min(...seqs), Math.max(...seqs)];
-    for (const [part, docs] of parts.entries()) {
-      const blocks = docs.map((d): ArchiveBlock => ({ seq: d.seq, piece: 0, ts: tsOf(d), kind: 'user', z: new Uint8Array(zlib.deflateRawSync(d.text)), len: d.text.length }));
-      const data = packFiles({ rules: 1, threadId, fromSeq, toSeq }, blocks, MIB)[0]!;
-      const storageId = b.file(`text${num}-${fromSeq}-${part}`, data.length);
-      s.blobs.set(storageId, data);
-      await b.ctx.db.insert('archiveText', { threadId, runnerId, uploadedBy: runnerId, rev: 1, fromSeq, toSeq, part, parts: parts.length, storageId, bytes: data.length, events: docs.length, sha256: 'a'.repeat(64), rules: 1, format: ARCHIVE_FORMAT, at: 1, ...(o.known === false ? {} : seqsIn(data)) });
-      files++;
-      bytes += 4096;
-    }
-  }
-  await b.ctx.db.insert('archiveMarks', { threadId, runnerId, throughSeq: Math.max(...stretches.flat(2).map((d) => d.seq)), rules: 1, rev: 1, updatedAt: 1 });
-  await b.ctx.db.insert('archiveNums', { threadId, num });
-  await b.ctx.db.insert('archiveUsage', { runnerId, bytes, files, allowed: true });
-}
-const fine = (to = Date.now()) => ({ to, gaps: [], threads: [] });
-const report = async (s: S, runnerId: string, r: unknown, taken?: number) => {
-  const after = s.b.rows('archiveReports').find((x) => x.runnerId === runnerId)?.at;
-  assert.ok('at' in (await call(s.b.ctx, archive.indexReport, { key: OWNER, runnerId, report: r, ...(after === undefined ? {} : { after }), ...(taken === undefined ? {} : { taken }) })));
-};
-const where = (a: Answer) => a.hits.map((h) => `${h.threadId[0]}${h.seq}`).sort();
-// A thread of single-event stretches, one word in all of them, and its segment.
-const events = (num: number, n: number, word = 'apple'): Doc[] => Array.from({ length: n }, (_, seq) => ({ num, seq, text: `${word} e${seq}x` }));
-async function simple(s: S, threadId = T, runnerId = LAPTOP, num = 7, n = 3): Promise<string> {
-  const docs = events(num, n);
-  await thread(s, threadId, runnerId, num, docs.map((d) => [[d]]));
-  return segment(s, runnerId, docs);
-}
+import { OWNER, MINI_KEY, LAPTOP, STUDIO, MINI, T, U, HOUR, MIB, ASKER, T0, sync, moves, archive, archiveSearch, noteTaken, SEARCH_BUDGET, type Answer, setup, type S, segment, thread, fine, report, where, events, simple } from '../helpers/archive-memory.ts';
 
 test('it finds the text of every computer that has any, says which, and never the thread that asks', async (t) => {
   const s = await setup(t);
@@ -140,8 +20,8 @@ test('it finds the text of every computer that has any, says which, and never th
   assert.deepEqual(where(a), ['10', '11', '12', '20', '21']);
   assert.deepEqual([a.hits.find((h) => h.threadId === U)?.title, a.words, a.unread, a.more, a.unsure], ['Thread 8', ['apple'], [], false, 0]);
   assert.match(a.hits[0]!.snippet, /^apple e\dx$/);
-  assert.deepEqual(a.computers.map((c) => [c.name, c.segments, c.searched, c.heard !== undefined]), [['Laptop', 1, 1, true], ['Studio', 1, 1, false]]);
-  assert.match(saidLines(a, Date.now()).join('\n'), /^Searched: Laptop to .*\nNot known what may be missing: Studio\.$/);
+  assert.deepEqual(a.computers.map((c) => [c.name, c.segments, c.searched, c.heard !== undefined]), [['Laptop', 1, 1, true], ['Studio', 1, 1, false], ['Mini', 0, 0, true]]);
+  assert.match(saidLines(a, Date.now()).join('\n'), /^Searched: Laptop to .*\nNot known what may be missing: Studio\.\nNot searched, as thread search is off or not allowed there: Mini\.$/);
   assert.deepEqual(where(await s.search('apple', { exclude: [T] })), ['20', '21']);
   assert.deepEqual(where(await s.search('apple', { runners: [LAPTOP] })), ['10', '11', '12']);
   assert.deepEqual((await s.search('apple', { runners: [LAPTOP, LAPTOP] })).computers.map((c) => c.segments), [1], 'asked for twice, said once');
@@ -250,7 +130,7 @@ test('a segment replaced as it was being read still answers; one whose files hav
     await s.alone(() => s.b.ctx.db.patch(id, { retireAt: Date.now() + 30_000 }));
   };
   assert.deepEqual(where(await s.search('apple')), ['10', '11', '12']);
-  assert.deepEqual((await s.search('apple')).computers.map((c) => c.segments), [0], 'not live any more');
+  assert.equal((await s.search('apple')).computers[0]!.segments, 0, 'not live any more');
   // Live, and its file unreadable.
   await s.b.ctx.db.patch(id, { retireAt: undefined });
   s.on.read = (f) => (f.startsWith('seg') ? new Response(null, { status: 404 }) : undefined);
@@ -269,7 +149,7 @@ test("a computer that isn't allowed to share is said to be off, and none of its 
   const off = async () => {
     s.fetched.length = 0;
     const a = await s.search('apple');
-    return [where(a), a.computers.filter((c) => c.off).map((c) => c.name), s.fetched.some((f) => !laptops.has(f))];
+    return [where(a), a.computers.filter((c) => c.off && c.name !== 'Studio').map((c) => c.name), s.fetched.some((f) => !laptops.has(f))];
   };
   assert.deepEqual(await off(), [['10', '11', '12', '20', '21'], [], true]);
   await s.b.ctx.db.patch(s.b.rows('archiveUsage').find((u) => u.runnerId === MINI)!._id, { allowed: undefined });
@@ -421,7 +301,7 @@ test('one that fails is counted at what it read, and logged as failed', async (t
   const was = archiveSearch.searchCheck.handler;
   t.after(() => (archiveSearch.searchCheck.handler = was));
   archiveSearch.searchCheck.handler = () => Promise.reject(new Error('the query failed'));
-  await assert.rejects(s.search('apple'), /the query failed/);
+  await assert.rejects(s.search('apple'), (e: { data?: { kind?: string; message?: string } }) => e.data?.kind === 'failed' && !/the query/.test(e.data.message!));
   assert.equal(used(s, 'owner').reads, 50);
   assert.match(s.logs[0]!, /"capped":"failed"/);
 });
@@ -519,12 +399,13 @@ test("a thread moved here: what was said in it before may be missing, and that's
   await simple(s);
   await report(s, LAPTOP, fine());
   await report(s, STUDIO, fine());
+  const NONE = ['Mini', undefined, undefined, undefined];
   const moved = async (more = {}) => (await s.search('apple', more)).computers.map((c) => [c.name, c.moved?.n, c.moved?.more, c.moved?.some.map((x) => [x.id, x.title])]);
-  assert.deepEqual(await moved(), [['Laptop', undefined, undefined, undefined], ['Studio', undefined, undefined, undefined]]);
+  assert.deepEqual(await moved(), [['Laptop', undefined, undefined, undefined], ['Studio', undefined, undefined, undefined], NONE]);
   // The switch alone, its rows still the Laptop's.
   await s.b.ctx.db.patch(s.b.rows('threads')[0]!._id, { runnerId: STUDIO });
   await s.b.ctx.db.patch(s.b.rows('archiveMarks')[0]!._id, { movedTo: STUDIO, movedAt: start });
-  assert.deepEqual(await moved(), [['Laptop', undefined, undefined, undefined], ['Studio', 1, undefined, [[T, 'Thread 7']]]]);
+  assert.deepEqual(await moved(), [['Laptop', undefined, undefined, undefined], ['Studio', 1, undefined, [[T, 'Thread 7']]], NONE]);
   assert.match(saidLines(await s.search('apple'), Date.now()).join('\n'), /May be missing: what was said before the move in 1 thread moved to Studio from another computer \(Thread 7\)\./);
   assert.deepEqual((await moved({ since: start }))[1]![1], undefined, 'asked only for since');
   assert.equal((await moved({ since: start - 1 }))[1]![1], 1);
@@ -549,7 +430,7 @@ test("a computer in more pieces than one search takes, and more computers than i
   const more = (runnerId: string, i: number) => s.b.ctx.db.insert('archiveSegments', { runnerId, put: 'x', replaces: [], t0: T0 + i * HOUR, t1: T0 + (i + 1) * HOUR, builtRev: 1, buildSeq: 1, parts: 1, bytes: 1, at: 1, front: seg!.front });
   for (let i = 0; i < 511; i++) await more(LAPTOP, i);
   const of = async (o = {}) => (await s.search('apple', o)).computers.map((c) => c.over);
-  assert.deepEqual(await of(), [undefined], '512 of them');
+  assert.deepEqual(await of(), [undefined, undefined, undefined], '512 of them');
   await more(LAPTOP, 511);
   // The first, with its text to now, starts before all of them: dropped, and it would have been searched.
   const late = await s.search('apple', { since: T0 + 500 * HOUR });
@@ -558,7 +439,7 @@ test("a computer in more pieces than one search takes, and more computers than i
   // All together: a share each, what one doesn't need left to the rest.
   for (const id of ['aaaaaaaaaaa1', 'aaaaaaaaaaa2', 'aaaaaaaaaaa3']) for (let i = 0; i < 520; i++) await more(id, i);
   const all = (await s.search('apple')).computers;
-  assert.deepEqual(all.map((c) => [c.over, c.segments]), Array.from({ length: 4 }, () => [true, 500]));
+  assert.deepEqual(all.filter((c) => !c.off).map((c) => [c.over, c.segments]), Array.from({ length: 4 }, () => [true, 500]));
   assert.equal((await s.search('apple')).others, undefined);
   for (let i = 0; i < 48; i++) await s.b.ctx.db.insert('archiveMarks', { threadId: `m${i}`, runnerId: `b${String(i).padStart(11, '0')}`, throughSeq: 1, updatedAt: 1 });
   const many = await s.search('apple');
@@ -772,3 +653,160 @@ for (const seed of process.env.SEEDS?.split(',').map(Number) ?? [1, 2, 3, 4])
     const n = await searchesAtRandom(t, seed);
     assert.ok(n.hits > 40 && n.covered > 40 && n.during > 10, JSON.stringify(n));
   });
+
+// ---- What an agent asks (API 181)
+
+const kindOf = (p: Promise<unknown>) => p.then(() => 'ok', (e: { data?: { kind?: string } }) => e.data?.kind);
+const agents = (s: S, query: string, more: Record<string, unknown> = {}) => s.search(query, { runnerId: STUDIO, elsewhere: true, asker: { threadId: ASKER }, ...more });
+
+test("an agent's search reads nothing of the computer it's on, nor lists it, nor finds its own thread", async (t) => {
+  const s = await setup(t);
+  await simple(s);
+  const laptops = new Set(s.blobs.keys());
+  await simple(s, U, STUDIO, 8, 2);
+  const a = await agents(s, 'apple');
+  assert.deepEqual([where(a), a.computers.map((c) => c.name)], [['10', '11', '12'], ['Laptop', 'Mini']]);
+  assert.ok(s.fetched.length && s.fetched.every((f) => laptops.has(f)), 'none of its files');
+  assert.deepEqual((await agents(s, 'apple', { asker: { threadId: T } })).hits, []);
+  assert.deepEqual((await agents(s, 'apple', { runners: [STUDIO] })).computers, []);
+});
+
+test("a thread outside content holds back is refused in Convex too, by its runner's word or by who its row says started it, with nothing read or counted", async (t) => {
+  const s = await setup(t);
+  await simple(s);
+  const row = (startedBy: unknown) => call(s.b.ctx, sync.upsertThreads, { key: OWNER, threads: [{ threadId: ASKER, runnerId: STUDIO, ...THREAD_BASICS, title: 'Asks', view: 'inbox', needsYou: false, ...(startedBy ? { startedBy } : {}) }] });
+  const both = async (asker: Record<string, unknown> = {}) => [await kindOf(agents(s, 'apple', { asker: { threadId: ASKER, ...asker } })), await kindOf(s.read(T, 0, { asker: { threadId: ASKER, ...asker } }))];
+  assert.deepEqual(await both({ outside: 'email' }), ['outside', 'outside']);
+  assert.deepEqual(await both({ outside: '' }), ['outside', 'outside'], 'whatever it says holds it');
+  for (const by of [{ kind: 'runner', label: 'Email' }, { kind: 'tool', label: 'GitHub' }]) {
+    await row(by);
+    assert.deepEqual(await both(), ['outside', 'outside'], by.label);
+  }
+  assert.equal(await kindOf(s.search('apple', { runnerId: STUDIO, elsewhere: true })), 'badArgs', 'one that does not say who asks');
+  assert.deepEqual([s.b.rows('archiveSearchUse'), s.fetched], [[], []]);
+  for (const by of [undefined, { kind: 'thread', label: 'Another' }, { kind: 'runner', label: 'Recipes' }]) {
+    await row(by);
+    assert.deepEqual(await both(), ['ok', 'ok']);
+  }
+});
+
+test("every active computer is named, one that never sent anything too; not a box, nor one whose key was revoked", async (t) => {
+  const s = await setup(t);
+  await simple(s);
+  const add = (runnerId: string, more: Record<string, unknown> = {}) => s.b.ctx.db.insert('runners', { runnerId, name: runnerId, version: '1', lastSeenAt: 1, startedAt: new Date().toISOString(), draining: false, threadCount: 0, ...more });
+  const key = (runnerId: string, name: string, more: Record<string, unknown> = {}) => s.b.ctx.db.insert('runnerKeys', { runnerId, keyHash: runnerId, name, createdAt: 1, ...more });
+  await add('owners');
+  await add('box', { box: { serviceId: 'x' } });
+  await add('oldbox');
+  await s.b.ctx.db.insert('boxes', { runnerId: 'oldbox', threadId: 'b', boxState: { kind: 'gone' } });
+  await add('revoked');
+  await key('revoked', 'Revoked', { revokedAt: 1 });
+  await add('again');
+  await key('again', 'x', { revokedAt: 1 });
+  await key('again', 'x');
+  await key('neverhere', 'Never here');
+  const a = await agents(s, 'apple');
+  assert.deepEqual(a.computers.map((c) => [c.name, c.off]), [['Laptop', undefined], ['again', true], ['Mini', true], ['Never here', true], ['owners', true]]);
+  // The same ones, for the runner to know whether any shares.
+  const others = async () => ((await call(s.b.ctx, archive.others, { key: OWNER, runnerId: STUDIO })) as { computers: { name: string; shares: boolean }[] }).computers;
+  assert.deepEqual((await others()).map((c) => [c.name, c.shares]), a.computers.map((c) => [c.name, !c.off]));
+  assert.equal(await kindOf(call(s.b.ctx, archive.others, { key: MINI_KEY, runnerId: MINI })), 'forbidden');
+  // None shares: one that says so, and one with nothing but marks.
+  await report(s, LAPTOP, null);
+  assert.ok((await others()).every((c) => !c.shares));
+});
+
+test('storage too slow: what it has within the time asked for, and nothing read after', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: T0 + 40 * 24 * HOUR });
+  const s = await setup(t);
+  await simple(s);
+  let slow = 0;
+  // Each file takes three seconds.
+  s.on.read = () => void ((slow += 1), t.mock.timers.tick(3000));
+  const a = await agents(s, 'apple', { withinMs: 8000 });
+  assert.equal(a.capped, 'time');
+  assert.ok(slow <= 4, `${slow} files`);
+  assert.match(saidLines(a, Date.now()).join('\n'), /in time/);
+  // As it was before, it has 20 s; and no caller gets more, or none at all.
+  slow = 0;
+  await s.search('apple', { runnerId: STUDIO });
+  const usual = slow;
+  slow = 0;
+  await agents(s, 'apple', { withinMs: 1e9 });
+  assert.equal(slow, usual);
+  slow = 0;
+  assert.equal((await agents(s, 'apple', { withinMs: -5 })).capped, 'time');
+});
+
+test('no read outlasts the time asked for', async (t) => {
+  const s = await setup(t);
+  await simple(s);
+  const limits: number[] = [];
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => (limits.push(ms), timeout(ms)));
+  await agents(s, 'apple', { withinMs: 3000 });
+  assert.ok(limits.length && limits.every((ms) => ms > 0 && ms <= 3000), limits.join());
+});
+
+test('no word of a query in any log or error, for a good answer and each way it fails; nor of a read, or which thread', async (t) => {
+  const WORD = 'zanzibarquux';
+  const run = async (s: S, what: string, f: () => Promise<unknown>, kind: string) => {
+    let error = '';
+    const got = await f().then(() => 'ok', (e: Error & { data?: { kind?: string } }) => ((error = `${e.message} ${JSON.stringify(e.data)}`), e.data?.kind));
+    assert.equal(got, kind, what);
+    assert.doesNotMatch(s.logs.join('\n') + error, /zanzibar|quux|11111111|99999999|Thread 7|apple/i, what);
+  };
+  const s = await setup(t);
+  await simple(s);
+  const over = Array.from({ length: 40 }, (_, i) => `${WORD}${i}`).join(' ');
+  await run(s, 'good', () => agents(s, `${WORD} apple`), 'ok');
+  await run(s, 'too many words', () => agents(s, over, { mode: 'exact' }), 'tooManyWords');
+  await run(s, 'outside', () => agents(s, WORD, { asker: { threadId: ASKER, outside: 'email' } }), 'outside');
+  await run(s, 'bad dates', () => agents(s, WORD, { since: Infinity }), 'badArgs');
+  await run(s, 'a good read', () => s.read(T, 0), 'ok');
+  await run(s, 'a read of nothing', () => s.read(U, 0), 'ok');
+  s.on.read = () => Promise.reject(new Error(`${WORD} apple`));
+  await run(s, 'storage that throws', () => agents(s, `${WORD} apple`), 'ok');
+  await run(s, 'a read, too', () => s.read(T, 0), 'ok');
+  s.on.read = undefined;
+  // A query of its own that throws the words back.
+  for (const name of ['searchStart', 'searchLast']) {
+    const was = archiveSearch[name]!.handler;
+    archiveSearch[name]!.handler = () => Promise.reject(new Error(`no ${WORD} in apple`));
+    await run(s, name, () => agents(s, `${WORD} apple`), 'failed');
+    archiveSearch[name]!.handler = was;
+  }
+  await s.b.ctx.db.patch(s.b.rows('archiveSearchUse').find((r) => r.key === 'owner')!._id, { hour: { from: Date.now() - (Date.now() % HOUR), reads: 1e9, bytes: 0 } });
+  await run(s, 'over what it may read', () => agents(s, WORD), 'rateLimited');
+});
+
+test('a read and a search counted together, whichever ends first, leave the budget at what was really read', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: T0 + 30 * 24 * HOUR + 5 * 60_000 });
+  for (const first of ['text', 'seg']) {
+    const s = await setup(t);
+    await simple(s);
+    // One starts and is held at its first file till the other is done.
+    let release = () => {};
+    const held = new Promise<void>((done) => (release = done));
+    let holding = true;
+    s.on.read = async (id) => {
+      if (holding && id.startsWith(first)) {
+        holding = false;
+        await held;
+      }
+    };
+    const search = () => agents(s, 'apple');
+    const [slow, fast] = first === 'text' ? [() => s.read(T, 0), search] : [search, () => s.read(T, 0)];
+    const p = slow();
+    while (holding) await new Promise((r) => setImmediate(r));
+    await fast();
+    release();
+    await p;
+    const lines = s.logs.flatMap((l) => Object.entries(JSON.parse(l) as Record<string, { reads: number; bytes: number }>));
+    assert.deepEqual(lines.map(([k]) => k).sort(), ['archiveRead', 'archiveSearch']);
+    const bytes = lines.reduce((n, [, l]) => n + l.bytes, 0);
+    const reads = lines.reduce((n, [k, l]) => n + Math.max(k === 'archiveRead' ? 5 : 50, l.reads), 0);
+    for (const key of ['owner', 'all']) assert.deepEqual([used(s, key).reads, used(s, key).bytes], [reads, bytes], `${first} ${key}`);
+    t.mock.restoreAll();
+  }
+});

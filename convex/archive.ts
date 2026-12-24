@@ -22,7 +22,8 @@ import type { Doc, Id } from './_generated/dataModel';
 import { actAs, actionAuth, checkRunnerId, forbidden, hasAllowance, hasLiveKey, isSeq, runnerAuth, sha256 } from './lib';
 import { closedId, MAX_RUNNER_UPLOAD_BYTES, ownThread, PURGE_BATCH, purgeBudget } from './sync';
 import { isThreadId, type Caller } from './runnerAccess';
-import { runSearch, searchAnswer, searchArgs } from './archiveSearch';
+import { readAnswer, readArgs, runRead } from './archiveRead';
+import { othersAnswer, othersOf, runSearch, searchAnswer, searchArgs } from './archiveSearch';
 import { newClaim, UPLOAD_CLAIM_MS } from './uploads';
 import { archiveReport, nameable, neverName, noteTaken, takenSince, archiveRoom, archiveTotal, archiveUsageRow, attachIndexParts, bindingStaging, clearArchive, PURGE_SEGMENTS, purgeRetiredSegments, countArchive, DEFAULT_TEXT_LIMIT, dropStaging, endArchive, expireIndexPart, forgetReport, INDEX_PART_MS, indexRoom, leavingBytes, liveTickets, MAX_REPLACES, PUT_MAX_BYTES, PUT_MAX_PARTS, type Staging, stagingOf, writeStaging, nextCounter, numFor, numOf, discardTextUpload, dropPage, holesThrough, newestText, isResendOf, MAX_TEXT_LIMIT, MIN_TEXT_LIMIT, RUNNER_ARCHIVE_BYTES, TEXT_TICKET_MS, textCharge, textLimit, withHole } from './archiveFiles';
 import { ARCHIVE_FORMAT, MAX_PARTS } from '../runner/src/archive-format';
@@ -782,6 +783,37 @@ export const search = action({
     const { key } = a;
     await actionAuth(ctx, key, 'search');
     return runSearch(ctx, a);
+  },
+});
+
+/**
+ * A thread's text as the archive holds it, from `fromSeq` on, for an agent
+ * that opens a hit on another computer (API 181; docs/protocol/keys.md,
+ * "Reading a hit"). Held to what a search shows (archiveGuard.ts). Owner
+ * only, as `search` is. Thrown: `outside`, `rateLimited`, `badArgs`, `failed`.
+ */
+export const readText = action({
+  args: readArgs,
+  returns: readAnswer,
+  handler: async (ctx, a): Promise<Infer<typeof readAnswer>> => {
+    const { key } = a;
+    await actionAuth(ctx, key, 'readText');
+    return runRead(ctx, a);
+  },
+});
+
+/**
+ * The other active computers, and which of them share anything to search
+ * (API 181): what the main Mac's runner asks now and then, so a search made
+ * while none does makes no call.
+ */
+export const others = query({
+  args: { key: v.string(), runnerId: v.string() },
+  returns: othersAnswer,
+  handler: async (ctx, { key, runnerId }) => {
+    const caller = await runnerAuth(ctx, key, 'others');
+    await actAs(ctx, caller, runnerId);
+    return othersOf(ctx, runnerId);
   },
 });
 

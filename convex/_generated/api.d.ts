@@ -11,6 +11,7 @@
 import type * as archive from "../archive.js";
 import type * as archiveFiles from "../archiveFiles.js";
 import type * as archiveGuard from "../archiveGuard.js";
+import type * as archiveRead from "../archiveRead.js";
 import type * as archiveSearch from "../archiveSearch.js";
 import type * as artifactAccessRequestMachine from "../artifactAccessRequestMachine.js";
 import type * as artifactAccessRequestStates from "../artifactAccessRequestStates.js";
@@ -96,6 +97,7 @@ declare const fullApi: ApiFromModules<{
   archive: typeof archive;
   archiveFiles: typeof archiveFiles;
   archiveGuard: typeof archiveGuard;
+  archiveRead: typeof archiveRead;
   archiveSearch: typeof archiveSearch;
   artifactAccessRequestMachine: typeof artifactAccessRequestMachine;
   artifactAccessRequestStates: typeof artifactAccessRequestStates;

@@ -14,6 +14,22 @@ import type { Doc, Id } from './_generated/dataModel';
 import { hasAllowance } from './lib';
 import { archiveReport, archiveUsageRow } from './archiveFiles';
 import { MAX_PARTS } from '../runner/src/archive-format';
+import { startedFromOutside } from '../runner/src/from-outside';
+
+/** The thread whose agent asks. `outside`: what holds it back, as its runner says, if outside content does. */
+export type Asker = { threadId: string; outside?: string };
+/**
+ * Whether an agent may be given other threads' tool calls. Never one that
+ * outside content started or reached. Its runner knows that of it and of all
+ * it came from, and refuses before it asks (threadbear-mcp.ts archiveNow);
+ * here, by what it says and by who the thread's own row says started it. One
+ * too new to have a row goes by its runner's word.
+ */
+export async function askerMay(ctx: QueryCtx | MutationCtx, asker: Asker): Promise<boolean> {
+  if (asker.outside !== undefined) return false;
+  const t = await ctx.db.query('threads').withIndex('by_threadId', (q) => q.eq('threadId', asker.threadId)).unique();
+  return !(t?.startedBy && startedFromOutside(t.startedBy));
+}
 
 export type Place = { segment: Id<'archiveSegments'>; num: number; seq: number };
 // Whose text it is, and the stretch's files in order: the event is in one of them.
@@ -28,7 +44,10 @@ export async function placesShown(ctx: QueryCtx | MutationCtx, places: Place[], 
   for (const p of places) {
     if (!segments.has(p.segment)) segments.set(p.segment, await liveSegment(ctx, p.segment, now));
     const seg = segments.get(p.segment);
-    if (seg && !threads.has(p.num)) threads.set(p.num, await openThread(ctx, p.num, sharing));
+    if (seg && !threads.has(p.num)) {
+      const row = await ctx.db.query('archiveNums').withIndex('by_num', (q) => q.eq('num', p.num)).unique();
+      threads.set(p.num, row && (await threadShown(ctx, row.threadId, sharing)));
+    }
     const t = seg ? threads.get(p.num) : null;
     // Past the mark: dropped, or being dropped (a drop lowers it first).
     if (!seg || !t || p.seq > t.throughSeq || !shares(t, seg)) {
@@ -48,20 +67,22 @@ async function liveSegment(ctx: QueryCtx | MutationCtx, id: Id<'archiveSegments'
   return seg && (seg.retireAt === undefined || seg.retireAt > now) ? seg : null;
 }
 
-type OpenThread = { threadId: string; title: string; throughSeq: number; runnerId: string; sharing: Sharing };
+type OpenThread = { threadId: string; title: string; throughSeq: number; runnerId: string; sharing: Sharing; mark: Doc<'archiveMarks'> };
 
-// The thread of a number, if any of it may be shown: there, not being
-// cleared, with a mark.
-async function openThread(ctx: QueryCtx | MutationCtx, num: number, sharing: Map<string, Sharing>): Promise<OpenThread | null> {
-  const row = await ctx.db.query('archiveNums').withIndex('by_num', (q) => q.eq('num', num)).unique();
-  if (!row) return null;
-  const { threadId } = row;
+/**
+ * A thread's half of it, for a hit in it (placesShown) and for a read of it
+ * (archiveRead.ts) alike: there, not being cleared, with a mark, and the
+ * computer it's with now sharing its archive or yet to say (`sharing`: a
+ * hit's segment, or a read's file, then has to be that computer's own).
+ */
+export async function threadShown(ctx: QueryCtx | MutationCtx, threadId: string, sharing: Map<string, Sharing> = new Map()): Promise<OpenThread | null> {
   if (await ctx.db.query('threadClears').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).first()) return null;
   const mark = await ctx.db.query('archiveMarks').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).first();
   const t = await ctx.db.query('threads').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).unique();
   if (!mark || !t?.runnerId) return null;
   if (!sharing.has(t.runnerId)) sharing.set(t.runnerId, await sharingOf(ctx, t.runnerId));
-  return { threadId, title: t.title, throughSeq: mark.throughSeq, runnerId: t.runnerId, sharing: sharing.get(t.runnerId)! };
+  const its = sharing.get(t.runnerId)!;
+  return its === 'no' ? null : { threadId, title: t.title, throughSeq: mark.throughSeq, runnerId: t.runnerId, sharing: its, mark };
 }
 
 // Whether a runner shares its archive: by its own word, and the owner's too
@@ -99,11 +120,21 @@ async function stretchOf(ctx: QueryCtx | MutationCtx, threadId: string, seq: num
   return ctx.db.query('archiveText').withIndex('by_thread_seq', (q) => q.eq('threadId', threadId).eq('fromSeq', last.fromSeq)).take(MAX_PARTS);
 }
 
+/**
+ * Whether a read of a thread may show a stored file of it: any, of one whose
+ * computer shares. Of one that hasn't said, what a hit could be in: its own
+ * upload, from no later than the last of its segments was built (`builtRev`,
+ * none when it has none).
+ */
+export function fileShown(t: Pick<OpenThread, 'sharing' | 'runnerId'>, row: Doc<'archiveText'>, builtRev: number | undefined): boolean {
+  return t.sharing === 'yes' || (t.sharing === 'unsaid' && builtRev !== undefined && sameText(row, { runnerId: t.runnerId, builtRev }));
+}
+
 // Whether the segment was built from this very text: its runner uploaded it,
 // no later than the build. 947 rows of 18 Dec 2026 have neither field (from
 // before rev and uploadedBy): all of one runner's, so its `runnerId` stands
 // in. One since moved can't match wrongly: a runner never indexes the text
 // from before its move-in note.
-function sameText(row: Doc<'archiveText'>, seg: Doc<'archiveSegments'>): boolean {
+function sameText(row: Doc<'archiveText'>, seg: Pick<Doc<'archiveSegments'>, 'runnerId' | 'builtRev'>): boolean {
   return (row.uploadedBy ?? row.runnerId) === seg.runnerId && (row.rev ?? 0) <= seg.builtRev;
 }

@@ -164,6 +164,16 @@ function parse(query: string, mode: 'ranked' | 'exact'): { words: string[]; need
   return { words: [...new Set(use.slice(0, MAX_WORDS).map(cutToken))], need: use.slice(0, MAX_WORDS).map((w) => [w]), over: [...use.slice(MAX_WORDS), ...(long.length ? all.filter(isLetter) : [])] };
 }
 
+/** Whether a search takes a query: an exact one with more words and phrases than MAX_WORDS it doesn't. */
+export function fitsWords(query: string, mode: 'ranked' | 'exact'): boolean {
+  try {
+    parse(query, mode);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Whether a text holds what a search needs (FindAnswer.need), its words cut as the index cuts them, none shortened: `any` of it, or all. */
 export function textHolds(text: string, need: readonly string[][], any: boolean): boolean {
   const have = ftsTokens(text);

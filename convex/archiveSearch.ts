@@ -17,8 +17,8 @@ import type { Doc, Id } from './_generated/dataModel';
 import { actAs, runnerAuth } from './lib';
 import { isThreadId, validRunnerId } from './runnerAccess';
 import { archiveReport, archiveUsageRow, takenSince, type Again } from './archiveFiles';
-import { placesShown, sharingOf, type Sharing } from './archiveGuard';
-import { FIND_LIMITS, type FindSegment } from '../runner/src/archive-find';
+import { askerMay, placesShown, sharingOf, type Asker, type Sharing } from './archiveGuard';
+import { FIND_LIMITS, fitsWords, type FindSegment } from '../runner/src/archive-find';
 import { asOf, computerOf, type Computer } from '../runner/src/archive-said';
 import { SEG_MAX_PARTS, SLOT_BYTES } from '../runner/src/archive-segment';
 import { TextFault } from '../runner/src/archive-format';
@@ -28,12 +28,14 @@ const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
 const MIB = 1024 * 1024;
 
-// The most one search reads, counted before it starts.
-const MOST = { reads: FIND_LIMITS.reads + TEXT_LIMITS.reads, bytes: FIND_LIMITS.bytes + TEXT_LIMITS.bytes };
-// Counted for one that read next to nothing, for its queries.
-const LEAST_READS = 50;
+// The most one search reads, counted before it starts; `least`, counted for
+// one that read next to nothing, for its queries. A read of a thread's text
+// (archiveRead.ts) has less of both, out of the same budget.
+export type Counted = { reads: number; bytes: number; least: number };
+const SEARCH_COST: Counted = { reads: FIND_LIMITS.reads + TEXT_LIMITS.reads, bytes: FIND_LIMITS.bytes + TEXT_LIMITS.bytes, least: 50 };
+export const READ_COST: Counted = { reads: 40, bytes: 8 * MIB, least: 5 };
 /**
- * What searches may read, by hour and by day: of one key, and all together.
+ * What searches and reads may read, by hour and by day: of one key, and all together.
  * From the first Mac's own use to Dec 2026: 30 searches a day, 103 in the
  * busiest day and 24 in the busiest hour, each 235 reads and 1 MB in the
  * middle; and three computers with a year of history, 1,000 reads and 5 MB.
@@ -51,6 +53,8 @@ export const SEARCH_BUDGET = {
 // One that runs longer reads no more: what it lists stays readable for 30 s
 // after a put replaces it (archive.ts RETIRE_MS).
 const SEARCH_MS = 20_000;
+// The least a caller may ask for in place of it (`withinMs`).
+const LEAST_MS = 1000;
 const READ_MS = 8_000;
 const MAX_QUERY = 4000;
 // Segments whose files' links are asked for in one query, and the most of one
@@ -64,8 +68,11 @@ const MOST_LIVE_ALL = 2000;
 const MOST_MOVED = 20;
 // More computers than anyone has.
 const MOST_RUNNERS = 50;
+// Rows of keys and of runners looked at: a few dozen at the very most, revoked ones too.
+const MOST_KEYS = 500;
 const MOST_EXCLUDED = 100;
 
+export const askerArg = v.object({ threadId: v.string(), outside: v.optional(v.string()) });
 export const searchArgs = {
   key: v.string(),
   // Who asks, for the log.
@@ -79,6 +86,12 @@ export const searchArgs = {
   runners: v.optional(v.array(v.string())),
   // Never these threads (the one that asks).
   exclude: v.optional(v.array(v.string())),
+  // API 181. For an agent, which has its own computer's index: every computer but the one that asks.
+  elsewhere: v.optional(v.boolean()),
+  // Answers with what it has after this long, ms, if that's sooner than its own limit.
+  withinMs: v.optional(v.number()),
+  // The agent's thread, which `elsewhere` must name: refused to one held back by outside content (archiveGuard.ts askerMay), and left out of the answer.
+  asker: v.optional(askerArg),
 };
 type Args = ObjectType<typeof searchArgs>;
 const placeArg = v.object({ segment: v.id('archiveSegments'), num: v.number(), seq: v.number() });
@@ -117,6 +130,10 @@ export const searchAnswer = v.object({
 type Answer = Infer<typeof searchAnswer>;
 
 const bad = (message: string) => new ConvexError({ kind: 'badArgs', message });
+export const isSeqArg = (n: number) => Number.isSafeInteger(n) && n >= 0;
+// What a search or a read throws when something in it fails: never the
+// error's own message, which may quote what was asked for or found.
+export const failure = (e: unknown) => (e instanceof ConvexError ? e : new ConvexError({ kind: 'failed', message: `It failed (${e instanceof Error ? e.name : 'no error'}).` }));
 
 // ---- Counting
 
@@ -124,20 +141,20 @@ type Use = { reads: number; bytes: number };
 const windowsAt = (now: number) => ({ hour: now - (now % HOUR_MS), day: now - (now % DAY_MS) });
 const useRow = (ctx: MutationCtx, key: string) => ctx.db.query('archiveSearchUse').withIndex('by_key', (q) => q.eq('key', key)).unique();
 
-// Counts the most a search may read against its key and the deployment, or refuses it with nothing counted.
-async function count(ctx: MutationCtx, who: string, now: number): Promise<void> {
+/** Counts the most a search or a read may read against its key and the deployment, or refuses it with nothing counted. */
+async function count(ctx: MutationCtx, who: string, now: number, most: Counted): Promise<void> {
   const at = windowsAt(now);
   const rows = [];
-  for (const [key, most] of [[who, SEARCH_BUDGET.key], ['all', SEARCH_BUDGET.all]] as const) {
+  for (const [key, may] of [[who, SEARCH_BUDGET.key], ['all', SEARCH_BUDGET.all]] as const) {
     const row = await useRow(ctx, key);
     const next = { key, hour: { from: at.hour, reads: 0, bytes: 0 }, day: { from: at.day, reads: 0, bytes: 0 } };
     for (const w of ['hour', 'day'] as const) {
       if (row?.[w].from === at[w]) next[w] = { ...row[w] };
-      next[w].reads += MOST.reads;
-      next[w].bytes += MOST.bytes;
-      if (next[w].reads <= most[w].reads && next[w].bytes <= most[w].bytes) continue;
-      const again = new Date(at[w] + (w === 'hour' ? HOUR_MS : DAY_MS)).toISOString().slice(0, 16).replace('T', ' ');
-      throw new ConvexError({ kind: 'rateLimited', message: `Searches of the archive have read all they may this ${w}${key === 'all' ? ', all together' : ''}; again from ${again}Z.` });
+      next[w].reads += most.reads;
+      next[w].bytes += most.bytes;
+      if (next[w].reads <= may[w].reads && next[w].bytes <= may[w].bytes) continue;
+      const again = at[w] + (w === 'hour' ? HOUR_MS : DAY_MS);
+      throw new ConvexError({ kind: 'rateLimited', per: w, again, message: `Searches of the archive have read all they may this ${w}${key === 'all' ? ', all together' : ''}; again from ${new Date(again).toISOString().slice(0, 16).replace('T', ' ')}Z.` });
     }
     rows.push({ row, next });
   }
@@ -147,13 +164,30 @@ async function count(ctx: MutationCtx, who: string, now: number): Promise<void> 
   }
 }
 
-/** What a search counted at `at` really read, in place of the most it could. A window over since keeps nothing of it. */
+const countedV = v.object({ reads: v.number(), bytes: v.number(), least: v.number() });
+export const countAnswer = v.object({ who: v.string(), at: v.number(), most: countedV });
+export type Count = Infer<typeof countAnswer>;
+
+/** The key's gate and an agent's, and the most a call may read counted. */
+export async function countFor(ctx: MutationCtx, a: { key: string; runnerId: string; asker?: Asker }, fn: 'search' | 'readText', most: Counted, check: () => void): Promise<Count> {
+  const caller = await runnerAuth(ctx, a.key, fn);
+  await actAs(ctx, caller, a.runnerId);
+  if (a.asker && !isThreadId(a.asker.threadId)) throw bad('asker must name its thread');
+  if (a.asker && !(await askerMay(ctx, a.asker))) throw new ConvexError({ kind: 'outside', message: "a thread that outside content holds back can't read other threads' tool calls" });
+  check();
+  const at = Date.now();
+  const who = caller.owner ? 'owner' : `key:${caller.keyId ?? caller.runnerId}`;
+  await count(ctx, who, at, most);
+  return { who, at, most };
+}
+
+/** What a search or a read counted at `at` really read, in place of the most it could, which is given back as it was counted (`most`). A window over since keeps nothing of it. */
 export const searchEnd = internalMutation({
-  args: { who: v.string(), at: v.number(), reads: v.number(), bytes: v.number() },
+  args: { who: v.string(), at: v.number(), most: countedV, reads: v.number(), bytes: v.number() },
   returns: v.null(),
-  handler: async (ctx, { who, at, reads, bytes }) => {
+  handler: async (ctx, { who, at, most, reads, bytes }) => {
     const was = windowsAt(at);
-    const less = (u: Use) => ({ reads: Math.max(0, u.reads - MOST.reads + Math.max(LEAST_READS, reads)), bytes: Math.max(0, u.bytes - MOST.bytes + bytes) });
+    const less = (u: Use) => ({ reads: Math.max(0, u.reads - most.reads + Math.max(most.least, reads)), bytes: Math.max(0, u.bytes - most.bytes + bytes) });
     for (const key of [who, 'all']) {
       const row = await useRow(ctx, key);
       if (!row) continue;
@@ -167,8 +201,11 @@ export const searchEnd = internalMutation({
 // ---- What there is to search
 
 // Every runner with anything of the archive here: a segment, a word of its
-// own, a mark of text, or a thread that moved to it. One read each. `others`: there are more than one search asks.
-async function runnersHere(ctx: QueryCtx): Promise<{ ids: string[]; others: boolean }> {
+// own, a mark of text, or a thread that moved to it (one read each); and the
+// other active ones, which have `nothing` of it: with a key that works, or on
+// the owner's. Not a box. `names`: as their keys have them. `others`: there
+// are more than one search asks.
+async function runnersHere(ctx: QueryCtx, but?: string): Promise<{ ids: string[]; nothing: Set<string>; names: Map<string, string>; others: boolean }> {
   const ids = new Set<string>();
   for (const after of [
     (last: string) => ctx.db.query('archiveSegments').withIndex('by_runner_retire_t0', (q) => q.gt('runnerId', last)).first(),
@@ -184,8 +221,42 @@ async function runnersHere(ctx: QueryCtx): Promise<{ ids: string[]; others: bool
       ids.add(last);
     }
   }
-  return { ids: [...ids].sort().slice(0, MOST_RUNNERS), others: ids.size > MOST_RUNNERS };
+  const held = new Set(ids);
+  const names = new Map<string, string>();
+  const revoked = new Set<string>();
+  // A row a key: a few, and those revoked.
+  for (const k of await ctx.db.query('runnerKeys').take(MOST_KEYS)) {
+    if (k.revokedAt !== undefined) revoked.add(k.runnerId);
+    else {
+      ids.add(k.runnerId);
+      names.set(k.runnerId, k.name);
+    }
+  }
+  for (const r of await ctx.db.query('runners').take(MOST_KEYS)) if (!r.box && !ids.has(r.runnerId) && !revoked.has(r.runnerId) && !(await ctx.db.query('boxes').withIndex('by_runnerId', (q) => q.eq('runnerId', r.runnerId)).first())) ids.add(r.runnerId);
+  if (but !== undefined) ids.delete(but);
+  // Those with something here first: more than are asked is said.
+  const list = [...ids].sort((a, b) => Number(held.has(b)) - Number(held.has(a)) || (a < b ? -1 : 1));
+  return { ids: list.slice(0, MOST_RUNNERS), nothing: new Set(list.filter((id) => !held.has(id))), names, others: list.length > MOST_RUNNERS };
 }
+
+// Whether there's anything of a computer's to search: it shares, or has yet
+// to say and has an index here (archiveGuard.ts shares).
+async function searchable(ctx: QueryCtx, runnerId: string): Promise<boolean> {
+  const sharing = await sharingOf(ctx, runnerId);
+  if (sharing !== 'unsaid') return sharing === 'yes';
+  return (await ctx.db.query('archiveSegments').withIndex('by_runner_retire_t0', (q) => q.eq('runnerId', runnerId).eq('retireAt', undefined)).first()) !== null;
+}
+
+export const othersAnswer = v.object({ computers: v.array(v.object({ name: v.string(), shares: v.boolean() })), more: v.optional(v.literal(true)) });
+/** The other active computers, and which of them a search could find anything of: those a search with `elsewhere` names (archive:others). */
+export async function othersOf(ctx: QueryCtx, runnerId: string): Promise<Infer<typeof othersAnswer>> {
+  const { ids, nothing, names, others } = await runnersHere(ctx, runnerId);
+  const computers = [];
+  for (const id of ids) computers.push({ name: await nameOf(ctx, id, names), shares: !nothing.has(id) && (await searchable(ctx, id)) });
+  return { computers, ...(others ? { more: true as const } : {}) };
+}
+
+const nameOf = async (ctx: QueryCtx, runnerId: string, names: ReadonlyMap<string, string>) => (await ctx.db.query('runners').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).first())?.name ?? names.get(runnerId) ?? runnerId;
 
 const headerOf = (s: Doc<'archiveSegments'>): FindSegment['header'] => ({ ...s.front, runnerId: s.runnerId, t0: s.t0, t1: s.t1, builtRev: s.builtRev, buildSeq: s.buildSeq, dictStart: SLOT_BYTES });
 
@@ -209,38 +280,42 @@ async function reportOf(ctx: QueryCtx, runnerId: string): Promise<{ sharing: Sha
 /** The key's gate, and the most it may read counted: a write of its own, and a short one, as every search makes it to the same two rows. */
 export const searchCount = internalMutation({
   args: searchArgs,
-  returns: v.object({ who: v.string(), at: v.number() }),
-  handler: async (ctx, a) => {
-    const caller = await runnerAuth(ctx, a.key, 'search');
-    await actAs(ctx, caller, a.runnerId);
-    if (a.query.length > MAX_QUERY) throw bad(`a query is at most ${MAX_QUERY} characters`);
-    if (![a.since, a.until].every((t) => t === undefined || Number.isFinite(t))) throw bad('since and until are times in ms');
-    if ((a.runners?.length ?? 0) > MOST_RUNNERS || a.runners?.some((id) => !validRunnerId(id))) throw bad('runners must be runner ids');
-    if ((a.exclude?.length ?? 0) > MOST_EXCLUDED || a.exclude?.some((id) => !isThreadId(id))) throw bad('exclude must be thread ids');
-    const at = Date.now();
-    const who = caller.owner ? 'owner' : `key:${caller.keyId ?? caller.runnerId}`;
-    await count(ctx, who, at);
-    return { who, at };
-  },
+  returns: countAnswer,
+  handler: (ctx, a) =>
+    countFor(ctx, a, 'search', SEARCH_COST, () => {
+      if (a.query.length > MAX_QUERY) throw bad(`a query is at most ${MAX_QUERY} characters`);
+      if (!fitsWords(a.query, a.mode ?? 'ranked')) throw new ConvexError({ kind: 'tooManyWords', message: 'the query has too many words for one search' });
+      if (![a.since, a.until, a.withinMs].every((t) => t === undefined || Number.isFinite(t))) throw bad('since and until are times in ms');
+      if ((a.runners?.length ?? 0) > MOST_RUNNERS || a.runners?.some((id) => !validRunnerId(id))) throw bad('runners must be runner ids');
+      if ((a.exclude?.length ?? 0) > MOST_EXCLUDED || a.exclude?.some((id) => !isThreadId(id))) throw bad('exclude must be thread ids');
+      if (a.elsewhere && !a.asker) throw bad('elsewhere is for an agent, so asker must name its thread');
+    }),
 });
 
 /** Everything there is to search and what each computer says of it, as one moment has it. */
 export const searchStart = internalQuery({
-  args: { since: searchArgs.since, until: searchArgs.until, runners: searchArgs.runners, exclude: searchArgs.exclude },
+  // `but`: not this computer's.
+  args: { since: searchArgs.since, until: searchArgs.until, runners: searchArgs.runners, exclude: searchArgs.exclude, but: v.optional(v.string()) },
   // For the action below alone (Start).
   returns: v.any(),
   handler: async (ctx, a): Promise<Start> => {
-    const { ids, others } = a.runners ? { ids: [...new Set(a.runners)], others: false } : await runnersHere(ctx);
+    const { ids, nothing, names, others } = a.runners ? { ids: [...new Set(a.runners)].filter((id) => id !== a.but), nothing: new Set<string>(), names: new Map<string, string>(), others: false } : await runnersHere(ctx, a.but);
     const out: Start = { exclude: [], segments: [], computers: [], others };
     for (const id of a.exclude ?? []) {
       const row = await ctx.db.query('archiveNums').withIndex('by_threadId', (q) => q.eq('threadId', id)).unique();
       if (row) out.exclude.push(row.num);
     }
     let left = MOST_LIVE_ALL;
+    const some = ids.filter((id) => !nothing.has(id)).length;
     for (const [i, runnerId] of ids.entries()) {
-      const row = await ctx.db.query('runners').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).first();
+      const name = await nameOf(ctx, runnerId, names);
       const { sharing, report } = await reportOf(ctx, runnerId);
-      const most = Math.min(MOST_LIVE, Math.floor(left / (ids.length - i)));
+      // Active, and it has never sent or said anything: not searched, as one whose search is off.
+      if (nothing.has(runnerId)) {
+        out.computers.push({ runnerId, name, report: { at: Date.now(), off: true }, taken: 0, over: false });
+        continue;
+      }
+      const most = Math.min(MOST_LIVE, Math.floor(left / (some - i)));
       const live =
         sharing === 'no'
           ? []
@@ -253,7 +328,7 @@ export const searchStart = internalQuery({
       const over = live.length > most;
       left -= Math.min(live.length, most);
       for (const s of live.slice(0, most)) if (s.t1 === null || s.t1 > (a.since ?? -Infinity)) out.segments.push({ id: s._id, at: s.at, header: headerOf(s) });
-      out.computers.push({ runnerId, name: row?.name ?? runnerId, report, taken: (await archiveUsageRow(ctx, runnerId))?.taken ?? 0, over });
+      out.computers.push({ runnerId, name, report, taken: (await archiveUsageRow(ctx, runnerId))?.taken ?? 0, over });
     }
     return out;
   },
@@ -341,11 +416,12 @@ export const searchCheck = internalQuery({
 
 // A range of a stored file. Tried once more when the network or the storage
 // failed, unless it's `late` by then; a file that isn't there any more isn't.
-async function readRange(url: string, start: number, end: number, late: () => boolean): Promise<Uint8Array> {
+// None goes on past the time there's `left`.
+export async function readRange(url: string, start: number, end: number, late: () => boolean, left: () => number): Promise<Uint8Array> {
   for (let tries = 1; ; tries++) {
     let why: string;
     try {
-      const res = await fetch(url, { headers: { Range: `bytes=${start}-${end - 1}` }, signal: AbortSignal.timeout(READ_MS) });
+      const res = await fetch(url, { headers: { Range: `bytes=${start}-${end - 1}` }, signal: AbortSignal.timeout(Math.max(1, Math.min(READ_MS, left()))) });
       if (res.status === 206) {
         const got = new Uint8Array(await res.arrayBuffer());
         if (got.length === end - start) return got;
@@ -366,14 +442,17 @@ const placeOf = (p: { segment: string; num: number; seq: number }) => ({ segment
 
 export async function runSearch(ctx: ActionCtx, a: Args): Promise<Answer> {
   const began = Date.now();
-  const { who, at }: { who: string; at: number } = await ctx.runMutation(internal.archiveSearch.searchCount, a);
+  const counted: Count = await ctx.runMutation(internal.archiveSearch.searchCount, a);
+  const { who, at } = counted;
+  const within = Math.max(LEAST_MS, Math.min(SEARCH_MS, a.withinMs ?? SEARCH_MS));
+  const left = () => within - (Date.now() - began);
   const cost = { reads: 0, bytes: 0 };
-  const late = () => Date.now() - began > SEARCH_MS;
+  const late = () => left() <= 0;
   let answer: Answer | undefined;
   let segments = 0;
   let faults: Record<string, number> = {};
   try {
-    const start: Start = await ctx.runQuery(internal.archiveSearch.searchStart, { since: a.since, until: a.until, runners: a.runners, exclude: a.exclude });
+    const start: Start = await ctx.runQuery(internal.archiveSearch.searchStart, { since: a.since, until: a.until, runners: a.runners, exclude: [...(a.exclude ?? []), ...(a.asker ? [a.asker.threadId] : [])], ...(a.elsewhere ? { but: a.runnerId } : {}) });
     segments = start.segments.length;
     const links = new Map<string, (string | null)[]>();
     const pages = Array.from({ length: Math.ceil(start.segments.length / LINKS_PAGE) }, (_, i) => start.segments.slice(i * LINKS_PAGE, (i + 1) * LINKS_PAGE).map((s) => s.id));
@@ -387,11 +466,11 @@ export async function runSearch(ctx: ActionCtx, a: Args): Promise<Answer> {
       if (!url) return Promise.reject(new Error("a segment's file is gone"));
       cost.reads++;
       cost.bytes += to - from;
-      return readRange(url, from, to, () => late() || gone?.() === true);
+      return readRange(url, from, to, () => late() || gone?.() === true, left);
     };
     const { found, text } = await searchText<{ id: string; url: string; bytes: number; first?: number; last?: number }>(
       start.segments.map((s) => ({ ...s, readPart: (part, from, to, gone) => read(links.get(s.id)?.[part], from, to, gone) })),
-      { query: a.query, mode: a.mode ?? 'ranked', now: at, left: () => SEARCH_MS - (Date.now() - began), exclude: new Set(start.exclude), runners: new Set(start.computers.map((c) => c.runnerId)), ...(a.since === undefined ? {} : { since: a.since }), ...(a.until === undefined ? {} : { until: a.until }) },
+      { query: a.query, mode: a.mode ?? 'ranked', now: at, left, exclude: new Set(start.exclude), runners: new Set(start.computers.map((c) => c.runnerId)), ...(a.since === undefined ? {} : { since: a.since }), ...(a.until === undefined ? {} : { until: a.until }) },
       {
         check: async (places) => {
           const got: ({ threadId: string; files: { id: string; url: string; bytes: number; first?: number; last?: number }[] } | null)[] = await ctx.runQuery(internal.archiveSearch.searchCheck, { places: places.map(placeOf) });
@@ -425,10 +504,12 @@ export async function runSearch(ctx: ActionCtx, a: Args): Promise<Answer> {
       cost: { ...cost, ms: Date.now() - began },
     };
     return answer;
+  } catch (e) {
+    throw failure(e);
   } finally {
     const cut = answer && (answer.capped ?? (answer.computers.some((c) => c.from !== undefined || (c.none && c.segments)) ? 'reads' : undefined));
     console.log(JSON.stringify({ archiveSearch: { who, runnerId: a.runnerId, at, ...cost, ms: Date.now() - began, segments, capped: answer ? (cut ?? 'no') : 'failed', ...(Object.keys(faults).length ? { unread: faults } : {}) } }));
     // Not put right, it's counted at the most it might have read till the window is over; the answer stands.
-    await ctx.runMutation(internal.archiveSearch.searchEnd, { who, at, ...cost }).catch((e) => console.log(JSON.stringify({ archiveSearchUncounted: { who, at, why: e instanceof Error ? e.name : 'failed' } })));
+    await ctx.runMutation(internal.archiveSearch.searchEnd, { ...counted, ...cost }).catch((e) => console.log(JSON.stringify({ archiveSearchUncounted: { who, at, why: e instanceof Error ? e.name : 'failed' } })));
   }
 }

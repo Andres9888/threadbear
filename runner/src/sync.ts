@@ -273,7 +273,9 @@ const SPEND_LIMIT_API_VERSION = 139;
 // API 178: the archive searched in Convex (ARCHIVE_FIND_API_VERSION).
 // API 179: a runner key's runner puts its own index segments
 // (ARCHIVE_KEYED_SEGMENTS_API_VERSION).
-export const BACKEND_API_VERSION = 180;
+// API 181: agents search and read the other computers' archive
+// (ARCHIVE_ELSEWHERE_API_VERSION).
+export const BACKEND_API_VERSION = 181;
 // An index segment's part (up to 8 MiB) is given the time it takes at a
 // slow uplink (1 Mbit/s: a phone hotspot, hotel wifi), never less than any
 // other POST: at 15 s a part needs 4.5 Mbit/s, so a slower link could never
@@ -311,6 +313,10 @@ const ARCHIVE_KEYED_SEGMENTS_API_VERSION = 179;
 // archive text goes in the switch; and a runner says what of its text may be
 // missing from the index (archive:indexReport, archive-report.ts).
 const ARCHIVE_FIND_API_VERSION = 178;
+// API 181: the same for an agent, of the other computers alone
+// (archive:search `elsewhere`), a hit's thread read there (archive:readText),
+// and which computers share (archive:others).
+const ARCHIVE_ELSEWHERE_API_VERSION = 181;
 const TASK_BADGE_API_VERSION = 148;
 // The heartbeat's taskBadges (docs/protocol/task-workspace.md, "The Tasks badge").
 export const TASK_BADGES_API_VERSION = 164;
