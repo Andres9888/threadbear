@@ -690,6 +690,17 @@ export function buildThreadbearTools(
 
   // Full ids, or any unique prefix of one (the list shows 8 characters),
   // here or on another runner. `other` is set for another runner's thread.
+  const isWhole = (id: string) => id.length >= 36;
+  // Whether this runner has a thread, by its whole id. Only "not found" says
+  // it hasn't: anything else (the primary's link failing) is thrown.
+  const hasHere = async (id: string): Promise<boolean> => {
+    try {
+      return (await control.get(id))?.id === id;
+    } catch (e) {
+      if (e instanceof RpcError && e.code === ErrorCode.threadNotFound) return false;
+      throw e;
+    }
+  };
   const find = async (id: string): Promise<{ id: string; other?: { t: RemoteThread; runner: string } }> => {
     // A whole id is looked up by itself. Listing every thread for it cost a
     // draining runner 2.8 MB from the primary per call, and parallel calls
@@ -697,7 +708,7 @@ export function buildThreadbearTools(
     // One that isn't here can only be another runner's (no id is longer than
     // a whole one), so this runner's list isn't fetched for it either: on a
     // draining runner that's the same list from the primary, per call.
-    const whole = id.length >= 36;
+    const whole = isWhole(id);
     // In a handover a thread can be in neither runner's list for a few
     // seconds (the other runner's link not answering yet, or a thread a
     // draining runner left that isn't taken in yet), so a miss or a failed
@@ -706,14 +717,7 @@ export function buildThreadbearTools(
     for (let tries = 1; ; tries++) {
       const last = !again || tries >= ID_LIST_TRIES;
       if (whole) {
-        // In an async function so a get that throws rather than rejects is caught
-        // too. Only "not found" means look elsewhere: anything else (the
-        // primary's link failing) says so, rather than "No thread".
-        const t = await (async () => control.get(id))().catch((e: unknown) => {
-          if (e instanceof RpcError && e.code === ErrorCode.threadNotFound) return undefined;
-          throw e;
-        });
-        if (t?.id === id) return { id };
+        if (await hasHere(id)) return { id };
       }
       let hits: ThreadSummary[] = [];
       if (!whole) {
@@ -2685,18 +2689,24 @@ export function buildThreadbearTools(
     ? [
         tool(
           'search_threads',
-          `Searches every word of this computer's Threadbear threads, tool calls and their output included, scrubbed of secrets: for a past command, path, error, name or decision. ranked (default) gives the best threads first, each with its best events (seq, kind, snippet); exact gives every event holding all the words and "quoted phrases", newest first. Open a hit with read_thread's fromSeq. Not in it: the last few seconds, questions and cards with their answers (but a refusal's words are), plan steps, turn errors, this tool's own results. Exact can miss words together in an output over 1 MB. ${QUOTED}`,
+          `Searches every word of Threadbear threads, here and on other computers that share them, tool calls and their output included, scrubbed of secrets: for a past command, path, error, name or decision. ranked (default) gives the best threads first, each with its best events (seq, kind, snippet); exact gives every event holding all the words and "quoted phrases", newest first. Open a hit with read_thread's fromSeq. Not in it: the last few seconds, questions and cards with their answers (but a refusal's words are), plan steps, turn errors, this tool's own results. Exact can miss words together in an output over 1 MB. ${QUOTED}`,
           {
             query: z.string().min(1).max(2000).describe('Words to find. Paths, names and error text work as typed.'),
             mode: z.enum(['ranked', 'exact']).optional().describe('Default ranked.'),
-            folder: z.string().optional().describe("Only threads in this folder or under it."),
-            project: z.string().optional().describe('Only threads in this project (id or title).'),
+            folder: z.string().optional().describe("Only this computer's threads in this folder or under it."),
+            project: z.string().optional().describe("Only this computer's threads in this project (id or title)."),
+            here: z.boolean().optional().describe("Only this computer's threads."),
             since: z.string().optional().describe('Only events from this date or time on (2026-12-01, or ISO).'),
             until: z.string().optional().describe('Only events before this time, or up to the end of this date.'),
             limit: z.number().int().min(1).max(50).optional().describe('Threads (ranked, default 10) or events (exact, default 20).'),
             cursor: z.string().optional().describe('From the last answer, for the next page.'),
           },
-          handle(async (args) => (await archiveNow()).search(selfId, args)),
+          handle(async (args) => {
+            const text = await (await archiveNow()).search(selfId, args);
+            // Marked by outside content while it waited on Convex: not given.
+            await archiveNow();
+            return text;
+          }),
           { annotations: { readOnlyHint: true } },
         ),
       ]
@@ -2823,13 +2833,34 @@ export function buildThreadbearTools(
       },
       handle(async ({ threadId, id: alias, messages, ...more }: { threadId?: string; id?: string; messages?: number; fromSeq?: number; toSeq?: number; charOffset?: number }) => {
         const asked = threadId ?? alias;
+        if (archive && more.fromSeq !== undefined) {
+          // Refused before anything's asked for.
+          const a = await archiveNow();
+          const range = { fromSeq: more.fromSeq, ...(more.toSeq !== undefined ? { toSeq: more.toSeq } : {}), ...(more.charOffset !== undefined ? { charOffset: more.charOffset } : {}) };
+          const elsewhere = async (id: string): Promise<string | undefined> => {
+            const text = await a.far?.(selfId, id, range);
+            if (text !== undefined) await archiveNow();
+            return text;
+          };
+          // A whole id that isn't here goes straight there (a hit's, as a
+          // search gives it), whatever this runner knows of the others'.
+          const straight = asked !== undefined && isWhole(asked) && !(await hasHere(asked));
+          let failed: unknown;
+          const text = straight ? await elsewhere(asked).catch((e: unknown) => void (failed = e)) : undefined;
+          if (text !== undefined) return text;
+          // None there: it may be on its way between two runners here.
+          const hit = await (asked ? find(asked) : Promise.resolve({ id: selfId, other: undefined })).catch((e: unknown) => {
+            throw failed ?? e;
+          });
+          if (!hit.other) return a.range(hit.id, range);
+          if (failed) throw failed;
+          const other = straight ? undefined : await elsewhere(hit.id);
+          if (other !== undefined) return other;
+          throw new Error(`"${hit.other.t.title}" runs on ${hit.other.runner}, and none of its tool calls can be read from here: that computer doesn't share its threads for search, or hasn't sent this one yet. Leave fromSeq out to read its messages.`);
+        }
         const hit = asked ? await find(asked) : { id: selfId };
         const id = hit.id;
         const far = hit.other;
-        if (archive && more.fromSeq !== undefined) {
-          if (far) throw new Error(`"${far.t.title}" runs on ${far.runner}: reading its tool calls works on this computer's threads only for now. Leave fromSeq out to read its messages.`);
-          return (await archiveNow()).range(id, { fromSeq: more.fromSeq, ...(more.toSeq !== undefined ? { toSeq: more.toSeq } : {}), ...(more.charOffset !== undefined ? { charOffset: more.charOffset } : {}) });
-        }
         const remote = opts.remote?.();
         // Another runner's thread pages through the backend, in relay seqs
         // (relay.ts), and says when there's nothing older.
