@@ -251,6 +251,7 @@ export class ArchiveUploader {
   private marksComplete = false;
   // A read of the marks due sooner than hourly (a drop refused for a thread that had one).
   private marksSoon = 0;
+  private readingMarks = false;
   // Threads whose refused drop has had its sooner read: not again until a
   // drop of the thread goes through, whichever path refused it.
   private dropRead = new Set<string>();
@@ -357,9 +358,12 @@ export class ArchiveUploader {
 
   /** The index knows of this one too. None said (an answer lost): Convex is asked, with the marks. */
   tookOut(n: number | undefined): void {
-    // Not read yet, or a backend that counts none.
-    if (this.known === undefined) return;
     if (n !== undefined) this.since.push(n);
+    // Not read yet, or a backend that counts none; while they're read for the first time it's kept for the end of that.
+    if (this.known === undefined) {
+      if (n === undefined && this.readingMarks) this.marksSoon = this.now() + TAKEN_MARKS_MS;
+      return;
+    }
     if (n !== undefined && n > this.known) this.heard.add(n);
     while (this.heard.delete(this.known + 1)) this.known++;
     if (n === undefined || this.heard.size) this.marksSoon = Math.min(this.marksSoon || Infinity, this.now() + TAKEN_MARKS_MS);
@@ -582,7 +586,7 @@ export class ArchiveUploader {
       if (r !== 'refused') {
         await this.confirm(id, r);
         // Nothing this computer says names it from here on.
-        if (r.taken !== undefined) this.tookOut(r.taken);
+        for (const n of r.taken) this.tookOut(n);
       }
       // Refused: tried again later, less and less often, and at the next
       // marks read that shows its mark; cleared above once one shows none.
@@ -659,7 +663,7 @@ export class ArchiveUploader {
     const r = await this.drop(b, id, from, true);
     if (r === 'refused') return false;
     await this.confirm(id, r);
-    if (r.taken !== undefined) this.tookOut(r.taken);
+    for (const n of r.taken) this.tookOut(n);
     const mark = marks.get(id);
     // Kept at -1 with its `high` from 152 (what goes again is a re-send); gone before.
     const high = r.high ?? mark?.high;
@@ -844,7 +848,7 @@ export class ArchiveUploader {
   }
 
   // Takes out a thread's text from `from` on, every page of it, before anything forgets it should.
-  private async drop(b: ArchiveTextBackend, id: string, from: number, keep = false): Promise<{ throughSeq: number; high?: number; taken?: number } | 'refused'> {
+  private async drop(b: ArchiveTextBackend, id: string, from: number, keep = false): Promise<{ throughSeq: number; high?: number; taken: number[] } | 'refused'> {
     try {
       return await this.dropAll(b, id, from, keep);
     } catch (e) {
@@ -854,12 +858,13 @@ export class ArchiveUploader {
     }
   }
 
-  private async dropAll(b: ArchiveTextBackend, id: string, from: number, keep: boolean): Promise<{ throughSeq: number; high?: number; taken?: number } | 'refused'> {
-    let taken: number | undefined;
+  private async dropAll(b: ArchiveTextBackend, id: string, from: number, keep: boolean): Promise<{ throughSeq: number; high?: number; taken: number[] } | 'refused'> {
+    // Each page of a private thread's has its own.
+    const taken: number[] = [];
     for (let i = 0; i < DROP_CALLS; i++) {
       const r = await b.dropText(id, from, keep || undefined);
       if ('refused' in r) return 'refused';
-      taken ??= r.taken;
+      if (r.taken !== undefined) taken.push(r.taken);
       // Each page has lowered Convex's mark already: the index hears of it
       // now, so a later page failing doesn't leave it thinking Convex holds more.
       if (r.more) await this.confirm(id, r);
@@ -931,11 +936,14 @@ export class ArchiveUploader {
     const soon = this.marksSoon;
     this.marksSoon = 0;
     this.since = [];
+    this.readingMarks = true;
     try {
       await this.readMarks(b);
     } catch (e) {
       this.marksSoon ||= soon;
       throw e;
+    } finally {
+      this.readingMarks = false;
     }
   }
 

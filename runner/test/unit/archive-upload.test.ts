@@ -3642,6 +3642,43 @@ test("a drop's first page out, and Convex too busy for the next: which taking ou
   assert.deepEqual([be.marksCalls, u.taken()], [calls + 1, be.taken]);
 });
 
+test('what was taken out while the marks are read for the first time is known of, and asked about when it isn\'t said which', async () => {
+  const clock = { t: T0 };
+  const { index, threadsDir } = setup();
+  new Thread(threadsDir, A).add(user('one'));
+  index.catchUp(A);
+  for (const n of [6, undefined]) {
+    const be = new FakeBackend();
+    be.taken = 5;
+    let first = true;
+    const marks = async () => {
+      const page = await be.marksPage();
+      if (first) u.tookOut(n);
+      first = false;
+      return page;
+    };
+    const u: ArchiveUploader = uploader({ index, clock, backend: () => ({ ...be.api, marks }) });
+    await u.run();
+    assert.equal(u.taken(), n ?? 5);
+    clock.t += 60_000;
+    await u.run();
+    assert.equal(be.marksCalls, n ? 1 : 2);
+  }
+});
+
+test("a private thread's text dropped in pages: each page's number is known of", async () => {
+  const { index, threadsDir } = setup();
+  new Thread(threadsDir, A).add(user('one'));
+  index.catchUp(A);
+  const be = new FakeBackend();
+  let pages = 0;
+  const u = uploader({ index, backend: () => ({ ...be.api, dropText: async (id, from, keep) => ({ ...(await be.dropText(id, from, keep)), ...(++pages < 3 ? { more: true } : {}) }) }) });
+  await u.run();
+  index.exclude(A);
+  await u.run();
+  assert.deepEqual([pages, be.taken, u.taken()], [3, 3, 3]);
+});
+
 test("a thread made private takes a number too, known of once its text is dropped", async () => {
   const { index, threadsDir } = setup();
   new Thread(threadsDir, A).add(user('one'));

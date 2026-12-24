@@ -164,13 +164,15 @@ export const searchEnd = internalMutation({
 // ---- What there is to search
 
 // Every runner with anything of the archive here: a segment, a word of its
-// own, or a mark of text. One read each. `others`: there are more than one search asks.
+// own, a mark of text, or a thread that moved to it. One read each. `others`: there are more than one search asks.
 async function runnersHere(ctx: QueryCtx): Promise<{ ids: string[]; others: boolean }> {
   const ids = new Set<string>();
   for (const after of [
     (last: string) => ctx.db.query('archiveSegments').withIndex('by_runner_retire_t0', (q) => q.gt('runnerId', last)).first(),
     (last: string) => ctx.db.query('archiveReports').withIndex('by_runnerId', (q) => q.gt('runnerId', last)).first(),
     (last: string) => ctx.db.query('archiveMarks').withIndex('by_runner_thread', (q) => q.gt('runnerId', last)).first(),
+    // One a thread has just moved to, its mark still to follow.
+    async (last: string) => ((m) => m && { runnerId: m.movedTo! })(await ctx.db.query('archiveMarks').withIndex('by_moved', (q) => q.gt('movedTo', last)).first()),
   ]) {
     for (let last = '', n = 0; n <= MOST_RUNNERS; n++) {
       const row = await after(last);

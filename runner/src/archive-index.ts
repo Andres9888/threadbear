@@ -2927,6 +2927,11 @@ export class ArchiveIndex {
     return r ? (JSON.parse(r.value) as BuiltAt) : {};
   }
 
+  /** Whether a thread was left out of a build of some of these hours, and nothing has built them with it since. */
+  lacksIn(p: { t0: number; t1: number | null }): boolean {
+    return this.read('SELECT 1 AS x FROM left_out WHERE t0 < ? AND (t1 IS NULL OR t1 > ?) LIMIT 1').get(p.t1 ?? Number.MAX_SAFE_INTEGER, p.t0) !== undefined;
+  }
+
   /** Threads Convex holds text of that a segment built now lacks, by why, or that one before did and nothing has built since; `unread`: those the worker couldn't read; `uncut`: those with a cut it couldn't apply. */
   leftOut(unread: string[] = [], uncut: string[] = []): LeftOut {
     const ids = (sql: string) => (this.read(sql).all() as { id: string }[]).map((r) => r.id);

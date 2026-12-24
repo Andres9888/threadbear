@@ -110,7 +110,7 @@ test("what a row said as a search began, by what it says at its end", () => {
   assert.deepEqual(asOf(row, row), row);
   for (const now of [{ at: 2, off: true as const }, null]) assert.equal(asOf(row, now)?.off, true);
   assert.equal(asOf(null, { at: 2, off: true })?.off, true);
-  assert.deepEqual([asOf(null, row), asOf(null, null), asOf({ at: 1, off: true }, row)], [null, null, null]);
+  assert.deepEqual([asOf(null, row), asOf(null, null), asOf({ at: 1, off: true }, row)], [null, null, { at: 1, off: true }]);
   assert.deepEqual(asOf({ at: 1, cant: 'reading' }, fine(9)), { at: 1, cant: 'reading' });
   // The same word: whoever's gone from it is private.
   const less = { ...row, threads: [], again: { threads: [], spans: row.again!.spans } };

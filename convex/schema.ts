@@ -1288,7 +1288,9 @@ export const appSchema = defineSchema({
     // (API 178, archiveFiles.ts noteTaken), or a thread of its was made
     // private: what its report is told apart by.
     taken: v.optional(v.number()),
-    // Threads made private since its last report, each with its number of
+    // The highest `taken` of a report of its that was accepted: one that knew of less is too old to say anything.
+    said: v.optional(v.number()),
+    // Threads made private since the report before its last, each with its number of
     // `taken`: one made before that number, still on its way, doesn't get to
     // name them (archiveFiles.ts neverName). `all`: more than are listed, so up to that one no thread is named.
     unnamed: v.optional(v.object({ ids: v.array(v.object({ id: v.string(), n: v.number() })), all: v.optional(v.number()) })),

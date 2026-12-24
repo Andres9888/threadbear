@@ -480,15 +480,15 @@ const UNNAMED_MOST = 200;
  */
 export async function neverName(ctx: MutationCtx, runnerId: string, threadId: string): Promise<number> {
   const row = await archiveReport(ctx, runnerId);
-  if (row?.threads) {
-    const again = row.again && { ...row.again, threads: row.again.threads.filter((t) => t.id !== threadId) };
-    await ctx.db.patch('archiveReports', row._id, { threads: withoutThreads(row.threads, (id) => id === threadId), ...(again ? { again } : {}) });
-  }
+  const again = row?.again;
+  if (row?.threads) await ctx.db.patch('archiveReports', row._id, { threads: withoutThreads(row.threads, (id) => id === threadId), ...(again ? { again: { ...again, threads: again.threads.filter((t) => t.id !== threadId) } } : {}) });
   const usage = await archiveUsageRow(ctx, runnerId);
   const { ids, all } = usage?.unnamed ?? { ids: [], all: undefined };
   // A new one each time, for more pages of its text too: a thread may have been back since the last.
   const n = (usage?.taken ?? 0) + 1;
-  return nextTaken(ctx, runnerId, { unnamed: ids.length < UNNAMED_MOST ? { ids: [...ids, { id: threadId, n }], ...(all === undefined ? {} : { all }) } : { ids, all: n } });
+  // What was taken out of it to be sent again isn't missing any more either.
+  const now = [...ids, ...(again?.threads.filter((t) => t.id === threadId) ?? []), { id: threadId, n }];
+  return nextTaken(ctx, runnerId, { unnamed: now.length <= UNNAMED_MOST ? { ids: now, ...(all === undefined ? {} : { all }) } : { ids, all: n } });
 }
 
 type SaidThreads = NonNullable<Doc<'archiveReports'>['threads']>;
@@ -500,16 +500,22 @@ function withoutThreads(threads: SaidThreads, gone: (id: string) => boolean): Sa
   });
 }
 
-/** The threads of a report made when the runner knew of the takings out up to `taken`, without any made private since; those before that need no more keeping. */
+/**
+ * The threads of a report made when the runner knew of the takings out up to
+ * `taken`, without any made private since. It's the last it accepted from
+ * here on (`said`): one that knew of less isn't taken (indexReport). Those
+ * made private are kept till the report after the next, as a search under way
+ * tells its own part of `taken` by them (takenSince).
+ */
 export async function nameable(ctx: MutationCtx, runnerId: string, threads: SaidThreads, taken: number): Promise<SaidThreads> {
   const usage = await archiveUsageRow(ctx, runnerId);
-  if (!usage?.unnamed) return threads;
-  const { all } = usage.unnamed;
-  const ids = usage.unnamed.ids.filter((t) => t.n > taken);
+  if (!usage) return threads;
+  const { ids, all } = usage.unnamed ?? { ids: [], all: undefined };
+  const kept = ids.filter((t) => t.n > (usage.said ?? 0));
   const still = all !== undefined && all > taken;
-  await ctx.db.patch('archiveUsage', usage._id, { unnamed: ids.length || still ? { ids, ...(still ? { all } : {}) } : undefined });
-  const kept = withoutThreads(threads, (id) => ids.some((t) => t.id === id));
-  return still ? kept.map((t) => ({ ...t, some: [] })) : kept;
+  await ctx.db.patch('archiveUsage', usage._id, { said: taken, unnamed: kept.length || still ? { ids: kept, ...(still ? { all } : {}) } : undefined });
+  const named = withoutThreads(threads, (id) => ids.some((t) => t.id === id && t.n > taken));
+  return still ? named.map((t) => ({ ...t, some: [] })) : named;
 }
 
 // How many of a thread's files a drop takes out in one mutation.

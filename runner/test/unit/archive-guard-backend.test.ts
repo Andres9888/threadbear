@@ -22,7 +22,7 @@ const { sha256 } = load('lib') as { sha256: (s: string) => Promise<string> };
 const sync = load('sync');
 const moves = load('moves');
 const archive = load('archive');
-const { noteTaken } = load('archiveFiles') as unknown as { noteTaken: (ctx: unknown, runnerId: string, what: { from: number; to: number } | { id: string }) => Promise<number> };
+const { noteTaken, takenSince } = load('archiveFiles') as unknown as { takenSince: (ctx: unknown, runnerId: string, taken: number) => Promise<{ threads: unknown[]; spans: unknown[]; many?: number } | undefined>; noteTaken: (ctx: unknown, runnerId: string, what: { from: number; to: number } | { id: string }) => Promise<number> };
 const guard = load('archiveGuard') as { placesShown: (ctx: unknown, places: unknown[], now: number) => Promise<({ threadId: string; files: { part: number }[] } | null)[]> };
 
 async function setup() {
@@ -469,6 +469,11 @@ test('a put that lacks something says so of its span, whether it replaces someth
   assert.deepEqual(await put('p3', [await segment(b, LAPTOP)], { lacks: true }), { ok: true, taken: 1 });
   assert.deepEqual([again(b).spans.length, again(b).spans[0].from, again(b).spans[0].n], [1, 0, 1]);
   assert.deepEqual([(await put('p4', [], { lacks: true })).taken, again(b).spans.length], [2, 2]);
+  // One that ends sooner than what it replaces: all that had is said.
+  const day = await segment(b, LAPTOP);
+  await b.ctx.db.patch(day, { t1: 900 });
+  await call(b.ctx, archive.putCommit, { key: OWNER, runnerId: LAPTOP, put: 'p5', span: { t0: 0, t1: 300 }, replaces: [day], raw: 0, lacks: true });
+  assert.deepEqual([again(b).spans[2].from, again(b).spans[2].to], [0, 900]);
 });
 
 test("a thread made private goes from what its runner said, and is never said to be taken out", async () => {
@@ -502,7 +507,14 @@ test("a thread made private isn't named by a report made before that, however it
   await report(b, LAPTOP, both, OWNER, 1);
   assert.deepEqual(names(), [[2, [U]]]);
   await report(b, LAPTOP, both, OWNER, 2);
-  assert.deepEqual([names(), b.rows('archiveUsage')[0]!.unnamed], [[[3, [T, U]]], undefined]);
+  assert.deepEqual(names(), [[3, [T, U]]]);
+  // One that knew of less than the last taken: too old to name anyone, whatever it says it's after.
+  assert.deepEqual(await word(b, LAPTOP, both, { after: lastAt(b, LAPTOP)!, taken: 1 }), { stale: lastAt(b, LAPTOP) });
+  await report(b, LAPTOP, null);
+  assert.deepEqual(await word(b, LAPTOP, both, { after: lastAt(b, LAPTOP)!, taken: 1 }), { stale: lastAt(b, LAPTOP) });
+  assert.equal(reports(b)[0]!.off, true);
+  await report(b, LAPTOP, both, OWNER, 2);
+  assert.equal(b.rows('archiveUsage')[0]!.unnamed, undefined, 'kept till the report after');
   // One taken out to be sent again, and one private: the first is all that's missing.
   const known = await taken(b);
   await noteTaken(b.ctx, LAPTOP, { id: U });
@@ -510,13 +522,22 @@ test("a thread made private isn't named by a report made before that, however it
   await report(b, LAPTOP, FINE, OWNER, known);
   assert.deepEqual(again(b), { threads: [{ id: U, n: known + 1 }], spans: [] });
   await report(b, LAPTOP, both, OWNER, known + 2);
+  // A search that began before both, and one of a thread taken out and then private: neither is missing anything now.
+  const since = (from: number) => call(b.ctx, { handler: (ctx: unknown) => takenSince(ctx, LAPTOP, from) }, {});
+  assert.deepEqual(await since(known + 1), undefined);
+  await noteTaken(b.ctx, LAPTOP, { id: T });
+  await drop(b, T, 0);
+  assert.equal(await since(known + 2), undefined);
+  assert.ok((await since(known))!.many !== undefined, 'the one from before them is no longer listed');
+  await report(b, LAPTOP, both, OWNER, known + 4);
   // More than are kept by name: none is named till a report made after them.
   const usage = b.rows('archiveUsage')[0]!;
-  await b.ctx.db.patch(usage._id, { unnamed: { ids: Array.from({ length: 200 }, (_, i) => ({ id: `x${i}`, n: 1 })) } });
+  await b.ctx.db.patch(usage._id, { unnamed: { ids: Array.from({ length: 200 }, (_, i) => ({ id: `x${i}`, n: known + 5 })) } });
+  await b.ctx.db.patch(usage._id, { taken: known + 5 });
   await drop(b, T, 0);
-  await report(b, LAPTOP, both, OWNER, known + 2);
+  await report(b, LAPTOP, both, OWNER, known + 5);
   assert.deepEqual(names(), [[3, []]]);
-  await report(b, LAPTOP, both, OWNER, known + 3);
+  await report(b, LAPTOP, both, OWNER, known + 6);
   assert.deepEqual(names(), [[3, [T, U]]]);
 });
 

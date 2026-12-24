@@ -564,6 +564,8 @@ function answer(req: ArchiveRequest): unknown {
       // Step 1: every dirty period, or the one holding `at`, as laid out now:
       // only ever periods laid out now, whatever the layout was when their days were touched.
       return req.at !== undefined ? [periodOf(index.periods(), req.at)] : index.dirtyPeriods();
+    case 'lacksIn':
+      return index.lacksIn(req);
     case 'buildLayout':
       return index.periods();
     case 'buildDue': {

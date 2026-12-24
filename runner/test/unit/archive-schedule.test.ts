@@ -4373,30 +4373,38 @@ test("a word of the runner's before this one's last, come late: said again after
     assert.deepEqual(c.cs.row()!.threads, []);
   }));
 
-test('a held thread as the hour turns: what the newer hour is put without is said, before the older one that has it goes', () =>
-  using({ start: clockAt(0, 50) }, async (c) => {
-    await c.say(B, 'evening');
-    await c.say(A, 'secretword', clockAt(1, 5));
-    c.advance(clockAt(1, 12) - c.now());
-    await c.say(B, 'more');
-    await c.pass();
-    await lookOf(c);
-    assert.equal((await c.find('secretword')).length, 1);
-    const real = c.known.now.folderRead.bind(c.known.now);
-    c.recs.set(A, { ...c.recs.get(A)!, cwd: '/tmp/away' });
-    c.known.now.folderRead = (cwd) => cwd !== '/tmp/away' && real(cwd);
-    // From here on it says nothing: asleep just after its puts.
-    c.sw.reports = false;
-    await c.say(B, 'newer');
-    for (let i = 0; i < 40 && (await c.find('secretword')).length; i++) await c.pass(3 * MIN, MIN);
-    assert.deepEqual(await c.find('secretword'), []);
-    const row = c.cs.row()!;
-    const ts = clockAt(1, 5);
-    assert.ok(ts >= row.to! || row.again?.many !== undefined || row.again?.spans.some((s) => ts >= s.from && ts < s.to), JSON.stringify(row));
-    // It knows of each itself, so its next report takes them all in.
-    assert.ok(c.cs.taken() > 0);
-    assert.equal(taking(c).taken(), c.cs.taken());
-  }));
+for (const alone of [false, true])
+  test(`a held thread as the hour turns: what the newer hour is put without is said, before the older one that has it goes${alone ? ', though the newer has nothing else' : ''}`, () =>
+    using({ start: clockAt(0, 50) }, async (c) => {
+      await c.say(B, 'evening');
+      const ts = clockAt(1, 5);
+      await c.say(A, 'secretword', ts);
+      c.advance(clockAt(1, 7) - c.now());
+      if (!alone) await c.say(B, 'more');
+      // A report made with the word in, before the hour before is laid out apart.
+      for (let m = 0; m < 7 && !(c.cs.row()?.to! > ts); m++) {
+        await c.pass();
+        (c.s as unknown as { reported?: unknown }).reported = undefined;
+        await lookOf(c);
+        c.advance(MIN);
+      }
+      assert.equal((await c.find('secretword')).length, 1);
+      assert.ok(c.cs.row()!.to! > ts, 'said to be found');
+      const said = c.cs.taken();
+      const real = c.known.now.folderRead.bind(c.known.now);
+      c.recs.set(A, { ...c.recs.get(A)!, cwd: '/tmp/away' });
+      c.known.now.folderRead = (cwd) => cwd !== '/tmp/away' && real(cwd);
+      // From here on it says nothing: asleep just after its puts.
+      c.sw.reports = false;
+      if (!alone) await c.say(B, 'newer');
+      for (let i = 0; i < 40 && (await c.find('secretword')).length; i++) await c.pass(3 * MIN, MIN);
+      assert.deepEqual(await c.find('secretword'), []);
+      const row = c.cs.row()!;
+      assert.ok(row.again?.many !== undefined || row.again?.spans.some((s) => ts >= s.from && ts < s.to), JSON.stringify(row));
+      // It knows of each itself, so its next report takes them all in.
+      assert.ok(c.cs.taken() > said);
+      assert.equal(taking(c).taken(), c.cs.taken());
+    }));
 
 test('a put without some text whose answers are all lost: Convex is asked what it took out', () =>
   using({}, async (c) => {
@@ -4647,6 +4655,62 @@ test("a report Convex won't take isn't sent again till it says something else", 
       await lookOf(c);
     }
     assert.equal(tries, 4, 'another, and any other failure is tried again');
+  }));
+
+for (const how of ['handing over', 'its search switched off'] as const)
+  test(`a word on its way as another comes between isn't said again as it was (${how})`, () => {
+    let going = false;
+    return using({ handingOver: () => (going ? 'handing over' : undefined) }, async (c) => {
+      await c.say(A, 'morning');
+      await c.pass(20 * MIN);
+      await lookOf(c);
+      const { deps } = c.s as unknown as { deps: { text: { backend: () => ArchiveTextBackend } } };
+      const { backend } = deps.text;
+      let held: (() => void) | undefined;
+      let n = 0;
+      deps.text.backend = () => ({ ...backend(), report: async (r, taken, after) => {
+        n++;
+        if (!held) await new Promise<void>((go) => (held = go));
+        return backend().report!(r, taken, after);
+      } });
+      c.advance(10 * MIN);
+      const looking = lookOf(c);
+      await until(() => held !== undefined, 'on its way');
+      // The next runner's: its search is off.
+      await c.cs.report(null);
+      if (how === 'handing over') going = true;
+      else c.sw.on = false;
+      held!();
+      await looking;
+      assert.equal(c.cs.row()!.off, true);
+      assert.equal(n, how === 'handing over' ? 1 : 2);
+    });
+  });
+
+test('two threads never indexed that turn private, the second as the first is being said: both are out', () =>
+  using({}, async (c) => {
+    await c.say(A, 'morning');
+    await c.pass(20 * MIN);
+    const two = ['33333333-cccc-4000-8000-000000000003', '44444444-dddd-4000-8000-000000000004'] as const;
+    for (const id of two) {
+      new Thread(path.join(c.home, 'threads'), id).add(c.now() - 5 * HOUR, user('evening'));
+      c.recs.set(id, meta(id));
+    }
+    c.advance(MIN);
+    await lookOf(c);
+    const names = () => (c.cs.row()?.threads ?? []).flatMap((t) => t.some.map((x) => x.id)).sort();
+    assert.deepEqual(names(), [...two]);
+    const { deps, exclude } = c.s as unknown as { exclude: (id: string) => void; deps: { text: { backend: () => ArchiveTextBackend } } };
+    const { backend } = deps.text;
+    const hide = (id: string) => (c.secret.add(id), exclude.call(c.s, id));
+    let first = true;
+    deps.text.backend = () => ({ ...backend(), report: async (r, taken, after) => {
+      if (first) hide(two[1]);
+      first = false;
+      return backend().report!(r, taken, after);
+    } });
+    hide(two[0]);
+    await until(() => !names().length, 'both out');
   }));
 
 test('a runner handing over leaves the word of a thread made private to the next one', () => {

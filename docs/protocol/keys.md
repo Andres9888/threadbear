@@ -1075,7 +1075,9 @@ runner, the phone and the website never do, and see no change.
   - Words are taken in the order they're said. `after` is the `at` of the
     runner's last word (left out: none yet); it answers `{ at }`, or
     `{ stale }` with the `at` that stands (null: none) when that isn't it,
-    with nothing changed: say it again after that one. Null: there was
+    with nothing changed: the runner looks at what's true now and says that
+    after it, or nothing if it's handing over. A report whose `taken` is under
+    the last accepted one's is `stale` too, whatever its `after`. Null: there was
     nothing to say.
   - `archive:movedIn({ key, runnerId, threads })`: threads of the runner's
     own that came to it in a move, and when, for those `textMarks` gives

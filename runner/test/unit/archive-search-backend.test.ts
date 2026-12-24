@@ -475,6 +475,17 @@ test("what a computer said is as it stands when the answer is given: a thread ma
   assert.equal((await at((s) => report(s, LAPTOP, null))).c.off, true);
 });
 
+test('a thread that has just moved to a computer with nothing here yet: that computer is listed, as not known', async (t) => {
+  const s = await setup(t);
+  await simple(s);
+  await report(s, LAPTOP, fine());
+  await claimMove(s.b, T, STUDIO);
+  assert.deepEqual(s.b.rows('archiveMarks').map((m) => m.runnerId), [LAPTOP], 'its mark is still to follow');
+  const a = await s.search('apple');
+  assert.deepEqual(a.hits, []);
+  assert.match(saidLines(a, Date.now()).join('\n'), /Not known what may be missing: Studio\./);
+});
+
 test("a thread moved here: what was said in it before may be missing, and that's said from the switch on, by its computer and to when it's asked for", async (t) => {
   const s = await setup(t);
   const start = Date.now();

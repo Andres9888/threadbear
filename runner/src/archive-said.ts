@@ -35,8 +35,9 @@ export type Computer = Reach & { runnerId: string; name: string; heard?: number;
 export function asOf(then: SaidRow | null, now: SaidRow | null, since?: Again): SaidRow | null {
   // Nothing shared any more, or its row gone with the rest of it.
   if (now?.off || (then && !now)) return { at: (now ?? then)!.at, off: true };
-  if (!then || !now || then.off) return null;
-  if (then.cant) return then;
+  if (!then || !now) return null;
+  // None of it was searched, or what may be missing couldn't be said: so it is, whatever it says since.
+  if (then.off || then.cant) return then;
   const named = new Set([...(now.threads ?? []).flatMap((t) => t.some.map((x) => x.id)), ...(now.again?.threads ?? []).map((t) => t.id)]);
   const gaps = [...(then.gaps ?? [])];
   const threads = (then.threads ?? []).flatMap((t) => {

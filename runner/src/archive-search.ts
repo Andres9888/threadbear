@@ -70,6 +70,8 @@ export type ArchiveRequest = { id: number } & (
   | { kind: 'confirm'; marks: Confirm[]; stretch?: { id: string; from: number; to: number }; complete?: boolean }
   | { kind: 'buildPlan'; at?: number }
   | { kind: 'buildLayout' }
+  // Whether some build left text of these hours out, whatever it has built since.
+  | ({ kind: 'lacksIn' } & Period)
   // The schedule's (S7): what's due, what became of it, and a period cut smaller.
   | { kind: 'buildDue'; look?: Look }
   // For tb status (S8).
@@ -439,6 +441,7 @@ class Side {
 }
 
 type Report = NonNullable<ArchiveTextBackend['report']>;
+type Word = { said: Parameters<Report>[0]; taken?: number; as: Reported | null };
 
 export class ArchiveSearch implements ArchiveToolControl {
   private deps: {
@@ -500,7 +503,9 @@ export class ArchiveSearch implements ArchiveToolControl {
   // The last report Convex wouldn't take (without its `to`): not sent again as it is.
   private reportRefused?: string;
   // The word on its way, and when Convex had the last (its `at`).
-  private reporting?: Promise<void>;
+  private reporting?: Promise<boolean>;
+  // How many in a row came after another word than Convex's last.
+  private stales = 0;
   private saidAt?: number;
   private unnaming = false;
   private sent = { since: 0, puts: 0, bytes: 0 };
@@ -790,7 +795,12 @@ export class ArchiveSearch implements ArchiveToolControl {
             const seg: SegmentBackend = {
               ...to.seg,
               upload: (url, bytes) => (this.noteSent(0, bytes.length), to.seg.upload(url, bytes)),
-              putSegment: async (a) => {
+              putSegment: async (put) => {
+                // What it replaces may reach past it, into hours whose own build had nothing to put and so said nothing of what it lacks.
+                const gone = state.live.segments.filter((s) => put.replaces.includes(s.id));
+                const past = gone.some((s) => s.t1 === null) ? null : Math.max(p.t1 ?? 0, ...gone.map((s) => s.t1!));
+                const lacks = put.lacks || (gone.length > 0 && (await this.index.call<boolean>({ kind: 'lacksIn', t0: p.t0, t1: past }, 60_000).catch(() => true)));
+                const a = { ...put, ...(lacks ? { lacks: true as const } : {}) };
                 const r = await to.seg.putSegment(a).catch((e: unknown) => {
                   if (a.lacks) this.uploader?.tookOut(undefined);
                   throw e;
@@ -900,15 +910,15 @@ export class ArchiveSearch implements ArchiveToolControl {
   // What it holds of this computer's threads, for the others
   // (archive-report.ts), or that it can't say; undefined, search is off here.
   private async report(say?: { proof: Proof; taken: number } | { cant: Cant }): Promise<void> {
-    const b = this.deps.text?.backend();
-    if (!b || b === 'tooOld' || !b.report || this.reporting || this.deps.handingOver?.()) return;
+    const b = this.saying();
+    if (!b || this.reporting) return;
     // Any word but off says it shares its threads: not before those made private meanwhile are out of Convex.
-    if (say && !this.uploader?.privateGone()) return;
+    if (say && (!this.on() || !this.uploader?.privateGone())) return;
     // A thread whose record can't be read may be private.
     const hidden = this.hiddenNow;
     const now = this.now();
     const last = this.reported;
-    let send: { said: Parameters<NonNullable<typeof b.report>>[0]; taken?: number; as: Reported | null };
+    let send: Word;
     if (!say) {
       if (last === null) return;
       send = { said: null, as: null };
@@ -920,7 +930,7 @@ export class ArchiveSearch implements ArchiveToolControl {
       if (!reportDue(last || undefined, found, now, hidden)) return;
       send = { said: reportOf(found), taken: say.taken, as: { ...found, at: now, taken: say.taken } };
     }
-    await this.send(b.report, send);
+    await this.send(b, send);
   }
 
   private hiddenNow = (id: string): boolean | undefined => this.excluded.has(id) || (this.deps.isPrivate ? this.deps.isPrivate(id) : false);
@@ -932,40 +942,52 @@ export class ArchiveSearch implements ArchiveToolControl {
     if (this.unnaming) return;
     this.unnaming = true;
     try {
-      // The rest of a sweep's first; one on its way may name it too.
+      // The rest of a sweep's first.
       await new Promise((r) => setImmediate(r));
-      await this.reporting;
-      const b = this.deps.text?.backend();
-      const last = this.reported;
-      if (!b || b === 'tooOld' || !b.report || this.reporting || !last || 'cant' in last || this.deps.handingOver?.() || !namesHidden(last, this.hiddenNow)) return;
-      const { at: _, taken, ...found } = last;
-      const left = without(found, this.hiddenNow);
-      await this.send(b.report, { said: reportOf(left), taken, as: { ...left, at: this.now(), taken } });
+      for (let i = 0; i < 5; i++) {
+        // One on its way may name it too, as may the one sent here, of another made private meanwhile.
+        await this.reporting;
+        const b = this.saying();
+        const last = this.reported;
+        if (!b || this.reporting || !last || 'cant' in last || !namesHidden(last, this.hiddenNow)) return;
+        const { at: _, taken, ...found } = last;
+        const left = without(found, this.hiddenNow);
+        await this.send(b, { said: reportOf(left), taken, as: { ...left, at: this.now(), taken } });
+      }
     } finally {
       this.unnaming = false;
     }
   }
 
-  private send(report: Report, send: { said: Parameters<Report>[0]; taken?: number; as: Reported | null }): Promise<void> {
-    this.reporting = this.sendWord(report, send).finally(() => (this.reporting = undefined));
-    return this.reporting;
+  // How this runner says what it holds, while that's its to say: not once it's closed, or another has the index or is about to.
+  private saying(): Report | undefined {
+    const b = this.deps.text?.backend();
+    return !b || b === 'tooOld' || !b.report || this.closed || !this.writing || this.deps.handingOver?.() ? undefined : b.report;
   }
 
-  private async sendWord(report: Report, send: { said: Parameters<Report>[0]; taken?: number; as: Reported | null }): Promise<void> {
+  // Never again as it was, when another word came between: what's true now is looked at and said after that, a few times at most.
+  private async send(report: Report, send: Word): Promise<void> {
+    this.reporting = this.sendWord(report, send).then((next) => {
+      this.reporting = undefined;
+      return next;
+    });
+    if (!(await this.reporting)) this.stales = 0;
+    else if (++this.stales < 3) await (this.on() ? this.lookAtIndex() : this.report());
+    else this.stales = 0;
+  }
+
+  // Whether it came after another word than Convex's last, and changed nothing.
+  private async sendWord(report: Report, send: Word): Promise<boolean> {
     const shape = JSON.stringify({ ...send.said, to: undefined });
-    if (shape === this.reportRefused) return;
+    if (shape === this.reportRefused) return false;
     try {
-      // Words come in order: one after another than Convex's last is said again after that.
-      for (let tries = 1; ; tries++) {
-        const r = await report(send.said, send.taken, this.saidAt);
-        if (r && 'stale' in r) {
-          this.saidAt = r.stale ?? undefined;
-          if (tries < 3) continue;
-          throw new Error('another word of this runner came between, three times');
-        }
-        this.saidAt = r?.at;
-        break;
+      const r = await report(send.said, send.taken, this.saidAt);
+      if (r && 'stale' in r) {
+        this.saidAt = r.stale ?? undefined;
+        this.reported = undefined;
+        return true;
       }
+      this.saidAt = r?.at;
       this.reported = send.as;
       this.reportRefused = undefined;
     } catch (e) {
@@ -975,6 +997,7 @@ export class ArchiveSearch implements ArchiveToolControl {
       else this.reported = undefined;
       this.deps.log.info("thread index: couldn't say what it holds in Convex", { error: this.brief((e as Error).message, 200) });
     }
+    return false;
   }
 
   // Every thread that's this runner's to index or search, whatever its

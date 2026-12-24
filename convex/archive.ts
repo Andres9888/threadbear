@@ -562,13 +562,19 @@ export const putCommit = internalMutation({
       id = await ctx.db.insert('archiveSegments', { runnerId: a.runnerId, put: a.put, replaces: ok.replaces, t0: a.span.t0, t1: a.span.t1, builtRev: a.segment.builtRev, buildSeq: a.segment.buildSeq, parts: ok.uploads.length, bytes: ok.charge, at: now, front });
       await attachIndexParts(ctx, a.runnerId, a.put, ok.uploads, id);
     }
-    for (const r of ok.replaces) await ctx.db.patch('archiveSegments', r, { retireAt: now + RETIRE_MS });
+    // How far what it replaces reached: one laid out before the hour turned goes past this one's end.
+    let end = a.span.t1 ?? now;
+    for (const r of ok.replaces) {
+      const was = await ctx.db.get('archiveSegments', r);
+      end = Math.max(end, was?.t1 ?? now);
+      await ctx.db.patch('archiveSegments', r, { retireAt: now + RETIRE_MS });
+    }
     if (ok.replaces.length) await ctx.scheduler.runAfter(RETIRE_MS, internal.archive.purgeRetired, { due: now + RETIRE_MS });
     // A retire-only put's tickets (none should be): gone with it.
     const left = await stagingOf(ctx, a.runnerId);
     if (left?.put === a.put) await ctx.db.delete('archiveStaging', left._id);
     // Some of what was to be found may be in none now, or not once a put after this one replaces what has it: the runner's word for the span goes in the same moment.
-    const taken = a.lacks ? await noteTaken(ctx, a.runnerId, { from: a.span.t0, to: a.span.t1 ?? now }) : undefined;
+    const taken = a.lacks ? await noteTaken(ctx, a.runnerId, { from: a.span.t0, to: end }) : undefined;
     return { ok: true as const, ...(id ? { id } : {}), ...(taken === undefined ? {} : { taken }) };
   },
 });
@@ -732,6 +738,8 @@ export const indexReport = mutation({
       const times = [report.to, report.lost ?? 0, taken ?? 0, ...report.gaps.flatMap((g) => [g.from, g.to]), ...report.threads.flatMap((t) => [t.from, t.n]), ...some.map((t) => t.from)];
       if (report.gaps.length > REPORT_MOST || report.threads.length > REPORT_MOST || some.length > REPORT_MOST || !times.every((n) => Number.isFinite(n) && n >= 0) || !report.threads.every((t) => /^[a-zA-Z]{1,20}$/.test(t.why)) || !some.every((t) => isThreadId(t.id))) throw new ConvexError({ kind: 'badArgs', message: 'a report of the index out of bounds' });
     }
+    // From before the last one it said, whatever it's after: another of this runner's has said more since.
+    if (report && 'to' in report && (taken ?? 0) < ((await archiveUsageRow(ctx, runnerId))?.said ?? 0)) return { stale: row?.at ?? null };
     const at = Math.max(Date.now(), (row?.at ?? 0) + 1);
     const again = report && 'to' in report ? await takenSince(ctx, runnerId, taken ?? 0) : undefined;
     const threads = report && 'to' in report ? { threads: await nameable(ctx, runnerId, report.threads, taken ?? 0) } : {};
