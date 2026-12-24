@@ -52,6 +52,7 @@ import { AgentArchive, ARCHIVE_EXPERIMENT, ARCHIVE_MCP_NAME, archiveMcpServer, a
 import { ARCHIVE_SEARCH_EXPERIMENT, ArchiveSearch, FolderPrivacy, keptThreadIds, lockHolderAlive, type IndexedThread } from './archive-search.ts';
 import { askMethods, ThreadAsk } from './thread-ask.ts';
 import { PluginEngine } from './plugin-engine.ts';
+import { PluginFinder, pluginFinderMethods } from './plugin-finder.ts';
 import { PluginPanels } from './plugin-panels.ts';
 import { prDraftMethods, saidIn } from './pr-draft.ts';
 import { AgentPluginsStore, agentPluginMethods, wrapStdioWithCwd, type RunnerMcpServer } from './agent-plugins.ts';
@@ -144,7 +145,7 @@ import { filesMethods } from './files.ts';
 import { devicesMethods } from './devices.ts';
 import { flushSentry, reportException, reportLoggedError, reportLoggedWarning, startSentry, useSentryMask } from './sentry.ts';
 import { ERROR_EXIT_CODE, ERROR_LEAVE_DEADLINE_MS, ERROR_STOP_DEADLINE_MS, decideErrorExit, errorMode, guardHolds, guardNotice, readErrorExits, takeErrorEnv, testThrow, writeErrorExits } from './error-exits.ts';
-import { ALWAYS_ASK_TOOLS, NEVER_ASK_TOOLS, LIVE_PAGES_LINE, RICH_BLOCKS_LINE, WEB_PAGES_LINE, SERVER_NAME, buildThreadbearTools, threadbearMcpServer, type RemoteControl } from './threadbear-mcp.ts';
+import { ALWAYS_ASK_TOOLS, NEVER_ASK_TOOLS, LIVE_PAGES_LINE, RICH_BLOCKS_LINE, WEB_PAGES_LINE, SERVER_NAME, buildThreadbearTools, guidePath, threadbearMcpServer, type RemoteControl } from './threadbear-mcp.ts';
 import { CrossRunner } from './cross-runner.ts';
 import { FAILED_SHOWN_MS, MovePreviews, Moves, moveInfoFrom, movingPacked, previewInfo, stillRunner, type ThreadMoving } from './moves.ts';
 import type { RemoteThreads } from './thread-index.ts';
@@ -1949,6 +1950,15 @@ async function main(): Promise<void> {
     models,
     now: () => realClock.now(),
   });
+  // "What would you like Threadbear to do?" on the Plugins page (plugin-finder.ts).
+  const pluginFinder = new PluginFinder({
+    list: () => agentPlugins.list(),
+    models,
+    guide: () => {
+      const how = path.join(path.dirname(guidePath()), 'writing-plugins.md');
+      return fs.existsSync(how) ? how : undefined;
+    },
+  });
   // Recipes (recipes.ts): the main Mac's techniques worth keeping, each set
   // up by a thread of its own and switched on and off from the app.
   const recipes = new Recipes({
@@ -2208,6 +2218,7 @@ async function main(): Promise<void> {
     }),
     ...connectorsMethods(connectors),
     ...agentPluginMethods(agentPlugins),
+    ...pluginFinderMethods(pluginFinder),
     ...recipeMethods(recipes),
     ...settingsMethods(settings),
     ...instructionsMethods(instructions),

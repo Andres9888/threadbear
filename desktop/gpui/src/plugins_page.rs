@@ -12,6 +12,7 @@
 // or a link. What it can do is never cut, as a cut command could hide its
 // end. Only a row's name and line in the list, and the picture's words, can
 // end in an ellipsis.
+mod get;
 mod look;
 mod sheet;
 
@@ -54,11 +55,22 @@ const SWITCH_ON: &str = "Off. Turn it on where it was";
 /// How many projects the Add a project menu lists.
 const PROJECTS_OFFERED: usize = 8;
 
-/// The menu under Add a project, by the plugin's id.
+/// The menus that pick a project: Add a project's, by the plugin's id, and
+/// the one for a plugin that's made.
 #[derive(Clone, Debug)]
 pub(crate) enum PluginAction {
-    AddProject { id: String, folder: String },
-    ChooseProject { id: String },
+    AddProject {
+        id: String,
+        folder: String,
+    },
+    ChooseProject {
+        id: String,
+    },
+    /// Who a plugin that's made is for: a folder, or none for every project.
+    MakeFor {
+        folder: Option<String>,
+    },
+    ChooseMakeFor,
 }
 
 /// A request on its way for one plugin: what it is (its control spins, and
@@ -120,6 +132,8 @@ pub(crate) struct PluginsState {
     applied: u64,
     list_scroll: ScrollHandle,
     home_scroll: ScrollHandle,
+    /// What it starts with, while no plugin's picked (get.rs).
+    get: get::Get,
 }
 
 impl PluginsState {
@@ -294,8 +308,7 @@ impl Threadbear {
     }
 
     /// The page. It opens on what needs you if anything does, else on what was
-    /// picked last, else on the first there is. Nothing while the runner
-    /// hasn't got it.
+    /// picked last, else on its box. Nothing while the runner hasn't got it.
     pub(crate) fn show_plugins_page(&mut self, cx: &mut Context<Self>) {
         if !self.plugins_page.on {
             return;
@@ -303,7 +316,8 @@ impl Threadbear {
         let state = &mut self.plugins_page;
         let rows = || list_rows(&state.list).into_iter().flat_map(|(_, of)| of);
         let waiting = rows().find(|r| r.dot);
-        let first = || rows().next();
+        // An older runner has nothing to say with none picked.
+        let first = || rows().next().filter(|_| !state.list.find);
         if let Some(row) = waiting.or_else(|| state.picked.is_none().then(first).flatten()) {
             state.picked = Some(row.pick);
         }
@@ -827,27 +841,38 @@ impl Threadbear {
                 self.change_plugin_place(&id, |place| place.add(&folder), cx)
             }
             PluginAction::ChooseProject { id } => {
-                let paths = cx.prompt_for_paths(PathPromptOptions {
-                    files: false,
-                    directories: true,
-                    multiple: false,
-                    prompt: Some("Choose".into()),
-                });
-                cx.spawn_in(window, async move |this, cx| {
-                    if let Ok(Ok(Some(mut paths))) = paths.await {
-                        if let Some(path) = paths.pop() {
-                            let folder = path.to_string_lossy().into_owned();
-                            this.update(cx, |this, cx| {
-                                this.change_plugin_place(&id, |place| place.add(&folder), cx)
-                            })
-                            .ok();
-                        }
-                    }
+                Self::pick_a_folder(window, cx, move |this, folder, cx| {
+                    this.change_plugin_place(&id, |place| place.add(&folder), cx)
                 })
-                .detach();
             }
+            PluginAction::MakeFor { folder } => self.set_make_for(folder, cx),
+            PluginAction::ChooseMakeFor => Self::pick_a_folder(window, cx, |this, folder, cx| {
+                this.set_make_for(Some(folder), cx)
+            }),
         }
         cx.notify();
+    }
+
+    fn pick_a_folder(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, String, &mut Context<Self>) + 'static,
+    ) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(mut paths))) = paths.await {
+                if let Some(path) = paths.pop() {
+                    let folder = path.to_string_lossy().into_owned();
+                    this.update(cx, |this, cx| then(this, folder, cx)).ok();
+                }
+            }
+        })
+        .detach();
     }
 
     // ----------------------------------------------------- the page's list
@@ -858,6 +883,9 @@ impl Threadbear {
         let p = palette(cx);
         let list = self.plugins_page.shown();
         let mut rows = v_flex().px(px(OUTER_INSET)).pb(px(32.));
+        if list.find {
+            rows = rows.child(self.render_get_row(&p, cx));
+        }
         if let Some(problem) = self.plugins_page.list_problem() {
             rows = rows.child(
                 div()
@@ -1044,11 +1072,16 @@ impl Threadbear {
         self.home_page() == Some(SidebarMode::Plugins) && self.projects.open.is_none()
     }
 
-    /// The plugin picked, or a few words on what plugins are.
-    pub(crate) fn render_plugins_home(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    /// The plugin picked, or the box that finds you one.
+    pub(crate) fn render_plugins_home(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let background = cx.theme().background;
         let body = match self.plugins_page.detail() {
             Some((pick, detail)) => self.render_plugin_detail(&pick, &detail, cx),
+            None if self.plugins_page.list.find => self.render_get_page(window, cx),
             None => v_flex()
                 .pt(px(60.))
                 .gap(px(8.))
@@ -1563,6 +1596,7 @@ impl Threadbear {
             "busy": state.pending.values().map(|p| p.what.as_str()).collect::<Vec<_>>(),
             "adding": state.adding,
             "turningAll": state.turning_all,
+            "get": self.get_dump(),
         })
     }
 }
@@ -1839,6 +1873,7 @@ fn switch(
 pub(crate) fn automation(
     app: &Entity<Threadbear>,
     cmd: &Value,
+    window: &mut Window,
     cx: &mut App,
 ) -> Result<Value, String> {
     if !app.read(cx).plugins_page.on {
@@ -1846,6 +1881,12 @@ pub(crate) fn automation(
     }
     if let Some(dir) = cmd["add"].as_str() {
         app.update(cx, |t, cx| t.add_plugin_folder(dir.to_owned(), cx));
+    }
+    if let Some(words) = cmd["wish"].as_str() {
+        app.update(cx, |t, cx| t.set_wish(words, window, cx));
+    }
+    if let Some(folder) = cmd["makeFor"].as_str() {
+        app.update(cx, |t, cx| t.set_make_for(Some(folder.to_owned()), cx));
     }
     if let Some(folder) = cmd["project"].as_str() {
         let Some(Pick::Installed(id)) = app.read(cx).plugins_page.picked.clone() else {

@@ -16,9 +16,14 @@ type Detail = {
   projects: Projects | null; versions: { text: string; button: string | null; tip: string | null }[]; from: string; version: string | null;
 };
 type Sheet = { title: string; full: string[] | null; sections: Section[]; cannot: string | null; notes: string[]; confirm: string; tip: string; current: boolean };
+// What the page starts with (desktop/core/src/plugins_find.rs).
+type Get = {
+  showing: boolean; text: string; looking: boolean; making: boolean; makes: string | null; problem: string | null;
+  answer: { heading?: string; rows?: { name: string; stands: string }[]; nothing?: true; failed?: string } | null;
+};
 type Plugins = {
   on: boolean; loaded: boolean; listRevision: number | null; groups: { name: string; rows: Row[] }[]; note: string | null; detail: Detail | null; thread: string | null; sheet: Sheet | null;
-  refusal: { message: string; byProjects: boolean } | null; busy: string[]; adding: boolean;
+  refusal: { message: string; byProjects: boolean } | null; busy: string[]; adding: boolean; get: Get;
 };
 const plugins = (d: unknown): Plugins | undefined => (d as { sidebar?: { plugins?: Plugins } }).sidebar?.plugins;
 const detail = (d: unknown): Detail | null => plugins(d)?.detail ?? null;
@@ -300,4 +305,65 @@ Then('the Plugins page says no with {string}', async function (this: ThreadbearW
 
 When('the plugin {string} was trusted before its buttons were seen', async function (this: ThreadbearWorld, id: string) {
   await this.app.do({ cmd: 'mock', method: 'pluginUnseen', params: { id } });
+});
+
+const get = (d: unknown): Get | undefined => plugins(d)?.get;
+
+When('I go to get a plugin', async function (this: ThreadbearWorld) {
+  await this.app.do({ cmd: 'click', title: 'Say what you\'d like, and find a plugin for it or have one made' });
+  await this.until('the box for what I would like', (d) => get(d)?.showing === true);
+});
+
+// Typed where the cursor is, as keys are: the row's click puts it in the box.
+When('I type {string} in the box', async function (this: ThreadbearWorld, text: string) {
+  await this.app.do({ cmd: 'type', here: true, text });
+  await this.until(`"${text}" typed`, (d) => get(d)?.text.endsWith(text.trim()) === true);
+});
+
+When('I use the example {string}', async function (this: ThreadbearWorld, words: string) {
+  await this.app.do({ cmd: 'click', title: `Put this in the box: ${words}` });
+  await this.until(`"${words}" typed`, (d) => get(d)?.text === words);
+});
+
+Then("the box for what I'd like is empty, with examples", async function (this: ThreadbearWorld) {
+  await this.until('an empty box', (d) => get(d)?.showing === true && get(d)?.text === '' && get(d)?.answer === null && get(d)?.makes === null);
+});
+
+Then('it found {string} under {string}', async function (this: ThreadbearWorld, want: string, heading: string) {
+  await this.until(`${want} under ${heading}`, (d) => {
+    const { looking, answer } = get(d)!;
+    return !looking && answer?.heading === heading && answer.rows?.map((r) => `${r.name} (${r.stands})`).join(', ') === want;
+  });
+});
+
+Then('it found nothing', async function (this: ThreadbearWorld) {
+  await this.until('nothing found', (d) => get(d)?.looking === false && get(d)?.answer?.nothing === true);
+});
+
+Then("it couldn't look, because {string}", async function (this: ThreadbearWorld, why: string) {
+  await this.until(why, (d) => get(d)?.looking === false && get(d)?.answer?.failed === why);
+});
+
+When('I open {string} from what it found', async function (this: ThreadbearWorld, name: string) {
+  await this.app.do({ cmd: 'click', title: `See what ${name} does` });
+});
+
+When("I choose who it's for", async function (this: ThreadbearWorld) {
+  await this.app.do({ cmd: 'click', title: "Pick which project it's for" });
+});
+
+When("it's to be for the folder {string}", async function (this: ThreadbearWorld, folder: string) {
+  await this.app.do({ cmd: 'plugins', makeFor: folder });
+});
+
+Then('having it made is for {string}', async function (this: ThreadbearWorld, who: string) {
+  await this.until(`made for ${who}`, (d) => get(d)?.makes === who);
+});
+
+When('I have it made', async function (this: ThreadbearWorld) {
+  await this.app.do({ cmd: 'click', title: 'Start a thread that makes this plugin for you' });
+});
+
+Then("it isn't being made, because {string}", async function (this: ThreadbearWorld, why: string) {
+  await this.until(why, (d) => get(d)?.making === false && get(d)?.problem === why);
 });

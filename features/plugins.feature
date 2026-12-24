@@ -242,6 +242,62 @@ Feature: Plugins
     Then the Plugins list reads "Needs you: Rust checks | On: Tandem | Off: Dev server | Suggested: Walkies stats, Storybook, Release tools"
     And no plugin is picked
 
+  @plugins.find @plugins
+  Scenario: You say what you'd like, and it finds the plugin that does it
+    When I open the Plugins page
+    And I go to get a plugin
+    Then no plugin is picked
+    And the box for what I'd like is empty, with examples
+    When I type "how many walks started today" in the box
+    Then it found "Walkies stats (Suggested), Worktrees (On)" under "There's one for that"
+    When I open "Walkies stats" from what it found
+    Then the plugin's page is titled "Walkies stats"
+    # What was typed is still there to come back to.
+    When I go to get a plugin
+    Then it found "Walkies stats (Suggested), Worktrees (On)" under "There's one for that"
+    When I press Escape
+    Then the box for what I'd like is empty, with examples
+
+  @plugins.find @plugins
+  Scenario: One that only comes close says so, and what's typed next is looked for in its place
+    When I open the Plugins page
+    And I go to get a plugin
+    And I type "old branches" in the box
+    Then it found "Worktrees (On)" under "This one comes close"
+    When I type " while signed out" in the box
+    Then it couldn't look, because "The model couldn't answer: this login is signed out."
+
+  @plugins.find @plugins
+  Scenario: With none that does it, an agent makes one in a thread of its own
+    When I open the Plugins page
+    And I go to get a plugin
+    And I use the example "A button that opens the live site"
+    Then it found nothing
+    And having it made is for "every project"
+    When I choose who it's for
+    And I choose "/Users/alex/code/threadbear" in the menu
+    Then having it made is for "/Users/alex/code/threadbear"
+    When I have it made
+    Then the thread "Make me a Threadbear plugin: A button that opens the live si" is open
+    And the thread's folder is "/Users/alex/code/threadbear"
+    When I open the Plugins page
+    And I go to get a plugin
+    Then the box for what I'd like is empty, with examples
+
+  @plugins.find @plugins
+  Scenario: What stops one being made is said where you asked, and it can be tried again
+    When I open the Plugins page
+    And I go to get a plugin
+    And I type "play some music" in the box
+    And it's to be for the folder "/Users/alex/gone"
+    And I have it made
+    Then it isn't being made, because "That project's folder isn't on this computer."
+    When I choose who it's for
+    And I choose "Every project" in the menu
+    And I have it made
+    Then the thread "Make me a Threadbear plugin: play some music" is open
+    And the thread's folder is "/Users/alex/.threadbear"
+
   @plugins.page @plugins
   Scenario: Adding a folder shows it before anything runs
     When I open the Plugins page

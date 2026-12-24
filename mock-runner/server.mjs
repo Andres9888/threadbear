@@ -1207,7 +1207,7 @@ function pluginsNow() {
     access: file.access ?? 'limited', ...(file.fullWhy ? { fullWhy: file.fullWhy, skills: file.skills ?? [], mcpCommands: file.mcpCommands ?? [] } : {}),
     adds: file.adds, reach: file.reach, ...(file.page ? { page: file.page } : {}), digest: file.digest,
   }));
-  return { enabled: true, plugins, ui: true, suggested };
+  return { enabled: true, plugins, ui: true, find: true, suggested };
 }
 function pluginsChanged() {
   broadcast('plugins.updated', {});
@@ -1322,6 +1322,24 @@ async function pluginsRequest(method, p) {
       mockPlugins.added = mockPlugins.added.filter((a) => a !== entry);
       return pluginsChanged();
     }
+    // The small model's part: what these few words are after.
+    case 'plugins.find': {
+      if (typeof p.text !== 'string') throw bad('text must be a string');
+      if (p.text.includes('signed out')) throw rpcError(-32000, "The model couldn't answer: this login is signed out.");
+      const { plugins, suggested } = pluginsNow();
+      const asked = (words, of, key, title, sure) => {
+        const found = words.test(p.text) && of.find((x) => x.title === title);
+        return found ? [{ [key]: found[key], sure }] : [];
+      };
+      return { hits: [
+        ...asked(/walks|sign-?ups|payments/i, suggested, 'dir', 'Walkies stats', true),
+        ...asked(/walks|worktrees|branches/i, plugins, 'id', 'Worktrees', false),
+      ] };
+    }
+    case 'plugins.brief':
+      if (typeof p.text !== 'string' || !p.text.trim()) throw bad('Say what you would like first.');
+      if (p.project?.includes('gone')) throw bad("That project's folder isn't on this computer.");
+      return { cwd: p.project ?? '/Users/alex/.threadbear', text: `Make me a Threadbear plugin: ${p.text}\n\nIt's for ${p.project ?? 'every project'}, and just for me.` };
     // Specs only: trusted with the experiment off, so what it adds to
     // threads has never been allowed.
     case 'mock.pluginUnseen': {
@@ -1698,6 +1716,8 @@ async function dispatch(client, method, p) {
     case 'plugins.goBack':
     case 'plugins.later':
     case 'plugins.remove':
+    case 'plugins.find':
+    case 'plugins.brief':
     case 'mock.pluginFilesChanged':
     case 'mock.pluginUnseen':
       return pluginsRequest(method, p);

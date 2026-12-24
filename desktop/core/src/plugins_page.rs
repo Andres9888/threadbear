@@ -723,6 +723,8 @@ impl Suggested {
 pub struct Snapshot {
     /// The experiment is on, and the page exists. False from an older runner.
     pub ui: bool,
+    /// It can look for a plugin by what you'd like (plugins_find.rs).
+    pub find: bool,
     pub installed: Vec<Installed>,
     pub suggested: Vec<Suggested>,
 }
@@ -731,6 +733,7 @@ impl Snapshot {
     pub fn decode(v: &Value) -> Self {
         Self {
             ui: v["ui"] == true,
+            find: v["find"] == true,
             installed: list(v, "plugins").filter_map(Installed::decode).collect(),
             suggested: list(v, "suggested").filter_map(Suggested::decode).collect(),
         }

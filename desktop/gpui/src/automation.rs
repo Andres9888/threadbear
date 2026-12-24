@@ -827,7 +827,7 @@ fn step(
         "move" => crate::move_sheet::automation(app, cmd, window, cx),
         "anything" => crate::open_anything::automation(app, cmd, window, cx),
         "live-pages" => crate::live_pages_list::automation(app, cmd, window, cx),
-        "plugins" => crate::plugins_page::automation(app, cmd, cx),
+        "plugins" => crate::plugins_page::automation(app, cmd, window, cx),
         "terminal" => crate::terminal::automation(app, cmd, window, cx),
         // As the Swift app's: the window in front and key, for pictures on a
         // desktop of what only draws there (its Terminal's text).

@@ -423,7 +423,22 @@ about four months, some by outside authors, so a directory grows slowly.
      out as it's shown (`storybook`), a picture for an icon (`tandem`), and his own
      list's `for` taking several folders or every project (`lint`, `storybook`).
 4. **Plugin pages and the directory.** Sample panels, pictures and clips, then
-   listing, updates from it, reports and the block list.
+   listing, updates from it, reports and the block list. Under way:
+   - Mike picked how you find one, 24 Dec 2026: the page asks "What would you like
+     Threadbear to do?" and finds it, or an agent makes it. He passed over a
+     Directory tab in the list and a page of cards like a shop window: don't
+     offer either as new.
+   - Built, 24 Dec 2026: the box, over the plugins you have and the ones
+     suggested, and **Make it** (docs/protocol/plugins.md, "Finding one, or having
+     it made"). Matching on words alone missed 5 of 11 real asks, so a small model
+     picks. What other people have listed joins what it looks through once there's
+     a directory, with the newest of them underneath.
+   - For the directory, from a second opinion on this plan (Gemini, 24 Dec 2026):
+     one digest of the files that works out the same on GitHub and on any
+     computer, with links in a folder refused; the repo's and owner's numeric ids
+     kept, since names change hands; the three days counted from when the listing
+     was merged, not the commit's own date, which its author sets; and each
+     version downloaded to a folder of its own, deleted with the plugin.
 5. **Patches go.** First a release that says so in What's new, with a prompt
    that has an agent convert a patch. The release after it deletes the code.
    Anyone who hasn't moved sees which files stopped working and that prompt.

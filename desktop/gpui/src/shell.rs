@@ -2993,7 +2993,7 @@ impl Threadbear {
             (_, Some(SidebarMode::Recipes)) => self.render_recipes_home(cx),
             (_, Some(SidebarMode::Tasks)) => self.render_all_tasks(window, cx),
             (_, Some(SidebarMode::LivePages)) => self.render_live_pages_home(window, cx),
-            (_, Some(SidebarMode::Plugins)) => self.render_plugins_home(cx),
+            (_, Some(SidebarMode::Plugins)) => self.render_plugins_home(window, cx),
             (_, Some(_)) => self.render_projects_home(window, cx),
             // An archived session read-only in the thread's place (archive_search.rs).
             (None, None) if self.archive_page_showing() => self.render_archive_page(cx),

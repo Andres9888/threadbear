@@ -197,6 +197,8 @@ export type PluginsListResponse = {
   plugins: PluginView[];
   /** The `plugins` experiment is on: the app has a Plugins page. */
   ui?: true;
+  /** It can look for a plugin by what you'd like (plugin-finder.ts). */
+  find?: true;
   suggested?: SuggestedPlugin[];
 };
 
@@ -1546,7 +1548,7 @@ export class AgentPluginsStore {
       // Always true since the experiment became standard (5 Dec 2026); kept for tolerance.
       enabled: true,
       plugins: this.stored.map((e) => this.viewOf(e)),
-      ...(this.uiOn() ? { ui: true as const, suggested: this.suggested() } : {}),
+      ...(this.uiOn() ? { ui: true as const, find: true as const, suggested: this.suggested() } : {}),
     };
   }
 

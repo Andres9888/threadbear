@@ -239,6 +239,30 @@ itself waits, and its page says which projects it's down to. On Windows a `live`
 that reads git does so by itself only in a project you picked: git reads a folder where it
 is there, not through a copy of its settings, and in any other it waits to be opened.
 
+### Finding one, or having it made
+
+The Plugins page starts with a box, "What would you like Threadbear to do?" (Mike's pick,
+24 Dec 2026, over a tab in the list and a page of cards). `plugins.list` says `find: true`
+where the runner has these; without it the app shows no box.
+
+- **`plugins.find`** `{ text }` (at most 500 characters) -> `{ hits: PluginHit[] }`, best
+  first, at most 4, none when nothing would do it. A hit is `{ id, sure }` for a plugin
+  you've added or `{ dir, sure }` for one that's suggested; `sure` is whether it does what
+  was asked, not just part of it. The words go to the runner's small model (feature
+  `plugin-find` in the model ledger) with a line for each plugin: its title, description,
+  why it's suggested, its page's `about` and what it adds. None from a private folder is
+  listed. Those lines are strangers' words, so the model answers with line numbers and
+  nothing it says is shown. With no model, or one that ran out of time or room, a hit is a
+  plugin with half the words or more, and never `sure`.
+- **`plugins.brief`** `{ text, project? }` -> `{ cwd, text }`: where a thread that makes the
+  plugin runs and what it's told, for the app's `threads.create`. `project` is a folder it's
+  for; without one it's for every project, and the thread runs in `~/.threadbear`, which is
+  made if it isn't there. Either way the plugin goes in `~/.threadbear/plugins` and its line
+  in `~/.threadbear/plugins.json`, so it's the user's own, shows up under Suggested by
+  itself, and runs nothing until they turn it on.
+
+Both are the user's, refused to threads like the rest.
+
 ### Requests
 
 The digest is of the files themselves, never of Threadbear's words for what they do,
