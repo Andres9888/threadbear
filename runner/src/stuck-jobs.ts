@@ -15,7 +15,7 @@ import { IS_WINDOWS } from './platform.ts';
 // shell. Every few minutes this looks at idle Claude threads with
 // background work and sends the thread a message about any job that has
 // been going a while, hasn't written output for as long, and (a shell)
-// used next to no CPU since the last look. The agent checks on it and
+// did next to no work since the last look (worked()). The agent checks on it and
 // stops it or carries on; it asks Mike if it can't tell. Once per job.
 //
 // A job that waits on Mike by design is left alone until its own timeout:
@@ -49,7 +49,7 @@ export type TaskFile = { startedAt: number; lastOutputAt: number };
 // `processes` are everything under it, with full command lines and when
 // each started, for telling a wait on Mike apart.
 export type BackgroundShell = { taskId?: string; cpuSeconds: number; commands: string[]; processes?: ShellProcess[] };
-type ShellProcess = { command: string; startedAt: number };
+type ShellProcess = { command: string; startedAt: number; pid?: number; cpuSeconds?: number };
 
 // How long past a waiting command's own timeout before it counts as stuck
 // after all: it should have exited by itself by then.
@@ -176,6 +176,36 @@ function waitDeadline(processes: ShellProcess[]): number | undefined {
   return out;
 }
 
+// What a shell had used at one look: its total, and each process's own by pid.
+type CpuLook = { total: number; byPid: Map<number, number> };
+
+function cpuLook(shell: BackgroundShell): CpuLook {
+  const byPid = new Map<number, number>();
+  for (const p of shell.processes ?? []) if (p.pid !== undefined) byPid.set(p.pid, p.cpuSeconds ?? 0);
+  return { total: shell.cpuSeconds, byPid };
+}
+
+// Whether a shell did real work between two looks. Counted process by
+// process: one that ends takes its CPU out of the total, so a test run with
+// a process per file could seem to use less than nothing while it worked.
+// What those that ended had used is judged too, as the next may have only
+// just started, but by itself: added to the rest, a process would count both
+// when it came and when it went. A wait loop's sleeps come and go as well,
+// but use next to nothing.
+function worked(before: CpuLook, now: CpuLook): boolean {
+  if (!before.byPid.size || !now.byPid.size) return now.total - before.total >= IDLE_CPU_SECONDS;
+  let used = 0;
+  let ended = 0;
+  for (const [pid, had] of before.byPid) {
+    const cpu = now.byPid.get(pid);
+    // Less than it had: it ended, and the pid went to a new process.
+    if (cpu === undefined || cpu < had) ended += had;
+    if (cpu !== undefined) used += cpu < had ? cpu : cpu - had;
+  }
+  for (const [pid, cpu] of now.byPid) if (!before.byPid.has(pid)) used += cpu;
+  return used >= IDLE_CPU_SECONDS || ended >= IDLE_CPU_SECONDS;
+}
+
 export interface Probe {
   taskFile(sessionId: string, taskId: string): Promise<TaskFile | undefined>;
   shells(sessionIds: string[]): Promise<Map<string, BackgroundShell[]>>;
@@ -205,8 +235,8 @@ export class StuckJobs {
   private probe: Probe;
   private timer?: TimerHandle;
   private sweeping = false;
-  // CPU seconds each shell had used at the last look, by thread/task.
-  private cpu = new Map<string, number>();
+  // What each shell had used at the last look, by thread/task.
+  private cpu = new Map<string, CpuLook>();
   // When a job waiting on Mike (waitsOnUserMs) stops being left alone, by thread/task.
   private waitDeadline = new Map<string, number>();
   // When the first landing seen under a job started, by thread/task: its
@@ -338,9 +368,10 @@ export class StuckJobs {
             if (now < deadline) continue;
           }
           const before = this.cpu.get(k);
-          this.cpu.set(k, shell.cpuSeconds);
+          const look = cpuLook(shell);
+          this.cpu.set(k, look);
           // Two looks are needed to see how much CPU it's using.
-          if (before === undefined || shell.cpuSeconds - before >= IDLE_CPU_SECONDS) continue;
+          if (before === undefined || worked(before, look)) continue;
           commands = shell.commands;
         }
         const l = stuck.get(thread.threadId) ?? [];
@@ -466,7 +497,7 @@ function realProbe(root = path.join('/tmp', `claude-${process.getuid?.() ?? 0}`)
               taskId: name?.endsWith('.output') ? path.basename(name, '.output') : undefined,
               cpuSeconds: tree.reduce((sum, p) => sum + p.cpuSeconds, 0),
               commands: tree.map((p) => commandName(p.command)),
-              processes: tree.map((p) => ({ command: p.command, startedAt: lookedAt - p.ageSeconds * 1000 })),
+              processes: tree.map((p) => ({ command: p.command, startedAt: lookedAt - p.ageSeconds * 1000, pid: p.pid, cpuSeconds: p.cpuSeconds })),
             };
           }),
         );

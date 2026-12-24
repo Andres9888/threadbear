@@ -769,7 +769,10 @@ threads with background work. A shell or sub-agent counts as stuck when
 its output file under `/tmp/claude-<uid>/<project>/<session>/tasks/` (a
 sub-agent's links to its transcript) was made more than 30 minutes ago
 and hasn't been written for 30 minutes, and, for a shell, it and
-everything under it used under 2 seconds of CPU between two looks. The
+everything under it used under 2 seconds of CPU between two looks. That
+is counted process by process, not from the total, which drops as each
+process ends (a test run has one per file); what those that ended had
+used counts too. The
 shells are found under the thread's CLI (the process whose arguments
 carry `--resume=<session>` or `--session-id=<session>`) and matched to
 their jobs by the output file on their stdout. Monitors are left alone;
