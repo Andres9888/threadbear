@@ -718,6 +718,46 @@ test("every active computer is named, one that never sent anything too; not a bo
   assert.ok((await others()).every((c) => !c.shares));
 });
 
+test("a thread that has moved is found by the computer it's on, and not at all by the one that asks, nor its text read", async (t) => {
+  const s = await setup(t);
+  await simple(s);
+  await simple(s, U, LAPTOP, 8);
+  // One row a computer.
+  await s.b.ctx.db.delete(s.b.rows('archiveUsage').at(-1)!._id);
+  await report(s, LAPTOP, fine());
+  const its = new Set(s.b.rows('archiveText').filter((f) => f.threadId === T).map((f) => f.storageId));
+  await call(s.b.ctx, archive.allowTextUploads, { key: OWNER, runnerId: MINI, allowed: true });
+  for (const id of [STUDIO, MINI]) assert.ok('at' in (await call(s.b.ctx, archive.indexReport, { key: id === MINI ? MINI_KEY : OWNER, runnerId: id, report: fine() })));
+  const move = async (threadId: string, to: string) => {
+    await s.b.ctx.db.patch(s.b.rows('threads').find((x) => x.threadId === threadId)!._id, { runnerId: to });
+    await s.b.ctx.db.patch(s.b.rows('archiveMarks').find((x) => x.threadId === threadId)!._id, { runnerId: to, movedTo: to, movedAt: 1 });
+  };
+  await move(T, STUDIO);
+  await move(U, MINI);
+  s.fetched.length = 0;
+  const a = await agents(s, 'apple');
+  assert.deepEqual([...new Set(a.hits.map((h) => `${h.threadId[0]} ${h.runnerId}`))], [`2 ${MINI}`]);
+  assert.ok(s.fetched.length && !s.fetched.some((f) => its.has(f)), s.fetched.join());
+  // A search that's not an agent's finds it still.
+  assert.ok((await s.search('apple', { runnerId: STUDIO })).hits.some((h) => h.threadId === T && h.runnerId === STUDIO));
+});
+
+test("however many boxes there have been, a computer after them is named; more rows than are looked at is said", async (t) => {
+  const s = await setup(t);
+  await simple(s);
+  const add = (runnerId: string, more: Record<string, unknown> = {}) => s.b.ctx.db.insert('runners', { runnerId, name: runnerId, version: '1', lastSeenAt: 1, startedAt: 'x', draining: false, threadCount: 0, ...more });
+  for (let i = 0; i < 600; i++) await add(`box${i}`, { box: { serviceId: 'x' } });
+  await add('newmac');
+  const others = async () => (await call(s.b.ctx, archive.others, { key: OWNER, runnerId: STUDIO })) as { computers: { name: string }[]; more?: true };
+  const got = await others();
+  assert.ok(got.computers.some((c) => c.name === 'newmac') && !got.more);
+  const a = await agents(s, 'apple');
+  assert.ok(a.computers.some((c) => c.name === 'newmac') && !a.others);
+  for (let i = 0; i < 3500; i++) await add(`more${i}`, { box: { serviceId: 'x' } });
+  assert.equal((await others()).more, true);
+  assert.equal((await agents(s, 'apple')).others, true);
+});
+
 test('storage too slow: what it has within the time asked for, and nothing read after', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: T0 + 40 * 24 * HOUR });
   const s = await setup(t);

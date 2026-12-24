@@ -68,8 +68,10 @@ const MOST_LIVE_ALL = 2000;
 const MOST_MOVED = 20;
 // More computers than anyone has.
 const MOST_RUNNERS = 50;
-// Rows of keys and of runners looked at: a few dozen at the very most, revoked ones too.
+// Rows of keys looked at, revoked ones too: a few dozen at the very most. And
+// of runners, which every box made has one of. More of either is said.
 const MOST_KEYS = 500;
+const MOST_RUNNER_ROWS = 4000;
 const MOST_EXCLUDED = 100;
 
 export const askerArg = v.object({ threadId: v.string(), outside: v.optional(v.string()) });
@@ -225,18 +227,20 @@ async function runnersHere(ctx: QueryCtx, but?: string): Promise<{ ids: string[]
   const names = new Map<string, string>();
   const revoked = new Set<string>();
   // A row a key: a few, and those revoked.
-  for (const k of await ctx.db.query('runnerKeys').take(MOST_KEYS)) {
+  const keys = await ctx.db.query('runnerKeys').take(MOST_KEYS + 1);
+  const runners = await ctx.db.query('runners').take(MOST_RUNNER_ROWS + 1);
+  for (const k of keys) {
     if (k.revokedAt !== undefined) revoked.add(k.runnerId);
     else {
       ids.add(k.runnerId);
       names.set(k.runnerId, k.name);
     }
   }
-  for (const r of await ctx.db.query('runners').take(MOST_KEYS)) if (!r.box && !ids.has(r.runnerId) && !revoked.has(r.runnerId) && !(await ctx.db.query('boxes').withIndex('by_runnerId', (q) => q.eq('runnerId', r.runnerId)).first())) ids.add(r.runnerId);
+  for (const r of runners) if (!r.box && !ids.has(r.runnerId) && !revoked.has(r.runnerId) && !(await ctx.db.query('boxes').withIndex('by_runnerId', (q) => q.eq('runnerId', r.runnerId)).first())) ids.add(r.runnerId);
   if (but !== undefined) ids.delete(but);
   // Those with something here first: more than are asked is said.
   const list = [...ids].sort((a, b) => Number(held.has(b)) - Number(held.has(a)) || (a < b ? -1 : 1));
-  return { ids: list.slice(0, MOST_RUNNERS), nothing: new Set(list.filter((id) => !held.has(id))), names, others: list.length > MOST_RUNNERS };
+  return { ids: list.slice(0, MOST_RUNNERS), nothing: new Set(list.filter((id) => !held.has(id))), names, others: list.length > MOST_RUNNERS || keys.length > MOST_KEYS || runners.length > MOST_RUNNER_ROWS };
 }
 
 // Whether there's anything of a computer's to search: it shares, or has yet
@@ -309,12 +313,12 @@ export const searchStart = internalQuery({
     const some = ids.filter((id) => !nothing.has(id)).length;
     for (const [i, runnerId] of ids.entries()) {
       const name = await nameOf(ctx, runnerId, names);
-      const { sharing, report } = await reportOf(ctx, runnerId);
       // Active, and it has never sent or said anything: not searched, as one whose search is off.
       if (nothing.has(runnerId)) {
         out.computers.push({ runnerId, name, report: { at: Date.now(), off: true }, taken: 0, over: false });
         continue;
       }
+      const { sharing, report } = await reportOf(ctx, runnerId);
       const most = Math.min(MOST_LIVE, Math.floor(left / (some - i)));
       const live =
         sharing === 'no'
@@ -341,8 +345,8 @@ async function titleOf(ctx: QueryCtx, threadId: string, runnerId: string): Promi
 }
 
 type Last = {
-  // Each place's thread's title, or null when it may not be shown.
-  shown: (string | null)[];
+  // Each place's thread's title and the computer it's on, or null when it may not be shown.
+  shown: ({ title: string; runnerId: string } | null)[];
   // As its row stands: `since`, what was taken out after `taken`; `named`: the threads it names that are still there and its, with their titles; `moved`: those that came from another computer.
   computers: { report: Report; since?: Again; named: { id: string; title: string }[]; moved: Named[]; moreMoved: boolean }[];
 };
@@ -350,11 +354,11 @@ type Named = { id: string; title: string; at: number };
 
 /** All that an answer is to say, asked in one query just before it's given: what was so as the search began may not be now. */
 export const searchLast = internalQuery({
-  args: { places: v.array(placeArg), computers: v.array(v.object({ runnerId: v.string(), taken: v.number() })), since: v.optional(v.number()) },
+  args: { places: v.array(placeArg), computers: v.array(v.object({ runnerId: v.string(), taken: v.number() })), since: v.optional(v.number()), but: v.optional(v.string()) },
   // For the action below alone (Last).
   returns: v.any(),
-  handler: async (ctx, { places, computers, since }): Promise<Last> => {
-    const out: Last = { shown: (await placesShown(ctx, places, Date.now())).map((s) => s && s.title), computers: [] };
+  handler: async (ctx, { places, computers, since, but }): Promise<Last> => {
+    const out: Last = { shown: (await placesShown(ctx, places, Date.now(), but)).map((s) => s && { title: s.title, runnerId: s.runnerId }), computers: [] };
     for (const { runnerId, taken } of computers) {
       const { sharing, report } = await reportOf(ctx, runnerId);
       const c: Last['computers'][number] = { report, named: [], moved: [], moreMoved: false };
@@ -394,12 +398,13 @@ export const searchLinks = internalQuery({
 
 /** What may be read of some places now (archiveGuard.ts), with links to their files. */
 export const searchCheck = internalQuery({
-  args: { places: v.array(placeArg) },
+  // `but`: as searchStart's.
+  args: { places: v.array(placeArg), but: v.optional(v.string()) },
   returns: v.array(v.union(v.null(), v.object({ threadId: v.string(), files: v.array(v.object({ id: v.string(), url: v.string(), bytes: v.number(), first: v.optional(v.number()), last: v.optional(v.number()) })) }))),
-  handler: async (ctx, { places }) => {
+  handler: async (ctx, { places, but }) => {
     const urls = new Map<string, string | null>();
     const out = [];
-    for (const s of await placesShown(ctx, places, Date.now())) {
+    for (const s of await placesShown(ctx, places, Date.now(), but)) {
       const files = [];
       for (const f of s?.files ?? []) {
         if (!urls.has(f.storageId)) urls.set(f.storageId, await ctx.storage.getUrl(f.storageId));
@@ -451,8 +456,9 @@ export async function runSearch(ctx: ActionCtx, a: Args): Promise<Answer> {
   let answer: Answer | undefined;
   let segments = 0;
   let faults: Record<string, number> = {};
+  const but = a.elsewhere ? { but: a.runnerId } : {};
   try {
-    const start: Start = await ctx.runQuery(internal.archiveSearch.searchStart, { since: a.since, until: a.until, runners: a.runners, exclude: [...(a.exclude ?? []), ...(a.asker ? [a.asker.threadId] : [])], ...(a.elsewhere ? { but: a.runnerId } : {}) });
+    const start: Start = await ctx.runQuery(internal.archiveSearch.searchStart, { since: a.since, until: a.until, runners: a.runners, exclude: [...(a.exclude ?? []), ...(a.asker ? [a.asker.threadId] : [])], ...but });
     segments = start.segments.length;
     const links = new Map<string, (string | null)[]>();
     const pages = Array.from({ length: Math.ceil(start.segments.length / LINKS_PAGE) }, (_, i) => start.segments.slice(i * LINKS_PAGE, (i + 1) * LINKS_PAGE).map((s) => s.id));
@@ -473,7 +479,7 @@ export async function runSearch(ctx: ActionCtx, a: Args): Promise<Answer> {
       { query: a.query, mode: a.mode ?? 'ranked', now: at, left, exclude: new Set(start.exclude), runners: new Set(start.computers.map((c) => c.runnerId)), ...(a.since === undefined ? {} : { since: a.since }), ...(a.until === undefined ? {} : { until: a.until }) },
       {
         check: async (places) => {
-          const got: ({ threadId: string; files: { id: string; url: string; bytes: number; first?: number; last?: number }[] } | null)[] = await ctx.runQuery(internal.archiveSearch.searchCheck, { places: places.map(placeOf) });
+          const got: ({ threadId: string; files: { id: string; url: string; bytes: number; first?: number; last?: number }[] } | null)[] = await ctx.runQuery(internal.archiveSearch.searchCheck, { places: places.map(placeOf), ...but });
           return got;
         },
         read: (f, from, to) => read(f.url, from, to),
@@ -483,15 +489,17 @@ export async function runSearch(ctx: ActionCtx, a: Args): Promise<Answer> {
     faults = text.faults;
     const reach = new Map(found.reach.map((r) => [r.runnerId, r]));
     // However late it is: nothing is shown on an older word than this.
-    const last: Last = await ctx.runQuery(internal.archiveSearch.searchLast, { places: text.places.map(placeOf), computers: start.computers.map((c) => ({ runnerId: c.runnerId, taken: c.taken })), since: a.since });
+    const last: Last = await ctx.runQuery(internal.archiveSearch.searchLast, { places: text.places.map(placeOf), computers: start.computers.map((c) => ({ runnerId: c.runnerId, taken: c.taken })), since: a.since, ...but });
     const computers = start.computers.map((c, i): Computer => {
       const now = last.computers[i]!;
       const said = computerOf(c, asOf(c.report, now.report, now.since), reach.get(c.runnerId)!, new Map(now.named.map((t) => [t.id, t.title])), a.since, a.until);
       if (said.off) return said;
       return { ...said, ...(c.over ? { over: true } : {}), ...(now.moved.length || now.moreMoved ? { moved: { n: now.moved.length, ...(now.moreMoved ? { more: true } : {}), some: now.moved } } : {}) };
     });
+    const listed = new Set(computers.map((c) => c.runnerId));
     answer = {
-      hits: text.hits.flatMap((h, i) => (last.shown[i] == null ? [] : [{ ...h, title: last.shown[i]! }])),
+      // By the computer the thread is on, not the one whose index had it from before a move.
+      hits: text.hits.flatMap((h, i) => ((s) => (s == null ? [] : [{ ...h, title: s.title, runnerId: listed.has(s.runnerId) ? s.runnerId : h.runnerId }]))(last.shown[i])),
       words: found.words,
       computers,
       ...(start.others ? { others: true } : {}),

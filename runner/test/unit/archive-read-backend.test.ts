@@ -3,6 +3,9 @@
 // hides, this hides: one table of cases for both.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import zlib from 'node:zlib';
+import { packFiles } from '../../src/archive-format.ts';
+import { readEvents } from '../../src/archive-texts.ts';
 import { call } from '../helpers/convex-memory.ts';
 import { archive, events, fine, LAPTOP, MIB, MINI, MINI_KEY, OWNER, report, segment, setup, simple, STUDIO, sync, T, T0, thread, U, type Doc, type Read, type S } from '../helpers/archive-memory.ts';
 
@@ -170,7 +173,7 @@ test('a file that cannot be read: what came before it, where to go on, and that 
   const file = s.b.rows('archiveText').find((f) => f.fromSeq === 1)!.storageId;
   s.on.read = (id) => (id === file ? new Response(null, { status: 503 }) : undefined);
   const r = (await s.read(T, 0))!;
-  assert.deepEqual([seqs(r), r.next, r.stopped], [[0], 0, 'fault']);
+  assert.deepEqual([seqs(r), r.next, r.stopped], [[0], 1, 'fault']);
   const on = (await s.read(T, 1))!;
   assert.deepEqual([on.events, on.next, on.stopped], [[], 1, 'fault']);
   assert.match(s.logs.at(-1)!, /"unread":"a stored file's read answered N"/);
@@ -178,6 +181,26 @@ test('a file that cannot be read: what came before it, where to go on, and that 
   s.on.read = undefined;
   s.blobs.delete(file);
   assert.equal((await s.read(T, 1))!.stopped, 'fault');
+});
+
+test('read on from exactly where an event ended: nothing empty in between, and nothing called too big', async () => {
+  const file = (first: number, docs: { seq: number; text: string }[]) => {
+    const data = packFiles({ rules: 1, threadId: T, fromSeq: first, toSeq: docs.at(-1)!.seq }, docs.map((d) => ({ seq: d.seq, piece: 0, ts: T0, kind: 'user', z: new Uint8Array(zlib.deflateRawSync(d.text)), len: d.text.length })), MIB)[0]!;
+    return { id: `f${first}`, first, bytes: data.length, data };
+  };
+  const files = [file(0, [{ seq: 0, text: 'its words' }]), file(1, [{ seq: 1, text: 'the next' }])];
+  const read = (o: Partial<Parameters<typeof readEvents>[1]>, fails?: string) =>
+    readEvents(files, { fromSeq: 0, toSeq: 99, charOffset: 0, maxChars: 1000, reads: 40, bytes: MIB, ...o }, { late: () => false, read: async (f, a, b) => (f.id === fails ? Promise.reject(new Error('503')) : f.data.slice(a, b)) });
+  // The next file fails: on from it, the event before it being all there.
+  const first = await read({}, 'f1');
+  assert.deepEqual([first.events.map((e) => e.seq), first.next, first.nextOffset, first.stopped], [[0], 1, undefined, 'fault']);
+  // Asked for from the event's very end, as an answer from before this gave it.
+  assert.deepEqual((await read({ charOffset: 9 })).events.map((e) => [e.seq, e.text]), [[1, 'the next']]);
+  assert.deepEqual((await read({ charOffset: 9, toSeq: 0 })).events, []);
+  for (let reads = 1; reads < 4; reads++) {
+    const r = await read({ charOffset: 9, reads });
+    assert.ok(r.events.every((e) => !e.big && e.text), JSON.stringify(r));
+  }
 });
 
 test('storage too slow: what it has in its time, and nothing read after', async (t) => {

@@ -102,7 +102,7 @@ async function filesFrom(ctx: QueryCtx, threadId: string, seq: number, to: numbe
   return ctx.db.query('archiveText').withIndex('by_thread_seq', (q) => q.eq('threadId', threadId).gte('fromSeq', from).lte('fromSeq', to)).take(MOST_ROWS);
 }
 
-type Linked = { id: Id<'_storage'>; bytes: number; url: string };
+type Linked = { id: Id<'_storage'>; bytes: number; url: string; first: number };
 type Start = { files: Linked[]; past?: number } | null;
 
 /** The files to read, in order, with links to them for the action alone. `past`: where the first file it has no room for starts. */
@@ -118,7 +118,7 @@ export const readStart = internalQuery({
     const files: Linked[] = [];
     for (const f of want.slice(0, MOST_FILES)) {
       // None: a read of it fails, and that's said.
-      files.push({ id: f.storageId, bytes: f.bytes, url: (await ctx.storage.getUrl(f.storageId)) ?? '' });
+      files.push({ id: f.storageId, bytes: f.bytes, first: f.first ?? f.fromSeq, url: (await ctx.storage.getUrl(f.storageId)) ?? '' });
     }
     const [next, end] = [want[MOST_FILES], rows.length === MOST_ROWS ? rows.at(-1)! : undefined];
     const past = next ? (next.first ?? next.fromSeq) : end && (end.last ?? end.fromSeq);

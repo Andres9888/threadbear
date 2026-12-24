@@ -231,8 +231,8 @@ async function fileOf<F extends TextFile>(p: Place, files: readonly F[], header:
 
 const isBefore = (a: { seq: number; piece: number }, b: { seq: number; piece: number }) => a.seq < b.seq || (a.seq === b.seq && a.piece < b.piece);
 
-/** A file of a thread, for readEvents. */
-export type ReadFile = { id: string; bytes: number };
+/** A file of a thread, for readEvents. `first`: the first event it may have anything of. */
+export type ReadFile = { id: string; bytes: number; first: number };
 /** An event as read: `from`, the characters of it passed over; `big`: too much text for one read; `files`: which of those given it's from. */
 export type ReadEvent = { seq: number; ts: number; kind: string; tool?: string; text: string; from?: number; big?: true; files: number[] };
 export type ReadEvents = { events: ReadEvent[]; next?: number; nextOffset?: number; stopped?: 'time' | 'text' | 'fault'; fault?: string };
@@ -264,18 +264,23 @@ export async function readEvents<F extends ReadFile>(
   let cur: ReadEvent | undefined;
   let pos = 0;
   let at = o.fromSeq;
+  let reading: F | undefined;
+  // An event read to its end last time has nothing more to say, now that no more of it came.
+  const passed = () => cur !== undefined && !cur.text && Boolean(cur.from) && !cur.kind.startsWith('withheld');
   try {
     for (const [i, file] of files.entries()) {
+      reading = file;
       const read = range(file);
       const { all, blocks } = await blocksOf(await frontOf(file.bytes, read), file.bytes, read);
       for (const b of blocks) {
         if (b.seq < o.fromSeq || b.seq > o.toSeq) continue;
         if (b.seq !== cur?.seq) {
-          if (cur) used += cur.text.length + 80;
+          if (passed()) events.pop();
+          else if (cur) used += cur.text.length + 80;
           at = b.seq;
           if (used >= o.maxChars) return { events, next: at };
           const tool = toolName(b.tool);
-          const skip = events.length ? 0 : o.charOffset;
+          const skip = cur ? 0 : o.charOffset;
           cur = { seq: b.seq, ts: b.ts, kind: b.kind, ...(tool === undefined ? {} : { tool }), text: '', ...(skip ? { from: skip } : {}), files: [] };
           events.push(cur);
           pos = 0;
@@ -302,12 +307,18 @@ export async function readEvents<F extends ReadFile>(
     const why = stopped ?? 'fault';
     const fault = why === 'fault' ? { fault: faultOf(e) } : {};
     const got = cur?.text ? cur.text.length : 0;
+    // The file that failed starts after it, so it was all there: on from that file.
+    if (cur && reading && reading.first > at) {
+      if (passed()) events.pop();
+      return { events, next: reading.first, stopped: why, ...fault };
+    }
     if (cur && !got) events.pop();
     if (events.length) return { events, next: at, ...(got ? { nextOffset: pos } : {}), stopped: why, ...fault };
     // It never would be read: the next one is.
     if (cur && why === 'text') return { events: [{ ...cur, big: true }], next: at + 1, stopped: why };
     return { events, next: at, ...(o.charOffset ? { nextOffset: o.charOffset } : {}), stopped: why, ...fault };
   }
+  if (passed()) events.pop();
   if (o.past === undefined || o.past > o.toSeq) return { events };
   // The rest of the event it ended in may be in that file.
   return { events, stopped: 'text', ...(cur && o.past <= at ? { next: at, nextOffset: pos } : { next: o.past }) };
