@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Counts the archive's stored text files (archiveText) whose header has a
-// tool name that isn't one (archive-format.ts toolName): before 24 Dec 2026
+// tool name that isn't one (archive-format.ts toolName; an empty one hides nothing): before 24 Dec 2026
 // a command some agents gave as a tool's name went up in it unmasked. The
 // runner sends such threads again by itself (archive-upload.ts sendNamed);
 // this says whether any file is left. Reads only, and says counts only.
@@ -52,7 +52,7 @@ for (let cursor: string | null = null, done = false; !done; ) {
         // Gone or unreadable: replaced meanwhile, so counted apart.
         const tools = r.url ? await toolsOf(r.url).catch(() => undefined) : undefined;
         if (!tools) unread++;
-        else if (tools.some((t) => toolName(t) === undefined)) {
+        else if (tools.some((t) => t && toolName(t) === undefined)) {
           bad++;
           threads.add(r.threadId);
         }

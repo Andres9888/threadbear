@@ -656,7 +656,9 @@ export class ArchiveIndex {
     // Threads Convex holds text of from before a command given as a tool's
     // name was left out of what goes up (archive-format.ts toolName), each
     // with the first seq with one: listed once (findNamed), sent again a few
-    // at a time (takeNamed). By id, as `kept` is, so a rebuild leaves it.
+    // at a time (takeNamed), and here until Convex has dropped it (clearRedo).
+    // -1: not read in when they were listed, so looked at once it is (catchUp).
+    // By id, as `kept` is, so a rebuild leaves it.
     this.db.exec('CREATE TABLE IF NOT EXISTS named(id TEXT PRIMARY KEY, seq INTEGER NOT NULL)');
     // The secret values the archive's upload has known, by keyed hash (never
     // the values), each with the epoch it was learned in (noteValues).
@@ -1526,6 +1528,7 @@ export class ArchiveIndex {
         // Read to its end: whole now, so a build takes it; one a snapshot
         // left out for being part read has its days there touched.
         if (done) this.touchLeftOut(id, 'part');
+        if (done) this.lookNamed(id);
         this.saveCount();
         this.flushTouch();
         this.db.exec('COMMIT');
@@ -2227,55 +2230,76 @@ export class ArchiveIndex {
   }
 
   /**
-   * How many threads are still to go up again for a tool's name that isn't
-   * one (`named`), or 'unlisted' before they've all been looked for. One no
-   * longer here isn't counted: its text goes with it, or is another
-   * runner's. It stays listed, for if it comes back.
+   * How many threads Convex still holds, or may hold, a tool's name of that
+   * isn't one (`named`), or 'unlisted' before they've all been looked for.
+   * One not here counts while Convex says it has text of it: once deleted
+   * or moved away it hasn't, and it stays listed, for if it comes back.
    */
   namedLeft(): number | 'unlisted' {
     if (!this.metaValue('named')) return 'unlisted';
-    return (this.read('SELECT count(*) AS c FROM named JOIN threads USING (id)').get() as { c: number }).c;
+    return (this.read('SELECT count(*) AS c FROM named m LEFT JOIN threads t ON t.id = m.id LEFT JOIN confirmed c ON c.id = m.id WHERE t.id IS NOT NULL OR c.through >= 0').get() as { c: number }).c;
   }
 
   /**
    * Lists the threads that Convex may hold such a name of, from the one
    * numbered after `after` on, for about `maxMs`: where to go on from, or
    * undefined once all are listed. Stopped before that, it's begun again.
+   * One Convex has text of that isn't read in as far (held, or its read
+   * failed) is noted at the end, to be looked at when it is (lookNamed).
    */
   findNamed(after: number, maxMs: number): number | undefined {
     const started = Date.now();
     const next = this.read('SELECT n, id, sent, moved_in FROM threads WHERE n > ? AND sent >= 0 ORDER BY n LIMIT 1');
-    const first = this.read(`SELECT id FROM rows WHERE id BETWEEN ? AND ? AND (length(tool) > 100 OR tool GLOB '[^A-Za-z_]*' OR tool GLOB '*[^A-Za-z0-9_.:-]*' OR instr(tool, char(0))) ORDER BY id LIMIT 1`);
     for (let at = after; ; ) {
       const t = next.get(at) as { n: number; id: string; sent: number; moved_in: number } | undefined;
       if (!t) {
-        this.write("INSERT OR REPLACE INTO meta(key, value) VALUES('named', 'listed')");
+        // Together, as one read in between would be missed for good.
+        this.db.exec(`BEGIN;
+          INSERT OR IGNORE INTO named(id, seq) SELECT c.id, -1 FROM confirmed c LEFT JOIN threads t ON t.id = c.id WHERE c.through >= 0 AND (t.id IS NULL OR (t.size < 0 AND t.seq < t.sent)) AND c.id NOT IN (SELECT id FROM excluded);
+          INSERT OR REPLACE INTO meta(key, value) VALUES('named', 'listed');
+          COMMIT`);
         return undefined;
       }
       at = t.n;
-      const row = first.get(t.n * THREAD + firstOwnSeq(t.moved_in) * PIECES, t.n * THREAD + t.sent * PIECES + PIECES - 1) as { id: number } | undefined;
-      if (row) this.write('INSERT OR REPLACE INTO named(id, seq) VALUES (?, ?)', t.id, seqOf(row.id));
+      const seq = this.firstNamed(t);
+      if (seq !== undefined) this.write('INSERT OR REPLACE INTO named(id, seq) VALUES (?, ?)', t.id, seq);
       if (this.asked() || Date.now() - started >= maxMs) return at;
     }
   }
 
+  // The first seq of a thread's own that went up with such a tool: toolName's rule, but for '', which hides nothing.
+  private firstNamed(t: { n: number; sent: number; moved_in: number }): number | undefined {
+    const row = this.read(`SELECT id FROM rows WHERE id BETWEEN ? AND ? AND (length(tool) > 100 OR tool GLOB '[^A-Za-z_]*' OR tool GLOB '*[^A-Za-z0-9_.:-]*' OR instr(tool, char(0))) ORDER BY id LIMIT 1`).get(
+      t.n * THREAD + firstOwnSeq(t.moved_in) * PIECES,
+      t.n * THREAD + t.sent * PIECES + PIECES - 1,
+    ) as { id: number } | undefined;
+    return row && seqOf(row.id);
+  }
+
+  // A thread read to its end that wasn't in when they were listed: looked
+  // at now, once. One listed or gone again since has no such note, so
+  // nothing read in again is ever listed again. In the caller's transaction.
+  private lookNamed(id: string): void {
+    if (!this.read('SELECT 1 AS x FROM named WHERE id = ? AND seq < 0').get(id)) return;
+    const seq = this.firstNamed(this.read('SELECT n, sent, moved_in FROM threads WHERE id = ?').get(id) as { n: number; sent: number; moved_in: number });
+    if (seq === undefined) this.write('DELETE FROM named WHERE id = ?', id);
+    else this.write('UPDATE named SET seq = ? WHERE id = ?', seq, id);
+  }
+
   /**
-   * The next `most` of them, but none of `not` nor one part read: what
-   * Convex holds of each from its first such name on (its own: one moved
-   * away and back since has another runner's before that) is to be redone, as for any
-   * other change (`redo`), and it's off the list in the same write, so it's
-   * never both or neither.
+   * The next `most` of them, but none of `not`, nor one part read or taken
+   * already: what Convex holds of each from its first such name on (its
+   * own: one moved away and back since has another runner's before that) is
+   * to be redone, as for any other change (`redo`). It stays listed until
+   * that's dropped (clearRedo).
    */
   takeNamed(most: number, not: ReadonlySet<string>): { id: string; redo: number }[] {
-    const all = this.read('SELECT id, coalesce(min(redo, at), at) AS redo FROM (SELECT t.id, t.redo, t.last_ts, max(m.seq, t.moved_in) AS at FROM named m JOIN threads t ON t.id = m.id WHERE t.size >= 0) ORDER BY last_ts DESC').all() as { id: string; redo: number }[];
+    const all = this.read('SELECT id, at AS redo FROM (SELECT t.id, t.redo, t.last_ts, max(m.seq, t.moved_in) AS at FROM named m JOIN threads t ON t.id = m.id WHERE t.size >= 0 AND m.seq >= 0) WHERE redo IS NULL OR redo > at ORDER BY last_ts DESC').all() as { id: string; redo: number }[];
     const take = all.filter((t) => !not.has(t.id)).slice(0, most).map(({ id, redo }) => ({ id, redo }));
     if (!take.length) return take;
     this.db.exec('BEGIN');
     try {
-      for (const t of take) {
-        this.write('UPDATE threads SET redo = ? WHERE id = ?', t.redo, t.id);
-        this.write('DELETE FROM named WHERE id = ?', t.id);
-      }
+      for (const t of take) this.write('UPDATE threads SET redo = ? WHERE id = ?', t.redo, t.id);
       this.db.exec('COMMIT');
     } catch (e) {
       if (this.db.isTransaction) this.db.exec('ROLLBACK');
@@ -2296,6 +2320,8 @@ export class ArchiveIndex {
   clearRedo(id: string, redo: number | undefined, again = 0): void {
     this.db.exec('BEGIN');
     try {
+      // Dropped from there (or, `again`, from its own start): no such tool's name is left there (`named`).
+      this.write('DELETE FROM named WHERE id = ? AND seq >= 0 AND (? OR ? <= max(seq, coalesce((SELECT moved_in FROM threads WHERE id = named.id), -1)))', id, again ? 1 : 0, redo ?? Number.MAX_SAFE_INTEGER);
       let cleared = false;
       if (redo !== undefined) cleared = Number(this.write('UPDATE threads SET redo = NULL WHERE id = ? AND redo >= ?', id, redo).changes) > 0;
       if (again) cleared = Number(this.write('UPDATE threads SET again = 0 WHERE id = ? AND again = ?', id, again).changes) > 0 || cleared;

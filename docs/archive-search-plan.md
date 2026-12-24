@@ -2964,12 +2964,14 @@ stops offering Agent Archive's thread search.
        new files, Convex's answers and this computer's own search and
        read_thread. 336 threads had gone up with one (356 of 10,006 files), so the
        runner sends those again by itself, once: it lists them in its index
-       (`named`, a second or so), then marks two a look as changed from the
+       (`named`, ten seconds at most, in slices), then marks two a look as changed from the
        first such tool on (`redo`), so the drop and the sending are those of
-       any other change. Two at a time and only while nothing else waits to
+       any other change. One stays listed until its old text is dropped, and
+       one not read in when they're listed (held, or its read failed) is
+       looked at once it is. Two at a time and only while nothing else waits to
        go, as all drops go in one look but only four files do: marked all at once,
        some would have had no text in Convex for an hour. About 85 minutes in
-       all. `tb status` counts those left. `node
+       all. `tb status` counts those left, or says they aren't looked for yet. `node
        runner/scripts/archive-names.ts <deployment>` reads every stored
        header and counts the files with such a name: none, once it's done.
        An index made again from nothing sends them once more, as it can't

@@ -209,8 +209,9 @@ export type UploadStatus = {
   // Threads left for now, each for a reason of its own (the last one's).
   skipped?: number;
   skipReason?: string;
-  // Threads whose text is still to go again without the commands some tools had as names.
-  named?: number;
+  // Threads whose old text, with the commands some tools had as names, isn't
+  // yet dropped to go again without; `unlisted`: not looked for yet.
+  named?: number | 'unlisted';
   usage?: ArchiveUsage;
   error?: string;
   retryAt?: string;
@@ -308,7 +309,7 @@ export class ArchiveUploader {
   private failUntil = 0;
   private failures = 0;
   private closed = false;
-  private stat: UploadStatus = { state: 'starting', sent: 0, bytes: 0, behind: 0 };
+  private stat: UploadStatus = { state: 'starting', sent: 0, bytes: 0, behind: 0, named: 'unlisted' };
 
   constructor(deps: ArchiveUploader['deps']) {
     this.deps = deps;
@@ -484,8 +485,8 @@ export class ArchiveUploader {
     // First every drop due, whatever happens to the sending (decision 1 of
     // the stage 2 review, round 2): private threads, then each thread's redo.
     if ((await this.dropPrivate(b, marks, excluded, uncleared, now)) && sweep) this.cleanSweep = sweep;
+    this.stat.named = named === undefined ? 'unlisted' : named || undefined;
     if (holdUntil === undefined && named) await this.sendNamed(threads, marks, named, now);
-    else this.stat.named = typeof named === 'number' && named ? named : undefined;
     const notReady = new Set<string>();
     // A thread left for a fault of its sending still has its drops: they never wait.
     for (const t of threads) {
@@ -634,17 +635,15 @@ export class ArchiveUploader {
       }
       const left = (await state()).named;
       named = typeof left === 'number' ? left : 0;
+      this.stat.named = named || undefined;
     }
-    this.stat.named = named || undefined;
     if (!named || now < Math.max(this.pausedUntil, this.overUntil) || this.stat.usage?.allowance === 0) return;
-    // Those that can't go now, or are being worked on (a send of theirs may be held back a while).
-    const not = new Set(threads.filter((t) => this.live.has(t.id) || this.isSkipped(t.id, now) || refused(t, now) || (this.closedUntil.get(t.id) ?? 0) > now || this.isPrivate(t.id)).map((t) => t.id));
     // With the backfill stopped, only what Convex held before goes.
     const last = (t: UploadState) => (this.backfillStopped() ? Math.min(t.settled, marks.get(t.id)?.high ?? -1) : t.settled);
+    // Those that can't go now, or are being worked on so a send of them would be held back a while (send's `holding`).
+    const not = new Set(threads.filter((t) => now - (this.live.get(t.id)?.since ?? -Infinity) < HOLD_MS || this.isSkipped(t.id, now) || refused(t, now) || (this.closedUntil.get(t.id) ?? 0) > now || this.isPrivate(t.id)).map((t) => t.id));
     if (threads.some((t) => t.whole && !not.has(t.id) && (t.redo !== undefined || t.again || last(t) >= this.firstToSend(t, marks)))) return;
-    const taken = await takeNamed(NAMED_A_LOOK, [...not]);
-    this.stat.named = named - taken.length || undefined;
-    for (const { id, redo } of taken) {
+    for (const { id, redo } of await takeNamed(NAMED_A_LOOK, [...not])) {
       const t = threads.find((x) => x.id === id);
       if (t) t.redo = redo;
     }
@@ -1100,19 +1099,19 @@ export function formatArchiveUpload(s: UploadStatus): string {
   const index = s.usage?.total !== undefined && s.usage.textTotal !== undefined ? s.usage.total - s.usage.textTotal : 0;
   const usage = total === undefined || limit === undefined ? '' : index ? `; ${mb(total)} of text and ${mb(index)} of search index in use, of the archive's ${mb(limit)} storage limit` : `; ${mb(total)} of the archive's ${mb(limit)} storage limit in use`;
   const skipped = s.skipped ? `, ${s.skipped} left for an hour (${s.skipReason ?? 'refused'})` : '';
-  const named = s.named ? `, ${s.named} threads' text still to go again without the commands some tools had as names` : '';
+  const named = s.named === 'unlisted' ? ', text sent before not yet looked through for commands some tools had as names' : s.named ? `, ${s.named} threads' text still to go again without the commands some tools had as names` : '';
   const sent = `${s.sent} files (${mb(s.bytes)}) sent since start, ${s.behind} threads behind${skipped}${named}`;
   switch (s.state) {
     case 'off':
       return '  archive upload: off';
     case 'tooOld':
-      return '  archive upload: waiting, the Convex backend is too old for it (it deploys with the next update)';
+      return `  archive upload: waiting, the Convex backend is too old for it (it deploys with the next update)${named}`;
     case 'starting':
-      return '  archive upload: waiting for sync';
+      return `  archive upload: waiting for sync${named}`;
     case 'held':
       return `  archive upload: waiting until ${s.retryAt ?? 'soon'} for secret values still being read since the start (drops still go); ${sent}`;
     case 'notAllowed':
-      return "  archive upload: waiting, the main Mac hasn't allowed this runner to upload archive text (archive:allowTextUploads)";
+      return `  archive upload: waiting, the main Mac hasn't allowed this runner to upload archive text (archive:allowTextUploads)${named}`;
     case 'over':
       if (s.all) return `  archive upload: paused until ${s.retryAt ?? 'later'} (${s.error ?? "at the archive's limit"}), re-sends too, drops go on (tb archive limits raises the limit); ${sent}${usage}`;
       return `  archive upload: new text paused at the archive's limit (or this runner's allowance) until ${s.retryAt ?? 'later'}, re-sends and drops go on (tb archive limits raises it); ${sent}${usage}`;

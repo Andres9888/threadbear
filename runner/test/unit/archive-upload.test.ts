@@ -8700,14 +8700,17 @@ test("threads with a command as a tool's name go again once, from there on, two 
   const old = new Map([A, ...ids].map((id) => [id, filesOf(be, id)]));
   const gone = () => ids.filter((id) => !old.get(id)!.some((f) => be.files.has(f)));
   const back = () => ids.every((id) => be.stored.get(id)!.throughSeq === 5 && be.texts(id).size === 4);
-  const left: (number | undefined)[] = [];
+  const left: unknown[] = [];
   for (let i = 1; i <= 3; i++) {
     await u.run();
     assert.ok(back(), 'none waits for a later look');
     left.push(u.status().named);
     assert.deepEqual(gone(), ids.slice(0, i * 2), 'newest first');
   }
-  assert.deepEqual(left, [3, 1, undefined]);
+  // Counted as the look found them: one behind, never ahead of what's gone.
+  assert.deepEqual(left, [5, 3, 1]);
+  await u.run();
+  assert.equal(u.status().named, undefined);
   assert.deepEqual(drops(be), ids.map(() => 'dropText 3'));
   assert.deepEqual(filesOf(be, A), old.get(A), "a thread with none isn't sent again");
   assert.equal(index.namedLeft(), 0);
@@ -8791,7 +8794,7 @@ test("sending threads again for a tool's name, stopped anywhere: while they're l
       chunk: async (a) => (at === 'sending' ? Promise.reject(stop) : src.chunk(a)),
     };
     await uploader({ index, backend: () => be.api, source: cut }).run();
-    assert.equal(index.namedLeft(), at === 'listing' ? 'unlisted' : 1, at);
+    assert.equal(index.namedLeft(), at === 'listing' ? 'unlisted' : at === 'sending' ? 1 : 3, `${at}: counted until its text is dropped`);
     const u = uploader({ index, backend: () => be.api });
     for (let i = 0; i < 3; i++) await u.run();
     assert.equal(index.namedLeft(), 0, at);
@@ -8811,24 +8814,38 @@ test("a listed thread made private, deleted, moved away, live, refused or part r
   assert.equal(index.namedLeft(), 6);
   index.exclude(secret);
   index.drop(deleted);
-  assert.equal(index.namedLeft(), 4, 'those no longer here not counted');
+  assert.equal(index.namedLeft(), 5, 'one no longer here counted while Convex has text of it');
+  be.stored.delete(deleted);
+  be.rows = be.rows.filter((r) => r.threadId !== deleted);
   index.noteRefusal(refused, { seq: 5, at: T0, tries: 9, until: T0 + 3600_000 });
   // More of it to read than one slice reads.
   threads[2]!.add(...Array.from({ length: 5000 }, (_, i) => agent(`more ${i}`)));
   index.catchUp(part, [], 0);
   assert.equal(stateOf(index, part)!.whole, false);
-  const u = uploader({ index, backend: () => be.api });
+  const clock = { t: T0 };
+  const u = uploader({ index, backend: () => be.api, clock });
   u.noteEvent(live, 'assistant.text');
   await u.run();
   assert.deepEqual(drops(be).sort(), ['dropText 0', 'dropText 3'], 'the private one as ever, and the last');
   assert.equal(be.stored.has(secret), false);
   assert.deepEqual([...be.texts(last).keys()], [1, 2, 3, 4]);
+  await u.run();
   assert.equal(u.status().named, 1 + 1 + 1);
-  // Its turn over: it goes.
+  // Its turn over, then an event of its own after that, so it stays live: it goes once a send of it wouldn't be held back.
   u.noteEvent(live, 'turn.completed');
-  for (let i = 0; i < 3; i++) await u.run();
+  u.noteEvent(live, 'button.updated');
+  await u.run();
+  assert.equal(drops(be).length, 2);
+  clock.t += 5 * 60_000;
+  threads[0]!.add(user('still working'));
+  index.catchUp(live);
+  await u.run();
+  assert.equal(drops(be).length, 2, 'its new text first');
+  assert.equal(be.stored.get(live)!.throughSeq, 6);
+  clock.t += 5 * 60_000;
+  await u.run();
   assert.equal(drops(be).length, 3);
-  assert.equal(be.stored.get(live)!.throughSeq, 5);
+  assert.equal(be.stored.get(live)!.throughSeq, 6, 'back in the same look');
   // Private: off the list for good. One back later still is on it.
   const db = new DatabaseSync(dbFile, { readOnly: true });
   assert.equal((db.prepare('SELECT count(*) AS n FROM named WHERE id = ?').get(secret) as { n: number }).n, 0);
@@ -8860,6 +8877,10 @@ test("another runner's text before a move-in note isn't sent again for a tool's 
   index.catchUp(A);
   assert.deepEqual(index.takeNamed(2, new Set()), [{ id: A, redo: 11 }]);
   assert.equal(stateOf(index, A)!.redo, 11);
+  assert.deepEqual(index.takeNamed(2, new Set()), [], 'taken once');
+  index.clearRedo(A, 12);
+  assert.equal(index.namedLeft(), 1);
+  index.clearRedo(A, 11);
   assert.equal(index.namedLeft(), 0);
 });
 
@@ -8872,7 +8893,8 @@ test("what's to go again from sooner for another reason stays so; the list is an
     t.add(user('start'), call('c', name, {}), result('c', 'hi'), turnEnd);
     index.catchUp(t.id);
     index.noteSent(t.id, 4);
-    if (name && toolName(name) === undefined) want.push(t.id);
+    // '' isn't a name, but hides nothing: neither the list nor scripts/archive-names.ts takes it.
+    if (name !== '' && toolName(name) === undefined) want.push(t.id);
   }
   assert.equal(want.length, 15);
   assert.equal(index.findNamed(-1, 60_000), undefined);
@@ -8880,8 +8902,11 @@ test("what's to go again from sooner for another reason stays so; the list is an
   db.prepare('UPDATE threads SET redo = 1 WHERE id = ?').run(want[0]!);
   db.close();
   const taken = index.takeNamed(100, new Set());
-  assert.deepEqual(taken.map((t) => t.id).sort(), want);
-  assert.deepEqual(taken.filter((t) => t.redo !== 2), [{ id: want[0], redo: 1 }]);
+  assert.deepEqual(taken.map((t) => t.id).sort(), want.slice(1), 'one going again from sooner needs no taking');
+  assert.ok(taken.every((t) => t.redo === 2));
+  assert.equal(stateOf(index, want[0]!)!.redo, 1);
+  index.clearRedo(want[0]!, 1);
+  assert.equal(index.namedLeft(), 14);
 });
 
 test("the runner sends such threads again by itself, once all are read in, and says how many are left", async () => {
@@ -8903,18 +8928,21 @@ test("the runner sends such threads again by itself, once all are read in, and s
       ids: () => ids,
       text: { backend: () => be.api, sha256: (x) => crypto.createHash('sha256').update(x).digest('hex') },
     });
-  const seen = new Set<number | undefined>();
   const s = start();
+  // As the first old text goes, whichever look that is.
+  let said: unknown;
+  const dropText = be.dropText.bind(be);
+  be.dropText = async (...a) => {
+    said ??= s.status()?.upload?.named;
+    return dropText(...a);
+  };
   try {
     s.start();
     await until(async () => {
       await s.uploadNow();
-      seen.add(s.status()?.upload?.named);
-      return !old.some((f) => be.files.has(f));
+      return !old.some((f) => be.files.has(f)) && s.status()?.upload?.named === undefined;
     }, 'sent again');
-    await s.uploadNow();
-    assert.ok(seen.has(1), [...seen].join());
-    assert.equal(s.status()?.upload?.named, undefined);
+    assert.equal(said, 3);
     assert.deepEqual(ids.map((id) => be.stored.get(id)!.throughSeq), [5, 5, 5]);
   } finally {
     await s.close();
@@ -8922,4 +8950,99 @@ test("the runner sends such threads again by itself, once all are read in, and s
   const db = new DatabaseSync(dbFile, { readOnly: true });
   assert.deepEqual(db.prepare("SELECT (SELECT value FROM meta WHERE key = 'named') AS v, (SELECT count(*) FROM named) AS n").get(), Object.assign(Object.create(null), { v: 'listed', n: 0 }));
   db.close();
+});
+
+test("a thread not read in when they're listed (held, or its read failed) is looked at once it is, and one gone again clean never is", async () => {
+  const { index, threads, ids, be, dbFile, threadsDir, known } = await namedThreads(2);
+  const [away, part] = ids as [string, string];
+  // Another with no such tool, and all sent.
+  const plain = new Thread(threadsDir, A);
+  plain.add(user('plain'), turnEnd);
+  index.catchUp(A);
+  await uploader({ index, backend: () => be.api }).run();
+  index.close();
+  fs.rmSync(path.dirname(dbFile), { recursive: true });
+  let made = openIndex(dbFile, threadsDir, known);
+  const u = uploader({ index: made, backend: () => be.api });
+  be.calls.length = 0;
+  // Part read as it's listed: not as far as the tool.
+  const events = fs.readFileSync(threads[1]!.file, 'utf8').split('\n');
+  fs.writeFileSync(threads[1]!.file, events.slice(0, 2).join('\n') + '\n');
+  made.catchUp(part);
+  fs.writeFileSync(threads[1]!.file, events.join('\n'));
+  const db = new DatabaseSync(dbFile);
+  db.exec("PRAGMA busy_timeout = 5000; UPDATE threads SET size = -1");
+  db.close();
+  await u.run();
+  assert.equal(u.status().named, 3, 'none looked at yet, and said so');
+  assert.deepEqual(drops(be), []);
+  for (const id of [away, part, A]) made.catchUp(id);
+  assert.equal(made.namedLeft(), 2);
+  await u.run();
+  await u.run();
+  assert.equal(u.status().named, undefined);
+  assert.deepEqual(drops(be), ['dropText 3', 'dropText 3']);
+  // Its file read again from the start, or the index rebuilt: it still has the tool, but isn't listed again.
+  replaceFile(threads[0]!.file, fs.readFileSync(threads[0]!.file));
+  made.catchUp(away);
+  assert.equal(made.namedLeft(), 0);
+  made.close();
+  const old = new DatabaseSync(dbFile);
+  old.exec("UPDATE meta SET value = '0' WHERE key = 'format'");
+  old.close();
+  made = openIndex(dbFile, threadsDir, known);
+  assert.deepEqual(made.ids(), [], 'made again');
+  for (const id of [away, part, A]) made.catchUp(id);
+  assert.equal(made.namedLeft(), 0);
+  made.close();
+});
+
+test("a thread taken to go again for a tool's name counts until its old text is dropped: refused, failed, or stopped in between", async () => {
+  const clock = { t: T0 };
+  const { index, ids, be, u } = await namedThreads(1, clock);
+  const id = ids[0]!;
+  be.notMine.add(id);
+  await u.run();
+  assert.deepEqual(drops(be), ['dropText 3']);
+  for (const x of [u, uploader({ index, backend: () => be.api, clock })]) {
+    await x.run();
+    assert.match(formatArchiveUpload(x.status()), /0 threads behind, 1 threads' text still to go again/);
+  }
+  be.notMine.delete(id);
+  clock.t += 3600_000;
+  const dropText = be.dropText.bind(be);
+  be.dropText = () => Promise.reject(new Error('fetch failed'));
+  await u.run();
+  assert.equal(u.status().state, 'error');
+  assert.match(formatArchiveUpload(u.status()), /1 threads' text still to go again/);
+  be.dropText = dropText;
+  clock.t += 3600_000;
+  await u.run();
+  await u.run();
+  assert.equal(u.status().named, undefined);
+  assert.equal(be.stored.get(id)!.throughSeq, 5);
+});
+
+test("status says a tool's name hasn't been looked for yet, whatever the upload waits for", async () => {
+  const { index } = setup();
+  const be = new FakeBackend();
+  const yet = /not yet looked through for commands/;
+  let api: ArchiveTextBackend | 'tooOld' | undefined;
+  const src = source(index);
+  let more: Partial<Awaited<ReturnType<TextSource['state']>>> = { named: undefined };
+  const u = uploader({ index, backend: () => api, source: { ...src, state: async () => ({ ...(await src.state()), ...more }) } });
+  const says = async (state: string) => {
+    await u.run();
+    assert.equal(u.status().state, state);
+    return formatArchiveUpload(u.status());
+  };
+  assert.match(await says('starting'), yet);
+  api = 'tooOld';
+  assert.match(await says('tooOld'), yet);
+  api = be.api;
+  assert.match(await says('up'), yet, 'threads still being read in');
+  more = { holdMs: 60_000 };
+  assert.match(await says('held'), yet);
+  more = {};
+  assert.doesNotMatch(await says('up'), yet);
 });
