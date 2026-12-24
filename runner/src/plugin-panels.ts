@@ -150,11 +150,11 @@ export class PluginPanels {
    * What the thread gets from plugins that takes the place of a patch's, by the
    * patch's own ids for it, and where the plugin is: only that repo's patches
    * (or the ones it's beside) are its to replace. Not by one whose script
-   * can't run on this computer.
+   * can't run on this computer, nor by one from the directory.
    */
   replaced(t: InThread): { item: string; dir: string }[] {
     const unread = engineProblem() !== undefined;
-    return this.here(t).flatMap(({ plugin, c }) => (c.read && unread ? [] : (c.replaces ?? []).map((item) => ({ item, dir: plugin.dir }))));
+    return this.here(t).flatMap(({ plugin, c }) => (plugin.shared || (c.read && unread) ? [] : (c.replaces ?? []).map((item) => ({ item, dir: plugin.dir }))));
   }
 
   /** What the thread gets now. A live panel's badge and the rest are from its last read, and a new one starts when that's old. */
@@ -499,7 +499,7 @@ export class PluginPanels {
     const rel = path.relative(from, realpath(p.dir));
     // One that's a whole repo is the top of that repo's worktrees, and nothing to another project.
     const there = rel ? !rel.startsWith('..') : mainProject(top) === mainProject(from);
-    return namesOwnFile(words, cwd, [p.dir, p.root, ...(there ? [path.join(top, rel)] : [])]);
+    return namesOwnFile(words, cwd, [p.dir, ...p.kept, ...(there ? [path.join(top, rel)] : [])]);
   }
 }
 

@@ -1061,7 +1061,8 @@ function manageLivePage(p) {
 // already: Rust checks, whose 1.4.0 wants to reach more; Worktrees, which
 // updated itself; Tandem, with Full access; and Dev server, a folder that's
 // never been allowed and has to be told its projects. `off` lists the added
-// ones without `ui`, as a runner with the experiment off does. Without the
+// ones without `ui`, as a runner with the experiment off does. Other people
+// share five more (`listed`), of which one can't be fetched. Without the
 // switch there's no `plugins.list` at all, as on a runner from before it.
 const pluginDigest = (name, version) => crypto.createHash('sha256').update(`${name} ${version}`).digest('hex');
 const mockPlugins = process.env.TB_MOCK_PLUGINS ? pluginsDemo() : null;
@@ -1158,12 +1159,55 @@ function pluginsDemo() {
       page: { icon: 'play', color: 'blue', about: 'Starts this project and shows its page beside the thread, so you see each change as it lands.', use: [{ icon: 'play', text: 'Press Start over the message box' }, { icon: 'sidebar.right', text: 'Open Page on the right to see it' }] },
     },
   };
-  for (const f of Object.values(files)) f.digest = pluginDigest(f.name, f.version);
+  // Other people's, by who shares them.
+  const listed = {
+    'northwind-labs': {
+      name: 'page-weight', title: 'Page weight', version: '1.2.0', description: 'Weighs each page after a change, and tells the agent if one got heavier',
+      adds: [
+        { id: 'weight', kind: 'panel', title: 'Page weight', detail: "reads while it's open" },
+        { id: 'heavier', kind: 'afterTurn', title: 'Page weight', detail: 'runs after a turn that changes “src/**”' },
+      ],
+      reach: [run('npx vite build --mode weigh'), reach('turn', 'Run “Page weight” after a turn that changes “src/**”, and tell the agent if it fails:', 'npx vite build --mode weigh')],
+      page: {
+        icon: 'gauge.with.dots.needle.33percent', color: 'orange', about: 'Weighs each page after the agent changes the site. If one got a lot heavier, the agent hears about it straight away and can fix it before you look.',
+        use: [{ icon: 'arrow.clockwise', text: 'It runs after a turn that changes the site' }, { icon: 'bell', text: 'Orange means a page got heavier' }, { icon: 'sidebar.right', text: 'Open Page weight to see each one' }],
+        sample: [{ panel: 'weight', title: 'Page weight', summary: '412 KB, 31 KB more than main', items: [
+          { title: '/pricing', detail: '188 KB · 29 KB more', tone: 'attention' }, { title: '/', detail: '142 KB · 2 KB more' }, { title: '/docs', detail: '82 KB · no change', tone: 'done' },
+        ] }],
+      },
+    },
+    'jo-park': {
+      name: 'deploys', title: 'Deploys', version: '2.0.0', description: "What's live, and whether the last deploy worked",
+      adds: [{ id: 'live', kind: 'panel', title: 'Deploys', detail: 'reads by itself, at most every minute' }], reach: [git, links('deploys.example.com')],
+      page: { icon: 'cloud', color: 'blue', about: "Shows what's live beside the thread.", use: [{ icon: 'sidebar.right', text: 'Open Deploys on the right of a thread' }],
+        sample: [{ panel: 'live', title: 'Deploys', summary: 'Live 12 minutes ago', items: [{ title: 'Fix the login form', detail: 'live · 12 min ago', tone: 'done' }, { title: 'New pricing table', detail: 'failed · 1 hour ago', tone: 'failed' }] }] },
+    },
+    'mira-codes': {
+      name: 'before-and-after', title: 'Before and after', version: '1.0.3', description: 'Pictures of each screen the agent changed',
+      adds: [{ id: 'screens', kind: 'panel', title: 'Before and after', detail: "reads while it's open" }], reach: [git],
+      page: { icon: 'photo', color: 'purple', sample: [{ panel: 'screens', title: 'Before and after', summary: '3 screens changed', items: [{ title: 'Sign in', detail: 'changed', tone: 'attention' }, { title: 'Settings', detail: 'changed', tone: 'attention' }] }] },
+    },
+    'h-lindqvist': {
+      name: 'whats-new', title: "What's new", version: '0.4.0', description: 'Drafts your release notes from what landed',
+      adds: [{ id: 'draft', kind: 'button', title: 'Draft the notes', detail: 'sends a message' }], reach: [reach('prompt', 'Send this message when you press “Draft the notes”:', 'Draft release notes from what landed since the last tag.')],
+      page: { icon: 'doc.text', color: 'red' },
+    },
+    'sol-ito': {
+      name: 'spelling', title: 'Spelling', version: '1.1.0', description: 'Checks the spelling after an agent edits the docs',
+      adds: [{ id: 'spell', kind: 'afterTurn', title: 'Spelling', detail: 'runs after a turn that changes “docs/**”' }], reach: [reach('turn', 'Run “Spelling” after a turn that changes “docs/**”, and tell the agent if it fails:', 'npx cspell docs')],
+      page: { icon: 'textformat', color: 'green' },
+    },
+  };
+  for (const f of [...Object.values(files), ...Object.values(listed)]) f.digest = pluginDigest(f.name, f.version);
   const allowed = (file, { without = [], versions, projects }) => ({
     allowed: file.reach.filter((r) => !without.includes(r.code)).map((r) => r.key), projects, everywhere: false, versions, runs: versions[0].digest,
   });
   return {
     files,
+    listed: ['jo-park', 'mira-codes', 'h-lindqvist', 'northwind-labs', 'sol-ito'].map((by, i) => {
+      const file = listed[by];
+      return { id: `${by}/${file.name}`, by, url: `https://github.com/${by}/${file.name}/tree/${'a'.repeat(40)}/plugin`, listedAt: at(i + 1), file, gone: by === 'sol-ito' };
+    }),
     suggested: [
       { repo: walkies, repoName: 'Walkies', path: 'tools/walkies-stats', why: 'How many walks are on right now', file: files.stats },
       { repo: threadbear, repoName: 'Threadbear', path: 'tools/storybook', why: 'Our component gallery', file: files.storybook },
@@ -1180,10 +1224,15 @@ function pluginsDemo() {
     ],
   };
 }
-const eachProject = (file) => file.reach.some((r) => r.kind === 'run');
+const eachProject = (file) => file.reach.some((r) => r.kind === 'run' || r.kind === 'turn');
+// Other people's you haven't added, as plugins.directory has them.
+const listedPlugin = ({ id, by, url, listedAt, file: { name, title, version, description, adds, page }, file }) => ({
+  id, by, name, title, version, description, adds, ...(eachProject(file) ? { needsProject: true } : {}), page, listedAt, url,
+});
+const pluginsListed = () => mockPlugins.listed.filter((l) => !mockPlugins.added.some((a) => a.from?.listing === l.id));
 function pluginsNow() {
   const off = process.env.TB_MOCK_PLUGINS === 'off';
-  const plugins = mockPlugins.added.map(({ id, dir, enabled, file, mine, trusted, later }) => {
+  const plugins = mockPlugins.added.map(({ id, dir, enabled, file, mine, trusted, later, from }) => {
     // `trusted`: for its skills alone, with nothing it adds allowed.
     const full = file.access === 'full';
     const runs = trusted ?? mine?.runs;
@@ -1191,6 +1240,7 @@ function pluginsNow() {
       id, dir, name: file.name, ...(file.title ? { title: file.title } : {}), version: file.version, description: file.description, enabled, valid: true,
       trustState: !runs ? 'untrusted' : runs === file.digest ? 'trusted' : 'changed', digest: file.digest,
       mcpCommands: file.mcpCommands ?? [], skills: file.skills ?? [], mcpServers: [], ignoredExtensions: [], warnings: [], errors: [],
+      ...(from ? { from } : {}),
     };
     // One that adds nothing you see has none of the rest, but why it's Full access.
     if (off) return base;
@@ -1340,12 +1390,42 @@ async function pluginsRequest(method, p) {
       return { hits: [
         ...asked(/walks|sign-?ups|payments/i, suggested, 'dir', 'Walkies stats', true),
         ...asked(/walks|worktrees|branches/i, plugins, 'id', 'Worktrees', false),
+        ...(/site slower|heavier/i.test(p.text) ? pluginsListed().filter((l) => ['Page weight', 'Deploys'].includes(l.file.title)).sort((l) => (l.file.title === 'Page weight' ? -1 : 1)) : [])
+          .map((l) => ({ listing: listedPlugin(l), sure: l.file.title === 'Page weight' })),
       ] };
     }
     case 'plugins.brief':
       if (typeof p.text !== 'string' || !p.text.trim()) throw bad('Say what you would like first.');
       if (p.project?.includes('gone')) throw bad("That project's folder isn't on this computer.");
       return { cwd: p.project ?? '/Users/alex/.threadbear', text: `Make me a Threadbear plugin: ${p.text}\n\nIt's for ${p.project ?? 'every project'}, and just for me.` };
+    case 'plugins.directory':
+      return { listed: pluginsListed().map(listedPlugin) };
+    case 'plugins.look':
+    case 'plugins.addListed': {
+      // Fetching it: long enough to see the button wait.
+      if (method === 'plugins.look') await sleep(600);
+      const l = pluginsListed().find((x) => x.id === p.listing);
+      if (!l) throw bad("That plugin isn't on the list any more.");
+      if (l.gone) throw rpcError(-32000, "It couldn't be fetched from GitHub: GitHub answered 404");
+      const { file } = l;
+      if (method === 'plugins.look') {
+        return { found: { repo: '', repoName: '', path: '', dir: `/Users/alex/.threadbear/plugin-downloads/${l.id.replace('/', '--')}`, ...listedPlugin(l), access: 'limited', reach: file.reach, digest: file.digest, listing: listedPlugin(l) }, which: `which:${l.id}` };
+      }
+      if (p.which !== `which:${l.id}`) throw bad('It changed on the list since it was shown. Look at it again.');
+      if (p.digest !== file.digest) throw bad('The plugin changed since it was shown. Look at it again.');
+      const entry = { id: file.name, dir: `/Users/alex/.threadbear/plugin-downloads/${file.name}`, enabled: true, file, from: { listing: l.id, by: l.by, url: l.url } };
+      allow(entry, p.digest, undefined, p.everywhere, p.reach, p.projects);
+      mockPlugins.added.push(entry);
+      return pluginsChanged();
+    }
+    // Specs only: the list says the version you have is blocked.
+    case 'mock.pluginBlocked': {
+      const entry = mustGet();
+      entry.from.blocked = p.why;
+      entry.enabled = false;
+      pluginsChanged();
+      return {};
+    }
     // Specs only: trusted with the experiment off, so what it adds to
     // threads has never been allowed.
     case 'mock.pluginUnseen': {
@@ -1358,7 +1438,7 @@ async function pluginsRequest(method, p) {
     // Specs only: the folder's files change, unannounced unless `tell`, as they
     // can between your reading what a plugin reaches and turning it on.
     case 'mock.pluginFilesChanged': {
-      const file = Object.values(mockPlugins.files).find((f) => f.title === p.title);
+      const file = [...Object.values(mockPlugins.files), ...mockPlugins.listed.map((l) => l.file)].find((f) => f.title === p.title);
       if (!file) throw bad('No such demo plugin.');
       file.digest = pluginDigest(file.name, `${file.version}+${now}`);
       if (p.long) {
@@ -1724,6 +1804,10 @@ async function dispatch(client, method, p) {
     case 'plugins.remove':
     case 'plugins.find':
     case 'plugins.brief':
+    case 'plugins.directory':
+    case 'plugins.look':
+    case 'plugins.addListed':
+    case 'mock.pluginBlocked':
     case 'mock.pluginFilesChanged':
     case 'mock.pluginUnseen':
       return pluginsRequest(method, p);

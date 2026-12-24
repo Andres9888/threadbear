@@ -52,6 +52,7 @@ import { AgentArchive, ARCHIVE_EXPERIMENT, ARCHIVE_MCP_NAME, archiveMcpServer, a
 import { ARCHIVE_SEARCH_EXPERIMENT, ArchiveSearch, FolderPrivacy, keptThreadIds, lockHolderAlive, type IndexedThread } from './archive-search.ts';
 import { askMethods, ThreadAsk } from './thread-ask.ts';
 import { PluginEngine } from './plugin-engine.ts';
+import { PluginDirectory, directoryBase, listedPlugin, pluginDirectoryMethods } from './plugin-directory.ts';
 import { PluginFinder, pluginFinderMethods } from './plugin-finder.ts';
 import { PluginPanels } from './plugin-panels.ts';
 import { prDraftMethods, saidIn } from './pr-draft.ts';
@@ -546,7 +547,27 @@ async function main(): Promise<void> {
     uiOn: () => !box && experimentOn(cfg.home, 'plugins'),
     suggestingFolders: () => runner?.suggestingFolders() ?? [],
     uiChanged: () => runner?.rereadAllPatches(),
+    handedOver: () => draining,
+    // Made just below; asked for only once there's a list to say anything.
+    directory: {
+      blocked: (files, ownerId) => pluginDirectory?.blocked(files, ownerId),
+      standing: (from) => pluginDirectory?.standing(from) ?? {},
+    },
   });
+  const pluginDirectory: PluginDirectory | undefined = new PluginDirectory({
+    home: cfg.home,
+    log,
+    store: agentPlugins,
+    on: () => !box && experimentOn(cfg.home, 'plugins'),
+    base: directoryBase(process.env.THREADBEAR_PLUGIN_DIRECTORY),
+    now: () => realClock.now(),
+    handedOver: () => draining,
+  });
+  const lookAtDirectory = () => {
+    pluginDirectory.check().catch((e: unknown) => log.warn('could not look at the plugin directory', { error: String(e) }));
+  };
+  setTimeout(lookAtDirectory, 30_000).unref();
+  setInterval(lookAtDirectory, 15 * 60_000).unref();
   agentPlugins.syncSkills();
   // A plugin that only has buttons isn't otherwise looked at while its
   // threads are idle, so a newer version of it wouldn't go in.
@@ -1955,6 +1976,7 @@ async function main(): Promise<void> {
   // "What would you like Threadbear to do?" on the Plugins page (plugin-finder.ts).
   const pluginFinder = new PluginFinder({
     list: () => agentPlugins.list(),
+    listed: () => pluginDirectory.listings().map(listedPlugin),
     models,
     guide: () => {
       const how = path.join(path.dirname(guidePath()), 'writing-plugins.md');
@@ -2221,6 +2243,7 @@ async function main(): Promise<void> {
     ...connectorsMethods(connectors),
     ...agentPluginMethods(agentPlugins),
     ...pluginFinderMethods(pluginFinder),
+    ...pluginDirectoryMethods(pluginDirectory),
     ...recipeMethods(recipes),
     ...settingsMethods(settings),
     ...instructionsMethods(instructions),

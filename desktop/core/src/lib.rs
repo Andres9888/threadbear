@@ -75,6 +75,7 @@ pub mod person_wait;
 pub mod picture_zoom;
 pub mod pinned_panels;
 pub mod plugins_find;
+pub mod plugins_listed;
 pub mod plugins_page;
 pub mod pools;
 pub mod pr_activity;

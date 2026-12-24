@@ -13,17 +13,21 @@ type Detail = {
   title: string; icon: string; line: string | null; full: boolean; waits: string | null; problems: string[]; notes: string[]; about: string | null; uses: string[];
   sketch: { buttons: string[]; checks: string[]; panel: { title: string; summary: string | null; shows: string | null; rows: string[] } | null } | null;
   sections: Section[]; choose: Projects | null; main: { label: string; tip: string; blocked: string | null } | null; stay: string | null; on: boolean | null;
-  projects: Projects | null; versions: { text: string; button: string | null; tip: string | null }[]; from: string; version: string | null;
+  projects: Projects | null; versions: { text: string; button: string | null; tip: string | null }[]; from: string; version: string | null; sharedBy: string | null;
 };
 type Sheet = { title: string; full: string[] | null; sections: Section[]; cannot: string | null; notes: string[]; confirm: string; tip: string; current: boolean };
 // What the page starts with (desktop/core/src/plugins_find.rs).
 type Get = {
   showing: boolean; text: string; looking: boolean; making: boolean; makes: string | null; problem: string | null;
-  answer: { heading?: string; rows?: { name: string; stands: string }[]; nothing?: true; failed?: string } | null;
+  answer: { groups?: { heading: string; note: string | null; rows: { name: string; stands: string | null; by: string | null }[] }[]; nothing?: true; failed?: string } | null;
 };
+// Other people's (desktop/core/src/plugins_listed.rs): the newest under the
+// box, and `all` once See all is pressed.
+type Card = { name: string; line: string; kind: string; by: string };
+type Others = { newest: Card[]; all: Card[] | null; problem: string | null };
 type Plugins = {
   on: boolean; loaded: boolean; listRevision: number | null; groups: { name: string; rows: Row[] }[]; note: string | null; detail: Detail | null; thread: string | null; sheet: Sheet | null;
-  refusal: { message: string; byProjects: boolean } | null; busy: string[]; adding: boolean; get: Get;
+  refusal: { message: string; byProjects: boolean } | null; busy: string[]; adding: boolean; get: Get; others: Others;
 };
 const plugins = (d: unknown): Plugins | undefined => (d as { sidebar?: { plugins?: Plugins } }).sidebar?.plugins;
 const detail = (d: unknown): Detail | null => plugins(d)?.detail ?? null;
@@ -332,7 +336,8 @@ Then("the box for what I'd like is empty, with examples", async function (this: 
 Then('it found {string} under {string}', async function (this: ThreadbearWorld, want: string, heading: string) {
   await this.until(`${want} under ${heading}`, (d) => {
     const { looking, answer } = get(d)!;
-    return !looking && answer?.heading === heading && answer.rows?.map((r) => `${r.name} (${r.stands})`).join(', ') === want;
+    const rows = answer?.groups?.find((g) => g.heading === heading)?.rows;
+    return !looking && rows?.map((r) => `${r.name} (${r.by ?? r.stands})`).join(', ') === want;
   });
 });
 
@@ -366,4 +371,45 @@ When('I have it made', async function (this: ThreadbearWorld) {
 
 Then("it isn't being made, because {string}", async function (this: ThreadbearWorld, why: string) {
   await this.until(why, (d) => get(d)?.making === false && get(d)?.problem === why);
+});
+
+// ---------------------------------------------------------- other people's
+
+const others = (d: unknown): Others | undefined => plugins(d)?.others;
+const names = (cards: Card[] | null | undefined): string | undefined => cards?.map((c) => c.name).join(', ');
+
+Then('the newest from other people are {string}', async function (this: ThreadbearWorld, want: string) {
+  await this.until(`the newest ${want}`, (d) => get(d)?.showing === true && names(others(d)?.newest) === want && others(d)?.all === null);
+});
+
+Then('all of the ones from other people are {string}', async function (this: ThreadbearWorld, want: string) {
+  await this.until(`all of ${want}`, (d) => names(others(d)?.all) === want);
+});
+
+Then('it says nobody has checked the ones other people made', async function (this: ThreadbearWorld) {
+  await this.until('that nobody has checked them', (d) => Boolean(get(d)?.answer?.groups?.some((g) => g.note === 'Nobody has checked these. Anyone can share one.' && g.rows.every((r) => r.by !== null))));
+});
+
+When('I see all of the ones from other people', async function (this: ThreadbearWorld) {
+  const tip = 'See every plugin other people share, newest first';
+  await scrollTo(this, tip);
+  await this.app.do({ cmd: 'click', title: tip });
+});
+
+When('I open {string} from the ones other people share', async function (this: ThreadbearWorld, name: string) {
+  const tip = `See what ${name} does`;
+  await scrollTo(this, tip);
+  await this.app.do({ cmd: 'click', title: tip });
+});
+
+When('I go back from the plugin', async function (this: ThreadbearWorld) {
+  await this.app.do({ cmd: 'click', title: 'Go back to where you found it' });
+});
+
+Then('the plugin is shared by {string}', async function (this: ThreadbearWorld, who: string) {
+  await this.until(`shared by ${who}`, (d) => detail(d)?.sharedBy === who);
+});
+
+When('the version of {string} I have is blocked, because {string}', async function (this: ThreadbearWorld, id: string, why: string) {
+  await this.app.do({ cmd: 'mock', method: 'pluginBlocked', params: { id, why } });
 });

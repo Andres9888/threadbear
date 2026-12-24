@@ -1948,6 +1948,14 @@ your small model with each plugin's name and what it says it does, none from a p
 folder (`runner/src/plugin-finder.ts`). **Make it** makes `~/.threadbear/plugins`, and
 starts a thread that writes the plugin there and adds it to `~/.threadbear/plugins.json`.
 
+The page can also show plugins other people share, from a public list on GitHub. There's no
+such list yet, so nothing is fetched (`directoryBase` in `runner/src/plugin-directory.ts`).
+Once there is, opening the page gets the list from `raw.githubusercontent.com`, at most
+every ten minutes, and keeps it in `<home>/plugin-directory.json` and `<home>/plugin-blocked.json`. Opening one's page gets
+its files from there too, into `<home>/plugin-downloads/`. While you have one, the list is
+asked for when the runner starts and every six hours, so its updates come and a blocked version is stopped. What you type is never sent
+to GitHub: your small model gets the list's names and descriptions with your own.
+
 For a new stable Codex release, Threadbear checks the launcher and platform
 package against signed provenance from the npm registry. It verifies the
 Sigstore signatures against bundled roots, checks OpenAI's GitHub release workflow

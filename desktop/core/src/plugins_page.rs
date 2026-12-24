@@ -70,11 +70,11 @@ pub fn shown_path(path: &str, home: &str) -> String {
 
 // ---------------------------------------------------------- what it sends
 
-fn string(v: &Value, key: &str) -> Option<String> {
+pub(crate) fn string(v: &Value, key: &str) -> Option<String> {
     v[key].as_str().filter(|s| !s.is_empty()).map(str::to_owned)
 }
 
-fn words(v: &Value, key: &str) -> Option<String> {
+pub(crate) fn words(v: &Value, key: &str) -> Option<String> {
     string(v, key).map(|s| line(&s)).filter(|s| !s.is_empty())
 }
 
@@ -323,6 +323,59 @@ impl Version {
     }
 }
 
+/// Who shares a plugin that's from other people, and where its files are.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shared {
+    /// Raw, its id on the list.
+    pub listing: String,
+    pub by: String,
+    pub owner_url: String,
+    /// Its folder on GitHub, at the version you'd have.
+    pub url: String,
+    /// The repo, as read: "github.com/northwind-labs/page-weight".
+    pub at: String,
+    /// Why the version you have is blocked, which stops it.
+    pub blocked: Option<String>,
+    /// Why it's off the list.
+    pub withdrawn: Option<String>,
+    /// Its repo is another's now.
+    pub moved: bool,
+}
+
+impl Shared {
+    /// Nothing for one that isn't on GitHub: a link here goes nowhere else.
+    pub(crate) fn decode(v: &Value, listing: &str) -> Option<Self> {
+        let url = string(v, "url")?;
+        let path = url.strip_prefix("https://github.com/")?;
+        let mut parts = path.split('/');
+        let (owner, repo) = (parts.next()?, parts.next()?);
+        let plain = |s: &str| {
+            !s.is_empty()
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+        };
+        (plain(owner) && plain(repo)).then(|| Self {
+            listing: listing.to_owned(),
+            by: words(v, "by").unwrap_or_else(|| owner.to_owned()),
+            owner_url: format!("https://github.com/{owner}"),
+            at: format!("github.com/{owner}/{repo}"),
+            blocked: words(v, "blocked"),
+            withdrawn: words(v, "withdrawn"),
+            moved: v["moved"] == true,
+            url: url.clone(),
+        })
+    }
+
+    pub(crate) fn from(&self) -> String {
+        format!("From {}", self.at)
+    }
+
+    /// On the sheet that asks.
+    pub(crate) fn said(&self) -> String {
+        format!("Shared by {}. Nobody has checked it.", self.by)
+    }
+}
+
 /// A plugin you've added.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Installed {
@@ -360,6 +413,8 @@ pub struct Installed {
     pub held: Option<VersionRef>,
     pub versions: Vec<Version>,
     pub read_problem: Option<String>,
+    /// It's somebody else's, from the directory.
+    pub shared: Option<Shared>,
 }
 
 impl Installed {
@@ -424,6 +479,7 @@ impl Installed {
             held,
             versions: list(v, "versions").filter_map(Version::decode).collect(),
             read_problem: words(v, "readProblem"),
+            shared: string(&v["from"], "listing").and_then(|id| Shared::decode(&v["from"], &id)),
             id: base.id,
             dir: base.dir,
         })
@@ -450,13 +506,19 @@ impl Installed {
     /// The same, till you've said not now to that version or turned the plugin
     /// off: the only thing that lights the left bar's dot.
     pub fn needs_you(&self) -> bool {
-        self.wants_more() && !self.later && self.enabled
+        self.wants_more() && !self.later && self.enabled && self.blocked().is_none()
     }
 
     /// The version you allowed is still what's in your threads, whatever has
     /// become of its folder since.
     fn kept(&self) -> bool {
-        self.enabled && self.running.is_some()
+        self.enabled && self.running.is_some() && self.blocked().is_none()
+    }
+
+    /// Why the version you have is blocked: none of it runs then, and it can't
+    /// be turned on.
+    fn blocked(&self) -> Option<&str> {
+        self.shared.as_ref()?.blocked.as_deref()
     }
 
     /// `ui_problem` is only a newer version's: the one you allowed still works.
@@ -475,7 +537,9 @@ impl Installed {
     /// allowed before.
     fn stopped(&self) -> bool {
         let has = self.wants_more() || self.running.is_some();
-        self.first_time() || (self.trust.needs_trust() && (self.full() || !has))
+        self.first_time()
+            || self.blocked().is_some()
+            || (self.trust.needs_trust() && (self.full() || !has))
     }
 
     pub fn group(&self) -> Group {
@@ -561,6 +625,8 @@ impl Installed {
             } else {
                 "Wants to do more"
             })
+        } else if self.blocked().is_some() {
+            Some("Blocked, so it's stopped")
         } else if !self.valid {
             Some(if self.kept() {
                 "Its folder can't be read"
@@ -748,6 +814,12 @@ impl Snapshot {
         self.installed.iter().find(|p| p.id == id)
     }
 
+    /// The one you've added from other people, by its id on their list.
+    pub fn shared(&self, listing: &str) -> Option<&Installed> {
+        let is = |p: &&Installed| p.shared.as_ref().is_some_and(|s| s.listing == listing);
+        self.installed.iter().find(is)
+    }
+
     pub fn suggestion(&self, dir: &str) -> Option<&Suggested> {
         self.suggested.iter().find(|s| s.dir == dir)
     }
@@ -782,11 +854,13 @@ impl Group {
     }
 }
 
-/// A row picked: a suggestion by its folder, an added one by its id.
+/// A row picked: a suggestion by its folder, an added one by its id, somebody
+/// else's by its id on the list.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Pick {
     Suggested(String),
     Installed(String),
+    Listed(String),
 }
 
 // ------------------------------------------------------- where it's on
@@ -1039,7 +1113,7 @@ pub struct SketchPanel {
     pub shows: Option<String>,
 }
 
-fn sketch(adds: &[Adds], page: &Page) -> Option<Sketch> {
+pub(crate) fn sketch(adds: &[Adds], page: &Page) -> Option<Sketch> {
     let there = || adds.iter().filter(|a| a.off.is_none());
     let named = |kind: AddsKind, most: usize| -> Vec<String> {
         there()
@@ -1106,6 +1180,10 @@ pub enum Act {
     AddSuggested,
     /// `plugins.trust`.
     Trust,
+    /// `plugins.addListed`.
+    AddListed,
+    /// `plugins.look`, again.
+    LookAgain,
 }
 
 /// The page's blue button. It opens `sheet`, or acts at once without one.
@@ -1116,6 +1194,8 @@ pub struct MainButton {
     pub tip: String,
     /// Why it can't be pressed yet.
     pub blocked: Option<&'static str>,
+    /// It's waiting for something that's on its way.
+    pub spins: bool,
 }
 
 /// What you're agreeing to, asked once: everything it can reach, in
@@ -1192,6 +1272,8 @@ pub struct Detail {
     pub from: String,
     pub version: Option<String>,
     pub removable: bool,
+    /// Under its line, who it's from. `from` is a link to its files then.
+    pub shared: Option<Shared>,
 }
 
 /// Riskiest first, so a long list can't push a command out of sight under
@@ -1470,6 +1552,7 @@ pub fn suggested_detail(s: &Suggested, home: &str) -> Detail {
                 _ => TURN_ON_TIP.to_owned(),
             },
             blocked: s.digest.is_none().then_some(UNREAD),
+            spins: false,
         }),
         sheet,
         stay: None,
@@ -1479,6 +1562,7 @@ pub fn suggested_detail(s: &Suggested, home: &str) -> Detail {
         from: s.from(),
         version: s.version.clone(),
         removable: false,
+        shared: None,
     }
 }
 
@@ -1584,7 +1668,10 @@ fn installed_sheet(p: &Installed, place: &Place, home: &str) -> Option<Sheet> {
             folders.clone()
         },
         title,
-        from: format!("From {}", shown_path(&p.dir, home)),
+        from: match &p.shared {
+            Some(shared) => shared.said(),
+            None => format!("From {}", shown_path(&p.dir, home)),
+        },
         full: full.then(|| p.full_why.clone()),
         sections,
         cannot: (!full).then_some(limits),
@@ -1656,6 +1743,7 @@ pub fn installed_detail<Tz: TimeZone>(
     let (first, update, full) = (p.first_time(), p.wants_more(), p.full());
     let changed = !first && !update && p.stopped();
     let mut problems: Vec<String> = Vec::new();
+    problems.extend((p.blocked()).map(|why| format!("It's blocked, so it's stopped: {why}")));
     let had = p.version_now().unwrap_or("the version you allowed");
     if !p.valid {
         problems.push(if p.kept() {
@@ -1675,16 +1763,28 @@ pub fn installed_detail<Tz: TimeZone>(
     if let Some(why) = p.read_problem.as_ref().filter(|_| p.enabled && !first) {
         problems.push(format!("Its last read didn't work: {why}"));
     }
-    let notes = p
+    let mut notes: Vec<String> = p
         .held
         .iter()
         .map(|held| {
             let from = held.version.as_deref().unwrap_or("a newer version");
-            format!(
-                "You went back from {from}. It stays on this one until its folder changes again."
-            )
+            let next = match &p.shared {
+                Some(_) => "there's a newer one",
+                None => "its folder changes again",
+            };
+            format!("You went back from {from}. It stays on this one until {next}.")
         })
         .collect();
+    if let Some(shared) = p.shared.as_ref().filter(|s| s.blocked.is_none()) {
+        let off = shared.withdrawn.as_ref();
+        notes.extend(off.map(|why| {
+            let why = why.trim_end_matches('.');
+            format!("It's off the list now: {why}. Yours still works.")
+        }));
+        notes.extend(shared.moved.then(|| {
+            "Its repo belongs to someone else now, so newer versions don't go in. Yours still works.".to_owned()
+        }));
+    }
 
     let mut sections: Vec<Section> = Vec::new();
     if p.valid {
@@ -1707,7 +1807,7 @@ pub fn installed_detail<Tz: TimeZone>(
         }
     }
 
-    let asks = p.valid && p.asks() && (full || p.ui_problem.is_none());
+    let asks = p.valid && p.asks() && p.blocked().is_none() && (full || p.ui_problem.is_none());
     let choosing = asks && (p.asks_where() || (ask_where && p.has_ui));
     let blocked = trust_request(p, place).err();
     let main = asks.then(|| MainButton {
@@ -1719,12 +1819,14 @@ pub fn installed_detail<Tz: TimeZone>(
             None => "See what's new before you say yes".to_owned(),
         },
         blocked,
+        spins: false,
     });
     let allowed = p.valid && !first && !changed;
     // One stopped because its files changed can't be switched on (it's trusted
     // again, or removed), but what's still in your threads can be turned off.
     let switches = p.kept()
         || (allowed
+            && p.blocked().is_none()
             && if full {
                 !p.trust.needs_trust()
             } else {
@@ -1767,9 +1869,13 @@ pub fn installed_detail<Tz: TimeZone>(
         } else {
             Vec::new()
         },
-        from: format!("From {}", shown_path(&p.dir, home)),
+        from: match &p.shared {
+            Some(shared) => shared.from(),
+            None => format!("From {}", shown_path(&p.dir, home)),
+        },
         version: p.version_now().map(str::to_owned),
         removable: true,
+        shared: p.shared.clone(),
     }
 }
 

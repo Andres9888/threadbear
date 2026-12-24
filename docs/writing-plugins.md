@@ -149,6 +149,7 @@ takes over, by the patch's file name and the title in small letters with hyphens
 
 While the plugin is on, the patch's own isn't there. Until then, and on a computer or in a
 copy of Threadbear without plugins, it is. The plugin has to be in the same repo as the patch.
+One that `replaces` anything can't be shared with other people.
 
 - `when` and `badge` become a button's `read`; `items`, `summary` and `badge` a panel's.
 - A cache of the patch's own goes: `cacheMs` does that.

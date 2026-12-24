@@ -2,7 +2,7 @@
 // (the rules and the words: core's plugins_find.rs). It finds a plugin you
 // have, or starts a thread that makes one. There only where the runner can
 // (`plugins.list`'s `find`).
-use super::{centred, look, page_title, PluginAction};
+use super::{centred, listed::found_row, look, page_title, PluginAction};
 use crate::app::Threadbear;
 use crate::now_ms;
 use crate::push_button::PushButton;
@@ -18,7 +18,9 @@ use serde_json::{json, Value};
 use std::time::Duration;
 use threadbear_core::inbox::{folder_name, ThreadSummary};
 use threadbear_core::new_thread::{Draft, NewThreadPicks};
-use threadbear_core::plugins_find::{self as rules, Answer, Found, Start, Wish};
+use threadbear_core::plugins_find as rules;
+use threadbear_core::plugins_find::{Among, Answer, Found, Start, Wish};
+use threadbear_core::plugins_listed;
 use threadbear_core::plugins_page::shown_path;
 
 const BOX_TIP: &str = "Say what you'd like. Return looks straight away";
@@ -84,9 +86,13 @@ impl Threadbear {
             });
             let Ok(Some(text)) = text else { return };
             let answer = call(client, "plugins.find", json!({ "text": text })).await;
-            let answer = answer.map(|v| rules::hits(&v)).map_err(|e| e.message);
             this.update(cx, |this, cx| {
-                this.plugins_page.get.wish.answered(asked, answer);
+                let state = &mut this.plugins_page;
+                for listed in answer.iter().flat_map(plugins_listed::found) {
+                    state.others.directory.know(listed);
+                }
+                let answer = answer.map(|v| rules::hits(&v)).map_err(|e| e.message);
+                state.get.wish.answered(asked, answer);
                 cx.notify();
             })
             .ok();
@@ -242,7 +248,7 @@ impl Threadbear {
         )
         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
             this.shows_home = true;
-            this.pick_plugin(None, cx);
+            this.show_all_listed(false, cx);
             let input = this.wish_input(window, cx);
             window.focus(&input.read(cx).focus_handle(cx), cx);
             crate::web_panels::keyboard_to_app(window);
@@ -290,9 +296,11 @@ impl Threadbear {
     ) -> AnyElement {
         let input = self.wish_input(window, cx);
         let get = &self.plugins_page.get;
-        let answer = get.wish.answer(&self.plugins_page.list);
+        let answer = self.wish_answer();
         let said = get.wish.said();
-        let found = matches!(answer, Some(Answer::Found { .. }));
+        let found = matches!(answer, Some(Answer::Found(_)));
+        let warned =
+            matches!(&answer, Some(Answer::Found(of)) if of.iter().any(|g| g.note.is_some()));
         let page = v_flex()
             .w_full()
             .pt(px(26.))
@@ -305,11 +313,18 @@ impl Threadbear {
                     .child(self.render_wish_box(&input, window, cx)),
             )
             .children(answer.map(|a| render_answer(a, cx)));
-        if said {
-            page.child(self.render_make(found, cx)).into_any_element()
+        let page = if said {
+            page.child(self.render_make(found, cx))
         } else {
-            page.child(render_examples(cx)).into_any_element()
-        }
+            page.child(render_examples(cx))
+        };
+        page.children(self.render_newest(warned, cx))
+            .into_any_element()
+    }
+
+    fn wish_answer(&self) -> Option<Answer> {
+        let state = &self.plugins_page;
+        (state.get.wish).answer(&state.list, &state.others.directory)
     }
 
     fn render_wish_box(
@@ -434,13 +449,18 @@ impl Threadbear {
     pub(super) fn get_dump(&self) -> Value {
         let state = &self.plugins_page;
         let get = &state.get;
-        let answer = get.wish.answer(&state.list).map(|a| match a {
-            Answer::Found { heading, rows } => json!({ "heading": heading, "rows": rows.iter().map(|r| json!({ "name": r.name, "line": r.line, "stands": r.stands })).collect::<Vec<_>>() }),
+        let rows = |of: &Among| {
+            (of.rows.iter())
+                .map(|r| json!({ "name": r.name, "line": r.line, "stands": r.stands, "by": r.by }))
+                .collect::<Vec<_>>()
+        };
+        let answer = self.wish_answer().map(|a| match a {
+            Answer::Found(groups) => json!({ "groups": groups.iter().map(|g| json!({ "heading": g.heading, "note": g.note, "rows": rows(g) })).collect::<Vec<_>>() }),
             Answer::Nothing => json!({ "nothing": true }),
             Answer::Failed(why) => json!({ "failed": why }),
         });
         json!({
-            "showing": state.list.find && state.picked.is_none(),
+            "showing": state.list.find && state.picked.is_none() && !state.others.all,
             "text": get.wish.text(),
             "looking": get.wish.looking(),
             "answer": answer,
@@ -499,52 +519,31 @@ fn render_answer(answer: Answer, cx: &mut Context<Threadbear>) -> AnyElement {
     match answer {
         Answer::Failed(why) => look::problem_line(&why, cx),
         Answer::Nothing => look::quiet(cx).child(rules::NOTHING).into_any_element(),
-        Answer::Found { heading, rows } => v_flex()
+        Answer::Found(groups) => v_flex()
             .w_full()
-            .gap(px(8.))
-            .child(look::heading(heading).pb(px(0.)))
-            .children(rows.into_iter().map(|r| render_found(r, cx)))
+            .gap(px(24.))
+            .children(groups.into_iter().map(|g| render_among(g, cx)))
             .into_any_element(),
     }
 }
 
-fn render_found(row: Found, cx: &mut Context<Threadbear>) -> AnyElement {
-    let hover = style::secondary_text(cx).opacity(0.5);
-    let pick = row.pick;
-    tipped!(
-        h_flex()
-            .w_full()
-            .px(px(14.))
-            .py(px(12.))
-            .gap(px(14.))
-            .items_center()
-            .rounded(px(12.))
-            .bg(style::card_background(cx))
-            .border_1()
-            .border_color(style::card_border(cx))
-            .hover(move |s| s.border_color(hover)),
-        SharedString::from(format!("plugins-found-{pick:?}")),
-        format!("See what {} does", row.name)
-    )
-    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-        this.pick_plugin(Some(pick.clone()), cx);
-    }))
-    .child(look::tile(&row.tile, 40.))
-    .child(
-        v_flex()
-            .flex_1()
-            .min_w_0()
-            .child(
-                div()
-                    .truncate()
-                    .text_size(px(14.))
-                    .line_height(px(20.))
-                    .font_semibold()
-                    .child(row.name),
-            )
-            .child(look::quiet(cx).truncate().child(row.line)),
-    )
-    .child(look::quiet(cx).flex_none().child(row.stands))
-    .child(icon("chevron.right", 12., style::secondary_text(cx)))
-    .into_any_element()
+/// Yours, or other people's with a word on what that means.
+fn render_among(of: Among, cx: &mut Context<Threadbear>) -> AnyElement {
+    let rows: Vec<AnyElement> = (of.rows.into_iter())
+        .map(|r: Found| found_row(r.pick, &r.tile, r.name, r.by, r.line, r.stands, cx))
+        .collect();
+    v_flex()
+        .w_full()
+        .gap(px(8.))
+        .child(
+            h_flex()
+                .w_full()
+                .flex_wrap()
+                .gap_x(px(8.))
+                .items_baseline()
+                .child(look::heading(of.heading).pb(px(0.)))
+                .children(of.note.map(|n| look::quiet(cx).child(n))),
+        )
+        .children(rows)
+        .into_any_element()
 }

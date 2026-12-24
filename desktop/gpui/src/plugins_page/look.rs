@@ -254,23 +254,25 @@ fn bar(width: f32, cx: &App) -> Div {
         .bg(style::primary_opacity(cx, 0.06))
 }
 
+fn sketch_button(title: &str, cx: &App) -> Div {
+    div()
+        .min_w_0()
+        .truncate()
+        .px(px(10.))
+        .py(px(3.))
+        .rounded_full()
+        .border_1()
+        .border_color(style::card_border(cx))
+        .bg(style::card_background(cx))
+        .text_size(px(11.))
+        .line_height(px(16.))
+        .child(title.to_owned())
+}
+
 /// A thread with its buttons over the message box and its panel beside it.
 pub(super) fn sketch(of: &Sketch, tile: &Tile, cx: &App) -> AnyElement {
     let line = style::card_border(cx);
-    let buttons = of.buttons.iter().map(|b| {
-        div()
-            .min_w_0()
-            .truncate()
-            .px(px(10.))
-            .py(px(3.))
-            .rounded_full()
-            .border_1()
-            .border_color(line)
-            .bg(style::card_background(cx))
-            .text_size(px(11.))
-            .line_height(px(16.))
-            .child(b.clone())
-    });
+    let buttons = of.buttons.iter().map(|b| sketch_button(b, cx));
     let thread = v_flex()
         .flex_1()
         .min_w_0()
@@ -344,6 +346,68 @@ pub(super) fn sketch(of: &Sketch, tile: &Tile, cx: &App) -> AnyElement {
 }
 
 fn sketch_panel(of: &SketchPanel, tile: &Tile, cx: &App) -> Div {
+    panel_inside(of, tile, cx)
+        .flex_none()
+        .w(relative(0.38))
+        .h_full()
+        .border_l_1()
+        .border_color(style::card_border(cx))
+        .bg(style::card_background(cx))
+}
+
+/// The top of a card for one of other people's: a bit of what it adds, on its
+/// colour. Only the picture's own words are in it, and nothing's been run.
+pub(super) fn peek(of: Option<&Sketch>, tile: &Tile, cx: &App) -> AnyElement {
+    let line = style::card_border(cx);
+    let sheet = || {
+        v_flex()
+            .w_full()
+            .h_full()
+            .rounded_t(px(9.))
+            .overflow_hidden()
+            .border_1()
+            .border_b_0()
+            .border_color(line)
+            .bg(cx.theme().background)
+    };
+    let inside = match of {
+        Some(Sketch { panel: Some(p), .. }) => sheet().child(panel_inside(p, tile, cx)),
+        // A button or a check: the foot of a thread, with it there.
+        _ => sheet()
+            .px(px(14.))
+            .pt(px(14.))
+            .gap(px(8.))
+            .child(bar(0.9, cx))
+            .child(bar(0.6, cx))
+            .children(of.and_then(|s| s.checks.first()).map(|title| {
+                h_flex()
+                    .gap(px(7.))
+                    .pt(px(6.))
+                    .text_size(px(12.))
+                    .line_height(px(17.))
+                    .text_color(style::secondary_text(cx))
+                    .child(icon("checkmark", 11., style::status_progress(cx)))
+                    .child(div().min_w_0().truncate().child(title.clone()))
+            }))
+            .children(
+                of.and_then(|s| s.buttons.first())
+                    .map(|title| h_flex().pt(px(6.)).child(sketch_button(title, cx))),
+            ),
+    };
+    div()
+        .flex_none()
+        .w_full()
+        .h(px(140.))
+        .px(px(20.))
+        .pt(px(18.))
+        .bg(tint(tile.tint).opacity(0.45))
+        // A pixel in from the card's, which doesn't cut what's in it to its corners.
+        .rounded_t(px(11.))
+        .child(inside)
+        .into_any_element()
+}
+
+fn panel_inside(of: &SketchPanel, tile: &Tile, cx: &App) -> Div {
     let ink = style::secondary_text(cx);
     let headings = PanelItem::headings(&of.items);
     let small = || {
@@ -375,13 +439,7 @@ fn sketch_panel(of: &SketchPanel, tile: &Tile, cx: &App) -> Div {
             .child(sketch_row(item, cx))
     });
     v_flex()
-        .flex_none()
-        .w(relative(0.38))
-        .h_full()
         .overflow_hidden()
-        .border_l_1()
-        .border_color(style::card_border(cx))
-        .bg(style::card_background(cx))
         .child(
             v_flex()
                 .flex_none()

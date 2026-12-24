@@ -15,6 +15,7 @@ import type { Hook } from './protocol.ts';
 import { eitherOf, shellWord } from './plugin-words.ts';
 
 export const PLUGIN_NAMESPACE = 'app.mikecann.threadbear';
+export const PLUGIN_SCHEMA_V1 = 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json';
 export const PLUGIN_API = 1;
 
 const MAX_UI_BYTES = 256 * 1024;
@@ -110,6 +111,10 @@ const EMPTY = (problem: string): PluginUi => ({ problem, contributions: [], run:
 
 class BadPluginUi extends Error {}
 
+/** One of a plugin's files, or only its size where there's no need for more (a listing's scripts and pictures). */
+export type PluginFile = { bytes: Buffer } | { error: string } | { unread: number };
+type ReadFile = (rel: string) => PluginFile;
+
 function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
@@ -125,8 +130,9 @@ export function shownLine(v: unknown, max: number): string | undefined {
 export const SCRIPT_RE = /\.m?js$/;
 
 const SHELLS = /^(?:ba|z|da|k|mk|c|tc|fi)?sh$|^(?:cmd|powershell|pwsh)$/i;
+// A stranger's words go through these, so none may slow down on a long one.
 const TAKES_CODE: [RegExp, RegExp][] = [
-  [SHELLS, /^(?:-[a-z]*c[a-z]*|\/c|\/k|-(?:enc|encodedcommand|command))$/i],
+  [SHELLS, /^(?:-(?=[a-z]+$)[a-bd-z]*c[a-z]*|\/c|\/k|-(?:enc|encodedcommand|command))$/i],
   [/^(?:node|nodejs|bun|deno|tsx)$/i, /^(?:-p?e|-p|--eval|--print|eval)(?:=|$)|(?:^|=)data:(?:text|application)\/(?:java|ecma|type)script/],
   [/^(?:python|pypy)[\d.]*$/i, /^-[a-z]*c/i],
   [/^(?:perl|ruby|osascript|lua|Rscript)[\d.]*$/i, /^-[a-z]*e/i],
@@ -198,14 +204,17 @@ function readPage(v: unknown, what: string, plain: boolean): string {
 /** Whether a panel's page has a port its read is to say. */
 export const portIsRead = (url: string) => PORT_RE.test(url);
 
+const sizeOf = (f: { bytes: Buffer } | { unread: number }) => ('unread' in f ? f.unread : f.bytes.length);
+
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 // Its size is in the first chunk, which every PNG starts with.
-function readPicture(v: unknown, what: string, readFile: (rel: string) => { bytes: Buffer } | { error: string }): string {
+function readPicture(v: unknown, what: string, readFile: ReadFile): string {
   if (typeof v !== 'string' || !/\.png$/i.test(v)) throw new BadPluginUi(`${what}'s picture is a .png in the plugin`);
   const file = readFile(v);
   if ('error' in file) throw new BadPluginUi(`${what}'s picture ${file.error}`);
+  if (sizeOf(file) > MAX_PICTURE_BYTES) throw new BadPluginUi(`${what}'s picture is over ${MAX_PICTURE_BYTES / 1024} KB`);
+  if ('unread' in file) return v;
   const { bytes } = file;
-  if (bytes.length > MAX_PICTURE_BYTES) throw new BadPluginUi(`${what}'s picture is over ${MAX_PICTURE_BYTES / 1024} KB`);
   if (bytes.length < 24 || !bytes.subarray(0, 8).equals(PNG) || bytes.toString('latin1', 12, 16) !== 'IHDR') throw new BadPluginUi(`${what}'s picture isn't a PNG`);
   const [w, h] = [bytes.readUInt32BE(16), bytes.readUInt32BE(20)];
   if (!w || !h || w > MAX_PICTURE_SIDE || h > MAX_PICTURE_SIDE) throw new BadPluginUi(`${what}'s picture is over ${MAX_PICTURE_SIDE} pixels a side`);
@@ -228,7 +237,7 @@ export const commandLine = (words: string[]) =>
  * Parses `ui.json`. Never throws: a file that can't be used says why in
  * `problem`, and one contribution that can't be used says why in its `off`.
  */
-export function parsePluginUi(section: unknown, readFile: (rel: string) => { bytes: Buffer } | { error: string }): PluginUi {
+export function parsePluginUi(section: unknown, readFile: ReadFile): PluginUi {
   try {
     return parse(section, readFile);
   } catch (e) {
@@ -236,14 +245,14 @@ export function parsePluginUi(section: unknown, readFile: (rel: string) => { byt
   }
 }
 
-function parse(section: unknown, readFile: (rel: string) => { bytes: Buffer } | { error: string }): PluginUi {
+function parse(section: unknown, readFile: ReadFile): PluginUi {
   if (!isObject(section)) throw new BadPluginUi(`plugin.json's "${PLUGIN_NAMESPACE}" section isn't an object`);
   if (section.api !== PLUGIN_API) {
     throw new BadPluginUi(typeof section.api === 'number' && section.api > PLUGIN_API ? `It needs a newer Threadbear (plugin API ${section.api}, and this one has ${PLUGIN_API})` : `Its api should be ${PLUGIN_API}`);
   }
   if (typeof section.ui !== 'string' || !section.ui) throw new BadPluginUi('It names no ui file');
   const file = readFile(section.ui);
-  if ('error' in file) throw new BadPluginUi(`${section.ui} ${file.error}`);
+  if (!('bytes' in file)) throw new BadPluginUi(`${section.ui} ${'error' in file ? file.error : "isn't a .json file"}`);
   if (file.bytes.length > MAX_UI_BYTES) throw new BadPluginUi(`${section.ui} is over ${MAX_UI_BYTES / 1024} KB`);
   let raw: unknown;
   try {
@@ -305,7 +314,7 @@ function parse(section: unknown, readFile: (rel: string) => { bytes: Buffer } | 
   return ui;
 }
 
-function readContribution(c: Record<string, unknown>, kind: PluginContribution['kind'], what: string, readFile: (rel: string) => { bytes: Buffer } | { error: string }): Partial<PluginContribution> {
+function readContribution(c: Record<string, unknown>, kind: PluginContribution['kind'], what: string, readFile: ReadFile): Partial<PluginContribution> {
   const needs = readStrings(c.needs, `${what}'s needs`, 30);
   const missing = needs.filter((f) => !PLUGIN_FEATURES.includes(f));
   if (missing.length) throw new BadPluginUi(`Needs a newer Threadbear, one with ${missing.map((k) => shownLine(k, 40) ?? '?').join(', ')}`);
@@ -366,12 +375,12 @@ function readContribution(c: Record<string, unknown>, kind: PluginContribution['
   return out;
 }
 
-function readRead(v: unknown, what: string, readFile: (rel: string) => { bytes: Buffer } | { error: string }): PluginRead {
+function readRead(v: unknown, what: string, readFile: ReadFile): PluginRead {
   if (!isObject(v) || typeof v.script !== 'string') throw new BadPluginUi(`${what}'s read needs a script`);
   if (!SCRIPT_RE.test(v.script)) throw new BadPluginUi(`${what}'s script needs a name ending in .js or .mjs`);
   const script = readFile(v.script);
   if ('error' in script) throw new BadPluginUi(`${what}'s script ${script.error}`);
-  if (script.bytes.length > MAX_SCRIPT_BYTES) throw new BadPluginUi(`${what}'s script is over ${MAX_SCRIPT_BYTES / 1024} KB`);
+  if (sizeOf(script) > MAX_SCRIPT_BYTES) throw new BadPluginUi(`${what}'s script is over ${MAX_SCRIPT_BYTES / 1024} KB`);
   const ms = v.cacheMs ?? DEFAULT_CACHE_MS;
   if (typeof ms !== 'number' || !Number.isFinite(ms)) throw new BadPluginUi(`${what}'s cacheMs is a number`);
   return { script: v.script, cacheMs: Math.min(MAX_CACHE_MS, Math.max(MIN_CACHE_MS, Math.floor(ms))), live: v.live === true };

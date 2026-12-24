@@ -6,6 +6,7 @@
 //! No window in here: what's typed and where its answer is up to (`Wish`),
 //! and what the page shows of it (`Answer`). gpui/src/plugins_page/get.rs has
 //! the pause, the requests and the drawing.
+use crate::plugins_listed::{Directory, UNCHECKED};
 use crate::plugins_page::{Group, Pick, Snapshot, Tile};
 use serde_json::Value;
 
@@ -46,7 +47,8 @@ pub fn hits(v: &Value) -> Vec<Hit> {
         .filter_map(|h| {
             let pick = named(h, "id")
                 .map(Pick::Installed)
-                .or_else(|| named(h, "dir").map(Pick::Suggested))?;
+                .or_else(|| named(h, "dir").map(Pick::Suggested))
+                .or_else(|| named(&h["listing"], "id").map(Pick::Listed))?;
             Some(Hit {
                 pick,
                 sure: h["sure"] == true,
@@ -131,39 +133,57 @@ impl Wish {
         }
     }
 
-    /// What the page shows of the last answer. A plugin that's gone from the
-    /// list since is left out.
-    pub fn answer(&self, list: &Snapshot) -> Option<Answer> {
+    /// What the page shows of the last answer: yours, then other people's. A
+    /// plugin that's gone from the list since is left out.
+    pub fn answer(&self, list: &Snapshot, others: &Directory) -> Option<Answer> {
         let hits = match self.found.as_ref()? {
             Ok(hits) => hits,
             Err(why) => return Some(Answer::Failed(why.clone())),
         };
-        let found: Vec<(bool, Found)> = (hits.iter())
-            .filter_map(|h| Some((h.sure, Found::of(&h.pick, list)?)))
-            .collect();
-        if found.is_empty() {
-            return Some(Answer::Nothing);
-        }
-        let heading = match (found.iter().any(|(sure, _)| *sure), found.len()) {
-            (true, _) => "There's one for that",
-            (false, 1) => "This one comes close",
-            (false, _) => "These come close",
+        let found = (hits.iter()).filter_map(|h| Some((h.sure, Found::of(&h.pick, list, others)?)));
+        let (theirs, yours): (Vec<_>, Vec<_>) = found.partition(|(_, f)| f.by.is_some());
+        let heading = |of: &[(bool, Found)], theirs: bool| match (
+            of.iter().any(|(sure, _)| *sure),
+            theirs,
+            of.len(),
+        ) {
+            (true, true, _) => "Someone's made one",
+            (true, false, _) => "There's one for that",
+            (false, true, 1) => "Someone's comes close",
+            (false, true, _) => "Other people's come close",
+            (false, false, 1) => "This one comes close",
+            (false, false, _) => "These come close",
         };
-        Some(Answer::Found {
-            heading,
-            rows: found.into_iter().map(|(_, row)| row).collect(),
+        let groups: Vec<Among> = [(yours, false), (theirs, true)]
+            .into_iter()
+            .filter(|(of, _)| !of.is_empty())
+            .map(|(of, theirs)| Among {
+                heading: heading(&of, theirs),
+                note: theirs.then_some(UNCHECKED),
+                rows: of.into_iter().map(|(_, row)| row).collect(),
+            })
+            .collect();
+        Some(if groups.is_empty() {
+            Answer::Nothing
+        } else {
+            Answer::Found(groups)
         })
     }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Answer {
-    Found {
-        heading: &'static str,
-        rows: Vec<Found>,
-    },
+    Found(Vec<Among>),
     Nothing,
     Failed(String),
+}
+
+/// The ones that are yours, or the ones other people share.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Among {
+    pub heading: &'static str,
+    pub note: Option<&'static str>,
+    pub rows: Vec<Found>,
 }
 
 /// A plugin that would do it, as its row has it.
@@ -173,29 +193,55 @@ pub struct Found {
     pub tile: Tile,
     pub name: String,
     pub line: String,
-    /// How it stands: on, off, suggested, or wanting something of you.
+    /// How it stands: on, off, suggested, or wanting something of you. Nothing
+    /// for somebody else's.
     pub stands: &'static str,
+    /// Who shares it, for one you haven't got.
+    pub by: Option<String>,
 }
 
 impl Found {
-    fn of(pick: &Pick, list: &Snapshot) -> Option<Self> {
-        let (tile, name, line, stands) = match pick {
+    fn of(pick: &Pick, list: &Snapshot, others: &Directory) -> Option<Self> {
+        // One you've added since is yours.
+        let added = match pick {
+            Pick::Listed(id) => list.shared(id).map(|p| Pick::Installed(p.id.clone())),
+            _ => None,
+        };
+        let pick = added.unwrap_or_else(|| pick.clone());
+        let (tile, name, line, stands, by) = match &pick {
             Pick::Installed(id) => {
                 let p = list.plugin(id)?;
                 let group: Group = p.group();
-                (p.page.tile(), &p.name, p.row_line(), group.label())
+                (
+                    p.page.tile(),
+                    p.name.as_str(),
+                    p.row_line(),
+                    group.label(),
+                    None,
+                )
             }
             Pick::Suggested(dir) => {
                 let s = list.suggestion(dir)?;
-                (s.page.tile(), &s.name, s.row_line(), "Suggested")
+                (
+                    s.page.tile(),
+                    s.name.as_str(),
+                    s.row_line(),
+                    "Suggested",
+                    None,
+                )
+            }
+            Pick::Listed(id) => {
+                let l = others.get(id)?;
+                (l.tile(), l.name(), l.line(), "", Some(l.shared.by.clone()))
             }
         };
         Some(Self {
-            pick: pick.clone(),
             tile,
-            name: name.clone(),
+            name: name.to_owned(),
             line,
             stands,
+            by,
+            pick,
         })
     }
 }
@@ -232,14 +278,20 @@ mod tests {
         assert_eq!(wish.typed("weigh the pages  "), Start::Nothing);
         assert!(!wish.paused(first) && wish.paused(second));
         wish.answered(first, Ok(vec![]));
-        assert!(wish.looking() && wish.answer(&list()).is_none());
+        assert!(wish.looking() && wish.answer(&list(), &Directory::default()).is_none());
         wish.answered(second, Ok(vec![]));
-        assert_eq!(wish.answer(&list()), Some(Answer::Nothing));
+        assert_eq!(
+            wish.answer(&list(), &Directory::default()),
+            Some(Answer::Nothing)
+        );
         // The last answer stays up while the next is looked for, and goes with the words.
         asked(&mut wish, "weigh the pages now");
-        assert_eq!(wish.answer(&list()), Some(Answer::Nothing));
+        assert_eq!(
+            wish.answer(&list(), &Directory::default()),
+            Some(Answer::Nothing)
+        );
         assert_eq!(wish.typed(""), Start::Nothing);
-        assert!(!wish.looking() && wish.answer(&list()).is_none());
+        assert!(!wish.looking() && wish.answer(&list(), &Directory::default()).is_none());
     }
 
     #[test]
@@ -253,7 +305,7 @@ mod tests {
         assert!(!wish.paused(waiting));
         wish.answered(now, Err("signed out".into()));
         assert_eq!(
-            wish.answer(&list()),
+            wish.answer(&list(), &Directory::default()),
             Some(Answer::Failed("signed out".into()))
         );
         let Start::Ask(again) = wish.pressed() else {
@@ -272,20 +324,69 @@ mod tests {
             let mut wish = Wish::default();
             let n = asked(&mut wish, "weigh the pages");
             wish.answered(n, Ok(hits));
-            wish.answer(&list())
+            wish.answer(&list(), &Directory::default())
         };
-        let Some(Answer::Found { heading, rows }) = show(found.clone()) else {
+        let Some(Answer::Found(groups)) = show(found.clone()) else {
             panic!("nothing found")
         };
-        assert_eq!(heading, "There's one for that");
+        let [Among {
+            heading,
+            rows,
+            note,
+        }] = &groups[..]
+        else {
+            panic!("{groups:?}")
+        };
+        assert_eq!((*heading, *note), ("There's one for that", None));
         let said: Vec<_> = rows.iter().map(|r| (r.name.as_str(), r.stands)).collect();
         assert_eq!(said, [("Page weight", "Suggested"), ("Worktrees", "On")]);
         assert_eq!(rows[0].line, "Weighs each page");
         let close = |hits| match show(hits) {
-            Some(Answer::Found { heading, .. }) => heading,
+            Some(Answer::Found(groups)) => groups[0].heading,
             other => panic!("{other:?}"),
         };
         assert_eq!(close(found[1..2].to_vec()), "This one comes close");
         assert_eq!(show(found[2..].to_vec()), Some(Answer::Nothing));
+    }
+    #[test]
+    fn other_peoples_come_after_yours_and_are_never_said_to_be_checked() {
+        let listing = json!({ "id": "ann/weigh", "by": "ann", "name": "weigh", "title": "Weigh", "description": "Weighs it", "adds": [], "url": "https://github.com/ann/weigh/tree/abc" });
+        let answer = json!({ "hits": [{ "dir": "/t/weight", "sure": false }, { "listing": listing, "sure": true }] });
+        let mut others = Directory::default();
+        for l in crate::plugins_listed::found(&answer) {
+            others.know(l);
+        }
+        let mut wish = Wish::default();
+        let n = asked(&mut wish, "weigh the pages");
+        wish.answered(n, Ok(hits(&answer)));
+        let groups = |list: &Snapshot| match wish.answer(list, &others) {
+            Some(Answer::Found(groups)) => groups,
+            other => panic!("{other:?}"),
+        };
+        let of = groups(&list());
+        assert_eq!(
+            (of[0].heading, of[1].heading, of[1].note),
+            (
+                "This one comes close",
+                "Someone's made one",
+                Some(UNCHECKED)
+            )
+        );
+        let row = &of[1].rows[0];
+        assert_eq!(
+            (row.name.as_str(), row.by.as_deref()),
+            ("Weigh", Some("ann"))
+        );
+
+        // Added since, it's one of yours.
+        let mut mine = list();
+        let added = Snapshot::decode(
+            &json!({ "plugins": [{ "id": "weigh", "dir": "/d", "name": "weigh", "enabled": true, "valid": true, "trustState": "trusted", "access": "limited", "digest": "a",
+            "running": { "digest": "a" }, "from": { "listing": "ann/weigh", "by": "ann", "url": "https://github.com/ann/weigh/tree/abc" } }] }),
+        );
+        mine.installed.extend(added.installed);
+        let of = groups(&mine);
+        assert_eq!(of.len(), 1);
+        assert_eq!(of[0].rows[1].pick, Pick::Installed("weigh".into()));
     }
 }

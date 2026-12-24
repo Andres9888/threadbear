@@ -431,8 +431,13 @@ about four months, some by outside authors, so a directory grows slowly.
    - Built, 24 Dec 2026: the box, over the plugins you have and the ones
      suggested, and **Make it** (docs/protocol/plugins.md, "Finding one, or having
      it made"). Matching on words alone missed 5 of 11 real asks, so a small model
-     picks. What other people have listed joins what it looks through once there's
-     a directory, with the newest of them underneath.
+     picks.
+   - Built, 24 Dec 2026, but with no list to read yet: other people's plugins in the
+     same box and underneath it, one's page, Turn on, updates after three days and
+     the block list (docs/protocol/plugins.md, "Other people's, from the
+     directory"). Only Limited ones, and none with `replaces`. Left: the public repo
+     and the check that builds its list, `tb plugin submit` and Share, a Report
+     link, then Full access ones with a switch each for updates.
    - For the directory, from a second opinion on this plan (Gemini, 24 Dec 2026):
      one digest of the files that works out the same on GitHub and on any
      computer, with links in a folder refused; the repo's and owner's numeric ids

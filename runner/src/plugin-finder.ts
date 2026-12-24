@@ -11,6 +11,7 @@ import path from 'node:path';
 import type { PluginsListResponse, PluginView, SuggestedPlugin } from './agent-plugins.ts';
 import { isFolderPrivate } from './cross-thread.ts';
 import { outermostBraces } from './linear-text.ts';
+import type { ListedPlugin } from './plugin-directory.ts';
 import type { ModelFailure, ModelResult } from './models/index.ts';
 import { mainProject } from './plugin-projects.ts';
 import { ErrorCode, RpcError } from './protocol.ts';
@@ -23,9 +24,10 @@ const HITS_MAX = 4;
 const LISTED_MAX = 120;
 const LINE_CHARS = 240;
 
-/** `id` for one you've added, `dir` for one that's suggested: as `plugins.list` has them. */
-export type PluginHit = ({ id: string } | { dir: string }) & { sure: boolean };
-type Candidate = { ref: { id: string } | { dir: string }; title: string; does: string };
+/** `id` for one you've added, `dir` for one that's suggested, as `plugins.list` has them, or `listing` for one in the directory. */
+type Ref = { id: string } | { dir: string } | { listing: ListedPlugin };
+export type PluginHit = Ref & { sure: boolean };
+type Candidate = { ref: Ref; title: string; does: string };
 
 export const FIND_SYSTEM = [
   'You match what someone would like their app to do with the plugins there are for it. The app runs coding agents in threads. A plugin adds buttons above the message box, panels beside a thread, or a check that runs after an agent\'s turn.',
@@ -41,18 +43,19 @@ function clipped(text: string, max: number): string {
   return flat.length > max ? `${flat.slice(0, max - 1).trimEnd()}…` : flat;
 }
 
-function candidate(ref: Candidate['ref'], p: PluginView | SuggestedPlugin): Candidate {
+function candidate(ref: Ref, p: PluginView | SuggestedPlugin | ListedPlugin): Candidate {
   const why = 'why' in p ? p.why : undefined;
   const does = [p.description, why, p.page?.about, ...(p.adds ?? []).map((a) => a.title)].filter((s): s is string => Boolean(s));
   return { ref, title: clipped(p.title ?? p.name, 80), does: clipped([...new Set(does)].join('. '), LINE_CHARS) };
 }
 
-/** Every plugin that may be told to a model: the ones you've added, then the ones suggested, none from a private folder. */
-function findCandidates(list: PluginsListResponse, isPrivateFolder: (cwd: string) => boolean): Candidate[] {
+/** Every one of yours that may be told to a model: the ones you've added, then the ones suggested, none from a private folder. */
+function findCandidates(list: PluginsListResponse, isPrivateFolder: (cwd: string) => boolean): { yours: Candidate[]; shared: Candidate[] } {
   // One with only skills or MCP servers adds nothing to a thread you'd see.
   const added = list.plugins.filter((p) => p.valid && p.access !== undefined && !isFolderPrivate(p.dir, isPrivateFolder));
   const suggested = (list.suggested ?? []).filter((s) => !s.problem && ![s.dir, s.repo, ...(s.projects ?? [])].some((d) => isFolderPrivate(d, isPrivateFolder)));
-  return [...added.map((p) => candidate({ id: p.id }, p)), ...suggested.map((s) => candidate({ dir: s.dir }, s))];
+  const of = (shared: boolean) => added.filter((p) => Boolean(p.from) === shared).map((p) => candidate({ id: p.id }, p));
+  return { yours: [...of(false), ...suggested.map((s) => candidate({ dir: s.dir }, s))], shared: of(true) };
 }
 
 // Most words in common first; the sort is stable, so ties stay as listed.
@@ -88,6 +91,8 @@ function parseFindAnswer(answer: string, of: readonly Candidate[]): PluginHit[] 
 
 export type PluginFinderDeps = {
   list: () => PluginsListResponse;
+  /** Other people's that you could add (plugin-directory.ts). */
+  listed?: () => ListedPlugin[];
   models: {
     generate(p: { feature: string; prompt: string; system: string; maxTokens: number; waiting: boolean; timeoutMs: number }): Promise<ModelResult<string>>;
     isPrivateFolder(cwd: string): boolean;
@@ -115,16 +120,28 @@ export class PluginFinder {
   /** plugins.find: which plugins would do what's typed, best first. */
   async find(typed: string): Promise<{ hits: PluginHit[] }> {
     const text = wishIn(typed);
-    const ranked = text ? byWords(text, findCandidates(this.d.list(), (cwd) => this.d.models.isPrivateFolder(cwd))) : [];
-    if (!ranked.length) return { hits: [] };
+    if (!text) return { hits: [] };
+    const { yours, shared } = findCandidates(this.d.list(), (cwd) => this.d.models.isPrivateFolder(cwd));
+    const others = [...shared, ...(this.d.listed?.() ?? []).map((p) => candidate({ listing: p }, p))];
+    // Asked apart: whatever a stranger writes of theirs, yours are still found.
+    const [mine, theirs] = await Promise.all([
+      this.among(text, yours),
+      this.among(text, others).catch(() => []),
+    ]);
+    return { hits: [...mine, ...theirs] };
+  }
+
+  private async among(text: string, of: readonly Candidate[]): Promise<PluginHit[]> {
+    const ranked = byWords(text, of);
+    if (!ranked.length) return [];
     const listed = ranked.slice(0, LISTED_MAX).map((r) => r.c);
     const prompt = ['They would like:', text, '', 'Plugins (number | name | what it does):', ...listed.map((c, i) => `${i + 1} | ${c.title} | ${c.does || '-'}`)].join('\n');
     const res = await this.d.models.generate({ feature: FEATURE, system: FIND_SYSTEM, prompt, maxTokens: 200, waiting: true, timeoutMs: TIMEOUT_MS });
     const hits = res.ok ? parseFindAnswer(res.value, listed) : undefined;
-    if (hits) return { hits };
+    if (hits) return hits;
     if (!res.ok && !noModel(res.reason) && res.reason !== 'timeout' && res.reason !== 'no-room') throw new RpcError(ErrorCode.other, `The model couldn't answer: ${res.message}`);
     // Words alone: half of them or more, and never sure.
-    return { hits: ranked.filter((r) => r.share >= 0.5).slice(0, HITS_MAX).map((r) => ({ ...r.c.ref, sure: false })) };
+    return ranked.filter((r) => r.share >= 0.5).slice(0, HITS_MAX).map((r) => ({ ...r.c.ref, sure: false }));
   }
 
   /**

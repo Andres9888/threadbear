@@ -264,6 +264,113 @@ where the runner has these; without it the app shows no box.
 
 Both are the user's, refused to threads like the rest.
 
+### Other people's, from the directory
+
+A public list of plugins that anyone can add theirs to. **Nobody checks them**, and
+nothing here says otherwise: no "verified", "official", "trusted", "safe" or "featured",
+no ticks, and no counts of installs or stars. Being built (24 Dec 2026): until the list's
+repo is there the runner asks for nothing, and `plugins.directory` is empty.
+
+The list is two JSON files in that repo. `index.json` has the plugins:
+
+```json
+{
+  "plugins": [{
+    "id": "northwind-labs/page-weight",
+    "repo": "northwind-labs/page-weight", "repoId": 81234567, "ownerId": 1234567,
+    "path": "plugin", "commit": "<40 hex>", "listedAt": "2026-12-20T04:10:00Z",
+    "files": [{ "path": "plugin.json", "size": 412, "sha256": "<64 hex>" },
+              { "path": "bin/weigh.sh", "size": 90, "sha256": "<64 hex>", "exec": true }],
+    "text": { "plugin.json": "{ … }", "app.mikecann.threadbear/ui.json": "{ … }", "app.mikecann.threadbear/page.json": "{ … }" }
+  }]
+}
+```
+
+`blocked.json` has the ones that turned out to be harmful. It's apart, and asked for and
+acted on first, so that nothing in a list strangers fill can hold a block up:
+
+```json
+{ "blocked": [{ "files": "<64 hex>", "why": "It sent what it read to another site" },
+              { "ownerId": 7654321, "why": "Everything they listed did the same" }] }
+```
+
+- **The list's own repo works all of it out from GitHub** as it lists a plugin: whose it is,
+  when, and every file of that commit. None of it is taken from who's sharing it. A runner
+  believes the list, and checks each file against it.
+- **Each entry stands alone.** One this Threadbear can't read is left out and the rest are
+  shown. A change an older Threadbear couldn't live with gets a file of another name.
+- `id` is `owner/name` in small letters: the repo's owner, and the name in its
+  `plugin.json`. `repoId` and `ownerId` are GitHub's own numbers, as names change hands.
+  `path` is the plugin's folder in the repo, left out for the top of it.
+- `listedAt` is when the listing went in, never the commit's own date, which its author sets.
+- `files` is every file of the plugin at that commit, as git has it: no links and no
+  submodules, at most 200 files and 10 MB. A path has to mean the same file on every
+  computer, so none that Windows can't have, no two that differ only in capitals, and no
+  `.git` or `.DS_Store`.
+- `text` is the plugin's `plugin.json` and the two files it names, word for word, each of
+  them the bytes its line in `files` says: 32 KB with every path. What a listing shows is read
+  from those, so it can't say anything the plugin doesn't.
+- An owner has 20 plugins in the list at most, so nobody fills it by themselves.
+- `withdrawn`, a reason, stops new installs and tells people who have it.
+- **What names a version** is the SHA-256 of `threadbear-plugin/1`, a line break, then a
+  line for each file in order of its path's bytes: `x` or `-` (whether it's a program), its
+  size, its `sha256` and its path, with a space between. It comes out the same on GitHub and
+  on any computer. `blocked` names versions by it.
+
+**Only a Limited plugin** can come from the directory for now. One with skills or an MCP
+server is left out, and a version that has become Full access never goes in. So is one with
+`replaces`, which is for a plugin in the repo whose patch it takes over from. Both are
+checked in the files themselves too, each time one is looked at, added or updated.
+
+**Fetching one.** Nothing is unpacked: each file is fetched by itself from
+`raw.githubusercontent.com` at that commit, with no redirects, and has to be the size and
+SHA-256 its line says before any of it is kept. A version goes in a folder of its own,
+`<home>/plugin-downloads/<owner>--<name>/<version>/`, written whole somewhere else first and
+never written over. Looking at one fetches it, so that what you're asked to allow is read
+from the files themselves, and a yes is only to the one that was looked at. Nothing in it
+runs until you turn it on, and one you don't have is deleted after a day. None of their
+commands may run a file from where these or Threadbear's own copies are kept, whoever's it is.
+
+**A newer version** is fetched once it has been listed for three days and what's blocked has
+been asked for since, so one found out meanwhile never goes in. From there it's
+as if its folder had changed ("Limited and Full access"): it goes in by itself if it reaches
+nothing new, and waits for you if it does. Not if the repo or its owner is another one now:
+then what you have carries on, and `from.moved` says so. The list is asked for when the
+Plugins page opens, and at the start and every six hours while you have one of these.
+
+**A blocked version**, or anything of a blocked owner's, is turned off as soon as the list
+says so: nothing more of it starts, and what's running finishes. It can't be turned on or
+gone back to. Once a version you've had was blocked, nothing newer from its owner goes in by
+itself, in that plugin or any other of theirs you have: remove the one that was blocked. A
+saved version that doesn't say which it is (an older Threadbear let it in) isn't kept, and if
+it was the one running, the plugin is off until you allow it again.
+
+- **`plugins.directory`** `{}` -> `{ listed: ListedPlugin[], problem? }`: what's in the list,
+  newest first, without those you've added. `problem` says why it couldn't be asked for;
+  `listed` is then the last there was.
+- **`plugins.find`** looks through them too, apart from yours, and adds at most 4 of theirs
+  after your own. A hit for one is `{ listing, sure }`, with `listing` its `ListedPlugin`.
+- **`plugins.look`** `{ listing: id }` -> `{ found, which }`: fetches it and says what it
+  holds, as one of `suggested` does (its `repo`, `repoName` and `path` are empty), with
+  `listing` and `needsProject` too. `which` names the very one that was looked at: its repo,
+  its owner and its commit, by GitHub's numbers.
+- **`plugins.addListed`** `{ listing: id, which, digest, reach, projects?, everywhere? }` ->
+  `PluginsListResponse`. Adds the one you looked at, allows it and turns it on, in one press.
+  `which` is sent back as it came, and `digest` and `reach` are what was on the screen, as in
+  `plugins.addSuggested`.
+
+```ts
+type ListedPlugin = {
+  id: string; by: string;           // the repo's owner
+  name: string; title?: string; version?: string; description?: string;
+  adds: PluginAdds[]; needsProject?: true; page?: PluginPage;
+  listedAt: number; url: string;    // its folder on GitHub at that commit
+};
+```
+
+A plugin you've added from here has `from` in its `PluginView`: `{ listing, by, url,
+withdrawn?, blocked?, moved? }`.
+
 ### Requests
 
 The digest is of the files themselves, never of Threadbear's words for what they do,
