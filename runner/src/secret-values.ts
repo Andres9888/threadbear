@@ -232,6 +232,10 @@ export class KnownValues {
   private unanswered = new Set<string>();
   // Whether the last look read the secrets folder and the answers, or found none.
   private secretsRead: boolean;
+  // Whether a look has been at them at all, read or not.
+  private secretsLooked: boolean;
+  // Waiting for a look to have more to say (answered).
+  private waiting: (() => void)[] = [];
   private lookInFolders: boolean;
   private folderMs: number;
 
@@ -242,7 +246,7 @@ export class KnownValues {
     this.refuseOn = opts.refuseOn;
     this.onSplit = opts.onSplit;
     this.answersDir = opts.answersDir;
-    this.secretsRead = !opts.secretsDir && !opts.answersDir;
+    this.secretsRead = this.secretsLooked = !opts.secretsDir && !opts.answersDir;
     // Tests that check what's read, not how fast, give it longer: a busy
     // check host took over 5 s on 600 small files (7 Nov).
     this.folderMs = opts.folderMs ?? FOLDER_MS;
@@ -339,6 +343,31 @@ export class KnownValues {
     return true;
   }
 
+  // Waits till each of these folders has answered or been given up on, and the
+  // secrets folder been looked at: not for the other folders in the same look,
+  // as settled() does, nor again for one already given up on. vouchesFor()
+  // says how it went. False if there was nothing to wait for.
+  async answered(dirs: string[], ms: number): Promise<boolean> {
+    const end = Date.now() + ms;
+    let waited = false;
+    while (this.refreshing && (!this.secretsLooked || dirs.some((dir) => this.unanswered.has(dir)))) {
+      const left = end - Date.now();
+      if (left <= 0) break;
+      waited = true;
+      let timer: NodeJS.Timeout | undefined;
+      await new Promise<void>((r) => {
+        this.waiting.push(r);
+        timer = setTimeout(r, left);
+      });
+      clearTimeout(timer);
+    }
+    return waited;
+  }
+
+  private tellWaiting(): void {
+    for (const r of this.waiting.splice(0)) r();
+  }
+
   // Whether mask() is right for this folder now: looked through, and it
   // answered. One never looked through (home, an external drive) only
   // ever has the shape rules, as everywhere else.
@@ -354,7 +383,8 @@ export class KnownValues {
     return this.secretsRead && dirs.every((dir) => this.folderRead(dir));
   }
 
-  // Folders that didn't answer in time on the last look: stuck disks, say. Only
+  // Folders that didn't answer in time on the last look, or couldn't be read:
+  // stuck disks, say, or ones macOS keeps from us. Only
   // the shape rules cover what's in those, and `tb status` says so.
   get unread(): number {
     return this.unreadFolders.size;
@@ -371,6 +401,7 @@ export class KnownValues {
       // A folder that turned up during this look. Started here, before anyone
       // waiting on this one runs, so settled() sees there's more to wait for.
       if (this.lookAgain || [...this.folders.values()].some((at) => at === -Infinity)) void this.refresh();
+      this.tellWaiting();
     });
     return this.refreshing;
   }
@@ -396,15 +427,17 @@ export class KnownValues {
       else secretsRead = false;
     }
     this.secretsRead = secretsRead;
+    this.secretsLooked = true;
+    this.tellWaiting();
     const due = [...this.folders.entries()].filter(([d, at]) => at === -Infinity || started - at >= (this.onceOnly.has(d) ? (this.unreadFolders.has(d) ? ONCE_AGAIN_MS : Infinity) : REFRESH_MS)).map(([d]) => d);
     for (const dir of due) {
       // Set first: one marked due again during its look gets looked at again.
       this.folders.set(dir, started);
       this.owner = dir;
       let timer: NodeJS.Timeout | undefined;
-      const answered = await Promise.race([
-        this.lookInFolder(dir).then((there) => ({ there })),
-        new Promise<undefined>((r) => (timer = setTimeout(() => r(undefined), this.folderMs))),
+      const not = await Promise.race([
+        this.lookInFolder(dir),
+        new Promise<'unread'>((r) => (timer = setTimeout(() => r('unread'), this.folderMs))),
       ]);
       clearTimeout(timer);
       // This look's answer is in (unread below when there was none), unless
@@ -413,10 +446,10 @@ export class KnownValues {
       // Not counted as looked through: what's known from it stays. Nor is one
       // that's gone (a removed worktree): what its commands printed is still
       // in its thread's log.
-      if (answered) {
-        if (answered.there !== false) lookedIn.add(dir);
-        this.unreadFolders.delete(dir);
-      } else this.unreadFolders.add(dir);
+      if (!not) lookedIn.add(dir);
+      if (not === 'unread') this.unreadFolders.add(dir);
+      else this.unreadFolders.delete(dir);
+      this.tellWaiting();
     }
     // A file that's gone takes its values with it. An answer to ask_secret
     // doesn't, as those are kept in `sticky`.
@@ -454,8 +487,9 @@ export class KnownValues {
   }
 
   // The folder, up to its repo's root, and one level down (web/.env.local).
-  // False if it isn't there, or can't be read.
-  private async lookInFolder(dir: string): Promise<boolean> {
+  // Whether it couldn't be: gone, or there but not readable.
+  private async lookInFolder(dir: string): Promise<'gone' | 'unread' | undefined> {
+    let not: 'gone' | 'unread' | undefined;
     const seen = new Set<string>();
     const lookFor = async (d: string) => {
       if (seen.has(d)) return;
@@ -463,7 +497,8 @@ export class KnownValues {
       let entries;
       try {
         entries = await fsp.readdir(d, { withFileTypes: true });
-      } catch {
+      } catch (e) {
+        if (d === dir) not = (e as NodeJS.ErrnoException).code === 'ENOENT' ? 'gone' : 'unread';
         return;
       }
       const names = new Set<string>();
@@ -495,7 +530,7 @@ export class KnownValues {
       d = parent;
       await lookFor(d);
     }
-    return here !== undefined;
+    return not;
   }
 
   private async readSource(file: string, values: (text: string) => string[], sticky: boolean): Promise<void> {

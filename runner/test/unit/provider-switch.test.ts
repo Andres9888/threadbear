@@ -671,7 +671,7 @@ async function ranInFolder(accountId = 'codex-main') {
 function freshScrubber(h: ReturnType<typeof harness>, cwd: string) {
   const scrubber = new Scrubber({ env: {}, home: path.join(cwd, 'home') });
   h.runner.scrubber = scrubber;
-  const inner = scrubber.known as unknown as { lookInFolder(dir: string): Promise<boolean>; folderMs: number };
+  const inner = scrubber.known as unknown as { lookInFolder(dir: string): Promise<unknown>; folderMs: number };
   const real = inner.lookInFolder.bind(scrubber.known);
   let go = () => {};
   const held = new Promise<void>((r) => (go = r));
@@ -724,8 +724,95 @@ test("Stop while a moved thread's folder is being read ends the turn, and nothin
   assert.equal(st.rec.interruptedMessages?.length, 1, 'kept for the next one');
 });
 
+test('the wait for a folder ends as it answers, not with the others looked at after it', async () => {
+  const { h, thread, cwd, scrubber, hold, looked, go } = await ranInFolder();
+  const stuck = tmpDir('tb-stuck-');
+  hold(stuck);
+  scrubber.known.noteFolder(cwd);
+  scrubber.known.noteFolder(stuck);
+  h.runner.update({ threadId: thread.id, accountId: 'claude-3' });
+  h.runner.send(thread.id, 'next');
+  await until(() => looked.includes(stuck), 'the other folder to be looked at');
+  await tick(10);
+  assert.ok(h.adapter.sessions.length && h.adapter.last.sent.length, 'it went');
+  assert.match(h.adapter.last.sent[0].text, WORK);
+  go();
+});
+
+test("a turn's waits share one time limit, and its settings look is kept unless something was waited for after it", async () => {
+  for (const [left, looks] of [['nothing', 1], ['the new folder', 2]] as const) {
+    const { h, thread } = await ranInFolder();
+    const waits: { left: number }[] = [];
+    let known = false;
+    let looked = 0;
+    h.runner.handoffSecretsKnown = () => known;
+    h.runner.handoffSecretsRead = async (_rec, wait) => {
+      waits.push(wait!);
+      const waited = waits.length === 1 || (left === 'the new folder' && waits.length === 2);
+      if (waits.length === 2 && waited) known = true;
+      return waited;
+    };
+    h.runner.offThread = true as never;
+    h.runner.claudeLooks = (async (st: { rec: { cwd: string } }) => {
+      looked++;
+      return [false, true].map((grants) => ({ cwd: st.rec.cwd, grants }));
+    }) as never;
+    let given: unknown;
+    const start = h.runner.startSession.bind(h.runner);
+    h.runner.startSession = (st, account, forStart) => {
+      given = forStart;
+      start(st, account);
+    };
+    h.runner.update({ threadId: thread.id, accountId: 'claude-3' });
+    h.runner.send(thread.id, 'next');
+    await until(() => Boolean(h.adapter.sessions.length && h.adapter.last.sent.length), 'the message to go');
+    assert.equal(waits.length, 2);
+    assert.equal(waits[0], waits[1], 'one limit for both');
+    assert.equal(looked, looks, left);
+    assert.ok(given, 'the look goes with it, so none is taken on the main thread');
+  }
+});
+
+test('nothing more is waited for once the time is up', async () => {
+  const { h, st, cwd, hold, go } = await ranInFolder();
+  hold(cwd);
+  const wait = { left: 40 };
+  assert.equal(await h.runner.handoffSecretsRead(st.rec, wait), true);
+  assert.ok(wait.left <= 1);
+  wait.left = 0;
+  assert.equal(await h.runner.handoffSecretsRead(st.rec, wait), false);
+  go();
+});
+
+test("a folder that's there but can't be read isn't vouched for: not waited for, and the note says the work is left out", async () => {
+  const { h, thread, cwd, scrubber } = await ranInFolder();
+  fs.chmodSync(cwd, 0o000);
+  try {
+    for (const [accountId, sessions] of [['claude-3', h.adapter], ['codex-main', h.codex]] as const) {
+      const was = sessions.sessions.length;
+      h.runner.update({ threadId: thread.id, accountId });
+      h.runner.send(thread.id, 'next');
+      const began = Date.now();
+      await until(() => sessions.sessions.length > was && sessions.last.sent.length > 0, 'the message to go');
+      assert.ok(Date.now() - began < 3000, 'without the wait');
+      assert.match(sessions.last.sent[0].text, LEFT_OUT);
+      noPart(sessions.last.sent[0].text, KNOWN);
+      sessions.last.init();
+      sessions.last.result();
+      await tick();
+    }
+    assert.equal(scrubber.known.vouchesFor([cwd]), false);
+  } finally {
+    fs.chmodSync(cwd, 0o700);
+  }
+  scrubber.known.lookSoon(cwd);
+  await scrubber.known.settled();
+  assert.equal(scrubber.known.vouchesFor([cwd]), true, 'once it can be');
+});
+
 // The runner restarted, and the first message after finds its session gone.
-async function lostSession() {
+// `meanwhile`: before its CLI says so.
+async function lostSession(meanwhile: (t: Awaited<ReturnType<typeof ranInFolder>>) => string[] | undefined = () => undefined) {
   const t = await ranInFolder();
   t.h.codex.last.sink.exited();
   t.hold(t.cwd);
@@ -733,7 +820,7 @@ async function lostSession() {
   await until(() => Boolean(t.h.codex.last.sent.length && t.st.rt.session), 'the resume');
   const resumed = t.h.codex.last;
   assert.equal(resumed.opts.resume, true);
-  resumed.sink.exited(new SessionNotFoundError('gone'));
+  resumed.sink.exited(new SessionNotFoundError('gone'), meanwhile(t));
   await tick();
   assert.equal(t.h.codex.last, resumed, 'no fresh session before the folder has answered');
   assert.ok(t.st.rt.turn, 'the turn goes on meanwhile');
@@ -781,6 +868,48 @@ test("Stop during that wait ends the turn: its message doesn't go by itself, and
   assert.equal(after().length, 0);
   assert.equal(st.rec.interruptedMessages?.length, 1);
   assert.equal(h.events(thread.id).filter((e) => e.type === 'turn.completed').length, 2);
+});
+
+test("Stop during that wait saves what a CLI that had said its version never read, and queues another thread's again", async () => {
+  const { h, thread, st, go } = await lostSession((t) => {
+    // As an ACP CLI does before it loads the session.
+    t.h.codex.last.out({ kind: 'cliVersion', version: '1.2.3' });
+    t.h.runner.send(t.thread.id, 'from another thread', [], { notOwner: true });
+    assert.ok(t.st.rt.started);
+    return [...t.st.rt.turn!.messages];
+  });
+  assert.equal(st.rt.turn!.messages.length, 2);
+  // Not started again by the queue as the turn ends, so it can be looked at.
+  h.runner.holdTurns(thread.id, 'cloud');
+  h.runner.interrupt(thread.id, { byMike: true });
+  assert.equal(st.rec.interruptedMessages?.length, 1);
+  assert.deepEqual(st.rec.queue.map((q) => [q.text, q.notOwner]), [['from another thread', true]]);
+  go();
+});
+
+test("a turn held back after that wait leaves the next one to find the session gone, and get the note", async () => {
+  for (const check of ['heldAtDispatch', 'outsideAtDispatch', 'account'] as const) {
+    const { h, thread, st, go, after } = await lostSession();
+    const { heldAtDispatch, outsideAtDispatch } = h.runner;
+    const get = h.runner.accounts.get.bind(h.runner.accounts);
+    const once = () => {
+      h.runner.failTurn(st, 'held');
+      return true;
+    };
+    if (check === 'account') h.runner.accounts.get = () => undefined;
+    else h.runner[check] = once;
+    go();
+    await until(() => !st.rt.turn, 'the turn to end');
+    assert.equal(after().length, 0);
+    assert.equal(st.rec.sessionUsed, true, check);
+    Object.assign(h.runner, { heldAtDispatch, outsideAtDispatch });
+    h.runner.accounts.get = get;
+    h.runner.send(thread.id, 'and now');
+    await until(() => Boolean(after()[0]?.sent.length), 'the resume');
+    after()[0]!.sink.exited(new SessionNotFoundError('gone'));
+    await until(() => Boolean(after()[1]?.sent.length), 'the fresh session');
+    assert.match(after()[1]!.sent[0].text, WORK, check);
+  }
 });
 
 test('a message after Stop during that wait goes once, and still gets its fresh session and note', async () => {

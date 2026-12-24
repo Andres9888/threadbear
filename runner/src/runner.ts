@@ -160,7 +160,7 @@ import { newRuntime } from './runner/runtime.ts';
 import { FolderCache } from './folder-cache.ts';
 import { worktreesPart, type WorktreesPart } from './runner/worktrees.ts';
 import { networkPart, type NetworkPart } from './runner/network.ts';
-import { keptElsewhere, nowKept, poolsPart, type PoolsPart } from './runner/pools.ts';
+import { HANDOFF_SECRETS_MS, keptElsewhere, nowKept, poolsPart, type PoolsPart } from './runner/pools.ts';
 import { handoversPart, type HandoversPart } from './runner/handovers.ts';
 import { movesPart, type MovesPart } from './runner/moves.ts';
 import { movingFreezes, movingPacked, PACKED_REFUSAL, type ThreadMoving } from './moves.ts';
@@ -408,6 +408,9 @@ export type Turn = {
   // goes unread.
   mail?: HeldMail[];
   mailCarrier?: string;
+  // What the CLI that's gone never read (onExited), while the turn waits to
+  // go again on a fresh session: a Stop meanwhile saves it.
+  unreceived?: string[];
   // Opened by the runner for work the CLI started itself (a background
   // shell or async subagent finished, or a background subagent asked for
   // approval). There's no user.message.
@@ -3905,8 +3908,9 @@ export class Runner {
     // what's secret in its folders. Looked at from now on for any new CLI, as
     // one that can't resume gets a note too. One due already waits here, before
     // the look below; one that comes of a move after this, further down.
+    const secretsWait = { left: HANDOFF_SECRETS_MS };
     if (!rt.session && !this.handoffSecretsKnown(rec) && rec.handoff) {
-      await this.handoffSecretsRead(rec);
+      await this.handoffSecretsRead(rec, secretsWait);
       if (gone()) return;
     }
     // For a new CLI: looked at here, after the waits above, and used only
@@ -3977,13 +3981,17 @@ export class Runner {
       if (gone()) return;
     }
     // A handoff note due since the wait above (a move this turn made, or one
-    // Mike did meanwhile) waits too. Nothing waits after this, so the checks
-    // below are of the thread as it is when the note is written.
-    if (!rt.session && rec.handoff && !this.handoffSecretsKnown(rec)) {
-      await this.handoffSecretsRead(rec);
+    // Mike did meanwhile) waits too, for what's left of the same time. Nothing
+    // waits after this, so the checks below are of the thread as it is when
+    // the note is written.
+    while (!rt.session && rec.handoff && !this.handoffSecretsKnown(rec)) {
+      const waited = await this.handoffSecretsRead(rec, secretsWait);
       if (gone()) return;
-      // Its look was taken before that wait: startSession looks for itself.
-      forStart = undefined;
+      if (!waited) break;
+      // Its look was taken before that wait: looked at again.
+      if (forStart) forStart = await look();
+      if (forStart === 'gone') return;
+      if (forStart && !looksCover(forStart, rec, true)) forStart = undefined;
     }
     // Once more after the slot and look waits above, as nothing below waits.
     if (this.heldAtDispatch(st, msg)) return;
@@ -5729,7 +5737,8 @@ export class Runner {
         // turn stopped meanwhile, or a runner that is, ends it as at any time
         // before its message goes, and the next look finds the same session gone.
         if (!inUse && (rt.carried || rec.lastTurnCompletedSeq > 0) && !this.handoffSecretsKnown(rec, this.lostHandoff(st))) {
-          void this.handoffSecretsRead(rec, () => this.lostHandoff(st))
+          turn.unreceived = unreceived;
+          void this.handoffSecretsRead(rec, undefined, () => this.lostHandoff(st))
             .then(() => {
               // Ended or stopped meanwhile: its message must not go after all.
               if (rt.deleted || rt.turn !== turn || rt.session) return;
@@ -5768,7 +5777,6 @@ export class Runner {
   // nothing to send it on or with.
   retryOnFresh(st: ThreadState, inUse: boolean): boolean {
     const { rec, rt } = st;
-    this.cli(st, { kind: 'retryFresh' });
     if (inUse) {
       rec.sessionUsed = true;
       // The old session goes on, not the fresh one the brief was for.
@@ -5785,15 +5793,9 @@ export class Runner {
         if (before.inFlight) rec.vaultInFlight = true;
         else delete rec.vaultInFlight;
       }
-    } else {
-      rec.sessionUsed = false;
-      rec.nativeSessionId = crypto.randomUUID();
-      rec.sessionCostTotal = 0;
-      delete rec.cliVersion;
     }
     const account = this.accounts.get(rec.accountId);
     if (account && rt.turn) {
-      if (!inUse) this.emit(st, { type: 'system.note', text: "Couldn't resume the earlier session, so this is a new one." }, rt.turn.turnId);
       const turn = rt.turn;
       const log = this.store.log(rec.id);
       const msgs = log.read(Math.max(1, log.lastSeq - 200), log.lastSeq).filter((e) => e.type === 'user.message' && e.turnId === turn.turnId);
@@ -5804,10 +5806,15 @@ export class Runner {
       // Moved to Codex meanwhile (Gemini's third review): as deliver's last look.
       if (first && first.type === 'user.message' && this.outsideAtDispatch(st, { turnId: turn.turnId, text: first.text, images: first.images, ...(turn.byOwner ? { byOwner: true as const } : {}), ...(turn.outside ? { outside: turn.outside } : {}) })) return true;
       if (first && first.type === 'user.message') {
+        this.cli(st, { kind: 'retryFresh' });
+        // Not before the checks above: held there, the next turn has still to
+        // find the session gone, and be told where the thread got to.
+        if (!inUse) this.emit(st, { type: 'system.note', text: "Couldn't resume the earlier session, so this is a new one." }, turn.turnId);
         // The fresh session starts knowing where the thread got to: a
         // transcript carried to a new folder that wouldn't resume gets
         // the move's note, any other thread with earlier turns the
         // not-found one.
+        turn.unreceived = undefined;
         turn.deliveryKnown = false;
         turn.startedMessages = undefined;
         turn.foreignOutput = false;
@@ -5848,6 +5855,12 @@ export class Runner {
             (turn.mergedCeilings ??= new Map()).set(key, prev ? lowerMode(prev, siblingReplayed.ceiling) : siblingReplayed.ceiling);
             this.noteTurnCeiling(st, siblingReplayed.ceiling);
           }
+        }
+        if (!inUse) {
+          rec.sessionUsed = false;
+          rec.nativeSessionId = crypto.randomUUID();
+          rec.sessionCostTotal = 0;
+          delete rec.cliVersion;
         }
         const earlier = rec.lastTurnCompletedSeq > 0;
         if (!inUse && (rt.carried || earlier) && !(command && /^\/clear\b/i.test(first.text.trim()))) {
@@ -6876,7 +6889,7 @@ export class Runner {
     const { rec, rt } = st;
     const turn = rt.turn;
     if (!turn || (!turn.interruptRequested && !forHandover) || turn.local || rt.editing) return;
-    const unreceived = new Set(result?.unreceived);
+    const unreceived = new Set([...(result?.unreceived ?? []), ...(turn.unreceived ?? [])]);
     // The notice in front of a message the CLI never read wasn't read
     // either (Codex takes one while it starts and drops it unread on Stop),
     // so it waits for the next message again, whatever becomes of that

@@ -62,7 +62,8 @@ const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n) + '…' : s
 
 // What the thread index makes of each call, edit and result, by seq: the one
 // say on which result is whose, what's withheld and what's shown at all. One
-// it drops (a result of a call it doesn't know, or has let go of) isn't here.
+// it drops (a result of a call it doesn't know, or has let go of) isn't here,
+// nor are search_threads' results, which it leaves out as copies.
 // Started again where events are missing (between a long thread's start and its
 // recent end), as an id can be used again there by a call that isn't here.
 function workShown(events: PersistedEvent[]): Map<number, RawDoc> {

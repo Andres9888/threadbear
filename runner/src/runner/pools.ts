@@ -27,7 +27,7 @@ import { refusalHoldMs } from '../sign-in-state.ts';
 
 // How long a turn waits for a handoff note's folders to be read for secrets
 // (handoffSecretsRead) before going without the thread's work in the note.
-const HANDOFF_SECRETS_MS = 10_000;
+export const HANDOFF_SECRETS_MS = 10_000;
 
 // A Claude 5-hour rejection ("You've hit your 5-hour limit") should wait on
 // the 5-hour window's reset instead of letting blockedUntil pick a tighter
@@ -1580,6 +1580,8 @@ export const poolsPart = {
   // Whether what's secret in the folders a handoff note's commands ran in
   // (where the thread was, and where it is) has been read, so masking the
   // note can be trusted. Has them looked at if they weren't yet, as sync does.
+  // Not asked of folders it was in before those: after a restart only the
+  // rules and the withholding cover what was printed there.
   handoffSecretsKnown(this: Runner, rec: ThreadRecord, from = rec.handoff): boolean {
     const { known } = this.scrubber;
     known.noteFolder(rec.cwd);
@@ -1595,13 +1597,21 @@ export const poolsPart = {
     return rt.carried ?? { fromCwd: (rec.handoff ?? rec.moved)?.fromCwd ?? rec.cwd, fromAccountId: rec.accountId, lost: true };
   },
 
-  // Waits for those to be read, just before a note is written. Again if the
-  // thread moved while it waited. A folder that's gone answers at once, and
-  // one that never answers is given up on (secret-values.ts), then not waited
-  // for the next time. The caller asks after it whether the turn still stands.
-  async handoffSecretsRead(this: Runner, rec: ThreadRecord, from = () => rec.handoff): Promise<void> {
-    const end = Date.now() + HANDOFF_SECRETS_MS;
-    for (let i = 0; i < 3 && !this.handoffSecretsKnown(rec, from()); i++) await this.scrubber.known.settled(Math.max(0, end - Date.now()));
+  // Waits for those to be read, just before a note is written, and no longer.
+  // Again if the thread moved while it waited. A folder that's gone answers at
+  // once, and one that never answers, or can't be read, is given up on
+  // (secret-values.ts), then not waited for the next time. `wait` is what's
+  // left of the turn's time for it. True if it waited: the caller asks then
+  // whether the turn still stands.
+  async handoffSecretsRead(this: Runner, rec: ThreadRecord, wait = { left: HANDOFF_SECRETS_MS }, from = () => rec.handoff): Promise<boolean> {
+    let waited = false;
+    while (wait.left > 0 && !this.handoffSecretsKnown(rec, from())) {
+      const began = Date.now();
+      if (!(await this.scrubber.known.answered([rec.cwd, from()?.fromCwd ?? rec.cwd], wait.left))) break;
+      wait.left -= Date.now() - began;
+      waited = true;
+    }
+    return waited;
   },
 
   // Those of these messages the user didn't type though nothing on them says
@@ -1613,7 +1623,9 @@ export const poolsPart = {
     const opening = events.find((e) => e.type === 'user.message');
     if (!opening) return not;
     // Started for a thread on another Mac, it can have only a ceiling to say
-    // so (new-threads.ts, startCeiling), and outside content only its note.
+    // so (new-threads.ts, startCeiling), and outside content only its note:
+    // not even that with the holds off (markOutside), so one with no starter
+    // named then passes for the user's.
     const held = (e: PersistedEvent) => e.type === 'system.note' && e.turnId === opening.turnId && typeof holdOfNote(e.text) === 'string';
     if (rec.startedBy || rec.scheduleStartCeiling || events.some(held)) not.add(opening.seq);
     const log = this.store.log(rec.id);
