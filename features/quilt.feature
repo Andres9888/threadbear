@@ -74,6 +74,15 @@ Feature: The quilt
     Then a picture is on the clipboard
 
   @quilt @quilt.share
+  Scenario: Copying the video puts its file on the clipboard
+    Given I've seen all of my quilt
+    When I open the quilt from Open Anything
+    And I share my quilt
+    Then the share animation is playing
+    When I copy the quilt's video
+    Then the video is on the clipboard
+
+  @quilt @quilt.share
   Scenario: Saving puts the animation in Downloads as a video
     Given I've seen all of my quilt
     When I open the quilt from Open Anything

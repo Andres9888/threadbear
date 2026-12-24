@@ -47,6 +47,7 @@ use x11rb::{
     wrapper::ConnectionExt as _,
 };
 
+use crate::linux::offered;
 use gpui::{ClipboardItem, Image, ImageFormat, hash};
 use strum::IntoEnumIterator;
 
@@ -979,6 +980,30 @@ impl Clipboard {
             server_handle: join_handle,
         });
         Ok(Self { inner: ctx })
+    }
+
+    /// Ours: every form of the item another app can ask for (linux/offered.rs).
+    pub(crate) fn set_item(&self, item: &ClipboardItem, selection: ClipboardKind) -> Result<()> {
+        let mut data = Vec::new();
+        for (mime_type, bytes) in offered::pictures_and_files(item) {
+            let format = self
+                .inner
+                .server
+                .conn
+                .intern_atom(false, mime_type.as_bytes())
+                .map_err(into_unknown)?
+                .reply()
+                .map_err(into_unknown)?
+                .atom;
+            data.push(ClipboardData { bytes, format });
+        }
+        if let Some(words) = offered::words(item) {
+            data.push(ClipboardData {
+                bytes: words.into_bytes(),
+                format: self.inner.atoms.UTF8_STRING,
+            });
+        }
+        self.inner.write(data, selection, WaitConfig::None)
     }
 
     pub(crate) fn set_text(

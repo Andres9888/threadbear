@@ -4,7 +4,7 @@
 import { Given, Then, When } from '@cucumber/cucumber';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { okValue } from '../support/driver.ts';
+import { pastedFile, pastedPicture } from '../support/other-app.ts';
 import type { ThreadbearWorld } from '../support/world.ts';
 
 type Open = { page: 'celebration' | 'hanging' | 'share'; celebrating: string | null; drawn: boolean; sewn: boolean; pointedAt: string | null; shareFrame: boolean; saved: string | null };
@@ -144,10 +144,30 @@ When("I copy the quilt's picture", async function (this: ThreadbearWorld) {
 Then('a picture is on the clipboard', async function (this: ThreadbearWorld) {
   let bytes = 0;
   for (const until = Date.now() + 15_000; Date.now() < until && !bytes;) {
-    bytes = Number(okValue(await this.app.do({ cmd: 'clipboard', type: 'image' })));
+    bytes = await pastedPicture(this);
     if (!bytes) await new Promise((resolve) => setTimeout(resolve, 200));
   }
   assert.ok(bytes > 50_000, `the clipboard's picture is ${bytes} bytes`);
+});
+
+When("I copy the quilt's video", async function (this: ThreadbearWorld) {
+  await this.app.do({ cmd: 'clipboard', set: 'no video yet' });
+  const where = process.platform === 'linux' ? 'Save the video in Downloads and copy it' : 'Copy the video';
+  await this.app.do({ cmd: 'click', title: `${where}, to paste into a post or a message` });
+});
+
+Then('the video is on the clipboard', { timeout: 120_000 }, async function (this: ThreadbearWorld) {
+  let file = '';
+  for (const until = Date.now() + 90_000; Date.now() < until && !file;) {
+    file = await pastedFile(this);
+    if (!file) await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  assert.match(file, /threadbear-5000-threads(-\d+)?\.mp4$/);
+  const video = fs.readFileSync(file);
+  // Linux copies the one in Downloads, which is this computer's own.
+  if (process.platform === 'linux') fs.rmSync(file);
+  assert.equal(video.toString('latin1', 4, 8), 'ftyp');
+  assert.ok(video.length > 500_000, `the video is ${video.length} bytes`);
 });
 
 When("I save the quilt's video", async function (this: ThreadbearWorld) {

@@ -10,6 +10,7 @@ use strum::IntoEnumIterator;
 use wayland_client::{Connection, protocol::wl_data_offer::WlDataOffer};
 use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1;
 
+use crate::linux::offered;
 use crate::linux::platform::{PIPE_READ_TIMEOUT, read_fd_with_timeout};
 use gpui::{ClipboardEntry, ClipboardItem, Image, ImageFormat, hash};
 
@@ -20,6 +21,16 @@ pub(crate) const FILE_LIST_MIME_TYPE: &str = "text/uri-list";
 
 /// Text mime types that we'll accept from other programs.
 pub(crate) const ALLOWED_TEXT_MIME_TYPES: [&str; 2] = ["text/plain;charset=utf-8", "UTF8_STRING"];
+
+/// Ours: every MIME type a copy can be pasted as (linux/offered.rs).
+pub(crate) fn offered_mime_types(item: &ClipboardItem) -> Vec<&'static str> {
+    let words = offered::words(item).map_or(&[][..], |_| &TEXT_MIME_TYPES[..]);
+    offered::pictures_and_files(item)
+        .into_iter()
+        .map(|(mime_type, _)| mime_type)
+        .chain(words.iter().copied())
+        .collect()
+}
 
 pub(crate) struct Clipboard {
     connection: Connection,
@@ -174,9 +185,20 @@ impl Clipboard {
         self.self_mime.clone()
     }
 
-    pub fn send(&self, _mime_type: String, fd: OwnedFd) {
-        if let Some(text) = self.contents.as_ref().and_then(|contents| contents.text()) {
-            self.send_bytes(fd, text.as_bytes().to_owned());
+    /// Ours: the form asked for, not always the words (linux/offered.rs).
+    pub fn send(&self, mime_type: String, fd: OwnedFd) {
+        let Some(contents) = self.contents.as_ref() else {
+            return;
+        };
+        let bytes = if TEXT_MIME_TYPES.contains(&mime_type.as_str()) {
+            offered::words(contents).map(String::into_bytes)
+        } else {
+            offered::pictures_and_files(contents)
+                .into_iter()
+                .find_map(|(offered, bytes)| (offered == mime_type).then_some(bytes))
+        };
+        if let Some(bytes) = bytes.filter(|bytes| !bytes.is_empty()) {
+            self.send_bytes(fd, bytes);
         }
     }
 

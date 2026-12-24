@@ -255,7 +255,9 @@ woken at the GIF's own pace rather than drawn at every display frame
 app shim. `desktop/vendor/gpui-pre-windows` tells GPUI where the pointer
 went, then sends `MouseExited`, when it leaves a window: upstream only cleared
 the window's hovered flag, so hover buttons and tooltips stayed up after the
-pointer left onto the desktop. The published
+pointer left onto the desktop. It also puts copied files on the clipboard.
+`desktop/vendor/gpui-pre-linux` offers copied pictures and files to other apps:
+upstream only offers words. The published
 crates are separate commits from our changes; retain those patches on an
 update, or remove a patch once upstream includes it.
 

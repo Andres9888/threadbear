@@ -254,6 +254,8 @@ export interface Driver {
   shot(file: string): Promise<void>;
   /** Quits the app and opens it again, keeping its data and its settings. */
   relaunch(between?: () => void): Promise<void>;
+  /** The X screen the app's on, if it's on one. */
+  screen(): string | undefined;
   /** The app's own log so far (the connection, failed requests, notices). */
   appLog(): Promise<string>;
   stop(): Promise<void>;

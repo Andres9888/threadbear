@@ -237,6 +237,11 @@ export class GpuiDriver implements Driver {
     });
   }
 
+  /** The X screen the app's on, for a program that shares its clipboard. */
+  screen(): string | undefined {
+    return this.display ?? process.env.DISPLAY;
+  }
+
   /** Beside the automation file, where a scripted app writes its log (app_log.rs). */
   async appLog(): Promise<string> {
     try {

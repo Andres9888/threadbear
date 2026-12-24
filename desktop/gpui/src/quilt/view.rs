@@ -273,7 +273,7 @@ impl QuiltView {
     // The share buttons.
 
     /// The still picture as a PNG, made off the main thread and copied.
-    fn copy_picture(&mut self, done: Done, cx: &mut Context<Self>) {
+    fn copy_picture(&mut self, cx: &mut Context<Self>) {
         let Some(artist) = self.sharing.artist.clone() else {
             return;
         };
@@ -285,10 +285,7 @@ impl QuiltView {
                     ImageFormat::Png,
                     png,
                 )));
-                if done == Done::Posted {
-                    this.open_post(cx);
-                }
-                this.say_done(done, cx);
+                this.say_done(Done::CopiedPicture, cx);
             })
             .ok();
         })
@@ -318,14 +315,6 @@ impl QuiltView {
         let text = format!("{} threads in Threadbear", rules::with_commas(threads));
         let text = text.replace(' ', "%20").replace(',', "%2C");
         crate::open_gate::open_web(&format!("https://x.com/intent/post?text={text}"), cx);
-    }
-
-    fn post(&mut self, cx: &mut Context<Self>) {
-        if super::COPIES_FILES {
-            self.with_video(For::Post, cx);
-        } else {
-            self.copy_picture(Done::Posted, cx);
-        }
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
@@ -376,27 +365,44 @@ impl QuiltView {
     }
 
     fn use_video(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
-        match self.sharing.wanted.take() {
-            Some(For::Copy) => {
-                super::copy_file(path);
-                self.say_done(Done::CopiedVideo, cx);
-            }
-            Some(For::Post) => {
-                super::copy_file(path);
-                self.open_post(cx);
-                self.say_done(Done::Posted, cx);
-            }
-            Some(For::Save) => match super::save_to_downloads(path) {
-                Ok(saved) => self.sharing.saved = Some(saved),
+        cx.notify();
+        let Some(wanted) = self.sharing.wanted.take() else {
+            return;
+        };
+        let mut file = path.to_path_buf();
+        if wanted == For::Save || super::COPIES_FROM_DOWNLOADS {
+            file = match self.in_downloads(path) {
+                Ok(saved) => saved,
                 Err(e) => {
                     super::log(&format!("can't save the video: {e}"));
                     self.sharing.video = Video::Failed;
-                    self.sharing.wanted = Some(For::Save);
+                    self.sharing.wanted = Some(wanted);
+                    return;
                 }
-            },
-            None => {}
+            };
         }
-        cx.notify();
+        match wanted {
+            For::Copy => {
+                super::copy_file(&file, cx);
+                self.say_done(Done::CopiedVideo, cx);
+            }
+            For::Post => {
+                super::copy_file(&file, cx);
+                self.open_post(cx);
+                self.say_done(Done::Posted, cx);
+            }
+            For::Save => {}
+        }
+    }
+
+    /// The video in Downloads, put there once.
+    fn in_downloads(&mut self, film: &std::path::Path) -> std::io::Result<PathBuf> {
+        if let Some(saved) = self.sharing.saved.as_ref().filter(|p| p.exists()) {
+            return Ok(saved.clone());
+        }
+        let saved = super::save_to_downloads(film)?;
+        self.sharing.saved = Some(saved.clone());
+        Ok(saved)
     }
 
     /// A video button's words: what it does, or how that's going.
@@ -493,19 +499,22 @@ impl QuiltView {
             Some(Done::Posted) => "Copied, paste it in",
             _ => self.video_words(For::Post, "Post on X"),
         };
-        let copies = super::COPIES_FILES;
         let buttons = h_flex()
             .justify_center()
             .gap(px(10.))
-            .children(copies.then(|| {
+            .child(
                 button(
                     "quilt-copy-video",
                     copy_video,
-                    "Copy the video, to paste into a post or a message",
+                    if super::COPIES_FROM_DOWNLOADS {
+                        "Save the video in Downloads and copy it, to paste into a post or a message"
+                    } else {
+                        "Copy the video, to paste into a post or a message"
+                    },
                     true,
                 )
-                .on_click(cx.listener(|this, _, _, cx| this.with_video(For::Copy, cx)))
-            }))
+                .on_click(cx.listener(|this, _, _, cx| this.with_video(For::Copy, cx))),
+            )
             .child(
                 button(
                     "quilt-copy",
@@ -515,9 +524,9 @@ impl QuiltView {
                         "Copy picture"
                     },
                     "Copy the finished picture",
-                    !copies,
+                    false,
                 )
-                .on_click(cx.listener(|this, _, _, cx| this.copy_picture(Done::CopiedPicture, cx))),
+                .on_click(cx.listener(|this, _, _, cx| this.copy_picture(cx))),
             )
             .child(
                 button("quilt-save", save.0, save.1, false)
@@ -527,14 +536,10 @@ impl QuiltView {
                 button(
                     "quilt-post",
                     post,
-                    if copies {
-                        "Copy the video and open a post to paste it into"
-                    } else {
-                        "Copy the picture and open a post to paste it into"
-                    },
+                    "Copy the video and open a post to paste it into",
                     false,
                 )
-                .on_click(cx.listener(|this, _, _, cx| this.post(cx))),
+                .on_click(cx.listener(|this, _, _, cx| this.with_video(For::Post, cx))),
             );
         v_flex()
             .id("quilt-share")

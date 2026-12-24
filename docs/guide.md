@@ -783,8 +783,9 @@ what it is and how far along you are.
 greyed out. **Copy video** copies it as a video to paste into X, Slack or a
 message. **Copy picture** copies the finished picture, **Save video** puts the
 video in Downloads, and **Post on X** copies the video and opens a post for you to
-paste it into. On Windows and Linux you can't copy the video yet: save it, or copy
-the picture. Nothing leaves your computer until you paste it somewhere.
+paste it into. On Linux, copying the video puts it in Downloads too, as a browser
+there often can't read it anywhere else. Nothing leaves your computer until you
+paste it somewhere.
 
 Deleting threads or missing a day never takes a square away. The iPhone app, the
 Android app and the website don't have the quilt.

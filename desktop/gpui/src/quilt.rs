@@ -465,13 +465,13 @@ fn log(message: &str) {
     threadbear_client::log::write("quilt", message);
 }
 
-/// Whether a file can be copied, to paste into a post or a message. GPUI's
-/// clipboard only reads them, so Windows and Linux need code of their own;
-/// there, the video is saved and the picture is what's copied.
-pub(super) const COPIES_FILES: bool = cfg!(target_os = "macos");
+/// Whether a copied video is the one in Downloads. Browsers on Linux are often
+/// snaps or flatpaks, which can't read a hidden folder like the app's cache.
+pub(super) const COPIES_FROM_DOWNLOADS: bool = cfg!(target_os = "linux");
 
+/// Copies a file, to paste into a post or a message.
 #[cfg(target_os = "macos")]
-fn copy_file(path: &Path) {
+fn copy_file(path: &Path, _cx: &mut App) {
     use objc2_app_kit::{NSPasteboard, NSPasteboardTypeFileURL};
     use objc2_foundation::{NSString, NSURL};
     let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
@@ -484,8 +484,15 @@ fn copy_file(path: &Path) {
     let _ = board.setString_forType(&address, unsafe { NSPasteboardTypeFileURL });
 }
 
+/// The vendored Windows and Linux platforms put files on the clipboard;
+/// GPUI's Mac one only reads them.
 #[cfg(not(target_os = "macos"))]
-fn copy_file(_path: &Path) {}
+fn copy_file(path: &Path, cx: &mut App) {
+    let files = ExternalPaths(vec![path.to_path_buf()].into());
+    cx.write_to_clipboard(ClipboardItem {
+        entries: vec![ClipboardEntry::ExternalPaths(files)],
+    });
+}
 
 /// Writes the video to the app's own cache, where a copied one has to stay
 /// until it's pasted.
