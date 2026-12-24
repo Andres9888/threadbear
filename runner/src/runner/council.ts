@@ -34,7 +34,7 @@ import path from 'node:path';
 import type { Runner, ThreadState } from '../runner.ts';
 import type { RunnerPart } from './part.ts';
 import type { TimerHandle } from '../clock.ts';
-import type { Account, Action, TurnOutcome } from '../protocol.ts';
+import type { Account, Action, Pool, TurnOutcome } from '../protocol.ts';
 import { ErrorCode, LIMITS, RpcError, sentByAgent } from '../protocol.ts';
 import type { QueuedSend, ThreadRecord } from '../store.ts';
 import { experimentOn } from '../experiments.ts';
@@ -51,7 +51,7 @@ import { fromMike, oneLine } from './messages.ts';
 import { heldMode } from './outside.ts';
 import { keptFrom } from './pools.ts';
 import { ceilingMode } from './ceiling.ts';
-import { councilPool, keptForPool, labOfModel, paidPerToken, poolKeeping, poolsWithFolders, reviewMode, reviewPicker } from './lab-review.ts';
+import { keptForPool, labOfModel, paidPerToken, poolKeeping, poolsWithFolders, reviewMode, reviewPicker } from './lab-review.ts';
 import {
   ASKED_QUEUED, COUNCIL_NOT_STARTED_REASON, COUNCIL_QUEUED, COUNCIL_QUEUE_MS, COUNCIL_START_REASON, SCRIPT_INLINE_CHARS, notStartedNotice, COUNCIL_ANSWER_REASON, COUNCIL_WORK_REASON, COUNCIL_ATTACK_MS, COUNCIL_CAP_MS, COUNCIL_CHAIR_MS, COUNCIL_EXPERIMENT, COUNCIL_FACTS, COUNCIL_LABEL, COUNCIL_MEASURE_MS, COUNCIL_PICK_MS,
   COUNCIL_REPLACE_MS, COUNCIL_ROUND_MS, COUNCIL_SCRIPT_MS, COUNCIL_SEATS, COUNCIL_USAGE, FRESH_EYES_SYSTEM, COUNCIL_ASKED_REASON, COUNCIL_OWN_LIMIT,
@@ -131,8 +131,13 @@ function asBegun(rec: ThreadRecord): ThreadRecord {
 // Whose logins its later seats and chair are picked from: its pool's, or null
 // for the open ones. Undefined for one begun on a release that wrote down
 // neither its folder nor its pool: by the thread's own folder, as then.
-function poolBegunOn(c: CouncilRecord): string | null | undefined {
-  return c.poolId ?? (c.folder ? null : undefined);
+function poolBegunOn(runner: Runner, c: CouncilRecord): Pool | null | undefined {
+  if (c.poolId === undefined) return c.folder ? null : undefined;
+  // Two may share an id, one listed with no login here and one in force: it is
+  // the one with a login it began with. Gone: nobody's.
+  const named = [...runner.poolsWithLoginless(), ...runner.pools()].filter((p) => p.id === c.poolId);
+  const pool = named.find((p) => p.accountIds.some((a) => c.poolLogins?.includes(a))) ?? (c.poolLogins ? undefined : named[0]);
+  return { id: c.poolId, title: c.poolId, ...pool, accountIds: (pool?.accountIds ?? []).filter((a) => c.poolLogins?.includes(a) ?? true) };
 }
 
 // The folder the council is about, or the repo it was a worktree of when that
@@ -167,7 +172,7 @@ export const councilPart = {
   // logins. A login billed per token sits only when `councilSeats` names it.
   // `only`: that pool's logins alone, wherever the thread is, or null for the
   // open ones'.
-  councilCandidates(this: Runner, rec: ThreadRecord, only: string | null = poolKeeping(this, rec)?.id ?? null): CouncilSeatPick[] {
+  councilCandidates(this: Runner, rec: ThreadRecord, only: Pool | null = poolKeeping(this, rec) ?? null): CouncilSeatPick[] {
     const named = listFrom(this.cfg.home, 'councilSeats');
     const list = named ?? [...(this.cfg.labPanel ?? []), ...DEFAULT_SEATS];
     const pick = reviewPicker(this, rec, [], only);
@@ -204,7 +209,8 @@ export const councilPart = {
         : `it names ${oneLine(m.said, 200)}, which is ${inside}`;
       const why = `${what}. A council asked from here would send it to logins outside that pool, so nothing was sent.`;
       // Moving there helps only if a council could sit there.
-      const labs = this.pools().some((p) => p.id === m.poolIds[0]) ? this.councilCandidates(rec, m.poolIds[0]) : [];
+      const here = this.pools().find((p) => p.id === m.poolIds[0]);
+      const labs = here ? this.councilCandidates(rec, here) : [];
       if (labs.length < 2) {
         const few = `${title} has logins with room on ${labs.length ? `only one lab (${labs[0]!.lab})` : 'no lab'} on this machine and a council needs two, so moving this thread there wouldn't help for now.`;
         return { what, agent: `${why} ${few} Tell the user that, or ask something that leaves it out.`, user: `${why} ${few} Leave it out of the question, or try again when that pool has room on two labs.` };
@@ -240,8 +246,7 @@ export const councilPart = {
   // for one kept to a pool, only that pool's. Asked each time something is
   // sent, as a thread can change logins while its council runs.
   councilMayTell(this: Runner, c: CouncilRecord, accountId: string): boolean {
-    if (c.poolLogins && !c.poolLogins.includes(accountId)) return false;
-    return c.poolId === undefined || Boolean(councilPool(this, c.poolId)?.accountIds.includes(accountId));
+    return c.poolId === undefined || Boolean(poolBegunOn(this, c)?.accountIds.includes(accountId));
   },
 
   // The same for a thread about to be made for one in `cwd`: a pool that keeps
@@ -766,7 +771,7 @@ export const councilPart = {
   startCouncilChair(this: Runner, st: ThreadState, kind: 'picker' | 'chair'): CouncilChair | undefined {
     const { rec } = st;
     const c = rec.council!;
-    const pick = reviewPicker(this, asBegun(rec), [], poolBegunOn(c));
+    const pick = reviewPicker(this, asBegun(rec), [], poolBegunOn(this, c));
     const minutes = Math.round((kind === 'picker' ? COUNCIL_PICK_MS : COUNCIL_CHAIR_MS) / 60_000);
     for (const r of [...(listFrom(this.cfg.home, 'councilChair') ?? []), ...DEFAULT_CHAIRS]) {
       const account = pick(r.provider);
@@ -1273,7 +1278,7 @@ export const councilPart = {
     const seat = c.seats.find((s) => s.threadId === w.threadId);
     const left = Date.parse(c.deadline) - this.clock.now();
     if (!run || run.starting || !seat || c.phase !== 'round1' || left < COUNCIL_REPLACE_MS) return false;
-    const next = this.councilCandidates(asBegun(rec), poolBegunOn(c)).find((p) => !c.seats.some((s) => s.lab === p.lab) && !c.seats.some((s) => this.threads.get(s.threadId)?.rec.accountId === p.accountId));
+    const next = this.councilCandidates(asBegun(rec), poolBegunOn(this, c)).find((p) => !c.seats.some((s) => s.lab === p.lab) && !c.seats.some((s) => this.threads.get(s.threadId)?.rec.accountId === p.accountId));
     if (!next) return false;
     run.starting = true;
     Object.assign(seat, { state: 'gone', why: `its login ran out of room, and ${next.lab} took its place` });

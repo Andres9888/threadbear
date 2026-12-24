@@ -518,16 +518,15 @@ export const labReviewPart = {
 // pool its folder is kept for, if it is, else in the open pools or outside
 // any.
 // `only`: that pool's logins and no others, wherever the thread is now (a
-// council that began on one, runner/council.ts); nobody if it's gone. Null:
-// the open pools' (one that began on none).
-export function reviewPicker(runner: Runner, rec: ThreadRecord, exclude: string[] = [], only?: string | null): (provider: Provider) => Account | undefined {
+// council that began on one, runner/council.ts). Null: the open pools' (one
+// that began on none).
+export function reviewPicker(runner: Runner, rec: ThreadRecord, exclude: string[] = [], only?: Pool | null): (provider: Provider) => Account | undefined {
   const accounts = runner.usableAccounts().filter((a) => !exclude.includes(a.id));
   const pools = runner.pools();
   // A pool with no login on this machine has a say only when it keeps its
   // folders' threads: with that off they run here, and are reviewed here.
   const own = () => runner.keptPool(rec) ?? poolForFolder(pools, rec.cwd) ?? (rec.poolId ? pools.find((p) => p.id === rec.poolId && p.folders?.length) : undefined);
-  const kept = only === undefined ? own() : councilPool(runner, only);
-  if (typeof only === 'string' && !kept) return () => undefined;
+  const kept = only === undefined ? own() : only;
   // Logins kept for certain folders never review anything else.
   const keptIds = new Set(pools.filter((p) => p.folders?.length).flatMap((p) => p.accountIds));
   const others = kept ? [kept] : pools.filter((p) => !p.folders?.length);
@@ -551,12 +550,6 @@ export function reviewPicker(runner: Runner, rec: ThreadRecord, exclude: string[
 // (council.ts's fresh-eyes call, which would go to another pool's login).
 export function keptForPool(runner: Runner, rec: ThreadRecord): boolean {
   return Boolean(poolKeeping(runner, rec));
-}
-
-// The pool a council began on, by its id: a listed one, whatever folders it has
-// by now, else one in force that keeps some (poolsWithFolders).
-export function councilPool(runner: Runner, id: string | null): Pool | undefined {
-  return runner.poolsWithLoginless().find((p) => p.id === id) ?? runner.pools().find((p) => p.id === id && p.folders?.length);
 }
 
 // Every pool that has folders of its own: the ones listed, some with no login

@@ -2293,9 +2293,15 @@ test("council: in a folder kept by a built-in pool, when nothing listed has a lo
   h.runner.cfg.pools = [{ id: kept.id, title: 'Another', accountIds: ['claude-3', 'claude-main'], folders: [top] }];
   assert.deepEqual(['claude-3', 'claude-main'].map((a) => h.runner.councilMayTell(c, a)), [true, false]);
   h.runner.cfg.pools = [{ id: 'cursor', title: 'Cursor', accountIds: [ACP_AGENTS.cursor.accountId] }];
-  // One in force of that id that keeps no folder isn't the council's.
-  h.runner.cfg.poolFolders = {};
+  // One listed with that id and no login here, for another folder, doesn't
+  // stand in for it.
+  h.runner.cfg.pools = [{ id: kept.id, title: 'Far', accountIds: [ACP_AGENTS.cursor.accountId], folders: [path.join(top, 'far')] }];
   assert.ok(h.runner.pools().some((p) => p.id === kept.id));
+  assert.deepEqual(h.runner.councilCandidates(h.rec(id)).map((p) => p.accountId), ['claude-3']);
+  assert.deepEqual(['claude-3', 'claude-main'].map((a) => h.runner.councilMayTell(c, a)), [true, false]);
+  // Nobody, once no pool has that id.
+  h.runner.cfg.accountNotes = {};
+  assert.ok(!h.runner.pools().some((p) => p.id === kept.id));
   assert.equal(h.runner.councilMayTell(c, 'claude-3'), false);
 });
 
@@ -2416,6 +2422,7 @@ test('council: a pick in a Markdown block is read, with words after it or a bloc
   for (const p of [PICK, inside, inside.replace('```sh', '```')]) {
     assert.equal(read(p), 'measure');
     for (const mark of ['```', '````']) for (const after of ['', '\nI recommend this one.']) assert.equal(read(`${mark}markdown\n${p}\n${mark}${after}`), 'measure', `${mark}${after}\n${p}`);
+    for (const label of ['markdown', '']) assert.equal(read(`Here is what I would run:\n\n\`\`\`\`${label}\n${p}\n\`\`\`\``), 'measure', 'after a sentence');
     assert.equal(read(`\`\`\`markdown\nnotes\n\`\`\`\n${p}`), 'measure', 'after a block of notes');
   }
 });

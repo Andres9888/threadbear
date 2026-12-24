@@ -445,19 +445,22 @@ function fencedBlocks(text: string): Fenced[] {
 }
 
 // A reply as what it was asked for can be read out of it. Models put a whole
-// reply in a Markdown block, or begin one with a block of notes, and marks
-// alone don't always say which. So it is read as written first, and when what
-// was asked for isn't there, without the line that opens that block.
+// reply in a block of Markdown, a sentence before it or not, or begin one with
+// a block of notes, and marks alone don't always say which. So it is read as
+// written first, and when what was asked for isn't there, without the line
+// that opens the block it is in: one of the first few.
 function readable(kind: CouncilWorker['kind'], reply: string): string {
   const text = reply.trim();
-  const m = /^(`{3,}|~{3,})[ \t]*(?:markdown|md)[ \t]*\r?\n/i.exec(text);
-  if (!m) return reply;
-  const oneBlock = fencedBlocks(text)[0]?.to === text.length;
+  const blocks = fencedBlocks(text);
+  const oneBlock = blocks[0]?.from === 0 && blocks[0].to === text.length;
   if (!oneBlock && isWhole(kind, text)) return text;
   const last = text.lastIndexOf('\n') + 1;
-  const closed = last >= m[0].length && /^[ \t]*(?:`{3,}|~{3,})[ \t]*$/.test(text.slice(last));
-  const opened = text.slice(m[0].length, closed ? last : undefined).trim();
-  return oneBlock || isWhole(kind, opened) ? opened : text;
+  const endsBare = /^[ \t]*(?:`{3,}|~{3,})[ \t]*$/.test(text.slice(last));
+  for (const b of blocks.filter((x) => /^[ \t]*(?:`{3,}|~{3,})[ \t]*(?:markdown|md|text)?[ \t]*\r?\n$/i.test(text.slice(x.from, x.textFrom))).slice(0, 4)) {
+    const opened = (text.slice(0, b.from) + text.slice(b.textFrom, endsBare && last >= b.textFrom ? last : undefined)).trim();
+    if (oneBlock || isWhole(kind, opened)) return opened;
+  }
+  return text;
 }
 
 // A reply with what is inside its fenced blocks blanked out, every character
