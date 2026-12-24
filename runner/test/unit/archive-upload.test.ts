@@ -17,7 +17,7 @@ import { formatArchiveLimits, parseSize } from '../../src/archive-limits.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { inflateRaw, packFiles, readHeader, toolName } from '../../src/archive-format.ts';
 import { endWorker, startWorker } from '../../src/worker-end.ts';
-import { ArchiveSearch, formatArchiveSearch, type IndexedThread } from '../../src/archive-search.ts';
+import { ArchiveSearch, FolderPrivacy, formatArchiveSearch, type IndexedThread } from '../../src/archive-search.ts';
 import { buildExit, formatBuild, type BuildResult } from '../../src/archive-build.ts';
 import { periodOf, periodSpan, plan } from '../../src/archive-periods.ts';
 import { partsReader, SegmentReader } from '../../src/archive-segment.ts';
@@ -640,6 +640,71 @@ test('the runner side uploads what its index holds, read back the same: never a 
   } finally {
     await s.close();
   }
+});
+
+// The worst this could do (docs/archive-search-plan.md, stage 4): a computer
+// newly allowed to share sends everything it holds at once, so what's
+// private there is kept back from its first word on.
+test('a computer newly allowed to share: a thread in one of its private folders never goes up, nor its id or title', async () => {
+  const home = tmpDir();
+  const threadsDir = path.join(home, 'threads');
+  const kept = fs.mkdirSync(path.join(home, 'code', 'secret-plans', 'deep'), { recursive: true }) && path.join(home, 'code', 'secret-plans');
+  const PLAIN = '33333333-cccc-4000-8000-000000000003';
+  const MOVED = '44444444-dddd-4000-8000-000000000004';
+  new Thread(threadsDir, A).add(user('shared words here'), agent('noted'), turnEnd);
+  new Thread(threadsDir, B).add(user('kept back aubergine'), agent('noted aubergine'), turnEnd);
+  new Thread(threadsDir, PLAIN).add(user('more shared words'), agent('noted'), turnEnd);
+  new Thread(threadsDir, MOVED).add(user('kept back marzipan'), agent('noted marzipan'), turnEnd);
+  // Its records as main.ts has them, and its folders' own rule (archive-search.ts FolderPrivacy).
+  const recs = new Map([
+    { ...meta(A), title: 'Shared one', cwd: path.join(home, 'code', 'open') },
+    { ...meta(B), title: 'Aubergine plans', cwd: path.join(kept, 'deep') },
+    { ...meta(PLAIN), title: 'Shared two', cwd: path.join(home, 'code', 'secret-plans-not') },
+    // Started in the private folder, and in an open one now.
+    { ...meta(MOVED), title: 'Marzipan plans', cwd: path.join(home, 'code', 'open'), wasPrivate: true },
+  ].map((r) => [r.id, r]));
+  const privacy = new FolderPrivacy({ folders: () => [kept], mainCheckout: (d) => d });
+  const isPrivate = (id: string) => privacy.thread(recs.get(id) as unknown as Parameters<FolderPrivacy['thread']>[0]);
+  const be = new FakeBackend();
+  be.allowed = false;
+  const segments = await convexSegments();
+  // Every word that leaves: each call's arguments, and each file as it's read back.
+  const out: string[] = [];
+  const told = <T extends object>(o: T): T => new Proxy(o, { get: (t, k) => ((f) => (typeof f !== 'function' ? f : (...a: unknown[]) => (out.push(`${String(k)} ${JSON.stringify(a, (_k, v: unknown) => (v instanceof Uint8Array ? Buffer.from(v).toString('latin1') : v))}`), (f as (...x: unknown[]) => unknown).apply(t, a))))(Reflect.get(t, k) as unknown) });
+  const api = told({ ...be.api, runnerId: 'laptop000001', nums: async (ids: string[]) => ids.map((threadId, i) => ({ threadId, num: i + 1 })), report: async () => ({ at: 1 }), movedIn: async () => {}, segments: told(segments.api) }) as ArchiveTextBackend;
+  const s = new ArchiveSearch({
+    home,
+    log: nullLogger,
+    on: () => true,
+    known: new KnownValues({ env: {}, folders: false }),
+    scrub: (t) => t,
+    threads: () => [...recs.values()].filter((t) => !isPrivate(t.id)),
+    thread: (id) => (recs.has(id) && !isPrivate(id) ? recs.get(id) : undefined),
+    isPrivate,
+    ids: () => [...recs.keys()],
+    text: { backend: () => api, sha256: (x) => crypto.createHash('sha256').update(x).digest('hex') },
+    limits: { tickMs: 3_600_000 },
+  });
+  try {
+    s.start();
+    await until(async () => (await s.search(A, { query: 'shared' }).catch(() => '')).includes('33333333'), 'indexed');
+    await s.uploadNow();
+    assert.equal(s.status()?.upload?.state, 'notAllowed');
+    assert.deepEqual([...be.stored.keys()], [], 'nothing before the owner says so');
+    be.allowed = true;
+    (s as unknown as { uploader: { pausedUntil: number } }).uploader.pausedUntil = 0;
+    await until(async () => (await s.uploadNow(), be.stored.has(A) && be.stored.has(PLAIN)), 'the open ones went up');
+    for (let i = 0; i < 3; i++) await s.uploadNow();
+    const built = await s.build({ upload: true } as Parameters<ArchiveSearch['build']>[0]);
+    assert.match(formatBuild(built), /put/);
+  } finally {
+    await s.close();
+  }
+  const sent = [...out, ...[...be.files.values()].flatMap((f) => [...textsOf([f]).values()])].join('\n');
+  assert.match(sent, /shared words/);
+  assert.ok(sent.includes(A) && sent.includes(PLAIN));
+  for (const word of [B, MOVED, 'ubergine', 'arzipan', 'secret-plans/']) assert.ok(!sent.includes(word), `${word} never leaves`);
+  assert.deepEqual([...be.stored.keys()].sort(), [A, PLAIN].sort());
 });
 
 test("a handover under an upload in flight: the index stopped on purpose, nothing said of it", async () => {
