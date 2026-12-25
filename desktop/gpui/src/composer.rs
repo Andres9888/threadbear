@@ -302,7 +302,6 @@ impl Composer {
                 // The send button, the picture strip and the slash palette follow
                 // what's in the box.
                 InputEvent::Change => {
-                    this.number_keys_follow_box(cx);
                     this.palette_text_changed(cx);
                     this.thread_picker_text_changed(cx);
                     this.emoji_picker_text_changed(window, cx);
@@ -2661,12 +2660,6 @@ impl Composer {
                 if (action.shift && this.shift_return(window, cx))
                     || (!action.shift && this.palette_key(PaletteKey::Enter, window, cx))
                 {
-                    cx.stop_propagation();
-                }
-            }))
-            // A number picks an answer on the open card while the box is empty.
-            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if this.number_key(event, window, cx) {
                     cx.stop_propagation();
                 }
             }))
