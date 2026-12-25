@@ -141,6 +141,9 @@ export type AdapterOutput =
   // aren't there (needs.ts, missingLinksNudge): the next end_turn asks for a
   // whole new reply rather than saying the one written stands.
   | { kind: 'endTurnNudge'; reopen?: true; rewrite?: true }
+  // The CLI came to a stop and ran its Stop hooks. The turn ends here unless
+  // one of them, the user's own included, sends it back.
+  | { kind: 'stopped' }
   // Background work the CLI is running (shells, async subagents). Replaces
   // the previous list.
   | { kind: 'tasks'; tasks: BackgroundTask[] }

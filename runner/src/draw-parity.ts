@@ -39,6 +39,7 @@ export const FAMILIES: Record<string, string> = {
   mark: "A thread link's mark (LinkMark, link_marks.rs)",
 };
 
+const LAST_ONLY: Drawn = { no: "Shows only a turn's last message, so the first one is folded already." };
 const NOT_YET = { no: 'Not drawn yet.' };
 const RULE_AS_WORDS = { no: "Not drawn yet: the ask's own words say the same change, whole, as one sentence." };
 const CURRENT_ASK_CARD = { no: 'These clients show the current mirrored card. The Mac uses this field to keep the card in place on a background wake.' };
@@ -84,6 +85,7 @@ export const DRAWN: Record<string, DrawRow> = {
   'message.narration': { what: 'Narration (a paraphrase of what the agent wrote)', ios: NOT_YET, android: NOT_YET, web: NOT_YET },
   'message.givesWay': { what: 'A summary that gives way to a longer reply', ios: NOT_YET, android: 'yes', web: NOT_YET, sign: { android: 'replyIndexes' } },
   'message.final': { what: "One reply's reply", ios: NOT_YET, android: NOT_YET, web: NOT_YET },
+  'message.replaces': { what: 'A reply written again for a Stop hook, with the first one folded', ios: LAST_ONLY, android: LAST_ONLY, web: LAST_ONLY },
   'message.part': { what: 'Queued CLI part boundary on a reply', ios: NOT_YET, android: NOT_YET, web: NOT_YET },
   'ask.action': { what: 'The ask itself', ios: 'yes', android: 'yes', web: 'yes', sign: { ios: 'paragraph', android: 'paragraph' } },
   'ask.taskId': { what: 'The task an ask was for, in a transcript from before project coordinators were removed', ios: CURRENT_ASK_CARD, android: CURRENT_ASK_CARD, web: CURRENT_ASK_CARD },

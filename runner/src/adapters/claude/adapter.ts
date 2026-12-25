@@ -867,6 +867,9 @@ class ClaudeSession implements AgentSession {
   private async onStop(input: HookInput): Promise<{ decision?: 'block'; reason?: string }> {
     const level = (input as { effort?: { level?: unknown } }).effort?.level;
     if (isEffortLevel(level)) this.sink.output({ kind: 'effort', level });
+    // Before any nudge below. This hook can't see what the user's own Stop
+    // hooks answer, so the runner is told of every stop (reply-phase.ts, stop).
+    this.sink.output({ kind: 'stopped' });
     const stop = input as { stop_hook_active?: boolean; background_tasks?: unknown[] };
     const ended = this.endTurnTaken;
     const wrote = this.wroteAfterEnd || this.messageStands;

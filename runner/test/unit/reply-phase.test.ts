@@ -53,6 +53,7 @@ function byHand(t: T, e: ReplyEvent): Outcome {
           t.replyRewrite = false;
           if (endTurnWantsReply(ev)) t.finalTexts = undefined;
           t.replyAfter = endTurnWantsReply(ev);
+          t.settledTexts = undefined;
         } else if (endTurnAddedArchive(ev)) t.endTurn = { ...t.endTurnBefore, archive: t.endTurn?.archive === true }; // fixed with reply-phase.ts (below)
         else if (endTurnAddedSnooze(ev)) t.endTurn = { ...t.endTurnBefore, snooze: t.endTurn?.snooze };
       }
@@ -129,6 +130,9 @@ function byHand(t: T, e: ReplyEvent): Outcome {
       t.headline = false;
       t.summarized = false;
       t.narrationItem = undefined;
+      if (t.replyAfter && t.finalTexts?.size) t.settledTexts = [...t.finalTexts.keys()]; // newer than the writes by hand
+      return o;
+    case 'stop': // newer than the writes by hand: its own test below
       return o;
     case 'nudge':
       if (e.reopen) {
@@ -136,6 +140,7 @@ function byHand(t: T, e: ReplyEvent): Outcome {
         t.endTurnNudged = true;
         t.cardReopened = true;
         t.replyAfter = false;
+        t.settledTexts = undefined;
         t.replyRewrite = e.rewrite;
         return o;
       }
@@ -466,6 +471,114 @@ test('an ACP nextPrompt unread refusal enters yielding, drops yield text across 
   assert.equal(replyOf(race).kind, 'replying');
   const reply = replyTurn(race as unknown as Turn, { kind: 'text', itemId: 'm2', text: 'Here is the real reply.' });
   assert.ok(reply.ok && reply.out.route === 'reply');
+});
+
+// Another Stop hook, the user's own, can send the turn back after its reply
+// with no second end_turn (24 Dec 2026).
+const REPLY = 'The button is blue now, and the label beside it still fits on one line.';
+const replaces = (t: T, itemId: string, text: string) => {
+  const r = replyTurn(t as unknown as Turn, { kind: 'text', itemId, text });
+  assert.ok(r.ok && r.out.route === 'reply');
+  return r.out.text!.replaces;
+};
+const go = (t: T, e: ReplyEvent) => assert.ok(replyTurn(t as unknown as Turn, e).ok);
+
+test('a reply written again after a stop replaces the first; one that only adds to it does not', () => {
+  const t = STATES.replying();
+  assert.equal(replaces(t, 'a', REPLY), undefined);
+  go(t, { kind: 'stop' });
+  assert.deepEqual(replaces(t, 'b', `${REPLY}\n\n![After](/tmp/after.png)`), ['a']);
+  // A second hook sends it back again: only what still stands is named.
+  go(t, { kind: 'stop' });
+  assert.deepEqual(replaces(t, 'c', `${REPLY}\n\n![Before](/tmp/before.png) ![After](/tmp/after.png)`), ['b']);
+  assert.deepEqual([...t.finalTexts!.keys()], ['c']);
+
+  const added = STATES.replying();
+  replaces(added, 'a', REPLY);
+  go(added, { kind: 'stop' });
+  assert.equal(replaces(added, 'b', 'No picture of the button: this machine has no screen.'), undefined);
+  // The whole reply after all, over both.
+  go(added, { kind: 'stop' });
+  assert.deepEqual(replaces(added, 'c', `${REPLY} No picture of the button: this machine has no screen.`), ['a', 'b']);
+});
+
+// From Fable's and Astra's reviews: a few words turn up in an addition by chance.
+test('a very short reply is replaced only when it is there as written', () => {
+  for (const [first, second, gone] of [
+    ['Yes.', 'The hook wants a picture; yes, I know, but there is no screen.', false],
+    ['Tests passed.', 'Tests passed locally only.', false],
+    ['Do not deploy.', 'The production logs explain why you should do not deploy checks.', false],
+    ['Tests passed.', 'Tests passed.\n\nNo picture: nothing on screen changed.', true],
+  ] as const) {
+    const t = STATES.replying();
+    replaces(t, 'a', first);
+    go(t, { kind: 'stop' });
+    assert.deepEqual(replaces(t, 'b', second), gone ? ['a'] : undefined, second);
+  }
+});
+
+test('a reply of several blocks keeps them all, and is replaced by one written again in blocks', () => {
+  const t = STATES.replying();
+  const [one, two] = ['The button is blue now and passes the contrast check.', 'The label beside it still fits on one line at every width.'];
+  // No stop between them, so even a repeat is part of the one reply.
+  assert.equal(replaces(t, 'a1', one), undefined);
+  assert.equal(replaces(t, 'a2', two), undefined);
+  assert.equal(replaces(t, 'a3', `${one} ${two}`), undefined);
+  const u = STATES.replying();
+  replaces(u, 'a', `${one} ${two}`);
+  go(u, { kind: 'stop' });
+  assert.equal(replaces(u, 'b1', one), undefined, 'half of it so far');
+  assert.deepEqual(replaces(u, 'b2', two), ['a']);
+});
+
+test('two real replies around a steered message or a wake both stand, even in the same words', () => {
+  const steered = STATES.replying();
+  replaces(steered, 'a', REPLY);
+  go(steered, { kind: 'stop' });
+  go(steered, { kind: 'message', steered: true });
+  go(steered, { kind: 'call', itemId: 'c2', input: { needs: 'nothing' }, by: { mode: 'full' } });
+  go(steered, { kind: 'result', itemId: 'c2', ...RESULTS.replyNext });
+  assert.equal(replaces(steered, 'b', REPLY), undefined);
+
+  const woken = STATES.replying();
+  replaces(woken, 'a', REPLY);
+  go(woken, { kind: 'stop' });
+  go(woken, { kind: 'wakeRead' });
+  assert.equal(woken.stoppedTexts, undefined);
+  assert.equal(replaces(woken, 'b', REPLY), undefined);
+  // The reply after the wake sent back in its turn: only that one goes.
+  const later = STATES.replying();
+  replaces(later, 'a', 'Still landing the change on main.');
+  go(later, { kind: 'wakeRead' });
+  replaces(later, 'b', REPLY);
+  go(later, { kind: 'stop' });
+  assert.deepEqual(replaces(later, 'c', `${REPLY} Here is a picture.`), ['b']);
+  // ...even when it says the one from before the wake again too.
+  const both = STATES.replying();
+  replaces(both, 'a', REPLY);
+  go(both, { kind: 'wakeRead' });
+  replaces(both, 'b', `${REPLY} It is deployed.`);
+  go(both, { kind: 'stop' });
+  assert.deepEqual(replaces(both, 'c', `${REPLY} It is deployed. Here is a picture.`), ['b']);
+});
+
+test('a stop leaves every phase with no reply written as it was, and no phase odd', () => {
+  for (const [name, make] of Object.entries(STATES)) {
+    const t = make();
+    const before = norm(t);
+    go(t, { kind: 'stop' });
+    const { stoppedTexts, ...rest } = norm(t);
+    assert.deepEqual(rest, before, name);
+    assert.equal(stoppedTexts !== undefined, Boolean(t.replyAfter && t.finalTexts?.size), name);
+    for (const [n, e] of Object.entries(events(t.endTurnCall))) {
+      const u = make();
+      go(u, { kind: 'stop' });
+      go(u, structuredClone(e));
+      assert.notEqual(replyOf(u).kind, 'odd', `${name} + stop + ${n}`);
+      const back = replyFields(replyOf(u));
+      for (const k of REPLY_FIELDS) assert.deepEqual(back[k] || undefined, u[k] || undefined, `${name} + stop + ${n}: ${k}`);
+    }
+  }
 });
 
 test('moveReply is pure', () => {

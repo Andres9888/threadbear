@@ -796,6 +796,30 @@ test('an end_turn refused for an unread message does not leave its card behind',
   assert.equal(t.archivedAt, undefined, 'nor its archive');
 });
 
+// A Stop hook of the user's own sends the turn back after its reply, and the
+// agent writes the reply again with no second end_turn (24 Dec 2026).
+test('one reply: written again for another Stop hook, it names the one it replaces; an addition names none', async () => {
+  const reply = 'The button is blue now, and the label beside it still fits on one line.';
+  const run = async (second: string) => {
+    const h = makeHarness();
+    const { thread, s } = start(h);
+    const { call } = tools(h, thread.id, undefined, () => true);
+    const input = { headline: 'Button is blue', needs: 'nothing' };
+    toolCall(s, 'e1', END_TURN, input);
+    const r = await call('end_turn', input);
+    s.out({ kind: 'event', event: { type: 'tool.result', itemId: 'e1', ok: !r.error, text: r.text, truncated: false, images: [] } });
+    s.text('m1', reply);
+    s.out({ kind: 'stopped' });
+    s.text('m2', second);
+    s.out({ kind: 'stopped' });
+    s.result('completed');
+    await tick();
+    return h.events(thread.id).flatMap((e) => (e.type === 'assistant.text' ? [[e.itemId, e.final, e.replaces]] : []));
+  };
+  assert.deepEqual(await run(`${reply}\n\n![After](/tmp/after.png)`), [['m1', true, undefined], ['m2', true, ['m1']]]);
+  assert.deepEqual(await run('No picture: this machine has no screen.'), [['m1', true, undefined], ['m2', true, undefined]]);
+});
+
 // The Stop hook found the reply asking over a done card and sent the turn
 // back (adapter.ts, onStop; needs.ts, REPLY_ASKS). The end_turn that follows
 // is the card, the reply already written stands, and anything else the agent

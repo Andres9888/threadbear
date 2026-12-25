@@ -586,6 +586,13 @@ export type Turn = {
   // marked final, by item: a reply can come as several blocks), written
   // again under a reopened turn's card once it's taken (onOutput).
   finalTexts?: Map<string, string>;
+  // Which of those were written when the CLI last came to a stop: one the
+  // agent writes again after it, sent back by another Stop hook, takes its
+  // place (assistant.text's `replaces`).
+  stoppedTexts?: string[];
+  // Those from before a background job's notice was read: replies of their
+  // own, which nothing written after it takes the place of.
+  settledTexts?: string[];
   // ...for a reply that links files that aren't there (needs.ts,
   // missingLinksNudge): that end_turn asks for a whole new reply, which the
   // apps show in the first one's place, as they do after any later card.
@@ -4573,6 +4580,9 @@ export class Runner {
         // Sent back for a card under a reply already written: that reply
         // stands, so words from here are dropped like any after end_turn.
         this.reply(st, { kind: 'nudge', reopen: o.reopen === true, rewrite: o.rewrite === true });
+        break;
+      case 'stopped':
+        this.reply(st, { kind: 'stop' });
         break;
       case 'tasks': {
         const endedTasks = rt.tasks.filter((t) => !o.tasks.some((n) => n.id === t.id));

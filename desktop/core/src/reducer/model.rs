@@ -1172,6 +1172,7 @@ impl TranscriptModel {
                 text,
                 narration,
                 final_reply,
+                replaces,
                 part,
                 ..
             } => {
@@ -1183,6 +1184,7 @@ impl TranscriptModel {
                     text: text.to_owned(),
                     is_narration: *narration,
                     is_final: *final_reply,
+                    replaces: replaces.clone(),
                     part: *part,
                     ..TextItem::default()
                 };
@@ -2631,9 +2633,17 @@ impl TranscriptModel {
             .unwrap_or(seg.len());
         // One reply: the agent's message after end_turn is the reply, and
         // nothing else the segment wrote competes with it.
-        let finals: Vec<usize> = (end..seg.len())
+        let mut finals: Vec<usize> = (end..seg.len())
             .filter(|&p| text(seg[p]).is_some_and(|t| t.is_final))
             .collect();
+        // Another Stop hook sent the agent back and it wrote its reply again:
+        // the later one is the reply, the one it names is work.
+        let replaced: HashSet<&str> = finals
+            .iter()
+            .filter_map(|&p| text(seg[p]))
+            .flat_map(|t| t.replaces.iter().map(String::as_str))
+            .collect();
+        finals.retain(|&p| text(seg[p]).is_some_and(|t| !replaced.contains(t.item_id.as_str())));
         if let Some(&last_final_pos) = finals.last() {
             let mut out: HashSet<usize> = finals.iter().map(|&p| seg[p]).collect();
             // Backwards compatibility for pre-`part` logs where a queued CLI

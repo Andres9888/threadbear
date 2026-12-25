@@ -966,7 +966,10 @@ export type EventBody =
   // same itemId replaces it (docs/protocol.md, Transient events).
   // part: queued CLI part index (1, 2, …) after an earlier CLI part in this
   // runner turn finished with queued messages left to answer.
-  | { type: 'assistant.text'; itemId: string; text: string; summary?: true; givesWay?: true; narration?: true; final?: true; part?: number }
+  // replaces: the final texts this one was written again in place of, after
+  // a Stop hook sent the finished turn back (needs-you.md, "Written again
+  // for another Stop hook").
+  | { type: 'assistant.text'; itemId: string; text: string; summary?: true; givesWay?: true; narration?: true; final?: true; replaces?: string[]; part?: number }
   | { type: 'reasoning'; itemId: string; text: string }
   // The agent's harness saying in its reply that the login ran out (Antigravity's
   // "⚠ Third-party quota reached. ... Resets in 77h19m34s."), in place of the

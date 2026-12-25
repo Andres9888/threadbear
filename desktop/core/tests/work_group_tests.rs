@@ -1225,6 +1225,42 @@ fn testAReplyWrittenAgainUnderACorrectedCardIsTheOnlyReply() {
     );
 }
 
+/// The user's own Stop hook sent the agent back after its reply, so it wrote
+/// the reply again with a picture, with no second end_turn.
+#[test]
+fn testAReplyWrittenAgainForAnotherStopHookIsTheOnlyReply() {
+    let turn = |second: serde_json::Value| {
+        from_events(vec![
+            user(1, "Make the button blue"),
+            started(2),
+            end_turn_call(3, "e1"),
+            result_text(4, "e1", "Noted: this thread is done. Now write your reply.")
+                .with_turn("t1"),
+            event_turn(
+                5,
+                "assistant.text",
+                json!({"itemId": "m1", "text": "The button is blue now.", "final": true}),
+                Some("t1"),
+            ),
+            event_turn(6, "assistant.text", second, Some("t1")),
+            done(7),
+        ])
+    };
+    let again = turn(
+        json!({"itemId": "m2", "text": "The button is blue now.\n\n![After](/tmp/after.png)", "final": true, "replaces": ["m1"]}),
+    );
+    assert!(again.row("a:m2").is_some(), "the new reply shows");
+    assert!(
+        again.row("a:m1").is_none(),
+        "the one it was written in place of folds into the work"
+    );
+    // Only an addition, or a reply in two blocks: the runner names nothing.
+    let added = turn(
+        json!({"itemId": "m2", "text": "No picture: this machine has no screen.", "final": true}),
+    );
+    assert!(added.row("a:m1").is_some() && added.row("a:m2").is_some());
+}
+
 /// From Codex's review: one reply, woken, and stopped with no new card while
 /// other work runs. The report shows, beside the earlier reply.
 #[test]

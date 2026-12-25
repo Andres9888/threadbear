@@ -129,6 +129,9 @@ pub struct TextItem {
     pub is_narration: bool,
     /// One reply's reply: the turn's reply, whatever else the turn wrote.
     pub is_final: bool,
+    /// The final messages this one was written again in place of (item ids):
+    /// they fold into the work.
+    pub replaces: Vec<String>,
     /// Queued CLI part index (0 for the initial part, 1+ after a queued rollover).
     pub part: u32,
 }

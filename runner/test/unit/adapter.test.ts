@@ -509,6 +509,25 @@ test('Stop hook: a reply that closes by asking, under a done card, is sent back 
   }
 });
 
+// The user's own Stop hook can send the turn back, which this one can't see:
+// the runner hears of each stop, after the words before it and ahead of the
+// words after it (reply-phase.ts, stop).
+test('Stop hook: every stop is told to the runner, in order with the reply', async () => {
+  const { state, outputs } = start([], {}, { mcpServersFor: () => ({ threadbear: { type: 'sdk', name: 'threadbear' } }), oneReply: () => true });
+  const stop = state.options.hooks.Stop[0].hooks[0];
+  const say = (id: string, text: string) => state.frame!({ type: 'assistant', session_id: 's', message: { id, role: 'assistant', content: [{ type: 'text', text }] } });
+  await state.frame!({ type: 'assistant', session_id: 's', message: { id: 'a', role: 'assistant', content: [{ type: 'tool_use', id: 'e1', name: END_TURN_FULL_NAME, input: { needs: 'nothing' } }] } });
+  await state.options.hooks.PostToolUse[0].hooks[0]({ hook_event_name: 'PostToolUse', tool_name: END_TURN_FULL_NAME });
+  await state.frame!({ type: 'user', session_id: 's', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'e1', content: oneReplyAccepted(false) }] } });
+  await say('b', 'The button is blue.');
+  assert.deepEqual(await stop({ hook_event_name: 'Stop', stop_hook_active: false }), {});
+  await say('c', 'The button is blue. No picture.');
+  assert.deepEqual(await stop({ hook_event_name: 'Stop', stop_hook_active: true }), {});
+  const seen = outputs.flatMap((o: AdapterOutput) => (o.kind === 'stopped' ? ['stopped'] : o.kind === 'event' && o.event.type === 'assistant.text' ? [o.event.text] : []));
+  assert.deepEqual(seen, ['The button is blue.', 'stopped', 'The button is blue. No picture.', 'stopped']);
+  state.close!();
+});
+
 // Thread 4e8b6ac9 (16 Nov 2026): the finished clip linked at a path that
 // left out its project folder, so the click only said "Couldn't find".
 test('Stop hook: a reply linking a file that is not there is sent back once to fix it', async () => {

@@ -2275,7 +2275,8 @@ pub enum EventPayload {
     },
     /// `summary`: the turn's summary, written by the runner from end_turn.
     /// `gives_way`: on a summary, with bullet replies off. `final_reply`:
-    /// One reply's reply, the agent's message after end_turn.
+    /// One reply's reply, the agent's message after end_turn. `replaces`: the
+    /// earlier ones it was written again in place of, by item id.
     AssistantText {
         item_id: String,
         text: String,
@@ -2283,6 +2284,7 @@ pub enum EventPayload {
         narration: bool,
         gives_way: bool,
         final_reply: bool,
+        replaces: Vec<String>,
         part: u32,
     },
     Reasoning {
@@ -2458,6 +2460,7 @@ struct TextFields {
     narration: bool,
     gives_way: bool,
     final_reply: bool,
+    replaces: Vec<String>,
     part: u32,
     reply: Option<Box<WokenBy>>,
 }
@@ -2479,6 +2482,7 @@ impl TextFields {
             narration: boolean(c, "narration").unwrap_or(false),
             gives_way: boolean(c, "givesWay").unwrap_or(false),
             final_reply: boolean(c, "final").unwrap_or(false),
+            replaces: strings_strict(c, "replaces").unwrap_or_default(),
             part: lenient_int(c, "part")
                 .and_then(|n| u32::try_from(n).ok())
                 .unwrap_or(0),
@@ -2518,6 +2522,7 @@ fn decode_payload(type_: &str, c: &Object) -> Result<EventPayload, ()> {
                 narration: f.narration,
                 gives_way: f.gives_way,
                 final_reply: f.final_reply,
+                replaces: f.replaces,
                 part: f.part,
             }
         }

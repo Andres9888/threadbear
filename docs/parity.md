@@ -122,6 +122,7 @@ pasted (`Desktop only for now.` for all three) is left out of this table.
 | An edited message | `message.editOf` | No: Not drawn yet. | No: Not drawn yet. | No: Not drawn yet. |
 | Narration (a paraphrase of what the agent wrote) | `message.narration` | No: Not drawn yet. | No: Not drawn yet. | No: Not drawn yet. |
 | One reply's reply | `message.final` | No: Not drawn yet. | No: Not drawn yet. | No: Not drawn yet. |
+| A reply written again for a Stop hook, with the first one folded | `message.replaces` | No: Shows only a turn's last message, so the first one is folded already. | No: Shows only a turn's last message, so the first one is folded already. | No: Shows only a turn's last message, so the first one is folded already. |
 | Queued CLI part boundary on a reply | `message.part` | No: Not drawn yet. | No: Not drawn yet. | No: Not drawn yet. |
 
 ## Each ask on a needs-you or decision card (Ask, reducer/event.rs)

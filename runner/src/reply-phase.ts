@@ -59,7 +59,13 @@
 //   message     Mike (or anyone) steered in,  working   working   working   working   working (fresh working; only `by` stays)
 //               or a queued CLI turn starts
 //   wakeRead    a job's notice read           working   open      open+     open+r    open (headline, summary marks off)
+//   stop        the CLI ran its Stop hooks       (data, replying and open with replyAfter: which finals stood then, but for those a wakeRead settled)
 //   nudge       the Stop hook sent it back    working   reopened  reopened  reopened  open   (reopened only with reopen)
+//
+// A reply text that says again what a final from before the latest stop said
+// was written because another Stop hook sent the turn back: it carries
+// `replaces`, that final's id, and the final is forgotten. One that only adds
+// to it replaces nothing.
 //
 //   * kept when it's a narration's real message or the message the bullets
 //     owed. open+: replyAfter stays. open+r: the reopened mark stays.
@@ -79,13 +85,13 @@ import {
 
 export const REPLY_FIELDS = [
   'endTurn', 'endTurnBefore', 'endTurnBy', 'endTurnCall', 'lastText', 'narrationItem', 'summarized', 'headline', 'replyNeeds', 'endTurnNudged',
-  'tookEndTurn', 'ended', 'replyAfter', 'cardReopened', 'replyRewrite', 'yielding', 'owedReply', 'finalTexts',
+  'tookEndTurn', 'ended', 'replyAfter', 'cardReopened', 'replyRewrite', 'yielding', 'owedReply', 'finalTexts', 'stoppedTexts', 'settledTexts',
 ] as const;
 export type ReplyField = (typeof REPLY_FIELDS)[number];
 export type ReplyFields = Pick<Turn, ReplyField>;
 
 // The fields that make up the phase, kept as found on an odd one.
-type PhaseFlags = Pick<Turn, 'tookEndTurn' | 'ended' | 'replyAfter' | 'cardReopened' | 'replyRewrite' | 'yielding' | 'owedReply' | 'finalTexts'>;
+type PhaseFlags = Pick<Turn, 'tookEndTurn' | 'ended' | 'replyAfter' | 'cardReopened' | 'replyRewrite' | 'yielding' | 'owedReply' | 'finalTexts' | 'stoppedTexts' | 'settledTexts'>;
 
 // The agent's latest end_turn call.
 type Call = {
@@ -107,14 +113,18 @@ type Said = {
 
 type Common = { call: Call; said: Said };
 type Finals = { finals?: Map<string, string> };
+type Stopped = {
+  stopped?: string[]; // stoppedTexts: the finals written when the CLI last stopped, but for the settled
+  settled?: string[]; // settledTexts: those from before a job's notice, replies of their own
+};
 
 export type ReplyState =
   | ({ kind: 'working' } & Common)
   | ({ kind: 'yielding' } & Common)
   | ({ kind: 'ended'; owed?: number } & Common & Finals)
-  | ({ kind: 'replying' } & Common & Finals)
+  | ({ kind: 'replying' } & Common & Finals & Stopped)
   | ({ kind: 'reopened'; rewrite?: true; owed?: number } & Common & Finals)
-  | ({ kind: 'open'; replyAfter?: true; reopened?: { rewrite?: true } } & Common & Finals)
+  | ({ kind: 'open'; replyAfter?: true; reopened?: { rewrite?: true } } & Common & Finals & Stopped)
   | ({ kind: 'odd'; flags: PhaseFlags } & Common);
 
 export type ReplyEvent =
@@ -125,13 +135,14 @@ export type ReplyEvent =
   | { kind: 'reasoning'; itemId: string }
   | { kind: 'message'; steered?: true }
   | { kind: 'wakeRead' }
+  | { kind: 'stop' }
   | { kind: 'nudge'; reopen: boolean; rewrite: boolean };
 
 // What a text or reasoning event becomes, and what a result writes.
 export type ReplyOut = {
   // text and reasoning: dropped, or kept as `text` says.
   route?: 'kept' | 'reply' | 'summaryReplaced' | 'owedKept' | 'dropped';
-  text?: { itemId: string; text: string; final?: true; narration?: true };
+  text?: { itemId: string; text: string; final?: true; narration?: true; replaces?: string[] };
   // reply: its "What I need from you" became the card.
   tookCard?: Needs;
   // result: the headline for the preview (before the result is written),
@@ -164,19 +175,27 @@ export function replyOf(t: ReplyFields): ReplyState {
   const reopened = Boolean(t.cardReopened), rewrite = Boolean(t.replyRewrite), yielding = Boolean(t.yielding), owed = t.owedReply;
   const fin: Finals = t.finalTexts !== undefined ? { finals: t.finalTexts } : {};
   const ow = owed !== undefined ? { owed } : {};
+  const st: Stopped = { ...(t.stoppedTexts !== undefined ? { stopped: t.stoppedTexts } : {}), ...(t.settledTexts !== undefined ? { settled: t.settledTexts } : {}) };
+  // Only a reply being written has finals to have stopped on.
+  const stray = (t.stoppedTexts !== undefined || t.settledTexts !== undefined) && !(took && after && t.finalTexts !== undefined);
+  if (stray) return { kind: 'odd', flags: phaseFlags(t), ...c };
   if (!took && !ended && !after && !reopened && !rewrite && !yielding && owed === undefined && t.finalTexts === undefined) return { kind: 'working', ...c };
   if (!took && !ended && !after && !reopened && !rewrite && yielding && owed === undefined && t.finalTexts === undefined) return { kind: 'yielding', ...c };
   if (took && ended && !after && !reopened && !rewrite && !yielding) return { kind: 'ended', ...ow, ...c, ...fin };
-  if (took && ended && after && !reopened && !rewrite && !yielding && owed === undefined) return { kind: 'replying', ...c, ...fin };
+  if (took && ended && after && !reopened && !rewrite && !yielding && owed === undefined) return { kind: 'replying', ...c, ...fin, ...st };
   if (took && ended && !after && reopened && !yielding) return { kind: 'reopened', ...(rewrite ? { rewrite: true } : {}), ...ow, ...c, ...fin };
   if (took && !ended && !yielding && owed === undefined && (reopened || !rewrite)) {
-    return { kind: 'open', ...(after ? { replyAfter: true } : {}), ...(reopened ? { reopened: rewrite ? { rewrite: true } : {} } : {}), ...c, ...fin };
+    return { kind: 'open', ...(after ? { replyAfter: true } : {}), ...(reopened ? { reopened: rewrite ? { rewrite: true } : {} } : {}), ...c, ...fin, ...st };
   }
+  return { kind: 'odd', flags: phaseFlags(t), ...c };
+}
+
+function phaseFlags(t: ReplyFields): PhaseFlags {
   const flags: PhaseFlags = {};
-  for (const k of ['tookEndTurn', 'ended', 'replyAfter', 'cardReopened', 'replyRewrite', 'yielding', 'owedReply', 'finalTexts'] as const) {
+  for (const k of ['tookEndTurn', 'ended', 'replyAfter', 'cardReopened', 'replyRewrite', 'yielding', 'owedReply', 'finalTexts', 'stoppedTexts', 'settledTexts'] as const) {
     if (t[k] !== undefined) (flags as Record<string, unknown>)[k] = t[k];
   }
-  return { kind: 'odd', flags, ...c };
+  return flags;
 }
 
 // A state as the Turn's fields: every one of REPLY_FIELDS, undefined where
@@ -207,6 +226,8 @@ export function replyFields(s: ReplyState): { [K in ReplyField]: ReplyFields[K] 
     case 'replying':
       out.tookEndTurn = out.ended = out.replyAfter = true;
       out.finalTexts = s.finals;
+      out.stoppedTexts = s.stopped;
+      out.settledTexts = s.settled;
       break;
     case 'reopened':
       out.tookEndTurn = out.ended = out.cardReopened = true;
@@ -220,6 +241,8 @@ export function replyFields(s: ReplyState): { [K in ReplyField]: ReplyFields[K] 
       out.cardReopened = s.reopened ? true : undefined;
       out.replyRewrite = s.reopened?.rewrite;
       out.finalTexts = s.finals;
+      out.stoppedTexts = s.stopped;
+      out.settledTexts = s.settled;
       break;
     case 'odd':
       Object.assign(out, s.flags);
@@ -305,8 +328,14 @@ export function moveReply(s: ReplyState, e: ReplyEvent): ReplyMove {
       if (s.kind === 'working' || s.kind === 'yielding') return ok(s);
       const { summarized: _s, headline: _h, narrationItem: _n, ...said } = s.said;
       const reopened = s.kind === 'reopened' ? { reopened: s.rewrite ? { rewrite: true as const } : {} } : s.kind === 'open' && s.reopened ? { reopened: s.reopened } : {};
-      return ok({ kind: 'open', ...(replyAfter(s) ? { replyAfter: true } : {}), ...reopened, call: s.call, said, ...finals(s) });
+      const fin = finals(s);
+      return ok({ kind: 'open', ...(replyAfter(s) ? { replyAfter: true, ...(fin.finals ? { settled: [...fin.finals.keys()] } : {}) } : {}), ...reopened, call: s.call, said, ...fin });
     }
+    case 'stop':
+      // Every stop, as the runner only hears what its own hook answers. If
+      // no hook sends the turn back, it ends and this goes with it.
+      if ((s.kind === 'replying' || (s.kind === 'open' && s.replyAfter)) && s.finals?.size) return ok({ ...s, stopped: [...s.finals.keys()].filter((id) => !s.settled?.includes(id)) });
+      return ok(s);
     case 'nudge': {
       // Sent back for a card under a reply already written: that reply
       // stands, so words from here are dropped like any after end_turn.
@@ -418,7 +447,9 @@ function text(s: Exclude<ReplyState, { kind: 'odd' }>, e: Extract<ReplyEvent, { 
     const t = split?.needs ? split.reply : tool?.asks?.length ? replyWithoutRepeat(e.text, tool) : e.text;
     ev = { itemId: e.itemId, text: t, final: true, ...(e.narration ? { narration: true as const } : {}) };
     const fin = 'finals' in s ? s.finals : undefined;
-    const finalsNow = t.trim() ? new Map(fin ?? []).set(e.itemId, t) : fin;
+    const again = 'stopped' in s && fin ? writtenAgain(fin, s.stopped ?? [], e.itemId, t) : [];
+    if (again.length) ev.replaces = again;
+    const finalsNow = t.trim() ? new Map([...(fin ?? [])].filter(([id]) => !again.includes(id))).set(e.itemId, t) : fin;
     next = { ...s, said, ...(finalsNow ? { finals: finalsNow } : {}) } as ReplyState;
     out.route = 'reply';
   } else if (hasEnded(s) && s.said.narrationItem && !s.said.summarized && e.text.trim()) {
@@ -457,6 +488,36 @@ export function replyTurn(turn: Turn, e: ReplyEvent): ReplyMove {
 }
 
 // ---- Helpers ----
+
+// How much of a final's wording a later text must repeat to take its place.
+// In the four doubled replies this was made for (24 Dec 2026) it was 97% or
+// more. Under it both stay on show: a reply shown twice is a smaller fault
+// than one whose words are folded away.
+const WRITTEN_AGAIN = 0.8;
+// A reply shorter than this in words has too few runs to go by ("Tests
+// passed." is in "Tests passed locally only."): it has to be there as written.
+const SHORT_WORDS = 8;
+
+// The finals from before the latest stop that this text says again, counting
+// what was written since that stop as part of it: a reply can come as several
+// blocks, each of them only half of the one before.
+function writtenAgain(finals: Map<string, string>, stopped: string[], itemId: string, text: string): string[] {
+  const since = [...finals].filter(([id]) => id !== itemId && !stopped.includes(id)).map(([, t]) => t);
+  const now = [...since, text].join('\n\n');
+  return stopped.filter((id) => id !== itemId && finals.has(id) && saysAgain(finals.get(id)!, now));
+}
+
+// Whether `later` says `first` again, by its runs of three words: a run keeps
+// two replies on one subject from looking the same for sharing words.
+function saysAgain(first: string, later: string): boolean {
+  const words = (t: string) => t.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  const mine = words(first);
+  if (mine.length < SHORT_WORDS) return later.includes(first.trim());
+  const runs = (w: string[]) => w.slice(2).map((_, i) => w.slice(i, i + 3).join(' '));
+  const said = new Set(runs(words(later)));
+  const ours = runs(mine);
+  return ours.filter((r) => said.has(r)).length / ours.length >= WRITTEN_AGAIN;
+}
 
 function finals(s: ReplyState): Finals {
   return 'finals' in s && s.finals !== undefined ? { finals: s.finals } : {};
